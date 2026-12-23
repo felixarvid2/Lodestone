@@ -28,16 +28,11 @@
 //!   are checked against an eager install by a test ([`set_eager_bindings`]). The differences
 //!   that stay: before its first use a lazy property reads as an accessor in
 //!   `Object.getOwnPropertyDescriptor`, and a page that redefines it with a partial descriptor
-//!   (`{writable: false}`) turns it into a data property holding `undefined`; a method on a
-//!   prototype (`METHOD`) holds a stand-in function until the first call; and the properties on
-//!   the global object and on the object whose placeholder was used first stay accessors
-//!   (serving the definitions) until the microtask checkpoint after that script.
-//! - **Boa's inline caches stay valid.** Boa records, after a get, the shape the object then has
-//!   together with the slot it found the property in before the get, and on a prototype it keys
-//!   the entry on the receiver's shape. So an install never changes the layout of the object
-//!   whose placeholder is being read or of the global object (those are redefined from a promise
-//!   job), and a placeholder off the global object never changes from accessor to data property.
-//!   Not covered: an object whose prototype is the global object (see `docs/design/JS_GATE.md`).
+//!   (`{writable: false}`) turns it into a data property holding `undefined`; and a method on a
+//!   prototype (`METHOD`) holds a stand-in function until the first call.
+//! - **Replaced at once.** An install redefines every placeholder before the access that caused it
+//!   goes on. The engine allows it: an inline cache is filled before the getter it leads to runs,
+//!   and any change to a prototype clears it.
 //! - **All or nothing.** Nothing shared changes until the binding has run to its end, so an install
 //!   that throws (a recursion or stack limit hit in the page's deep call) leaves the placeholders
 //!   and runs again on the next access.
@@ -142,8 +137,7 @@ pub(super) const ENUMERABLE: u8 = 1;
 pub(super) const READ_ONLY: u8 = 2;
 /// A non-enumerable method on an object other than the global (an interface prototype). Its
 /// placeholder is a data property holding a stand-in function that installs the binding when
-/// called and forwards the call; the install then puts the real function in its place. The
-/// property never changes kind, which Boa's inline caches need on prototypes (see `lazy.js`).
+/// called and forwards the call; the install then puts the real function in its place.
 pub(super) const METHOD: u8 = 4;
 /// A permanent read-only accessor. Its placeholder keeps serving the
 /// original descriptor after install, as for a frozen target.
@@ -169,15 +163,10 @@ impl Lazy {
         let maker =
             Script::parse(Source::from_bytes(include_str!("lazy.js")), None, ctx)?.evaluate(ctx)?;
         let run = NativeFunction::from_fn_ptr(run).to_js_function(ctx.realm());
-        let later = NativeFunction::from_fn_ptr(later).to_js_function(ctx.realm());
         let defer = maker
             .as_callable()
             .ok_or_else(illegal)?
-            .call(
-                &JsValue::undefined(),
-                &[record.clone(), run.into(), later.into()],
-                ctx,
-            )?
+            .call(&JsValue::undefined(), &[record.clone(), run.into()], ctx)?
             .as_object()
             .ok_or_else(illegal)?
             .clone();

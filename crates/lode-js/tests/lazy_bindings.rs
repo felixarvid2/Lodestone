@@ -299,13 +299,12 @@ fn a_lazy_install_gives_the_surface_of_an_eager_install() {
         touch(&mut eager);
         assert_eq!(shapes(&mut lazy), shapes(&mut eager));
 
-        // The properties on the object the first use was on become data properties at the
-        // microtask checkpoint after it (the others at once); they serve the binding until then.
+        // The first use puts the definitions of all of the binding's properties in place.
         let mut lazy = context(false, Limits::default());
         let src = "const kind = k => typeof Object.getOwnPropertyDescriptor(window, k).value; \
                    const r = typeof ImageData + kind('ImageData') + kind('CanvasGradient'); \
                    ImageData = 1; r + ImageData";
-        assert_eq!(text(&mut lazy, src), "functionundefinedundefined1");
+        assert_eq!(text(&mut lazy, src), "functionfunctionfunction1");
         assert_eq!(
             text(
                 &mut lazy,
@@ -335,7 +334,7 @@ fn a_lazy_install_gives_the_surface_of_an_eager_install() {
                           before.call(c, '2d') === c.getContext('2d')); r.join()";
         assert_eq!(
             text(&mut lazy, src),
-            "function,true,false,true,undefined,function,false,undefined,true"
+            "function,true,false,true,undefined,function,false,function,true"
         );
         assert_eq!(
             text(&mut eager, src),
