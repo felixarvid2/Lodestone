@@ -2199,6 +2199,75 @@ fn spanning_items_grow_the_unlimited_grid_tracks() {
     });
 }
 
+/// The lines of each `div`, read with a range per char.
+const LINES: &str = "for(const d of document.querySelectorAll('div')){\
+    const w=document.createTreeWalker(d,4),r=document.createRange();let o=[],y=-9,s='',t;\
+    while(t=w.nextNode())for(let i=0;i<t.length;i++){r.setStart(t,i);r.setEnd(t,i+1);\
+    const q=r.getClientRects();if(t.data[i]==' '||!q.length)continue;\
+    if(y!=-9&&q[0].y>y+5){o.push(s);s=''}y=q[0].y;s+=t.data[i]}o.push(s);console.log(o.join('|'))}";
+
+/// `text-wrap: balance` never breaks a word to balance, leaves lines alone when one is too wide or a
+/// word had to be broken, counts the indent, and balances only the lines before the first forced
+/// break. Lines from Chromium.
+#[test]
+fn balanced_lines_keep_words_whole_and_stop_at_a_forced_break() {
+    big_stack(|| {
+        let a = "one two three four five six seven eight nine ten";
+        let (mut v, _) = load(&format!(
+            "<!DOCTYPE html><style>div{{width:199px;font:16px/20px sans-serif;text-wrap:balance}}</style>\
+             <div style='overflow-wrap:anywhere;font:bold 24px/30px sans-serif'>Se alla erbjudanden för här!</div>\
+             <div style='overflow-wrap:anywhere;font:bold 24px/30px sans-serif;width:90px'>Se alla erbjudanden för här!</div>\
+             <div>cd ef gh ij kl aa bb cc dd ee ff gg incomprehensibilitiesincomprehensibilities</div>\
+             <div style='text-indent:40px'>{a}</div><div>{a}<br>{a}</div><div><br>{a}</div>"
+        ));
+        assert_eq!(
+            run(&mut v, LINES),
+            [
+                "Sealla|erbjudanden|förhär!",
+                "Sealla|erbjuda|nden|förhär!",
+                "cdefghijklaabbccddee|ffgg|incomprehensibilitiesincomprehensibilities",
+                "onetwothreefour|fivesixseveneightnineten",
+                "onetwothreefourfive|sixseveneightnineten|onetwothreefourfivesix|seveneightnineten",
+                "onetwothreefourfivesix|seveneightnineten",
+            ]
+        );
+    });
+}
+
+/// A range counts the chars of the source: collapsed white space, soft hyphens, letters that become
+/// two in capitals and surrogate pairs do not shift the rectangles after them.
+#[test]
+fn ranges_find_their_text_behind_collapsed_white_space() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<!DOCTYPE html><meta charset=utf-8><style>p{font:20px/20px monospace;margin:0}</style>\
+             <p>  a\n      b   c</p><p>a&shy;b  c</p><p style='text-transform:uppercase'>ß  c</p>\
+             <p style='white-space:pre'>a\n  c</p><p style='white-space:pre-line'>a  \n  b  c</p>\
+             <p>a&nbsp;&nbsp;  c</p><p style='width:4ch'>aaa&shy;aa  c</p>",
+        );
+        let m = run(
+            &mut v,
+            "for(const p of document.querySelectorAll('p')){const t=p.firstChild,r=document.createRange(),\
+             i=t.data.search(/c/);r.setStart(t,i);r.setEnd(t,i+1);const q=r.getClientRects(),\
+             b=p.getBoundingClientRect();r.setStart(t,i-1);r.setEnd(t,i);\
+             console.log(q.length,Math.round((q[0].x-b.x)/q[0].width),Math.round((q[0].y-b.y)/20),\
+             document.caretRangeFromPoint(q[0].x+1,q[0].y+5).startOffset==i)}",
+        );
+        assert_eq!(
+            m,
+            [
+                "1 4 0 true",
+                "1 3 0 true",
+                "1 3 0 true",
+                "1 2 1 true",
+                "1 2 1 true",
+                "1 4 0 true",
+                "1 3 1 true"
+            ]
+        );
+    });
+}
+
 /// `contain` with each of its keywords: heights, clipping and containing blocks as in Chromium.
 #[test]
 fn contain_has_all_its_kinds() {

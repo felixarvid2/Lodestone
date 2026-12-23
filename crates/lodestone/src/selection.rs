@@ -68,6 +68,8 @@ mod caret;
 /// Most text fragments one document contributes to selection (the rest cannot be selected).
 mod highlight;
 pub(crate) use caret::Browsing;
+mod dom_text;
+pub(crate) use dom_text::{Map, maps, rendered, to_dom, to_rendered};
 
 pub const MAX_RUNS: usize = 250_000;
 
@@ -898,7 +900,7 @@ impl Page {
 
     /// The mark of every fragment of the layout (by order of [`collect_runs`]) for the selection.
     fn compute_marks(&self) -> Vec<Option<TextSelection>> {
-        let edited = crate::interaction::edit_selection(&self.document);
+        let edited = crate::interaction::edit_selection(&self.document, &self.styles, &self.layout);
         if edited.is_none()
             && self.browsing.is_some()
             && let Some(s) = self.selection.filter(Selection::is_collapsed)
