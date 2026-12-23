@@ -69,7 +69,13 @@ fn invalid_values_are_dropped() {
         ));
         assert_eq!(s.text_combine_upright, TextCombineUpright::All, "{bad}");
     }
-    for bad in ["", "auto", "ideograph-alpha", "normal no-autospace", "none"] {
+    for bad in [
+        "",
+        "auto normal",
+        "ideograph-alpha ideograph-alpha",
+        "normal no-autospace",
+        "none",
+    ] {
         let s = one(&format!(
             "text-autospace: no-autospace; text-autospace: {bad}"
         ));
@@ -178,13 +184,18 @@ fn supports_reports_the_supported_forms() {
         "(text-spacing-trim: space-first)",
         "(text-spacing-trim: trim-start)",
         "(text-autospace: var(--x))",
+        "(text-autospace: auto)",
+        "(text-autospace: ideograph-alpha)",
+        "(text-autospace: ideograph-numeric ideograph-alpha)",
+        "(text-combine-upright: digits 3)",
     ] {
         assert_eq!(width(q), LengthPercentageAuto::Px(2.0), "{q}");
     }
     for q in [
         "(text-combine-upright: auto)",
-        "(text-autospace: auto)",
-        "(text-autospace: ideograph-alpha)",
+        "(text-autospace: auto normal)",
+        "(text-autospace: ideograph-alpha ideograph-alpha)",
+        "(text-combine-upright: digits 5)",
         "(text-spacing-trim: trim-both)",
         "(text-spacing-trim: trim-all)",
     ] {

@@ -1181,3 +1181,25 @@ fn changing_a_link_href_reloads_only_new_urls() {
     });
     assert_color(&v.render(), WHITE);
 }
+
+#[test]
+fn leading_layer_statements_order_inline_and_external_imports() {
+    let dir = temp_dir("preimport");
+    std::fs::write(dir.join("lib file.css"), ".a{background:red}").unwrap();
+    let base = u(&file_url(&dir, "page.html"));
+    let mut v = view(true);
+    let css =
+        r#"@layer a,b; @import url( "lib file.css" ) layer(b); @layer a{.a{background:blue}}"#;
+    std::fs::write(dir.join("outer.css"), css).unwrap();
+    for head in [link("outer.css"), format!("<style>{css}</style>")] {
+        v.load_html(&page(&head), base.clone());
+        assert_color(&v.render(), RED);
+    }
+    v.load_html(
+        &page("<style>@layer a {} @import 'lib file.css'; .a{background:blue}</style>"),
+        base,
+    );
+    assert_color(&v.render(), BLUE);
+    assert_eq!(v.stylesheet_stats().applied, 0);
+    std::fs::remove_dir_all(dir).ok();
+}

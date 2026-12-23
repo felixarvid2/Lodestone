@@ -825,32 +825,43 @@ fn compute_mask(
     }
     let pm = &parent.mask;
     // Each layer's image: its gradient, or the URL of an image reference.
-    type MaskImage = (Option<Gradient>, Option<std::sync::Arc<str>>);
+    type MaskImage = (
+        Option<Gradient>,
+        Option<std::sync::Arc<str>>,
+        Option<std::sync::Arc<crate::ImageSet>>,
+    );
     let images: Vec<MaskImage> = mask_list(
         cascaded,
         Prop::MaskImage,
         || {
             pm.iter()
-                .map(|l| (l.image.clone(), l.url.clone()))
+                .map(|l| (l.image.clone(), l.url.clone(), l.source_set.clone()))
                 .collect()
         },
         |v| match v {
             Value::MaskImage(l) => l
                 .iter()
                 .map(|s| match s {
-                    None => (None, None),
+                    None => (None, None, None),
+                    Some(crate::border_image::SpecSource::Set(s)) => {
+                        let set = select_image_set(s, ctx.dpr);
+                        (None, set.chosen().map(|o| o.url.clone()), Some(set))
+                    }
                     Some(crate::border_image::SpecSource::Gradient(g)) => {
-                        (Some(g.compute(ctx, color, dark)), None)
+                        (Some(g.compute(ctx, color, dark)), None, None)
                     }
                     Some(crate::border_image::SpecSource::Url(u)) => {
-                        (None, Some(std::sync::Arc::from(u.as_str())))
+                        (None, Some(std::sync::Arc::from(u.as_str())), None)
                     }
                 })
                 .collect(),
             _ => Vec::new(),
         },
     );
-    if images.iter().all(|(g, u)| g.is_none() && u.is_none()) {
+    if images
+        .iter()
+        .all(|(g, u, set)| g.is_none() && u.is_none() && set.is_none())
+    {
         return Vec::new();
     }
     let modes = mask_list(
@@ -937,7 +948,8 @@ fn compute_mask(
     images
         .into_iter()
         .enumerate()
-        .map(|(i, (image, url))| MaskLayerStyle {
+        .map(|(i, (image, url, source_set))| MaskLayerStyle {
+            source_set,
             image,
             url,
             mode: at(&modes, i, MaskMode::MatchSource),
@@ -1239,11 +1251,9 @@ fn resolve_animations(
             let Some(underlying) = read(style, track.prop) else {
                 return false;
             };
-            if spec
-                .control
-                .as_ref()
-                .is_some_and(|c| c.default_op != 0 || !c.composition.is_empty())
-            {
+            if spec.control.as_ref().is_some_and(|c| {
+                c.iteration_accumulate || c.default_op != 0 || !c.composition.is_empty()
+            }) {
                 track.base = Some(Arc::new(underlying.clone()));
             }
             if track.points[0].0 != 0. {
@@ -1579,10 +1589,16 @@ fn compute_border_image(
         Act::Inherit => {
             b.source = parent.border_image.source.clone();
             b.source_url = parent.border_image.source_url.clone();
+            b.source_set = parent.border_image.source_set.clone();
         }
         Act::Value(Value::BorderImageSource(s)) => match s {
             Some(crate::border_image::SpecSource::Gradient(g)) => {
                 b.source = Some(g.compute(ctx, color, dark));
+            }
+            Some(crate::border_image::SpecSource::Set(s)) => {
+                let set = select_image_set(s, ctx.dpr);
+                b.source_url = set.chosen().map(|o| o.url.clone());
+                b.source_set = Some(set);
             }
             Some(crate::border_image::SpecSource::Url(u)) => b.source_url = Some(u.as_str().into()),
             None => {}
@@ -1656,10 +1672,16 @@ fn compute_mask_border(
         Act::Inherit => {
             b.source = parent.mask_border.source.clone();
             b.source_url = parent.mask_border.source_url.clone();
+            b.source_set = parent.mask_border.source_set.clone();
         }
         Act::Value(Value::BorderImageSource(s)) => match s {
             Some(crate::border_image::SpecSource::Gradient(g)) => {
                 b.source = Some(g.compute(ctx, color, dark));
+            }
+            Some(crate::border_image::SpecSource::Set(s)) => {
+                let set = select_image_set(s, ctx.dpr);
+                b.source_url = set.chosen().map(|o| o.url.clone());
+                b.source_set = Some(set);
             }
             Some(crate::border_image::SpecSource::Url(u)) => b.source_url = Some(u.as_str().into()),
             None => {}
@@ -2416,11 +2438,12 @@ fn lighter(w: u16) -> u16 {
 /// its parent's `math-depth`.
 fn font_size_value(
     v: &FontSizeValue,
-    parent_size: f32,
+    parent: &ComputedStyle,
     parent_ctx: &Ctx,
-    parent_depth: i32,
+    fonts: &dyn crate::FontMetricsSource,
     depth: i32,
 ) -> f32 {
+    let parent_size = parent.font_size;
     match v {
         FontSizeValue::Length(l) => l.resolve(parent_ctx),
         FontSizeValue::Calc(c) => calc_px(c, parent_ctx, parent_size),
@@ -2428,7 +2451,12 @@ fn font_size_value(
         FontSizeValue::Absolute(px) => *px,
         FontSizeValue::Smaller => parent_size / 1.2,
         FontSizeValue::Larger => parent_size * 1.2,
-        FontSizeValue::Math => math_font_size(parent_size, parent_depth, depth),
+        FontSizeValue::Math => math_font_size(
+            parent_size,
+            parent.math_depth,
+            depth,
+            fonts.math_script_percentages(parent),
+        ),
     }
 }
 
@@ -2486,13 +2514,15 @@ fn math_depth_value(v: &MathDepthValue, inherited: i32, inherited_style: crate::
     }
 }
 
-/// `font-size: math` (MathML Core §4.5): the inherited font size is multiplied by 0.71 per
-/// level of `math-depth` difference, inverted when the depth decreases. The OpenType MATH
-/// table's `scriptPercentScaleDown` and `scriptScriptPercentScaleDown` are not read; the
-/// fallback constants 0.71 and 0.5041 (= 0.71²) reduce to the same power. The exponent is
-/// capped at 512 steps: beyond that the scale underflows to 0 (or overflows, clamped by the
-/// caller).
-fn math_font_size(parent_size: f32, parent_depth: i32, depth: i32) -> f32 {
+/// MATH script percentages are both relative to depth zero. Use their
+/// ratio for 1 -> 2, its reciprocal for 2 -> 1, and 0.71 outside that
+/// interval. Bound work independently of the size of the specified integers.
+fn math_font_size(
+    parent_size: f32,
+    parent_depth: i32,
+    depth: i32,
+    percentages: Option<(u8, u8)>,
+) -> f32 {
     const FACTOR: f32 = 0.71;
     const MAX_STEPS: u64 = 512;
     let diff = i64::from(depth) - i64::from(parent_depth);
@@ -2503,7 +2533,18 @@ fn math_font_size(parent_size: f32, parent_depth: i32, depth: i32) -> f32 {
     if steps > MAX_STEPS {
         return if diff > 0 { 0.0 } else { f32::INFINITY };
     }
-    let scale = FACTOR.powi(steps as i32);
+    let scale = if let Some((a @ 1..=100, b @ 1..=100)) = percentages {
+        let factor = |level: i32| match level {
+            0 => 1.0,
+            1 => f32::from(a) / 100.,
+            _ => f32::from(b) / 100.,
+        };
+        let lo = parent_depth.min(depth).clamp(0, 2);
+        let hi = parent_depth.max(depth).clamp(0, 2);
+        FACTOR.powi(steps as i32 - (hi - lo)) * (factor(hi) / factor(lo))
+    } else {
+        FACTOR.powi(steps as i32)
+    };
     if diff > 0 {
         parent_size * scale
     } else if scale == 0.0 {
@@ -2972,13 +3013,9 @@ fn compute_element_into(
     let fs = match act(cascaded, Prop::FontSize) {
         Act::Inherit => parent.font_size,
         Act::Initial => MEDIUM_FONT_SIZE,
-        Act::Value(Value::FontSize(v)) => font_size_value(
-            v,
-            parent.font_size,
-            &parent_ctx,
-            parent.math_depth,
-            s.math_depth,
-        ),
+        Act::Value(Value::FontSize(v)) => {
+            font_size_value(v, parent, &parent_ctx, fonts, s.math_depth)
+        }
         Act::Value(_) => parent.font_size,
     };
     let family = match act(cascaded, Prop::FontFamily) {
@@ -5185,6 +5222,25 @@ fn presentational_hint_css(
     data: &lode_dom::ElementData,
 ) -> String {
     let mut css = String::new();
+    if data.namespace == lode_dom::Namespace::MathMl {
+        // Presentation hints are below author rules. Emit only parsed values,
+        // never the attribute text, into the shared declarations cache.
+        if let Some(level) = data.attr("scriptlevel").map(str::trim)
+            && let Ok(n) = level.parse::<i32>()
+        {
+            if level.starts_with(['+', '-']) {
+                css.push_str(&format!("math-depth:add({n});"));
+            } else {
+                css.push_str(&format!("math-depth:{n};"));
+            }
+        }
+        match data.attr("displaystyle") {
+            Some("true") => css.push_str("math-style:normal;"),
+            Some("false") => css.push_str("math-style:compact;"),
+            _ => {}
+        }
+        return css;
+    }
     let html = data.namespace == lode_dom::Namespace::Html;
     match data.name.as_str() {
         "svg" if data.namespace == lode_dom::Namespace::Svg => {
@@ -5663,13 +5719,7 @@ fn cascade_declarations(
             };
             let fs = match winners[Prop::FontSize as usize] {
                 Some(DeclKind::Longhand(_, DeclValue::Specified(Value::FontSize(v)))) => {
-                    clamp_font_size(font_size_value(
-                        v,
-                        p.font_size,
-                        &parent_ctx,
-                        p.math_depth,
-                        depth,
-                    ))
+                    clamp_font_size(font_size_value(v, p, &parent_ctx, env.fonts, depth))
                 }
                 Some(DeclKind::Longhand(_, DeclValue::Initial)) => MEDIUM_FONT_SIZE,
                 _ => p.font_size,
@@ -6289,10 +6339,26 @@ impl<'a, 'o> Pass<'a, 'o> {
             .flat_map(|s| s.font_palette_values_with_environment(vp, &env))
             .cloned()
             .collect();
-        let feature_values: Vec<FontFeatureValues> = sheets
-            .iter()
-            .flat_map(|s| s.font_feature_values_with_environment(vp, &env))
-            .cloned()
+        // Each feature name resolves independently. A stable sort by normal
+        // origin and layer rank preserves source order for ties, including
+        // definitions in a layer reopened by a later sheet.
+        let mut definitions = Vec::new();
+        for (si, s) in sheets.iter().enumerate() {
+            for rule in s.font_feature_values_with_environment(vp, &env) {
+                let layer = match rule.layer {
+                    None => UNLAYERED.0,
+                    Some(id) => match sets.layer_keys[si].get(id).copied().flatten() {
+                        Some(key) => key.0,
+                        None => continue,
+                    },
+                };
+                definitions.push(((importance_level(s.origin, false), layer), rule));
+            }
+        }
+        definitions.sort_by_key(|(key, _)| *key);
+        let feature_values: Vec<_> = definitions
+            .into_iter()
+            .map(|(_, rule)| rule.clone())
             .collect();
         let mut feature_family_index: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, rule) in feature_values.iter().enumerate() {

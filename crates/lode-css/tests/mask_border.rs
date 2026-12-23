@@ -213,7 +213,7 @@ fn mask_border_is_not_inherited_but_inherit_works() {
 fn invalid_values_are_rejected_and_keep_the_previous_value() {
     let good = format!("mask-border: {G} 10 fill / 20px / 2 round luminance");
     for bad in [
-        "mask-border-source: image-set('a.png' 1x)",
+        "mask-border-source: image-set('a.png' -1x)",
         "mask-border-source: none none",
         "mask-border-slice: -1",
         "mask-border-slice: fill fill",
@@ -270,7 +270,7 @@ fn mask_border_properties_are_supported() {
     for q in [
         "(mask-border-mode: match-source)",
         "(mask-border-repeat: sideways)",
-        "(mask-border-source: image-set('a.png' 1x))",
+        "(mask-border-source: image-set('a.png' -1x))",
     ] {
         assert_eq!(width(q), LengthPercentageAuto::Px(1.0), "{q}");
     }

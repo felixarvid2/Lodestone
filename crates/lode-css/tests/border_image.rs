@@ -77,7 +77,7 @@ fn source_accepts_urls_and_other_images_are_invalid() {
     assert!(b.source_url.is_none() && b.source.is_some());
     // Other image functions and malformed URLs are invalid: the earlier source stays.
     for bad in [
-        "image-set('a.png' 1x)",
+        "image-set('a.png' -1x)",
         "image('a.png')",
         "cross-fade(url(a.png), url(b.png))",
         "linear-gradient(red)",
@@ -355,7 +355,7 @@ fn shorthand_invalid() {
     for bad in [
         "url() 10",
         "url('a.png' x) 10",
-        "image-set('a.png' 1x) 10",
+        "image-set('a.png' -1x) 10",
         "url(a.png) 10 url(a.png)",
         "10 20 30 40 50",
         "10 / -1",
@@ -468,7 +468,7 @@ fn supports_border_image_source() {
     };
     assert_eq!(color(G), red);
     assert_eq!(color("url(a.png)"), red);
-    assert_ne!(color("image-set('a.png' 1x)"), red);
+    assert_eq!(color("image-set('a.png' 1x)"), red);
 }
 
 #[test]

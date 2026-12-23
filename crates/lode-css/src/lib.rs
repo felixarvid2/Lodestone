@@ -1615,13 +1615,15 @@ pub enum TextOrientation {
 }
 
 /// `text-combine-upright` (CSS Writing Modes 4 §5.1; inherited). Only affects vertical writing modes.
-/// `Digits` is parsed and computed but treated as `None` (not combined).
+/// Digits defaults to two ASCII digits per vertical cell.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TextCombineUpright {
     #[default]
     None,
     All,
     Digits,
+    Digits3,
+    Digits4,
 }
 
 /// `text-autospace` (CSS Text 4 §6.1; inherited).
@@ -1632,6 +1634,10 @@ pub enum TextAutospace {
     Normal,
     /// Add no automatic spacing.
     NoAutospace,
+    Alpha,
+    Numeric,
+    AlphaNumeric,
+    Auto,
 }
 
 /// `text-spacing-trim` (CSS Text 4 §6.2; inherited).
@@ -2163,10 +2169,11 @@ pub enum OverflowWrap {
     Anywhere,
 }
 
-/// `hyphens` (CSS Text 3 §5.4). `auto` is not supported (no hyphenation dictionaries) and is
-/// rejected by the parser.
+/// `hyphens` (CSS Text 3 §5.4). Without a language dictionary `auto` uses explicit
+/// hyphenation opportunities only.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Hyphens {
+    Auto,
     /// U+00AD is a soft wrap opportunity that shows a hyphen when the line breaks there.
     #[default]
     Manual,
@@ -3359,6 +3366,8 @@ pub struct BorderImage {
     /// written, resolved against the sheet's base URL when it had one). Never set together
     /// with [`BorderImage::source`].
     pub source_url: Option<std::sync::Arc<str>>,
+    /// The full source list. Only the chosen URL goes to the image loader.
+    pub source_set: Option<std::sync::Arc<ImageSet>>,
     pub slice: [BorderImageSlice; 4],
     /// The `fill` keyword of `border-image-slice`.
     pub fill: bool,
@@ -3372,6 +3381,7 @@ pub struct BorderImage {
 static INITIAL_BORDER_IMAGE: BorderImage = BorderImage {
     source: None,
     source_url: None,
+    source_set: None,
     slice: [BorderImageSlice::Percent(100.0); 4],
     fill: false,
     width: [const { BorderImageWidth::Number(1.0) }; 4],
@@ -3492,6 +3502,8 @@ pub struct MaskBorder {
     pub source: Option<Gradient>,
     /// `mask-border-source`: the `url()` when the source is an image reference.
     pub source_url: Option<std::sync::Arc<str>>,
+    /// The full source list. Only the chosen URL goes to the image loader.
+    pub source_set: Option<std::sync::Arc<ImageSet>>,
     pub slice: [BorderImageSlice; 4],
     /// The `fill` keyword of `mask-border-slice`.
     pub fill: bool,
@@ -3506,6 +3518,7 @@ pub struct MaskBorder {
 static INITIAL_MASK_BORDER: MaskBorder = MaskBorder {
     source: None,
     source_url: None,
+    source_set: None,
     slice: [BorderImageSlice::Number(0.0); 4],
     fill: false,
     width: [const { BorderImageWidth::Auto }; 4],
@@ -3526,6 +3539,8 @@ impl Default for MaskBorder {
 /// backgrounds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaskLayerStyle {
+    /// All alternatives for serialization and density-correct natural size.
+    pub source_set: Option<std::sync::Arc<ImageSet>>,
     pub image: Option<Gradient>,
     /// The `url()` of a layer whose image is an image reference (the URL as written, resolved
     /// against the sheet's base URL when it had one); `None` for a gradient or `none`.
@@ -6588,6 +6603,19 @@ impl Stylesheet {
     pub fn imports(&self) -> &[ImportRule] {
         &self.imports
     }
+    /// Place leading named layer statements before the imported sheets in
+    /// cascade order. They have no rules, loads or new anonymous layer identities.
+    pub fn import_layer_order(&self) -> Option<Self> {
+        let (layers, events, media) = self.imports.first()?.prefix?;
+        let mut marker = Self::default();
+        let data = std::sync::Arc::get_mut(&mut marker.content)?;
+        data.origin = self.origin;
+        data.layers = self.layers[..layers].to_vec();
+        data.layer_events = self.layer_events[..events].to_vec();
+        data.media = self.media[..media].to_vec();
+        Some(marker)
+    }
+
     /// Whether each `@media` block applies at `viewport` (a block applies when its own query
     /// list and those of all enclosing blocks match). Parents precede their children, so one
     /// pass suffices. An `@container` block counts as applying when its enclosing blocks do:
@@ -6853,7 +6881,7 @@ impl MediaCondition {
     }
 }
 
-pub use parser::{ImportLayer, ImportRule, MAX_IMPORTS_PER_SHEET};
+pub use parser::{ImportLayer, ImportRule, MAX_IMPORTS_PER_SHEET, import_fields};
 
 /// Parses CSS source. Never fails: invalid rules/declarations are dropped
 /// per CSS error recovery and recorded as diagnostics.
@@ -7262,6 +7290,10 @@ pub fn snap_line_width(width: f32, scale: f32) -> f32 {
 /// Where the cascade gets the metrics behind `ch` and `ex` (this crate has no font code; the
 /// embedder implements this on its text system).
 pub trait FontMetricsSource {
+    /// Absolute percentages, relative to the unscripted size, at depths 1 and 2.
+    fn math_script_percentages(&self, _parent: &ComputedStyle) -> Option<(u8, u8)> {
+        None
+    }
     /// Whether the selected face advertises a substitution in its OpenType feature list.
     fn has_substitution(&self, _style: &ComputedStyle, _tag: [u8; 4]) -> bool {
         false

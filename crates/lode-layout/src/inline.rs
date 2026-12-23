@@ -810,10 +810,10 @@ fn layout_atomic<'b, T: TextSystem>(
     placed
 }
 
-/// Applies `ruby-align` to the annotation child of a laid-out ruby segment in horizontal
-/// writing: starts at the start, centres, or spreads the annotation over the base width by
-/// widening glyph advances (CSS Ruby 1 §3.2). Writing modes that lay the annotation out in a
-/// column, multiple annotation lines and multiple fragments fall back to centring/start.
+/// Distribute extra width over shaped clusters across the entire annotation
+/// line, even when markup or font fallback splits it into several runs.
+/// Keep advances within a cluster together. Boxes containing atomic children
+/// and vertical columns keep their natural layout.
 #[inline(never)]
 fn adjust_ruby_align(layout: &mut LayoutBox, annotation: usize, align: RubyAlign) {
     if align == RubyAlign::Start {
@@ -823,48 +823,44 @@ fn adjust_ruby_align(layout: &mut LayoutBox, annotation: usize, align: RubyAlign
     let Some(ann) = layout.children.get_mut(annotation) else {
         return;
     };
-    if ann.lines.len() != 1 {
-        return;
-    }
-    let line = &mut ann.lines[0];
-    if line.vertical || line.fragments.len() != 1 {
-        return;
-    }
-    let f = &mut line.fragments[0];
-    let span = f.width;
-    let extra = width - span;
-    if extra.is_nan() || extra <= 1e-3 {
-        return;
-    }
-    let n = f.glyphs.len();
-    if n == 0 {
-        return;
-    }
-    match align {
-        RubyAlign::Center | RubyAlign::Start => {
-            f.origin.x = finite(f.origin.x + extra / 2.0);
+    for line in ann.lines.iter_mut() {
+        if line.vertical || !line.atomics.is_empty() || line.fragments.is_empty() {
+            continue;
         }
-        RubyAlign::SpaceBetween => {
-            if n < 2 {
-                return;
+        let mut left = f32::INFINITY;
+        let mut right = f32::NEG_INFINITY;
+        let mut count = 0usize;
+        for f in &line.fragments {
+            left = left.min(f.origin.x);
+            right = right.max(f.origin.x + f.width);
+            count += f.glyphs.chunk_by(|a, b| a.cluster == b.cluster).count();
+        }
+        let extra = width - (right - left);
+        if count == 0 || !extra.is_finite() || extra <= 1e-3 {
+            continue;
+        }
+        let (first, gap) = match align {
+            RubyAlign::SpaceBetween if count > 1 => (0., extra / (count - 1) as f32),
+            RubyAlign::SpaceAround => (extra / (2. * count as f32), extra / count as f32),
+            _ => (extra / 2., 0.),
+        };
+        let mut seen = 0;
+        for f in &mut line.fragments {
+            f.origin.x = finite(f.origin.x - left + first + gap * seen as f32);
+            if gap == 0. {
+                continue;
             }
-            let gap = extra / (n - 1) as f32;
             let mut glyphs = f.glyphs.to_vec();
-            for g in glyphs.iter_mut().take(n - 1) {
-                g.x_advance = finite(g.x_advance + gap);
+            for cluster in glyphs.chunk_by_mut(|a, b| a.cluster == b.cluster) {
+                seen += 1;
+                if seen < count
+                    && let Some(last) = cluster.last_mut()
+                {
+                    last.x_advance = finite(last.x_advance + gap);
+                    f.width = finite(f.width + gap);
+                }
             }
             f.glyphs = glyphs.into();
-            f.width = finite(f.width + gap * (n - 1) as f32);
-        }
-        RubyAlign::SpaceAround => {
-            let gap = extra / (n + 1) as f32;
-            f.origin.x = finite(f.origin.x + gap);
-            let mut glyphs = f.glyphs.to_vec();
-            for g in glyphs.iter_mut() {
-                g.x_advance = finite(g.x_advance + gap);
-            }
-            f.glyphs = glyphs.into();
-            f.width = finite(f.width + gap * n as f32);
         }
     }
 }
@@ -1088,16 +1084,33 @@ fn is_autospace_ideograph(c: char) -> bool {
             | '\u{30000}'..='\u{3FFFD}')
 }
 
-/// Whether `c` is a non-ideographic letter or digit for `text-autospace`.
-fn is_autospace_alpha_numeric(c: char) -> bool {
-    c.is_alphanumeric() && !is_autospace_ideograph(c)
+/// Whether this vertical text run forms one horizontal cell.
+fn combine_cell(mode: TextCombineUpright, text: &str) -> bool {
+    let max = match mode {
+        TextCombineUpright::All => return true,
+        TextCombineUpright::None => return false,
+        TextCombineUpright::Digits => 2,
+        TextCombineUpright::Digits3 => 3,
+        TextCombineUpright::Digits4 => 4,
+    };
+    (2..=max).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_autospace_alpha_numeric(c: char, mode: TextAutospace) -> bool {
+    !is_autospace_ideograph(c)
+        && match mode {
+            TextAutospace::Alpha => c.is_alphabetic(),
+            TextAutospace::Numeric => c.is_numeric(),
+            TextAutospace::NoAutospace => false,
+            _ => c.is_alphanumeric(),
+        }
 }
 
 /// Adds the 1/8 em `text-autospace: normal` spacing between adjacent ideographs and
 /// non-ideographic letters or digits in `text`, widening the glyph before each such boundary.
 /// Returns the total width added, px.
 #[inline(never)]
-fn add_autospace(text: &str, glyphs: &mut [ShapedGlyph], size: f32) -> f32 {
+fn add_autospace(text: &str, glyphs: &mut [ShapedGlyph], size: f32, mode: TextAutospace) -> f32 {
     let extra = 0.125 * non_negative(size);
     if !(extra.is_finite() && extra > 0.0) {
         return 0.0;
@@ -1106,8 +1119,8 @@ fn add_autospace(text: &str, glyphs: &mut [ShapedGlyph], size: f32) -> f32 {
     let mut prev: Option<char> = None;
     for (boundary, c) in text.char_indices() {
         if let Some(p) = prev {
-            let boundary_gap = (is_autospace_ideograph(p) && is_autospace_alpha_numeric(c))
-                || (is_autospace_alpha_numeric(p) && is_autospace_ideograph(c));
+            let boundary_gap = (is_autospace_ideograph(p) && is_autospace_alpha_numeric(c, mode))
+                || (is_autospace_alpha_numeric(p, mode) && is_autospace_ideograph(c));
             if boundary_gap
                 && let Some(g) = glyphs
                     .iter_mut()
@@ -2209,7 +2222,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                             let mut combine = None;
                             if let Some(style) = self.item_style(run.item) {
                                 if self.vertical.is_some()
-                                    && style.text_combine_upright == TextCombineUpright::All
+                                    && combine_cell(style.text_combine_upright, body)
                                     && body.len() <= MAX_COMBINED_UPRIGHT_BYTES
                                 {
                                     // Tate-chu-yoko: one em along the vertical line; the run is
@@ -2223,9 +2236,15 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                     combine = Some(scale);
                                     width = em;
                                 } else {
-                                    if style.text_autospace == TextAutospace::Normal {
+                                    if style.text_autospace != TextAutospace::NoAutospace {
                                         width = non_negative(
-                                            width + add_autospace(body, &mut glyphs, f.size),
+                                            width
+                                                + add_autospace(
+                                                    body,
+                                                    &mut glyphs,
+                                                    f.size,
+                                                    style.text_autospace,
+                                                ),
                                         );
                                     }
                                     if style.text_spacing_trim != TextSpacingTrim::SpaceAll {
@@ -4727,6 +4746,35 @@ fn insert_hyphen(line: &mut Vec<Piece>, h: Piece) {
     line.insert(at, h);
 }
 
+/// CSS Text 3, Japanese non-starters. Never manufacture a boundary
+/// inside a cluster. The caller supplies grapheme boundaries for additions.
+fn kana_nonstarter(c: char) -> bool {
+    "ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶーｧｨｩｪｫｯｬｭｮｰ".contains(c)
+        || ('ㇰ'..='ㇿ').contains(&c)
+}
+
+fn tailored_cut(p: &Paragraph, o: usize) -> Option<bool> {
+    let mode = p.run_at(o)?.line_break;
+    if !matches!(
+        mode,
+        LineBreak::Loose | LineBreak::Normal | LineBreak::Strict
+    ) {
+        return None;
+    }
+    let after = p.text[o..].chars().next()?;
+    let before = p.text[..o].chars().next_back()?;
+    if !is_autospace_ideograph(before) {
+        return None;
+    }
+    if kana_nonstarter(after) {
+        return Some(mode != LineBreak::Strict);
+    }
+    if "々〻ゝゞヽヾ・：；！？".contains(after) && mode == LineBreak::Loose {
+        return Some(true);
+    }
+    None
+}
+
 /// The cuts of a paragraph: allowed break offsets in increasing order (`true`
 /// marks a mandatory break), ending with the paragraph end.
 pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, bool)> {
@@ -4743,7 +4791,10 @@ pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, 
         }
         if !bo.mandatory {
             let around = (runs.at(o - 1), runs.at(o));
-            if !wrap_between(around) || kept_between(p, o, around) {
+            if !wrap_between(around)
+                || kept_between(p, o, around)
+                || tailored_cut(p, o) == Some(false)
+            {
                 continue;
             }
         }
@@ -4773,18 +4824,21 @@ pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, 
             }
         }
     }
-    // `line-break: anywhere`: a soft wrap opportunity between any two grapheme clusters, also
-    // around punctuation and spaces (CSS Text 3 §5.3).
-    if p.runs
-        .iter()
-        .any(|r| r.wrap && r.line_break == LineBreak::Anywhere)
-    {
+    if p.runs.iter().any(|r| {
+        r.wrap
+            && matches!(
+                r.line_break,
+                LineBreak::Anywhere | LineBreak::Normal | LineBreak::Loose
+            )
+    }) {
         for o in text.grapheme_boundaries(&p.text) {
             if o > 0
                 && o < len
                 && p.text.is_char_boundary(o)
-                && line_break_anywhere_at(p, o)
                 && wrap_allowed(p, o)
+                && (line_break_anywhere_at(p, o)
+                    || (tailored_cut(p, o) == Some(true)
+                        && !kept_between(p, o, (p.run_at(o - 1), p.run_at(o)))))
             {
                 cuts.push((o, false));
             }

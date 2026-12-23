@@ -55,6 +55,11 @@ impl ImageSet {
         self.chosen.and_then(|i| self.options.get(i))
     }
 
+    /// The chosen density used to scale natural image dimensions.
+    pub fn density(&self) -> f32 {
+        self.chosen().map_or(1., |o| o.resolution)
+    }
+
     /// The bytes kept for this value: URL and `type()` strings, for the content budget.
     pub fn bytes(&self) -> usize {
         self.options
@@ -96,24 +101,24 @@ pub(crate) fn select(options: &[ImageSetOption], dpr: f32) -> Option<usize> {
     } else {
         1.0
     };
-    let mut list: Vec<(usize, f64)> = Vec::new();
+    // Keep the nearest density on each side. Strict comparisons preserve
+    // source order on ties and avoid allocating and sorting on every restyle.
+    let mut above: Option<(usize, f64)> = None;
+    let mut below: Option<(usize, f64)> = None;
     for (i, o) in options.iter().enumerate() {
         if o.mime.as_deref().is_some_and(|m| !is_supported_type(m)) {
             continue;
         }
         let r = f64::from(o.resolution);
-        if list.iter().any(|(_, e)| *e == r) {
-            continue;
+        if r >= dpr - 1e-6 {
+            if above.is_none_or(|(_, old)| r < old) {
+                above = Some((i, r));
+            }
+        } else if below.is_none_or(|(_, old)| r > old) {
+            below = Some((i, r));
         }
-        list.push((i, r));
     }
-    list.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let want = dpr - 1e-6;
-    let k = list
-        .iter()
-        .position(|(_, r)| *r >= want)
-        .unwrap_or(list.len().checked_sub(1)?);
-    Some(list[k].0)
+    above.or(below).map(|(i, _)| i)
 }
 
 /// The URL or bare-string candidate at `toks[i]` and the index after it.

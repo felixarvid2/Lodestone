@@ -3225,7 +3225,7 @@ fn paint_head<'a>(
         && let Some(mark) = b.replaced.as_ref().and_then(|r| r.control)
         && (b.style.appearance.draws_native() || !controls::removed_by_appearance(mark))
     {
-        for (item, area) in controls::items(mark, dims.content, b.style.accent_color) {
+        for (item, area) in controls::items(mark, dims.content, &b.style) {
             out.push(item, Extent::of_rect(area));
         }
         if let Some((points, color)) = controls::shape(mark, (rect, dims.content), &b.style) {
@@ -4174,13 +4174,19 @@ fn mask_layers(
             // A `url()` layer exists even before its image has arrived (or when it failed): it
             // then paints as a transparent black layer, it does not leave the box unmasked.
             let image = if gradient.is_none() && visible_box {
+                // An unsupported set is a failed mask, not a missing mask.
+                if l.source_set.is_some() && l.url.is_none() && bound(clip) {
+                    any = true;
+                }
                 l.url.as_ref().and_then(|url| {
                     if !bound(clip) {
                         return None;
                     }
                     any = true;
                     let img = images.get(url)?;
-                    let intrinsic = img.natural_size().scaled(zoom);
+                    let intrinsic = img
+                        .natural_size()
+                        .scaled(zoom / l.source_set.as_ref().map_or(1., |s| s.density()));
                     let p = background::place_image(
                         l.size.clone(),
                         l.position,
@@ -4212,6 +4218,7 @@ fn mask_layers(
     let mb = &b.style.mask_border;
     if mb.source.is_some() || mb.source_url.is_some() {
         let bi = lode_css::BorderImage {
+            source_set: None,
             source: None,
             source_url: None,
             slice: mb.slice,
@@ -4244,7 +4251,8 @@ fn mask_layers(
                     &bi,
                     rect,
                     d.border,
-                    img.natural_size().scaled(zoom),
+                    img.natural_size()
+                        .scaled(zoom / mb.source_set.as_ref().map_or(1., |s| s.density())),
                 ) && bound(Some(geo.area))
                 {
                     any = true;
@@ -4312,7 +4320,9 @@ fn border_image_item(
             style,
             rect,
             b.dimensions.border,
-            image.natural_size().scaled(z),
+            image
+                .natural_size()
+                .scaled(z / style.source_set.as_ref().map_or(1., |s| s.density())),
         )?;
         return Some(DisplayItem::BorderImageUrl {
             rect: g.area,

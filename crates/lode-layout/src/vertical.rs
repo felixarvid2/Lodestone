@@ -433,9 +433,8 @@ fn transposed_style(
     let mut s = src.clone();
     s.writing_mode = WritingMode::HorizontalTb;
     (s.overflow_x, s.overflow_y) = (src.overflow_y, src.overflow_x);
-    // `text-box-trim` is not supported in vertical writing modes (the transposed axes would
-    // trim the inline axis, not the block axis).
-    s.text_box_trim = lode_css::TextBoxTrim::None;
+    // Keep logical trim-start/end. The horizontal pass trims its block
+    // dimension before the inverse mapping turns that dimension into width.
     // `text-emphasis-position`'s `left` / `right` pick the physical side in vertical text; in
     // the transposed frame the physical left is the `under` (bottom) side and the right the
     // `over` (top) side. `over` / `under` are for horizontal text only.

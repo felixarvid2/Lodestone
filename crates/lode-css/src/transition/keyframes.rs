@@ -218,6 +218,14 @@ impl Playing {
             let start = composition::endpoint(e, track, i - 1, underlying, a);
             let end = composition::endpoint(e, track, i, underlying, b);
             let (a, b) = (start.as_ref().unwrap_or(a), end.as_ref().unwrap_or(b));
+            let previous = composition::previous(e, track, iteration);
+            let accumulated = previous.as_ref().and_then(|v| {
+                Some((
+                    composition::iteration_value(v, a)?,
+                    composition::iteration_value(v, b)?,
+                ))
+            });
+            let (a, b) = accumulated.as_ref().map_or((a, b), |(x, y)| (x, y));
             let value = if let Some(shown) = shown_between(a, b) {
                 if p <= 0. {
                     a.clone()
@@ -445,6 +453,7 @@ impl Transitions {
                         fill: e.fill.into(),
                         easing: e.timing.to_css(),
                         default_op: 0,
+                        iteration_accumulate: false,
                         composition: Vec::new(),
                         frames: Vec::new(),
                         transition: false,

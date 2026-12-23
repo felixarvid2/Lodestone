@@ -3864,9 +3864,18 @@ impl FrameDoc {
         })
     }
 
-    pub(crate) fn range_at(&self, node: NodeId, x: f32) -> Option<f64> {
+    pub(crate) fn range_style(&self, node: NodeId) -> Option<&lode_css::ComputedStyle> {
+        self.styles.get(node)
+    }
+
+    pub(crate) fn range_at(&self, node: NodeId, (x, y): (f32, f32)) -> Option<f64> {
         self.with_paint_tree(|tree| {
-            crate::forms::range_at(&self.document, tree, node, x + self.scroll_x)
+            crate::forms::range_at(
+                &self.document,
+                tree,
+                node,
+                (x + self.scroll_x, y + self.scroll_y),
+            )
         })
     }
 

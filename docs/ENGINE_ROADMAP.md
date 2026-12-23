@@ -63,16 +63,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   processing instructions (`<?target data?>`, with the `xml`/`xml-stylesheet` targets turned into
   bogus comments) and `<![CDATA[` sections when the adjusted current node is not an HTML element
   (a bogus comment otherwise).
-- XHTML (`lode_html::parse_xhtml`, XML syntax via `roxmltree`): **Implemented**, partial. Documents served as
+- XHTML (`lode_html::parse_xhtml`, XML syntax via `roxmltree`): **Implemented**. Documents served as
   `application/xhtml+xml`, `.xht`/`.xhtml` files, and `application/xml` / `text/xml` with an XHTML root
   (other roots stay downloads) are parsed as XML into the same DOM shape as HTML: XHTML-namespace elements
   are HTML elements, SVG/MathML get their namespaces, other namespaces give unknown elements, CDATA
   sections are text, numeric and predefined references work, and the HTML named references (`&nbsp;`)
-  work under an XHTML DOCTYPE or none (no DTD is ever fetched). Encoding: BOM, XML declaration
+  work under an XHTML DOCTYPE or none (no DTD is ever fetched). Encoding: BOM or UTF-16 signature, transport label, leading XML declaration
   `encoding=`, else UTF-8. A well-formedness error shows an "XML Parsing Error" page (message, line,
   column), never a partial page. Caps: 1 000 000 nodes, 512 nesting levels, entity depth 10 and 255
-  references (`roxmltree`). **Not supported:** `<?xml-stylesheet?>` and other processing instructions
-  (ignored), external DTDs and entities, the tree corrections of the HTML builder (no implied
+  references (`roxmltree`). CSS stylesheet instructions before the root can apply. **Not supported:**
+  external DTDs and entities, the tree corrections of the HTML builder (no implied
   `head`/`body`/`tbody`, as in browsers), XML rendering of non-XHTML documents (they are downloads),
   and column numbers after a rewritten named reference on the same line can be off. Used by iframes too.
 - Tree builder: WHATWG tree construction. **Implemented**. Caps: 512 open elements (deeper elements are appended but not pushed), 512 attributes per tag, 1000 recorded errors,
@@ -97,12 +97,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   integration points (an `annotation-xml` with an `encoding` attribute) are implemented.
   `Namespace` in `lode-dom` keeps HTML names lower-cased and foreign names as adjusted; the
   document element, `head`, `body` and `title` only consider HTML elements. The serializer dumps
-  foreign elements as `<svg name>` / `<math name>`. **Not implemented:** SVG scripting (the end
-  tag just pops), SVG/MathML layout and rendering (they are laid out as ordinary boxes).
-- Scripting: not planned for M1
-- Encoding sniffing: **partial.** `lode_html::decode` handles a BOM (UTF-8, UTF-16LE/BE), the
+  foreign elements as `<svg name>` / `<math name>`. Event attributes retain their source locations.
+  SVG rendering and math layout are separate from parser support.
+- Template fragments in the live document share one inert owner charged to the live parsed-document
+  quota. The parser keeps nodes in their arena and wrappers follow the fragment on insertion.
+  Nodes detached from that fragment use the arena document.
+- Encoding sniffing: **Implemented**. `lode_html::decode` handles a BOM (UTF-8, UTF-16LE/BE), the
   `<meta charset>` / `<meta http-equiv content>` prescan of the first 1024 bytes (WHATWG HTML
-  13.2.3.2; a UTF-16 label means UTF-8) and decodes UTF-8, UTF-16 and the WHATWG single-byte encodings
+  13.2.3.2, including UTF-16 XML signatures and XML declaration fallback) and decodes UTF-8, UTF-16 and the WHATWG single-byte encodings
   (IBM866, ISO-8859-2..8/8-I/10/13..16, KOI8-R/U, macintosh, windows-874 and 1250..1258,
   x-mac-cyrillic, with all their Encoding-standard labels; index tables generated into
   `crates/lode-html/src/single_byte_tables.rs` by `crates/lode-html/tools/gen_single_byte.py` from
@@ -152,8 +154,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   styles and inspect computed timing. CSSAnimation and CSSTransition expose author effects.
   Effects and individual keyframes can add numbers, linear lengths, colors and transforms
   to the underlying value. Compatible transform lists can accumulate. Other values use
-  replacement. Iteration accumulation, script targeting of pseudo-elements and scroll
-  timelines remain open. See [limits](SECURITY_MODEL.md#css-animations).
+  replacement. KeyframeEffect.iterationComposite can accumulate an explicit last endpoint
+  over completed iterations (saturating the index at u32::MAX, at most 32 doubling steps).
+  Custom properties and implicit endpoints use one iteration. Script targeting of pseudo-elements
+  and script-created scroll timelines remain open. See [limits](SECURITY_MODEL.md#css-animations).
 - The [GPU compositor](design/GPU_COMPOSITOR.md) can sample eligible opacity, filter and transform
   effects independently of the view. Layout, hit testing, events and script readback use
   the document timeline. Mixed and unsupported effects stay on the normal paint path.
@@ -346,7 +350,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Lengths are clamped to ±1e7 px; font-size is limited to 0..=10 000 px.
   - `display: grid | inline-grid` lay out as grid containers (Layout, "Grid"); `display: grid-lanes |
     inline-grid-lanes` (CSS Grid 3) parse and compute; a `grid-lanes` container in column lanes (`grid-lanes-direction: column`, or
-    `normal` unless only `grid-template-rows` has tracks) lays out its items in lanes (the grid columns): each auto item goes to the lane run with the lowest running position (every run within `fit-tolerance` of it ties — `normal` is 1em of the container's font, a percentage of the grid-axis content width, `infinite` ties every run — and the first tied run at or after the cursor wins; spans, `track-reverse`) and stacks at its own height (`row-gap`, `fill-reverse`, `align-content`); `justify-items` / `justify-self` align an item in its lane, and `align-items` / `align-self` in the stacking axis for the items that have free space there (the track opening below an item, which a spanning item or the end of the lane leaves; `flow-start` / `flow-end` follow the placement and fill directions, `stretch` grows over it); `grid-auto-flow: dense` backtracks into a skipped space (the first opening within the tie threshold of the lowest and before the item's normal position, over tracks of the same total size); an out-of-flow child's static position is the content box start of the stacking axis (not moved by `align-content`; with `track-reverse` it is the end of the lanes axis instead); a row lanes container lays out the rows of its explicit grid as the lanes, sized from the items measured at their shrink-to-fit inline size (every run within `fit-tolerance` ties — a percentage of the block-axis content size — and the first tied run at or after the cursor wins; `grid-auto-flow: dense` packs into a skipped space of a lane row; `track-reverse`, `align-content`; `fill-reverse` mirrors the items from the inline end; `align-items` / `align-self` align an item in the lanes — the block axis — with `stretch` growing an auto height over its rows, `first baseline` shifting a member down to the largest baseline of its start lane and `last baseline` placing it against the lane's block end, the container's own first and last baselines being those of the items intersecting its first and last non-empty lane (a row subgrid's items included), and `justify-items` / `justify-self` move it through the track opening after it in the stacking axis — the smallest one, the end of the lane reaching the inline content end — with `flow-start` / `flow-end` following the placement and fill directions; stacking-axis `stretch`, `justify-content`, stacking-axis `last baseline` and an item's percentage height in row lanes are not supported yet); a row subgrid's own row is the lanes' stacking row it takes, sized only by its items in that row (its whole content overflows, like a grid parent's rows; a numeric `repeat(<integer>, <line-names>)` in a subgrid template is still invalid); `display: flow-root` is a block that establishes a block formatting context; `display: contents` generates no box (the children and the `::before` / `::after` text take part in the parent's layout; computes to `none` behaviour on `br`, `img`, form controls, `iframe`, media, `canvas`, `meter`, `progress`, `hr`, `wbr`; on the root it is `block`); on SVG it follows CSS Display 3 Appendix B.2 (hoisted for renderable containers, text content children and `use`, `none` for the outer `svg`, `text` and other elements; SVG text content children always lay out inline, `<use>` renders its referenced element as shadow content, and never-rendered containers such as `defs` generate no box); `display: run-in` runs a box into the block that follows it (CSS Display 3 §5; the CSS 2 rule of the tests: collapsible white space and out-of-flow boxes are skipped, a run-in followed by a run-in or inline content lays out as a block, and only inline-only contents run in); multi-keyword `display` (`block flow`, `inline flex`, `flow-root list-item`, ...) maps to the legacy values, while `inline list-item` and the multi-keyword ruby forms (`block ruby`, `inline ruby`) are invalid (not supported; the single-keyword ruby display types are supported, see the ruby entry); `inline-block`, `inline-flex`, `inline-grid` and `inline-table` are atomic
+    `normal` unless only `grid-template-rows` has tracks) lays out its items in lanes (the grid columns): each auto item goes to the lane run with the lowest running position (every run within `fit-tolerance` of it ties — `normal` is 1em of the container's font, a percentage of the grid-axis content width, `infinite` ties every run — and the first tied run at or after the cursor wins; spans, `track-reverse`) and stacks at its own height (`row-gap`, `fill-reverse`, `align-content`); `justify-items` / `justify-self` align an item in its lane, and `align-items` / `align-self` in the stacking axis for the items that have free space there (the track opening below an item, which a spanning item or the end of the lane leaves; `flow-start` / `flow-end` follow the placement and fill directions, `stretch` grows over it); `grid-auto-flow: dense` backtracks into a skipped space (the first opening within the tie threshold of the lowest and before the item's normal position, over tracks of the same total size); an out-of-flow child's static position is the content box start of the stacking axis (not moved by `align-content`; with `track-reverse` it is the end of the lanes axis instead); a row lanes container lays out the rows of its explicit grid as the lanes, sized from the items measured at their shrink-to-fit inline size (every run within `fit-tolerance` ties — a percentage of the block-axis content size — and the first tied run at or after the cursor wins; `grid-auto-flow: dense` packs into a skipped space of a lane row; `track-reverse`, `align-content`; `fill-reverse` mirrors the items from the inline end; `align-items` / `align-self` align an item in the lanes — the block axis — with `stretch` growing an auto height over its rows, `first baseline` shifting a member down to the largest baseline of its start lane and `last baseline` placing it against the lane's block end, the container's own first and last baselines being those of the items intersecting its first and last non-empty lane (a row subgrid's items included), and `justify-items` / `justify-self` move it through the track opening after it in the stacking axis — the smallest one, the end of the lane reaching the inline content end — with `flow-start` / `flow-end` following the placement and fill directions; stacking-axis `stretch`, `justify-content`, stacking-axis `last baseline` and an item's percentage height in row lanes are not supported yet); a row subgrid's own row is the lanes' stacking row it takes, sized only by its items in that row (its whole content overflows, like a grid parent's rows; a numeric `repeat(<integer>, <line-names>)` in a subgrid template is still invalid); `display: flow-root` is a block that establishes a block formatting context; `display: contents` generates no box (the children and the `::before` / `::after` text take part in the parent's layout; computes to `none` behaviour on `br`, `img`, form controls, `iframe`, media, `canvas`, `meter`, `progress`, `hr`, `wbr`; on the root it is `block`); on SVG it follows CSS Display 3 Appendix B.2 (hoisted for renderable containers, text content children and `use`, `none` for the outer `svg`, `text` and other elements; SVG text content children always lay out inline, `<use>` renders its referenced element as shadow content, and never-rendered containers such as `defs` generate no box); `display: run-in` runs a box into the block that follows it (CSS Display 3 §5; the CSS 2 rule of the tests: collapsible white space and out-of-flow boxes are skipped, a run-in followed by a run-in or inline content lays out as a block, and only inline-only contents run in); multi-keyword `display` (`block flow`, `inline flex`, `flow-root list-item`, ...) maps to the legacy values, while `inline list-item` and `block ruby` are invalid (not supported; the single-keyword ruby display types are supported, see the ruby entry); `inline-block`, `inline-flex`, `inline-grid` and `inline-table` are atomic
     inlines (see Layout). `table`, `inline-table` and the
     `table-*` values (row groups, header / footer groups, row, column (group), cell, caption) are
     their own computed values (Layout, Tables); `border-spacing` (one or two non-negative lengths,
@@ -385,12 +389,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     font's tab glyph, not its stop; with `text-align: center/right/justify` stops are still
     measured from the unaligned line start; a tab at the end of a `pre-wrap` line hangs.
   - `line-break` (`auto`, `loose`, `normal`, `strict`, `anywhere`), inherited (CSS Text 3 §5.3);
-    other values are invalid. Partial: `anywhere` adds a soft wrap opportunity between every two
+    other values are invalid. `anywhere` adds a soft wrap opportunity between every two
     grapheme clusters (UAX #29), also around punctuation and spaces, unlike `break-all`, and
     counts in min-content (the widest cluster, not the widest word); never under `nowrap`/`pre`.
-    `loose`, `normal` and `strict` are accepted but behave like `auto` (the UAX #14 default): the
-    CJK tailorings (small kana, prolonged sound mark, hyphens, iteration marks) are not
-    implemented. Soft wrap opportunities before and after an atomic inline are kept except next to
+    `strict` keeps small kana and prolonged sound marks with preceding ideographs or kana.
+    `normal` allows those breaks and `loose` adds iteration marks and selected punctuation.
+    Other language conventions follow the default breaker. Soft wrap opportunities before and after an atomic inline are kept except next to
     no-break glue other than U+00A0 (U+0F12, U+202F, ...), a word joiner or a zero-width joiner.
     `auto`, `loose`, `normal` and `strict` are parsed and inherited but all break like `auto`
     (plain UAX #14, no per-strictness tailoring of small kana, iteration marks or punctuation).
@@ -407,9 +411,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     widths (kerning ignored when deciding), edge widths of inline boxes inside the word are not
     counted when choosing breaks, and nothing breaks when `white-space`
     is `nowrap` or `pre`.
-  - `hyphens: manual | none` (inherited; initial `manual`; `auto` is invalid, there are no
+  - `hyphens: manual | none | auto` (inherited, initial `manual`, there are no
     hyphenation dictionaries) and soft hyphens (CSS Text 3 §5.4). U+00AD never stays in the
-    text. Under `manual` it is a soft wrap opportunity (not for `nowrap`/`pre`, not next to white
+    text. Under `manual` or `auto` it is a soft wrap opportunity (not for `nowrap`/`pre`, not next to white
     space or a hyphen character, not at the start or end of a paragraph): a line broken there ends
     in U+2010 (U+002D when the font has no glyph for it), shaped in the font of the preceding text
     and counted in the fit (so a word part only fits if its hyphen does); otherwise it is
@@ -618,8 +622,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   attribute counts as above the unlayered rules; `revert` goes to the user agent sheet), `unset`
   when there is none; for a custom property they act as `unset`. In keyframes they are not
   supported. `all` takes a CSS-wide keyword and sets every longhand except `direction` and
-  `unicode-bidi`. Not supported: `@import ... layer()` (the import is dropped; `@import ...
-  supports()` is evaluated at parse time). Capped at 1024 layers and at 131072 history entries
+  `unicode-bidi`. Leading named layer statements order subsequent imports. Imports accept
+  `layer`, `layer(name)` and `supports()`. Capped at 1024 layers and at 131072 history entries
   looked at per element's rollbacks (see `SECURITY_MODEL.md`).
 - `@scope` (CSS Cascade 6 §2.5): **Implemented** (partial: no `&`). `@scope [(<scope-start>)] [to
   (<scope-end>)] { rules }` with selector lists in both preludes (no pseudo-elements), the
@@ -817,31 +821,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   The latter resolves against the selected face before inheritance. An absent ideograph
   falls back to one em in both axes. The existing caps of 1000 on ratios and 10 000 px on
   used font sizes apply. The computed font size still determines em lengths.
-- `math-depth` and `font-size: math` (MathML Core §4.5): **Partial**. `math-depth: auto-add |
-  add(<integer>) | <integer>` (inherited, initial `0`; integers clamped to the `i32` range,
-  `add()` saturating) computes to an integer: `add(n)` adds to the inherited depth, `<integer>`
-  is absolute and `auto-add` adds one when the inherited `math-style` is `compact`. `font-size:
-  math` computes the parent's font size times 0.71 per level of depth difference (inverted
-  when the depth decreases, clamped like any font size). Parsed, cascaded, serialized and
-  answered by `@supports` / `getComputedStyle`. Not supported: transitions of `math-depth`
-  (it changes discretely), the OpenType MATH table's `scriptPercentScaleDown` and
-  `scriptScriptPercentScaleDown` (the fallback constants 0.71 and 0.5041 apply) and the
-  exponent capped at 512 steps. Tests in `lode-css/tests/css.rs`.
-- `math-style` and the MathML script-depth UA rules (MathML Core §4.3, §4.5, Appendix A):
-  **Partial**. `math-style: normal | compact` (inherited, initial `normal`) parses,
-  cascades, serializes and answers `@supports` / `getComputedStyle`; `math-depth: auto-add`
-  adds one when the inherited `math-style` is `compact`. The UA sheet sets `math-style:
-  compact`, `math-depth: 0` and `font-size: inherit` on `math`, `font-size: math` on its
-  descendants, `math-depth: add(1)` and `math-style: compact` on the non-first children of
-  `msub`, `msup`, `msubsup`, `mmultiscripts`, `munder`, `mover` and `munderover`,
-  `math-depth: auto-add` and `math-style: compact` on `mfrac` children and `math-depth:
-  add(2)` and `math-style: compact` on the `mroot` index. The rules are scoped to `math`
-  descendants because selectors have no namespaces (HTML descendants inside MathML
-  integration points are matched too). Not supported: MathML layout (`display: block math` /
-  `inline math`, raising superscripts), `math-shift`, `text-transform: math-auto`,
-  `font-family: math` and the OpenType MATH table. Tests in `lode-css/tests/css.rs` and
+- `math-depth`, `font-size: math` and `math-style` (MathML Core §4.3, §4.5,
+  Appendix A) are implemented. The MathML namespace isolates script, fraction
+  and root-index rules from embedded HTML. Display math defaults to normal,
+  inline math to compact. Author declarations override the `scriptlevel` and
+  `displaystyle` presentation hints. The two OpenType MATH script percentages
+  give sizes relative to depth zero. Both must be in 1…100. Missing or invalid
+  metrics and steps beyond these levels use the 0.71 factor. The existing
+  512-step exponent cap and font size clamp apply. Depth changes discretely.
+  Full mathematical layout, raised scripts and `math-shift` remain open.
+  The tests cover computation in `lode-css/tests/css.rs` and painting in
   `lodestone/tests/mathml.rs`.
-- `font-optical-sizing` and `font-variation-settings`: **Implemented** (partial; inherited).
+- `font-optical-sizing` and `font-variation-settings`: **Implemented** (inherited).
   `font-optical-sizing: auto | none` and `font-variation-settings: normal | [<string> <number>]#`
   (four printable ASCII tag characters, at most 32 settings, values clamped to ±1 000 000) parse,
   inherit, serialize and are reset by the `font` shorthand. With `auto`, layout passes the used
@@ -851,7 +842,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   face lacks are ignored; the default face is used when no coordinate changes or past the cap),
   caches it in the page-wide variation registry (`MAX_VARIATION_INSTANCES` 4096, shared with
   frames) and returns its id for shaping, metrics and outlines. Not supported: the
-  `font-variation-settings` `@font-face` descriptor and automatic `wght`/`wdth`/`slnt` mapping.
+  `font-variation-settings` `@font-face` descriptor. Variable web fonts receive `wght`, `wdth` and
+  `slnt`, with `ital` used for faces without a slant axis. Explicit settings win.
+  Feature value definitions follow origin, layer and source order across document sheets.
+  Emoji presentation overrides preserve selectors and skin-tone modifier sequences.
 - `font-variant-caps` and `font-variant`: **Implemented** (inherited). `font-variant-caps: normal |
   small-caps | all-small-caps | petite-caps | all-petite-caps | unicase | titling-caps`. The `font-variant` shorthand accepts the keywords of all seven
   sub-properties (ligatures, caps, alternates, numeric, east-asian, position and emoji) in any
@@ -905,15 +899,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `inter-character`). `auto` uses inter-character spacing on lines containing Han, kana or Hangul
   with no U+0020, and inter-word spacing elsewhere. See `text-align: justify` for the
   justification opportunities each value gives.
-- `text-combine-upright`: **Implemented** (partial; inherited). `none | all | digits`; in
+- `text-combine-upright`: **Implemented** (inherited). `none | all | digits [2-4]?`; in
   vertical writing modes `all` draws a shaped run horizontally inside a one-em cell of the
-  column, scaled down when wider than one em; `digits` is parsed but not combined. Runs longer
-  than 256 bytes stay uncombined. `text-autospace` (`normal | no-autospace`) and
-  `text-spacing-trim` (`normal | space-all | space-first | trim-start`) are **partial**: 1/8 em
+  column, scaled down when wider than one em; `digits` combines ASCII digit runs from two to the given maximum (default two). Runs longer
+  than 256 bytes stay uncombined. `text-autospace` (normal, auto, no-autospace and ideograph-alpha or ideograph-numeric or both) and
+  `text-spacing-trim` (`normal | space-all | space-first | trim-start`) use 1/8 em
   between ideographs/kana/Hangul and letters or digits, and half-advance trimming of blank
   halves between adjacent fullwidth punctuation and at line starts (`trim-start`, `space-first`),
   within one shaped run.
-- Ruby layout, `ruby-position` and `ruby-align`: **Implemented** (partial; both properties
+- Ruby layout, `ruby-position` and `ruby-align`: **Implemented** (both properties
   inherited). `display: ruby | ruby-base | ruby-text | ruby-base-container |
   ruby-text-container` parse, compute, serialize, blockify out of flow and work in
   `@supports`; the UA sheet styles `<ruby>`, `<rb>`, `<rt>`, `<rtc>` and hides `<rp>`. A ruby
@@ -926,8 +920,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `inter-character` is parsed and computed but drawn as `over`. `ruby-align: start | center |
   space-between | space-around` shifts the annotation over the base or widens its glyph
   advances to spread it. In `vertical-rl` the annotation is placed to the right of the base.
-  Not supported: multi-keyword `block ruby` / `inline ruby`, `inter-character` placement, and
-  spreading for a multi-line or multi-fragment annotation (falls back to centring or start).
+  `inline ruby` and `ruby inline` select inline ruby layout. Horizontal text annotations
+  distribute spacing across clusters on each line. Vertical columns and atomic children retain
+  natural placement. `block ruby` and `inter-character` placement are unsupported.
 - Media and container size queries evaluate `env()` in length math using the current insets.
   The same insets reach picture sources, sizes conditions, module preloads and conditional font,
   palette, property and page rules. Safe-area changes reselect responsive images in the page
@@ -935,7 +930,6 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   including two length units alongside a percentage.
   Substitution shares the prelude and nesting limits. The selected fallback can only
   shrink the token stream.
-- Not supported: `url()` in `border-image-source` and `mask-image`, `@import ... layer()` / `supports()`.
 - External stylesheets (phase 6 M3.6): **Implemented** (partial, see the deviations). `<link rel=stylesheet href>` (`rel`
   token matching is ASCII case-insensitive; `alternate`, `disabled` and a `type` other than empty or `text/css` are
   ignored) and `@import url(...)` / `@import "..."` (only before other rules, `@charset` allowed first, with a media
@@ -960,8 +954,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   URL) for `<link href>`, the `@import` of `<style>` elements (now loaded, resolved against the base) and `<img src>`;
   `url()` resolves against the URL of the sheet it is written in (an imported sheet: its own URL; `<style>`: the
   document base) because the sheet parser makes it absolute (`parse_stylesheet_with_base`); a `url()` produced by
-  `var()` substitution is not resolved that way; a redirected sheet resolves against its requested URL; no
-  `@import layer()` / `supports()`; `<link crossorigin>` selects CORS mode (see the CORS entry); no `<link>` `integrity` / `blocking`; no alternate style sets.
+  `var()` substitution is not resolved that way. The loader checks CORS for `<link crossorigin>`
+  and its imports. Alternate style sets are not implemented.
 - Further selectors and properties: **Planned**
 
 ### Text
@@ -2059,7 +2053,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   or a separate embedding level can prevent a character from hanging.
 - `text-box-trim: none | trim-start | trim-end | trim-both`, `text-box-edge: auto | [text |
   cap | ex] [text | alphabetic]?` (a single keyword implies `text` for the under edge) and the
-  `text-box` shorthand (CSS Inline Layout 3 §6): **Partial**. `text-box-trim` is not inherited
+  `text-box` shorthand (CSS Inline Layout 3 §6): **Implemented**. `text-box-trim` is not inherited
   and `text-box-edge` is inherited; the shorthand sets an omitted trim to `trim-both`, an
   omitted edge to `auto`, and `normal` to both initial values. An ordinary block container trims
   the block-start edge of its first formatted line and the block-end edge of its last formatted
@@ -2070,8 +2064,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (on the start edge) and shrinking the box; out-of-flow static positions follow the trimmed
   lines. A trim propagates to the first / last in-flow descendant block that holds the line
   (the start trim skips an empty child); non-zero padding or a border on the way blocks an
-  ancestor's trim, while the block's own padding does not. Deviations: inline boxes, multi-column
-  columns, fragmentation, vertical writing modes, `ideographic`/`ideographic-ink` edges and
+  ancestor's trim, while the block's own padding does not. Vertical columns trim
+  the logical block dimension before physical placement. Deviations: inline boxes, multi-column
+  columns, fragmentation, `ideographic`/`ideographic-ink` edges and
   `line-fit-edge` are not supported (`auto` is `text`); trimming does not apply to or propagate
   through flex, grid or table formatting contexts, flex items or table cells; a propagated
   end trim goes to the last in-flow child that may contain a line (a nested empty block is
@@ -2926,9 +2921,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   largest (the first of equal resolutions), stores it in `BackgroundLayerStyle::image_density` and
   divides the intrinsic size by it; `getComputedStyle` serializes `image-set(...)` with every
   option in `dppx` (`x`) and its `type()`. The same value is accepted in `content` (a single item,
-  the chosen option's density scaling the content image placement) and `list-style-image`. Gradients
-  inside `image-set()` are not supported (the declaration is invalid). Not supported: `url()` in
-  `border-image-source` and `mask-image`, URL background images on inline elements' own fragments. `http(s)` background images load
+  the chosen option's density scaling the content image placement), `list-style-image`,
+  `mask-image`, `border-image-source` and `mask-border-source`, including the shorthands.
+  Only selected URLs enter the loader. An unsupported mask set gives a transparent layer.
+  Gradients in `image-set()` and URL backgrounds on inline fragments are unsupported. `http(s)` background images load
   asynchronously with relayout on arrival (images part 2b).
   `object-fit`, `object-position`, `image-rendering` and images inserted or changed by DOM mutation
   are done for `<img>` (see Replaced elements).
@@ -3044,7 +3040,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `margin: auto`, `width: fit-content`), white with a black border and 1em padding. Not done:
   `showModal`, the top layer and `::backdrop` (no script), `form method=dialog` (still refused),
   date / time pickers (`date`, `time`, `datetime-local`, `month`, `week` stay text fields), `datalist`,
-  vertical sliders, tick marks, animation of the indeterminate bar, right-to-left key direction.
+  tick marks and animation of the indeterminate bar. Range controls follow writing mode and
+  direction for painting, pointer input and keyboard steps in documents and frames.
 - Form controls, phase C part 2 (editing and toggling, `lode-dom::forms::FormState`,
   `crates/lodestone/src/forms.rs`): **Done** (partial). User state lives in a map inside the
   `Document` that the forms readers prefer over the attributes (value, checkedness, selected

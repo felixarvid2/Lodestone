@@ -6696,7 +6696,10 @@ mod word_breaking {
         // Also between a letter and punctuation, which UAX #14 keeps together.
         assert_eq!(lines(LineBreak::Anywhere, 24.0, "a.b)c"), ["a.b", ")c"]);
         assert_eq!(lines(LineBreak::Auto, 24.0, "a.b)c"), ["a.b)c"]);
-        // Other keywords behave like auto.
+        assert_eq!(lines(LineBreak::Strict, 8.0, "きゃ"), ["きゃ"]);
+        assert_eq!(lines(LineBreak::Normal, 8.0, "きゃ"), ["き", "ゃ"]);
+        assert_eq!(lines(LineBreak::Loose, 8.0, "日々"), ["日", "々"]);
+        // Western prose keeps the usual boundaries.
         for lb in [LineBreak::Loose, LineBreak::Normal, LineBreak::Strict] {
             assert_eq!(lines(lb, 40.0, "ab cdefgh"), ["ab", "cdefgh"]);
         }

@@ -150,6 +150,38 @@ fn node_link(
     link(this, pick)
 }
 
+/// Template children stay in the same arena for parser and mutation
+/// bookkeeping. Their public owner follows the current tree, so adoption
+/// into the page never leaves a cached document on an individual wrapper.
+pub(super) fn owner_document(
+    shared: &std::rc::Rc<Shared>,
+    id: Option<NodeId>,
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let is_template = shared.parsed.is_some() && {
+        let d = shared.doc()?;
+        id.filter(|&n| d.get(n).is_some()).is_some_and(|n| {
+            let root = d.tree_root(n);
+            matches!(d.data(root), NodeData::TemplateContents)
+                && d.node(root)
+                    .parent()
+                    .is_some_and(|p| d.is_html_element(p) && d.is_element(p, "template"))
+        })
+    };
+    if is_template {
+        if let Some(owner) = shared.template_owner.get() {
+            let root = owner.doc()?.root();
+            return super::wrap(owner, root);
+        }
+        let doc = super::markup::inert(ctx, Document::new())?;
+        let (_, owner) = this_wrapper(&doc)?;
+        let _ = shared.template_owner.set(owner);
+        return Ok(doc);
+    }
+    let root = shared.doc()?.root();
+    super::wrap(shared, root)
+}
+
 /// `Node.prototype`: constants, tree-reading accessors, `textContent`, and the mutation methods.
 pub(super) fn node_members(b: &mut Builder<'_>) {
     for (name, value) in NODE_CONSTANTS {
@@ -205,12 +237,15 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
             visible_children(d, id).next().is_some().into()
         })
     });
-    getter(b, "ownerDocument", |this, _, _| {
+    getter(b, "ownerDocument", |this, _, ctx| {
         if let Some(attr) = AttrNode::from_value(this) {
-            let root = attr.owner.doc()?.root();
-            return super::wrap(&attr.owner, root);
+            return owner_document(&attr.owner, attr.element(), ctx);
         }
-        link(this, |d, id| (id != d.root()).then_some(d.root()))
+        let (id, shared) = this_wrapper(this)?;
+        if id == shared.doc()?.root() {
+            return Ok(JsValue::null());
+        }
+        owner_document(&shared, Some(id), ctx)
     });
     getter(b, "firstChild", |this, _, _| {
         node_link(this, |d, id| visible_children(d, id).next())

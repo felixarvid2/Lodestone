@@ -64,6 +64,7 @@ fn send(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             fill: text(14)?,
             easing: text(15)?,
             default_op: num(20)? as u8,
+            iteration_accumulate: a.get(22).is_some_and(JsValue::to_boolean),
             composition: blocks
                 .iter()
                 .zip(text(21)?.bytes())
