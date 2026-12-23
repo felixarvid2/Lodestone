@@ -378,7 +378,7 @@ fn a_float_after_text_goes_beside_the_line_it_follows_when_it_fits() {
     let p = d.el(body, "div", block());
     d.text(p, "aaa bbb");
     let f = d.el(p, "div", float(Float::Right, 100.0, 60.0));
-    let after = d.text(p, &words(30));
+    let after = d.text(p, &words(60));
     let t = d.layout();
     // The float sits at the top of the line that has the text before it.
     let fb = get(&t, f).dimensions.content;

@@ -2035,6 +2035,104 @@ fn computed_values_are_short() {
     });
 }
 
+/// Floats in the lines of a block, inline elements with blocks inside, and the widths of boxes
+/// with floats: the boxes of the `<i>` and `<b>`, the height of the block and its first child are
+/// those of Chromium.
+#[test]
+fn floats_and_blocks_among_text() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<!DOCTYPE html><style>body{margin:0;font:16px/20px sans-serif}\
+             #o{width:200px;position:relative}\
+             i{display:inline-block;height:20px;vertical-align:top}</style><div id=o></div>",
+        );
+        let m = run(
+            &mut v,
+            r#"const o=document.getElementById('o');const R=r=>[r.left,r.top,r.width,r.height].map(Math.round).join(',');
+const out=[];
+const b=w=>'<i style="width:'+w+'px"></i>',f=(s,w,h,x)=>'<b style="float:'+s+';width:'+w+'px;height:'+h+'px;'+(x||'')+'"></b>';
+for(const h of [b(50)+f('left',80,30)+b(40),b(50)+' '+f('right',160,30)+' '+b(40),b(50)+' '+f('left',160,30)+f('left',20,10)+' '+b(40)+' '+b(120),b(50)+f('left',30,30)+' '+b(40)+f('left',20,10,'clear:left')+' '+b(40),
+f('left',20,40)+b(30)+f('left',190,10)+f('right',20,10)+b(20),'<div style="float:left">'+b(50)+f('left',30,10)+b(40)+f('right',20,10)+'</div>','<div style="display:flow-root">'+b(50)+f('left',30,60)+'</div>'+b(10),'<div>'+b(50)+f('left',30,60)+'</div>'+b(10),
+'<a style="background:red"><div>'+b(10)+'</div></a>','<a style="padding:0 7px">'+b(10)+'<div>'+b(10)+'</div>'+b(20)+'</a>'+b(5),'<a style="padding-right:7px"><div>'+b(10)+'</div></a>','<a style="position:relative;left:9px">'+b(10)+'<div>'+b(10)+'</div>'+b(20)+'</a>',
+'<div style="float:left">'+f('left',60,10)+f('right',70,10)+f('left',30,10,'clear:left')+'</div>','<div style="float:left">'+f('left',60,10)+'<div style="overflow:hidden">'+b(50)+'</div></div>',f('left',100,40)+f('left',50,20)+f('left',90,10)])
+{o.innerHTML=h;out.push([...o.querySelectorAll('i,b')].map(e=>R(e.getBoundingClientRect())).join(' ')+' | '+o.offsetHeight+' '+R(o.firstChild.getBoundingClientRect()))}
+console.log(out.join('\n'));"#,
+        );
+        let expected = [
+            "80,0,50,20 0,0,80,30 130,0,40,20 | 20 80,0,50,20",
+            "0,0,50,20 40,20,160,30 54,0,40,20 | 20 0,0,50,20",
+            "0,0,50,20 0,20,160,30 160,20,20,10 54,0,40,20 0,50,120,20 | 70 0,0,50,20",
+            "30,0,50,20 0,0,30,30 84,0,40,20 0,30,20,10 129,0,40,20 | 20 30,0,50,20",
+            "0,0,20,40 20,0,30,20 0,40,190,10 180,50,20,10 50,0,20,20 | 20 0,0,20,40",
+            "30,0,50,20 0,0,30,10 80,0,40,20 120,0,20,10 | 0 0,0,140,20",
+            "30,0,50,20 0,0,30,60 0,60,10,20 | 80 0,0,200,60",
+            "30,0,50,20 0,0,30,60 30,20,10,20 | 40 0,0,200,20",
+            "0,0,10,20 | 20 0,0,200,20",
+            "7,0,10,20 0,20,10,20 0,40,20,20 27,40,5,20 | 60 0,1,200,57",
+            "0,0,10,20 | 40 0,0,200,38",
+            "9,0,10,20 9,20,10,20 9,40,20,20 | 60 9,1,200,57",
+            "0,0,60,10 60,0,70,10 0,10,30,10 | 0 0,0,130,20",
+            "0,0,60,10 60,0,50,20 | 0 0,0,110,20",
+            "0,0,100,40 100,0,50,20 100,20,90,10 | 0 0,0,100,40",
+        ];
+        assert_eq!(m[0].lines().collect::<Vec<_>>(), expected);
+    });
+}
+
+/// A column holds all of a float that starts in it, and the columns are as tall as the tallest.
+#[test]
+fn floats_among_text_in_columns() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<!DOCTYPE html><style>body{margin:0;font:16px/20px sans-serif;width:320px}\
+             i{display:inline-block;width:90px;height:20px;vertical-align:top}\
+             b{float:left;width:30px;height:30px}</style>\
+             <div id=o style='columns:3;column-gap:10px'><i></i> <i></i><b></b> <i></i> <i></i> \
+             <i></i> <i></i></div>",
+        );
+        let m = run(
+            &mut v,
+            "const o=document.getElementById('o'),f=document.querySelector('b');\
+             const r=f.getBoundingClientRect(),b=o.getBoundingClientRect();\
+             console.log(b.height,r.height,r.bottom<=b.height)",
+        );
+        // Chromium cuts the float at the end of the first column, and is 60 px tall.
+        assert_eq!(m, ["70 30 true"]);
+    });
+}
+
+/// A float with `clear` has its top margin edge, not its border edge, below the floats it clears; a
+/// block has its border edge there. Positions as in Chromium.
+#[test]
+fn cleared_floats_keep_their_top_margin() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<!DOCTYPE html><style>body{margin:0;font:16px/20px sans-serif;width:400px}p{margin:0 0 10px}\
+             .f{float:right;clear:right;margin:8px 0 20px 22px;width:100px;height:50px}\
+             .l{float:left;clear:left}.d{clear:both;margin-top:13px;height:5px}.n{margin-top:-9px}\
+             section{display:flow-root;margin-bottom:10px}</style>\
+             <section><b class=f></b><p>aaa bbb</p><b class=f></b><p>ccc</p><b class=f></b>\
+             <div class=d></div></section>\
+             <section>aaa <b class=f></b> bbb <b class=f></b> ccc <b class='f l'></b> ddd \
+             <b class='f l n'></b> eee</section>\
+             <section><b class=f></b><div class=d></div><b class=f></b>\
+             <div class='d n'><b class='f n'></b></div></section>",
+        );
+        let m = run(
+            &mut v,
+            "console.log([...document.querySelectorAll('section')].map(s=>[...s.querySelectorAll('b,div')]\
+             .map(e=>{const r=e.getBoundingClientRect();\
+             return r.x+' '+(r.y-s.getBoundingClientRect().y)}).join()).join(' / '))",
+        );
+        assert_eq!(
+            m,
+            [
+                "300 8,300 86,300 164,0 234 / 300 8,300 86,22 86,22 147 / 300 8,0 78,300 91,0 161,300 152"
+            ]
+        );
+    });
+}
+
 /// `contain` with each of its keywords: heights, clipping and containing blocks as in Chromium.
 #[test]
 fn contain_has_all_its_kinds() {

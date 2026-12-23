@@ -3807,6 +3807,8 @@ pub(crate) mod derive {
     /// The box of a `fieldset` with a legend, and that of its other content.
     pub(crate) const FIELDSET: u64 = 10 << 32;
     pub(crate) const FIELDSET_CONTENT: u64 = 11 << 32;
+    /// An inline element after a block inside it.
+    pub(crate) const CONTINUED: u64 = 12 << 32;
 }
 
 /// The room for the arrow of a drop-down after its label, and that before and around the label,
@@ -4072,12 +4074,16 @@ fn group_from(
     if children.iter().any(|c| matches!(c, Child::Table(..))) {
         *children = wrap_in_tables(std::mem::take(children), style, doc);
     }
+    if !style.writing_mode.is_vertical() {
+        keep_floats_in_lines(children, doc);
+    }
     if !children.iter().any(|c| matches!(c, Child::Block(_))) {
         let mut items = Vec::with_capacity(children.len());
         for c in children.drain(..) {
             match c {
                 Child::Inline(i) => items.push(i),
-                Child::Abs(node) => {
+                Child::Abs(mut node) => {
+                    in_inline_content(&mut node, &items);
                     // A zero-width marker in the line records where the box would have been
                     // (the box's own static position, CSS 2.1 §10.6.4).
                     // A pseudo-element has no node of its own.
@@ -4108,6 +4114,7 @@ fn group_from(
     // Out-of-flow boxes met while an inline run was pending: each has a marker in the run, and
     // belongs to the anonymous block the run becomes (its static position is on the line).
     let mut run_abs: Vec<BoxNode> = Vec::new();
+    let continued = std::cell::Cell::new(MAX_CONTINUED);
     let flush = |run: &mut Vec<InlineItem>,
                  blocks: &mut Vec<BoxNode>,
                  abs: &mut Vec<AbsChild>,
@@ -4117,9 +4124,32 @@ fn group_from(
             return;
         }
         let items = std::mem::take(run);
-        if items.iter().all(|i| blank_item(i, doc)) {
+        let blank = blank_run(&items, doc);
+        // The inline elements still open go on after the block.
+        let mut left = continued.get();
+        for i in open_items(&items) {
+            if let InlineItem::Open(o) = &items[i]
+                && o.abs.is_none()
+                && left > 0
+            {
+                left -= 1;
+                run.push(InlineItem::Open(Box::new(OpenItem {
+                    node: o.node,
+                    style: boxed_continued(&o.style),
+                    alpha: o.alpha,
+                    first_line: None,
+                    abs: None,
+                })));
+            }
+        }
+        continued.set(left);
+        if blank {
             // No anonymous block: the boxes sit where the next block would start.
             for node in moved {
+                if crate::block::is_float(&node) {
+                    blocks.push(node);
+                    continue;
+                }
                 abs.push(AbsChild {
                     anchor: blocks.len(),
                     node,
@@ -4153,7 +4183,8 @@ fn group_from(
                 blocks.push(b);
             }
             // Does not split the inline run.
-            Child::Abs(node) if !run.is_empty() => {
+            Child::Abs(mut node) if !run.is_empty() => {
+                in_inline_content(&mut node, &run);
                 let el = node.node.unwrap_or(doc.root());
                 run.push(marker_open(el, style, run_abs.len()));
                 run.push(InlineItem::Close);
@@ -4169,6 +4200,107 @@ fn group_from(
     }
     flush(&mut run, &mut blocks, &mut abs, &mut run_abs);
     (BoxContent::Blocks(blocks), abs)
+}
+
+/// Most inline elements that go on after a block inside them, in one block container (one element
+/// counts once per block); past it their text goes on without their boxes.
+const MAX_CONTINUED: usize = 1 << 16;
+
+/// The style of the part of an inline element after a block inside it: its start edge is before
+/// the block (CSS 2.1 §9.2.1.1).
+#[inline(never)]
+fn boxed_continued(style: &SharedStyle) -> SharedStyle {
+    use lode_css::{LengthPercentage, LengthPercentageAuto, WritingMode};
+    SharedStyle::derived(style, derive::CONTINUED, |s| {
+        let mut s = s.clone();
+        let rtl = s.direction == lode_css::Direction::Rtl;
+        let zero = (LengthPercentageAuto::Px(0.0), LengthPercentage::Px(0.0));
+        let (margin, padding, border) = if s.writing_mode == WritingMode::HorizontalTb {
+            if rtl {
+                (
+                    &mut s.margin.right,
+                    &mut s.padding.right,
+                    &mut s.border_width.right,
+                )
+            } else {
+                (
+                    &mut s.margin.left,
+                    &mut s.padding.left,
+                    &mut s.border_width.left,
+                )
+            }
+        } else if rtl {
+            (
+                &mut s.margin.bottom,
+                &mut s.padding.bottom,
+                &mut s.border_width.bottom,
+            )
+        } else {
+            (
+                &mut s.margin.top,
+                &mut s.padding.top,
+                &mut s.border_width.top,
+            )
+        };
+        (*margin, *padding, *border) = (zero.0, zero.1, 0.0);
+        s
+    })
+}
+
+/// The indices of the `Open` items of `run` without their `Close`, outermost first.
+fn open_items(run: &[InlineItem]) -> Vec<usize> {
+    let mut open = Vec::new();
+    for (i, item) in run.iter().enumerate() {
+        match item {
+            InlineItem::Open(_) => open.push(i),
+            InlineItem::Close => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    open
+}
+
+/// Most floats of one block container that stay in the lines (see [`keep_floats_in_lines`]); the
+/// others split its text into blocks.
+const MAX_LINE_FLOATS: usize = crate::block::MAX_FLOATS;
+
+/// Makes the floats that follow inline content part of it: they do not split the line they are in
+/// (CSS 2.1 §9.5), so they become out-of-flow children with a marker, like absolutely positioned
+/// ones. A float before the first content of the lines stays a block before them: it moves with
+/// the margins that collapse there.
+#[inline(never)]
+fn keep_floats_in_lines(children: &mut [Child], doc: &Document) {
+    let mut in_line = false;
+    let mut left = MAX_LINE_FLOATS;
+    let mut open = Vec::new();
+    for c in children {
+        match c {
+            Child::Inline(i) => in_line |= !blank_in(i, &mut open, doc),
+            Child::Block(b) if crate::block::is_float(b) => {
+                if in_line && left > 0 {
+                    left -= 1;
+                    let Child::Block(b) = std::mem::replace(c, Child::Inline(InlineItem::Close))
+                    else {
+                        continue;
+                    };
+                    *c = Child::Abs(b);
+                }
+            }
+            Child::Block(_) => in_line = false,
+            Child::Abs(_) | Child::Table(..) => {}
+        }
+    }
+}
+
+/// A float in the inline content `run` moves with the `position: relative` elements around it.
+#[inline(never)]
+fn in_inline_content(b: &mut BoxNode, run: &[InlineItem]) {
+    if crate::block::is_float(b) {
+        b.inline_relative = open_relative_insets(run);
+        apply_inline_effects(b, run);
+    }
 }
 
 /// Resolves the `display: run-in` children of a block container (CSS Display 3 §5, following the
@@ -4482,12 +4614,39 @@ pub(crate) fn has_quotes(ps: &ComputedStyle) -> bool {
 
 /// Whether the inline item `i` leaves a run of such items blank: such a run between blocks gets
 /// no anonymous block (see [`group_from`]).
+///
+/// The end edge of an inline element (`Close`) counts as blank: see [`blank_run`].
 pub(crate) fn blank_item(i: &InlineItem, doc: &Document) -> bool {
     match i {
-        InlineItem::Open(o) => o.abs.is_some() || !empty_inline_box(o),
+        InlineItem::Open(o) => o.abs.is_some() || !edges(o).0,
         InlineItem::Close => true,
         i => is_collapsible_whitespace_item(i, doc),
     }
+}
+
+/// [`blank_item`] for the items of a run in order; `open` holds whether the end edge of each open
+/// element takes space.
+fn blank_in(i: &InlineItem, open: &mut Vec<bool>, doc: &Document) -> bool {
+    match i {
+        InlineItem::Open(o) => {
+            let (start, end) = if o.abs.is_some() {
+                (false, false)
+            } else {
+                edges(o)
+            };
+            open.push(end);
+            !start
+        }
+        InlineItem::Close => !open.pop().unwrap_or(false),
+        i => is_collapsible_whitespace_item(i, doc),
+    }
+}
+
+/// Whether the inline items `run` are blank ([`blank_item`]), with the end edges of the elements
+/// that end in it.
+pub(crate) fn blank_run(run: &[InlineItem], doc: &Document) -> bool {
+    let mut open = Vec::new();
+    run.iter().all(|i| blank_in(i, &mut open, doc))
 }
 
 /// Turns the pending text run of a flex container into an anonymous flex item.
@@ -4518,30 +4677,15 @@ fn flush_anonymous(
     });
 }
 
-/// Whether the empty inline element `o` has a box that makes its line non-empty: a background,
-/// border, outline, padding or margin of its own (CSS 2.1 §9.4.2: a line box with none of
-/// those, no text and no other content is zero height and treated as not existing). A run of
-/// only such elements generates no anonymous block, so a block hoisted out of them starts at
-/// its block container's content edge (WPT `position-relative-001`).
-pub(crate) fn empty_inline_box(o: &OpenItem) -> bool {
-    let s = &o.style;
-    let (start, end) = crate::inline::edge_widths(s, 0.0, false);
-    let vertical = |v: &LengthPercentage| crate::block::resolve_lp(v, 0.0) != 0.0;
-    !s.background_color.is_transparent()
-        || lode_css::paints_background_image(s)
-        || s.used_outline().is_some()
-        || start != 0.0
-        || end != 0.0
-        || vertical(&s.padding.top)
-        || vertical(&s.padding.bottom)
-        || [
-            s.border_width.top,
-            s.border_width.right,
-            s.border_width.bottom,
-            s.border_width.left,
-        ]
-        .iter()
-        .any(|w| *w > 0.0)
+/// Whether the start and the end edge of the inline element `o` take space on a line: an edge with
+/// margin, border or padding makes a line even without content (CSS 2.1 §9.4.2). A background, an
+/// outline or edges above and below it do not. A run without content or such an edge generates no
+/// anonymous block, so a block hoisted out of the element starts at its block container's content
+/// edge (WPT `position-relative-001`).
+fn edges(o: &OpenItem) -> (bool, bool) {
+    let rtl = o.style.direction == lode_css::Direction::Rtl;
+    let (start, end) = crate::inline::edge_widths(&o.style, 0.0, rtl);
+    (start != 0.0, end != 0.0)
 }
 
 /// Whether an SVG element with `display: contents` hoists its contents (CSS Display 3

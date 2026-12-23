@@ -437,7 +437,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 self.grid_intrinsic(b, children)
             }
             BoxContent::Blocks(children) => self.blocks_intrinsic(children),
-            BoxContent::Inline(items) => self.inline_intrinsic(items, &b.style),
+            BoxContent::Inline(items) => self.inline_intrinsic(items, &b.abs, &b.style),
         }
     }
 
@@ -628,30 +628,47 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// box with floats to the user agent; this follows the usual practice): an in-flow child
     /// contributes its widths; a float contributes its min-content width to the minimum, and
     /// floats that can sit side by side (a run of floats not separated by an in-flow block or a
-    /// `clear`) add up in the maximum, since a wide enough container shows them on one row.
+    /// `clear`) add up in the maximum, since a wide enough container shows them on one row. A box
+    /// that keeps off floats sits beside them too.
     #[inline(never)]
     fn blocks_intrinsic(&self, children: &[BoxNode]) -> Intrinsic {
         let mut acc = Intrinsic::default();
-        // The max-content widths of the run of floats that share a row.
-        let mut row = 0.0f32;
+        // The max-content widths of the run of floats that share a row, on each side.
+        let (mut left, mut right) = (0.0f32, 0.0f32);
         for c in children {
-            if c.style.float == lode_css::Float::None {
-                let mut contribution = self.outer_intrinsic(c);
-                // Anonymous inline content can share a line with preceding
-                // floats. At min-content it can move below them instead.
-                if c.kind == crate::BoxKind::AnonymousBlock {
-                    contribution.max = finite(row + contribution.max);
+            let float = c.style.float != lode_css::Float::None;
+            let avoids = crate::block::avoids_floats(c);
+            if float || avoids {
+                use lode_css::Clear;
+                if matches!(c.style.clear, Clear::Left | Clear::Both) {
+                    left = 0.0;
                 }
-                row = 0.0;
-                acc = acc.union(contribution);
+                if matches!(c.style.clear, Clear::Right | Clear::Both) {
+                    right = 0.0;
+                }
+            }
+            let mut o = self.outer_intrinsic(c);
+            if float {
+                match crate::block::float_side(c.style.float, false) {
+                    lode_css::Float::Right => right = finite(right + o.max),
+                    _ => left = finite(left + o.max),
+                }
+                acc = acc.union(Intrinsic::new(o.min, finite(left + right)));
                 continue;
             }
-            if c.style.clear != lode_css::Clear::None {
-                row = 0.0;
+            if avoids {
+                // Its margins overlap the floats.
+                let margin = |m| crate::block::resolve_margin(m, 0.0).unwrap_or(0.0).max(0.0);
+                let m = &c.style.margin;
+                o.max = finite(o.max + (left - margin(&m.left)).max(0.0));
+                o.max = finite(o.max + (right - margin(&m.right)).max(0.0));
+            } else if c.kind == crate::BoxKind::AnonymousBlock {
+                // Anonymous inline content can share a line with preceding floats. At
+                // min-content it can move below them instead.
+                o.max = finite(left + right + o.max);
             }
-            let o = self.outer_intrinsic(c);
-            row = finite(row + o.max);
-            acc = acc.union(Intrinsic::new(o.min, row));
+            (left, right) = (0.0, 0.0);
+            acc = acc.union(o);
         }
         acc
     }
@@ -659,7 +676,19 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// Min-/max-content widths of an inline formatting context. Out of line so
     /// its locals stay off the recursive frames.
     #[inline(never)]
-    fn inline_intrinsic(&self, items: &[InlineItem], style: &ComputedStyle) -> Intrinsic {
+    fn inline_intrinsic(
+        &self,
+        items: &[InlineItem],
+        abs: &[crate::box_gen::AbsChild],
+        style: &ComputedStyle,
+    ) -> Intrinsic {
+        // The floats in the lines, by the item of their marker.
+        let floats = if abs.iter().any(|a| crate::block::is_float(&a.node)) {
+            self.line_float_widths(items, abs)
+        } else {
+            Vec::new()
+        };
+        let mut floats = floats.into_iter().peekable();
         let mut m = Measure {
             engine: self,
             items,
@@ -686,8 +715,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let para_indent = if base != hanging { indent } else { 0.0 };
             let mut line = para_indent;
             let mut first = true;
+            // The last row of floats beside the line and the widest one, and the width of the line
+            // without the white space at its end.
+            let (mut row, mut rows, mut body) = (0.0f32, 0.0f32, line);
             let mut start = 0;
+            let mut marks = p.marks.iter().peekable();
             for (end, mandatory) in break_cuts(self.text, p) {
+                // A float shares the line with the text around it when there is room.
+                while let Some(m) = marks.next_if(|m| floats.peek().is_some() && m.offset < end) {
+                    if let Some(f) = floats.next_if(|f| f.item == m.item) {
+                        row = f.beside(row);
+                        rows = rows.max(row);
+                        out = out.union(Intrinsic::new(f.widths.min, finite(body + rows)));
+                    }
+                }
                 let s = m.segment(p, start, end, line);
                 start = end;
                 // A line broken at a soft hyphen ends in a hyphen: it widens the min-content
@@ -704,18 +745,85 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 let min = finite(seg_indent + s.body_min + hyphen);
                 // A segment of hanging spaces only extends no line: its width is not counted.
                 if s.body_max > 0.0 || s.full_max <= 0.0 {
-                    out = out.union(Intrinsic::new(min, finite(line + s.body_max)));
+                    body = finite(line + s.body_max);
+                    out = out.union(Intrinsic::new(min, finite(body + rows)));
                 }
                 first = false;
                 line = finite(line + s.full_max);
                 if mandatory {
-                    line = 0.0;
+                    (line, row, rows, body) = (0.0, 0.0, 0.0, 0.0);
+                }
+            }
+            for m in marks {
+                if let Some(f) = floats.next_if(|f| f.item == m.item) {
+                    row = f.beside(row);
+                    rows = rows.max(row);
+                    out = out.union(Intrinsic::new(f.widths.min, finite(body + rows)));
                 }
             }
             after_break = p.forced_end && !p.soft_end;
             first_para = false;
         }
+        // Those that no line has met.
+        let mut row = 0.0;
+        for f in floats {
+            row = f.beside(row);
+            out = out.union(Intrinsic::new(f.widths.min, row));
+        }
         out
+    }
+
+    /// The floats among `abs`, by the index of their marker in `items`.
+    #[inline(never)]
+    fn line_float_widths(
+        &self,
+        items: &[InlineItem],
+        abs: &[crate::box_gen::AbsChild],
+    ) -> Vec<LineFloatWidths> {
+        use lode_css::{Clear, Float};
+        let marker = |i: &InlineItem| match i {
+            InlineItem::Open(o) => o.abs,
+            _ => None,
+        };
+        let mut before = None;
+        (items.iter().enumerate())
+            .filter_map(|(item, i)| {
+                let node = &abs.get(marker(i)?)?.node;
+                if !crate::block::is_float(node) {
+                    return None;
+                }
+                let side = crate::block::float_side(node.style.float, false);
+                let below = match node.style.clear {
+                    Clear::None => false,
+                    Clear::Left => before == Some(Float::Left),
+                    Clear::Right => before == Some(Float::Right),
+                    Clear::Both => before.is_some(),
+                };
+                before = Some(side);
+                Some(LineFloatWidths {
+                    item,
+                    below,
+                    widths: self.outer_intrinsic(node),
+                })
+            })
+            .collect()
+    }
+}
+
+/// A float in the lines of a block.
+struct LineFloatWidths {
+    /// The item of its marker.
+    item: usize,
+    /// It clears the float before it, so it starts a row of its own.
+    below: bool,
+    /// Its outer widths.
+    widths: Intrinsic,
+}
+
+impl LineFloatWidths {
+    /// The width of the row of floats `row` with this one.
+    fn beside(&self, row: f32) -> f32 {
+        finite(if self.below { 0.0 } else { row } + self.widths.max)
     }
 }
 
