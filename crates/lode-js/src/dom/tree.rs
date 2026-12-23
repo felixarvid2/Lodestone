@@ -745,9 +745,7 @@ fn create_element(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
     let name = arg_string_required(args, 0, ctx, "createElement")?;
     valid_element_name(&name).map_err(|m| invalid_character(&shared, m))?;
     if shared.xml.get().is_some() {
-        return create(&shared, |d| {
-            d.create_element_in(&name, lode_dom::Namespace::Xml, vec![])
-        });
+        return create(&shared, |d| d.create_xml_element(&name, "", vec![]));
     }
     // An HTML document lower-cases the name of an HTML element.
     let lower = name.to_ascii_lowercase();

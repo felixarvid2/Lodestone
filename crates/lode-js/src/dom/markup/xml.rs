@@ -13,6 +13,9 @@ fn build(s: &str) -> Option<Document> {
     };
     let xml = roxmltree::Document::parse_with_options(s, opt).ok()?;
     let mut doc = Document::new();
+    // One inherited URI can occur in many expanded names. Charge every
+    // stored copy before allocating it, even for prefixed attributes.
+    let mut namespace_bytes = dom::MAX_FRAGMENT_BYTES;
     let mut parents = vec![(xml.root(), doc.root())];
     for node in xml.descendants().skip(1) {
         let parent = node.parent()?;
@@ -37,6 +40,10 @@ fn build(s: &str) -> Option<Document> {
                 {
                     continue;
                 }
+                if ns.uri().len() > 4096 || ns.name().is_some_and(|p| p.len() > MAX_ATTR_NAME_BYTES)
+                {
+                    return None;
+                }
                 attrs.push(match ns.name() {
                     Some(prefix) => Attribute::adjusted(Some("xmlns"), prefix, ns.uri()),
                     None => Attribute::new("xmlns", ns.uri()),
@@ -50,13 +57,17 @@ fn build(s: &str) -> Option<Document> {
                 if q.len() > MAX_ATTR_NAME_BYTES {
                     return None;
                 }
-                attrs.push(Attribute::adjusted(
-                    q.split_once(':').map(|x| x.0),
-                    a.name(),
-                    a.value(),
-                ));
+                let mut attr =
+                    Attribute::adjusted(q.split_once(':').map(|x| x.0), a.name(), a.value());
+                if let Some(ns) = a.namespace() {
+                    namespace_bytes = namespace_bytes.checked_sub(ns.len())?;
+                    attr.namespace = Some(ns.into());
+                }
+                attrs.push(attr);
             }
-            let id = doc.create_element_in(name, Namespace::Xml, attrs);
+            let uri = node.tag_name().namespace().unwrap_or_default();
+            namespace_bytes = namespace_bytes.checked_sub(uri.len())?;
+            let id = doc.create_xml_element(name, uri, attrs);
             parents.push((node, id));
             id
         } else if node.is_text() {
@@ -84,9 +95,9 @@ pub(super) fn parse(ctx: &mut Context, s: &str, mime: &str) -> JsResult<JsValue>
     .ok_or_else(|| type_error("Unsupported document type"))?;
     let doc = build(s).unwrap_or_else(|| {
         let mut d = Document::new();
-        let n = d.create_element_in(
+        let n = d.create_xml_element(
             "parsererror",
-            Namespace::Xml,
+            "http://www.mozilla.org/newlayout/xml/parsererror.xml",
             vec![Attribute::new(
                 "xmlns",
                 "http://www.mozilla.org/newlayout/xml/parsererror.xml",
@@ -124,6 +135,12 @@ fn resolve<'a>(doc: &'a Document, id: NodeId, prefix: &str) -> Option<&'a str> {
     let mut n = Some(id);
     while let Some(node) = n {
         if let Some(e) = doc.element(node) {
+            if let Some(uri) = doc.xml_namespace(node)
+                && !uri.is_empty()
+                && prefix == e.name.split_once(':').map_or("", |p| p.0)
+            {
+                return Some(uri);
+            }
             if prefix.is_empty() {
                 match e.namespace {
                     Namespace::Html => return Some("http://www.w3.org/1999/xhtml"),
@@ -170,7 +187,11 @@ fn lookup_prefix<'a>(doc: &'a Document, id: NodeId, uri: &str) -> Option<&'a str
         if best.is_none()
             && let Some((prefix, _)) = e.name.split_once(':')
         {
-            if matches!(prefix, "xml" | "xmlns") {
+            if let Some(ns) = doc.xml_namespace(node) {
+                if ns == uri {
+                    best = Some((depth, prefix));
+                }
+            } else if matches!(prefix, "xml" | "xmlns") {
                 if resolve(doc, node, prefix) == Some(uri) {
                     best = Some((depth, prefix));
                 }
@@ -207,7 +228,10 @@ pub(in crate::dom) fn element_namespace<'a>(
         Namespace::Html => Some("http://www.w3.org/1999/xhtml"),
         Namespace::Svg => Some("http://www.w3.org/2000/svg"),
         Namespace::MathMl => Some("http://www.w3.org/1998/Math/MathML"),
-        Namespace::Xml => resolve(doc, id, e.name.split_once(':').map_or("", |p| p.0)),
+        Namespace::Xml => match doc.xml_namespace(id) {
+            Some(uri) => (!uri.is_empty()).then_some(uri),
+            None => resolve(doc, id, e.name.split_once(':').map_or("", |p| p.0)),
+        },
     }
 }
 
@@ -362,15 +386,7 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             {
                 return doc.create_element_in(&name, Namespace::Svg, vec![]);
             }
-            let attrs = if ns.is_empty() {
-                vec![]
-            } else {
-                vec![match prefix {
-                    Some(p) => Attribute::adjusted(Some("xmlns"), p, ns),
-                    None => Attribute::new("xmlns", ns),
-                }]
-            };
-            doc.create_element_in(&name, Namespace::Xml, attrs)
+            doc.create_xml_element(&name, &ns, vec![])
         });
     }
     let (id, shared) = this_wrapper(item)?;

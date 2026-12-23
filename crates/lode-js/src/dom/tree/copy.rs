@@ -2,10 +2,13 @@
 use super::*;
 use crate::dom::node::visible_children;
 
-fn allocate(d: &mut Document, data: NodeData) -> NodeId {
+fn allocate(d: &mut Document, data: NodeData, namespace: Option<&str>) -> NodeId {
     match data {
         NodeData::Document => d.root(),
-        NodeData::Element(e) => d.create_element_in(e.name, e.namespace, e.attrs),
+        NodeData::Element(e) => match namespace {
+            Some(ns) => d.create_xml_element(e.name, ns, e.attrs),
+            None => d.create_element_in(e.name, e.namespace, e.attrs),
+        },
         NodeData::TemplateContents => d.create_template_contents(),
         NodeData::ShadowRoot(init) => d.create_shadow_root(init),
         NodeData::Text(t) => d.create_text(t),
@@ -27,7 +30,12 @@ fn bytes(data: &NodeData) -> usize {
             e.name.len()
                 + e.attrs
                     .iter()
-                    .map(|a| a.name.len() + a.value.len())
+                    .map(|a| {
+                        a.name.len()
+                            + a.value.len()
+                            + a.prefix.as_deref().map_or(0, str::len)
+                            + a.namespace.as_deref().map_or(0, str::len)
+                    })
                     .sum::<usize>()
         }
         NodeData::Text(s) | NodeData::Comment(s) => s.len(),
@@ -74,7 +82,7 @@ pub(super) fn clone_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) ->
     let mut i = 0;
     while i < nodes.len() {
         let (n, _, depth) = nodes[i];
-        total += bytes(doc.data(n));
+        total += bytes(doc.data(n)) + doc.xml_namespace(n).map_or(0, str::len);
         if nodes.len() > capacity || total > MAX_TEXT_BYTES {
             return Err(shared.exc("QuotaExceededError", "the copy is too large"));
         }
@@ -94,8 +102,9 @@ pub(super) fn clone_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) ->
     let mut ids = Vec::with_capacity(nodes.len());
     for (n, parent, _) in nodes {
         let data = doc.data(n).clone();
+        let namespace = doc.xml_namespace(n).map(str::to_owned);
         let dest = other.as_mut().unwrap_or(&mut doc);
-        let copy = allocate(dest, data);
+        let copy = allocate(dest, data, namespace.as_deref());
         if let Some(p) = parent {
             dest.graft(ids[p], copy);
         }
@@ -269,7 +278,7 @@ pub(super) fn transfer(
     let mut total = 0;
     while i < nodes.len() {
         let (n, _, depth) = nodes[i];
-        total += bytes(from.data(n));
+        total += bytes(from.data(n)) + from.xml_namespace(n).map_or(0, str::len);
         if nodes.len() > capacity || total > MAX_TEXT_BYTES {
             return Err(dest.exc("QuotaExceededError", "The transferred subtree is too large"));
         }
@@ -294,7 +303,7 @@ pub(super) fn transfer(
     };
     let mut ids = Vec::with_capacity(nodes.len());
     for &(n, parent, _) in &nodes {
-        let copy = allocate(&mut to, from.data(n).clone());
+        let copy = allocate(&mut to, from.data(n).clone(), from.xml_namespace(n));
         if let Some(p) = parent {
             to.graft(ids[p], copy);
         }

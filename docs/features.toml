@@ -55,7 +55,7 @@ name = "CSS selectors"
 [[category.feature]]
 name = "Type, universal, `#id`, `.class`"
 status = "supported"
-note = "`@namespace` (`[<ident>]? <string> | url(...)`, last declaration wins, only after `@import` and before other rules); `ns|E`, `*|E`, `|E`, `ns|*`, `*|*`, `|*` and the default namespace on unprefixed type/universal and implied universal selectors (not the subject compound of `:not()`/`:is()`/`:where()`), for HTML, SVG, MathML and inert XML elements; XML names match case-sensitively and resolve `xmlns` under the matcher budget; `@supports selector()`, queries, `@scope`, `:has()` and `:nth-child(of S)`; unknown prefixes drop the rule; caps: 256 declarations per sheet, 256-byte prefixes, 4096-byte URIs; attribute selectors also take `ns|a`, `*|a` and `|a` (default namespace never applies to attributes)"
+note = "`@namespace` (`[<ident>]? <string> | url(...)`, last declaration wins, only after `@import` and before other rules); `ns|E`, `*|E`, `|E`, `ns|*`, `*|*`, `|*` and the default namespace on unprefixed type/universal and implied universal selectors (not the subject compound of `:not()`/`:is()`/`:where()`), for HTML, SVG, MathML and inert XML elements; XML names match case-sensitively and keep parsed namespaces across moves (lexical trees resolve `xmlns` under the matcher budget); `@supports selector()`, queries, `@scope`, `:has()` and `:nth-child(of S)`; unknown prefixes drop the rule; caps: 256 declarations per sheet, 256-byte prefixes, 4096-byte URIs; attribute selectors also take `ns|a`, `*|a` and `|a` (default namespace never applies to attributes)"
 demo = "selectors"
 
 [[category.feature]]

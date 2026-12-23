@@ -7,6 +7,8 @@ use lode_dom::{Document, ElementData, Namespace, NodeData, NodeId};
 
 use super::MAX_FRAGMENT_BYTES;
 
+mod namespaces;
+
 struct Output(String, bool);
 
 impl Write for Output {
@@ -32,6 +34,9 @@ impl Output {
                 '\u{a0}' if self.1 => "&#160;",
                 '\u{a0}' => "&nbsp;",
                 '"' if attribute => "&quot;",
+                '\t' if self.1 && attribute => "&#x9;",
+                '\n' if self.1 && attribute => "&#xA;",
+                '\r' if self.1 && attribute => "&#xD;",
                 '<' => "&lt;",
                 '>' => "&gt;",
                 _ => continue,
@@ -43,19 +48,8 @@ impl Output {
         self.write_str(&s[start..])
     }
 
-    fn start_tag(&mut self, element: &ElementData, declare: bool) -> fmt::Result {
+    fn start_tag(&mut self, element: &ElementData) -> fmt::Result {
         write!(self, "<{}", element.name)?;
-        if declare && element.attr("xmlns").is_none() {
-            let ns = match element.namespace {
-                Namespace::Html => "http://www.w3.org/1999/xhtml",
-                Namespace::Svg => "http://www.w3.org/2000/svg",
-                Namespace::MathMl => "http://www.w3.org/1998/Math/MathML",
-                _ => "",
-            };
-            if !ns.is_empty() {
-                write!(self, " xmlns=\"{ns}\"")?
-            }
-        }
         for attr in &element.attrs {
             self.write_char(' ')?;
             if let Some(prefix) = &attr.prefix {
@@ -64,9 +58,6 @@ impl Output {
             write!(self, "{}=\"", attr.name)?;
             self.escape(&attr.value, true)?;
             self.write_char('"')?;
-        }
-        if self.1 && void(element) {
-            self.write_str(" /")?
         }
         self.write_char('>')
     }
@@ -147,9 +138,10 @@ pub(super) fn write_tree(
         Node(NodeId),
         Siblings(NodeId),
         Shadow(NodeId),
-        Close(&'a str),
+        Close(&'a str, usize),
     }
     let mut out = Output(String::new(), xml);
+    let mut scope = namespaces::Scope::default();
     let mut stack = Vec::new();
     if outer {
         stack.push(Step::Node(id));
@@ -163,7 +155,8 @@ pub(super) fn write_tree(
     }
     while let Some(step) = stack.pop() {
         let n = match step {
-            Step::Close(name) => {
+            Step::Close(name, mark) => {
+                scope.restore(mark);
                 write!(out, "</{name}>")?;
                 continue;
             }
@@ -181,7 +174,7 @@ pub(super) fn write_tree(
                     }
                 }
                 out.write_str(">")?;
-                stack.push(Step::Close("template"));
+                stack.push(Step::Close("template", scope.mark()));
                 if let Some(child) = doc.node(root).first_child() {
                     stack.push(Step::Siblings(child));
                 }
@@ -197,16 +190,17 @@ pub(super) fn write_tree(
         };
         match doc.data(n) {
             NodeData::Element(e) => {
-                let declare = xml
-                    && doc
-                        .node(n)
-                        .parent()
-                        .is_none_or(|p| doc.element(p).is_none_or(|a| a.namespace != e.namespace));
-                out.start_tag(e, declare)?;
+                let mark = scope.mark();
+                if xml {
+                    scope.start_tag(&mut out, doc, n, e)?
+                } else {
+                    out.start_tag(e)?
+                }
                 if void(e) {
+                    scope.restore(mark);
                     continue;
                 }
-                stack.push(Step::Close(&e.name));
+                stack.push(Step::Close(&e.name, mark));
                 if let Some(child) = first(doc, n) {
                     stack.push(Step::Siblings(child));
                 }
