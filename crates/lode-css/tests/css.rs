@@ -4985,6 +4985,8 @@ fn align_content_order_and_gap_parse() {
         ("space-evenly", AlignContent::SpaceEvenly),
         ("start", AlignContent::Start),
         ("end", AlignContent::End),
+        ("safe center", AlignContent::SafeCenter),
+        ("unsafe center", AlignContent::Center),
     ] {
         assert_eq!(
             one(&format!("align-content: {v}")).align_content,
@@ -4992,7 +4994,7 @@ fn align_content_order_and_gap_parse() {
             "{v}"
         );
     }
-    for bad in ["baseline", "left", "safe center", "auto"] {
+    for bad in ["baseline", "left", "safe left", "safe", "auto"] {
         assert_eq!(
             one(&format!("align-content: center; align-content: {bad}")).align_content,
             AlignContent::Center,

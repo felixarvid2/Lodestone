@@ -68,6 +68,11 @@ pub(crate) trait TextSystem {
         font
     }
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics;
+    /// Whether [`Self::metrics`] are whole pixels. The leading above a line is then too, so
+    /// that the text of a box at a whole pixel stands on one.
+    fn whole_pixels(&self) -> bool {
+        false
+    }
     /// The x-height of `font` at `size_px`, in px, when the text system can measure it (for
     /// `font-size-adjust`). The default cannot (test text systems without outlines), so
     /// `font-size-adjust` leaves their used size alone.
@@ -182,6 +187,10 @@ impl TextSystem for FontContext {
     /// The ascent, descent and line gap of the font rounded to whole px, as browsers do: boxes
     /// whose height comes from `line-height: normal` (and the lines under them) then sit on
     /// whole pixels, so their edges do not paint as anti-aliased fringes.
+    fn whole_pixels(&self) -> bool {
+        true
+    }
+
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics {
         let m = FontContext::metrics(self, font, size_px);
         FontMetrics {

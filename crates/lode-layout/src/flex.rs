@@ -126,9 +126,12 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
     // `space-between` and the like place one item at the start. `flex-*` follow the reversal
     // of the main axis; `start` / `end` follow the container's inline axis for a row, which
     // `direction` flips, and its block axis for a column, which it does not.
-    let main = match container.justify_content.logical(row, rtl) {
-        JustifyContent::Center | JustifyContent::SpaceAround | JustifyContent::SpaceEvenly => 0.5,
-        JustifyContent::FlexEnd => {
+    let main = match container.justify_content.with_room(0.0).logical(row, rtl) {
+        JustifyContent::Center
+        | JustifyContent::SafeCenter
+        | JustifyContent::SpaceAround
+        | JustifyContent::SpaceEvenly => 0.5,
+        JustifyContent::FlexEnd | JustifyContent::SafeFlexEnd => {
             if main_reverse {
                 0.0
             } else {
@@ -142,7 +145,7 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
                 0.0
             }
         }
-        JustifyContent::End => {
+        JustifyContent::End | JustifyContent::SafeEnd => {
             if row && rtl {
                 0.0
             } else {
@@ -168,8 +171,11 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
     // Whether the cross-start of a column is its left side (the vertical cross axis always
     // starts at the top).
     let start_left = if wrap_reverse { rtl } else { !rtl };
-    let cross = match own_align(child, container).unwrap_or(container.align_items) {
-        AlignItems::Center => 0.5,
+    let cross = match own_align(child, container)
+        .unwrap_or(container.align_items)
+        .with_room(0.0)
+    {
+        AlignItems::Center | AlignItems::SafeCenter => 0.5,
         AlignItems::FlexEnd => {
             if row {
                 if wrap_reverse { 0.0 } else { 1.0 }
@@ -208,7 +214,7 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
                 0.0
             }
         }
-        AlignItems::FlowEnd => {
+        AlignItems::FlowEnd | AlignItems::SafeEnd | AlignItems::SafeFlexEnd => {
             if row {
                 1.0
             } else if rtl {
@@ -465,6 +471,7 @@ fn physical(axis: Axis, ms: f32, me: f32, cs: f32, ce: f32) -> (f32, f32, f32, f
 fn justify(j: JustifyContent, axis: Axis, free: f32, n: usize) -> (f32, f32) {
     // A row's start side is the right one in `rtl`; a column's is always the top.
     let start_far = axis.row && axis.rtl;
+    let j = j.with_room(free);
     let j = match (j.logical(axis.row, axis.rtl), axis.reverse == start_far) {
         (JustifyContent::Start, true) | (JustifyContent::End, false) => JustifyContent::FlexStart,
         (JustifyContent::End, true) | (JustifyContent::Start, false) => JustifyContent::FlexEnd,
@@ -478,8 +485,10 @@ fn justify(j: JustifyContent, axis: Axis, free: f32, n: usize) -> (f32, f32) {
         | JustifyContent::FlexStart
         | JustifyContent::Start
         | JustifyContent::End => (0.0, 0.0),
-        JustifyContent::FlexEnd => (free, 0.0),
-        JustifyContent::Center => (free / 2.0, 0.0),
+        JustifyContent::FlexEnd | JustifyContent::SafeFlexEnd | JustifyContent::SafeEnd => {
+            (free, 0.0)
+        }
+        JustifyContent::Center | JustifyContent::SafeCenter => (free / 2.0, 0.0),
         JustifyContent::SpaceBetween => {
             if free > 0.0 && n > 1.0 {
                 (0.0, free / (n - 1.0))
@@ -772,7 +781,7 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
             }
         }
     } else {
-        match it.align {
+        match it.align.with_room(free_cross) {
             AlignItems::Stretch if axis.row => {
                 let pv = it.cross_pb;
                 let h = f.area.height;
@@ -829,7 +838,8 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
             // `flow-end` act as `start` / `end`.
             AlignItems::FlowStart => {}
             AlignItems::FlowEnd => cross_offset = free_cross,
-            AlignItems::Center => cross_offset = free_cross / 2.0,
+            AlignItems::Center | AlignItems::SafeCenter => cross_offset = free_cross / 2.0,
+            AlignItems::SafeEnd | AlignItems::SafeFlexEnd => cross_offset = free_cross,
             AlignItems::Baseline | AlignItems::LastBaseline
                 if baseline_kind(it, axis).is_none() =>
             {

@@ -1133,7 +1133,8 @@ pub(crate) enum Value {
     FontStyle(FontStyle),
     /// The generic family the list resolves to, and the named (non-generic) families to try
     /// first when the embedder has system fonts on, in order.
-    FontFamily(GenericFamily, Arc<[String]>),
+    /// The generic family, the names before the first generic keyword and the list as text.
+    FontFamily(GenericFamily, Arc<[String]>, Arc<str>),
     LineHeight(LineHeightValue),
     TextAlign(TextAlign),
     TextAlignChar(char, TextAlign),
@@ -3497,7 +3498,7 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
         line_height = parse_line_height(&toks[i + 1..lh_end])?;
         i = lh_end;
     }
-    let (family, names) = parse_font_family(&toks[i..])?;
+    let (family, names, list) = parse_font_family(&toks[i..])?;
     if toks[i..].is_empty() {
         return None;
     }
@@ -3522,7 +3523,11 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
         }),
     );
     spec(out, Prop::LineHeight, Value::LineHeight(line_height));
-    spec(out, Prop::FontFamily, Value::FontFamily(family, names));
+    spec(
+        out,
+        Prop::FontFamily,
+        Value::FontFamily(family, names, list),
+    );
     // The shorthand resets the other font properties it covers to their initial values.
     spec(
         out,
@@ -3641,16 +3646,25 @@ const MAX_FAMILY_NAME_LEN: usize = 128;
 
 /// The generic family a list resolves to (the first entry we can classify, as before), and the
 /// named families before the first generic keyword, in their original case.
-fn parse_font_family(toks: &[Token]) -> Option<(GenericFamily, Arc<[String]>)> {
+fn parse_font_family(toks: &[Token]) -> Option<(GenericFamily, Arc<[String]>, Arc<str>)> {
+    let mut list = String::new();
     let mut found: Option<GenericFamily> = None;
     let mut names: Vec<String> = Vec::new();
     let mut generic_seen = false;
     for entry in toks.split(|t| matches!(t, Token::Comma)) {
         let mut named: Option<String> = None;
+        if !list.is_empty() {
+            list.push_str(", ");
+        }
         let family = match entry {
             [] => return None,
             [Token::String(s)] => {
                 named = Some(s.to_string());
+                if GENERIC_NAMES.iter().any(|g| g.eq_ignore_ascii_case(s)) {
+                    list.push_str(&format!("\"{s}\""));
+                } else {
+                    list.push_str(&crate::computed_value::family_name(s));
+                }
                 classify_named(&s.to_ascii_lowercase())
             }
             idents => {
@@ -3666,6 +3680,10 @@ fn parse_font_family(toks: &[Token]) -> Option<(GenericFamily, Arc<[String]>)> {
                     }
                     words.push(w.to_ascii_lowercase());
                     original.push(w.to_string());
+                }
+                match words.as_slice() {
+                    [w] if GENERIC_NAMES.contains(&w.as_str()) => list.push_str(w),
+                    _ => list.push_str(&crate::computed_value::family_name(&original.join(" "))),
                 }
                 if let [single] = words.as_slice() {
                     match single.as_str() {
@@ -3704,8 +3722,30 @@ fn parse_font_family(toks: &[Token]) -> Option<(GenericFamily, Arc<[String]>)> {
         }
     }
     // Lists with only unknown names fall back to the initial family.
-    Some((found.unwrap_or(GenericFamily::SansSerif), names.into()))
+    Some((
+        found.unwrap_or(GenericFamily::SansSerif),
+        names.into(),
+        list.into(),
+    ))
 }
+
+/// The generic family keywords (CSS Fonts 4 §2.1.3): a quoted name that is one of these stays
+/// quoted in the serialized list.
+const GENERIC_NAMES: [&str; 13] = [
+    "serif",
+    "sans-serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "system-ui",
+    "math",
+    "emoji",
+    "fangsong",
+    "ui-serif",
+    "ui-sans-serif",
+    "ui-monospace",
+    "ui-rounded",
+];
 
 fn classify_named(name: &str) -> Option<GenericFamily> {
     if MONO_FAMILIES.contains(&name) {
@@ -4670,13 +4710,39 @@ fn flex_factor(tok: &Token) -> Option<f32> {
     }
 }
 
+/// Splits `safe` or `unsafe` from an alignment (CSS Box Alignment 3 §4.4): whether it is `safe`,
+/// and the position, which has to be one that can overflow. `unsafe` is how alignment works
+/// without either, so it is not kept.
+fn overflow_position(toks: &[Token]) -> Option<(bool, &[Token])> {
+    let [first, rest @ ..] = toks else {
+        return Some((false, toks));
+    };
+    let safe = match kw(first).as_deref() {
+        Some("safe") => true,
+        Some("unsafe") => false,
+        _ => return Some((false, toks)),
+    };
+    let [t] = rest else {
+        return None;
+    };
+    matches!(
+        kw(t)?.as_str(),
+        "center" | "start" | "end" | "flex-start" | "flex-end" | "left" | "right"
+    )
+    .then_some((safe, rest))
+}
+
 /// `align-items` / `align-self` keyword (`first baseline` computes to `baseline`,
 /// `last baseline` is `LastBaseline`).
 fn align_keyword(toks: &[Token]) -> Option<AlignItems> {
+    let (safe, toks) = overflow_position(toks)?;
     let k: Vec<String> = toks.iter().map(kw).collect::<Option<_>>()?;
     let k: Vec<&str> = k.iter().map(String::as_str).collect();
     Some(match k.as_slice() {
         ["normal"] | ["stretch"] => AlignItems::Stretch,
+        ["flex-end"] if safe => AlignItems::SafeFlexEnd,
+        ["center"] if safe => AlignItems::SafeCenter,
+        ["end"] if safe => AlignItems::SafeEnd,
         ["flex-start"] => AlignItems::FlexStart,
         ["flex-end"] => AlignItems::FlexEnd,
         ["center"] => AlignItems::Center,
@@ -5530,39 +5596,27 @@ fn parse_specified(
                 _ => ("align-self", "justify-self"),
             };
             let parts = components(toks)?;
-            // `place-items` / `place-self` take `[first | last]? baseline` as one value of two
-            // identifiers, so three components can still be the two values of the shorthand.
+            // `[first | last]? baseline` and `[safe | unsafe]? <position>` are one value of two
+            // identifiers.
             let ident = |c: &[Token]| match c {
                 [t] => kw(t),
                 _ => None,
             };
-            let baseline = |a: &[Token], b: &[Token]| {
-                name != "place-content"
-                    && matches!(ident(a).as_deref(), Some("first" | "last"))
-                    && ident(b).as_deref() == Some("baseline")
-            };
-            let joined: Vec<Token>;
-            let second: Vec<Token>;
-            let (a, j) = match parts.as_slice() {
-                [a] => (*a, *a),
-                [a, b] if baseline(a, b) => {
-                    joined = [*a, *b].concat();
-                    (joined.as_slice(), joined.as_slice())
+            let mut values: Vec<Vec<Token>> = Vec::new();
+            let mut parts = parts.into_iter();
+            while let Some(p) = parts.next() {
+                let mut value = p.to_vec();
+                if matches!(
+                    ident(p).as_deref(),
+                    Some("first" | "last" | "safe" | "unsafe")
+                ) {
+                    value.extend_from_slice(parts.next()?);
                 }
-                [a, j] => (*a, *j),
-                [a, b, j] if baseline(a, b) => {
-                    joined = [*a, *b].concat();
-                    (joined.as_slice(), *j)
-                }
-                [a, b, j] if baseline(b, j) => {
-                    joined = [*b, *j].concat();
-                    (*a, joined.as_slice())
-                }
-                [a, b, c, d] if baseline(a, b) && baseline(c, d) => {
-                    joined = [*a, *b].concat();
-                    second = [*c, *d].concat();
-                    (joined.as_slice(), second.as_slice())
-                }
+                values.push(value);
+            }
+            let (a, j) = match values.as_slice() {
+                [a] => (a, a),
+                [a, j] => (a, j),
                 _ => return None,
             };
             parse_specified(align, a, out, None)?;
@@ -6228,8 +6282,8 @@ fn parse_specified(
             spec(out, Prop::FontStyle, Value::FontStyle(s));
         }
         "font-family" => spec(out, Prop::FontFamily, {
-            let (family, names) = parse_font_family(toks)?;
-            Value::FontFamily(family, names)
+            let (family, names, list) = parse_font_family(toks)?;
+            Value::FontFamily(family, names, list)
         }),
         "line-height" => spec(
             out,
@@ -7573,7 +7627,14 @@ fn parse_specified(
             spec(out, Prop::FlexWrap, Value::FlexWrap(w));
         }
         "align-content" => {
-            let a = match kw(one()?)?.as_str() {
+            let (safe, toks) = overflow_position(toks)?;
+            let [t] = toks else {
+                return None;
+            };
+            let a = match kw(t)?.as_str() {
+                "center" if safe => AlignContent::SafeCenter,
+                "end" if safe => AlignContent::SafeEnd,
+                "flex-end" if safe => AlignContent::SafeFlexEnd,
                 "normal" | "stretch" => AlignContent::Stretch,
                 "flex-start" => AlignContent::FlexStart,
                 "flex-end" => AlignContent::FlexEnd,
@@ -7622,7 +7683,14 @@ fn parse_specified(
             spec(out, Prop::FlexBasis, basis);
         }
         "justify-content" => {
-            let j = match kw(one()?)?.as_str() {
+            let (safe, toks) = overflow_position(toks)?;
+            let [t] = toks else {
+                return None;
+            };
+            let j = match kw(t)?.as_str() {
+                "center" if safe => JustifyContent::SafeCenter,
+                "end" if safe => JustifyContent::SafeEnd,
+                "flex-end" if safe => JustifyContent::SafeFlexEnd,
                 "normal" => JustifyContent::Normal,
                 "stretch" => JustifyContent::Stretch,
                 "flex-start" => JustifyContent::FlexStart,

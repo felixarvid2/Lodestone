@@ -170,7 +170,7 @@ fn ch_and_ex_in_font_size_use_the_parents_font() {
         "div",
         vec![Attribute::new(
             "style",
-            "font-family: monospace; font-size: 10ex",
+            "font-family: monospace, monospace; font-size: 10ex",
         )],
     );
     d.append_child(body, div).unwrap();

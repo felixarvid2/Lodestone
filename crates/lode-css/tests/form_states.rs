@@ -182,7 +182,7 @@ fn textarea_cols_and_rows() {
 
 #[test]
 fn list_box_selects_get_row_height_padding_and_line_height() {
-    let fs = 13.333_f32;
+    let fs = 13.3333_f32;
     let height_of = |s: &ComputedStyle| match s.height {
         LengthPercentageAuto::Px(v) => v,
         ref other => panic!("{other:?}"),

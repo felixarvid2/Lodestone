@@ -245,6 +245,12 @@ impl ParseSheets {
 
     /// Before a script runs: waits for the sheets of the links that the parser has seen.
     pub(crate) fn wait(&mut self, doc: &Document) {
+        // Sheets that are fetched on this thread have to be here before the script: its time
+        // is limited, and the layout that it asks for would spend it on the network.
+        if matches!(self.mode, FetchMode::Inline(_)) {
+            let csp = Arc::clone(&self.csp);
+            self.collect(doc, &csp);
+        }
         if !self.left.is_zero() {
             let base = base_url::document_base(doc, &self.url);
             let took = self.cache.wait_for_links(doc, &base, self.left);
