@@ -151,7 +151,10 @@ impl Document {
         if changed {
             // Required inputs, their forms and fieldsets can change validity.
             // There is no content attribute change to report to observers.
-            self.record(Mutation::State { node: n });
+            self.record(Mutation::State {
+                node: n,
+                what: crate::States::OTHER,
+            });
         }
     }
 
@@ -557,7 +560,10 @@ impl Document {
         self.set_control_caret(node, caret);
         self.set_control_anchor(node, Some(anchor));
         if self.focus() == Some(node) {
-            self.record(Mutation::State { node });
+            self.record(Mutation::State {
+                node,
+                what: crate::States::CARET,
+            });
         }
     }
 

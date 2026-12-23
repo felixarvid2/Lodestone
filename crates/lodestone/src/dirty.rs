@@ -9,7 +9,7 @@
 
 use std::collections::HashSet;
 
-use lode_dom::{Document, Mutation, MutationBatch, NodeData, NodeId, NodeMap, NodeSet};
+use lode_dom::{Document, Mutation, MutationBatch, NodeData, NodeId, NodeMap, NodeSet, States};
 
 /// This element's own style must be recomputed (its `style` attribute changed).
 pub(crate) const STYLE_SELF: u8 = 1;
@@ -297,17 +297,26 @@ impl DirtySet {
                         root.form |= form();
                     }
                 }
-                Mutation::State { node } => {
+                Mutation::State { node, what } => {
                     // `:hover` / `:active` rules can restyle the element and anything a
                     // combinator reaches from it.
                     if connected(doc, *node) {
                         // The mark, the text and the caret of a control are drawn from its state.
-                        let form = form();
-                        let own = if form { LAYOUT_SELF } else { 0 };
+                        let own = match doc.is_associated(*node)
+                            || doc.element(*node).is_some_and(|e| {
+                                matches!(e.name.as_str(), "input" | "select" | "textarea")
+                            }) {
+                            true => LAYOUT_SELF,
+                            false => 0,
+                        };
+                        if *what == States::CARET {
+                            self.mark(doc, *node, own);
+                            continue;
+                        }
                         self.mark(doc, *node, STYLE_SUBTREE | own);
                         let root = self.root(*node);
-                        root.state = true;
-                        root.form |= form;
+                        root.state |= *what;
+                        root.form |= form();
                     }
                 }
                 Mutation::Text { node } => {

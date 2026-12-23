@@ -51,7 +51,10 @@ impl Document {
                 .upgraded
                 .insert(id)
         {
-            self.record(Mutation::State { node: id });
+            self.record(Mutation::State {
+                node: id,
+                what: crate::States::OTHER,
+            });
         }
     }
 

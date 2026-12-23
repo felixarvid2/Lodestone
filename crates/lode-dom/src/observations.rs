@@ -35,7 +35,7 @@ impl Observation {
             | Mutation::Fonts { node }
             | Mutation::Sheets { node }
             | Mutation::Motion { node }
-            | Mutation::State { node } => node,
+            | Mutation::State { node, .. } => node,
             Mutation::Children { parent, .. } => parent,
         }
     }

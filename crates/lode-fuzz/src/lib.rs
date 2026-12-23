@@ -677,7 +677,13 @@ pub fn restyle_run(data: &[u8]) -> u64 {
                     }
                 }
                 10 => {
-                    doc.set_hover((!rng.chance(25)).then_some(n));
+                    let target = (!rng.chance(25)).then_some(n);
+                    match rng.below(8) {
+                        0 => doc.set_active(target),
+                        1 | 2 => doc.set_focus(target, rng.chance(50)),
+                        3 => doc.set_target(target),
+                        _ => doc.set_hover(target),
+                    };
                 }
                 11 => {
                     if let Some(t) = doc.children(n).find(|&c| doc.element(c).is_none()) {

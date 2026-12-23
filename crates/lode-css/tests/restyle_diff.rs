@@ -146,6 +146,10 @@ const REACH_SHEET: &str = "
     [data-y=on] > * + * { outline: 1px solid red }
     div:hover > * { letter-spacing: 1px }
     ul:hover ~ * { word-spacing: 1px }
+    div:focus-within span { outline-width: 3px }
+    ul:active ~ .c, .a:focus-visible + * { text-indent: 2px }
+    div:target li, :target-within > .d { text-indent: 4px }
+    ul:has(:focus) .c, .e:has(+ :active) { order: 3 }
     section:has(.c) > * { clear: both }
     .e:has(+ .a) ~ * b { top: 1px }
     :lang(fr) > * { left: 2px }
@@ -337,7 +341,12 @@ fn mutate(rng: &mut Rng, doc: &mut Document) {
         }
         _ => {
             let target = if rng.below(4) == 0 { None } else { Some(n) };
-            doc.set_hover(target);
+            match rng.below(8) {
+                0 => doc.set_active(target),
+                1 | 2 => doc.set_focus(target, rng.below(2) == 0),
+                3 => doc.set_target(target),
+                _ => doc.set_hover(target),
+            };
         }
     }
 }
@@ -1130,7 +1139,8 @@ fn the_first_hover_and_focus_restyle_only_the_elements_above_them() {
         doc.append_child(parent, last).unwrap();
     }
     doc.enable_mutation_log();
-    let css = "a:hover b { color: red } li:hover, li:focus { top: 1px }";
+    let css = "a:hover b { color: red } li:hover, li:focus { top: 1px }
+         :focus-within i { color: red }";
     let sheet = parse_stylesheet(css, Origin::Author);
     let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
     let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
@@ -1150,6 +1160,23 @@ fn the_first_hover_and_focus_restyle_only_the_elements_above_them() {
     assert_eq!(step(&mut doc), 4);
     doc.set_focus(None, false);
     assert_eq!(step(&mut doc), 4);
+    // What the sheet says of the pointer is no matter of the focus.
+    let u = doc.create_element("u", vec![]);
+    doc.append_child(last, u).unwrap();
+    for _ in 0..20 {
+        let i = doc.create_element("i", vec![]);
+        doc.append_child(u, i).unwrap();
+    }
+    step(&mut doc);
+    doc.set_hover(Some(last));
+    assert_eq!(step(&mut doc), 5);
+    doc.set_focus(Some(last), true);
+    assert_eq!(step(&mut doc), 25);
+    // Above and below stay `:focus-within`; the one it leaves is not `:focus` any more.
+    for to in [parent, last] {
+        doc.set_focus(Some(to), true);
+        assert!(step(&mut doc) > 0);
+    }
 }
 
 /// A custom property is not part of the computed style: the element that declares it keeps its

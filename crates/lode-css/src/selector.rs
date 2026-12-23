@@ -172,7 +172,7 @@
 use crate::PseudoElement;
 use crate::invalidation::{HashMap32, Places, Targets, folded};
 use crate::tokenizer::Token;
-use lode_dom::{Attribute, Document, ElementData, NodeId};
+use lode_dom::{Attribute, Document, ElementData, NodeId, States};
 use std::cell::Cell;
 
 /// Selectors with more compounds than this are rejected. This bounds the recursion depth
@@ -425,6 +425,19 @@ pub(crate) enum State {
     /// ([`lode_dom::forms`]): `:checked`, `:disabled`, `:enabled`, `:placeholder-shown`,
     /// `:default`, `:indeterminate`, `:read-only`, `:read-write`, `:required`, `:optional`.
     Form(FormState),
+}
+
+impl State {
+    /// The [`lode_dom::Mutation::State`] that says that it changed.
+    fn changes_with(self) -> States {
+        match self {
+            State::Hover => States::HOVER,
+            State::Active => States::ACTIVE,
+            State::Focus | State::FocusVisible | State::FocusWithin => States::FOCUS,
+            State::Target | State::TargetWithin => States::TARGET,
+            _ => States::OTHER,
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1312,7 +1325,15 @@ pub(crate) struct Names {
     /// attribute that is not known to have nothing to do with one.
     pub all: bool,
     pub to_all: Targets,
+    /// The states among [`TRACKED_STATES`] that matter in this position, and to which elements
+    /// each does.
+    states: States,
+    to_states: [Targets; TRACKED_STATES.len()],
 }
+
+/// The states that change as the user points and types, told apart so that one of them concerns
+/// only what the sheets say about it.
+const TRACKED_STATES: [States; 4] = [States::HOVER, States::ACTIVE, States::FOCUS, States::TARGET];
 
 impl Names {
     fn add(&mut self, other: Names) {
@@ -1324,6 +1345,10 @@ impl Names {
         self.to_ids.add(&other.to_ids);
         self.all |= other.all;
         self.to_all.add(&other.to_all);
+        self.states |= other.states;
+        for (to, more) in self.to_states.iter_mut().zip(&other.to_states) {
+            to.add(more);
+        }
         for (name, to) in other.attrs {
             self.attrs.entry(name).or_default().add(&to);
         }
@@ -1334,9 +1359,38 @@ impl Names {
     }
 
     /// Records that a state matters in this position.
-    fn add_state(&mut self, to: &Targets) {
+    fn add_state(&mut self, what: States, to: &Targets) {
         self.all = true;
         self.to_all.add(to);
+        self.states |= what;
+        for (state, targets) in TRACKED_STATES.into_iter().zip(&mut self.to_states) {
+            if what.intersects(state) {
+                targets.add(to);
+            }
+        }
+    }
+
+    /// Whether a change of the states `what` of an element can change what its descendants (or
+    /// siblings) match.
+    pub(crate) fn state_matters(&self, what: States) -> bool {
+        match what.intersects(States::OTHER) {
+            true => self.all,
+            false => self.states.intersects(what),
+        }
+    }
+
+    /// Which elements a change of the states `what` matters to.
+    pub(crate) fn state_targets(&self, what: States) -> Targets {
+        if what.intersects(States::OTHER) {
+            return self.to_all.clone();
+        }
+        let mut to = Targets::default();
+        for (state, targets) in TRACKED_STATES.into_iter().zip(&self.to_states) {
+            if what.intersects(state) {
+                to.add(targets);
+            }
+        }
+        to
     }
 
     /// Records that the checkedness or validity of a form control matters in this position.
@@ -1705,7 +1759,7 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
     for p in &c.pseudos {
         match p {
             Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Nesting => {}
-            Pseudo::CustomState(_) => mark(f, pos, |n| n.add_state(to)),
+            Pseudo::CustomState(_) => mark(f, pos, |n| n.add_state(States::OTHER, to)),
             Pseudo::Lang(_) => {
                 // The nearest `lang` attribute at or above an element gives its language
                 // (HTML §3.2.6.2), so a change to it can change the element and
@@ -1803,7 +1857,7 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                     for name in ["disabled", "contenteditable", "readonly"] {
                         f.anc.add_attr(name, &below);
                     }
-                    mark(f, pos, |n| n.add_state(to));
+                    mark(f, pos, |n| n.add_state(States::OTHER, to));
                 }
                 FormState::Validity(_, user) => {
                     f.form = true;
@@ -1824,7 +1878,7 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                     });
                 }
             },
-            Pseudo::State(_) => mark(f, pos, |n| n.add_state(to)),
+            Pseudo::State(s) => mark(f, pos, |n| n.add_state(s.changes_with(), to)),
         }
     }
 }

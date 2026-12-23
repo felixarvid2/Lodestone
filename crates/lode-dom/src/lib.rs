@@ -393,6 +393,37 @@ impl fmt::Display for DomError {
 
 impl std::error::Error for DomError {}
 
+/// Which interaction states of an element a [`Mutation::State`] is about.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct States(u8);
+
+impl States {
+    pub const HOVER: States = States(1);
+    pub const ACTIVE: States = States(2);
+    /// `:focus`, `:focus-visible` and `:focus-within`.
+    pub const FOCUS: States = States(4);
+    /// `:target` and `:target-within`.
+    pub const TARGET: States = States(8);
+    /// The caret or the selection of a control: no selector reads it.
+    pub const CARET: States = States(16);
+    /// Any other, such as `:checked`, `:valid` and `:defined`.
+    pub const OTHER: States = States(32);
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn intersects(self, other: States) -> bool {
+        self.0 & other.0 != 0
+    }
+}
+
+impl std::ops::BitOrAssign for States {
+    fn bitor_assign(&mut self, other: States) {
+        self.0 |= other.0;
+    }
+}
+
 /// One recorded change to a document's tree or data, see [`Document::take_mutations`].
 ///
 /// Records name nodes, not rules: deciding what a change invalidates is the consumer's job
@@ -446,6 +477,8 @@ pub enum Mutation {
     /// that match those pseudo-classes changes.
     State {
         node: NodeId,
+        /// Which of them can have changed.
+        what: States,
     },
     /// `added` were inserted into, and `removed` were taken out of, the children of `parent`.
     /// Moving a node produces one record for the old parent and one for the new one.
@@ -931,13 +964,13 @@ impl Document {
     /// [`Mutation::State`].
     pub fn set_hover(&mut self, node: Option<NodeId>) -> bool {
         let old = std::mem::replace(&mut self.hover, node);
-        self.log_state_change(old, node)
+        self.log_state_change(old, node, States::HOVER)
     }
 
     /// Sets the `:active` target, like [`Document::set_hover`].
     pub fn set_active(&mut self, node: Option<NodeId>) -> bool {
         let old = std::mem::replace(&mut self.active, node);
-        self.log_state_change(old, node)
+        self.log_state_change(old, node, States::ACTIVE)
     }
 
     /// The document's target element: the one the URL fragment names. It matches `:target`, and
@@ -952,7 +985,7 @@ impl Document {
     /// chains) is logged as [`Mutation::State`], like [`Document::set_hover`].
     pub fn set_target(&mut self, node: Option<NodeId>) -> bool {
         let old = std::mem::replace(&mut self.target, node);
-        self.log_state_change(old, node)
+        self.log_state_change(old, node, States::TARGET)
     }
 
     /// The focused element (`:focus`; it and its ancestors match `:focus-within`).
@@ -1005,13 +1038,16 @@ impl Document {
         let visible = visible && node.is_some();
         let old = std::mem::replace(&mut self.focus, node);
         let old_visible = std::mem::replace(&mut self.focus_visible, visible);
-        if self.log_state_change(old, node) {
+        if self.log_state_change(old, node, States::FOCUS) {
             return true;
         }
         if old_visible != visible
             && let Some(n) = node
         {
-            self.record(Mutation::State { node: n });
+            self.record(Mutation::State {
+                node: n,
+                what: States::FOCUS,
+            });
             return true;
         }
         false
@@ -1031,25 +1067,34 @@ impl Document {
 
     /// The `:hover`, `:active`, `:focus` and `:target` elements that `subtree` contains (itself
     /// or a descendant): moving such a subtree changes the targets' ancestor chains.
-    fn targets_in(&self, subtree: NodeId) -> [Option<NodeId>; 4] {
-        [self.hover, self.active, self.focus, self.target].map(|t| {
+    fn targets_in(&self, subtree: NodeId) -> [Option<(NodeId, States)>; 4] {
+        [
+            (self.hover, States::HOVER),
+            (self.active, States::ACTIVE),
+            (self.focus, States::FOCUS),
+            (self.target, States::TARGET),
+        ]
+        .map(|(t, what)| {
             let t = t?;
-            self.is_inclusive_ancestor(subtree, t).then_some(t)
+            self.is_inclusive_ancestor(subtree, t).then_some((t, what))
         })
     }
 
     /// Records a [`Mutation::State`] for `node` and each of its ancestors: a move of the
     /// hover, active or focus target can change which ancestors match `:hover`, `:active`
     /// and `:focus-within`, so the subtrees of the chains it leaves and enters are restyled.
-    fn log_state_chain(&mut self, node: Option<NodeId>) {
-        let mut cur = node.filter(|&n| self.get(n).is_some());
+    fn log_state_chain(&mut self, target: Option<(NodeId, States)>) {
+        let Some((node, what)) = target else {
+            return;
+        };
+        let mut cur = Some(node).filter(|&n| self.get(n).is_some());
         while let Some(c) = cur {
-            self.record(Mutation::State { node: c });
+            self.record(Mutation::State { node: c, what });
             cur = self.get(c).and_then(|n| n.parent());
         }
     }
 
-    fn log_state_change(&mut self, old: Option<NodeId>, new: Option<NodeId>) -> bool {
+    fn log_state_change(&mut self, old: Option<NodeId>, new: Option<NodeId>, what: States) -> bool {
         if old == new {
             return false;
         }
@@ -1063,11 +1108,15 @@ impl Document {
             v
         };
         let (a, b) = (chain(self, old), chain(self, new));
-        for n in a.iter().filter(|n| !b.contains(n)) {
-            self.record(Mutation::State { node: *n });
+        // An element that is in both chains matches what looks below it all the same, but only
+        // one of the two is the focused element or the target itself.
+        let itself = what.intersects(States::FOCUS) || what.intersects(States::TARGET);
+        let ends = |n: &NodeId| itself && (Some(*n) == old || Some(*n) == new);
+        for n in a.iter().filter(|n| !b.contains(n) || ends(n)) {
+            self.record(Mutation::State { node: *n, what });
         }
         for n in b.iter().filter(|n| !a.contains(n)) {
-            self.record(Mutation::State { node: *n });
+            self.record(Mutation::State { node: *n, what });
         }
         true
     }
@@ -1151,7 +1200,7 @@ impl Document {
     /// before read as absent) and the slot goes on the free list for `create_*` to reuse; a slot
     /// whose generation would wrap is retired instead. Kept: the document tree, components with
     /// a [`Document::pin`]ned node, components holding a node of `keep` (the caller's roots for
-    /// this call) and components holding the hover, active or focused element.
+    /// this call) and components holding the hover, active, focused or target element.
     ///
     /// Call it at a point where no pass is walking the tree, with no id of a freed node still
     /// needed: ids that the caller holds across the call and must keep go in `keep`. A call
@@ -1180,7 +1229,11 @@ impl Document {
             .copied()
             .chain(keep.iter().copied())
             .chain(self.positions.held())
-            .chain([self.hover, self.active, self.focus].into_iter().flatten());
+            .chain(
+                [self.hover, self.active, self.focus, self.target]
+                    .into_iter()
+                    .flatten(),
+            );
         for h in held {
             if self.get(h).is_none() {
                 continue;
@@ -1421,7 +1474,7 @@ impl Document {
                 // Without nodes: that the children are shown elsewhere.
                 Mutation::Children { parent: node, .. }
                 | Mutation::Text { node }
-                | Mutation::State { node }
+                | Mutation::State { node, .. }
                 | Mutation::Editing { node }
                 | Mutation::DesignMode { node }
                 | Mutation::Fonts { node }
@@ -3010,11 +3063,26 @@ mod tests {
         assert_eq!(
             b.records,
             vec![
-                Mutation::State { node: x },
-                Mutation::State { node: p },
-                Mutation::State { node: body },
-                Mutation::State { node: html },
-                Mutation::State { node: d.root() },
+                Mutation::State {
+                    node: x,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: p,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: body,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: html,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: d.root(),
+                    what: States::HOVER
+                },
             ]
         );
         // Moving the hovered node under `html` logs the chain it leaves and the one it
@@ -3024,11 +3092,26 @@ mod tests {
         assert_eq!(
             b.records,
             vec![
-                Mutation::State { node: x },
-                Mutation::State { node: p },
-                Mutation::State { node: body },
-                Mutation::State { node: html },
-                Mutation::State { node: d.root() },
+                Mutation::State {
+                    node: x,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: p,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: body,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: html,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: d.root(),
+                    what: States::HOVER
+                },
                 Mutation::Children {
                     parent: p,
                     added: vec![],
@@ -3039,9 +3122,18 @@ mod tests {
                     added: vec![x],
                     removed: vec![],
                 },
-                Mutation::State { node: x },
-                Mutation::State { node: html },
-                Mutation::State { node: d.root() },
+                Mutation::State {
+                    node: x,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: html,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: d.root(),
+                    what: States::HOVER
+                },
             ]
         );
         // Detaching it logs the chain it leaves too.
@@ -3050,9 +3142,18 @@ mod tests {
         assert_eq!(
             b.records,
             vec![
-                Mutation::State { node: x },
-                Mutation::State { node: html },
-                Mutation::State { node: d.root() },
+                Mutation::State {
+                    node: x,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: html,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: d.root(),
+                    what: States::HOVER
+                },
                 Mutation::Children {
                     parent: html,
                     added: vec![],

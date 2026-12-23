@@ -43,14 +43,14 @@ struct Changed<'r> {
     /// The classes elements gained and lost (`None`: not known).
     classes: Option<Vec<String>>,
     attrs: HashSet<&'r str>,
-    state: bool,
+    state: lode_dom::States,
     text: bool,
     tree: bool,
 }
 
 impl Changed<'_> {
     fn matters(&self, names: &crate::selector::Names) -> bool {
-        (self.state && names.all)
+        names.state_matters(self.state)
             || self.attrs.iter().any(|&a| match a {
                 "class" => names.classes_matter(self.classes.as_deref()),
                 a => names.attr_matters(a),
@@ -84,7 +84,10 @@ pub(crate) fn invalidate(
             .iter()
             .flat_map(|r| r.attrs.iter().map(String::as_str))
             .collect(),
-        state: roots.iter().any(|r| r.state),
+        state: roots.iter().fold(Default::default(), |mut all, r| {
+            all |= r.state;
+            all
+        }),
         text: roots.iter().any(|r| r.text),
         tree: roots.iter().any(|r| r.children()),
     };

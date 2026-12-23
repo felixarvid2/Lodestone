@@ -76,7 +76,10 @@ impl Document {
             self.validation.association_revision =
                 self.validation.association_revision.wrapping_add(1);
         }
-        self.record(Mutation::State { node: id });
+        self.record(Mutation::State {
+            node: id,
+            what: crate::States::OTHER,
+        });
         true
     }
     /// Custom control membership can change on upgrade without a tree edit.
@@ -128,7 +131,10 @@ impl Document {
             set.remove(&name)
         };
         if changed {
-            self.record(Mutation::State { node: id })
+            self.record(Mutation::State {
+                node: id,
+                what: crate::States::OTHER,
+            })
         }
         true
     }
@@ -144,7 +150,10 @@ impl Document {
             }
             self.validation.errors.insert(id, (flags, message));
         }
-        self.record(Mutation::State { node: id });
+        self.record(Mutation::State {
+            node: id,
+            what: crate::States::OTHER,
+        });
         true
     }
     pub fn mark_interaction(&mut self, id: NodeId, on: bool) {
@@ -154,7 +163,10 @@ impl Document {
             self.validation.touched.remove(&id)
         };
         if changed {
-            self.record(Mutation::State { node: id })
+            self.record(Mutation::State {
+                node: id,
+                what: crate::States::OTHER,
+            })
         }
     }
     pub fn will_validate(&self, id: NodeId) -> bool {

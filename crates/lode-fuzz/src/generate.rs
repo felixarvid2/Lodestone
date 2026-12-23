@@ -2111,6 +2111,7 @@ pub const RESTYLE_DEPENDENT_RULES: [&str; 31] = [
     "#a:has(:is(.b .c)) { opacity: 0.4 }",
     ":nth-child(odd of :has(div)) { top: 5px }",
     ".b:has(:hover) div { left: 6px }",
+    ".a:focus-within .b, :focus + div { left: 7px } :target div, div:active .a { top: 2px }",
     ":host(:has(.a)) { color: lime }",
     ":dir(rtl) > * { color: tan } .a:dir(ltr) + div { top: 1px }",
     ".b:has(:dir(rtl)) { left: 1px }",
