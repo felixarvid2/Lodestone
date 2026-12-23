@@ -8764,6 +8764,8 @@ fn initial_letter_parses_computes_and_clamps() {
     assert_eq!(get("normal"), I::Normal);
     assert_eq!(get("2"), I::Drop { size: 2.0, sink: 2 });
     assert_eq!(get("1.5"), I::Drop { size: 1.5, sink: 1 });
+    assert_eq!(get("2.5 drop"), I::Drop { size: 2.5, sink: 3 });
+    assert_eq!(get("3 raise"), I::Drop { size: 3.0, sink: 1 });
     assert_eq!(
         get("2000000"),
         I::Drop {
@@ -9471,6 +9473,17 @@ fn baseline_source_is_reported_by_supports() {
 fn alignment_baseline_parses_computes_and_is_not_inherited() {
     use lode_css::AlignmentBaseline as AB;
     assert_eq!(one("").alignment_baseline, AB::Baseline);
+    let s = one("alignment-baseline:hanging; baseline-source:last; vertical-align:super");
+    assert_eq!(s.alignment_baseline, AB::Baseline);
+    assert_eq!(s.baseline_source, lode_css::BaselineSource::Auto);
+    assert_eq!(
+        one("alignment-baseline:hanging!important; vertical-align:middle").alignment_baseline,
+        AB::Hanging
+    );
+    assert_eq!(
+        one("vertical-align:sub; alignment-baseline:central").alignment_baseline,
+        AB::Central
+    );
     assert_eq!(one("color: red").alignment_baseline, AB::Baseline);
     for (css, want) in [
         ("baseline", AB::Baseline),
@@ -10533,5 +10546,16 @@ fn prefixed_gradients_name_the_side_they_start_at() {
         "-webkit-conic-gradient(red, blue)",
     ] {
         assert_eq!(image(bad), image("none"), "{bad}");
+    }
+}
+
+#[test]
+fn anchor_center_is_a_serializable_self_alignment() {
+    let s = one("align-self:anchor-center;justify-self:anchor-center");
+    for name in ["align-self", "justify-self"] {
+        assert_eq!(
+            lode_css::computed_property_value(&s, name, None).as_deref(),
+            Some("anchor-center")
+        );
     }
 }

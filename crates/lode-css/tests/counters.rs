@@ -273,10 +273,6 @@ fn invalid_content_functions_drop_the_declaration() {
         "counters(a, '.', default)",
         "counters(a, '.', decimal, x)",
         "attr()",
-        "attr(a b)",
-        "attr(a, 'x')",
-        "attr(a string)",
-        "attr(a type(<string>))",
         "attr('a')",
         "attr(*|a)",
         "attr(a",
@@ -386,4 +382,12 @@ fn counter_content_in_pseudo_without_a_box_is_ignored() {
     assert!(b.is_none());
     let (_, b, _) = compute("p::before { content: counter(a); display: none }");
     assert!(b.is_none());
+}
+
+#[test]
+fn content_attribute_units_are_checked_after_substitution() {
+    for value in ["attr(a b)", "attr(a string)", "attr(a type(<string>))"] {
+        assert_eq!(content(&format!("content:'ok';content:{value}")), None);
+    }
+    assert_eq!(content("content:attr(a, 'x')"), Some(vec![text("x")]));
 }

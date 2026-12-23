@@ -6,7 +6,7 @@
 //!
 //! * Break opportunities are only between sibling block boxes and between line boxes (never
 //!   inside a line). A box is monolithic and moves whole (it can overflow its column, and is
-//!   clipped there) when it is a table, flex or grid container, clips its overflow, is
+//!   clipped there) when it is a table, a non-linear flex or grid container, clips its overflow, is
 //!   transformed or filtered, is an inline-block, a float, an out-of-flow box, an inner multicol
 //!   container, has no children and no lines, or is nested deeper than [`MAX_FRAG_DEPTH`] boxes
 //!   inside the container. `break-before` / `break-after` `column`, `always` and `all` force a
@@ -251,6 +251,24 @@ fn out_of_flow(b: &LayoutBox) -> bool {
     matches!(b.style.position, Position::Absolute | Position::Fixed)
 }
 
+/// Only fragment a flex/grid stack whose in-flow children form separate
+/// successive rows. A break inside a side-by-side or reordered layout
+/// could otherwise move only part of a row to the next column.
+fn linear_stack(b: &LayoutBox) -> bool {
+    if b.children.len() < 2 || !b.lines.is_empty() || b.style.writing_mode.is_vertical() {
+        return false;
+    }
+    let mut bottom = f32::NEG_INFINITY;
+    for child in &b.children {
+        let r = child.dimensions.border_box();
+        if out_of_flow(child) || r.height <= 0.0 || r.y < bottom {
+            return false;
+        }
+        bottom = r.y + r.height;
+    }
+    true
+}
+
 /// A box that is moved whole, never cut.
 fn monolithic(b: &LayoutBox) -> bool {
     let s = &b.style;
@@ -258,8 +276,9 @@ fn monolithic(b: &LayoutBox) -> bool {
         || (b.kind == BoxKind::Block
             && (s.display.is_table()
                 || s.display.is_table_internal()
-                || s.is_grid_layout()
-                || matches!(s.display, Display::Flex | Display::InlineFlex)))
+                || ((s.is_grid_layout()
+                    || matches!(s.display, Display::Flex | Display::InlineFlex))
+                    && !linear_stack(b))))
         || s.overflow_x != Overflow::Visible
         || s.overflow_y != Overflow::Visible
         || s.is_multicol()

@@ -215,7 +215,7 @@ fn parse_function(toks: &[Token], i: usize) -> Option<(ContentItem, usize)> {
 /// `content` (CSS Generated Content 3 §2): `normal` (`Some(None)`), `none` (`Some` of an empty
 /// list: no box, and no marker for `::marker`) or one or more of
 /// strings, `counter()`, `counters()`, `attr()` (name only) and the quote keywords, or a single `url()`.
-/// `attr()` with a type or a fallback and everything else make the declaration invalid.
+/// Typed attributes and fallbacks have already been substituted here.
 pub(crate) fn parse_content(toks: &[Token]) -> Option<Option<Arc<[ContentItem]>>> {
     if let [Token::Ident(k)] = toks {
         match k.to_ascii_lowercase().as_str() {

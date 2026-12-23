@@ -293,9 +293,14 @@ fn physical_declarations(
     important: bool,
     size_axis: Option<bool>,
 ) -> Result<Vec<Declaration>, String> {
-    // `content` handles its own untyped `attr(name)` (CSS Generated Content): its template
-    // path only takes `var()` and `env()`, and leaves `attr()` as ordinary tokens.
-    let is_content = name.eq_ignore_ascii_case("content");
+    // Preserve lazy generated-content attribute reads for simple attr(name).
+    // For a type or fallback expand the entire value at computed-value time,
+    // with the same taint checks and expansion budget as any other property.
+    let is_content = name.eq_ignore_ascii_case("content")
+        && !rest.iter().enumerate().any(|(i, t)| {
+            matches!(t, Token::Function(n) if n.eq_ignore_ascii_case("attr"))
+                && !matches!(&rest[i + 1..], [Token::Ident(_), Token::RParen, ..])
+        });
     let subst = if is_content {
         contains_var_env(rest)
     } else {

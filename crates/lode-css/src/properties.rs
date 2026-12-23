@@ -962,7 +962,7 @@ const MAX_CALC_SIZE_DEPTH: usize = 8;
 /// `calc-size(<calc-size-basis>, <calc-sum>)`: the basis is an intrinsic size keyword, a
 /// nested `calc-size()` or a `<length-percentage>`; the calculation is a `<calc-sum>` in
 /// which `size` stands for the basis.
-fn parse_calc_size(toks: &[Token], block: bool, depth: usize) -> Option<SpecCalcSize> {
+fn parse_calc_size(toks: &[Token], depth: usize) -> Option<SpecCalcSize> {
     if depth > MAX_CALC_SIZE_DEPTH {
         return None;
     }
@@ -984,14 +984,14 @@ fn parse_calc_size(toks: &[Token], block: bool, depth: usize) -> Option<SpecCalc
     let calc_toks = crate::custom::trim_whitespace(calc_toks);
     let basis = if matches!(basis_toks.first(), Some(Token::Function(n)) if n.eq_ignore_ascii_case("calc-size"))
     {
-        SpecCalcSizeBasis::CalcSize(Box::new(parse_calc_size(basis_toks, block, depth + 1)?))
+        SpecCalcSizeBasis::CalcSize(Box::new(parse_calc_size(basis_toks, depth + 1)?))
     } else if let [Token::Ident(i)] = basis_toks {
         match i.to_ascii_lowercase().as_str() {
             "auto" => SpecCalcSizeBasis::Auto,
             "min-content" => SpecCalcSizeBasis::MinContent,
             "max-content" => SpecCalcSizeBasis::MaxContent,
             "fit-content" => SpecCalcSizeBasis::FitContent,
-            "stretch" if block => SpecCalcSizeBasis::Stretch,
+            "stretch" => SpecCalcSizeBasis::Stretch,
             "any" => SpecCalcSizeBasis::Any,
             _ => SpecCalcSizeBasis::Length(parse_lp(basis_toks, false)?),
         }
@@ -1019,7 +1019,7 @@ fn parse_size(toks: &[Token], max: bool, block: bool) -> Option<Value> {
     if let [Token::Function(name), ..] = toks
         && name.eq_ignore_ascii_case("calc-size")
     {
-        return Some(Value::CalcSize(Box::new(parse_calc_size(toks, block, 0)?)));
+        return Some(Value::CalcSize(Box::new(parse_calc_size(toks, 0)?)));
     }
     if let [Token::Ident(i)] = toks {
         let k = i.to_ascii_lowercase();
@@ -2606,7 +2606,11 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "table-layout" => vec![Prop::TableLayout],
         "empty-cells" => vec![Prop::EmptyCells],
         "text-indent" => vec![Prop::TextIndent],
-        "vertical-align" => vec![Prop::VerticalAlign],
+        "vertical-align" => vec![
+            Prop::VerticalAlign,
+            Prop::AlignmentBaseline,
+            Prop::BaselineSource,
+        ],
         "baseline-source" => vec![Prop::BaselineSource],
         "alignment-baseline" => vec![Prop::AlignmentBaseline],
         "dominant-baseline" => vec![Prop::DominantBaseline],
@@ -4746,6 +4750,7 @@ fn align_keyword(toks: &[Token]) -> Option<AlignItems> {
         ["flex-start"] => AlignItems::FlexStart,
         ["flex-end"] => AlignItems::FlexEnd,
         ["center"] => AlignItems::Center,
+        ["anchor-center"] => AlignItems::AnchorCenter,
         ["baseline"] | ["first", "baseline"] => AlignItems::Baseline,
         ["last", "baseline"] => AlignItems::LastBaseline,
         ["start"] => AlignItems::Start,
@@ -4935,6 +4940,10 @@ fn parse_initial_letter(toks: &[Token]) -> Option<crate::InitialLetter> {
     }
     let size = *value as f32;
     let sink = match rest {
+        [t] if kw(t).as_deref() == Some("raise") => 1,
+        [t] if kw(t).as_deref() == Some("drop") => {
+            (size.ceil() as u32).clamp(1, crate::MAX_INITIAL_LETTER_LINES)
+        }
         [] => (size.floor() as u32).clamp(1, crate::MAX_INITIAL_LETTER_LINES),
         [
             Token::Number {
@@ -7347,7 +7356,19 @@ fn parse_specified(
                 [_] => Value::Lp(lp_one(true)?),
                 _ => Value::Lp(parse_calc_lp(toks, true)?),
             };
+            // The CSS 2 keyword/shift remains in vertical_align for line and table
+            // layout. Reset the other longhands in the same cascade position.
             spec(out, Prop::VerticalAlign, v);
+            spec(
+                out,
+                Prop::AlignmentBaseline,
+                Value::AlignmentBaseline(crate::AlignmentBaseline::Baseline),
+            );
+            spec(
+                out,
+                Prop::BaselineSource,
+                Value::BaselineSource(crate::BaselineSource::Auto),
+            );
         }
         "baseline-source" => {
             let v = match kw(one()?)?.as_str() {

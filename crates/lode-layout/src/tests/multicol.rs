@@ -375,8 +375,8 @@ fn a_box_across_a_break_is_sliced() {
 }
 
 #[test]
-fn flex_grid_table_and_inner_multicol_boxes_are_monolithic() {
-    for kind in 0..3 {
+fn parallel_flex_and_inner_multicol_boxes_are_monolithic() {
+    for kind in [0, 2] {
         let mut d = Doc::new();
         let (_, body) = d.html_body();
         let c = container(&mut d, body, |s| s.column_count = Some(2));
@@ -384,7 +384,6 @@ fn flex_grid_table_and_inner_multicol_boxes_are_monolithic() {
         let mut s = block();
         match kind {
             0 => s.display = Display::Flex,
-            1 => s.display = Display::Grid,
             _ => s.column_count = Some(2),
         }
         let inner = d.el(c, "div", s);
@@ -1234,4 +1233,22 @@ fn orphans_and_widows_are_given_up_when_the_column_is_too_short() {
     assert!(approx(fr[0].x, 0.0));
     assert!(approx(fr[1].x, 60.0));
     assert_eq!(get(&t, c).dimensions.content.height, 2.0 * 19.2);
+}
+
+#[test]
+fn columns_fragment_between_stacked_grid_and_flex_items() {
+    for display in [Display::Grid, Display::Flex] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, |s| s.column_count = Some(2));
+        let mut s = block();
+        s.display = display;
+        s.flex_direction = lode_css::FlexDirection::Column;
+        let inner = d.el(c, "div", s);
+        let ids = blocks(&mut d, inner, 4, 50.);
+        let t = d.layout();
+        assert_eq!(frags(&t, inner).len(), 2, "{display:?}");
+        assert_eq!(xy(&t, ids[0]).1, xy(&t, ids[2]).1);
+        assert!(xy(&t, ids[2]).0 > xy(&t, ids[1]).0);
+    }
 }
