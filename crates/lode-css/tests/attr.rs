@@ -350,7 +350,7 @@ fn content_keeps_untyped_attr() {
     let root = d.root();
     let html = el(&mut d, root, "html", &[]);
     let body = el(&mut d, html, "body", &[]);
-    let div = el(&mut d, body, "div", &[("data-x", "hi")]);
+    let div = el(&mut d, body, "div", &[("data-x", "'hi'")]);
     let sheet = parse_stylesheet(
         "div::before { content: attr(data-x) } div::after { content: attr(data-x type(<string>)) }",
         Origin::Author,
@@ -362,12 +362,8 @@ fn content_keeps_untyped_attr() {
         before.content.as_deref(),
         Some([ContentItem::Attr(n)]) if &**n == "data-x"
     ));
-    // A typed `attr()` in `content` stays invalid.
-    assert!(
-        st.pseudo(div, PseudoElement::After)
-            .and_then(|p| p.content.clone())
-            .is_none()
-    );
+    let after = st.pseudo(div, PseudoElement::After).unwrap();
+    assert_eq!(content_text(after).as_deref(), Some("hi"));
 }
 
 // ---------- attribute changes ----------

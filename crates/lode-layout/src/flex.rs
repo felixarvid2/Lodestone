@@ -175,7 +175,7 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
         .unwrap_or(container.align_items)
         .with_room(0.0)
     {
-        AlignItems::Center | AlignItems::SafeCenter => 0.5,
+        AlignItems::AnchorCenter | AlignItems::Center | AlignItems::SafeCenter => 0.5,
         AlignItems::FlexEnd => {
             if row {
                 if wrap_reverse { 0.0 } else { 1.0 }
@@ -838,7 +838,9 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
             // `flow-end` act as `start` / `end`.
             AlignItems::FlowStart => {}
             AlignItems::FlowEnd => cross_offset = free_cross,
-            AlignItems::Center | AlignItems::SafeCenter => cross_offset = free_cross / 2.0,
+            AlignItems::AnchorCenter | AlignItems::Center | AlignItems::SafeCenter => {
+                cross_offset = free_cross / 2.0
+            }
             AlignItems::SafeEnd | AlignItems::SafeFlexEnd => cross_offset = free_cross,
             AlignItems::Baseline | AlignItems::LastBaseline
                 if baseline_kind(it, axis).is_none() =>

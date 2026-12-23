@@ -8,7 +8,7 @@
 //!   element the style applies to (the originating element for pseudo-elements). It works in
 //!   any property and in custom properties, inside `calc()` and inside `var()`, `env()` and
 //!   `attr()` fallbacks. In `content` the untyped `attr(name)` of CSS Generated Content keeps
-//!   its own handling; a typed `attr()` in `content` makes the declaration invalid.
+//!   its own handling; typed forms and fallbacks use computed substitution.
 //! - `<attr-name>` is one identifier (no namespace prefix) and matches attribute names ASCII
 //!   case-insensitively.
 //! - `<attr-type>` is omitted or `raw-string` (the attribute's literal value becomes a CSS
@@ -40,8 +40,7 @@
 //! - Direct `<url>` syntax. Images must be URL-free. Attribute substitution
 //!   still taints list items and their enclosing functions.
 //! - Substitution inside attribute values (see above).
-//! - Typed `attr()` in `content` (declaration invalid) and in `@property` `initial-value` (the
-//!   rule is dropped).
+//! - Typed `attr()` in `@property` `initial-value` (the rule is dropped).
 
 use std::sync::Arc;
 
