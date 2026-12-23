@@ -4,11 +4,10 @@
 use super::{Document, NodeId, Rc, Shared};
 use boa_engine::JsResult;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Weak;
 
 #[derive(Default)]
-pub(in crate::dom) struct Pins(RefCell<HashMap<NodeId, Weak<Member>>>);
+pub(in crate::dom) struct Pins(RefCell<lode_dom::NodeMap<Weak<Member>>>);
 
 pub(super) struct Snapshot {
     // Metadata reads, including length on an empty list, still honor

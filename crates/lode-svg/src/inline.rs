@@ -1,12 +1,85 @@
 //! Snapshot foreign content using the image renderer's grammar. No URLs are resolved.
 use super::{MAX_DEPTH, MAX_ELEMENTS, MAX_INPUT};
-use lode_dom::{Document, Namespace, NodeData, NodeId};
+use lode_css::{
+    ComputedStyle, Display, GenericFamily, StyledDocument, SvgColor, SvgPaint, SvgStyle, Visibility,
+};
+use lode_dom::{Document, ElementData, Namespace, NodeData, NodeId};
+use std::collections::HashSet;
+use std::fmt::Write;
+use std::sync::Arc;
+
+use crate::sprite::Part;
+
+/// The attribute with the computed values of an element (see [`painted_source`]). It is not
+/// written for an attribute of this name in the document.
+pub(crate) const COMPUTED: &str = "lode-computed";
+/// Most elements outside of the `<svg>` that one refers to and that go with it.
+const MAX_REFERENCES: usize = 64;
+
+/// What the computed styles add to a snapshot.
+struct Styled<'a> {
+    styles: &'a StyledDocument,
+    /// The ids that are in the snapshot, and those that something in it refers to.
+    ids: HashSet<String>,
+    wanted: Vec<String>,
+    outside: &'a dyn Fn(&str) -> Option<Outside>,
+    /// What comes from other files.
+    parts: Vec<Arc<Part>>,
+}
+
+#[derive(Debug)]
+/// What the `href` of a `<use>` that does not start with `#` refers to.
+pub enum Outside {
+    /// The element of the document itself with this id: the URL is the document's own.
+    Document(String),
+    /// An element of another file.
+    Part(Arc<Part>),
+}
+
+/// The `href` of a `<use>` element that is more than an id.
+pub fn outside_link(e: &ElementData) -> Option<&str> {
+    if e.name != "use" || e.namespace != Namespace::Svg {
+        return None;
+    }
+    let link = e.attr("href").or_else(|| {
+        let xlink = |a: &&lode_dom::Attribute| {
+            a.name == "href" && a.prefix.as_deref() == Some("xlink") && a.namespace.is_none()
+        };
+        e.attrs.iter().find(xlink).map(|a| a.value.as_str())
+    })?;
+    let link = link.trim();
+    (!link.is_empty() && !link.starts_with('#')).then_some(link)
+}
 
 struct Writer<'a> {
     css: &'a str,
+    styled: Option<Styled<'a>>,
     xml: String,
     nodes: usize,
     bytes: usize,
+}
+
+/// Adds `s` as text or the value of an attribute to `xml`, which can get `left` more bytes.
+pub(crate) fn escape(xml: &mut String, left: &mut usize, s: &str) -> Option<()> {
+    let mut push = |s: &str| {
+        *left = left.checked_sub(s.len())?;
+        xml.push_str(s);
+        Some(())
+    };
+    let mut start = 0;
+    for (i, c) in s.char_indices() {
+        let entity = match c {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            _ => continue,
+        };
+        push(&s[start..i])?;
+        push(entity)?;
+        start = i + 1;
+    }
+    push(&s[start..])
 }
 
 impl Writer<'_> {
@@ -16,23 +89,7 @@ impl Writer<'_> {
         Some(())
     }
     fn escape(&mut self, s: &str) -> Option<()> {
-        if s.len() > self.bytes {
-            return None;
-        }
-        let mut start = 0;
-        for (i, c) in s.char_indices() {
-            let entity = match c {
-                '&' => "&amp;",
-                '<' => "&lt;",
-                '>' => "&gt;",
-                '"' => "&quot;",
-                _ => continue,
-            };
-            self.push(&s[start..i])?;
-            self.push(entity)?;
-            start = i + 1;
-        }
-        self.push(&s[start..])
+        escape(&mut self.xml, &mut self.bytes, s)
     }
     fn visit(&mut self, d: &Document, id: NodeId, depth: usize, shape: bool) -> Option<()> {
         if depth > MAX_DEPTH {
@@ -50,11 +107,62 @@ impl Writer<'_> {
                 }
                 self.push("<")?;
                 self.push(&e.name)?;
+                let mut link = None;
+                if let Some(styled) = &mut self.styled {
+                    if let Some(outside) = outside_link(e) {
+                        link = Some(match (styled.outside)(outside) {
+                            Some(Outside::Document(id)) => {
+                                styled.want(Some(&id));
+                                id
+                            }
+                            Some(Outside::Part(part)) => {
+                                if styled.ids.insert(part.id.clone()) {
+                                    styled.parts.push(part.clone());
+                                }
+                                part.id.clone()
+                            }
+                            None => String::new(),
+                        });
+                    }
+                    if let Some(id) = e.attr("id") {
+                        styled.ids.insert(id.to_owned());
+                    }
+                    for a in &e.attrs {
+                        let id = match a.name.as_str() {
+                            "href" => a.value.trim().strip_prefix('#'),
+                            _ => fragment(&a.value),
+                        };
+                        styled.want(id);
+                    }
+                    if let Some(s) = styled.styles.get(id) {
+                        let above = (depth > 0)
+                            .then(|| d.node(id).parent().and_then(|p| styled.styles.get(p)))
+                            .flatten();
+                        let css = computed(e, s, above, depth == 0);
+                        for paint in s.svg.iter().flat_map(|s| [&s.fill, &s.stroke]) {
+                            if let SvgPaint::Url(u, _) = paint {
+                                styled.want(u.strip_prefix('#'));
+                            }
+                        }
+                        self.push(" ")?;
+                        self.push(COMPUTED)?;
+                        self.push("=\"")?;
+                        self.escape(&css)?;
+                        self.push("\"")?;
+                    }
+                }
+                if let Some(id) = &link {
+                    self.push(" href=\"#")?;
+                    self.escape(id)?;
+                    self.push("\"")?;
+                }
                 for a in &e.attrs {
-                    if a.name == "xmlns"
+                    if (link.is_some() && a.name == "href")
+                        || a.name == "xmlns"
+                        || a.name == COMPUTED
                         || a.namespace.is_some()
                         || !name(&a.name)
-                        || (a.name == "style" && d.inline_styles_blocked())
+                        || (a.name == "style" && d.style_attribute(e).is_none())
                     {
                         continue;
                     }
@@ -89,7 +197,7 @@ impl Writer<'_> {
     }
 }
 
-fn name(s: &str) -> bool {
+pub(crate) fn name(s: &str) -> bool {
     s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"-._".contains(&c))
@@ -111,6 +219,7 @@ pub fn styled_source(
     let bytes = (*budget).min(MAX_INPUT as usize);
     let mut w = Writer {
         css,
+        styled: None,
         xml: String::new(),
         nodes: MAX_ELEMENTS,
         bytes,
@@ -118,4 +227,333 @@ pub fn styled_source(
     let ok = w.visit(d, id, 0, shape);
     *budget -= bytes - w.bytes;
     ok.map(|()| w.xml)
+}
+
+/// The `<svg>` element `id` as it is painted: every element has its computed values with it, and
+/// what it refers to elsewhere in the document (a `<symbol>` of a sprite, a gradient) comes
+/// along. `by_id` finds an element of the document, `outside` what a `<use>` refers to with a URL
+/// (see [`outside_link`]). `css` has the rules for what is no computed
+/// value here (see [`uncovered_rules`]).
+pub fn painted_source<'a>(
+    d: &'a Document,
+    styles: &'a StyledDocument,
+    id: NodeId,
+    budget: &mut usize,
+    css: &'a str,
+    by_id: impl Fn(&str) -> Option<NodeId>,
+    outside: &'a dyn Fn(&str) -> Option<Outside>,
+) -> Option<String> {
+    let bytes = (*budget).min(MAX_INPUT as usize);
+    let mut w = Writer {
+        css,
+        styled: Some(Styled {
+            styles,
+            ids: HashSet::new(),
+            wanted: Vec::new(),
+            outside,
+            parts: Vec::new(),
+        }),
+        xml: String::new(),
+        nodes: MAX_ELEMENTS,
+        bytes,
+    };
+    let ok = w
+        .visit(d, id, 0, false)
+        .and_then(|()| w.references(d, id, by_id));
+    *budget -= bytes - w.bytes;
+    ok.map(|()| w.xml)
+}
+
+impl Writer<'_> {
+    /// Adds what the snapshot refers to and does not have, before the end of the root.
+    fn references(
+        &mut self,
+        d: &Document,
+        root: NodeId,
+        by_id: impl Fn(&str) -> Option<NodeId>,
+    ) -> Option<()> {
+        let end = format!("</{}>", d.element(root)?.name);
+        let mut left = MAX_REFERENCES;
+        let mut open = false;
+        while let Some(id) = self.styled.as_mut().and_then(|s| s.wanted.pop()) {
+            if self.styled.as_ref().is_some_and(|s| s.ids.contains(&id)) {
+                continue;
+            }
+            // Also when it is not found: it is looked for once.
+            if let Some(s) = &mut self.styled {
+                s.ids.insert(id.clone());
+            }
+            let Some(target) = by_id(&id) else { continue };
+            let Some(rest) = left.checked_sub(1) else {
+                break;
+            };
+            left = rest;
+            if !open {
+                self.xml.truncate(self.xml.len() - end.len());
+                self.push("<defs>")?;
+                open = true;
+            }
+            self.visit(d, target, 1, false)?;
+        }
+        let parts = self.styled.as_mut().map(|s| std::mem::take(&mut s.parts));
+        for part in parts.unwrap_or_default() {
+            if !open {
+                self.xml.truncate(self.xml.len() - end.len());
+                self.push("<defs>")?;
+                open = true;
+            }
+            self.push(&part.xml)?;
+        }
+        if open {
+            self.push("</defs>")?;
+            self.xml.push_str(&end);
+        }
+        Some(())
+    }
+}
+
+impl Styled<'_> {
+    fn want(&mut self, id: Option<&str>) {
+        if let Some(id) = id
+            && !id.is_empty()
+            && id.len() <= 1024
+            && self.wanted.len() < 4 * MAX_REFERENCES
+            && !self.ids.contains(id)
+        {
+            self.wanted.push(id.to_owned());
+        }
+    }
+}
+
+/// The rules of `css` (flat, see `lode_css::Stylesheet::svg_presentation`) with a declaration
+/// that [`painted_source`] does not take from the computed styles.
+pub fn uncovered_rules(css: &str) -> String {
+    let mut out = String::new();
+    for rule in css.split_inclusive('}') {
+        if ["transform-box", "clip-path", "mask"]
+            .iter()
+            .any(|p| rule.contains(p))
+        {
+            out.push_str(rule);
+        }
+    }
+    out
+}
+
+/// `transform` and `transform-origin`, in the forms the drawing reads.
+fn transform(s: &ComputedStyle, css: &mut String) {
+    use lode_css::{LengthPercentage as Lp, TransformFunction as F};
+    let length = |v: &Lp| match v {
+        Lp::Px(v) => format!("{v}px"),
+        Lp::Percent(v) => format!("{v}%"),
+        Lp::Calc(c) => format!("{}px", c.resolve(0.0)),
+    };
+    if s.has_transform() {
+        css.push_str("transform:");
+        for f in s.transform_list().iter() {
+            let _ = match f {
+                F::Matrix([a, b, c, d, e, f]) => write!(css, "matrix({a} {b} {c} {d} {e} {f})"),
+                F::Translate(x, y) => {
+                    write!(css, "translateX({})translateY({})", length(x), length(y))
+                }
+                F::Scale(x, y) => write!(css, "scale({x} {y})"),
+                F::Rotate(a) => write!(css, "rotate({a})"),
+                F::Skew(x, y) => write!(
+                    css,
+                    "matrix(1 {} {} 1 0 0)",
+                    y.to_radians().tan(),
+                    x.to_radians().tan()
+                ),
+                F::Matrix3d(m) => write!(
+                    css,
+                    "matrix({} {} {} {} {} {})",
+                    m[0], m[1], m[4], m[5], m[12], m[13]
+                ),
+            };
+        }
+        css.push(';');
+    }
+    let o = &s.transform_origin;
+    if *o != lode_css::TransformOrigin::CENTER || s.has_transform() {
+        let _ = write!(css, "transform-origin:{} {};", length(&o.x), length(&o.y));
+    }
+}
+
+/// The id in `url(#id)`.
+fn fragment(v: &str) -> Option<&str> {
+    v.trim()
+        .strip_prefix("url(")?
+        .split(')')
+        .next()?
+        .trim()
+        .trim_matches(['\'', '"'])
+        .strip_prefix('#')
+}
+
+/// The computed values of an element as declarations. Values that are inherited are left out
+/// when `above`, the style of the parent, has the same: in a `<use>` they come from there. The
+/// opacity and visibility of the `root` are those of its box.
+fn computed(
+    e: &ElementData,
+    s: &ComputedStyle,
+    above: Option<&ComputedStyle>,
+    root: bool,
+) -> String {
+    let mut css = String::new();
+    let own = |name: &str| e.attr(name).is_some();
+    let color = |c: lode_css::Color| {
+        let mut out = format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
+        if c.a != 255 {
+            let _ = write!(out, "{:02x}", c.a);
+        }
+        out
+    };
+    let svg_color = |c: SvgColor| match c {
+        SvgColor::Current => "currentColor".to_owned(),
+        SvgColor::Color(c) => color(c),
+    };
+    let paint = |p: &SvgPaint| match p {
+        SvgPaint::None => "none".to_owned(),
+        SvgPaint::Color(c) => svg_color(*c),
+        // Only what is in the document, and only an id that does not end the declaration.
+        SvgPaint::Url(u, fallback) => match u.strip_prefix('#') {
+            Some(id) if !id.contains([';', ')', '\'', '"']) => format!("url(#{id})"),
+            _ => fallback.map_or_else(|| "none".to_owned(), svg_color),
+        },
+    };
+    let length = |v: &lode_css::LengthPercentage| match v {
+        lode_css::LengthPercentage::Px(v) => format!("{v}"),
+        lode_css::LengthPercentage::Percent(v) => format!("{v}%"),
+        lode_css::LengthPercentage::Calc(c) => format!("{}", c.resolve(0.0)),
+    };
+    if own("color") || above.is_none_or(|p| p.color != s.color) {
+        let _ = write!(css, "color:{};", color(s.color));
+    }
+    if own("font-size") || above.is_none_or(|p| p.font_size != s.font_size) {
+        let _ = write!(css, "font-size:{}px;", s.font_size);
+    }
+    let family = |s: &ComputedStyle| (s.font_family, s.font_family_names.first().cloned());
+    if above.is_none_or(|p| family(p) != family(s)) {
+        // One name: the drawing has the bundled fonts, which answer to generic names.
+        let name = s.font_family_names.first().map(String::as_str);
+        let name = name
+            .filter(|n| n.chars().all(|c| c.is_alphanumeric() || " -_".contains(c)))
+            .filter(|_| s.font_family == GenericFamily::SansSerif)
+            .unwrap_or(match s.font_family {
+                GenericFamily::SansSerif => "sans-serif",
+                GenericFamily::Serif => "serif",
+                GenericFamily::Monospace => "monospace",
+            });
+        let _ = write!(css, "font-family:{name};");
+    }
+    if above.is_none_or(|p| p.font_weight != s.font_weight) {
+        let bold = if s.font_weight >= 600 {
+            "bold"
+        } else {
+            "normal"
+        };
+        let _ = write!(css, "font-weight:{bold};");
+    }
+    if above.is_none_or(|p| p.font_style != s.font_style) {
+        let italic = s.font_style != lode_css::FontStyle::Normal;
+        let _ = write!(
+            css,
+            "font-style:{};",
+            if italic { "italic" } else { "normal" }
+        );
+    }
+    if above.is_none_or(|p| p.paint_order != s.paint_order) {
+        let _ = write!(css, "paint-order:{};", s.paint_order.to_css());
+    }
+    if !root {
+        transform(s, &mut css);
+        if s.opacity != 1.0 {
+            let _ = write!(css, "opacity:{};", s.opacity);
+        }
+        if above.is_none_or(|p| p.visibility != s.visibility) {
+            let shown = s.visibility == Visibility::Visible;
+            let _ = write!(
+                css,
+                "visibility:{};",
+                if shown { "visible" } else { "hidden" }
+            );
+        }
+        match s.display {
+            Display::None => css.push_str("display:none;"),
+            Display::Contents => css.push_str("display:contents;"),
+            _ => {}
+        }
+    }
+    if let Some(o) = &s.svg_own {
+        let _ = write!(
+            css,
+            "stop-color:{};stop-opacity:{};vector-effect:{};",
+            svg_color(o.stop_color),
+            o.stop_opacity,
+            o.vector_effect
+        );
+    }
+    let initial = SvgStyle::initial();
+    let v = s.svg.as_deref().unwrap_or(initial);
+    let p = above.map_or(initial, |p| p.svg.as_deref().unwrap_or(initial));
+    let mut set = |name: &str, same: bool, value: &dyn Fn() -> String| {
+        if !same || own(name) {
+            let _ = write!(css, "{name}:{};", value());
+        }
+    };
+    set("fill", v.fill == p.fill, &|| paint(&v.fill));
+    set("stroke", v.stroke == p.stroke, &|| paint(&v.stroke));
+    set("fill-opacity", v.fill_opacity == p.fill_opacity, &|| {
+        v.fill_opacity.to_string()
+    });
+    set(
+        "stroke-opacity",
+        v.stroke_opacity == p.stroke_opacity,
+        &|| v.stroke_opacity.to_string(),
+    );
+    set("fill-rule", v.fill_rule == p.fill_rule, &|| {
+        v.fill_rule.to_owned()
+    });
+    set("clip-rule", v.clip_rule == p.clip_rule, &|| {
+        v.clip_rule.to_owned()
+    });
+    set("stroke-width", v.stroke_width == p.stroke_width, &|| {
+        length(&v.stroke_width)
+    });
+    set(
+        "stroke-linecap",
+        v.stroke_linecap == p.stroke_linecap,
+        &|| v.stroke_linecap.to_owned(),
+    );
+    set(
+        "stroke-linejoin",
+        v.stroke_linejoin == p.stroke_linejoin,
+        &|| v.stroke_linejoin.to_owned(),
+    );
+    set(
+        "stroke-miterlimit",
+        v.stroke_miterlimit == p.stroke_miterlimit,
+        &|| v.stroke_miterlimit.to_string(),
+    );
+    set(
+        "stroke-dasharray",
+        v.stroke_dasharray == p.stroke_dasharray,
+        &|| {
+            let dashes: Vec<String> = v.stroke_dasharray.iter().map(length).collect();
+            if dashes.is_empty() {
+                "none".to_owned()
+            } else {
+                dashes.join(" ")
+            }
+        },
+    );
+    set(
+        "stroke-dashoffset",
+        v.stroke_dashoffset == p.stroke_dashoffset,
+        &|| length(&v.stroke_dashoffset),
+    );
+    set("text-anchor", v.text_anchor == p.text_anchor, &|| {
+        v.text_anchor.to_owned()
+    });
+    css
 }

@@ -8,6 +8,7 @@ use lode_css::{
     BorderImage, BorderImageOutset, BorderImageRepeat, BorderImageSlice, BorderImageWidth,
     LengthPercentage,
 };
+use lode_image::NaturalSize;
 use lode_layout::{EdgeSizes, Rect};
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -323,8 +324,13 @@ fn image_geometry_uses_the_natural_size_and_auto_widths() {
     };
     // Image 100 x 50: number slices are image px, the percentage is of the image's height
     // (20% of 50 = 10), `auto` widths are the slice sizes (not the border widths).
-    let g =
-        geometry_with_image(&s, rect(0.0, 0.0, 200.0, 100.0), edges(2.0), (100.0, 50.0)).unwrap();
+    let g = geometry_with_image(
+        &s,
+        rect(0.0, 0.0, 200.0, 100.0),
+        edges(2.0),
+        NaturalSize::of(100.0, 50.0),
+    )
+    .unwrap();
     assert_eq!(g.image, (100.0, 50.0));
     assert_eq!(g.slice, [10.0, 5.0, 10.0, 8.0]);
     assert_eq!(g.widths, [10.0, 5.0, 10.0, 8.0]);
@@ -340,8 +346,13 @@ fn image_geometry_uses_the_natural_size_and_auto_widths() {
         slice: [BorderImageSlice::Number(1e9); 4],
         ..BorderImage::default()
     };
-    let g =
-        geometry_with_image(&s, rect(0.0, 0.0, 200.0, 100.0), edges(2.0), (100.0, 50.0)).unwrap();
+    let g = geometry_with_image(
+        &s,
+        rect(0.0, 0.0, 200.0, 100.0),
+        edges(2.0),
+        NaturalSize::of(100.0, 50.0),
+    )
+    .unwrap();
     assert_eq!(g.slice, [50.0, 100.0, 50.0, 100.0]);
     // Percentage widths are of the border image area.
     let s = BorderImage {
@@ -349,14 +360,33 @@ fn image_geometry_uses_the_natural_size_and_auto_widths() {
         slice: [BorderImageSlice::Number(0.0); 4],
         ..BorderImage::default()
     };
-    let g =
-        geometry_with_image(&s, rect(0.0, 0.0, 200.0, 100.0), edges(4.0), (10.0, 10.0)).unwrap();
+    let g = geometry_with_image(
+        &s,
+        rect(0.0, 0.0, 200.0, 100.0),
+        edges(4.0),
+        NaturalSize::of(10.0, 10.0),
+    )
+    .unwrap();
     assert_eq!(g.widths, [10.0, 20.0, 10.0, 20.0]);
     // A degenerate natural size is rejected.
     let s = BorderImage::default();
-    assert!(geometry_with_image(&s, rect(0.0, 0.0, 10.0, 10.0), edges(1.0), (0.0, 5.0)).is_none());
     assert!(
-        geometry_with_image(&s, rect(0.0, 0.0, 10.0, 10.0), edges(1.0), (f32::NAN, 5.0)).is_none()
+        geometry_with_image(
+            &s,
+            rect(0.0, 0.0, 10.0, 10.0),
+            edges(1.0),
+            NaturalSize::of(0.0, 5.0)
+        )
+        .is_none()
+    );
+    assert!(
+        geometry_with_image(
+            &s,
+            rect(0.0, 0.0, 10.0, 10.0),
+            edges(1.0),
+            NaturalSize::of(f32::NAN, 5.0)
+        )
+        .is_none()
     );
 }
 

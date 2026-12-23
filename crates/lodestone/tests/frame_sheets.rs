@@ -796,15 +796,15 @@ impl Fetcher for Gated {
     }
 }
 
-/// Hanging sheet fetches that fill the engine's worker pool and its queue (4 frames insert 6
-/// links each: 24 jobs for 4 workers and 16 queue slots) delay a later frame's sheet instead
+/// Hanging sheet fetches that fill the engine's worker pool and its queue (14 frames insert 6
+/// links each: 84 jobs for 16 workers and 64 queue slots) delay a later frame's sheet instead
 /// of failing it for good: it is submitted again once the pool has room, and applies.
 #[test]
 fn a_frames_sheet_the_full_pool_refuses_loads_once_the_pool_has_room() {
     big_stack(|| {
         let mock = Arc::new(MockFetcher::new());
         let mut frames = Vec::new();
-        for f in 0..4 {
+        for f in 0..14 {
             let url = format!("https://a.test/hang{f}");
             let links: String = (0..6)
                 .map(|i| {
@@ -838,14 +838,13 @@ fn a_frames_sheet_the_full_pool_refuses_loads_once_the_pool_has_room() {
             )
             .as_bytes(),
         );
-        frames.push("https://a.test/late".into());
+        frames.insert(0, "https://a.test/late".into());
         let gated = Arc::new(Gated {
             mock: mock.clone(),
             open: false.into(),
         });
         let names: Vec<&str> = frames.iter().map(String::as_str).collect();
         let mut v = start(&mock, gated.clone(), &names);
-        // The late frame's `#a` is at y 400.
         let begin = Instant::now();
         let mut inserted = false;
         while begin.elapsed() < Duration::from_secs(8) {
@@ -865,17 +864,17 @@ fn a_frames_sheet_the_full_pool_refuses_loads_once_the_pool_has_room() {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(!fetched(&mock, "https://a.test/blue.css"));
-        assert_eq!(pixel(&mut v, 10, 410), RED);
+        assert_eq!(pixel(&mut v, 10, 10), RED);
         assert!(v.pending_subresources() > 0);
         // The burst ends: the refused sheet is submitted again and applies.
         gated.open.store(true, std::sync::atomic::Ordering::SeqCst);
         let open = Instant::now();
-        while pixel(&mut v, 10, 410) != BLUE && open.elapsed() < Duration::from_secs(8) {
+        while pixel(&mut v, 10, 10) != BLUE && open.elapsed() < Duration::from_secs(8) {
             v.pump(Instant::now());
             messages(&mut v);
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(pixel(&mut v, 10, 410), BLUE);
+        assert_eq!(pixel(&mut v, 10, 10), BLUE);
         assert!(fetched(&mock, "https://a.test/blue.css"));
     });
 }

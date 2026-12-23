@@ -132,6 +132,39 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-23, morning: gate 2, five more tasks: a definition at Dictionary.com (034), topics of the
+  Rust and Python forums (039, 040), a search at Skatteverket (048) and a topic page of the EU (050).
+  That makes 37 of 50 in one development run, with fixes on the way for the sizes of form controls, content in
+  buttons, generated boxes beside links and SVG images. Left are the three carts below, two
+  search engines and two shops that turn automated visitors away, and six sites that the proxy here
+  blocks. Not a counted run.
+- 2026-12-23, night: gate 2, the tasks themselves. An agent did them over MCP in the sandbox, one
+  site at a time, and what stopped it was fixed when it was ours: SVG icons and masks in the wrong
+  size and colour, menus painted below the page, table columns, content that was not centred in
+  buttons, `pointer-events: all`, `:dir()`, and no word of why a form was not sent. Of the sites
+  that the proxy here lets through, 32 tasks are done, among them search, product and cart at Kjell
+  (027) and Webhallen (025). Three carts are not: IKEA (021) and Biltema (026) send theirs to another
+  origin with a preflight, and Steam's (022) button is a `javascript:` link; both are blocked on
+  purpose and are the owner's to decide. Not a counted run.
+- 2026-12-22, late night: gate 6, an independent review of the sandbox and the broker's IPC. Its
+  three findings are fixed: DNS rebinding through the page's own origin, frames of local addresses,
+  and a window that never named the page's host. The network services lost their right to programs,
+  local sockets and the user's files. A public suffix list and a limit on a renderer's threads are
+  open ([findings and outcomes](M6_SECURITY_REVIEW.md)).
+- 2026-12-22, late night: gate 2, workers. A classic worker runs same-origin network scripts as well
+  as `blob:` ones, and has `fetch`, `XMLHttpRequest`, timers, streams, `importScripts` and transferred
+  ports, all through its page ([the design](design/DEDICATED_WORKERS.md)). About 12 of the 50 sites
+  start one. In sandboxed loads of the ones the proxy here lets through, Merriam-Webster's (031)
+  `DataCloneError` is gone, and its worker now asks for a message over 64 KiB, which a message may
+  not be; Dictionary.com, Discord and Dropbox draw the same first view as before. Left: module
+  workers, `WebAssembly` and RSA/EC keys. Not a counted run.
+- 2026-12-22, late night: gate 2, `Intl` in every language of CLDR, where it wrote English in all of
+  them. On Elgiganten (028) React threw away the server's page because `Intl.NumberFormat("sv")`
+  wrote "1,499.00". In 100 languages every number, date, list, plural and relative time of a
+  comparison with V8 is the same, but for a few interval formats and calendars other than the
+  Gregorian. The error is gone, but one event of the page still runs into the 5 s of a task, which
+  ends its scripts; the first view is drawn in full. Web Crypto has HKDF, which Microsoft Learn (020)
+  imports a key for. Not a counted run.
 - 2026-12-22, night: gate 2, the corpus on our own JavaScript engine (D21) in the sandbox. 42 of 50
   sites load with a nonblank first view, against 40 with Boa the same hour, and the run takes 123 s
   of CPU time instead of 190. Al Jazeera, Apple, Dropbox and React.dev load in about half
@@ -173,6 +206,12 @@ checked on the tested commit.
   again yet. Of the missing features the corpus reported, non-`blob:` workers and `WebAssembly`
   are left.
 
+- 2026-12-22, evening: gate 2, load time. The scripts and style sheets of a page are requested
+  together before it is parsed, where every blocking script waited for the one before it, and the
+  sandbox no longer fetches style sheets and frames one at a time. Skatteverket (048) waited 1.6 s
+  for its scripts, before about 9 s, and was done after 7.9 and 11.2 s, before 15.5 and 16.6 s.
+  Most of eleven other sites changed by less than the noise between runs. Scripts now see the
+  `<link>` sheets before them.
 - 2026-12-22, noon: gate 2, the sandbox makes the page's own requests in parallel too, where it
   made one at a time ([the design](design/RENDERER_ISOLATION.md)). 30 images of 100 ms load in
   1.2 s, before in 4.4 s, against 1.0 s in one process. In sandboxed development runs of the 50

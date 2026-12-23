@@ -1,10 +1,17 @@
 //! A route is a capability for one generation of one document. The executor
-//! holds only its pipe, never the owner's route table or a Boa handle.
+//! holds only its pipe, never the owner's route table or a handle of the page's context.
 use super::*;
-use std::sync::{Condvar, Mutex, MutexGuard};
+use crate::ConsoleLevel;
+use crate::dom::fetch::{Completion, FetchProgress, Request};
+use std::{
+    sync::{Condvar, Mutex, MutexGuard},
+    time::Instant,
+};
 
 const MESSAGES: usize = 64;
-const BYTES: usize = 1 << 20;
+const BYTES: usize = 8 << 20;
+/// What a worker may have waiting for its page, messages included.
+const REPLIES: usize = 1024;
 
 #[derive(Default, Debug)]
 struct Counts {
@@ -40,12 +47,12 @@ impl Drop for Slot {
     }
 }
 
-/// Reserve before traversing getters. Reconcile the exact charge before
-/// enqueueing. Neither clone nor callbacks run under the budget lock.
+/// The charge of one message. Reserve before traversing getters. Reconcile the exact charge
+/// before enqueueing. Neither clone nor callbacks run under the budget lock.
 pub(super) struct Packet {
     budget: Budget,
-    bytes: usize,
-    pub data: Option<HistoryState>,
+    pub bytes: usize,
+    pub data: Option<Message>,
 }
 
 impl Drop for Packet {
@@ -57,36 +64,82 @@ impl Drop for Packet {
 }
 
 impl Packet {
-    fn copy(budget: &Budget, value: &JsValue, ctx: &mut Context) -> JsResult<Self> {
-        let proto = web::exception_proto(ctx)?;
-        let bytes = {
-            let mut used = lock(&budget.0);
-            if used.messages >= MESSAGES || used.bytes >= BYTES {
-                drop(used);
-                return Err(quota(&proto));
-            }
-            let bytes = (BYTES - used.bytes).min(super::super::navigation::MAX_STATE_BYTES);
-            used.bytes += bytes;
-            used.messages += 1;
-            bytes
-        };
-        let mut packet = Self {
+    pub(super) fn reserve(budget: &Budget) -> Option<Self> {
+        let mut used = lock(&budget.0);
+        if used.messages >= MESSAGES || used.bytes >= BYTES {
+            return None;
+        }
+        let bytes = (BYTES - used.bytes).min(super::super::navigation::state::MAX_DATA_BYTES);
+        used.bytes += bytes;
+        used.messages += 1;
+        drop(used);
+        Some(Self {
             budget: budget.clone(),
             bytes,
             data: None,
-        };
-        let graph = HistoryState::bounded_copy(value, &proto, ctx, &[], bytes)?;
-        lock(&budget.0).bytes -= bytes - graph.charge();
-        packet.bytes = graph.charge();
-        packet.data = Some(graph);
-        Ok(packet)
+        })
     }
+
+    /// Takes a copy of at most [`Self::bytes`].
+    pub(super) fn fill(mut self, message: Message) -> Self {
+        let charge = message.charge();
+        lock(&self.budget.0).bytes -= self.bytes - charge;
+        self.bytes = charge;
+        self.data = Some(message);
+        self
+    }
+
+    /// The packet of a message that is already copied, when there is room for it.
+    pub(super) fn of(budget: &Budget, message: Message) -> Option<Self> {
+        let packet = Self::reserve(budget)?;
+        (message.charge() <= packet.bytes).then(|| packet.fill(message))
+    }
+}
+
+/// What the page sends its worker.
+pub(super) enum Item {
+    /// For the worker's global object. The ports of the message have the page's numbers.
+    Message(Packet),
+    /// For the port with this key.
+    Port(u64, Packet),
+    Fetched(Completion),
+    Progress(FetchProgress),
+}
+
+/// A port that a worker transfers to its page.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Moved {
+    /// The one that the page knows by this key.
+    Held(u64),
+    /// One made in the worker. Its other end stays there, with this key.
+    New(u64),
+}
+
+/// What a worker sends its page.
+pub(super) enum Out {
+    /// A message of the global `postMessage` (no key) or of the port with the key.
+    Post(Option<u64>, Packet, Vec<Moved>),
+    ClosePort(u64),
+    Fetch(u64, Request),
+    Abort(u64),
+    Import(u64, Url),
+    Error(String, String),
+    Log(ConsoleLevel, String),
+}
+
+/// A script of `importScripts`.
+pub(super) struct Imported {
+    pub text: String,
+    /// After redirects.
+    pub url: Url,
 }
 
 #[derive(Default)]
 struct Queues {
-    inbox: VecDeque<Packet>,
-    replies: VecDeque<Packet>,
+    inbox: VecDeque<Item>,
+    replies: VecDeque<Out>,
+    /// The answer to the import the worker waits for.
+    imported: Option<(u64, Option<Imported>)>,
     busy: bool,
     closing: bool,
     finished: bool,
@@ -95,7 +148,7 @@ struct Queues {
 }
 
 pub(super) struct Pipe {
-    budget: Budget,
+    pub(super) budget: Budget,
     wake: Arc<dyn Fn() + Send + Sync>,
     queue: Mutex<Queues>,
     ready: Condvar,
@@ -106,10 +159,7 @@ impl Pipe {
         Self {
             budget,
             wake,
-            queue: Mutex::new(Queues {
-                busy: true,
-                ..Default::default()
-            }),
+            queue: Mutex::default(),
             ready: Condvar::new(),
         }
     }
@@ -119,43 +169,43 @@ impl Pipe {
         q.busy || q.closing || q.finished || !q.inbox.is_empty() || !q.replies.is_empty()
     }
 
-    pub(super) fn post(
-        &self,
-        reply: bool,
-        data: &JsValue,
-        list: &JsValue,
-        ctx: &mut Context,
-    ) -> JsResult<()> {
-        let proto = web::exception_proto(ctx)?;
-        let transfer = Transferables::read_buffers(list, &proto, ctx)?;
-        let packet = Packet::copy(&self.budget, data, ctx)?;
-        transfer.check(&proto, ctx)?;
-        transfer.detach(ctx)?;
+    /// To the worker.
+    pub(super) fn push(&self, item: Item) {
         let mut q = lock(&self.queue);
         if q.cancelled || q.closing || q.finished {
-            return Ok(());
+            return;
         }
-        if reply {
-            q.replies.push_back(packet);
-            drop(q);
-            (self.wake)();
-        } else {
-            q.inbox.push_back(packet);
-            self.ready.notify_one();
+        q.inbox.push_back(item);
+        self.ready.notify_one();
+    }
+
+    /// To the page. Whether it was taken.
+    pub(super) fn send(&self, out: Out) -> bool {
+        let mut q = lock(&self.queue);
+        if q.cancelled || q.finished || q.replies.len() >= REPLIES {
+            return false;
         }
-        Ok(())
+        q.replies.push_back(out);
+        drop(q);
+        (self.wake)();
+        true
     }
 
     pub(super) fn take(&self, id: u32) -> Option<Delivery> {
         let mut q = lock(&self.queue);
-        if let Some(packet) = q.replies.pop_front() {
-            return Some(Delivery::Message(id, packet));
+        if let Some(out) = q.replies.pop_front() {
+            return Some(Delivery::Out(id, out));
         }
         q.finished.then_some(Delivery::End(id, q.error))
     }
 
     pub(super) fn cancelled(&self) -> bool {
         lock(&self.queue).cancelled
+    }
+
+    /// Whether the worker is to stop.
+    pub(super) fn closing(&self) -> bool {
+        lock(&self.queue).closing
     }
 
     pub(super) fn stop(&self, cancel: bool) {
@@ -169,16 +219,77 @@ impl Pipe {
         self.ready.notify_one();
     }
 
-    /// The executor sleeps without occupying the view's network pool.
-    pub(super) fn receive(&self) -> Option<Packet> {
+    /// The next item, if there is one now. The worker counts as busy until [`Self::wait`].
+    pub(super) fn poll(&self) -> Option<Item> {
+        lock(&self.queue).inbox.pop_front()
+    }
+
+    /// Marks the worker as running, before its thread starts.
+    pub(super) fn start(&self) {
+        lock(&self.queue).busy = true
+    }
+
+    /// The next item. The executor sleeps without occupying the view's network pool: until there
+    /// is one, until `limit` (its next timer) or until it is told to stop.
+    pub(super) fn wait(&self, limit: Option<Duration>) -> Option<Item> {
+        let until = limit.map(|l| Instant::now() + l);
         let mut q = lock(&self.queue);
         q.busy = false;
-        while !q.closing && q.inbox.is_empty() {
-            q = self.ready.wait(q).unwrap_or_else(|e| e.into_inner());
-        }
-        let packet = q.inbox.pop_front()?;
+        let item = loop {
+            if q.closing {
+                break None;
+            }
+            if let Some(item) = q.inbox.pop_front() {
+                break Some(item);
+            }
+            q = match until {
+                None => self.ready.wait(q).unwrap_or_else(|e| e.into_inner()),
+                Some(until) => {
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        break None;
+                    }
+                    self.ready
+                        .wait_timeout(q, left)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0
+                }
+            };
+        };
         q.busy = true;
-        Some(packet)
+        item
+    }
+
+    /// Answers [`Self::import`].
+    pub(super) fn imported(&self, ticket: u64, script: Option<Imported>) {
+        lock(&self.queue).imported = Some((ticket, script));
+        self.ready.notify_one();
+    }
+
+    /// Blocks the worker's thread until the page has the script of `url`. The page never waits
+    /// for a worker, so this ends.
+    pub(super) fn import(&self, ticket: u64, url: Url, limit: Duration) -> Option<Imported> {
+        if !self.send(Out::Import(ticket, url)) {
+            return None;
+        }
+        let until = Instant::now() + limit;
+        let mut q = lock(&self.queue);
+        loop {
+            if let Some((wanted, script)) = q.imported.take()
+                && wanted == ticket
+            {
+                return script;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if q.cancelled || left.is_zero() {
+                return None;
+            }
+            q = self
+                .ready
+                .wait_timeout(q, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 
     pub(super) fn finish(&self, error: bool) {
@@ -186,9 +297,6 @@ impl Pipe {
         q.inbox.clear();
         if q.cancelled {
             return;
-        }
-        if error {
-            q.replies.clear()
         }
         q.finished = true;
         q.error = error;
@@ -223,7 +331,8 @@ mod lifetime {
         let old = Arc::new(Pipe::new(budget.clone(), wake.clone()));
         let route = Route {
             id: 1,
-            start: Some(("blob:old".into(), budget.reserve().unwrap())),
+            start: Some((Start::Blob("blob:old".into()), budget.reserve().unwrap())),
+            name: String::new(),
             pipe: old.clone(),
         };
         {
@@ -236,8 +345,8 @@ mod lifetime {
             used.bytes = 16;
             used.messages = 2;
             let mut queue = lock(&old.queue);
-            queue.inbox.push_back(packet());
-            queue.replies.push_back(packet());
+            queue.inbox.push_back(Item::Message(packet()));
+            queue.replies.push_back(Out::Post(None, packet(), vec![]));
         }
         drop(route);
         let fresh = Pipe::new(budget.clone(), wake);

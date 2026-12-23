@@ -47,6 +47,8 @@ mod details;
 mod emphasis;
 #[path = "env.rs"]
 mod env;
+#[path = "exponential_math.rs"]
+mod exponential_math;
 #[path = "first_line.rs"]
 mod first_line;
 #[path = "float.rs"]
@@ -87,6 +89,8 @@ mod marker;
 mod mask_border;
 #[path = "multicol.rs"]
 mod multicol;
+#[path = "namespace.rs"]
+mod namespace;
 #[path = "nesting.rs"]
 mod nesting;
 #[path = "node_ids.rs"]
@@ -123,6 +127,8 @@ mod shadow;
 mod sheet_base_url;
 #[path = "sibling_functions.rs"]
 mod sibling_functions;
+#[path = "svg.rs"]
+mod svg;
 #[path = "target.rs"]
 mod target;
 #[path = "template_contents.rs"]

@@ -8,7 +8,8 @@
 //! family its faces are requested then. Declared faces whose family nothing uses cost nothing.
 //!
 //! The `src` list of a rule is tried in order. An entry is skipped when its `format()` / `tech()`
-//! is not one the engine supports (everything but `truetype`, `opentype`, `woff` and `woff2`)
+//! is not one the engine supports (everything but `truetype`, `opentype`, `woff` and `woff2`,
+//! also with `-variations`)
 //! and `local()` entries are skipped (installed fonts are matched through `font-family` names
 //! with [`crate::EngineConfig::system_fonts`], not through `src: local()`). The first entry
 //! that loads and parses as a font ([`lode_text::WebFont::parse`]) wins; an entry that is
@@ -60,9 +61,8 @@
 //! [`limits::MAX_FONTS_TOTAL_BYTES`] of encoded font data per page, at most
 //! [`limits::MAX_SUBRESOURCE_REQUESTS`] source attempts per page and
 //! `MAX_CONCURRENT_FETCHES_PER_VIEW` fetches in flight (font fetches have their own slots).
-//! Not supported: font collections, `local()`, variable font axes, `font-stretch`
-//! matching, `size-adjust` and the other metric override descriptors, `font-display` timing, and
-//! synthetic bold or oblique for a family that has no such face.
+//! Not supported: font collections, `local()`, `size-adjust`, `font-variation-settings` as a
+//! descriptor and `font-display` timing.
 
 use std::collections::{HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -89,10 +89,18 @@ use url::Url;
 /// life of one style pass, so resolving many lengths measures a face once.
 pub(crate) struct FontUnits<'a> {
     ctx: &'a FontContext,
-    cache: std::cell::RefCell<std::collections::HashMap<UnitKey, Option<lode_css::FontUnitRatios>>>,
+    cache: std::cell::RefCell<UnitCache>,
 }
 
-type UnitKey = (Vec<String>, u8, u16, bool);
+/// By (generic, weight, italic), then by families: the cascade asks twice per element, so a
+/// hit must not copy the family list to make a key.
+#[derive(Default)]
+struct UnitCache {
+    answers: std::collections::HashMap<(u8, u16, bool), FamilyAnswers>,
+    len: usize,
+}
+
+type FamilyAnswers = std::collections::HashMap<Vec<String>, Option<lode_css::FontUnitRatios>>;
 
 /// The size the faces are measured at: large, so the rounding of glyph metrics is negligible.
 const MEASURE_PX: f32 = 1000.0;
@@ -118,10 +126,15 @@ impl FontUnits<'_> {
             weight: style.font_weight.clamp(100, 900),
             italic: style.font_style != lode_css::FontStyle::Normal,
         };
-        self.ctx.select_named_with(
+        self.ctx.select_styled(
             &query,
             &style.font_family_names,
-            style.font_synthesis_weight,
+            &lode_text::FaceStyle {
+                weight: style.font_weight,
+                width: style.font_stretch,
+                slant: style.font_style.slant(),
+                synthesize_bold: style.font_synthesis_weight,
+            },
         )
     }
 }
@@ -159,8 +172,8 @@ impl lode_css::FontMetricsSource for FontUnits<'_> {
             lode_css::GenericFamily::Serif => Family::Serif,
             lode_css::GenericFamily::Monospace => Family::Monospace,
         };
-        let key = (names.to_vec(), generic as u8, weight, italic);
-        if let Some(hit) = self.cache.borrow().get(&key) {
+        let key = (generic as u8, weight, italic);
+        if let Some(hit) = (self.cache.borrow().answers.get(&key)).and_then(|m| m.get(names)) {
             return *hit;
         }
         let query = FontQuery {
@@ -169,6 +182,18 @@ impl lode_css::FontMetricsSource for FontUnits<'_> {
             italic,
         };
         let ratios = if let Some(font) = self.ctx.first_available_face(&query, names) {
+            // A variable web face is measured at the weight it is used with.
+            let font = if self.ctx.is_web(font) {
+                let style = lode_text::FaceStyle {
+                    weight,
+                    width: 100.0,
+                    slant: 0.0,
+                    synthesize_bold: false,
+                };
+                self.ctx.select_styled(&query, names, &style)
+            } else {
+                font
+            };
             let ratio = |v: f32| {
                 let r = v / MEASURE_PX;
                 if r.is_finite() && r > 0.0 { r } else { 0.5 }
@@ -183,14 +208,16 @@ impl lode_css::FontMetricsSource for FontUnits<'_> {
         // Bounded by the distinct `font-family` lists of the document; a hostile page cannot
         // grow it past the cap (past it nothing more is cached).
         let mut cache = self.cache.borrow_mut();
-        if cache.len() < 4096 {
-            cache.insert(key, ratios);
+        if cache.len < 4096 {
+            cache.len += 1;
+            let families = cache.answers.entry(key).or_default();
+            families.insert(names.to_vec(), ratios);
         }
         ratios
     }
 }
 
-use crate::net::{Job, PoolPoll, PoolWait, SubmitError, WakeHub, WorkerPool};
+use crate::net::{Job, Place, PoolPoll, PoolWait, SubmitError, WakeHub, WorkerPool};
 use crate::{ResourceDecision, ResourcePolicy, ResourceRequest};
 
 /// `@font-face` rules a page declares (the rest are ignored).
@@ -613,6 +640,15 @@ impl PageFonts {
                 FontFaceStyle::Italic => WebStyle::Italic,
                 _ => WebStyle::Oblique,
             },
+            auto_weight: r.auto.weight,
+            width: (!r.auto.stretch).then_some(r.stretch),
+            slant: match r.style {
+                _ if r.auto.style => None,
+                FontFaceStyle::Normal => Some((0.0, 0.0)),
+                FontFaceStyle::Italic => Some((14.0, 14.0)),
+                FontFaceStyle::Oblique(from, to) => Some((from, to)),
+            },
+            features: r.features.iter().map(|f| (f.tag, f.value)).collect(),
             unicode_ranges: r.unicode_range.clone(),
             order: u32::try_from(rule).unwrap_or(u32::MAX),
             ascent_override: r.ascent_override,
@@ -835,7 +871,7 @@ impl PageFonts {
                 ),
                 (next.rule, next.source),
             );
-            match net.pool.try_submit(job) {
+            match net.pool.try_submit(Place::at(&retry.fetch_url), job) {
                 Ok(()) => {
                     self.in_flight += 1;
                     self.wait.accepted();

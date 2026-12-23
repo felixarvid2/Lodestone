@@ -23,6 +23,10 @@ pub(crate) const BOX_TREE: u8 = 8;
 pub(crate) const LAYOUT_SELF: u8 = 16;
 /// Some descendant has a layout bit.
 pub(crate) const LAYOUT_DESCENDANT: u8 = 32;
+/// Images arrived (only in [`DirtySet::seen`]).
+const IMAGES: u8 = 64;
+/// See [`DirtySet::redraw`] (only in [`DirtySet::seen`]).
+const REDRAW: u8 = 128;
 
 /// Bits that need the cascade to run again.
 const STYLE_BITS: u8 = STYLE_SELF | STYLE_SUBTREE;
@@ -44,6 +48,8 @@ pub(crate) struct DirtySet {
     text: HashSet<u32>,
     /// What changed at each element, for the incremental restyle.
     roots: HashMap<NodeId, lode_css::DirtyRoot>,
+    /// The `<img>` elements whose image arrived or failed.
+    images: Vec<NodeId>,
 }
 
 impl DirtySet {
@@ -99,6 +105,7 @@ impl DirtySet {
         self.sheets = false;
         self.text.clear();
         self.roots.clear();
+        self.images.clear();
     }
 
     /// Marks `node` with `bits` and sets the matching `*_DESCENDANT` bit on its ancestors, stopping
@@ -127,8 +134,29 @@ impl DirtySet {
         }
     }
 
-    /// Requests a layout pass (no restyle) although no mutation happened, for an image that
-    /// arrived: the page's [`crate::images`] map changed under the existing styles.
+    /// Requests showing the images that arrived: those of the elements `nodes`, and those that
+    /// the styles name. Whether that takes a layout depends on their boxes.
+    pub(crate) fn images_arrived(&mut self, nodes: Vec<NodeId>) {
+        self.seen |= IMAGES;
+        self.images.extend(nodes);
+    }
+
+    /// Requests painting again although no style changed, for what is in an inline `<svg>`.
+    pub(crate) fn redraw(&mut self) {
+        self.seen |= REDRAW;
+    }
+
+    pub(crate) fn needs_redraw(&self) -> bool {
+        self.seen & REDRAW != 0
+    }
+
+    /// Takes the elements of [`DirtySet::images_arrived`]; `None` when it was not called.
+    pub(crate) fn take_images(&mut self) -> Option<Vec<NodeId>> {
+        (self.seen & IMAGES != 0).then(|| std::mem::take(&mut self.images))
+    }
+
+    /// Requests a layout pass (no restyle) although no mutation happened: the page's
+    /// [`crate::images`] map changed under the existing styles.
     pub(crate) fn relayout(&mut self, doc: &Document) {
         self.mark(doc, doc.root(), LAYOUT_SELF);
     }
@@ -144,19 +172,13 @@ impl DirtySet {
         self.root(node).own = true;
     }
 
-    /// Requests what a web font that arrived can change: the layout, and all styles when some
-    /// come from a `ch` or `ex`, which resolve against the font.
+    /// Requests what a web font that arrived can change: the layout, and the styles that come
+    /// from a `ch` or `ex`, which resolve against the font.
     pub(crate) fn font_arrived(&mut self, doc: &Document, styles: &lode_css::StyledDocument) {
-        if styles.uses_font_units() {
-            self.restyle_all();
-        } else {
-            self.relayout(doc);
+        for node in styles.font_unit_elements() {
+            self.restyle_element(doc, node);
         }
-    }
-
-    /// Requests restyling and laying out the whole document (the sheets are kept).
-    pub(crate) fn restyle_all(&mut self) {
-        self.everything = true;
+        self.relayout(doc);
     }
 
     /// Requests collecting the author sheets again (and the restyle that follows) although no
@@ -165,9 +187,31 @@ impl DirtySet {
         self.sheets = true;
     }
 
+    /// The author sheets were collected again.
+    pub(crate) fn sheets_collected(&mut self) {
+        self.sheets = false;
+    }
+
     fn everything(&mut self) {
         self.everything = true;
         self.sheets = true;
+    }
+
+    /// Looks for a `<style>`, `<link>` or `<base>` in the subtree of `node`, without the parts of
+    /// it that are in `seen`.
+    fn note_sources(&mut self, doc: &Document, node: NodeId, seen: &mut HashSet<NodeId>) {
+        let mut stack = vec![node];
+        while let Some(n) = stack.pop() {
+            if doc.get(n).is_none() || !seen.insert(n) {
+                continue;
+            }
+            if doc.is_element(n, "base") {
+                // Every URL can depend on it.
+                self.everything();
+            }
+            self.sheets |= is_sheet_source(doc, n);
+            stack.extend(doc.children(n));
+        }
     }
 
     /// Turns the records of `batch` into dirty bits. Mutations of nodes that are not in the
@@ -183,6 +227,8 @@ impl DirtySet {
             self.everything();
             return;
         }
+        // The subtrees that were looked through: those of a loop that moves one are the same.
+        let mut seen = HashSet::new();
         for m in &batch.records {
             let form = lode_css::changes_form_state(doc, m);
             match m {
@@ -190,7 +236,8 @@ impl DirtySet {
                     if !connected(doc, *node) {
                         continue;
                     }
-                    if is_sheet_source(doc, *node) {
+                    self.sheets |= is_sheet_source(doc, *node);
+                    if doc.is_element(*node, "base") {
                         self.everything();
                     } else {
                         let mut bits = if name == "style" {
@@ -212,6 +259,9 @@ impl DirtySet {
                         if styles.generated_content_reads_attr(*node, name) {
                             bits |= LAYOUT_SELF;
                         }
+                        if draws_nothing(doc, styles, *node) {
+                            bits &= !LAYOUT_SELF;
+                        }
                         self.mark(doc, *node, bits);
                         let root = self.root(*node);
                         root.add_attr(name);
@@ -222,7 +272,9 @@ impl DirtySet {
                     // `:hover` / `:active` rules can restyle the element and anything a
                     // combinator reaches from it.
                     if connected(doc, *node) {
-                        self.mark(doc, *node, STYLE_SUBTREE);
+                        // The mark, the text and the caret of a control are drawn from its state.
+                        let own = if form { LAYOUT_SELF } else { 0 };
+                        self.mark(doc, *node, STYLE_SUBTREE | own);
                         let root = self.root(*node);
                         root.state = true;
                         root.form |= form;
@@ -238,12 +290,12 @@ impl DirtySet {
                         continue;
                     }
                     let Some(parent) = n.parent() else { continue };
-                    if doc.is_element(parent, "style") {
-                        self.everything();
-                    } else {
+                    self.sheets |= doc.is_element(parent, "style");
+                    {
                         // The design says "the containing block"; layout reruns for the whole
                         // document anyway, so the parent element is as good a mark.
-                        self.mark(doc, parent, LAYOUT_SELF);
+                        let hidden = draws_nothing(doc, styles, parent);
+                        self.mark(doc, parent, if hidden { STYLE_SELF } else { LAYOUT_SELF });
                         let root = self.root(parent);
                         root.text = true;
                         root.form |= form;
@@ -261,17 +313,20 @@ impl DirtySet {
                     }
                     // `:first-child` and friends depend on the siblings, so the parent's whole
                     // subtree is restyled (design table: "STYLE_SUBTREE + BOX_TREE").
-                    self.mark(doc, *parent, STYLE_SUBTREE | BOX_TREE);
+                    // A new one that does display is found by the restyle.
+                    let hidden = |n: NodeId| draws_nothing(doc, styles, n);
+                    let mut moved = added.iter().chain(removed);
+                    let boxes = match hidden(*parent) || moved.all(|&n| hidden(n)) {
+                        true => 0,
+                        false => BOX_TREE,
+                    };
+                    self.mark(doc, *parent, STYLE_SUBTREE | boxes);
                     let root = self.root(*parent);
-                    root.subtree = true;
+                    root.add_children(added, removed);
                     root.form |= form;
-                    if is_sheet_source(doc, *parent)
-                        || added
-                            .iter()
-                            .chain(removed)
-                            .any(|n| contains_sheet_source(doc, *n))
-                    {
-                        self.everything();
+                    self.sheets |= is_sheet_source(doc, *parent);
+                    for &n in added.iter().chain(removed) {
+                        self.note_sources(doc, n, &mut seen);
                     }
                 }
                 // `Mutation` is non_exhaustive: an unknown kind is treated as "anything changed".
@@ -287,6 +342,23 @@ impl DirtySet {
 /// (`text-transform: uppercase` drops the Greek tonos).
 fn style_only_attribute(name: &str) -> bool {
     matches!(name, "class" | "id" | "style" | "title") || name.starts_with("data-")
+}
+
+/// Whether `node` is a comment, or an element that the layout does not read (as it does the options
+/// of a `<select>`) and that had no box in the last rendering update.
+fn draws_nothing(doc: &Document, styles: &lode_css::StyledDocument, node: NodeId) -> bool {
+    match doc.get(node).map(|n| n.data()) {
+        Some(NodeData::Comment(_)) => true,
+        Some(NodeData::Element(e)) => {
+            e.namespace == lode_dom::Namespace::Html
+                && matches!(
+                    &*e.name,
+                    "script" | "style" | "link" | "meta" | "title" | "base" | "template"
+                )
+                && (styles.get(node)).is_none_or(|s| s.display == lode_css::Display::None)
+        }
+        _ => false,
+    }
 }
 
 /// Whether `node` is in the document tree (its ancestors reach the document node).
@@ -308,12 +380,6 @@ fn is_sheet_source(doc: &Document, node: NodeId) -> bool {
         && (doc.is_element(node, "style")
             || doc.is_element(node, "link")
             || doc.is_element(node, "base"))
-}
-
-/// Whether `node` or one of its descendants is a `<style>`, `<link>` or `<base>`.
-fn contains_sheet_source(doc: &Document, node: NodeId) -> bool {
-    doc.get(node).is_some()
-        && (is_sheet_source(doc, node) || doc.descendants(node).any(|n| is_sheet_source(doc, n)))
 }
 
 #[cfg(test)]

@@ -56,6 +56,7 @@ roxmltree.workspace = true
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 regex-lite = "0.1.9"
 unicode-segmentation.workspace = true
+icu_normalizer.workspace = true
 
 [build-dependencies]
 # Compiles the bindings' scripts (build.rs).

@@ -51,6 +51,22 @@ pub(super) fn endpoint(
             };
             V::Transform(accumulated.unwrap_or_else(|| x.iter().chain(y).cloned().collect()))
         }
+        (V::Translate(x), V::Translate(y)) => V::Translate(match (x, y) {
+            (Some(x), Some(y)) => Some(crate::Translate {
+                x: sum_lp(&x.x, &y.x)?,
+                y: sum_lp(&x.y, &y.y)?,
+                z: x.z + y.z,
+            }),
+            (x, y) => x.clone().or_else(|| y.clone()),
+        }),
+        (V::Rotate(x), V::Rotate(y)) => V::Rotate(match (x, y) {
+            (Some(x), Some(y)) => Some(crate::individual::add_rotate(*x, *y)),
+            (x, y) => x.or(*y),
+        }),
+        (V::Scale(x), V::Scale(y)) => V::Scale(match (x, y) {
+            (Some(x), Some(y)) => Some(std::array::from_fn(|i| x[i] * y[i])),
+            (x, y) => x.or(*y),
+        }),
         _ => return None,
     })
 }

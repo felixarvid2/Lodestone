@@ -27,7 +27,7 @@ fn node(id: u8, rect: Rect) -> LayoutBox {
             content: rect,
             ..Default::default()
         },
-        children: vec![],
+        children: Default::default(),
         lines: Default::default(),
         marker: None,
         replaced: None,
@@ -45,7 +45,7 @@ fn rel(mut b: LayoutBox, z: Option<i32>) -> LayoutBox {
 }
 
 fn with(mut b: LayoutBox, children: Vec<LayoutBox>) -> LayoutBox {
-    b.children = children;
+    b.children = children.into();
     b
 }
 
@@ -267,7 +267,7 @@ fn deeply_nested_contexts_do_not_overflow_the_stack() {
     let mut b = rel(b, Some(1));
     for _ in 0..50_000 {
         let mut o = rel(at(2), Some(1));
-        o.children = vec![b];
+        o.children = vec![b].into();
         b = o;
     }
     let t = LayoutTree {

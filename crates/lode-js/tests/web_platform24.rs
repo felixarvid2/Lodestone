@@ -75,6 +75,19 @@ fn web_crypto_vectors_and_key_usage() {
  ok(derived instanceof CryptoKey&&!derived.extractable&&derived.algorithm.length===128,"derive");
  await denies("InvalidAccessError",s.exportKey("raw",derived));
  await denies("OperationError",s.deriveBits({...params,iterations:100001},base,128));
+ // RFC 5869, test cases 1 and 3.
+ const ikm=new Uint8Array(22).fill(11),bytes=(from,n)=>Uint8Array.from({length:n},(_,i)=>from+i);
+ const secret=await s.importKey("raw",ikm,"HKDF",false,["deriveBits","deriveKey"]);
+ const expand={name:"HKDF",hash:"SHA-256",salt:bytes(0,13),info:bytes(0xf0,10)};
+ ok(hex(await s.deriveBits(expand,secret,336))==="3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865","rfc5869 1");
+ const empty={name:"HKDF",hash:"SHA-256",salt:new Uint8Array,info:new Uint8Array};
+ ok(hex(await s.deriveBits(empty,secret,336))==="8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8","rfc5869 3");
+ const sealing=await s.deriveKey(expand,secret,{name:"AES-GCM",length:256},false,["encrypt"]);
+ ok(!sealing.extractable&&sealing.algorithm.length===256,"hkdf key");
+ await denies("InvalidAccessError",s.deriveBits(params,secret,128));
+ await denies("TypeError",s.deriveBits({name:"HKDF",hash:"SHA-256",salt:new Uint8Array},secret,128));
+ await denies("SyntaxError",s.importKey("raw",ikm,"HKDF",true,["deriveBits"]));
+ await denies("OperationError",s.deriveBits(expand,secret,4104));
  ok((await s.generateKey(ha,true,["sign"])).algorithm.length===512,"generate");
  "#,
     );

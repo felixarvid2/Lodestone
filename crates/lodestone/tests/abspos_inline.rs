@@ -220,3 +220,33 @@ fn thousands_of_out_of_flow_boxes_and_relative_spans_in_one_line_stay_fast() {
     assert_eq!(f.width, 100);
     assert!(start.elapsed() < std::time::Duration::from_secs(20));
 }
+
+/// An `inline-block` that is not positioned is no containing block: the boxes in it are placed
+/// against the positioned box around it, or against the relative inline element it is in, and
+/// stay where they would have been without offsets.
+#[test]
+fn an_inline_block_passes_its_absolute_boxes_on() {
+    let page = |outer: &str, block: &str, offset: &str| {
+        render(&format!(
+            "<!DOCTYPE html><style>body{{margin:0;font:10px/20px monospace}}\
+             div{{position:relative;padding-left:20px;width:60px}}\
+             b{{display:inline-block;width:30px;height:20px;{block}}}\
+             i{{position:absolute;width:5px;height:5px;background:red;{offset}}}</style>\
+             <div><span style='{outer}'><b><i></i></b></span></div>"
+        ))
+    };
+    assert_eq!(red_span(&page("", "", "left:0;top:0"), 2), Some((0, 4)));
+    assert_eq!(red_span(&page("", "", "right:0;top:0"), 2), Some((75, 79)));
+    assert_eq!(
+        red_span(&page("", "display:inline-flex", "left:0"), 2),
+        Some((0, 4))
+    );
+    let relative = page("position:relative", "", "right:0");
+    assert_eq!(red_span(&relative, 2), Some((45, 49)), "the inline element");
+    let own = page("", "position:relative", "right:0");
+    assert_eq!(red_span(&own, 2), Some((45, 49)), "its own when positioned");
+    assert_eq!(red_span(&page("", "", ""), 2), Some((20, 24)), "static");
+    // A clipping box that is not the containing block does not clip.
+    let out = page("", "overflow:hidden", "left:0;top:30px");
+    assert_eq!(red_span(&out, 32), Some((0, 4)));
+}

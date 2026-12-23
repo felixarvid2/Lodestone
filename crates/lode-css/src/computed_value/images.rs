@@ -155,6 +155,7 @@ fn size(d: BackgroundSize) -> String {
         BackgroundSizeDim::Px(p) => px(p),
         BackgroundSizeDim::Percent(p) => percent(p),
         BackgroundSizeDim::Calc(p, x) => axis(p, x),
+        BackgroundSizeDim::Math(c) => super::calc_text(&c),
     };
     match d {
         BackgroundSize::Cover => "cover".into(),
@@ -255,7 +256,7 @@ pub(super) fn background(style: &ComputedStyle, part: Layer) -> String {
                 Layer::PositionX => axis(l.position.x_percent, l.position.x_px),
                 Layer::PositionY => axis(l.position.y_percent, l.position.y_px),
                 Layer::Repeat => repeat(l.repeat),
-                Layer::Size => size(l.size),
+                Layer::Size => size(l.size.clone()),
                 Layer::Clip => bounds(l.clip).into(),
                 Layer::Origin => bounds(l.origin).into(),
                 Layer::Attachment => attachment(l.attachment).into(),
@@ -272,7 +273,7 @@ pub(super) fn background(style: &ComputedStyle, part: Layer) -> String {
                         repeat(l.repeat),
                         attachment(l.attachment),
                         point(l.position),
-                        size(l.size),
+                        size(l.size.clone()),
                         pair(bounds(l.origin).into(), bounds(l.clip).into())
                     )
                 }
@@ -332,7 +333,7 @@ pub(super) fn mask(s: &ComputedStyle, part: Layer) -> String {
                 Layer::Image => image(),
                 Layer::Position => point(l.position),
                 Layer::Repeat => repeat(l.repeat),
-                Layer::Size => size(l.size),
+                Layer::Size => size(l.size.clone()),
                 Layer::Clip => clip().into(),
                 Layer::Origin => bounds(l.origin).into(),
                 Layer::Mode => mask_mode(l.mode).into(),
@@ -341,7 +342,7 @@ pub(super) fn mask(s: &ComputedStyle, part: Layer) -> String {
                     "{} {} / {} {} {} {} {}",
                     image(),
                     point(l.position),
-                    size(l.size),
+                    size(l.size.clone()),
                     repeat(l.repeat),
                     pair(bounds(l.origin).into(), clip().into()),
                     composite(l.composite),

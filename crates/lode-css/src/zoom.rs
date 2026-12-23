@@ -83,6 +83,14 @@ fn scale_scalc(c: &mut crate::calc::SCalc, z: f32) {
     if let Some(n) = &mut c.nl {
         scale_snl(n, z);
     }
+    if let Some(h) = &mut c.hypot {
+        for l in &mut h.args {
+            scale_lin(l, z);
+        }
+    }
+    if let Some(t) = &mut c.term {
+        t.k = clamp64(t.k * f64::from(z));
+    }
 }
 
 fn scale_calc(c: &mut Calc, z: f32) {
@@ -95,6 +103,14 @@ fn scale_calc(c: &mut Calc, z: f32) {
     }
     if let Some(n) = &mut c.nl {
         scale_nl(n, z);
+    }
+    if let Some(h) = &mut c.hypot {
+        for l in &mut h.args {
+            scale_linear(l, z);
+        }
+    }
+    if let Some(t) = &mut c.term {
+        t.k = clamp_len(t.k * z);
     }
 }
 
@@ -255,8 +271,10 @@ fn scale_border_radius(r: &mut BorderRadius, z: f32) {
 }
 
 fn scale_size_dim(d: &mut BackgroundSizeDim, z: f32) {
-    if let BackgroundSizeDim::Px(v) | BackgroundSizeDim::Calc(_, v) = d {
-        *v = scale_len(*v, z);
+    match d {
+        BackgroundSizeDim::Px(v) | BackgroundSizeDim::Calc(_, v) => *v = scale_len(*v, z),
+        BackgroundSizeDim::Math(c) => scale_calc(Arc::make_mut(c), z),
+        BackgroundSizeDim::Auto | BackgroundSizeDim::Percent(_) => {}
     }
 }
 
@@ -530,6 +548,15 @@ impl ComputedStyle {
                 scale_lp(y, zoom);
             }
         }
+        if s.translate().is_some() {
+            s.set_individual(|i| {
+                if let Some(t) = &mut i.translate {
+                    scale_lp(&mut t.x, zoom);
+                    scale_lp(&mut t.y, zoom);
+                    t.z = scale_len(t.z, zoom);
+                }
+            });
+        }
         scale_lp(&mut s.transform_origin.x, zoom);
         scale_lp(&mut s.transform_origin.y, zoom);
         if let Some(d) = &mut s.perspective {
@@ -542,6 +569,9 @@ impl ComputedStyle {
         }
         for f in &mut s.backdrop_filter {
             scale_filter(f, zoom);
+        }
+        for side in s.clip.iter_mut().flatten().flatten() {
+            *side = scale_len(*side, zoom);
         }
         if let Some(c) = &mut s.clip_path {
             let c = Arc::make_mut(c);

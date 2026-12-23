@@ -17,3 +17,6 @@ lode-css.workspace = true
 lode-text.workspace = true
 roxmltree.workspace = true
 tiny-skia.workspace = true
+
+[dev-dependencies]
+lode-html.workspace = true

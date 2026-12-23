@@ -1,6 +1,6 @@
 //! Constraint validation shared by submission, selectors and DOM bindings.
 use super::{Document, Mutation, NodeId, forms as f};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 mod adoption;
 
@@ -25,12 +25,12 @@ pub const CUSTOM: u16 = 512;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Registry {
-    errors: HashMap<NodeId, (u16, String)>,
-    touched: HashSet<NodeId>,
+    errors: crate::NodeMap<(u16, String)>,
+    touched: crate::NodeSet,
     report: Option<NodeId>,
-    pub(super) associated: HashMap<NodeId, Vec<(String, String)>>,
+    pub(super) associated: crate::NodeMap<Vec<(String, String)>>,
     association_revision: u64,
-    states: HashMap<NodeId, HashSet<String>>,
+    states: crate::NodeMap<HashSet<String>>,
 }
 
 impl Registry {

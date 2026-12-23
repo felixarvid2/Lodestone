@@ -27,7 +27,10 @@ use boa_engine::{
 use lode_dom::NodeId;
 use url::{Position, Url};
 
-use super::{Builder, Shared, events, getter, navigation::state::HistoryState};
+use super::{
+    Builder, Shared, events, getter,
+    navigation::{MAX_STATE_BYTES, state::HistoryState},
+};
 
 /// The host's name for a window (a browsing context's current document).
 pub type WindowId = u64;
@@ -69,6 +72,19 @@ impl Message {
     pub(super) fn with_ports(data: HistoryState, ports: Vec<u64>) -> Self {
         Self(data, ports, None)
     }
+    /// The same message with these numbers for its ports.
+    pub(super) fn with(mut self, ports: Vec<u64>) -> Self {
+        self.1 = ports;
+        self
+    }
+    /// The value, with `ports` for the ports it transfers.
+    pub(super) fn read(&self, ports: &[JsObject], ctx: &mut Context) -> JsResult<JsValue> {
+        self.0.read_with_ports(ctx, ports)
+    }
+    /// What the copy counts for in the budgets, about its size in bytes.
+    pub fn charge(&self) -> usize {
+        self.0.charge()
+    }
     fn same(&self, other: &Message) -> bool {
         self.0.same(&other.0)
     }
@@ -99,6 +115,10 @@ pub trait WindowsHost {
     }
     fn start_port(&self, _id: u64) {}
     fn close_port(&self, _id: u64) {}
+    /// The other end of a port. `None`: it is not in this thread, or a broadcast has none.
+    fn peer(&self, id: u64) -> Option<u64> {
+        Some(id)
+    }
     fn send_port(&self, _id: u64, _message: Message) {}
     fn receive_ports(&self, _ports: &[u64]) -> bool {
         false
@@ -375,7 +395,7 @@ fn post_message(target: WindowId, args: &[JsValue], ctx: &mut Context) -> JsResu
     } else {
         args.get(2).cloned().unwrap_or_default()
     };
-    let data = super::channels::copy(&s, &message, &list, None, ctx)?;
+    let data = super::channels::copy(&s, &message, &list, None, MAX_STATE_BYTES, ctx)?;
     if let Some(host) = host_of(&s) {
         host.post(target, target_origin, data);
     }
@@ -519,14 +539,16 @@ pub(super) fn iframe_members(b: &mut Builder<'_>) {
     });
     getter(b, "contentWindow", |this, _, ctx| {
         let (id, s) = super::this_element(this)?;
-        let Some(host) = host_of(&s) else {
-            return Ok(JsValue::null());
-        };
-        match host.content_window(id) {
-            Some(window) => window_value(&s, window, ctx),
-            None => Ok(JsValue::null()),
-        }
+        content_window(&s, id, ctx)
     });
+}
+
+/// The window of the frame `iframe`, or `null`.
+pub(super) fn content_window(s: &Shared, iframe: NodeId, ctx: &mut Context) -> JsResult<JsValue> {
+    match host_of(s).and_then(|host| host.content_window(iframe)) {
+        Some(window) => window_value(s, window, ctx),
+        None => Ok(JsValue::null()),
+    }
 }
 
 /// The `data`, `origin`, `source`, `lastEventId` and `ports` of a `message` event.

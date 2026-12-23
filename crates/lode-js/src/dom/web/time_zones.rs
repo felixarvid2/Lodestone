@@ -18,6 +18,15 @@ pub(super) fn offset(zone: &str, seconds: i64) -> Option<(i64, &str)> {
     at(rule, seconds)
 }
 
+/// Whether clocks in `zone` are ahead of their winter time at `seconds`.
+pub(super) fn daylight(zone: &str, seconds: i64) -> bool {
+    // Half a year apart, one of the two is winter.
+    let now = offset(zone, seconds).map_or(0, |o| o.0);
+    [-91, 91, 182]
+        .iter()
+        .any(|days| offset(zone, seconds + days * 86400).is_some_and(|o| o.0 < now))
+}
+
 /// The zone named `name`, ASCII case-insensitively, with its usual spelling. Also `+hh:mm`.
 pub(super) fn find(name: &str) -> Option<String> {
     if name.eq_ignore_ascii_case("UTC") {
@@ -33,6 +42,18 @@ pub(super) fn find(name: &str) -> Option<String> {
         .flat_map(|l| l.split(' ').skip(1))
         .find(|n| n.eq_ignore_ascii_case(name))
         .map(str::to_owned)
+}
+
+/// Every zone with a name of a place, and UTC, in order and with spaces between.
+pub(super) fn all() -> String {
+    let mut names: Vec<_> = TABLE
+        .lines()
+        .flat_map(|l| l.split(' ').skip(1))
+        .filter(|n| n.contains('/') && !n.starts_with("Etc/"))
+        .chain(["UTC"])
+        .collect();
+    names.sort_unstable();
+    names.join(" ")
 }
 
 /// `+hh`, `+hhmm` or `+hh:mm` (or with `-`), in seconds.

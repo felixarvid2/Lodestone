@@ -925,14 +925,14 @@ fn stretch_is_a_block_axis_value_in_vertical_modes() {
         s.size_keywords.max_width,
         SizeKeyword::StretchLp(LengthPercentage::Percent(10.0))
     );
-    // The inline axis still rejects `stretch`, even where it maps to `height`.
+    // The inline axis rejects `stretch()`, even where it maps to `height`.
     for prefix in [
         "writing-mode: vertical-rl; ",
         "writing-mode: vertical-lr; ",
         "writing-mode: vertical-rl; direction: rtl; ",
     ] {
         let s = one(&format!(
-            "{prefix}height: 7px; inline-size: stretch; min-inline-size: stretch(2px)"
+            "{prefix}height: 7px; inline-size: stretch(3px); min-inline-size: stretch(2px)"
         ));
         assert_eq!(s.height, px(7.0), "{prefix}");
         assert_eq!(s.size_keywords.height, SizeKeyword::None, "{prefix}");
@@ -1080,7 +1080,7 @@ fn logical_with_var_in_vertical_modes() {
     );
     let s = one("writing-mode: vertical-rl; --s: stretch; inline-size: var(--s)");
     assert_eq!(s.height, AUTO);
-    assert_eq!(s.size_keywords.height, SizeKeyword::None);
+    assert_eq!(s.size_keywords.height, SizeKeyword::Stretch);
     let s = one("--wm: vertical-rl; writing-mode: var(--wm); margin-block-start: 5px");
     assert_eq!(s.margin.top, px(0.0));
     assert_eq!(s.margin.right, px(5.0));

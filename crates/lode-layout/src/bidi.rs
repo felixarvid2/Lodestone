@@ -83,6 +83,15 @@ fn controls(style: &ComputedStyle) -> Option<(&'static [char], &'static [char])>
 /// left-to-right or neutral in the scripts below Hebrew (U+0590), or a formatting character.
 fn may_be_bidi(c: char) -> bool {
     c >= '\u{590}'
+        && matches!(c,
+            '\u{590}'..='\u{8ff}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{fb1d}'..='\u{fdff}'
+            | '\u{fe70}'..='\u{feff}'
+            | '\u{10800}'..='\u{10fff}'
+            | '\u{1e800}'..='\u{1efff}')
 }
 
 /// Runs the bidi algorithm over the paragraph `p` of the block `block`. `open` holds the styles
@@ -210,6 +219,22 @@ pub(crate) fn visual_order(levels: &[u8]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every character that can give a left-to-right paragraph another level is known.
+    #[test]
+    fn plain_text_is_told_by_its_characters() {
+        use unicode_bidi::BidiClass::*;
+        for c in '\0'..=char::MAX {
+            let turns = matches!(
+                unicode_bidi::bidi_class(c),
+                R | AL | AN | LRE | LRO | RLE | RLO | LRI | RLI | FSI
+            );
+            assert!(!turns || may_be_bidi(c), "{:x}", c as u32);
+        }
+        for c in ['\u{2019}', '\u{2014}', '\u{1f600}', '\u{4e00}', '\u{fffc}'] {
+            assert!(!may_be_bidi(c));
+        }
+    }
 
     /// Visual order of the characters of `s` under the paragraph direction `rtl`, with the
     /// characters of `s` standing for themselves (no inline elements).

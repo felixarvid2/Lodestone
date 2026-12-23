@@ -530,9 +530,17 @@ impl ComputedStyle {
     pub fn animated_layer(&self) -> bool {
         self.animation.as_ref().is_some_and(|a| {
             a.effects.iter().any(|e| {
-                e.tracks
-                    .iter()
-                    .any(|t| matches!(t.prop, Prop::Transform | Prop::Opacity | Prop::Filter))
+                e.tracks.iter().any(|t| {
+                    matches!(
+                        t.prop,
+                        Prop::Opacity
+                            | Prop::Filter
+                            | Prop::Transform
+                            | Prop::Translate
+                            | Prop::Rotate
+                            | Prop::Scale
+                    )
+                })
             })
         })
     }
@@ -585,7 +593,7 @@ impl Transitions {
             Some(AnimValue::Filters(fs)) => fs,
             _ => &style.filter,
         };
-        if !eligible(filters) || !eligible(&style.filter) {
+        if style.individual_transforms.is_some() || !eligible(filters) || !eligible(&style.filter) {
             return None;
         }
         Some(LayerMotion {

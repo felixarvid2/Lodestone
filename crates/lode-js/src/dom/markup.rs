@@ -152,32 +152,23 @@ fn validate(
     Ok(())
 }
 
+/// Moves the children of `root`, the parsed fragment, into `doc`.
 fn import(
     shared: &Shared,
     doc: &mut Document,
     parent: NodeId,
     reference: Option<NodeId>,
-    source: &Document,
+    source: &mut Document,
     root: NodeId,
 ) -> JsResult<()> {
     let mut work = vec![(root, parent, reference)];
     while let Some((from, to, reference)) = work.pop() {
-        for child in source.children(from) {
-            let new = match source.data(child) {
-                NodeData::Element(e) => {
-                    doc.create_element_in(&e.name, e.namespace, e.attrs.clone())
-                }
-                NodeData::Text(t) => doc.create_text(t),
-                NodeData::Comment(t) => doc.create_comment(t),
-                NodeData::ProcessingInstruction { target, data } => {
-                    doc.create_processing_instruction(target, data)
-                }
-                NodeData::TemplateContents => doc.create_template_contents(),
-                NodeData::ShadowRoot(init) => doc.create_shadow_root(*init),
-                NodeData::Doctype { .. } | NodeData::Document => {
-                    return Err(shared.exc("HierarchyRequestError", "invalid fragment child"));
-                }
-            };
+        let mut next = source.node(from).first_child();
+        while let Some(child) = next {
+            next = source.node(child).next_sibling();
+            let new = doc
+                .take_node(source, child)
+                .ok_or_else(|| shared.exc("HierarchyRequestError", "invalid fragment child"))?;
             doc.insert_before(to, new, reference)
                 .map_err(|e| tree::dom_error(shared, e))?;
             if source.node(child).first_child().is_some() {
@@ -304,7 +295,7 @@ fn replace(
             doc.detach(child);
         }
     }
-    import(shared, &mut doc, parent, reference, &source, root)?;
+    import(shared, &mut doc, parent, reference, &mut source, root)?;
     if matches!(change, Change::Outer) {
         doc.detach(id);
     }
@@ -346,7 +337,7 @@ pub(super) fn contextual_fragment(
             scripting: shared.scripting(),
             keep_shadow_templates: true,
         };
-        let source = match context {
+        let mut source = match context {
             Some(n) => lode_html::parse_fragment_in(&doc, n, &input, options)
                 .ok_or_else(|| shared.stale())?,
             None => lode_html::parse_fragment_with_options("body", &input, options),
@@ -356,7 +347,7 @@ pub(super) fn contextual_fragment(
         let capacity = MAX_DOC_NODES.saturating_sub(doc.live_count() + 1);
         validate(&shared, &source, root, MAX_TREE_DEPTH, capacity)?;
         let fragment = doc.create_template_contents();
-        import(&shared, &mut doc, fragment, None, &source, root)?;
+        import(&shared, &mut doc, fragment, None, &mut source, root)?;
         if shared.scripting() {
             let mut scripts = shared.scripts.borrow_mut();
             for n in doc.descendants(fragment) {

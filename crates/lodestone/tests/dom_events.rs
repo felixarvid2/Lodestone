@@ -44,7 +44,7 @@ fn load(scripting: bool, html: &str) -> (View, Vec<ViewEvent>) {
     v.load_html(
         &format!(
             "<!DOCTYPE html><style>body{{margin:0}} a,div,input,button,form{{display:block;\
-             height:50px;margin:0;padding:0;border:0;box-sizing:border-box}}</style>{html}"
+             width:100%;height:50px;margin:0;padding:0;border:0;box-sizing:border-box}}</style>{html}"
         ),
         url(),
     );

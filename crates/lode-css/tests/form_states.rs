@@ -139,19 +139,19 @@ fn style_of(tag: &str, attrs: &[(&str, &str)]) -> ComputedStyle {
         .clone()
 }
 
-/// The computed width in px (`ch` is resolved at computed-value time).
+/// The width in px that the control's own size gives its content (`ch` is resolved at
+/// computed-value time); its `width` stays `auto`.
 fn width_px(s: &ComputedStyle) -> f32 {
-    match s.width.clone() {
-        LengthPercentageAuto::Px(v) => v,
-        other => panic!("width is {other:?}, not a length"),
-    }
+    assert_eq!(s.width, LengthPercentageAuto::Auto);
+    s.contain_intrinsic_width.length.expect("the size hint")
 }
 
 #[test]
 fn text_field_size_sets_the_width_in_characters() {
+    // Characters, which layout measures in the font.
     let w20 = width_px(&style_of("input", &[]));
-    assert!(w20 > 20.0, "20 characters are wider than 20px: {w20}");
-    let ch = w20 / 20.0;
+    assert_eq!(w20, 20.0);
+    let ch = 1.0;
     let w = |attrs: &[(&str, &str)]| width_px(&style_of("input", attrs));
     assert!((w(&[("size", "8")]) - 8.0 * ch).abs() < 0.01);
     // Zero and garbage fall back to 20; huge values are capped at 1000.
@@ -176,16 +176,14 @@ fn textarea_cols_and_rows() {
     let s = style_of("textarea", &[("cols", "30"), ("rows", "4")]);
     let s2 = style_of("textarea", &[]);
     assert!((width_px(&s) / 30.0 - width_px(&s2) / 20.0).abs() < 0.01);
-    let h = |s: &ComputedStyle| match s.height.clone() {
-        LengthPercentageAuto::Px(v) => v,
-        other => panic!("{other:?}"),
-    };
+    // Rows, of which layout makes lines.
+    let h = |s: &ComputedStyle| s.contain_intrinsic_height.length.expect("the rows");
     assert!((h(&s) / 4.0 - h(&s2) / 2.0).abs() < 0.01);
 }
 
 #[test]
 fn list_box_selects_get_row_height_padding_and_line_height() {
-    let fs = 13.333_f32;
+    let fs = 13.3333_f32;
     let height_of = |s: &ComputedStyle| match s.height {
         LengthPercentageAuto::Px(v) => v,
         ref other => panic!("{other:?}"),
@@ -194,24 +192,24 @@ fn list_box_selects_get_row_height_padding_and_line_height() {
         LineHeight::Px(v) => v,
         LineHeight::Normal => panic!("normal"),
     };
-    // `size=3`: three rows of 1.2em, plus the 1px border on each side (border-box).
+    // `size=3`: three rows of 1.2em and 1px, plus the 1px border on each side (border-box).
     let s = style_of("select", &[("size", "3")]);
-    assert!((rows(&s) - 1.2 * fs).abs() < 1e-3);
-    assert!((height_of(&s) - (3.6 * fs + 2.0)).abs() < 1e-2);
+    assert!((rows(&s) - 1.2 * fs - 1.0).abs() < 1e-3);
+    assert!((height_of(&s) - (3.0 * (1.2 * fs + 1.0) + 2.0)).abs() < 1e-2);
     assert_eq!(s.padding.top, LengthPercentage::Px(0.0));
     assert_eq!(s.padding.bottom, LengthPercentage::Px(0.0));
-    assert_eq!(s.padding.left, LengthPercentage::Px(4.0));
-    assert_eq!(s.padding.right, LengthPercentage::Px(4.0));
+    assert_eq!(s.padding.left, LengthPercentage::Px(2.0));
+    assert_eq!(s.padding.right, LengthPercentage::Px(2.0));
     assert_eq!(s.width, LengthPercentageAuto::Auto);
     // `multiple` defaults to four rows; `size` overrides it (even with `multiple`).
     let s = style_of("select", &[("multiple", "")]);
-    assert!((height_of(&s) - (4.8 * fs + 2.0)).abs() < 1e-2);
+    assert!((height_of(&s) - (4.0 * (1.2 * fs + 1.0) + 2.0)).abs() < 1e-2);
     let s = style_of("select", &[("multiple", ""), ("size", "2")]);
-    assert!((height_of(&s) - (2.4 * fs + 2.0)).abs() < 1e-2);
+    assert!((height_of(&s) - (2.0 * (1.2 * fs + 1.0) + 2.0)).abs() < 1e-2);
     let s = style_of("select", &[("size", "99999999")]);
-    assert!((height_of(&s) - (1200.0 * fs + 2.0)).abs() < 1e-1);
-    // A drop-down (no `multiple`, `size` 0, 1 or invalid) keeps the arrow padding, no row
-    // height and a normal line height.
+    assert!((height_of(&s) - (1000.0 * (1.2 * fs + 1.0) + 2.0)).abs() < 1e-1);
+    // A drop-down (no `multiple`, `size` 0, 1 or invalid) has no padding (layout keeps
+    // room for the arrow), no row height and a normal line height.
     for attrs in [
         &[][..],
         &[("size", "0")][..],
@@ -221,8 +219,8 @@ fn list_box_selects_get_row_height_padding_and_line_height() {
         let s = style_of("select", attrs);
         assert_eq!(s.line_height, LineHeight::Normal);
         assert_eq!(s.height, LengthPercentageAuto::Auto);
-        assert_eq!(s.padding.right, LengthPercentage::Px(22.0));
-        assert_eq!(s.padding.left, LengthPercentage::Px(4.0));
+        assert_eq!(s.padding.right, LengthPercentage::Px(0.0));
+        assert_eq!(s.padding.left, LengthPercentage::Px(0.0));
     }
     // Author rules win over the hints.
     let (mut d, b) = body();
@@ -284,10 +282,10 @@ fn field_sizing_content_drops_the_size_hints_but_not_author_width() {
     let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
     let s = st.get(i).unwrap();
     assert_eq!(s.field_sizing, FieldSizing::Content);
-    assert_eq!(s.width, LengthPercentageAuto::Auto);
+    assert_eq!(s.contain_intrinsic_width.length, None);
     let s = st.get(ta).unwrap();
-    assert_eq!(s.width, LengthPercentageAuto::Auto);
-    assert_eq!(s.height, LengthPercentageAuto::Auto);
+    assert_eq!(s.contain_intrinsic_width.length, None);
+    assert_eq!(s.contain_intrinsic_height.length, None);
     // An author `width` still sets the size; only the `size` hint gives way.
     assert_eq!(
         st.get(author).unwrap().width,
@@ -299,10 +297,7 @@ fn field_sizing_content_drops_the_size_hints_but_not_author_width() {
     let default = parse_stylesheet("input { field-sizing: fixed }", Origin::Author);
     let st = compute_styles(&d, &[user_agent_stylesheet(), &default]);
     assert_eq!(st.get(fixed).unwrap().field_sizing, FieldSizing::Fixed);
-    assert!(matches!(
-        st.get(fixed).unwrap().width,
-        LengthPercentageAuto::Px(_)
-    ));
+    assert!(width_px(st.get(fixed).unwrap()) > 0.0);
     // Invalid values are dropped, leaving the initial `fixed`; an image keeps its hint.
     let img = el(&mut d, b, "img", &[("width", "10")]);
     let bad = parse_stylesheet(
@@ -356,32 +351,16 @@ fn ua_styles_of_range_color_file_progress_and_meter() {
     );
     let color = style_of("input", &[("type", "color")]);
     assert_eq!((px(color.width), px(color.height)), (50.0, 27.0));
-    // A file input is a button-like box that looks disabled, not a white text field.
+    // A file input has no box of its own to see; its button is made by layout.
     let file = style_of("input", &[("type", "file")]);
     assert_eq!(file.display, Display::InlineBlock);
-    assert_eq!(
-        file.background_color,
-        Color {
-            r: 239,
-            g: 239,
-            b: 239,
-            a: 255
-        }
-    );
-    assert_eq!(
-        file.color,
-        Color {
-            r: 84,
-            g: 84,
-            b: 84,
-            a: 255
-        }
-    );
-    for name in ["progress", "meter"] {
+    assert_eq!(file.background_color.a, 0);
+    assert_eq!(file.border_width.top, 0.0);
+    // 10em and 5em by 1em at the default 16px.
+    for (name, width) in [("progress", 160.0), ("meter", 80.0)] {
         let s = style_of(name, &[]);
         assert_eq!(s.display, Display::InlineBlock, "{name}");
-        // 10em by 1em at the default 16px.
-        assert_eq!((px(s.width), px(s.height)), (160.0, 16.0), "{name}");
+        assert_eq!((px(s.width), px(s.height)), (width, 16.0), "{name}");
     }
 }
 

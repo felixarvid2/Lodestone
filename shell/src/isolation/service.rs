@@ -105,6 +105,7 @@ fn get(
         method,
         headers,
         content_type,
+        referrer,
         credentials,
         cookie,
         ..
@@ -128,6 +129,8 @@ fn get(
     }
     req.headers = headers;
     req.content_type = content_type;
+    // Of this origin, as `request` has checked.
+    req.referrer = referrer.and_then(|r| Url::parse(&r).ok());
     req.cookie = cookie.filter(|_| credentials);
     let mut res = fetcher.fetch(&req, cancel).ok()?;
     let mut room = MAX_SET_COOKIE;
@@ -155,15 +158,15 @@ fn get(
     Some((res.status, res.headers, bytes))
 }
 
-/// `within`: another origin's redirect led to this page, so its addresses are checked too.
+/// `within`: another origin's redirect or frame led to this page, so its addresses are checked
+/// too. In any case the host stays in the address space it is first found in.
 pub(super) fn serve(origin: &str, within: Option<AddressSpace>) -> io::Result<()> {
+    lode_sandbox::confine_service().map_err(io::Error::other)?;
     let root = Url::parse(origin).map_err(io::Error::other)?;
     if !allowed(&root) {
         return Err(io::Error::other("invalid service origin"));
     }
-    let client = within.map_or_else(HttpFetcher::new, |space| {
-        HttpFetcher::within(space, OWN_TIMEOUT)
-    });
+    let client = HttpFetcher::for_origin(within, OWN_TIMEOUT);
     work(
         |message, body, cancel| get(&client, &root, message, body, cancel),
         |act, sink| connect(&client, &root, true, act, sink),
@@ -431,6 +434,7 @@ fn get_foreign(
 }
 
 pub(super) fn serve_foreign(origin: &str) -> io::Result<()> {
+    lode_sandbox::confine_service().map_err(io::Error::other)?;
     let root = Url::parse(origin).map_err(io::Error::other)?;
     if !allowed(&root) {
         return Err(io::Error::other("invalid service origin"));

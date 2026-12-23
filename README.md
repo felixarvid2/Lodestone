@@ -27,6 +27,13 @@ Last updated: 2026-12-22
   estimated from the pace so far ([LONG_TERM_PLAN.md](docs/LONG_TERM_PLAN.md#pace-and-timeline)).
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
+- CSS Namespaces 3 `@namespace` resolves namespace prefixes and the default namespace in
+  type and universal selectors (`ns|E`, `*|E`, `|E`, `ns|*`, `*|*`, `|*`) and attribute
+  selectors (`ns|a`, `*|a`, `|a`, with the default namespace never applying to attributes)
+  for HTML, SVG, MathML and inert XML elements and attributes, in sheets, `@supports selector()`,
+  queries, `@scope`, `:has()` and `:nth-child(of S)`; default namespace does not apply to the
+  subject compound of `:not()`/`:is()`/`:where()`, and attribute namespaces resolve from
+  `xmlns` declarations under the matcher budget.
 - CSS `zoom` (CSS Viewport 1 §4) scales layout used lengths and replaced, background and
   border-image natural sizes by the effective zoom; computed values stay unscaled, script CSSOM
   reports unscaled values (`getBoundingClientRect` uses the zoomed boxes and `currentCSSZoom`
@@ -283,8 +290,10 @@ and highlighting does not change it.
   its lanes, at the parent's gap and merged line names, its items contributing per track and its
   auto inline size stretched over its lane run). `stretch` and `stretch()` size the
   block axis (`height`, `min-height`, `max-height`, also through `block-size`) but not the inline
-  axis (`width: stretch` and `width: stretch()` are invalid). `@media`
-  has no `scripting`, `update` or `display-mode` features. See the roadmap for the full list.
+  axis (`width: stretch` and `width: stretch()` are invalid). `@media` has `update` (fast),
+  `display-mode` (browser), `prefers-reduced-transparency` (no-preference) and `scripting`
+  (`enabled` or `none` from the document's scripting flag, including each frame's sandbox;
+  `initial-only` never matches). See the roadmap for the full list.
 - Layout: `baseline-source: auto | first | last` picks the first or last baseline of an
   `inline-block`, `inline-flex`, `inline-grid` or `inline-table` box for alignment in its line
   (`auto`: the last line for an inline-block, the first baseline otherwise).
@@ -388,4 +397,5 @@ approval. CEF remains in Ferrite as the fallback engine. See
 
 Dual-licensed under MIT OR Apache-2.0. See `LICENSE-MIT` and `LICENSE-APACHE`.
 Bundled fonts (DejaVu) are under the Bitstream Vera licence; see
-`crates/lode-text/fonts/LICENSE-DejaVu.txt`.
+`crates/lode-text/fonts/LICENSE-DejaVu.txt`. The locale data of `Intl` is made from Unicode's CLDR
+and keeps its license, in `crates/lode-js/src/dom/web/intl/LICENSE-CLDR`.

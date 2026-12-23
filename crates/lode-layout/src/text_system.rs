@@ -52,6 +52,15 @@ pub(crate) trait TextSystem {
     ) -> FontId {
         self.select_named_with(query, names, synthesize_bold)
     }
+    /// As `select_named_width`, with the weight, width and slant for variable faces.
+    fn select_styled(
+        &self,
+        query: &FontQuery,
+        names: &[String],
+        style: &lode_text::FaceStyle,
+    ) -> FontId {
+        self.select_named_width(query, names, style.synthesize_bold, style.width)
+    }
     /// Applies user-space variation `settings` (`tag`, value) to `font` and returns the font id
     /// to use for shaping, metrics and outlines. The default (test text systems) ignores them.
     fn vary_font(&self, font: FontId, settings: &[([u8; 4], f32)]) -> FontId {
@@ -59,6 +68,17 @@ pub(crate) trait TextSystem {
         font
     }
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics;
+    /// Whether [`Self::metrics`] are whole pixels. The leading above a line is then too, so
+    /// that the text of a box at a whole pixel stands on one.
+    fn whole_pixels(&self) -> bool {
+        false
+    }
+    /// The average and the greatest width of a character, in px (see
+    /// [`FontContext::field_chars`]). The default measures a `0` (test text systems).
+    fn field_chars(&self, font: FontId, size_px: f32) -> (f32, f32) {
+        let zero = self.shape(font, size_px, "0").width;
+        (zero, zero)
+    }
     /// The x-height of `font` at `size_px`, in px, when the text system can measure it (for
     /// `font-size-adjust`). The default cannot (test text systems without outlines), so
     /// `font-size-adjust` leaves their used size alone.
@@ -159,12 +179,24 @@ impl TextSystem for FontContext {
     ) -> FontId {
         FontContext::select_named_width(self, query, names, synthesize_bold, width)
     }
+    fn select_styled(
+        &self,
+        query: &FontQuery,
+        names: &[String],
+        style: &lode_text::FaceStyle,
+    ) -> FontId {
+        FontContext::select_styled(self, query, names, style)
+    }
     fn vary_font(&self, font: FontId, settings: &[([u8; 4], f32)]) -> FontId {
         FontContext::vary_font(self, font, settings)
     }
     /// The ascent, descent and line gap of the font rounded to whole px, as browsers do: boxes
     /// whose height comes from `line-height: normal` (and the lines under them) then sit on
     /// whole pixels, so their edges do not paint as anti-aliased fringes.
+    fn whole_pixels(&self) -> bool {
+        true
+    }
+
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics {
         let m = FontContext::metrics(self, font, size_px);
         FontMetrics {
@@ -172,6 +204,9 @@ impl TextSystem for FontContext {
             descent: m.descent.round(),
             line_gap: m.line_gap.round(),
         }
+    }
+    fn field_chars(&self, font: FontId, size_px: f32) -> (f32, f32) {
+        FontContext::field_chars(self, font, size_px)
     }
     fn x_height(&self, font: FontId, size_px: f32) -> Option<f32> {
         Some(FontContext::x_height(self, font, size_px))
@@ -252,11 +287,15 @@ pub(crate) fn emoji_code(emoji: EmojiVariant) -> u8 {
 /// `font-variation-settings` plus, for `font-optical-sizing: auto` without an explicit `opsz`,
 /// the used font size in CSS px.
 pub(crate) fn select_font<T: TextSystem + ?Sized>(text: &T, style: &ComputedStyle) -> FontId {
-    let base = text.select_named_width(
+    let base = text.select_styled(
         &font_query(style),
         &style.font_family_names,
-        style.font_synthesis_weight,
-        style.font_stretch,
+        &lode_text::FaceStyle {
+            weight: style.font_weight,
+            width: style.font_stretch,
+            slant: style.font_style.slant(),
+            synthesize_bold: style.font_synthesis_weight,
+        },
     );
     let mut variations: Vec<([u8; 4], f32)> = style
         .font_variation_settings

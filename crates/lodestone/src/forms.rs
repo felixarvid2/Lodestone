@@ -199,6 +199,7 @@ fn classify(doc: &Document, node: NodeId) -> Option<Control> {
             f::InputType::Checkbox => Some(Control::Checkbox),
             f::InputType::Radio => Some(Control::Radio),
             f::InputType::Range => Some(Control::Range),
+            f::InputType::Image => Some(Control::Button),
             t if t.is_push_button() => Some(Control::Button),
             t if t.is_text_field() => Some(Control::Text {
                 multiline: false,

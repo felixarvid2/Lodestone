@@ -63,6 +63,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use lode_dom::{Document, NodeData, NodeId};
@@ -119,7 +120,9 @@ pub struct ScriptLimits {
     pub fetches: usize,
     /// How long the parser-blocking and deferred scripts of one page may keep it waiting for the
     /// network, all together; classic and module scripts each have their own. Once it is used
-    /// up, those that have not arrived fire `error`. Default 10 s.
+    /// up, those that have not arrived fire `error`. Default 10 s. The deferred scripts of a page
+    /// that is shown before them ([`View::set_subresource_mode`](crate::View::set_subresource_mode))
+    /// keep nothing waiting: each has only the time limit of its own fetch.
     pub fetch_wait: Duration,
 }
 
@@ -260,6 +263,9 @@ pub(crate) struct ScriptHost {
     /// Parsing has finished (`finish`): fetch policy snapshots carry the document's referrer
     /// policy from then on.
     parse_finished: bool,
+    /// The page is shown before its deferred scripts ran: they and `DOMContentLoaded` are for
+    /// [`ScriptHost::finish_ready`].
+    finishing: bool,
     pub(crate) reports: crate::csp::Reports,
     pub(crate) document_status: u16,
     pub(crate) hidden: bool,
@@ -300,6 +306,8 @@ pub(crate) struct ScriptHost {
     /// The page lease for geometry and computed style (see the `cssom` module): empty between
     /// runs; during the parse it holds the partial document's layout host.
     layout: LayoutSlot,
+    /// The style sheets while the page parses: a script waits for those before it.
+    pub(crate) parse_sheets: Option<Rc<RefCell<crate::preload::ParseSheets>>>,
     pub(crate) initial_scroll: Rc<RefCell<crate::cssom::ScrollState>>,
     pub(crate) reported_scroll: crate::cssom::ScrollState,
     /// The `Content-Security-Policy` header policies; `<meta>` ones are added per script.
@@ -442,6 +450,11 @@ pub(crate) fn classify(doc: &Document, script: NodeId) -> Kind {
     Kind::Inline(text())
 }
 
+/// Whether `id` is a classic script with a `src`, which runs when it has arrived.
+pub(crate) fn is_external_classic(doc: &Document, id: NodeId) -> bool {
+    classify(doc, id) == Kind::External
+}
+
 /// Whether any element of `doc` has an event handler content attribute (`onclick`, ...).
 fn has_handler_attribute(doc: &Document) -> bool {
     doc.descendants(doc.root()).any(|n| {
@@ -483,12 +496,14 @@ impl ScriptHost {
             windows: None,
             fetch: None,
             parse_finished: false,
+            finishing: false,
             cell: Rc::new(RefCell::new(Document::new())),
             out: Rc::new(Out::default()),
             modals: true,
             fullscreen: true,
             painted: [false; 2],
             timing: crate::script_loop::Timing::default(),
+            parse_sheets: None,
             initial_scroll: Default::default(),
             reported_scroll: Default::default(),
             layout: Rc::new(RefCell::new(None)),
@@ -720,6 +735,46 @@ impl ScriptHost {
         Some((document, base))
     }
 
+    /// Requests the module scripts among `scripts` (elements of `ahead`, see `preload::Scan`) for
+    /// the document at `document`, which is about to be parsed, each under the policy at its place.
+    pub(crate) fn preload_modules(
+        &mut self,
+        ahead: &Document,
+        document: &lode_net::Url,
+        scripts: &[(NodeId, std::sync::Arc<lode_net::Csp>)],
+    ) {
+        let base = crate::base_url::document_base(ahead, document);
+        let Some(modules) = self.modules.as_mut().filter(|m| m.has_network()) else {
+            return;
+        };
+        for &(id, ref csp) in scripts {
+            let Some(el) = ahead.element(id) else {
+                continue;
+            };
+            let link = el.name == "link";
+            let source = match link {
+                true => el.attr("href").filter(|_| {
+                    let rel = el.attr("rel").unwrap_or("");
+                    let mut rel = rel.split_ascii_whitespace();
+                    rel.any(|t| t.eq_ignore_ascii_case("modulepreload"))
+                        && ["as", "type", "media"]
+                            .iter()
+                            .all(|a| el.attr(a).is_none_or(|v| v.is_empty() || v == "script"))
+                }),
+                false if classify(ahead, id) == Kind::Module(None) => el.attr("src"),
+                false => None,
+            };
+            if let Some(source) = source.map(str::trim).filter(|s| !s.is_empty())
+                && let Ok(url) = base.join(source)
+                && let Some(hashes) =
+                    crate::script_integrity::parse(el.attr("integrity").unwrap_or(""))
+                && let Some(options) = modules.options(ahead, id, document, csp)
+            {
+                modules.look_ahead(url, options, hashes);
+            }
+        }
+    }
+
     /// Starts the graph of a module script. Parser-inserted ones without `async` are deferred;
     /// the others run as soon as their graph is there. `start` is where the text of a
     /// parser-inserted inline module starts in the document's source.
@@ -885,7 +940,11 @@ impl ScriptHost {
                 muted,
                 url,
                 timing,
+                prepared,
             } => {
+                if let (Some(prepared), Some(modules)) = (prepared, &self.modules) {
+                    prepared.keep(&modules.partition);
+                }
                 if let Some(timing) = timing
                     && let Some(base) = self.url()
                     && let Some(src) = doc.element(id).and_then(|e| e.attr("src"))
@@ -944,7 +1003,7 @@ impl ScriptHost {
 
     /// The page's policy as far as the document goes now (never weaker than what was observed),
     /// pushed to the context: eval, compilation reports, Trusted Types and inline handlers.
-    fn refresh_policy(&mut self, doc: &Document) -> Csp {
+    fn refresh_policy(&mut self, doc: &mut Document) -> Csp {
         let mut policy = crate::csp::csp_so_far(doc, &self.header_csp);
         policy.retain_constraints(&self.observed_csp);
         if policy != self.observed_csp {
@@ -952,6 +1011,11 @@ impl ScriptHost {
             self.observed_version += 1;
         }
         self.inline_ok = policy.allows_inline_handler();
+        // Script must not see, or build on, the declarations of a blocked `style` attribute. A
+        // policy added once the page is built leaves the attributes it was built with.
+        if !self.parse_finished && !doc.inline_styles_blocked() {
+            crate::csp::apply_to_document(&policy, doc);
+        }
         if let Some(el) = self.el.as_mut() {
             el.js_mut().set_eval_allowed(policy.allows_eval());
             crate::csp::compilation_reports(el.js_mut(), &policy);
@@ -1034,6 +1098,7 @@ impl ScriptHost {
     /// Worker tasks keep the pump active without delaying the load event.
     pub(crate) fn pending_tasks(&self, kind: Pending) -> usize {
         self.pending_loads()
+            + usize::from(self.finishing())
             + usize::from(matches!(kind, Pending::Pump) && self.worker_delay().is_some())
     }
 
@@ -1183,10 +1248,10 @@ impl ScriptHost {
                 use lode_js::dom::workers::Step;
                 let policy = self.refresh_policy(doc);
                 let Some(el) = self.el.as_ref() else { break };
-                let step = el.js().poll_workers(|url| {
+                let step = el.js().poll_workers(|script| {
                     self.fetch
                         .as_ref()?
-                        .worker_source(&self.url()?, url, &policy)
+                        .worker_source(&self.url()?, script, &policy)
                 });
                 match step {
                     Step::Idle => break,
@@ -1278,10 +1343,15 @@ impl ScriptHost {
                 ..Limits::default()
             };
             let mut el = EventLoop::new(limits, LoopLimits::default());
+            el.follow_time_early();
+            el.set_time_origin(crate::script_loop::wall_clock_ms());
             el.js_mut().set_font_registry(self.fonts.clone());
             el.js_mut().set_user_agent(lode_net::DEFAULT_USER_AGENT);
             el.configure_view(self.hidden, self.max_touch);
             el.js_mut().set_online(self.online);
+            if let Some(modules) = &self.modules {
+                el.js_mut().set_code_partition(modules.partition.clone());
+            }
             el.js_mut()
                 .set_lifecycle(self.window_name.clone(), self.modified);
             if let Some(windows) = self.windows.clone() {
@@ -1398,6 +1468,7 @@ impl ScriptHost {
         filename: &str,
         task: impl FnOnce(&mut EventLoop) -> Result<TaskReport, QueueError>,
     ) {
+        self.wait_for_sheets(doc);
         let base = self.document_urls(doc).map(|(_, base)| base);
         let cell = self.cell.clone();
         let eval = self.observed_csp.allows_eval();
@@ -1437,6 +1508,13 @@ impl ScriptHost {
             });
         }
         self.check_budget();
+    }
+
+    /// While the page parses: the sheets before the parser's place come first.
+    fn wait_for_sheets(&self, doc: &Document) {
+        if let Some(sheets) = &self.parse_sheets {
+            sheets.borrow_mut().wait(doc);
+        }
     }
 
     /// Reports the error of a task. A loop-limit or deadline runaway, a microtask cap and a
@@ -1575,10 +1653,11 @@ impl ScriptHost {
     /// Before that: the page's CSP decides whether `on*` attributes may compile; a page that has
     /// such attributes gets its context here if no script made one; and `DOMContentLoaded` is
     /// dispatched at the document (it bubbles to `window`).
+    ///
+    /// This one waits for the scripts that are not there yet; [`ScriptHost::finish_later`] and
+    /// [`ScriptHost::finish_ready`] do the same without waiting.
     pub(crate) fn finish(&mut self, doc: &mut Document) {
-        self.parse_finished = true;
-        self.refresh_policy(doc);
-        self.set_ready(doc, lode_js::dom::ReadyState::Interactive);
+        self.begin_finish(doc);
         while !self.disabled
             && let Some((id, module)) = self.deferred.pop_front()
         {
@@ -1595,6 +1674,95 @@ impl ScriptHost {
             }
             self.schedule_inserted(doc);
         }
+        self.end_finish(doc);
+    }
+
+    fn begin_finish(&mut self, doc: &mut Document) {
+        // Once before the end: what it blocks is taken from the document only till then.
+        self.refresh_policy(doc);
+        self.parse_finished = true;
+        self.refresh_policy(doc);
+        self.set_ready(doc, lode_js::dom::ReadyState::Interactive);
+    }
+
+    /// The parse is over, and the page is shown before the rest of [`ScriptHost::finish`]
+    /// happens, if there is anything for a script to do in it: [`ScriptHost::finish_ready`]
+    /// does that.
+    pub(crate) fn finish_later(&mut self, doc: &mut Document) {
+        self.begin_finish(doc);
+        if self.deferred.is_empty() && self.el.is_none() && !has_handler_attribute(doc) {
+            self.end_finish(doc);
+        } else {
+            self.finishing = true;
+            *self.layout.borrow_mut() = None;
+        }
+    }
+
+    /// Whether [`ScriptHost::finish_ready`] still has something to do.
+    pub(crate) fn finishing(&self) -> bool {
+        self.finishing && !self.disabled
+    }
+
+    /// Runs the deferred scripts that are there, in document order and for about `budget`, and
+    /// dispatches `DOMContentLoaded` after the last. Returns whether there is more to do now;
+    /// when a script is missing, its arrival wakes the embedder.
+    pub(crate) fn finish_ready(&mut self, doc: &mut Document, budget: Duration) -> bool {
+        if !self.finishing {
+            return false;
+        }
+        let start = Instant::now();
+        while !self.disabled
+            && let Some(&(id, module)) = self.deferred.front()
+        {
+            if start.elapsed() >= budget {
+                return true;
+            }
+            if module {
+                let Some(done) = self.modules.as_mut().map(|m| m.poll(id)) else {
+                    self.deferred.pop_front();
+                    continue;
+                };
+                let Poll::Ready(done) = done else {
+                    return false;
+                };
+                self.deferred.pop_front();
+                self.refresh_policy(doc);
+                if let Some(done) = done {
+                    self.module_settled(doc, done);
+                }
+            } else {
+                let Some(done) = self.loader.as_mut().map(Loader::poll_deferred) else {
+                    self.deferred.pop_front();
+                    continue;
+                };
+                let Poll::Ready(done) = done else {
+                    return false;
+                };
+                self.deferred.pop_front();
+                self.refresh_policy(doc);
+                self.log_refusal();
+                if let Some(done) = done {
+                    debug_assert_eq!(done.0, id, "classic deferred scripts keep document order");
+                    self.completed(doc, done);
+                }
+            }
+            self.schedule_inserted(doc);
+        }
+        if !self.disabled && start.elapsed() >= budget {
+            return true;
+        }
+        self.end_finish(doc);
+        false
+    }
+
+    /// `DOMContentLoaded` and what follows it, for a page whose load was stopped.
+    pub(crate) fn finish_stopped(&mut self, doc: &mut Document) {
+        if self.finishing {
+            self.end_finish(doc);
+        }
+    }
+
+    fn end_finish(&mut self, doc: &mut Document) {
         self.run_async(doc, Duration::from_millis(4));
         if self.el.is_none() && !self.disabled && has_handler_attribute(doc) {
             // A page with `on*` attributes and no script gets its context now.
@@ -1602,20 +1770,27 @@ impl ScriptHost {
         }
         if self.el.as_ref().is_some_and(|el| !el.is_poisoned()) {
             // Listeners can still read the partial document's layout (the parse host).
+            self.wait_for_sheets(doc);
             let event = HostEvent::new("DOMContentLoaded", true, false);
             let root = doc.root();
             self.dispatch(doc, HostTarget::Node(root), &event);
         }
         self.schedule_inserted(doc);
-        // The parse is over: its layout host (the partial document's) goes.
-        *self.layout.borrow_mut() = None;
+        // The parse is over: its layout host (the partial document's) goes. After the parse the
+        // slot holds the page, which whoever lent it takes back.
+        if !std::mem::take(&mut self.finishing) {
+            *self.layout.borrow_mut() = None;
+        }
+        if let Some(loader) = &mut self.loader {
+            loader.end_preload();
+        }
         let cell = self.cell.clone();
         let Some(el) = self.el.as_mut() else { return };
         if el.is_poisoned() {
             return;
         }
         let _lease = Lease::new(&cell, doc);
-        el.js_mut().collect_garbage();
+        el.js_mut().collect_garbage_if_worthwhile();
     }
 
     /// Dispatches the trusted `event` at `target` of `doc` and returns whether it was **not**

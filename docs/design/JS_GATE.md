@@ -827,6 +827,14 @@ See `crates/lodestone/src/script.rs` and D16 in [../DECISIONS.md](../DECISIONS.m
 On HTTP(S) pages with a fetcher, `script_loader.rs` loads classic external scripts. The
 parser waits for blocking scripts and joins deferred scripts in document order before
 `DOMContentLoaded`. Async completions run at script boundaries and from `View::pump`.
+Where style sheets are fetched by the pump (`LoadMode::Deferred`, the browser), the page is built
+right after the parse and shown first: the deferred scripts and `DOMContentLoaded` then run in the
+following pumps (`ScriptHost::finish_ready`), as they arrive but in document order, for about 50 ms
+a pump, and `load` waits for them. A page whose sheets are not there yet waits for those first.
+Before the parse, `preload.rs` scans the source without running anything, and the scripts
+(at most 64) and style sheets that it names are requested together. A script that then asks for
+just the same takes that answer over; another makes its own request. A script also waits for the
+`<link>` sheets before it, for two seconds in all per page.
 Pending requests count towards `load` and `View::pending_subresources`. The host prepares
 scripts created with `document.createElement` at the end of the current script turn,
 including turns started by timers and listeners. External insertions default to async.
@@ -873,7 +881,10 @@ the next; a frame is cut off after the same 16 ms budget), then the rendering up
 timer's DOM change is painted by the same pump. `next_wakeup` carries the next timer and the next
 frame. `View::render` never runs script and `View::stop` does not stop timers. Navigation drops
 the loop with the page. `queueMicrotask` enqueues a promise job; `performance.now()` is the clock
-rounded down to 100 microseconds. `performance.mark` and `measure` use that clock, support
+rounded down to 100 microseconds. During a task it moves with the real time, in whole
+milliseconds: schedulers such as React's stop after 5 ms by it. Timers are due against the time of
+the pump. A page whose scripts read the time during the parse has its zero there and not at the
+first pump. `performance.mark` and `measure` use that clock, support
 named marks and numeric options, and expose snapshots via `getEntries`, `getEntriesByName`
 and `getEntriesByType`. Clear entries with `clearMarks` and `clearMeasures`.
 `crypto.getRandomValues` fills integer typed arrays via the OS. `crypto.randomUUID` creates
@@ -896,10 +907,12 @@ document into the page, runs the view's own rendering update (`flush_page`, the 
 runs: restyle, relayout, no frame event) and answers from the fresh layout, so a script that writes
 and reads sees its own writes. Reads of a clean page cost no relayout. Reads after writes are
 bounded only by the script limits (one flush per read-after-write). While the page parses, scripts
-get the partial document's layout (`ParseHost`): inline `<style>` applies, `<link>` sheets do not
-(not loaded yet), the result is cached until the document changes, and at most 64 distinct
-layouts (`MAX_PARSE_LAYOUTS`) of at most 4 000 000 nodes (`MAX_PARSE_LAYOUT_NODES`) are made per
-parse, then `QuotaExceededError`. Rects are viewport-relative (scroll applied, fixed boxes
+get the partial document's layout (`ParseHost`) with the `<style>` and `<link>` sheets before the
+parser's place (only the inline ones while a `<meta>` policy later in the source is still to
+come); the result is cached until the document changes and then brought up to date like a page's,
+and the page that is built in the end starts from its styles. The layouts of a parse have at most
+4 000 000 nodes together (`MAX_PARSE_LAYOUT_NODES`, a small document counting as 1000), then
+`QuotaExceededError`. Rects are viewport-relative (scroll applied, fixed boxes
 unscrolled), include transforms (bounding box, non-invertible ones ignored), and are zeros for
 boxless elements (`display: none`, `display: contents`, detached). Computed values cover shadows, layered
 backgrounds and masks, grid tracks and placement, filters and clipping, font features, emphasis,
@@ -961,7 +974,7 @@ properties and content attributes (`pointerdown`, `pointerup`, `pointermove`, `d
 order; an attribute compiles on first dispatch or read as `function (event) { ... }` and
 `return false` cancels. Caps and the CSP rule are in SECURITY_MODEL.md. Known limits: a listener
 that captures the detached node it is registered on keeps both until the context is dropped;
-`timeStamp` counts from the context's creation, not from the page's time origin.
+`timeStamp` is on the clock of `performance.now()`.
 
 `lodestone` turns input into events (see `crates/lodestone/src/dom_events.rs` for the table):
 `pointerdown`, `pointerup`, `pointermove`, `mousedown`, `mouseup`, `click`, `dblclick`, `mousemove`,
@@ -1350,7 +1363,8 @@ already queued), in `<img>` and in CSS images, in classic and module scripts
 `<iframe src>` of the document that created them, each under its CSP directive with an
 explicit `blob:` source (see "`blob:` URLs" in `docs/SECURITY_MODEL.md`). Downloads and
 navigation of the view refuse them. Classic dedicated workers resolve them
-through the same store under the worker CSP fallback chain. See
+through the same store under the worker CSP fallback chain, and also run same-origin
+network scripts, with `fetch`, timers, ports and `importScripts`. See
 [Dedicated workers](DEDICATED_WORKERS.md) for admission, scheduling and quotas. Other documents, including same-origin frames, do not see a
 document's URLs; a frame's loads use the frame's own store. An image decoded from the document's own store is origin-clean for a canvas of that
 document, also after the URL is revoked.
@@ -1431,6 +1445,11 @@ colours, linear and radial gradients and global alpha. Curved arcs are tessellat
 `source-over` compositing is supported. Text uses `lode-text` outlines, a px size and
 bundled families. `drawImage` accepts loaded page images and canvas bitmaps. Pixel reads
 and writes use unpremultiplied RGBA. `toDataURL` encodes PNG.
+
+The drawing state is in `canvas.js`. Paths and clips are native (`dom/canvas/path.rs`), and a
+command that only fills, strokes or clears passes its few numbers to the painter as arguments.
+What few commands have (gradients, patterns, dashes, text, shadows, filters) goes along as JSON.
+The painter keeps the mask of the last clip and the last colour it parsed.
 
 A successful CORS load, a same-origin image throughout its redirect chain, a `data:` image
 or an image decoded from the document's own `blob:` store can be read back. Other image draws propagate taint, including canvas-to-canvas copies. Reading a
@@ -1592,7 +1611,7 @@ uses the existing window task pump.
 
 gzip, deflate and deflate-raw transform streams use flate2. The secure context gate considers
 each window ancestor. SubtleCrypto uses ring for SHA-1/256/384/512, HMAC (raw and symmetric
-JWK keys), PBKDF2 and AES-GCM. AES accepts 128- and 256-bit raw keys, 96-bit IVs, additional
+JWK keys), PBKDF2, HKDF and AES-GCM. AES accepts 128- and 256-bit raw keys, 96-bit IVs, additional
 authenticated data and a 128-bit tag. Other tag lengths are rejected. Numeric key lengths
 and derived outputs use whole bytes. PBKDF2 runs synchronously under its work cap.
 The binding reads each JWK member once and checks a bounded copy of `key_ops`.
@@ -1871,11 +1890,15 @@ through captured bindings.
 
 ### Documents, language, media and controls
 
-The lazy Intl subset uses embedded English formatting, deterministic comparisons and Unicode
-segmentation. It canonicalizes a subset of language tags and supports English with en-US as
-the fallback and UTC as the only time zone. Date and number formatting, numeric collation
-and English plural rules run on captured intrinsics. Formatters retain their own bound
-functions. Full ICU tailoring, other calendars and time zones are outside this subset.
+`Intl` (`web/intl/`) knows the 573 locales of CLDR 48.2. `intl.js` reads the options, and
+`number.rs`, `date.rs` and `collate.rs` format and compare. `tools/intl_locales.py` packs what
+they need of CLDR into `locales.bin` (1.4 MiB, one deflate stream per language); a page unpacks
+only the languages it names, and a context keeps six. The defaults stay `en-US` and UTC whatever
+the machine's are, so a page does not learn them. The choice of a date pattern, compact and
+currency patterns, plural rules and ranges follow ICU's algorithms as documented, and
+`tests/intl/expected.txt` is V8's output with the same data for 39 locales. Not supported:
+calendars other than the Gregorian (Thai and Persian dates have its years), the order of Chinese
+characters by reading, collation types such as `phonebk`, and `DurationFormat`.
 
 XPath supports HTML case folding, predicates, axes, scalar
 expressions, namespace resolvers and all ten result kinds. There are no variables or namespace

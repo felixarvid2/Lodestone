@@ -153,6 +153,7 @@ fn load_view(options: &Options) -> Result<View, String> {
         scripting: options.enable_javascript,
         // Overlay scrollbars in the window; a `--png` render stays the page as laid out.
         show_scrollbars: options.png.is_none(),
+        frame_pacing: true,
         ..Default::default()
     });
     let config = ViewConfig {

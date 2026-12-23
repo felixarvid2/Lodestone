@@ -127,7 +127,7 @@ fn object_view_box_shapes_serialize() {
     // collapse like a margin.
     check(
         "object-view-box: inset(calc(1px + 2px) calc(50% - 10px))",
-        &[("object-view-box", "inset(3px calc(-10px + 50%))")],
+        &[("object-view-box", "inset(3px calc(50% - 10px))")],
     );
 }
 

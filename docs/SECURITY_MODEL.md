@@ -17,8 +17,11 @@ Last updated: 2026-12-22
   renderer retains access to its network origin with that origin's cookies, except that it cannot
   read the HttpOnly ones ([requests and cookies](design/RENDERER_ISOLATION.md#requests-and-cookies)).
   It can also read what public servers of other origins give to a GET without cookies. Loopback and
-  private addresses are out of reach of a public page
+  private addresses are out of reach of a public page, of its frames and of its own host's name when
+  that changes address
   ([other origins](design/RENDERER_ISOLATION.md#subresources-and-redirects-of-other-origins)). Treat messages and geometry as untrusted.
+  The network services run no programs, open no local sockets and, with Landlock, read no files of
+  the user. The [review of the sandbox](M6_SECURITY_REVIEW.md) lists its findings and what is open.
 - No network access (opt-in), no JavaScript by default: **Implemented** (by design today). Scripting is an
   opt-in engine flag (`EngineConfig::scripting`, off) and is **not a security boundary**, see
   "Scripting in `lodestone`" below
@@ -276,6 +279,8 @@ In place or being built:
     the 512 sibling steps and the 8192 complex-argument steps of the match call and the global budget.
     Complex arguments of `:not()`/`:is()`/`:where()`: 8192 ancestor steps per match call (on top of
     the global ancestor budget below; exhaustion fails the match, also under `:not()`).
+    Inert XML element and prefixed attribute namespace lookups walk `xmlns` declarations up the
+    ancestors, one unit of the global ancestor budget per element visited.
   - `:lang()`: an element's language tag (its inherited `lang` / `xml:lang` value) is compared with
     at most its first 256 bytes and 32 subtags (`MAX_LANG_TAG_BYTES`, `MAX_LANG_SUBTAGS`). A longer
     tag is truncated as RFC 5646 §4.4.2 describes (whole subtags removed from the right, then a
@@ -984,7 +989,7 @@ Known limits of these controls:
 
 ### Mutation log and rendering updates (`lode-dom`, `lodestone`)
 
-- The mutation log holds at most `max(1024, nodes / 8)` records
+- The mutation log holds at most `max(8192, nodes / 2)` records
   (`Document::mutation_log_cap`). The next record frees them all and sets `overflowed`, which
   `lodestone` treats as "everything dirty", so a script that edits the tree in a loop cannot grow
   the log, and the cost of a flush after any number of edits is at most one full restyle and
@@ -1101,8 +1106,8 @@ documents is not consulted, by design).
   `Access-Control-Allow-*` headers).
 - Referrer Policy (`lode_net::referrer`): the default stays `strict-origin-when-cross-origin`. All eight
   policies are supported, set by the `Referrer-Policy` header, `<meta name=referrer>` (last valid wins,
-  legacy keywords mapped), `referrerpolicy` on `<a>`, `<area>`, `<img>`, `<link rel=stylesheet>` and
-  `rel=noreferrer`. Whatever the policy: only `http(s)` documents send a referrer, only to `http(s)`
+  legacy keywords mapped), `referrerpolicy` on `<a>`, `<area>`, `<img>`, `<link rel=stylesheet>`,
+  the `referrerPolicy` option of `fetch()` and `rel=noreferrer`. Whatever the policy: only `http(s)` documents send a referrer, only to `http(s)`
   targets; credentials and fragments are removed; a value over 4096 bytes (`MAX_REFERRER_BYTES`) is reduced
   to the origin, also under `unsafe-url`. `unsafe-url` and `origin*` may leave an `https` page for an `http`
   target (a downgrade, as the specification allows); `strict-*` and `no-referrer-when-downgrade` do not.
@@ -1270,6 +1275,10 @@ for M3.2.
   128 style rules, 128 gradient stops and 8 MiB of repeated attribute and rule work. The
   raster is at most 4096 px per axis and 4194304 pixels. Offscreen layers and masks together
   have a 32 MiB budget. A separate 64 Mi-unit budget charges area and path scan work.
+  A DOCTYPE without an internal subset is skipped, not read; one with declarations is an error.
+  The file is drawn again for each size it is shown at, with the same limits per drawing. An
+  image keeps at most 8 such rasters and 16 MiB of them, and has 2^31 units of work for all of
+  them; after that its last or natural raster is scaled.
   Stricter caller limits on input, dimensions, pixels and buffer allocation take precedence.
 - Per image (`lode_image::ImageLimits`, defaults from `lode_net::limits`): at most 16 MiB of encoded
   bytes (checked before a decoder exists), 16384 px per side and 2^25 px (checked from the
@@ -1360,7 +1369,11 @@ applies. Every policy must allow. Enforced: `default-src`, `style-src`, `style-s
 `style-src-attr`, `img-src`, `font-src`, `frame-src` and `child-src` for stylesheets, images (including CSS images and the
 favicon URLs offered to the embedder), fonts and `<iframe>` documents, and inline styles (`'unsafe-inline'`,
 `'nonce-...'` for `<style>`; a blocked `<style>` is not parsed, blocked `style` attributes are
-ignored by the cascade). Classic scripts, handler attributes and dynamic compilation follow
+ignored by the cascade). Declarations a script sets through `element.style` are not restricted
+(CSP 3 §8.3): the attribute they are written to is marked (`Attribute::from_cssom`). The text of a
+blocked attribute is not among the element's declarations, so a script that sets one property does
+not bring the others in, and `setAttribute` takes the mark away. Markup and clones of blocked
+elements never get it. Classic scripts, handler attributes and dynamic compilation follow
 `script-src-elem`, `script-src-attr` and `script-src` with `default-src` fallback. See “Scripting in
 `lodestone`” below. The check runs before the embedder's `ResourcePolicy` and
 before every request, for `data:` and `file:` loads too, and on every redirect hop (the final URL
@@ -1788,13 +1801,21 @@ Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
 
 ### Network workers and cancellation (`lodestone`, phase 6 M3.2)
 
-- A fixed pool of 4 threads per `Engine` (`lode-net-0` to `lode-net-3`), started on the first
-  `http(s)` load of a deferred view, never grown. Jobs wait in a bounded queue (16); when it is
-  full the load fails at once with `LoadError::Network("network busy ...")` instead of spawning
-  or queueing more. At most one navigation per view is in flight, and starting another cancels
-  the first, so one view cannot hold more than one worker (a cancelled fetch that ignores its
-  token still occupies a worker until it returns; `Fetcher`s must honour the token and apply
-  their read timeouts, `limits::READ_TIMEOUT`).
+- A pool of at most 16 threads per `Engine` (`lode-net-0` and so on), each started when a job of a
+  deferred view finds no idle one. Jobs wait in a bounded queue (64 more than there are idle
+  threads); when it is full the load fails at once with `LoadError::Network("network busy ...")`
+  instead of spawning or queueing more. At most 6 threads fetch the files of pages from one host.
+  At most one navigation per view is in flight, and starting another cancels
+  the first, so one view cannot hold more than one worker with them (a cancelled fetch that
+  ignores its token still occupies a worker until it returns; `Fetcher`s must honour the token and
+  apply their read timeouts, `limits::READ_TIMEOUT`).
+- At most 4 other threads (`lode-work-0` and so on) decode images, parse stylesheets and compile
+  scripts for the workers, all without the page and under the same limits as on the page's thread.
+  A panic there fails that one load. The threads are shared by the views of the process, so work
+  of one page can wait for work of another. Compiled scripts are handed over, and from their second
+  use on kept in the engine's code cache, per top-level and document origin
+  (`lode_js::prepare::CodePartition`): the time a compilation takes tells a page nothing about
+  what another site has loaded.
 - The built-in fetcher keeps the addresses of a name for 60 s (256 names at most), or until a
   request to it fails. Which of them a page may reach is decided for every request, so an answer
   kept for one page opens nothing for another, and a name cannot change address within that time.
@@ -2096,19 +2117,33 @@ host without the query, such as the parse-time host) throws `SecurityError` on
 taken earlier.
 
 Frame documents answer the same queries with the same rules, for their own sheets only
-(`lodestone::frame_script::FrameLayout`). Each frame document keeps its own sheet cache
+(`lodestone::frames::layout_host`). Each frame document keeps its own sheet cache
 (results, clean flags and replacement text), never shared with the page or another frame,
 even for the same URL. Clean is decided against the frame's document URL (the parent's for
 `srcdoc` and `about:blank`), and the reader must have the frame document's real origin, so a
 frame of `b.test` cannot read the page's `a.test` sheet through its own `<link>`, and a
 `sandbox` without `allow-same-origin` reads none. The host is in the frame context's layout
-slot only while that frame's own scripts run (a guard empties it, also on a panic). It holds
-only that frame's cache, base URL and origin, and reads the document the query passes in,
-which is the frame context's own. No handle reaches another document's sheets: other windows
+slot only while that frame's own scripts run (a guard empties it, also on a panic). For the
+sheets it holds only that frame's cache, base URL and origin, and reads the document the query
+passes in, which is the frame context's own. No handle reaches another document's sheets: other windows
 are stubs (`parent.document`, `top.document`, `frameElement`, `contentDocument` and
 `contentWindow.document` give nothing), and a `NodeId` is looked up only in the caller's
-document. Every other layout query of a frame (geometry, computed style, hit testing,
-scrolling, canvas images, font rules) still throws `InvalidStateError`. A frame link sheet is
+document.
+
+The same host answers the other layout queries of a frame script (geometry, computed style, hit
+testing, scrolling, canvas images, font rules) about the frame's own document. For a run the
+frame's document state (styles, layout, images, fonts, scroll offsets) moves out of the page
+into that lease, so nothing of the page or of another frame is reachable through it, and no
+object or `NodeId` crosses two contexts (decision D18 stands). Coordinates are relative to the
+frame's own viewport: a frame learns nothing of where the page shows it, and its
+`IntersectionObserver` with the implicit root reports it visible even where the page clips it or
+has scrolled it away. A frame draws its own images to its own canvas under the same origin-clean
+rule as the page, with the frame document's origin (a sandboxed frame's is opaque). A query
+brings only that document up to date, under its policy in force: it starts the loads the change
+needs as a synchronisation would, and leaves the frames inside to the next synchronisation,
+which alone counts them against the frame and script caps. An unchanged frame is answered
+without restyling or layout.
+A frame link sheet is
 readable only when its URL (and CORS mode) was fetched for the frame. A link a frame script
 inserts is loaded on the worker pool once the frame's next refresh collects the author sheets again after any
 `<style>`, `<link>` or `<base>` change, a CSSOM edit or adopted sheets, as the page does: inline
@@ -2404,17 +2439,22 @@ document. Rules:
   own store, never the embedding document's (a child's link cannot reach its parent's URLs).
   Navigation of the view to `blob:` is refused (`check_request` refuses the scheme for
   `Document`).
-- Only `blob:` URLs start a worker. For any other valid URL `new Worker()` returns a worker that
-  gets an `error` event, and nothing is fetched.
-- Classic dedicated workers require a JS MIME type, a non-opaque owner, a
-  URL from its own store, the embedder's script resource permission and an
-  explicit `blob:` in every applicable enforced list (worker-src, child-src,
-  script-src, default-src in fallback order). Startup rechecks the policy and
-  revocation after the creating turn. Eval is disabled if the creator disallows
-  it or requires Trusted Types. No worker has a network or page host.
-  Four workers per view share 64 queued messages and 1 MiB across both
-  directions. Each has a 64 MiB thread stack, 1 MiB source cap, a one-second
-  maximum per turn, 1024 listeners and the normal 64 KiB clone limit.
+- Classic dedicated workers run the document's own `blob:` URLs and same-origin network scripts.
+  Both need a JS MIME type, the embedder's script resource permission and a match in every
+  applicable enforced list (worker-src, child-src, script-src, default-src in fallback order);
+  a `blob:` URL also a non-opaque owner, its own store and an explicit `blob:` source. Startup
+  rechecks the policy and revocation after the creating turn. A redirect to another origin
+  fails. Eval is disabled if the creator disallows it or requires Trusted Types, and in the
+  latter case `importScripts` as well.
+- A worker has no network, window or page host. Its thread sends owned data to its page, and the
+  page makes the worker's requests as its own: the same CSP, policy, origin and cap of 256 per
+  document. The page forces the flags that a worker may not choose, so a worker cannot ask for a
+  script load, whose bytes skip the CORS check, through `fetch()`. The bytes of a script load go
+  to the worker's parser, never to script; errors of another origin's script are generic. The
+  policy in a worker script's own response is not applied (the creator's is).
+  Four workers per view share 64 queued messages and 8 MiB across both
+  directions. Each has a 64 MiB thread stack, a 2 MiB source cap, the page's deadline
+  per turn. A message to or from a worker copies at most 1 MiB (`MAX_DATA_BYTES`).
   See [Dedicated workers](design/DEDICATED_WORKERS.md).
 - A view without a transport has no `blob:` URLs: no document there has a tuple origin
   (`load_html` commits an opaque origin, `file:` origins are opaque, `http(s)` needs the
@@ -2496,8 +2536,12 @@ The core reports the origin status of the decoded image. Unknown provenance fail
 A `blob:` image is clean only when decoded from the drawing document's own store (see
 "`blob:` URLs").
 No JavaScript drawing state can declare a bitmap origin-clean. Paths have at most 8,192
-commands, with 32 clips, 64 saved states and 256 stops or dash entries. Draw commands
-are capped at 1,048,576 UTF-16 units and text at 16,384 UTF-8 bytes.
+commands, with 32 clips, 64 saved states and 256 stops or dash entries. The options of a
+draw command (gradient, dashes, text, shadow, filter) are capped at 1,048,576 UTF-16 units
+and text at 16,384 UTF-8 bytes. Paths and clips are native objects that the JS heap limit does
+not see: together a context's hold at most 4,194,304 commands and points (some 100 MB). At the
+limit the context collects its garbage, and then throws `QuotaExceededError`. One clip mask,
+the size of the canvas, is kept per context.
 
 ### CSS Font Loading
 
@@ -2584,8 +2628,8 @@ frame without `allow-same-origin`), so the TAO check would see it.
 
 A view has 128 channel endpoints, up to 16 objects in a transfer (ports and `ArrayBuffer`s; the
 buffers are detached only once the whole message is copied) and 1024 bytes per broadcast name.
-Workers and `structuredClone` take buffers only. The 256-message queue includes paused ports. Each graph retains the 64 KiB structured
-clone budget, for at most 16 MiB of charged payload in that queue. A pump delivers up to 64
+`structuredClone` takes buffers only. The 256-message queue includes paused ports. Each graph retains the 64 KiB structured
+clone budget, or 1 MiB on a port to a worker, and the queue holds at most 16 MiB of charged payload. A pump delivers up to 64
 messages. The window tree checks owner identity and target origins. A closed or replaced window
 cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers.
 
@@ -2602,7 +2646,8 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
   bytes each (base64url JWK input up to 5462 characters). A JWK `key_ops` array
   is limited to eight entries. Each BufferSource is at most
   1 MiB. PBKDF2 permits salts up to 4096 bytes, 1 to 100000 iterations, at most 512
-  output bytes and at most 200000 iterations summed across output blocks.
+  output bytes and at most 200000 iterations summed across output blocks. HKDF has the same
+  limits on salt and output, and `info` up to 4096 bytes.
 - URLPattern allows 4096 UTF-16 units across pattern components after canonicalization.
   Individual URL inputs, generated expressions and match components have a limit of
   8192 units. Each expression allows 32 captures, nesting 24 and a 64 KiB compiled
@@ -2633,8 +2678,8 @@ Dropping the host cancels pending requests as before.
 
 IndexedDB uses the same origin and engine lifetime as in-memory local storage. Up to 64 origins
 have separate areas. Each is capped at the configured storage byte quota or 2 MiB, whichever
-is lower, with up to 8 databases and 512 records in total. The 64 KiB structured clone limit
-applies separately to the schema and each record (including keys). Transactions commit a
+is lower, with up to 8 databases and 512 records in total. A schema copies at most 64 KiB
+and each record (including keys) at most 1 MiB (`MAX_DATA_BYTES`). Transactions commit a
 revision-checked replacement only after validation. Each database allows 16 object stores
 with 16 indexes per store. Names and key paths allow 256 UTF-16 units. Key-path lists allow
 16 paths, keys allow 8192 string or binary bytes, 256 components, arrays of length 32 and
@@ -2992,11 +3037,12 @@ receives bytes only after the read completes and the abort state is checked agai
   caps above.
 - Unhandled rejections: at most 128 promises are tracked between two task ends and 128 messages
   wait for the host; more are dropped (a script can reject without bound).
-- `performance.now()` and `performance.timeOrigin` are **coarsened to 100 microseconds**
-  (`PERFORMANCE_RESOLUTION_US`) and the clock they read is the embedder's `pump` clock, not a
-  high-resolution timer, so script cannot time other origins' loads or CPU side channels to the
-  microsecond. `Date.now()` is the engine's own (millisecond, wall clock). A finer clock must not be added
-  without revisiting this.
+- `performance.now()`, `Event.timeStamp` and `performance.timeOrigin` are **coarsened to 100
+  microseconds** (`PERFORMANCE_RESOLUTION_US`) and the clock they read is the embedder's `pump`
+  clock, not a high-resolution timer, so script cannot time other origins' loads or CPU side
+  channels to the microsecond. During a task that clock moves in whole milliseconds
+  (`EventLoop::follow_time`): that is the resolution of `Date.now()`, which is the engine's own
+  (wall clock). A finer clock must not be added without revisiting this.
 - Every task (script or timer callback) runs under the gate's `Limits`, including the deadline;
   a task that exceeds it, or a microtask overflow, poisons the context and the loop stops.
   Timer callbacks are entered through a bytecode trampoline so that the deadline reaches them.
@@ -3051,8 +3097,9 @@ on the documents that scripts can create and modify.
   1 MiB budget for expanded node data (`MAX_FRAGMENT_BYTES`). Serialization enforces the same
   byte limit as it writes, including character escapes. Size violations throw `QuotaExceededError`.
   Dynamic HTML is not sanitized. Handler attributes on the active page remain subject to its CSP.
-- `DOMParser` accepts only `text/html`. Up to 16 live parsed documents per realm
-  (`MAX_PARSED_DOCUMENTS`) share the page's prototypes. Each has a separate node arena and
+- `DOMParser` accepts only `text/html`. Up to 256 live parsed documents per realm
+  (`MAX_PARSED_DOCUMENTS`) share the page's prototypes; from the 17th on
+  (`MAX_LARGE_PARSED_DOCUMENTS`) all of them together hold at most `MAX_DOC_NODES` nodes. Each has a separate node arena and
   wrapper map, with no script execution, layout or resource loader. An insertion adopts
   a node of another document within the caps of `adoptNode`; its scripts stay inert. The registry holds only weak references.
 - Selectors: `querySelector` / `querySelectorAll` take at most 64 KiB of selector text
@@ -3095,7 +3142,7 @@ on the documents that scripts can create and modify.
   that a parent the page swaps under the interface never runs. The remaining promise audit
   covers `await` and `.then` in fetch, XHR and file reader. The
   `adoptedStyleSheets` array applies its quota, checks and sync to `defineProperty`, `delete` and
-  `length` writes as to assignments, and the canvas option lists and the payload handed to the
+  `length` writes as to assignments, and the canvas option lists and the options handed to the
   painter (serialized with `JSON.stringify`, which reads `toJSON`) are out of reach too. Not
   covered: shims still call such built-ins on objects the page already holds and on temporary
   values that carry no binding state (strings, fresh regular expressions); see
@@ -3326,7 +3373,7 @@ these facts:
     build) and 13.6 MB on Discord's (5.8 s and 900 MB). Parsing is not interruptible, so the 5 s
     count from its end. Denser code takes more memory (about 650 MB for 4 MiB), so a hostile page
     can reach the renderer's 2 GiB of address space: that ends the renderer, not the browser.
-    Worker sources keep the 1 MiB cap in both.
+    Worker sources have the 2 MiB cap of scripted responses in both.
   - Per script: the `lode-js` limits (1 MiB source unless `ScriptLimits::source_bytes` says
     otherwise, nesting 128, 1 000 000 loop iterations, recursion
     256, 1 s deadline). A script that reaches the loop limit, the deadline or a microtask cap
@@ -3551,7 +3598,18 @@ reporting / security advisories). There is no bug bounty.
 - Geometry and computed style from script (the page lease, `lodestone::cssom`): a query runs a full
   rendering update, so a script that alternates writes and reads costs one restyle and relayout per
   read; this is bounded only by the script limits (loop, recursion, task time), the same layout
-  caps apply to each. Reads during parse are answered from the partial document's layout at most
-  `MAX_PARSE_LAYOUTS` (64) times per parse (cached while the document is unchanged), each at most
-  `MAX_PARSE_LAYOUT_NODES` (4 000 000) nodes; then `QuotaExceededError`. The layout host is
+  caps apply to each. Reads during parse are answered from the partial document's layout
+  (cached while the document is unchanged). Those layouts have at most `MAX_PARSE_LAYOUT_NODES`
+  (4 000 000) nodes together, a small document counting as 1000; then `QuotaExceededError`. The layout host is
   filled only during a run and removed when the parse ends; outside a run the queries throw.
+- Reading ahead (`crates/lodestone/src/preload.rs`): the source of a page with scripts, up to
+  8 MiB, first goes through the tokenizer alone, and what its first 1024 elements that matter name
+  is requested before the parser gets to them: at most 64 classic scripts, module scripts and
+  `modulepreload` links, style sheets and 24 images. The requests pass the same checks (schemes,
+  mixed content, the embedder's policy, every redirect hop). A script is requested under the
+  Content Security Policy of the header and of every `<meta>` before it, as the parser would;
+  sheets and images under those of the whole source, so never a laxer one, and if the page ends up
+  with another policy they are dropped. The answers are used only by an element whose URL, mode,
+  credentials, nonce, integrity and referrer policy are the same; a script's
+  refusal is not reported before the element asks. A page can cause requests that its scripts
+  would have prevented, as in other browsers.
