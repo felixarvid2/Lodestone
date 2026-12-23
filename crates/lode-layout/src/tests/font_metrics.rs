@@ -31,6 +31,7 @@ fn context_with_size_adjust(
             width: None,
             slant: None,
             features: Vec::new(),
+            variations: Vec::new(),
             unicode_ranges: Vec::new(),
             order: 0,
             ascent_override,

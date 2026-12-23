@@ -669,6 +669,9 @@ In place or being built:
 - `font-variation-settings` and variation instances: at most 32 settings per value
   (`lode_css::MAX_FONT_VARIATIONS`; a longer list makes the declaration invalid), tags exactly four
   printable ASCII characters, and finite values clamped to ±1 000 000 (`MAX_FONT_VARIATION_VALUE`).
+  The `@font-face` descriptor has the same caps (`MAX_WEB_VARIATION_SETTINGS`, 32, and
+  `lode_text::MAX_WEB_VARIATION_VALUE`, ±1 000 000; the registration API drops non-finite
+  values, non-printable tags and entries past the cap).
   A page shares at most 4096 varied `skrifa::Font` instances across its frames
   (`lode_text::MAX_VARIATION_INSTANCES`; past the cap the base face is used), each with its own
   shaping cache (web faces keep no shaping plans, bundled and system faces keep at most 32), so
@@ -678,9 +681,10 @@ In place or being built:
   1000% (`lode_css::MAX_SIZE_ADJUST_DESCRIPTOR`), keeping outlines, advances and line metrics
   finite and at most 10 times the font size.
 - `font-feature-settings`: at most 32 settings per value (`lode_css::MAX_FONT_FEATURES`; a longer
-  list makes the declaration invalid, so no partial list is kept); the shaper takes at most 64
-  features per call (`lode_text::MAX_SHAPE_FEATURES`, the variants and alternates add at most 31
-  to the 32).
+  list makes the declaration invalid, so no partial list is kept); the `@font-face` descriptor
+  shares that cap; the shaper takes at most 64 features per call (`lode_text::MAX_SHAPE_FEATURES`,
+  the variants and alternates add at most 31 to the 32, and descriptor features are dropped
+  first when the combined list would exceed it).
   Tags are exactly four printable ASCII characters and values saturate at `u32::MAX`; the feature
   list is cloned per style and per shaped run, so its cost is bounded by those caps. A bundled or
   system face keeps at most 32 shaping plans (one per direction, script, language and feature list
