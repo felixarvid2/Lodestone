@@ -297,7 +297,7 @@ fn other_lists(s: &ComputedStyle) -> bool {
         && s.grid_template_rows.is_empty()
         && s.grid_auto_columns.is_empty()
         && s.grid_auto_rows.is_empty()
-        && s.transform.is_empty()
+        && !s.has_transform()
         && s.filter.is_empty()
         && s.backdrop_filter.is_empty()
         && s.perspective.is_none()

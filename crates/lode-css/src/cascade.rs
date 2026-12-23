@@ -984,7 +984,14 @@ impl CascadedPool {
 /// Properties that are often animated and that nothing below the element takes from it unless it
 /// says `inherit`: while nothing does (see [`StyledDocument::inherits`]), a change of these alone
 /// recomputes no child.
-const LONERS: [Prop; 3] = [Prop::Opacity, Prop::Transform, Prop::BackgroundColor];
+const LONERS: [Prop; 6] = [
+    Prop::Opacity,
+    Prop::Transform,
+    Prop::BackgroundColor,
+    Prop::Translate,
+    Prop::Rotate,
+    Prop::Scale,
+];
 
 /// The bit of `p` among the [`LONERS`], 0 for any other property.
 fn loner(p: Prop) -> u8 {
@@ -3356,6 +3363,36 @@ fn compute_element_into(
         Act::Value(Value::Flag(v)) => *v,
         Act::Initial | Act::Value(_) => false,
     };
+    s.webkit_flex = crate::WebkitFlex {
+        align: match act(cascaded, Prop::WebkitBoxAlign) {
+            Act::Inherit => parent.webkit_flex.align,
+            Act::Value(Value::AlignItems(v)) => *v,
+            Act::Initial | Act::Value(_) => Default::default(),
+        },
+        pack: match act(cascaded, Prop::WebkitBoxPack) {
+            Act::Inherit => parent.webkit_flex.pack,
+            Act::Value(Value::JustifyContent(v)) => *v,
+            Act::Initial | Act::Value(_) => Default::default(),
+        },
+        reverse: match act(cascaded, Prop::WebkitBoxDirection) {
+            Act::Inherit => parent.webkit_flex.reverse,
+            Act::Value(Value::Flag(v)) => *v,
+            Act::Initial | Act::Value(_) => false,
+        },
+        flex: match act(cascaded, Prop::WebkitBoxFlex) {
+            Act::Inherit => parent.webkit_flex.flex,
+            Act::Value(Value::Number(v)) => *v,
+            Act::Initial | Act::Value(_) => 0.0,
+        },
+    };
+    // A `-webkit-box` that clamps its lines stays a block container; any other is a flex container.
+    let webkit_flex = s.webkit_box && !(s.webkit_box_vertical && s.line_clamp.is_some());
+    if webkit_flex {
+        s.display = match s.display {
+            Display::InlineBlock => Display::InlineFlex,
+            _ => Display::Flex,
+        };
+    }
     s.word_break = match act(cascaded, Prop::WordBreak) {
         Act::Inherit => parent.word_break,
         Act::Initial => WordBreak::Normal,
@@ -3966,6 +4003,17 @@ fn compute_element_into(
         Act::Value(Value::AlignItems(v)) => *v,
         Act::Value(_) => AlignItems::Stretch,
     };
+    if webkit_flex {
+        s.flex_direction = match (s.webkit_box_vertical, s.webkit_flex.reverse) {
+            (false, false) => FlexDirection::Row,
+            (false, true) => FlexDirection::RowReverse,
+            (true, false) => FlexDirection::Column,
+            (true, true) => FlexDirection::ColumnReverse,
+        };
+        s.flex_wrap = FlexWrap::NoWrap;
+        s.justify_content = s.webkit_flex.pack;
+        s.align_items = s.webkit_flex.align;
+    }
     s.align_self = match act(cascaded, Prop::AlignSelf) {
         Act::Inherit => parent.align_self,
         Act::Initial => None,
@@ -4479,6 +4527,33 @@ fn compute_element_into(
             .collect(),
         Act::Initial | Act::Value(_) => Vec::new(),
     };
+    let translate = match act(cascaded, Prop::Translate) {
+        Act::Inherit => parent.translate().cloned(),
+        Act::Value(Value::Translate(t)) => t.as_ref().map(|t| crate::Translate {
+            x: resolve_lp(&t.0, &ctx),
+            y: resolve_lp(&t.1, &ctx),
+            z: clamp_length(t.2.resolve(&ctx)),
+        }),
+        Act::Initial | Act::Value(_) => None,
+    };
+    let rotate = match act(cascaded, Prop::Rotate) {
+        Act::Inherit => parent.rotate(),
+        Act::Value(Value::Rotate(r)) => *r,
+        Act::Initial | Act::Value(_) => None,
+    };
+    let scale = match act(cascaded, Prop::Scale) {
+        Act::Inherit => parent.scale(),
+        Act::Value(Value::Scale(v)) => *v,
+        Act::Initial | Act::Value(_) => None,
+    };
+    s.individual_transforms = None;
+    if translate.is_some() || rotate.is_some() || scale.is_some() {
+        s.individual_transforms = Some(Arc::new(crate::IndividualTransforms {
+            translate,
+            rotate,
+            scale,
+        }));
+    }
     s.transform_origin = match act(cascaded, Prop::TransformOrigin) {
         Act::Inherit => parent.transform_origin.clone(),
         Act::Value(Value::TransformOrigin(x, y)) => TransformOrigin {

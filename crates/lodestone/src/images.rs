@@ -229,6 +229,34 @@ struct InlineSvgs {
     /// The document, its styles or its layout may have changed since the last drawing.
     stale: bool,
     drawn: HashMap<NodeId, DrawnSvg>,
+    sprites: Sprites,
+}
+
+/// What the `<use>` elements in the inline `<svg>` elements that have a box take from other
+/// files, by their `href` as written. See [`PageImages::load_sprites`].
+#[derive(Clone, Default)]
+struct Sprites {
+    by_link: HashMap<String, SpriteUse>,
+    /// The number of the next file, which is in the ids of its parts.
+    files: u64,
+}
+
+#[derive(Clone)]
+enum SpriteUse {
+    /// The document itself, and the id.
+    Document(String),
+    /// The part of another file, `None` when it has none with this id.
+    Part(Option<Arc<lode_svg::sprite::Part>>),
+}
+
+impl Sprites {
+    fn find(&self, link: &str) -> Option<lode_svg::inline::Outside> {
+        use lode_svg::inline::Outside;
+        match self.by_link.get(link)? {
+            SpriteUse::Document(id) => Some(Outside::Document(id.clone())),
+            SpriteUse::Part(part) => part.clone().map(Outside::Part),
+        }
+    }
 }
 
 impl InlineSvgs {
@@ -275,9 +303,11 @@ impl InlineSvgs {
             .collect();
         let mut kept = 0;
         let mut drawn = HashMap::with_capacity(boxes.len());
+        let sprites = &self.sprites;
+        let outside = |link: &str| sprites.find(link);
         for (node, (w, h)) in boxes {
             let Some(xml) = lode_svg::inline::painted_source(
-                document, styles, node, &mut bytes, &self.css, by_id,
+                document, styles, node, &mut bytes, &self.css, by_id, &outside,
             ) else {
                 continue;
             };
@@ -567,6 +597,7 @@ impl PageImages {
         if self.base != *base {
             self.base = base.clone();
             self.backgrounds.clear();
+            self.inline.sprites = Sprites::default();
             self.inline.stale = true;
         }
     }
@@ -619,6 +650,79 @@ impl PageImages {
         self.inline.stale = true;
     }
 
+    /// Finds what the `<use>` elements of the inline `<svg>` elements with a box in `tree` take
+    /// from other files, and starts loading those. As in browsers only `http(s)` files of the
+    /// document's own origin are used, also after redirects; the policies for images apply.
+    fn load_sprites(&mut self, document: &Document, tree: &lode_layout::LayoutTree) {
+        let mut links = HashSet::new();
+        let mut order = Vec::new();
+        for (svg, _) in lode_layout::svg_boxes(tree, MAX_INLINE_SVGS) {
+            for n in document.descendants(svg) {
+                if let Some(link) = document.element(n).and_then(lode_svg::inline::outside_link)
+                    && links.len() < MAX_INLINE_SVGS
+                    && links.insert(link)
+                {
+                    order.push(link);
+                }
+            }
+        }
+        let mut old = std::mem::take(&mut self.inline.sprites.by_link);
+        let mut left = MAX_INLINE_SVG_BYTES;
+        // The links to files that are there, for every file that has to be read.
+        let mut missing: Vec<(Url, Vec<(&str, String)>)> = Vec::new();
+        for link in order {
+            if let Some((key, found)) = old.remove_entry(link) {
+                if let SpriteUse::Part(Some(part)) = &found {
+                    left = left.saturating_sub(part.xml.len());
+                }
+                self.inline.sprites.by_link.insert(key, found);
+                continue;
+            }
+            let Some(target) = lode_net::join_url(&self.base, link) else {
+                continue;
+            };
+            let id = crate::fragment::percent_decode(target.fragment().unwrap_or(""));
+            let mut url = target;
+            url.set_fragment(None);
+            let mut own = self.document_url.clone();
+            own.set_fragment(None);
+            if url == own {
+                let found = SpriteUse::Document(id);
+                self.inline.sprites.by_link.insert(link.to_owned(), found);
+                continue;
+            }
+            if !matches!(url.scheme(), "http" | "https")
+                || !self.initiator.same_origin(&Origin::of(&url))
+            {
+                continue;
+            }
+            match missing.iter_mut().find(|m| m.0 == url) {
+                Some(m) => m.1.push((link, id)),
+                None => missing.push((url, vec![(link, id)])),
+            }
+        }
+        for (url, uses) in missing {
+            let key = (url, CrossOrigin::None);
+            self.exclusive.remove(&key);
+            let Some(image) = self.image_of(&key.0, key.1, self.referrer_policy) else {
+                continue;
+            };
+            let Some(file) = image.drawing_source().filter(|_| self.clean.contains(&key)) else {
+                continue;
+            };
+            let sprites = &mut self.inline.sprites;
+            // Not an id that the document has by accident.
+            let prefix = format!("lode-file-{}-", sprites.files);
+            sprites.files += 1;
+            let ids: Vec<&str> = uses.iter().map(|u| u.1.as_str()).collect();
+            let parts = lode_svg::sprite::parts(file, &prefix, &ids, &mut left);
+            for ((link, _), part) in uses.iter().zip(parts) {
+                let found = SpriteUse::Part(part.map(Arc::new));
+                sprites.by_link.insert((*link).to_owned(), found);
+            }
+        }
+    }
+
     /// Draws the inline `<svg>` elements that have a box in `tree` for the next paint, those
     /// that changed since the last time.
     pub(crate) fn draw_inline(
@@ -648,6 +752,7 @@ impl PageImages {
             css: self.inline.css.clone(),
             stale: true,
             drawn: HashMap::new(),
+            sprites: self.inline.sprites.clone(),
         };
         let scale = self.viewport.device_pixel_ratio;
         inline.draw(
@@ -1551,8 +1656,14 @@ fn fetch_image(
 /// Loads the images of the `background-image: url()` layers of `tree` (absolute, or resolved
 /// against the document base URL) into [`PageImages::backgrounds`]. Safe to call again after a
 /// restyle: URLs already looked up are not fetched again, and one that arrived since is picked up.
-pub(crate) fn load_backgrounds(images: &mut PageImages, tree: &lode_layout::LayoutTree) {
+/// The same for the files that `<use>` elements refer to.
+pub(crate) fn load_backgrounds(
+    images: &mut PageImages,
+    document: &Document,
+    tree: &lode_layout::LayoutTree,
+) {
     images.touch_inline();
+    images.load_sprites(document, tree);
     for style_url in lode_layout::background_urls(tree, limits::MAX_SUBRESOURCE_REQUESTS) {
         if images.backgrounds.contains_key(&style_url) {
             continue;

@@ -4212,7 +4212,7 @@ impl FrameDoc {
             (&mut transitions, cx.now, lode_css::StyledDocument::new(0)),
         );
         cx.counts.full += 1;
-        images::load_backgrounds(&mut images, &layout);
+        images::load_backgrounds(&mut images, &document, &layout);
         let pointer_rules = author.iter().any(|s| s.uses_pointer_state());
         let mut chain = owner.chain.to_vec();
         chain.push(without_fragment(&loaded.url));
@@ -4571,7 +4571,7 @@ impl FrameDoc {
     /// What follows every layout of the document: its background images, scroll containers
     /// and clamped scroll offsets, and a display list to rebuild.
     fn after_layout(&mut self) {
-        images::load_backgrounds(&mut self.images, &self.layout);
+        images::load_backgrounds(&mut self.images, &self.document, &self.layout);
         self.refresh_scroll();
         self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll());

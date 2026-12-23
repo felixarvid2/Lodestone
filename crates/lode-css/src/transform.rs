@@ -9,8 +9,9 @@
 //! `perspective()` and `perspective-origin` (CSS Transforms 2 §10, §13) are parsed too; a
 //! `matrix3d()` may have a perspective row.
 //!
-//! Deliberate limits: the individual `translate`/`rotate`/`scale` properties are not supported
-//! (the declaration is invalid); `transform-origin` accepts a third value (a length, the z
+//! The `translate`, `rotate` and `scale` properties are in [`crate::individual`].
+//!
+//! Deliberate limits: `transform-origin` accepts a third value (a length, the z
 //! offset) and ignores it; no `transform-style: preserve-3d`.
 
 use crate::gradient::{parse_angle, split_commas};
@@ -43,7 +44,7 @@ pub(crate) enum SpecFn {
 
 /// `rotate3d(x, y, z, a)` as a `matrix3d()` (CSS Transforms 2 §13.2). A direction that cannot
 /// be normalised (zero or not finite) means no rotation.
-fn rotate3d(x: f32, y: f32, z: f32, deg: f32) -> [f32; 16] {
+pub(crate) fn rotate3d(x: f32, y: f32, z: f32, deg: f32) -> [f32; 16] {
     let (x, y, z) = (f64::from(x), f64::from(y), f64::from(z));
     let len = (x * x + y * y + z * z).sqrt();
     if !len.is_finite() || len < 1e-12 {
@@ -94,7 +95,7 @@ pub(crate) fn perspective_matrix(d: f32) -> [f32; 16] {
     m
 }
 
-fn number(arg: &[Token]) -> Option<f32> {
+pub(crate) fn number(arg: &[Token]) -> Option<f32> {
     match arg {
         [Token::Number { value, .. }] => Some(finite(*value as f32)),
         [] => None,
@@ -102,7 +103,7 @@ fn number(arg: &[Token]) -> Option<f32> {
     }
 }
 
-fn angle(arg: &[Token]) -> Option<f32> {
+pub(crate) fn angle(arg: &[Token]) -> Option<f32> {
     match arg {
         [t] => parse_angle(t),
         _ => match crate::calc::parse_math(arg)? {

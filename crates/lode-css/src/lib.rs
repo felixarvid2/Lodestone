@@ -56,6 +56,7 @@ pub use page::{
 mod gradient;
 mod has;
 mod image_set;
+mod individual;
 mod known_sheets;
 mod legacy_html;
 mod logical;
@@ -146,6 +147,7 @@ pub use font_features::{
     NumericFigure, NumericFraction, NumericSpacing,
 };
 pub use image_set::{ImageSet, ImageSetOption, MAX_IMAGE_SET_OPTIONS, MAX_IMAGE_SET_TYPE_BYTES};
+pub use individual::{IndividualTransforms, Rotate, Translate};
 pub use properties::{
     Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES, MAX_WILL_CHANGE_FEATURES,
 };
@@ -1118,6 +1120,18 @@ pub enum AlignItems {
     End,
     FlowStart,
     FlowEnd,
+}
+
+/// `-webkit-box-align`, `-webkit-box-pack`, `-webkit-box-direction: reverse` and
+/// `-webkit-box-flex`. The first three take the place of `align-items`, `justify-content` and
+/// `flex-direction` in a `-webkit-box`; the last one that of `flex-grow` and `flex-shrink` in its
+/// items.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct WebkitFlex {
+    pub align: AlignItems,
+    pub pack: JustifyContent,
+    pub reverse: bool,
+    pub flex: f32,
 }
 
 /// The computed `flex-basis` (CSS Flexbox 1 §7.2.3). Intrinsic sizes resolve on the main axis.
@@ -3767,8 +3781,11 @@ pub struct ComputedStyle {
     pub line_clamp_auto: bool,
     /// End marker of the last retained line, including in an in-flow descendant.
     pub block_ellipsis: TextOverflowSide,
-    /// `display: -webkit-box` (computes to `block`; not inherited).
+    /// `display: -webkit-box` or `-webkit-inline-box` (not inherited): a flex container, or a
+    /// block container when it clamps its lines.
     pub webkit_box: bool,
+    /// The other properties of the first flexbox draft (not inherited).
+    pub webkit_flex: WebkitFlex,
     /// `-webkit-box-orient: vertical` (not inherited).
     pub webkit_box_vertical: bool,
     /// Inherited. A hidden box keeps its layout but paints nothing of its own.
@@ -4132,6 +4149,9 @@ pub struct ComputedStyle {
     /// `transform` as a list of functions applied left to right in the box's local coordinate
     /// system; empty for `none`; at most [`MAX_TRANSFORM_FUNCTIONS`] (not inherited).
     pub transform: Vec<TransformFunction>,
+    /// `translate`, `rotate` and `scale` (not inherited); `None` when all are `none`. See
+    /// [`ComputedStyle::has_transform`] and [`ComputedStyle::transform_list`].
+    pub individual_transforms: Option<Arc<IndividualTransforms>>,
     /// The `transition-*` longhands (not inherited); `None` when all have their initial values.
     pub transition: Option<Arc<TransitionStyle>>,
     /// The `animation-*` longhands (not inherited); `None` when all have their initial values.
@@ -4468,6 +4488,7 @@ impl Default for ComputedStyle {
             line_clamp_auto: false,
             block_ellipsis: TextOverflowSide::Ellipsis,
             webkit_box: false,
+            webkit_flex: WebkitFlex::default(),
             webkit_box_vertical: false,
             visibility: Visibility::Visible,
             pointer_events: PointerEvents::Auto,
@@ -4633,6 +4654,7 @@ impl Default for ComputedStyle {
             overflow_anchor: true,
             overflow_clip_margin: 0.0,
             transform: Vec::new(),
+            individual_transforms: None,
             transition: None,
             animation: None,
             scroll_timeline: None,
@@ -4852,6 +4874,9 @@ impl ComputedStyle {
         const CREATES: &[&str] = &[
             "opacity",
             "transform",
+            "translate",
+            "rotate",
+            "scale",
             "perspective",
             "filter",
             "backdrop-filter",
@@ -4876,6 +4901,9 @@ impl ComputedStyle {
     pub fn will_change_containing_block(&self) -> bool {
         const CREATES: &[&str] = &[
             "transform",
+            "translate",
+            "rotate",
+            "scale",
             "perspective",
             "filter",
             "backdrop-filter",
@@ -4910,8 +4938,7 @@ impl ComputedStyle {
 
     /// The number of lines this box clamps its content to, if it is a clamping block container:
     /// `line-clamp: N` on any block container, `-webkit-line-clamp: N` only with `display:
-    /// -webkit-box` and `-webkit-box-orient: vertical` (the one case browsers support; the
-    /// legacy flex-like box layout is not implemented, a `-webkit-box` lays out as a block).
+    /// -webkit-box` and `-webkit-box-orient: vertical` (the one case browsers support).
     pub fn effective_line_clamp(&self) -> Option<u32> {
         let n = self.line_clamp?;
         let block = matches!(
