@@ -1703,3 +1703,109 @@ fn invoker_moves_do_not_trigger_removal_or_insertion_callbacks() {
 "###,
     );
 }
+
+#[test]
+fn xml_document_copies_keep_their_type_and_ownership() {
+    check(
+        r###"
+const parser=new DOMParser();
+for(const type of ["text/xml","application/xml","application/xhtml+xml","image/svg+xml"]){
+    const src=parser.parseFromString('<?keep value?><Root><Child/></Root>',type);
+    for(const deep of [false,true]){
+        const copy=src.cloneNode(deep);
+        ok(copy!==src&&copy instanceof XMLDocument&&copy.contentType===type,"mime "+type);
+        ok(copy.ownerDocument===null&&copy.defaultView===null,"inert");
+        ok(copy.createElement("Mixed").nodeName==="Mixed","case preserved");
+        throws("InvalidStateError",()=>copy.open());
+        if(deep){
+            ok(copy.isEqualNode(src)&&copy.documentElement!==src.documentElement,"deep clone");
+            ok(copy.firstChild.ownerDocument===copy&&copy.documentElement.firstChild.ownerDocument===copy,"ownership");
+        }else ok(!copy.firstChild,"empty");
+    }
+}
+const html=d.cloneNode(true);
+ok(html.contentType==="text/html"&&!(html instanceof XMLDocument)&&html.doctype.ownerDocument===html,"HTML clone");
+"###,
+    );
+}
+
+#[test]
+fn xml_document_factory_uses_the_namespace_for_the_mime_type() {
+    check(
+        r###"
+const impl=d.implementation;
+for(const [ns,type] of [["http://www.w3.org/2000/svg","image/svg+xml"],
+    ["http://www.w3.org/1999/xhtml","application/xhtml+xml"],
+    ["urn:example","application/xml"],[null,"application/xml"]]){
+    for(const name of ["","Root"]){
+        const x=impl.createDocument(ns,name);
+        ok(x instanceof XMLDocument&&x.contentType===type,"factory "+ns+" "+name+" "+x.contentType);
+        ok(!!x.documentElement===!!name,"root");
+        if(name)ok(x.documentElement.namespaceURI===ns,"namespace");
+    }
+}
+"###,
+    );
+}
+
+#[test]
+fn xml_doctype_import_and_adoption_preserve_ids_and_document_order() {
+    check(
+        r###"
+const impl=d.implementation,s=new XMLSerializer();
+const type=impl.createDocumentType("Root","-//Example//EN","urn:example");
+const source=impl.createDocument(null,"Root",type),target=impl.createDocument(null,"Root");
+const other=target.importNode(type,true);
+ok(other!==type&&type.isEqualNode(other)&&other.ownerDocument===target&&!other.parentNode,"import");
+ok(type.parentNode===source&&type.ownerDocument===source,"source untouched");
+throws("HierarchyRequestError",()=>target.appendChild(other));
+target.insertBefore(other,target.documentElement);
+const before=source.cloneNode(true);
+ok(before.doctype!==type&&before.doctype.ownerDocument===before&&before.isEqualNode(source),"doctype cloned");
+throws("HierarchyRequestError",()=>target.insertBefore(type,target.documentElement));
+ok(source.doctype===type&&type.ownerDocument===source&&target.doctype===other,"atomic reject");
+ok(target.adoptNode(type)===type&&!source.doctype&&type.ownerDocument===target&&!type.parentNode,"adopt");
+target.replaceChild(type,other);
+ok(target.doctype===type&&other.parentNode===null,"replace");
+const expected='<!DOCTYPE Root PUBLIC "-//Example//EN" "urn:example">';
+ok(s.serializeToString(type)===expected,"public and system");
+ok(s.serializeToString(before)===expected+'<Root></Root>',"document");
+ok(s.serializeToString(impl.createDocumentType("html"))==="<!DOCTYPE html>","plain");
+ok(s.serializeToString(impl.createDocumentType("r","","urn:id"))==='<!DOCTYPE r SYSTEM "urn:id">',"system");
+ok(s.serializeToString(impl.createDocumentType("r","id"))==='<!DOCTYPE r PUBLIC "id">',"public only");
+throws("QuotaExceededError",()=>impl.createDocumentType("r","x".repeat(16384),"x"));
+"###,
+    );
+}
+
+#[test]
+fn rejected_foreign_insertions_keep_nodes_in_the_source_document() {
+    check(
+        r###"
+const source=d.implementation.createDocument(null,"Root"), root=source.documentElement;
+const dest=d.implementation.createDocument(null,"R",d.implementation.createDocumentType("R"));
+const input=source.createDocumentFragment(),first=source.createElement("A"),second=source.createElement("B");
+input.append(first,second);
+const observer=new MutationObserver(()=>{});
+observer.observe(source,{childList:true,subtree:true});
+observer.observe(input,{childList:true});
+throws("HierarchyRequestError",()=>dest.appendChild(root));
+throws("HierarchyRequestError",()=>dest.replaceChild(root,dest.doctype));
+throws("HierarchyRequestError",()=>dest.replaceChild(input,dest.documentElement));
+ok(source.documentElement===root&&root.ownerDocument===source,"root");
+ok(input.firstChild===first&&input.lastChild===second&&first.ownerDocument===source&&second.ownerDocument===source,"two roots");
+first.replaceWith("text");
+const text=input.firstChild;
+observer.takeRecords();
+throws("HierarchyRequestError",()=>dest.replaceChild(input,dest.documentElement));
+throws("HierarchyRequestError",()=>dest.insertBefore(text,dest.documentElement));
+ok(text.parentNode===input&&text.ownerDocument===source&&second.parentNode===input,"text");
+ok(observer.takeRecords().length===0,"no speculative detach");
+text.remove();
+const old=dest.documentElement;
+ok(dest.replaceChild(input,old)===old&&dest.documentElement===second&&!input.firstChild,"valid fragment");
+ok(second.ownerDocument===dest&&input.ownerDocument===source,"fragment stays behind");
+ok(dest.replaceChild(root,second)===second&&dest.documentElement===root&&!source.documentElement,"valid root");
+"###,
+    );
+}
