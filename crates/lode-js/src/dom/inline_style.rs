@@ -1,12 +1,12 @@
 //! Inline declarations use the DOM attribute as their only source of truth.
 //! A write takes the normal mutation path including CSP and restyling.
 use super::{
-    MAX_ATTR_VALUE_BYTES, Native, Shared, illegal, node, observer, part, this_element,
-    this_wrapper, type_error,
+    MAX_ATTR_VALUE_BYTES, Native, Shared, illegal, node, observer, part, quick_function,
+    this_element, this_wrapper, type_error,
 };
 use boa_engine::{
-    Context, JsData, JsError, JsObject, JsResult, JsString, JsValue, JsVariant, Script, Source,
-    js_string,
+    Context, JsData, JsError, JsObject, JsResult, JsString, JsValue, JsVariant, NativeFunction,
+    Script, Source, js_string,
     object::{FunctionObjectBuilder, builtins::JsArray},
     property::PropertyKey,
     traps::{Answer, HostTraps, Target},
@@ -484,9 +484,15 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
         methods.create_data_property_or_throw(JsString::from(name), function, ctx)?;
     }
     let mut arguments: Vec<JsValue> = vec![handler.clone().into(), methods.into()];
-    for function in [operation, get_style, set_style] {
-        let function = observer::native(function).to_js_function(ctx.realm());
-        arguments.push(function.into());
+    let get_style = quick_function(NativeFunction::from_fn_ptr(get_style), |node, _, reply| {
+        reply.object(node.parts.as_ref()?.style.as_ref()?)
+    });
+    for function in [
+        observer::native(operation),
+        get_style,
+        observer::native(set_style),
+    ] {
+        arguments.push(function.to_js_function(ctx.realm()).into());
     }
     let members =
         factory

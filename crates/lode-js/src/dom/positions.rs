@@ -4,7 +4,9 @@ use cursors::Cursor;
 pub(super) use cursors::Cursors;
 
 use super::{Shared, arg_node, illegal, this_wrapper, wrap};
-use boa_engine::{Context, JsData, JsObject, JsResult, JsValue, object::builtins::JsArray};
+use boa_engine::{
+    Context, JsData, JsError, JsObject, JsResult, JsValue, object::builtins::JsArray,
+};
 use boa_gc::{Finalize, Trace};
 use lode_dom::positions::{Position, PositionHandle};
 use std::rc::Rc;
@@ -17,7 +19,7 @@ struct Handle {
     handle: PositionHandle,
 }
 
-pub(super) fn create(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+pub(super) fn create(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (root, s) = this_wrapper(args.first().ok_or_else(illegal)?)?;
     let pos = if args.get(1).is_some_and(JsValue::to_boolean) {
         Position::Iterator {
@@ -28,12 +30,18 @@ pub(super) fn create(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult
     } else {
         Position::Range([(root, 0); 2])
     };
-    let handle = {
+    let track = || {
         let mut doc = s.doc_mut()?;
         doc.get(root).ok_or_else(|| s.stale())?;
-        doc.track_position(pos)
-            .ok_or_else(|| s.exc("QuotaExceededError", "Too many live positions"))?
+        Ok::<_, JsError>(doc.track_position(pos))
     };
+    let mut handle = track()?;
+    if handle.is_none() {
+        // Those no script can reach any more hold their places until they are collected.
+        ctx.collect_garbage();
+        handle = track()?;
+    }
+    let handle = handle.ok_or_else(|| s.exc("QuotaExceededError", "Too many live positions"))?;
     if matches!(pos, Position::Iterator { .. }) {
         let cursor = s.cursors.register(Handle {
             shared: s.clone(),

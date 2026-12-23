@@ -2308,7 +2308,8 @@ values are constant, including the language list and reported processor count. T
 bindings read no device, system locale, network or cookie configuration.
 
 Each document tracks at most 256 live ranges and 256 iterators. Dead handles stop
-keeping nodes alive at collection. A selection holds at most one range. Range rects
+keeping nodes alive at collection, and a document whose places are all taken collects once before
+it refuses another. A selection holds at most one range. Range rects
 are capped at 16,384, text at 16 MiB. Imports and adoption check the existing node,
 text and depth limits before detaching anything. CharacterData edits use UTF-16
 offsets. Each resulting text or comment node must fit in 16 MiB of UTF-8.

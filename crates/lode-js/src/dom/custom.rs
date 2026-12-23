@@ -36,12 +36,7 @@ pub(super) fn name(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<J
     let e = doc.element(id).ok_or_else(illegal)?;
     Ok(
         if e.namespace == Namespace::Html || args.get(1).is_some_and(JsValue::to_boolean) {
-            JsString::from(if e.namespace == Namespace::Xml {
-                e.name.rsplit(':').next().unwrap_or_default()
-            } else {
-                e.name.as_str()
-            })
-            .into()
+            JsString::from(super::node::local_name(e)).into()
         } else {
             JsValue::null()
         },
@@ -222,12 +217,7 @@ pub(super) fn install(
         ctx,
         // validation.js and custom_core.js as one script (build.rs).
         include_str!(concat!(env!("OUT_DIR"), "/custom.js")),
-        &[
-            name,
-            validity,
-            super::forms::owner,
-            super::forms::collection,
-        ],
+        &[validity, super::forms::owner, super::forms::collection],
     )?;
     let controls = core
         .as_object()

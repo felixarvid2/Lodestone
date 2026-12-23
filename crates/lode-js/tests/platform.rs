@@ -90,7 +90,9 @@ fn range_capacity() {
     check(
         r###"
     let live=[];for(let i=0;i<256;i++)live.push(new Range());
-    throws("QuotaExceededError",()=>new Range());"###,
+    throws("QuotaExceededError",()=>new Range());
+    live.length=0;for(let i=0;i<2000;i++)document.createRange().selectNode(document.body);
+    for(let i=0;i<2000;i++)document.createNodeIterator(document.body).nextNode();"###,
     );
 }
 

@@ -1,6 +1,6 @@
 // The members and the rare traps of token lists and data maps; `reflection.rs` makes the objects,
 // one of each per element, and answers the reads and writes on them.
-(function(P,share,C,tokens,classList,tokenList,prepareTokens,dataNames,dataOwner,prepareData,htmlData,svgData,check){
+(function(P,share,C,tokens,tokenList,prepareTokens,dataNames,dataOwner,prepareData,check){
     "use strict";
     const get=P.attr,set=P.attribute,remove=C.remove;
     const find=P.weakMapGet,save=P.weakMapSet,WeakMap=P.WeakMap;
@@ -54,7 +54,7 @@
     }
     define(DOMTokenList.prototype, P.iterator, {__proto__:null,value:DOMTokenList.prototype.values, configurable:true, writable:true});
     const at = (t,k) => run(t, "item", k);
-    prepareTokens(DOMTokenList.prototype, {__proto__:null,
+    const classList = prepareTokens(DOMTokenList.prototype, {__proto__:null,
         get(t,k,r) { return isIndex(k) ? at(t,k) ?? undefined : fallback(t,k,r); },
         has(t,k) { return isIndex(k) ? at(t,k) !== null : has(t,k); },
         set(t,k,v,r) { return !isIndex(k) && reflectSet(t,k,v,r); },
@@ -103,7 +103,7 @@
         set(dataOwner(t), name, v);
         return true;
     }
-    prepareData(DOMStringMap.prototype, {__proto__:null,
+    const dataGetters = prepareData(DOMStringMap.prototype, {__proto__:null,
         get(t,k,r) { return read(t,k) ?? fallback(t,k,r); },
         has(t,k) { return read(t,k) !== null || has(t,k); },
         set(t,k,v,r) { return typeof k === "symbol" ? reflectSet(t,k,v,r) : write(t,k,v); },
@@ -169,8 +169,8 @@
     rel(P.HTMLLinkElementPrototype,"link");
     reflect(C.output,"htmlFor","output",o=>makeList(o,1),(o,v)=>set(o,"for",v));
     share(P.ElementPrototype,"classList",{__proto__:null,get:classList,set(v){set(this,"class",v)},configurable:true,enumerable:true});
-    share(C.html,"dataset",{__proto__:null,configurable:true,enumerable:true,get:htmlData,set:undefined});
-    share(C.svg,"dataset",{__proto__:null,configurable:true,enumerable:true,get:svgData,set:undefined});
+    share(C.html,"dataset",{__proto__:null,configurable:true,enumerable:true,get:dataGetters[0],set:undefined});
+    share(C.svg,"dataset",{__proto__:null,configurable:true,enumerable:true,get:dataGetters[1],set:undefined});
     share(P.global,"DOMTokenList",{__proto__:null,value:DOMTokenList,writable:true,configurable:true});
     share(P.global,"DOMStringMap",{__proto__:null,value:DOMStringMap,writable:true,configurable:true});
 })

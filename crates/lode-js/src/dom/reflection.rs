@@ -1,8 +1,8 @@
 //! HTML §3.2 and DOM §7. Reflection always reads the live attribute and
 //! writes through Document, including changes made through retained lists.
 use super::{
-    Builder, MAX_ATTR_VALUE_BYTES, Native, Shared, accessor, arg_string, illegal, node, part, read,
-    this_element, this_wrapper, type_error, wrap,
+    Builder, MAX_ATTR_VALUE_BYTES, Native, Shared, accessor, arg_string, illegal, node, part,
+    quick_function, read, this_element, this_wrapper, type_error, wrap,
 };
 use boa_engine::{
     Context, JsData, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction,
@@ -88,6 +88,20 @@ fn assign(this: &JsValue, name: &str, args: &[JsValue], ctx: &mut Context) -> Js
     Ok(JsValue::undefined())
 }
 
+/// [`reflect_member`] of an attribute that is text, read without a script context.
+fn text_member(
+    b: &mut Builder<'_>,
+    member: &'static str,
+    name: &'static str,
+    get: Native,
+    set: Native,
+) {
+    let get = quick_function(NativeFunction::from_fn_ptr(get), move |node, doc, reply| {
+        reply.text(doc.element(node.id)?.attr(name).unwrap_or(""))
+    });
+    super::accessor_with(b, member, get, set);
+}
+
 macro_rules! reflect_member {
     ($b:ident, $member:literal, $name:literal) => {
         accessor(
@@ -99,8 +113,20 @@ macro_rules! reflect_member {
     };
 }
 pub(super) fn element_members(b: &mut Builder<'_>) {
-    reflect_member!(b, "id", "id");
-    reflect_member!(b, "className", "class");
+    text_member(
+        b,
+        "id",
+        "id",
+        |t, _, _| reflect(t, "id"),
+        |t, a, c| assign(t, "id", a, c),
+    );
+    text_member(
+        b,
+        "className",
+        "class",
+        |t, _, _| reflect(t, "class"),
+        |t, a, c| assign(t, "class", a, c),
+    );
     reflect_member!(b, "slot", "slot");
 }
 /// A policy inserted by script must reach the same live head scan as one
@@ -333,7 +359,8 @@ impl HostTraps for FastTokens {
     }
 }
 
-/// `(prototype, traps)`: also defines the members of the prototype that are native.
+/// `(prototype, traps)`: also defines the members of the prototype that are native. Returns the
+/// getter of `classList`.
 fn prepare_tokens(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Maker::<Tokens>::prepare(args, Rc::new(FastTokens), ctx)?;
     let prototype = args
@@ -363,7 +390,10 @@ fn prepare_tokens(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
         .build();
     let member = member.enumerable(false).get(length);
     prototype.define_property_or_throw(js_string!("length"), member, ctx)?;
-    Ok(JsValue::undefined())
+    let get = quick_function(NativeFunction::from_fn_ptr(class_list), |node, _, reply| {
+        reply.object(node.parts.as_ref()?.tokens[0].as_ref()?)
+    });
+    Ok(get.to_js_function(ctx.realm()).into())
 }
 
 fn length(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -563,9 +593,17 @@ fn svg_data(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     dataset(this, Namespace::Svg, ctx)
 }
 
+/// `(prototype, traps)`: returns the getters of `dataset`, for HTML and for SVG elements.
 fn prepare_data(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Maker::<Data>::prepare(args, Rc::new(FastData), ctx)?;
-    Ok(JsValue::undefined())
+    // An element of either interface has the map only if it asked for its own.
+    let getters = [html_data as Native, svg_data].map(|get| {
+        let get = quick_function(NativeFunction::from_fn_ptr(get), move |node, _, reply| {
+            reply.object(node.parts.as_ref()?.dataset.as_ref()?)
+        });
+        get.to_js_function(ctx.realm()).into()
+    });
+    Ok(JsArray::from_iter(getters, ctx).into())
 }
 
 /// The element of a data map.
@@ -684,14 +722,11 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("reflection.js"),
     hooks: &[
         tokens,
-        class_list,
         token_list,
         prepare_tokens,
         data_names,
         data_owner,
         prepare_data,
-        html_data,
-        svg_data,
         receiver,
     ],
 };

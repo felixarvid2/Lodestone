@@ -28,7 +28,7 @@ fn compile_all() {
     fs::write(
         &custom,
         format!(
-            "(function(n,...hooks){{const validation=({})(...hooks);return ({})(n,validation)}})",
+            "(function(...hooks){{const validation=({})(...hooks);return ({})(validation)}})",
             source(&root.join("src/dom/validation.js")),
             source(&root.join("src/dom/custom_core.js"))
         ),

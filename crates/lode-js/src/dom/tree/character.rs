@@ -2,8 +2,8 @@
 //! Convert arguments outside the arena borrow, then resolve the receiver
 //! again. A conversion can edit the text or adopt it into another document.
 use super::*;
-use crate::dom::{accessor, getter, illegal, read};
-use boa_engine::JsString;
+use crate::dom::{Native, accessor_with, getter, illegal, quick_function, read};
+use boa_engine::{JsString, NativeFunction};
 
 fn data(doc: &Document, id: NodeId) -> Option<&str> {
     match doc.data(id) {
@@ -220,12 +220,24 @@ fn split(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     wrap(&s, sibling)
 }
 
+/// An accessor of a node's text, which is read without a script context where the node has one.
+fn data_accessor(b: &mut Builder<'_>, name: &'static str, get: Native, set: Native) {
+    let get = quick_function(
+        NativeFunction::from_fn_ptr(get),
+        |node, doc, reply| match doc.data(node.id) {
+            NodeData::Text(text) | NodeData::Comment(text) => reply.text(text),
+            _ => None,
+        },
+    );
+    accessor_with(b, name, get, set);
+}
+
 pub(super) fn node_members(b: &mut Builder<'_>) {
-    accessor(b, "nodeValue", node_value, set_value);
+    data_accessor(b, "nodeValue", node_value, set_value);
 }
 
 pub(in crate::dom) fn members(b: &mut Builder<'_>) {
-    accessor(
+    data_accessor(
         b,
         "data",
         |this, args, ctx| {

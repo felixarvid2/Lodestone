@@ -154,6 +154,7 @@ use std::cell::{Ref, RefCell, RefMut};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
+use boa_engine::native_function::{Replied, Reply};
 use boa_engine::object::ConstructorBuilder;
 use boa_engine::property::Attribute;
 use boa_engine::{
@@ -535,6 +536,8 @@ struct Parts {
     /// By `reflection::ATTRIBUTES`.
     tokens: [Option<JsObject>; 3],
     dataset: Option<JsObject>,
+    children: Option<JsObject>,
+    child_nodes: Option<JsObject>,
 }
 
 /// The part `which` of the element with the wrapper `this`, made by `make` the first time.
@@ -544,7 +547,7 @@ fn part(
     which: impl Fn(&mut Parts) -> &mut Option<JsObject>,
     make: impl FnOnce(&mut Context) -> JsResult<JsObject>,
 ) -> JsResult<JsValue> {
-    let element = this.as_object().ok_or_else(illegal)?;
+    let element = this.object().ok_or_else(illegal)?;
     let wrapper = || element.downcast_mut::<NodeWrapper>().ok_or_else(illegal);
     if let Some(parts) = &mut wrapper()?.parts
         && let Some(known) = which(parts)
@@ -579,7 +582,7 @@ fn invalid_character(shared: &Shared, what: &str) -> JsError {
 
 /// The node and shared state of a wrapper `this`.
 fn this_wrapper(this: &JsValue) -> JsResult<(NodeId, Rc<Shared>)> {
-    let obj = this.as_object().ok_or_else(illegal)?;
+    let obj = this.object().ok_or_else(illegal)?;
     let w = obj.downcast_ref::<NodeWrapper>().ok_or_else(illegal)?;
     Ok((w.id, w.shared.clone()))
 }
@@ -627,7 +630,7 @@ fn this_parent_node(this: &JsValue) -> JsResult<(NodeId, Rc<Shared>)> {
 /// node) or `WrongDocumentError` (a node of another document).
 fn arg_node(shared: &Rc<Shared>, v: &JsValue, what: &str) -> JsResult<NodeId> {
     let obj = v
-        .as_object()
+        .object()
         .ok_or_else(|| type_error(format!("{what} is not of type 'Node'")))?;
     let w = obj
         .downcast_ref::<NodeWrapper>()
@@ -791,9 +794,63 @@ fn getter(b: &mut Builder<'_>, name: &'static str, get: Native) {
     );
 }
 
+/// [`getter`] with an answer for a node that needs no script context: `None` leaves it to `get`,
+/// which must answer the same.
+fn quick_getter(
+    b: &mut Builder<'_>,
+    name: &'static str,
+    get: NativeFunction,
+    quick: impl Fn(&NodeWrapper, &Document, Reply<'_, '_>) -> Option<Replied> + Copy + 'static,
+) {
+    let get = quick_function(get, quick).to_js_function(b.context().realm());
+    let flags = Attribute::CONFIGURABLE | Attribute::ENUMERABLE;
+    b.accessor(JsString::from(name), Some(get), None, flags);
+}
+
+/// `get` asking `quick` first, as [`quick_getter`] says.
+fn quick_function(
+    get: NativeFunction,
+    quick: impl Fn(&NodeWrapper, &Document, Reply<'_, '_>) -> Option<Replied> + Copy + 'static,
+) -> NativeFunction {
+    get.with_quick(move |this, reply| {
+        let wrapper = this.downcast_ref::<NodeWrapper>()?;
+        let doc = wrapper.shared.doc.try_borrow().ok()?;
+        doc.get(wrapper.id)?;
+        quick(&wrapper, &doc, reply)
+    })
+}
+
+/// Answers with the wrapper of a node, or null: only a node that has one already.
+fn quick_wrap(shared: &Shared, id: Option<NodeId>, reply: Reply<'_, '_>) -> Option<Replied> {
+    let Some(id) = id else {
+        return Some(reply.null());
+    };
+    let cell = shared.map.borrow().get(&id)?.upgrade()?;
+    let wrapper = cell.obj.borrow();
+    reply.object(wrapper.as_ref()?)
+}
+
+/// A getter of the node that `pick` finds, or null. `get` is the one for what is no node, or has
+/// no wrapper yet.
+fn link_getter(
+    b: &mut Builder<'_>,
+    name: &'static str,
+    get: fn(&JsValue, &dyn Fn(&Document, NodeId) -> Option<NodeId>) -> JsResult<JsValue>,
+    pick: impl Fn(&Document, NodeId) -> Option<NodeId> + Copy + 'static,
+) {
+    let slow = NativeFunction::from_copy_closure(move |this, _, _| get(this, &pick));
+    quick_getter(b, name, slow, move |node, doc, reply| {
+        quick_wrap(&node.shared, pick(doc, node.id), reply)
+    });
+}
+
 /// Adds a read-write accessor to the interface's prototype.
 fn accessor(b: &mut Builder<'_>, name: &'static str, get: Native, set: Native) {
-    let g = NativeFunction::from_fn_ptr(get).to_js_function(b.context().realm());
+    accessor_with(b, name, NativeFunction::from_fn_ptr(get), set);
+}
+
+fn accessor_with(b: &mut Builder<'_>, name: &'static str, get: NativeFunction, set: Native) {
+    let g = get.to_js_function(b.context().realm());
     let s = observer::native(set).to_js_function(b.context().realm());
     b.accessor(
         JsString::from(name),

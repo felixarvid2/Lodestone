@@ -8,13 +8,13 @@ use super::traversal::AttrNode;
 
 use boa_engine::object::builtins::JsArray;
 use boa_engine::property::Attribute;
-use boa_engine::{Context, JsResult, JsString, JsValue};
-use lode_dom::{Document, Namespace, NodeData, NodeId};
+use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction};
+use lode_dom::{Document, ElementData, Namespace, NodeData, NodeId};
 
 use super::{
     Builder, MAX_ATTR_NAME_BYTES, MAX_ATTR_VALUE_BYTES, MAX_ATTRS_PER_ELEMENT, Shared, arg_string,
-    getter, invalid_character, markup::xml, method, read, string_or_null, this_document,
-    this_element, this_wrapper, tree, wrap_opt,
+    getter, invalid_character, link_getter, markup::xml, method, quick_getter, quick_wrap, read,
+    string_or_null, this_document, this_element, this_wrapper, tree, wrap_opt,
 };
 
 /// `Node.ELEMENT_NODE` and the rest, from the DOM Standard.
@@ -130,10 +130,7 @@ pub(super) fn text_content(doc: &Document, id: NodeId) -> Option<String> {
 }
 
 /// `link` getters: the node `pick` selects from the node's links, wrapped, or `null`.
-fn link(
-    this: &JsValue,
-    pick: impl FnOnce(&Document, NodeId) -> Option<NodeId>,
-) -> JsResult<JsValue> {
+fn link(this: &JsValue, pick: &dyn Fn(&Document, NodeId) -> Option<NodeId>) -> JsResult<JsValue> {
     let (id, shared) = this_wrapper(this)?;
     let target = read(&shared, id, |d| pick(d, id))?;
     wrap_opt(&shared, target)
@@ -142,7 +139,7 @@ fn link(
 // Attributes have an owner but no parent, siblings or children.
 fn node_link(
     this: &JsValue,
-    pick: impl FnOnce(&Document, NodeId) -> Option<NodeId>,
+    pick: &dyn Fn(&Document, NodeId) -> Option<NodeId>,
 ) -> JsResult<JsValue> {
     if AttrNode::from_value(this).is_some() {
         return Ok(JsValue::null());
@@ -189,14 +186,18 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
         b.static_property(JsString::from(*name), *value, Attribute::ENUMERABLE);
         b.property(JsString::from(*name), *value, Attribute::ENUMERABLE);
     }
-    getter(b, "nodeType", |this, _, _| {
+    fn get_node_type(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
         if AttrNode::from_value(this).is_some() {
             return Ok(2.into());
         }
         let (id, shared) = this_wrapper(this)?;
         read(&shared, id, |d| JsValue::from(node_type(d.data(id))))
+    }
+    let get = NativeFunction::from_fn_ptr(get_node_type);
+    quick_getter(b, "nodeType", get, |node, doc, reply| {
+        Some(reply.int(node_type(doc.data(node.id)).into()))
     });
-    getter(b, "nodeName", |this, _, _| {
+    fn get_node_name(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
         if let Some(attr) = AttrNode::from_value(this) {
             return Ok(JsString::from(&*attr.name).into());
         }
@@ -204,29 +205,30 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
         read(&shared, id, |d| {
             JsValue::from(JsString::from(node_name(d.data(id)).as_str()))
         })
+    }
+    let get = NativeFunction::from_fn_ptr(get_node_name);
+    quick_getter(b, "nodeName", get, |node, doc, reply| {
+        reply.text(&node_name(doc.data(node.id)))
     });
-    getter(b, "parentNode", |this, _, _| node_link(this, parent));
-    getter(b, "parentElement", |this, _, _| {
-        node_link(this, |d, id| {
-            parent(d, id).filter(|&p| d.element(p).is_some())
-        })
+    link_getter(b, "parentNode", node_link, parent);
+    link_getter(b, "parentElement", node_link, |d, id| {
+        parent(d, id).filter(|&p| d.element(p).is_some())
     });
-    getter(b, "previousSibling", |this, _, _| {
-        node_link(this, |d, id| {
-            parent(d, id)?;
-            d.node(id)
-                .prev_sibling()
-                .filter(|&s| !d.data(s).is_tree_root())
-        })
+    link_getter(b, "previousSibling", node_link, |d, id| {
+        parent(d, id)?;
+        d.node(id)
+            .prev_sibling()
+            .filter(|&s| !d.data(s).is_tree_root())
     });
-    getter(b, "lastChild", |this, _, _| {
-        node_link(this, |d, id| {
-            d.node(id)
-                .last_child()
-                .filter(|&c| !d.data(c).is_tree_root())
-        })
+    link_getter(b, "lastChild", node_link, |d, id| {
+        d.node(id)
+            .last_child()
+            .filter(|&c| !d.data(c).is_tree_root())
     });
-    getter(b, "childNodes", |this, _, ctx| children(this, ctx, false));
+    let get = NativeFunction::from_fn_ptr(|this, _, ctx| children(this, ctx, false));
+    quick_getter(b, "childNodes", get, |node, _, reply| {
+        reply.object(node.parts.as_ref()?.child_nodes.as_ref()?)
+    });
     method(b, "contains", 1, relation::contains);
     method(b, "hasChildNodes", 0, |this, _, _| {
         if AttrNode::from_value(this).is_some() {
@@ -237,7 +239,7 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
             visible_children(d, id).next().is_some().into()
         })
     });
-    getter(b, "ownerDocument", |this, _, ctx| {
+    fn get_owner(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         if let Some(attr) = AttrNode::from_value(this) {
             return owner_document(&attr.owner, attr.element(), ctx);
         }
@@ -246,14 +248,20 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
             return Ok(JsValue::null());
         }
         owner_document(&shared, Some(id), ctx)
+    }
+    let get = NativeFunction::from_fn_ptr(get_owner);
+    quick_getter(b, "ownerDocument", get, |node, doc, reply| {
+        if node.shared.parsed.is_some() {
+            return None;
+        }
+        let root = doc.root();
+        quick_wrap(&node.shared, (node.id != root).then_some(root), reply)
     });
-    getter(b, "firstChild", |this, _, _| {
-        node_link(this, |d, id| visible_children(d, id).next())
+    link_getter(b, "firstChild", node_link, |d, id| {
+        visible_children(d, id).next()
     });
-    getter(b, "nextSibling", |this, _, _| {
-        node_link(this, |d, id| {
-            parent(d, id).and_then(|_| d.node(id).next_sibling())
-        })
+    link_getter(b, "nextSibling", node_link, |d, id| {
+        parent(d, id).and_then(|_| d.node(id).next_sibling())
     });
     super::accessor(
         b,
@@ -558,7 +566,34 @@ pub(super) fn remove_named_attribute(
 }
 
 /// `Element.prototype`: the attribute methods.
+/// `localName`: the name as it is kept, but for XML, which keeps the prefix with it.
+pub(super) fn local_name(element: &ElementData) -> &str {
+    match element.namespace {
+        Namespace::Xml => element.name.rsplit(':').next().unwrap_or_default(),
+        _ => &element.name,
+    }
+}
+
 pub(super) fn element_members(b: &mut Builder<'_>) {
+    let get = NativeFunction::from_fn_ptr(|this, _, _| {
+        let (id, shared) = this_element(this)?;
+        let doc = shared.doc()?;
+        let name = local_name(doc.element(id).ok_or_else(super::illegal)?);
+        Ok(JsString::from(name).into())
+    });
+    quick_getter(b, "localName", get, |node, doc, reply| {
+        reply.text(local_name(doc.element(node.id)?))
+    });
+    let get = NativeFunction::from_fn_ptr(|this, _, _| {
+        let (id, shared) = this_element(this)?;
+        read(&shared, id, |d| {
+            JsValue::from(JsString::from(node_name(d.data(id)).as_str()))
+        })
+    });
+    quick_getter(b, "tagName", get, |node, doc, reply| {
+        doc.element(node.id)?;
+        reply.text(&node_name(doc.data(node.id)))
+    });
     method(b, "hasAttributes", 0, |this, _, _| {
         let (id, shared) = this_element(this)?;
         read(&shared, id, |d| {
@@ -696,27 +731,32 @@ fn children(this: &JsValue, ctx: &mut Context, elements: bool) -> JsResult<JsVal
     } else {
         this_wrapper(this)?
     };
-    super::collections::live_list(
+    super::part(
+        this,
         ctx,
-        &shared,
-        root,
-        super::collections::Source::Children { elements },
-        elements,
+        |parts| match elements {
+            true => &mut parts.children,
+            false => &mut parts.child_nodes,
+        },
+        |ctx| {
+            let source = super::collections::Source::Children { elements };
+            let list = super::collections::live_list(ctx, &shared, root, source, elements)?;
+            list.as_object().ok_or_else(super::illegal)
+        },
     )
 }
 
 pub(super) fn parent_members(b: &mut Builder<'_>) {
     tree::parent_members(b);
-    getter(b, "children", |this, _, ctx| children(this, ctx, true));
-    getter(b, "firstElementChild", |this, _, _| {
-        link(this, |d, id| {
-            d.children(id).find(|&n| d.element(n).is_some())
-        })
+    let get = NativeFunction::from_fn_ptr(|this, _, ctx| children(this, ctx, true));
+    quick_getter(b, "children", get, |node, _, reply| {
+        reply.object(node.parts.as_ref()?.children.as_ref()?)
     });
-    getter(b, "lastElementChild", |this, _, _| {
-        link(this, |d, id| {
-            d.children(id).filter(|&n| d.element(n).is_some()).last()
-        })
+    link_getter(b, "firstElementChild", link, |d, id| {
+        d.children(id).find(|&n| d.element(n).is_some())
+    });
+    link_getter(b, "lastElementChild", link, |d, id| {
+        d.children(id).filter(|&n| d.element(n).is_some()).last()
     });
     getter(b, "childElementCount", |this, _, _| {
         let (id, shared) = super::this_parent_node(this)?;
@@ -729,19 +769,20 @@ pub(super) fn parent_members(b: &mut Builder<'_>) {
     });
 }
 pub(super) fn sibling_members(b: &mut Builder<'_>) {
-    getter(b, "previousElementSibling", |this, _, _| {
-        link(this, Document::prev_element_sibling)
-    });
-    getter(b, "nextElementSibling", |this, _, _| {
-        link(this, |d, id| {
-            let mut next = d.node(id).next_sibling();
-            while let Some(n) = next {
-                if d.element(n).is_some() {
-                    return Some(n);
-                }
-                next = d.node(n).next_sibling();
+    link_getter(
+        b,
+        "previousElementSibling",
+        link,
+        Document::prev_element_sibling,
+    );
+    link_getter(b, "nextElementSibling", link, |d, id| {
+        let mut next = d.node(id).next_sibling();
+        while let Some(n) = next {
+            if d.element(n).is_some() {
+                return Some(n);
             }
-            None
-        })
+            next = d.node(n).next_sibling();
+        }
+        None
     });
 }
