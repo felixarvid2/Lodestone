@@ -227,7 +227,7 @@ pub(crate) fn wrap_reporting(
     reports: Reports,
     live: bool,
 ) -> (Option<Arc<dyn ResourcePolicy>>, Option<LiveCsp>) {
-    if csp.is_empty() && !live {
+    if csp.is_empty() && !csp.monitors_resources() && !live {
         return (inner, None);
     }
     let cell = LiveCsp(Arc::new(RwLock::new(Arc::clone(csp))));
@@ -248,6 +248,13 @@ struct CspPolicy {
 impl ResourcePolicy for CspPolicy {
     fn resource_request(&self, request: &ResourceRequest) -> ResourceDecision {
         let csp = self.csp.get();
+        self.reports.monitor(
+            &csp,
+            request.destination,
+            &request.url,
+            &request.document_url,
+            request.redirected,
+        );
         if !csp.allows_url(
             request.destination,
             &request.url,
@@ -299,6 +306,7 @@ impl Reports {
                 ..Default::default()
             };
             if let Some(m) = metadata {
+                row.report_only = m.report_only;
                 row.original = m.original_policy.clone();
                 if m.report_sample {
                     row.sample = sample()
@@ -317,25 +325,36 @@ impl Reports {
         if attribute {
             if let Some(style) = el.attrs.iter().find(|a| a.matches("style"))
                 && !style.from_cssom
-                && let Some(meta) = csp.refused_style(InlineStyle::Attribute)
             {
-                self.inline("style-src-attr", Some(meta), &style.value);
+                let mode = InlineStyle::Attribute;
+                for meta in csp
+                    .refused_style(mode)
+                    .into_iter()
+                    .chain(csp.style_reports(mode))
+                {
+                    self.inline("style-src-attr", Some(meta), &style.value);
+                }
             }
-        } else if doc.is_element(node, "style")
-            && let Some(meta) = csp.refused_style(InlineStyle::Element {
+        } else if doc.is_element(node, "style") {
+            let mode = InlineStyle::Element {
                 nonce: el.attr("nonce"),
-            })
-        {
-            self.push("style-src-elem", "inline".into(), Some(meta), || {
-                doc.children(node)
-                    .filter_map(|n| match doc.data(n) {
-                        lode_dom::NodeData::Text(t) => Some(t.as_str()),
-                        _ => None,
-                    })
-                    .flat_map(str::chars)
-                    .take(40)
-                    .collect()
-            });
+            };
+            for meta in csp
+                .refused_style(mode)
+                .into_iter()
+                .chain(csp.style_reports(mode))
+            {
+                self.push("style-src-elem", "inline".into(), Some(meta), || {
+                    doc.children(node)
+                        .filter_map(|n| match doc.data(n) {
+                            lode_dom::NodeData::Text(t) => Some(t.as_str()),
+                            _ => None,
+                        })
+                        .flat_map(str::chars)
+                        .take(40)
+                        .collect()
+                });
+            }
         }
     }
     /// Match the mutation batch the renderer just consumed. Report the final
@@ -410,6 +429,18 @@ impl Reports {
             self.denied(d, url, source, redirected, metadata())
         }
         allowed
+    }
+    pub(crate) fn monitor(
+        &self,
+        csp: &Csp,
+        d: lode_net::Destination,
+        url: &lode_net::Url,
+        source: &lode_net::Url,
+        redirected: bool,
+    ) {
+        for meta in csp.resource_reports(d, url, source, redirected) {
+            self.denied(d, url, source, redirected, Some(meta));
+        }
     }
     pub(crate) fn denied(
         &self,
