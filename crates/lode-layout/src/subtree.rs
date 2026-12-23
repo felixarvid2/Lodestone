@@ -874,9 +874,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 h.word(7);
                 h.float(width);
             }
-            Flow::Cell { width } => {
+            Flow::Cell { width, base } => {
                 h.word(8);
                 h.float(width);
+                h.option(base);
             }
         }
         Some((h.end(), mark))
