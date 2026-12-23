@@ -469,6 +469,8 @@ pub(crate) fn hints(data: &ElementData, inner: bool, css: &mut String) {
                     | "visibility"
                     | "font-size"
                     | "font-weight"
+                    | "letter-spacing"
+                    | "dominant-baseline"
                     | "font-style"
                     | "font-family"
                     | "paint-order"
@@ -488,8 +490,14 @@ pub(crate) fn hints(data: &ElementData, inner: bool, css: &mut String) {
             css.push(';');
             continue;
         }
-        let _ = write!(css, "{name}:{}", a.value);
-        if name == "font-size" && a.value.trim().parse::<f32>().is_ok() {
+        let value = match (name, a.value.trim()) {
+            // The names SVG 1.1 has for them.
+            ("dominant-baseline", "text-before-edge") => "text-top",
+            ("dominant-baseline", "text-after-edge") => "text-bottom",
+            _ => a.value.as_str(),
+        };
+        let _ = write!(css, "{name}:{value}");
+        if matches!(name, "font-size" | "letter-spacing") && a.value.trim().parse::<f32>().is_ok() {
             css.push_str("px");
         }
         css.push(';');

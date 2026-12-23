@@ -29,12 +29,16 @@
 //!
 //! - An element with a box of its own (block, inline-block, flex, table, replaced ...): its border
 //!   box.
-//! - An inline element (no box of its own): the union of the line fragments of its text, of its
-//!   inline background/border fragments and of the boxes of atomic inlines below it. A text
-//!   fragment's height is its **line box's** height (browsers use the inline content area, so
-//!   `line-height` larger than the font makes this taller than in them).
-//! - `display: none`, `display: contents`, an element outside the document, or one without any
-//!   fragment: all zeros.
+//! - An inline element (no box of its own): its part of each line. The rectangle is as tall as
+//!   the content area of the font (its ascent and descent), whatever the line height. One that
+//!   the layout has no fragment of is the union of the text, the inline boxes, the atomic inline
+//!   boxes and the blocks in it.
+//! - An empty inline element and a `<br>`: a place without a width, where it is on its line.
+//! - An element in an inline `<svg>`: the bounding box of its geometry (without strokes, markers
+//!   and clipping), for `<g>`, `<use>` and the like that of what is in it. What a `<use>` takes
+//!   from another file and `transform-box` do not count.
+//! - `display: none`, `display: contents`, an element outside the document or in `<defs>`: all
+//!   zeros.
 //! - Transforms: the rectangle is the bounding box of the transformed border box (the transforms
 //!   of the element and its ancestors, nested ones composed). A transform that is not invertible
 //!   (`scale(0)`) is ignored: the untransformed box is reported.
@@ -93,6 +97,7 @@ pub(crate) const MIN_PARSE_LAYOUT_NODES: usize = 1000;
 pub(crate) struct Snapshot<'a> {
     pub(crate) doc: &'a Document,
     pub(crate) styles: &'a StyledDocument,
+    pub(crate) fonts: &'a FontContext,
     /// The layout as painted: scroll containers scrolled, sticky boxes placed.
     pub(crate) layout: &'a LayoutTree,
     /// Where the boxes of a node are in `layout`.
@@ -104,7 +109,7 @@ pub(crate) struct Snapshot<'a> {
 /// `[x, y, width, height]` of the border box of `node` in viewport px, `None` when it has no
 /// box. `layout` has its containers scrolled, `boxes` is its index.
 pub(crate) fn viewport_box(
-    (doc, styles): (&Document, &StyledDocument),
+    (doc, styles, fonts): (&Document, &StyledDocument, &FontContext),
     (layout, boxes): (&LayoutTree, &Boxes),
     (scroll_x, scroll_y): (f32, f32),
     node: NodeId,
@@ -112,12 +117,13 @@ pub(crate) fn viewport_box(
     let snapshot = Snapshot {
         doc,
         styles,
+        fonts,
         layout,
         boxes,
         scroll_x,
         scroll_y,
     };
-    snapshot.bounds(node, true)
+    snapshot.laid_out(node, true)
 }
 
 /// Where a box is, as the walks below see it.
@@ -312,6 +318,12 @@ impl Snapshot<'_> {
     }
 
     fn bounds(&self, node: NodeId, viewport: bool) -> Option<[f64; 4]> {
+        self.laid_out(node, viewport)
+            .or_else(|| self.empty_place(node, viewport))
+    }
+
+    /// The union of the rectangles that the layout has for `node`.
+    fn laid_out(&self, node: NodeId, viewport: bool) -> Option<[f64; 4]> {
         let mut union: Option<[f64; 4]> = None;
         self.visit_rects(node, viewport, |[x, y, w, h]| {
             union = Some(match union {
@@ -529,12 +541,13 @@ impl Snapshot<'_> {
                 }
                 let edges = crate::selection::boundaries(r.frag);
                 let (x, y) = (*edges.get(a)?, *edges.get(b)?);
+                let (above, below) = self.content_area(r.node);
                 Some(
                     [
                         r.origin_x + x.min(y) - self.scroll_x,
-                        r.line.y - self.scroll_y,
+                        r.baseline - above - self.scroll_y,
                         (y - x).abs(),
-                        r.line.height,
+                        above + below,
                     ]
                     .map(f64::from),
                 )
@@ -550,7 +563,93 @@ impl Snapshot<'_> {
                 rects.push(r)
             }
         });
+        if rects.is_empty() {
+            rects.extend(self.empty_place(node, true));
+        }
         rects
+    }
+
+    /// How far the content area of the text that is in the element around `node` reaches above
+    /// and below its baseline.
+    fn content_area(&self, node: NodeId) -> (f32, f32) {
+        let style = std::iter::successors(self.doc.flat_parent(node), |&n| self.doc.flat_parent(n))
+            .find_map(|n| self.styles.get(n));
+        style.map_or((0.0, 0.0), |s| lode_layout::content_area(self.fonts, s))
+    }
+
+    /// Where the rendered inline element `node` is that the layout has nothing of (a `<br>`, or
+    /// an element on a line that shows nothing): after what is before it in its parent, or at
+    /// the start of the box around it.
+    fn empty_place(&self, node: NodeId, viewport: bool) -> Option<[f64; 4]> {
+        if self.styles.get(node)?.display != Display::Inline
+            || (self.doc.element(node)?).namespace != lode_dom::Namespace::Html
+        {
+            return None;
+        }
+        let parent = self.doc.flat_parent(node)?;
+        if self.doc.is_element(node, "br")
+            && let Some(before) = self.doc.flat_prev_sibling(node)
+            && let Some([x, y, w, h]) = match self.doc.data(before) {
+                lode_dom::NodeData::Text(_) => self.text_end(before, viewport),
+                _ => self.laid_out(before, viewport),
+            }
+        {
+            return Some([x + w, y, 0.0, h]);
+        }
+        let mut around = Some(parent);
+        while let Some(n) = around {
+            if self.styles.get(n)?.display == Display::None {
+                return None;
+            }
+            if let Some(at) = self.boxes.first(self.layout, n) {
+                let p = self.place(at, viewport)?;
+                let own = lode_layout::content_origin(p.b, p.frame);
+                let at = Rect {
+                    x: own.x,
+                    y: own.y,
+                    ..Rect::default()
+                };
+                let r = p.matrix.bounds_rect(at)?;
+                return Some([r.x, r.y, 0.0, 0.0].map(f64::from));
+            }
+            around = self.doc.flat_parent(n);
+        }
+        None
+    }
+
+    /// The rectangle of the last fragment of the text node `node`.
+    fn text_end(&self, node: NodeId, viewport: bool) -> Option<[f64; 4]> {
+        let &Line { holder, line } = self.boxes.lines(self.layout, node).last()?;
+        let p = self.place(holder, viewport)?;
+        let own = lode_layout::content_origin(p.b, p.frame);
+        let line = p.b.lines.get(line as usize)?;
+        let f = line.fragments.iter().rev().find(|f| f.node == node)?;
+        let r = p.matrix.bounds_rect(self.text_rect(line, f, own))?;
+        Some([r.x, r.y, r.width, r.height].map(f64::from))
+    }
+
+    /// The content area of the fragment `f` of `line`, in a box whose content is at `own`.
+    fn text_rect(
+        &self,
+        line: &lode_layout::LineBox,
+        f: &lode_layout::TextFragment,
+        own: Point,
+    ) -> Rect {
+        if line.vertical {
+            return Rect {
+                x: own.x + line.rect.x,
+                y: own.y + f.origin.y,
+                width: line.rect.width,
+                height: f.width,
+            };
+        }
+        let (above, below) = self.content_area(f.node);
+        Rect {
+            x: own.x + f.origin.x,
+            y: own.y + f.origin.y - above,
+            width: f.width,
+            height: above + below,
+        }
     }
 
     fn visit_rects(&self, node: NodeId, viewport: bool, mut visit: impl FnMut([f64; 4])) {
@@ -573,64 +672,190 @@ impl Snapshot<'_> {
             }
             return;
         }
-        // No box of its own: the boxes and the text of what is in it, in the order of the
-        // layout (a box, then its lines).
+        if (self.doc.element(node)).is_some_and(|e| e.namespace == lode_dom::Namespace::Svg) {
+            if let Some((svg, place)) = self.shape(node)
+                && let Some(&at) = self.boxes.outermost(self.layout, svg).first()
+                && let Some(p) = self.place(at, viewport)
+            {
+                let own = lode_layout::content_origin(p.b, p.frame);
+                let [x, y, width, height] = place.bbox;
+                add(p
+                    .matrix
+                    .compose(Matrix::translate(own.x.into(), own.y.into()))
+                    .compose(Matrix::from_f32(place.matrix))
+                    .bounds_rect(Rect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    }));
+            }
+            return;
+        }
+        // No box of its own: its fragments on the lines, or when it has none (nothing makes it
+        // a box) the text and the inline boxes that are in it, and the blocks in it.
         let mut inside: Vec<NodeId> = self.doc.flat_descendants(node).collect();
         inside.sort_unstable();
         let is_inside = |n: &NodeId| inside.binary_search(n).is_ok();
-        let mut parts: Vec<(u32, Option<u32>)> = Vec::new();
+        let mut lines: Vec<Line> = self.boxes.lines(self.layout, node).to_vec();
+        let mut boxes: Vec<u32> = Vec::new();
         for &n in &inside {
-            parts.extend(self.boxes.all(self.layout, n).map(|at| (at, None)));
-            parts.extend(
-                self.boxes
-                    .lines(self.layout, n)
-                    .iter()
-                    .map(|&Line { holder, line }| (holder, Some(line))),
-            );
+            lines.extend(self.boxes.lines(self.layout, n));
+            boxes.extend(self.boxes.all(self.layout, n));
         }
-        parts.sort_unstable();
-        parts.dedup();
-        let mut last: Option<(u32, PlacedBox<'_>)> = None;
-        for (at, line) in parts {
-            if last.as_ref().is_none_or(|(of, _)| *of != at) {
-                last = self.place(at, viewport).map(|p| (at, p));
+        boxes.sort_unstable();
+        // What is in a box that is in the element is part of that box.
+        let mut taken: Vec<(u32, u32)> = Vec::new();
+        let mut blocks: Vec<u32> = Vec::new();
+        for at in boxes {
+            if taken.last().is_some_and(|&(_, past)| at < past) {
+                continue;
             }
-            let Some((_, p)) = &last else { continue };
-            let Some(line) = line else {
+            taken.push((at, self.boxes.end(self.layout, at)));
+            match self.boxes.atomic_line(self.layout, at) {
+                Some(line) => lines.push(line),
+                None => blocks.push(at),
+            }
+        }
+        lines.sort_unstable();
+        lines.dedup();
+        let in_box = |at: u32| {
+            let i = taken.partition_point(|&(from, _)| from <= at);
+            i > 0 && at < taken[i - 1].1
+        };
+        let mut last: Option<(u32, PlacedBox<'_>)> = None;
+        let mut blocks = blocks.into_iter().peekable();
+        let block = |add: &mut dyn FnMut(Option<Rect>), at: u32| {
+            let Some(p) = self.place(at, viewport) else {
+                return;
+            };
+            let flows = p.b.style.float == lode_css::Float::None
+                && !matches!(p.b.style.position, Position::Absolute | Position::Fixed);
+            if flows {
                 let bb = lode_layout::placed(p.b, p.frame).border_box();
                 add(p.matrix.bounds_rect(bb));
+            }
+        };
+        for Line { holder, line } in lines {
+            while let Some(at) = blocks.next_if(|&at| at < holder) {
+                block(&mut add, at);
+            }
+            if in_box(holder) {
                 continue;
-            };
+            }
+            if last.as_ref().is_none_or(|(of, _)| *of != holder) {
+                last = self.place(holder, viewport).map(|p| (holder, p));
+            }
+            let Some((_, p)) = &last else { continue };
             let Some(line) = p.b.lines.get(line as usize) else {
                 continue;
             };
             let own = lode_layout::content_origin(p.b, p.frame);
-            let mut add = |x: f32, r: Rect| {
-                add(p.matrix.bounds_rect(Rect {
-                    x: own.x + x,
-                    y: own.y + r.y,
-                    ..r
-                }));
+            let boxed = |ib: &lode_layout::InlineBoxFragment| Rect {
+                x: own.x + ib.rect.x,
+                y: own.y + ib.rect.y,
+                ..ib.rect
             };
-            // When a decorated inline has its own border fragment, its
-            // text runs must not be reported again as separate boxes.
             if let Some(ib) = line.inline_boxes.iter().find(|ib| ib.node == node) {
-                add(ib.rect.x, ib.rect);
+                add(p.matrix.bounds_rect(boxed(ib)));
                 continue;
             }
+            // From the first to the last thing in it on this line, as tall as its own font. The
+            // baseline is that of the innermost inline box around it.
+            let mut parts: Vec<Rect> = line
+                .inline_boxes
+                .iter()
+                .filter(|ib| is_inside(&ib.node))
+                .map(boxed)
+                .collect();
             for f in line.fragments.iter().filter(|f| is_inside(&f.node)) {
-                add(
-                    f.origin.x,
-                    Rect {
-                        width: f.width,
-                        ..line.rect
-                    },
-                );
+                parts.push(self.text_rect(line, f, own));
             }
-            for ib in line.inline_boxes.iter().filter(|ib| is_inside(&ib.node)) {
-                add(ib.rect.x, ib.rect);
+            for a in &line.atomics {
+                if a.layout.node.is_some_and(|n| is_inside(&n)) {
+                    parts.push(lode_layout::placed(&a.layout, own).margin_box());
+                }
             }
+            let Some(first) = parts.first().copied() else {
+                continue;
+            };
+            let mut all = parts.iter().fold(first, |all, r| {
+                let (x, y) = (all.x.min(r.x), all.y.min(r.y));
+                Rect {
+                    x,
+                    y,
+                    width: (all.x + all.width).max(r.x + r.width) - x,
+                    height: (all.y + all.height).max(r.y + r.height) - y,
+                }
+            });
+            if !line.vertical
+                && let Some(style) = self.styles.get(node)
+            {
+                let around =
+                    std::iter::successors(self.doc.flat_parent(node), |&n| self.doc.flat_parent(n))
+                        .take_while(|&n| Some(n) != p.b.node)
+                        .find_map(|n| {
+                            let ib = line.inline_boxes.iter().find(|ib| ib.node == n)?;
+                            Some(ib.rect.y + ib.above)
+                        });
+                let (above, below) = lode_layout::content_area(self.fonts, style);
+                all.y = own.y + around.unwrap_or(line.baseline) - above;
+                all.height = above + below;
+            }
+            add(p.matrix.bounds_rect(all));
         }
+        for at in blocks {
+            block(&mut add, at);
+        }
+    }
+
+    /// Where the element `node` in an inline `<svg>` is in it, and the outermost `<svg>`, which
+    /// has the box. `None` when it is not rendered itself (in `<defs>`, say).
+    fn shape(&self, node: NodeId) -> Option<(NodeId, lode_svg::bounds::Place)> {
+        let svg = std::iter::successors(Some(node), |&n| self.doc.flat_parent(n))
+            .take_while(|&n| {
+                (self.doc.element(n)).is_some_and(|e| e.namespace == lode_dom::Namespace::Svg)
+            })
+            .last()?;
+        if let Some(shapes) = self.boxes.svgs.borrow().get(&svg) {
+            return Some((svg, *shapes.get(&node)?));
+        }
+        let shapes = std::rc::Rc::new(self.shapes(svg).unwrap_or_default());
+        let place = shapes.get(&node).copied();
+        self.boxes.svgs.borrow_mut().insert(svg, shapes);
+        Some((svg, place?))
+    }
+
+    fn shapes(&self, svg: NodeId) -> Option<crate::boxes::Shapes> {
+        let &at = self.boxes.outermost(self.layout, svg).first()?;
+        let content = self.place(at, false)?.b.dimensions.content;
+        let ids = std::cell::OnceCell::<std::collections::HashMap<&str, NodeId>>::new();
+        let by_id = |id: &str| {
+            let ids = ids.get_or_init(|| {
+                let mut ids = std::collections::HashMap::new();
+                for n in self.doc.descendants(self.doc.root()) {
+                    if let Some(id) = self.doc.element(n).and_then(|e| e.attr("id")) {
+                        ids.entry(id).or_insert(n);
+                    }
+                }
+                ids
+            });
+            ids.get(id).copied()
+        };
+        let (source, nodes) =
+            lode_svg::inline::marked_source(self.doc, self.styles, svg, "", by_id, &|_| None)?;
+        let places = lode_svg::bounds::places(&source, (content.width, content.height))?;
+        Some(
+            places
+                .into_iter()
+                .filter_map(|(mark, place)| Some((*nodes.get(mark)?, place)))
+                .collect(),
+        )
+    }
+
+    /// The bounding box of the element `node` in an inline `<svg>` in its own coordinates.
+    pub(crate) fn shape_box(&self, node: NodeId) -> Option<[f32; 4]> {
+        Some(self.shape(node)?.1.bbox)
     }
 
     /// Box `at` of the index, where it is and how it is transformed (as in the viewport, or as
@@ -714,12 +939,22 @@ impl Snapshot<'_> {
         }
         let Some(id) = node else { return g };
         let Some(f) = self.find_box(id) else {
+            // A line break has a rectangle but, as in browsers, no offsets.
             if let Some(style) = self.styles.get(id)
+                && !self.doc.is_element(id, "br")
                 && let Some(bounds) = self.bounds(id, false)
             {
                 let z = zoom_factor(style.effective_zoom);
                 g.zoom = z;
                 let mut off = bounds.map(|v| v as f32);
+                // As in browsers it starts where its first fragment does.
+                let mut first = None;
+                self.visit_rects(id, false, |r| {
+                    first.get_or_insert(r);
+                });
+                if let Some([x, y, ..]) = first {
+                    (off[0], off[1]) = (x as f32, y as f32);
+                }
                 self.offset_parent(id, style.position, z, &mut off, &mut g);
                 g.offset = off.map(|v| v / z);
             }
@@ -958,6 +1193,7 @@ impl PageHost {
         Snapshot {
             doc: &self.page.document,
             styles: &self.page.styles,
+            fonts: &self.page.fonts.ctx,
             layout: self.tree.as_ref().map_or(&self.page.layout, |(_, t)| t),
             boxes: &self.page.boxes,
             scroll_x: self.page.scroll_x,
@@ -1126,6 +1362,17 @@ impl LayoutHost for PageLease {
             .as_mut()
             .ok_or_else(gone)?
             .with_fresh_page(doc, |h| h.snapshot().client_rects(node)))
+    }
+    fn shape_box(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+    ) -> Result<Option<[f32; 4]>, LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        Ok(slot
+            .as_mut()
+            .ok_or_else(gone)?
+            .with_fresh_page(doc, |h| h.snapshot().shape_box(node)))
     }
     fn geometry(
         &mut self,
@@ -1599,6 +1846,7 @@ impl ParseHost {
         let snap = Snapshot {
             doc,
             styles,
+            fonts: &self.fonts,
             layout: tree.as_ref().unwrap_or(layout),
             boxes,
             scroll_x: scroll.x,
@@ -1732,6 +1980,13 @@ impl LayoutHost for ParseHost {
     ) -> Result<Vec<[f64; 4]>, LayoutError> {
         self.with_snapshot(doc, |s| s.client_rects(node))
     }
+    fn shape_box(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+    ) -> Result<Option<[f32; 4]>, LayoutError> {
+        self.with_snapshot(doc, |s| s.shape_box(node))
+    }
     fn geometry(
         &mut self,
         doc: &mut Document,
@@ -1744,6 +1999,7 @@ impl LayoutHost for ParseHost {
         let snap = Snapshot {
             doc,
             styles,
+            fonts: &self.fonts,
             layout,
             boxes,
             scroll_x: scroll.x,

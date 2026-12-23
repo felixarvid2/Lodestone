@@ -358,3 +358,45 @@ mod snapshot {
         );
     }
 }
+
+/// The columns with ink in the rows `y`, from the first to the last one.
+fn ink(i: &DecodedImage, y: std::ops::Range<u32>) -> Option<(u32, u32)> {
+    let mut xs = (0..i.width()).filter(|&x| y.clone().any(|y| px(i, x, y)[3] > 64));
+    let first = xs.next()?;
+    Some((first, xs.last().unwrap_or(first)))
+}
+#[test]
+fn an_anchor_moves_a_whole_chunk_and_white_space_collapses() {
+    let draw = |text: &str| {
+        image(&format!(
+            r#"<svg width="200" height="60" font-size="20">{text}</svg>"#
+        ))
+    };
+    let one = draw(r#"<text x="100" y="20" text-anchor="middle">abc def</text>"#);
+    let spans = draw(
+        "<text x=\"100\" y=\"20\" text-anchor=\"middle\">\n  ab<tspan>c </tspan>\n  <tspan>d</tspan>ef  </text>",
+    );
+    assert_eq!(ink(&one, 0..30), ink(&spans, 0..30));
+    // A new position starts a new chunk.
+    let two = draw(
+        r#"<text x="100" y="20" text-anchor="end">ab<tspan x="100" dy="30">ab</tspan></text>"#,
+    );
+    assert!(ink(&two, 0..30).is_some());
+    assert_eq!(ink(&two, 0..30), ink(&two, 30..60));
+    // Every character can have its own.
+    let each = draw(r#"<text x="10 60 110" y="20">lll</text>"#);
+    let at: Vec<u32> = (0..200).filter(|&x| px(&each, x, 10)[3] > 128).collect();
+    assert!(at.iter().any(|x| (60..66).contains(x)) && at.iter().any(|x| (110..116).contains(x)));
+}
+#[test]
+fn a_dominant_baseline_moves_the_text() {
+    let top = |attr: &str| {
+        let i = image(&format!(
+            r#"<svg width="60" height="80"><text y="40" font-size="40" {attr}>H</text></svg>"#
+        ));
+        (0..80).find(|&y| ink(&i, y..y + 1).is_some())
+    };
+    assert_eq!(top(""), Some(12));
+    assert_eq!(top(r#"dominant-baseline="central""#), Some(26));
+    assert_eq!(top(r#"dominant-baseline="hanging""#), Some(41));
+}
