@@ -29,7 +29,7 @@ use url::{Position, Url};
 
 use super::{
     Builder, Shared, events, getter,
-    navigation::{MAX_STATE_BYTES, state::HistoryState},
+    navigation::state::{HistoryState, MAX_DATA_BYTES},
 };
 
 /// The host's name for a window: the same for all documents a frame shows.
@@ -115,10 +115,6 @@ pub trait WindowsHost {
     }
     fn start_port(&self, _id: u64) {}
     fn close_port(&self, _id: u64) {}
-    /// The other end of a port. `None`: it is not in this thread, or a broadcast has none.
-    fn peer(&self, id: u64) -> Option<u64> {
-        Some(id)
-    }
     fn send_port(&self, _id: u64, _message: Message) {}
     fn receive_ports(&self, _ports: &[u64]) -> bool {
         false
@@ -403,7 +399,7 @@ fn post_message(target: WindowId, args: &[JsValue], ctx: &mut Context) -> JsResu
     } else {
         args.get(2).cloned().unwrap_or_default()
     };
-    let data = super::channels::copy(&s, &message, &list, None, MAX_STATE_BYTES, ctx)?;
+    let data = super::channels::copy(&s, &message, &list, None, MAX_DATA_BYTES, ctx)?;
     if let Some(host) = host_of(&s) {
         host.post(target, target_origin, data);
     }

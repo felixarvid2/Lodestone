@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use lode_net::MockFetcher;
 use lodestone::{
-    CancelToken, FetchError, FetchRequest, FetchResponse, Fetcher, LoadMode, ViewEvent,
+    CancelToken, FetchError, FetchRequest, FetchResponse, Fetcher, LoadMode, ScriptLimits,
+    ViewEvent,
 };
 
 use crate::script_modules::{big_stack, console, page, start_in};
@@ -71,7 +72,7 @@ fn corner(v: &mut lodestone::View) -> [u8; 4] {
 }
 
 fn settled(fetcher: Arc<FirstLast>) -> (lodestone::View, Vec<ViewEvent>) {
-    let mut v = start_in(LoadMode::Deferred, fetcher);
+    let mut v = start_in(LoadMode::Deferred, fetcher, ScriptLimits::default());
     let begin = std::time::Instant::now();
     let mut events = Vec::new();
     while !(events.iter()).any(|e| matches!(e, ViewEvent::LoadFinished { .. })) {

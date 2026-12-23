@@ -1548,7 +1548,7 @@ prototype, made in the caller's own realm, that holds only the host's window id 
 `postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length`, `closed` and `location`; anything else
 reads as `undefined`, for a same-origin window too (`contentDocument` does not exist).
 `postMessage` copies the message as plain data (no functions, DOM nodes or accessors;
-64 KiB and 2048 properties, else `DataCloneError` or `QuotaExceededError`), and the host
+16 MiB and 262,144 properties, else `DataCloneError` or `QuotaExceededError`), and the host
 (`lodestone::windows`) queues it; `View::pump` delivers it as a `message` event, never inside
 another script. The `targetOrigin` is checked at delivery against the target document's origin
 value as the host computed it (a URL's origin, `/` for the sender's own, `*` for any; an opaque
@@ -2323,8 +2323,9 @@ A detached ARIA lookup examines at most 8192 descendant elements for each of 256
 
 ### File data, idle callbacks and custom elements
 
-Immutable blob data is limited to 4096 parts and 1 MiB per object with a
-16 MiB per-context total. Failed part conversion releases the partial allocation.
+Immutable blob data is limited to 4096 parts and 16 MiB per object with a
+64 MiB per-context total: a page can hold as much in its own arrays, and the renderer's
+address space bounds both. Failed part conversion releases the partial allocation.
 Blob data stays in memory. There is no filesystem access or binary request
 upload path. The idle queue has 128 slots. Remaining frame
 time is rounded down to whole milliseconds.
@@ -2343,7 +2344,7 @@ document. Rules:
   frame, a frame's URLs fail in the page and in other frames, and a frame without a script
   context (or a sandbox without `allow-same-origin`, which cannot create URLs) has none that
   resolve.
-- Caps: 256 live URLs and 16 MiB of bytes per document (`MAX_BLOB_URLS`,
+- Caps: 256 live URLs and 64 MiB of bytes per document (`MAX_BLOB_URLS`,
   `MAX_BLOB_URL_BYTES`; a blob registered twice counts twice), a type of at most 256
   printable ASCII bytes (otherwise empty). Over a cap, creation fails with
   `QuotaExceededError`. Revocation frees the bytes.
@@ -2358,7 +2359,7 @@ document. Rules:
 - Fetch and XHR: GET without a body only; the script Fetch host checks the request caps,
   the document's own non-opaque origin, CSP `connect-src` and the embedder's
   `ResourcePolicy` (`Destination::Connect`) before accepting it. The response is `basic`,
-  status 200, with `Content-Type` and `Content-Length`, at most the 2 MiB response cap. A
+  status 200, with `Content-Type` and `Content-Length`, at most the 16 MiB response cap. A
   redirect can never lead to a `blob:` URL (the redirect driver allows only `http(s)`).
 - `<img>` and CSS images: the image loader resolves `blob:` URLs in the document's store
   after the page's CSP (`img-src`) and the embedder's policy allow them; the URL policy
@@ -2476,9 +2477,9 @@ document. Rules:
   script load, whose bytes skip the CORS check, through `fetch()`. The bytes of a script load go
   to the worker's parser, never to script; errors of another origin's script are generic. The
   policy in a worker script's own response is not applied (the creator's is).
-  Four workers per view share 64 queued messages and 8 MiB across both
-  directions. Each has a 64 MiB thread stack, a 2 MiB source cap, the page's deadline
-  per turn. A message to or from a worker copies at most 1 MiB (`MAX_DATA_BYTES`).
+  Four workers per view share 64 queued messages and 64 MiB across both
+  directions. Each has a 64 MiB thread stack, a 16 MiB source cap, the page's deadline
+  per turn. A message copies at most 16 MiB (`MAX_DATA_BYTES`).
   See [Dedicated workers](design/DEDICATED_WORKERS.md).
 - A view without a transport has no `blob:` URLs: no document there has a tuple origin
   (`load_html` commits an opaque origin, `file:` origins are opaque, `http(s)` needs the
@@ -2652,8 +2653,8 @@ frame without `allow-same-origin`), so the TAO check would see it.
 
 A view has 128 channel endpoints, up to 16 objects in a transfer (ports and `ArrayBuffer`s; the
 buffers are detached only once the whole message is copied) and 1024 bytes per broadcast name.
-`structuredClone` takes buffers only. The 256-message queue includes paused ports. Each graph retains the 64 KiB structured
-clone budget, or 1 MiB on a port to a worker, and the queue holds at most 16 MiB of charged payload. A pump delivers up to 64
+`structuredClone` takes buffers only. The 256-message queue includes paused ports. Each message has the budget of
+`structuredClone`, and the queue holds at most 64 MiB of charged payload. A pump delivers up to 64
 messages. The window tree checks owner identity and target origins. A closed or replaced window
 cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers.
 
@@ -2731,7 +2732,7 @@ cache and rollback information stay in the realm and never enter the stored sche
 Path2D uses the SVG parser with a 65,536-byte path source and 8,192 segments,
 also enforced for composition. Bitmap crops and resizes have a 16,384 px side,
 4,194,304 pixels each and 16,777,216 live pixels per realm including pattern
-snapshots. Blob input and PNG export are bounded by 1 MiB, raster decoding
+snapshots. Blob input and PNG export are bounded by 16 MiB, raster decoding
 by 64 MiB of allocation. Native handles carry origin cleanliness through
 cropping, resizing, pattern creation and drawing. Closing a bitmap releases
 its charge. No JS property can mark a snapshot clean.
@@ -2930,7 +2931,8 @@ and pending reads. Both queues are limited to 1,024 entries. A subview
 charges the full backing buffer. This includes caller-supplied buffers
 and automatic allocation. Transferring a buffer detaches the old view.
 Each tee branch has its own queue limits. Overflow errors the branches
-and cancels the source. Text decoding accepts at most 1 MiB per input.
+and cancels the source. Text decoding accepts at most 16 MiB per input.
+A body and a `Blob` are read as streams in parts of 1 MiB.
 The decoder retains the encoding's incremental state across chunks.
 The encoding stream holds at most one trailing high surrogate.
 
@@ -3286,7 +3288,7 @@ these facts:
   responses accept up to 1 MiB of binary or UTF-8 data, including multipart overhead.
   `FormData` stores at most 1024 fields with a combined budget of 1,048,576 units.
   Text, names and media types count UTF-16 units and file contents count bytes.
-  FileReader uses the same 1 MiB Blob limit for binary strings. It ignores charset
+  FileReader uses the same 16 MiB Blob limit for binary strings. It ignores charset
   hints in Blob types above 64 KiB and never follows metadata to another resource.
   `Request.formData()` and `Response.formData()` read at most 1 MiB of encoded bytes
   and use the same field and Blob limits. Multipart decoding accepts a 1–70 byte
@@ -3314,23 +3316,24 @@ these facts:
   one per 50 ms and 64 per request, never the final count. They travel in the completion
   channel, so none follows a completion, an abort or `View::stop`. A request that fails
   before its final response is accepted (preflight, CORS, redirect, credentials or a
-  declared length over the 2 MiB cap) gets no head, no byte count and no upload
+  declared length over the 16 MiB cap) gets no head, no byte count and no upload
   completion: script sees `error`/`loadend` with 0 and 0, also on `xhr.upload`. An accepted
   response whose body later overruns the cap or the deadline may have shown its head and
   partial counts first, as in browsers; its bytes are never exposed. Upload
   completion is reported once the response is accepted, not when the last byte leaves, so
   its timing reveals nothing about a response script may not read.
-  It cannot make synchronous requests. Responses are capped at 2 MiB after decompression. Script header
+  It cannot make synchronous requests. Responses are capped at 16 MiB after decompression, and
+  a document makes at most 65,536 requests in its life. Script header
   processing is limited to 128 pairs and 64 KiB. Workers return owned data to the realm.
   `AbortController` cancels by request, `View::stop` cancels outstanding requests, and
   replacing the page cancels its workers without resolving into the new realm. Network
   errors reject with a generic TypeError. Script deadlines and job caps apply on delivery.
 - **EventSource.** Each document may keep two HTTP(S) sources, including sources
   waiting to reconnect. Each occupies one of the eight script Fetch slots. Each GET,
-  including a retry, spends one of the 256 attempts. The worker uses the same URL
+  including a retry, spends one of the document's requests. The worker uses the same URL
   policy, embedder hook, CSP, mixed content, CORS, credentials and redirect checks
   as Fetch. The HTTP cache neither supplies nor buffers these responses. Only a
-  successful 200 `text/event-stream` can open. The 2 MiB decoded body cap and
+  successful 200 `text/event-stream` can open. The 16 MiB decoded body cap and
   normal read and total deadlines apply to each response. A 16 KiB read buffer
   feeds a UTF-8 parser with a 16 KiB raw line limit, a 256 byte event name, a
   4 KiB id, 64 KiB of joined data per message and at most 4096 messages per
@@ -3403,7 +3406,7 @@ these facts:
     can reach the renderer's 2 GiB of address space: that ends the renderer, not the browser.
     The renderer's C library keeps at most four memory arenas (`MALLOC_ARENA_MAX`), as each
     reserves 64 MiB of that space.
-    Worker sources have the 2 MiB cap of scripted responses in both.
+    Worker sources have the 16 MiB cap of scripted responses in both.
   - Per script: the `lode-js` limits (1 MiB source unless `ScriptLimits::source_bytes` says
     otherwise, nesting 128, 1 000 000 loop iterations, recursion
     256, 1 s deadline). A script that reaches the loop limit, the deadline or a microtask cap
@@ -3415,12 +3418,12 @@ these facts:
     not copied whole. Console previews show up to 16 own data properties and do not call
     getters. Indentation stops at 32 levels. Counters and timers each hold up to 128 labels
     of at most 4096 bytes per realm. Formatting runs under the current script limits.
-  - Base64 and text encoding accept at most 1,048,576 UTF-16 code units per input string.
-    TextDecoder takes at most 1 MiB per call and retains only decoder state across chunks.
+  - Base64 and text encoding accept at most 16,777,216 UTF-16 code units per input string.
+    TextDecoder takes at most 16 MiB per call and retains only decoder state across chunks.
     Buffer views use the internal byte offset and length. URL input and serialized URLs or
     parameters are capped at 16 KiB, with up to 2048 pairs. Constructing a URL performs
-    no navigation or fetch. `structuredClone` uses the 64 KiB, 2048-field, 64-level graph
-    limits of history and does not transfer resources.
+    no navigation or fetch. `structuredClone` copies at most 16 MiB, 262,144 fields and
+    64 levels, and transfers buffers only.
   - Multi-node edits validate hierarchy, node count and tree depth before moving nodes.
     String arguments together are capped at 16 MiB per edit. A clone is limited to 16 MiB
     of names, attributes and text, the document node budget and 512 levels. Document

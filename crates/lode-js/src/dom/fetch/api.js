@@ -376,7 +376,7 @@
         return byteCount(chunk);
     }
     function cloneChunk(chunk){
-        if(chunkSize(chunk)>1048576)throw new Type("Body stream limit");
+        if(chunkSize(chunk)>16777216)throw new Type("Body stream limit");
         return new Bytes(chunk);
     }
     function bodyUsed(s){
@@ -400,7 +400,7 @@
                 const part=await owned(api.read(reader));if(signal!==undefined)checkAbort(signal);
                 if(part.done)break;
                 const length=chunkSize(part.value);
-                if(pieces.length>=4096||length>1048576-total)throw new Type("Body stream limit");
+                if(pieces.length>=4096||length>16777216-total)throw new Type("Body stream limit");
                 add(pieces,new Bytes(part.value));total+=length;
             }
             const out=new Bytes(total);let index=0;
@@ -575,15 +575,24 @@
         if(s.stream)return s.stream;
         if(s.body===null&&!s.used)return null;
         const api=streamApi();
+        let rest=null,at=0;
         // Only already filtered, complete responses reach this point.
         s.stream=new api.ReadableStream({__proto__:null,type:"bytes",
             start(c){s.controller=c},
             pull(c){
-                const bytes=new Bytes(snapshot(consume(s,true)));
-                if(byteCount(bytes))api.enqueueByte(c,bytes);
-                api.finishByte(c);
+                // In parts, as a stream's queue is bounded. None holds the body's own buffer.
+                if(rest===null){
+                    const data=consume(s,true);
+                    rest=blobBytes(data,"isBlob")?blobBytes(data,true)[1]:data;
+                }
+                const left=bufferLength(rest)-at,size=left<1048576?left:1048576;
+                if(size){
+                    api.enqueueByte(c,new Bytes(new Bytes(rest,at,size)));
+                    at+=size;
+                }
+                if(at===bufferLength(rest)){rest=null;api.finishByte(c)}
             },
-            cancel(){s.used=true;s.body=null}
+            cancel(){s.used=true;s.body=rest=null}
         },{__proto__:null,highWaterMark:0});
         // A consumed body still has a stream even if this is its first
         // access. Only a null body should return null.

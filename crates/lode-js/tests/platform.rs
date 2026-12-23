@@ -162,12 +162,38 @@ fn blob_file_and_reader() {
 }
 
 #[test]
+fn data_of_several_megabytes_is_read_streamed_and_cloned() {
+    check(
+        r###"globalThis.asyncResult=false;(async()=>{
+        const text="0123456789abcdef".repeat(200000), blob=new Blob([text]);
+        const n=text.length;
+        ok(blob.size===n&&(await blob.text())===text,"blob");
+        ok(atob(btoa(text))===text,"base64");
+        ok(new TextDecoder().decode(new TextEncoder().encode(text))===text,"encoding");
+        const read=async stream=>{
+            const reader=stream.getReader();let size=0,parts=0;
+            for(;;){const p=await reader.read();if(p.done)break;size+=p.value.length;++parts;
+                ok(p.value[0]===48,"starts at a multiple of 16")}
+            ok(parts>1,"in parts");return size;
+        };
+        ok(await read(blob.stream())===n,"blob stream");
+        ok(structuredClone(text)===text,"cloned text");
+        const rows=Array.from({length:20000},(_,i)=>({id:i,name:"row "+i})), same=structuredClone({rows,blob});
+        ok(same.rows.length===20000&&same.rows[19999].name==="row 19999","cloned rows");
+        ok(same.blob.size===n,"cloned blob");
+        ok(structuredClone(new Map(rows.map(r=>[r.id,r]))).get(7).name==="row 7","cloned map");
+        globalThis.asyncResult=true;
+    })().catch(e=>globalThis.asyncResult=e.message);"###,
+    );
+}
+
+#[test]
 fn blob_budget_limits() {
     check(
         r###"
-    const block=new ArrayBuffer(1048576);
+    const block=new ArrayBuffer(16777216);
     throws("QuotaExceededError",()=>new Blob([block,"a"]));
-    const hold=[];for(let i=0;i<16;i++)hold.push(new Blob([block]));
+    const hold=[];for(let i=0;i<4;i++)hold.push(new Blob([block]));
     throws("QuotaExceededError",()=>new Blob(["a"]));"###,
     );
 }

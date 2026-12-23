@@ -1,8 +1,10 @@
 //! Worker admission and delivery through the page, with the same mock
 //! transport and event loop as the module tests.
-use super::script_modules::{big_stack, console, errors, page, run, start};
+use super::script_modules::{big_stack, console, errors, page, run, settle, start, start_in};
 use lode_net::MockFetcher;
-use lodestone::{CancelToken, FetchError, FetchRequest, FetchResponse, Fetcher};
+use lodestone::{
+    CancelToken, FetchError, FetchRequest, FetchResponse, Fetcher, LoadMode, ScriptLimits,
+};
 use std::{
     sync::{
         Arc,
@@ -131,9 +133,9 @@ fn reservations_overflow_and_termination_before_startup() {
         all[1].postMessage(1);
         for(const x of all)x.terminate();
         const w=watch(new Worker(url("postMessage('recovered')")));
-        attempt(()=>w.postMessage(new ArrayBuffer(1<<20)));
-        const b=new ArrayBuffer((1<<20)-8);
-        for(let i=0;i<8;i++)w.postMessage(b);
+        attempt(()=>w.postMessage(new ArrayBuffer(1<<24)));
+        const b=new ArrayBuffer((1<<24)-8);
+        for(let i=0;i<4;i++)w.postMessage(b);
         attempt(()=>w.postMessage(1));
         w.terminate();
         watch(new Worker(url("postMessage('done');close()")));
@@ -678,6 +680,21 @@ fn timers_run_in_a_worker_and_an_error_does_not_end_it() {
 }
 
 #[test]
+fn a_worker_starts_from_a_large_blob() {
+    big_stack(|| {
+        let html = r#"<!doctype html><script>
+            const code = "/*" + "x".repeat(3 << 20) + "*/postMessage(self.constructor.name)";
+            const w = new Worker(URL.createObjectURL(new Blob([code], {type: "text/javascript"})));
+            w.onmessage = e => console.log(e.data);
+            w.onerror = e => console.log(e.message);
+        </script>"#;
+        let limits = ScriptLimits::renderer();
+        let mut v = start_in(LoadMode::Immediate, page(html, ""), limits);
+        assert_eq!(console(&settle(&mut v)), ["DedicatedWorkerGlobalScope"]);
+    });
+}
+
+#[test]
 fn a_large_message_reaches_a_worker_and_comes_back() {
     big_stack(|| {
         let shown = served(
@@ -693,8 +710,8 @@ fn a_large_message_reaches_a_worker_and_comes_back() {
             };
             c.port1.onmessage = e => {
                 console.log(e.data.length + e.data.slice(-1));
-                // Between two ports of windows the old limit holds.
-                try { d.port1.postMessage(text) } catch (e) { console.log(e.name) }
+                d.port2.onmessage = e => console.log(e.data.length);
+                d.port1.postMessage(text);
             };
             w.postMessage(0, [c.port2]);
             w.postMessage(text);"#,
@@ -702,7 +719,7 @@ fn a_large_message_reaches_a_worker_and_comes_back() {
             &[],
             3,
         );
-        assert_eq!(shown, ["400001", "400001?", "QuotaExceededError"]);
+        assert_eq!(shown, ["400001", "400001?", "400000"]);
     });
 }
 

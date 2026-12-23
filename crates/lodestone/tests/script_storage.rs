@@ -688,17 +688,15 @@ q.onsuccess=()=>{
   const t=q.result.transaction("s","readwrite"),s=t.objectStore("s");
   s.put(new ArrayBuffer((1<<20)-1024),"k");
   try{s.put("a".repeat(1<<19),"long")}catch(e){console.log(e.name)}
-  try{structuredClone("a".repeat(40000))}catch(e){console.log(e.name)}
+  // A copy that is not stored may be larger.
+  console.log(structuredClone("a".repeat(1<<19)).length);
   t.oncomplete=()=>q.result.transaction("s").objectStore("s").getAll().onsuccess=
     e=>console.log(e.target.result.map(b=>b.byteLength).join());
 };
 q.onerror=()=>console.log(q.error.name);
  "#,
         );
-        assert_eq!(
-            lines,
-            ["QuotaExceededError", "QuotaExceededError", "1047552"]
-        );
+        assert_eq!(lines, ["QuotaExceededError", "524288", "1047552"]);
     });
 }
 

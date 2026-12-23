@@ -138,7 +138,7 @@ fn caps_do_not_commit_partial_changes() {
         r#"
         const u=new URL('https://a.test/?x=ok'), p=u.searchParams;
         const out=[];
-        for (const f of [()=>p.append('b','%'.repeat(8000)),()=>u.search='x'.repeat(20000),()=>new TextEncoder().encode('x'.repeat(524289)+'x'.repeat(524289)),()=>structuredClone('x'.repeat(65536))]){
+        for (const f of [()=>p.append('b','%'.repeat(8000)),()=>u.search='x'.repeat(20000),()=>new TextEncoder().encode('x'.repeat(16777217)),()=>structuredClone('x'.repeat(8388608))]){
             try{f()}catch(e){out.push(e.name)}
         }
         out.push(u.href,String(p));out.join('|')
@@ -188,7 +188,7 @@ fn clone_limits_are_shared_by_containers() {
         r#"
     let n={},out=[];
     for(let i=0;i<65;i++)n=new Set([n]);
-    for(const v of [n,new Uint8Array(66000),new Map([[1,()=>1]])]){
+    for(const v of [n,new Uint8Array(16777217),new Map([[1,()=>1]])]){
         try{structuredClone(v)}catch(e){out.push(e.name)}
     }
     out.join()

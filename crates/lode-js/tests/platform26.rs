@@ -322,7 +322,7 @@ fn encoding_streams_keep_boundary_state_and_reject_bad_bytes() {
  for(const [label,name] of byLabel)ok(new TextDecoder(label).encoding===name,label);
  const out=Uint8Array.of(42,42,42);let status=new TextEncoder().encodeInto("😀",out);
  ok(!status.read&&!status.written&&out[0]===42,"partial scalar");
- throws("RangeError",()=>new TextDecoder().decode(new Uint8Array(1048577)));
+ throws("RangeError",()=>new TextDecoder().decode(new Uint8Array(16777217)));
 "###,
     );
 }

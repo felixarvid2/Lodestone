@@ -210,11 +210,6 @@ fn terminate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     Ok(JsValue::undefined())
 }
 
-/// Whether a worker of this window holds `port`.
-pub(super) fn holds(ctx: &Context, port: u64) -> bool {
-    owner(ctx).is_ok_and(|o| o.ports.borrow().contains_key(&port))
-}
-
 /// A message for a port of this window that a worker holds.
 pub(super) fn forward(s: &Shared, ctx: &Context, port: u64, message: &Message) {
     let Ok(owner) = owner(ctx) else { return };

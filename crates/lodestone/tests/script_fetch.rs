@@ -463,14 +463,38 @@ fn oversized_responses_reject_without_leaking_bytes_and_empty_statuses_have_no_b
         mock.respond(
             "https://a.test/large",
             200,
-            &[("Content-Length", "2097153")],
+            &[("Content-Length", "16777217")],
             b"",
         );
         assert_eq!(run(&mut v, script), ["TypeError"]);
-        mock.respond("https://a.test/large", 200, &[], &vec![42; 2097153]);
+        mock.respond("https://a.test/large", 200, &[], &vec![42; 16777217]);
         assert_eq!(run(&mut v, script), ["TypeError"]);
         mock.respond("https://a.test/large", 204, &[], b"no response body");
         assert_eq!(run(&mut v, script), ["0"]);
+    });
+}
+
+#[test]
+fn a_response_of_several_megabytes_is_read_whole_and_in_parts() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond("https://a.test/data", 200, &[], &vec![b'7'; 5 << 20]);
+        let out = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const r=await fetch("/data"), copy=r.clone(), reader=r.body.getReader();
+                let size=0,parts=0;
+                for(;;){
+                    const part=await reader.read();
+                    if(part.done)break;
+                    size+=part.value.length;++parts;
+                }
+                console.log(size,parts>1,(await copy.text())==="7".repeat(5<<20));
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(out, ["5242880 true true"]);
     });
 }
 
@@ -1901,8 +1925,10 @@ fn blob_bodies_keep_the_size_type_default_and_preflight_rules_for_fetch_and_xhr(
               try{x.send(body)}catch(e){res(e.name)}
             });
             const out=[];
-            // A blob itself holds at most 1 MiB: no blob body can pass the request body cap.
-            try{new Blob([new Uint8Array(1048576),"x"]);out.push("made")}catch(e){out.push(e.name)}
+            // A blob can hold more than a request may carry.
+            const big=new Blob([new Uint8Array(1048576),"x"]);
+            await fetch("/bin",{method:"POST",body:big}).catch(e=>out.push(e.name));
+            out.push(await xhr("/bin",big));
             const untyped=new Blob(["u"]);
             await fetch("/bin",{method:"POST",body:untyped});
             out.push(await xhr("/bin",untyped));
@@ -1913,7 +1939,7 @@ fn blob_bodies_keep_the_size_type_default_and_preflight_rules_for_fetch_and_xhr(
         "#,
         );
         // The JSON blob forces a preflight the server does not answer: the request fails.
-        assert_eq!(result, ["QuotaExceededError load error load"]);
+        assert_eq!(result, ["TypeError error load error load"]);
         let calls = mock.calls();
         let bin: Vec<_> = calls.iter().filter(|c| c.url.path() == "/bin").collect();
         assert_eq!(
@@ -3070,7 +3096,7 @@ fn local_response_stream_rejects_locked_used_and_invalid_chunks() {
                 await reader.read();reader.releaseLock();
                 attempt(()=>new Response(source));attempt(()=>r.clone());
                 const cancelled=[];
-                for(const value of ["not bytes",new Uint16Array([1]),new Uint8Array(1048577)]){
+                for(const value of ["not bytes",new Uint16Array([1])]){
                     const body=new ReadableStream({start(c){c.enqueue(value)},cancel(e){cancelled.push(e.name)}});
                     const res=new Response(body);
                     try{await res.bytes()}catch(e){errors.push(e.name)}
@@ -3081,7 +3107,7 @@ fn local_response_stream_rejects_locked_used_and_invalid_chunks() {
             })().catch(e=>console.log(e.name,e.message));
         "#,
         );
-        assert_eq!(out, ["false true 8 true TypeError,TypeError,TypeError"]);
+        assert_eq!(out, ["false true 7 true TypeError,TypeError"]);
         assert_eq!(mock.calls().len(), 1);
     });
 }
@@ -3150,13 +3176,13 @@ fn local_response_stream_respects_the_combined_byte_limit_and_null_body_statuses
             &mut v,
             r#"
             (async()=>{
-                const body=n=>new ReadableStream({start(c){
-                    c.enqueue(new Uint8Array(524288));
+                const body=(n,parts=15)=>new ReadableStream({pull(c){
+                    if(parts--)return c.enqueue(new Uint8Array(1048576));
                     c.enqueue(new Uint8Array(n));
                     c.close();
                 }});
-                const good=await new Response(body(524288)).bytes();
-                const tooBig=new Response(body(524289));
+                const good=await new Response(body(1048576)).bytes();
+                const tooBig=new Response(body(1048577));
                 let error;
                 try{await tooBig.blob()}catch(e){error=e.name}
                 const unused=body(1),errors=[];
@@ -3169,7 +3195,7 @@ fn local_response_stream_respects_the_combined_byte_limit_and_null_body_statuses
         );
         assert_eq!(
             out,
-            ["1048576 TypeError true TypeError,TypeError,TypeError false"]
+            ["16777216 TypeError true TypeError,TypeError,TypeError false"]
         );
     });
 }

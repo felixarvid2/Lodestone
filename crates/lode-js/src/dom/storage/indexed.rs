@@ -2,10 +2,7 @@
 //! origin. Only owned clone graphs survive a document, never JS objects.
 //! An optimistic revision check prevents stale snapshots overwriting data.
 use super::{access, error, events, illegal};
-use crate::dom::{
-    lazy,
-    navigation::{HistoryState, state::MAX_DATA_BYTES},
-};
+use crate::dom::{lazy, navigation::HistoryState};
 use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArray};
 use std::{
     cell::{Cell, RefCell},
@@ -39,9 +36,12 @@ impl DatabaseArea {
         }
     }
 }
+/// The most that one record may charge.
+const MAX_RECORD_BYTES: usize = 1 << 20;
+
 /// A copy of one record.
 fn record(value: &JsValue, s: &crate::dom::Shared, ctx: &mut Context) -> JsResult<HistoryState> {
-    HistoryState::bounded_copy(value, &s.protos.dom_exception, ctx, &[], MAX_DATA_BYTES)
+    HistoryState::bounded_copy(value, &s.protos.dom_exception, ctx, &[], MAX_RECORD_BYTES)
 }
 fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let s = events::shared_of(ctx)?;

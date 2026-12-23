@@ -33,9 +33,10 @@ fn codec(ctx: &mut Context, args: &[JsValue]) -> JsResult<JsValue> {
 }
 
 pub const MAX_STATE_BYTES: usize = 64 * 1024;
-/// The most a copy may charge that a worker or an IndexedDB record gets.
-pub(in crate::dom) const MAX_DATA_BYTES: usize = 1 << 20;
-const MAX_ITEMS: usize = 2048;
+/// The most a copy may charge that script gets back or sends: `structuredClone` and messages.
+pub(in crate::dom) const MAX_DATA_BYTES: usize = 16 << 20;
+/// The most properties and entries in one copy.
+const MAX_ITEMS: usize = 1 << 18;
 
 #[derive(Clone, Debug)]
 pub struct HistoryState(Arc<Graph>);
@@ -255,16 +256,7 @@ impl HistoryState {
         proto: &JsObject,
         ctx: &mut Context,
     ) -> JsResult<Self> {
-        Self::copy_with_ports(value, proto, ctx, &[])
-    }
-
-    pub(in crate::dom) fn copy_with_ports(
-        value: &JsValue,
-        proto: &JsObject,
-        ctx: &mut Context,
-        ports: &[JsObject],
-    ) -> JsResult<Self> {
-        Self::bounded_copy(value, proto, ctx, ports, MAX_STATE_BYTES)
+        Self::bounded_copy(value, proto, ctx, &[], MAX_STATE_BYTES)
     }
 
     pub(in crate::dom) fn bounded_copy(

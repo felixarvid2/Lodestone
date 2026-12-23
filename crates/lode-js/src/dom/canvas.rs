@@ -317,7 +317,7 @@ fn pixels(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
     if png {
         let data = lode_paint::encode_png_rgba(w, h, &bytes);
         if blob {
-            if data.len() > 1 << 20 {
+            if data.len() > 16 << 20 {
                 return Ok(JsValue::null());
             }
             return Ok(boa_engine::object::builtins::JsUint8Array::from_iter(data, ctx)?.into());

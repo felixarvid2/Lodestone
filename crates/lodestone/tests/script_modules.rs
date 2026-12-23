@@ -11,8 +11,8 @@ use std::{
 use lode_net::MockFetcher;
 use lodestone::{
     AllowAll, CancelToken, CredentialsMode, Destination, Engine, EngineConfig, FetchError,
-    FetchRequest, FetchResponse, Fetcher, LoadMode, RequestMode, View, ViewConfig, ViewEvent,
-    ViewServices,
+    FetchRequest, FetchResponse, Fetcher, LoadMode, RequestMode, ScriptLimits, View, ViewConfig,
+    ViewEvent, ViewServices,
 };
 
 const PAGE: &str = "https://a.test/app/page";
@@ -59,12 +59,17 @@ pub(super) fn run(mock: Arc<MockFetcher>) -> Vec<ViewEvent> {
 }
 
 pub(super) fn start(fetcher: Arc<dyn Fetcher>) -> View {
-    start_in(LoadMode::Immediate, fetcher)
+    start_in(LoadMode::Immediate, fetcher, ScriptLimits::default())
 }
 
-pub(super) fn start_in(mode: LoadMode, fetcher: Arc<dyn Fetcher>) -> View {
+pub(super) fn start_in(
+    mode: LoadMode,
+    fetcher: Arc<dyn Fetcher>,
+    script_limits: ScriptLimits,
+) -> View {
     let e = Engine::new(EngineConfig {
         scripting: true,
+        script_limits,
         ..Default::default()
     });
     let mut v: View = e.create_view_with(
@@ -80,7 +85,7 @@ pub(super) fn start_in(mode: LoadMode, fetcher: Arc<dyn Fetcher>) -> View {
     v
 }
 
-fn settle(v: &mut View) -> Vec<ViewEvent> {
+pub(super) fn settle(v: &mut View) -> Vec<ViewEvent> {
     let deadline = Instant::now() + Duration::from_secs(8);
     while v.pending_subresources() > 0 {
         assert!(Instant::now() < deadline, "module still pending");
