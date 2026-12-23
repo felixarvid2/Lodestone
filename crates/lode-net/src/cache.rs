@@ -26,8 +26,8 @@
 //! cache). `Age` is accounted (RFC 9111 4.2.3). `no-cache` in the response means always
 //! validate. A stale entry is never served, with or without `must-revalidate` (also not when
 //! validation fails): `stale-while-revalidate`, `stale-if-error` and request `max-stale` are not
-//! supported. Request `no-cache`, `no-store` and `max-age` are honoured (`no-store` also skips
-//! the lookup, like Fetch's `no-store`); `min-fresh` and `only-if-cached` are not.
+//! supported. Request `no-cache`, `no-store`, `max-age` and `min-fresh` are honoured.
+//! With `only-if-cached` a miss, bypass or required revalidation gives a local 504.
 //!
 //! # Validation, invalidation, redirects
 //! A stale entry with a validator is revalidated with `If-None-Match` / `If-Modified-Since`: a
@@ -387,6 +387,8 @@ struct CacheControl {
     no_store: bool,
     no_cache: bool,
     max_age: Option<u64>,
+    min_fresh: u64,
+    only_if_cached: bool,
 }
 
 /// Parses the `Cache-Control` header(s) of `headers`. Unknown directives are ignored; an
@@ -430,6 +432,14 @@ fn parse_cache_control(headers: &[(String, String)]) -> CacheControl {
         match name.to_ascii_lowercase().as_str() {
             "no-store" => cc.no_store = true,
             "no-cache" => cc.no_cache = true,
+            "only-if-cached" => cc.only_if_cached = true,
+            "min-fresh" => {
+                // Use the strictest repeated requirement. Malformed seconds
+                // request validation rather than extending freshness.
+                cc.min_fresh = cc
+                    .min_fresh
+                    .max(val.and_then(parse_seconds).unwrap_or(u64::MAX));
+            }
             "max-age" => {
                 let secs = val.and_then(parse_seconds).unwrap_or(0);
                 cc.max_age = Some(cc.max_age.map_or(secs, |m| m.min(secs)));
@@ -575,10 +585,14 @@ impl Entry {
             .saturating_add((now - self.response_time).max(0) as u64)
     }
 
-    /// Fresh for a request that accepts at most `req_max_age` seconds of age.
-    fn is_fresh(&self, now: i64, req_max_age: Option<u64>) -> bool {
+    /// RFC 9111 §5.2.1.3. Apply the remaining lifetime requirement independently
+    /// of max-age and never let it turn a stale entry into a fresh one.
+    fn is_fresh(&self, now: i64, req_max_age: Option<u64>, min_fresh: u64) -> bool {
         let age = self.current_age(now);
-        !self.no_cache && self.lifetime > age && req_max_age.is_none_or(|m| age <= m)
+        !self.no_cache
+            && self.lifetime > age
+            && self.lifetime - age >= min_fresh
+            && req_max_age.is_none_or(|m| age <= m)
     }
 
     fn validatable(&self) -> bool {
@@ -934,6 +948,11 @@ impl<F: Fetcher> Fetcher for CachingFetcher<F> {
         if cancel.is_cancelled() {
             return Err(FetchError::Cancelled);
         }
+        let req_cc = parse_cache_control(&req.headers);
+        let unavailable = || Ok(FetchResponse::new(504, vec![], Box::new(std::io::empty())));
+        if req_cc.only_if_cached && req.method != Method::Get {
+            return unavailable();
+        }
         // Safe methods without a cached representation must not invalidate a GET.
         if matches!(req.method, Method::Options | Method::Head) {
             return self.inner.fetch(req, cancel);
@@ -941,7 +960,6 @@ impl<F: Fetcher> Fetcher for CachingFetcher<F> {
         if req.method != Method::Get {
             return self.fetch_unsafe(req, cancel);
         }
-        let req_cc = parse_cache_control(&req.headers);
         let pragma_no_cache = !has_header(&req.headers, "cache-control")
             && header(&req.headers, "pragma")
                 .is_some_and(|v| v.to_ascii_lowercase().contains("no-cache"));
@@ -951,10 +969,16 @@ impl<F: Fetcher> Fetcher for CachingFetcher<F> {
             || BYPASS_HEADERS.iter().any(|h| has_header(&req.headers, h))
         {
             self.cache.count(|s| s.bypasses += 1);
+            if req_cc.only_if_cached {
+                return unavailable();
+            }
             return self.inner.fetch(req, cancel);
         }
         let key = cache_key(req, &req.url);
         if req.cache_mode == CacheMode::Reload {
+            if req_cc.only_if_cached {
+                return unavailable();
+            }
             // No lookup and no validators, but the new response replaces the stored one.
             self.cache.count(|s| s.bypasses += 1);
             let t = self.cache.now();
@@ -965,18 +989,21 @@ impl<F: Fetcher> Fetcher for CachingFetcher<F> {
             req.cache_mode == CacheMode::NoCache || req_cc.no_cache || pragma_no_cache;
         if let Some(entry) = self.cache.lookup(&key, req) {
             let now = self.cache.now();
-            if !validate_always && entry.is_fresh(now, req_cc.max_age) {
+            if !validate_always && entry.is_fresh(now, req_cc.max_age, req_cc.min_fresh) {
                 self.cache.count(|s| s.hits += 1);
                 return Ok(entry.to_response(now).with_transfer(crate::Transfer {
                     cache: crate::CacheState::Local,
                     ..Default::default()
                 }));
             }
-            if entry.validatable() {
+            if !req_cc.only_if_cached && entry.validatable() {
                 return self.revalidate(&key, req, entry, cancel);
             }
         }
         self.cache.count(|s| s.misses += 1);
+        if req_cc.only_if_cached {
+            return unavailable();
+        }
         let t = self.cache.now();
         let resp = self.inner.fetch(req, cancel)?;
         self.store(&key, req, t, resp, cancel)
@@ -1163,8 +1190,8 @@ mod tests {
         let e = Entry::build(200, &hd, Arc::default(), vec![], T0 - 2, T0).unwrap();
         assert_eq!(e.initial_age, 32);
         assert_eq!(e.current_age(T0 + 10), 42);
-        assert!(e.is_fresh(T0 + 67, None));
-        assert!(!e.is_fresh(T0 + 68, None));
+        assert!(e.is_fresh(T0 + 67, None, 0));
+        assert!(!e.is_fresh(T0 + 68, None, 0));
         // A Date in the past (clock skew or an old copy) counts as apparent age.
         let hd = h(&[
             ("Cache-Control", "max-age=100"),
@@ -1172,10 +1199,13 @@ mod tests {
         ]);
         let e = Entry::build(200, &hd, Arc::default(), vec![], T0, T0).unwrap();
         assert_eq!(e.initial_age, 60);
+        assert!(e.is_fresh(T0, Some(60), 40));
+        assert!(!e.is_fresh(T0, Some(60), 41));
+        assert!(!e.is_fresh(T0, None, u64::MAX));
         // Request max-age limits the accepted age.
-        assert!(e.is_fresh(T0, Some(60)));
-        assert!(!e.is_fresh(T0 + 1, Some(60)));
-        assert!(!e.is_fresh(T0, Some(59)));
+        assert!(e.is_fresh(T0, Some(60), 0));
+        assert!(!e.is_fresh(T0 + 1, Some(60), 0));
+        assert!(!e.is_fresh(T0, Some(59), 0));
     }
 
     #[test]
@@ -1201,7 +1231,7 @@ mod tests {
         assert!(build(&[("Cache-Control", "max-age=0"), ("ETag", "\"a\"")]).is_some());
         assert!(build(&[("Cache-Control", "no-cache")]).is_none());
         let e = build(&[("Cache-Control", "no-cache"), ("ETag", "\"a\"")]).unwrap();
-        assert!(!e.is_fresh(T0, None), "no-cache always validates");
+        assert!(!e.is_fresh(T0, None, 0), "no-cache always validates");
         let big = "x".repeat(CACHE_MAX_HEADER_BYTES + 1);
         assert!(build(&[("Cache-Control", "max-age=60"), ("X", &big)]).is_none());
         let e = build(&[

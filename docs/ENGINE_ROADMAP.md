@@ -2649,7 +2649,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Session history (back, forward, reload): **Implemented**. Each entry remembers its scroll
   position; back and forward restore it (after the re-fetched page is laid out, or between
   fragment entries). Reload and new navigations start at the top or the URL fragment's target.
-- CORS (Fetch Standard request modes and the CORS check, phase F / security): **Implemented, partial**.
+- CORS (Fetch Standard request modes and the CORS check, phase F / security): **Implemented**.
   `lode_net::FetchRequest` has a `mode` (`RequestMode`: `NoCors`, `Cors`, `SameOrigin`, `Navigate`; documents
   default to `Navigate`, subresources to `NoCors`) and a `credentials` mode (`CredentialsMode`: `Omit`,
   `SameOrigin`, `Include`; default `Include`, so nothing changes for existing callers). The redirect driver
@@ -2677,10 +2677,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `Timing-Allow-Origin` (`lode_net::timing`): the redirect driver runs the TAO check on every hop and one failure
   hides the detailed Resource Timing of the whole chain; every subresource loader carries that result into the
   page's timeline (see `docs/design/JS_GATE.md`).
-  Not done: `crossorigin` on `<link rel=icon>`, `<video>` / `<audio>` / `<script>`
+  Classic scripts read `crossorigin`. Modules use CORS by default. Combined exposure
+  lists never expose cookies and a credentialed request treats `*` as a literal name.
+  Not done: `crossorigin` on `<link rel=icon>`, `<video>` / `<audio>`
   (not supported), `Cross-Origin-Resource-Policy` and the `Cross-Origin-*-Policy` headers, Private Network
   Access, a `crossorigin` change after load for stylesheets of an already collected page beyond the normal re-collection.
-- Referrer Policy: **Implemented, partial**. `lode_net::ReferrerPolicy` (the eight policies and an empty
+- Referrer Policy: **Implemented**. `lode_net::ReferrerPolicy` (the eight policies and an empty
   default that behaves as `strict-origin-when-cross-origin`) and `referrer_for_policy` (the spec's "determine
   request's referrer": credentials and fragment removed, origin-only where required, 4096-byte cap falls back
   to the origin, `strict-*` and `no-referrer-when-downgrade` strip on a downgrade, `unsafe-url` keeps it;
@@ -2689,19 +2691,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `never`, `default`, `always`, `origin-when-crossorigin` accepted; read at load only). `referrerpolicy` on
   `<a>`, `<area>`, `<img>` and `<link rel=stylesheet>` overrides it; `rel=noreferrer` on `<a>`, `<area>` and
   `<form>` sends none (`noopener` has nothing to do without `window.opener`). Applied to link clicks, form
-  submissions, URL `Refresh`, images, stylesheets, `@import` (referrer is the importing sheet, document policy)
+  submissions, URL `Refresh`, images, stylesheets, `@import` (referrer is the importing sheet, policy narrowed by its response)
   and fonts (referrer is the document); `FetchRequest::referrer_policy` is kept per hop by the redirect driver
   and a `Referrer-Policy` on a redirect response replaces it for later hops, narrowing only. Address bar,
   `load_url`, reload and back / forward send none. Not done: CSP `referrer`, workers, per-element
-  policy for CSS `url()` images, a stylesheet response's own policy, later DOM changes of the policy.
-- Declarative refresh and favicon discovery: **Implemented, partial**. `<meta http-equiv=refresh>`
+  policy for CSS `url()` images, later DOM changes of the policy.
+- Declarative refresh and favicon discovery: **Implemented**. `<meta http-equiv=refresh>`
   and the `Refresh` response header (the header wins; else the first valid meta) start a timer at the
   first `pump(now)` after the commit, `PumpStatus::next_wakeup` is the deadline, and the navigation
   has cause `NavigationCause::Refresh` (delay 0 or same URL replaces the entry, else adds one; no
   target reloads). Link-click policy; delay over 24 h ignored; 20 instant refreshes in a row stop.
-  The meta is read at load only (later mutations are ignored), a new navigation, `stop()` (and a
+  The first valid meta can arrive in a mutation. A new navigation, `stop()` (and a
   fragment-only navigation) cancels the timer. `ViewEvent::FaviconChanged { nav, url }` reports the
-  `<link rel=icon | shortcut icon | apple-touch-icon>` pick (`sizes` 32x32 or `any`, else the first;
+  `<link rel=icon | shortcut icon | apple-touch-icon>` pick (`sizes` 32x32 or `any`, then the nearest larger square, then the largest smaller one, then the first;
   policy-checked as an image) at a commit when it differs from the last reported one (`None` after an icon page, no event
   for an icon-less first page; the embedder may then try `/favicon.ico`) and again when a mutation changes it; nothing is fetched or decoded. Not done:
   other `http-equiv` values, `<meta name=theme-color>`, a `RefreshScheduled` event.
@@ -2861,7 +2863,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ### Later phases
 
-- Content Security Policy (phase F, subresources): **Partial**. `lode_net::csp` parses the
+- Content Security Policy (phase F, subresources): **Implemented**. `lode_net::csp` parses the
   `Content-Security-Policy` response header (every header field, comma-separated policies, each must
   allow) and `<meta http-equiv="Content-Security-Policy">` (only as a child of `<head>`, not in a
   template) and enforces `default-src`, `style-src`, `style-src-elem`, `style-src-attr`, `img-src`
@@ -2872,11 +2874,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   elements and `style` attributes are not applied. The check runs on the first URL and on every
   redirect hop (path ignored on hops, per CSP3) through the same hook as the embedder's
   `ResourcePolicy`; a blocked load makes no request, fails like any failed load and queues
-  `ResourceBlocked`. Favicon URLs offered to the embedder go through `img-src`. Not supported:
-  `Content-Security-Policy-Report-Only` and reporting, style hash sources (`'sha256-...'` parse but never match, and they disable
+  `ResourceBlocked`. Favicon URLs offered to the embedder go through `img-src`.
+  Report-only policies produce local events for inline styles, image, stylesheet,
+  font and Fetch requests without preventing the load. Not supported:
+  network reporting, style hash sources (`'sha256-...'` parse but never match, and they disable
   `'unsafe-inline'` for `<style>` as in the spec), `nonce` on `<link>`, `'unsafe-hashes'`,
-  `upgrade-insecure-requests` (recognised, URLs are not rewritten), `navigate-to`, `frame-*`,
-  `sandbox`, `Trusted Types`; a `<meta>` policy applies to the whole document, not only to what
+  `upgrade-insecure-requests` (recognised, URLs are not rewritten), `navigate-to`,
+  `sandbox`; a `<meta>` policy applies to the whole document, not only to what
   follows it; a nonce changed after load does not re-check the `<style>`. Caps in
   [SECURITY_MODEL.md](SECURITY_MODEL.md).
 
@@ -2948,7 +2952,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   elsewhere, about the final URL after the fetch (it is `!Send`, so not per hop on the worker);
   there is no `Redirected` event yet. M3.4 is **Implemented**: `HttpFetcher` (ureq 3, rustls with
   ring and the platform verifier, gzip/deflate/br) behind the non-default feature `http-client`,
-  no way to disable certificate verification; HTTP/1.1 only, no proxy; an opt-in memory HTTP cache (`CachingFetcher`, RFC 9111 as a private cache, see `docs/SECURITY_MODEL.md`; on with `lode-shell --allow-network`, `--no-cache` turns it off; reload revalidates; no disk cache, no `stale-while-revalidate`, no ranges); cookies are
+  no way to disable certificate verification; HTTP/1.1 only, no proxy; an opt-in memory HTTP cache (`CachingFetcher`, request `min-fresh` and `only-if-cached`, RFC 9111 as a private cache, see `docs/SECURITY_MODEL.md`; on with `lode-shell --allow-network`, `--no-cache` turns it off; reload revalidates; no disk cache, no `stale-while-revalidate`, no ranges); cookies are
   opt-in (`CookieJar`, RFC 6265bis, in memory, third-party cookies blocked, no public suffix list:
   see `docs/SECURITY_MODEL.md`; `lode-shell --cookies`; the document accessor respects `HttpOnly`. No cookie persistence or CHIPS);
   `lode-shell --allow-network` gives the shell view an `HttpFetcher` (compiled into the shell

@@ -94,7 +94,9 @@ In place or being built:
 - Declarative refresh (`refresh.rs`): a delay over 24 h (`MAX_DELAY`, also any digit run that
   overflows) is ignored; after 20 consecutive delay-0 refreshes (`MAX_INSTANT_REFRESHES`) with no
   other navigation between them the next is dropped (loop guard); the target is checked like a link
-  click (no `javascript:`, `file:` only from `file:`) and a blocked one does nothing. Favicon
+  click (no `javascript:`, `file:` only from `file:`) and a blocked one does nothing.
+  The first valid directive can be added later. Favicon sizes are square, positive
+  and at most 65535 pixels for ranking. Out-of-range sizes count as unspecified. Favicon
   discovery (`favicon.rs`) walks the document once per commit and per mutation batch that touches
   nodes, `rel`, `href` or `sizes` (O(nodes), like the `<base>` scan); candidates go through
   `check_request` for images and the embedder's resource policy; nothing is fetched.
@@ -1114,6 +1116,9 @@ documents is not consulted, by design).
   targets; credentials and fragments are removed; a value over 4096 bytes (`MAX_REFERRER_BYTES`) is reduced
   to the origin, also under `unsafe-url`. `unsafe-url` and `origin*` may leave an `https` page for an `http`
   target (a downgrade, as the specification allows); `strict-*` and `no-referrer-when-downgrade` do not.
+  A stylesheet response can narrow the document policy for imports. When the
+  intersection requires an origin-only referrer on same-origin requests and none
+  elsewhere, no single keyword represents it and the referrer is omitted.
   A redirect response's `Referrer-Policy` can only narrow the referrer (the next hop's source is the
   referrer sent so far). `Referer` is never taken from the caller's headers: it is on
   `http::IGNORED_HEADERS` and only the computed `FetchRequest::referrer` is sent. Embedder requests
@@ -1380,9 +1385,10 @@ elements never get it. Classic scripts, handler attributes and dynamic compilati
 `script-src-elem`, `script-src-attr` and `script-src` with `default-src` fallback. See “Scripting in
 `lodestone`” below. The check runs before the embedder's `ResourcePolicy` and
 before every request, for `data:` and `file:` loads too, and on every redirect hop (the final URL
-is the last hop); a blocked load makes no request. Not enforced: `-Report-Only` headers (only
-their Trusted Types directives are read, and they only report in the page) and network
-reporting, style hash sources (they never match and their presence still disables `'unsafe-inline'` for
+is the last hop); a blocked load makes no request. Report-only headers monitor styles,
+images, fonts and Fetch requests in the page. Up to 16 resource policies are stored
+separately from enforced policies and share the existing queue of 64 reports.
+Unsupported features include network reporting, style hash sources (they never match and their presence still disables `'unsafe-inline'` for
 `<style>`, so the failure is closed), `nonce` on `<link>`, `upgrade-insecure-requests`
 (recognised, not applied). A `<meta>` policy applies to the whole document.
 
@@ -1409,7 +1415,7 @@ ignored, a token outside the grammar allows nothing) and `require-trusted-types-
 policy. The rules live beside the load checks (`Csp::trusted_types`), so a policy that has only
 these directives still counts, and they survive `extend` and `retain_constraints` (removing a
 `<meta>` does not lift them). `Content-Security-Policy-Report-Only` headers are now read for these
-two directives only: their violations are reported in the page with the `report` disposition and
+two directives as well. Their violations are reported in the page with the `report` disposition and
 they refuse nothing themselves (nothing is sent; `report-uri` stays unsent). As the spec says, a
 report-only requirement still runs the page's default policy at a sink: its conversion is used
 and its exception propagates, as under an enforced one (page code either way). Decisions: `requires_trusted_types`,
