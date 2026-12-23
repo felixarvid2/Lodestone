@@ -264,9 +264,10 @@ impl Snapshot<'_> {
             item.display = lode_css::blockified(style.display);
             return lode_css::computed_property_value(&item, property, None);
         }
-        let used = (pseudo == Pseudo::None && !lode_css::has_no_box(style))
-            .then(|| self.used_values(node, style))
-            .flatten();
+        let used =
+            (pseudo == Pseudo::None && reads_layout(property) && !lode_css::has_no_box(style))
+                .then(|| self.used_values(node, style))
+                .flatten();
         Some(lode_css::computed_property_value(style, property, used.as_ref()).unwrap_or_default())
     }
 
@@ -880,8 +881,23 @@ impl PageHost {
     /// of `pump`), runs `f` on it, and swaps the document out again, also when `f` panics.
     fn with_fresh_page<R>(&mut self, doc: &mut Document, f: impl FnOnce(&mut PageHost) -> R) -> R {
         let guard = Swap::new(self, doc);
+        guard.0.env.styles_only = false;
         crate::flush_page(&mut guard.0.page, &mut guard.0.env, false);
         guard.0.refresh_tree();
+        f(guard.0)
+    }
+
+    /// [`PageHost::with_fresh_page`] for what depends on the styles and not on the layout, which
+    /// may be older than they are.
+    fn with_fresh_styles<R>(
+        &mut self,
+        doc: &mut Document,
+        f: impl FnOnce(&mut PageHost) -> R,
+    ) -> R {
+        let guard = Swap::new(self, doc);
+        guard.0.env.styles_only = true;
+        crate::flush_page(&mut guard.0.page, &mut guard.0.env, false);
+        guard.0.env.styles_only = false;
         f(guard.0)
     }
 
@@ -1240,8 +1256,18 @@ impl LayoutHost for PageLease {
     ) -> Result<Option<String>, LayoutError> {
         let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
         let host = slot.as_mut().ok_or_else(gone)?;
-        Ok(host.with_fresh_page(doc, |h| h.snapshot().computed_value(node, pseudo, property)))
+        let value = |h: &mut PageHost| h.snapshot().computed_value(node, pseudo, property);
+        Ok(if reads_layout(property) {
+            host.with_fresh_page(doc, value)
+        } else {
+            host.with_fresh_styles(doc, value)
+        })
     }
+}
+
+/// Whether the value of `property` can depend on the layout.
+fn reads_layout(property: &str) -> bool {
+    !property.starts_with("--") && lode_css::resolves_with_layout(property)
 }
 
 fn busy() -> LayoutError {

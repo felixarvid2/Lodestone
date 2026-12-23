@@ -1132,6 +1132,8 @@ struct Page {
     presented: bool,
     /// `author` is not what the styles were computed with.
     new_sheets: bool,
+    /// The styles are up to date and the layout they ask for is not made ([`FlushEnv::styles_only`]).
+    layout_waits: bool,
     /// The navigation that created the page, for `ResourceBlocked` events of later rebuilds.
     nav: Option<NavigationId>,
     /// Sheets the resource policy blocked while the page was built, reported by the commit.
@@ -5249,6 +5251,7 @@ impl View {
             presented: false,
             new_links: false,
             new_sheets: false,
+            layout_waits: false,
             nav: None,
             blocked_at_build: Vec::new(),
             started_at_build: false,
@@ -5493,6 +5496,7 @@ impl View {
             anim_now: self.anim_now,
             updating: self.updating,
             for_script: false,
+            styles_only: false,
         }
     }
 
@@ -5533,6 +5537,9 @@ pub(crate) struct FlushEnv {
     /// A script that asks for layout: it needs no display list, which is made when the page is
     /// painted, once for all that the scripts asked.
     pub(crate) for_script: bool,
+    /// Only the styles have to be up to date: a layout that they ask for waits, as a dirty bit,
+    /// for what needs it.
+    pub(crate) styles_only: bool,
 }
 
 /// The rendering update of a [`View::pump`], while it runs.
@@ -5588,7 +5595,10 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     // scroll ranges: run a few style/layout passes until the animated values settle.
     for _ in 0..4 {
         flush_page_once(page, env);
-        if (page.dirty.is_clean() && !page.new_sheets) || env.updating == Some(Update::Deferred) {
+        if (page.dirty.is_clean() && !page.new_sheets)
+            || env.updating == Some(Update::Deferred)
+            || (env.styles_only && page.styles_hold())
+        {
             break;
         }
     }
@@ -5676,6 +5686,10 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
     if page.dirty.is_clean() && !page.new_sheets {
         return;
     }
+    if env.styles_only && page.styles_hold() {
+        return;
+    }
+    page.layout_waits = false;
     page.boxes = boxes::Boxes::default();
     page.layout_cache.forget_nodes(&page.dirty.take_text());
     let mut blocked = Vec::new();
@@ -5933,6 +5947,11 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
             full = true;
         }
     }
+    if env.styles_only && !full && !laid_out && !page.styles_need_layout() {
+        page.dirty.relayout(&page.document);
+        page.layout_waits = true;
+        return;
+    }
     if !full && !laid_out {
         page.layout = layout_kept_styles(
             (&page.document, &page.styles, &page.fonts.ctx),
@@ -6011,6 +6030,20 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
     // What this changes is restyled by the next pass, which need not come to paint anything.
     page.refresh_scroll_animations(env.scroll_y, size);
     page.paint_stale = true;
+}
+
+impl Page {
+    /// Whether the styles are those of the document as it is, and at most a layout is missing.
+    fn styles_hold(&self) -> bool {
+        self.layout_waits && !self.dirty.needs_restyle() && !self.new_sheets
+    }
+
+    /// Whether a layout can change the styles: container queries and scroll-driven animations.
+    fn styles_need_layout(&self) -> bool {
+        self.styles.container_sizes().is_some()
+            || self.styles.has_scroll_timelines(&self.document)
+            || !self.transitions.scroll_overrides().is_empty()
+    }
 }
 
 /// Lays a page out with the styles it has.

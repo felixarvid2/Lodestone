@@ -1332,6 +1332,82 @@ let h='<div class=t><div class=r>'+ws.map(w=>`<div class=c style="width:${w}"></
 /// A script that asks for layout again and again gets it each time, and the display list is made
 /// once, when the page is painted. A hit test in the script sees its changes.
 #[test]
+fn a_script_that_reads_a_style_needs_no_layout() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>#a{height:10px;width:50%} #a.big{height:70px;color:red;--x:1}
+              .off{display:none}</style>
+             <body style='margin:0'><div id=a></div><div id=b style='height:5px'></div>",
+        );
+        let before = v.debug_counters();
+        let read = "var a = document.getElementById('a'), b = document.getElementById('b'),
+              s = getComputedStyle(a);";
+        let m = run(
+            &mut v,
+            &format!(
+                "{read} const seen = [];
+                 for (let i = 0; i < 10; i++) {{
+                     a.className = i % 2 ? '' : 'big';
+                     b.className = i % 2 ? 'off' : '';
+                     seen.push(s.color === 'rgb(255, 0, 0)', s.getPropertyValue('--x').trim(),
+                         getComputedStyle(b).display);
+                 }}
+                 a.className = 'big'; b.className = '';
+                 console.log(seen.slice(0, 6).join() + ' ' + s.display)"
+            ),
+        );
+        assert_eq!(m, ["true,1,block,false,,none block"]);
+        // The layout that waits is made for the end of the script, once.
+        assert!(v.debug_counters().relayouts - before.relayouts <= 1);
+
+        // What a layout decides is fresh after a read that made none, whatever comes first.
+        for (last, want) in [
+            ("s.height + ' ' + s.width", "70px 200px"),
+            (
+                "a.offsetHeight + ' ' + b.getBoundingClientRect().top",
+                "70 70",
+            ),
+            ("s.height + ' ' + s.display", "70px block"),
+            ("s.transformOrigin", "100px 35px"),
+            ("document.elementFromPoint(5, 60).id", "a"),
+        ] {
+            let src = format!(
+                "{read} a.className = ''; s.color; a.className = 'big'; s.color; s.display;
+                 console.log({last})"
+            );
+            assert_eq!(one(&mut v, &src), want, "{last}");
+        }
+        // And what is shown.
+        run(
+            &mut v,
+            &format!(
+                "{read} a.style.background = 'lime'; s.display; a.style.height = '90px'; s.display"
+            ),
+        );
+        let frame = v.render();
+        assert_eq!(&frame.rgba[(85 * 400 + 5) * 4..][..4], [0, 255, 0, 255]);
+    });
+}
+
+#[test]
+fn a_style_that_depends_on_the_layout_is_read_with_it() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>#c{container-type:inline-size;width:300px}
+              @container (max-width: 200px) { #a { color: red } }</style>
+             <div id=c><div id=a>x</div></div>",
+        );
+        let m = run(
+            &mut v,
+            "var c = document.getElementById('c'), s = getComputedStyle(document.getElementById('a'));
+             const seen = [s.color]; c.style.width = '100px'; seen.push(s.color);
+             c.style.width = '250px'; seen.push(s.color); console.log(seen.join(' '))",
+        );
+        assert_eq!(m, ["rgb(0, 0, 0) rgb(255, 0, 0) rgb(0, 0, 0)"]);
+    });
+}
+
+#[test]
 fn a_script_that_asks_for_layout_leaves_the_paint_to_the_update() {
     big_stack(|| {
         let mut v = view(true);
