@@ -1353,14 +1353,16 @@ fn internals_supply_text_file_and_entry_list_values() {
         class X extends HTMLElement{static formAssociated=true; constructor(){super();this.i=this.attachInternals()}}
         customElements.define('x-amount',X);
         let f=document.forms[0],i=f.firstChild.i;
-        i.setFormValue("42");const n=new FormData(f).get("amt");
+        i.setFormValue("42");
+        try { i.setFormValue(); } catch(e) { console.log(e.name); }
+        const n=new FormData(f).get("amt");
         i.setFormValue(new File(["x"],"a.txt"));const file=new FormData(f).get("amt");
         const entries=new FormData();entries.append("k","a");entries.append("k","b");
         i.setFormValue(entries);entries.append("k","later");
         console.log(n,file.name,new FormData(f).getAll("k").join());
         "#,
         );
-        assert_eq!(result, ["42 a.txt a,b"]);
+        assert_eq!(result, ["TypeError", "42 a.txt a,b"]);
     });
 }
 

@@ -8,7 +8,7 @@ use boa_engine::property::{PropertyDescriptor, PropertyKey};
 use boa_engine::{
     Context, JsNativeError, JsObject, JsResult, JsString, JsSymbol, JsValue, js_string,
 };
-use lode_dom::{Document, NodeId, forms};
+use lode_dom::{NodeId, forms};
 
 use super::collections::{HtmlList, Source, live_list};
 use super::{
@@ -93,7 +93,7 @@ pub(super) fn document_members(b: &mut Builder<'_>) {
             Ok(JsValue::undefined())
         });
     }
-    // No command can be run (`execCommand()` answers `false` too, but for the clipboard).
+    // Command support does not grant clipboard access or make a host editable.
     for name in [
         "queryCommandEnabled",
         "queryCommandIndeterm",
@@ -107,7 +107,11 @@ pub(super) fn document_members(b: &mut Builder<'_>) {
     method(b, "queryCommandSupported", 1, |t, args, ctx| {
         this_document(t)?;
         let name = arg_string(args, 0, ctx)?.to_ascii_lowercase();
-        Ok(matches!(name.as_str(), "copy" | "cut").into())
+        Ok(matches!(
+            name.as_str(),
+            "copy" | "inserttext" | "delete" | "forwarddelete" | "insertparagraph" | "selectall"
+        )
+        .into())
     });
     method(b, "queryCommandValue", 1, |t, _, _| {
         this_document(t)?;
@@ -160,26 +164,6 @@ pub(super) fn element_members(b: &mut Builder<'_>) {
 }
 
 /// The control a `label` labels (HTML §4.10.4).
-fn labeled_control(d: &Document, label: NodeId) -> Option<NodeId> {
-    let labelable = |n: NodeId| {
-        d.is_html_element(n)
-            && d.element(n).is_some_and(|e| {
-                matches!(
-                    e.name.as_str(),
-                    "button" | "input" | "meter" | "output" | "progress" | "select" | "textarea"
-                ) && forms::input_type(e) != Some(forms::InputType::Hidden)
-            })
-    };
-    match d.element(label)?.attr("for") {
-        Some("") => None,
-        Some(id) => forms::find_by_id(d, label, id).filter(|&n| labelable(n)),
-        None => d
-            .descendants(label)
-            .take(forms::MAX_FORM_ID_SCAN)
-            .find(|&n| labelable(n)),
-    }
-}
-
 fn html(this: &JsValue, tag: &str) -> JsResult<(NodeId, std::rc::Rc<Shared>)> {
     let (id, s) = this_element(this)?;
     if !read(&s, id, |d| d.is_html_element(id) && d.is_element(id, tag))? {
@@ -261,13 +245,13 @@ pub(super) fn html_members(b: &mut ConstructorBuilder<'_>, name: &str) {
         "HTMLLabelElement" => {
             getter(b, "control", |t, _, _| {
                 let (id, s) = html(t, "label")?;
-                let control = read(&s, id, |d| labeled_control(d, id))?;
+                let control = read(&s, id, |d| super::forms::labeled_control(d, id))?;
                 wrap_opt(&s, control)
             });
             getter(b, "form", |t, _, _| {
                 let (id, s) = html(t, "label")?;
                 let form = read(&s, id, |d| {
-                    labeled_control(d, id).and_then(|c| forms::form_owner(d, c))
+                    super::forms::labeled_control(d, id).and_then(|c| forms::form_owner(d, c))
                 })?;
                 wrap_opt(&s, form)
             });
