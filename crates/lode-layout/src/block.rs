@@ -4745,7 +4745,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     }
 
     /// The HTML element whose own box `b` is.
-    fn html_element(&self, b: &BoxNode) -> Option<&lode_dom::ElementData> {
+    pub(crate) fn html_element(&self, b: &BoxNode) -> Option<&lode_dom::ElementData> {
         let e = self.doc.element(b.node?)?;
         (e.namespace == lode_dom::Namespace::Html && b.kind != crate::BoxKind::AnonymousBlock)
             .then_some(e)

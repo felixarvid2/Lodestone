@@ -2,6 +2,7 @@
 //! There is no browsing context, script engine, resource callback or font
 //! lookup outside the bundled faces. Only local fragment links are followed.
 pub mod bounds;
+mod filter;
 pub mod inline;
 mod path;
 pub mod sprite;
@@ -205,7 +206,10 @@ struct Scene<'a> {
     expansions: usize,
     text_bytes: usize,
     work: u64,
+    /// How many bytes layers may take that are in use at the same time.
     layers: u64,
+    /// The opacity of the shape that is drawn next.
+    fade: f32,
 }
 impl<'a> Scene<'a> {
     fn new(
@@ -224,6 +228,7 @@ impl<'a> Scene<'a> {
             text_bytes: 16384,
             work,
             layers,
+            fade: 1.,
         }
     }
     fn visit(&mut self, n: N<'_>) -> Option<()> {
@@ -251,6 +256,7 @@ impl<'a> Scene<'a> {
         Some(())
     }
     fn draw(&mut self, pix: &mut Pixmap, p: Path, style: &Style<'a>, sp: Space) -> Option<()> {
+        let fade = std::mem::replace(&mut self.fade, 1.);
         self.work(&p, sp, (pix.width(), pix.height()))?;
         for key in style.paint_order() {
             if key == "fill"
@@ -296,7 +302,7 @@ impl<'a> Scene<'a> {
                     tile.as_ref(),
                     sk::SpreadMode::Repeat,
                     sk::FilterQuality::Nearest,
-                    style.opacity("fill-opacity"),
+                    style.opacity("fill-opacity") * fade,
                     t,
                 );
                 pix.fill_path(
@@ -309,9 +315,10 @@ impl<'a> Scene<'a> {
                     sp.t,
                     None,
                 );
+                self.layers += area * 4;
                 continue;
             }
-            let Some(shader) = style.shader(key, &p, self, sp.size) else {
+            let Some(shader) = style.shader(key, fade, &p, self, sp.size) else {
                 continue;
             };
             let paint = sk::Paint {
@@ -506,17 +513,26 @@ impl<'a> Scene<'a> {
             .and_then(|id| self.ids.get(id))
             .copied()
             .filter(|n| n.has_tag_name("mask"));
-        if opacity == 1. && clip.is_none() && luminance.is_none() {
-            return self.content(pix, n, &s, sp, instance);
-        }
         let (w, h) = (pix.width(), pix.height());
+        let filter = self.filter(n, &s, sp, (w, h));
+        if clip.is_none() && luminance.is_none() && filter.is_none() {
+            if opacity == 1. {
+                return self.content(pix, n, &s, sp, instance);
+            }
+            if one_paint(n, &s) {
+                self.fade = opacity;
+                let done = self.content(pix, n, &s, sp, instance);
+                self.fade = 1.;
+                return done;
+            }
+        }
         let area = u64::from(w) * u64::from(h);
-        self.layers = self
-            .layers
-            .checked_sub(area * (4 + u64::from(clip.is_some())))?;
-        self.work = self.work.checked_sub(area)?;
-        let mut layer = Pixmap::new(w, h)?;
-        self.content(&mut layer, n, &s, sp, instance)?;
+        let before = self.layers;
+        self.layers = self.layers.checked_sub(area * u64::from(clip.is_some()))?;
+        let Some((layer, at)) = self.layer(filter, n, &s, sp, (w, h), instance)? else {
+            self.layers = before;
+            return Some(());
+        };
         let mut mask = None;
         if let Some(root) = clip {
             let mut m = Mask::new(w, h)?;
@@ -536,9 +552,10 @@ impl<'a> Scene<'a> {
                 None => mask = Some(m),
             }
         }
+        self.layers = before;
         pix.draw_pixmap(
-            0,
-            0,
+            at.0,
+            at.1,
             layer.as_ref(),
             &sk::PixmapPaint {
                 opacity,
@@ -548,6 +565,34 @@ impl<'a> Scene<'a> {
             mask.as_ref(),
         );
         Some(())
+    }
+    /// The content of `n` through its filter on an image of its own, and where that image goes on
+    /// the one of `canvas` px; `None` in it is nothing. Out of line, as elements nest.
+    #[inline(never)]
+    fn layer(
+        &mut self,
+        filter: Option<filter::Filter>,
+        n: N<'a>,
+        s: &Style<'a>,
+        mut sp: Space,
+        canvas: (u32, u32),
+        instance: bool,
+    ) -> Option<Option<(Pixmap, (i32, i32))>> {
+        let (at, (w, h)) = filter.as_ref().map_or(((0, 0), canvas), |f| (f.at, f.size));
+        if w == 0 || h == 0 {
+            return Some(None);
+        }
+        let area = u64::from(w) * u64::from(h);
+        self.layers = self.layers.checked_sub(area * 4)?;
+        self.work = self.work.checked_sub(area)?;
+        let mut layer = Pixmap::new(w, h)?;
+        sp.t = sp.t.post_translate(-at.0 as f32, -at.1 as f32);
+        self.content(&mut layer, n, s, sp, instance)?;
+        let layer = match filter {
+            Some(f) => f.apply(layer, self.layers + area * 4),
+            None => Some(layer),
+        };
+        Some(layer.map(|l| (l, at)))
     }
     /// The coordinates `target` has in the `<use>` element `n`.
     fn shown(n: N<'_>, target: N<'_>, mut sp: Space) -> Space {
@@ -597,6 +642,13 @@ impl<'a> Scene<'a> {
         }
         Some(())
     }
+}
+/// Whether `n` is a shape with a fill or a stroke, but not both: its opacity is that of the paint.
+fn one_paint(n: N<'_>, s: &Style<'_>) -> bool {
+    matches!(
+        n.tag_name().name(),
+        "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon"
+    ) && (s.get("fill") == "none" || matches!(s.get("stroke"), "" | "none"))
 }
 /// SVG 2 §8.6: a zero viewBox dimension disables rendering of this viewport, even if the outer
 /// CSS box has positive area.

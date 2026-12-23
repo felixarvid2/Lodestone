@@ -1747,3 +1747,27 @@ fn the_outline_of_a_shape_has_a_length_and_points() {
         );
     });
 }
+
+/// A percentage `max-width` lets a button be narrower than its text for its container, but its own
+/// `width: min-content` is that of the text.
+#[test]
+fn a_button_with_a_percentage_max_width_is_as_wide_as_its_text() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>body{width:600px}b{display:block;white-space:nowrap;overflow:hidden;\
+             width:auto}button{max-width:100%;padding:0;border:0;width:min-content}\
+             i{display:inline-block}b i{width:80px;height:9px}</style>\
+             <i><button style='display:inline-flex'><b><i></i></b></button></i>\
+             <div><button style='display:inline-flex'><b><i></i></b></button></div>\
+             <div style='display:flex'><button style='display:flex'><b><i></i></b></button></div>\
+             <div><button><b><i></i></b></button></div>\
+             <div style='display:flex;width:50px'><button style='width:100%'><b><i></i></b></button>\
+             </div>",
+        );
+        let m = run(
+            &mut v,
+            "for(const b of document.querySelectorAll('button'))console.log(b.offsetWidth)",
+        );
+        assert_eq!(m, ["80", "80", "80", "80", "50"]);
+    });
+}

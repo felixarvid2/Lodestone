@@ -161,6 +161,74 @@ fn a_killed_renderer_restarts_without_reusing_the_child() {
     fs::remove_file(png).unwrap();
 }
 
+/// Every thread of the renderer that allocates while others do can get an arena of the C library
+/// of its own, which reserves 64 MiB of the 2 GiB of address space there are.
+#[test]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn many_images_at_once_leave_address_space_to_the_renderer() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = server.accept() {
+            std::thread::spawn(move || {
+                let mut lines = BufReader::new(&stream).lines();
+                let first = lines.next().unwrap().unwrap();
+                while lines.next().is_some_and(|l| !l.unwrap().is_empty()) {}
+                let (kind, body) = if first.starts_with("GET / ") {
+                    let images: String = (0..60).map(|i| format!("<img src='{i}.svg'>")).collect();
+                    let html = format!(
+                        "<body>{images}<script>onload=()=>{{document.title='all here'}};\
+                         setInterval(()=>{{}},25)</script>"
+                    );
+                    ("text/html", html)
+                } else {
+                    std::thread::sleep(Duration::from_millis(100));
+                    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>";
+                    ("image/svg+xml", svg.to_owned())
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: {kind}\r\n\
+                     Content-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    let png = temp("many.png");
+    let mut broker = shell()
+        .args([
+            "--allow-network",
+            "--enable-javascript",
+            "--wait",
+            "2500",
+            "--png",
+        ])
+        .arg(&png)
+        .arg(url)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(broker.stderr.take().unwrap());
+    let mut log = String::new();
+    while !log.contains("title: all here") {
+        assert_ne!(stderr.read_line(&mut log).unwrap(), 0, "{log}");
+    }
+    let child = log.lines().find_map(|s| s.strip_prefix("renderer pid: "));
+    let status = fs::read_to_string(format!("/proc/{}/status", child.unwrap())).unwrap();
+    let peak = status.lines().find_map(|l| l.strip_prefix("VmPeak:"));
+    let peak: u64 = peak
+        .unwrap()
+        .trim()
+        .trim_end_matches(" kB")
+        .parse()
+        .unwrap();
+    std::io::Read::read_to_string(&mut stderr, &mut log).unwrap();
+    assert!(broker.wait().unwrap().success(), "{log}");
+    fs::remove_file(png).unwrap();
+    assert!(peak < 1 << 20, "{} MiB", peak >> 10);
+}
+
 #[test]
 fn broker_enforces_network_opt_in_and_blocks_foreign_hops() {
     let origin = TcpListener::bind("127.0.0.1:0").unwrap();
