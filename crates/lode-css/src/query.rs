@@ -14,8 +14,11 @@
 //!   in browsers.
 //! - Anything the parser rejects (an unsupported pseudo-class, an undeclared namespace
 //!   prefix, a stray token) is an error, never a silent non-match: [`SelectorList::parse`]
-//!   returns its message. `*|E`, `|E`, `*|*` and `|*` are valid; a query has no `@namespace`
-//!   declarations, so `ns|E` is an unknown prefix.
+//!   returns its message. `*|E`, `|E`, `*|*`, `|*`, `[*|a]` and `[|a]` are valid; a query has
+//!   no `@namespace` declarations, so `ns|E` and `[ns|a]` are unknown prefixes. Attribute
+//!   namespaces resolve like the cascade's: unprefixed attributes are in no namespace, `xlink`
+//!   on HTML, SVG and MathML elements is the XLink namespace, and other prefixes resolve from
+//!   `xmlns` declarations under the matcher budget.
 //! - `:root` is the element that is a child of the document node, so it matches nothing in a
 //!   detached tree; structural pseudo-classes inside a detached tree count positions among the
 //!   siblings of that tree. Template contents are a separate fragment: a query never descends

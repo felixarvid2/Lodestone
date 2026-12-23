@@ -1322,6 +1322,7 @@ impl Document {
             name: lowered,
         };
         let ns = e.namespace;
+        let mut local = None;
         let old = if let Some(a) = e.attrs.iter_mut().find(|a| match by {
             Lookup::Qualified => a.matches_dom(ns, name),
             Lookup::Plain => a.is_plain() && a.matches_dom(ns, name),
@@ -1336,6 +1337,7 @@ impl Document {
                 self.observe_change(&change, Some(&value), None, None);
                 return true;
             }
+            local = a.prefix.is_some().then(|| a.name.to_ascii_lowercase());
             Some(std::mem::replace(&mut a.value, value))
         } else {
             if by != Lookup::Folded && ns != Namespace::Html {
@@ -1348,6 +1350,7 @@ impl Document {
         let opened = name.eq_ignore_ascii_case("open") && old.is_none();
         let regroup = name.eq_ignore_ascii_case("name");
         self.record_detail(change, old.as_deref(), None, None);
+        self.log_local_name(id, local);
         if (opened || regroup)
             && self.is_details(id)
             && let Some(group) = self
@@ -1390,6 +1393,7 @@ impl Document {
             node: id,
             name: new.qualified_name().to_ascii_lowercase(),
         };
+        let local = new.prefix.is_some().then(|| new.name.to_ascii_lowercase());
         let same = |a: &&mut Attribute| {
             a.prefix == new.prefix && a.name == new.name && a.namespace == new.namespace
         };
@@ -1401,7 +1405,16 @@ impl Document {
             }
         };
         self.record_detail(change, old.as_deref(), None, None);
+        self.log_local_name(id, local);
         true
+    }
+
+    /// Selectors ask for a prefixed attribute by its local name too (`[svg|href]`), and a
+    /// change is recorded by the whole name.
+    fn log_local_name(&mut self, id: NodeId, local: Option<String>) {
+        if let Some(name) = local {
+            self.log_only(Mutation::Attribute { node: id, name });
+        }
     }
 
     /// Removes the attribute `name` (ASCII case-insensitive; may be a qualified

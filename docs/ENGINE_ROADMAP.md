@@ -227,13 +227,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Selectors: type, universal, id, class, attribute selectors (`[attr]`, `=`, `~=`, `|=`, `^=`, `$=`,
   `*=`, identifier or string values, `i`/`s` flags; empty values never match `^=`, `$=`, `*=`;
   names match ASCII case-insensitively except inert XML elements, which are case-sensitive;
-  attribute selectors have no namespaces), with descendant, child, `+` and `~` combinators.
+  attribute selectors take namespace prefixes: `[ns|attr]`, `[*|attr]` and `[|attr]`), with
+  descendant, child, `+` and `~` combinators.
   **Implemented**.
   - `@namespace` (CSS Namespaces 3) at the top of a sheet (after `@import`, before every
     other rule): prefix and default namespace declarations, last declaration wins, string
     or `url()` URLs not resolved against the base URL. `ns|E`, `*|E`, `|E`, `ns|*`, `*|*`
     and `|*` resolve at parse time for HTML, SVG, MathML and inert XML elements (inert XML
-    namespace URIs resolve from `xmlns` declarations under the matcher budget). The default
+    namespace URIs resolve from `xmlns` declarations under the matcher budget). Attribute
+    selectors resolve `ns|a`, `*|a` and `|a` with the same declarations; the default
+    namespace never applies to attributes, `xlink` on HTML, SVG and MathML elements is the
+    XLink namespace, `xml` and `xmlns` are fixed, and other attribute prefixes resolve from
+    `xmlns` declarations under the matcher budget. The default
     namespace applies to unprefixed type and universal selectors and to implied universal
     selectors, except the subject compound of a selector inside `:not()`/`:is()`/`:where()`.
     Unknown prefixes and malformed declarations drop the rule. `@supports selector()`,

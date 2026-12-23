@@ -168,8 +168,7 @@ fn add_names(c: &Compound, names: &mut HashSet32) -> bool {
         .map(|i| feature_hash(Feature::Id, i))
         .or_else(|| c.classes.first().map(|c| feature_hash(Feature::Class, c)))
         .or_else(|| {
-            // A qualified name matches a prefixed attribute, whose hash is of the local name.
-            let a = c.attrs.iter().find(|a| !a.name.contains(':'))?;
+            let a = c.attrs.first()?;
             Some(feature_hash(Feature::Attr, &a.name))
         })
         .or_else(|| c.tag.as_ref().map(|t| feature_hash(Feature::Tag, t)));

@@ -196,6 +196,12 @@ const NAMESPACE_SHEET: &str = "
     node.d { bottom: 9px }
     :nth-child(2 of x|*) { opacity: 0.5 }
     :lang(fr) { quotes: none }
+    [x|data-y] { bottom: 1px }
+    [x|data-y] > .b { top: 2px }
+    [*|data-y=on] + .a { left: 3px }
+    [data-y] ~ .c { right: 4px }
+    .d:has([x|data-y=on]) { top: 5px }
+    [*|x] span { opacity: 0.25 }
     ";
 
 fn build(rng: &mut Rng, doc: &mut Document, size: usize) {
@@ -454,7 +460,7 @@ fn run(seed: u64, css: &str, size: usize, steps: usize) -> Stats {
             if css == NAMESPACE_SHEET {
                 let n = *rng.pick(&elements(&doc)[1..]);
                 let uri = *rng.pick(&["urn:x", "urn:y", ""]);
-                match rng.below(8) {
+                match rng.below(12) {
                     0 | 1 => {
                         let name = *rng.pick(&["node", "x:node", "y:node", "x:li"]);
                         let class = Attribute::new("class", class_list(&mut rng));
@@ -476,6 +482,19 @@ fn run(seed: u64, css: &str, size: usize, steps: usize) -> Stats {
                         doc.set_namespaced_attribute(n, lang);
                     }
                     6 => _ = doc.remove_qualified_attribute(n, "xml:lang"),
+                    7 | 8 => {
+                        let prefix = *rng.pick(&[Some("x"), Some("y"), None]);
+                        let new = Attribute::adjusted(prefix, "data-y", *rng.pick(&["on", "off"]));
+                        doc.set_namespaced_attribute(n, new);
+                    }
+                    9 => {
+                        let name = *rng.pick(&["x:data-y", "y:data-y", "data-y"]);
+                        doc.set_qualified_attribute(n, name, *rng.pick(&["on", "off"]));
+                    }
+                    10 => {
+                        let name = *rng.pick(&["x:data-y", "y:data-y", "data-y"]);
+                        doc.remove_qualified_attribute(n, name);
+                    }
                     _ => {}
                 }
             }
