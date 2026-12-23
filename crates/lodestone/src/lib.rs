@@ -1451,6 +1451,8 @@ impl Page {
         } else {
             scroll::paint_spaces(tree, &moved)
         };
+        self.images
+            .draw_inline(&self.document, &self.styles, &self.layout);
         let (mut list, hits) = lode_paint::build_display_list_with_layers(
             tree,
             Some(&self.document),
@@ -2742,12 +2744,15 @@ impl View {
         } else {
             lode_layout::apply_scroll(&expected, &offsets)
         };
+        let images = page
+            .images
+            .inline_from_scratch(&page.document, &page.styles, &page.layout);
         let layers = &page.scroll_layers;
         let paint = |tree: &lode_layout::LayoutTree, shifts| {
             lode_paint::build_display_list_with_layers(
                 tree,
                 Some(&page.document),
-                &Default::default(),
+                &images,
                 &Default::default(),
                 shifts,
                 layers,
@@ -3024,7 +3029,7 @@ impl View {
                 self.viewport.style_viewport(),
                 self.environment,
             );
-            page.images.svg_sheets(&page.document, &page.author);
+            page.images.svg_sheets(&page.author);
             // Viewport units resolve against the new size, so styles are recomputed first.
             // Values that depend on the viewport may have changed under a transition style:
             // those transitions start in this update, with their start values shown.
@@ -4846,7 +4851,7 @@ impl View {
                 seed,
             ),
         };
-        images.svg_sheets(&document, &author);
+        images.svg_sheets(&author);
         let image_doc = images.seeded.then(|| {
             document
                 .descendants(document.root())
@@ -5322,24 +5327,12 @@ fn take_in_changes(page: &mut Page, env: &mut FlushEnv) {
         if base_changed
             || images::affects(&page.document, &batch)
             || page.images.lost_detached_image(&page.document)
-            || batch.records.iter().any(|m| {
-                let d = &page.document;
-                let el = match m {
-                    lode_dom::Mutation::Attribute { node, .. } => d.element(*node),
-                    lode_dom::Mutation::Text { node } => d
-                        .get(*node)
-                        .and_then(|n| n.parent())
-                        .and_then(|p| d.element(p)),
-                    _ => None,
-                };
-                el.is_some_and(|e| e.namespace == lode_dom::Namespace::Svg)
-            })
         {
-            let revision = page.images.inline_revision;
             page.images.sync(&page.document);
-            if revision != page.images.inline_revision {
-                page.dirty.relayout(&page.document);
-            }
+        }
+        if images::affects_svg(&page.document, &batch) {
+            page.images.touch_inline();
+            page.dirty.relayout(&page.document);
         }
         let title = page.document.title();
         if title != page.title {
@@ -5408,7 +5401,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             || !page.author.iter().zip(&loaded.sheets).all(|(a, b)| a.is(b));
         page.dirty.sheets_collected();
         page.author = loaded.sheets;
-        page.images.svg_sheets(&page.document, &page.author);
+        page.images.svg_sheets(&page.author);
         page.sheet_stats = loaded.stats;
         blocked = loaded.newly_blocked;
         let rules = page.author.iter().any(|s| s.uses_pointer_state());
@@ -5578,6 +5571,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
                 &o.painted,
             ) {
                 env.counters.paint_only_updates += 1;
+                page.images.touch_inline();
                 page.rebuild_paint(env.scroll_y);
                 env.counters.display_list_builds += 1;
                 if notify {

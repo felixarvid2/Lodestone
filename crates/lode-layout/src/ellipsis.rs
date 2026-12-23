@@ -308,7 +308,7 @@ fn marker_fragment<T: TextSystem>(
         shadows: crate::fragment_shadows(style),
         opacity: 1.0,
         visible: style.visibility == lode_css::Visibility::Visible,
-        hittable: style.pointer_events == lode_css::PointerEvents::Auto,
+        hittable: style.pointer_events.hits(),
         skew: style.font_style.skew(),
         emphasis: None,
         selection: None,

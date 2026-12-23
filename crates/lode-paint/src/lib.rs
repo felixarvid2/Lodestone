@@ -97,6 +97,7 @@
 //! anti-aliased as drawn. Inside a transform, filter, mask or clip-path group the snapping is
 //! to that group's surface, which has the same scale as the frame.
 
+mod adopt;
 mod background;
 mod background_image;
 mod border_image;
@@ -1710,6 +1711,21 @@ struct Entry<'a> {
     /// Whether the plane this box paints in faces away from the viewer (for
     /// `backface-visibility: hidden` on a flattened entry or float of a 3D context).
     away: bool,
+    /// The context this box is painted beside instead of in its own layer (see [`adopt`]).
+    beside: Option<adopt::Layer>,
+}
+
+impl Entry<'_> {
+    /// The order of the entries of a context: by layer, then by tree order
+    /// (`LayoutBox::order`): layout puts out-of-flow boxes after the in-flow siblings, so the
+    /// order of the tree is not the document order.
+    fn key(&self) -> (i32, u32, i8, i32, u32) {
+        let order = self.b.order;
+        match self.beside {
+            None => (self.z, order, 0, 0, 0),
+            Some((z, at)) => (z, at, if self.z < 0 { -1 } else { 1 }, self.z, order),
+        }
+    }
 }
 
 /// The transform space a box is painted in, from its parent.
@@ -2002,6 +2018,7 @@ fn collect_entries<'a>(
     want_layered: bool,
     doc: Option<&lode_dom::Document>,
     root_ctx: Option<RootCtx>,
+    adopted: &adopt::Adopted<'a>,
 ) -> Collected<'a> {
     // The `overflow` clips met on the way down as a tree in an arena (no recursive drop):
     // (padding box, parent index).
@@ -2058,7 +2075,7 @@ fn collect_entries<'a>(
         };
         match placement(parent, b, inline) {
             Placement::Layered => {
-                if !want_layered {
+                if !want_layered || adopted.moved.contains(&std::ptr::from_ref(b)) {
                     continue;
                 }
                 let item = is_item_context(parent, b);
@@ -2091,6 +2108,7 @@ fn collect_entries<'a>(
                     incoming,
                     wrapper,
                     away,
+                    beside: adopted.beside.get(&std::ptr::from_ref(b)).copied(),
                 });
                 if stacking {
                     continue;
@@ -2109,6 +2127,7 @@ fn collect_entries<'a>(
                         incoming: Incoming::Flat(None),
                         wrapper: None,
                         away: flat_away,
+                        beside: None,
                     });
                 }
                 if !want_layered {
@@ -2148,6 +2167,23 @@ fn collect_entries<'a>(
                 stack.push(visit(&a.layout, true));
             }
         }
+    }
+    let more = want_layered
+        .then(|| adopted.into.get(&std::ptr::from_ref(root)))
+        .flatten();
+    for m in more.into_iter().flatten() {
+        out.layered.push(Entry {
+            b: m.b,
+            frame: m.frame,
+            z: z_layer(m.b),
+            stacking: is_stacking_context(m.b),
+            clips: Vec::new(),
+            direct: false,
+            incoming: Incoming::Flat(None),
+            wrapper: root_ctx.and_then(|c| c.projection),
+            away: root_ctx.is_some_and(|c| c.away),
+            beside: m.beside,
+        });
     }
     out
 }
@@ -2223,6 +2259,12 @@ pub fn build_display_list_with_hits(tree: &lode_layout::LayoutTree) -> (DisplayL
 /// and the other URL lists. A reference whose URL is not in the map (not loaded, broken)
 /// paints nothing.
 pub type BackgroundImages = HashMap<std::sync::Arc<str>, std::sync::Arc<lode_image::DecodedImage>>;
+
+/// The key in [`BackgroundImages`] of the image of the inline `<svg>` element `node`. It is no
+/// URL that a style can have: CSS has no NUL.
+pub fn inline_svg_key(node: lode_dom::NodeId) -> std::sync::Arc<str> {
+    format!("\0svg {} {}", node.index(), node.generation()).into()
+}
 
 /// The painted nested document of an `<iframe>` (a replaced box with
 /// [`lode_layout::ControlMark::Frame`]), for [`build_display_list_with_frames`].
@@ -2340,6 +2382,10 @@ fn build_lists(
         sticky: sticky.clone(),
         scrollers: scrollers.clone(),
     };
+    let adopted = match (&tree.root, doc) {
+        (Some(root), Some(doc)) => adopt::find(root, doc, scrollers),
+        _ => Default::default(),
+    };
     let mut stack: Vec<Work> = tree
         .root
         .iter()
@@ -2430,7 +2476,7 @@ fn build_lists(
                     canvas_of(b),
                     None,
                 );
-                let mut floats = collect_entries(b, frame, false, doc, None).floats;
+                let mut floats = collect_entries(b, frame, false, doc, None, &adopted).floats;
                 for f in &mut floats {
                     f.away = away;
                 }
@@ -2570,10 +2616,10 @@ fn build_lists(
                     let Collected {
                         layered: mut entries,
                         floats,
-                    } = collect_entries(b, frame, true, doc, root_ctx);
-                    entries.sort_by_key(|e| (e.z, e.b.order));
-                    let first_zero = entries.partition_point(|e| e.z < 0);
-                    let first_positive = entries.partition_point(|e| e.z <= 0);
+                    } = collect_entries(b, frame, true, doc, root_ctx, &adopted);
+                    entries.sort_by_key(Entry::key);
+                    let first_zero = entries.partition_point(|e| e.key().0 < 0);
+                    let first_positive = entries.partition_point(|e| e.key().0 <= 0);
                     let mut above = entries.split_off(first_positive);
                     let mut zero = entries.split_off(first_zero);
                     let mut below = entries;
@@ -2731,7 +2777,7 @@ fn build_lists(
                 let Collected {
                     layered: mut entries,
                     floats,
-                } = collect_entries(b, frame, true, doc, None);
+                } = collect_entries(b, frame, true, doc, None, &adopted);
                 if let Some(p) = persp {
                     for e in &mut entries {
                         if e.direct && e.stacking && matches!(e.incoming, Incoming::Flat(_)) {
@@ -2739,12 +2785,10 @@ fn build_lists(
                         }
                     }
                 }
-                // By layer, then by tree order (`LayoutBox::order`): layout puts out-of-flow
-                // boxes after the in-flow siblings, so the order of the tree is not the document
-                // order. One sort per context; stable for boxes without a key.
-                entries.sort_by_key(|e| (e.z, e.b.order));
-                let first_zero = entries.partition_point(|e| e.z < 0);
-                let first_positive = entries.partition_point(|e| e.z <= 0);
+                // One sort per context; stable for boxes without a key.
+                entries.sort_by_key(Entry::key);
+                let first_zero = entries.partition_point(|e| e.key().0 < 0);
+                let first_positive = entries.partition_point(|e| e.key().0 <= 0);
                 let mut above = entries.split_off(first_positive);
                 let mut zero = entries.split_off(first_zero);
                 let mut below = entries;
@@ -2938,7 +2982,7 @@ fn paint_head<'a>(
     // The inline content step paints no background, border or replaced content of the box.
     let paints = phase != Phase::Inline;
     let has_area = area && paints;
-    let hittable = b.style.pointer_events == lode_css::PointerEvents::Auto;
+    let hittable = b.style.pointer_events.hits();
     let radii = if has_area {
         CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height)
     } else {
@@ -3016,7 +3060,10 @@ fn paint_head<'a>(
             .style
             .content_image()
             .and_then(|u| images.get(u))
-            .or_else(|| b.replaced.as_ref()?.image.as_ref())
+            .or_else(|| match b.replaced.as_ref()? {
+                r if r.svg.is_some() => images.get(&inline_svg_key(b.node?)),
+                r => r.image.as_ref(),
+            })
     {
         let content = dims.content;
         if content.width > 0.0 && content.height > 0.0 {

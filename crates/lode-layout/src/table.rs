@@ -223,117 +223,110 @@ fn spacing_of(style: &ComputedStyle) -> (f32, f32) {
 fn distribute(m: &TableMetrics, avail: f32) -> Vec<f32> {
     if m.fixed_layout {
         distribute_fixed(&m.columns, avail)
-    } else if m.columns.iter().any(|c| c.pct.is_some()) {
-        distribute_pct(&m.columns, avail)
     } else {
         distribute_auto(&m.columns, avail)
     }
 }
 
-/// `table-layout: fixed` (§17.5.2.1): percentage columns get their share of `avail`, columns
-/// with a width keep it, the others share what is left equally; with no such column the extra
-/// width goes to all of them in proportion to their widths (equally if they are all 0).
+/// `table-layout: fixed` (§17.5.2.1, CSS Tables 3 §3.9.3.2): columns with a width keep it, and
+/// percentage columns get their share of `avail`, all of them less when they do not fit in what
+/// those leave. The rest goes to the columns with neither, equally; without any to those with a
+/// width, else to the percentage columns, in proportion to their widths (equally if all are 0).
 fn distribute_fixed(columns: &[Column], avail: f32) -> Vec<f32> {
-    let given = |c: &Column| match c.pct {
-        Some(p) => Some(finite(p / 100.0 * avail + c.pct_extra)),
-        None if c.fixed => Some(c.max),
-        None => None,
-    };
-    let assigned: f32 = columns.iter().filter_map(given).sum();
-    let autos = columns.iter().filter(|c| given(c).is_none()).count();
-    if autos > 0 {
-        let share = non_negative(avail - assigned) / autos as f32;
-        return columns
-            .iter()
-            .map(|c| finite(given(c).unwrap_or(share)))
-            .collect();
-    }
-    let scale = if assigned > 0.0 && assigned < avail {
-        avail / assigned
-    } else {
-        1.0
-    };
-    let equal = if assigned <= 0.0 && avail > 0.0 {
-        avail / columns.len().max(1) as f32
-    } else {
-        0.0
-    };
-    columns
-        .iter()
-        .map(|c| finite(given(c).unwrap_or(0.0) * scale + equal))
-        .collect()
-}
-
-/// Automatic layout with percentage columns: each gets `max(its share of avail, its minimum)`,
-/// the other columns are distributed over the rest; when there are none, the percentage columns
-/// are scaled up to fill `avail`.
-fn distribute_pct(columns: &[Column], avail: f32) -> Vec<f32> {
-    let mut widths: Vec<f32> = columns
-        .iter()
-        .map(|c| match c.pct {
-            Some(p) => finite((p / 100.0 * avail).max(c.min)),
-            None => 0.0,
-        })
-        .collect();
-    let used: f32 = widths.iter().sum();
-    let rest: Vec<Column> = columns
-        .iter()
-        .filter(|c| c.pct.is_none())
-        .copied()
-        .collect();
-    if rest.is_empty() {
-        if used > 0.0 && used < avail {
-            let k = avail / used;
-            for w in &mut widths {
-                *w = finite(*w * k);
-            }
+    let share = |c: &Column, p: f32| finite(p / 100.0 * avail + c.pct_extra);
+    let sum = |of: &dyn Fn(&Column) -> f32| finite(columns.iter().map(of).sum());
+    let given = sum(&|c| if c.fixed { c.max } else { 0.0 });
+    let shares = sum(&|c| c.pct.map_or(0.0, |p| share(c, p)));
+    let room = non_negative(avail - given);
+    let scale = if shares > room { room / shares } else { 1.0 };
+    let rest = non_negative(room - shares);
+    let count = |on: fn(&Column) -> bool| columns.iter().filter(|c| on(c)).count() as f32;
+    let (autos, fixed) = (count(|c| c.pct.is_none() && !c.fixed), count(|c| c.fixed));
+    // `total` is the width the takers have before.
+    let grown = |w: f32, total: f32, n: f32| {
+        if total > 0.0 {
+            w + rest * w / total
+        } else {
+            w + rest / n
         }
-        return widths;
-    }
-    let mut shares = distribute_auto(&rest, non_negative(avail - used)).into_iter();
-    for (w, c) in widths.iter_mut().zip(columns) {
-        if c.pct.is_none() {
-            *w = shares.next().unwrap_or(0.0);
-        }
-    }
-    widths
-}
-
-/// The automatic algorithm's widths for `avail` px of column space.
-fn distribute_auto(columns: &[Column], avail: f32) -> Vec<f32> {
-    let sum_min: f32 = columns.iter().map(|c| c.min).sum();
-    let sum_max: f32 = columns.iter().map(|c| c.max).sum();
-    if avail <= sum_min {
-        return columns.iter().map(|c| finite(c.min)).collect();
-    }
-    if avail < sum_max {
-        let t = (avail - sum_min) / (sum_max - sum_min);
-        return columns
-            .iter()
-            .map(|c| finite(c.min + (c.max - c.min) * t))
-            .collect();
-    }
-    // Extra width goes to the auto columns, or to all of them when every column is fixed.
-    let extra = avail - sum_max;
-    let any_auto = columns.iter().any(|c| !c.fixed);
-    let share = |c: &Column| if any_auto && c.fixed { 0.0 } else { c.max };
-    let total: f32 = columns.iter().map(share).sum();
-    let targets = columns
-        .iter()
-        .filter(|c| !any_auto || !c.fixed)
-        .count()
-        .max(1) as f32;
+    };
     columns
         .iter()
         .map(|c| {
+            finite(match c.pct {
+                Some(p) if autos + fixed > 0.0 => share(c, p) * scale,
+                Some(p) => grown(share(c, p) * scale, shares * scale, columns.len() as f32),
+                None if !c.fixed => rest / autos,
+                None if autos > 0.0 => c.max,
+                None => grown(c.max, given, fixed),
+            })
+        })
+        .collect()
+}
+
+/// Automatic layout (CSS Tables 3 §3.9.3.1 "Distributing available width to columns"). Four
+/// guesses, each at least as wide as the one before: every column at its minimum; the
+/// percentage columns at their share of `avail`; the columns with a width at that too; the auto
+/// columns at their maximum. A width between two guesses is that far between them, one over the
+/// last is shared by the auto columns in proportion to their maximums, else by the columns with
+/// a width, else by the percentage columns. (`avail` under the first guess overflows.)
+fn distribute_auto(columns: &[Column], avail: f32) -> Vec<f32> {
+    let guess = |step: usize| {
+        let of = move |c: &Column| {
+            let (from, to) = match c.pct {
+                Some(p) => (1, p / 100.0 * avail),
+                None if c.fixed => (2, c.max),
+                None => (3, c.max),
+            };
+            if step >= from { to.max(c.min) } else { c.min }
+        };
+        columns.iter().map(of)
+    };
+    let mut below = 0;
+    for step in 0..4 {
+        let sum: f32 = guess(step).sum();
+        if sum >= avail {
+            if step == 0 {
+                return guess(0).map(finite).collect();
+            }
+            let from: f32 = guess(below).sum();
+            let t = (avail - from) / (sum - from);
+            return guess(below)
+                .zip(guess(step))
+                .map(|(a, b)| finite(a + (b - a) * t))
+                .collect();
+        }
+        below = step;
+    }
+    let sum: f32 = guess(3).sum();
+    let kind = |c: &Column| match c.pct {
+        Some(_) => 2,
+        None if c.fixed => 1,
+        None => 0,
+    };
+    let Some(takers) = columns.iter().map(kind).min() else {
+        return Vec::new();
+    };
+    let weight = |c: &Column, w: f32| if kind(c) == takers { w } else { 0.0 };
+    let total: f32 = columns
+        .iter()
+        .zip(guess(3))
+        .map(|(c, w)| weight(c, w))
+        .sum();
+    let count = columns.iter().filter(|c| kind(c) == takers).count() as f32;
+    let extra = avail - sum;
+    columns
+        .iter()
+        .zip(guess(3))
+        .map(|(c, w)| {
             let add = if total > 0.0 {
-                extra * share(c) / total
-            } else if !any_auto || !c.fixed {
-                extra / targets
+                extra * weight(c, w) / total
+            } else if kind(c) == takers {
+                extra / count
             } else {
                 0.0
             };
-            finite(c.max + add)
+            finite(w + add)
         })
         .collect()
 }
@@ -609,8 +602,10 @@ fn fixed_metrics_of(style: &ComputedStyle, g: &Grid<'_>) -> TableMetrics {
         };
         if let Some(share) = share {
             // A percentage `width` is the cell's content width: its padding and border add to
-            // the column (an erratum to CSS 2.1 §17.5.2.1, as in browsers).
-            let edge = if matches!(share, SizeSpec::Pct(_)) {
+            // the column (an erratum to CSS 2.1 §17.5.2.1, as in browsers), unless it is that of
+            // the border box.
+            let content = cs.box_sizing == lode_css::BoxSizing::ContentBox;
+            let edge = if content && matches!(share, SizeSpec::Pct(_)) {
                 finite(horizontal_edges(cs, 0.0) / cell.colspan as f32)
             } else {
                 0.0
@@ -623,7 +618,7 @@ fn fixed_metrics_of(style: &ComputedStyle, g: &Grid<'_>) -> TableMetrics {
             }
         }
     }
-    let mut columns: Vec<Column> = specs
+    let columns: Vec<Column> = specs
         .iter()
         .zip(&extra)
         .map(|(s, &pct_extra)| match *s {
@@ -642,7 +637,6 @@ fn fixed_metrics_of(style: &ComputedStyle, g: &Grid<'_>) -> TableMetrics {
             SizeSpec::Auto => Column::default(),
         })
         .collect();
-    cut_percentages(&mut columns);
     let (sx, _) = spacing_of(style);
     let sum = columns.iter().map(|c| c.max).sum::<f32>() + spacing_total(n, sx);
     let edges = horizontal_edges(style, 0.0);

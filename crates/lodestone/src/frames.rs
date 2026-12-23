@@ -4486,11 +4486,11 @@ impl FrameDoc {
             && ((mutated && images::affects(&self.document, &batch))
                 || self.images.lost_detached_image(&self.document))
         {
-            let revision = self.images.inline_revision;
             self.images.sync(&self.document);
-            if revision != self.images.inline_revision {
-                self.dirty.relayout(&self.document);
-            }
+        }
+        if !full && mutated && images::affects_svg(&self.document, &batch) {
+            self.images.touch_inline();
+            self.dirty.relayout(&self.document);
         }
         if full {
             self.dirty.clear();
@@ -4677,6 +4677,7 @@ impl FrameDoc {
                 &self.styles,
                 &o.painted,
             ) {
+                self.images.touch_inline();
                 self.stale = true;
                 return;
             }
@@ -4891,6 +4892,8 @@ impl FrameDoc {
             ),
         };
         let tree = sticky.as_ref().unwrap_or(tree);
+        self.images
+            .draw_inline(&self.document, &self.styles, &self.layout);
         (self.list, self.hits) = if layers.is_empty() && shifts.is_empty() {
             lode_paint::build_display_list_with_frames(
                 tree,

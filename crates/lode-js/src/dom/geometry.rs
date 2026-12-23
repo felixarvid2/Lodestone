@@ -42,6 +42,7 @@ pub(super) fn metrics(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
         g.clips[1].into(),
         g.auto_skipped.into(),
         f64::from(g.zoom).into(),
+        g.fixed.into(),
     ]);
     Ok(JsArray::from_iter(values, ctx).into())
 }

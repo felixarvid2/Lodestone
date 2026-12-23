@@ -113,15 +113,20 @@ fn clip_path_is_not_inherited_and_does_not_make_a_containing_block() {
          #a{position:absolute;left:0;top:0;width:20px;height:20px;background:blue}\
          #p2{margin-left:120px;width:60px;height:60px;clip-path:circle(10px)}\
          #q{width:50px;height:50px;background:red;margin-top:100px}\
+         #p3{margin:10px 120px;height:10px;clip-path:inset(-500px)}\
+         #b{position:absolute;left:20px;top:0;width:20px;height:20px;background:blue}\
          </style><div id=p><div id=c></div></div><div id=p2><div id=a></div></div>\
-         <div id=q></div>",
+         <div id=p3><div id=b></div></div><div id=q></div>",
     );
     let f = v.render();
     // The child is not clipped by its own (inherited) clip-path: it fills its 50 x 50 box.
     assert_eq!(px(&f, 40, 40), RED);
-    // `#a` is absolutely positioned with no positioned ancestor: clip-path is no containing
-    // block, so it sits at the page origin, outside `#p2`'s clip, and shows.
-    assert_eq!(px(&f, 5, 5), BLUE);
+    // `#a` and `#b` are absolutely positioned with no positioned ancestor: clip-path is no
+    // containing block, so they sit at the page origin.
+    assert_eq!(px(&f, 25, 5), BLUE);
+    // It is a stacking context, and clips all that is in it (CSS Masking 1 §3.5): `#p2`'s circle
+    // leaves nothing of `#a`.
+    assert_eq!(px(&f, 5, 5), RED);
 }
 
 #[test]

@@ -1449,6 +1449,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     cross_definite = true;
                     avail
                 }
+                None if fills_line(node) => avail,
                 None => {
                     let i = self.content_intrinsic(node);
                     intrinsic = Some(i);
@@ -1575,12 +1576,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if it.natural.is_none() && it.intrinsic.is_none() && wants_content {
             it.intrinsic = Some(self.content_intrinsic(it.node));
         }
+        // An `<svg>` clips what is in it (`overflow: hidden` in the UA sheet of browsers), so it
+        // has no automatic minimum. One without a width of its own is as wide as there is room.
+        let svg = it.node.replaced().is_some_and(|r| r.svg.is_some());
+        if axis.row && it.natural.is_none() && fills_line(it.node) {
+            it.natural = Some(non_negative(
+                area.width
+                    - it.main_pb
+                    - it.margins.ms.unwrap_or(0.0)
+                    - it.margins.me.unwrap_or(0.0),
+            ));
+        }
         // The content size (max-content width in a row, height in a column) and its minimum.
         let content_max = it.natural.or(it.intrinsic.map(|i| i.max)).unwrap_or(0.0);
         let content_min = it.natural.or(it.intrinsic.map(|i| i.min)).unwrap_or(0.0);
         let base = non_negative(finite(basis.or(ratio_base).unwrap_or(content_max)));
         let min = if min_auto {
-            if !st.overflow_x.is_scrollable() && !st.overflow_y.is_scrollable() {
+            if !svg && !st.overflow_x.is_scrollable() && !st.overflow_y.is_scrollable() {
                 // Content-based minimum (§4.5).
                 let suggestion = main_size.map_or(content_min, |s| s.min(content_min));
                 suggestion.min(max)
@@ -1599,6 +1611,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         it.hyp = clamp_size(base, (min, max));
         it.target = it.hyp;
     }
+}
+
+/// Whether the item is an `<svg>` with a ratio, but no size, of its own.
+fn fills_line(node: &BoxNode) -> bool {
+    let st = &node.style;
+    matches!(st.width, LengthPercentageAuto::Auto)
+        && matches!(st.height, LengthPercentageAuto::Auto)
+        && node
+            .replaced()
+            .and_then(|r| r.natural(st))
+            .is_some_and(|n| n.fills)
 }
 
 /// The main-axis free space and its distribution (§9.5) for the items of one line.

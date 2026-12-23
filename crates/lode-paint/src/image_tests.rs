@@ -191,6 +191,7 @@ fn replaced_box(rect: Rect, image: Option<Arc<DecodedImage>>) -> LayoutBox {
             canvas_size: None,
             control: None,
             density: 1.0,
+            svg: None,
         }),
     }
 }

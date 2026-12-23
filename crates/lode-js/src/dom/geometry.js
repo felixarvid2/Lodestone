@@ -143,8 +143,10 @@
         const html = root(P.page);
         // Work from the inside out. Each move changes the rect relative to
         // the next scrollport, even when clamping consumed only part of it.
-        for (let p = parent(this); p; p = parent(p)) {
-            const g = metrics(p);
+        // What is around a fixed box does not move it.
+        let g = metrics(this);
+        for (let p = parent(this); p && !g[21]; p = parent(p)) {
+            g = metrics(p);
             if (p !== html && !g[17] && !g[18]) continue;
             const port = p === html ? {__proto__:null,x: 0, y: 0} : rect(p);
             const r = rect(this);

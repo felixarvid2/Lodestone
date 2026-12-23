@@ -676,6 +676,7 @@ impl Snapshot<'_> {
         if !is_view || Some(id) == self.doc.document_element() {
             g.zoom = z;
         }
+        g.fixed = style.position == Position::Fixed;
         if style.content_visibility == lode_css::ContentVisibility::Auto {
             g.auto_skipped = self.auto_skipped(id);
         }

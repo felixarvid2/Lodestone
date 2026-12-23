@@ -214,14 +214,126 @@ struct Choice {
 /// request mode is part of the request).
 type Key = (Url, CrossOrigin);
 
+/// Most inline `<svg>` elements of a document that are drawn, the most text their snapshots have
+/// together, and the most pixels that are touched to draw them after one change.
+const MAX_INLINE_SVGS: usize = 2048;
+const MAX_INLINE_SVG_BYTES: usize = 4 << 20;
+const MAX_INLINE_SVG_WORK: u64 = 256 << 20;
+
+/// The inline `<svg>` elements of a document as they are drawn: each at the size of its box,
+/// with the computed styles of what is in it.
+#[derive(Default)]
+struct InlineSvgs {
+    /// See [`PageImages::svg_sheets`].
+    css: String,
+    /// The document, its styles or its layout may have changed since the last drawing.
+    stale: bool,
+    drawn: HashMap<NodeId, DrawnSvg>,
+}
+
+impl InlineSvgs {
+    /// Puts the drawings for the boxes in `tree` in `images`. The page has `decoded_bytes` of
+    /// other images.
+    fn draw(
+        &mut self,
+        (document, styles, tree): (
+            &Document,
+            &lode_css::StyledDocument,
+            &lode_layout::LayoutTree,
+        ),
+        scale: f32,
+        decoded_bytes: u64,
+        images: &mut lode_paint::BackgroundImages,
+    ) {
+        if !std::mem::take(&mut self.stale) {
+            return;
+        }
+        let boxes = lode_layout::svg_boxes(tree, MAX_INLINE_SVGS);
+        if boxes.is_empty() && self.drawn.is_empty() {
+            return;
+        }
+        let ids: std::cell::OnceCell<HashMap<&str, NodeId>> = std::cell::OnceCell::new();
+        let by_id = |id: &str| {
+            let ids = ids.get_or_init(|| {
+                let mut ids = HashMap::new();
+                for n in document.descendants(document.root()) {
+                    if let Some(id) = document.element(n).and_then(|e| e.attr("id")) {
+                        ids.entry(id).or_insert(n);
+                    }
+                }
+                ids
+            });
+            ids.get(id).copied()
+        };
+        let mut bytes = MAX_INLINE_SVG_BYTES;
+        let mut work = MAX_INLINE_SVG_WORK;
+        let mut old = std::mem::take(&mut self.drawn);
+        // The same icon many times is one image.
+        let mut same: HashMap<Arc<SvgSnapshot>, Option<Arc<DecodedImage>>> = old
+            .values()
+            .map(|d| (d.of.clone(), d.image.clone()))
+            .collect();
+        let mut kept = 0;
+        let mut drawn = HashMap::with_capacity(boxes.len());
+        for (node, (w, h)) in boxes {
+            let Some(xml) = lode_svg::inline::painted_source(
+                document, styles, node, &mut bytes, &self.css, by_id,
+            ) else {
+                continue;
+            };
+            let of = Arc::new(SvgSnapshot {
+                xml,
+                size: [w, h, scale].map(f32::to_bits),
+            });
+            let image = same
+                .entry(of.clone())
+                .or_insert_with(|| {
+                    let limits = decode_limits(decoded_bytes + kept);
+                    let image = lode_svg::draw(&of.xml, (w, h), scale, &limits, &mut work).ok()?;
+                    kept += image.byte_len();
+                    Some(Arc::new(image))
+                })
+                .clone();
+            let key = old
+                .remove(&node)
+                .map_or_else(|| lode_paint::inline_svg_key(node), |d| d.key);
+            match &image {
+                Some(image) => {
+                    images.insert(key.clone(), image.clone());
+                }
+                None => {
+                    images.remove(&key);
+                }
+            }
+            drawn.insert(node, DrawnSvg { of, key, image });
+        }
+        for gone in old.values() {
+            images.remove(&gone.key);
+        }
+        self.drawn = drawn;
+    }
+}
+
+struct DrawnSvg {
+    of: Arc<SvgSnapshot>,
+    key: Arc<str>,
+    /// `None` when it could not be drawn.
+    image: Option<Arc<DecodedImage>>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct SvgSnapshot {
+    xml: String,
+    /// Width, height and pixels to the px, as bits.
+    size: [u32; 3],
+}
+
 /// The images of one page.
 pub(crate) struct PageImages {
     /// What the layout needs to know of each `<img>` element: its decoded image and density (an
     /// entry without an image is a load in flight). An element without an entry is broken.
     pub by_node: lode_layout::ImageMap,
-    inline_css: String,
-    inline: HashMap<NodeId, String>,
-    pub(crate) inline_revision: u64,
+    inline: InlineSvgs,
     pub stats: ImageStats,
     /// The images of `background-image: url()` layers, by the URL as written in the style (see
     /// [`lode_paint::BackgroundImages`]); a URL that gave no image is absent.
@@ -353,9 +465,7 @@ pub(crate) fn load_with_policy(
     let mut out = PageImages {
         referrer_policy,
         by_node: lode_layout::ImageMap::new(),
-        inline_css: String::new(),
-        inline: HashMap::new(),
-        inline_revision: 0,
+        inline: InlineSvgs::default(),
         stats: ImageStats::default(),
         document_url: document_url.clone(),
         initiator: net
@@ -475,6 +585,7 @@ impl PageImages {
         if self.base != *base {
             self.base = base.clone();
             self.backgrounds.clear();
+            self.inline.stale = true;
         }
     }
 
@@ -497,31 +608,73 @@ impl PageImages {
         self.sync(document);
     }
 
-    /// Brings the images in line with the document after it changed: every connected `<img>`
-    /// with a `src` or a usable `srcset` has the image of its current choice (see
-    /// [`crate::responsive::select_with_environment`]; loaded under the same policy and the same page-wide caps
-    /// as at page build, a known URL reused; a pending one keeps the image it had, or else is
-    /// marked as loading), and nodes that are gone, are no longer an `<img>` or have nothing to
-    /// load have no entry. Only the chosen URL of an element is looked up.
-    /// The walk is linear in the document; a flush restyles the whole document anyway.
-    pub(crate) fn svg_sheets(&mut self, document: &Document, author: &[lode_css::Stylesheet]) {
+    /// The small author sheets with rules for what an inline `<svg>` has as presentation
+    /// attributes and is no computed value here (see [`lode_svg::inline::painted_source`]).
+    pub(crate) fn svg_sheets(&mut self, author: &[lode_css::Stylesheet]) {
         let mut css = String::new();
         for src in author
             .iter()
             .filter_map(|s| s.svg_presentation(self.viewport))
         {
+            let src = lode_svg::inline::uncovered_rules(src);
+            if src.is_empty() {
+                continue;
+            }
             if css.len() + src.len() + 1 > 65536 {
                 break;
             }
-            css.push_str(src);
+            css.push_str(&src);
             css.push('\n');
         }
-        if css != self.inline_css {
-            self.inline_css = css;
-            if !self.inline.is_empty() {
-                self.sync(document);
-            }
+        if css != self.inline.css {
+            self.inline.css = css;
+            self.inline.stale = true;
         }
+    }
+
+    /// Notes that the styles or the layout changed, for [`PageImages::draw_inline`].
+    pub(crate) fn touch_inline(&mut self) {
+        self.inline.stale = true;
+    }
+
+    /// Draws the inline `<svg>` elements that have a box in `tree` for the next paint, those
+    /// that changed since the last time.
+    pub(crate) fn draw_inline(
+        &mut self,
+        document: &Document,
+        styles: &lode_css::StyledDocument,
+        tree: &lode_layout::LayoutTree,
+    ) {
+        self.inline.draw(
+            (document, styles, tree),
+            self.viewport.device_pixel_ratio,
+            self.stats.decoded_bytes,
+            &mut self.backgrounds,
+        );
+    }
+
+    /// What [`PageImages::draw_inline`] gives when nothing is drawn yet, for the check of the
+    /// incremental layout.
+    pub(crate) fn inline_from_scratch(
+        &self,
+        document: &Document,
+        styles: &lode_css::StyledDocument,
+        tree: &lode_layout::LayoutTree,
+    ) -> lode_paint::BackgroundImages {
+        let mut out = lode_paint::BackgroundImages::default();
+        let mut inline = InlineSvgs {
+            css: self.inline.css.clone(),
+            stale: true,
+            drawn: HashMap::new(),
+        };
+        let scale = self.viewport.device_pixel_ratio;
+        inline.draw(
+            (document, styles, tree),
+            scale,
+            self.stats.decoded_bytes,
+            &mut out,
+        );
+        out
     }
 
     /// A collected wrapper can disappear without any DOM mutation.
@@ -529,12 +682,17 @@ impl PageImages {
         self.detached.iter().any(|&n| !document.is_pinned(n))
     }
 
+    /// Brings the images in line with the document after it changed: every connected `<img>`
+    /// with a `src` or a usable `srcset` has the image of its current choice (see
+    /// [`crate::responsive::select_with_environment`]; loaded under the same policy and the same page-wide caps
+    /// as at page build, a known URL reused; a pending one keeps the image it had, or else is
+    /// marked as loading), and nodes that are gone, are no longer an `<img>` or have nothing to
+    /// load have no entry. Only the chosen URL of an element is looked up.
+    /// The walk is linear in the document; a flush restyles the whole document anyway.
     pub(crate) fn sync(&mut self, document: &Document) {
+        self.inline.stale = true;
         let mut invalid = HashSet::new();
         let mut live: HashMap<NodeId, Choice> = HashMap::new();
-        let mut inline = HashMap::new();
-        let mut budget = 2 << 20;
-        let mut roots = 0;
         let mut elements = 0;
         let detached: Vec<_> = document.detached_image_candidates().collect();
         // Give connected images priority within the existing resource limits.
@@ -546,26 +704,6 @@ impl PageImages {
             let Some(el) = document.element(id) else {
                 continue;
             };
-            if el.namespace == lode_dom::Namespace::Svg
-                && el.name == "svg"
-                && roots < 64
-                && !document
-                    .node(id)
-                    .parent()
-                    .and_then(|p| document.element(p))
-                    .is_some_and(|p| p.namespace == lode_dom::Namespace::Svg)
-            {
-                roots += 1;
-                if let Some(xml) = lode_svg::inline::styled_source(
-                    document,
-                    id,
-                    false,
-                    &mut budget,
-                    &self.inline_css,
-                ) {
-                    inline.insert(id, xml);
-                }
-            }
             if el.name != "img" {
                 continue;
             }
@@ -647,30 +785,7 @@ impl PageImages {
         }
         self.detached = detached;
         self.stats.elements = elements;
-        if self.inline != inline {
-            self.inline_revision = self.inline_revision.wrapping_add(1);
-            for (id, old) in &self.inline {
-                if inline.get(id) != Some(old)
-                    && let Some(image) = self.by_node.remove(id).and_then(|e| e.image)
-                {
-                    self.stats.decoded_bytes -= image.byte_len();
-                }
-            }
-            for id in document.descendants(document.root()) {
-                if let Some(xml) = inline.get(&id)
-                    && !self.by_node.contains_key(&id)
-                    && let Ok(image) =
-                        lode_svg::decode(xml.as_bytes(), &decode_limits(self.stats.decoded_bytes))
-                {
-                    self.stats.decoded_bytes += image.byte_len();
-                    self.by_node
-                        .insert(id, lode_layout::ImageEntry::loaded(Arc::new(image), 1.0));
-                }
-            }
-            self.inline = inline;
-        }
-        self.by_node
-            .retain(|id, _| live.contains_key(id) || self.inline.contains_key(id));
+        self.by_node.retain(|id, _| live.contains_key(id));
         self.reported.retain(|n| {
             (invalid.contains(n) && self.invalid.contains(n))
                 || (live.contains_key(n) && self.node_choice.get(n) == live.get(n))
@@ -1458,6 +1573,7 @@ fn fetch_image(
 /// against the document base URL) into [`PageImages::backgrounds`]. Safe to call again after a
 /// restyle: URLs already looked up are not fetched again, and one that arrived since is picked up.
 pub(crate) fn load_backgrounds(images: &mut PageImages, tree: &lode_layout::LayoutTree) {
+    images.touch_inline();
     for style_url in lode_layout::background_urls(tree, limits::MAX_SUBRESOURCE_REQUESTS) {
         if images.backgrounds.contains_key(&style_url) {
             continue;
@@ -1472,6 +1588,20 @@ pub(crate) fn load_backgrounds(images: &mut PageImages, tree: &lode_layout::Layo
             images.backgrounds.insert(style_url, image);
         }
     }
+}
+
+/// Whether the mutations in `batch` changed something in an `<svg>`, which is then drawn again.
+pub(crate) fn affects_svg(document: &Document, batch: &lode_dom::MutationBatch) -> bool {
+    batch.records.iter().any(|m| {
+        let node = match m {
+            lode_dom::Mutation::Attribute { node, .. } => Some(*node),
+            lode_dom::Mutation::Text { node } => document.get(*node).and_then(|n| n.parent()),
+            lode_dom::Mutation::Children { parent, .. } => Some(*parent),
+            _ => None,
+        };
+        node.and_then(|n| document.element(n))
+            .is_some_and(|e| e.namespace == lode_dom::Namespace::Svg)
+    })
 }
 
 /// Whether the mutations in `batch` can change the page's images: an overflowed log, a child

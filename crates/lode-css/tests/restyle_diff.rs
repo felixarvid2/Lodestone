@@ -171,6 +171,15 @@ const PLACE_SHEETS: &[&str] = &[
     "* { width: calc(sibling-index() * 1px) }",
 ];
 
+/// `:dir()` in every position; only with this sheet `run` also changes `dir` attributes.
+const DIR_SHEET: &str = "
+    :dir(rtl) { color: #f00 }
+    .a:dir(ltr) > .b { margin: 3px }
+    :dir(rtl) + .c { padding: 2px }
+    .d:dir(rtl) ~ * span { height: 4px }
+    li:not(:dir(ltr)) li { width: 5px }
+    ";
+
 fn build(rng: &mut Rng, doc: &mut Document, size: usize) {
     let html = doc.create_element("html", vec![]);
     let body = doc.create_element("body", vec![]);
@@ -417,6 +426,13 @@ fn run(seed: u64, css: &str, size: usize, steps: usize) -> Stats {
         let before = snapshot(&doc, &styled);
         for _ in 0..batch_len {
             mutate(&mut rng, &mut doc);
+            if css == DIR_SHEET && rng.below(3) == 0 {
+                let n = *rng.pick(&elements(&doc));
+                match rng.below(4) {
+                    0 => _ = doc.remove_attribute(n, "dir"),
+                    i => _ = doc.set_attribute(n, "dir", ["auto", "rtl", "ltr"][i - 1]),
+                }
+            }
         }
         let batch = doc.take_mutations();
         let outcome = roots_from_mutations(&doc, &batch)
@@ -646,6 +662,16 @@ fn new_children_restyle_only_the_others_that_they_moved() {
     assert_eq!(prepend(&mut doc, "li:first-child { top: 1px }"), 5);
     assert!(prepend(&mut doc, "li:nth-child(2n) { top: 1px }") > 50);
     assert!(prepend(&mut doc, "li + li { top: 1px }") > 50);
+}
+
+/// The direction of an element, which text far away can change.
+#[test]
+fn incremental_equals_full_with_directions() {
+    let mut stats = Stats::default();
+    for seed in 700..=760 {
+        stats.add(&run(seed, DIR_SHEET, 30, 40));
+    }
+    assert!(stats.incremental > stats.fallback, "{stats:?}");
 }
 
 /// Custom properties that come out the same reach nothing below, and neither does an opacity

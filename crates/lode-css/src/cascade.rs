@@ -3581,6 +3581,16 @@ fn compute_element_into(
         Act::Value(Value::PaintOrder(v)) => *v,
         Act::Initial | Act::Value(_) => crate::PaintOrder::NORMAL,
     };
+    (s.svg, s.svg_own) = crate::svg::compute(
+        (&parent.svg, &parent.svg_own),
+        |p| match act(cascaded, p) {
+            Act::Inherit => crate::svg::Given::Inherit,
+            Act::Value(Value::Svg(v)) => crate::svg::Given::Value(v),
+            Act::Initial | Act::Value(_) => crate::svg::Given::Initial,
+        },
+        |v| resolve_lp(v, &ctx),
+        (s.color, dark),
+    );
     s.text_decoration_style = match act(cascaded, Prop::TextDecorationStyle) {
         Act::Inherit => parent.text_decoration_style,
         Act::Value(Value::TextDecorationStyle(v)) => *v,
@@ -4993,9 +5003,14 @@ fn presentational_hint_css(
     let mut css = String::new();
     let html = data.namespace == lode_dom::Namespace::Html;
     match data.name.as_str() {
-        n if matches!(n, "img" | "iframe" | "canvas")
-            || (n == "svg" && data.namespace == lode_dom::Namespace::Svg) =>
-        {
+        "svg" if data.namespace == lode_dom::Namespace::Svg => {
+            for name in ["width", "height"] {
+                if let Some(v) = data.attr(name).and_then(svg_dimension) {
+                    css.push_str(&format!("{name}:{v};"));
+                }
+            }
+        }
+        "img" | "iframe" | "canvas" => {
             for name in ["width", "height"] {
                 if let Some(v) = data.attr(name).and_then(html_dimension) {
                     css.push_str(&format!("{name}:{v};"));
@@ -5077,6 +5092,12 @@ fn presentational_hint_css(
     }
     if html {
         crate::legacy_html::hints(doc, el, data, &mut css);
+    } else if data.namespace == lode_dom::Namespace::Svg {
+        let inner = data.name != "svg"
+            || (doc.node(el).parent())
+                .and_then(|p| doc.element(p))
+                .is_some_and(|p| p.namespace == lode_dom::Namespace::Svg);
+        crate::svg::hints(data, inner, &mut css);
     }
     css
 }
@@ -5153,6 +5174,28 @@ pub(crate) fn html_dimension(value: &str) -> Option<String> {
     } else {
         format!("{n}px")
     })
+}
+
+/// The `width` or `height` of an `<svg>`. They are presentation attributes, so the value is CSS
+/// (`1em`, `50%`, `2rem`), where a bare number is px. Only one plain dimension is taken: it goes
+/// into CSS text. `None` when it is something else.
+fn svg_dimension(value: &str) -> Option<String> {
+    let v = value.trim_matches(|c: char| c.is_ascii_whitespace());
+    let end = v
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(v.len());
+    let (number, unit) = v.split_at(end);
+    let n: f64 = number.parse().ok()?;
+    if !(n.is_finite() && (0.0..1e7).contains(&n)) {
+        return None;
+    }
+    match unit {
+        "" => Some(format!("{n}px")),
+        "%" => Some(format!("{n}%")),
+        // An unknown unit makes the declaration invalid, like in a style sheet.
+        u if u.len() <= 5 && u.bytes().all(|b| b.is_ascii_alphabetic()) => Some(format!("{n}{u}")),
+        _ => None,
+    }
 }
 
 /// Where a declaration sits for `revert` / `revert-layer`.
@@ -5501,6 +5544,51 @@ fn cascade_declarations(
             &mut winners,
             &mut important,
         );
+    }
+    // The rounded corners in the user agent sheet are part of the native look of a control. A
+    // background or border of the page takes that away (CSS UI 4 §7.2, HTML §15.5.1).
+    const CORNERS: [Prop; 4] = [
+        Prop::BorderTopLeftRadius,
+        Prop::BorderTopRightRadius,
+        Prop::BorderBottomRightRadius,
+        Prop::BorderBottomLeftRadius,
+    ];
+    if winners[CORNERS[0] as usize].is_some() {
+        let of_page = |key: &CascadeKey| key.0 >> 8 != 0 || key.1;
+        let sets = |on: &dyn Fn(Prop) -> bool| {
+            applicable.iter().any(|(key, d, _)| {
+                of_page(key)
+                    && match &d.kind {
+                        DeclKind::Longhand(p, _) | DeclKind::Pending(p, _) => on(*p),
+                        DeclKind::Logical(flows) => flows.iter().any(|k| {
+                            matches!(k, DeclKind::Longhand(p, _) | DeclKind::Pending(p, _) if on(*p))
+                        }),
+                        DeclKind::Custom(..) => false,
+                    }
+            })
+        };
+        let look = |p: Prop| {
+            matches!(p, Prop::BackgroundColor | Prop::BackgroundImage)
+                || SIDES.iter().any(|&s| {
+                    [
+                        Prop::border_width(s),
+                        Prop::border_style(s),
+                        Prop::border_color(s),
+                    ]
+                    .contains(&p)
+                })
+        };
+        let none = Value::Appearance(crate::Appearance::None);
+        let bare = match winners[Prop::Appearance as usize] {
+            Some(DeclKind::Longhand(_, DeclValue::Specified(v))) => *v == none,
+            Some(DeclKind::Longhand(_, DeclValue::Initial | DeclValue::Unset)) => true,
+            _ => false,
+        };
+        if !sets(&|p| CORNERS.contains(&p)) && (bare || sets(&look)) {
+            for p in CORNERS {
+                winners[p as usize] = None;
+            }
+        }
     }
     // Only slots with a winning declaration are written (most elements set few), in the order of
     // the properties.

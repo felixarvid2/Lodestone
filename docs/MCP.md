@@ -49,7 +49,9 @@ After an action the answer says where the browser is, once the page has nothing 
 title and address stand still (at most 8 s). A page can still change later: `wait` or read again.
 
 `read_page` gives the part in view, or with `whole` the whole document as it is painted: text and
-controls that are hidden, clipped away or behind an opaque box are left out. A control's number is
+controls that are hidden, clipped away, behind an opaque box or in a menu that is put away beside
+the window are left out. When a form was not sent because a field is wrong, the message at that
+field is there as `[message at the field]`. A control's number is
 valid until the next `read_page`. A long text comes in parts of 20,000 bytes, and at most 200,000
 bytes and 1,000 controls are read.
 

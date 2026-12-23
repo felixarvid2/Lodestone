@@ -963,8 +963,7 @@ impl Page {
             seen += 1;
             seen > MAX_HIT_WALK
                 || self.styles.get(n).is_some_and(|s| {
-                    s.visibility == lode_css::Visibility::Visible
-                        && s.pointer_events == lode_css::PointerEvents::Auto
+                    s.visibility == lode_css::Visibility::Visible && s.pointer_events.hits()
                 })
         })
     }

@@ -63,7 +63,7 @@ fn cursor_and_pointer_events_parse_inherit_and_reject_invalid() {
     let st = styles(
         &p.doc,
         "body{pointer-events:none;cursor:grab} span{pointer-events:auto;cursor:inherit} \
-         div{cursor:url(a.png),pointer;pointer-events:visiblePainted}",
+         div{cursor:url(a.png),pointer;pointer-events:some}",
     );
     assert_eq!(st.get(p.body).unwrap().pointer_events, PointerEvents::None);
     assert_eq!(
@@ -74,7 +74,7 @@ fn cursor_and_pointer_events_parse_inherit_and_reject_invalid() {
     // `a[href]`'s `cursor: pointer` has the same origin and more specificity than `body`.
     assert_eq!(st.get(p.link).unwrap().cursor, Cursor::Pointer);
     assert_eq!(st.get(p.anchor).unwrap().cursor, Cursor::Grab);
-    // The inline cursor wins over the image list, and the SVG keyword is invalid.
+    // The inline cursor wins over the image list, and the keyword is invalid.
     assert!(st.get(p.div).unwrap().cursor_images.is_empty());
     assert_eq!(st.get(p.div).unwrap().cursor, Cursor::Crosshair);
     assert_eq!(st.get(p.div).unwrap().pointer_events, PointerEvents::None);
@@ -157,6 +157,22 @@ fn state_changes_are_logged_for_the_elements_whose_state_changed() {
     assert_eq!(p.doc.take_mutations().records.len(), 4);
     assert!(!p.doc.set_hover(None));
     assert!(!p.doc.has_pending_mutations());
+}
+
+/// Sites write `pointer-events: all` on HTML below a parent with `none`.
+#[test]
+fn the_svg_keywords_let_the_pointer_in() {
+    let p = page();
+    let st = styles(
+        &p.doc,
+        "body{pointer-events:none} div{pointer-events:ALL} span{pointer-events:visiblePainted}",
+    );
+    let of = |n| st.get(n).unwrap().pointer_events;
+    assert!(!of(p.body).hits());
+    assert!(of(p.div).hits() && of(p.span).hits());
+    let css = |n| computed_property_value(st.get(n).unwrap(), "pointer-events", None);
+    assert_eq!(css(p.div).as_deref(), Some("all"));
+    assert_eq!(css(p.span).as_deref(), Some("visiblePainted"));
 }
 
 #[test]

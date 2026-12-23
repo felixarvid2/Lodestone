@@ -1,6 +1,6 @@
 //! Child process. Only this process runs page code. A single pipe owner
 //! multiplexes synchronous and asynchronous fetches with View commands.
-use super::network;
+use super::{network, tip::Tip};
 use lode_ipc::{Input, Kind, Message, Sender, Size, Socket, receive, send};
 use lode_net::cookies::DocumentCookies;
 use lode_net::websocket::{self, SocketEvent, SocketMessage, SocketSink};
@@ -552,6 +552,9 @@ fn content(view: &mut View, whole: bool) -> lode_ipc::Content {
 }
 
 struct Page {
+    engine: Engine,
+    /// What the last failed submission said.
+    tip: Option<Tip>,
     embedded: Option<u64>,
     view: View,
     lock: Lock,
@@ -677,6 +680,8 @@ impl Page {
             })
             .transpose()?;
         Ok(Self {
+            engine,
+            tip: None,
             embedded,
             view,
             lock,
@@ -717,6 +722,7 @@ impl Page {
         }
         let copying = matches!(cmd, Message::Copy);
         let mut reading = false;
+        let had_tip = self.tip.is_some();
         match cmd {
             Message::Traverse { forward } if self.embedded.is_none() => {
                 if forward {
@@ -804,7 +810,12 @@ impl Page {
                 return Ok((Message::Letters { loaded, mail }, vec![]));
             }
             Message::Read { whole } if self.embedded.is_none() => {
-                return Ok((Message::Content, content(&mut self.view, whole).to_bytes()));
+                let mut page = content(&mut self.view, whole);
+                if let Some(tip) = &self.tip {
+                    page.text.push_str("\n\n[message at the field] ");
+                    page.text.push_str(&tip.text);
+                }
+                return Ok((Message::Content, page.to_bytes()));
             }
             Message::Reveal(i) if self.embedded.is_none() => {
                 let i = usize::from(i);
@@ -838,6 +849,14 @@ impl Page {
             }
             Message::Input(i) => {
                 if let Some(e) = event(i) {
+                    if matches!(
+                        e,
+                        InputEvent::Text { .. }
+                            | InputEvent::PointerDown { .. }
+                            | InputEvent::Key { pressed: true, .. }
+                    ) {
+                        self.tip = None;
+                    }
                     self.view.send_input(e);
                 }
             }
@@ -849,16 +868,20 @@ impl Page {
                     self.size.bytes().map_err(|e| e.to_string())?;
                     self.view.resize(viewport(self.size));
                 }
-                let f = self.view.render();
+                let mut f = self.view.render();
                 if (f.width, f.height) != (self.size.width, self.size.height) {
                     return Err("wrong renderer size".into());
+                }
+                if let Some(tip) = &self.tip {
+                    tip.paint(&self.view, self.size, &mut f.rgba);
                 }
                 return Ok((Message::Frame(self.size), f.rgba));
             }
             _ => return Err("unexpected command".into()),
         }
         let status = self.view.pump(Instant::now());
-        let mut quiet = !status.wants_frame;
+        self.tip.take_if(|t| t.until <= Instant::now());
+        let mut quiet = !status.wants_frame && had_tip == self.tip.is_some();
         let link = self.lock.link.lock().unwrap().take();
         let mut download = None;
         let mut events = if reading {
@@ -882,6 +905,15 @@ impl Page {
                 && self.view.url().is_none()
             {
                 return Err(format!("load failed: {error}").chars().take(1024).collect());
+            }
+            match &e {
+                ViewEvent::ValidationMessage { node, message } => {
+                    self.tip = Some(Tip::new(&self.engine, self.size.scale, *node, message));
+                    quiet = false;
+                }
+                // Its field goes with the document.
+                ViewEvent::NavigationStarted { .. } if self.tip.take().is_some() => quiet = false,
+                _ => {}
             }
             if let ViewEvent::DownloadRequested {
                 url,
@@ -916,7 +948,8 @@ impl Page {
             .chars()
             .take(256)
             .collect();
-        let next_ms = status.next_wakeup.map(|t| {
+        let hide = self.tip.as_ref().map(|t| t.until);
+        let next_ms = status.next_wakeup.into_iter().chain(hide).min().map(|t| {
             t.saturating_duration_since(Instant::now())
                 .as_millis()
                 .min(60000) as u32

@@ -16,6 +16,9 @@
 pub(crate) const UA_CSS: &str = r#"
 head, script, style, title, meta, link, base, template, noscript, [hidden]:not([hidden="until-found" i]) { display: none }
 [hidden="until-found" i] { content-visibility: hidden }
+/* With scripting on the content is raw text and never gets a box, whatever the page's styles
+   say. */
+@media (scripting: enabled) { noscript { display: none !important } }
 
 html, body, address, article, aside, blockquote, center, details, dialog, dd, dl, dt, div,
 figure, figcaption, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, main, menu, nav,
@@ -115,7 +118,7 @@ button, input[type=submit i], input[type=reset i], input[type=button i] {
   box-sizing: border-box; background-color: light-dark(#efefef, #444); border: 2px outset #767676; border-radius: 3px;
   padding: 1px 6px; text-align: center; cursor: default
 }
-button { white-space: normal; overflow: visible }
+button { white-space: inherit; overflow: visible }
 input[type=submit i], input[type=reset i], input[type=button i] { overflow: hidden }
 input[type=checkbox i], input[type=radio i] {
   box-sizing: border-box; width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0;

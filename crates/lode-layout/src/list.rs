@@ -233,7 +233,7 @@ pub(crate) fn place_marker<T: TextSystem>(
                 shadows: crate::fragment_shadows(style),
                 opacity: 1.0,
                 visible: style.visibility == lode_css::Visibility::Visible,
-                hittable: style.pointer_events == lode_css::PointerEvents::Auto,
+                hittable: style.pointer_events.hits(),
                 skew: style.synthetic_skew(),
                 emphasis: None,
                 selection: None,
