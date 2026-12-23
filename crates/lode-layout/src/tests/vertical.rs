@@ -1235,10 +1235,10 @@ fn vertical_decorations_run_along_the_line_on_the_line_relative_sides() {
         let u = find(DecorationKind::Underline);
         let o = find(DecorationKind::Overline);
         let l = find(DecorationKind::LineThrough);
-        // All three run the whole 16px of the fragment with 2px width.
+        // All three run the whole 16px of the fragment with 1px width.
         for d in [u, o, l] {
             assert!(approx(d.x, 0.0) && approx(d.width, 16.0), "{mode:?}: {d:?}");
-            assert!(approx(d.thickness, 2.0), "{mode:?}: {d:?}");
+            assert!(approx(d.thickness, 1.0), "{mode:?}: {d:?}");
         }
         // Underline on the under (left) side, overline on the over (right) side of the
         // baseline, line-through between them (and through the glyphs).
@@ -1296,19 +1296,21 @@ fn text_underline_position_left_and_right_pick_the_side_in_vertical_text() {
                     assert!(u.y + u.thickness < left + 19.2);
                 } else {
                     assert!(
-                        approx(u.y + u.thickness, left + 19.2),
+                        // To the whole pixel.
+                        (left + 17.6 - u.y).abs() <= 0.5,
                         "{mode:?} {pos:?}: {u:?}"
                     );
                 }
             } else {
-                // On the under (left) side; `left` and `under` align with the text's left
-                // edge, `auto` measures from the baseline.
+                // On the under (left) side, `from-font` measured from the baseline and the
+                // others along the text's left edge.
                 assert!(u.y < base, "{mode:?} {pos:?}: {u:?}");
                 if matches!(
                     pos,
-                    TextUnderlinePosition::Left | TextUnderlinePosition::Under
+                    TextUnderlinePosition::Auto
+                        | TextUnderlinePosition::Left
+                        | TextUnderlinePosition::Under
                 ) {
-                    // `under` and `left` align with the text's left (under) edge.
                     assert!(
                         approx(u.y + u.thickness, left + 1.2),
                         "{mode:?} {pos:?}: {u:?}"
@@ -1320,7 +1322,10 @@ fn text_underline_position_left_and_right_pick_the_side_in_vertical_text() {
             } else {
                 // The overline switches to the under side when the underline takes the over side.
                 assert!(o.y < base, "{mode:?} {pos:?}: {o:?}");
-                assert!(approx(o.y, left + 1.2), "{mode:?} {pos:?}: {o:?}");
+                assert!(
+                    approx(o.y + o.thickness, left + 1.2),
+                    "{mode:?} {pos:?}: {o:?}"
+                );
             }
         }
     }
@@ -1415,7 +1420,7 @@ fn vertical_align_keywords_keep_their_css2_offsets_in_vertical_writing_modes() {
         for (va, off) in [
             (lode_css::VerticalAlign::TextTop, -6.4),
             (lode_css::VerticalAlign::TextBottom, 1.6),
-            (lode_css::VerticalAlign::Middle, -1.975),
+            (lode_css::VerticalAlign::Middle, -1.8265625),
             // `vertical-align: baseline` aligns the child's dominant baseline (central,
             // the inherited `dominant-baseline: auto` here) with the parent's.
             (lode_css::VerticalAlign::Baseline, -2.4),

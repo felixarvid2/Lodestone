@@ -61,10 +61,10 @@ fn double_has_two_lines_with_a_gap() {
     let r = red_rows(&page("text-decoration: underline double red 4px"));
     assert_eq!(r.len(), 8, "{r:?}");
     let ys: Vec<u32> = r.iter().map(|x| x.0).collect();
-    // Two runs of four rows separated by four empty rows.
+    // Two runs of four rows separated by an empty row.
     assert_eq!(ys[3], ys[0] + 3, "{ys:?}");
-    assert_eq!(ys[4], ys[3] + 5, "{ys:?}");
-    assert_eq!(ys[7], ys[0] + 11, "{ys:?}");
+    assert_eq!(ys[4], ys[3] + 2, "{ys:?}");
+    assert_eq!(ys[7], ys[0] + 8, "{ys:?}");
 }
 
 #[test]
@@ -101,14 +101,16 @@ fn wavy_covers_rows_a_solid_line_does_not() {
 fn thickness_forms() {
     let h = |decl: &str| red_rows(&page(decl)).len();
     let auto = h("text-decoration: underline red");
-    assert!((1..=4).contains(&auto), "{auto}");
+    // A tenth of the font size.
+    assert_eq!(auto, 4);
     assert_eq!(
         h("text-decoration: underline red; text-decoration-thickness: auto"),
         auto
     );
     assert_eq!(
         h("text-decoration: underline red; text-decoration-thickness: from-font"),
-        auto
+        // 150 units of 2048 at 40px: 2.9px.
+        2
     );
     assert_eq!(
         h("text-decoration: underline red; text-decoration-thickness: 6px"),
@@ -142,10 +144,10 @@ fn thickness_forms() {
 fn overline_and_line_through_take_style_and_thickness() {
     for line in ["overline", "line-through"] {
         let r = red_rows(&page(&format!("text-decoration: {line} double red 3px")));
-        // Two strokes of 3 rows with a 3 row gap (the white glyphs cover some red).
+        // Two strokes of 3 rows with a 1 row gap (the white glyphs cover some red).
         let (first, last) = (r.first().unwrap().0, r.last().unwrap().0);
-        assert_eq!(last - first + 1, 9, "{line}: {r:?}");
-        assert!(!r.iter().any(|x| x.0 == first + 4), "{line}: gap row {r:?}");
+        assert_eq!(last - first + 1, 7, "{line}: {r:?}");
+        assert!(!r.iter().any(|x| x.0 == first + 3), "{line}: gap row {r:?}");
     }
 }
 

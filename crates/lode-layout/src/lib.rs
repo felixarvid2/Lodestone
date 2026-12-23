@@ -213,8 +213,8 @@ pub enum DecorationKind {
 pub struct DecorationLine {
     pub kind: DecorationKind,
     pub color: Color,
-    /// `text-decoration-style`. `thickness` is the thickness of one stroke; a `Double` line
-    /// occupies three times it (two strokes and a gap), a `Wavy` one about three times it.
+    /// `text-decoration-style`. `thickness` is the thickness of one stroke; a `Wavy` line
+    /// occupies about three times it.
     pub style: lode_css::TextDecorationStyle,
     /// x of the segment's left edge, relative to the fragment's origin (its start on the
     /// line, `origin.x` of the fragment).
@@ -226,6 +226,8 @@ pub struct DecorationLine {
     pub y: f32,
     /// At least 1 px, whole px.
     pub thickness: f32,
+    /// How far below the first line of `Double` the second one begins, whole px.
+    pub second: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]

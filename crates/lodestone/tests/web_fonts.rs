@@ -111,12 +111,12 @@ fn a_data_url_face_changes_the_text_before_the_first_frame() {
     assert_eq!(v.font_stats().loaded, 1);
     assert_eq!(v.pending_subresources(), 0);
     let frame = v.render();
-    assert_eq!(frame.rgba, reference("serif", TEXT).rgba);
+    assert_eq!(frame.rgba, reference("DejaVu Serif", TEXT).rgba);
     assert_ne!(frame.rgba, reference("sans-serif", TEXT).rgba);
     // Family names match without regard to case, quoted or not.
     let mut v = plain_view();
     v.load_html(&page(&css, "'WEBBY'", TEXT), u("https://example.test/"));
-    assert_eq!(v.render().rgba, reference("serif", TEXT).rgba);
+    assert_eq!(v.render().rgba, reference("DejaVu Serif", TEXT).rgba);
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn a_family_that_starts_being_used_later_is_loaded_then() {
     let after = v.render();
     assert_eq!(v.font_stats().loaded, 1);
     assert_ne!(before.rgba, after.rgba);
-    assert_eq!(after.rgba, reference("serif", TEXT).rgba);
+    assert_eq!(after.rgba, reference("DejaVu Serif", TEXT).rgba);
 }
 
 #[test]
@@ -166,7 +166,7 @@ fn src_entries_are_tried_in_order() {
     let mut v = plain_view();
     v.load_html(&page(&css, "Webby", TEXT), u("https://example.test/"));
     assert_eq!(v.font_stats().loaded, 1);
-    assert_eq!(v.render().rgba, reference("serif", TEXT).rgba);
+    assert_eq!(v.render().rgba, reference("DejaVu Serif", TEXT).rgba);
 }
 
 #[test]
@@ -212,7 +212,7 @@ fn unicode_range_uses_the_face_only_for_matching_characters() {
     let mixed = page(
         "",
         "sans-serif",
-        "ab<span style=\"font-family:serif\">12</span>",
+        "ab<span style=\"font-family:DejaVu Serif\">12</span>",
     );
     assert_eq!(
         v.render().rgba,
@@ -229,7 +229,7 @@ fn unicode_range_uses_the_face_only_for_matching_characters() {
     let want = page(
         "",
         "sans-serif",
-        "<span style=\"font-family:monospace\">ab</span><span style=\"font-family:serif\">12</span>",
+        "<span style=\"font-family:monospace\">ab</span><span style=\"font-family:DejaVu Serif\">12</span>",
     );
     assert_eq!(
         v.render().rgba,
@@ -253,7 +253,7 @@ fn weight_and_style_pick_the_face_of_the_family() {
     );
     let want = page(
         "",
-        "serif",
+        "DejaVu Serif",
         "<span style=\"font-family:monospace\"><b>Hamburg</b></span> Hamburg",
     );
     assert_eq!(v.font_stats().loaded, 2);
@@ -285,7 +285,7 @@ fn media_gated_faces_follow_the_viewport() {
     assert_eq!(v.font_stats().loaded, 1);
     let wide = v.render();
     let mut want = plain_view();
-    want.load_html(&page("", "serif", TEXT), u("https://example.test/"));
+    want.load_html(&page("", "DejaVu Serif", TEXT), u("https://example.test/"));
     want.resize(ViewConfig {
         width: 700,
         ..config()
@@ -312,7 +312,7 @@ fn a_file_font_loads_relative_to_the_sheet_and_only_when_files_are_allowed() {
     let mut v = view(&engine, None, None);
     v.load_html(&html, base.clone());
     assert_eq!(v.font_stats().loaded, 1);
-    assert_eq!(v.render().rgba, reference("serif", TEXT).rgba);
+    assert_eq!(v.render().rgba, reference("DejaVu Serif", TEXT).rgba);
     // Files off: the face is not read.
     let mut v = plain_view();
     v.load_html(&html, base.clone());
@@ -349,7 +349,7 @@ fn a_font_in_an_external_sheet_resolves_against_the_sheet_url() {
     let mut v = view(&engine, None, None);
     v.load_html(html, base);
     assert_eq!(v.font_stats().loaded, 1);
-    assert_eq!(v.render().rgba, reference("serif", TEXT).rgba);
+    assert_eq!(v.render().rgba, reference("DejaVu Serif", TEXT).rgba);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -473,7 +473,7 @@ fn an_http_font_arrives_after_the_first_layout() {
     );
     assert_eq!(v.font_stats().loaded, 1);
     // The page was laid out again with the face.
-    assert_eq!(v.render().rgba, reference("serif", TEXT).rgba);
+    assert_eq!(v.render().rgba, reference("DejaVu Serif", TEXT).rgba);
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
 
@@ -503,7 +503,7 @@ fn an_arriving_font_restyles_only_a_page_with_font_units() {
         assert_eq!(after.restyles, before.restyles, "{width}");
         let some = after.incremental_restyles - before.incremental_restyles;
         assert_eq!(some, restyles, "{width}");
-        let same = sized(width, "serif", "");
+        let same = sized(width, "DejaVu Serif", "");
         assert_eq!(shown, render_page(&same, "https://x.test/").rgba, "{width}");
     }
 }
@@ -524,7 +524,7 @@ fn http_failures_fall_through_to_the_next_src_entry() {
     pump_until(&mut v, |v| v.pending_subresources() == 0);
     assert_eq!(v.font_stats().loaded, 1);
     assert_eq!(v.font_stats().failed, 0);
-    assert_eq!(v.render().rgba, reference("serif", TEXT).rgba);
+    assert_eq!(v.render().rgba, reference("DejaVu Serif", TEXT).rgba);
     assert_eq!(fetcher.calls().len(), 2);
 }
 
@@ -769,7 +769,7 @@ fn a_page_font_the_full_pool_refuses_loads_once_the_pool_has_room() {
     assert_eq!(finished(&events), 1);
     assert_eq!(requests_for(&mock, W_TTF), 1);
     assert_eq!((v.font_stats().loaded, v.font_stats().failed), (1, 0));
-    assert_eq!(v.render().rgba, reference("serif", TEXT).rgba);
+    assert_eq!(v.render().rgba, reference("DejaVu Serif", TEXT).rgba);
 }
 
 /// A rule's sources that wait for the full pool count as failed loads together once the pump
@@ -800,7 +800,7 @@ fn a_page_font_moves_to_its_next_source_when_the_pool_stays_full_past_the_deadli
     assert_eq!(v.pending_subresources(), 0);
     assert_eq!((v.font_stats().loaded, v.font_stats().failed), (1, 0));
     assert_eq!(finished(&events), 1);
-    assert_eq!(v.render().rgba, reference("serif", TEXT).rgba);
+    assert_eq!(v.render().rgba, reference("DejaVu Serif", TEXT).rgba);
     // Later room in the pool does not bring the given-up source back.
     slow.open.store(true, Ordering::SeqCst);
     pump_for(&mut v, 200, &mut events);
@@ -850,7 +850,7 @@ fn a_frames_font_the_full_pool_refuses_loads_once_the_pool_has_room() {
         v.load_html(&frame_page("", family), base.clone());
         v.render()
     };
-    let (serif, sans) = (render("serif"), render("sans-serif"));
+    let (serif, sans) = (render("DejaVu Serif"), render("sans-serif"));
     assert_ne!(serif.rgba, sans.rgba);
     let (engine, slow, mock, _fillers) = full_engine();
     let mut v = view(&engine, Some(slow.clone()), None);

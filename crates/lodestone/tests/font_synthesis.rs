@@ -1,5 +1,5 @@
-//! End to end: `font-synthesis` controls the synthesized bold (serif and monospace have no bold
-//! face), the synthesized oblique and the synthesized small capitals. Real fonts, layout and
+//! End to end: `font-synthesis` controls the synthesized bold (DejaVu Serif and monospace have no
+//! bold face), the synthesized oblique and the synthesized small capitals. Real fonts, layout and
 //! paint.
 
 use lode_layout::{LayoutBox, Size};
@@ -78,11 +78,11 @@ fn ink_columns(f: &Frame) -> (u32, u32) {
     )
 }
 
-const BASE: &str = "p{margin:0;font-size:40px}";
+const BASE: &str = "p{margin:0;font:40px DejaVu Sans}";
 
 #[test]
 fn bold_serif_is_wider_and_darker_than_regular_serif() {
-    let css = format!("{BASE}p{{font-family:serif}}");
+    let css = format!("{BASE}p{{font-family:DejaVu Serif}}");
     let bold_css = format!("{css}p{{font-weight:bold}}");
     let body = "<p>Hamburg";
     let reg = fragments(&css, body);
@@ -156,7 +156,7 @@ fn sans_bold_still_uses_the_real_bold_face() {
 #[test]
 fn font_synthesis_none_turns_each_synthesis_off() {
     // Bold.
-    let serif = format!("{BASE}p{{font-family:serif}}");
+    let serif = format!("{BASE}p{{font-family:DejaVu Serif}}");
     let plain = fragments(&serif, "<p>Hamburg");
     let bold_none = fragments(
         &format!("{serif}p{{font-weight:bold;font-synthesis:none}}"),
@@ -202,14 +202,18 @@ fn font_synthesis_none_turns_each_synthesis_off() {
 
 #[test]
 fn font_synthesis_keywords_allow_only_the_listed_syntheses() {
-    let all = "font-family:serif;font-weight:bold;font-style:italic;font-variant-caps:small-caps";
+    let all =
+        "font-family:DejaVu Serif;font-weight:bold;font-style:italic;font-variant-caps:small-caps";
     let get = |syn: &str| {
         fragments(
             &format!("{BASE}p{{{all};font-synthesis:{syn}}}"),
             "<p>hamburg",
         )
     };
-    let plain = fragments(&format!("{BASE}p{{font-family:serif}}"), "<p>hamburg");
+    let plain = fragments(
+        &format!("{BASE}p{{font-family:DejaVu Serif}}"),
+        "<p>hamburg",
+    );
     let w = get("weight");
     assert!(w.iter().all(|f| f.1 != plain[0].1 && f.3 == 0.0));
     assert!(w.iter().all(|f| f.0 == "hamburg"));
@@ -229,8 +233,8 @@ fn font_synthesis_keywords_allow_only_the_listed_syntheses() {
 
 #[test]
 fn font_synthesis_is_inherited_and_can_be_switched_back_on() {
-    let css = format!("{BASE}p{{font-family:serif;font-weight:bold;font-synthesis:none}}");
-    let plain = fragments(&format!("{BASE}p{{font-family:serif}}"), "<p>x");
+    let css = format!("{BASE}p{{font-family:DejaVu Serif;font-weight:bold;font-synthesis:none}}");
+    let plain = fragments(&format!("{BASE}p{{font-family:DejaVu Serif}}"), "<p>x");
     let kid = fragments(&css, "<p>a<b>Hamburg</b>");
     assert!(kid.iter().all(|f| f.1 == plain[0].1));
     let on = fragments(
@@ -243,8 +247,11 @@ fn font_synthesis_is_inherited_and_can_be_switched_back_on() {
 
 #[test]
 fn invalid_font_synthesis_leaves_synthesis_on() {
-    let css = format!("{BASE}p{{font-family:serif;font-weight:bold;font-synthesis:auto}}");
-    let plain = fragments(&format!("{BASE}p{{font-family:serif}}"), "<p>Hamburg");
+    let css = format!("{BASE}p{{font-family:DejaVu Serif;font-weight:bold;font-synthesis:auto}}");
+    let plain = fragments(
+        &format!("{BASE}p{{font-family:DejaVu Serif}}"),
+        "<p>Hamburg",
+    );
     let got = fragments(&css, "<p>Hamburg");
     assert_ne!(got[0].1, plain[0].1);
 }

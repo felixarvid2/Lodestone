@@ -462,7 +462,7 @@ name = "Shaping (HarfBuzz-compatible, harfrust)"
 status = "supported"
 
 [[category.feature]]
-name = "Bundled fonts: DejaVu Sans, Sans Bold, Serif, Sans Mono"
+name = "Bundled fonts: Liberation Sans and Serif, DejaVu, Open Sans, Noto Sans (`system-ui`)"
 status = "supported"
 demo = "text"
 

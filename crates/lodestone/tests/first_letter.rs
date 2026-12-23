@@ -113,12 +113,15 @@ fn before_content_counts() {
 
 #[test]
 fn it_descends_into_inline_elements_and_inherits_from_them() {
-    let css = format!("{BIG}b{{font-weight:700}}");
+    let css = format!("{BIG}p{{font-family:DejaVu Sans}}b{{font-weight:700}}");
     let f = frags(&css, "<p><b>Hello</b> there</p>");
     assert_eq!(f[0].0, "H");
     assert_eq!(f[1].0, "ello");
     // The letter is bold (inherited from <b>): wider than a regular one of the same size.
-    let plain = frags(BIG, "<p>Hello there</p>");
+    let plain = frags(
+        &format!("{BIG}p{{font-family:DejaVu Sans}}"),
+        "<p>Hello there</p>",
+    );
     assert!(f[0].2 > plain[0].2, "{} vs {}", f[0].2, plain[0].2);
 }
 

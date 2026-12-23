@@ -714,3 +714,44 @@ fn an_element_with_an_image_as_content_is_replaced_and_can_change() {
     assert_eq!(extent("c", BLUE), (30, 20));
     assert_eq!(extent("", RED), (6, 8));
 }
+
+#[test]
+fn images_between_pixels_are_drawn_on_whole_ones() {
+    // Stripes one pixel wide show any mixing of neighbours.
+    let stripes = png(4, 4, |x, _| if x % 2 == 0 { RED } else { BLUE });
+    let src = format!("data:image/png;base64,{}", base64(&stripes));
+    let engine = Engine::new(EngineConfig::default());
+    let mut view = engine.create_view(
+        ViewConfig {
+            width: 40,
+            height: 20,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    view.load_html(
+        &format!(
+            "<!DOCTYPE html><style>body{{margin:0}}img,div{{position:absolute;top:2.4px}}\
+             div{{left:20.4px;width:4px;height:4px;background:url({src})}}</style>\
+             <img src=\"{src}\" style=left:4.4px><div></div>"
+        ),
+        Url::parse("https://example.test/").unwrap(),
+    );
+    let f = view.render();
+    for left in [4, 20] {
+        for (x, want) in [
+            (0, WHITE),
+            (1, RED),
+            (2, BLUE),
+            (3, RED),
+            (4, BLUE),
+            (5, WHITE),
+        ] {
+            for y in [2, 5] {
+                assert_px(&f, left - 1 + x, y, want);
+            }
+            assert_px(&f, left - 1 + x, 1, WHITE);
+            assert_px(&f, left - 1 + x, 6, WHITE);
+        }
+    }
+}

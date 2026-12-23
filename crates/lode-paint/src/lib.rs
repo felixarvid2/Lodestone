@@ -76,7 +76,7 @@
 //!
 //! Pixel snapping: the straight edges of every box that paints (a background rectangle, a
 //! decoration line, a rounded rectangle's straight sides, a border ring's outer and inner edges,
-//! a square list marker, and the painting area of a `background` layer and the area of each of
+//! a square list marker, the content of an `<img>`, and the painting area of a `background` layer and the area of each of
 //! its tiles, which is the positioning area with `background-size: auto`) snap to the nearest
 //! whole device pixel, as clip edges do. Every border width and `border-image` piece width snaps
 //! as a line width (CSS Values 4 §"snap a length as a line width"): at least one device pixel
@@ -93,7 +93,7 @@
 //! or smaller than layout. Only the area a tile paints snaps: the tile's place, the distance
 //! between repeated tiles and a gradient's shape stay as laid out, so the number of tiles (and a
 //! `round` or `space` tiling's whole number of them) does not change. Curved edges (corners,
-//! discs), text, shadows, `<img>` content and mask layers are not snapped: they are
+//! discs), text, shadows and mask layers are not snapped: they are
 //! anti-aliased as drawn. Inside a transform, filter, mask or clip-path group the snapping is
 //! to that group's surface, which has the same scale as the frame.
 
@@ -4705,7 +4705,7 @@ fn push_inline_box(
 pub const MAX_DECORATION_SEGMENTS: usize = 512;
 
 /// The rectangles that draw one decoration line of stroke thickness `t` over `x..x + width`
-/// with its top edge at `y`, for `style`. Solid is one rectangle; double two (`t` apart);
+/// with its top edge at `y`, for `style`. Solid is one rectangle; double two (`second` apart);
 /// dotted square dots (period `2t`); dashed dashes of `3t` with `t` gaps; wavy one column per
 /// step of `t`, moved up and down in a triangle wave of period four steps and peak `2 * h`
 /// where `h` is `t / 2` (at least 1 px), so a wavy line covers rows `y ..= y + 2h + t`.
@@ -4714,7 +4714,7 @@ fn decoration_strokes(
     x: f32,
     width: f32,
     y: f32,
-    t: f32,
+    (t, second): (f32, f32),
     style: lode_css::TextDecorationStyle,
 ) -> Vec<Rect> {
     use lode_css::TextDecorationStyle as S;
@@ -4737,7 +4737,7 @@ fn decoration_strokes(
     };
     match style {
         S::Solid => vec![rect(x, width, y)],
-        S::Double => vec![rect(x, width, y), rect(x, width, y + 2.0 * t)],
+        S::Double => vec![rect(x, width, y), rect(x, width, y + second)],
         S::Dotted | S::Dashed => {
             let (piece, period) = if style == S::Dotted {
                 (t, 2.0 * t)
@@ -4773,13 +4773,13 @@ fn decoration_strokes(
 
 /// The rectangles that draw one vertical decoration line of width `t`, running from `y` to
 /// `y + length` with its left edge at `x`, for `style`: the column-wise counterpart of
-/// [`decoration_strokes`] (solid one rectangle, double two `t` apart, dotted/dashed/wavy along
+/// [`decoration_strokes`] (solid one rectangle, double two `second` apart, dotted/dashed/wavy along
 /// the line, at most [`MAX_DECORATION_SEGMENTS`] rectangles).
 fn decoration_strokes_vertical(
     x: f32,
     y: f32,
     length: f32,
-    t: f32,
+    (t, second): (f32, f32),
     style: lode_css::TextDecorationStyle,
 ) -> Vec<Rect> {
     use lode_css::TextDecorationStyle as S;
@@ -4800,7 +4800,7 @@ fn decoration_strokes_vertical(
     };
     match style {
         S::Solid => vec![rect(y, length, x)],
-        S::Double => vec![rect(y, length, x), rect(y, length, x + 2.0 * t)],
+        S::Double => vec![rect(y, length, x), rect(y, length, x + second)],
         S::Dotted | S::Dashed => {
             let (piece, period) = if style == S::Dotted {
                 (t, 2.0 * t)
@@ -5013,9 +5013,21 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
             // A vertical column: `d.y` is the physical x of the line's left edge (relative to
             // `at`), `d.x` the start along the line from the fragment's origin, `d.width` the
             // length and `d.thickness` the width.
-            decoration_strokes_vertical(at.x + d.y, origin.y + d.x, d.width, d.thickness, d.style)
+            decoration_strokes_vertical(
+                at.x + d.y,
+                origin.y + d.x,
+                d.width,
+                (d.thickness, d.second),
+                d.style,
+            )
         } else {
-            decoration_strokes(origin.x + d.x, d.width, at.y + d.y, d.thickness, d.style)
+            decoration_strokes(
+                origin.x + d.x,
+                d.width,
+                at.y + d.y,
+                (d.thickness, d.second),
+                d.style,
+            )
         };
         for rect in rects {
             out.push(
@@ -12638,16 +12650,17 @@ mod tests {
             width: 8.0,
             y,
             thickness: 2.0,
+            second: 3.0,
         }
     }
 
     #[test]
     fn decoration_strokes_per_style_and_the_segment_cap() {
         use lode_css::TextDecorationStyle as S;
-        let strokes = |w: f32, t: f32, st| decoration_strokes(10.0, w, 20.0, t, st);
+        let strokes = |w: f32, t: f32, st| decoration_strokes(10.0, w, 20.0, (t, t + 1.0), st);
         assert_eq!(strokes(100.0, 2.0, S::Solid).len(), 1);
         let d = strokes(100.0, 2.0, S::Double);
-        assert_eq!((d[0].y, d[1].y), (20.0, 24.0));
+        assert_eq!((d[0].y, d[1].y), (20.0, 23.0));
         // Dots: 2px every 4px; the last one is cut at the end of the line.
         let dots = strokes(30.0, 2.0, S::Dotted);
         assert_eq!(dots.len(), 8);

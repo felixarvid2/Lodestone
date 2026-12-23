@@ -332,10 +332,10 @@ and highlighting does not change it.
   the `white-space` shorthand) trims collapsible white space at inline elements and inline-block
   boxes and, with `discard-inner`, all white space (across segment breaks) at a block container's
   start and end, in line layout and intrinsic widths.
-- Fonts: the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono), Liberation Sans,
-  Open Sans and a fixed Noto Sans for `system-ui` (regular and bold), plus opt-in system fonts
+- Fonts: the bundled Liberation Sans and Serif (the generic `sans-serif` and `serif`), DejaVu
+  faces (`monospace` and fallback), Open Sans and a fixed Noto Sans for `system-ui` (regular and bold), plus opt-in system fonts
   (`EngineConfig::system_fonts`, `lode-shell --system-fonts`; named `font-family` entries only, no
-  `font-stretch`); `@font-face` loads TrueType, OpenType, WOFF 1.0 and WOFF2 faces (no collections, no `local()`); Open Sans includes italic and bold italic faces, other bundled italics use a synthetic oblique and bold serif and monospace are synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature),
+  `font-stretch`); `@font-face` loads TrueType, OpenType, WOFF 1.0 and WOFF2 faces (no collections, no `local()`); Liberation and Open Sans include italic and bold italic faces, other bundled italics use a synthetic oblique and bold monospace is synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature),
   `font-size-adjust` (an ex-height ratio, scaling the used font size; the other aspect ratios and
   `from-font` are not supported) and `math-style` / `math-depth` with `font-size: math`
   (`math-style: normal | compact`, inherited; `math-depth` inherited, initial `0`, `auto-add`
@@ -396,6 +396,6 @@ approval. CEF remains in Ferrite as the fallback engine. See
 ## Licence
 
 Dual-licensed under MIT OR Apache-2.0. See `LICENSE-MIT` and `LICENSE-APACHE`.
-Bundled fonts (DejaVu) are under the Bitstream Vera licence; see
-`crates/lode-text/fonts/LICENSE-DejaVu.txt`. The locale data of `Intl` is made from Unicode's CLDR
+Bundled fonts keep their own licences (DejaVu: Bitstream Vera; Liberation and Noto Sans: SIL Open
+Font License 1.1; Open Sans: Apache 2.0); see `crates/lode-text/fonts/README.md`. The locale data of `Intl` is made from Unicode's CLDR
 and keeps its license, in `crates/lode-js/src/dom/web/intl/LICENSE-CLDR`.

@@ -782,9 +782,9 @@ In place or being built:
   at most 256 gaps of one decoration line (`MAX_INK_GAPS`; later glyphs do not interrupt the
   line), so a fragment's decorations become at most 257 segments per decoration whatever the
   text length, each segment one display item per stroke. A gap is clamped to the fragment,
-  and the bounds of a glyph outline drop non-finite points, so gap geometry stays finite.
-  One inline layout caches at most 256 glyph bounds, including misses (`MAX_INK_ENTRIES`),
-  keyed by font, glyph and exact size. Later uncached glyphs are still measured. The cache
+  and the crossings of a glyph outline drop non-finite points, so gap geometry stays finite.
+  A curve of an outline is cut into 8 lines. One inline layout caches at most 256 crossings,
+  including misses (`MAX_INK_ENTRIES`), keyed by font, glyph, exact size and the line's place. Later uncached glyphs are still measured. The cache
   retains no outlines and is dropped at the end of the inline layout.
 - Generated content: `content` strings are cut at 64 KiB per `::before` / `::after`
   (`lode_css::MAX_CONTENT_BYTES`, at a character boundary), and a document generates at most 4 MiB

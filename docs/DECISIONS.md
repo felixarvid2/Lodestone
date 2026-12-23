@@ -95,7 +95,8 @@ machines.
 
 **Decision.** Use skrifa (fontations) for font data, metrics and outlines, harfrust for shaping, and
 unicode-linebreak for UAX #14 line breaks. Bundle DejaVu faces (Sans, Sans Bold, Serif, Sans
-Mono). Do not discover system fonts yet.
+Mono). Do not discover system fonts yet. (Later: `sans-serif` and `serif` are the bundled Liberation
+faces, whose advances are those pages are designed for, and system fonts are opt-in.)
 ttf-parser and rustybuzz were replaced (RUSTSEC-2026-0192, RUSTSEC-2026-0206: unmaintained);
 skrifa and harfrust share one read-fonts. winit uses `wayland-csd-adwaita-notitle` so that
 ab_glyph/ttf-parser stay out of the tree.

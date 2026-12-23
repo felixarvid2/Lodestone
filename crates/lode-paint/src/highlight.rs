@@ -78,6 +78,7 @@ pub(super) fn paint(
                             width: f.width,
                             y: (f.origin.y + dy * f.font_size).round(),
                             thickness,
+                            second: thickness + 1.0,
                         });
                     }
                 }

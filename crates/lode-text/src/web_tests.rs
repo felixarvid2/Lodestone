@@ -127,12 +127,8 @@ fn a_web_face_wins_over_the_bundled_ones_for_its_family() {
         (web_width - sans_width).abs() > 1.0,
         "{web_width} vs {sans_width}"
     );
-    // The same text through the serif bundled face is the same width: the face is DejaVu Serif.
-    let serif = ctx.select(&FontQuery {
-        family: Family::Serif,
-        weight: 400,
-        italic: false,
-    });
+    // The same text through that bundled face is the same width: the face is DejaVu Serif.
+    let serif = ctx.select_named(&q(400, false), &["DejaVu Serif"]);
     assert!((ctx.shape(serif, 20.0, "Hamburgefonts").width - web_width).abs() < 0.01);
     // Metrics and outlines work for a web id.
     assert!(ctx.metrics(web, 20.0).ascent > 0.0);
@@ -244,11 +240,7 @@ fn woff1_is_unpacked() {
     )
     .unwrap();
     let id = ctx.select_named(&q(400, false), &["Packed"]);
-    let serif = ctx.select(&FontQuery {
-        family: Family::Serif,
-        weight: 400,
-        italic: false,
-    });
+    let serif = ctx.select_named(&q(400, false), &["DejaVu Serif"]);
     assert!(
         (ctx.shape(id, 16.0, "Hello").width - ctx.shape(serif, 16.0, "Hello").width).abs() < 0.01
     );

@@ -362,7 +362,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `align-self` are computed (see Layout, Flexbox), as are `flex-wrap` (also in `flex-flow`),
     `align-content`, `order`, `gap`, `row-gap` and `column-gap`.
   - Font metrics in layout: a face's ascent, descent and line gap are rounded to whole px at the
-    used font size, as browsers do, so `line-height: normal` lines (19 px for 16 px DejaVu Sans)
+    used font size, as browsers do, so `line-height: normal` lines (18 px for 16 px Liberation Sans)
     and the boxes under them sit on whole pixels.
   - `white-space` supports `normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line` and `break-spaces`
     (CSS Text 3 §3, §4): `pre-wrap` preserves spaces, tabs (`tab-size`, see below) and line
@@ -806,8 +806,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   off) passed to harfrust in that order with `font-feature-settings` last, so it wins for a tag;
   `ComputedStyle::font_features` builds the list. The features are part of the shaping cache key
   and are used for line shaping, intrinsic widths, tabs, hyphens and emergency breaks alike. A
-  feature a face lacks is accepted and has no effect, as in browsers: of the bundled DejaVu
-  faces, `liga`/`clig` (e.g. "fi", "fl", "ffi") and `dlig` ("st") change the glyphs, but they have
+  feature a face lacks is accepted and has no effect, as in browsers: the DejaVu
+  faces have `liga`/`clig` (e.g. "fi", "fl", "ffi") and `dlig` ("st"), but
   no `tnum`, `onum`, `lnum`, `pnum`, `frac`, `afrc`, `ordn` or `zero` (their numerals are tabular
   already), so the numeric keywords only change text in a system or other face that has them.
   The `font-variant` shorthand also takes both properties' keywords (see the caps entry below).
@@ -960,11 +960,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ### Text
 
-- **Implemented** bundled fonts. DejaVu Sans, Sans Bold, Serif and Sans Mono remain the
-  generic faces. Named families also include Open Sans and Liberation Sans in regular and bold.
-  Bundled Noto Sans supplies `system-ui`. Liberation Sans substitutes for Arial, Helvetica,
-  Verdana and Roboto. These are approximations,
-  particularly for Verdana. Matching follows the CSS list in order. Within each family a web
+- **Implemented** bundled fonts. The generic `sans-serif` and `serif` are Liberation Sans and
+  Liberation Serif, as in Chromium on Linux, and `monospace` is DejaVu Sans Mono. Named families
+  also include Open Sans and the DejaVu faces. Bundled Noto Sans supplies `system-ui`. Liberation
+  Sans substitutes for Arial, Helvetica, Verdana and Roboto, and Liberation Serif for Times New
+  Roman. These are approximations, particularly for Verdana. Matching follows the CSS list in order. Within each family a web
   face wins, followed by an opt-in system match and then a bundled face. The same choice drives
   line breaks and the `ch` and `ex` units. See [licenses](../crates/lode-text/fonts/README.md).
 - System fonts: **Implemented, opt-in** (`EngineConfig::system_fonts`, default false;
@@ -973,7 +973,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `font-family` (the entries before the first generic keyword, tried in order) is matched
   case-insensitively against the system collection by weight, style and width
   (`font-stretch` or `font-width`). Generic families keep their bundled faces, and so does a list with no installed
-  name. Faces load lazily and get new `FontId`s from 14 on. Fallback order: requested face, system faces
+  name. Faces load lazily and get new `FontId`s from 20 on. Fallback order: requested face, system faces
   matched by name, the DejaVu faces, system faces loaded earlier as script fallbacks, then a new lookup
   through the platform's fallback list for a rough script of the character (regular weight, upright).
   Caps: 64 system faces, 32 MiB per file, unparsable files skipped (`docs/SECURITY_MODEL.md`). Named faces
@@ -1014,7 +1014,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Shaping (harfrust), metrics and outlines (skrifa): **Implemented** (minimal scope)
 - Line-break opportunities (UAX #14, unicode-linebreak): **Implemented** (minimal scope). Kerning
   is lost across break points.
-- `font-style: italic | oblique [<angle>]`: **Implemented**. Bundled Open Sans uses italic
+- `font-style: italic | oblique [<angle>]`: **Implemented**. Bundled Liberation and Open Sans use italic
   and bold italic faces, with their own advances and outlines. Other bundled faces use
   a synthetic oblique. Their glyph outlines
   are sheared about the baseline at paint time (14deg for `italic` and bare `oblique`, the given angle
@@ -1022,7 +1022,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   shaping and layout are those of the upright text, decorations stay unskewed.
 - Font fallback (CSS Fonts 4 §5, bundled faces; with system fonts on, see the order above): **Implemented**. When the requested face has no glyph for a
   character, `FontContext::shape` takes it from the first face with one in a fixed order:
-  requested face, then sans, sans bold, serif, monospace. The unit is the grapheme cluster, so a
+  requested face, for a Liberation face the DejaVu face of its kind and weight, then DejaVu Sans,
+  Sans Bold, Serif and Sans Mono. The unit is the grapheme cluster, so a
   base with its combining marks, a variation selector or a ZWJ sequence stays on one face (all of
   its non-invisible characters must be covered, else the first face that has the base character);
   white space, controls and invisible format characters stay on the preceding cluster's face. A
@@ -1035,7 +1036,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   non-ASCII use); at most `MAX_FALLBACK_RUNS` (64) sub-runs per shaped text, the rest of it then
   uses the requested face (tofu for what it lacks). Line height and baseline still follow the
   requested face. DejaVu Sans Mono and Serif lack some of what Sans has (for example Coptic),
-  which now appears in Sans instead of tofu. Serif and monospace have no bold face: a bold
+  which now appears in Sans instead of tofu. Monospace has no bold face: a bold
   request gets a synthetic bold (see `font-synthesis`); system fonts are opt-in (above).
 - Bidirectional text (UAX #9, CSS Writing Modes 3 §2): **Implemented** (partial). `direction: ltr |
   rtl` (inherited) and `unicode-bidi: normal | embed | isolate | bidi-override | isolate-override |
@@ -2030,20 +2031,23 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (see `::first-line`).
 - `text-decoration-line` underline, overline and line-through, `text-decoration-color`, and the
   `text-decoration` shorthand: **Implemented**. Decorations propagate per CSS Text Decoration 3, at
-  most 8 decorations; metrics come from the font. `text-decoration-style` (`solid`, `double`,
-  `dotted`, `dashed`, `wavy`) and `text-decoration-thickness` (`auto`, `from-font` (the same as
-  `auto`), non-negative lengths, percentages of 1em, `calc()`; at most 1000 px) are
+  most 8 decorations. Places and thicknesses are those of Chromium: `auto` is a tenth of the font
+  size, in whole px and at least 1, an underline starts half of that (at least 1 px) below the
+  baseline, an overline ends at the ascent and a line-through is centred a third of the ascent up.
+  `text-decoration-style` (`solid`, `double`,
+  `dotted`, `dashed`, `wavy`) and `text-decoration-thickness` (`auto`, `from-font` (the thickness of the
+  font's underline), non-negative lengths, percentages of 1em, `calc()`; at most 1000 px) are
   **Implemented**, also in the shorthand (there thickness is a single length or percentage token, no
-  `calc()`). Limits: dots are squares, the wave is a stepped triangle wave, a `double` line
-  always extends downward (also for `overline`), at most 512 rectangles per dotted, dashed or
+  `calc()`). Limits: dots are squares, the wave is a stepped triangle wave, the second line of `double` is 1 px below the
+  first, always downward (also for `overline`), at most 512 rectangles per dotted, dashed or
   wavy line (longer lines get longer dots and steps), and the `text-shadow` of a decorated text
   shadows non-solid lines as solid bars. Invalid values drop the declaration. The UA sheet underlines `a[href]`, `u` and `ins`, and strikes through `s`, `strike` and
   `del`.
 - `text-underline-offset` (`auto`, lengths, percentages of 1em, `calc()`, negative allowed) and
   `text-underline-position` (`auto`, `under`, `left`, `right`, `under left`, `under right`): **Implemented**, both inherited. The decorating
   element's values are used for its underline, also on descendants. A given offset is measured
-  from the baseline (from the font's descent with `under`); `auto` is the font's underline
-  position. A side keyword selects the vertical side and combines with `under` or `from-font` in either
+  from the baseline (from 1 px below the font's descent with `under`); `auto` is described above and
+  `from-font` is the font's underline position. A side keyword selects the vertical side and combines with `under` or `from-font` in either
   order. `from-font` uses the face metric for an automatic offset. These properties move only the underline in horizontal text and also apply in `::first-letter` rules.
 - `hanging-punctuation: none | [first || [force-end | allow-end] || last]` (CSS Text 3 §8.2.1):
   **Implemented**, inherited. The first opening bracket or quote and the last closing one
@@ -2074,12 +2078,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `text-decoration-skip-ink` (`auto`, `none`, `all`): **Implemented**, inherited, and the
   decoration uses the value of the element that declared it. A line is cut into segments
   between the ink of the glyphs it crosses (`auto`: underlines and overlines; `all`:
-  line-throughs too; `none`: nothing), using the outline bounds of each glyph from the
-  decorating fragment's font (`lode-text`). A glyph's ink that crosses the line removes the
-  line over the ink's horizontal extent; touching gaps merge. Limits: at most 4096 glyphs of a
+  line-throughs too; `none`: nothing), using the outline of each glyph from the
+  decorating fragment's font (`lode-text`). A glyph whose outline crosses the line removes the
+  line from the first to the last crossing and, on both sides, as far again as the line is thick
+  (at most 13 px); touching gaps merge and what is left between two gaps is dropped up to 0.75 px. Limits: at most 4096 glyphs of a
   fragment and 256 gaps of a line are measured (the rest of the line is drawn over the ink);
-  the control points of a curve count in its bounds, so a gap can be a fraction of a pixel
-  wider than the ink; a synthetic oblique measures the upright ink (its lean is not applied, so
+  a curve counts as 8 straight lines; a synthetic oblique measures the upright ink (its lean is not applied, so
   the gap can be a fraction of the line off); right-to-left text is measured in visual order,
   as it is drawn; a dotted, dashed or wavy line starts its pattern again in each segment.
   It also applies in `::first-letter` and `::first-line` rules.

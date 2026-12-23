@@ -103,8 +103,6 @@ impl TextSystem for FakeText {
         DecorationMetrics {
             underline_offset: 0.15 * size,
             underline_thickness: 0.1 * size,
-            strikeout_offset: -0.3 * size,
-            strikeout_thickness: 0.1 * size,
         }
     }
     fn shape(&self, font: FontId, size: f32, text: &str) -> ShapedRun {
@@ -1619,7 +1617,7 @@ mod real_fonts {
             assert!(approx(line.rect.y, i as f32 * line_height));
             assert!(approx(
                 line.baseline - line.rect.y,
-                m.ascent + m.line_gap / 2.0
+                m.ascent + (m.line_gap / 2.0).floor()
             ));
         }
         assert!(approx(
@@ -2836,17 +2834,17 @@ fn decorations_reach_text_of_a_block_and_are_positioned_from_metrics() {
     assert_eq!(f.decorations.len(), 3);
     let base = f.origin.y;
     let find = |k| f.decorations.iter().find(|l| l.kind == k).unwrap();
-    // Fake metrics at 16px: underline top 2.4 below, strike top 4.8 above, ascent 12.8,
-    // thickness 1.6 -> 2 whole px.
+    // At 16px: 1.6 thick, drawn as 1 whole px; the underline half of that below the baseline,
+    // rounded up, the overline above the ascent (12.8) and the strike through its third.
     let u = find(DecorationKind::Underline);
     assert_eq!(
         (u.y, u.thickness, u.color),
-        ((base + 2.4).round(), 2.0, red)
+        ((base + 1.0).round(), 1.0, red)
     );
     let s = find(DecorationKind::LineThrough);
-    assert_eq!((s.y, s.thickness), ((base - 4.8).round(), 2.0));
+    assert_eq!((s.y, s.thickness), ((base - 12.8 / 3.0 - 0.8).round(), 1.0));
     let o = find(DecorationKind::Overline);
-    assert_eq!((o.y, o.thickness), ((base - 12.8).round(), 2.0));
+    assert_eq!((o.y, o.thickness), ((base - 13.8).round(), 1.0));
 }
 
 #[test]
@@ -2893,16 +2891,6 @@ struct InkText {
     measurements: std::cell::Cell<usize>,
 }
 
-/// Ink from `-0.9` to `0.25` of the size, `0.1` to `0.4` of the first half of the advance.
-fn ink(size: f32) -> crate::text_system::InkBox {
-    crate::text_system::InkBox {
-        left: 0.1 * size,
-        top: -0.9 * size,
-        right: 0.4 * size,
-        bottom: 0.25 * size,
-    }
-}
-
 impl TextSystem for InkText {
     fn select(&self, q: &FontQuery) -> FontId {
         FakeText.select(q)
@@ -2924,9 +2912,10 @@ impl TextSystem for InkText {
         _font: FontId,
         _glyph: u16,
         size: f32,
-    ) -> Option<crate::text_system::InkBox> {
+        (top, bottom): (f32, f32),
+    ) -> Option<(f32, f32)> {
         self.measurements.set(self.measurements.get() + 1);
-        Some(ink(size))
+        (bottom > -0.9 * size && top < 0.25 * size).then_some((0.1 * size, 0.4 * size))
     }
 }
 
@@ -2974,7 +2963,7 @@ fn ink_segments(
 }
 
 /// Asserts that `got` holds `want` (x, width) pairs, within a small tolerance.
-fn assert_segments(got: Vec<(f32, f32)>, want: [(f32, f32); 3]) {
+fn assert_segments(got: Vec<(f32, f32)>, want: [(f32, f32); 1]) {
     assert_eq!(got.len(), want.len(), "{got:?}");
     for (g, w) in got.iter().zip(want) {
         assert!(approx(g.0, w.0) && approx(g.1, w.1), "{got:?} != {want:?}");
@@ -2984,10 +2973,11 @@ fn assert_segments(got: Vec<(f32, f32)>, want: [(f32, f32); 3]) {
 #[test]
 fn skip_ink_cuts_underlines_around_the_ink_that_crosses_them() {
     use lode_css::TextDecorationSkipInk as S;
-    // Glyphs 8 px wide at 16 px: ink at 1.6 to 6.4 and 9.6 to 14.4; the gaps take the ink.
+    // Glyphs 8 px wide at 16 px: ink at 1.6 to 6.4 and 9.6 to 14.4; the gaps take the ink
+    // and as much on each side as the line is thick (1 px), and the 0.6 px at the ends go.
     assert_segments(
         ink_segments(S::Auto, DecorationKind::Underline),
-        [(0.0, 1.6), (6.4, 3.2), (14.4, 1.6)],
+        [(7.4, 1.2)],
     );
     // `none` draws one line across the fragment.
     assert_eq!(
@@ -3001,12 +2991,12 @@ fn skip_ink_cuts_underlines_around_the_ink_that_crosses_them() {
     );
     assert_segments(
         ink_segments(S::All, DecorationKind::LineThrough),
-        [(0.0, 1.6), (6.4, 3.2), (14.4, 1.6)],
+        [(7.4, 1.2)],
     );
     // The ink reaches above the overline too, so `auto` cuts it as well.
     assert_segments(
         ink_segments(S::Auto, DecorationKind::Overline),
-        [(0.0, 1.6), (6.4, 3.2), (14.4, 1.6)],
+        [(7.4, 1.2)],
     );
 }
 
@@ -7532,11 +7522,11 @@ mod vertical_align {
 
     #[test]
     fn middle_centres_on_baseline_plus_half_the_x_height() {
-        // Box midpoint (leading included) at baseline - half the 8.75px x-height: the box is 14.4 above and 4.8
-        // below its own baseline, so that baseline is -4.375 + 4.8 = 0.425px below the parent's.
+        // Box midpoint (leading included) at baseline - half the 8.453px x-height: the box is 14.4 above and 4.8
+        // below its own baseline, so that baseline is -4.227 + 4.8 = 0.573px below the parent's.
         let (h, _, off) = measure(span(VA::Middle));
-        assert!(approx(off, 0.425), "{off}");
-        assert!(approx(h, 14.4 + 4.8 + 0.425), "{h}");
+        assert!(approx(off, 0.5734375), "{off}");
+        assert!(approx(h, 14.4 + 4.8 + 0.5734375), "{h}");
     }
 
     #[test]
@@ -7745,11 +7735,14 @@ mod vertical_align {
     #[test]
     fn inline_block_middle_and_text_top() {
         // 19.2 tall, 14.4 above its baseline: middle puts its midpoint half an x-height (16px sans:
-        // 8.75 / 2) above the baseline.
+        // 8.453 / 2) above the baseline.
         let (t, p, b) = ibox(VA::Middle, |_| {});
         let l = &get(&t, p).lines[0];
         let c = get_any(&t, b).dimensions.content;
-        assert!(approx(c.y + c.height / 2.0, l.baseline - 4.375), "{c:?}");
+        assert!(
+            approx(c.y + c.height / 2.0, l.baseline - 4.2265625),
+            "{c:?}"
+        );
         let (t, p, b) = ibox(VA::TextTop, |s| s.height = LPA::Px(30.0));
         let l = &get(&t, p).lines[0];
         let bx = get_any(&t, b);
@@ -7874,15 +7867,15 @@ mod baseline_alignment {
     #[test]
     fn alignment_baseline_aligns_the_same_baseline_of_the_parent() {
         // A 16px parent and an 8px child: ascent 12.8 / 6.4, descent 3.2 / 1.6,
-        // x-height 8.75 / 4.375, hanging fallback 0.6em.
+        // x-height 8.453 / 4.227, hanging fallback 0.6em.
         let want = [
             (AB::Baseline, 0.0),
             (AB::Alphabetic, 0.0),
             (AB::TextTop, -6.4),
             (AB::TextBottom, 1.6),
-            (AB::Middle, -2.1875),
+            (AB::Middle, -2.1132813),
             (AB::Central, -2.4),
-            (AB::Mathematical, -2.1875),
+            (AB::Mathematical, -2.1132813),
             (AB::Hanging, -4.8),
             (AB::Ideographic, 1.6),
         ];
@@ -7926,9 +7919,9 @@ mod baseline_alignment {
             (DB::Alphabetic, 0.0),
             (DB::TextTop, -6.4),
             (DB::TextBottom, 1.6),
-            (DB::Middle, -2.1875),
+            (DB::Middle, -2.1132813),
             (DB::Central, -2.4),
-            (DB::Mathematical, -2.1875),
+            (DB::Mathematical, -2.1132813),
             (DB::Hanging, -4.8),
             (DB::Ideographic, 1.6),
         ];
@@ -7952,9 +7945,9 @@ mod baseline_alignment {
         let l = &get(&t, pn).lines[0];
         // The outer span aligns its alphabetic baseline with the block's (parent dominant
         // `auto` is alphabetic): shift 0. The inner span aligns its x-middle with the
-        // outer span's x-middle: (4.375 - 8.75) / 2 = -2.1875.
+        // outer span's x-middle: (4.227 - 8.453) / 2 = -2.1132813.
         assert!(approx(l.fragments[1].origin.y - l.baseline, 0.0));
-        assert!(approx(l.fragments[2].origin.y - l.baseline, -2.1875));
+        assert!(approx(l.fragments[2].origin.y - l.baseline, -2.1132813));
     }
 
     #[test]
@@ -7994,9 +7987,9 @@ mod baseline_alignment {
         let (_, _, got) = measure(p.clone(), aligned(VA::TextBottom));
         assert!(approx(got, 1.6), "text-bottom: {got}");
         // middle: CSS 2.1 §10.8.1 midpoint of the parent's baseline plus half its x-height:
-        // -8.75 / 2 - (2.4 - 7.2) / 2 = -1.975 (not the x-middle alignment -2.1875).
+        // -8.453 / 2 - (2.4 - 7.2) / 2 = -1.827 (not the x-middle alignment -2.1132813).
         let (_, _, got) = measure(p.clone(), aligned(VA::Middle));
-        assert!(approx(got, -1.975), "middle: {got}");
+        assert!(approx(got, -1.8265625), "middle: {got}");
         // baseline: the box's dominant baseline, central, aligns with the parent's: -2.4.
         let (_, _, got) = measure(p.clone(), aligned(VA::Baseline));
         assert!(approx(got, -2.4), "baseline: {got}");
@@ -8074,9 +8067,9 @@ mod baseline_alignment {
             (AB::Alphabetic, 0.0),
             (AB::TextTop, 30.0 - 12.8),
             (AB::TextBottom, 3.2),
-            (AB::Middle, -8.75 / 2.0 + 15.0),
+            (AB::Middle, -8.453125 / 2.0 + 15.0),
             (AB::Central, (3.2 - 12.8 + 30.0) / 2.0),
-            (AB::Mathematical, -8.75 / 2.0 + 15.0),
+            (AB::Mathematical, -8.453125 / 2.0 + 15.0),
             (AB::Hanging, 30.0 - 0.6 * 16.0),
             (AB::Ideographic, 3.2),
         ];
@@ -12041,7 +12034,7 @@ mod text_box {
 
     #[test]
     fn trim_both_removes_the_space_above_the_edge_metric_and_below_the_baseline() {
-        // FakeText cap height (0.7 em) is 11.2, x-height (1120/2048 em) is 8.75.
+        // FakeText cap height (0.7 em) is 11.2, x-height (1082/2048 em) is 8.453125.
         let cases = [
             (TextBoxEdge::Auto, 16.0, 12.8),
             (
@@ -12057,8 +12050,8 @@ mod text_box {
                     over: TextBoxOver::Ex,
                     under: TextBoxUnder::Alphabetic,
                 },
-                8.75,
-                8.75,
+                8.453125,
+                8.453125,
             ),
             (
                 TextBoxEdge::Edges {

@@ -182,6 +182,7 @@ css/CSS2/floats-clear/floats-bfc-001.xht
 css/CSS2/floats-clear/floats-bfc-002.xht
 css/CSS2/floats-clear/floats-clear-multicol-002.html
 css/CSS2/floats-clear/floats-clear-multicol-003.html
+css/CSS2/floats-clear/margin-collapse-033.xht
 css/CSS2/floats-clear/margin-collapse-135.xht
 css/CSS2/floats-clear/margin-collapse-158.xht
 css/CSS2/floats-clear/margin-collapse-clear-003.xht
@@ -373,6 +374,7 @@ css/CSS2/normal-flow/inline-block-replaced-width-008.xht
 css/CSS2/normal-flow/inline-replaced-width-002.xht
 css/CSS2/normal-flow/inline-table-002a.xht
 css/CSS2/normal-flow/margin-collapse-min-height-003.html
+css/CSS2/normal-flow/max-height-047.xht
 css/CSS2/normal-flow/max-height-048.xht
 css/CSS2/normal-flow/max-height-072.xht
 css/CSS2/normal-flow/max-height-079.xht
@@ -648,12 +650,14 @@ css/css-display/run-in/max-width-applies-to-011.xht
 css/css-display/run-in/min-width-applies-to-011.xht
 css/css-display/run-in/run-in-abspos-between-001.xht
 css/css-display/run-in/run-in-basic-002.xht
+css/css-display/run-in/run-in-basic-006.xht
 css/css-display/run-in/run-in-basic-007.xht
 css/css-display/run-in/run-in-basic-008.xht
 css/css-display/run-in/run-in-basic-009.xht
 css/css-display/run-in/run-in-basic-014.xht
 css/css-display/run-in/run-in-breaking-001.xht
 css/css-display/run-in/run-in-contains-block-inside-inline-001.xht
+css/css-display/run-in/run-in-contains-inline-003.xht
 css/css-display/run-in/run-in-contains-inline-table-001.xht
 css/css-display/run-in/run-in-run-in-between-004.xht
 css/css-display/run-in/run-in-table-cell-between-001.xht
@@ -687,6 +691,7 @@ css/css-flexbox/gap-005-rl.html
 css/css-flexbox/gap-006-rl.html
 css/css-flexbox/gap-007-ltr.html
 css/css-flexbox/gap-013.html
+css/css-flexbox/intrinsic-size/auto-min-size-001.html
 css/css-flexbox/intrinsic-size/col-wrap-006.html
 css/css-flexbox/justify-content-004.htm
 css/css-flexbox/min-size-auto-overflow-clip.html
@@ -878,6 +883,7 @@ css/selectors/has-style-sharing-005.html
 css/selectors/has-style-sharing-pseudo-001.html
 css/selectors/has-style-sharing-pseudo-003.html
 css/selectors/has-style-sharing-pseudo-006.html
+css/selectors/is-default-ns-003.html
 css/selectors/not-default-ns-001.html
 css/selectors/not-links.html
 css/selectors/nth-child-and-nth-last-child.html
@@ -886,6 +892,7 @@ css/selectors/nth-child-of-complex-selector.html
 css/selectors/nth-child-of-compound-selector.html
 css/selectors/nth-child-of-nesting.html
 css/selectors/nth-child-of-pseudo.html
+css/selectors/nth-child-of-universal-selector.html
 css/selectors/nth-child-specificity-1.html
 css/selectors/nth-child-specificity-3.html
 css/selectors/nth-last-child-of-classname.html
@@ -899,6 +906,7 @@ css/selectors/selectors-4/lang-012.html
 css/selectors/selectors-4/lang-020.html
 css/selectors/selectors-4/lang-022.html
 css/selectors/selectors-4/lang-023.html
+css/selectors/selectors-attr-white-space-001.html
 css/selectors/sharing-in-svg-use.html
 css/selectors/text-emphasis-visited-inheritance.html
 css/selectors/visited-nested.html

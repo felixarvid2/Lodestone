@@ -71,8 +71,8 @@ fn ch_sizes_a_box_by_the_zero_advance() {
              div{{width:10ch;height:10px;background:#f00}}</style><div></div>"
         )
     };
-    // 10ch = 10 * 20 * ratio: 127.2 (sans), 120.5 (mono).
-    assert_eq!(red_width(&render(&page("sans-serif")), 5), 127);
+    // 10ch = 10 * 20 * ratio: 111.2 (sans), 120.5 (mono).
+    assert_eq!(red_width(&render(&page("sans-serif")), 5), 111);
     assert_eq!(red_width(&render(&page("monospace")), 5), 120);
 }
 
@@ -82,10 +82,10 @@ fn ex_sizes_a_box_by_the_x_height() {
         "<!DOCTYPE html><style>body{margin:0;font:10px serif}\
          div{width:10px;height:10ex;background:#f00}</style><div></div>",
     );
-    // 10ex = 10 * 10 * 1063/2048 = 51.9px: the background snaps to device pixels, so 52 rows
+    // 10ex = 10 * 10 * 940/2048 = 45.9px: the background snaps to device pixels, so 46 rows
     // (0.5em would give 50).
     let rows = (0..g.height).filter(|&y| is_red(&g, 5, y)).count();
-    assert_eq!(rows, 52);
+    assert_eq!(rows, 46);
 }
 
 const AHEM: &[u8] = include_bytes!("../../../tests/wpt/fonts/Ahem.ttf");
@@ -124,7 +124,7 @@ fn red_height(f: &Frame, x: u32) -> u32 {
 #[test]
 fn named_bundled_faces_drive_font_units_without_system_fonts() {
     let ctx = FontContext::with_bundled_fonts();
-    for family in ["Arial", "Open Sans"] {
+    for family in ["DejaVu Sans", "Open Sans"] {
         let q = FontQuery {
             family: Family::SansSerif,
             weight: 700,
@@ -158,7 +158,7 @@ fn wrapping_uses_the_named_faces_advance() {
     };
     // The phrase is 79px in Liberation Sans and 90px in DejaVu Sans.
     assert_eq!(lines("Arial, sans-serif"), 20);
-    assert_eq!(lines("sans-serif"), 40);
+    assert_eq!(lines("DejaVu Sans, sans-serif"), 40);
 }
 
 #[test]
@@ -189,5 +189,5 @@ fn a_family_without_a_web_face_keeps_the_bundled_ratios() {
         "div{font-family:NoSuchFont,sans-serif;width:10ch;height:10px;background:#f00}",
         "<div></div>",
     ));
-    assert_eq!(red_width(&g, 5), 127);
+    assert_eq!(red_width(&g, 5), 111);
 }
