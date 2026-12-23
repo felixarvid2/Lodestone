@@ -430,8 +430,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   **Implemented**.
 - `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
   min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
-  **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Not supported: adding
-  two min/max results, nested bounded functions as arguments, and calc in non-length properties.
+  **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Not supported:
+  calc in some non-length properties.
 - `progress()` (CSS Values 5): **Implemented** (partial). `progress(<value>, <start>, <end>)` in
   `calc()` and the other math contexts returns a number clamped to 0..1; a zero range returns 0
   and NaN returns 0. Number arguments are folded at parse time. Length and percentage arguments
@@ -3197,6 +3197,17 @@ Next, in order (the milestone each item serves in brackets):
   height comes from the first face whose `unicode-range` has the space. Text outside the first
   family fell back to the bundled sans-serif before, and a space on its own was as wide as in the
   subset declared last.
+- Math functions nest and add in every length and percentage (`max(160px, min(50%, 420px))`,
+  `min(1%, 2px) + min(3%, 4px)`), at most 128 parts in one value, also in `flex`, grid tracks,
+  background sizes and positions. Computed values print them as browsers do.
+- `clip: rect()` on absolutely positioned boxes, in painting and hit testing. It does not cut fixed
+  boxes inside.
+- An empty `::before` or `::after` of a flex or grid container is an item with its own size, as
+  icons are made. The computed `display` of an item is the blockified one.
+- An item with a percentage height is placed again when its container gets its final height.
+  An `<svg>` or image with one gets its width from its ratio. Not done in grids.
+- White space between flex or grid items is no item under any `white-space`, and an element with
+  `display: contents` draws no text decoration.
 
 ### Web platform part 25
 

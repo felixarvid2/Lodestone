@@ -369,9 +369,13 @@ mod image_sizes {
                 ],
             ),
         ] {
-            for (size, tile) in [auto, wide, high, cover, contain].into_iter().zip(expected) {
+            for (size, tile) in [&auto, &wide, &high, &cover, &contain]
+                .into_iter()
+                .zip(expected)
+            {
+                let size = size.clone();
                 assert_eq!(
-                    natural_tile(size, natural),
+                    natural_tile(size.clone(), natural),
                     Some(tile),
                     "{size:?} {natural:?}"
                 );
@@ -426,8 +430,8 @@ mod image_sizes {
     #[test]
     fn degenerate_images_and_sizes_place_nothing() {
         let auto = BackgroundSize::Dims(D::Auto, D::Auto);
-        assert_eq!(tile_size(auto, (0.0, 10.0)), None);
-        assert_eq!(tile_size(auto, (f32::NAN, 10.0)), None);
+        assert_eq!(tile_size(auto.clone(), (0.0, 10.0)), None);
+        assert_eq!(tile_size(auto.clone(), (f32::NAN, 10.0)), None);
         assert_eq!(
             tile_size(BackgroundSize::Dims(D::Px(0.0), D::Auto), (20.0, 10.0)),
             None

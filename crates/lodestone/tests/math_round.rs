@@ -57,5 +57,6 @@ fn invalid_or_degenerate_values() {
     // Invalid declarations are dropped: the block keeps its auto width.
     assert_eq!(painted_width("round(up, 33%, 10)"), 400);
     assert_eq!(painted_width("round(up, min(33%, 5px), 10px)"), 400);
-    assert_eq!(painted_width("calc(abs(5% - 1px) + abs(5% - 1px))"), 400);
+    // Two of them in one sum are valid.
+    assert_eq!(painted_width("calc(abs(5% - 1px) + abs(5% - 1px))"), 38);
 }

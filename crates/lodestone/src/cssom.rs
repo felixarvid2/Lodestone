@@ -242,10 +242,37 @@ impl Snapshot<'_> {
                 String::new()
             });
         }
+        if property == "display" && self.is_item(node, pseudo) {
+            let mut item = style.clone();
+            item.display = lode_css::blockified(style.display);
+            return lode_css::computed_property_value(&item, property, None);
+        }
         let used = (pseudo == Pseudo::None && !lode_css::has_no_box(style))
             .then(|| self.used_values(node, style))
             .flatten();
         Some(lode_css::computed_property_value(style, property, used.as_ref()).unwrap_or_default())
+    }
+
+    /// Whether the box of `node` (or of its `::before` / `::after`) is a child of a flex or grid
+    /// container, past any `display: contents`.
+    fn is_item(&self, node: NodeId, pseudo: Pseudo) -> bool {
+        let mut at = match pseudo {
+            Pseudo::None => self.doc.flat_parent(node),
+            Pseudo::Before | Pseudo::After => Some(node),
+            _ => None,
+        };
+        while let Some(style) = at.and_then(|n| self.styles.get(n)) {
+            if style.display != lode_css::Display::Contents {
+                return matches!(
+                    lode_css::blockified(style.display),
+                    lode_css::Display::Flex
+                        | lode_css::Display::Grid
+                        | lode_css::Display::GridLanes
+                );
+            }
+            at = at.and_then(|n| self.doc.flat_parent(n));
+        }
+        false
     }
 
     /// `[x, y, width, height]` of the border box of `node` in viewport CSS px (see the module

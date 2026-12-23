@@ -1146,10 +1146,15 @@ impl Builder<'_> {
     ) {
         let mut out = Vec::new();
         self.generated(el, which, style, 1.0, &mut out);
-        if out.is_empty() {
+        let ps = crate::zoom::pseudo(self.styles, el, which);
+        let empty_inline = ps.as_ref().is_some_and(|ps| {
+            ps.display == Display::Inline
+                && ps.content.is_some()
+                && self.doc.element(el).is_none_or(|e| e.name != "br")
+        });
+        if out.is_empty() && !empty_inline {
             return;
         }
-        let ps = crate::zoom::pseudo(self.styles, el, which);
         // `display: contents`: its text joins the neighbouring text run (CSS Display 3 §2.5).
         if ps
             .as_ref()
@@ -1179,22 +1184,21 @@ impl Builder<'_> {
                 .into_iter()
                 .filter(|c| matches!(c, Child::Inline(InlineItem::Text { .. })))
                 .collect();
-            if !texts.is_empty() {
-                let (content, abs) = group(texts, ps, self.doc);
-                let mut style = boxed_clone(ps);
-                style.display = Display::Block;
-                items.push(BoxNode {
-                    first_line: None,
-                    kind: BoxKind::Block,
-                    node: None,
-                    order: self.pseudo_order(el, which),
-                    style,
-                    content,
-                    abs,
-                    extra: None,
-                    inline_relative: None,
-                });
-            }
+            // Also without text: `content: ""` with a size and a mask is how icons are made.
+            let (content, abs) = group(texts, ps, self.doc);
+            let mut style = boxed_clone(ps);
+            style.display = Display::Block;
+            items.push(BoxNode {
+                first_line: None,
+                kind: BoxKind::Block,
+                node: None,
+                order: self.pseudo_order(el, which),
+                style,
+                content,
+                abs,
+                extra: None,
+                inline_relative: None,
+            });
             return;
         }
         let ps_order = ps.as_ref().map_or(0, |ps| ps.order);
@@ -4108,7 +4112,8 @@ fn flush_anonymous(
         return;
     }
     let taken = std::mem::take(run);
-    if taken.iter().all(|i| is_collapsible_whitespace_item(i, doc)) {
+    // White space alone is no item, whatever its `white-space` (CSS Flexbox 1 §4).
+    if taken.iter().all(|i| is_table_blank_item(i, doc)) {
         return;
     }
     items.push(BoxNode {
@@ -4215,7 +4220,8 @@ fn is_collapsible_whitespace_item(item: &InlineItem, doc: &Document) -> bool {
 
 /// As [`is_collapsible_whitespace_item`] for the children of a table-internal box: text of white
 /// space only is treated as `display: none` there whatever its `white-space` (CSS 2.1 §17.2.1
-/// step 1, so also under `pre`, `pre-wrap` and `break-spaces`).
+/// step 1, so also under `pre`, `pre-wrap` and `break-spaces`). So it is in flex and grid
+/// containers.
 fn is_table_blank_item(item: &InlineItem, doc: &Document) -> bool {
     match item {
         InlineItem::Text {

@@ -235,10 +235,14 @@ fn parse_layer(toks: &[Token]) -> Option<Layer> {
         percent: 0.0,
         len: None,
         lin: None,
+        math: None,
     };
     Some(Layer {
         image: image.flatten(),
-        position: position.unwrap_or(SpecPoint { x: zero, y: zero }),
+        position: position.unwrap_or(SpecPoint {
+            x: zero.clone(),
+            y: zero,
+        }),
         size: size.unwrap_or(SpecBgSize::Dims(SpecDim::Auto, SpecDim::Auto)),
         repeat: repeat.unwrap_or(BackgroundRepeat {
             x: BackgroundRepeatStyle::Repeat,

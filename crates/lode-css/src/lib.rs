@@ -102,7 +102,7 @@ mod zoom;
 use crate::properties::Prop;
 pub use aspect::{MAX_ASPECT_RATIO, MIN_ASPECT_RATIO};
 pub use bidi::{MAX_AUTO_DIR_VISITS, first_strong};
-pub use cascade::MAX_FONT_SIZE;
+pub use cascade::{MAX_FONT_SIZE, blockified};
 
 /// Largest `zoom` (and effective zoom): larger factors are clamped (a guard against huge
 /// lengths and layout coordinates; documented in `docs/SECURITY_MODEL.md`).
@@ -524,7 +524,7 @@ impl Linear {
 }
 
 /// A computed `calc()` that depends on the percentage basis, which is only known at layout
-/// time: `max(lo..., min(value + nl + hypot, hi...))` where `value`, `lo` and `hi` are
+/// time: `max(lo..., min(value + nl + hypot + term, hi...))` where `value`, `lo` and `hi` are
 /// [`Linear`]. Plain sums have no bounds; `min(a, b)` is `value: a, hi: [b]`; `max(a, b)` is
 /// `value: a, lo: [b]`; `clamp(l, v, h)` has one of each. Use [`Calc::resolve`]; style
 /// computation only produces this when a percentage is involved (otherwise the result is a
@@ -539,6 +539,43 @@ pub struct Calc {
     /// A `hypot()` term `k * hypot(args...)` added to `value` before the bounds apply
     /// (CSS Values 4 §10.5). Only present when its arguments depend on a percentage basis.
     pub hypot: Option<Box<Hypot>>,
+    /// A term `k * op(args...)` added to `value` before the bounds apply: what the bounds cannot
+    /// express, such as `max(1em, min(50%, 420px))`.
+    pub term: Option<Box<Term>>,
+}
+
+/// The operation of a [`Term`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TermOp {
+    Sum,
+    Min,
+    Max,
+}
+
+impl TermOp {
+    pub(crate) fn of(self, args: impl IntoIterator<Item = f64>) -> f64 {
+        let args = args.into_iter();
+        match self {
+            TermOp::Sum => args.sum(),
+            TermOp::Min => args.reduce(f64::min).unwrap_or(0.0),
+            TermOp::Max => args.reduce(f64::max).unwrap_or(0.0),
+        }
+    }
+}
+
+/// `k * op(args...)` over whole expressions (CSS Values 4 §10.2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Term {
+    pub op: TermOp,
+    pub k: f32,
+    pub args: Vec<Calc>,
+}
+
+impl Term {
+    fn at(&self, base: f32) -> f32 {
+        let args = self.args.iter().map(|a| f64::from(a.resolve(base)));
+        (self.op.of(args) * f64::from(self.k)) as f32
+    }
 }
 
 /// `k * hypot(args...)` of length-percentages (CSS Values 4 §10.5): the square root of the
@@ -597,11 +634,21 @@ impl Nl {
 }
 
 impl Calc {
+    /// Only `value`: no bounds and no other terms.
+    pub fn is_linear(&self) -> bool {
+        self.lo == [None, None]
+            && self.hi == [None, None]
+            && self.nl.is_none()
+            && self.hypot.is_none()
+            && self.term.is_none()
+    }
+
     /// The value in px for a percentage basis of `base` px, clamped to `±1e7`; never NaN.
     pub fn resolve(&self, base: f32) -> f32 {
         let mut v = self.value.at(base)
             + self.nl.map_or(0.0, |n| n.at(base))
-            + self.hypot.as_deref().map_or(0.0, |h| h.at(base));
+            + self.hypot.as_deref().map_or(0.0, |h| h.at(base))
+            + self.term.as_deref().map_or(0.0, |t| t.at(base));
         for h in self.hi.iter().flatten() {
             v = v.min(h.at(base));
         }
@@ -3307,7 +3354,7 @@ pub struct BackgroundRepeat {
 }
 
 /// One dimension of a `background-size`. Mixed terms are clamped after resolving the percentage.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum BackgroundSizeDim {
     Auto,
     Px(f32),
@@ -3315,10 +3362,12 @@ pub enum BackgroundSizeDim {
     Percent(f32),
     /// Percentage and CSS pixels, resolved against the positioning area.
     Calc(f32, f32),
+    /// A `min()`, `max()` or the like that needs the size of the positioning area.
+    Math(Arc<Calc>),
 }
 
 /// `background-size` of one layer (CSS Backgrounds 3 §3.9).
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum BackgroundSize {
     Cover,
     Contain,
@@ -3329,7 +3378,7 @@ pub enum BackgroundSize {
 /// The per-layer properties other than the image of one background layer. The position is
 /// `percent * (area - image) + px` on each axis (not `percent * size`, unlike a gradient's
 /// `at <position>`); `GradientPoint` is reused for its four numbers.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BackgroundLayerStyle {
     /// Whether this layer has a gradient image; the gradients of the layers that have one are
     /// the entries of [`ComputedStyle::background_image`], in the same order. A `url()` layer
@@ -4185,6 +4234,9 @@ pub struct ComputedStyle {
     pub backdrop_filter: Vec<FilterFunction>,
     /// `clip-path` (CSS Masking 1 §5); `None` for `none` (not inherited).
     pub clip_path: Option<Arc<ClipPath>>,
+    /// `clip: rect(top, right, bottom, left)` in px from the top left corner of the border box; a
+    /// side is `None` for `auto`. Only absolutely positioned boxes are clipped.
+    pub clip: Option<[Option<f32>; 4]>,
     /// `shape-outside` (CSS Shapes 1 §3) on floats; `None` for `none` (not inherited).
     pub shape_outside: Option<Arc<ShapeOutside>>,
     /// `shape-margin` (CSS Shapes 1 §4): non-negative; percentages resolve against the
@@ -4670,6 +4722,7 @@ impl Default for ComputedStyle {
             filter: Vec::new(),
             backdrop_filter: Vec::new(),
             clip_path: None,
+            clip: None,
             shape_outside: None,
             shape_margin: LengthPercentage::Px(0.0),
             mix_blend_mode: BlendMode::Normal,
