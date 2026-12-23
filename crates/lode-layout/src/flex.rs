@@ -175,7 +175,7 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
         .unwrap_or(container.align_items)
         .with_room(0.0)
     {
-        AlignItems::Center | AlignItems::SafeCenter => 0.5,
+        AlignItems::AnchorCenter | AlignItems::Center | AlignItems::SafeCenter => 0.5,
         AlignItems::FlexEnd => {
             if row {
                 if wrap_reverse { 0.0 } else { 1.0 }
@@ -838,7 +838,9 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
             // `flow-end` act as `start` / `end`.
             AlignItems::FlowStart => {}
             AlignItems::FlowEnd => cross_offset = free_cross,
-            AlignItems::Center | AlignItems::SafeCenter => cross_offset = free_cross / 2.0,
+            AlignItems::AnchorCenter | AlignItems::Center | AlignItems::SafeCenter => {
+                cross_offset = free_cross / 2.0
+            }
             AlignItems::SafeEnd | AlignItems::SafeFlexEnd => cross_offset = free_cross,
             AlignItems::Baseline | AlignItems::LastBaseline
                 if baseline_kind(it, axis).is_none() =>
@@ -1026,6 +1028,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         cbw: f32,
         cb_height: Option<f32>,
     ) -> Box<Measured<'b>> {
+        let flow = Flow::Flex {
+            width,
+            height,
+            content: false,
+        };
+        self.layout_item(node, flow, cbw, cb_height)
+    }
+
+    /// Lays `node` out as the flex item `flow` in a containing block of these sizes.
+    #[inline(never)]
+    fn layout_item<'b>(
+        &self,
+        node: &'b BoxNode,
+        flow: Flow,
+        cbw: f32,
+        cb_height: Option<f32>,
+    ) -> Box<Measured<'b>> {
         let cb = ContainingBlock {
             x: 0.0,
             width: cbw,
@@ -1034,14 +1053,65 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             trim_start: false,
             trim_end: false,
         };
-        let r = self.layout_block(
-            node,
-            cb,
-            0.0,
-            CollapsedMargin::default(),
-            Flow::Flex { width, height },
-        );
+        let r = self.layout_block(node, cb, 0.0, CollapsedMargin::default(), flow);
         into_measured(r)
+    }
+
+    /// The height of the content of `node` at content width `width`: its height if its own
+    /// `height`, `min-height` and `max-height` were not there. Memoized like
+    /// [`Self::measure_auto`].
+    #[inline(never)]
+    fn content_height(&self, node: &BoxNode, width: f32, cbw: f32) -> f32 {
+        // No containing block has this height, and none is given: nothing here depends on it.
+        let key = (
+            std::ptr::from_ref(node) as usize,
+            width.to_bits(),
+            cbw.to_bits(),
+            Some(u32::MAX),
+        );
+        if let Some(s) = self.item_sizes.borrow().get(&key) {
+            return s.height;
+        }
+        let flow = Flow::Flex {
+            width,
+            height: None,
+            content: true,
+        };
+        let m = self.layout_item(node, flow, cbw, None);
+        self.remember_size(key, &m).height
+    }
+
+    /// Learns the content heights of the items of a column that have a `height` of their own,
+    /// where they matter: as a content `flex-basis`, and as the automatic minimum of an item that
+    /// may get less than its `height` (§4.5).
+    #[inline(never)]
+    fn flex_contents(&self, fl: &mut FlexState<'_>, area: FlexArea) {
+        let room = area.height.or(area.max_height);
+        let used: f32 = fl
+            .items
+            .iter()
+            .map(|i| i.outer_main(i.natural.unwrap_or(0.0)))
+            .sum();
+        let gaps = fl.main_gap * fl.items.len().saturating_sub(1) as f32;
+        let full = room.is_some_and(|r| used + gaps > r);
+        for it in &mut fl.items {
+            if !wants_content_height(it, area, full)
+                || (matches!(it.node.style.flex_basis, FlexBasis::Auto)
+                    && self.scrolls_content(it.node))
+            {
+                continue;
+            }
+            let work = self.flex_relayout_work.get();
+            if work == 0 {
+                return;
+            }
+            let before = self.block_layouts.get();
+            it.natural = Some(non_negative(
+                self.content_height(it.node, it.cross, area.width),
+            ));
+            let spent = self.block_layouts.get().saturating_sub(before);
+            self.flex_relayout_work.set(work.saturating_sub(spent));
+        }
     }
 
     /// Measures `node` laid out as an item at content width `width` with an auto height
@@ -1097,9 +1167,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         &self,
         it: &mut Item<'b>,
         p: &Placement,
-        cbw: f32,
-        cb_height: Option<f32>,
+        definite: bool,
+        area: FlexArea,
     ) -> Box<Measured<'b>> {
+        let (cbw, cb_height) = (area.width, area.height);
         let size = match it.size {
             Some(s) => s,
             None => {
@@ -1114,7 +1185,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // heights below it resolve even when the measured height already equals the final one.
         let height_differs = p.forced.is_some_and(|h| {
             (size.height - h).abs() > 0.01
-                || percent_height_below(it.node, &mut { PCT_WALK_BUDGET })
+                || (definite && percent_height_below(it.node, &mut { PCT_WALK_BUDGET }))
         });
         if width_differs || height_differs {
             let budget = self.flex_budget.get();
@@ -1158,6 +1229,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if !fl.axis.row {
             // The content height of a column item is the layout of it at its cross size.
             self.flex_measure(&mut fl.items, false, area);
+            self.flex_contents(&mut fl, area);
         }
         self.flex_resolve(&mut fl, area);
         if fl.axis.row {
@@ -1250,7 +1322,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         area: FlexArea,
     ) -> FinalItem<'b> {
         let p = plan_item(it, frame, offset);
-        let mut measured = self.final_item(it, &p, area.width, area.height);
+        // In a column of an indefinite height the heights of its items are not definite either.
+        let definite = frame.axis.row || area.height.is_some();
+        let mut measured = self.final_item(it, &p, definite, area);
         let (baseline, last_baseline) = place_item(&mut measured, &p);
         FinalItem {
             measured,
@@ -1649,6 +1723,27 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         it.max = max;
         it.hyp = clamp_size(base, (min, max));
         it.target = it.hyp;
+    }
+}
+
+/// Whether the height of the content of a column's item matters beside its own `height` (see
+/// [`BlockLayout::flex_contents`]); `full`: the items are higher than the container.
+#[inline(never)]
+fn wants_content_height(it: &Item, area: FlexArea, full: bool) -> bool {
+    let st = &it.node.style;
+    // An image is as high as its `height` says, and a table no lower.
+    if it.node.replaced().is_some()
+        || st.display.is_table()
+        || content_size(&st.height, area.height, it.main_pb, st.box_sizing).is_none()
+    {
+        return false;
+    }
+    match st.flex_basis {
+        FlexBasis::Auto => {
+            full && it.flex_factor(false) > 0.0
+                && matches!(st.min_height, LengthPercentageAuto::Auto)
+        }
+        _ => true,
     }
 }
 

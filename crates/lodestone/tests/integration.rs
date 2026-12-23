@@ -293,6 +293,8 @@ mod page_screen;
 mod paint_order;
 #[path = "paused_parse.rs"]
 mod paused_parse;
+#[path = "percentage_heights.rs"]
+mod percentage_heights;
 #[path = "pixel_snapping.rs"]
 mod pixel_snapping;
 #[path = "pointer.rs"]

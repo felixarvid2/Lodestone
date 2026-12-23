@@ -335,14 +335,15 @@ and highlighting does not change it.
 - Fonts: the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono), Liberation Sans,
   Open Sans and a fixed Noto Sans for `system-ui` (regular and bold), plus opt-in system fonts
   (`EngineConfig::system_fonts`, `lode-shell --system-fonts`; named `font-family` entries only, no
-  `font-stretch`); `@font-face` loads TrueType, OpenType, WOFF 1.0 and WOFF2 faces (no collections, no `local()`); Open Sans includes italic and bold italic faces, other bundled italics use a synthetic oblique and bold serif and monospace are synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature),
+  `font-stretch`); `@font-face` loads TrueType, OpenType, WOFF 1.0 and WOFF2 faces (no collections, no `local()`; `size-adjust` and ascent/descent/line-gap overrides scale its outlines, advances and metrics); Open Sans includes italic and bold italic faces, other bundled italics use a synthetic oblique and bold serif and monospace are synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature),
   `font-size-adjust` (an ex-height ratio, scaling the used font size; the other aspect ratios and
   `from-font` are not supported) and `math-style` / `math-depth` with `font-size: math`
   (`math-style: normal | compact`, inherited; `math-depth` inherited, initial `0`, `auto-add`
   adding one in compact style; `font-size: math` scales the parent's font size by 0.71 per depth
-  level, bounded; the UA sheet sets `math-style: compact` on `math` and the script-depth rules
-  on script and fraction children; MathML layout, `math-shift`, `math-auto` and the OpenType
-  MATH table constants are not supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow` with `clip`, `ellipsis`, `<string>` and two values included). `writing-mode: vertical-rl | vertical-lr` lays out block-level boxes with block-level children or inline content in vertical columns, lays out a horizontal box inside a vertical one in its own axes (nested orthogonal boxes up to 8 deep), and paints text rotated 90° clockwise or upright per character (`text-orientation`), with a small Unicode Vertical_Orientation table; logical properties resolve their axes through the writing mode and direction; inline-block, floats, tables, flex and grid in vertical modes, text decorations, emphasis, shadows, ellipsis and bidi in vertical text are not supported.
+  level, bounded, and `math-depth` transitions and animates as an integer; the UA sheet sets
+  `math-style: compact` on `math` and the script-depth rules on script and fraction children;
+  MathML layout, `math-shift`, `math-auto` and the OpenType MATH table constants are not
+  supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow` with `clip`, `ellipsis`, `<string>` and two values included). `writing-mode: vertical-rl | vertical-lr` lays out block-level boxes with block-level children or inline content in vertical columns, lays out a horizontal box inside a vertical one in its own axes (nested orthogonal boxes up to 8 deep), and paints text rotated 90° clockwise or upright per character (`text-orientation`), with a small Unicode Vertical_Orientation table; logical properties resolve their axes through the writing mode and direction; inline-block, floats, tables, flex and grid in vertical modes, text decorations, emphasis, shadows, ellipsis and bidi in vertical text are not supported.
 - Floats accept `shape-outside` (`inset()` with round, `circle()`, `ellipse()`, `polygon()`
   with nonzero or evenodd fill and at most 1024 points, and a reference box
   `margin-box | border-box | padding-box | content-box`) and `shape-margin` (a non-negative

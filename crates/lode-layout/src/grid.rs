@@ -2292,7 +2292,7 @@ fn lanes_dense_path(
 fn lanes_align_shift(align: AlignItems, free: f32, fill_reverse: bool) -> f32 {
     match align.with_room(free) {
         AlignItems::FlowEnd => free,
-        AlignItems::Center | AlignItems::SafeCenter => free / 2.0,
+        AlignItems::AnchorCenter | AlignItems::Center | AlignItems::SafeCenter => free / 2.0,
         AlignItems::Start | AlignItems::FlexStart => {
             if fill_reverse {
                 free
@@ -2602,7 +2602,7 @@ fn align_axis(a: AlignItems, free: f32, start: Option<f32>, end: Option<f32>) ->
         (0.0, start.unwrap_or(share), end.unwrap_or(share))
     } else {
         let offset = match a.with_room(free) {
-            AlignItems::Center => free / 2.0,
+            AlignItems::AnchorCenter | AlignItems::Center => free / 2.0,
             AlignItems::End | AlignItems::FlexEnd | AlignItems::FlowEnd => free,
             _ => 0.0,
         };
@@ -3528,9 +3528,27 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             it.area.rows = span;
             tops.push((top, outer));
         }
-        // The alignment container of the last item of a lane reaches the container's inline
-        // content size (the stacking axis, §6.4), which is where a spanning item before it or
-        // the end of the lane leaves the free space; the trailing gap is behind the item.
+        // Explicit packing aligns the stack as a single subject, including
+        // interior gaps but excluding the last gap. Leave the entire opening
+        // for item alignment with normal packing.
+        let (reach, lead) = match cs.justify_content {
+            JustifyContent::Normal | JustifyContent::Stretch => (cbw, 0.0),
+            _ => {
+                let used = tops
+                    .iter()
+                    .fold(0.0f32, |end, &(pos, size)| end.max(finite(pos + size)));
+                let free = finite(cbw - used);
+                let (offset, _) = distribute_free(distribute_of_justify(cs), free, 1);
+                (
+                    used,
+                    if dir.fill_reverse {
+                        free - offset
+                    } else {
+                        offset
+                    },
+                )
+            }
+        };
         for ops in &mut openings {
             let Some(last) = ops.last_mut() else {
                 continue;
@@ -3538,7 +3556,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let start = finite(last.start - col_gap);
             last.start = start;
             if let Some(a) = last.before {
-                spaces[a] = spaces[a].min(cbw - start);
+                spaces[a] = spaces[a].min(reach - start);
             }
         }
         // Each item is placed at its own stacking position, `justify-items` / `justify-self`
@@ -3556,6 +3574,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             } else {
                 top
             };
+            let d = finite(d + lead);
             // The item's distance `d` is measured from the fill start: the inline start,
             // else the inline end with `fill-reverse`; `rtl` mirrors the inline axis too.
             let x = if rtl != dir.fill_reverse {

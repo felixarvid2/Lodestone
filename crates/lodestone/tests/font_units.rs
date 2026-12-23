@@ -173,6 +173,32 @@ fn ex_and_ch_come_from_a_web_font() {
 }
 
 #[test]
+fn size_adjust_scales_web_font_units() {
+    let page = format!(
+        "<!DOCTYPE html><style>@font-face{{font-family:AhemAdjust;\
+         src:url(data:font/ttf;base64,{});size-adjust:50%}}\
+         body{{margin:0;font:20px AhemAdjust}}\
+         div{{width:5ch;height:3ex;background:#f00}}</style><div></div>",
+        base64(AHEM)
+    );
+    let g = render(&page);
+    // 50% at 20px: 1ch = 10px (Ahem's `0` is 1em) and 1ex = 8px (its x-height is 0.8em).
+    assert_eq!(red_width(&g, 5), 50);
+    assert_eq!(red_height(&g, 5), 24);
+    // Zero gives zero-sized units.
+    let page = format!(
+        "<!DOCTYPE html><style>@font-face{{font-family:AhemZero;\
+         src:url(data:font/ttf;base64,{});size-adjust:0%}}\
+         body{{margin:0;font:20px AhemZero}}\
+         div{{width:5ch;height:3ex;background:#f00}}</style><div></div>",
+        base64(AHEM)
+    );
+    let g = render(&page);
+    assert_eq!(red_width(&g, 5), 0);
+    assert_eq!(red_height(&g, 5), 0);
+}
+
+#[test]
 fn font_size_uses_the_parents_font_and_the_element_its_own() {
     // `ex` in `font-size` uses the parent's font (Ahem), the element's own `ch` its own.
     let g = render(&ahem_page(

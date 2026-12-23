@@ -297,8 +297,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `inline-block` or block by its `display`. The DOM is untouched (box generation reads the
     pseudo styles from `StyledDocument::pseudo`). A single `url()` or `image-set()` item is a
     generated image (a `::before` / `::after` box sized at its font size when `width`/`height` are
-    `auto`, painted with the chosen `image-set()` option's density); `attr()` with a type or fallback
-    and other functions make the declaration invalid; `content` has no effect on elements. Not
+    `auto`, painted with the chosen `image-set()` option's density); typed attributes and fallbacks
+    use the normal substitution and URL taint checks; `content` has no effect on elements. Not
     generated for `<br>`. Caps: 64 KiB of text per pseudo-element (`MAX_CONTENT_BYTES`, longer
     strings are cut), 64 items per `content`, and 4 MiB of generated text per document (later
     pseudo-elements generate no box; computed items are charged 32 bytes each there). `::first-letter` (also `:first-letter`) wraps the first letter of a block container's first
@@ -350,7 +350,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Lengths are clamped to ±1e7 px; font-size is limited to 0..=10 000 px.
   - `display: grid | inline-grid` lay out as grid containers (Layout, "Grid"); `display: grid-lanes |
     inline-grid-lanes` (CSS Grid 3) parse and compute; a `grid-lanes` container in column lanes (`grid-lanes-direction: column`, or
-    `normal` unless only `grid-template-rows` has tracks) lays out its items in lanes (the grid columns): each auto item goes to the lane run with the lowest running position (every run within `fit-tolerance` of it ties — `normal` is 1em of the container's font, a percentage of the grid-axis content width, `infinite` ties every run — and the first tied run at or after the cursor wins; spans, `track-reverse`) and stacks at its own height (`row-gap`, `fill-reverse`, `align-content`); `justify-items` / `justify-self` align an item in its lane, and `align-items` / `align-self` in the stacking axis for the items that have free space there (the track opening below an item, which a spanning item or the end of the lane leaves; `flow-start` / `flow-end` follow the placement and fill directions, `stretch` grows over it); `grid-auto-flow: dense` backtracks into a skipped space (the first opening within the tie threshold of the lowest and before the item's normal position, over tracks of the same total size); an out-of-flow child's static position is the content box start of the stacking axis (not moved by `align-content`; with `track-reverse` it is the end of the lanes axis instead); a row lanes container lays out the rows of its explicit grid as the lanes, sized from the items measured at their shrink-to-fit inline size (every run within `fit-tolerance` ties — a percentage of the block-axis content size — and the first tied run at or after the cursor wins; `grid-auto-flow: dense` packs into a skipped space of a lane row; `track-reverse`, `align-content`; `fill-reverse` mirrors the items from the inline end; `align-items` / `align-self` align an item in the lanes — the block axis — with `stretch` growing an auto height over its rows, `first baseline` shifting a member down to the largest baseline of its start lane and `last baseline` placing it against the lane's block end, the container's own first and last baselines being those of the items intersecting its first and last non-empty lane (a row subgrid's items included), and `justify-items` / `justify-self` move it through the track opening after it in the stacking axis — the smallest one, the end of the lane reaching the inline content end — with `flow-start` / `flow-end` following the placement and fill directions; stacking-axis `stretch`, `justify-content`, stacking-axis `last baseline` and an item's percentage height in row lanes are not supported yet); a row subgrid's own row is the lanes' stacking row it takes, sized only by its items in that row (its whole content overflows, like a grid parent's rows; a numeric `repeat(<integer>, <line-names>)` in a subgrid template is still invalid); `display: flow-root` is a block that establishes a block formatting context; `display: contents` generates no box (the children and the `::before` / `::after` text take part in the parent's layout; computes to `none` behaviour on `br`, `img`, form controls, `iframe`, media, `canvas`, `meter`, `progress`, `hr`, `wbr`; on the root it is `block`); on SVG it follows CSS Display 3 Appendix B.2 (hoisted for renderable containers, text content children and `use`, `none` for the outer `svg`, `text` and other elements; SVG text content children always lay out inline, `<use>` renders its referenced element as shadow content, and never-rendered containers such as `defs` generate no box); `display: run-in` runs a box into the block that follows it (CSS Display 3 §5; the CSS 2 rule of the tests: collapsible white space and out-of-flow boxes are skipped, a run-in followed by a run-in or inline content lays out as a block, and only inline-only contents run in); multi-keyword `display` (`block flow`, `inline flex`, `flow-root list-item`, ...) maps to the legacy values, while `inline list-item` and `block ruby` are invalid (not supported; the single-keyword ruby display types are supported, see the ruby entry); `inline-block`, `inline-flex`, `inline-grid` and `inline-table` are atomic
+    `normal` unless only `grid-template-rows` has tracks) lays out its items in lanes (the grid columns): each auto item goes to the lane run with the lowest running position (every run within `fit-tolerance` of it ties — `normal` is 1em of the container's font, a percentage of the grid-axis content width, `infinite` ties every run — and the first tied run at or after the cursor wins; spans, `track-reverse`) and stacks at its own height (`row-gap`, `fill-reverse`, `align-content`); `justify-items` / `justify-self` align an item in its lane, and `align-items` / `align-self` in the stacking axis for the items that have free space there (the track opening below an item, which a spanning item or the end of the lane leaves; `flow-start` / `flow-end` follow the placement and fill directions, `stretch` grows over it); `grid-auto-flow: dense` backtracks into a skipped space (the first opening within the tie threshold of the lowest and before the item's normal position, over tracks of the same total size); an out-of-flow child's static position is the content box start of the stacking axis (not moved by `align-content`; with `track-reverse` it is the end of the lanes axis instead); a row lanes container lays out the rows of its explicit grid as the lanes, sized from the items measured at their shrink-to-fit inline size (every run within `fit-tolerance` ties — a percentage of the block-axis content size — and the first tied run at or after the cursor wins; `grid-auto-flow: dense` packs into a skipped space of a lane row; `track-reverse`, `align-content`; `fill-reverse` mirrors the items from the inline end and `justify-content` packs the stack; `align-items` / `align-self` align an item in the lanes — the block axis — with `stretch` growing an auto height over its rows, `first baseline` shifting a member down to the largest baseline of its start lane and `last baseline` placing it against the lane's block end, the container's own first and last baselines being those of the items intersecting its first and last non-empty lane (a row subgrid's items included), and `justify-items` / `justify-self` move it through the track opening after it in the stacking axis — the smallest one, the end of the lane reaching the inline content end — with `flow-start` / `flow-end` following the placement and fill directions; stacking-axis `stretch`, `justify-content`, stacking-axis `last baseline` and an item's percentage height in row lanes are not supported yet); a row subgrid's own row is the lanes' stacking row it takes, sized only by its items in that row (its whole content overflows, like a grid parent's rows; a numeric `repeat(<integer>, <line-names>)` in a subgrid template is still invalid); `display: flow-root` is a block that establishes a block formatting context; `display: contents` generates no box (the children and the `::before` / `::after` text take part in the parent's layout; computes to `none` behaviour on `br`, `img`, form controls, `iframe`, media, `canvas`, `meter`, `progress`, `hr`, `wbr`; on the root it is `block`); on SVG it follows CSS Display 3 Appendix B.2 (hoisted for renderable containers, text content children and `use`, `none` for the outer `svg`, `text` and other elements; SVG text content children always lay out inline, `<use>` renders its referenced element as shadow content, and never-rendered containers such as `defs` generate no box); `display: run-in` runs a box into the block that follows it (CSS Display 3 §5; the CSS 2 rule of the tests: collapsible white space and out-of-flow boxes are skipped, a run-in followed by a run-in or inline content lays out as a block, and only inline-only contents run in); multi-keyword `display` (`block flow`, `inline flex`, `flow-root list-item`, ...) maps to the legacy values, while `inline list-item` and `block ruby` are invalid (not supported; the single-keyword ruby display types are supported, see the ruby entry); `inline-block`, `inline-flex`, `inline-grid` and `inline-table` are atomic
     inlines (see Layout). `table`, `inline-table` and the
     `table-*` values (row groups, header / footer groups, row, column (group), cell, caption) are
     their own computed values (Layout, Tables); `border-spacing` (one or two non-negative lengths,
@@ -477,19 +477,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   their type through arithmetic and can be used in transforms. Dimensional `atan2()` and
   `hypot()` require comparable units. These calls use the same term and depth budgets.
 - `calc-size()` and `interpolate-size` (CSS Box Sizing 4 §7, formerly CSS Values 5 §10.4, §10.5):
-  **Partial**. `calc-size(<basis>, <calc>)` is accepted in `width`, `height` and their `min-` / `max-`
+  **Implemented**. `calc-size(<basis>, <calc>)` is accepted in `width`, `height` and their `min-` / `max-`
   forms (also through the logical size properties); `size` in the `<calc-sum>` stands for the basis.
   The basis is `auto`, `min-content`, `max-content`, `fit-content`, `any`, a `<length-percentage>`,
-  a nested `calc-size()` (at most 8 deep) or, on the block axis, `stretch`; `any` cannot use `size`
+  a nested `calc-size()` (at most 8 deep) or `stretch`; `any` cannot use `size`
   in its calculation. A plain length-percentage basis is substituted into the calculation and a
   calculation without `size` or just `size` simplifies to a `calc()` or the basis at
   computed-value time; a keyword basis stays a `SizeKeyword::CalcSize` and resolves in block
   layout (`lode_layout::block`): `auto` is the available width (or the content's block size), the
   intrinsic keywords the content measure, `fit-content` the clamp of the available space,
-  `stretch` the containing block height less margins and edges; percentages in the calculation
+  `stretch` the available dimension less margins and edges; percentages in the calculation
   resolve against the property's percentage basis and `size` against the basis. Flex, grid, table
   and replaced boxes treat the keyword bases as `auto` / none (their own algorithms size them),
-  and `stretch` is invalid as a width basis. `interpolate-size: numeric-only | allow-keywords` is
+  with `stretch` available on both axes in block layout. `interpolate-size: numeric-only | allow-keywords` is
   inherited, parsed, computed and serialized. Transitions (`lode_css::transition`, CSS Transitions
   1 / CSS Box Sizing 4 §7.2, §7.3) interpolate sizing values: a `<length-percentage>` and a sizing
   keyword (`auto`, `min-content`, `max-content`, `fit-content`; `stretch` on the block axis) go
@@ -662,7 +662,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   styles only). Not supported: `@scope` inside style rules, the CSSOM
   (`CSSNestedDeclarations` objects).
 - `contain-intrinsic-size`, `contain-intrinsic-width`, `contain-intrinsic-height` and the logical
-  `contain-intrinsic-inline-size` / `-block-size` (CSS Sizing 4 §5.1): **Partial**. Grammar
+  `contain-intrinsic-inline-size` / `-block-size` (CSS Sizing 4 §5.1): **Implemented**. Grammar
   `auto? [none | <length>]` (non-negative length or `calc()`, no percentage); the shorthand takes
   one or two values (width, then height). Not inherited; computed to px and serialized by
   `getComputedStyle`. The size replaces the contents' size on a box with size containment
@@ -670,9 +670,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   block size of an `auto` height in normal flow, a float, an inline-block or the root (`height`,
   `min-height`, `max-height` and `aspect-ratio` win), and the shrink-to-fit width of a float and an
   inline-block (the intrinsic width other layout modes ask for follows, `none` is 0). Limits: `auto` is parsed and
-  serialized, but no last remembered size is kept, so the length is always used; flex and grid
-  items, table cells and out-of-flow boxes take only the width; vertical writing modes do not
-  exist (inline size is the width). Skipped `content-visibility: auto` boxes keep their normal
+  serialized, but no last remembered size is kept, so the length is always used. Flex and grid
+  items, cells and positioned boxes use the fallback for an unresolved auto height.
+  Skipped `content-visibility: auto` boxes keep their normal
   layout (they are only left out of painting), so the property does not apply to them.
 - `@container` size queries and `container-type`, `container-name`, `container`: **Implemented for size queries**
   (CSS Containment 3 §2, §3, §5). `container-type: normal | inline-size | size`,
@@ -722,7 +722,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   intrinsic inline size of a contained flex or grid container all come from the empty-box
   intrinsic size, and a `size` container's `auto` height is 0 for flex and grid boxes too (tests
   in `crates/lodestone/tests/container_units.rs`).
-- Anchor positioning (CSS Anchor Positioning 1 §2.3, §3, §4.1, §5): **Partial**. `anchor-name:
+- Anchor positioning (CSS Anchor Positioning 1 §2.3, §3, §4.1, §5): **Implemented**. Explicit `anchor-center` works independently on either axis of a named anchor. `anchor-name:
   none | <dashed-ident>#` (not inherited), `position-anchor: auto | <dashed-ident>` (not
   inherited), `anchor-scope: none | all | <dashed-ident>#` (not inherited) and
   `position-area: none | <position-area>` (not inherited), and the `anchor()` and
@@ -779,7 +779,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   fallback tried. Not supported: `anchor-size()` in the inset
   properties or inside `calc()`/`min()`/`max()`/`clamp()` (or as a fallback), implicit
   anchor elements (popovers), `match-parent`, percentage sides resolved against the writing
-  mode, overflow safe-alignment shifting and `anchor-center` in `justify-self`/`align-self`;
+  mode, overflow safe-alignment shifting;
   fallback declarations are applied to the positioned box only (descendants keep the base
   style's inherited values) and not to generated boxes (`::before`/`::after`);
   `@position-try` custom properties are also accepted to resolve `var()` there (a deviation
@@ -828,8 +828,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `displaystyle` presentation hints. The two OpenType MATH script percentages
   give sizes relative to depth zero. Both must be in 1…100. Missing or invalid
   metrics and steps beyond these levels use the 0.71 factor. The existing
-  512-step exponent cap and font size clamp apply. Depth changes discretely.
-  Full mathematical layout, raised scripts and `math-shift` remain open.
+  512-step exponent cap and font size clamp apply. `math-depth` transitions and
+  animates as an integer (`add()`, `auto-add` and integers resolve in the cascade
+  first), and an animated depth rescales `font-size: math`. Full mathematical
+  layout, raised scripts and `math-shift` remain open.
   The tests cover computation in `lode-css/tests/css.rs` and painting in
   `lodestone/tests/mathml.rs`.
 - `font-optical-sizing` and `font-variation-settings`: **Implemented** (inherited).
@@ -985,8 +987,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (`font_face.rs`; also inside `@media`, `@supports` and `@layer`, dropped in `@container`) with `font-family`,
   `src` (`url()` with `format()` and `tech()`, `local()`), `font-weight` and `font-style` ranges, `font-stretch`
   (parsed, not matched), `unicode-range` (a tokenizer special case inside that declaration), `font-display`
-  (parsed) and `ascent-override`, `descent-override` and `line-gap-override` (`normal | <percentage>`,
-  negative invalid, invalid descriptor dropped, clamped to `MAX_METRIC_OVERRIDE` 1000%); an invalid descriptor is dropped, an invalid rule dropped, entries that do not parse skipped.
+  (parsed), `size-adjust` (a non-negative percentage, invalid descriptor dropped, clamped to
+  `MAX_SIZE_ADJUST_DESCRIPTOR` 1000%) and `ascent-override`, `descent-override` and
+  `line-gap-override` (`normal | <percentage>`, negative invalid, invalid descriptor dropped,
+  clamped to `MAX_METRIC_OVERRIDE` 1000%); an invalid descriptor is dropped, an invalid rule dropped, entries that do not parse skipped.
   `lodestone` (`fonts.rs`, next to `images.rs`) loads a face only when some computed `font-family` names its
   family (also after a restyle or a resize that makes a `@media` rule apply): `data:` and `file:` synchronously
   before the first layout, `http(s)` on the worker pool with destination `Font` (mixed content blocked, the
@@ -1001,10 +1005,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `font-display` is always `swap`: no invisible text; on arrival the page is laid out again, the shaped-text
   cache dropped and a frame invalidated, and `LoadFinished` waits for pending fonts. Variable axes are
   applied through `lode_text::FontContext::vary_font` instances shared by the page
-  (`MAX_VARIATION_INSTANCES` 4096), and the metric overrides replace ascent, descent and line gap in
-  `FontContext::metrics` as ratios of the font size. Not done: font collections
+  (`MAX_VARIATION_INSTANCES` 4096); the metric overrides replace ascent, descent and line gap in
+  `FontContext::metrics` as ratios of the adjusted font size, and `size-adjust` scales the face's
+  outlines, advances and metrics (overrides included) in shaping, metrics, decorations, outlines and
+  `ex` / `ch` units. Not done: font collections
   (also as WOFF2),
-  `local()` sources, `font-stretch` matching, `size-adjust`,
+  `local()` sources, `font-stretch` matching,
   `font-feature-settings` / `font-variation-settings` descriptors, synthetic bold or
   oblique for web families, `@font-face` in `@container`, `FontFace` API, `font-display` timing. Caps: 256
   rules per sheet and per page, 16 `src` entries, 256 `unicode-range` ranges, 256 faces per page, 16 MiB per
@@ -1177,7 +1183,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the marker left of the content box; `inside` makes it the first inline of the first line (in the
   first line of the first plain block descendant; before a table, flex container, scroll container
   or atomic box it gets an anonymous line of its own), with bullets as the glyphs U+2022 / U+25E6 /
-  U+25AA instead of shapes. URL image markers use a one-em box; `list-style-image` takes a `url()`
+  U+25AA instead of shapes. An outside image marker has its natural size, 7 px beside the content with its bottom
+  edge on the baseline (a tall one does not make its line taller), an inside one a one-em box; `list-style-image` takes a `url()`
   or an `image-set()` chosen by the device pixel ratio. The markers are the value of the
   implicit `list-item` counter (next item), so `counter-reset: list-item`, `counter-increment:
   list-item`, `counter()` / `counters()` on `list-item` and `ol start` / `reversed` / `li value`
@@ -1195,7 +1202,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   marker is one unwrapped run in the marker's font and colour (`white-space`, `text-transform`
   and `letter-spacing` only take effect for `inside` markers); bullets scale with the marker's
   `font-size`; `::marker` has no pseudo-classes and no box properties.
-- CSS counters and quotes (CSS Lists 3 §4, CSS Content 3 §2): **Implemented** (partial).
+- CSS counters and quotes (CSS Lists 3 §4, CSS Content 3 §2): **Implemented**.
   `counter-reset`, `counter-increment` and `counter-set` (`none | [<name> <integer>?]+`, at most
   64 entries, integers saturate at the `i32` range, applied in that order), `counter()` /
   `counters()` in `content` with any counter style (see "CSS Counter Styles 3" below; `none`
@@ -1210,7 +1217,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   does not know, and generation is already the single document-order walk. A counter lives in
   its parent's child list (the element, later siblings, their descendants, and the parent's
   `::before` / `::after`); a reset by a sibling replaces it, a reset in a descendant nests. Not
-  supported: `reversed()`, `attr()` with a type or fallback, `symbols()` as a counter style, and counters on elements deeper than the 256-level box
+  supported: `reversed()`, `symbols()` as a counter style, and counters on elements deeper than the 256-level box
   generation limit (they generate nothing). Caps: 64 counter entries per property, 64 `content`
   items, 64 KiB per generated string, 65 536 counters in scope at once, `counters()` joins at
   most 256 nested counters (one per frame), 4 MiB of computed generated text per document
@@ -1255,7 +1262,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   containers keep the bottom margin edge). Parsed, inherited as no, computed, serialized and
   answered by `@supports` / `getComputedStyle`.
 - `alignment-baseline` (CSS Inline Layout 3 §4.2.2) and `dominant-baseline` (CSS Inline
-  Layout 3 §4.1): **Partial**. `alignment-baseline: baseline | <baseline-metric>` (not
+  Layout 3 §4.1): **Implemented**. `alignment-baseline: baseline | <baseline-metric>` (not
   inherited, initial `baseline`, no legacy `auto`) and `dominant-baseline: auto |
   <baseline-metric>` (inherited, initial `auto`; `auto` is `alphabetic`, or `central` in
   vertical writing modes with mixed or upright `text-orientation`), with `<baseline-metric>`
@@ -1270,7 +1277,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `hanging` the §A.2 0.6em fallback, and `ideographic` the text-under baseline; the legacy
   SVG aliases `text-before-edge` / `text-after-edge` are invalid; `vertical-align` is not
   expanded into `alignment-baseline` / `baseline-shift` (its `top` / `bottom` still align
-  with the line box, its `sub` / `super` and lengths still shift, it does not reset
+  with the line box, its `sub` / `super` and lengths still shift, it resets `baseline-source` and
   `alignment-baseline`, and its `text-top` / `text-bottom` / `middle` keywords keep the
   CSS 2.1 offsets while `alignment-baseline` is `baseline`, also in vertical writing
   modes); table cells and flex and grid items ignore both properties.
@@ -1356,7 +1363,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   its hypothetical position (where it would be with `clear: none`, after its top margin collapsed
   with the preceding margins); the clearance is above the top margin edge, so the collapsed margins
   stay below it and the top border edge ends at the float's bottom, and the parent's height includes
-  the clearance.
+  the clearance. A float or an empty box before the first content of its parent is placed at the top
+  the parent has once the margins after it have collapsed into the parent's (`margins_after`, which
+  looks at up to 64 boxes); a box that clears such a float always clears it, with a negative clearance
+  when its own margin is larger than the float (CSS 2.1 §9.5.2). Margins that collapse with the top
+  margin of a box with clearance stay inside the parent (§8.3.1).
   Part 1b: the floats of a block formatting context are shared (absolute coordinates, `BlockLayout::floats`)
   by the in-flow blocks nested in it that do not establish one (a box that does, such as
   `overflow` other than `visible`, `flow-root`, an inline-block, flex item, table cell, absolutely
@@ -1392,9 +1403,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   flow (CSS 2.1 §10.6.7): an auto content height grows to the bottom margin edge of the lowest
   one, unless it has a definite height or size containment (the floats then overflow it), and
   `min-height` / `max-height` clamp the grown height (§10.7).
-  `shape-outside` and `shape-margin` (CSS Shapes 1 §3, §4): **Implemented** (partial). On a
-  float, `shape-outside: none | [<basic-shape> || <shape-box>]` accepts `inset()` (with round),
-  `circle()`, `ellipse()`, `shape()`, `polygon()` (nonzero or evenodd, at most 1024 vertices) and a
+  `shape-outside` and `shape-margin` (CSS Shapes 1 §3, §4): **Implemented**. On a
+  float, `shape-outside: none | [<basic-shape> || <shape-box>]` accepts `inset()`, `rect()`, `xywh()` (with round),
+  `circle()`, `ellipse()` (including edge offsets), `shape()`, `polygon()` (nonzero or evenodd, at most 1024 vertices) and a
   reference box (`margin-box`, `border-box`, `padding-box`, `content-box`; `margin-box` when
   not given); `shape-margin` is a non-negative length-percentage of the containing block's
   width. The shape is resolved against the reference box, clipped to it and grown by the
@@ -1408,9 +1419,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `shape-image-threshold`) are invalid (the declaration is dropped). Tests:
   `lode-css/tests/css.rs`, `lode-css/src/computed_value/specified.rs`,
   `lode-layout/src/tests/shape_outside.rs` and `lodestone/tests/shape_outside.rs`.
-- `initial-letter: normal | <number [1,∞]> <integer [1,∞]>?` on `::first-letter` (CSS Inline
-  Layout 3 §3.1): **Implemented** (partial), not inherited. Only `::first-letter` rules apply
-  (not a block container's first inline child); an omitted sink is the integer floor of the size;
+- `initial-letter: normal | <number [1,∞]> [<integer [1,∞]> | drop | raise]?` on `::first-letter` (CSS Inline
+  Layout 3 §3.1): **Implemented**, not inherited. Only `::first-letter` rules apply
+  (not a block container's first inline child); an omitted sink is the integer floor of the size, `drop` rounds up and `raise` sinks one line;
   size and sink are clamped to `MAX_INITIAL_LETTER_LINES` (1 000 000). Layout scales the letter's
   font so its ascent and descent span `size` lines of the block's first line (the used font size
   is capped at `MAX_FONT_SIZE`, so a huge cap spans fewer lines), places it so its bottom is
@@ -1562,13 +1573,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `span <name>` without a definite other side counts plain tracks). Caps: 1000 template tracks and line names,
   1000 area rows / columns / names, line numbers clamped to ±10 000, 10 000 tracks per axis, 4 000 000 work units,
   see SECURITY_MODEL.md.
-  Multi-column layout, part 1 (`lode_layout::multicol`, CSS Multicol 1): **partial**. `column-count` (integer >= 1, clamped
+  Multi-column layout, part 1 (`lode_layout::multicol`, CSS Multicol 1): **Implemented**. `column-count` (integer >= 1, clamped
   to 1000), `column-width` (positive length), `columns`, `column-gap` (shared with flex / grid; `normal` is 1em here),
   `column-rule-width / -style / -color` and `column-rule` (painted by the border painter between two columns that both have
   content, centred in the gap) and `column-fill: balance | auto`. A block container with a `column-count` or `column-width`
   other than `auto` is a multicol container and establishes a block formatting context. The used count and width follow the
   §3.4 pseudo-algorithm. There is no fragmentation engine: the content is laid out once as one column of the used width, then
-  cut between sibling blocks and between line boxes (never inside a line; tables, flex / grid containers, boxes with
+  cut between sibling blocks, stacked flex/grid items and line boxes (never inside a line; tables, non-linear flex/grid containers, boxes with
   `overflow` other than `visible`, transformed / filtered boxes, floats, out-of-flow boxes and inner multicol containers are
   monolithic and move whole, and may overflow and be clipped at the column's bottom) and each slice is translated into its
   column, which clips it vertically. `balance` (and `auto` with an auto height) bisects for the smallest column height that
@@ -1889,10 +1900,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     in a frame document, even with `EngineConfig::scripting`), `allow`, frame history, forms
     (submission and keys), `<area>` and downloads from a frame's link, a fragment on a
     navigated frame's URL (dropped), `loading`, `frame-ancestors` for `data:`, `file:` and
-    `srcdoc` frames (they have no response headers), a `display: none` iframe (no box, no
-    load), a frame's own `<link>` sheets on the worker pool (they load on the embedder
-    thread), and the frame's image counts in `View::image_stats` / `font_stats` (those report
-    the page).
+    `srcdoc` frames (they have no response headers), a frame's own `<link>` sheets on the
+    worker pool (they load on the embedder thread), and the frame's image counts in
+    `View::image_stats` / `font_stats` (those report the page). An iframe without a box
+    (`display: none`) has a document in a viewport of 0 x 0 and keeps it while the page hides
+    and shows it; with `loading=lazy` it waits for its box.
 
 ### Paint
 

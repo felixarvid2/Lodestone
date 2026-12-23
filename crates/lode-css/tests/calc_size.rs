@@ -237,10 +237,11 @@ fn invalid_calc_size_values_drop_the_declaration() {
         let s = one(&format!("width: 10px; width: {bad}"));
         assert_eq!(s.width, px(10.0), "{bad}");
     }
-    // `stretch` is a block-axis basis only.
     assert_eq!(
-        one("width: 10px; width: calc-size(stretch, size)").width,
-        px(10.0)
+        one("width: 10px; width: calc-size(stretch, size)")
+            .size_keywords
+            .width,
+        SizeKeyword::Stretch
     );
     assert_eq!(
         one("width: 10px; width: calc-size(auto, size)")
@@ -270,10 +271,9 @@ fn calc_size_serializes_as_calc_size() {
         Some("calc-size(auto, min(size, 100px))")
     );
     let s = one("width: calc-size(stretch, size)");
-    // Invalid on width: default.
     assert_eq!(
         computed_property_value(&s, "width", None).as_deref(),
-        Some("auto")
+        Some("stretch")
     );
     let s = one("height: calc-size(stretch, size / 2)");
     assert_eq!(

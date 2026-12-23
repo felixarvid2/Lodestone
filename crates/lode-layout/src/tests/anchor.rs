@@ -1281,3 +1281,23 @@ fn fallback_styles_work_when_the_style_is_shared() {
     ys.sort_by(f32::total_cmp);
     assert_eq!(ys, [70.0, 70.0]);
 }
+
+#[test]
+fn explicit_anchor_center_controls_independent_axes_without_an_area() {
+    for (x, y) in [(true, false), (false, true), (true, true)] {
+        let r = area_rect(&relative_cb(), |s| {
+            s.justify_self = x.then_some(AlignItems::AnchorCenter);
+            s.align_self = y.then_some(AlignItems::AnchorCenter);
+            if !y {
+                s.inset.top = px(7.);
+            }
+            if !x {
+                s.inset.left = px(9.);
+            }
+        });
+        assert_eq!(
+            (r.x, r.y),
+            (if x { 35. } else { 9. }, if y { 35. } else { 7. })
+        );
+    }
+}

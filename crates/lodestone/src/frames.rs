@@ -217,8 +217,14 @@
 //! Not supported (documented, not hidden): `allow`, `loading`,
 //! `<iframe>` content (fallback text) rendering, drag selection in frame text controls,
 //! frame history (back and forward), `<area>` links, downloads from a frame's link, a
-//! navigation to a URL's fragment after loading (the fragment is dropped), and a frame that is
-//! `display: none` (no box, so no load).
+//! navigation to a URL's fragment after loading (the fragment is dropped).
+//!
+//! An `<iframe>` without a box (`display: none`, or inside such an element) has a document too,
+//! as in browsers: it loads, runs its scripts and answers messages in a viewport of 0 x 0, and it
+//! keeps the document when the page hides or shows it. It takes no focus, no Tab stop and no
+//! find match. Frames with a box come first for the caps, and one with `loading=lazy` waits for
+//! its box. A frame of another site that the embedder runs in a process of its own
+//! ([`crate::View::remote_frames`]) is not reported, and so not started, before it has a box.
 
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -574,6 +580,8 @@ struct Slot {
     doc: Option<Box<FrameDoc>>,
     /// The offset of the content box from the top-left of the border box (border + padding).
     inset: (f32, f32),
+    /// The iframe has a box in the owner's layout.
+    rendered: bool,
     /// A link click navigated this frame: the source replaces the attributes' until they change.
     nav: Option<Nav>,
     /// The `src`/`srcdoc` of the iframe as the last synchronisation saw them.
@@ -604,6 +612,7 @@ impl Slot {
             loaded: None,
             doc: None,
             inset,
+            rendered: true,
             nav: None,
             attr_seen: None,
             attrs_hash: 0,
@@ -984,9 +993,12 @@ impl FrameSet {
         self.slots.is_empty()
     }
 
-    /// The `<iframe>` elements of the document.
+    /// The `<iframe>` elements of the document that have a box.
     pub(crate) fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.slots.keys().copied()
+        self.slots
+            .iter()
+            .filter(|(_, slot)| slot.rendered)
+            .map(|(&node, _)| node)
     }
 
     /// Whether a wheel over the iframe `node` could stop in its document
@@ -1186,12 +1198,13 @@ impl FrameSet {
         changed
     }
 
-    /// The iframes of `doc` that show a document, in document order: the `<iframe>`'s place in
+    /// The iframes of `doc` with a box that show a document, in document order: the `<iframe>`'s place in
     /// the document, the element and its document.
     pub(crate) fn frame_docs<'a>(&'a self, doc: &Document) -> Vec<(usize, NodeId, &'a FrameDoc)> {
         let mut out = Vec::new();
         for (i, n) in doc.descendants(doc.root()).enumerate() {
             if let Some(slot) = self.slots.get(&n)
+                && slot.rendered
                 && let Some(frame) = slot.doc.as_deref()
             {
                 out.push((i, n, frame));
@@ -1417,8 +1430,9 @@ impl FrameSet {
         true
     }
 
-    /// Brings the frames in line with `layout`: creates the documents of new iframes, drops those
-    /// of iframes that are gone or changed their source, resizes frames whose content box
+    /// Brings the frames in line with `doc` and `layout`: creates the documents of new iframes
+    /// (those without a box too, see [`unrendered`]), drops those of iframes that are gone or
+    /// changed their source, resizes frames whose content box
     /// changed and rebuilds their display lists where needed. Returns whether any frame's
     /// display list changed (the owner must repaint).
     pub(crate) fn sync(
@@ -1428,7 +1442,9 @@ impl FrameSet {
         owner: &Owner<'_>,
         cx: &mut SyncCx<'_>,
     ) -> bool {
-        let mut wanted: Vec<(NodeId, Size, (f32, f32))> = Vec::new();
+        // The size of the content box and its offset in the border box (`None` without a box).
+        type Wanted = (NodeId, Size, Option<(f32, f32)>);
+        let mut wanted: Vec<Wanted> = Vec::new();
         layout.for_each_box(|b, frame| {
             if b.replaced.as_ref().and_then(|r| r.control) == Some(ControlMark::Frame)
                 && let Some(node) = b.node
@@ -1441,10 +1457,20 @@ impl FrameSet {
                         width: d.content.width.max(0.0),
                         height: d.content.height.max(0.0),
                     },
-                    (d.content.x - border.x, d.content.y - border.y),
+                    Some((d.content.x - border.x, d.content.y - border.y)),
                 ));
             }
         });
+        let boxes: HashSet<NodeId> = wanted.iter().map(|w| w.0).collect();
+        for node in unrendered(doc, &boxes) {
+            let lazy = |el: &lode_dom::ElementData| {
+                el.attr("loading")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("lazy"))
+            };
+            if self.slots.contains_key(&node) || !doc.element(node).is_some_and(lazy) {
+                wanted.push((node, Size::default(), None));
+            }
+        }
         let before = self.slots.len();
         let mut changed = false;
         self.laid_out = false;
@@ -1468,9 +1494,18 @@ impl FrameSet {
             let over_cap = cx.count > MAX_FRAMES_PER_PAGE || owner.depth >= MAX_FRAME_DEPTH;
             let slot = self.slots.entry(node).or_insert_with(|| {
                 changed = true;
-                Slot::new(inset)
+                Slot::new((0.0, 0.0))
             });
-            slot.inset = inset;
+            slot.inset = inset.unwrap_or_default();
+            if std::mem::replace(&mut slot.rendered, inset.is_some()) != inset.is_some() {
+                changed = true;
+                self.laid_out = true;
+                if inset.is_none()
+                    && let Some(frame) = slot.doc.as_mut()
+                {
+                    frame.leave();
+                }
+            }
             if over_cap {
                 // A frame past a cap stays empty; it is reported once.
                 if slot.remote.take().is_some() {
@@ -2454,6 +2489,7 @@ impl FrameSet {
     pub(crate) fn paint_map(&self) -> lode_paint::FrameMap {
         self.slots
             .iter()
+            .filter(|(_, slot)| slot.rendered)
             .filter_map(|(node, slot)| {
                 if let Some(proxy) = &slot.remote {
                     return Some((
@@ -2784,6 +2820,20 @@ fn attrs_hash(el: &lode_dom::ElementData) -> u64 {
     el.attr("src").hash(&mut h);
     el.attr("srcdoc").hash(&mut h);
     h.finish()
+}
+
+/// The `<iframe>` elements in `doc`'s tree (its shadow trees too) that are not in `boxes`, in
+/// tree order. Those in the contents of a `<template>` belong to no page.
+fn unrendered<'a>(
+    doc: &'a Document,
+    boxes: &'a HashSet<NodeId>,
+) -> impl Iterator<Item = NodeId> + 'a {
+    doc.elements_by_tag_name(doc.root(), "iframe")
+        .filter(|n| doc.is_html_element(*n) && !boxes.contains(n))
+        .filter(|&n| {
+            !doc.ancestors(n)
+                .any(|a| matches!(doc.data(a), lode_dom::NodeData::TemplateContents))
+        })
 }
 
 /// Whether `node` is in `doc`'s tree.
@@ -4015,6 +4065,7 @@ impl FrameDoc {
                 self.frames.is_remote(n),
             );
             if let Some(slot) = self.frames.slots.get(&n)
+                && slot.rendered
                 && let Some(frame) = &slot.doc
             {
                 path.push(n);
@@ -4418,6 +4469,16 @@ impl FrameDoc {
         } else {
             false
         }
+    }
+
+    /// The iframe lost its box: nothing in the document has focus, a selection or a find match.
+    fn leave(&mut self) {
+        self.set_focus(None, false);
+        self.set_selection(None);
+        self.set_find(None);
+        self.frames.clear_focus();
+        self.frames.clear_selection();
+        self.frames.set_finds(&[]);
     }
 
     /// Sets the focused element (see [`Document::set_focus`]). Returns whether the document
@@ -5690,6 +5751,7 @@ impl Page {
                 self.subframes.is_remote(n),
             );
             if let Some(slot) = self.subframes.slots.get(&n)
+                && slot.rendered
                 && let Some(frame) = &slot.doc
             {
                 path.push(n);

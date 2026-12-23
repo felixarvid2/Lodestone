@@ -2446,6 +2446,43 @@ fn lighter(w: u16) -> u16 {
 
 /// A specified `font-size` in px, before clamping, given the parent's and the element's and
 /// its parent's `math-depth`.
+/// Recomputes `font-size: math` after an animated `math-depth` is applied (CSS Transitions,
+/// CSS Animations): the cascade computed the size from the non-animated depth.
+#[allow(clippy::too_many_arguments)]
+fn recompute_math_font_size(
+    style: &mut ComputedStyle,
+    extra: &Extra,
+    cascaded: &Cascaded,
+    parent: &ComputedStyle,
+    rem: f32,
+    vp: Viewport,
+    cq: crate::container::CqUnits,
+    fonts: &dyn crate::FontMetricsSource,
+) {
+    if !matches!(
+        act(cascaded, Prop::FontSize),
+        Act::Value(Value::FontSize(FontSizeValue::Math))
+    ) {
+        return;
+    }
+    let parent_ctx =
+        Ctx::with_ratios(parent.font_size, rem, vp, unit_ratios(fonts, parent)).with_cq(cq);
+    let fs = font_size_value(
+        &FontSizeValue::Math,
+        parent,
+        &parent_ctx,
+        fonts,
+        style.math_depth,
+    );
+    let fs = monospace_size(
+        fs,
+        extra.font_basis,
+        is_monospace(parent),
+        is_monospace(style),
+    );
+    style.font_size = clamp_font_size(fs);
+}
+
 fn font_size_value(
     v: &FontSizeValue,
     parent: &ComputedStyle,
@@ -7114,6 +7151,15 @@ impl<'a, 'o> Pass<'a, 'o> {
                 (Some(cascaded), style, extra, vars, *next_id, source)
             }
         };
+        // `font-size: math` scales with `math-depth`, which an animation or transition may
+        // change below: keep the parent style (only then) to recompute the size.
+        let math_parent = (cascaded.as_ref().is_some_and(|c| {
+            matches!(
+                act(c, Prop::FontSize),
+                Act::Value(Value::FontSize(FontSizeValue::Math))
+            )
+        }))
+        .then(|| parent.clone());
         if Some(el) == *root_el {
             style.display = root_display(style.display);
             if previous_rem != style.font_size {
@@ -7387,6 +7433,11 @@ impl<'a, 'o> Pass<'a, 'o> {
             } else {
                 out.set_anim_base(el, base);
             }
+        }
+        if let (Some(cascaded), Some(parent)) = (cascaded.as_ref(), math_parent.as_ref()) {
+            recompute_math_font_size(
+                &mut style, &extra, cascaded, parent, rem, vp, cq_units, fonts,
+            );
         }
         // The element is a query container for its pseudo-elements and descendants.
         cq.push(stack.depth(), el, &style, &vars);
