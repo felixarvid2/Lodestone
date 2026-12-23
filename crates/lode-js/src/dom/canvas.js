@@ -8,7 +8,7 @@
 // lives in records and arrays without prototype that are changed by index, so
 // that no page-replaced Array method, iterator, index accessor or `toJSON` sees
 // them (see JS_BINDINGS.md).
-(function(P,expose,meta,valid,paint,pixels,svgPath,bitmap){
+(function(P,expose,meta,epochOf,valid,paint,measure,pixels,bitmap,track,step,append,svgPath,clip){
     "use strict";
     const def=P.defineProperty, stringify=P.stringify;
     const E=P.DOMException,T=P.TypeError, str=P.String, finite=P.isFinite, pi=P.PI;
@@ -16,7 +16,7 @@
     const contexts=new P.WeakMap(),states=new P.WeakMap(),gradients=new P.WeakMap(),key={};
     const Clamped=P.Uint8ClampedArray, CP=P.HTMLCanvasElementPrototype;
     const paths=new P.WeakMap(),patterns=new P.WeakMap(),bitmaps=new P.WeakMap(),BlobCtor=P.Blob;
-    const parse=P.parse,blobBuffer=P.blobArrayBuffer;
+    const blobBuffer=P.blobArrayBuffer;
     // Call time only: the fallback (a context without an event loop) reads `Promise` then.
     const queue=P.queueMicrotask??(f=>Promise.resolve().then(f));
     const bare=a=>P.setPrototypeOf(a,null), fresh=()=>bare([]), push=(a,v)=>{a[a.length]=v;};
@@ -86,42 +86,31 @@
         }
         setTransform(t){get(patterns,this).matrix=matrix(t)}
     }
-    // The commands of `path` with their points transformed by `m`.
-    function mapped(path,m){
-        const out=fresh();
-        for(let i=0;i<path.length;i++){
-            const c=path[i],v=fresh();
-            push(v,c[0]);
-            for(let j=1;j<c.length;j+=2){const q=point(m,c[j],c[j+1]);push(v,q[0]);push(v,q[1]);}
-            push(out,v);
-        }
+    // `path` is native (canvas/path.rs): adds the commands of `from`, mapped by `m`.
+    function addMapped(path,from,m){append(path,from,m[0],m[1],m[2],m[3],m[4],m[5])}
+    function geometry(s,path){
+        const own=get(paths,path);
+        if(!own)return s.path;
+        const out=track();
+        addMapped(out,own.path,s.d.matrix);
         return out;
     }
-    function geometry(s,path){
-        if(!get(paths,path))return s.path;
-        return mapped(get(paths,path).path,s.d.matrix);
-    }
+    const IDENTITY=P.freeze(bare([1,0,0,1,0,0]));
     class Path2D{
         constructor(input){
-            const s={__proto__:null,path:fresh(),d:defaults()};set(paths,this,s);
+            const s={__proto__:null,path:track(),d:defaults()};set(paths,this,s);
             const original=get(paths,input);
-            if(original){
-                const cmds=original.path;
-                for(let i=0;i<cmds.length;i++)addList(s,cmds[i][0],cmds[i],1);
-            }else if(input!==undefined){
+            if(original)addMapped(s.path,original.path,IDENTITY);
+            else if(input!==undefined){
                 if(typeof input==="symbol")throw new T("Invalid path string");
                 const value=str(input);
-                if(!P.trim(value))return;
-                const cmds=parse(svgPath(value));
-                for(let i=0;i<cmds.length;i++)addList(s,cmds[i][0],cmds[i],1);
+                if(P.trim(value))svgPath(s.path,value);
             }
         }
         addPath(p,t){
             const s=get(paths,this),from=get(paths,p);
             if(!from)throw new T("Expected Path2D");
-            if(from.path.length+s.path.length>8192)quota();
-            const cmds=mapped(from.path,matrix(t));
-            for(let i=0;i<cmds.length;i++)addList(s,cmds[i][0],cmds[i],1);
+            addMapped(s.path,from.path,matrix(t));
         }
     }
     function hit(s,op,args){
@@ -165,13 +154,13 @@
             miterLimit:10,lineDashOffset:0,dash:fresh(),globalAlpha:1,globalCompositeOperation:"source-over",
             shadowColor:"rgba(0, 0, 0, 0)",shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,filter:"none",
             letterSpacing:"0px",wordSpacing:"0px",direction:"inherit",fontKerning:"auto",fontStretch:"normal",fontVariantCaps:"normal",textRendering:"auto",
-            font:"10px sans-serif",textAlign:"start",textBaseline:"alphabetic",matrix:bare([1,0,0,1,0,0]),clips:fresh()};
+            font:"10px sans-serif",textAlign:"start",textBaseline:"alphabetic",matrix:bare([1,0,0,1,0,0]),clip:null};
     }
     function state(o){
         if(get(paths,o))return get(paths,o);
         const s=get(states,o);if(!s)throw new T("Illegal invocation");
-        const epoch=meta(s.el)[2];
-        if(epoch!==s.epoch){s.epoch=epoch;s.d=defaults();s.stack=fresh();s.path=fresh();s.at=s.first=null}
+        const epoch=epochOf(s.el);
+        if(epoch!==s.epoch){s.epoch=epoch;s.d=defaults();s.stack=fresh();s.path=track()}
         return s;
     }
     class CanvasGradient{
@@ -195,56 +184,48 @@
             stops[i]=bare([n,value]);
         }
     }
-    function point(m,x,y){return bare([m[0]*x+m[2]*y+m[4],m[1]*x+m[3]*y+m[5]])}
-    function add(s,op,...p){addList(s,op,p,0)}
-    // Adds command `op` with the coordinates p[from], p[from + 1], ...
-    function addList(s,op,p,from){
-        if(s.path.length>=8192)quota();
-        for(let i=from;i<p.length;i++)if(!finite(p[i]))return;
-        const cmd=fresh();push(cmd,op);
-        for(let i=from;i<p.length;i+=2){const q=point(s.d.matrix,p[i],p[i+1]);push(cmd,q[0]);push(cmd,q[1]);}
-        push(s.path,cmd);
-        if(op===4)s.at=s.first;
-        else {s.at=bare([p[p.length-2],p[p.length-1]]);if(!op)s.first=s.at}
+    // Command `op` of `step` with its coordinates, mapped by the current matrix.
+    function add(s,op,a,b,c,d,e,f){
+        const m=s.d.matrix;
+        step(s.path,op,m[0],m[1],m[2],m[3],m[4],m[5],a,b,c,d,e,f);
     }
-    function curve(s,op,coords){
-        if(!allFinite(coords))return;
-        if(!s.at){
-            if(s.path.length>=8191)quota();
-            add(s,0,coords[0],coords[1]);
-        }
-        addList(s,op,coords,0);
-    }
-    function rect(s,x,y,w,h){
-        add(s,0,x,y);add(s,1,x+w,y);add(s,1,x+w,y+h);add(s,1,x,y+h);add(s,4);
-    }
+    const LINE=1,QUAD=2,CUBIC=3,CLOSE=4,RECT=5,ARC_TO=7,EMPTY=8;
     function ellipse(s,x,y,rx,ry,angle,start,end,ccw){
         if(rx<0||ry<0)fail("IndexSizeError");
-        if(!(finite(x)&&finite(y)&&finite(rx)&&finite(ry)&&finite(angle)&&finite(start)&&finite(end)))return;
-        const tau=2*pi, c=Math.cos(angle),sn=Math.sin(angle);
-        let delta=end-start;
-        if(ccw)delta=delta<=-tau?-tau:delta>0?(delta%tau-tau)%tau:delta;
-        else delta=delta>=tau?tau:delta<0?(delta%tau+tau)%tau:delta;
-        const count=Math.min(512,Math.max(1,Math.ceil(Math.abs(delta)*Math.sqrt(Math.max(rx,ry,1)*2))));
-        for(let i=0;i<=count;i++){
-            const t=start+delta*i/count,a=rx*Math.cos(t),b=ry*Math.sin(t);
-            add(s,s.at?1:0,x+c*a-sn*b,y+sn*a+c*b);
+        const m=s.d.matrix;
+        step(s.path,6,m[0],m[1],m[2],m[3],m[4],m[5],x,y,rx,ry,angle,start,end,ccw);
+    }
+    const FILL=0,STROKE=1,CLEAR=2,IMAGE=3;
+    // `more` has no prototype, nor has anything in it: `stringify` reads `toJSON` of each object.
+    // A plain command has none: it goes to the painter without text.
+    function draw(s,op,path,rule,more=null,source=undefined){
+        const d=s.d,m=d.matrix;
+        let style=op===STROKE?d.strokeStyle:d.fillStyle;
+        if(op!==IMAGE&&typeof style!=="string"&&!(more&&more.hit)){
+            more??={__proto__:null};
+            const pattern=op===CLEAR?null:get(patterns,style);
+            if(pattern){source=pattern.src;more.pattern=pattern.matrix;more.repeat=pattern.repeat}
+            else more.style=get(gradients,style);
+            style=undefined;
         }
+        if(op===STROKE&&d.dash.length){more??={__proto__:null};more.dash=d.dash;more.lineDashOffset=d.lineDashOffset}
+        if(d.filter!=="none"||d.shadowBlur||d.shadowOffsetX||d.shadowOffsetY){
+            more??={__proto__:null};
+            if(d.filter!=="none")more.filter=d.filter;
+            more.sx=d.shadowOffsetX;more.sy=d.shadowOffsetY;more.blur=d.shadowBlur;more.shadow=d.shadowColor;
+            more.size??=+(P.regexpExec(/([\d.]+)px/i,d.font)?.[1]??10);
+        }
+        return paint(s.el,op,path,rule==="evenodd",d.clip,style,d.globalAlpha,m[0],m[1],m[2],m[3],m[4],m[5],
+            d.lineWidth,d.lineCap==="round"?1:d.lineCap==="square"?2:0,d.lineJoin==="round"?1:d.lineJoin==="bevel"?2:0,
+            d.miterLimit,more?stringify(more):undefined,source);
     }
-    // The payload and everything in it have no prototype: `stringify` reads `toJSON` of each object.
-    function draw(s,op,path,rule,more=undefined,source=undefined){
-        if(more===undefined)more={__proto__:null};
-        const d=s.d,style=op==="stroke"?d.strokeStyle:d.fillStyle;
-        const pattern=(op==="fill"||op==="stroke")&&!more.hit?get(patterns,style):null;
-        if(pattern){source=pattern.src;more.pattern=pattern.matrix;more.repeat=pattern.repeat}
-        return paint(s.el,stringify({__proto__:null,op,path,rule,style:pattern?null:get(gradients,style)??style,matrix:d.matrix,clips:d.clips,
-            lineWidth:d.lineWidth,lineDashOffset:d.lineDashOffset,dash:d.dash,lineCap:d.lineCap,lineJoin:d.lineJoin,
-            miterLimit:d.miterLimit,alpha:d.globalAlpha,filter:d.filter,sx:d.shadowOffsetX,sy:d.shadowOffsetY,
-            blur:d.shadowBlur,shadow:d.shadowColor,size:+(P.regexpExec(/([\d.]+)px/i,d.font)?.[1]??10),...more}),source);
-    }
+    const scratch={__proto__:null,d:null,path:track()};
     function rectangle(o,op,x,y,w,h){
-        const s=state(o),temp={__proto__:null,d:s.d,path:fresh()};
-        rect(temp,+x,+y,+w,+h);draw(s,op,temp.path);
+        const s=state(o);
+        x=+x;y=+y;w=+w;h=+h;
+        scratch.d=s.d;
+        add(scratch,EMPTY);add(scratch,RECT,x,y,w,h);
+        draw(s,op,scratch.path);
     }
     function unquoted(s){
         let r="";
@@ -256,16 +237,17 @@
         const info={__proto__:null,text:str(value),size:match?+match[1]:10,family:match?unquoted(match[2]):"sans-serif",
             letter:parseFloat(d.letterSpacing),word:parseFloat(d.wordSpacing),kerning:d.fontKerning,rtl:d.direction==="rtl",
             stretch:d.fontStretch,caps:d.fontVariantCaps,render:d.textRendering,bold:!!P.regexpExec(/bold|[6-9]00/,font),italic:!!P.regexpExec(/italic|oblique/,font)};
-        const r=paint(s.el,stringify({__proto__:null,...info,op:"measure"}));
+        const r=measure(s.el,stringify(info));
         const width=r[0],ascent=r[1],descent=r[2],align=d.textAlign;
         const dx=align==="center"?width/2:align==="right"||align===(info.rtl?"start":"end")?width:0;
         const dy=d.textBaseline==="top"?ascent:d.textBaseline==="hanging"?ascent*.8:d.textBaseline==="middle"?(ascent-descent)/2:
             d.textBaseline==="bottom"||d.textBaseline==="ideographic"?-descent:0;
-        if(op==="measure")return new TextMetrics(key,{__proto__:null,width,actualBoundingBoxLeft:dx-r[3],actualBoundingBoxRight:r[4]-dx,
+        if(op===undefined)return new TextMetrics(key,{__proto__:null,width,actualBoundingBoxLeft:dx-r[3],actualBoundingBoxRight:r[4]-dx,
             actualBoundingBoxAscent:-r[5]-dy,actualBoundingBoxDescent:r[6]+dy,fontBoundingBoxAscent:ascent-dy,
             fontBoundingBoxDescent:descent+dy,emHeightAscent:info.size*.8-dy,emHeightDescent:info.size*.2+dy,
             hangingBaseline:ascent*.8-dy,alphabeticBaseline:-dy,ideographicBaseline:-descent-dy});
-        draw(s,op,fresh(),null,{__proto__:null,...info,x:x-dx,y:y+dy});
+        info.x=x-dx;info.y=y+dy;
+        draw(s,op,undefined,null,info);
     }
     class TextMetrics{
         constructor(k,r){
@@ -295,34 +277,26 @@
         get canvas(){return state(this).el}
         save(){const s=state(this);if(s.stack.length>=64)quota();push(s.stack,{__proto__:null,...s.d})}
         restore(){const s=state(this),n=s.stack.length;if(n){s.d=s.stack[n-1];s.stack.length=n-1}}
-        beginPath(){const s=state(this);s.path=fresh();s.at=s.first=null}
+        beginPath(){add(state(this),EMPTY)}
         moveTo(x,y){add(state(this),0,+x,+y)}
-        lineTo(x,y){const s=state(this);add(s,s.at?1:0,+x,+y)}
+        lineTo(x,y){add(state(this),LINE,+x,+y)}
         quadraticCurveTo(a,b,x,y){
             if(arguments.length<4)throw new T("Expected four coordinates");
-            curve(state(this),2,bare([+a,+b,+x,+y]));
+            add(state(this),QUAD,+a,+b,+x,+y);
         }
         bezierCurveTo(a,b,c,d,x,y){
             if(arguments.length<6)throw new T("Expected six coordinates");
-            curve(state(this),3,bare([+a,+b,+c,+d,+x,+y]));
+            add(state(this),CUBIC,+a,+b,+c,+d,+x,+y);
         }
-        closePath(){const s=state(this);if(s.at)add(s,4)}
-        rect(x,y,w,h){rect(state(this),+x,+y,+w,+h)}
+        closePath(){add(state(this),CLOSE)}
+        rect(x,y,w,h){add(state(this),RECT,+x,+y,+w,+h)}
         arc(x,y,r,a,b,ccw=false){ellipse(state(this),+x,+y,+r,+r,0,+a,+b,ccw)}
         ellipse(x,y,rx,ry,angle,a,b,ccw=false){ellipse(state(this),+x,+y,+rx,+ry,+angle,+a,+b,ccw)}
         arcTo(x,y,x2,y2,r){
             const s=state(this);
             x=+x;y=+y;r=+r;
             if(r<0)fail("IndexSizeError");
-            if(!s.at){add(s,0,x,y);return}
-            let a=s.at[0]-x,b=s.at[1]-y,c=x2-x,d=y2-y;
-            const p=Math.hypot(a,b),q=Math.hypot(c,d);
-            if(!p||!q||!r||Math.abs(a*d-b*c)<1e-8){add(s,1,x,y);return}
-            a/=p;b/=p;c/=q;d/=q;
-            const half=Math.acos(Math.max(-1,Math.min(1,a*c+b*d)))/2;
-            const t=r/Math.tan(half),k=r/Math.sin(half)/Math.hypot(a+c,b+d);
-            const u=(a+c)*k,v=(b+d)*k;
-            ellipse(s,x+u,y+v,r,r,0,Math.atan2(b*t-v,a*t-u),Math.atan2(d*t-v,c*t-u),a*d-b*c>0);
+            add(s,ARC_TO,x,y,+x2,+y2,r);
         }
         roundRect(x,y,w,h,radii=0){
             const s=state(this);
@@ -369,10 +343,10 @@
             add(s,3,x,y+q*sy*a.y,x+q*sx*a.x,y,x+sx*a.x,y);
             add(s,4);add(s,0,x,y);
         }
-        fill(path,rule="nonzero"){const s=state(this);draw(s,"fill",geometry(s,path),typeof path==="string"?path:rule)}
-        stroke(path){const s=state(this);draw(s,"stroke",geometry(s,path))}
-        isPointInPath(...args){return hit(state(this),"fill",args)}
-        isPointInStroke(...args){return hit(state(this),"stroke",args)}
+        fill(path,rule="nonzero"){const s=state(this);draw(s,FILL,geometry(s,path),typeof path==="string"?path:rule)}
+        stroke(path){const s=state(this);draw(s,STROKE,geometry(s,path))}
+        isPointInPath(...args){return hit(state(this),FILL,args)}
+        isPointInStroke(...args){return hit(state(this),STROKE,args)}
         createPattern(o,repeat){
             state(this);
             if(arguments.length<2||typeof repeat==="symbol")throw new T("Expected image and repetition");
@@ -384,17 +358,11 @@
         }
         clip(path,rule="nonzero"){
             const s=state(this);
-            if(s.d.clips.length>=32)quota();
-            // A new list: a saved state keeps the clips it had.
-            const old=s.d.clips,clips=fresh(),g=geometry(s,path),copy=fresh();
-            for(let i=0;i<old.length;i++)clips[i]=old[i];
-            for(let i=0;i<g.length;i++)copy[i]=g[i];
-            push(clips,bare([copy,typeof path==="string"?path:rule]));
-            s.d.clips=clips;
+            s.d.clip=clip(s.d.clip,geometry(s,path),(typeof path==="string"?path:rule)==="evenodd");
         }
-        fillRect(x,y,w,h){rectangle(this,"fill",x,y,w,h)}
-        strokeRect(x,y,w,h){rectangle(this,"stroke",x,y,w,h)}
-        clearRect(x,y,w,h){rectangle(this,"clear",x,y,w,h)}
+        fillRect(x,y,w,h){rectangle(this,FILL,x,y,w,h)}
+        strokeRect(x,y,w,h){rectangle(this,STROKE,x,y,w,h)}
+        clearRect(x,y,w,h){rectangle(this,CLEAR,x,y,w,h)}
         getLineDash(){
             const dash=state(this).d.dash,out=[];
             for(let i=0;i<dash.length;i++)def(out,i,{__proto__:null,value:dash[i],writable:true,enumerable:true,configurable:true});
@@ -443,14 +411,14 @@
         translate(x,y){this.transform(1,0,0,1,x,y)}
         scale(x,y){this.transform(x,0,0,y,0,0)}
         rotate(t){const c=Math.cos(t),s=Math.sin(t);this.transform(c,s,-s,c,0,0)}
-        fillText(value,x,y){text(state(this),value,+x,+y,"fill")}
-        strokeText(value,x,y){text(state(this),value,+x,+y,"stroke")}
-        measureText(value){return text(state(this),value,0,0,"measure")}
+        fillText(value,x,y){text(state(this),value,+x,+y,FILL)}
+        strokeText(value,x,y){text(state(this),value,+x,+y,STROKE)}
+        measureText(value){return text(state(this),value,0,0)}
         drawImage(image,...args){
             const n=args.length,box=fresh();
             if(n!==2&&n!==4&&n!==8)throw new T("Expected 3, 5 or 9 arguments");
             for(let i=0;i<n;i++)box[i]=Number(args[i]);
-            draw(state(this),"image",fresh(),null,{__proto__:null,image:box},source(image));
+            draw(state(this),IMAGE,undefined,null,{__proto__:null,image:box},source(image));
         }
         createImageData(w,h){
             state(this);

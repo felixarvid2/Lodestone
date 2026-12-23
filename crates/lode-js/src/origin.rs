@@ -169,6 +169,16 @@ fn shown(url: &str) -> bool {
         && !url.contains("lodestone:")
 }
 
+/// The source path that [`script_path`] and [`module_path`] are going to give the script from
+/// `url`, if it does not depend on the scripts before it.
+pub(crate) fn expected_path(url: &str, muted: bool) -> Option<&str> {
+    if muted {
+        Some(MUTED_PATH)
+    } else {
+        shown(url).then_some(url)
+    }
+}
+
 /// Installs the table (once per context).
 pub(crate) fn install(ctx: &mut Context) {
     if ctx.get_data::<Rc<Origins>>().is_none() {

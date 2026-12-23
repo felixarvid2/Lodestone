@@ -229,7 +229,7 @@ fn box_with_fragment(
             },
             ..Default::default()
         },
-        children: vec![],
+        children: Default::default(),
         lines: Default::default(),
         marker: None,
         replaced: None,

@@ -20,7 +20,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     sync::{Arc, Weak},
 };
 
@@ -93,37 +93,10 @@ struct Placed {
 /// The bits of an absolute content origin (x, y).
 type OriginBits = (u32, u32);
 
-/// A multiplicative hash of the two words of a [`NodeId`] (the SipHash of `HashMap` costs more
-/// than the lookups it serves here). The keys are arena slots the engine hands out, not chosen
-/// by a page. The low bits of a product depend only on the low bits of its input, so `finish`
-/// folds the high half in: slots a power of two apart, or a slot reused with a new generation,
-/// still land in different buckets of the table.
-#[derive(Default)]
-struct NodeHasher(u64);
-
-impl std::hash::Hasher for NodeHasher {
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.write_u64(u64::from(b));
-        }
-    }
-    fn write_u32(&mut self, n: u32) {
-        self.write_u64(u64::from(n));
-    }
-    fn write_u64(&mut self, n: u64) {
-        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
-    }
-    fn finish(&self) -> u64 {
-        self.0 ^ (self.0 >> 32)
-    }
-}
-
-type NodeMap<V> = HashMap<NodeId, V, std::hash::BuildHasherDefault<NodeHasher>>;
-
 #[derive(Default)]
 pub(crate) struct Store {
-    entries: NodeMap<Box<Entry>>,
-    containers: NodeMap<Box<Container>>,
+    entries: lode_dom::NodeMap<Box<Entry>>,
+    containers: lode_dom::NodeMap<Box<Container>>,
     bytes: usize,
     pub(crate) hits: u64,
     pub(crate) container_hits: u64,
@@ -1323,7 +1296,11 @@ fn too_many_boxes(b: &BoxNode) -> bool {
 /// Marks the entries of the boxes below the root of `layout` used, so they stay for a later pass
 /// that lays this container out again: the text blocks' entries hold the parent-relative lines of
 /// the stored lines (see [`Store::relative_lines`]).
-fn keep_below(entries: &mut NodeMap<Box<Entry>>, layout: &LayoutBox, nested: &mut Vec<NodeId>) {
+fn keep_below(
+    entries: &mut lode_dom::NodeMap<Box<Entry>>,
+    layout: &LayoutBox,
+    nested: &mut Vec<NodeId>,
+) {
     let mut stack: Vec<&LayoutBox> = layout.children.iter().collect();
     while let Some(l) = stack.pop() {
         let Some(id) = l.node else { continue };
@@ -1569,7 +1546,7 @@ fn item_key(doc: &lode_dom::Document, item: &InlineItem) -> Option<ItemKey> {
 /// On a hit of a container: the entry of its text block `leaf` (laid out in its own frame as `l`,
 /// whose style is already the box's) holds the current style allocations when it holds equal
 /// ones.
-fn hold_current(entries: &mut NodeMap<Box<Entry>>, leaf: Leaf<'_>, l: &LayoutBox) {
+fn hold_current(entries: &mut lode_dom::NodeMap<Box<Entry>>, leaf: Leaf<'_>, l: &LayoutBox) {
     if let Some(e) = entries.get_mut(&leaf.id)
         && e.text_id == leaf.text_id
     {
@@ -1588,7 +1565,7 @@ fn hold_current(entries: &mut NodeMap<Box<Entry>>, leaf: Leaf<'_>, l: &LayoutBox
 /// Makes the lines of the text blocks of `layout` shared, and those that are the fresh lines of
 /// their block's entry the entry's placed lines there (so the conversion to parent-relative
 /// coordinates is stored once for every later hit of the container).
-fn adopt(entries: &mut NodeMap<Box<Entry>>, layout: &mut LayoutBox) {
+fn adopt(entries: &mut lode_dom::NodeMap<Box<Entry>>, layout: &mut LayoutBox) {
     let mut stack: Vec<&mut LayoutBox> = layout.children.iter_mut().collect();
     while let Some(l) = stack.pop() {
         if !l.children.is_empty() {
@@ -2033,36 +2010,5 @@ impl Lookup {
             }
         }
         result
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::NodeHasher;
-    use std::collections::HashSet;
-    use std::hash::Hasher;
-
-    fn bucket(index: u32, generation: u32) -> u64 {
-        let mut h = NodeHasher::default();
-        h.write_u32(index);
-        h.write_u32(generation);
-        // The low bits a table of 16384 buckets uses.
-        h.finish() & 0x3fff
-    }
-
-    #[test]
-    fn strided_slots_spread_over_the_buckets() {
-        for stride in [1u32, 512, 4096, 1 << 14] {
-            let buckets: HashSet<u64> = (0..8192u32)
-                .map(|i| bucket(i.wrapping_mul(stride), 0))
-                .collect();
-            assert!(
-                buckets.len() > 4000,
-                "stride {stride}: {} buckets",
-                buckets.len()
-            );
-        }
-        let generations: HashSet<u64> = (0..8192u32).map(|g| bucket(7, g << 9)).collect();
-        assert!(generations.len() > 4000, "{} buckets", generations.len());
     }
 }

@@ -91,6 +91,8 @@ mod csp_late_meta;
 mod cssom;
 #[path = "cssom_origin_clean.rs"]
 mod cssom_origin_clean;
+#[path = "deferred_scripts.rs"]
+mod deferred_scripts;
 #[path = "details.rs"]
 mod details;
 #[path = "dom_events.rs"]
@@ -177,6 +179,8 @@ mod http_images;
 mod iframe_activation;
 #[path = "iframe_input.rs"]
 mod iframe_input;
+#[path = "iframe_layout.rs"]
+mod iframe_layout;
 #[path = "iframe_messages.rs"]
 mod iframe_messages;
 #[path = "iframe_scripts.rs"]
@@ -239,6 +243,8 @@ mod list_inside;
 mod logical_properties;
 #[path = "logical_radius.rs"]
 mod logical_radius;
+#[path = "look_ahead.rs"]
+mod look_ahead;
 #[path = "margin_clear.rs"]
 mod margin_clear;
 #[path = "marker.rs"]

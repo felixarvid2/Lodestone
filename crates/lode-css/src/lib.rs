@@ -31,7 +31,7 @@ mod computed_value;
 mod inline_style;
 mod rule_text;
 pub use inline_style::InlineStyle;
-pub use known_sheets::KnownSheets;
+pub use known_sheets::{KnownSheets, ParsedSheet, SheetContext};
 pub use rule_text::{RuleText, page_parts, split_rule_text};
 mod attr;
 mod container;
@@ -57,6 +57,7 @@ mod gradient;
 mod has;
 mod image_set;
 mod individual;
+mod invalidation;
 mod known_sheets;
 mod legacy_html;
 mod logical;
@@ -163,7 +164,7 @@ pub use svg::{SvgColor, SvgOwnStyle, SvgPaint, SvgStyle};
 pub use text_stroke::{MAX_TEXT_STROKE_WIDTH, PaintOrder, PaintOrderComponent};
 pub use transform::{MAX_TRANSFORM_FUNCTIONS, geometry_transforms};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use lode_dom::{Document, NodeId};
@@ -1305,7 +1306,7 @@ pub enum ContainerType {
 /// (see [`compute_styles_with_containers`]). An element that generated no box has no entry.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ContainerSizes {
-    sizes: HashMap<NodeId, (f32, f32)>,
+    sizes: lode_dom::NodeMap<(f32, f32)>,
 }
 
 impl ContainerSizes {
@@ -5223,21 +5224,21 @@ pub struct StyledDocument {
     /// Styles of generated boxes by `(element, which)`; only pseudo-elements that
     /// generate a box (`content` is a string and `display` is not `none`) are present. Also
     /// holds the `::placeholder` style of a text control when a rule matches it.
-    pseudo: HashMap<(NodeId, PseudoElement), SharedStyle>,
+    pseudo: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
     /// `::first-letter` styles by element: the style computed against the element, and the
     /// longhands the `::first-letter` rules declared (see [`StyledDocument::first_letter_style`]).
     /// Boxed: an entry holds two styles, and is moved whenever an element is restyled.
-    first_letter: HashMap<NodeId, Box<FirstLetterEntry>>,
+    first_letter: lode_dom::NodeMap<Box<FirstLetterEntry>>,
     /// `::first-line` styles by element (see [`StyledDocument::first_line`]).
-    first_line: HashMap<NodeId, ComputedStyle>,
+    first_line: lode_dom::NodeMap<ComputedStyle>,
     /// Elements with a matching `::first-line` rule that got a first-line style.
-    first_line_roots: std::collections::HashSet<NodeId>,
+    first_line_roots: lode_dom::NodeSet,
     /// `::selection` colours by element (see [`StyledDocument::selection_style`]).
-    selection: HashMap<NodeId, SelectionStyle>,
-    highlights: HashMap<NodeId, HighlightStyles>,
+    selection: lode_dom::NodeMap<SelectionStyle>,
+    highlights: lode_dom::NodeMap<HighlightStyles>,
     /// The first-line styles of `::before` / `::after` boxes (see
     /// [`StyledDocument::first_line_pseudo`]).
-    first_line_pseudo: HashMap<(NodeId, PseudoElement), ComputedStyle>,
+    first_line_pseudo: HashMap<(NodeId, PseudoElement), ComputedStyle, lode_dom::NodeHashing>,
     /// The counter styles of the document (`@counter-style` rules over the predefined ones).
     counter_styles: Arc<CounterStyles>,
     /// Per element (by arena index): what its children inherit besides the computed style, and
@@ -5246,7 +5247,7 @@ pub struct StyledDocument {
     /// The properties of `cascade::LONERS` that some element takes from its parent by `inherit`.
     pub(crate) inherits: u8,
     /// See [`StyledDocument::font_unit_elements`].
-    font_units: std::collections::HashSet<NodeId>,
+    font_units: lode_dom::NodeSet,
     vars: Vec<Option<(u32, varmap::VarMap)>>,
     /// The `class` attribute each element had when it was styled (`None`: it had none).
     classes: Vec<Option<(u32, Option<Box<str>>)>>,
@@ -5257,7 +5258,7 @@ pub struct StyledDocument {
     inc: Option<cascade::IncState>,
     /// The after-change values that animated values replaced, per element with running
     /// transitions (see `transition.rs`).
-    anim_base: HashMap<NodeId, Vec<(properties::Prop, AnimValue)>>,
+    anim_base: lode_dom::NodeMap<Vec<(properties::Prop, AnimValue)>>,
     /// The same for the generated boxes (`::before`, `::after`, `::marker`) with running
     /// transitions.
     pseudo_anim_base: HashMap<(NodeId, PseudoElement), Vec<(properties::Prop, AnimValue)>>,
@@ -5265,29 +5266,29 @@ pub struct StyledDocument {
     has_transitions: bool,
     /// The styles elements with a `transition-*` style had before they were restyled, until
     /// `Transitions::after_style` takes them.
-    before_change: HashMap<NodeId, SharedStyle>,
+    before_change: lode_dom::NodeMap<SharedStyle>,
     /// The same for generated boxes with a `transition-*` style.
-    pseudo_before_change: HashMap<(NodeId, PseudoElement), SharedStyle>,
+    pseudo_before_change: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
     /// The styles of the document this one replaced (a full restyle, see
     /// [`StyledDocument::keep_before_change`]), until `Transitions::after_style` takes them: the
     /// before-change styles of the elements the cascade did not note in `before_change`.
     prior: Vec<Option<(u32, SharedStyle)>>,
     /// The generated-box styles of the document a full restyle replaced, as `prior`.
-    prior_pseudo: HashMap<(NodeId, PseudoElement), SharedStyle>,
+    prior_pseudo: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
     /// The starting styles (CSS Transitions 2 §3.3: the after-change style with the
     /// `@starting-style` rules applied in addition) of the elements the cascade computed with a
     /// transition style that an `@starting-style` rule matches, until
     /// `Transitions::after_style` takes them (it uses one when the element has no
     /// before-change style).
-    starting: HashMap<NodeId, SharedStyle>,
+    starting: lode_dom::NodeMap<SharedStyle>,
     /// The same for generated boxes.
-    pseudo_starting: HashMap<(NodeId, PseudoElement), SharedStyle>,
+    pseudo_starting: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
     /// The styles of the `::before` / `::after` boxes the cascade computed with
     /// `display: none` and a `display` transition with `allow-discrete` (no box is generated,
     /// `pseudo` has none), until `Transitions::after_style` takes them: a box that was
     /// generated starts hiding with them, and stays generated while its `display` transition
     /// runs (the cascade applies the animated `display`).
-    pseudo_hidden: HashMap<(NodeId, PseudoElement), SharedStyle>,
+    pseudo_hidden: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
     /// Elements the cascade recomputed with a `transition-*` style before or after (on the
     /// element or one of its generated boxes), until
     /// `Transitions::after_style` takes them; `restyled_all` when every element must be
@@ -5298,7 +5299,7 @@ pub struct StyledDocument {
     /// `display: none`, their after-change style does not), until `Transitions::after_style`
     /// takes them: neither they nor their descendants have a before-change style. At most
     /// `MAX_NOTED_RESTYLES`; past that, the descendants of the others use their stored styles.
-    shown: HashSet<NodeId>,
+    shown: lode_dom::NodeSet,
 }
 
 impl PseudoSet {
@@ -5448,34 +5449,34 @@ impl StyledDocument {
     pub fn new(node_count: usize) -> Self {
         StyledDocument {
             styles: vec![None; node_count],
-            pseudo: HashMap::new(),
-            first_letter: HashMap::new(),
-            first_line: HashMap::new(),
-            first_line_roots: std::collections::HashSet::new(),
-            selection: HashMap::new(),
-            highlights: HashMap::new(),
-            first_line_pseudo: HashMap::new(),
+            pseudo: Default::default(),
+            first_letter: Default::default(),
+            first_line: Default::default(),
+            first_line_roots: Default::default(),
+            selection: Default::default(),
+            highlights: Default::default(),
+            first_line_pseudo: Default::default(),
             counter_styles: Arc::new(CounterStyles::default()),
             extras: vec![None; node_count],
             classes: vec![None; node_count],
             inherits: 0,
-            font_units: std::collections::HashSet::new(),
+            font_units: Default::default(),
             vars: vec![None; node_count],
             try_styles: Vec::new(),
             inc: None,
-            anim_base: HashMap::new(),
+            anim_base: Default::default(),
             pseudo_anim_base: HashMap::new(),
             has_transitions: false,
-            before_change: HashMap::new(),
-            pseudo_before_change: HashMap::new(),
+            before_change: Default::default(),
+            pseudo_before_change: Default::default(),
             prior: Vec::new(),
-            prior_pseudo: HashMap::new(),
-            starting: HashMap::new(),
-            pseudo_starting: HashMap::new(),
-            pseudo_hidden: HashMap::new(),
+            prior_pseudo: Default::default(),
+            starting: Default::default(),
+            pseudo_starting: Default::default(),
+            pseudo_hidden: Default::default(),
             restyled: Vec::new(),
             restyled_all: true,
-            shown: HashSet::new(),
+            shown: Default::default(),
         }
     }
     /// Whether some element was computed with a non-initial `transition-*` style (a document
@@ -5568,6 +5569,19 @@ impl StyledDocument {
         let all = std::mem::replace(&mut self.restyled_all, false);
         (std::mem::take(&mut self.restyled), all)
     }
+    /// Makes these the document's first styles for CSS transitions: no element has a before-change
+    /// style, and all of them are looked at (see [`crate::Transitions::after_style`]).
+    pub fn count_as_first(&mut self) {
+        self.before_change.clear();
+        self.pseudo_before_change.clear();
+        self.prior.clear();
+        self.prior_pseudo.clear();
+        self.pseudo_hidden.clear();
+        self.shown.clear();
+        self.restyled.clear();
+        self.restyled_all = true;
+    }
+
     pub(crate) fn take_before_change(&mut self) -> transition::BeforeChange {
         transition::BeforeChange::new(
             (
@@ -5719,7 +5733,15 @@ impl StyledDocument {
     /// of `@font-face` fetches a face only when its family is in this set.
     pub fn used_font_families(&self) -> std::collections::HashSet<String> {
         let mut out = std::collections::HashSet::new();
+        // Most elements share the list of an ancestor.
+        let mut seen = std::collections::HashSet::new();
+        let mut last = std::ptr::null();
         let mut add = |s: &ComputedStyle| {
+            let list = Arc::as_ptr(&s.font_family_names).cast::<String>();
+            if list == last || !seen.insert(list) {
+                return;
+            }
+            last = list;
             for n in s.font_family_names.iter() {
                 if out.len() < 4096 {
                     out.insert(n.to_ascii_lowercase());
@@ -6117,6 +6139,17 @@ impl StyledDocument {
             .collect()
     }
 
+    /// Whether an element has an animation that follows a scroll or view timeline.
+    pub fn has_scroll_timelines(&self, doc: &Document) -> bool {
+        let follows =
+            |t: &AnimationTimeline| !matches!(t, AnimationTimeline::Auto | AnimationTimeline::None);
+        self.has_transitions
+            && doc
+                .descendants(doc.root())
+                .filter_map(|n| self.get(n)?.animation.as_deref())
+                .any(|a| a.timeline.iter().any(follows))
+    }
+
     /// Records whether the style of `id` was computed from a `ch` or `ex`.
     pub(crate) fn note_font_units(&mut self, id: NodeId, uses: bool) {
         if uses {
@@ -6303,7 +6336,11 @@ impl StyledDocument {
     pub(crate) fn take_pseudos(&mut self, id: NodeId) -> PseudoSet {
         /// `map.remove(key)`, without hashing the key when the map is empty (most documents
         /// have no generated boxes, and the cascade takes them for every element).
-        fn take<K: std::hash::Hash + Eq, V>(map: &mut HashMap<K, V>, key: &K) -> Option<V> {
+        fn take<K, V, S>(map: &mut HashMap<K, V, S>, key: &K) -> Option<V>
+        where
+            K: std::hash::Hash + Eq,
+            S: std::hash::BuildHasher,
+        {
             if map.is_empty() {
                 None
             } else {
@@ -6351,16 +6388,18 @@ impl StyledDocument {
         &self,
         other: &StyledDocument,
         doc: &Document,
-    ) -> Option<(NodeId, &'static str)> {
+    ) -> Option<(NodeId, &'static str, [String; 2])> {
         for el in doc.descendants(doc.root()) {
             if doc.element(el).is_none() {
                 continue;
             }
             if self.get(el) != other.get(el) {
-                return Some((el, "style"));
+                let shown = [self, other].map(|s| format!("{:#?}", s.get(el)));
+                return Some((el, "style", shown));
             }
             if self.pseudos(el) != other.pseudos(el) {
-                return Some((el, "pseudo-element styles"));
+                let shown = [self, other].map(|s| format!("{:#?}", s.pseudos(el)));
+                return Some((el, "pseudo-element styles", shown));
             }
         }
         None
@@ -6387,6 +6426,10 @@ impl Stylesheet {
         std::sync::Arc::ptr_eq(&self.content, &other.content)
             && self.scope_owner == other.scope_owner
             && self.trees == other.trees
+    }
+    /// Whether the two have the same (shared) content, wherever they are.
+    pub(crate) fn same_content(&self, other: &Stylesheet) -> bool {
+        std::sync::Arc::ptr_eq(&self.content, &other.content)
     }
 }
 
@@ -6431,6 +6474,9 @@ pub struct SheetContent {
     /// The `@import` rules at the top, in order (see [`Stylesheet::imports`]).
     pub(crate) imports: Vec<ImportRule>,
     pub(crate) diagnostics: Vec<String>,
+    /// [`Stylesheet::uses_pointer_state`], [`Stylesheet::uses_target_state`] and
+    /// [`Stylesheet::has_starting_styles`], once asked.
+    uses_state: OnceLock<(bool, bool, bool)>,
 }
 
 impl Stylesheet {
@@ -6438,11 +6484,7 @@ impl Stylesheet {
     /// somewhere in a selector). `@scope` blocks count as using it (their start selectors are
     /// not inspected). A page without such rules needs no restyle when the pointer moves.
     pub fn uses_pointer_state(&self) -> bool {
-        !self.scopes.is_empty()
-            || self
-                .rules
-                .iter()
-                .any(|r| r.selectors.iter().any(|s| s.uses_pointer_state()))
+        self.uses_state().0
     }
 
     /// Whether any rule can match differently when the document's fragment target changes
@@ -6450,11 +6492,24 @@ impl Stylesheet {
     /// it (their start selectors are not inspected). A page without such rules needs no restyle
     /// when the fragment changes.
     pub fn uses_target_state(&self) -> bool {
-        !self.scopes.is_empty()
-            || self
-                .rules
-                .iter()
-                .any(|r| r.selectors.iter().any(|s| s.uses_target_state()))
+        self.uses_state().1
+    }
+
+    /// Whether any rule is in an `@starting-style` block.
+    pub fn has_starting_styles(&self) -> bool {
+        self.uses_state().2
+    }
+
+    fn uses_state(&self) -> (bool, bool, bool) {
+        *self.uses_state.get_or_init(|| {
+            let selectors = || self.rules.iter().flat_map(|r| r.selectors.iter());
+            let scoped = !self.scopes.is_empty();
+            (
+                scoped || selectors().any(|s| s.uses_pointer_state()),
+                scoped || selectors().any(|s| s.uses_target_state()),
+                self.rules.iter().any(|r| r.starting),
+            )
+        })
     }
 }
 
@@ -6502,6 +6557,7 @@ impl Default for Stylesheet {
             cq_units: false,
             imports: Vec::new(),
             diagnostics: Vec::new(),
+            uses_state: OnceLock::new(),
         })
     }
 }
@@ -6559,17 +6615,23 @@ impl Stylesheet {
             .iter()
             .any(|b| matches!(b.cond, parser::BlockCond::Container(_)))
     }
-    /// Whether all that the sheet does to the styles is that its rules match elements, and that
-    /// its keyframes have a name (see [`restyle`]).
-    pub(crate) fn only_adds_rules(&self) -> bool {
+    /// Whether a style can depend on the size of a container because of the sheet.
+    pub(crate) fn asks_containers(&self) -> bool {
+        self.cq_units || self.has_container_queries()
+    }
+    /// Whether all that the sheet does to the styles is that its rules match elements, that its
+    /// keyframes have a name, and that its layers have an order (see [`restyle`]). `across`: the
+    /// elements may also be in other trees than the sheet.
+    pub(crate) fn only_adds_rules(&self, across: bool) -> bool {
         let SheetContent {
             // Read by the caller, for the SVG images of the page.
             svg_presentation: _,
             origin,
             rules,
             media: _,
-            layers,
-            layer_events,
+            // Compared by the caller.
+            layers: _,
+            layer_events: _,
             scopes,
             counter_styles,
             // Loaded and laid out with by the caller.
@@ -6581,28 +6643,24 @@ impl Stylesheet {
             palettes,
             feature_values,
             properties,
-            cq_units,
+            // Compared by the caller (see `Stylesheet::asks_containers`).
+            cq_units: _,
             // Sheets of their own.
             imports: _,
             diagnostics: _,
+            // Of the rules.
+            uses_state: _,
         } = &*self.content;
         let plain = |s: &selector::Selector| {
-            let mut f = selector::Features::default();
-            s.scan_features(&mut f);
-            f.has.is_empty() && s.highlight_name.is_none() && s.part.is_empty()
+            s.highlight_name.is_none() && (across || s.crosses().is_none())
         };
         *origin == Origin::Author
-            && self.trees.is_empty()
-            && layers.is_empty()
-            && layer_events.is_empty()
             && scopes.is_empty()
             && counter_styles.is_empty()
             && position_tries.is_empty()
             && palettes.is_empty()
             && feature_values.is_empty()
             && properties.is_empty()
-            && !cq_units
-            && !self.has_container_queries()
             && rules
                 .iter()
                 .all(|r| !r.starting && r.selectors.iter().all(plain))
@@ -6873,6 +6931,7 @@ pub fn parse_stylesheet_with_base_and_layer(
         cq_units: mentions_cq_units(source),
         imports: parsed.imports,
         diagnostics,
+        uses_state: OnceLock::new(),
     })
 }
 
@@ -6897,11 +6956,12 @@ pub fn needs_container_pass(doc: &Document, sheets: &[&Stylesheet]) -> bool {
 }
 
 fn style_attrs_use_cq_units(doc: &Document) -> bool {
-    doc.descendants(doc.root()).any(|n| {
-        doc.element(n)
-            .and_then(|e| e.attr("style"))
-            .is_some_and(mentions_cq_units)
-    })
+    doc.styles_may_use_cq_units()
+        && doc.descendants(doc.root()).any(|n| {
+            doc.element(n)
+                .and_then(|e| e.attr("style"))
+                .is_some_and(mentions_cq_units)
+        })
 }
 
 /// The built-in user-agent stylesheet (display of HTML elements, default margins, headings, ...).
@@ -7110,6 +7170,7 @@ pub fn compute_styles_animated(
         fonts,
         anim,
         Environment::default(),
+        None,
     )
 }
 
@@ -7125,7 +7186,25 @@ pub fn compute_styles_with_environment(
     anim: &Overrides,
     environment: &Environment,
 ) -> StyledDocument {
-    cascade::run_animated(doc, sheets, viewport, containers, fonts, anim, *environment)
+    let env = *environment;
+    cascade::run_animated(doc, sheets, viewport, containers, fonts, anim, env, None)
+}
+
+/// [`compute_styles_with_environment`] for a document that has styles from `before`. The result
+/// does not depend on them, but what they were computed with is there already.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_styles_again(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    viewport: Viewport,
+    containers: &ContainerSizes,
+    fonts: &dyn FontMetricsSource,
+    anim: &Overrides,
+    environment: &Environment,
+    before: &StyledDocument,
+) -> StyledDocument {
+    let (env, before) = (*environment, Some(before));
+    cascade::run_animated(doc, sheets, viewport, containers, fonts, anim, env, before)
 }
 
 /// [`compute_styles_with_fonts`] without style sharing (an element taking a copy of an earlier

@@ -2,6 +2,7 @@
 //! operations can copy pixels to script. No borrow is held across coercion.
 mod bitmap;
 mod draw;
+mod path;
 use super::{Shared, cssom::query, illegal, this_element};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use boa_engine::{
@@ -9,7 +10,11 @@ use boa_engine::{
     object::builtins::{JsArray, JsArrayBuffer, JsTypedArray, JsUint8ClampedArray},
 };
 use lode_image::{DecodedImage, ImageLimits};
-use std::{rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 const LIMITS: ImageLimits = ImageLimits::DEFAULT;
 fn size(w: u32, h: u32, s: &Shared) -> JsResult<usize> {
@@ -31,19 +36,63 @@ fn meta(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsArray::from_iter([w.into(), h.into(), epoch.into()], ctx).into())
 }
 
-fn valid(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Ok(args
-        .first()
-        .and_then(JsValue::as_string)
-        .is_some_and(|s| {
-            s.len() <= 1024
-                && if args.get(1).is_some_and(JsValue::to_boolean) {
-                    lode_css::canvas_filter(&s.to_std_string_lossy(), 10.).is_some()
-                } else {
-                    lode_css::canvas_color(&s.to_std_string_lossy()).is_some()
-                }
-        })
-        .into())
+/// `epoch(canvas)`: how often the bitmap has been reset.
+fn epoch(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let epoch = s.doc()?.canvas_epoch(id);
+    Ok(epoch.into())
+}
+
+fn valid(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let Some(s) = args.first().and_then(JsValue::as_string) else {
+        return Ok(false.into());
+    };
+    let valid = s.len() <= 1024
+        && if args.get(1).is_some_and(JsValue::to_boolean) {
+            lode_css::canvas_filter(&s.to_std_string_lossy(), 10.).is_some()
+        } else {
+            kit(ctx).color(&s).is_some()
+        };
+    Ok(valid.into())
+}
+
+/// What the 2D contexts of a script context share.
+#[derive(Default)]
+struct Kit {
+    fonts: RefCell<Option<lode_text::FontContext>>,
+    /// The colours that were parsed last: a chart draws a series in one, with
+    /// others for its lines and labels.
+    colors: RefCell<Vec<(JsString, Option<lode_css::Color>)>>,
+    mask: RefCell<Option<draw::LastMask>>,
+    /// What the paths and clips hold together, see `path.rs`.
+    used: Rc<Cell<usize>>,
+}
+
+impl Kit {
+    fn color(&self, text: &JsString) -> Option<lode_css::Color> {
+        const KEPT: usize = 8;
+        let mut last = self.colors.borrow_mut();
+        if let Some(at) = last.iter().position(|(known, _)| known == text) {
+            let color = last[at].1;
+            last[..=at].rotate_right(1);
+            return color;
+        }
+        let color = lode_css::canvas_color(&text.to_std_string_lossy());
+        last.truncate(KEPT - 1);
+        last.insert(0, (text.clone(), color));
+        color
+    }
+}
+
+struct SharedKit(Rc<Kit>);
+
+fn kit(ctx: &mut Context) -> Rc<Kit> {
+    if let Some(kit) = ctx.get_data::<SharedKit>() {
+        return kit.0.clone();
+    }
+    let kit = Rc::new(Kit::default());
+    ctx.insert_data(SharedKit(kit.clone()));
+    kit
 }
 
 fn image(o: &JsValue, shared: &Rc<Shared>) -> JsResult<(Arc<DecodedImage>, bool)> {
@@ -75,45 +124,90 @@ fn image(o: &JsValue, shared: &Rc<Shared>) -> JsResult<(Arc<DecodedImage>, bool)
     query(&s, |host, doc| host.canvas_image(doc, id))?.ok_or_else(invalid)
 }
 
-struct Fonts(lode_text::FontContext);
-fn paint(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
-    let json = args
-        .get(1)
-        .and_then(JsValue::as_string)
-        .ok_or_else(illegal)?;
+/// The options of a draw command that most have none of, as JSON.
+fn options(v: Option<&JsValue>, s: &Shared) -> JsResult<serde_json::Value> {
+    let Some(json) = v.and_then(JsValue::as_string) else {
+        return Ok(serde_json::Value::Null);
+    };
     if json.len() > 1048576 {
         return Err(s.exc("QuotaExceededError", "Canvas command limit"));
     }
-    let v: serde_json::Value =
-        serde_json::from_str(&json.to_std_string_lossy()).map_err(|_| illegal())?;
-    if v["hit"].is_array() {
-        return Ok(draw::hit(&v).into());
+    serde_json::from_str(&json.to_std_string_lossy()).map_err(|_| illegal())
+}
+
+/// The metrics of the text in the options, or its outline to draw with `matrix`.
+fn text(
+    v: &serde_json::Value,
+    matrix: Option<tiny_skia::Transform>,
+    s: &Shared,
+    ctx: &mut Context,
+) -> JsResult<([f32; 7], Option<tiny_skia::Path>)> {
+    if v["text"].as_str().is_some_and(|t| t.len() > 16384) {
+        return Err(s.exc("QuotaExceededError", "Canvas text limit"));
     }
-    let mut path = None;
-    if let Some(value) = v["text"].as_str() {
-        if value.len() > 16384 {
-            return Err(s.exc("QuotaExceededError", "Canvas text limit"));
-        }
-        let measure = v["op"] == "measure";
-        if ctx.get_data::<Fonts>().is_none() {
-            ctx.insert_data(Fonts(lode_text::FontContext::with_bundled_fonts()));
-        }
-        let (metrics, p) = draw::text(&ctx.get_data::<Fonts>().ok_or_else(illegal)?.0, &v, measure);
-        if measure {
-            return Ok(JsArray::from_iter(
-                metrics.into_iter().map(|n| JsValue::from(f64::from(n))),
-                ctx,
-            )
-            .into());
-        }
-        path = p;
+    let kit = kit(ctx);
+    let mut fonts = kit.fonts.borrow_mut();
+    let fonts = fonts.get_or_insert_with(lode_text::FontContext::with_bundled_fonts);
+    Ok(draw::text(fonts, v, matrix))
+}
+
+/// `measure(canvas, options)`: width, ascent, descent and the four sides of the ink.
+fn measure(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (_, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let v = options(args.get(1), &s)?;
+    let (metrics, _) = text(&v, None, &s, ctx)?;
+    let metrics = metrics.map(|n| JsValue::from(f64::from(n)));
+    Ok(JsArray::from_iter(metrics, ctx).into())
+}
+
+/// `paint(canvas, op, path, evenodd, clip, colour, alpha, ...matrix, lineWidth, lineCap,
+/// lineJoin, miterLimit, options, source)`. `op` is 0 to fill, 1 to stroke, 2 to clear and 3 to
+/// draw the image `source`. The options are JSON text, if the command has any: a gradient, a
+/// pattern, dashes, text, shadows and filters. With `hit` it only tells whether the point is
+/// inside what would be drawn.
+fn paint(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let n = |i: usize| draw::clamped(path::number(args, i));
+    let more = options(args.get(17), &s)?;
+    let [a, b, c, d, e, f] = path::matrix(args, 7).map(draw::clamped);
+    let matrix = tiny_skia::Transform::from_row(a, b, c, d, e, f);
+    let mut op = draw::Op {
+        kind: match path::number(args, 1) as u8 {
+            0 => draw::Kind::Fill,
+            1 => draw::Kind::Stroke,
+            2 => draw::Kind::Clear,
+            _ => draw::Kind::Image,
+        },
+        path: args.get(2).and_then(path::built),
+        rule: path::rule(args.get(3)),
+        mask: None,
+        color: None,
+        alpha: n(6).clamp(0., 1.),
+        matrix,
+        line: draw::Line {
+            width: n(13),
+            cap: n(14) as u8,
+            join: n(15) as u8,
+            miter: n(16),
+        },
+        more: &more,
+        source: None,
+    };
+    if more["hit"].is_array() {
+        return Ok(draw::hit(&op).into());
+    }
+    if more["text"].is_string() {
+        op.path = text(&more, Some(matrix), &s, ctx)?.1.map(Rc::new);
     }
     let source = args
-        .get(2)
+        .get(18)
         .filter(|v| !v.is_undefined())
         .map(|o| image(o, &s))
         .transpose()?;
+    let kit = kit(ctx);
+    if let Some(text) = args.get(5).and_then(JsValue::as_string) {
+        op.color = kit.color(&text);
+    }
     let mut d = s.doc_mut()?;
     if !d.is_element(id, "canvas") {
         return Err(illegal());
@@ -122,13 +216,7 @@ fn paint(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     if w == 0 || h == 0 {
         return Ok(JsValue::undefined());
     }
-    if (v["filter"].as_str().is_some_and(|s| s != "none")
-        || v["style"]["args"].as_array().is_some_and(|a| a.len() == 3)
-        || ["sx", "sy", "blur"]
-            .iter()
-            .any(|k| draw::number(&v[*k]) != 0.))
-        && u64::from(w) * u64::from(h) > lode_paint::MAX_FILTER_PIXELS
-    {
+    if op.needs_layer() && u64::from(w) * u64::from(h) > lode_paint::MAX_FILTER_PIXELS {
         return Err(s.exc("QuotaExceededError", "Canvas effect limit"));
     }
     let bitmap = d
@@ -137,7 +225,11 @@ fn paint(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     if let Some((_, false)) = &source {
         bitmap.tainted = true
     }
-    draw::paint(bitmap, &v, path, source.as_ref().map(|p| p.0.as_ref()));
+    op.source = source.as_ref().map(|p| p.0.as_ref());
+    if let Some(clip) = args.get(4).and_then(path::clip_of) {
+        op.mask = draw::mask(&mut kit.mask.borrow_mut(), w, h, clip);
+    }
+    draw::paint(bitmap, &op);
     Ok(JsValue::undefined())
 }
 
@@ -283,7 +375,20 @@ fn bbox(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
 /// never calls into the binding.
 pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("canvas.js"),
-    hooks: &[meta, valid, paint, pixels, bitmap::path, bitmap::create],
+    hooks: &[
+        meta,
+        epoch,
+        valid,
+        paint,
+        measure,
+        pixels,
+        bitmap::create,
+        path::create,
+        path::step,
+        path::append,
+        path::svg,
+        path::clip,
+    ],
 };
 
 pub(super) fn install(

@@ -4,7 +4,7 @@ use super::{cssom, events, illegal, lazy, this_document, this_element, wrap};
 use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArray};
 
 fn clock(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    Ok(crate::event_loop::clock_ms(ctx).into())
+    Ok(crate::event_loop::frame_ms(ctx).into())
 }
 
 fn send(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {

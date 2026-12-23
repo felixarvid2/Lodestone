@@ -170,7 +170,7 @@ impl InForce {
 }
 
 /// The `content` of `node` if it is a `<meta http-equiv="Content-Security-Policy">` element.
-fn meta_policy(document: &Document, node: NodeId) -> Option<&str> {
+pub(crate) fn meta_policy(document: &Document, node: NodeId) -> Option<&str> {
     let el = document.element(node)?;
     if el.name != "meta"
         || !el

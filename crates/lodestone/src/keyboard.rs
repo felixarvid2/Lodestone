@@ -433,7 +433,7 @@ impl View {
                 return;
             };
             if changed {
-                page.frames_stale = true;
+                page.paint_stale = true;
             }
             (rest, changed, path.first().copied())
         };
@@ -462,7 +462,7 @@ impl View {
                 return;
             };
             if changed {
-                page.frames_stale = true;
+                page.paint_stale = true;
             }
             (rest, changed, path.first().copied())
         };
@@ -487,7 +487,7 @@ impl View {
         };
         if changed {
             if let Some(page) = self.page.as_mut() {
-                page.frames_stale = true;
+                page.paint_stale = true;
             }
             self.invalidate_frame();
         }
@@ -651,7 +651,7 @@ impl View {
         page.subframes = set;
         page.user_frame_focus = page.subframes.focused_position();
         if changed {
-            page.frames_stale = true;
+            page.paint_stale = true;
             self.invalidate_frame();
         }
         let after = self.focused_position();
@@ -679,7 +679,7 @@ impl View {
             if !page.subframes.reveal(&stop.path, stop.node, stop.rect) {
                 return;
             }
-            page.frames_stale = true;
+            page.paint_stale = true;
             page.element_rects(&HashSet::from([outer]))
                 .get(&outer)
                 .copied()
@@ -743,7 +743,7 @@ impl View {
         page.subframes = set;
         page.user_frame_focus = page.subframes.focused_position();
         if frame_changed {
-            page.frames_stale = true;
+            page.paint_stale = true;
         }
         if page_changed || frame_changed {
             self.invalidate_frame();
@@ -765,7 +765,7 @@ impl View {
         let frames_changed = set.clear_focus();
         page.subframes = set;
         if frames_changed {
-            page.frames_stale = true;
+            page.paint_stale = true;
         }
         changed |= frames_changed;
         if changed {

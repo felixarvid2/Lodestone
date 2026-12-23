@@ -18,7 +18,7 @@ impl View {
         if !page.subframes.edit_control(path, edit) {
             return false;
         }
-        page.frames_stale = true;
+        page.paint_stale = true;
         self.invalidate_frame();
         self.wake();
         true

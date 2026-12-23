@@ -29,10 +29,12 @@
 //!   order, each as its own task (own microtask checkpoint, own limits) with one
 //!   `DOMHighResTimeStamp` argument; a callback queued during the frame waits for the next one
 //!   and a callback cancelled during the frame does not run. Pacing is the host's.
-//! - **`performance.now()`** and **`performance.timeOrigin`**: the clock of [`EventLoop::set_time_micros`]
-//!   coarsened down to 100 microseconds (a defence against timing side channels; `now()` is a
-//!   multiple of 0.1 ms) and the host's time origin ([`EventLoop::set_time_origin`], also
-//!   coarsened; 0 until set). `window.setTimeout === setTimeout` and so on: the timer functions
+//! - **`performance.now()`**, `Event.timeStamp` and **`performance.timeOrigin`**: the clock of
+//!   [`EventLoop::set_time_micros`] coarsened down to 100 microseconds (a defence against timing
+//!   side channels; `now()` is a multiple of 0.1 ms) and the host's time origin
+//!   ([`EventLoop::set_time_origin`], also coarsened; 0 until set). Where the host's clock is the
+//!   real one ([`EventLoop::follow_time`]) it also moves during a task, in whole milliseconds, as
+//!   `Date.now()` does: a script that divides its work by the clock depends on that. `window.setTimeout === setTimeout` and so on: the timer functions
 //!   are properties of the global object, which is `window` once a document is attached.
 //! - **Unhandled rejections**: Boa's `HostPromiseRejectionTracker` hook records promises that are
 //!   rejected without a handler and drops them when a handler is added. At the end of every task
@@ -594,10 +596,12 @@ struct Pending {
 struct LoopState {
     location: Rc<RefCell<Option<ScriptLocation>>>,
     limits: LoopLimits,
-    /// The clock in milliseconds (`now_us / 1000`); timers are due against this.
+    /// The clock in milliseconds; timers are due against this.
     now: Cell<u64>,
-    /// The clock in microseconds; `performance.now()` reads it (coarsened).
-    now_us: Cell<u64>,
+    /// The same clock as scripts read it.
+    clock: Rc<PageClock>,
+    /// Whether the host's clock runs (see [`EventLoop::follow_time`]).
+    started: Cell<bool>,
     /// `performance.timeOrigin`, in milliseconds since the Unix epoch, already coarsened.
     time_origin: Cell<f64>,
     /// `requestAnimationFrame` callbacks waiting for the next frame, oldest first.
@@ -619,6 +623,20 @@ struct LoopState {
 
 /// Host-data wrapper (the context stores `Any`).
 struct LoopHandle(Rc<LoopState>);
+
+impl LoopState {
+    /// Moves the scheduled timers.
+    fn reschedule(&self, to: impl Fn(u64) -> u64) {
+        let mut queue = self.schedule.borrow_mut();
+        queue.clear();
+        for (&id, t) in self.timers.borrow_mut().iter_mut() {
+            if t.scheduled {
+                t.due = to(t.due);
+                queue.insert((t.due, t.seq, id));
+            }
+        }
+    }
+}
 
 fn state(ctx: &Context) -> JsResult<Rc<LoopState>> {
     ctx.get_data::<LoopHandle>()
@@ -800,15 +818,76 @@ fn coarse_ms(us: u64) -> f64 {
     (us / PERFORMANCE_RESOLUTION_US) as f64 * (PERFORMANCE_RESOLUTION_US as f64 / 1000.0)
 }
 
-pub(crate) fn clock_ms(ctx: &Context) -> f64 {
-    state(ctx).map_or(0., |s| coarse_ms(s.now_us.get()))
+/// The clock that scripts read: the host's, and between two times the host sets, the real one in
+/// whole milliseconds. `Date.now()` tells a script as much.
+#[derive(Debug, Default)]
+pub(crate) struct PageClock {
+    /// What the host set last, in microseconds.
+    set: Cell<u64>,
+    /// The real time of the clock's zero, if it follows the real time.
+    zero: Cell<Option<Instant>>,
+    /// The latest time a script was told; it is told no earlier one.
+    told: Cell<u64>,
+    /// Whether the time before the host's clock started has been told, which fixes its zero.
+    read: Cell<bool>,
 }
+
+impl PageClock {
+    /// The clock of this context, or one that stands still without an event loop.
+    pub(crate) fn of(ctx: &Context) -> Rc<Self> {
+        ctx.get_data::<LoopHandle>()
+            .map(|h| h.0.clock.clone())
+            .unwrap_or_default()
+    }
+
+    /// The time in milliseconds, for something that a script may be told of later.
+    pub(crate) fn stamp(&self) -> f64 {
+        coarse_ms(self.now())
+    }
+
+    fn now(&self) -> u64 {
+        let real = self.zero.get().map_or(0, |zero| {
+            u64::try_from(zero.elapsed().as_millis()).unwrap_or(u64::MAX / 1000) * 1000
+        });
+        real.max(self.set.get()).max(self.told.get())
+    }
+
+    /// The time in milliseconds, for a script.
+    fn tell(&self) -> f64 {
+        self.note_read();
+        let now = self.now();
+        self.told.set(now);
+        coarse_ms(now)
+    }
+
+    /// A script is told a time of this clock that was taken before.
+    pub(crate) fn note_read(&self) {
+        self.read.set(true);
+    }
+}
+
+/// The time for a record the host makes. Before the host's clock starts it is 0, unless a script
+/// has seen another time already.
+pub(crate) fn clock_ms(ctx: &Context) -> f64 {
+    state(ctx).map_or(0., |s| match s.clock.read.get() || s.started.get() {
+        true => s.clock.stamp(),
+        false => 0.,
+    })
+}
+
+/// The time that the host set last, which is that of the frame.
+pub(crate) fn frame_ms(ctx: &Context) -> f64 {
+    state(ctx).map_or(0., |s| coarse_ms(s.clock.set.get()))
+}
+
 fn performance_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    Ok(JsValue::from(coarse_ms(state(ctx)?.now_us.get())))
+    Ok(state(ctx)?.clock.tell().into())
 }
 
 fn performance_time_origin(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    Ok(JsValue::from(state(ctx)?.time_origin.get()))
+    let state = state(ctx)?;
+    state.clock.note_read();
+    Ok(JsValue::from(state.time_origin.get()))
 }
 
 fn queue_microtask(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -992,7 +1071,8 @@ impl EventLoop {
         let state = Rc::new(LoopState {
             limits: loop_limits,
             now: Cell::new(0),
-            now_us: Cell::new(0),
+            clock: Rc::default(),
+            started: Cell::new(true),
             time_origin: Cell::new(0.0),
             location: Rc::default(),
             raf: RefCell::new(Vec::new()),
@@ -1048,10 +1128,40 @@ impl EventLoop {
     /// milliseconds; `performance.now()` sees it rounded down to
     /// [`PERFORMANCE_RESOLUTION_US`].
     pub fn set_time_micros(&mut self, us: u64) {
-        if us > self.state.now_us.get() {
-            self.state.now_us.set(us);
+        if us > self.state.clock.set.get() {
+            self.state.clock.set.set(us);
             self.state.now.set(us / 1000);
         }
+    }
+
+    /// Lets scripts see the real time since `zero` where it is ahead of the time that the host
+    /// set. Timers are due against the time that the host set all the same.
+    pub fn follow_time(&mut self, zero: Instant) {
+        self.state.clock.zero.set(Some(zero));
+    }
+
+    /// [`Self::follow_time`] from now on, before the host's own clock starts.
+    pub fn follow_time_early(&mut self) {
+        self.follow_time(Instant::now());
+        self.state.started.set(false);
+    }
+
+    /// Starts the clock of a host whose first time is `now`, and returns its zero: `now`, or an
+    /// earlier instant if a script has read the time since [`Self::follow_time_early`]. The
+    /// timers that were set before it wait from `now`.
+    pub fn start_clock(&mut self, now: Instant) -> Instant {
+        let early = self.state.clock.zero.get().filter(|zero| {
+            self.state.clock.read.get() && !self.state.started.get() && *zero <= now
+        });
+        let zero = early.unwrap_or(now);
+        self.state.started.set(true);
+        self.follow_time(zero);
+        let before = now.saturating_duration_since(zero).as_millis();
+        let before = u64::try_from(before).unwrap_or(u64::MAX);
+        if before > 0 {
+            self.state.reschedule(|due| due.saturating_add(before));
+        }
+        zero
     }
 
     /// Sets `performance.timeOrigin`: the wall-clock time of the clock's zero, in milliseconds
@@ -1292,15 +1402,8 @@ impl EventLoop {
     pub fn configure_view(&mut self, hidden: bool, touches: u8) {
         self.js.configure_view(hidden, touches);
         if !self.state.hidden.replace(hidden) && hidden {
-            let mut queue = self.state.schedule.borrow_mut();
             let floor = self.state.now.get().saturating_add(1000);
-            queue.clear();
-            for (&id, t) in self.state.timers.borrow_mut().iter_mut() {
-                if t.scheduled {
-                    t.due = t.due.max(floor);
-                    queue.insert((t.due, t.seq, id));
-                }
-            }
+            self.state.reschedule(|due| due.max(floor));
         }
     }
 
@@ -1417,7 +1520,7 @@ impl EventLoop {
             return out;
         }
         let start = Instant::now();
-        let timestamp = coarse_ms(self.state.now_us.get());
+        let timestamp = coarse_ms(self.state.clock.set.get());
         {
             // Callbacks left over from a cut-short frame run first.
             let batch = std::mem::take(&mut *self.state.raf.borrow_mut());

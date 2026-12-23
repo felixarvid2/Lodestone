@@ -50,7 +50,7 @@ pub(crate) struct SheetList<'a> {
     /// The other distinct lists, as ranges of `sheets`.
     lists: Vec<std::ops::Range<usize>>,
     /// Shadow root to its list.
-    of: HashMap<NodeId, usize>,
+    of: lode_dom::NodeMap<usize>,
 }
 
 impl<'a> SheetList<'a> {
@@ -59,13 +59,13 @@ impl<'a> SheetList<'a> {
             sheets: all.iter().filter(|s| s.trees.is_empty()).copied().collect(),
             document: 0,
             lists: Vec::new(),
-            of: HashMap::new(),
+            of: Default::default(),
         };
         out.document = out.sheets.len();
         if out.document == all.len() || !doc.has_shadow_roots() {
             return out;
         }
-        let mut lists: HashMap<NodeId, Vec<(u32, usize)>> = HashMap::new();
+        let mut lists: lode_dom::NodeMap<Vec<(u32, usize)>> = lode_dom::NodeMap::default();
         let mut roots: Vec<NodeId> = Vec::new();
         for (i, sheet) in all.iter().enumerate() {
             for &(root, order) in &sheet.trees {
@@ -113,7 +113,7 @@ pub(crate) struct RuleSets<'a> {
     /// The user agent's rules alone, for elements in shadow trees.
     user_agent: Option<RuleIndex<'a>>,
     shadow: Vec<RuleIndex<'a>>,
-    of: &'a HashMap<NodeId, usize>,
+    of: &'a lode_dom::NodeMap<usize>,
     kept: Arc<KeptSets>,
 }
 

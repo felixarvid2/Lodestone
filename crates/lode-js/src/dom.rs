@@ -196,7 +196,10 @@ pub const MAX_MARKUP_BYTES: usize = 1 << 20;
 /// Maximum bytes in one serialized HTML string or the expanded data of one fragment.
 pub const MAX_FRAGMENT_BYTES: usize = 1 << 20;
 /// Maximum live documents created by DOMParser in one realm.
-pub const MAX_PARSED_DOCUMENTS: usize = 16;
+pub const MAX_PARSED_DOCUMENTS: usize = 256;
+/// The live documents that DOMParser may have created in one realm whatever their size. With
+/// more, all of them together hold at most [`MAX_DOC_NODES`] nodes.
+pub const MAX_LARGE_PARSED_DOCUMENTS: usize = 16;
 
 /// What the host needs from the event machinery (see `events.rs`), as plain functions so that
 /// `JsContext` does not reach into [`Shared`].
@@ -335,7 +338,7 @@ pub(crate) struct Shared {
     charset: std::cell::Cell<&'static str>,
     referrer: RefCell<String>,
     doc: Rc<RefCell<Document>>,
-    map: RefCell<HashMap<NodeId, WeakGc<WrapCell>>>,
+    map: RefCell<lode_dom::NodeMap<WeakGc<WrapCell>>>,
     /// Static lists can follow an adopted node before its first wrapper exists.
     snapshots: collections::snapshot::Pins,
     cursors: positions::Cursors,
@@ -359,6 +362,7 @@ pub(crate) struct Shared {
     /// The other windows (see [`windows`]); no host until one is attached.
     windows: RefCell<windows::Windows>,
     names: named_window::Names,
+    texts: node::Texts,
     events: events::EventsShared,
 }
 
@@ -378,7 +382,7 @@ impl Shared {
             charset: std::cell::Cell::new("UTF-8"),
             referrer: RefCell::default(),
             doc,
-            map: RefCell::new(HashMap::new()),
+            map: RefCell::new(Default::default()),
             snapshots: Default::default(),
             cursors: Default::default(),
             controls: Default::default(),
@@ -394,6 +398,7 @@ impl Shared {
             storage: RefCell::new(None),
             windows: RefCell::default(),
             names: Default::default(),
+            texts: Default::default(),
             events,
         })
     }

@@ -205,7 +205,7 @@ mod tests {
         assert_eq!(changes[0].ancestors, [root]);
         assert_eq!(changes[1].next_sibling, Some(b));
         assert_eq!(doc.collect(), 1);
-        for i in 0..MAX_RECORDS + 2 {
+        for i in 0..MAX_RECORDS.max(doc.mutation_log_cap()) + 2 {
             doc.set_text(b, i.to_string());
         }
         assert_eq!(doc.take_observations().len(), MAX_RECORDS);

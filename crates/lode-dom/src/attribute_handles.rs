@@ -3,7 +3,6 @@
 //! Only observed elements need entries. Each position holds a weak token.
 //! No observer records, script calls or pins are needed.
 use crate::{Document, NodeId};
-use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
 
 #[derive(Debug, Clone)]
@@ -19,7 +18,7 @@ impl AttributeHandle {
 type Slots = Vec<Weak<OnceLock<String>>>;
 
 #[derive(Debug, Default)]
-pub(super) struct Handles(HashMap<NodeId, Slots>);
+pub(super) struct Handles(crate::NodeMap<Slots>);
 
 // A cloned arena must not detach attributes in its source.
 impl Clone for Handles {
