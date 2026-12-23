@@ -1375,6 +1375,9 @@ impl ScriptHost {
             el.js_mut().set_user_agent(lode_net::DEFAULT_USER_AGENT);
             el.configure_view(self.hidden, self.max_touch);
             el.js_mut().set_online(self.online);
+            if self.loader.as_ref().is_some_and(Loader::keeps_responses) {
+                el.js_mut().set_preloads();
+            }
             if let Some(modules) = &self.modules {
                 el.js_mut().set_code_partition(modules.partition.clone());
             }

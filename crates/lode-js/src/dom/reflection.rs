@@ -441,6 +441,16 @@ fn contains(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
     })?
 }
 
+/// The page fetches what a `<link rel=preload>` names, and reports it.
+struct Preloads;
+
+impl crate::JsContext {
+    /// Lets `link.relList.supports("preload")` say yes.
+    pub fn set_preloads(&mut self) {
+        self.ctx.insert_data(Preloads);
+    }
+}
+
 /// `(op, index)`: the rare operations of `reflection.js`.
 fn tokens(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let op = arg_string(args, 0, ctx)?;
@@ -453,6 +463,7 @@ fn tokens(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     Ok(match op.as_str() {
         "owner" => wrap(&shared, id)?,
         "attribute" => JsString::from(attr).into(),
+        "preloads" => ctx.has_data::<Preloads>().into(),
         "value" => read(&shared, id, |doc| {
             JsString::from(doc.element(id).and_then(|e| e.attr(attr)).unwrap_or("")).into()
         })?,

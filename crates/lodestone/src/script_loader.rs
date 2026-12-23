@@ -503,6 +503,11 @@ impl Loader {
         Ok(false)
     }
 
+    /// Whether what is fetched ahead stays in the fetcher's cache.
+    pub(crate) fn keeps_responses(&self) -> bool {
+        self.fetcher.keeps_responses()
+    }
+
     /// What the script element `id` asks for.
     fn request(
         &self,

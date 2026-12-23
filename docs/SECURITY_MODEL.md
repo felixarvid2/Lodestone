@@ -1270,6 +1270,11 @@ Media lists are bound by the `@media` caps (64 queries, 4096 tokens), over which
 `sheet_events::MAX_STYLE_PRELOADS`) go through the same loader: the same CSP, mixed content, resource policy, CORS,
 MIME type, size and page caps as a `<link rel=stylesheet>`. A preloaded sheet applies nothing. The `load` and `error`
 events of links and styles tell a page only whether a sheet loaded, as in other browsers.
+`<link rel=preload>` with `as=font`, `script` or `image` (scripting on, a fetcher that keeps responses, at most 64
+files per document, 8 at a time, `link_preload.rs`) reads the file into the HTTP cache and nowhere else. Every
+request and redirect hop passes the same scheme, mixed-content, CSP and resource-policy checks as the later request,
+with the cap of a font or an image (16 MiB); a script that the CSP allows only for its nonce is not preloaded. The
+bytes are not decoded or run, and the page learns only `load` or `error`, as from any image.
 
 The redirect limit (M3.3) and the time limits (M3.4, in `HttpFetcher` and the driver) are
 enforced in `lode-net`. The image limits are enforced since M3.7 part 1 (next section), and the
@@ -3363,8 +3368,8 @@ these facts:
   cookie accessor. An opaque document, including HTML from the embedder or an error page,
   cannot access the base URL's data even in its first script. A DOMParser document has no
   storage host. The engine partitions local storage by origin and each view owns a separate
-  session partition. Quotas count UTF-16 bytes of keys and values, with 1 MiB by default,
-  5 MiB maximum and 4096 entries per origin and area. Each area holds at most 64 origins.
+  session partition. Quotas count UTF-16 bytes of keys and values, with at most 10 MiB
+  (the default) and 4096 entries per origin and area. Each area holds at most 64 origins.
   The optional backend must apply updates atomically. The engine checks limits before
   calling it and commits successful updates only. Private Web Storage never accesses the
   backend. Embedders should supply a separate network context for private browsing.

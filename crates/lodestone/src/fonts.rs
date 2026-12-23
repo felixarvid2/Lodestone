@@ -105,6 +105,9 @@ struct UnitCache {
 
 type FamilyAnswers = std::collections::HashMap<Vec<String>, Option<lode_css::FontUnitRatios>>;
 
+/// The `Accept` header of a request for a font.
+pub(crate) const ACCEPT: &str = "font/woff2,font/woff,font/ttf,font/otf,*/*;q=0.5";
+
 /// The size the faces are measured at: large, so the rounding of glyph metrics is negligible.
 const MEASURE_PX: f32 = 1000.0;
 
@@ -1029,10 +1032,7 @@ fn fetch_font(
     // `src` entry, else the fallback faces). `data:` and `file:` fonts never get here.
     let mut request = request.with_cors(CredentialsMode::SameOrigin);
     request.top_level_url = Some(top_url.unwrap_or(document_url).clone());
-    request.headers.push((
-        "Accept".into(),
-        "font/woff2,font/woff,font/ttf,font/otf,*/*;q=0.5".into(),
-    ));
+    request.headers.push(("Accept".into(), ACCEPT.into()));
     let fetch_limits = FetchLimits::new(limits::MAX_FONT_BYTES, cancel.clone());
     let mut ctx = PolicyContext::new(Initiator::Document(document_url));
     ctx.referrer_source = Some(document_url);

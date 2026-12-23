@@ -96,6 +96,7 @@ use url::Url;
 
 use crate::Encoding;
 use crate::crossorigin::CrossOrigin;
+use crate::link_preload::{self, As, Preloads};
 use crate::net::{
     Job, Place, PoolPoll, PoolWait, ResourceDecision, ResourcePolicy, ResourceRequest, SubmitError,
     WakeHub, WorkerPool,
@@ -242,6 +243,8 @@ enum SheetOutcome {
     Failed,
     /// The resource policy blocked the request or a redirect hop.
     Blocked,
+    /// Not a sheet: a preloaded file is in the fetcher's cache, or failed.
+    Preloaded(As, bool),
 }
 
 /// A fetch waiting for a free slot.
@@ -304,6 +307,8 @@ pub(crate) struct SheetCache {
     /// The part of `pending` that only a `<link rel=preload>`, or the scan of the page's source,
     /// asked for so far.
     preload_only: HashSet<Key>,
+    /// The files that `<link rel=preload>` asks for, other than sheets.
+    preloads: Preloads,
     /// Where the results of the fetches arrive that began before the page was built (see the
     /// `preload` module); `None` once they all have.
     early: Option<Receiver<SheetResult>>,
@@ -355,6 +360,7 @@ impl SheetCache {
             blob_uses: Default::default(),
             events: SheetEvents::default(),
             preload_only: HashSet::new(),
+            preloads: Preloads::default(),
             early: None,
             arrivals: 0,
             uncollected: false,
@@ -477,6 +483,7 @@ impl SheetCache {
         self.in_flight = 0;
         self.wait.clear();
         self.preload_only.clear();
+        self.preloads.cancel();
         for key in std::mem::take(&mut self.pending) {
             self.results.insert(key, Fetched::Failed);
         }
@@ -488,6 +495,15 @@ impl SheetCache {
     /// sheet that is only preloaded changes no style: it queues its element's event at once.
     pub(crate) fn apply(&mut self, result: SheetResult) -> bool {
         let key = (result.url.clone(), result.cors);
+        if let SheetOutcome::Preloaded(kind, ok) = result.outcome {
+            if result.generation == self.generation {
+                let key = (key.0, key.1, kind);
+                self.preloads.ended(&key, ok);
+                self.events.preloaded(&Source::File(key), ok);
+                self.dispatch();
+            }
+            return false;
+        }
         if result.generation != self.generation || !self.pending.remove(&key) {
             return false;
         }
@@ -506,7 +522,9 @@ impl SheetCache {
                 }
                 Fetched::Text(sheet)
             }
-            SheetOutcome::Loaded(..) | SheetOutcome::Failed => Fetched::Failed,
+            SheetOutcome::Loaded(..) | SheetOutcome::Failed | SheetOutcome::Preloaded(..) => {
+                Fetched::Failed
+            }
             SheetOutcome::Blocked => {
                 self.blocked.push(result.url.clone());
                 Fetched::Blocked
@@ -515,7 +533,8 @@ impl SheetCache {
         let preloaded = self.preload_only.remove(&key);
         if preloaded {
             let ok = matches!(fetched, Fetched::Text(_));
-            self.events.preloaded(&key.0, key.1, ok);
+            let what = Source::Preload(key.0.clone(), key.1);
+            self.events.preloaded(&what, ok);
         }
         self.results.insert(key, fetched);
         self.dispatch();
@@ -570,6 +589,9 @@ impl SheetCache {
                     self.pending.remove(&key);
                     self.preload_only.remove(&key);
                     self.results.insert(key, Fetched::Failed);
+                }
+                for key in self.preloads.give_up() {
+                    self.events.preloaded(&Source::File(key), false);
                 }
                 return (self.pending.len() < before, None);
             }
@@ -633,7 +655,63 @@ impl SheetCache {
                 }
             }
         }
-        self.wait.settle(refused_last, self.queue.is_empty());
+        if refused_last != Some(true) {
+            self.dispatch_preloads(&mut refused_last);
+        }
+        let queue_empty = self.queue.is_empty() && self.preloads.queue_is_empty();
+        self.wait.settle(refused_last, queue_empty);
+    }
+
+    /// Submits the preloads that wait, after the sheets.
+    fn dispatch_preloads(&mut self, refused_last: &mut Option<bool>) {
+        let Some(net) = &self.net else {
+            return;
+        };
+        let Some(fetcher) = &net.fetcher else {
+            return;
+        };
+        while let Some(next) = self.preloads.next() {
+            let whom = (
+                self.document_url.clone(),
+                self.initiator.clone(),
+                net.top_level.as_ref().unwrap_or(&self.document_url).clone(),
+            );
+            let (fetcher, policy) = (Arc::clone(fetcher), net.policy.clone());
+            let (hub, tx) = (Arc::clone(&net.hub), net.tx.clone());
+            let (generation, cancel) = (self.generation, self.cancel.clone());
+            let (retry, place) = (next.clone(), next.place());
+            let job: Job = Box::new(move || {
+                let (url, cors, kind) = next.key.clone();
+                let ok = next.run(&*fetcher, policy.as_ref(), &whom, &cancel);
+                let result = SheetResult {
+                    generation,
+                    url,
+                    cors,
+                    outcome: SheetOutcome::Preloaded(kind, ok),
+                };
+                if !cancel.is_cancelled() && tx.send(result).is_ok() {
+                    hub.wake();
+                }
+            });
+            match net.pool.try_submit(place, job) {
+                Ok(()) => {
+                    self.preloads.began();
+                    self.wait.accepted();
+                    *refused_last = Some(false);
+                }
+                Err(SubmitError::Busy) => {
+                    self.preloads.put_back(retry);
+                    self.wait.refused(&net.hub);
+                    *refused_last = Some(true);
+                    return;
+                }
+                Err(_) => {
+                    // The pool is gone.
+                    self.preloads.cancel();
+                    return;
+                }
+            }
+        }
     }
 }
 
@@ -742,6 +820,11 @@ pub(crate) fn preload_links(
 ) {
     let known = KnownSheets::default();
     let mut loader = Loader::new(services, cache, &known, None);
+    // The scripts and images that the page has are requested as such.
+    let in_page: HashSet<&str> = document
+        .descendants(document.root())
+        .filter_map(|n| document.element(n)?.attr("src"))
+        .collect();
     for &node in links {
         let Some(el) = document.element(node) else {
             continue;
@@ -749,6 +832,8 @@ pub(crate) fn preload_links(
         let key = link_key(el, services.base_url).or_else(|| preload_key(el, services.base_url));
         if key.is_some_and(|(url, _)| matches!(url.scheme(), "http" | "https")) {
             loader.link(document, node);
+        } else if !el.attr("href").is_some_and(|href| in_page.contains(href)) {
+            loader.file_preload(el, node);
         }
     }
     loader.preload();
@@ -1320,6 +1405,8 @@ impl Loader<'_, '_> {
                 self.preloads
                     .push((self.seen.len(), key.clone(), referrer, expected));
                 self.seen.push((node, Source::Preload(key.0, key.1), None));
+            } else if self.cache.events.enabled() {
+                self.file_preload(el, node);
             }
             return Vec::new();
         };
@@ -1381,9 +1468,30 @@ impl Loader<'_, '_> {
         }
     }
 
+    /// The font, script or image that a `<link rel=preload>` names.
+    fn file_preload(&mut self, el: &lode_dom::ElementData, node: NodeId) {
+        let services = self.services;
+        if !services.fetcher.is_some_and(|f| f.keeps_responses()) {
+            return;
+        }
+        let document = services.document_url;
+        let urls = (document, services.base_url);
+        let Some(key) = link_preload::key(el, urls, services.csp) else {
+            return;
+        };
+        let referrer = NavReferrer {
+            source: document.clone(),
+            policy: crate::referrer::element_policy(el, services.referrer_policy),
+        };
+        if let Ok(outcome) = self.cache.preloads.ask(&key, document, referrer) {
+            self.seen.push((node, Source::File(key), outcome));
+        }
+    }
+
     /// Fetches what the `<link rel=preload as=style>` elements name, on the worker pool. What
     /// the page's own sheets fetched is there already.
     fn preload(&mut self) {
+        self.cache.dispatch();
         self.deadline = None;
         for (at, key, referrer, expected) in std::mem::take(&mut self.preloads) {
             let known = self.cache.pending.contains(&key);

@@ -94,7 +94,7 @@ Principles:
 - The source of a page with scripts is first run through the tokenizer alone (`preload`), and the
   scripts that its tags ask for are fetched at once, under the same URL, policy, referrer and
   limits as later. When subresources are fetched on the pool (`LoadMode::Deferred`) so are its
-  modules, module preloads, sheets and first images. The parser finds these fetches under way
+  modules, module preloads, sheets, first images and `<link rel=preload>` files. The parser finds these fetches under way
   instead of starting each after the script before it has run. Frames are not scanned. This begins
   while the document still arrives (`preload::Ahead`): the page then takes the requests over.
 - Events are queued. The embedder drains them with `view.drain_events()`.

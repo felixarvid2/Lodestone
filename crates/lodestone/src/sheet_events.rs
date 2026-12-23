@@ -9,13 +9,14 @@
 //! the events after the rendering update that applied the sheet and before the window's `load`,
 //! never inside a script.
 //!
-//! Only `as=style` is preloaded: any other `<link rel=preload>` loads nothing and gets no event.
-//! Its `media` attribute is ignored.
+//! The `media` attribute of an `as=style` preload is ignored. The `link_preload` module has the
+//! other kinds of preload, whose events come the same way.
 
 use lode_dom::{NodeId, NodeMap};
 use url::Url;
 
 use crate::crossorigin::CrossOrigin;
+use crate::link_preload::PreloadKey;
 
 /// Most `<link rel=preload as=style>` elements of a document that load.
 pub(crate) const MAX_STYLE_PRELOADS: usize = 64;
@@ -27,6 +28,8 @@ pub(crate) enum Source {
     Link(Url, CrossOrigin),
     /// The sheet a `<link rel=preload as=style>` fetches without applying it.
     Preload(Url, CrossOrigin),
+    /// The file another `<link rel=preload>` fetches.
+    File(PreloadKey),
     /// The text of a `<style>`, as a hash.
     Style(u64),
 }
@@ -72,11 +75,11 @@ impl SheetEvents {
         }
     }
 
-    /// A sheet that is only preloaded arrived (or failed) between two collections.
-    pub(crate) fn preloaded(&mut self, url: &Url, cors: CrossOrigin, ok: bool) {
+    /// What is only preloaded arrived (or failed) between two collections.
+    pub(crate) fn preloaded(&mut self, what: &Source, ok: bool) {
         let mut nodes: Vec<NodeId> = Vec::new();
         for (node, (source, queued)) in &mut self.seen {
-            if !*queued && matches!(source, Source::Preload(u, c) if u == url && *c == cors) {
+            if !*queued && source == what {
                 *queued = true;
                 nodes.push(*node);
             }

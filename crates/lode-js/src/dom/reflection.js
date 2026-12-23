@@ -36,7 +36,8 @@
             const name=lower(stringify(value));
             if(run(this,"attribute")!=="rel")throw new OwnerError("No supported tokens for this list");
             if(find(resourceLinks,this))return name==="stylesheet"||name==="modulepreload"||
-                name==="icon"||name==="apple-touch-icon";
+                name==="icon"||name==="apple-touch-icon"||
+                name==="preload"&&run(this,"preloads");
             return name==="noopener"||name==="noreferrer"||name==="opener";
         }
         keys() { owner(this); return arrayKeys(this); }

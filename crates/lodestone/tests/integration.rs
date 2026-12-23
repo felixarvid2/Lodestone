@@ -241,6 +241,8 @@ mod legacy_html;
 mod legacy_scripts;
 #[path = "line_clamp.rs"]
 mod line_clamp;
+#[path = "link_preload.rs"]
+mod link_preload;
 #[path = "list_inside.rs"]
 mod list_inside;
 #[path = "logical_properties.rs"]

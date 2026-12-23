@@ -150,6 +150,9 @@ pub(crate) struct ImageNet {
     pub(crate) origin: Option<Origin>,
 }
 
+/// The `Accept` header of a request for an image.
+pub(crate) const ACCEPT: &str = "image/png,image/jpeg,image/gif,image/webp,image/*;q=0.8,*/*;q=0.5";
+
 /// How far from the viewport, in CSS px, a lazy image starts loading.
 const LAZY_MARGIN: f64 = 1250.0;
 
@@ -1647,10 +1650,7 @@ fn fetch_image(
     // `<img crossorigin>`: `cors` mode (after the initiator is set).
     let mut request = cors.apply(request);
     request.top_level_url = Some(top_url.unwrap_or(document_url).clone());
-    request.headers.push((
-        "Accept".into(),
-        "image/png,image/jpeg,image/gif,image/webp,image/*;q=0.8,*/*;q=0.5".into(),
-    ));
+    request.headers.push(("Accept".into(), ACCEPT.into()));
     let fetch_limits = FetchLimits::new(limits::MAX_IMAGE_BYTES, cancel.clone());
     let mut ctx = PolicyContext::new(Initiator::Document(document_url));
     ctx.referrer_source = Some(document_url);

@@ -91,6 +91,7 @@ mod smooth;
 mod touch;
 pub use script::ScriptLimits;
 pub use touch::TouchPhase;
+mod link_preload;
 mod reading;
 mod referrer;
 mod refresh;
