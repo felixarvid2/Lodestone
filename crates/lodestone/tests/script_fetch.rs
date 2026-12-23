@@ -268,7 +268,7 @@ fn invalid_options_and_blocked_urls_never_reach_the_fetcher() {
               for (const [url,init] of [
                 ["file:///no"],["javascript:1"],["http://a.test/"],["https://a.test:25/"],
                 ["https://u:p@a.test/"],["/",{method:"TRACE"}],["/",{method:"bad\nmethod"}],
-                ["/",{mode:"navigate"}],["/",{credentials:"invalid"}],["/",{body:"no"}],
+                ["/",{mode:"navigate"}],["/",{credentials:"invalid"}],["/",{referrerPolicy:"No-Referrer"}],["/",{body:"no"}],
                 ["/",{headers:{"X-Invalid":"x\r\nother: a"}}],["/",{headers:{"bad key":"x"}}],
                 ["https://b.test/",{mode:"no-cors",headers:{"x-secret":"y"}}],
                 ["/",{method:"POST",body:"€".repeat(350000)}]

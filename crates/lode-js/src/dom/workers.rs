@@ -280,6 +280,7 @@ fn script(url: Url, script: fetch::WorkerScript) -> fetch::Request {
         }
         .into(),
         credentials: "same-origin".into(),
+        referrer_policy: String::new(),
         use_cors_preflight: false,
         progress: false,
         script: Some(script),

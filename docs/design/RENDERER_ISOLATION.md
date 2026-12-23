@@ -556,8 +556,12 @@ cookies.
   from a frame of another origin. Only `Accept` and
   `Accept-Language` pass, with values that need no CORS preflight.
 - No cookie is sent and none is stored, also when the other origin belongs to the same site. The
-  service removes `Set-Cookie`. Requests carry no `Referer`. The renderer can ask for no `Origin`,
+  service removes `Set-Cookie`. Requests carry no `Referer` (those to the page's own origin do, see
+  below). The renderer can ask for no `Origin`,
   `null` or its own, which the service writes. It cannot name another.
+- **`Referer`.** The page's files and script requests at its own origin name the document, as its
+  Referrer Policy says. The parent and the service each check that the address belongs to that
+  origin and has no credentials and no fragment. Navigations and other origins get none.
 - **Address spaces.** The service connects only to addresses the page may reach: a public page
   to public ones, a page at a private IP address also to private ones, and a page at `localhost`
   or a loopback address to all. The check is on the resolved address that the connection uses, so
