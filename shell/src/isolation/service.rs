@@ -105,6 +105,7 @@ fn get(
         method,
         headers,
         content_type,
+        referrer,
         credentials,
         cookie,
         ..
@@ -128,6 +129,8 @@ fn get(
     }
     req.headers = headers;
     req.content_type = content_type;
+    // Of this origin, as `request` has checked.
+    req.referrer = referrer.and_then(|r| Url::parse(&r).ok());
     req.cookie = cookie.filter(|_| credentials);
     let mut res = fetcher.fetch(&req, cancel).ok()?;
     let mut room = MAX_SET_COOKIE;

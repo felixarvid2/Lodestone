@@ -60,6 +60,7 @@ impl Source {
                 "same-origin"
             }
             .into(),
+            referrer_policy: String::new(),
             use_cors_preflight: false,
             progress: false,
             script: None,
@@ -171,7 +172,7 @@ impl ScriptFetch {
         let pipe = Pipe::new(self.hub.clone());
         let reader = Reader(pipe.clone());
         self.pool
-            .submit(Box::new(move || {
+            .submit(crate::net::Place::default(), Box::new(move || {
                 let result = catch_unwind(AssertUnwindSafe(|| {
                     let (response, body, _) =
                         client.open(req, &document, &csp, &pipe.cancel, false)?;

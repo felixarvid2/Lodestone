@@ -11,7 +11,8 @@ use std::{
 use lode_net::MockFetcher;
 use lodestone::{
     AllowAll, CancelToken, CredentialsMode, Destination, Engine, EngineConfig, FetchError,
-    FetchRequest, FetchResponse, Fetcher, RequestMode, View, ViewConfig, ViewEvent, ViewServices,
+    FetchRequest, FetchResponse, Fetcher, LoadMode, RequestMode, View, ViewConfig, ViewEvent,
+    ViewServices,
 };
 
 const PAGE: &str = "https://a.test/app/page";
@@ -58,6 +59,10 @@ pub(super) fn run(mock: Arc<MockFetcher>) -> Vec<ViewEvent> {
 }
 
 pub(super) fn start(fetcher: Arc<dyn Fetcher>) -> View {
+    start_in(LoadMode::Immediate, fetcher)
+}
+
+pub(super) fn start_in(mode: LoadMode, fetcher: Arc<dyn Fetcher>) -> View {
     let e = Engine::new(EngineConfig {
         scripting: true,
         ..Default::default()
@@ -70,6 +75,7 @@ pub(super) fn start(fetcher: Arc<dyn Fetcher>) -> View {
             policy: None,
         },
     );
+    v.set_load_mode(mode);
     v.load_url(PAGE);
     v
 }
@@ -1192,8 +1198,8 @@ fn modules_and_fetches_wait_for_a_busy_worker_pool() {
             v
         };
         let mut v = view(PAGE);
-        // Six images of each of five pages: four run, sixteen fill the queue.
-        let mut others: Vec<View> = (0..5).map(|_| view("https://a.test/images")).collect();
+        // Six images of each of fourteen pages: sixteen workers and 64 places in the queue.
+        let mut others: Vec<View> = (0..14).map(|_| view("https://a.test/images")).collect();
         v.drain_events();
         assert!(v.evaluate_script(
             "import('./m.js').then(m=>console.log(m.m),e=>console.log('no module '+e));
@@ -1221,5 +1227,38 @@ fn modules_and_fetches_wait_for_a_busy_worker_pool() {
         }
         lines.sort();
         assert_eq!(lines, ["data", "module"]);
+    });
+}
+
+/// The workers compile what they fetch, and the page evaluates that: it has nothing left over
+/// that it was given for nothing.
+#[test]
+fn the_page_evaluates_what_the_workers_compiled() {
+    big_stack(|| {
+        let mock = page(
+            "<link rel=modulepreload href=/hinted.js><script src=/classic.js></script>\
+             <script src=https://cdn.test/muted.js></script><script src=/broken.js></script>\
+             <script type=module src=/main.js></script>",
+            "",
+        );
+        js(
+            &mock,
+            "/classic.js",
+            "function f() { return 'classic' } console.log(f())",
+        );
+        js(&mock, "/broken.js", "console.log('no'); var var");
+        js(
+            &mock,
+            "/main.js",
+            "import { a } from './part.js'; import './hinted.js'; console.log(a()); export { a }",
+        );
+        js(&mock, "/part.js", "export const a = () => 'part'");
+        js(&mock, "/hinted.js", "console.log('hinted')");
+        let muted = "console.log('muted')";
+        mock.respond("https://cdn.test/muted.js", 200, &[JS], muted.as_bytes());
+        let before = lode_js::prepare::PreparedScript::counts();
+        assert_eq!(console(&run(mock)), ["classic", "muted", "hinted", "part"]);
+        let after = lode_js::prepare::PreparedScript::counts();
+        assert_eq!((after.0 - before.0, after.1 - before.1), (5, 5));
     });
 }

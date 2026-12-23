@@ -1,7 +1,6 @@
 //! Explicit ARIA element references are weak. Author attributes and
 //! ElementInternals defaults use independent slots on the same element.
 use super::{Document, NodeId};
-use std::collections::HashMap;
 
 pub const MAX_ARIA_REFERENCES: usize = 256;
 const NAMES: [&str; 8] = [
@@ -16,7 +15,7 @@ const NAMES: [&str; 8] = [
 ];
 
 #[derive(Debug, Clone, Default)]
-pub(super) struct References(HashMap<NodeId, Vec<Entry>>);
+pub(super) struct References(crate::NodeMap<Vec<Entry>>);
 
 #[derive(Debug, Clone)]
 struct Entry {

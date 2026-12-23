@@ -130,7 +130,7 @@ fn moving_a_box_moves_what_is_inside_it_without_touching_it() {
         t.absolute_border_box(inner).unwrap(),
         t.absolute_border_box(p).unwrap(),
     );
-    let subtree_before: Vec<_> = find(t.root.as_ref().unwrap(), outer)
+    let subtree_before = find(t.root.as_ref().unwrap(), outer)
         .unwrap()
         .children
         .clone();

@@ -346,6 +346,7 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
                 method: lode_ipc::Method::Post,
                 headers: vec![],
                 content_type: None,
+                referrer: None,
                 credentials: true,
                 cookie: Some("a=b".into()),
             },
@@ -1575,6 +1576,8 @@ fn idle_timer_skips_a_bitmap_until_a_script_changes_the_page() {
     )
     .unwrap();
     let red = tab.frame().unwrap();
+    // `DOMContentLoaded` and the end of the load follow the first frame.
+    tab.step(Message::Tick).unwrap();
     tab.step(Message::Tick).unwrap();
     assert!(tab.quiet);
     press(&mut tab, 8., 8.);
@@ -1940,6 +1943,8 @@ fn isolated_clipboard_remote_password_is_never_copied() {
 struct Accounts {
     url: lodestone::Url,
     seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// Each request with its `Referer`.
+    referrers: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 impl Accounts {
     fn new(host: &str, answer: fn(&str, &str) -> String) -> Self {
@@ -1948,6 +1953,8 @@ impl Accounts {
         let url = lodestone::Url::parse(&format!("http://{host}:{port}/")).unwrap();
         let seen = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
         let log = seen.clone();
+        let referrers = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let from = referrers.clone();
         std::thread::spawn(move || {
             for stream in server.incoming() {
                 let mut stream = stream.unwrap();
@@ -1966,6 +1973,9 @@ impl Accounts {
                 std::io::Read::read_exact(&mut reader, &mut body).unwrap();
                 let get = |n: &str| kept.get(n).map_or("-", String::as_str);
                 let request = first.trim_end_matches(" HTTP/1.1\r\n").to_owned();
+                from.lock()
+                    .unwrap()
+                    .push(format!("{request} | {}", get("referer")));
                 log.lock().unwrap().push(format!(
                     "{request} | {} | {} | {} | {} | {}",
                     get("cookie"),
@@ -1977,7 +1987,11 @@ impl Accounts {
                 let _ = stream.write_all(answer(&request, get("cookie")).as_bytes());
             }
         });
-        Self { url, seen }
+        Self {
+            url,
+            seen,
+            referrers,
+        }
     }
     fn seen(&self, start: &str) -> Vec<String> {
         let seen = self.seen.lock().unwrap();
@@ -2185,6 +2199,7 @@ fn the_service_checks_methods_and_headers_itself() {
             method,
             headers: vec![(header.0.into(), header.1.into())],
             content_type: None,
+            referrer: None,
             credentials: true,
             cookie: None,
         };
@@ -2981,4 +2996,47 @@ fn a_web_socket_that_is_cut_or_refused_tells_the_page() {
     });
     let mut s = site.open(&Default::default());
     until(&mut s, "error,close,1006,error,close,1006");
+}
+
+#[test]
+fn a_page_names_itself_to_its_own_server_and_to_no_other() {
+    static OTHER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let other = Accounts::new("localhost", |_, _| page("", ""));
+    OTHER.set(other.url.to_string()).unwrap();
+    let site = Accounts::new("127.0.0.1", |request, _| match request {
+        "GET /shop?q=1" => page(
+            "",
+            &format!(
+                "<link rel=stylesheet href=/own.css><img src=/own.png>
+                 <img src=/quiet.png referrerpolicy=no-referrer><img src={}away.png>
+                 <script>onload=async()=>{{await fetch('/own.json');
+                 await fetch('/quiet.json',{{referrerPolicy:'no-referrer'}});
+                 document.title='done'}}</script>",
+                OTHER.get().unwrap()
+            ),
+        ),
+        _ => page("", ""),
+    });
+    let shop = site.url.join("/shop?q=1#top").unwrap();
+    let source = broker::Source::remote(shop, true).unwrap();
+    let mut s = broker::Session::new(source, history_settings(true)).unwrap();
+    until(&mut s, "done");
+    let sorted = |a: &Accounts| {
+        let mut all = a.referrers.lock().unwrap().clone();
+        all.sort();
+        all
+    };
+    let from = format!("{}shop?q=1", site.url);
+    assert_eq!(
+        sorted(&site),
+        [
+            format!("GET /own.css | {from}"),
+            format!("GET /own.json | {from}"),
+            format!("GET /own.png | {from}"),
+            "GET /quiet.json | -".into(),
+            "GET /quiet.png | -".into(),
+            "GET /shop?q=1 | -".into(),
+        ]
+    );
+    assert_eq!(sorted(&other), ["GET /away.png | -"]);
 }

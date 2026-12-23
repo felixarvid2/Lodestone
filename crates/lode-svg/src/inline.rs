@@ -162,7 +162,7 @@ impl Writer<'_> {
                         || a.name == COMPUTED
                         || a.namespace.is_some()
                         || !name(&a.name)
-                        || (a.name == "style" && d.inline_styles_blocked())
+                        || (a.name == "style" && d.style_attribute(e).is_none())
                     {
                         continue;
                     }

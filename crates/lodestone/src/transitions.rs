@@ -159,11 +159,15 @@ impl View {
         if page.subframes.animating() {
             let mut reported = Vec::new();
             let mut budget = crate::frames::EventBudget::new();
-            if page
-                .subframes
-                .tick_transitions(now, &page.document, &mut budget, &mut reported)
-            {
-                page.frames_stale = true;
+            let env = page.layout_env();
+            if page.subframes.tick_transitions(
+                now,
+                &page.document,
+                &mut budget,
+                &mut reported,
+                &env,
+            ) {
+                page.paint_stale = true;
             }
             self.frame_events(reported);
         }

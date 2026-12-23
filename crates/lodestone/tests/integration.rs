@@ -65,12 +65,16 @@ mod color_fonts;
 mod color_functions;
 #[path = "complex_selectors.rs"]
 mod complex_selectors;
+#[path = "compressible_images.rs"]
+mod compressible_images;
 #[path = "container_queries.rs"]
 mod container_queries;
 #[path = "container_units.rs"]
 mod container_units;
 #[path = "context_menu.rs"]
 mod context_menu;
+#[path = "control_look.rs"]
+mod control_look;
 #[path = "control_sizes.rs"]
 mod control_sizes;
 #[path = "cors.rs"]
@@ -87,6 +91,8 @@ mod csp_late_meta;
 mod cssom;
 #[path = "cssom_origin_clean.rs"]
 mod cssom_origin_clean;
+#[path = "deferred_scripts.rs"]
+mod deferred_scripts;
 #[path = "details.rs"]
 mod details;
 #[path = "dom_events.rs"]
@@ -173,6 +179,8 @@ mod http_images;
 mod iframe_activation;
 #[path = "iframe_input.rs"]
 mod iframe_input;
+#[path = "iframe_layout.rs"]
+mod iframe_layout;
 #[path = "iframe_messages.rs"]
 mod iframe_messages;
 #[path = "iframe_scripts.rs"]
@@ -209,6 +217,8 @@ mod incremental_relayout;
 mod incremental_restyle;
 #[path = "individual_transforms.rs"]
 mod individual_transforms;
+#[path = "inline_look.rs"]
+mod inline_look;
 #[path = "inline_relative.rs"]
 mod inline_relative;
 #[path = "inline_svg.rs"]
@@ -233,6 +243,8 @@ mod list_inside;
 mod logical_properties;
 #[path = "logical_radius.rs"]
 mod logical_radius;
+#[path = "look_ahead.rs"]
+mod look_ahead;
 #[path = "margin_clear.rs"]
 mod margin_clear;
 #[path = "marker.rs"]

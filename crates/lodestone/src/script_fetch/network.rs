@@ -116,7 +116,10 @@ pub(super) fn build(
     req.method = method(&input.method)?;
     req.initiator = Some(origin);
     req.top_level_url = Some(top_level.clone());
-    req.referrer_policy = policy;
+    req.referrer_policy = match input.referrer_policy.as_str() {
+        "" => policy,
+        name => ReferrerPolicy::from_token(name).ok_or(Failure::Network)?,
+    };
     req.body = input.body;
     for (name, value) in input.headers {
         if name == "content-type" {

@@ -217,7 +217,7 @@ impl lode_css::FontMetricsSource for FontUnits<'_> {
     }
 }
 
-use crate::net::{Job, PoolPoll, PoolWait, SubmitError, WakeHub, WorkerPool};
+use crate::net::{Job, Place, PoolPoll, PoolWait, SubmitError, WakeHub, WorkerPool};
 use crate::{ResourceDecision, ResourcePolicy, ResourceRequest};
 
 /// `@font-face` rules a page declares (the rest are ignored).
@@ -871,7 +871,7 @@ impl PageFonts {
                 ),
                 (next.rule, next.source),
             );
-            match net.pool.try_submit(job) {
+            match net.pool.try_submit(Place::at(&retry.fetch_url), job) {
                 Ok(()) => {
                     self.in_flight += 1;
                     self.wait.accepted();

@@ -73,6 +73,12 @@ pub(crate) trait TextSystem {
     fn whole_pixels(&self) -> bool {
         false
     }
+    /// The average and the greatest width of a character, in px (see
+    /// [`FontContext::field_chars`]). The default measures a `0` (test text systems).
+    fn field_chars(&self, font: FontId, size_px: f32) -> (f32, f32) {
+        let zero = self.shape(font, size_px, "0").width;
+        (zero, zero)
+    }
     /// The x-height of `font` at `size_px`, in px, when the text system can measure it (for
     /// `font-size-adjust`). The default cannot (test text systems without outlines), so
     /// `font-size-adjust` leaves their used size alone.
@@ -198,6 +204,9 @@ impl TextSystem for FontContext {
             descent: m.descent.round(),
             line_gap: m.line_gap.round(),
         }
+    }
+    fn field_chars(&self, font: FontId, size_px: f32) -> (f32, f32) {
+        FontContext::field_chars(self, font, size_px)
     }
     fn x_height(&self, font: FontId, size_px: f32) -> Option<f32> {
         Some(FontContext::x_height(self, font, size_px))

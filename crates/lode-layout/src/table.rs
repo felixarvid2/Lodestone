@@ -114,13 +114,13 @@ use crate::block::{
     clamp_size, content_size, horizontal_edges, resolve_lp, size_limits,
 };
 use crate::box_gen::{BoxContent, BoxExtra, BoxNode};
-use crate::intrinsic::{Intrinsic, outer};
+use crate::intrinsic::Intrinsic;
 use crate::table_grid::{
     CellRef, ColDef, CollapsedBorders, Grid, Line, RowRef, SizeSpec, grid_of, half_after,
     half_before,
 };
 use crate::text_system::{TextSystem, finite, non_negative};
-use crate::{BoxKind, Dimensions, EdgeSizes, LayoutBox, Rect, translate};
+use crate::{BoxKind, Children, Dimensions, EdgeSizes, LayoutBox, Rect, translate};
 
 #[cfg(test)]
 pub(crate) use crate::table_grid::{MAX_TABLE_COLUMNS, MAX_TABLE_ROWS};
@@ -995,7 +995,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     fn measure_captions(&self, g: &Grid<'_>) -> Intrinsic {
         let mut acc = Intrinsic::default();
         for cap in &g.captions {
-            let o = outer(&cap.style, || self.content_intrinsic(cap));
+            let o = self.outer_intrinsic(cap);
             acc = Intrinsic::new(acc.min.max(o.min), acc.max.max(o.max));
         }
         acc
@@ -1678,7 +1678,7 @@ fn background_box(style: &ComputedStyle, rect: Rect) -> LayoutBox {
             content: rect,
             ..Dimensions::default()
         },
-        children: Vec::new(),
+        children: Children::default(),
         lines: Default::default(),
         marker: None,
         replaced: None,
@@ -1944,7 +1944,7 @@ fn line_box(vertical: bool, line: Line, pos: f32, start: f32, len: f32) -> Layou
         order: 0,
         style,
         dimensions,
-        children: Vec::new(),
+        children: Children::default(),
         lines: Default::default(),
         marker: None,
         replaced: None,
@@ -1969,7 +1969,7 @@ fn internal_box<'b, T: TextSystem>(
             content: rect,
             ..Dimensions::default()
         },
-        children: Vec::new(),
+        children: Children::default(),
         lines: Default::default(),
         marker: None,
         replaced: None,
@@ -1977,7 +1977,7 @@ fn internal_box<'b, T: TextSystem>(
     // A positioned row group or row is a containing block for its out-of-flow descendants
     // (CSS 2.1 §10.1). The padding box is taken before the relative offset is applied, so
     // the claimed boxes (children) move with the box.
-    b.children = children;
+    b.children = children.into();
     let rest = if node.style.position == Position::Static {
         abs
     } else {

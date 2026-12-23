@@ -2475,13 +2475,19 @@ fn interpolate_shadows(a: &[BoxShadow], b: &[BoxShadow], p: f32) -> Option<Vec<B
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overrides {
     pub(crate) variables: HashMap<Target, VariableSamples>,
-    map: HashMap<NodeId, Vec<(Prop, AnimValue)>>,
+    map: lode_dom::NodeMap<Vec<(Prop, AnimValue)>>,
     pseudo: HashMap<(NodeId, PseudoElement), Vec<(Prop, AnimValue)>>,
 }
 
 impl Overrides {
     pub fn is_empty(&self) -> bool {
         self.map.is_empty() && self.pseudo.is_empty() && self.variables.is_empty()
+    }
+    /// The elements with an animated value, their generated boxes' included; some more than once.
+    pub fn elements(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let boxes = self.pseudo.keys().map(|k| k.0);
+        let variables = self.variables.keys().map(|k| k.0);
+        self.map.keys().copied().chain(boxes).chain(variables)
     }
     /// The animated value of `property` (its CSS name) on `el`, if any.
     pub fn value(&self, el: NodeId, property: &str) -> Option<&AnimValue> {
@@ -2523,8 +2529,8 @@ impl Overrides {
     /// (an entry of `other` replaces the same property, others are kept).
     pub fn extend(&mut self, other: &Overrides) {
         fn merge(
-            dest: &mut HashMap<NodeId, Vec<(Prop, AnimValue)>>,
-            src: &HashMap<NodeId, Vec<(Prop, AnimValue)>>,
+            dest: &mut lode_dom::NodeMap<Vec<(Prop, AnimValue)>>,
+            src: &lode_dom::NodeMap<Vec<(Prop, AnimValue)>>,
         ) {
             for (el, vals) in src {
                 let list = dest.entry(*el).or_default();
@@ -2753,28 +2759,28 @@ impl<P, V> Run<P, V> {
 /// The before-change styles of one rendering update (see [`Transitions::after_style`]): the
 /// ones the cascade noted, then the styles of the document a full restyle replaced.
 pub(crate) struct BeforeChange {
-    noted: HashMap<NodeId, crate::SharedStyle>,
-    noted_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+    noted: lode_dom::NodeMap<crate::SharedStyle>,
+    noted_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
     prior: Vec<Option<(u32, crate::SharedStyle)>>,
-    prior_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
-    starting: HashMap<NodeId, crate::SharedStyle>,
-    starting_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+    prior_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
+    starting: lode_dom::NodeMap<crate::SharedStyle>,
+    starting_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
     /// The generated boxes computed with `display: none` that can hide with a `display`
     /// transition (not generated, so not in the styles).
-    hidden_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+    hidden_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
     /// The elements an incremental restyle showed from `display: none`.
-    shown: HashSet<NodeId>,
+    shown: lode_dom::NodeSet,
 }
 
 /// Before-change styles of elements, and of generated boxes.
 type NotedStyles = (
-    HashMap<NodeId, crate::SharedStyle>,
-    HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+    lode_dom::NodeMap<crate::SharedStyle>,
+    HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
 );
 /// The styles of a replaced document: of elements by arena slot, and of generated boxes.
 type PriorStyles = (
     Vec<Option<(u32, crate::SharedStyle)>>,
-    HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+    HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
 );
 
 impl BeforeChange {
@@ -2782,8 +2788,8 @@ impl BeforeChange {
         (noted, noted_pseudo): NotedStyles,
         (prior, prior_pseudo): PriorStyles,
         (starting, starting_pseudo): NotedStyles,
-        hidden_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
-        shown: HashSet<NodeId>,
+        hidden_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
+        shown: lode_dom::NodeSet,
     ) -> Self {
         BeforeChange {
             noted,
@@ -2876,7 +2882,7 @@ pub struct Transitions {
     /// The roots of the subtrees inserted into a tree since the last `after_style` (see
     /// [`Transitions::note_mutations`]): their elements were not in the document at the last
     /// style change, so they have no before-change style.
-    inserted: HashSet<NodeId>,
+    inserted: lode_dom::NodeSet,
     /// Insertions happened that were not noted (an overflowed mutation log): every element is
     /// treated as inserted at the next `after_style`.
     inserted_unknown: bool,
@@ -2897,20 +2903,37 @@ impl Transitions {
         &self.merged
     }
 
+    /// The values of the scroll-driven animations alone.
+    pub fn scroll_overrides(&self) -> &Overrides {
+        &self.scroll
+    }
+
     /// Rebuilds the merged overrides after either map changed.
     fn rebuild_merged(&mut self) {
         self.merged = self.scroll.clone();
         self.merged.extend(&self.transition_values);
     }
 
-    /// Replaces the scroll-driven animation overrides; returns whether they changed.
-    pub fn set_scroll_overrides(&mut self, scroll: Overrides) -> bool {
+    /// Replaces the scroll-driven animation overrides; returns the elements for which they
+    /// changed, which must be restyled.
+    pub fn set_scroll_overrides(&mut self, scroll: Overrides) -> Vec<NodeId> {
         if self.scroll == scroll {
-            return false;
+            return Vec::new();
         }
-        self.scroll = scroll;
+        let old = std::mem::replace(&mut self.scroll, scroll);
         self.rebuild_merged();
-        true
+        let new = &self.scroll;
+        let mut changed = HashSet::new();
+        for (a, b) in [(&old, new), (new, &old)] {
+            let map = a.map.iter().filter(|(n, v)| b.map.get(n) != Some(v));
+            let pseudo = a.pseudo.iter().filter(|(t, v)| b.pseudo.get(t) != Some(v));
+            let vars = a.variables.iter();
+            let vars = vars.filter(|(t, v)| b.variables.get(t) != Some(v));
+            changed.extend(map.map(|(n, _)| *n));
+            changed.extend(pseudo.map(|(t, _)| t.0));
+            changed.extend(vars.map(|(t, _)| t.0));
+        }
+        changed.into_iter().collect()
     }
 
     /// Running transitions and advancing animations, including their delays.
@@ -2996,7 +3019,7 @@ impl Transitions {
     /// has nothing to examine, see [`Transitions::needs_scan`]).
     pub fn clear_inserted(&mut self) {
         if !self.inserted.is_empty() {
-            self.inserted = HashSet::new();
+            self.inserted = Default::default();
         }
         self.inserted_unknown = false;
     }
@@ -3558,7 +3581,7 @@ fn placement(
     doc: &Document,
     (styles, previous): (&StyledDocument, &BeforeChange),
     el: NodeId,
-    inserted: &HashSet<NodeId>,
+    inserted: &lode_dom::NodeSet,
 ) -> (bool, bool, bool) {
     let root = doc.root();
     let mut fresh = false;

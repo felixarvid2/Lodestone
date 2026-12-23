@@ -11,8 +11,8 @@ use boa_gc::{Finalize, Trace};
 use lode_dom::Document;
 
 use crate::dom::{
-    MAX_DOC_NODES, MAX_PARSED_DOCUMENTS, MAX_TREE_DEPTH, Shared, events, illegal, method,
-    type_error, wrap,
+    MAX_DOC_NODES, MAX_LARGE_PARSED_DOCUMENTS, MAX_PARSED_DOCUMENTS, MAX_TREE_DEPTH, Shared,
+    events, illegal, method, type_error, wrap,
 };
 
 #[derive(Trace, Finalize, JsData)]
@@ -104,6 +104,20 @@ fn html_document(ctx: &mut Context, input: &str, shadow_roots: bool) -> JsResult
 pub(in crate::dom) fn inert(ctx: &mut Context, doc: Document) -> JsResult<JsValue> {
     create_document(ctx, doc, None)
 }
+
+/// Whether `new` is one document too many beside the `live` ones.
+fn full(live: &[std::rc::Weak<Shared>], new: &Document) -> bool {
+    if live.len() < MAX_LARGE_PARSED_DOCUMENTS {
+        return false;
+    }
+    let nodes = |d: &std::rc::Weak<Shared>| {
+        d.upgrade()
+            .map_or(0, |d| d.doc().map_or(MAX_DOC_NODES, |d| d.live_count()))
+    };
+    live.len() >= MAX_PARSED_DOCUMENTS
+        || (live.iter().map(nodes)).fold(new.live_count(), usize::saturating_add) > MAX_DOC_NODES
+}
+
 pub(super) fn create_document(
     ctx: &mut Context,
     doc: Document,
@@ -113,12 +127,12 @@ pub(super) fn create_document(
     let root = doc.root();
     let registry = page.parsed.as_ref().ok_or_else(illegal)?;
     registry.borrow_mut().retain(|d| d.strong_count() != 0);
-    if registry.borrow().len() >= MAX_PARSED_DOCUMENTS {
+    if full(&registry.borrow(), &doc) {
         // Documents the page dropped live until a collection.
         ctx.collect_garbage();
         registry.borrow_mut().retain(|d| d.strong_count() != 0);
     }
-    if registry.borrow().len() >= MAX_PARSED_DOCUMENTS {
+    if full(&registry.borrow(), &doc) {
         return Err(page.exc("QuotaExceededError", "too many live DOMParser documents"));
     }
     let parsed = Shared::new(ctx, Rc::new(RefCell::new(doc)), page.protos.clone(), false);

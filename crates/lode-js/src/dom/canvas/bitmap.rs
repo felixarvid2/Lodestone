@@ -3,7 +3,7 @@
 use super::{Arc, DecodedImage, illegal, image};
 use crate::dom::{events, web};
 use boa_engine::{
-    Context, JsData, JsObject, JsResult, JsString, JsValue,
+    Context, JsData, JsObject, JsResult, JsValue,
     object::builtins::{JsArray, JsArrayBuffer, JsTypedArray},
 };
 use boa_gc::{Finalize, Trace};
@@ -11,7 +11,6 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-use tiny_skia::PathSegment;
 
 const PIXELS: u64 = 4 * 1024 * 1024;
 struct Usage(Rc<Cell<u64>>);
@@ -47,30 +46,6 @@ impl Finalize for Bitmap {
 }
 fn area(w: u32, h: u32) -> u64 {
     u64::from(w) * u64::from(h)
-}
-pub(super) fn path(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let s = events::shared_of(ctx)?;
-    let d = a[0].as_string().ok_or_else(illegal)?;
-    if d.len() > 65536 {
-        return Err(s.exc("QuotaExceededError", "SVG path limit"));
-    }
-    let path = lode_svg::path_data(&d.to_std_string_lossy(), 8192)
-        .ok_or_else(|| s.exc("SyntaxError", "Invalid SVG path"))?;
-    let mut commands = Vec::new();
-    for segment in path.segments() {
-        if commands.len() >= 8192 {
-            return Err(s.exc("QuotaExceededError", "Path limit"));
-        }
-        let cmd = match segment {
-            PathSegment::MoveTo(p) => vec![0., p.x, p.y],
-            PathSegment::LineTo(p) => vec![1., p.x, p.y],
-            PathSegment::QuadTo(p, q) => vec![2., p.x, p.y, q.x, q.y],
-            PathSegment::CubicTo(p, q, r) => vec![3., p.x, p.y, q.x, q.y, r.x, r.y],
-            PathSegment::Close => vec![4.],
-        };
-        commands.push(cmd);
-    }
-    Ok(JsString::from(serde_json::to_string(&commands).map_err(|_| illegal())?).into())
 }
 pub(super) fn create(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let s = events::shared_of(ctx)?;

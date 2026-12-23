@@ -265,10 +265,14 @@ pub enum ControlMark {
         checked: bool,
         disabled: bool,
     },
-    /// The drop-down arrow at the right edge of a `select` box.
+    /// The drop-down arrow at the end side of a `select` box. `labels` stands for the texts of
+    /// its options, which decide its width without being in the box tree.
     SelectArrow {
         disabled: bool,
+        labels: u64,
     },
+    /// A `fieldset` whose first child box is its rendered legend, over the top border.
+    Fieldset,
     /// A `progress` bar: the fill in thousandths of the track, `None` when indeterminate (a
     /// static partial bar, no animation).
     Progress {

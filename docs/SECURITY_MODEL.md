@@ -989,7 +989,7 @@ Known limits of these controls:
 
 ### Mutation log and rendering updates (`lode-dom`, `lodestone`)
 
-- The mutation log holds at most `max(1024, nodes / 8)` records
+- The mutation log holds at most `max(8192, nodes / 2)` records
   (`Document::mutation_log_cap`). The next record frees them all and sets `overflowed`, which
   `lodestone` treats as "everything dirty", so a script that edits the tree in a loop cannot grow
   the log, and the cost of a flush after any number of edits is at most one full restyle and
@@ -1106,8 +1106,8 @@ documents is not consulted, by design).
   `Access-Control-Allow-*` headers).
 - Referrer Policy (`lode_net::referrer`): the default stays `strict-origin-when-cross-origin`. All eight
   policies are supported, set by the `Referrer-Policy` header, `<meta name=referrer>` (last valid wins,
-  legacy keywords mapped), `referrerpolicy` on `<a>`, `<area>`, `<img>`, `<link rel=stylesheet>` and
-  `rel=noreferrer`. Whatever the policy: only `http(s)` documents send a referrer, only to `http(s)`
+  legacy keywords mapped), `referrerpolicy` on `<a>`, `<area>`, `<img>`, `<link rel=stylesheet>`,
+  the `referrerPolicy` option of `fetch()` and `rel=noreferrer`. Whatever the policy: only `http(s)` documents send a referrer, only to `http(s)`
   targets; credentials and fragments are removed; a value over 4096 bytes (`MAX_REFERRER_BYTES`) is reduced
   to the origin, also under `unsafe-url`. `unsafe-url` and `origin*` may leave an `https` page for an `http`
   target (a downgrade, as the specification allows); `strict-*` and `no-referrer-when-downgrade` do not.
@@ -1369,7 +1369,11 @@ applies. Every policy must allow. Enforced: `default-src`, `style-src`, `style-s
 `style-src-attr`, `img-src`, `font-src`, `frame-src` and `child-src` for stylesheets, images (including CSS images and the
 favicon URLs offered to the embedder), fonts and `<iframe>` documents, and inline styles (`'unsafe-inline'`,
 `'nonce-...'` for `<style>`; a blocked `<style>` is not parsed, blocked `style` attributes are
-ignored by the cascade). Classic scripts, handler attributes and dynamic compilation follow
+ignored by the cascade). Declarations a script sets through `element.style` are not restricted
+(CSP 3 §8.3): the attribute they are written to is marked (`Attribute::from_cssom`). The text of a
+blocked attribute is not among the element's declarations, so a script that sets one property does
+not bring the others in, and `setAttribute` takes the mark away. Markup and clones of blocked
+elements never get it. Classic scripts, handler attributes and dynamic compilation follow
 `script-src-elem`, `script-src-attr` and `script-src` with `default-src` fallback. See “Scripting in
 `lodestone`” below. The check runs before the embedder's `ResourcePolicy` and
 before every request, for `data:` and `file:` loads too, and on every redirect hop (the final URL
@@ -1797,13 +1801,21 @@ Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
 
 ### Network workers and cancellation (`lodestone`, phase 6 M3.2)
 
-- A fixed pool of 4 threads per `Engine` (`lode-net-0` to `lode-net-3`), started on the first
-  `http(s)` load of a deferred view, never grown. Jobs wait in a bounded queue (16); when it is
-  full the load fails at once with `LoadError::Network("network busy ...")` instead of spawning
-  or queueing more. At most one navigation per view is in flight, and starting another cancels
-  the first, so one view cannot hold more than one worker (a cancelled fetch that ignores its
-  token still occupies a worker until it returns; `Fetcher`s must honour the token and apply
-  their read timeouts, `limits::READ_TIMEOUT`).
+- A pool of at most 16 threads per `Engine` (`lode-net-0` and so on), each started when a job of a
+  deferred view finds no idle one. Jobs wait in a bounded queue (64 more than there are idle
+  threads); when it is full the load fails at once with `LoadError::Network("network busy ...")`
+  instead of spawning or queueing more. At most 6 threads fetch the files of pages from one host.
+  At most one navigation per view is in flight, and starting another cancels
+  the first, so one view cannot hold more than one worker with them (a cancelled fetch that
+  ignores its token still occupies a worker until it returns; `Fetcher`s must honour the token and
+  apply their read timeouts, `limits::READ_TIMEOUT`).
+- At most 4 other threads (`lode-work-0` and so on) decode images, parse stylesheets and compile
+  scripts for the workers, all without the page and under the same limits as on the page's thread.
+  A panic there fails that one load. The threads are shared by the views of the process, so work
+  of one page can wait for work of another. Compiled scripts are handed over, and from their second
+  use on kept in the engine's code cache, per top-level and document origin
+  (`lode_js::prepare::CodePartition`): the time a compilation takes tells a page nothing about
+  what another site has loaded.
 - The built-in fetcher keeps the addresses of a name for 60 s (256 names at most), or until a
   request to it fails. Which of them a page may reach is decided for every request, so an answer
   kept for one page opens nothing for another, and a name cannot change address within that time.
@@ -2105,19 +2117,33 @@ host without the query, such as the parse-time host) throws `SecurityError` on
 taken earlier.
 
 Frame documents answer the same queries with the same rules, for their own sheets only
-(`lodestone::frame_script::FrameLayout`). Each frame document keeps its own sheet cache
+(`lodestone::frames::layout_host`). Each frame document keeps its own sheet cache
 (results, clean flags and replacement text), never shared with the page or another frame,
 even for the same URL. Clean is decided against the frame's document URL (the parent's for
 `srcdoc` and `about:blank`), and the reader must have the frame document's real origin, so a
 frame of `b.test` cannot read the page's `a.test` sheet through its own `<link>`, and a
 `sandbox` without `allow-same-origin` reads none. The host is in the frame context's layout
-slot only while that frame's own scripts run (a guard empties it, also on a panic). It holds
-only that frame's cache, base URL and origin, and reads the document the query passes in,
-which is the frame context's own. No handle reaches another document's sheets: other windows
+slot only while that frame's own scripts run (a guard empties it, also on a panic). For the
+sheets it holds only that frame's cache, base URL and origin, and reads the document the query
+passes in, which is the frame context's own. No handle reaches another document's sheets: other windows
 are stubs (`parent.document`, `top.document`, `frameElement`, `contentDocument` and
 `contentWindow.document` give nothing), and a `NodeId` is looked up only in the caller's
-document. Every other layout query of a frame (geometry, computed style, hit testing,
-scrolling, canvas images, font rules) still throws `InvalidStateError`. A frame link sheet is
+document.
+
+The same host answers the other layout queries of a frame script (geometry, computed style, hit
+testing, scrolling, canvas images, font rules) about the frame's own document. For a run the
+frame's document state (styles, layout, images, fonts, scroll offsets) moves out of the page
+into that lease, so nothing of the page or of another frame is reachable through it, and no
+object or `NodeId` crosses two contexts (decision D18 stands). Coordinates are relative to the
+frame's own viewport: a frame learns nothing of where the page shows it, and its
+`IntersectionObserver` with the implicit root reports it visible even where the page clips it or
+has scrolled it away. A frame draws its own images to its own canvas under the same origin-clean
+rule as the page, with the frame document's origin (a sandboxed frame's is opaque). A query
+brings only that document up to date, under its policy in force: it starts the loads the change
+needs as a synchronisation would, and leaves the frames inside to the next synchronisation,
+which alone counts them against the frame and script caps. An unchanged frame is answered
+without restyling or layout.
+A frame link sheet is
 readable only when its URL (and CORS mode) was fetched for the frame. A link a frame script
 inserts is loaded on the worker pool once the frame's next refresh collects the author sheets again after any
 `<style>`, `<link>` or `<base>` change, a CSSOM edit or adopted sheets, as the page does: inline
@@ -2510,8 +2536,12 @@ The core reports the origin status of the decoded image. Unknown provenance fail
 A `blob:` image is clean only when decoded from the drawing document's own store (see
 "`blob:` URLs").
 No JavaScript drawing state can declare a bitmap origin-clean. Paths have at most 8,192
-commands, with 32 clips, 64 saved states and 256 stops or dash entries. Draw commands
-are capped at 1,048,576 UTF-16 units and text at 16,384 UTF-8 bytes.
+commands, with 32 clips, 64 saved states and 256 stops or dash entries. The options of a
+draw command (gradient, dashes, text, shadow, filter) are capped at 1,048,576 UTF-16 units
+and text at 16,384 UTF-8 bytes. Paths and clips are native objects that the JS heap limit does
+not see: together a context's hold at most 4,194,304 commands and points (some 100 MB). At the
+limit the context collects its garbage, and then throws `QuotaExceededError`. One clip mask,
+the size of the canvas, is kept per context.
 
 ### CSS Font Loading
 
@@ -3007,11 +3037,12 @@ receives bytes only after the read completes and the abort state is checked agai
   caps above.
 - Unhandled rejections: at most 128 promises are tracked between two task ends and 128 messages
   wait for the host; more are dropped (a script can reject without bound).
-- `performance.now()` and `performance.timeOrigin` are **coarsened to 100 microseconds**
-  (`PERFORMANCE_RESOLUTION_US`) and the clock they read is the embedder's `pump` clock, not a
-  high-resolution timer, so script cannot time other origins' loads or CPU side channels to the
-  microsecond. `Date.now()` is the engine's own (millisecond, wall clock). A finer clock must not be added
-  without revisiting this.
+- `performance.now()`, `Event.timeStamp` and `performance.timeOrigin` are **coarsened to 100
+  microseconds** (`PERFORMANCE_RESOLUTION_US`) and the clock they read is the embedder's `pump`
+  clock, not a high-resolution timer, so script cannot time other origins' loads or CPU side
+  channels to the microsecond. During a task that clock moves in whole milliseconds
+  (`EventLoop::follow_time`): that is the resolution of `Date.now()`, which is the engine's own
+  (wall clock). A finer clock must not be added without revisiting this.
 - Every task (script or timer callback) runs under the gate's `Limits`, including the deadline;
   a task that exceeds it, or a microtask overflow, poisons the context and the loop stops.
   Timer callbacks are entered through a bytecode trampoline so that the deadline reaches them.
@@ -3066,8 +3097,9 @@ on the documents that scripts can create and modify.
   1 MiB budget for expanded node data (`MAX_FRAGMENT_BYTES`). Serialization enforces the same
   byte limit as it writes, including character escapes. Size violations throw `QuotaExceededError`.
   Dynamic HTML is not sanitized. Handler attributes on the active page remain subject to its CSP.
-- `DOMParser` accepts only `text/html`. Up to 16 live parsed documents per realm
-  (`MAX_PARSED_DOCUMENTS`) share the page's prototypes. Each has a separate node arena and
+- `DOMParser` accepts only `text/html`. Up to 256 live parsed documents per realm
+  (`MAX_PARSED_DOCUMENTS`) share the page's prototypes; from the 17th on
+  (`MAX_LARGE_PARSED_DOCUMENTS`) all of them together hold at most `MAX_DOC_NODES` nodes. Each has a separate node arena and
   wrapper map, with no script execution, layout or resource loader. An insertion adopts
   a node of another document within the caps of `adoptNode`; its scripts stay inert. The registry holds only weak references.
 - Selectors: `querySelector` / `querySelectorAll` take at most 64 KiB of selector text
@@ -3110,7 +3142,7 @@ on the documents that scripts can create and modify.
   that a parent the page swaps under the interface never runs. The remaining promise audit
   covers `await` and `.then` in fetch, XHR and file reader. The
   `adoptedStyleSheets` array applies its quota, checks and sync to `defineProperty`, `delete` and
-  `length` writes as to assignments, and the canvas option lists and the payload handed to the
+  `length` writes as to assignments, and the canvas option lists and the options handed to the
   painter (serialized with `JSON.stringify`, which reads `toJSON`) are out of reach too. Not
   covered: shims still call such built-ins on objects the page already holds and on temporary
   values that carry no binding state (strings, fresh regular expressions); see
@@ -3571,10 +3603,13 @@ reporting / security advisories). There is no bug bounty.
   (4 000 000) nodes together, a small document counting as 1000; then `QuotaExceededError`. The layout host is
   filled only during a run and removed when the parse ends; outside a run the queries throw.
 - Reading ahead (`crates/lodestone/src/preload.rs`): the source of a page with scripts, up to
-  8 MiB, is parsed once more without running anything, and at most 64 classic scripts and its style
-  sheets are requested before the parser gets to them. The requests pass the same checks (schemes,
-  mixed content, the embedder's policy, every redirect hop), under the Content Security Policy of
-  the header and every `<meta>` in the source, so never a laxer one. The answers are used only by
-  an element whose URL, mode, credentials, nonce, integrity and referrer policy are the same; a
+  8 MiB, first goes through the tokenizer alone, and what its first 1024 elements that matter name
+  is requested before the parser gets to them: at most 64 classic scripts, module scripts and
+  `modulepreload` links, style sheets and 24 images. The requests pass the same checks (schemes,
+  mixed content, the embedder's policy, every redirect hop). A script is requested under the
+  Content Security Policy of the header and of every `<meta>` before it, as the parser would;
+  sheets and images under those of the whole source, so never a laxer one, and if the page ends up
+  with another policy they are dropped. The answers are used only by an element whose URL, mode,
+  credentials, nonce, integrity and referrer policy are the same; a script's
   refusal is not reported before the element asks. A page can cause requests that its scripts
   would have prevented, as in other browsers.

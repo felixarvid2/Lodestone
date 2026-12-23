@@ -5,7 +5,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use lode_net::{Destination, HttpFetcher};
 use lodestone::{
     AllowAll, CancelToken, Engine, EngineConfig, FetchError, FetchRequest, FetchResponse, Fetcher,
-    InputEvent, Key, Modifiers, PointerButton, Url, View, ViewConfig, ViewEvent, ViewServices,
+    InputEvent, Key, Modifiers, PointerButton, ScriptLimits, Url, View, ViewConfig, ViewEvent,
+    ViewServices,
 };
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
@@ -289,6 +290,12 @@ fn command(
 fn serve(port: u16) -> io::Result<()> {
     let engine = Engine::new(EngineConfig {
         scripting: true,
+        // A task may run as long as in the browser's own renderer. The driver discards this
+        // process when it does not answer in time.
+        script_limits: ScriptLimits {
+            task_deadline: ScriptLimits::renderer().task_deadline,
+            ..ScriptLimits::default()
+        },
         ..Default::default()
     });
     let local = Arc::new(Local {

@@ -32,7 +32,7 @@
 //!
 //! * [`FetchMode::Async`] ([`crate::LoadMode::Deferred`], the mode of an embedder with an event
 //!   loop): the sheet is fetched on the engine's worker pool (cancel token and generation as for
-//!   images, at most `limits::MAX_CONCURRENT_FETCHES_PER_VIEW` at a time) and the embedder thread
+//!   images, at most [`MAX_IN_FLIGHT`] on the pool at a time) and the embedder thread
 //!   never waits for it. A pending sheet contributes nothing to the cascade yet. When a result
 //!   arrives `View::pump` marks the sheets dirty and the page restyles: the author sheets are
 //!   collected again from the document in tree order, so a sheet that arrives late sits at its
@@ -80,13 +80,13 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::referrer::NavReferrer;
-use lode_css::{ImportLayer, KnownSheets, MediaCondition, Stylesheet};
+use lode_css::{ImportLayer, KnownSheets, MediaCondition, ParsedSheet, SheetContext, Stylesheet};
 use lode_dom::{Document, NodeData, NodeId};
 use lode_net::limits;
 use lode_net::policy::{self, Initiator, Verdict};
@@ -97,7 +97,7 @@ use url::Url;
 use crate::Encoding;
 use crate::crossorigin::CrossOrigin;
 use crate::net::{
-    Job, PoolPoll, PoolWait, ResourceDecision, ResourcePolicy, ResourceRequest, SubmitError,
+    Job, Place, PoolPoll, PoolWait, ResourceDecision, ResourcePolicy, ResourceRequest, SubmitError,
     WakeHub, WorkerPool,
 };
 use crate::sheet_events::{MAX_STYLE_PRELOADS, Seen, SheetEvents, Source};
@@ -109,6 +109,9 @@ type Key = (Url, CrossOrigin);
 pub const MAX_IMPORT_DEPTH: usize = 8;
 /// Most external sheets (links and imports, every use counted) applied to one page.
 pub const MAX_SHEETS_PER_PAGE: usize = 1024;
+/// Most of a document's sheet fetches that the worker pool has at a time: more than run, so that
+/// the next one starts while a script keeps the page's thread.
+const MAX_IN_FLIGHT: usize = 24;
 /// Time all inline network sheet fetches of one page build may take together
 /// ([`FetchMode::Inline`]), and how long the first paint of a page waits for the sheets that
 /// were pending at the build ([`FetchMode::Async`]), measured from the start of the build.
@@ -170,6 +173,26 @@ pub(crate) struct LoadedSheet {
     /// never clean (fail closed). Callers also require the document's real origin to be that
     /// of its URL, so a sandboxed (opaque) document has no clean sheets.
     pub(crate) clean: bool,
+    /// How the first use reads the sheet: later ones are nearly always the same.
+    first: OnceLock<FirstRead>,
+}
+
+/// The text of a sheet in one environment encoding, and what was parsed from it.
+#[derive(Debug)]
+struct FirstRead {
+    environment: Encoding,
+    text: Arc<str>,
+    encoding: Encoding,
+    sheet: OnceLock<ParsedSheet>,
+}
+
+/// How the page is going to use a sheet that is not here yet: the thread that fetches it also
+/// decodes and parses it, so that the page does not have to.
+#[derive(Clone, Debug)]
+struct ExpectedUse {
+    environment: Encoding,
+    gates: Vec<MediaCondition>,
+    layer: Option<ImportLayer>,
 }
 
 /// The outcome of fetching one URL.
@@ -212,15 +235,8 @@ impl SheetResult {
 }
 
 enum SheetOutcome {
-    /// The body, the final URL, the origin-clean flag (see [`LoadedSheet::clean`]), the
-    /// transport encoding (see [`LoadedSheet::transport`]) and the Resource Timing of the fetch.
-    Bytes(
-        Vec<u8>,
-        Url,
-        bool,
-        Option<Encoding>,
-        Box<lode_net::timing::ResourceTiming>,
-    ),
+    /// The sheet and the Resource Timing of its fetch.
+    Loaded(Arc<LoadedSheet>, Box<lode_net::timing::ResourceTiming>),
     Failed,
     /// The resource policy blocked the request or a redirect hop.
     Blocked,
@@ -233,6 +249,7 @@ struct QueuedFetch {
     cors: CrossOrigin,
     fetch_url: Url,
     referrer: NavReferrer,
+    expected: ExpectedUse,
 }
 
 fn next_generation() -> u64 {
@@ -475,18 +492,18 @@ impl SheetCache {
         self.arrivals += 1;
         let fetched = match result.outcome {
             // The workers ran in parallel, so the page budget is checked here.
-            SheetOutcome::Bytes(bytes, final_url, clean, transport, timing)
-                if self.bytes.saturating_add(bytes.len() as u64)
+            SheetOutcome::Loaded(sheet, timing)
+                if self.bytes.saturating_add(sheet.bytes.len() as u64)
                     <= limits::MAX_SUBRESOURCE_TOTAL_BYTES =>
             {
-                self.bytes += bytes.len() as u64;
+                self.bytes += sheet.bytes.len() as u64;
                 if self.timings.len() < 256 {
                     self.timings
                         .push(crate::net::timing_record(&result.url, "link", &timing));
                 }
-                loaded(&bytes, final_url, clean, transport)
+                Fetched::Text(sheet)
             }
-            SheetOutcome::Bytes(..) | SheetOutcome::Failed => Fetched::Failed,
+            SheetOutcome::Loaded(..) | SheetOutcome::Failed => Fetched::Failed,
             SheetOutcome::Blocked => {
                 self.blocked.push(result.url.clone());
                 Fetched::Blocked
@@ -509,6 +526,7 @@ impl SheetCache {
         (url, cors): (&Url, CrossOrigin),
         fetch_url: Url,
         referrer: &NavReferrer,
+        expected: &ExpectedUse,
     ) -> Fetched {
         if self.net.as_ref().is_none_or(|n| n.fetcher.is_none()) {
             return Fetched::Failed;
@@ -520,6 +538,7 @@ impl SheetCache {
             cors,
             fetch_url,
             referrer: referrer.clone(),
+            expected: expected.clone(),
         });
         self.dispatch();
         // A pool that cannot run anything settles the URL as failed right away (a full queue
@@ -557,12 +576,12 @@ impl SheetCache {
         (self.pending.len() < before, self.wait.next(now))
     }
 
-    /// Submits queued fetches while fewer than `MAX_CONCURRENT_FETCHES_PER_VIEW` run. A full
+    /// Submits queued fetches while the pool has fewer than [`MAX_IN_FLIGHT`]. A full
     /// worker queue leaves the rest queued (and pending) for [`SheetCache::retry_refused`]:
     /// other documents' hanging fetches must not make this document's sheets fail for good.
     fn dispatch(&mut self) {
         let mut refused_last = None;
-        while self.in_flight < limits::MAX_CONCURRENT_FETCHES_PER_VIEW {
+        while self.in_flight < MAX_IN_FLIGHT {
             let Some(net) = &self.net else {
                 break;
             };
@@ -586,8 +605,9 @@ impl SheetCache {
                     next.fetch_url,
                     next.referrer,
                 ),
+                next.expected,
             );
-            match net.pool.try_submit(job) {
+            match net.pool.try_submit(Place::at(&retry.fetch_url), job) {
                 Ok(()) => {
                     self.in_flight += 1;
                     self.wait.accepted();
@@ -785,7 +805,7 @@ struct Loader<'a, 'b> {
     seen: Vec<Seen>,
     /// The `<link rel=preload as=style>` elements, fetched after the sheets the page applies:
     /// their place in `seen`, and what they load.
-    preloads: Vec<(usize, Key, NavReferrer)>,
+    preloads: Vec<(usize, Key, NavReferrer, ExpectedUse)>,
 }
 
 /// Whether the `rel` value has the `stylesheet` token and not `alternate`.
@@ -1031,10 +1051,72 @@ fn link_key(el: &lode_dom::ElementData, base: &Url) -> Option<Key> {
 }
 
 impl LoadedSheet {
+    fn new(
+        bytes: &[u8],
+        mut final_url: Url,
+        clean: bool,
+        transport: Option<Encoding>,
+    ) -> LoadedSheet {
+        final_url.set_fragment(None);
+        LoadedSheet {
+            bytes: Arc::from(bytes),
+            transport,
+            final_url,
+            clean,
+            first: OnceLock::new(),
+        }
+    }
+
+    /// The first read of the sheet, which this is unless there was one before.
+    fn first(&self, environment: Encoding) -> &FirstRead {
+        self.first.get_or_init(|| {
+            let (text, encoding) = decode(&self.bytes, self.transport, environment);
+            FirstRead {
+                environment,
+                text,
+                encoding,
+                sheet: OnceLock::new(),
+            }
+        })
+    }
+
     /// The sheet text decoded with the environment encoding `environment` (see [`decode`]),
     /// and the encoding that was used (the environment encoding of the sheets it imports).
     fn text(&self, environment: Encoding) -> (Arc<str>, Encoding) {
-        decode(&self.bytes, self.transport, environment)
+        let first = self.first(environment);
+        if first.environment == environment {
+            (first.text.clone(), first.encoding)
+        } else {
+            decode(&self.bytes, self.transport, environment)
+        }
+    }
+
+    /// The sheet parsed from `text` in `context`: the one of the first read, or one of `known`
+    /// for a use unlike it (or a text the page put in its place).
+    fn parsed(&self, text: &Arc<str>, context: SheetContext, known: &KnownSheets) -> Stylesheet {
+        if let Some(first) = self.first.get().filter(|f| Arc::ptr_eq(&f.text, text)) {
+            let sheet = first
+                .sheet
+                .get_or_init(|| ParsedSheet::new(text.clone(), context.clone()));
+            if let Some(sheet) = sheet.get(text, &context) {
+                return sheet;
+            }
+        }
+        let SheetContext { gates, base, layer } = &context;
+        known.parse(text, gates, base.as_ref(), layer.as_ref())
+    }
+
+    /// Decodes and parses the sheet for the use the page is expected to make of it.
+    fn prepare(&self, expected: ExpectedUse) {
+        let first = self.first(expected.environment);
+        let context = SheetContext {
+            gates: expected.gates,
+            base: Some(self.final_url.clone()),
+            layer: expected.layer,
+        };
+        let _ = first
+            .sheet
+            .set(ParsedSheet::new(first.text.clone(), context));
     }
 }
 
@@ -1224,7 +1306,13 @@ impl Loader<'_, '_> {
                     source: self.services.document_url.clone(),
                     policy: crate::referrer::element_policy(el, self.services.referrer_policy),
                 };
-                self.preloads.push((self.seen.len(), key.clone(), referrer));
+                let expected = ExpectedUse {
+                    environment: link_environment(el, self.services.document_encoding),
+                    gates: vec![MediaCondition::parse(el.attr("media").unwrap_or(""))],
+                    layer: None,
+                };
+                self.preloads
+                    .push((self.seen.len(), key.clone(), referrer, expected));
                 self.seen.push((node, Source::Preload(key.0, key.1), None));
             }
             return Vec::new();
@@ -1291,9 +1379,9 @@ impl Loader<'_, '_> {
     /// the page's own sheets fetched is there already.
     fn preload(&mut self) {
         self.deadline = None;
-        for (at, key, referrer) in std::mem::take(&mut self.preloads) {
+        for (at, key, referrer, expected) in std::mem::take(&mut self.preloads) {
             let known = self.cache.pending.contains(&key);
-            let outcome = match self.fetch(&key.0, key.1, &referrer) {
+            let outcome = match self.fetch(&key.0, key.1, &referrer, &expected) {
                 Fetched::Text(_) => Some(true),
                 Fetched::Failed | Fetched::Blocked => Some(false),
                 Fetched::Pending => {
@@ -1380,7 +1468,12 @@ impl Loader<'_, '_> {
         }
         // The page applies it: a preload that is still running is no longer only that.
         self.cache.preload_only.remove(&(url.clone(), cors));
-        let loaded = match self.fetch(url, cors, referrer) {
+        let expected = ExpectedUse {
+            environment,
+            gates: gates.to_vec(),
+            layer: layer.cloned(),
+        };
+        let loaded = match self.fetch(url, cors, referrer, &expected) {
             Fetched::Text(t) => t,
             Fetched::Failed => {
                 self.stats.failed += 1;
@@ -1405,7 +1498,12 @@ impl Loader<'_, '_> {
             Some(t) if depth == 0 && loaded.clean => t,
             _ => fetched,
         };
-        let sheet = self.known.parse(&text, gates, Some(base), layer);
+        let context = SheetContext {
+            gates: expected.gates,
+            base: Some(base.clone()),
+            layer: expected.layer,
+        };
+        let sheet = loaded.parsed(&text, context, self.known);
         stack.push(url.clone());
         for import in sheet.imports() {
             let Some(target) = resolve(base, &import.href) else {
@@ -1439,7 +1537,13 @@ impl Loader<'_, '_> {
         out.push(sheet);
     }
 
-    fn fetch(&mut self, url: &Url, cors: CrossOrigin, referrer: &NavReferrer) -> Fetched {
+    fn fetch(
+        &mut self,
+        url: &Url,
+        cors: CrossOrigin,
+        referrer: &NavReferrer,
+        expected: &ExpectedUse,
+    ) -> Fetched {
         let key = (url.clone(), cors);
         if url.scheme() == "blob" {
             // A new use needs the URL live now; a link that used it at the last collection
@@ -1463,7 +1567,7 @@ impl Loader<'_, '_> {
         if self.cache.pending.contains(&key) {
             return Fetched::Pending;
         }
-        let result = self.fetch_uncached(url, cors, referrer);
+        let result = self.fetch_uncached(url, cors, referrer, expected);
         match &result {
             Fetched::Text(t) => {
                 self.cache.bytes += t.bytes.len() as u64;
@@ -1477,7 +1581,13 @@ impl Loader<'_, '_> {
         result
     }
 
-    fn fetch_uncached(&mut self, url: &Url, cors: CrossOrigin, referrer: &NavReferrer) -> Fetched {
+    fn fetch_uncached(
+        &mut self,
+        url: &Url,
+        cors: CrossOrigin,
+        referrer: &NavReferrer,
+        expected: &ExpectedUse,
+    ) -> Fetched {
         let doc = self.services.document_url;
         if url.scheme() == "blob" {
             return self.fetch_blob(url, cors);
@@ -1493,7 +1603,7 @@ impl Loader<'_, '_> {
         // pool, where the resource policy is asked too.
         let inline_end = self.deadline.filter(|d| Instant::now() < *d);
         if network && inline_end.is_none() {
-            return self.cache.start((url, cors), fetch_url, referrer);
+            return self.cache.start((url, cors), fetch_url, referrer, expected);
         }
         let policy = self.services.policy.map(|p| &**p);
         let initiator = self.cache.initiator.clone();
@@ -1591,14 +1701,10 @@ impl Loader<'_, '_> {
 }
 
 /// A [`Fetched::Text`] from the response bytes, with the encoding its transport names.
-fn loaded(bytes: &[u8], mut final_url: Url, clean: bool, transport: Option<Encoding>) -> Fetched {
-    final_url.set_fragment(None);
-    Fetched::Text(Arc::new(LoadedSheet {
-        bytes: Arc::from(bytes),
-        transport,
-        final_url,
-        clean,
-    }))
+fn loaded(bytes: &[u8], final_url: Url, clean: bool, transport: Option<Encoding>) -> Fetched {
+    Fetched::Text(Arc::new(LoadedSheet::new(
+        bytes, final_url, clean, transport,
+    )))
 }
 
 /// Whether the embedder's resource policy lets the page load `url`.
@@ -1623,8 +1729,9 @@ fn policy_allows(
     policy.resource_request(&request) == ResourceDecision::Allow
 }
 
-/// The job that fetches one sheet on a worker. `urls` is the document URL with the document's
-/// real origin, the URL the page looked up and the URL to fetch (upgraded for mixed content).
+/// The job that fetches one sheet on a worker and parses it for the `expected` use. `urls` is the
+/// document URL with the document's real origin, the URL the page looked up and the URL to fetch
+/// (upgraded for mixed content).
 fn sheet_job(
     fetcher: Arc<dyn Fetcher>,
     policy: Option<Arc<dyn ResourcePolicy>>,
@@ -1637,6 +1744,7 @@ fn sheet_job(
         Url,
         NavReferrer,
     ),
+    expected: ExpectedUse,
 ) -> Job {
     Box::new(move || {
         // A panicking fetcher or policy must not kill the worker or leave the sheet pending.
@@ -1658,7 +1766,15 @@ fn sheet_job(
                 (cancel.clone(), &referrer, cors),
             ) {
                 Ok((bytes, final_url, clean, transport, timing)) => {
-                    SheetOutcome::Bytes(bytes, final_url, clean, transport, timing)
+                    let wanted = !cancel.is_cancelled();
+                    let sheet = crate::net::compute(move || {
+                        let sheet = LoadedSheet::new(&bytes, final_url, clean, transport);
+                        if wanted {
+                            sheet.prepare(expected);
+                        }
+                        Arc::new(sheet)
+                    });
+                    SheetOutcome::Loaded(sheet, timing)
                 }
                 Err(true) => SheetOutcome::Blocked,
                 Err(false) => SheetOutcome::Failed,
@@ -1843,10 +1959,15 @@ mod tests {
             source: doc.clone(),
             policy: ReferrerPolicy::Default,
         };
+        let expected = ExpectedUse {
+            environment: Encoding::Utf8,
+            gates: Vec::new(),
+            layer: None,
+        };
         let mut urls = Vec::new();
         for name in names {
             let url = doc.join(name).unwrap();
-            let started = cache.start((&url, CrossOrigin::None), url.clone(), &referrer);
+            let started = cache.start((&url, CrossOrigin::None), url.clone(), &referrer, &expected);
             assert!(matches!(started, Fetched::Pending), "{started:?}");
             urls.push(url);
         }

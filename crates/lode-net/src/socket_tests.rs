@@ -166,9 +166,15 @@ fn converse(tls: bool) {
         out.extend(frame(9, b"ping"));
         peer.write_all(&out).unwrap();
         peer.flush().unwrap();
-        assert_eq!(receive(&mut peer), Some((10, b"ping".to_vec())));
         let mut got = vec![];
+        let mut pongs = 0;
         while let Some((opcode, data)) = receive(&mut peer) {
+            // The page may answer the message before the client has read the ping after it.
+            if opcode == 10 {
+                assert_eq!(data, b"ping");
+                pongs += 1;
+                continue;
+            }
             peer.write_all(&frame(opcode, &data)).unwrap();
             peer.flush().unwrap();
             got.push((opcode, data.len()));
@@ -178,6 +184,7 @@ fn converse(tls: bool) {
             }
         }
         assert_eq!(got, [(1, 1), (2, 300_000), (2, 0), (8, 6)]);
+        assert_eq!(pongs, 1);
     });
     let (socket, events) = connect_to(&url, &["v1", "v2"], None, Some(client));
     assert_eq!(

@@ -626,6 +626,7 @@ fn a_service_that_dies_refuses_its_own_requests_and_is_started_a_few_times_only(
         method: Method::Get,
         headers: vec![],
         content_type: None,
+        referrer: None,
         credentials: true,
         cookie: None,
     };

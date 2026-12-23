@@ -1305,6 +1305,35 @@ impl FontContext {
         self.shape(font, size_px, "0").width
     }
 
+    /// What browsers size text fields by, in px at `size_px`: the average width of a character
+    /// (`OS/2` `xAvgCharWidth`, never less than the nearest whole pixel; the advance of `x`
+    /// without one) and the widest one (the width of the font's bounding box, in whole pixels).
+    pub fn field_chars(&self, font: FontId, size_px: f32) -> (f32, f32) {
+        use skrifa::raw::TableProvider;
+        let size = sanitize_size(size_px);
+        let base = self
+            .synthetic_base(font)
+            .map_or(font, |i| FontId(u16::try_from(i).unwrap_or(0)));
+        let sane = |v: f32| (v.is_finite() && v > 0.0 && v <= 8.0 * size).then_some(v);
+        let face = self.face(base);
+        let average = face
+            .as_ref()
+            .and_then(|f| {
+                let os2 = f.font.tables().os2().ok()?;
+                sane(f32::from(os2.x_avg_char_width()) * size / f.units_per_em)
+            })
+            .unwrap_or_else(|| self.shape(base, size, "x").width);
+        let average = average.max(average.round());
+        let widest = face
+            .and_then(|f| {
+                let head = f.font.tables().head().ok()?;
+                let width = f32::from(head.x_max()) - f32::from(head.x_min());
+                sane((width * size / f.units_per_em).round())
+            })
+            .unwrap_or(average);
+        (average, widest)
+    }
+
     /// Underline and strikeout position and thickness from the font's `post` and `OS/2`
     /// tables, scaled to `size_px`. Missing, zero or implausible values (thickness outside
     /// `0..=0.5 em`, positions outside `+-2 em`) fall back to em-based defaults per line.

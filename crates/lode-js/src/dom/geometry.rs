@@ -8,6 +8,8 @@ use super::{
 };
 use boa_engine::{Context, JsObject, JsResult, JsValue, object::builtins::JsArray};
 
+/// The numbers of `Geometry` in the order `geometry.js` names them, or only the one with the
+/// index of the second argument. The scrollable size is left out of a full list (it is zero).
 pub(super) fn metrics(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let target = args.first().ok_or_else(illegal)?;
     let (node, shared) = if target.is_null() {
@@ -16,23 +18,50 @@ pub(super) fn metrics(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
         let (id, shared) = this_element(target)?;
         (Some(id), shared)
     };
-    let g = query(&shared, |host, doc| host.geometry(doc, node))?;
-    let parent = wrap_opt(&shared, g.offset_parent)?;
-    let values = g
+    let only = args
+        .get(1)
+        .and_then(JsValue::as_number)
+        .map(|index| index as usize);
+    let g = query(&shared, |host, doc| {
+        host.geometry(doc, node, matches!(only, Some(6 | 7)))
+    })?;
+    let numbers = g
         .client
         .into_iter()
         .chain(g.scroll)
         .chain(g.offset)
-        .chain(g.content)
-        .map(|n| JsValue::from(f64::from(n)))
-        .chain([
-            parent,
-            g.clips[0].into(),
-            g.clips[1].into(),
-            g.auto_skipped.into(),
-            f64::from(g.zoom).into(),
-            g.fixed.into(),
-        ]);
+        .chain(g.content);
+    if let Some(index) = only {
+        let n = numbers.into_iter().nth(index).ok_or_else(illegal)?;
+        return Ok(f64::from(n).into());
+    }
+    let parent = wrap_opt(&shared, g.offset_parent)?;
+    let values = numbers.map(|n| JsValue::from(f64::from(n))).chain([
+        parent,
+        g.clips[0].into(),
+        g.clips[1].into(),
+        g.auto_skipped.into(),
+        f64::from(g.zoom).into(),
+        g.fixed.into(),
+    ]);
+    Ok(JsArray::from_iter(values, ctx).into())
+}
+
+/// Where a target of an `IntersectionObserver` is, the edges that clipping leaves of it below
+/// the root (the second argument, `null` for the document) and whether it is rendered.
+fn visible(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = this_element(args.first().ok_or_else(illegal)?)?;
+    let root = match args.get(1).filter(|root| !root.is_null()) {
+        Some(root) => Some(this_element(root)?.0),
+        None => None,
+    };
+    let part = query(&shared, |host, doc| host.visible_part(doc, id, root))?;
+    let values = part
+        .rect
+        .into_iter()
+        .chain(part.clip)
+        .map(JsValue::from)
+        .chain([part.rendered.into()]);
     Ok(JsArray::from_iter(values, ctx).into())
 }
 
@@ -223,7 +252,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsR
 /// observes a target ([`Delivery`]), or when the page calls that function itself.
 pub(super) static LAYOUT_OBSERVERS: lazy::Binding = lazy::Binding {
     source: include_str!("layout_observers.js"),
-    hooks: &[metrics, validate, gate],
+    hooks: &[metrics, validate, gate, visible],
 };
 
 /// The built-ins `layout_observers.js` reads while it installs.

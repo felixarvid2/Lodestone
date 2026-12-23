@@ -245,7 +245,7 @@ Targets, to confirm after step 0: resize of the 540 KB page under 100 ms; of the
 
 - `lode-dom`: `Document::enable_mutation_log()` (off after `Document::new()`; `lodestone` turns it
   on right after the parse), `take_mutations() -> MutationBatch { records, overflowed }`,
-  `has_pending_mutations()`, `mutation_log_cap() = max(1024, nodes / 8)`. `Mutation` is
+  `has_pending_mutations()`, `mutation_log_cap() = max(8192, nodes / 2)`. `Mutation` is
   `#[non_exhaustive]`: `Attribute { node, name: String }` (no `LocalName` type exists),
   `Text { node }`, `Children { parent, added: Vec<NodeId>, removed: Vec<NodeId> }` (a `Vec`, not a
   `SmallList`; the log is bounded). `set_attribute`, `remove_attribute`, `set_text`,
