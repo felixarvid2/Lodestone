@@ -50,11 +50,13 @@ pub(crate) struct DirtySet {
     roots: HashMap<NodeId, lode_css::DirtyRoot>,
     /// The `<img>` elements whose image arrived or failed.
     images: Vec<NodeId>,
+    /// The canvases that were drawn on.
+    canvases: lode_dom::NodeSet,
 }
 
 impl DirtySet {
     pub(crate) fn is_clean(&self) -> bool {
-        !self.everything && !self.sheets && self.seen == 0
+        !self.everything && !self.sheets && self.seen == 0 && self.canvases.is_empty()
     }
 
     pub(crate) fn needs_restyle(&self) -> bool {
@@ -106,6 +108,12 @@ impl DirtySet {
         self.text.clear();
         self.roots.clear();
         self.images.clear();
+        self.canvases.clear();
+    }
+
+    /// Takes the canvases whose pixels changed.
+    pub(crate) fn take_canvases(&mut self) -> lode_dom::NodeSet {
+        std::mem::take(&mut self.canvases)
     }
 
     /// Marks `node` with `bits` and sets the matching `*_DESCENDANT` bit on its ancestors, stopping
@@ -338,6 +346,13 @@ impl DirtySet {
                         self.note_sources(doc, n, &mut seen);
                     }
                 }
+                // Only what is painted over the boxes: the caret, the selection, the highlights.
+                Mutation::Editing { .. } => self.redraw(),
+                Mutation::Canvas { node } => {
+                    self.canvases.insert(*node);
+                }
+                // The sheets are collected again and compared with those from before.
+                Mutation::Sheets { .. } => self.sheets = true,
                 // `Mutation` is non_exhaustive: an unknown kind is treated as "anything changed".
                 _ => self.everything(),
             }
@@ -501,6 +516,12 @@ mod tests {
         let (mut d, _, _, _, p) = page();
         for i in 0..=d.mutation_log_cap() {
             d.set_attribute(p, "data-i", i.to_string());
+        }
+        let s = dirty(&mut d);
+        assert!(!s.sheets_dirty(), "one attribute, however often");
+        let nodes: Vec<_> = (0..400).map(|_| d.create_element("i", vec![])).collect();
+        for i in 0..=2 * lode_dom::MAX_LOG_CAPS * d.mutation_log_cap() {
+            d.set_attribute(nodes[i % 400], &format!("data-{}", i / 400), "");
         }
         let s = dirty(&mut d);
         assert!(s.needs_restyle() && s.sheets_dirty());

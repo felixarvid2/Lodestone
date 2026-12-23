@@ -990,10 +990,11 @@ Known limits of these controls:
 
 ### Mutation log and rendering updates (`lode-dom`, `lodestone`)
 
-- The mutation log holds at most `max(8192, nodes / 2)` records
-  (`Document::mutation_log_cap`). The next record frees them all and sets `overflowed`, which
-  `lodestone` treats as "everything dirty", so a script that edits the tree in a loop cannot grow
-  the log, and the cost of a flush after any number of edits is at most one full restyle and
+- The mutation log is compacted when it has `max(8192, nodes / 2)` records
+  (`Document::mutation_log_cap`), and again when it has twice what that left, so the work stays in
+  proportion to the edits. When more than four times the cap is left (records and the nodes they
+  list) they are all freed and `overflowed` is set, which `lodestone` treats as "everything dirty",
+  so a script that edits the tree in a loop cannot grow the log, and the cost of a flush after any number of edits is at most one full restyle and
   relayout. The log is off while the parser builds the tree, so a document costs nothing until it
   is edited. A record is two ids and, for an attribute, a name; a `Children` record holds the ids
   of the nodes inserted or removed by that one call.

@@ -1818,7 +1818,10 @@ pub(crate) fn affects(doc: &Document, batch: &lode_dom::MutationBatch) -> bool {
                     "src" | "srcset" | "sizes" | "media" | "type" | "crossorigin" | "loading"
                 )
             }
-            lode_dom::Mutation::Text { .. } => false,
+            lode_dom::Mutation::Text { .. }
+            | lode_dom::Mutation::State { .. }
+            | lode_dom::Mutation::Canvas { .. }
+            | lode_dom::Mutation::Editing { .. } => false,
             lode_dom::Mutation::Children {
                 parent,
                 added,

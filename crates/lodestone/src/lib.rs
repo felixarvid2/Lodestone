@@ -5778,6 +5778,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
     let layout_needed = page.dirty.needs_layout() || new_sheets;
     let roots = page.dirty.take_roots();
     let arrived = page.dirty.take_images();
+    let drawn = page.dirty.take_canvases();
     let redraw = page.dirty.needs_redraw();
     page.dirty.clear();
     let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
@@ -5894,7 +5895,11 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 }),
                 None => Some(false),
             })
-            .flatten();
+            .flatten()
+            .and_then(|shown| {
+                let drawn = lode_layout::place_canvases(&mut page.layout, &page.document, &drawn)?;
+                Some(shown | drawn)
+            });
         if let Some(shown) = shown {
             let repaint = o.kind != lode_css::ChangeKind::None;
             if !repaint && !shown && !redraw {

@@ -392,17 +392,25 @@ impl std::error::Error for DomError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Mutation {
-    /// Script changed font set membership or requested a font.
+    /// The range that is edited, a custom highlight or `designMode` changed: only what is painted
+    /// over the boxes depends on them.
     Editing {
         node: NodeId,
     },
+    /// Script changed font set membership or requested a font.
     Fonts {
         node: NodeId,
     },
-    /// A change to the author sheets adopted by this document.
+    /// A change to the author sheets adopted by this document or by a shadow root, or to its
+    /// registered properties.
     Sheets {
         node: NodeId,
     },
+    /// The Web Animations of an element changed.
+    Motion {
+        node: NodeId,
+    },
+    /// The pixels of the canvas `node` changed.
     Canvas {
         node: NodeId,
     },
@@ -441,8 +449,9 @@ pub enum Mutation {
 pub struct MutationBatch {
     /// The records in the order the changes happened. Empty when `overflowed`.
     pub records: Vec<Mutation>,
-    /// More than [`Document::mutation_log_cap`] records piled up since the last take: the log was
-    /// dropped and the consumer must treat the whole document as changed.
+    /// Too many different changes piled up since the last take (see
+    /// [`Document::mutation_log_cap`]): the log was dropped and the consumer must treat the whole
+    /// document as changed.
     pub overflowed: bool,
 }
 
@@ -457,15 +466,30 @@ fn style_has_cq(element: &ElementData) -> bool {
 /// Smallest length of the garbage candidate list that triggers pruning it.
 const MIN_CANDIDATE_PRUNE: usize = 1024;
 
-/// Fewest records the log keeps before it collapses to "everything changed".
+/// Fewest records the log keeps before it is compacted.
 pub const MIN_MUTATION_LOG_CAP: usize = 8192;
+
+/// How many times [`Document::mutation_log_cap`] a compacted log may hold before it collapses to
+/// "everything changed".
+pub const MAX_LOG_CAPS: usize = 4;
 
 #[derive(Clone, Debug, Default)]
 struct MutationLog {
     observations: Option<Box<observations::ObservationLog>>,
     enabled: bool,
     records: Vec<Mutation>,
+    /// How much `records` held after it was last compacted, as counted by [`log_size`].
+    compacted: usize,
     overflowed: bool,
+}
+
+/// How much `records` hold: one for each and for each node they list.
+fn log_size(records: &[Mutation]) -> usize {
+    let nodes = |m: &Mutation| match m {
+        Mutation::Children { added, removed, .. } => added.len() + removed.len(),
+        _ => 0,
+    };
+    records.iter().map(|m| 1 + nodes(m)).sum()
 }
 
 /// A bounded Web Animations input. Only the style engine interprets declarations.
@@ -536,7 +560,7 @@ impl Document {
         } else {
             return true;
         }
-        self.record(Mutation::Sheets { node: self.root() });
+        self.record(Mutation::Motion { node: self.root() });
         true
     }
 }
@@ -1172,9 +1196,11 @@ impl Document {
         self.log.enabled
     }
 
-    /// Most records the log keeps for this document right now: `max(8192, nodes / 2)`. One more
-    /// record collapses the log (see [`MutationBatch::overflowed`]), so a script that changes
-    /// the tree in a loop cannot make the log grow without bound.
+    /// How many records the log takes for this document right now before it is compacted:
+    /// `max(8192, nodes / 2)`. A script that changes the same nodes in a loop records little that
+    /// is new, and what is left after [`Document::compact_mutations`] is kept. When that is more
+    /// than four times this the log collapses (see [`MutationBatch::overflowed`]), so it cannot
+    /// grow without bound.
     pub fn mutation_log_cap(&self) -> usize {
         MIN_MUTATION_LOG_CAP.max(self.nodes.len() / 2)
     }
@@ -1187,6 +1213,7 @@ impl Document {
     /// Takes the recorded mutations and starts a new log.
     pub fn take_mutations(&mut self) -> MutationBatch {
         let overflowed = std::mem::take(&mut self.log.overflowed);
+        self.log.compacted = 0;
         MutationBatch {
             records: std::mem::take(&mut self.log.records),
             overflowed,
@@ -1252,11 +1279,110 @@ impl Document {
         if !self.log.enabled || self.log.overflowed {
             return;
         }
-        if self.log.records.len() >= self.mutation_log_cap() {
-            self.log.records = Vec::new();
-            self.log.overflowed = true;
-        } else {
-            self.log.records.push(m);
+        if matches!(m, Mutation::Canvas { .. }) && self.log.records.last() == Some(&m) {
+            // One for each drawing command.
+            return;
+        }
+        let cap = self.mutation_log_cap();
+        // Twice what the last time left: the work stays in proportion to the records.
+        if self.log.records.len() >= cap.max(2 * self.log.compacted) {
+            let mut batch = self.take_mutations();
+            self.compact_mutations(&mut batch);
+            self.log.compacted = log_size(&batch.records);
+            self.log.records = batch.records;
+            self.log.overflowed = batch.overflowed;
+            if self.log.overflowed {
+                return;
+            }
+        }
+        self.log.records.push(m);
+    }
+
+    /// Makes the records of `batch` as few as say the same: one for each node and what changed
+    /// at it. Records are read together, against the tree as it
+    /// is then, so what is left does not have to keep their order. A batch that still holds more
+    /// than four times [`Document::mutation_log_cap`] overflows.
+    pub fn compact_mutations(&self, batch: &mut MutationBatch) {
+        #[derive(PartialEq, Eq, Hash)]
+        enum What {
+            Attribute(String),
+            /// The children, or where they are shown (a record without nodes).
+            Children {
+                shown: bool,
+            },
+            Other(std::mem::Discriminant<Mutation>),
+        }
+        struct Lists {
+            at: usize,
+            added: NodeSet,
+            removed: NodeSet,
+        }
+        let mut seen: std::collections::HashSet<(NodeId, What)> = Default::default();
+        let mut parents: NodeMap<Lists> = Default::default();
+        let mut kept: Vec<Mutation> = Vec::new();
+        for m in std::mem::take(&mut batch.records) {
+            let (node, what) = match &m {
+                Mutation::Attribute { node, name } => (*node, What::Attribute(name.clone())),
+                Mutation::Children {
+                    parent,
+                    added,
+                    removed,
+                } => {
+                    let shown = added.is_empty() && removed.is_empty();
+                    (*parent, What::Children { shown })
+                }
+                Mutation::Text { node }
+                | Mutation::State { node }
+                | Mutation::Editing { node }
+                | Mutation::Fonts { node }
+                | Mutation::Sheets { node }
+                | Mutation::Motion { node }
+                | Mutation::Canvas { node }
+                | Mutation::TopLayer { node } => (*node, What::Other(std::mem::discriminant(&m))),
+            };
+            let Mutation::Children { added, removed, .. } = m else {
+                if seen.insert((node, what)) {
+                    kept.push(m);
+                }
+                continue;
+            };
+            if added.is_empty() && removed.is_empty() {
+                if seen.insert((node, what)) {
+                    kept.push(Mutation::Children {
+                        parent: node,
+                        added,
+                        removed,
+                    });
+                }
+                continue;
+            }
+            let lists = parents.entry(node).or_insert_with(|| {
+                kept.push(Mutation::Children {
+                    parent: node,
+                    added: Vec::new(),
+                    removed: Vec::new(),
+                });
+                Lists {
+                    at: kept.len() - 1,
+                    added: NodeSet::default(),
+                    removed: NodeSet::default(),
+                }
+            });
+            let Mutation::Children {
+                added: all_added,
+                removed: all_removed,
+                ..
+            } = &mut kept[lists.at]
+            else {
+                continue;
+            };
+            all_added.extend(added.into_iter().filter(|&n| lists.added.insert(n)));
+            all_removed.extend(removed.into_iter().filter(|&n| lists.removed.insert(n)));
+        }
+        batch.records = kept;
+        if log_size(&batch.records) > MAX_LOG_CAPS * self.mutation_log_cap() {
+            batch.records = Vec::new();
+            batch.overflowed = true;
         }
     }
 
@@ -2538,17 +2664,65 @@ mod tests {
     }
 
     #[test]
-    fn log_overflow_collapses() {
-        let (mut d, _, _, p) = tree();
+    fn a_long_log_is_compacted() {
+        let (mut d, html, body, p) = tree();
         d.enable_mutation_log();
         let cap = d.mutation_log_cap();
         assert_eq!(cap, MIN_MUTATION_LOG_CAP);
         for i in 0..cap {
             d.set_attribute(p, "data-i", i.to_string());
         }
-        assert!(!d.take_mutations().overflowed, "exactly the cap still fits");
-        for i in 0..=cap {
+        assert_eq!(d.take_mutations().records.len(), cap, "the cap still fits");
+        // The same few changes again and again.
+        for i in 0..cap {
             d.set_attribute(p, "data-i", format!("v{i}"));
+            d.set_attribute(p, "data-j", format!("v{i}"));
+            d.detach(p);
+            d.append_child(html, p).unwrap();
+            d.append_child(body, p).unwrap();
+        }
+        let mut b = d.take_mutations();
+        assert!(!b.overflowed);
+        assert!(b.records.len() <= cap, "{}", b.records.len());
+        d.compact_mutations(&mut b);
+        let name = |n: &str| Mutation::Attribute {
+            node: p,
+            name: n.into(),
+        };
+        let children = |parent, added: &[NodeId], removed: &[NodeId]| Mutation::Children {
+            parent,
+            added: added.to_vec(),
+            removed: removed.to_vec(),
+        };
+        assert_eq!(b.records.len(), 4, "{:?}", b.records);
+        assert!(b.records.contains(&name("data-i")));
+        assert!(b.records.contains(&name("data-j")));
+        assert!(b.records.contains(&children(html, &[p], &[p])));
+        assert!(b.records.contains(&children(body, &[p], &[p])));
+        // A record without nodes says something else than one with them.
+        let mut b = MutationBatch {
+            records: vec![children(body, &[], &[]), children(body, &[p], &[])],
+            overflowed: false,
+        };
+        let same = b.clone();
+        d.compact_mutations(&mut b);
+        assert_eq!(b, same);
+    }
+
+    #[test]
+    fn log_overflow_collapses() {
+        let (mut d, _, body, p) = tree();
+        d.enable_mutation_log();
+        let nodes: Vec<_> = (0..100)
+            .map(|_| {
+                let n = d.create_element("i", vec![]);
+                d.append_child(body, n).unwrap();
+                n
+            })
+            .collect();
+        let most = MAX_LOG_CAPS * d.mutation_log_cap();
+        for i in 0..=2 * most {
+            d.set_attribute(nodes[i % 100], &format!("data-{}", i / 100), "");
         }
         let b = d.take_mutations();
         assert!(b.overflowed);

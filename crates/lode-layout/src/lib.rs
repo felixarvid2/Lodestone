@@ -117,7 +117,7 @@ pub use box_gen::MAX_DEPTH;
 pub use coords::{content_origin, placed, placed_border_box};
 pub use emphasis::{EmphasisMarks, MAX_EMPHASIS_MARKS};
 pub use list::{BulletShape, ListMarker};
-pub use repaint::{place_images, repaint_styles};
+pub use repaint::{place_canvases, place_images, repaint_styles};
 pub use replaced::{
     ControlMark, FRAME_HEIGHT, FRAME_WIDTH, ImageEntry, ImageMap, MAX_ALT_CHARS, MAX_DENSITY,
     MIN_DENSITY, ReplacedContent,

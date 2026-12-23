@@ -76,7 +76,10 @@ pub(crate) fn affects(batch: &MutationBatch) -> bool {
     batch.overflowed
         || batch.records.iter().any(|m| match m {
             Mutation::Attribute { name, .. } => matches!(name.as_str(), "rel" | "href" | "sizes"),
-            Mutation::Text { .. } | Mutation::State { .. } => false,
+            Mutation::Text { .. }
+            | Mutation::State { .. }
+            | Mutation::Canvas { .. }
+            | Mutation::Editing { .. } => false,
             _ => true,
         })
 }
