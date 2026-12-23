@@ -1232,6 +1232,7 @@ pub(crate) enum Value {
     WordBreak(WordBreak),
     BorderCollapse(BorderCollapse),
     CaptionSide(CaptionSide),
+    /// `contain` (CSS Containment 2 §2); canonical longhand values.
     Contain(crate::Contain),
     ContentVisibility(crate::ContentVisibility),
     TableLayout(TableLayout),

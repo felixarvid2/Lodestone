@@ -1386,8 +1386,9 @@ impl BlendMode {
     }
 }
 
-/// `contain` (CSS Containment 2 §2): a set of kinds of containment. Style containment is kept
-/// but has no effect: counters are not scoped.
+/// `contain` (CSS Containment 2 §2): a set of kinds of containment. `size` and `inline-size`
+/// are mutually exclusive; `strict` is `size layout style paint` and `content` is
+/// `layout style paint`.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Contain(u8);
 
@@ -1414,6 +1415,11 @@ impl Contain {
         self.0 & kind.0 == kind.0
     }
 
+    /// Whether no containment applies.
+    pub fn is_none(self) -> bool {
+        self.0 == 0
+    }
+
     /// `none | strict | content | [[size | inline-size] || layout || style || paint]`, the
     /// keywords in lower case.
     pub(crate) fn parse<'a>(words: impl Iterator<Item = &'a str>) -> Option<Contain> {
@@ -1436,6 +1442,8 @@ impl Contain {
         (n > 0 && !set.has(Contain(1 | 2))).then_some(set)
     }
 
+    /// The computed value (CSS Containment 2 §2): `none`, `strict` or `content`, or the
+    /// longhand keywords in canonical order.
     pub(crate) fn text(self) -> String {
         match self {
             Contain::NONE => "none".into(),
@@ -4095,7 +4103,8 @@ pub struct ComputedStyle {
     /// Inherited; applies to table captions.
     pub caption_side: CaptionSide,
     pub table_layout: TableLayout,
-    /// `contain`. Not inherited; see [`Self::has_containment`] for what applies to the box.
+    /// `contain` (CSS Containment 2 §2). Not inherited; see [`Self::has_containment`] for what
+    /// applies to the box.
     pub contain: Contain,
     /// The axes whose `overflow: visible` paint containment made `clip`, see
     /// [`Self::specified_overflow`].
@@ -5116,6 +5125,29 @@ impl ComputedStyle {
                     | Display::TableRowGroup
                     | Display::TableRow
             )
+    }
+
+    /// Paint containment (CSS Containment 2 §3.5): clips the contents to the overflow clip
+    /// edge, and like layout containment makes the box a formatting context, a containing
+    /// block and a stacking context.
+    pub fn has_paint_containment(&self) -> bool {
+        self.has_containment(Contain::PAINT)
+    }
+
+    /// Style containment (CSS Containment 2 §3.4): counters and quotes are scoped to the
+    /// subtree. It has no effect on an element that does not generate a principal box
+    /// (`display: none` or `contents`); inline boxes do generate one.
+    pub fn has_style_containment(&self) -> bool {
+        self.contain.has(Contain::STYLE)
+            && !matches!(self.display, Display::None | Display::Contents)
+    }
+
+    /// Width and height of a box have size containment (CSS Containment 2 §3.1), as
+    /// `(inline, block)`.
+    pub fn has_size_containment(&self) -> (bool, bool) {
+        let block = self.has_containment(Contain::SIZE);
+        let inline = block || self.has_containment(Contain::INLINE_SIZE);
+        (inline, block)
     }
 
     /// Whether `will-change` makes the box a stacking context (CSS Will Change 1 §2.1):

@@ -1766,6 +1766,7 @@ fn flattens_3d(style: &lode_css::ComputedStyle) -> bool {
         || style.isolate
         || style.overflow_x.clips()
         || style.overflow_y.clips()
+        || style.has_paint_containment()
         || matches!(
             style.position,
             lode_css::Position::Fixed | lode_css::Position::Sticky
@@ -2160,7 +2161,10 @@ fn collect_entries<'a>(
             Placement::Flow => {}
         }
         let mut below = chain;
-        if b.style.overflow_x.clips() || b.style.overflow_y.clips() {
+        if b.style.overflow_x.clips()
+            || b.style.overflow_y.clips()
+            || b.style.has_paint_containment()
+        {
             arena.push((overflow_clip(b, &lode_layout::placed(b, frame)), chain));
             below = Some(arena.len() - 1);
         }
@@ -3013,6 +3017,7 @@ fn paint_head<'a>(
         && b.style.outline_style == BorderStyle::None
         && !b.style.overflow_x.clips()
         && !b.style.overflow_y.clips()
+        && !b.style.has_paint_containment()
     {
         return;
     }
@@ -3248,7 +3253,7 @@ fn paint_head<'a>(
             stack.push(Work::Outline(Box::new(item), outline_projection));
         }
     }
-    if b.style.overflow_x.clips() || b.style.overflow_y.clips() {
+    if b.style.overflow_x.clips() || b.style.overflow_y.clips() || b.style.has_paint_containment() {
         push_overflow_clip(out, stack, &overflow_clip(b, &clipped));
     }
 }
@@ -3292,7 +3297,8 @@ fn css_clip(b: &lode_layout::LayoutBox, frame: Point) -> Option<OverflowClip> {
 
 fn overflow_clip(b: &lode_layout::LayoutBox, d: &lode_layout::Dimensions) -> OverflowClip {
     let rect = overflow_clip_rect(b, d);
-    let both = b.style.overflow_x.clips() && b.style.overflow_y.clips();
+    let (clip_x, clip_y) = paint_clip_axes(&b.style);
+    let both = clip_x && clip_y;
     let border = d.border_box();
     let shape = both
         .then(|| {
@@ -3346,12 +3352,28 @@ fn overflow_clip(b: &lode_layout::LayoutBox, d: &lode_layout::Dimensions) -> Ove
     }
 }
 
+/// Whether one axis of `b` clips and grows by `overflow-clip-margin`: `overflow` is `clip`,
+/// or paint containment makes a `visible` axis behave as `clip` at used-value time (CSS
+/// Containment 2 §3.5). `hidden`, `scroll` and `auto` keep their padding edge and ignore it.
+fn clips_at_clip_edge(b: &lode_layout::LayoutBox, o: lode_css::Overflow) -> bool {
+    o == lode_css::Overflow::Clip
+        || (b.style.has_paint_containment() && o == lode_css::Overflow::Visible)
+}
+
+/// Which axes of `b` clip its contents: `(x, y)`. Paint containment clips both axes.
+fn paint_clip_axes(style: &lode_css::ComputedStyle) -> (bool, bool) {
+    let paint = style.has_paint_containment();
+    (
+        style.overflow_x.clips() || paint,
+        style.overflow_y.clips() || paint,
+    )
+}
+
 /// The `overflow-clip-margin` of `b` in px for the rounded shape: it only
 /// applies to `overflow: clip` (`hidden`, `scroll` and `auto` ignore it), and
-/// both axes must be `clip`.
+/// both axes must clip at the clip edge.
 fn clip_margin(b: &lode_layout::LayoutBox) -> f32 {
-    let clip = lode_css::Overflow::Clip;
-    if b.style.overflow_x == clip && b.style.overflow_y == clip {
+    if clips_at_clip_edge(b, b.style.overflow_x) && clips_at_clip_edge(b, b.style.overflow_y) {
         b.style.overflow_clip_margin
     } else {
         0.0
@@ -3503,29 +3525,32 @@ fn overflow_clip_rect(b: &lode_layout::LayoutBox, d: &lode_layout::Dimensions) -
         lode_css::OverflowClipBox::PaddingBox => d.padding_box(),
         lode_css::OverflowClipBox::ContentBox => d.content,
     };
-    let clip = lode_css::Overflow::Clip;
     let m = b.style.overflow_clip_margin;
-    let mx = if b.style.overflow_x == clip { m } else { 0.0 };
-    let my = if b.style.overflow_y == clip { m } else { 0.0 };
-    // `overflow-clip-margin` only moves the edge of an axis whose `overflow` is `clip`; the
-    // other clipping axes keep the padding edge.
+    let x_clip = clips_at_clip_edge(b, b.style.overflow_x);
+    let y_clip = clips_at_clip_edge(b, b.style.overflow_y);
+    let mx = if x_clip { m } else { 0.0 };
+    let my = if y_clip { m } else { 0.0 };
+    // `overflow-clip-margin` only moves the edge of an axis that clips at the clip edge
+    // (`overflow: clip`, or `visible` under paint containment); the other clipping axes keep
+    // the padding edge.
     let pad = d.padding_box();
     let mut r = base;
-    if b.style.overflow_x != clip {
+    if !x_clip {
         r.x = pad.x;
         r.width = pad.width;
     } else {
         r.x -= mx;
         r.width += 2.0 * mx;
     }
-    if b.style.overflow_y != clip {
+    if !y_clip {
         r.y = pad.y;
         r.height = pad.height;
     } else {
         r.y -= my;
         r.height += 2.0 * my;
     }
-    overflow_clip_rect_of(r, b.style.overflow_x.clips(), b.style.overflow_y.clips())
+    let (clip_x, clip_y) = paint_clip_axes(&b.style);
+    overflow_clip_rect_of(r, clip_x, clip_y)
 }
 
 fn overflow_clip_rect_of(padding_box: Rect, clip_x: bool, clip_y: bool) -> Rect {
