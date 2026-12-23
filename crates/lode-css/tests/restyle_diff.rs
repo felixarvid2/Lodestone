@@ -168,6 +168,8 @@ const PLACE_SHEETS: &[&str] = &[
     ":nth-child(1 of li + li) ~ span { color: red } :not(:nth-child(2n of .c)) { margin: 1px }",
     ":is(li:first-child, .a > :last-child) b { color: red } :not(:first-child) { margin: 1px }",
     ":where(:not(:only-child)) > * { color: red } :empty + * { margin: 1px }",
+    ":empty + * span { color: red } :not(:empty) ~ .b { margin: 1px } .a:empty ~ * { top: 1px }",
+    ":nth-child(2 of :empty) { color: red } :nth-child(1 of :not(:empty)) ~ .c b { margin: 1px }",
     "* { width: calc(sibling-index() * 1px) }",
 ];
 
@@ -1654,4 +1656,47 @@ fn sheets_that_come_and_go_restyle_what_they_can_change() {
     }
     assert!(managed > 300, "{managed}");
     assert!(recomputed * 2 < all, "{recomputed} of {all}");
+}
+
+/// `:empty` beside a sibling combinator: a child that comes to an element that has others, or
+/// goes from it, changes nothing around that element.
+#[test]
+fn a_child_among_others_leaves_what_is_beside_its_parent() {
+    let mut doc = Document::new();
+    let mut rng = Rng(78);
+    build(&mut rng, &mut doc, 60);
+    let body = elements(&doc)[1];
+    let list = doc.create_element("ul", vec![]);
+    doc.append_child(body, list).unwrap();
+    let after = doc.create_element("p", vec![]);
+    doc.append_child(body, after).unwrap();
+    doc.enable_mutation_log();
+    let sheet = parse_stylesheet(":empty + * { margin: 1px }", Origin::Author);
+    let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+    let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+    let mut recomputed = |doc: &mut Document| {
+        let batch = doc.take_mutations();
+        let roots = roots_from_mutations(doc, &batch).unwrap();
+        let done = restyle(doc, &sheets, VP, &mut styled, &roots).unwrap();
+        let full = compute_styles_with_containers(doc, &sheets, VP, &ContainerSizes::new());
+        assert_eq!(styled.first_difference(&full, doc), None);
+        done.recomputed
+    };
+    let mut items = Vec::new();
+    for n in 0..3 {
+        let item = doc.create_element("li", vec![]);
+        doc.append_child(list, item).unwrap();
+        items.push(item);
+        let count = recomputed(&mut doc);
+        // The first one ends the list's being empty.
+        assert_eq!(count > 60, n == 0, "item {n}: {count}");
+    }
+    doc.append_text(list, "text");
+    assert!(recomputed(&mut doc) < 10);
+    for (n, item) in items.into_iter().enumerate() {
+        doc.detach(item);
+        let count = recomputed(&mut doc);
+        // Without an element, only the text says whether the list is empty.
+        assert_eq!(count > 60, n == 2, "item {n}: {count}");
+    }
 }

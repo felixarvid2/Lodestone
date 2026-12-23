@@ -975,7 +975,14 @@ fn restyle_from(
             plan.add_below(node, features.anc.to_all.clone());
             plan.add_beside(node, features.sib.to_all.clone());
         }
-        if features.empty_sibling && !new && (r.text || r.children()) {
+        // With an element inside that was there before, it was not empty and is not now.
+        let stays_full = || {
+            !r.subtree
+                && doc
+                    .children(node)
+                    .any(|c| doc.element(c).is_some() && !came.contains(&c))
+        };
+        if features.empty_sibling && !new && (r.text || r.children()) && !stays_full() {
             // A change to this element's children can affect following siblings
             // and their descendants, e.g. aside:empty + main p.
             plan.add_parent_subtree(node);
