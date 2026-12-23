@@ -175,8 +175,7 @@ fn window_references_are_stubs_with_a_stable_identity() {
             [
                 "frame true true true true null undefined https://a.test/page true true false function",
                 "inner true 2 1 true true 0",
-                // The page's script ran before its frames existed.
-                "page true true true 0 null",
+                "page true true true 2 null",
             ],
             "{events:?}"
         );
@@ -408,7 +407,41 @@ fn a_busy_page_does_not_starve_its_frames() {
 }
 
 #[test]
-fn a_new_frame_document_is_a_new_window() {
+fn a_frame_has_its_window_as_soon_as_it_is_in_the_document() {
+    big_stack(|| {
+        let (_v, events) = run(
+            r#"<body><script>
+            const f = document.createElement('iframe');
+            console.log(f.contentWindow, length, window[0]);
+            document.body.append(f);
+            const w = f.contentWindow;
+            console.log(w === f.contentWindow, length, window[0] === w, frames[1], w.closed,
+                w.parent === window, w.length, w.location.href);
+            f.srcdoc = "<script>parent.postMessage('hi', '*')<\/script>";
+            onmessage = e => {
+                console.log(e.source === w, w.closed);
+                f.remove();
+                console.log(f.contentWindow, w.closed, length);
+            };
+            </script>"#,
+            4,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            console(&events),
+            [
+                "null 0 undefined",
+                "true 1 true undefined false true 0 about:blank",
+                "true false",
+                "null true 0",
+            ],
+            "{events:?}"
+        );
+    });
+}
+
+#[test]
+fn a_frame_keeps_its_window_for_a_new_document() {
     big_stack(|| {
         let (_v, events) = run(
             r#"<iframe srcdoc="<script>parent.postMessage('one', '*')</script>"></iframe>
@@ -421,15 +454,14 @@ fn a_new_frame_document_is_a_new_window() {
                     f.setAttribute('srcdoc', "<script>parent.postMessage('two', '*')<\/script>");
                     return;
                 }
-                console.log(e.data, first.closed, e.source !== first,
+                console.log(e.data, first.closed, e.source === first,
                     e.source === f.contentWindow);
-                first.postMessage('to the old one', '*');
             };
             </script>"#,
             1,
         );
         assert!(errors(&events).is_empty(), "{events:?}");
-        assert_eq!(console(&events), ["two true true true"], "{events:?}");
+        assert_eq!(console(&events), ["two false true true"], "{events:?}");
     });
 }
 
@@ -595,7 +627,11 @@ fn iframe_src_completes_once_even_on_denial_or_unsupported_content() {
             for (const path of ['denied', 'unknown']) {
                 const f = document.createElement('iframe');
                 f.src = path;
-                f.onload = () => console.log(f.src, f.contentWindow === null);
+                f.onload = () => {
+                    let read = "read";
+                    try { f.contentWindow.location.href } catch (e) { read = e.name }
+                    console.log(f.src, read, f.contentWindow.closed);
+                };
                 f.onerror = () => console.log('unexpected error');
                 document.body.appendChild(f);
             }
@@ -618,7 +654,10 @@ fn iframe_src_completes_once_even_on_denial_or_unsupported_content() {
         assert!(errors(&events).is_empty(), "{events:?}");
         assert_eq!(
             sorted(console(&events)),
-            ["https://a.test/denied true", "https://a.test/unknown true"]
+            [
+                "https://a.test/denied SecurityError false",
+                "https://a.test/unknown SecurityError false"
+            ]
         );
     });
 }

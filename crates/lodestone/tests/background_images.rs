@@ -634,3 +634,124 @@ fn density_selected_mask_fetches_just_one_source_and_scales_its_natural_size() {
     assert_px(&v.render(), 15, 15, WHITE);
     assert_eq!(v.image_stats().decoded, 0);
 }
+
+#[test]
+fn an_image_in_content_has_its_natural_size() {
+    let red = solid(6, 8, RED);
+    let blue = solid(12, 16, BLUE);
+    // The width of the red (or blue) box, then where the green box after the text begins.
+    let measure = |css: &str, scale: f32| {
+        let html = format!(
+            "<!DOCTYPE html><style>body{{margin:0;font:10px/20px sans-serif}}\
+             i{{display:inline-block;width:5px;height:20px;vertical-align:top;background:green}}\
+             p{{margin:0}}{css}</style><p><i></i></p>"
+        );
+        let (_e, mut v) = scaled_view(120, 60, scale);
+        v.load_html(&html, Url::parse("https://example.test/").unwrap());
+        let f = v.render();
+        let width = |c: &[[u8; 4]]| {
+            let xs = (0..f.width)
+                .filter(|&x| (0..f.height).any(|y| c.iter().any(|c| close(px(&f, x, y), *c))));
+            let xs: Vec<u32> = xs.collect();
+            (xs.first().copied(), xs.len())
+        };
+        (width(&[RED, BLUE]).1, width(&[[0, 128, 0, 255]]).0.unwrap())
+    };
+    let one = |css: &str| {
+        measure(
+            &format!("p::before{{content:url({}){css}}}", &red[4..red.len() - 1]),
+            1.0,
+        )
+    };
+    assert_eq!(one(""), (6, 6));
+    // The box of the pseudo-element can have another size; the image keeps its own.
+    assert_eq!(one(";width:20px;height:20px"), (6, 6));
+    assert_eq!(one(";width:20px;height:20px;display:inline-block"), (6, 20));
+    assert_eq!(one(";width:20px;height:20px;display:block"), (6, 0));
+    assert_eq!(one(";padding:0 4px;margin-right:3px"), (6, 17));
+    assert_eq!(one(";position:absolute"), (6, 0));
+    assert_eq!(one(";zoom:2"), (12, 12));
+    let two = format!("p::before{{content:{red} {blue}}}");
+    assert_eq!(measure(&two, 1.0), (18, 18));
+    let alt = format!("p::before{{content:{red} / 'alt'}}");
+    assert_eq!(measure(&alt, 1.0), (6, 6));
+    // The denser image of a set, in device pixels.
+    let set = format!("p::before{{content:image-set({red} 1x, {blue} 2x)}}");
+    assert_eq!(measure(&set, 2.0), (12, 12));
+    // The item of a flex container, an image that does not load and a replaced element.
+    let flex = format!("p{{display:flex}}p::before{{content:{red}}}");
+    assert_eq!(measure(&flex, 1.0), (6, 6));
+    assert_eq!(measure("p::before{content:url(data:,)}", 1.0), (0, 0));
+    // An inside marker is 7 px from the text.
+    let inside = format!("p{{display:list-item;list-style:inside {red}}}");
+    assert_eq!(measure(&inside, 1.0), (6, 13));
+}
+
+#[test]
+fn an_element_with_an_image_as_content_is_replaced_and_can_change() {
+    let red = solid(6, 8, RED);
+    let blue = solid(12, 16, BLUE);
+    let (_e, mut v) = view(60, 60);
+    v.load_html(
+        &format!(
+            "<!DOCTYPE html><style>body{{margin:0;line-height:0}}#a{{content:{red}}}\
+             #a.b{{content:{blue}}}#a.c{{content:{blue};width:30px;height:20px}}</style>\
+             <div id=a>text<b>s</b></div>"
+        ),
+        Url::parse("https://example.test/").unwrap(),
+    );
+    let mut extent = |class: &str, want: [u8; 4]| {
+        v.mutate(|d| {
+            let a = d.element_by_id("a").unwrap();
+            d.set_attribute(a, "class", class);
+        });
+        let f = v.render();
+        let n = |along: &dyn Fn(u32) -> [u8; 4]| (0..60).filter(|&i| close(along(i), want)).count();
+        (n(&|x| px(&f, x, 2)), n(&|y| px(&f, 2, y)))
+    };
+    assert_eq!(extent("", RED), (6, 8));
+    assert_eq!(extent("b", BLUE), (12, 16));
+    assert_eq!(extent("c", BLUE), (30, 20));
+    assert_eq!(extent("", RED), (6, 8));
+}
+
+#[test]
+fn images_between_pixels_are_drawn_on_whole_ones() {
+    // Stripes one pixel wide show any mixing of neighbours.
+    let stripes = png(4, 4, |x, _| if x % 2 == 0 { RED } else { BLUE });
+    let src = format!("data:image/png;base64,{}", base64(&stripes));
+    let engine = Engine::new(EngineConfig::default());
+    let mut view = engine.create_view(
+        ViewConfig {
+            width: 40,
+            height: 20,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    view.load_html(
+        &format!(
+            "<!DOCTYPE html><style>body{{margin:0}}img,div{{position:absolute;top:2.4px}}\
+             div{{left:20.4px;width:4px;height:4px;background:url({src})}}</style>\
+             <img src=\"{src}\" style=left:4.4px><div></div>"
+        ),
+        Url::parse("https://example.test/").unwrap(),
+    );
+    let f = view.render();
+    for left in [4, 20] {
+        for (x, want) in [
+            (0, WHITE),
+            (1, RED),
+            (2, BLUE),
+            (3, RED),
+            (4, BLUE),
+            (5, WHITE),
+        ] {
+            for y in [2, 5] {
+                assert_px(&f, left - 1 + x, y, want);
+            }
+            assert_px(&f, left - 1 + x, 1, WHITE);
+            assert_px(&f, left - 1 + x, 6, WHITE);
+        }
+    }
+}

@@ -186,7 +186,7 @@ pub(crate) fn format_ordinal(styles: &CounterStyles, ty: &ListStyleType, n: i32)
 }
 
 /// The space between an outside bullet or marker image and the content, in px.
-const BULLET_GAP: f32 = 7.0;
+pub(crate) const BULLET_GAP: f32 = 7.0;
 
 /// Positions the marker of a list item whose principal box has `style`, with
 /// its content box starting at `content_x` and the first line on `baseline`. With `rtl` the

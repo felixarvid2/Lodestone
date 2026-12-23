@@ -43,7 +43,8 @@ fn off_names_map_to_the_bundled_faces() {
 #[test]
 fn bundled_sans_faces_are_available_without_system_fonts() {
     let liberation = render(false, "'Liberation Sans', sans-serif");
-    assert_ne!(liberation, render(false, "sans-serif"));
+    assert_eq!(liberation, render(false, "sans-serif"));
+    assert_ne!(liberation, render(false, "'DejaVu Sans', sans-serif"));
     assert_eq!(liberation, render(false, "Arial, sans-serif"));
     assert_eq!(liberation, render(false, "Helvetica, sans-serif"));
     assert_ne!(liberation, render(false, "'Open Sans', sans-serif"));

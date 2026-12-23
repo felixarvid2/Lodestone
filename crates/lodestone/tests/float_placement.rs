@@ -289,7 +289,8 @@ fn floats_and_empty_boxes_before_the_content_move_with_the_margins_after_them() 
 fn a_float_before_a_list_goes_to_the_top_of_its_first_paragraph() {
     let css = "body,ul{margin:0}.f{float:left;width:30px;height:10px}.m{margin:20px 0;height:15px}";
     let list = "<div class=p><div class=f></div><ul style='margin:5px 0'><li><div class=m></div></ul></div>";
-    assert_eq!(tops(css, list), ["h15 f0 m0"]);
+    // The item is as tall as the line of its marker.
+    assert_eq!(tops(css, list), ["h18 f0 m0"]);
     // An empty box that floats nothing moves too, and what is positioned in it.
     let empty = "<div class=p><div class=q><div class=f style='float:none;position:absolute'></div>\
                  </div><div class=m></div></div>";

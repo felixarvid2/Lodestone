@@ -96,7 +96,7 @@ fn clone_reserves_the_end_edge_in_line_breaking() {
     let page = |value: &str| {
         format!(
             "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
-             p{{width:60px;margin:0;line-height:40px;font-size:16px}}\
+             p{{width:60px;margin:0;font:16px/40px DejaVu Sans}}\
              span{{padding:0 10px;border:0 solid;background:#ff0000;\
              box-decoration-break:{value}}}</style>\
              <p><span>aa bb cc</span></p>"

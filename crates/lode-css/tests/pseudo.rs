@@ -119,8 +119,6 @@ fn invalid_content_values_drop_the_declaration() {
         "counters(n, '.', default)",
         "attr()",
         "attr(ns|title)",
-        "url(x.png) 'text'",
-        "url('x.png') url(y.png)",
         "linear-gradient(red, blue)",
         "open-quotes",
         "'a' none",
@@ -366,6 +364,36 @@ fn placeholder_uses_variables_and_custom_properties() {
     let p = st.placeholder_style(input).unwrap();
     assert_eq!(p.color, Color::rgb(13, 14, 15));
     assert_eq!(p.font_size, 16.0 * 1.5);
+}
+
+#[test]
+fn content_mixes_images_and_text_and_takes_an_alternative_text() {
+    let content = |value: &str| {
+        let (mut d, body) = skeleton();
+        let p = el(&mut d, body, "p", &[]);
+        let css = format!("p::before{{content:{value}}}");
+        let sheet = parse_stylesheet(&css, Origin::Author);
+        let styles = compute_styles(&d, &[&sheet]);
+        styles
+            .pseudo(p, PseudoElement::Before)
+            .and_then(|s| s.content.as_ref().map(|c| c.len()))
+    };
+    assert_eq!(content("url(a.png) 'x' 'y' url(b.png)"), Some(3));
+    assert_eq!(content("url(x.png) 'text'"), Some(2));
+    assert_eq!(content("url('x.png') url(y.png)"), Some(2));
+    assert_eq!(content("url(a.png) / 'alt' attr(title)"), Some(1));
+    assert_eq!(content("'x' image-set(url(a.png) 1x) / ''"), Some(2));
+    for invalid in [
+        "url(a.png) /",
+        "/ 'alt'",
+        "url(a.png) / url(b.png)",
+        "url(a.png) / 'a' / 'b'",
+        "url(a.png) / open-quote",
+        "url(a.png) none",
+        "url(a.png), url(b.png)",
+    ] {
+        assert_eq!(content(invalid), None, "{invalid}");
+    }
 }
 
 #[test]

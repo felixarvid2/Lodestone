@@ -292,7 +292,7 @@ fn a_cross_origin_font_with_allow_origin_is_used() {
         )]);
         let mut v = font_view(&page, &font.url("/w.ttf"));
         assert_eq!(v.font_stats().loaded, 1, "{allow}");
-        assert_eq!(v.render().rgba, reference("serif").rgba, "{allow}");
+        assert_eq!(v.render().rgba, reference("DejaVu Serif").rgba, "{allow}");
         assert_ne!(v.render().rgba, reference("sans-serif").rgba);
     }
 }
@@ -323,7 +323,7 @@ fn a_font_for_another_origin_fails_and_the_next_src_entry_is_tried() {
     );
     let mut v = font_view(&page, &src);
     assert_eq!(v.font_stats().loaded, 1);
-    assert_eq!(v.render().rgba, reference("serif").rgba);
+    assert_eq!(v.render().rgba, reference("DejaVu Serif").rgba);
     assert_eq!(font.heads("/bad.ttf").len(), 1);
     assert_eq!(font.heads("/ok.ttf").len(), 1);
 }
@@ -333,7 +333,7 @@ fn a_same_origin_font_needs_no_headers_and_gets_no_origin() {
     let page = Server::start(vec![font_route("/w.ttf", &[])]);
     let mut v = font_view(&page, &page.url("/w.ttf"));
     assert_eq!(v.font_stats().loaded, 1);
-    assert_eq!(v.render().rgba, reference("serif").rgba);
+    assert_eq!(v.render().rgba, reference("DejaVu Serif").rgba);
     let heads = page.heads("/w.ttf");
     assert_eq!(header(&heads[0], "origin"), None);
     // `same-origin` credentials include cookies for a same-origin font.
@@ -365,7 +365,7 @@ fn a_data_font_is_unaffected() {
         u("http://127.0.0.1:9/"),
     );
     assert_eq!(v.font_stats().loaded, 1);
-    assert_eq!(v.render().rgba, reference("serif").rgba);
+    assert_eq!(v.render().rgba, reference("DejaVu Serif").rgba);
 }
 
 #[test]

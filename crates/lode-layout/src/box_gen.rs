@@ -706,6 +706,23 @@ impl Builder<'_> {
         // An `<img>`, a checkbox / radio button, `progress`, `meter`, `range` or `color` input
         // is a replaced element: no children, no `::before` / `::after`.
         let mark = self.check_mark(el);
+        // An element whose `content` is an image is replaced by it, once it is there.
+        if let Some(image) = style.content_image()
+            && self.images.urls.contains_key(image)
+        {
+            let item = style.content.as_ref().and_then(|c| c.first());
+            return BoxNode {
+                kind,
+                node: Some(el),
+                order: self.order(el),
+                style: boxed_clone(style),
+                content: BoxContent::Blocks(Vec::new()),
+                extra: item.map(|i| self.content_image(i, style)),
+                abs: Vec::new(),
+                first_line: None,
+                inline_relative: None,
+            };
+        }
         if mark.is_some()
             || self.doc.element(el).is_some_and(|e| {
                 matches!(e.name.as_str(), "canvas" | "video")
@@ -1371,13 +1388,15 @@ impl Builder<'_> {
         flush_anonymous(run, items, style, self.doc);
         // An `inline` pseudo-element is blockified (CSS Flexbox 1 §4): its own box is the item,
         // with its background, padding and flex properties.
-        if let Some(ps) = ps
-            .as_ref()
-            .filter(|ps| ps.display == Display::Inline && ps.content_image().is_none())
-        {
+        if let Some(ps) = ps.as_ref().filter(|ps| ps.display == Display::Inline) {
             let texts: Vec<Child> = out
                 .into_iter()
-                .filter(|c| matches!(c, Child::Inline(InlineItem::Text { .. })))
+                .filter(|c| {
+                    matches!(
+                        c,
+                        Child::Inline(InlineItem::Text { .. } | InlineItem::Atomic(_))
+                    )
+                })
                 .collect();
             // Also without text: `content: ""` with a size and a mask is how icons are made.
             let (content, abs) = group(texts, ps, self.doc);
@@ -1525,7 +1544,15 @@ impl Builder<'_> {
                     .borrow_mut()
                     .render(items, &ms.quotes, |n| element.and_then(|e| e.attr(n)));
                 if text.is_empty() {
-                    return None;
+                    // Of several images only the first is shown.
+                    let first = items.iter().find_map(|i| match i {
+                        lode_css::ContentItem::Image(url) => Some(url),
+                        _ => None,
+                    })?;
+                    let mut style = boxed_clone(&ms);
+                    style.list_style_image = Some(first.clone());
+                    style.list_style_image_set = None;
+                    return Some((MarkerSpec::Bullet(BulletShape::Disc), Some(style)));
                 }
                 MarkerSpec::Text(text)
             }
@@ -1552,30 +1579,22 @@ impl Builder<'_> {
             && matches!(spec, MarkerSpec::Bullet(_))
         {
             if cs.list_style_position == ListStylePosition::Inside {
-                let mut image = boxed_inherit(style);
-                image.content = Some(Arc::from([lode_css::ContentItem::Image(url.clone())]));
-                image.width = LengthPercentageAuto::Px(style.font_size);
-                image.height = LengthPercentageAuto::Px(style.font_size);
-                image.display = Display::InlineBlock;
-                let node = BoxNode {
-                    kind: BoxKind::InlineBlock,
-                    style: image,
-                    content: BoxContent::Inline(vec![]),
-                    first_line: None,
-                    node: None,
-                    order: self.order(el),
-                    abs: Vec::new(),
-                    extra: None,
-                    inline_relative: None,
+                let item = match (style.content.as_deref(), &style.list_style_image_set) {
+                    (Some([item]), _) if style.content_image().is_some() => item.clone(),
+                    (_, Some(set)) => lode_css::ContentItem::ImageSet(set.clone()),
+                    _ => lode_css::ContentItem::Image(url.clone()),
                 };
-                insert_inside_marker(
-                    b,
-                    InlineItem::Atomic(Box::new(AtomicItem {
-                        node,
-                        wrap: cs.wraps(),
-                        intrinsic: Cell::new(None),
-                    })),
-                );
+                let mut image = self.content_image_item(&item, style, self.order(el), 1.0);
+                if let InlineItem::Atomic(a) = &mut image {
+                    a.wrap = cs.wraps();
+                    let gap = LengthPercentageAuto::Px(crate::list::BULLET_GAP);
+                    if cs.direction == lode_css::Direction::Rtl {
+                        a.node.style.margin.left = gap;
+                    } else {
+                        a.node.style.margin.right = gap;
+                    }
+                }
+                insert_inside_marker(b, image);
                 return;
             }
             b.style.list_style_image = Some(url.clone());
@@ -3308,6 +3327,7 @@ impl Builder<'_> {
                     && cs.counter_increment.is_empty()
                     && cs.counter_set.is_empty()
                     && !matches!(e.name.as_str(), "li" | "ol" | "ul" | "menu")))
+            && cs.content_image().is_none()
             && !self.styles.has_first_letter(el)
             && !self.styles.has_first_line(el)
             && self.styles.first_line(el).is_none();
@@ -3352,6 +3372,60 @@ impl Builder<'_> {
         out.push(Child::Inline(open_item(c, cs, alpha, first_line.as_ref())));
     }
 
+    /// The image of the `content` item `item`, or an empty box while it is not there.
+    fn content_image(&self, item: &lode_css::ContentItem, style: &SharedStyle) -> Box<BoxExtra> {
+        let (url, density) = match item {
+            lode_css::ContentItem::Image(url) => (Some(url), 1.0),
+            lode_css::ContentItem::ImageSet(set) => {
+                let chosen = set.chosen();
+                (chosen.map(|o| &o.url), chosen.map_or(1.0, |o| o.resolution))
+            }
+            _ => (None, 1.0),
+        };
+        let image = url.and_then(|u| self.images.urls.get(u));
+        Box::new(BoxExtra::Replaced(ReplacedContent {
+            image: image
+                .map(|i| crate::ImageEntry::from(i.clone()))
+                .and_then(|e| e.image_for(style.image_orientation)),
+            canvas_size: None,
+            control: None,
+            density: crate::replaced::sane_density(density),
+            svg: None,
+        }))
+    }
+
+    /// The image `item` in the `content` of a pseudo-element with style `ps`: an anonymous inline
+    /// image, which the size of the pseudo-element's own box does not change.
+    #[inline(never)]
+    fn content_image_item(
+        &self,
+        item: &lode_css::ContentItem,
+        ps: &SharedStyle,
+        order: u32,
+        opacity: f32,
+    ) -> InlineItem {
+        let mut style = boxed_inherit(ps);
+        style.display = Display::InlineBlock;
+        // Where the engine finds what to load (see [`crate::content_urls`]).
+        style.content = Some(Arc::from([item.clone()]));
+        set_opacity(&mut style, opacity);
+        InlineItem::Atomic(Box::new(AtomicItem {
+            node: BoxNode {
+                kind: BoxKind::InlineBlock,
+                extra: Some(self.content_image(item, ps)),
+                style,
+                content: BoxContent::Blocks(Vec::new()),
+                first_line: None,
+                node: None,
+                order,
+                abs: Vec::new(),
+                inline_relative: None,
+            },
+            wrap: ps.wraps(),
+            intrinsic: Cell::new(None),
+        }))
+    }
+
     /// Appends the box generated by `el`'s `::before` / `::after`, if it has one.
     #[inline(never)]
     fn generated(
@@ -3365,23 +3439,7 @@ impl Builder<'_> {
         let Some(ps) = crate::zoom::pseudo(self.styles, el, which) else {
             return;
         };
-        let sized;
-        let ps: &SharedStyle = if ps.content_image().is_some() {
-            let mut s = boxed_clone(&ps);
-            if s.display == Display::Inline {
-                s.display = Display::InlineBlock
-            }
-            if matches!(s.width, LengthPercentageAuto::Auto) {
-                s.width = LengthPercentageAuto::Px(s.font_size)
-            }
-            if matches!(s.height, LengthPercentageAuto::Auto) {
-                s.height = LengthPercentageAuto::Px(s.font_size)
-            }
-            sized = s;
-            &sized
-        } else {
-            &ps
-        };
+        let ps: &SharedStyle = &ps;
         let Some(items) = ps.content.as_ref() else {
             return;
         };
@@ -3398,7 +3456,8 @@ impl Builder<'_> {
         }
         // The pseudo-element is a box in tree order: its counter properties apply, then its
         // content is evaluated against the counters and quote depth at this point.
-        let text: Arc<str> = {
+        // Each part is an image or the text of the items between two of them.
+        let parts: Vec<Result<Arc<str>, &lode_css::ContentItem>> = {
             let mut state = self.counters.borrow_mut();
             let info = crate::counters::ListInfo {
                 item: ps.display.is_list_item(),
@@ -3410,20 +3469,40 @@ impl Builder<'_> {
                 &ps.counter_set,
                 &info,
             );
-            Arc::from(state.render(items, &ps.quotes, |n| element.and_then(|e| e.attr(n))))
+            let image = |i: &lode_css::ContentItem| {
+                use lode_css::ContentItem as C;
+                matches!(i, C::Image(_) | C::ImageSet(_))
+            };
+            items
+                .chunk_by(|a, b| !image(a) && !image(b))
+                .filter_map(|run| match run {
+                    [item] if image(item) => Some(Err(item)),
+                    _ => {
+                        let attr = |n: &str| element.and_then(|e| e.attr(n));
+                        let text = state.render(run, &ps.quotes, attr);
+                        (!text.is_empty()).then(|| Ok(Arc::from(text)))
+                    }
+                })
+                .collect()
         };
         let run = |opacity: f32| -> Vec<Child> {
-            if text.is_empty() {
-                return Vec::new();
-            }
-            vec![Child::Inline(InlineItem::Text {
-                node: el,
-                style: shared_text_style(ps, opacity),
-                generated: Some(text.clone()),
-                first_line: crate::zoom::first_line_pseudo(self.styles, el, which)
-                    .map(|f| boxed_text_style(&f, opacity)),
-                option_selected: false,
-            })]
+            let order = self.pseudo_order(el, which);
+            parts
+                .iter()
+                .map(|part| {
+                    Child::Inline(match part {
+                        Ok(text) => InlineItem::Text {
+                            node: el,
+                            style: shared_text_style(ps, opacity),
+                            generated: Some(text.clone()),
+                            first_line: crate::zoom::first_line_pseudo(self.styles, el, which)
+                                .map(|f| boxed_text_style(&f, opacity)),
+                            option_selected: false,
+                        },
+                        Err(item) => self.content_image_item(item, ps, order, opacity),
+                    })
+                })
+                .collect()
         };
         match ps.display {
             Display::None => {}

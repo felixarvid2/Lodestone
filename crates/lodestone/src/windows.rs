@@ -50,6 +50,13 @@ pub(crate) struct WindowTree {
     ports: HashMap<u64, Port>,
     permissions: Option<PermissionHandler>,
     next: WindowId,
+    /// The windows of iframes, by the parent window and the element there. A frame has its
+    /// window from the first time a script or a document asks for it, and keeps it while its
+    /// documents come and go.
+    frames: HashMap<(WindowId, NodeId), FrameWindow>,
+    /// Counts the documents registered (see [`Entry::document`]).
+    documents: u64,
+    /// The windows that have a document now.
     windows: HashMap<WindowId, Entry>,
     top: Option<WindowId>,
     queue: VecDeque<Work>,
@@ -62,7 +69,15 @@ struct Port {
     name: Option<String>,
     started: bool,
 }
+struct FrameWindow {
+    id: WindowId,
+    /// Nothing has been loaded in the frame yet: it shows `about:blank`.
+    blank: bool,
+}
 struct Entry {
+    /// Which document of the window this is: a later one may take its place before the handle
+    /// of the earlier is dropped.
+    document: u64,
     parent: Option<WindowId>,
     /// The iframe element in the parent's document that shows this window.
     iframe: Option<NodeId>,
@@ -93,10 +108,11 @@ pub(crate) enum Work {
     IframeLoad { parent: WindowId, iframe: NodeId },
 }
 
-/// A window's place in the tree, for as long as its document lives.
+/// A document's place in the tree as that of its window, for as long as it lives.
 pub(crate) struct WindowHandle {
     tree: Tree,
     id: WindowId,
+    document: u64,
 }
 
 impl WindowHandle {
@@ -140,10 +156,10 @@ impl WindowHandle {
 impl Drop for WindowHandle {
     fn drop(&mut self) {
         let mut tree = self.tree.borrow_mut();
-        tree.windows.remove(&self.id);
-        tree.remote
-            .retain(|id, (peer, _)| *id != self.id && *peer != self.id);
-        tree.ports.retain(|_, p| p.owner != Some(self.id));
+        if tree.windows.get(&self.id).map(|e| e.document) != Some(self.document) {
+            return;
+        }
+        tree.document_gone(self.id);
         if tree.top == Some(self.id) {
             tree.top = None;
         }
@@ -163,11 +179,25 @@ impl WindowTree {
         (origin, url): (Origin, Url),
     ) -> WindowHandle {
         let mut t = tree.borrow_mut();
-        t.next += 1;
-        let id = t.next;
+        let id = match parent {
+            Some((parent, iframe)) => {
+                let frame = t.frame_window(parent, iframe);
+                frame.blank = false;
+                let id = frame.id;
+                t.document_gone(id);
+                id
+            }
+            None => {
+                t.next += 1;
+                t.next
+            }
+        };
+        t.documents += 1;
+        let document = t.documents;
         t.windows.insert(
             id,
             Entry {
+                document,
                 parent: parent.map(|p| p.0),
                 iframe: parent.map(|p| p.1),
                 origin,
@@ -186,7 +216,46 @@ impl WindowTree {
         WindowHandle {
             tree: tree.clone(),
             id,
+            document,
         }
+    }
+
+    /// The window of the frame `iframe` in `parent`'s document.
+    fn frame_window(&mut self, parent: WindowId, iframe: NodeId) -> &mut FrameWindow {
+        let next = &mut self.next;
+        self.frames.entry((parent, iframe)).or_insert_with(|| {
+            *next += 1;
+            FrameWindow {
+                id: *next,
+                blank: true,
+            }
+        })
+    }
+
+    /// The parent window and element of the frame whose window is `id`.
+    fn frame_of(&self, id: WindowId) -> Option<(WindowId, NodeId)> {
+        let mut frames = self.frames.iter();
+        frames.find(|(_, f)| f.id == id).map(|(key, _)| *key)
+    }
+
+    /// Forgets the document of the window `id` and what belongs to it: its frames, its ports
+    /// and what is on its way to it.
+    fn document_gone(&mut self, id: WindowId) {
+        self.windows.remove(&id);
+        self.frames.retain(|(parent, _), _| *parent != id);
+        self.remote
+            .retain(|target, (peer, _)| *target != id && *peer != id);
+        self.ports.retain(|_, p| p.owner != Some(id));
+        self.queue.retain(|w| match w {
+            Work::Message { target, data, .. } => *target != id || data.route().is_some(),
+            Work::IframeLoad { parent, .. } => *parent != id,
+        });
+    }
+
+    /// Forgets the frames of `parent` whose elements are not in its document any more: the same
+    /// element put back later shows another window.
+    pub(crate) fn keep_frames(&mut self, parent: WindowId, mut keep: impl FnMut(NodeId) -> bool) {
+        self.frames.retain(|(p, n), _| *p != parent || keep(*n));
     }
 
     /// The top-level window `id` belongs to, through its parents; `None` for a window that is
@@ -300,6 +369,7 @@ impl WindowTree {
     }
 
     pub(crate) fn iframe_settled(&mut self, parent: WindowId, iframe: NodeId) {
+        self.frame_window(parent, iframe).blank = false;
         self.push(Work::IframeLoad { parent, iframe });
     }
 
@@ -623,7 +693,7 @@ impl WindowsHost for ContextWindows {
     }
 
     fn parent_of(&self, id: WindowId) -> Option<WindowId> {
-        self.tree.borrow().windows.get(&id)?.parent
+        self.tree.borrow().frame_of(id).map(|f| f.0)
     }
 
     fn top(&self) -> WindowId {
@@ -631,39 +701,40 @@ impl WindowsHost for ContextWindows {
     }
 
     fn length_of(&self, id: WindowId) -> usize {
-        self.tree
-            .borrow()
-            .windows
-            .values()
-            .filter(|e| e.parent == Some(id))
-            .count()
+        let tree = self.tree.borrow();
+        tree.frames.keys().filter(|(p, _)| *p == id).count()
     }
 
     fn closed(&self, id: WindowId) -> bool {
-        !self.tree.borrow().windows.contains_key(&id)
+        let tree = self.tree.borrow();
+        !tree.windows.contains_key(&id) && tree.frame_of(id).is_none()
     }
 
     fn content_window(&self, iframe: NodeId) -> Option<WindowId> {
-        self.tree
-            .borrow()
-            .windows
-            .iter()
-            .find(|(_, e)| e.parent == Some(self.own) && e.iframe == Some(iframe))
-            .map(|(id, _)| *id)
+        let mut tree = self.tree.borrow_mut();
+        // The document of this context may be gone while its scripts still run.
+        tree.windows.get(&self.own)?;
+        Some(tree.frame_window(self.own, iframe).id)
     }
 
     fn url_of(&self, id: WindowId) -> Option<Url> {
         let tree = self.tree.borrow();
-        let (own, other) = (tree.windows.get(&self.own)?, tree.windows.get(&id)?);
+        let own = tree.windows.get(&self.own)?;
+        let Some(other) = tree.windows.get(&id) else {
+            // A frame that has not loaded anything, or one whose load failed: which of them the
+            // page may only know as long as nothing came back.
+            let blank = |f: &FrameWindow| f.id == id && f.blank;
+            let blank = tree.frames.iter().any(|(k, f)| k.0 == self.own && blank(f));
+            return blank.then(|| Url::parse("about:blank").expect("a constant"));
+        };
         // As for activation: an opaque origin is same origin with nothing.
         (!own.origin.is_opaque() && own.origin.same_origin(&other.origin))
             .then(|| other.url.clone())
     }
 
     fn frame_of(&self, id: WindowId) -> Option<NodeId> {
-        let tree = self.tree.borrow();
-        let entry = tree.windows.get(&id)?;
-        entry.iframe.filter(|_| entry.parent == Some(self.own))
+        let (parent, iframe) = self.tree.borrow().frame_of(id)?;
+        (parent == self.own).then_some(iframe)
     }
 
     fn post(&self, target: WindowId, target_origin: TargetOrigin, data: Message) {
@@ -752,8 +823,11 @@ mod tests {
         let a = origin("https://a.test/");
         let b = origin("https://b.test/");
         let top = WindowTree::register(&tree, None, at(a.clone()));
-        let root = lode_dom::Document::new().root();
-        let n = |_: u8| root;
+        let mut doc = lode_dom::Document::new();
+        let nodes: Vec<_> = (0..4)
+            .map(|_| doc.create_element("iframe", vec![]))
+            .collect();
+        let n = |i: usize| nodes[i];
         let same = WindowTree::register(&tree, Some((top.id(), n(1))), at(a.clone()));
         let deep = WindowTree::register(&tree, Some((same.id(), n(1))), at(a.clone()));
         let cross = WindowTree::register(&tree, Some((top.id(), n(2))), at(b.clone()));
@@ -788,6 +862,51 @@ mod tests {
             .map(|w| t.transient_activation(w.id(), now))
             .collect()
         }
+    }
+
+    #[test]
+    fn a_frame_keeps_its_window_from_document_to_document() {
+        let f = fixture();
+        let top = f.top.context();
+        let mut doc = lode_dom::Document::new();
+        let nodes: Vec<_> = (0..9)
+            .map(|_| doc.create_element("iframe", vec![]))
+            .collect();
+        let node = nodes[8];
+        // Before anything is loaded the frame is there, blank and open.
+        let id = top.content_window(node).expect("a window");
+        assert_eq!(top.content_window(node), Some(id));
+        assert!(!top.closed(id));
+        assert_eq!(top.url_of(id).unwrap().as_str(), "about:blank");
+        assert_eq!(
+            (top.parent_of(id), top.frame_of(id)),
+            (Some(f.top.id()), Some(node))
+        );
+        let message = || Message::from_remote("1").expect("a number");
+        top.post(id, TargetOrigin::Any, message());
+        assert!(f.tree.borrow().has_work());
+        let b = || at(origin("https://b.test/"));
+        let first = WindowTree::register(&f.tree, Some((f.top.id(), node)), b());
+        assert_eq!(first.id(), id);
+        // What was sent to the blank document does not reach the next one.
+        assert!(!f.tree.borrow().has_work());
+        assert_eq!(top.url_of(id), None);
+        let inner = first.context().content_window(nodes[1]).unwrap();
+        // The next document comes before the first one is dropped.
+        let second = WindowTree::register(&f.tree, Some((f.top.id(), node)), b());
+        assert_eq!(second.id(), id);
+        drop(first);
+        assert!(!top.closed(id) && top.closed(inner));
+        top.post(id, TargetOrigin::Any, message());
+        assert!(f.tree.borrow().has_work());
+        drop(second);
+        assert!(!f.tree.borrow().has_work());
+        // A failed load reads as one of another origin.
+        assert!(!top.closed(id) && top.url_of(id).is_none());
+        // Taken out of the document the frame is gone, and another one when put back.
+        f.tree.borrow_mut().keep_frames(f.top.id(), |n| n != node);
+        assert!(top.closed(id));
+        assert_ne!(top.content_window(node), Some(id));
     }
 
     #[test]

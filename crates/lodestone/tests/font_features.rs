@@ -45,7 +45,7 @@ fn runs(css: &str, body: &str) -> Vec<(usize, f32)> {
 
 fn glyphs(css: &str, text: &str) -> usize {
     runs(
-        &format!("p{{margin:0;font-size:30px}}{css}"),
+        &format!("p{{margin:0;font:30px DejaVu Sans}}{css}"),
         &format!("<p>{text}"),
     )
     .iter()
@@ -106,7 +106,7 @@ fn discretionary_ligatures_are_opt_in() {
 
 #[test]
 fn features_are_inherited_and_apply_per_run() {
-    let css = "p{margin:0;font-size:30px;font-variant-ligatures:no-common-ligatures}";
+    let css = "p{margin:0;font:30px DejaVu Sans;font-variant-ligatures:no-common-ligatures}";
     // The inline element inherits; `normal` brings the ligature back inside it.
     let r = runs(
         &format!("{css}b{{font-variant-ligatures:normal}}"),
@@ -125,7 +125,7 @@ fn ligatures_change_measured_width_too() {
     // A shrink-to-fit box is as wide as the shaped text, features included.
     let width = |css: &str| {
         let tree = layout_tree(
-            &format!("p{{margin:0;font-size:60px;display:inline-block}}{css}"),
+            &format!("p{{margin:0;font:60px DejaVu Sans;display:inline-block}}{css}"),
             "<p>ffi",
         );
         fn find(b: &LayoutBox) -> Option<f32> {
@@ -207,7 +207,7 @@ fn stylistic_alternates_resolve_for_a_bundled_font_with_salt() {
 #[test]
 fn numeric_features_are_accepted_and_do_not_break_a_face_without_them() {
     // DejaVu Sans has no tnum/onum/lnum/pnum/frac/afrc/ordn/zero: the run is unchanged.
-    let base = runs("p{margin:0;font-size:30px}", "<p>0123456789 1/2 1st");
+    let base = runs("p{margin:0;font:30px DejaVu Sans}", "<p>0123456789 1/2 1st");
     for v in [
         "tabular-nums",
         "proportional-nums",
@@ -220,7 +220,7 @@ fn numeric_features_are_accepted_and_do_not_break_a_face_without_them() {
         "lining-nums tabular-nums diagonal-fractions ordinal slashed-zero",
     ] {
         let r = runs(
-            &format!("p{{margin:0;font-size:30px;font-variant-numeric:{v}}}"),
+            &format!("p{{margin:0;font:30px DejaVu Sans;font-variant-numeric:{v}}}"),
             "<p>0123456789 1/2 1st",
         );
         assert_eq!(r, base, "{v}");
@@ -232,7 +232,7 @@ fn east_asian_and_position_features_do_not_break_a_face_without_them() {
     // DejaVu Sans has no jp78/jp83/jp90/jp04/smpl/trad/fwid/pwid/ruby/subs/sups: the run is
     // unchanged with synthesis disabled.
     let text = "<p>漢字 1/2 0123 大字";
-    let base = runs("p{margin:0;font-size:30px}", text);
+    let base = runs("p{margin:0;font:30px DejaVu Sans}", text);
     for (prop, v) in [
         ("font-variant-east-asian", "jis78"),
         ("font-variant-east-asian", "jis83"),
@@ -249,7 +249,7 @@ fn east_asian_and_position_features_do_not_break_a_face_without_them() {
         ("font-variant", "small-caps jis78 proportional-width super"),
     ] {
         let r = runs(
-            &format!("p{{margin:0;font-size:30px;font-synthesis-position:none;{prop}:{v}}}"),
+            &format!("p{{margin:0;font:30px DejaVu Sans;font-synthesis-position:none;{prop}:{v}}}"),
             text,
         );
         assert_eq!(r, base, "{prop}: {v}");
@@ -284,7 +284,7 @@ fn font_variant_emoji_picks_the_face_for_u2764() {
     // (FontId(0)) has the base and both selectors, so `text` and `emoji` leave monospace.
     let fonts = |variant: &str, text: &str| -> Vec<FontId> {
         let css = format!(
-            "p{{margin:0;font-size:30px;font-family:monospace;font-variant-emoji:{variant}}}"
+            "p{{margin:0;font:30px DejaVu Sans;font-family:monospace;font-variant-emoji:{variant}}}"
         );
         glyphs_with_fonts(&css, &format!("<p>{text}"))
             .into_iter()
@@ -316,7 +316,7 @@ fn font_variant_emoji_picks_the_face_for_u2764() {
     );
     // The property inherits.
     let inherited = glyphs_with_fonts(
-        "div{font-family:monospace;font-variant-emoji:emoji}p{margin:0;font-size:30px}",
+        "div{font-family:monospace;font-variant-emoji:emoji}p{margin:0;font:30px DejaVu Sans}",
         "<div><p>\u{2764}",
     );
     assert!(!inherited.is_empty());
@@ -384,15 +384,15 @@ fn font_position_fallback_changes_size_and_baseline_only_on_missing_faces() {
         }
         find(t.root.as_ref().unwrap()).unwrap()
     };
-    let normal = sample("sans-serif", "");
-    let up = sample("sans-serif", "font-variant-position:super");
-    let down = sample("sans-serif", "font-variant-position:sub");
+    let normal = sample("DejaVu Sans", "");
+    let up = sample("DejaVu Sans", "font-variant-position:super");
+    let down = sample("DejaVu Sans", "font-variant-position:sub");
     assert_eq!(up.0, 21.);
     assert_eq!(down.0, 21.);
     assert!(up.1 < normal.1 && down.1 > normal.1);
     assert_eq!(
         sample(
-            "sans-serif",
+            "DejaVu Sans",
             "font-variant-position:super;font-synthesis:none"
         ),
         normal

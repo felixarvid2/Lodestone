@@ -148,8 +148,33 @@ impl From<Arc<DecodedImage>> for ImageEntry {
     }
 }
 
-/// The image state of each `<img>` element that has any, for [`crate::layout_with_images`].
-pub type ImageMap = HashMap<NodeId, ImageEntry>;
+/// The images a layout needs the sizes of, for [`crate::layout_with_images`]: the state of each
+/// `<img>` element that has any (as the map this dereferences to), and `urls`.
+#[derive(Clone, Debug, Default)]
+pub struct ImageMap {
+    nodes: HashMap<NodeId, ImageEntry>,
+    /// The loaded images of `content`, by the URL in the style (see [`crate::content_urls`]).
+    pub urls: HashMap<Arc<str>, Arc<DecodedImage>>,
+}
+
+impl ImageMap {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl std::ops::Deref for ImageMap {
+    type Target = HashMap<NodeId, ImageEntry>;
+    fn deref(&self) -> &Self::Target {
+        &self.nodes
+    }
+}
+
+impl std::ops::DerefMut for ImageMap {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.nodes
+    }
+}
 
 /// A usable density: finite and positive values clamped to the supported range, else 1.
 pub(crate) fn sane_density(d: f32) -> f32 {

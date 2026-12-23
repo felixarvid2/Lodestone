@@ -1433,27 +1433,27 @@ pub struct FontUnitRatios {
     pub ex: f32,
 }
 
-/// `ch` and `ex` of the bundled face that `family` and `weight` select (weight >= 600 is the
-/// bold sans face; serif and monospace have no bold, as in `lode-text`).
+/// `ch` and `ex` of the bundled upright face that `family` and `weight` select (weight >= 600
+/// is the bold face; monospace has none, as in `lode-text`).
 ///
 /// This crate must not depend on `lode-text`, so the ratios are constants (font units over the
-/// 2048 units per em of DejaVu): the test `font_unit_ratios_match_the_bundled_fonts` in the
-/// `lodestone` crate asserts that they equal what `lode-text` measures.
-pub fn font_unit_ratios(family: GenericFamily, weight: u16) -> FontUnitRatios {
+/// 2048 units per em of Liberation and DejaVu): the test
+/// `font_unit_ratios_match_the_bundled_fonts` in the `lodestone` crate asserts that they equal
+/// what `lode-text` measures.
+pub fn font_unit_ratios(family: GenericFamily, _weight: u16) -> FontUnitRatios {
     let r = |ch: f32, ex: f32| FontUnitRatios {
         ch: ch / 2048.0,
         ex: ex / 2048.0,
     };
     match family {
-        GenericFamily::SansSerif if weight >= 600 => r(1425.0, 1120.0),
-        GenericFamily::SansSerif => r(1303.0, 1120.0),
-        GenericFamily::Serif => r(1303.0, 1063.0),
+        GenericFamily::SansSerif => r(1139.0, 1082.0),
+        GenericFamily::Serif => r(1024.0, 940.0),
         GenericFamily::Monospace => r(1233.0, 1120.0),
     }
 }
 
-/// `font-style`. Lodestone bundles no italic faces, so both `italic` and `oblique` are drawn
-/// as a synthetic oblique (see [`FontStyle::skew`]).
+/// `font-style`. Where the family has no italic face, `italic` is drawn as `oblique` is: a
+/// synthetic oblique (see [`FontStyle::skew`]).
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum FontStyle {
     Normal,

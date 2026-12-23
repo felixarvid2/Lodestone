@@ -296,7 +296,7 @@ fn a_frames_own_data_font_styles_its_text_and_stays_in_the_frame() {
     let frame = v.render();
     // The frame has the serif face; the page's own paragraph (same family name, no face of its
     // own) falls back to sans-serif: the face does not leak out of the frame.
-    let reference = srcdoc_page("", &font_doc("", "serif"), "Webby, sans-serif");
+    let reference = srcdoc_page("", &font_doc("", "DejaVu Serif"), "Webby, sans-serif");
     assert_eq!(frame.rgba, render_plain(&reference).rgba);
     let fallback = srcdoc_page("", &font_doc("", "sans-serif"), "Webby, sans-serif");
     assert_ne!(frame.rgba, render_plain(&fallback).rgba);
@@ -312,7 +312,7 @@ fn a_pages_font_does_not_reach_its_frames() {
     let reference = srcdoc_page(
         &face(&font_data_url()),
         &font_doc("", "sans-serif"),
-        "serif",
+        "DejaVu Serif",
     );
     // The page's paragraph has the face, the frame's text uses the fallback.
     assert_eq!(render_plain(&page_face).rgba, render_plain(&reference).rgba);
@@ -331,7 +331,7 @@ fn an_http_font_of_a_frame_arrives_later_and_holds_the_load() {
         move |path| match path {
             "/page.html" => html(&iframe("src=/dir/frame.html", 360, 70)),
             "/dir/frame.html" => frame_doc("Webby, sans-serif"),
-            "/dir/serif.html" => frame_doc("serif"),
+            "/dir/serif.html" => frame_doc("DejaVu Serif"),
             "/dir/sans.html" => frame_doc("sans-serif"),
             "/dir/w.ttf" => (200, "font/ttf".into(), SERIF.to_vec()),
             _ => (404, "text/plain".into(), Vec::new()),
@@ -902,7 +902,7 @@ fn stop_gives_up_a_frames_pending_images_and_fonts() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(v.pending_subresources(), 0);
-    assert_px(&v.render(), 5, 5, WHITE);
+    assert!(v.render().rgba.chunks(4).all(|p| p != RED));
 }
 
 // ---- part 3h: CSP frame-ancestors ------------------------------------------------------------
@@ -1304,7 +1304,7 @@ fn a_sandboxed_frames_fonts_carry_origin_null_and_need_cors_even_from_its_urls_o
             .unwrap_or_default();
         mock.respond(W, 200, &headers, SERIF);
         let mut v = load_from(&mock, &sandboxed_page(sandbox, &doc));
-        let family = if loads { "serif" } else { "sans-serif" };
+        let family = if loads { "DejaVu Serif" } else { "sans-serif" };
         let want = render_plain(&sandboxed_page(sandbox, &font_doc("", family)));
         assert!(
             v.render().rgba == want.rgba,

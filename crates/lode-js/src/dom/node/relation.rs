@@ -25,7 +25,7 @@ fn root_and_depth(d: &Document, mut n: NodeId) -> (NodeId, usize) {
 }
 
 /// The shadow-including root: up through hosts, but not out of template contents.
-fn composed_root(d: &Document, mut n: NodeId) -> NodeId {
+pub(in crate::dom) fn composed_root(d: &Document, mut n: NodeId) -> NodeId {
     while !matches!(d.data(n), NodeData::TemplateContents) {
         match d.node(n).parent() {
             Some(p) => n = p,

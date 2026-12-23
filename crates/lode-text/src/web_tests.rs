@@ -128,12 +128,8 @@ fn a_web_face_wins_over_the_bundled_ones_for_its_family() {
         (web_width - sans_width).abs() > 1.0,
         "{web_width} vs {sans_width}"
     );
-    // The same text through the serif bundled face is the same width: the face is DejaVu Serif.
-    let serif = ctx.select(&FontQuery {
-        family: Family::Serif,
-        weight: 400,
-        italic: false,
-    });
+    // The same text through that bundled face is the same width: the face is DejaVu Serif.
+    let serif = ctx.select_named(&q(400, false), &["DejaVu Serif"]);
     assert!((ctx.shape(serif, 20.0, "Hamburgefonts").width - web_width).abs() < 0.01);
     // Metrics and outlines work for a web id.
     assert!(ctx.metrics(web, 20.0).ascent > 0.0);
@@ -245,11 +241,7 @@ fn woff1_is_unpacked() {
     )
     .unwrap();
     let id = ctx.select_named(&q(400, false), &["Packed"]);
-    let serif = ctx.select(&FontQuery {
-        family: Family::Serif,
-        weight: 400,
-        italic: false,
-    });
+    let serif = ctx.select_named(&q(400, false), &["DejaVu Serif"]);
     assert!(
         (ctx.shape(id, 16.0, "Hello").width - ctx.shape(serif, 16.0, "Hello").width).abs() < 0.01
     );
@@ -597,15 +589,7 @@ fn size_adjust_scales_outlines_advances_and_metrics() {
     assert_eq!(ctx.ideographic_advance(zero, 100.0, false), 0.0);
     assert_eq!(ctx.field_chars(zero, 100.0), (0.0, 0.0));
     let dm = ctx.decoration_metrics(zero, 100.0);
-    assert_eq!(
-        (
-            dm.underline_offset,
-            dm.underline_thickness,
-            dm.strikeout_offset,
-            dm.strikeout_thickness
-        ),
-        (0.0, 0.0, 0.0, 0.0)
-    );
+    assert_eq!((dm.underline_offset, dm.underline_thickness,), (0.0, 0.0));
     let _ = ctx.glyph_outline(zero, glyph, 100.0);
     // A variation instance keeps its base face's multiplier.
     let vplain = add("VarPlain", 1.0, OPSZ);

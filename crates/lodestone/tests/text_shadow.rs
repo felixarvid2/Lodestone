@@ -113,7 +113,7 @@ fn shadow_also_covers_the_underline() {
 fn shadow_of_the_ellipsis_and_opacity() {
     let html = "<!DOCTYPE html><style>body{margin:0;background:#fff}\
         div{width:80px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;\
-        font-size:30px;color:#000;text-shadow:0 20px red;opacity:0.5}</style>\
+        font:30px DejaVu Sans;color:#000;text-shadow:0 20px red;opacity:0.5}</style>\
         <div>HHHHHHHHHHHH</div>";
     let f = render(html, 120, 80);
     // Half-transparent red below the text, including below the ellipsis at the right end.

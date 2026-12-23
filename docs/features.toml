@@ -113,7 +113,7 @@ note = "`:hover` and `:active` (the element under the pointer or being pressed, 
 [[category.feature]]
 name = "Pseudo-elements (`::before`, `::after`, `::marker`, `::first-letter`, `::first-line`, `::placeholder`)"
 status = "supported"
-note = "`::before` and `::after` with `content` of strings, counters, `attr()`, quotes and a single `url()` / `image-set()`; `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties, transitions and `display: none`, outside and inside); `::first-letter` of block containers (punctuation, `::before` text, nested blocks; `initial-letter` drop caps and `float` drop caps, see their entries); `::first-line` of block containers and their first block child (font, color, background-color, line-height, text-transform, spacing, text-decoration, text-shadow; a bigger font moves the break; gradient backgrounds with inline positioning, sizing and repeat, no separate vertical alignment of the line wrapper); `::selection` (color, background-color and inherited text-shadow overrides); `::placeholder` on text fields and `textarea` (first-line properties and opacity, with #757575 as the UA default. Layout geometry is ignored.)"
+note = "`::before` and `::after` with `content` of strings, counters, `attr()`, quotes and `url()` / `image-set()` images, each an inline image of its natural size (gradients are not supported, and the alternative text after `/` is dropped); an element whose `content` is one image is replaced by it once it has loaded; `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties, transitions and `display: none`, outside and inside); `::first-letter` of block containers (punctuation, `::before` text, nested blocks; `initial-letter` drop caps and `float` drop caps, see their entries); `::first-line` of block containers and their first block child (font, color, background-color, line-height, text-transform, spacing, text-decoration, text-shadow; a bigger font moves the break; gradient backgrounds with inline positioning, sizing and repeat, no separate vertical alignment of the line wrapper); `::selection` (color, background-color and inherited text-shadow overrides); `::placeholder` on text fields and `textarea` (first-line properties and opacity, with #757575 as the UA default. Layout geometry is ignored.)"
 
 [[category]]
 name = "CSS cascade and values"
@@ -462,7 +462,7 @@ name = "Shaping (HarfBuzz-compatible, harfrust)"
 status = "supported"
 
 [[category.feature]]
-name = "Bundled fonts: DejaVu Sans, Sans Bold, Serif, Sans Mono"
+name = "Bundled fonts: Liberation Sans and Serif, DejaVu, Open Sans, Noto Sans (`system-ui`)"
 status = "supported"
 demo = "text"
 

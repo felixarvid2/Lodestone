@@ -1,7 +1,7 @@
 //! Read-only members of `Node`, `Element` and `Document`, and the attribute methods.
 //! Mutating members live in `tree`, lookups in `lookup`.
 
-mod relation;
+pub(super) mod relation;
 use std::cell::RefCell;
 
 use super::traversal::AttrNode;

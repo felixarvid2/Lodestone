@@ -272,7 +272,7 @@ The engine renders a test page to RGBA and compares it with a committed PNG refe
 images and pages are in `tests/reftests/` (`blocks`, `margin-collapse`, `text-wrap`, `pre`,
 `cascade`). They are rendered at 400x300. The comparison uses a per-channel tolerance of 2, and at
 most 0.1% of pixels may differ. Rendering is CPU-only (tiny-skia), so output is deterministic on the
-same platform and the bundled DejaVu fonts are used. `LODE_UPDATE_REFTESTS=1` regenerates the
+same platform and the bundled fonts are used. `LODE_UPDATE_REFTESTS=1` regenerates the
 references. The references are Lodestone's own reviewed output, so these tests are regression
 tests. They are not browser-verified. Image diff tools live in `lode-paint`.
 

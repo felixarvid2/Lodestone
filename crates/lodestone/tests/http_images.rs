@@ -890,3 +890,44 @@ fn an_image_that_cannot_move_anything_needs_no_layout() {
         }
     }
 }
+
+#[test]
+fn content_images_that_arrive_late_move_what_follows() {
+    // Before the image is there its place is empty; then the text box is as wide as it, in the
+    // page and in a frame.
+    let page = |src: &str| {
+        format!(
+            "<!DOCTYPE html><style>body{{margin:0;line-height:0}}p{{margin:0}}\
+             p::before{{content:url({src})}}i{{display:inline-block;width:10px;height:10px;\
+             background:#00f}}</style><p><i></i></p>"
+        )
+    };
+    let site = "http://example.test/";
+    let late = || {
+        let fetcher = Arc::new(MockFetcher::new());
+        fetcher.respond(&format!("{site}a.png"), 200, &[], &png(30, 10, RED));
+        view_with(Some(fetcher), None)
+    };
+    let row = |v: &mut View| {
+        let f = v.render();
+        [px(&f, 5, 5), px(&f, 35, 5), px(&f, 45, 5)]
+    };
+    let mut v = late();
+    v.load_html(&page("a.png"), u(site));
+    assert_eq!(row(&mut v), [BLUE, WHITE, WHITE]);
+    settle(&mut v);
+    assert_eq!(row(&mut v), [RED, BLUE, WHITE]);
+
+    let mut v = late();
+    let frame = page("a.png").replace('"', "&quot;");
+    v.load_html(
+        &format!(
+            "<!DOCTYPE html><body style='margin:0'><iframe style='border:0;width:90px;\
+             height:40px' srcdoc=\"{frame}\"></iframe>"
+        ),
+        u(site),
+    );
+    settle(&mut v);
+    pump_until(&mut v, |v| v.pending_subresources() == 0);
+    assert_eq!(row(&mut v), [RED, BLUE, WHITE]);
+}

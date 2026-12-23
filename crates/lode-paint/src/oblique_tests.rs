@@ -4,11 +4,12 @@ use super::*;
 use lode_text::{Family, FontContext, FontQuery};
 
 fn text_item(f: &FontContext, s: &str, skew: f32) -> DisplayItem {
-    let font = f.select(&FontQuery {
+    let query = FontQuery {
         family: Family::SansSerif,
         weight: 400,
         italic: false,
-    });
+    };
+    let font = f.select_named(&query, &["DejaVu Sans"]);
     DisplayItem::Text {
         origin: Point { x: 20.0, y: 70.0 },
         font,

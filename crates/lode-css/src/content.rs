@@ -27,9 +27,9 @@ pub const MAX_QUOTE_BYTES: usize = 256;
 /// One item of a `content` value.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ContentItem {
-    /// A single image in generated content.
+    /// An image in generated content.
     Image(Arc<str>),
-    /// A single `image-set()` in generated content.
+    /// An `image-set()` in generated content.
     ImageSet(Arc<crate::ImageSet>),
     /// A string (adjacent strings are merged; at most [`MAX_CONTENT_BYTES`] in total).
     Text(Arc<str>),
@@ -214,7 +214,8 @@ fn parse_function(toks: &[Token], i: usize) -> Option<(ContentItem, usize)> {
 
 /// `content` (CSS Generated Content 3 §2): `normal` (`Some(None)`), `none` (`Some` of an empty
 /// list: no box, and no marker for `::marker`) or one or more of
-/// strings, `counter()`, `counters()`, `attr()` (name only) and the quote keywords, or a single `url()`.
+/// strings, `url()`, `image-set()`, `counter()`, `counters()`, `attr()` (name only) and the quote
+/// keywords, then the alternative text after a `/`, which is checked and dropped.
 /// Typed attributes and fallbacks have already been substituted here.
 pub(crate) fn parse_content(toks: &[Token]) -> Option<Option<Arc<[ContentItem]>>> {
     if let [Token::Ident(k)] = toks {
@@ -224,22 +225,26 @@ pub(crate) fn parse_content(toks: &[Token]) -> Option<Option<Arc<[ContentItem]>>
             _ => {}
         }
     }
-    if let Some((url, end)) = crate::background::url_at(toks, 0) {
-        if end != toks.len() || url.len() > MAX_CONTENT_BYTES {
-            return None;
-        }
-        return Some(Some(Arc::from([ContentItem::Image(url.into())])));
-    }
-    if let Some(set) = crate::image_set::parse_image_set(toks) {
-        if set.bytes() > MAX_CONTENT_BYTES {
-            return None;
-        }
-        return Some(Some(Arc::from([ContentItem::ImageSet(Arc::new(set))])));
-    }
     let mut items: Vec<ContentItem> = Vec::new();
     let mut used = 0usize;
+    // The bytes of the image URLs, which share one budget.
+    let mut urls = 0usize;
     let mut i = 0;
     while i < toks.len() {
+        let image = match crate::background::url_at(toks, i) {
+            Some((url, end)) => Some((url.len(), ContentItem::Image(url.into()), end)),
+            None => crate::image_set::parse_image_set_call(toks, i)
+                .map(|(set, end)| (set.bytes(), ContentItem::ImageSet(Arc::new(set)), end)),
+        };
+        if let Some((bytes, item, end)) = image {
+            urls = urls.saturating_add(bytes);
+            if urls > MAX_CONTENT_BYTES || items.len() == MAX_CONTENT_ITEMS {
+                return None;
+            }
+            items.push(item);
+            i = end;
+            continue;
+        }
         match &toks[i] {
             Token::String(s) => {
                 push_text(&mut items, &mut used, s);
@@ -259,6 +264,22 @@ pub(crate) fn parse_content(toks: &[Token]) -> Option<Option<Arc<[ContentItem]>>
                 let (item, next) = parse_function(toks, i)?;
                 items.push(item);
                 i = next;
+            }
+            Token::Delim('/') if !items.is_empty() && !toks[i + 1..].contains(&toks[i]) => {
+                let alt = parse_content(&toks[i + 1..])??;
+                let text = |item: &ContentItem| {
+                    matches!(
+                        item,
+                        ContentItem::Text(_)
+                            | ContentItem::Attr(_)
+                            | ContentItem::Counter { .. }
+                            | ContentItem::Counters { .. }
+                    )
+                };
+                if alt.is_empty() || !alt.iter().all(text) {
+                    return None;
+                }
+                break;
             }
             _ => return None,
         }

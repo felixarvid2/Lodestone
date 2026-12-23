@@ -69,14 +69,14 @@ fn middle(f: &Frame) -> u32 {
 
 #[test]
 fn auto_interrupts_the_underline_under_descenders() {
-    let auto = page("underline", "", "gjpqy");
-    let none = page("underline", "text-decoration-skip-ink: none", "gjpqy");
+    let auto = page("underline", "", "HgjpqyH");
+    let none = page("underline", "text-decoration-skip-ink: none", "HgjpqyH");
     let y = middle(&auto);
     let runs = red_runs(&auto, y);
     let solid = red_runs(&none, middle(&none));
     // `none`: one bar across the whole text.
     assert_eq!(solid.len(), 1, "{solid:?}");
-    // `auto`: a bar for each letter without a descender, cut around the five descenders.
+    // `auto`: the bar under the H on each side, cut around the five descenders between them.
     assert!(runs.len() > 1, "{runs:?}");
     let (a, b) = (runs[0].0, runs[runs.len() - 1].1);
     let (a0, b0) = (solid[0].0, solid[0].1);
@@ -113,13 +113,13 @@ fn the_overline_stays_whole_above_the_ascenders() {
 
 #[test]
 fn auto_keeps_line_throughs_and_all_interrupts_them() {
-    let auto = page("line-through", "", "HHH");
-    let all = page("line-through", "text-decoration-skip-ink: all", "HHH");
+    let auto = page("line-through", "", "H.H");
+    let all = page("line-through", "text-decoration-skip-ink: all", "H.H");
     let solid = red_runs(&auto, middle(&auto));
     assert_eq!(solid.len(), 1, "{solid:?}");
-    // The line crosses the stems and the crossbar of each H.
+    // The line crosses each H; the rest is around the period, which is lower.
     let runs = red_runs(&all, middle(&all));
-    assert!(runs.len() > 1, "{runs:?}");
+    assert!(!runs.is_empty(), "{runs:?}");
     let covered: u32 = runs.iter().map(|r| r.1 - r.0 + 1).sum();
     assert!(covered + 20 < solid[0].1 - solid[0].0 + 1, "{runs:?}");
 }

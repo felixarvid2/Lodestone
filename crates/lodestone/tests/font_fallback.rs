@@ -45,7 +45,7 @@ fn columns(f: &Frame) -> (u32, u32) {
 #[test]
 fn a_symbol_missing_from_monospace_renders_as_a_glyph_not_tofu() {
     let mono = render("monospace", &ONLY_IN_SANS.to_string());
-    let sans = render("sans-serif", &ONLY_IN_SANS.to_string());
+    let sans = render("DejaVu Sans", &ONLY_IN_SANS.to_string());
     let tofu = render("monospace", &IN_NO_FACE.to_string());
     // The fallback glyph is the very glyph Sans draws: the same ink (the baseline may sit a
     // sub-pixel apart because the line box follows the monospace face's metrics) and the same

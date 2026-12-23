@@ -32,7 +32,7 @@ use super::{
     navigation::{MAX_STATE_BYTES, state::HistoryState},
 };
 
-/// The host's name for a window (a browsing context's current document).
+/// The host's name for a window: the same for all documents a frame shows.
 pub type WindowId = u64;
 
 /// Stubs one context keeps (those of closed windows are dropped first); past this, a stub is
@@ -161,7 +161,7 @@ pub trait WindowsHost {
     fn top(&self) -> WindowId;
     /// How many frames `id` has (`window.length`).
     fn length_of(&self, id: WindowId) -> usize;
-    /// Whether `id` is gone (its document was replaced or its frame removed).
+    /// Whether `id` is gone (its frame was removed, or the document its frame was in).
     fn closed(&self, id: WindowId) -> bool;
     /// The window of the frame that the `iframe` element `iframe` of this document shows.
     fn content_window(&self, iframe: NodeId) -> Option<WindowId>;
@@ -331,7 +331,15 @@ fn stub(id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
         Ok(host_of(s).map_or(0, |h| h.length_of(id)).into())
     });
     let closed = stub_getter(ctx, id, |s, id, _| {
-        Ok(host_of(s).is_none_or(|h| h.closed(id)).into())
+        let Some(host) = host_of(s) else {
+            return Ok(true.into());
+        };
+        // The host hears of a frame that was taken out only after the script.
+        let taken_out = match host.frame_of(id) {
+            Some(iframe) => !connected(s, iframe)?,
+            None => false,
+        };
+        Ok((taken_out || host.closed(id)).into())
     });
     let location = location_stub(id, ctx)?;
     let set_location = navigator(id).to_js_function(ctx.realm());
@@ -456,7 +464,12 @@ fn install(ctx: &mut Context) -> JsResult<()> {
     })?;
     global_getter(ctx, "frames", true, |_, ctx| Ok(ctx.global_object().into()))?;
     global_getter(ctx, "length", true, |s, _| {
-        Ok(host_of(s).map_or(0, |h| h.length_of(h.own())).into())
+        let Some(host) = host_of(s) else {
+            return Ok(0.into());
+        };
+        // Those the host has not come to yet count too.
+        let frames = s.doc.try_borrow().map(|d| s.names.frames(&d));
+        Ok(frames.unwrap_or_else(|_| host.length_of(host.own())).into())
     })?;
     let post = NativeFunction::from_copy_closure(|_, args, ctx| {
         let s = events::shared_of(ctx)?;
@@ -543,8 +556,17 @@ pub(super) fn iframe_members(b: &mut Builder<'_>) {
     });
 }
 
-/// The window of the frame `iframe`, or `null`.
+/// Whether `node` is in the document, in a shadow tree of it too.
+fn connected(s: &Shared, node: NodeId) -> JsResult<bool> {
+    let d = s.doc()?;
+    Ok(d.contains(node) && super::node::relation::composed_root(&d, node) == d.root())
+}
+
+/// The window of the frame `iframe`, or `null` for one that is not in the document.
 pub(super) fn content_window(s: &Shared, iframe: NodeId, ctx: &mut Context) -> JsResult<JsValue> {
+    if !connected(s, iframe)? {
+        return Ok(JsValue::null());
+    }
     match host_of(s).and_then(|host| host.content_window(iframe)) {
         Some(window) => window_value(s, window, ctx),
         None => Ok(JsValue::null()),

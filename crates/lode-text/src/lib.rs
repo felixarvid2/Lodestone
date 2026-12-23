@@ -15,9 +15,10 @@
 //! - Colour glyphs: COLR v0 glyphs draw their layers with the CPAL palette a text run selects
 //!   ([`FontContext::color_layers`], [`FontContext::color_palette`]; CSS Fonts 4 §7.4); COLR v1,
 //!   SVG and bitmap colour glyphs are not supported and draw with the monochrome outline.
-//! - Open Sans includes italics. Serif and monospace lack bold faces. [`FontContext::select_with`]
-//!   can ask for a synthetic bold of those ([`SYNTHETIC_BOLD_SERIF`], [`SYNTHETIC_BOLD_MONO`]):
-//!   the regular outlines grown by [`synthetic_bold_extra`] and the advances widened by the same
+//! - The generic `sans-serif` and `serif` are Liberation Sans and Liberation Serif, with real
+//!   bolds and italics, as Open Sans has. Monospace has one face. [`FontContext::select_with`]
+//!   can ask for a synthetic bold of it ([`SYNTHETIC_BOLD_MONO`]; [`SYNTHETIC_BOLD_SERIF`] is
+//!   the fallback of the bold serif): the regular outlines grown by [`synthetic_bold_extra`] and the advances widened by the same
 //!   amount. [`FontContext::select`] never synthesizes, it returns the regular face. A synthetic
 //!   oblique is applied by the painter with [`GlyphOutline::skewed`].
 
@@ -36,10 +37,11 @@ pub const MAX_FALLBACK_RUNS: usize = 64;
 /// alternates add at most 31 more.
 pub const MAX_SHAPE_FEATURES: usize = 64;
 
-/// How fallback faces are ordered, for documentation: the requested face first, then the other
-/// bundled faces in id order (sans, sans bold, serif, monospace).
+/// How fallback faces are ordered, for documentation: the requested face first, for a
+/// Liberation face the DejaVu face of its kind and weight, then the other DejaVu faces in id
+/// order (sans, sans bold, serif, monospace).
 pub const FALLBACK_ORDER_NOTE: &str =
-    "requested face, then sans, sans bold, serif, monospace (skipping the requested one)";
+    "requested face, then DejaVu sans, sans bold, serif, monospace (skipping the requested one)";
 
 mod emoji;
 pub use emoji::{EmojiVariant, emoji_variation};
@@ -91,8 +93,8 @@ impl FontId {
     }
 }
 
-/// The synthetic bold of the serif face (see [`FontContext::select_with`]). Metrics, coverage
-/// and fallback are those of the regular serif face; only the outlines and advances differ.
+/// The synthetic bold of the DejaVu serif face, for what the bold serif face lacks. Metrics,
+/// coverage and fallback are those of the regular face; only the outlines and advances differ.
 pub const SYNTHETIC_BOLD_SERIF: FontId = FontId(4);
 /// The synthetic bold of the monospace face.
 pub const SYNTHETIC_BOLD_MONO: FontId = FontId(5);
@@ -105,19 +107,33 @@ const NOTO_SANS: FontId = FontId(10);
 const NOTO_SANS_BOLD: FontId = FontId(11);
 const OPEN_SANS_ITALIC: FontId = FontId(12);
 const OPEN_SANS_BOLD_ITALIC: FontId = FontId(13);
+const LIBERATION_SANS_ITALIC: FontId = FontId(14);
+const LIBERATION_SANS_BOLD_ITALIC: FontId = FontId(15);
+const LIBERATION_SERIF: FontId = FontId(16);
+const LIBERATION_SERIF_BOLD: FontId = FontId(17);
+const LIBERATION_SERIF_ITALIC: FontId = FontId(18);
+const LIBERATION_SERIF_BOLD_ITALIC: FontId = FontId(19);
 
 impl FontId {
     /// These bundled outlines already lean. Check each glyph, as upright
     /// fallback glyphs in the same run may still need a synthetic oblique.
     pub fn is_bundled_italic(self) -> bool {
-        matches!(self, OPEN_SANS_ITALIC | OPEN_SANS_BOLD_ITALIC)
+        matches!(
+            self,
+            OPEN_SANS_ITALIC
+                | OPEN_SANS_BOLD_ITALIC
+                | LIBERATION_SANS_ITALIC
+                | LIBERATION_SANS_BOLD_ITALIC
+                | LIBERATION_SERIF_ITALIC
+                | LIBERATION_SERIF_BOLD_ITALIC
+        )
     }
 }
 
 /// The first [`FontId`] that is not built in. Ids below it are the bundled faces and the
 /// synthetic bolds; system faces are allocated from here on, in load order. The only place that
 /// knows how many built-in ids exist.
-pub(crate) const FIRST_DYNAMIC_FONT_ID: u16 = OPEN_SANS_BOLD_ITALIC.0 + 1;
+pub(crate) const FIRST_DYNAMIC_FONT_ID: u16 = LIBERATION_SERIF_BOLD_ITALIC.0 + 1;
 // One parallel id per system face. The remaining ids below 0x1000 are unused.
 const SYSTEM_BOLD_OFFSET: u16 = 0x100;
 fn system_base_id(id: u16) -> u16 {
@@ -128,6 +144,26 @@ fn system_base_id(id: u16) -> u16 {
         id - SYSTEM_BOLD_OFFSET
     } else {
         id
+    }
+}
+
+/// The Liberation Sans face for the weight and style of `query`.
+fn liberation_sans(query: &FontQuery) -> FontId {
+    match (query.weight >= 600, query.italic) {
+        (false, false) => LIBERATION_SANS,
+        (true, false) => LIBERATION_SANS_BOLD,
+        (false, true) => LIBERATION_SANS_ITALIC,
+        (true, true) => LIBERATION_SANS_BOLD_ITALIC,
+    }
+}
+
+/// The Liberation Serif face for the weight and style of `query`.
+fn liberation_serif(query: &FontQuery) -> FontId {
+    match (query.weight >= 600, query.italic) {
+        (false, false) => LIBERATION_SERIF,
+        (true, false) => LIBERATION_SERIF_BOLD,
+        (false, true) => LIBERATION_SERIF_ITALIC,
+        (true, true) => LIBERATION_SERIF_BOLD_ITALIC,
     }
 }
 
@@ -148,14 +184,12 @@ pub struct FontMetrics {
     pub line_gap: f32,
 }
 
-/// Where and how thick text decoration lines are for a font at a size, in px. Offsets are
-/// distances of the line's TOP edge below the baseline (y-down; negative means above it).
+/// Where and how thick the underline is that a font asks for at a size, in px. The offset is
+/// the distance of the line's TOP edge below the baseline (y-down; negative means above it).
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct DecorationMetrics {
     pub underline_offset: f32,
     pub underline_thickness: f32,
-    pub strikeout_offset: f32,
-    pub strikeout_thickness: f32,
 }
 
 impl DecorationMetrics {
@@ -165,8 +199,6 @@ impl DecorationMetrics {
         DecorationMetrics {
             underline_offset: 0.1 * size,
             underline_thickness: 0.05 * size,
-            strikeout_offset: -0.3 * size,
-            strikeout_thickness: 0.05 * size,
         }
     }
 }
@@ -201,6 +233,9 @@ pub enum PathCmd {
     CurveTo(f32, f32, f32, f32, f32, f32),
     Close,
 }
+
+/// The lines a curve counts as in [`GlyphOutline::crossing`].
+const CURVE_STEPS: usize = 8;
 
 /// A glyph outline at a given size (px, y-down, origin at pen position on the baseline).
 #[derive(Clone, Debug, PartialEq)]
@@ -385,6 +420,79 @@ impl GlyphOutline {
         bounds
     }
 
+    /// The first and last x (px, as the outline) between the heights `top` and `bottom` (y-down)
+    /// that the outline passes; `None` when it is all above or all below. Curves count as
+    /// [`CURVE_STEPS`] lines each.
+    pub fn crossing(&self, (top, bottom): (f32, f32)) -> Option<(f32, f32)> {
+        let (_, y0, _, y1) = self.bounds()?;
+        if !(top.is_finite() && bottom.is_finite()) || y1 <= top || y0 >= bottom {
+            return None;
+        }
+        let mut found: Option<(f32, f32)> = None;
+        let mut line = |a: (f32, f32), b: (f32, f32)| {
+            let (low, high) = if a.1 <= b.1 { (a, b) } else { (b, a) };
+            let sane = [a.0, a.1, b.0, b.1].iter().all(|v| v.is_finite());
+            if !sane || high.1 <= top || low.1 >= bottom {
+                return;
+            }
+            // The line where it enters and leaves the band.
+            let at = |y: f32| {
+                let t = (y - low.1) / (high.1 - low.1);
+                low.0 + (high.0 - low.0) * t.clamp(0.0, 1.0)
+            };
+            let ends = if high.1 > low.1 {
+                [at(top.max(low.1)), at(bottom.min(high.1))]
+            } else {
+                [low.0, high.0]
+            };
+            for x in ends {
+                found = Some(found.map_or((x, x), |(l, r)| (l.min(x), r.max(x))));
+            }
+        };
+        let (mut start, mut pen) = ((0.0, 0.0), (0.0, 0.0));
+        for c in &self.commands {
+            let from = pen;
+            let mut curve = |end: (f32, f32), at: &dyn Fn(f32) -> (f32, f32)| {
+                let mut last = from;
+                for i in 1..CURVE_STEPS {
+                    let next = at(i as f32 / CURVE_STEPS as f32);
+                    line(last, next);
+                    last = next;
+                }
+                line(last, end);
+                pen = end;
+            };
+            match *c {
+                PathCmd::MoveTo(x, y) => {
+                    line(pen, start);
+                    (start, pen) = ((x, y), (x, y));
+                }
+                PathCmd::LineTo(x, y) => {
+                    line(pen, (x, y));
+                    pen = (x, y);
+                }
+                PathCmd::QuadTo(a, b, x, y) => curve((x, y), &|t| {
+                    let (u, v, w) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t);
+                    (u * from.0 + v * a + w * x, u * from.1 + v * b + w * y)
+                }),
+                PathCmd::CurveTo(a, b, c, d, x, y) => curve((x, y), &|t| {
+                    let s = 1.0 - t;
+                    let (k0, k1, k2, k3) = (s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t);
+                    (
+                        k0 * from.0 + k1 * a + k2 * c + k3 * x,
+                        k0 * from.1 + k1 * b + k2 * d + k3 * y,
+                    )
+                }),
+                PathCmd::Close => {
+                    line(pen, start);
+                    pen = start;
+                }
+            }
+        }
+        line(pen, start);
+        found
+    }
+
     /// The outline sheared for a synthetic oblique: every point moves right by `skew` times its
     /// height above the baseline (`x' = x - skew * y` in the y-down outline space), so points
     /// on the baseline stay put. Advances are not part of an outline and stay unchanged. A
@@ -520,9 +628,9 @@ const SANS_BOLD: &[u8] = include_bytes!("../fonts/DejaVuSans-Bold.ttf");
 const SERIF: &[u8] = include_bytes!("../fonts/DejaVuSerif.ttf");
 const MONO: &[u8] = include_bytes!("../fonts/DejaVuSansMono.ttf");
 
-// Slots 0..4 are also the generic fallback chain. The remaining faces are
-// selected only by name. Public ids 4 and 5 belong to synthetic bolds.
-const BUNDLED: [(FontId, &[u8]); 12] = [
+// Slots 0..4 are the fallback chain. Of the others the Liberation faces are also the generic
+// `sans-serif` and `serif`. Public ids 4 and 5 belong to synthetic bolds.
+const BUNDLED: [(FontId, &[u8]); 18] = [
     (FontId(0), SANS),
     (FontId(1), SANS_BOLD),
     (FontId(2), SERIF),
@@ -546,6 +654,30 @@ const BUNDLED: [(FontId, &[u8]); 12] = [
     (
         OPEN_SANS_BOLD_ITALIC,
         include_bytes!("../fonts/OpenSans-BoldItalic.ttf"),
+    ),
+    (
+        LIBERATION_SANS_ITALIC,
+        include_bytes!("../fonts/LiberationSans-Italic.ttf"),
+    ),
+    (
+        LIBERATION_SANS_BOLD_ITALIC,
+        include_bytes!("../fonts/LiberationSans-BoldItalic.ttf"),
+    ),
+    (
+        LIBERATION_SERIF,
+        include_bytes!("../fonts/LiberationSerif-Regular.ttf"),
+    ),
+    (
+        LIBERATION_SERIF_BOLD,
+        include_bytes!("../fonts/LiberationSerif-Bold.ttf"),
+    ),
+    (
+        LIBERATION_SERIF_ITALIC,
+        include_bytes!("../fonts/LiberationSerif-Italic.ttf"),
+    ),
+    (
+        LIBERATION_SERIF_BOLD_ITALIC,
+        include_bytes!("../fonts/LiberationSerif-BoldItalic.ttf"),
     ),
 ];
 
@@ -768,7 +900,8 @@ impl std::ops::Deref for FaceRef<'_> {
 }
 
 impl FontContext {
-    /// Loads the bundled DejaVu, Liberation Sans, Open Sans and UI faces (`fonts/`, embedded with `include_bytes!`).
+    /// Loads the bundled DejaVu, Liberation, Open Sans and UI faces (`fonts/`, embedded with
+    /// `include_bytes!`).
     pub fn with_bundled_fonts() -> FontContext {
         // The files are fixed at compile time and verified by tests. Stop on a
         // parse failure so later faces never shift into another face's slot.
@@ -1025,29 +1158,25 @@ impl FontContext {
 
     /// Best face for the query; never fails (falls back to the regular sans face).
     ///
-    /// Of the generics only sans has a bold face; serif and monospace bold, and every
-    /// italic request, use the regular face (no synthetic bold; an oblique is the
+    /// Monospace has one face, also for bold and italic (no synthetic bold; an oblique is the
     /// painter's job, see [`GlyphOutline::skewed`]).
     pub fn select(&self, query: &FontQuery) -> FontId {
         self.select_with(query, false)
     }
 
     /// As [`FontContext::select`]; with `synthesize_bold` a bold request (weight >= 600) for
-    /// serif or monospace, which have no bold face, gets [`SYNTHETIC_BOLD_SERIF`] /
-    /// [`SYNTHETIC_BOLD_MONO`] instead of the regular face (`font-synthesis-weight: auto`).
-    /// Sans has a real bold face and never synthesizes.
+    /// monospace, which has no bold face, gets [`SYNTHETIC_BOLD_MONO`] instead of the regular
+    /// face (`font-synthesis-weight: auto`).
     pub fn select_with(&self, query: &FontQuery, synthesize_bold: bool) -> FontId {
         let bold = query.weight >= 600;
         let id = match query.family {
-            Family::SansSerif if bold => 1,
-            Family::SansSerif => 0,
-            Family::Serif if bold && synthesize_bold => 4,
-            Family::Monospace if bold && synthesize_bold => 5,
-            Family::Serif => 2,
-            Family::Monospace => 3,
+            Family::SansSerif => liberation_sans(query),
+            Family::Serif => liberation_serif(query),
+            Family::Monospace if bold && synthesize_bold => SYNTHETIC_BOLD_MONO,
+            Family::Monospace => FontId(3),
         };
-        if self.face(FontId(id)).is_some() {
-            FontId(id)
+        if self.face(id).is_some() {
+            id
         } else {
             FontId(0)
         }
@@ -1089,6 +1218,13 @@ impl FontContext {
         let Some(id) = self.named_face(query, names, false, width) else {
             return self.select_with(query, synthesize_bold);
         };
+        if synthesize_bold && query.weight >= 600 {
+            match id {
+                FontId(2) => return SYNTHETIC_BOLD_SERIF,
+                FontId(3) => return SYNTHETIC_BOLD_MONO,
+                _ => {}
+            }
+        }
         if synthesize_bold
             && query.weight >= 600
             && id.is_system_face()
@@ -1148,23 +1284,30 @@ impl FontContext {
             }
             // Use one private UI default on all platforms. It does not expose
             // the host's UI family or make system font discovery mandatory.
-            let (regular, bold) = if name.eq_ignore_ascii_case("system-ui") {
-                (NOTO_SANS, NOTO_SANS_BOLD)
-            } else if name.eq_ignore_ascii_case("Open Sans") {
-                if query.italic {
-                    (OPEN_SANS_ITALIC, OPEN_SANS_BOLD_ITALIC)
-                } else {
-                    (OPEN_SANS, OPEN_SANS_BOLD)
+            let is = |aliases: &[&str]| aliases.iter().any(|a| name.eq_ignore_ascii_case(a));
+            let bold = query.weight >= 600;
+            let id = if is(&["system-ui"]) {
+                if bold { NOTO_SANS_BOLD } else { NOTO_SANS }
+            } else if is(&["Open Sans"]) {
+                match (bold, query.italic) {
+                    (false, false) => OPEN_SANS,
+                    (true, false) => OPEN_SANS_BOLD,
+                    (false, true) => OPEN_SANS_ITALIC,
+                    (true, true) => OPEN_SANS_BOLD_ITALIC,
                 }
-            } else if ["Arial", "Helvetica", "Liberation Sans", "Verdana", "Roboto"]
-                .iter()
-                .any(|alias| name.eq_ignore_ascii_case(alias))
-            {
-                (LIBERATION_SANS, LIBERATION_SANS_BOLD)
+            } else if is(&["Arial", "Helvetica", "Liberation Sans", "Verdana", "Roboto"]) {
+                liberation_sans(query)
+            } else if is(&["Times New Roman", "Times", "Liberation Serif"]) {
+                liberation_serif(query)
+            } else if is(&["DejaVu Sans"]) {
+                FontId(u16::from(bold))
+            } else if is(&["DejaVu Serif"]) {
+                FontId(2)
+            } else if is(&["DejaVu Sans Mono"]) {
+                FontId(3)
             } else {
                 continue;
             };
-            let id = if query.weight >= 600 { bold } else { regular };
             if self.face(id).is_some() {
                 return Some(id);
             }
@@ -1376,8 +1519,7 @@ impl FontContext {
         (average, widest)
     }
 
-    /// Underline and strikeout position and thickness from the font's `post` and `OS/2`
-    /// tables, scaled to `size_px`. Missing, zero or implausible values (thickness outside
+    /// Underline position and thickness from the font's `post` table, scaled to `size_px`. Missing, zero or implausible values (thickness outside
     /// `0..=0.5 em`, positions outside `+-2 em`) fall back to em-based defaults per line.
     pub fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics {
         let size = self.adjusted_size(font, size_px);
@@ -1399,15 +1541,9 @@ impl FontContext {
             Some(d) if sane(d.position, d.thickness) => (-d.position, d.thickness),
             _ => (fallback.underline_offset, fallback.underline_thickness),
         };
-        let (strikeout_offset, strikeout_thickness) = match style.strike_through() {
-            Some(d) if sane(d.position, d.thickness) => (-d.position, d.thickness),
-            _ => (fallback.strikeout_offset, fallback.strikeout_thickness),
-        };
         DecorationMetrics {
             underline_offset,
             underline_thickness,
-            strikeout_offset,
-            strikeout_thickness,
         }
     }
 
@@ -1575,9 +1711,17 @@ impl FontContext {
         // The real faces in id order, without the one a synthetic bold is made from.
         let own = self.glyph_font(font);
         let skip = self.synthetic_base(own);
+        // What Liberation lacks comes from the DejaVu face of its kind and weight.
+        let cousins: &[u16] = match own {
+            LIBERATION_SANS_BOLD | LIBERATION_SANS_BOLD_ITALIC => &[1],
+            LIBERATION_SERIF | LIBERATION_SERIF_ITALIC => &[2],
+            LIBERATION_SERIF_BOLD | LIBERATION_SERIF_BOLD_ITALIC => &[SYNTHETIC_BOLD_SERIF.0, 1],
+            _ => &[],
+        };
         let bundled = (0..4usize)
             .filter(move |&i| Some(i) != skip)
             .filter_map(|i| u16::try_from(i).ok());
+        let bundled = cousins.iter().copied().chain(bundled);
         match &self.system {
             Some(system) => order.extend(
                 system
@@ -2226,22 +2370,48 @@ mod tests {
         let ctx = FontContext::with_bundled_fonts();
         for id in 0..4 {
             let m = ctx.decoration_metrics(FontId(id), 100.0);
-            // Underline below the baseline, strikeout above it, both thin.
+            // Below the baseline, and thin.
             assert!(
                 m.underline_offset > 0.0 && m.underline_offset < 30.0,
                 "{m:?}"
             );
-            assert!(
-                m.strikeout_offset < 0.0 && m.strikeout_offset > -60.0,
-                "{m:?}"
-            );
-            for t in [m.underline_thickness, m.strikeout_thickness] {
-                assert!(t > 0.5 && t < 15.0, "{m:?}");
-            }
+            let t = m.underline_thickness;
+            assert!(t > 0.5 && t < 15.0, "{m:?}");
             // Scales linearly.
             let half = ctx.decoration_metrics(FontId(id), 50.0);
             assert!((half.underline_thickness * 2.0 - m.underline_thickness).abs() < 0.01);
         }
+    }
+
+    #[test]
+    fn crossing_is_the_extent_of_the_outline_in_a_band() {
+        use PathCmd::*;
+        // A triangle with its point 10 below the baseline, then a curve that dips to 5.
+        let o = GlyphOutline {
+            commands: vec![
+                MoveTo(0.0, -10.0),
+                LineTo(20.0, -10.0),
+                LineTo(10.0, 10.0),
+                Close,
+                MoveTo(30.0, 0.0),
+                QuadTo(35.0, 10.0, 40.0, 0.0),
+                Close,
+            ],
+        };
+        let near = |band, want: (f32, f32)| {
+            let (l, r) = o.crossing(band).unwrap();
+            assert!(
+                (l - want.0).abs() < 0.2 && (r - want.1).abs() < 0.2,
+                "{band:?}: {l} {r}"
+            );
+        };
+        near((6.0, 8.0), (8.0, 12.0));
+        near((-10.0, -9.0), (0.0, 20.0));
+        near((4.0, 5.5), (7.0, 37.2));
+        assert_eq!(o.crossing((10.0, 12.0)), None);
+        assert_eq!(o.crossing((-12.0, -10.0)), None);
+        assert_eq!(o.crossing((f32::NAN, 1.0)), None);
+        assert_eq!(GlyphOutline { commands: vec![] }.crossing((0.0, 1.0)), None);
     }
 
     #[test]
@@ -2250,10 +2420,9 @@ mod tests {
         for size in [0.0, -5.0, f32::NAN, f32::INFINITY] {
             let m = ctx.decoration_metrics(FontId(0), size);
             assert!(m.underline_offset.is_finite() && m.underline_thickness.is_finite());
-            assert!(m.strikeout_offset.is_finite() && m.strikeout_thickness.is_finite());
         }
         let f = DecorationMetrics::fallback(20.0);
-        assert_eq!((f.underline_offset, f.strikeout_offset), (2.0, -6.0));
+        assert_eq!(f.underline_offset, 2.0);
         // Unknown font id falls back to face 0.
         let m = ctx.decoration_metrics(FontId(99), 16.0);
         assert_eq!(m, ctx.decoration_metrics(FontId(0), 16.0));
@@ -2327,14 +2496,52 @@ mod tests {
     fn faces_load_and_select() {
         let ctx = FontContext::with_bundled_fonts();
         assert_eq!(ctx.faces.len(), BUNDLED.len());
-        assert_eq!(ctx.select(&q(Family::SansSerif, 400, false)), FontId(0));
-        assert_eq!(ctx.select(&q(Family::SansSerif, 700, false)), FontId(1));
-        assert_eq!(ctx.select(&q(Family::SansSerif, 600, false)), FontId(1));
-        assert_eq!(ctx.select(&q(Family::SansSerif, 599, false)), FontId(0));
-        assert_eq!(ctx.select(&q(Family::Serif, 400, false)), FontId(2));
-        assert_eq!(ctx.select(&q(Family::Serif, 700, true)), FontId(2));
-        assert_eq!(ctx.select(&q(Family::Monospace, 900, false)), FontId(3));
-        assert_eq!(ctx.select(&q(Family::SansSerif, 400, true)), FontId(0));
+        use Family::*;
+        for (family, weight, italic, face) in [
+            (SansSerif, 400, false, LIBERATION_SANS),
+            (SansSerif, 599, false, LIBERATION_SANS),
+            (SansSerif, 600, false, LIBERATION_SANS_BOLD),
+            (SansSerif, 400, true, LIBERATION_SANS_ITALIC),
+            (SansSerif, 700, true, LIBERATION_SANS_BOLD_ITALIC),
+            (Serif, 400, false, LIBERATION_SERIF),
+            (Serif, 700, false, LIBERATION_SERIF_BOLD),
+            (Serif, 400, true, LIBERATION_SERIF_ITALIC),
+            (Serif, 700, true, LIBERATION_SERIF_BOLD_ITALIC),
+            (Monospace, 900, true, FontId(3)),
+        ] {
+            let query = q(family, weight, italic);
+            assert_eq!(ctx.select(&query), face, "{query:?}");
+            assert_eq!(
+                face.is_bundled_italic(),
+                italic && family != Monospace,
+                "{query:?}"
+            );
+        }
+        // The names of the bundled faces, and the generic a name stands for.
+        let named = |name, weight| ctx.select_named(&q(SansSerif, weight, false), &[name]);
+        assert_eq!(named("Times New Roman", 400), LIBERATION_SERIF);
+        assert_eq!(named("times", 700), LIBERATION_SERIF_BOLD);
+        assert_eq!(named("DejaVu Sans", 400), FontId(0));
+        assert_eq!(named("DejaVu Sans", 700), FontId(1));
+        assert_eq!(named("DejaVu Serif", 700), FontId(2));
+        assert_eq!(named("DejaVu Sans Mono", 400), FontId(3));
+    }
+
+    #[test]
+    fn what_liberation_lacks_comes_from_dejavu_of_the_same_kind_and_weight() {
+        let ctx = FontContext::with_bundled_fonts();
+        // A check mark, which DejaVu Serif lacks too, and an Armenian letter, which it has.
+        for (font, check, armenian) in [
+            (LIBERATION_SANS, FontId(0), FontId(0)),
+            (LIBERATION_SANS_BOLD, FontId(1), FontId(1)),
+            (LIBERATION_SERIF, FontId(0), FontId(2)),
+            (LIBERATION_SERIF_BOLD, FontId(1), SYNTHETIC_BOLD_SERIF),
+        ] {
+            let run = ctx.shape(font, 16.0, "a\u{2713}\u{0531}");
+            let faces: Vec<FontId> = run.glyphs.iter().map(|g| g.font).collect();
+            assert_eq!(faces, [font, check, armenian]);
+            assert!(run.glyphs.iter().all(|g| g.glyph_id != 0));
+        }
     }
 
     #[test]
@@ -2946,25 +3153,29 @@ mod tests {
     }
 
     #[test]
-    fn select_with_synthesizes_bold_only_for_serif_and_monospace() {
+    fn a_bold_is_synthesized_only_for_a_face_without_one() {
         let ctx = FontContext::with_bundled_fonts();
         // `select` never synthesizes.
-        assert_eq!(ctx.select(&bold_q(Family::Serif)), FontId(2));
         assert_eq!(ctx.select(&bold_q(Family::Monospace)), FontId(3));
-        assert_eq!(ctx.select_with(&bold_q(Family::Serif), false), FontId(2));
-        assert_eq!(
-            ctx.select_with(&bold_q(Family::Serif), true),
-            SYNTHETIC_BOLD_SERIF
-        );
+        let serif = |weight, synthesize| {
+            let query = q(Family::Serif, weight, false);
+            ctx.select_named_with(&query, &["DejaVu Serif"], synthesize)
+        };
+        assert_eq!(serif(700, false), FontId(2));
+        assert_eq!(serif(700, true), SYNTHETIC_BOLD_SERIF);
+        assert_eq!(serif(599, true), FontId(2));
         assert_eq!(
             ctx.select_with(&bold_q(Family::Monospace), true),
             SYNTHETIC_BOLD_MONO
         );
-        // Sans has a real bold face; regular weights are never synthesized.
-        assert_eq!(ctx.select_with(&bold_q(Family::SansSerif), true), FontId(1));
+        // The others have a real bold face; regular weights are never synthesized.
         assert_eq!(
-            ctx.select_with(&q(Family::Serif, 599, false), true),
-            FontId(2)
+            ctx.select_with(&bold_q(Family::SansSerif), true),
+            LIBERATION_SANS_BOLD
+        );
+        assert_eq!(
+            ctx.select_with(&bold_q(Family::Serif), true),
+            LIBERATION_SERIF_BOLD
         );
         assert_eq!(
             ctx.select_with(&q(Family::Monospace, 400, true), true),

@@ -120,7 +120,7 @@ use lode_css::{
     ComputedStyle, Direction, LengthPercentage, LineBreak, LineHeight, MAX_FONT_SIZE, OverflowWrap,
     RubyAlign, TabSize, TextAlign, TextAlignLast, TextAutospace, TextCombineUpright,
     TextDecoration, TextDecorationSkipInk, TextDecorationThickness, TextJustify, TextSpacingTrim,
-    TextUnderlineOffset, TextUnderlinePosition, VerticalAlign, WordBreak,
+    TextUnderlineOffset, VerticalAlign, WordBreak,
 };
 use lode_text::{EmojiVariant, FontId, ShapedGlyph};
 
@@ -134,7 +134,7 @@ use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
 use crate::cache::ShapeKey;
 use crate::ellipsis::{Ellipsis, apply_ellipsis};
 use crate::text_system::{
-    InkBox, MAX_COORD, TextSystem, emoji_code, emoji_variant, finite, non_negative, select_font,
+    MAX_COORD, TextSystem, emoji_code, emoji_variant, finite, non_negative, select_font,
     shape_spaced, used_font_size,
 };
 use crate::whitespace::{
@@ -170,6 +170,13 @@ const MAX_INK_GLYPHS: usize = 4096;
 /// Most gaps one decoration line gets from the ink crossing it; glyphs after them do not
 /// interrupt it further, so a line never turns into many more display items than this.
 const MAX_INK_GAPS: usize = 256;
+
+/// What is left of a line between two gaps is not drawn up to this width, px: painting would
+/// widen it to a whole pixel.
+const MAX_INK_SLIVER: f32 = 0.75;
+
+/// The widest margin a gap has on each side of the ink, px.
+const MAX_INK_MARGIN: f32 = 13.0;
 
 /// Per inline layout, including misses. A full table still measures uncached glyphs.
 const MAX_INK_ENTRIES: usize = 256;
@@ -656,7 +663,7 @@ pub(crate) struct ItemFont {
     pub(crate) font: FontId,
     pub(crate) size: f32,
     pub(crate) above: f32,
-    below: f32,
+    pub(crate) below: f32,
     /// Font ascent and descent (the content area, no leading); for an atomic inline its
     /// margin box above and below the baseline.
     pub(crate) ascent: f32,
@@ -1608,30 +1615,35 @@ impl<T: TextSystem> InkCache<'_, T> {
         let descent = finite(fm.descent);
         let mut out = Vec::new();
         for d in decorations {
-            // `auto` and `from-font` use the font's metric of the kind of line; lengths are
-            // used as given and percentages are of 1em of this fragment's font.
-            let thickness_of = |font_thickness: f32| -> f32 {
-                let thickness = match d.thickness {
-                    TextDecorationThickness::Auto | TextDecorationThickness::FromFont => {
-                        font_thickness
-                    }
-                    TextDecorationThickness::Px(v) => v,
-                    TextDecorationThickness::Em(v) => v * size,
-                };
-                finite(thickness.round()).clamp(1.0, MAX_DECORATION_THICKNESS)
+            // The places and thicknesses are those of other engines, which leave the font's own
+            // to `from-font`: a tenth of the font size, and under the text half the thickness
+            // (at least a pixel) from the baseline. Percentages are of 1em of this fragment's
+            // font.
+            let exact = match d.thickness {
+                TextDecorationThickness::Auto => size / 10.0,
+                TextDecorationThickness::FromFont => dm.underline_thickness,
+                TextDecorationThickness::Px(v) => v.round(),
+                TextDecorationThickness::Em(v) => (v * size).round(),
             };
-            let line = |kind, top: f32, font_thickness: f32| DecorationLine {
+            let exact = finite(exact).clamp(1.0, MAX_DECORATION_THICKNESS);
+            let thickness = exact.floor();
+            use lode_css::TextUnderlinePosition as P;
+            let auto_offset = match d.underline_position {
+                P::FromFont | P::FromFontLeft | P::FromFontRight => finite(dm.underline_offset),
+                _ => (exact / 2.0).ceil(),
+            };
+            let line = |kind, top: f32| DecorationLine {
                 kind,
                 color: d.color,
                 style: d.style,
                 x: 0.0,
                 width,
                 y: finite(top.round()),
-                thickness: thickness_of(font_thickness),
+                thickness,
+                second: (exact + 1.0).round(),
             };
             if d.line.underline {
-                // `auto` offset: the font's underline position (below the descent for
-                // `under`). A given offset is measured from the baseline, or from the
+                // `auto` offset: see above (a pixel below the descent for `under`). A given offset is measured from the baseline, or from the
                 // descent for `under`; positive moves the line down, negative up.
                 let given = match d.underline_offset {
                     TextUnderlineOffset::Auto => None,
@@ -1644,19 +1656,15 @@ impl<T: TextSystem> InkCache<'_, T> {
                     None => {
                         let under = matches!(
                             d.underline_position,
-                            TextUnderlinePosition::Under
-                                | TextUnderlinePosition::UnderLeft
-                                | TextUnderlinePosition::UnderRight
+                            P::Under | P::UnderLeft | P::UnderRight
                         );
                         match (under, given) {
-                            (false, None) => baseline + finite(dm.underline_offset),
+                            (false, None) => baseline + auto_offset,
                             (false, Some(v)) => baseline + v,
-                            (true, v) => baseline + descent + v.unwrap_or(0.0),
+                            (true, v) => baseline + descent + v.unwrap_or(0.0).floor() + 1.0,
                         }
                     }
                     Some(_) => {
-                        use lode_css::TextUnderlinePosition as P;
-                        let thickness = thickness_of(finite(dm.underline_thickness));
                         // Physical right is the transposed top (the over side), physical left
                         // the bottom (the under side): `auto` and `under` stay on the under
                         // side, `left` and `right` pick the physical side.
@@ -1664,19 +1672,20 @@ impl<T: TextSystem> InkCache<'_, T> {
                             d.underline_position,
                             P::Right | P::UnderRight | P::FromFontRight
                         );
-                        // `under`, `left` and `right` align against the text edge; `auto`
-                        // measures a given offset from the baseline.
-                        let edge = !matches!(
-                            d.underline_position,
-                            P::Auto | P::FromFont | P::FromFontLeft | P::FromFontRight
-                        );
+                        // Without `from-font` it aligns against the text edge, and `auto` measures
+                        // a given offset from the baseline.
+                        let edge = match d.underline_position {
+                            P::Auto => given.is_none(),
+                            P::FromFont | P::FromFontLeft | P::FromFontRight => false,
+                            _ => true,
+                        };
                         if side_right {
                             if edge {
                                 baseline - ascent - given.unwrap_or(0.0) - thickness
                             } else {
                                 match given {
                                     Some(v) => baseline - v - thickness,
-                                    None => baseline - finite(dm.underline_offset) - thickness,
+                                    None => baseline - auto_offset - thickness,
                                 }
                             }
                         } else if edge {
@@ -1684,7 +1693,7 @@ impl<T: TextSystem> InkCache<'_, T> {
                         } else {
                             match given {
                                 Some(v) => baseline + v,
-                                None => baseline + finite(dm.underline_offset),
+                                None => baseline + auto_offset,
                             }
                         }
                     }
@@ -1692,7 +1701,7 @@ impl<T: TextSystem> InkCache<'_, T> {
                 push_decoration(
                     &mut out,
                     d.skip_ink,
-                    line(DecorationKind::Underline, top, dm.underline_thickness),
+                    line(DecorationKind::Underline, top),
                     self,
                     baseline,
                     glyphs,
@@ -1701,9 +1710,8 @@ impl<T: TextSystem> InkCache<'_, T> {
             }
             if d.line.overline {
                 let top = match vertical {
-                    None => baseline - ascent,
+                    None => baseline - ascent - thickness,
                     Some(_) => {
-                        use lode_css::TextUnderlinePosition as P;
                         // The over side is the right (the transposed top) in both vertical
                         // modes; an underline forced to the right (`right`) is on the over
                         // side, so the overline moves to the under side (the left).
@@ -1712,16 +1720,16 @@ impl<T: TextSystem> InkCache<'_, T> {
                             P::Right | P::UnderRight | P::FromFontRight
                         );
                         if on_right {
-                            baseline - ascent
+                            baseline - ascent - thickness
                         } else {
-                            baseline + descent - thickness_of(finite(dm.underline_thickness))
+                            baseline + descent
                         }
                     }
                 };
                 push_decoration(
                     &mut out,
                     d.skip_ink,
-                    line(DecorationKind::Overline, top, dm.underline_thickness),
+                    line(DecorationKind::Overline, top),
                     self,
                     baseline,
                     glyphs,
@@ -1729,11 +1737,11 @@ impl<T: TextSystem> InkCache<'_, T> {
                 );
             }
             if d.line.line_through {
-                let top = baseline + finite(dm.strikeout_offset);
+                let top = baseline - ascent / 3.0 - exact / 2.0;
                 push_decoration(
                     &mut out,
                     d.skip_ink,
-                    line(DecorationKind::LineThrough, top, dm.strikeout_thickness),
+                    line(DecorationKind::LineThrough, top),
                     self,
                     baseline,
                     glyphs,
@@ -4060,57 +4068,72 @@ fn shape_key(
 }
 
 /// Outline extraction (including synthetic bold) can dominate long, underlined runs.
-/// Keep only pen-relative bounds, never outlines or the position of a particular glyph.
+/// Keep only what of a glyph crosses a line, relative to its pen, never outlines or the position
+/// of a particular glyph.
 /// The text system and its font ids are fixed for the lifetime of this inline layout.
 pub(crate) struct InkCache<'a, T> {
     text: &'a T,
-    bounds: HashMap<(FontId, u16, u32), Option<InkBox>>,
+    crossings: HashMap<Crossing, Option<(f32, f32)>>,
 }
+
+/// A face, glyph and size, and the top and bottom of a band below the baseline (as bits).
+type Crossing = (FontId, u16, u32, (u32, u32));
 
 impl<'a, T: TextSystem> InkCache<'a, T> {
     pub(crate) fn new(text: &'a T) -> Self {
         Self {
             text,
-            bounds: HashMap::new(),
+            crossings: HashMap::new(),
         }
     }
 
-    fn get(&mut self, font: FontId, glyph: u16, size: f32) -> Option<InkBox> {
-        let key = (font, glyph, size.to_bits());
-        if let Some(&ink) = self.bounds.get(&key) {
+    /// See [`TextSystem::glyph_ink`].
+    fn get(
+        &mut self,
+        font: FontId,
+        glyph: u16,
+        size: f32,
+        (top, bottom): (f32, f32),
+    ) -> Option<(f32, f32)> {
+        let band = (top.to_bits(), bottom.to_bits());
+        let key = (font, glyph, size.to_bits(), band);
+        if let Some(&ink) = self.crossings.get(&key) {
             return ink;
         }
-        let ink = self.text.glyph_ink(font, glyph, size);
-        if self.bounds.len() < MAX_INK_ENTRIES {
-            self.bounds.insert(key, ink);
+        let ink = self.text.glyph_ink(font, glyph, size, (top, bottom));
+        if self.crossings.len() < MAX_INK_ENTRIES {
+            self.crossings.insert(key, ink);
         }
         ink
     }
 }
 
 #[test]
-fn ink_cache_keys_bounds_by_face_glyph_and_exact_size_and_stops_growing() {
+fn ink_cache_keys_by_face_glyph_exact_size_and_band_and_stops_growing() {
     let fonts = lode_text::FontContext::with_bundled_fonts();
     let mut cache = InkCache::new(&fonts);
-    for (font, glyph, size) in [
-        (FontId(0), 36, 16.0),
-        (FontId(1), 36, 16.0),
-        (FontId(0), 37, 16.0),
-        (FontId(0), 36, 16.25),
-        (FontId(0), 3, 16.0), // space: cache the absence of ink too
+    let band = (-4.0, -3.0);
+    for (font, glyph, size, band) in [
+        (FontId(0), 36, 16.0, band),
+        (FontId(1), 36, 16.0, band),
+        (FontId(0), 37, 16.0, band),
+        (FontId(0), 36, 16.25, band),
+        (FontId(0), 36, 16.0, (-4.0, -2.0)),
+        (FontId(0), 3, 16.0, band), // space: cache the absence of ink too
     ] {
-        let expected = fonts.glyph_ink(font, glyph, size);
-        assert_eq!(cache.get(font, glyph, size), expected);
-        assert_eq!(cache.get(font, glyph, size), expected);
+        let expected = fonts.glyph_ink(font, glyph, size, band);
+        assert_eq!(expected.is_some(), glyph != 3);
+        assert_eq!(cache.get(font, glyph, size, band), expected);
+        assert_eq!(cache.get(font, glyph, size, band), expected);
     }
-    assert_eq!(cache.bounds.len(), 5);
+    assert_eq!(cache.crossings.len(), 6);
     for id in 0..MAX_INK_ENTRIES as u16 {
-        cache.get(FontId(0), id, 11.0);
+        cache.get(FontId(0), id, 11.0, band);
     }
-    let uncached = fonts.glyph_ink(FontId(1), 36, 23.0);
+    let uncached = fonts.glyph_ink(FontId(1), 36, 23.0, band);
     assert!(uncached.is_some());
-    assert_eq!(cache.get(FontId(1), 36, 23.0), uncached);
-    assert_eq!(cache.bounds.len(), MAX_INK_ENTRIES);
+    assert_eq!(cache.get(FontId(1), 36, 23.0, band), uncached);
+    assert_eq!(cache.crossings.len(), MAX_INK_ENTRIES);
 }
 
 /// Pushes the decoration `line` of a fragment, cut into segments between the ink of
@@ -4142,8 +4165,9 @@ fn push_decoration<T: TextSystem>(
 /// The segments `(x, width)` of `line`, a decoration line of a fragment `line.width` wide and
 /// `line.y` and `line.thickness` in the frame of the content box, left between the ink of
 /// `glyphs` (shaped at `ink_size`, their pen starting at `baseline`). A glyph whose ink
-/// crosses the line cuts a gap over the ink's horizontal extent; gaps that touch merge, and
-/// empty segments are dropped (a line entirely under crossing ink has no segment).
+/// crosses the line cuts a gap from the first to the last crossing and as far again on both
+/// sides as the line is thick; gaps that touch merge, and slivers and empty segments are dropped
+/// (a line entirely under crossing ink has no segment).
 fn ink_segments<T: TextSystem>(
     cache: &mut InkCache<'_, T>,
     line: &DecorationLine,
@@ -4152,7 +4176,7 @@ fn ink_segments<T: TextSystem>(
     ink_size: f32,
 ) -> Vec<(f32, f32)> {
     let width = line.width;
-    let (top, bottom) = (line.y, line.y + line.thickness);
+    let margin = line.thickness.min(MAX_INK_MARGIN);
     let mut gaps: Vec<(f32, f32)> = Vec::new();
     let mut pen = 0.0;
     for g in glyphs.iter().take(MAX_INK_GLYPHS) {
@@ -4165,19 +4189,16 @@ fn ink_segments<T: TextSystem>(
         if g.x_advance.is_nan() || g.x_advance <= 0.0 {
             continue;
         }
-        let Some(ink) = cache.get(g.font, g.glyph_id, ink_size) else {
+        // The line as seen from the glyph, which sits `y_offset` above the baseline.
+        let top = line.y - baseline + g.y_offset;
+        let band = (top, top + line.thickness);
+        let Some((left, right)) = cache.get(g.font, g.glyph_id, ink_size, band) else {
             continue;
         };
-        // The glyph sits on the baseline, moved down by its `y_offset`.
-        let (ink_top, ink_bottom) = (
-            baseline + ink.top - g.y_offset,
-            baseline + ink.bottom - g.y_offset,
+        let (x0, x1) = (
+            finite(start + left - margin),
+            finite(start + right + margin),
         );
-        if !(ink_top.is_finite() && ink_bottom.is_finite()) || ink_bottom < top || ink_top > bottom
-        {
-            continue;
-        }
-        let (x0, x1) = (finite(start + ink.left), finite(start + ink.right));
         let (x0, x1) = (x0.max(0.0), x1.min(width));
         if x1 <= x0 {
             continue;
@@ -4190,12 +4211,12 @@ fn ink_segments<T: TextSystem>(
     let mut out = Vec::new();
     let mut x = 0.0;
     for (a, b) in gaps {
-        if a > x {
+        if a > x + MAX_INK_SLIVER {
             out.push((x, a - x));
         }
         x = b;
     }
-    if width > x {
+    if width > x + MAX_INK_SLIVER {
         out.push((x, width - x));
     }
     out

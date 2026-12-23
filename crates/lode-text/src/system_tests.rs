@@ -44,7 +44,7 @@ fn caps_are_what_the_security_model_says() {
 fn unrecognized_names_keep_the_generic_fallback() {
     let c = FontContext::with_bundled_fonts();
     assert!(!c.has_system_fonts());
-    for names in [&["DejaVu Serif"][..], &["Missing", "Liberation Serif"], &[]] {
+    for names in [&["Georgia"][..], &["Missing", "Noto Serif"], &[]] {
         assert_eq!(
             c.select_named(&q(400, false), names),
             c.select(&q(400, false))
@@ -65,6 +65,7 @@ fn bundled_arial_substitutes_use_their_own_metrics_and_outlines() {
     let c = FontContext::with_bundled_fonts();
     for (weight, expected) in [(400, LIBERATION_SANS), (700, LIBERATION_SANS_BOLD)] {
         let query = q(weight, false);
+        let generic = c.select_named(&query, &["DejaVu Sans"]);
         for name in ["arial", "HELVETICA", "Liberation Sans"] {
             let stack = ["Unknown", name];
             assert_eq!(c.select_named(&query, &stack), expected);
@@ -77,7 +78,6 @@ fn bundled_arial_substitutes_use_their_own_metrics_and_outlines() {
         };
         assert_eq!(c.select_named(&query, &["Open Sans", "Arial"]), open);
         assert_eq!(c.select_named(&query, &["Arial", "Open Sans"]), expected);
-        let generic = c.select(&query);
         let ui = if weight == 400 {
             NOTO_SANS
         } else {
@@ -157,8 +157,11 @@ fn a_named_family_is_matched_by_name_weight_and_style() {
         serif
     );
     // With no known name, the generic bundled face is used.
-    assert_eq!(c.select_named(&q(700, false), &["No Such Font"]), FontId(1));
-    assert_eq!(c.select_named::<&str>(&q(400, false), &[]), FontId(0));
+    assert_eq!(
+        c.select_named(&q(700, false), &["No Such Font"]),
+        LIBERATION_SANS_BOLD
+    );
+    assert_eq!(c.select_named::<&str>(&q(400, false), &[]), LIBERATION_SANS);
 
     // The face works: shaping and outlines use it.
     let run = c.shape(serif, 16.0, "Hello");
@@ -207,10 +210,10 @@ fn the_face_cap_is_enforced() {
     let b = c.select_named(&q(400, false), &["DejaVu Sans"]);
     assert!(!c.is_bundled(a) && !c.is_bundled(b));
     assert_eq!(c.system_faces_loaded(), 2);
-    // A third family does not load; the lookup ends on the bundled generic face.
+    // A third family does not load; the lookup ends on the bundled face of that name.
     assert_eq!(
         c.select_named(&q(400, false), &["DejaVu Sans Mono"]),
-        FontId(0)
+        FontId(3)
     );
     assert_eq!(c.system_faces_loaded(), 2);
     // Already loaded faces stay available.
@@ -231,7 +234,7 @@ fn a_file_over_the_size_cap_is_skipped() {
         .unwrap()
         .len();
     let c = ctx(&dir, 64, size - 1);
-    assert_eq!(c.select_named(&q(400, false), &["DejaVu Serif"]), FontId(0));
+    assert_eq!(c.select_named(&q(400, false), &["DejaVu Serif"]), FontId(2));
     assert_eq!(c.system_faces_loaded(), 0);
     // The same file is accepted at exactly its size.
     let c = ctx(&dir, 64, size);
@@ -252,7 +255,7 @@ fn corrupt_font_files_are_skipped() {
     assert!(!c.is_bundled(c.select_named(&q(400, false), &["DejaVu Serif"])));
     assert_eq!(
         c.select_named(&q(400, false), &["junk", "truncated"]),
-        FontId(0)
+        LIBERATION_SANS
     );
     let _ = c.shape(FontId(0), 16.0, "a\u{05D0}\u{4E00}");
     // And the parser itself refuses garbage and truncated data.
@@ -276,7 +279,10 @@ fn a_missing_font_directory_is_not_an_error() {
         64,
         MAX_FONT_FILE_BYTES,
     );
-    assert_eq!(c.select_named(&q(400, false), &["Anything"]), FontId(0));
+    assert_eq!(
+        c.select_named(&q(400, false), &["Anything"]),
+        LIBERATION_SANS
+    );
 }
 
 #[test]
@@ -314,22 +320,22 @@ fn the_machines_system_fonts_when_it_has_any() {
 fn synthetic_bold_and_system_ids_do_not_collide() {
     let dir = font_dir("synthetic");
     let c = ctx(&dir, 64, MAX_FONT_FILE_BYTES);
-    let serif_bold = FontQuery {
-        family: Family::Serif,
+    let mono_bold = FontQuery {
+        family: Family::Monospace,
         weight: 700,
         italic: false,
     };
     // No name matches: the bundled rules, including the synthetic bold, apply.
     assert_eq!(
-        c.select_named_with(&serif_bold, &["No Such Font"], true),
-        SYNTHETIC_BOLD_SERIF
+        c.select_named_with(&mono_bold, &["No Such Font"], true),
+        SYNTHETIC_BOLD_MONO
     );
     assert_eq!(
-        c.select_named_with(&serif_bold, &["No Such Font"], false),
-        FontId(2)
+        c.select_named_with(&mono_bold, &["No Such Font"], false),
+        FontId(3)
     );
     // A matched system family answers with a real system face, past the built-in ids.
-    let id = c.select_named_with(&serif_bold, &["DejaVu Sans"], true);
+    let id = c.select_named_with(&mono_bold, &["DejaVu Sans"], true);
     assert!(!c.is_bundled(id));
     assert!(id.0 > SYNTHETIC_BOLD_MONO.0);
     // A synthetic bold request keeps its id in the fallback order.
