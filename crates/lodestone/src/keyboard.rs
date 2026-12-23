@@ -145,7 +145,7 @@ pub(crate) fn focusable_in(doc: &Document, node: NodeId, remote: bool) -> bool {
         || doc.edit_host(node) == Some(node)
         || doc.is_associated(node)
         || crate::forms::focusable_control(doc, node)
-        || crate::details::is_summary_widget(doc, node)
+        || crate::details::disclosure_for_key(doc, node).is_some()
 }
 
 /// The nearest focusable element from `node` up, or the one that a shadow host on the way

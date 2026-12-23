@@ -87,6 +87,16 @@ impl Page {
 
     /// The visible text of the fragments inside `link`, white space collapsed.
     fn link_text(&self, link: NodeId) -> String {
+        if let Some(el) = self.document.element(link)
+            && el.name == "area"
+        {
+            return el
+                .attr("alt")
+                .unwrap_or("")
+                .chars()
+                .take(MAX_LINK_TEXT)
+                .collect();
+        }
         let runs = selection::collect_runs(&self.document, &self.styles, &self.layout);
         let mut raw = String::new();
         let mut prev: Option<(usize, usize)> = None;
@@ -120,7 +130,7 @@ impl View {
             return info;
         };
         let doc = &page.document;
-        if let Some((node, url)) = page.link_of(el) {
+        if let Some((node, url)) = page.link_of(page.map_area(el, local).unwrap_or(el)) {
             info.link = Some(ContextLink {
                 url,
                 text: page.link_text(node),

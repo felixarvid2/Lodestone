@@ -817,3 +817,32 @@ fn frame_selection_is_painted_and_replaced_without_parent_paste() {
         assert_eq!(lines(&mut v), ["insertFromPaste next"]);
     });
 }
+
+#[test]
+fn an_image_map_dispatches_to_the_area_in_its_frame_before_navigation() {
+    big_stack(|| {
+        let doc = format!(
+            "{FRAME_STYLE}<img style='display:block;width:60px;height:40px' usemap='#hot'>\
+            <map name=hot><area id=spot shape=circle coords='10,10,8' href='https://a.test/next'></map>\
+            <script>document.addEventListener('click',e=>{{console.log(e.target.id);e.preventDefault()}})</script>"
+        );
+        let next = frame_doc("<div id=next></div>");
+        let mut v = load_with(
+            &page_html(&format!("srcdoc=\"{}\"", srcdoc(&doc)), ""),
+            &[("https://a.test/next", &next)],
+            true,
+        );
+        lines(&mut v);
+        click(&mut v, INSET + 5., INSET + 10.);
+        assert_eq!(lines(&mut v), ["spot"]);
+        assert_eq!(
+            v.hit_test(INSET + 5., INSET + 10.)
+                .unwrap()
+                .frame
+                .unwrap()
+                .url
+                .as_str(),
+            "about:srcdoc"
+        );
+    });
+}

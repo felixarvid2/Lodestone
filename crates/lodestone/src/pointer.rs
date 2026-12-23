@@ -108,7 +108,6 @@ pub(crate) struct Target {
     pub(crate) element: NodeId,
     /// The point relative to the border box of `element`.
     pub(crate) local: (f32, f32),
-    /// The nearest `a[href]` ancestor-or-self whose URL may be followed.
     link: Option<(NodeId, Url)>,
     /// The point is inside an `<iframe>`'s document: the element under it there (the page's
     /// own `link` is then `None`).
@@ -205,13 +204,17 @@ fn followable(url: &Url) -> bool {
 }
 
 impl Page {
-    /// The nearest `a[href]` from `node` up, with its resolved URL if it may be followed.
+    pub(crate) fn map_area(&self, image: NodeId, local: (f32, f32)) -> Option<NodeId> {
+        crate::image_map::area_at(&self.document, &self.layout, &self.boxes, image, local)
+    }
+
+    /// Resolve the nearest anchor or image map area under the same URL policy.
     pub(crate) fn link_of(&self, node: NodeId) -> Option<(NodeId, Url)> {
         let doc = &self.document;
         let mut cur = Some(node);
         while let Some(n) = cur {
             if let Some(el) = doc.element(n)
-                && el.name == "a"
+                && (el.name == "a" || (el.name == "area" && doc.is_html_element(n)))
                 && let Some(href) = el.attr("href")
             {
                 // The nearest anchor decides, even when its URL cannot be followed. A `data:`
@@ -222,6 +225,9 @@ impl Page {
                     followable(u) || (download && u.scheme() == "data") || u.scheme() == "blob"
                 })?;
                 return Some((n, url));
+            }
+            if doc.is_element(n, "area") && doc.is_html_element(n) {
+                return None;
             }
             cur = doc.flat_parent(n);
         }
@@ -311,6 +317,8 @@ impl View {
             });
         }
         let (element, local, text) = self.locate(x, y)?;
+        let area = page.map_area(element, local);
+        let element = area.unwrap_or(element);
         // A point in a frame belongs to the frame's document, never to a link around the iframe.
         let inside = page.subframes.inside(element, local);
         let link = if inside { None } else { page.link_of(element) };
@@ -328,6 +336,7 @@ impl View {
             .flatten();
         let cursor = match page.styles.get(element).map_or(Cursor::Auto, |s| s.cursor) {
             _ if frame_link.is_some() => Cursor::Pointer,
+            Cursor::Auto if area.is_some() && link.is_some() => Cursor::Pointer,
             Cursor::Auto if text => Cursor::Text,
             Cursor::Auto => Cursor::Default,
             c => c,

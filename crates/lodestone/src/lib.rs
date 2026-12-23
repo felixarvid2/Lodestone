@@ -80,6 +80,7 @@ mod frame_script;
 mod frames;
 pub use frames::remote::RemoteFrame;
 mod image_document;
+mod image_map;
 mod images;
 mod inner_text;
 mod interaction;
@@ -3314,6 +3315,7 @@ impl View {
     pub fn hit_test(&self, x: f32, y: f32) -> Option<HitTestResult> {
         let (node, local, text) = self.locate(x, y)?;
         let page = self.page.as_ref()?;
+        let node = page.map_area(node, local).unwrap_or(node);
         let el = page.document.element(node)?;
         Some(HitTestResult {
             link: page.link_of(node).map(|(_, url)| url),
@@ -4376,6 +4378,10 @@ impl View {
         if self.delegate.navigation_request(&request) == NavigationDecision::Deny {
             return LoadOutcome::Failed(LoadError::Denied);
         }
+        self.events.push_back(ViewEvent::NavigationStarted {
+            nav,
+            url: url.clone(),
+        });
         let hint = Some(hint).filter(|h| !h.is_empty());
         let name = download::suggest_filename(None, hint, &url);
         let mime = download::data_url_mime(&url);
