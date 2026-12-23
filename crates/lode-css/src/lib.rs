@@ -41,6 +41,7 @@ mod custom;
 mod emphasis;
 mod env;
 mod filter;
+mod fold;
 mod font_face;
 mod font_feature_values;
 mod font_features;

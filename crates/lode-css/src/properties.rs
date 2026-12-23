@@ -5328,12 +5328,17 @@ pub(crate) fn parse_property(
             return Ok(());
         }
     }
-    let mut tmp: Out = Vec::new();
-    if parse_specified(name, toks, &mut tmp, size_axis).is_none() {
-        return Err(format!("invalid value for `{name}`"));
+    let parse = |toks: &[Token]| {
+        let mut tmp: Out = Vec::new();
+        parse_specified(name, toks, &mut tmp, size_axis).map(|()| tmp)
+    };
+    match parse(toks).or_else(|| crate::fold::parse_folded(toks, parse)) {
+        Some(values) => {
+            out.extend(values);
+            Ok(())
+        }
+        None => Err(format!("invalid value for `{name}`")),
     }
-    out.extend(tmp);
-    Ok(())
 }
 
 /// The legacy `display` that a two- or three-keyword value stands for (CSS Display 3 §2.1):

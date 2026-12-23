@@ -1,9 +1,12 @@
 use lode_js::{JsContext, Limits, Value};
 use std::{cell::RefCell, rc::Rc};
 fn check(src: &'static str) {
+    check_within(src, Limits::default());
+}
+fn check_within(src: &'static str, limits: Limits) {
     std::thread::Builder::new().stack_size(128<<20).spawn(move||{
         let d=lode_html::parse_document("<!doctype html><body><main><p id=a>one</p><p id=b>two</p></main>").document;
-        let mut c=JsContext::new(Limits::default());
+        let mut c=JsContext::new(limits);
         c.set_secure_context(true);
         c.attach_document(Rc::new(RefCell::new(d))).unwrap();
         let prelude="const d=document, m=d.querySelector('main'),a=m.firstChild,b=m.lastChild; function ok(v,k){if(!v)throw Error(k)} function throws(name,fn){try{fn()}catch(e){if(e.name===name)return;throw e;}throw Error('missing '+name)}";
@@ -270,7 +273,7 @@ fn xpath_snapshot_iterator_and_predicates() {
 /// A page of the size of a shop's: more nodes than a set could hold before.
 #[test]
 fn xpath_reads_a_large_document() {
-    check(
+    check_within(
         r###"
  const m=d.querySelector("main"),svg="http://www.w3.org/2000/svg";
  for(let i=0;i<1500;i++){
@@ -303,6 +306,11 @@ fn xpath_reads_a_large_document() {
  Function.prototype.attr="id";Array.prototype.attr="id";
  ok(run("//section[i]")==="1500 section section section ","own names");
 "###,
+        // The work is what is tested here, not its time: a debug build needs most of a second.
+        Limits {
+            deadline: Some(std::time::Duration::from_secs(30)),
+            ..Limits::default()
+        },
     );
 }
 
