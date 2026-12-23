@@ -140,7 +140,6 @@ fn unsupported_content_values_generate_nothing() {
     for content in [
         "counter(a, inherit)",
         "attr(id string)",
-        "attr(id, 'x')",
         "url(x.png)",
         "none",
         "normal",
@@ -185,4 +184,23 @@ fn supports_selector_before_is_true() {
     );
     // `::placeholder` is supported now, so the second `@supports` applies too.
     assert_eq!(px(&f, 5, 5), BLUE);
+}
+
+#[test]
+fn attribute_and_fallback_paint_like_their_literal_values() {
+    let frame = |value: &str| {
+        render(
+            &page(
+                &format!("p{{margin:0;font-size:32px}}p::before{{content:{value};color:#f00}}"),
+                "<p id=a></p>",
+            ),
+            120,
+            60,
+        )
+    };
+    let literal = frame("'a'");
+    assert!(ink(&literal, 0, 0, 120, 60) > 0);
+    for value in ["attr(id, 'x')", "attr(missing, 'a')"] {
+        assert_eq!(frame(value).rgba, literal.rgba, "{value}");
+    }
 }
