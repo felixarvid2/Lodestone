@@ -2,17 +2,23 @@
 //!
 //! A rule inside `@container` applies to an element when each enclosing `@container` condition
 //! is true against that element's query container: the nearest ancestor (for a pseudo-element,
-//! its originating element too) whose `container-type` is not `normal` and that carries the
-//! block's name when it has one. The condition sees the container's content-box size from the
-//! previous layout pass ([`ContainerSizes`]); it is false when there is no such container, no
-//! recorded size for it, or the condition is unknown (see the `media` module).
+//! its originating element too) that carries the block's name when it has one and that can answer
+//! the condition's features. A condition with a size feature selects only a container whose
+//! `container-type` is not `normal` and answers every queried axis; a condition of `style()`
+//! queries alone selects the nearest ancestor element, even one with `container-type: normal`
+//! (CSS Containment 3 §5). The condition sees the container's computed custom properties for
+//! `style()` and its content-box size from the previous layout pass ([`ContainerSizes`]) for size
+//! features; it is false when there is no such container, an unmeasured size feature is unknown,
+//! or the condition is unknown (see the `media` module).
 //!
-//! Work is bounded: at most [`MAX_CONTAINER_SCAN`] container ancestors are searched for a
+//! Work is bounded: at most [`MAX_CONTAINER_SCAN`] eligible container ancestors (those whose
+//! `container-type` can answer the condition; any element for a `style()`-only one) are searched for a
 //! match, a block is evaluated at most once per element, and a document-wide evaluation budget
 //! ([`EVAL_BUDGET_BASE`] plus [`EVAL_BUDGET_PER_NODE`] per node) turns every further
 //! evaluation into "false".
 
 use std::collections::HashMap;
+use std::hash::RandomState;
 use std::sync::Arc;
 
 use lode_dom::NodeId;
@@ -20,6 +26,8 @@ use lode_dom::NodeId;
 use crate::cascade::Hit;
 use crate::media::ContainerEnv;
 use crate::parser::BlockCond;
+use crate::registered::Registry;
+use crate::varmap::VarMap;
 use crate::{ComputedStyle, ContainerSizes, ContainerType, Stylesheet, Viewport};
 
 /// Query container ancestors searched for one query; a farther match is not found (the query
@@ -36,11 +44,16 @@ struct Container {
     vertical: bool,
     names: Vec<Arc<str>>,
     font_size: f32,
+    /// Its computed custom properties, for `style()` queries.
+    vars: VarMap,
 }
 
 /// Whether the queries below an element see another container in it than before.
 pub(crate) fn changed(old: Option<&ComputedStyle>, new: &ComputedStyle) -> bool {
     let is = |s: &ComputedStyle| s.container_type != ContainerType::Normal;
+    // Any element is a query container for `style()` queries, so a `container-name` change on a
+    // `normal` element changes which ancestor a named style query selects.
+    let named = |s: &ComputedStyle| !s.container_name.is_empty();
     match old {
         Some(old) if is(old) && is(new) => {
             old.container_type != new.container_type
@@ -48,8 +61,13 @@ pub(crate) fn changed(old: Option<&ComputedStyle>, new: &ComputedStyle) -> bool 
                 || old.container_name != new.container_name
                 || old.font_size != new.font_size
         }
-        Some(old) => is(old) || is(new),
-        None => is(new),
+        Some(old) => {
+            is(old)
+                || is(new)
+                || old.container_name != new.container_name
+                || named(old) != named(new)
+        }
+        None => is(new) || named(new),
     }
 }
 
@@ -110,9 +128,16 @@ impl<'a> CqState<'a> {
     }
 
     /// Registers the element at `depth` (its style just computed) as a container for what is
-    /// matched next: its pseudo-elements and descendants.
-    pub(crate) fn push(&mut self, depth: usize, node: NodeId, style: &ComputedStyle) {
-        if !self.enabled || style.container_type == ContainerType::Normal {
+    /// matched next: its pseudo-elements and descendants. Every element is kept, as any element
+    /// is a query container for `style()` queries.
+    pub(crate) fn push(
+        &mut self,
+        depth: usize,
+        node: NodeId,
+        style: &ComputedStyle,
+        vars: &VarMap,
+    ) {
+        if !self.enabled {
             return;
         }
         self.stack.push(Container {
@@ -122,6 +147,7 @@ impl<'a> CqState<'a> {
             vertical: style.writing_mode.is_vertical(),
             names: style.container_name.clone(),
             font_size: style.font_size,
+            vars: vars.clone(),
         });
         self.cache.clear();
     }
@@ -129,7 +155,14 @@ impl<'a> CqState<'a> {
     /// The nearest eligible container per physical and logical axis. An eligible
     /// but unmeasured box falls back to the viewport until the next layout pass.
     pub(crate) fn units(&self, vp: Viewport) -> CqUnits {
-        let scan = || self.stack.iter().rev().take(MAX_CONTAINER_SCAN);
+        // Only size containers count towards the cap (`normal` elements are style-only).
+        let scan = || {
+            self.stack
+                .iter()
+                .rev()
+                .filter(|c| c.ty != ContainerType::Normal)
+                .take(MAX_CONTAINER_SCAN)
+        };
         let dim = |c: &Container, height: bool| {
             self.sizes
                 .get(c.node)
@@ -137,14 +170,17 @@ impl<'a> CqState<'a> {
         };
         let physical = |height| {
             scan()
-                .find(|c| c.ty == ContainerType::Size || c.vertical == height)
+                .find(|c| {
+                    c.ty != ContainerType::Normal
+                        && (c.ty == ContainerType::Size || c.vertical == height)
+                })
                 .and_then(|c| dim(c, height))
         };
         CqUnits {
             w: physical(false).unwrap_or(vp.width),
             h: physical(true).unwrap_or(vp.height),
             i: scan()
-                .next()
+                .find(|c| c.ty != ContainerType::Normal)
                 .and_then(|c| dim(c, c.vertical))
                 .unwrap_or(vp.width),
             b: scan()
@@ -162,6 +198,8 @@ impl<'a> CqState<'a> {
         matched: &mut Vec<Hit>,
         vp: Viewport,
         root_font_size: f32,
+        reg: &Registry,
+        hasher: &RandomState,
     ) {
         if !self.enabled {
             return;
@@ -174,7 +212,7 @@ impl<'a> CqState<'a> {
                     return false;
                 };
                 if matches!(mb.cond, BlockCond::Container(_))
-                    && !self.block_holds(sheets, si, b, vp, root_font_size)
+                    && !self.block_holds(sheets, si, b, vp, root_font_size, reg, hasher)
                 {
                     return false;
                 }
@@ -184,6 +222,7 @@ impl<'a> CqState<'a> {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn block_holds(
         &mut self,
         sheets: &[&Stylesheet],
@@ -191,15 +230,18 @@ impl<'a> CqState<'a> {
         bi: usize,
         vp: Viewport,
         root_font_size: f32,
+        reg: &Registry,
+        hasher: &RandomState,
     ) -> bool {
         if let Some(&r) = self.cache.get(&(si, bi)) {
             return r;
         }
-        let r = self.evaluate(sheets, si, bi, vp, root_font_size);
+        let r = self.evaluate(sheets, si, bi, vp, root_font_size, reg, hasher);
         self.cache.insert((si, bi), r);
         r
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn evaluate(
         &mut self,
         sheets: &[&Stylesheet],
@@ -207,6 +249,8 @@ impl<'a> CqState<'a> {
         bi: usize,
         vp: Viewport,
         root_font_size: f32,
+        reg: &Registry,
+        hasher: &RandomState,
     ) -> bool {
         let BlockCond::Container(q) = &sheets[si].media[bi].cond else {
             return false;
@@ -215,24 +259,43 @@ impl<'a> CqState<'a> {
             return false;
         }
         self.budget -= 1;
-        let found = self.stack.iter().rev().take(MAX_CONTAINER_SCAN).find(|c| {
-            (c.ty == ContainerType::Size || q.inline_only[usize::from(c.vertical)])
-                && q.name.as_ref().is_none_or(|n| c.names.contains(n))
-        });
+        // The cap counts only containers able to answer the condition, not every ancestor.
+        let found = self
+            .stack
+            .iter()
+            .rev()
+            .filter(|c| match c.ty {
+                ContainerType::Normal => q.style_only,
+                ContainerType::Size => true,
+                ContainerType::InlineSize => q.inline_only[usize::from(c.vertical)],
+            })
+            .take(MAX_CONTAINER_SCAN)
+            .find(|c| q.name.as_ref().is_none_or(|n| c.names.contains(n)));
         let Some(c) = found else {
             return false;
         };
-        let Some((w, h)) = self.sizes.get(c.node) else {
-            return false;
+        let size = self.sizes.get(c.node);
+        let width = if c.ty == ContainerType::Size || !c.vertical {
+            size.map(|(w, _)| w)
+        } else {
+            None
+        };
+        let height = if c.ty == ContainerType::Size || c.vertical {
+            size.map(|(_, h)| h)
+        } else {
+            None
         };
         q.matches(ContainerEnv {
             environment: self.environment,
             vertical: c.vertical,
-            width: (c.ty == ContainerType::Size || !c.vertical).then_some(w),
-            height: (c.ty == ContainerType::Size || c.vertical).then_some(h),
+            width,
+            height,
             font_size: c.font_size,
             root_font_size,
             viewport: vp,
+            vars: &c.vars,
+            reg,
+            hasher,
         })
     }
 }

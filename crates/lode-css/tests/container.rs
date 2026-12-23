@@ -186,7 +186,7 @@ fn container_preludes() {
         "@container card not (width > 400px) { a { color: red } }",
         "@container ((inline-size > 1px) and (block-size > 1px)) or (aspect-ratio > 1) { a { color: red } }",
         // general-enclosed: kept, but never true
-        "@container style(--x: 1) { a { color: red } }",
+        "@container style(){ a { color: red } }",
         "@container scroll-state(stuck: top) { a { color: red } }",
         "@container (foo: bar) { a { color: red } }",
     ] {
@@ -324,9 +324,10 @@ fn inline_size_containers_answer_only_the_inline_axis() {
         ("(height)", false, true),
         ("(200px < width < 400px)", true, true),
         ("(hover: hover)", false, false),
-        ("style(--a: b)", false, false),
         ("scroll-state(stuck: top)", false, false),
-        ("not style(--a: b)", false, false),
+        // A style-only condition selects the nearest ancestor element: `#c` has no `--a`.
+        ("style(--a: b)", false, false),
+        ("not style(--a: b)", true, true),
     ] {
         let got = |ty| color_of(&d, &q(cond, ty), &tall, t) == RED;
         assert_eq!(got("inline-size"), inline_size, "inline-size: {cond}");
@@ -446,4 +447,113 @@ fn deep_stacks_of_named_containers_stay_fast() {
     let st = compute_styles_with_containers(&d, &[&sheet], Viewport::default(), &s);
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
     assert_eq!(st.get(cur).unwrap().color, BLACK);
+}
+
+// ---------- style() queries ----------
+
+#[test]
+fn style_queries_match_the_containers_custom_properties() {
+    let (d, c, t, _) = tree();
+    let css = "#c{--a: 1; --b: red blue} #t{color:black}\
+        @container style(--a: 1){#t{color:red}}";
+    assert_eq!(color_of(&d, css, &ContainerSizes::new(), t), RED);
+    let red = |cond: &str| {
+        let css = format!(
+            "#c{{--a: 1; --b: red blue}} #t{{color:black}}\
+             @container {cond}{{#t{{color:red}}}}"
+        );
+        color_of(&d, &css, &ContainerSizes::new(), t) == RED
+    };
+    // Boolean form: defined, even if empty, versus missing.
+    assert!(red("style(--a)"));
+    assert!(!red("style(--missing)"));
+    assert!(red("not style(--missing)"));
+    assert!(!red("style(--missing: x)"));
+    // Names and values are case-sensitive; whitespace between tokens is not.
+    assert!(!red("style(--A: 1)"));
+    assert!(!red("style(--a: RED BLUE)"));
+    assert!(red("style(--b: red   blue)"));
+    assert!(!red("style(--b: red)"));
+    // Compound queries, and a malformed query is unknown, never a parse error.
+    assert!(red("style(--a: 1) and style(--b: red blue)"));
+    assert!(red("style(--a: nope) or style(--b: red blue)"));
+    assert!(!red("style(--a: nope) and style(--b: red blue)"));
+    assert!(!red("style()"));
+    assert!(!red(
+        "style(--a: 1) or style(--a: nope) and style(--b: red)"
+    ));
+    // An element is never its own query container.
+    let css = "#c{--a: 1} #t{color:black} @container style(--a: 1){#c{color:red}}";
+    assert_eq!(color_of(&d, css, &ContainerSizes::new(), c), BLACK);
+}
+
+#[test]
+fn style_queries_see_inherited_custom_properties() {
+    // html > body > div#c > div#t: `#c` inherits `--a` from `body`.
+    let (d, _, t, _) = tree();
+    let css = "body{--a: 1} #t{color:black} @container style(--a: 1){#t{color:red}}";
+    assert_eq!(color_of(&d, css, &ContainerSizes::new(), t), RED);
+    // A direct declaration on the container wins over the inherited one.
+    let css = "body{--a: 1} #c{--a: 2} #t{color:black}\
+        @container style(--a: 1){#t{color:red}}";
+    assert_eq!(color_of(&d, css, &ContainerSizes::new(), t), BLACK);
+}
+
+#[test]
+fn style_queries_combine_with_names_and_size_conditions() {
+    let (d, c, t, _) = tree();
+    let sz = sizes(Some((500.0, 10.0)), &d, c);
+    // A size feature needs a size container: the nearest ancestor alone is not enough.
+    let red = |css: &str| color_of(&d, css, &sz, t) == RED;
+    let css = "#c{--a:1} #t{color:black}\
+        @container (width > 100px) or style(--a: 1){#t{color:red}}";
+    assert!(!red(css));
+    let css = "#c{container-type:inline-size;--a:1} #t{color:black}\
+        @container (width > 100px) and style(--a: 1){#t{color:red}}";
+    assert!(red(css));
+    let css = "#c{container-type:inline-size;--a:1} #t{color:black}\
+        @container (width > 100px) and style(--a: 2){#t{color:red}}";
+    assert!(!red(css));
+    // A name filters an ancestor with `container-type: normal` too, while an unnamed
+    // style-only query takes the nearest ancestor element.
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let c = el(&mut d, body, "div", &[("id", "c")]);
+    let mid = el(&mut d, c, "div", &[("id", "mid")]);
+    let t = el(&mut d, mid, "div", &[("id", "t")]);
+    let _ = (c, html);
+    let red = |css: &str| color_of(&d, css, &ContainerSizes::new(), t) == RED;
+    let css = "#c{container-name:card;--a:1} #mid{--a:2} #t{color:black}\
+        @container card style(--a: 1){#t{color:red}}";
+    assert!(red(css));
+    let css = "#c{container-name:card;--a:1} #mid{--a:2} #t{color:black}\
+        @container style(--a: 1){#t{color:red}}";
+    assert!(!red(css));
+}
+
+#[test]
+fn style_queries_compare_registered_properties_with_their_initial_value() {
+    let (d, _, t, _) = tree();
+    let prop = "@property --len{syntax:'<length>';inherits:false;initial-value:0px}";
+    let red = |css: &str| color_of(&d, &format!("{prop} {css}"), &ContainerSizes::new(), t) == RED;
+    // An unset registered property has its initial value: present, not a boolean match.
+    assert!(!red(
+        "#t{color:black} @container style(--len){#t{color:red}}"
+    ));
+    assert!(red(
+        "#t{color:black} @container style(--len: 0px){#t{color:red}}"
+    ));
+    // Set to a non-initial value, the boolean form holds; the parent's value does not
+    // inherit because the property is non-inheriting.
+    assert!(red(
+        "#c{--len:10px} #t{color:black} @container style(--len){#t{color:red}}"
+    ));
+    assert!(!red(
+        "body{--len:10px} #t{color:black} @container style(--len){#t{color:red}}"
+    ));
+    assert!(red(
+        "body{--len:10px} #t{color:black} @container style(--len: 0px){#t{color:red}}"
+    ));
 }

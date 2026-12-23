@@ -675,7 +675,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `not`. All axes in the condition participate in selecting that ancestor, including both
   branches of `or`. An `inline-size` container answers width in horizontal writing and height
   in vertical writing. Block-axis, aspect ratio and orientation queries need a size container.
-  `style()`, `scroll-state()`, viewport features and
+  `style(--name)` and `style(--name: value)` queries (also joined by `and`, `or`, `not` and
+  combined with size features) compare the container's computed custom properties, inherited
+  ones included, with whitespace-insensitive and numerically equal tokens; a registered
+  property's initial value is used when it is not set, and its boolean form is true when the
+  value differs from the initial value. A condition of `style()` queries alone selects the
+  nearest ancestor element (also `container-type: normal`), filtered by the name; a condition
+  with a size feature still needs a size container. `scroll-state()`, viewport features and
   unknown features are unknown (false). Containment: `inline-size` and `size` make the box's
   intrinsic inline size (shrink-to-fit, `fit-content`, flex basis) that of an empty box; `size`
   also gives an `auto` height of 0 for block boxes (the contents overflow). Style and layout are
