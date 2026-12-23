@@ -382,7 +382,8 @@ fn work(
 
 /// An answer from another origin has no cookies. Nothing with a body, another method than GET
 /// and HEAD or a header of the page's own leaves before that server has allowed it, whatever the
-/// renderer says about it: a simple POST would need no preflight on the web, but does here.
+/// renderer says about it: a simple POST and one in `no-cors` mode would need no preflight on the
+/// web, but do here.
 fn get_foreign(
     fetcher: &HttpFetcher,
     root: &Url,

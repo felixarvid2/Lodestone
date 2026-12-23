@@ -91,7 +91,7 @@ pub(super) fn only_gets(message: &Message) -> bool {
 
 /// A subresource that a page of `root`'s origin takes from another origin: its URL. The message
 /// has no room for a cookie. The page itself and its frames never come this way. A script
-/// request in CORS mode may be of any kind: the service asks the server before it sends one with
+/// request that names its origin may be of any kind: the service asks the server before it sends one with
 /// a body, another method or a header that needs its leave.
 pub(super) fn foreign(root: &Url, message: &Message) -> Option<Url> {
     let Message::Foreign {

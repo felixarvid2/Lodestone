@@ -505,6 +505,7 @@ impl Message {
                         | Self::Update { .. }
                         | Self::Content
                         | Self::Fetch { .. }
+                        | Self::Foreign { .. }
                         | Self::Socket { .. }
                 ) =>
             {

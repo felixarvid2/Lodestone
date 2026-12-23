@@ -2337,8 +2337,10 @@ fn a_page_takes_subresources_from_other_origins_without_cookies_or_unchecked_rea
             format!("GET /private | - | {origin} | - | - | "),
             "GET /script.js | - | - | - | - | ".into(),
             "GET /style.css | - | - | - | - | ".into(),
+            format!("OPTIONS /open | - | {origin} | - | - | "),
+            format!("OPTIONS /post | - | {origin} | - | - | "),
         ],
-        "no cookie, no POST and no request that needs a preflight"
+        "no cookie, and nothing but the question of what the server has not allowed"
     );
     assert_eq!(jar.len(), 2, "nothing is stored either");
 }
@@ -2484,21 +2486,190 @@ fn a_public_redirect_cannot_open_a_page_on_this_machine() {
     );
 }
 
+/// A server of another origin that lets some requests come, by their path.
+fn careful_server(origin: &'static std::sync::OnceLock<String>) -> Accounts {
+    static ORIGIN: std::sync::OnceLock<&std::sync::OnceLock<String>> = std::sync::OnceLock::new();
+    ORIGIN.set(origin).unwrap();
+    Accounts::new("localhost", |request, _| {
+        let own = ORIGIN.get().unwrap().get().unwrap();
+        let (method, path) = request.split_once(' ').unwrap();
+        let allow = |origin: &str, rest: &str| {
+            page(
+                &format!("Access-Control-Allow-Origin: {origin}\r\n{rest}"),
+                "ok",
+            )
+        };
+        let all = "Access-Control-Allow-Methods: *\r\nAccess-Control-Allow-Headers: *\r\n";
+        match (method, path) {
+            ("OPTIONS", "/cart") => allow(
+                own,
+                "Access-Control-Allow-Methods: PUT\r\n\
+                 Access-Control-Allow-Headers: X-Token, content-type\r\n\
+                 Set-Cookie: tracked=1\r\n",
+            ),
+            (_, "/cart") => allow(own, "Set-Cookie: tracked=2\r\n"),
+            ("OPTIONS", "/hop") => allow("*", all),
+            (_, "/hop") => "HTTP/1.1 307 Temporary Redirect\r\nConnection: close\r\n\
+                 Access-Control-Allow-Origin: *\r\nLocation: /silent\r\nContent-Length: 0\r\n\r\n"
+                .into(),
+            (_, "/any") => allow("*", all),
+            (_, "/names") => allow("*", ""),
+            (_, "/other") => allow("https://c.example", all),
+            (_, "/error") => allow("*", all).replacen("200 OK", "404 Not Found", 1),
+            _ => page("", "ok"),
+        }
+    })
+}
+
+#[test]
+fn a_server_of_another_origin_gets_a_body_or_own_headers_only_after_it_agrees() {
+    static PAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let shop = careful_server(&PAGE);
+    let site = fixture(format!(
+        "<script>const ask=(path,o)=>fetch('{}'+path,o).then(r=>r.text(),e=>'-');
+         const json={{'Content-Type':'application/json','X-Token':'k'}};
+         onload=async()=>{{const seen=[
+           await ask('cart',{{method:'POST',body:'{{}}',headers:json}}),
+           await ask('cart',{{method:'PUT',body:'2',headers:json}}),
+           await ask('cart',{{method:'DELETE'}}),
+           await ask('cart',{{headers:{{'X-Token':'k'}}}}),
+           await ask('any',{{method:'DELETE'}}),
+           await ask('any',{{method:'DELETE',credentials:'include'}}),
+           await ask('names',{{method:'POST',body:'a'}}),
+           await ask('names',{{method:'POST',body:'b',headers:json}}),
+           await ask('other',{{method:'POST',body:'c'}}),
+           await ask('error',{{method:'POST',body:'d'}}),
+           await ask('silent',{{method:'POST',body:'e'}}),
+           await ask('silent',{{method:'POST',body:'f',mode:'no-cors'}}),
+           await ask('hop',{{method:'POST',body:'g'}})];
+         document.title=seen.join(' ')}}</script>",
+        shop.url
+    ));
+    let origin = site.origin().ascii_serialization();
+    PAGE.set(origin.clone()).unwrap();
+    let jar = lode_net::CookieJar::new();
+    jar.store_response(&shop.url, &["id=1"]);
+    let source = broker::Source::remote(site, true).unwrap();
+    let mut s = broker::Session::new(source, cookie_settings(&jar)).unwrap();
+    until(&mut s, "ok ok - ok ok - ok - - - - - -");
+    let from = |line: &str| line.replace('@', &origin);
+    assert_eq!(
+        shop.seen(""),
+        [
+            from("OPTIONS /cart | - | @ | - | - | "),
+            from("POST /cart | - | @ | application/json | k | {}"),
+            from("OPTIONS /cart | - | @ | - | - | "),
+            from("PUT /cart | - | @ | application/json | k | 2"),
+            from("OPTIONS /cart | - | @ | - | - | "),
+            from("OPTIONS /cart | - | @ | - | - | "),
+            from("GET /cart | - | @ | - | k | "),
+            from("OPTIONS /any | - | @ | - | - | "),
+            from("DELETE /any | - | @ | - | - | "),
+            from("OPTIONS /any | - | @ | - | - | "),
+            // A simple POST has to be allowed too.
+            from("OPTIONS /names | - | @ | - | - | "),
+            from("POST /names | - | @ | text/plain;charset=UTF-8 | - | a"),
+            from("OPTIONS /names | - | @ | - | - | "),
+            from("OPTIONS /other | - | @ | - | - | "),
+            from("OPTIONS /error | - | @ | - | - | "),
+            from("OPTIONS /silent | - | @ | - | - | "),
+            // So does one in `no-cors` mode, which the web would send without a word.
+            from("OPTIONS /silent | - | @ | - | - | "),
+            // The place that a redirect leads to is asked as well.
+            from("OPTIONS /hop | - | @ | - | - | "),
+            from("POST /hop | - | @ | text/plain;charset=UTF-8 | - | g"),
+            from("OPTIONS /silent | - | @ | - | - | "),
+        ]
+    );
+    assert_eq!(jar.len(), 1, "no cookie is sent and none is stored");
+}
+
+#[test]
+fn the_service_asks_the_server_whatever_the_renderer_says() {
+    use lode_ipc::{Kind, Message, Method, Sender, receive, send};
+    let server = Accounts::new("localhost", |_, _| page("", "ok"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
+        .args(["--foreign-service", "--allow-network", "http://127.0.0.1"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut ask = |kind, method, sender, header: &str, body: &[u8]| {
+        let message = Message::Foreign {
+            id: 1,
+            url: server.url.to_string(),
+            kind,
+            method,
+            headers: (!header.is_empty())
+                .then(|| (header.into(), "1".into()))
+                .into_iter()
+                .collect(),
+            content_type: None,
+            credentials: false,
+            sender,
+        };
+        send(&mut input, &message, body).unwrap();
+        match receive(&mut out).unwrap().0 {
+            Message::Fetched { response, .. } => response.is_some(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(ask(Kind::Connect, Method::Get, Sender::Own, "", b""));
+    assert!(!ask(Kind::Connect, Method::Post, Sender::Own, "", b"x"));
+    assert!(!ask(Kind::Connect, Method::Post, Sender::Null, "", b"x"));
+    assert!(!ask(
+        Kind::Connect,
+        Method::Get,
+        Sender::Own,
+        "x-token",
+        b""
+    ));
+    // Written another way it is still not one of the headers that need no leave.
+    assert!(!ask(
+        Kind::Connect,
+        Method::Get,
+        Sender::Own,
+        "X-Token",
+        b""
+    ));
+    for sender in [Sender::Unnamed, Sender::Own] {
+        assert!(!ask(Kind::Image, Method::Get, sender, "x-token", b""));
+    }
+    assert!(!ask(Kind::Connect, Method::Post, Sender::Unnamed, "", b"x"));
+    assert!(!ask(
+        Kind::Connect,
+        Method::Post,
+        Sender::Own,
+        "cookie",
+        b"x"
+    ));
+    let seen: Vec<String> = (server.seen("").iter())
+        .map(|l| l.split(' ').next().unwrap().to_owned())
+        .collect();
+    assert_eq!(seen, ["GET", "OPTIONS", "OPTIONS", "OPTIONS", "OPTIONS"]);
+    drop(input);
+    child.wait().unwrap();
+}
+
 #[test]
 fn a_frame_of_another_origin_asks_third_origins_with_get_only() {
     let third = Accounts::new("localhost", |_, _| {
         page("Access-Control-Allow-Origin: *\r\n", "ok")
     });
     let frame = fixture(format!(
-        "<script>(async()=>{{const ask=m=>fetch('{}'+m,{{method:m}}).then(r=>r.status,e=>e.name);
-         parent.postMessage(await ask('HEAD')+'|'+await ask('GET'),'*')}})()</script>",
+        "<script>(async()=>{{const ask=(m,headers)=>fetch('{}'+m,{{method:m,headers}})
+           .then(r=>r.status,e=>e.name);
+         parent.postMessage([await ask('HEAD'),await ask('POST'),await ask('GET',{{'x-token':'k'}}),
+           await ask('GET')].join('|'),'*')}})()</script>",
         third.url
     ));
     let mut s = remote(fixture(format!(
         "{}<script>onmessage=e=>document.title=e.data</script>",
         embed(&frame, "")
     )));
-    until(&mut s, "TypeError|200");
+    until(&mut s, "TypeError|TypeError|TypeError|200");
     assert_eq!(third.seen("").len(), 1);
     assert_eq!(third.seen("GET /GET").len(), 1);
 }

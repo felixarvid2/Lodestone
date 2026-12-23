@@ -16,7 +16,8 @@ Last updated: 2026-12-22
   The services, broker and optional GPU presentation stack are trusted. A compromised
   renderer retains access to its network origin with that origin's cookies, except that it cannot
   read the HttpOnly ones ([requests and cookies](design/RENDERER_ISOLATION.md#requests-and-cookies)).
-  It can also read what public servers of other origins give to a GET without cookies. Loopback and
+  It can also read what public servers of other origins give to a GET without cookies, and send
+  them requests of other kinds that they have allowed (CORS preflight, made by the service). Loopback and
   private addresses are out of reach of a public page, of its frames and of its own host's name when
   that changes address
   ([other origins](design/RENDERER_ISOLATION.md#subresources-and-redirects-of-other-origins)). Treat messages and geometry as untrusted.
