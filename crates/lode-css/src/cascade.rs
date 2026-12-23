@@ -6353,6 +6353,13 @@ impl HitHasher {
     fn finish(&self) -> u64 {
         self.hasher.finish()
     }
+
+    /// The hash of what was added, for an element whose parent has the result `parent`.
+    fn below(&self, parent: u64) -> u64 {
+        let mut hasher = self.hasher;
+        hasher.write_u64(parent);
+        hasher.finish()
+    }
 }
 
 /// Whether a `::first-letter` applies to a box with this `display` (CSS Pseudo-Elements 4 §2.2).
@@ -6410,7 +6417,9 @@ pub(crate) struct IncState {
 }
 
 /// Most entries of a [`Pass`]'s style sharing cache. A constant: page content cannot grow it.
-pub(crate) const SHARE_CACHE_SIZE: usize = 16;
+/// Lists repeat with a period, `:nth-child(5n)` or a class in turn, and an item has several
+/// elements: what repeats must still be there when its turn comes again.
+pub(crate) const SHARE_CACHE_SIZE: usize = 256;
 
 /// Style sharing. The cascade of an element (`cascade_declarations`, then
 /// `compute_element_into`) is a pure function of the rules it matched (after `@container`
@@ -6447,6 +6456,50 @@ struct ShareEntry {
     id: u64,
     /// The computation converted a `ch` or `ex`.
     font_units: bool,
+    /// The hash it is found by.
+    key: u64,
+    /// Another element took its result since the last look for a place.
+    used: bool,
+}
+
+/// The last results of a pass, by the hash of their inputs.
+#[derive(Default)]
+struct ShareCache {
+    entries: Vec<ShareEntry>,
+    index: std::collections::HashMap<u64, usize, lode_dom::NodeHashing>,
+    /// Where the search for the next place starts.
+    hand: usize,
+}
+
+impl ShareCache {
+    fn find(&self, key: u64, same: impl FnOnce(&ShareEntry) -> bool) -> Option<usize> {
+        let &at = self.index.get(&key)?;
+        same(&self.entries[at]).then_some(at)
+    }
+
+    /// Adds `entry`, in the place of one that nobody took lately when it is full.
+    fn insert(&mut self, entry: ShareEntry) {
+        let at = match self.entries.len() < SHARE_CACHE_SIZE {
+            true => self.entries.len(),
+            false => {
+                while std::mem::take(&mut self.entries[self.hand].used) {
+                    self.hand = (self.hand + 1) % SHARE_CACHE_SIZE;
+                }
+                self.hand
+            }
+        };
+        if let Some(old) = self.entries.get(at) {
+            if self.index.get(&old.key) == Some(&at) {
+                self.index.remove(&old.key);
+            }
+            self.hand = (at + 1) % SHARE_CACHE_SIZE;
+        }
+        self.index.insert(entry.key, at);
+        match self.entries.get_mut(at) {
+            Some(place) => *place = entry,
+            None => self.entries.push(entry),
+        }
+    }
 }
 
 /// One walk over (part of) a document's elements: the state of the cascade that is shared by
@@ -6492,11 +6545,11 @@ pub(crate) struct Pass<'a, 'o> {
     capped: bool,
     /// The root element's `font-size` changed (`rem` units everywhere).
     pub(crate) rem_changed: bool,
-    /// Style sharing (see [`ShareEntry`]): whether it is on, the most recently used results
-    /// first (at most [`SHARE_CACHE_SIZE`]), the result id of each entry of
+    /// Style sharing (see [`ShareEntry`]): whether it is on, the last results (at most
+    /// [`SHARE_CACHE_SIZE`]), the result id of each entry of
     /// `var_path`, the next fresh id, and the elements that could share and those that did.
     share: bool,
-    share_cache: Vec<ShareEntry>,
+    share_cache: ShareCache,
     id_path: Vec<u64>,
     next_id: u64,
     /// [`Inputs::result`] of each entry of `var_path`.
@@ -6627,7 +6680,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             capped: false,
             rem_changed: false,
             share: true,
-            share_cache: Vec::with_capacity(SHARE_CACHE_SIZE),
+            share_cache: ShareCache::default(),
             id_path: Vec::new(),
             input_path: Vec::new(),
             next_id: 0,
@@ -6944,15 +6997,13 @@ impl<'a, 'o> Pass<'a, 'o> {
                 && !crate::bidi::is_auto(data)
                 && doc.layer(el).is_none()
         });
-        let own_key = own_inputs.map(|&parent| {
-            let mut h = HitHasher {
-                hasher: *input_hasher,
-            };
-            h.add(PART_SELF, &matched, &sets.sheet_ids);
-            (parent, &hint_css, inline_css, rem_bits).hash(&mut h.hasher);
-            h.add_units(cq_units);
-            h.finish()
-        });
+        let mut inputs = HitHasher {
+            hasher: *input_hasher,
+        };
+        inputs.add(PART_SELF, &matched, &sets.sheet_ids);
+        (&hint_css, inline_css, rem_bits).hash(&mut inputs.hasher);
+        inputs.add_units(cq_units);
+        let own_key = own_inputs.map(|&parent| inputs.below(parent));
         if let (
             Some(own_key),
             Some(Inputs {
@@ -7056,10 +7107,11 @@ impl<'a, 'o> Pass<'a, 'o> {
             .and_then(|p| doc.element(p))
             .is_some_and(|e| e.namespace == lode_dom::Namespace::Svg);
         // Style sharing: an earlier element with the same inputs (see `ShareEntry`).
-        let shared = match parent_result {
-            Some(pid) if shareable => {
+        let share_key = parent_result.map(|parent| inputs.below(parent));
+        let shared = match (parent_result, share_key) {
+            (Some(pid), Some(key)) if shareable => {
                 *share_tried += 1;
-                share_cache.iter().position(|e| {
+                share_cache.find(key, |e| {
                     e.parent == pid
                         && e.rem == rem_bits
                         && e.cq == cq_bits
@@ -7075,14 +7127,13 @@ impl<'a, 'o> Pass<'a, 'o> {
             _ => None,
         };
         let parent_anim = pextra.anim_inherit.clone();
-        let shared_units = shared.is_some_and(|i| share_cache[i].font_units);
+        let shared_units = shared.is_some_and(|i| share_cache.entries[i].font_units);
         let mut out_inherits = 0;
         let (cascaded, mut style, mut extra, vars, result_id, mut share_source) = match shared {
             Some(i) => {
                 *share_hits += 1;
-                // Most recently used first.
-                share_cache[..=i].rotate_right(1);
-                let e = &share_cache[0];
+                let e = &mut share_cache.entries[i];
+                e.used = true;
                 let replayed = var_budget.replay(e.var_used);
                 debug_assert!(replayed);
                 (
@@ -8265,29 +8316,26 @@ impl<'a, 'o> Pass<'a, 'o> {
         } else {
             result_id
         };
-        if let (Some(var_used), Some(parent), false) = (share_source, parent_result, same)
+        if let (Some(var_used), Some(parent), Some(key), false) =
+            (share_source, parent_result, share_key, same)
             && computed.position_try_fallbacks.is_empty()
         {
-            if share_cache.len() == SHARE_CACHE_SIZE {
-                share_cache.pop();
-            }
-            share_cache.insert(
-                0,
-                ShareEntry {
-                    parent,
-                    matched,
-                    hints: hint_css,
-                    inline: inline_css.map(Box::from),
-                    rem: rem_bits,
-                    cq: cq_bits,
-                    var_used,
-                    style: computed,
-                    extra: extra.clone(),
-                    vars: vars.clone(),
-                    id: result_id,
-                    font_units,
-                },
-            );
+            share_cache.insert(ShareEntry {
+                parent,
+                matched,
+                hints: hint_css,
+                inline: inline_css.map(Box::from),
+                rem: rem_bits,
+                cq: cq_bits,
+                var_used,
+                style: computed,
+                extra: extra.clone(),
+                vars: vars.clone(),
+                id: result_id,
+                font_units,
+                key,
+                used: false,
+            });
         }
         id_path.push(result_id);
         let influence = !alike

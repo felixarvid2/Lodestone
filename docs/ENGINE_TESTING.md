@@ -773,8 +773,9 @@ inherited data and custom properties, the root font size and the container query
 sheets, layer order, registrations, viewport, fonts and hash key are fixed for a pass. Rule
 matching still runs for every element, so everything a selector reads (classes, attributes,
 `:hover`, `:checked`, `:nth-child()`, `:has()`, `:lang()`, `@scope`, `@media`,
-`@container`) ends up in the matched list. `Pass` keeps the last 16 results
-(`cascade::SHARE_CACHE_SIZE`); an element whose inputs equal an entry's exactly (the matched
+`@container`) ends up in the matched list. `Pass` keeps the last 256 results
+(`cascade::SHARE_CACHE_SIZE`; 16 until 2026-12-23, when a list of rows in five styles was found
+to share nothing); an element whose inputs equal an entry's exactly (the matched
 list as `(sheet, rule, specificity, scope proximity)`, the hint and `style` text byte for byte,
 `rem` and the `cq` units by bits) takes a copy of its style, extra data and custom property
 map instead of computing them. Parents are compared by the id of their result: a fresh result

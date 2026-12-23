@@ -337,12 +337,13 @@ In place or being built:
   - `progress()` is a math function under the same 16-level and 64-term caps as `calc()`;
     its three arguments are folded at parse time only when they are numbers or collinear linear
     combinations, so it allocates no new recursion or unbounded work.
-  - Style sharing (`cascade::ShareEntry`): each style computation keeps at most 16
+  - Style sharing (`cascade::ShareEntry`): each style computation keeps at most 256
     (`cascade::SHARE_CACHE_SIZE`) recent element results, a constant that page content cannot
     grow, and drops them when it ends. An entry holds the element's matched rule list, the text
     of its presentational hints and `style` attribute, and a copy of its computed style, extra
-    data and custom property map handle, so it costs at most 16 times what one element already
-    allocates. Lookups compare every input exactly (no hashing) and scan at most 16 entries.
+    data and custom property map handle, so it costs at most 256 times what one element already
+    allocates. An entry is found by a hash with keys the page does not know, and then every input
+    is compared exactly.
     Matching still runs for every element, so the `MatchBudget`, `:has()`, `@scope` and
     `@container` budgets are spent as before; a shared result whose custom property
     substitution charged N units charges the document budget N again (an element whose own
