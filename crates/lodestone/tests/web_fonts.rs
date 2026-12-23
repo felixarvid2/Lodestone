@@ -21,6 +21,7 @@ use lodestone::{
 const SERIF: &[u8] = include_bytes!("../../lode-text/fonts/DejaVuSerif.ttf");
 const MONO: &[u8] = include_bytes!("../../lode-text/fonts/DejaVuSansMono.ttf");
 const OPSZ: &[u8] = include_bytes!("../../lode-text/fonts/OpszTest.ttf");
+const SANS: &[u8] = include_bytes!("../../lode-text/fonts/DejaVuSans.ttf");
 
 fn base64(data: &[u8]) -> String {
     let t = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -871,8 +872,13 @@ fn a_frames_font_the_full_pool_refuses_loads_once_the_pool_has_room() {
 
 /// A frame with a 100px `H` in the variable `OpszTest` face and `style` on the paragraph.
 fn render_opsz(style: &str) -> Vec<u8> {
+    render_opsz_face("", style)
+}
+
+/// As [`render_opsz`], with `descriptors` appended to the `@font-face` rule.
+fn render_opsz_face(descriptors: &str, style: &str) -> Vec<u8> {
     let css = format!(
-        "@font-face{{font-family:Opsz;src:url({})}}\
+        "@font-face{{font-family:Opsz;src:url({}){descriptors}}}\
          body{{margin:0;background:#fff}} p{{margin:0;font-family:Opsz;font-size:100px;{style}}}",
         data_url(OPSZ)
     );
@@ -901,6 +907,98 @@ fn optical_sizing_and_explicit_opsz_change_the_rendered_face() {
     );
     // Without an explicit setting, an `auto` size clamps to the axis range.
     assert_eq!(render_opsz("font-variation-settings:'opsz' 200"), auto);
+}
+
+#[test]
+fn font_face_variation_descriptor_sets_default_axes() {
+    let with_none = "font-optical-sizing:none";
+    let axis = |value: &str| format!("{with_none};font-variation-settings:'opsz' {value}");
+    let high = render_opsz(&axis("72"));
+    let low = render_opsz(&axis("8"));
+    assert_ne!(high, low);
+    // The descriptor sets the default axis value, unless the element sets it or optical
+    // sizing applies.
+    let desc = |value: &str| format!(";font-variation-settings:'opsz' {value}");
+    assert_eq!(render_opsz_face(&desc("72"), with_none), high);
+    assert_eq!(
+        render_opsz_face(
+            &desc("8"),
+            &format!("{with_none};font-variation-settings:'opsz' 72")
+        ),
+        high
+    );
+    // With `font-optical-sizing: auto`, the used size at 100px clamps to 72 and overrides the
+    // descriptor (CSS Fonts 4 §7.2), as does `font-optical-sizing: auto` alone.
+    let auto = render_opsz("font-optical-sizing:auto");
+    assert_eq!(
+        render_opsz_face(&desc("8"), "font-optical-sizing:auto"),
+        auto
+    );
+    assert_eq!(
+        render_opsz_face(
+            &desc("8"),
+            "font-optical-sizing:auto;font-variation-settings:'opsz' 72"
+        ),
+        auto
+    );
+    assert_eq!(
+        render_opsz_face(
+            &desc("8"),
+            "font-optical-sizing:auto;font-variation-settings:'opsz' 8"
+        ),
+        render_opsz("font-optical-sizing:auto;font-variation-settings:'opsz' 8")
+    );
+}
+
+#[test]
+fn font_face_feature_descriptor_sets_default_features() {
+    // DejaVu Sans ligates "fi" by default; the descriptor turns it off for the face.
+    let render = |face: &str, style: &str| {
+        let css = format!(
+            "@font-face{{font-family:Lig;src:url({}){face}}}\
+             body{{margin:0;background:#fff}} p{{margin:0;font-family:Lig;font-size:40px;{style}}}",
+            data_url(SANS)
+        );
+        let mut v = plain_view();
+        v.load_html(
+            &format!("<!DOCTYPE html><style>{css}</style><p>fi</p>"),
+            u("https://example.test/"),
+        );
+        assert_eq!(v.font_stats().loaded, 1);
+        v.render().rgba
+    };
+    let plain = render("", "");
+    let off = render(";font-feature-settings:'liga' 0", "");
+    assert_ne!(off, plain);
+    // The element's property overrides the descriptor.
+    assert_eq!(
+        render(
+            ";font-feature-settings:'liga' 0",
+            "font-feature-settings:'liga' 1"
+        ),
+        plain
+    );
+    assert_eq!(
+        render(
+            ";font-feature-settings:'liga' 1",
+            "font-feature-settings:'liga' 0"
+        ),
+        off
+    );
+    assert_eq!(
+        render(
+            ";font-feature-settings:'liga' 0",
+            "font-variant-ligatures:normal"
+        ),
+        off
+    );
+    assert_eq!(
+        render(
+            ";font-feature-settings:'liga' 0",
+            "font-variant-ligatures:common-ligatures"
+        ),
+        plain
+    );
 }
 
 #[test]

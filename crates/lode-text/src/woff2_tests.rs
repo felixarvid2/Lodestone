@@ -441,6 +441,7 @@ fn desc(family: &str) -> WebFaceDesc {
         width: None,
         slant: None,
         features: Vec::new(),
+        variations: Vec::new(),
         unicode_ranges: vec![],
         order: 0,
         ascent_override: None,

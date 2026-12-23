@@ -5535,9 +5535,15 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   to shaping, advances, outlines, metrics, decorations, form metrics and unit ratios, with metric
   overrides as percentages of the adjusted size; tests in `font_face.rs`, `web_tests.rs`,
   `font_metrics.rs` and `web_fonts.rs`.
-- [ ] `@font-face` `font-feature-settings` and `font-variation-settings` descriptors
+- [x] `@font-face` `font-feature-settings` and `font-variation-settings` descriptors
   Default feature tags and axis values for the face, with the properties' grammar and caps, used
   unless the element's properties set the same tag or axis; parsing and shaping tests.
+  Done: `lode-css` parses both descriptors with the properties' grammar, caps and clamping
+  (`FontFaceRule::features`, `FontFaceRule::variations`); `lode-text` stores them on web faces
+  and applies variation defaults after the basic font properties and before `font-optical-sizing`
+  and the element's `font-variation-settings` (CSS Fonts 4 §7.2), with descriptor features
+  before the style's and the merged list capped at 64; tests in `font_face.rs`, `web_tests.rs`
+  and `lodestone/tests/web_fonts.rs`.
 - [x] `math-depth` transitions
   `add(n)`, `auto-add` and integer values interpolate as integers through `AnimValue`; tests for
   the midpoint, mismatched values and very large values.

@@ -811,7 +811,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   no `tnum`, `onum`, `lnum`, `pnum`, `frac`, `afrc`, `ordn` or `zero` (their numerals are tabular
   already), so the numeric keywords only change text in a system or other face that has them.
   The `font-variant` shorthand also takes both properties' keywords (see the caps entry below).
-  Not supported: `font-feature-settings` ranges and `@font-face` feature descriptors.
+  The `@font-face` `font-feature-settings` descriptor sets default features for the face,
+  overridden per tag by the element's features (`normal` leaves it unchanged).
+  Not supported: `font-feature-settings` ranges.
   Ligatures are not disabled for non-zero `letter-spacing` (see below).
 - `font-kerning`: **Implemented** (inherited). `auto | normal | none`: `normal` adds `kern` 1 and
   `none` `kern` 0 to the front of the feature list (`auto`, the initial value, adds nothing, so the
@@ -843,9 +845,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `FontContext::vary_font` builds a `skrifa` instance for the normalized axis coordinates (axes the
   face lacks are ignored; the default face is used when no coordinate changes or past the cap),
   caches it in the page-wide variation registry (`MAX_VARIATION_INSTANCES` 4096, shared with
-  frames) and returns its id for shaping, metrics and outlines. Not supported: the
-  `font-variation-settings` `@font-face` descriptor. Variable web fonts receive `wght`, `wdth` and
-  `slnt`, with `ital` used for faces without a slant axis. Explicit settings win.
+  frames) and returns its id for shaping, metrics and outlines. The `font-variation-settings`
+  `@font-face` descriptor sets default axis values, applied after the basic font properties and
+  overridden by `font-optical-sizing` and the element's settings. Variable web fonts receive
+  `wght`, `wdth` and `slnt`, with `ital` used for faces without a slant axis. Explicit settings win.
   Feature value definitions follow origin, layer and source order across document sheets.
   Emoji presentation overrides preserve selectors and skin-tone modifier sequences.
 - `font-variant-caps` and `font-variant`: **Implemented** (inherited). `font-variant-caps: normal |
@@ -1011,8 +1014,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `ex` / `ch` units. Not done: font collections
   (also as WOFF2),
   `local()` sources, `font-stretch` matching,
-  `font-feature-settings` / `font-variation-settings` descriptors, synthetic bold or
-  oblique for web families, `@font-face` in `@container`, `FontFace` API, `font-display` timing. Caps: 256
+  synthetic bold or oblique for web families, `@font-face` in `@container`, `FontFace` API,
+  `font-display` timing. `font-feature-settings` and `font-variation-settings` descriptors set
+  default features and axis values for the face, overridden by element properties. Caps: 256
   rules per sheet and per page, 16 `src` entries, 256 `unicode-range` ranges, 256 faces per page, 16 MiB per
   font and 64 MiB of font data per page, 64 MiB decoded WOFF / WOFF2, 16384 points per WOFF2 glyph (`docs/SECURITY_MODEL.md`).
   Fonts are fetched in CORS mode with same-origin credentials (CSS Fonts 4 section 4.9): a cross-origin `http(s)`
@@ -3283,10 +3287,12 @@ Next, in order (the milestone each item serves in brackets):
   `-webkit-box-ordinal-group` is not supported, and an inline child is an item of its own.
 - Web fonts (`lode-text/src/stack.rs`): a variable face gets `font-weight`, `font-stretch` and
   `font-style` on its `wght`, `wdth` and `slnt` axes, clamped to the ranges of its `@font-face`
-  rule or, without the descriptor, to those of the font; `font-variation-settings` override them.
-  A face below 600 is emboldened for a bold request, and one that is italic already is not leaned
-  once more. `font-stretch` takes part in the matching. `format("woff2-variations")` and
-  `font-feature-settings` in the rule work.
+  rule or, without the descriptor, to those of the font; the rule's `font-variation-settings`
+  descriptor overrides those values and `font-optical-sizing` and the element's
+  `font-variation-settings` override the descriptor. A face below 600 is emboldened for a bold
+  request, and one that is italic already is not leaned once more. `font-stretch` takes part in
+  the matching. `format("woff2-variations")`, `font-feature-settings` and
+  `font-variation-settings` in the rule work.
 - Each character takes the first face of the whole `font-family` list that has it, while the line
   height comes from the first face whose `unicode-range` has the space. Text outside the first
   family fell back to the bundled sans-serif before, and a space on its own was as wide as in the
