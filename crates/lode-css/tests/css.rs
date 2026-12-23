@@ -7967,7 +7967,7 @@ fn mask_invalid_values_are_rejected() {
         "mask-image: url('a.png' x)",
         "mask-image: url(a b.png)",
         "mask-image: url(a.png) none",
-        "mask-image: image-set(\"a.png\" 1x)",
+        "mask-image: image-set(\"a.png\" -1x)",
         "mask-image: image(\"a.png\")",
         "mask: url(a.svg#m) url(b.svg#m)",
         "mask-image: linear-gradient(#000)",
@@ -8079,7 +8079,7 @@ fn mask_properties_are_true_in_supports() {
     assert!(red("(mask-mode: luminance)"));
     assert!(red("(mask-composite: exclude)"));
     assert!(red("(mask-clip: no-clip)"));
-    assert!(!red("(mask-image: image-set('a.png' 1x))"));
+    assert!(red("(mask-image: image-set('a.png' 1x))"));
     assert!(!red("(mask-composite: xor)"));
 }
 

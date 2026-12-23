@@ -301,6 +301,7 @@ fn composite(c: MaskComposite) -> &'static str {
 }
 pub(super) fn mask(s: &ComputedStyle, part: Layer) -> String {
     let default = MaskLayerStyle {
+        source_set: None,
         image: None,
         url: None,
         size: INITIAL_SIZE,
@@ -320,6 +321,9 @@ pub(super) fn mask(s: &ComputedStyle, part: Layer) -> String {
         .iter()
         .map(|l| {
             let image = || {
+                if let Some(set) = &l.source_set {
+                    return image_set(set);
+                }
                 if let Some(u) = &l.url {
                     return url(u);
                 }
@@ -647,6 +651,9 @@ pub(super) fn clip(s: &ComputedStyle) -> String {
 }
 
 pub(super) fn mask_border_source(s: &ComputedStyle) -> String {
+    if let Some(set) = &s.mask_border.source_set {
+        return image_set(set);
+    }
     if let Some(u) = &s.mask_border.source_url {
         return url(u);
     }
@@ -708,6 +715,9 @@ pub(super) fn mask_border_all(s: &ComputedStyle) -> String {
     )
 }
 pub(super) fn border_source(s: &ComputedStyle) -> String {
+    if let Some(set) = &s.border_image.source_set {
+        return image_set(set);
+    }
     if let Some(u) = &s.border_image.source_url {
         return url(u);
     }

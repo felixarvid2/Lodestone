@@ -1,7 +1,7 @@
 //! `border-image-source`, `-slice`, `-width`, `-outset`, `-repeat` and the `border-image`
 //! shorthand (CSS Backgrounds 3 §6).
 //!
-//! Tokens are whitespace-free. The source is `none`, a gradient or a `url()`; every other image
+//! Tokens are whitespace-free. The source is `none`, a gradient, an `image-set()` or a `url()`; every other image
 //! function makes the declaration invalid. `calc()` is accepted for the lengths and percentages
 //! of width and outset but not for the plain numbers of the slice, width and outset values.
 
@@ -35,9 +35,10 @@ pub(crate) struct SpecSlice {
     pub(crate) fill: bool,
 }
 
-/// A specified `border-image-source` image that is not `none`: a gradient or a `url()`.
+/// A specified `border-image-source` image that is not `none`: a gradient, an `image-set()` or a `url()`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SpecSource {
+    Set(std::sync::Arc<crate::ImageSet>),
     Gradient(SpecGradient),
     /// The URL as written (escapes resolved; the sheet parser resolved it against the sheet's
     /// base URL when it had one).
@@ -130,10 +131,13 @@ fn repeat_keyword(part: &[Token]) -> Option<BorderImageRepeat> {
     }
 }
 
-/// `none | <gradient> | <url>`; other image functions are invalid.
+/// `none | <gradient> | <url> | image-set()`; other image functions are invalid.
 pub(crate) fn parse_source(toks: &[Token]) -> Option<Option<SpecSource>> {
     if let [Token::Ident(i)] = toks {
         return i.eq_ignore_ascii_case("none").then_some(None);
+    }
+    if let Some(set) = crate::image_set::parse_image_set(toks) {
+        return Some(Some(SpecSource::Set(std::sync::Arc::new(set))));
     }
     if let Some((u, end)) = url_at(toks, 0) {
         return (end == toks.len()).then_some(Some(SpecSource::Url(u)));
