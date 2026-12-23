@@ -1,5 +1,7 @@
-// Every transaction edits a private snapshot. Only the native, revision-checked
-// commit writes to the origin and a failed upgrade leaves the old schema intact.
+// Records stay native: a transaction reads them over the database and holds only its
+// own changes. Only the native, revision-checked commit writes to the origin and a
+// failed upgrade leaves the old schema intact. Stores and indexes have ids, so a
+// rename or delete moves no records.
 // Installed lazily (lazy.rs): until the function returns, read built-ins only
 // from the primordials record `P`, define on shared objects only through
 // `share`, use descriptors without prototype and index own elements instead
@@ -10,7 +12,7 @@
         E=P.DOMException, EventCtor=P.Event, Target=P.EventTarget, Type=P.TypeError,
         state=new P.WeakMap(), ranges=new P.WeakMap();
     const dispatch=P.dispatchEvent, wget=P.weakMapGet, wset=P.weakMapSet, own=P.hasOwn,
-        push=P.arrayPush, shift=P.arrayShift, list=()=>P.setPrototypeOf([],null);
+        push=P.arrayPush, list=()=>P.setPrototypeOf([],null);
     function illegal(){throw new Type("Illegal invocation")}
     // Never pass private records through a derived constructor. Even a class
     // declared here can have its superclass replaced once it is published.
@@ -274,7 +276,7 @@
         }
     }
     function schedule(job,name){
-        if(jobs.length>=64)quota();
+        if(jobs.length>=4096)quota();
         push(jobs,{__proto__:null,job,name,waiting:false});wake();
     }
     function next(){
@@ -306,12 +308,12 @@
     function request(source,action,write=false,existing=null,origin=source){
         // Recheck identity after conversions that may have deleted the source.
         const handle=liveSource(source),tx=handle.tx,s=check(tx,write);
-        if(s.pending.length>=256||++s.count>2048)quota();
+        if(s.pending.length-s.head>=4096||++s.count>65536)quota();
         const req=existing??makeRequest(IDBRequest,origin,tx);
         reqOf(req).pending=true;
         // An upgrade can rename or replace the store before the queue runs.
-        // Capture those rows now. Ordinary transactions acquire a fresh
-        // snapshot only after the preceding transaction commits.
+        // Capture that store now. Ordinary transactions look it up only after
+        // the preceding transaction commits.
         const target=s.open?bindSource(handle):null;
         push(s.pending,{__proto__:null,req,action,handle,target});
         return req;
@@ -324,17 +326,31 @@
             db.closed=true;db.upgrade=null;
             if(t.original)restoreSchema(t,db);
         }
-        if(t.rows)P.mapClear(t.rows);
-        for(let i=0;i<t.pending.length;i++)finish(t.pending[i].req,undefined,new E("Aborted","AbortError"));
-        t.pending=list();
+        end(t);
+        for(let i=t.head;i<t.pending.length;i++)finish(t.pending[i].req,undefined,new E("Aborted","AbortError"));
+        t.pending=list();t.head=0;
         event(tx,"abort");
         if(t.open){reqOf(t.open).tx=null;finish(t.open,undefined,error??new E("Aborted","AbortError"))}
         completed(t);
     }
+    // Frees what the transaction changed and did not commit.
+    function end(t){
+        if(t.txn){store("end",t.txn);t.txn=null}
+    }
+    // The queue is read from a moving head: shifting a long array is slow.
+    function take(t){
+        if(t.head===t.pending.length){
+            if(t.head){t.pending=list();t.head=0}
+            return;
+        }
+        const job=t.pending[t.head];
+        t.pending[t.head++]=undefined;
+        return job;
+    }
     function pump(tx){
         const t=txOf(tx);
         if(t.aborted)return abort(tx,null);
-        const job=shift(t.pending);
+        const job=take(t);
         if(job){
             try{finish(job.req,job.action(job.req,job.target??bindSource(job.handle)))}
             catch(e){
@@ -345,18 +361,11 @@
         const db=dbOf(t.db);
         try{
             if(t.mode!=="readonly"){
-                const rows=list();
-                for(let i=0;i<t.schema.length;i++){
-                    const name=t.schema[i].name,records=P.mapGet(t.rows,name);
-                    for(let j=0;j<records.length;j++){
-                        const r=records[j];push(rows,[name,r.key,r.value]);
-                    }
-                }
-                store("commit",db.name,t.revision,db.version,t.schema,rows);
+                store("commit",t.txn,db.version,t.schema);
                 db.schema=t.schema;
             }
         }catch(e){return abort(tx,e)}
-        t.done=true;P.mapClear(t.rows);
+        t.done=true;end(t);
         if(t.open){t.original=null;db.upgrade=null}
         // As with abort, the open request still exposes this transaction
         // inside its final event, but no longer accepts schema mutations.
@@ -364,18 +373,12 @@
         if(t.open){reqOf(t.open).tx=null;finish(t.open,t.db)}
         completed(t);
     }
-    function snapshot(t,snap){
-        const schema=snap[2],rows=snap[3];
-        if(!t.open&&snap[1]!==dbOf(t.db).version)fail("InvalidStateError");
-        t.revision=snap[0];t.schema=P.setPrototypeOf(schema,null);t.rows=new P.Map();
-        for(let i=0;i<schema.length;i++){
-            P.setPrototypeOf(schema[i].indexes,null);
-            P.mapSet(t.rows,schema[i].name,list());
-        }
-        for(let i=0;i<rows.length;i++){
-            const r=rows[i];
-            push(P.mapGet(t.rows,r[0]),{__proto__:null,key:r[1],value:r[2]});
-        }
+    // `begun` is `[transaction, version, schema]` from the native store.
+    function snapshot(t,begun){
+        const schema=begun[2];
+        if(!t.open&&begun[1]!==dbOf(t.db).version){store("end",begun[0]);fail("InvalidStateError")}
+        t.txn=begun[0];t.schema=P.setPrototypeOf(schema,null);
+        for(let i=0;i<schema.length;i++)P.setPrototypeOf(schema[i].indexes,null);
     }
     // Keep only the original definitions, bounded by the existing store and
     // index caps. There is no growing undo log for repeated rename/delete.
@@ -406,11 +409,11 @@
         }
     }
     function transaction(db,scope,mode,open=null){
-        // Handle identity follows the visible definitions, not the snapshot
+        // Handle identity follows the visible definitions, not the schema
         // loaded later for record operations. Neither cache nor wrappers are
         // part of the structured clone sent to the native storage host.
         return make(IDBTransaction,{__proto__:null,db,scope,mode,open,view:dbOf(db).schema,
-            handles:new P.WeakMap(),pending:list(),count:0,error:null},new Target());
+            handles:new P.WeakMap(),pending:list(),head:0,count:0,error:null},new Target());
     }
     class IDBTransaction extends Target{
         constructor(){illegal()}
@@ -443,35 +446,20 @@
     }
     function bindSource(handle){
         const t=txOf(handle.tx),name=storeInfo(handle).name;
-        const meta=t.schema[named(t.schema,name)],rows=P.mapGet(t.rows,name);
-        if(!meta||!rows)fail("InvalidStateError");
-        return {__proto__:null,meta,rows,index:handle.source?handle.info:null};
+        const meta=t.schema[named(t.schema,name)];
+        if(!meta)fail("InvalidStateError");
+        // In an upgrade, indexes that are deleted before a queued request
+        // runs must still see its writes.
+        return {__proto__:null,meta,txn:t.txn,index:handle.source?handle.info:null,
+            queued:t.open?project(meta.indexes,x=>x):null};
     }
     const reverse=dir=>dir==="prev"||dir==="prevunique",unique=dir=>dir==="prevunique"||dir==="nextunique";
-    function collect(target,filter,dir="next"){
-        const ix=target.index,out=list(),rows=target.rows;
-        for(let i=0;i<rows.length;i++){
-            const row=rows[i],keys=ix?indexKeys(ix,row.value):[row.key];
-            for(let j=0;j<keys.length;j++)if(contains(filter,keys[j])){
-                if(out.length>=4096)quota();
-                push(out,{__proto__:null,key:keys[j],primaryKey:row.key,value:row.value});
-            }
-        }
-        const sign=reverse(dir)?-1:1;
-        // Both unique directions select the first primary key in each group.
-        // Only a non-unique reverse scan reverses the order within a group.
-        const tie=unique(dir)?1:sign;
-        P.sort(out,(a,b)=>sign*cmp(a.key,b.key)||tie*cmp(a.primaryKey,b.primaryKey));
-        if(!unique(dir))return out;
-        const seen=list();
-        for(let i=0;i<out.length;i++)if(!i||cmp(out[i].key,out[i-1].key))push(seen,out[i]);
-        return seen;
-    }
-    // A collected row captures the key and value references at read time.
-    // Later puts replace the value on the store row. Clone each public field
-    // once, on access, to avoid eagerly expanding multi-entry duplicates.
+    // A row holds the key and value as they were read: later puts replace the
+    // record, not the row. Clone each public field once, on access, to avoid
+    // eagerly expanding multi-entry duplicates.
+    const rowOf=found=>({__proto__:null,key:found[0],primaryKey:found[1],held:found[2]});
     function recordField(s,field){
-        if(!own(s,field))s[field]=clone(s.row[field]);
+        if(!own(s,field))s[field]=field==="value"?store("value",s.row.held):clone(s.row[field]);
         return s[field];
     }
     class IDBRecord{
@@ -517,12 +505,12 @@
         liveSource(source);
         const filter=range(q,!single);
         return request(source,(_,target)=>{
-            const rows=collect(target,filter,dir);
-            if(field==="count")return rows.length;
-            if(single)return rows.length?clone(rows[0][field]):undefined;
-            const size=count&&count<rows.length?count:rows.length;
-            if(field==="record")return project(rows,row=>make(IDBRecord,{__proto__:null,row}),size);
-            return project(rows,x=>clone(x[field]),size);
+            const {txn,meta:{id},index}=target,ix=index?index.id:null;
+            if(field==="count")return store("count",txn,id,ix,filter,dir);
+            const found=store("read",txn,id,ix,filter,dir,single?1:count,field);
+            if(single)return found.length?found[0]:undefined;
+            if(field!=="record")return found;
+            return project(found,x=>make(IDBRecord,{__proto__:null,row:rowOf(x)}));
         });
     }
     class IDBSource{
@@ -551,11 +539,7 @@
         if(name===old)return;
         const defs=s.source?storeInfo(s).indexes:t.schema;
         if(named(defs,name)>=0)fail("ConstraintError");
-        if(!s.source){
-            const rows=P.mapGet(t.rows,old);
-            P.mapDelete(t.rows,old);P.mapSet(t.rows,name,rows);
-            t.scope[find(t.scope,x=>x===old)]=name;
-        }
+        if(!s.source)t.scope[find(t.scope,x=>x===old)]=name;
         info.name=name;
     }
     class IDBIndex extends IDBSource{
@@ -566,16 +550,20 @@
         get unique(){return get(this,IDBIndex).info.unique}
         get multiEntry(){return get(this,IDBIndex).info.multiEntry}
     }
-    function validateUnique(index,rows,value,old){
-        if(!index.unique)return;
-        const keys=indexKeys(index,value);
-        for(let i=0;i<rows.length;i++){
-            const r=rows[i];
-            if(r===old)continue;
-            const candidates=indexKeys(index,r.value);
-            for(let j=0;j<candidates.length;j++)
-                if(find(keys,k=>!cmp(candidates[j],k))>=0)fail("ConstraintError");
+    // The keys of a record in one index. Keys over a limit fail a unique
+    // index at once; another index keeps a mark, and reading it then fails.
+    function entryKeys(index,value){
+        try{return indexKeys(index,value)}
+        catch(e){
+            if(index.unique||e.name!=="QuotaExceededError")throw e;
+            return null;
         }
+    }
+    // The keys that `value` gets in `index`, if a unique index allows them.
+    function checkedKeys(target,index,value,primary){
+        const keys=entryKeys(index,value);
+        if(index.unique&&store("conflict",target.txn,target.meta.id,index.id,keys,primary))fail("ConstraintError");
+        return keys;
     }
     function write(source,data,k,add,update,cursor=null){
         const info=storeOf(source).info,p=info.keyPath;
@@ -588,19 +576,22 @@
         }else k=key(k);
         if(update!==undefined&&(k===undefined||cmp(update,k)))dataError();
         return request(cursor?cursorOf(cursor).source:source,(_,target)=>{
-            const d=target.meta,rows=target.rows;
+            const d=target.meta,queued=target.queued;
             if(k===undefined){
                 k=d.counter;if(k>9007199254740991)fail("ConstraintError");
                 if(p!==null)inject(value,p,k);
             }
-            const i=find(rows,r=>!cmp(r.key,k)),old=i<0?null:rows[i];
-            if(old&&add)fail("ConstraintError");
-            for(let j=0;j<d.indexes.length;j++)validateUnique(d.indexes[j],rows,value,old);
-            if(old)old.value=value;
-            else{
-                if(rows.length>=512)quota();
-                push(rows,{__proto__:null,key:k,value});
+            if(add&&store("has",target.txn,d.id,k))fail("ConstraintError");
+            const entries=list();
+            for(let j=0;j<d.indexes.length;j++){
+                const index=d.indexes[j];
+                push(entries,[index.id,checkedKeys(target,index,value,k)]);
             }
+            for(let j=0;queued&&j<queued.length;j++){
+                const index=queued[j];
+                if(find(d.indexes,x=>x===index)<0)push(entries,[index.id,entryKeys(index,value)]);
+            }
+            store("put",target.txn,d.id,k,value,entries);
             if(d.autoIncrement&&typeof k==="number"&&k>=d.counter)d.counter=P.floor(k)+1;
             return clone(k);
         },true,null,cursor??source);
@@ -613,10 +604,7 @@
     function erase(source,r,cursor=null){
         storeOf(source);
         return request(cursor?cursorOf(cursor).source:source,(_,target)=>{
-            const rows=target.rows;
-            let n=0;
-            for(let i=0;i<rows.length;i++)if(!contains(r,rows[i].key))rows[n++]=rows[i];
-            rows.length=n;
+            store("erase",target.txn,target.meta.id,r);
         },true,null,cursor??source);
     }
     class IDBObjectStore extends IDBSource{
@@ -646,14 +634,18 @@
         createIndex(name,k,options={}){
             const tx=storeOf(this).tx;
             upgrade(tx,this);name=nameOf(name);
-            const keyPath=path(k),ix={__proto__:null,name,keyPath,unique:!!options.unique,multiEntry:!!options.multiEntry};
+            const keyPath=path(k),ix={__proto__:null,name,keyPath,unique:!!options.unique,multiEntry:!!options.multiEntry,id:0};
             if(keyPath===null||P.isArray(keyPath)&&ix.multiEntry)fail("InvalidAccessError");
             upgrade(tx,this);
             const indexes=storeOf(this).info.indexes;
             if(indexes.length>=16)quota();
             if(named(indexes,name)>=0)fail("ConstraintError");
-            const seen=list(),rows=bindSource(storeOf(this)).rows;
-            for(let i=0;i<rows.length;i++){validateUnique(ix,seen,rows[i].value);push(seen,rows[i])}
+            const target=bindSource(storeOf(this)),{txn,meta}=target;
+            ix.id=store("id");
+            try{
+                for(let row=store("next",txn,meta.id);row;row=store("next",txn,meta.id,row[0]))
+                    store("addindex",txn,meta.id,ix.id,row[0],checkedKeys(target,ix,row[1],row[0]));
+            }catch(e){store("dropindex",txn,meta.id,ix.id);throw e}
             push(indexes,ix);return handle(tx,ix,this);
         }
         deleteIndex(name){
@@ -677,25 +669,17 @@
         return d||(primary===undefined?0:cmp(item.primaryKey,primary));
     }
     function advance(c,binding,n,target,primary){
-        const s=cursorOf(c),rev=reverse(s.dir)?-1:1;
+        const s=cursorOf(c);
         s.moving=false;
-        const rows=collect(binding,s.filter,s.dir);
-        for(let i=0;i<rows.length;i++){
-            const item=rows[i];
-            if(s.row){
-                const d=cmp(item.key,s.row.key);
-                if((d||(unique(s.dir)?0:cmp(item.primaryKey,s.row.primaryKey)))*rev<=0)continue;
-            }
-            if(target!==undefined&&comparePosition(item,target,primary)*rev<0)continue;
-            if(--n===0){
-                // Mutations of public keys must not change the seek position.
-                // Keep the last exposed fields even after the cursor runs out.
-                s.row=item;
-                s.fields={__proto__:null,row:item};
-                return c;
-            }
-        }
-        s.row=null;return null;
+        // The position is the last row: records written since are seen.
+        const found=store("seek",binding.txn,binding.meta.id,binding.index?binding.index.id:null,
+            s.filter,s.dir,s.row??null,target,primary,n);
+        if(!found){s.row=null;return null}
+        // Mutations of public keys must not change the seek position.
+        // Keep the last exposed fields even after the cursor runs out.
+        s.row=rowOf(found);
+        s.fields={__proto__:null,row:s.row};
+        return c;
     }
     function ready(c){
         const s=cursorOf(c);check(s.tx);liveSource(s.source);
@@ -762,8 +746,8 @@
             if(named(t.schema,name)>=0)fail("ConstraintError");
             if(auto&&(p===""||P.isArray(p)))fail("InvalidAccessError");
             if(t.schema.length>=16)quota();
-            const info={__proto__:null,name,keyPath:p,autoIncrement:auto,counter:1,indexes:list()};
-            push(t.schema,info);P.mapSet(t.rows,name,list());push(t.scope,name);
+            const info={__proto__:null,name,keyPath:p,autoIncrement:auto,counter:1,indexes:list(),id:store("id")};
+            push(t.schema,info);push(t.scope,name);
             return handle(tx,info);
         }
         deleteObjectStore(name){
@@ -772,7 +756,7 @@
             name=nameOf(name);const t=upgrade(tx);
             const i=named(t.schema,name);
             if(i<0)fail("NotFoundError");
-            remove(t.schema,i);remove(t.scope,find(t.scope,x=>x===name));P.mapDelete(t.rows,name);
+            remove(t.schema,i);remove(t.scope,find(t.scope,x=>x===name));
         }
         transaction(scope,mode="readonly"){
             const db=dbOf(this);
@@ -792,9 +776,9 @@
             const tx=transaction(this,stores,mode);
             schedule(()=>{
                 try{
-                    const snap=store("read",db.name);
-                    if(!snap)fail("InvalidStateError");
-                    snapshot(txOf(tx),snap);
+                    const begun=store("begin",db.name);
+                    if(!begun)fail("InvalidStateError");
+                    snapshot(txOf(tx),begun);
                     pump(tx);
                 }catch(e){abort(tx,e)}
             });
@@ -816,8 +800,8 @@
             try{
                 // Read a fresh revision on resumption. Never keep a snapshot
                 // while old transactions are still allowed to commit.
-                const snap=store("read",name)??[0,0,[],[]];
-                const oldVersion=snap[1],v=remove?null:version??(oldVersion||1);
+                const meta=store("meta",name),oldVersion=meta?meta[0]:0,schema=meta?meta[1]:[];
+                const v=remove?null:version??(oldVersion||1);
                 if(!remove&&v<oldVersion)fail("VersionError");
                 if((remove||v!==oldVersion)&&live(name)){
                     if(!notified){
@@ -842,13 +826,15 @@
                     r.pending=false;r.result=undefined;
                     dispatch(req,versionEvent("success",deleted));next();return;
                 }
-                if(connections.length>=64)quota();
-                const db=make(IDBDatabase,{__proto__:null,name,version:v,schema:snap[2],active:0,closed:false},new Target());
+                if(connections.length>=256)quota();
+                const begun=v===oldVersion?null:store("begin",name,true);
+                const current=begun?begun[2]:schema;
+                const db=make(IDBDatabase,{__proto__:null,name,version:v,schema:current,active:0,closed:false},new Target());
                 if(v===oldVersion){push(connections,db);finish(req,db);next();return}
                 const scope=list();
-                for(let i=0;i<snap[2].length;i++)push(scope,snap[2][i].name);
+                for(let i=0;i<current.length;i++)push(scope,current[i].name);
                 const tx=transaction(db,scope,"versionchange",req);
-                snapshot(txOf(tx),snap);
+                snapshot(txOf(tx),begun);
                 saveSchema(txOf(tx),oldVersion);
                 dbOf(db).upgrade=tx;
                 push(connections,db);

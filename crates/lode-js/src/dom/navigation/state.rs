@@ -8,7 +8,7 @@ use boa_engine::{
     property::PropertyKey,
 };
 
-use super::super::{errors::exception, illegal};
+use super::super::{errors::exception, illegal, storage::indexed::Key};
 use boa_engine::{
     JsBigInt, Script, Source,
     object::builtins::{JsArrayBuffer, JsProxy},
@@ -371,6 +371,68 @@ impl HistoryState {
             }
         }
         Ok(decode(&self.0.root, &objects))
+    }
+}
+
+// IndexedDB keys, between a copy and the form that the database orders.
+impl HistoryState {
+    /// The key that a copy of a validated key holds.
+    pub(in crate::dom) fn to_key(&self) -> Option<Key> {
+        fn key(g: &Graph, v: &Value, depth: usize) -> Option<Key> {
+            Some(match v {
+                Value::Number(n) => Key::Number(*n),
+                Value::Text(s) => Key::Text(s.clone()),
+                Value::Ref(index) if depth < 16 => {
+                    let n = g.nodes.get(*index)?;
+                    if let Some(bytes) = &n.bytes {
+                        Key::Binary(bytes.clone())
+                    } else if n.length.is_some() {
+                        let items = n.properties.iter();
+                        let items = items.map(|(_, v)| key(g, v, depth + 1));
+                        Key::Array(items.collect::<Option<_>>()?)
+                    } else {
+                        match (n.kind.as_str(), n.fields.first()) {
+                            ("Date", Some(Value::Number(time))) => Key::Date(*time),
+                            _ => return None,
+                        }
+                    }
+                }
+                _ => return None,
+            })
+        }
+        key(&self.0, &self.0.root, 0)
+    }
+
+    /// A copy that reads as `key`.
+    pub(in crate::dom) fn from_key(key: Key) -> Self {
+        fn value(key: Key, nodes: &mut Vec<Node>) -> Value {
+            let mut node = Node::default();
+            match key {
+                Key::Number(n) => return Value::Number(n),
+                Key::Text(s) => return Value::Text(s),
+                Key::Date(time) => {
+                    node.kind = "Date".into();
+                    node.fields = vec![Value::Number(time)];
+                }
+                Key::Binary(bytes) => node.bytes = Some(bytes),
+                Key::Array(items) => {
+                    node.length = Some(items.len() as u32);
+                    for (i, item) in items.into_iter().enumerate() {
+                        let name = i.to_string().encode_utf16().collect();
+                        node.properties.push((name, value(item, nodes)));
+                    }
+                }
+            }
+            nodes.push(node);
+            Value::Ref(nodes.len() - 1)
+        }
+        let mut nodes = Vec::new();
+        let root = value(key, &mut nodes);
+        Self(Arc::new(Graph {
+            root,
+            nodes,
+            charge: 0,
+        }))
     }
 }
 

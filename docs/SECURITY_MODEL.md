@@ -2707,20 +2707,25 @@ CORS safelisting, connect-src, redirect and embedder decisions belong to the scr
 Dropping the host cancels pending requests as before.
 
 IndexedDB uses the same origin and engine lifetime as in-memory local storage. Up to 64 origins
-have separate areas. Each is capped at the configured storage byte quota or 2 MiB, whichever
-is lower, with up to 8 databases and 512 records in total. A schema copies at most 64 KiB
-and each record (including keys) at most 1 MiB (`MAX_DATA_BYTES`). Transactions commit a
-revision-checked replacement only after validation. Each database allows 16 object stores
-with 16 indexes per store. Names and key paths allow 256 UTF-16 units. Key-path lists allow
-16 paths, keys allow 8192 string or binary bytes, 256 components, arrays of length 32 and
-depth 8. Multi-entry indexes allow 128 values per record. Ordered scans stop at 4096 entries,
-including directional batch reads and cursor seeks. A requested count never
-allocates slots beyond the scan result. Record fields are cloned on first access.
-A realm holds up to 64 open connections. An additional open fails with
+have separate areas. Each is capped at 64 MiB, or at the configured storage byte quota when that
+is below the web storage maximum, with up to 32 databases and 65,536 records in total. A schema
+copies at most 64 KiB and each record (value and key) at most 16 MiB (`MAX_DATA_BYTES`). Index
+entries count towards the bytes. Records are kept natively in key order. A transaction copies
+none of them when it begins: it holds only its own changes, which may reach twice the area's cap
+(plus 64 KiB) before a request fails, and a commit applies them only if the result fits and no
+other commit changed the database since. After such a commit every read or write of the older
+transaction fails with `AbortError`. Each database allows 16 object stores with 16 indexes per
+store. Names and key paths allow 256 UTF-16 units. Key-path lists allow 16 paths, keys allow 8192
+string or binary bytes, 256 components, arrays of length 32 and depth 8. Multi-entry indexes
+allow 128 values per record. A record whose index keys are over a limit is refused by a unique
+index; another index accepts it and then fails every read. One read returns at most 65,536
+results; a read with a count stops there, and `count()` and cursors hold no result set. A value
+is copied out only when it is read, and record fields are cloned on first access.
+A realm holds up to 256 open connections. An additional open fails with
 `QuotaExceededError`. Closing releases a slot once pending transactions finish.
-The 64 queued operations or transactions per realm include blocked upgrades and
-deletions. They wait for connection release without polling or retaining row snapshots.
-A transaction queues 256 requests at once and allows 2048 requests in total including
+The 4,096 queued operations or transactions per realm include blocked upgrades and
+deletions. They wait for connection release without polling or retaining records.
+A transaction queues 4,096 requests at once and allows 65,536 requests in total including
 cursor steps. Binary keys are charged for the actual view span before copying, even
 when the page shadows buffer properties. Schema limits are
 checked again after reading options and converting names. Mutators check the receiver brand.

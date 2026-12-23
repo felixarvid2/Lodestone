@@ -264,7 +264,7 @@ impl StorageHost for PageStorage {
             local + session + indexed,
             self.local.limit * 2
                 + self.session.limit * 2
-                + (self.local.limit * 2).min(2 * 1024 * 1024),
+                + lode_js::dom::storage::DatabaseArea::new(self.local.limit * 2).limit(),
         ))
     }
     fn databases(&self) -> Result<Rc<lode_js::dom::storage::DatabaseArea>, StorageError> {

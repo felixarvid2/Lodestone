@@ -1635,7 +1635,9 @@ IndexedDB is in memory only. Versions, upgrades, key paths, auto-increment, inde
 ranges, cursors and scoped transactions use the part 22 structured clone codec. Work is
 serialized in the realm's microtask queue. Returning false from a request's onerror
 handler cancels the error's default abort action. An abort rolls back schema and record edits.
-Concurrent writes from different realms use revision checks and the stale writer aborts.
+Concurrent writes from different realms use revision checks: after another realm commits, the
+older transaction's reads and writes abort. Records stay native, ordered by an encoding of their
+keys, and a transaction holds only its own changes.
 In one realm, upgrades and deletions dispatch `versionchange` to open connections.
 If connections remain, the request fires `blocked` once. It resumes after they close and
 pending transactions finish. Requests for the same database keep their order. Other
