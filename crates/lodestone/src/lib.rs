@@ -2452,7 +2452,7 @@ impl View {
         let scrolled = (!page.offsets.is_empty())
             .then(|| lode_layout::apply_scroll(&page.layout, &page.offsets));
         let layout = scrolled.as_ref().unwrap_or(&page.layout);
-        let nodes = (&page.document, &page.styles);
+        let nodes = (&page.document, &page.styles, &*page.fonts.ctx);
         let size = self.viewport.css_size();
         let settled = page.images.load_near((size.width, size.height), |n| {
             cssom::viewport_box(

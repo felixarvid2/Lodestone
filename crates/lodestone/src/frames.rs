@@ -4710,7 +4710,7 @@ impl FrameDoc {
             .then(|| lode_layout::apply_scroll(&self.layout, &self.offsets));
         let layout = scrolled.as_ref().unwrap_or(&self.layout);
         let boxes = crate::boxes::Boxes::default();
-        let nodes = (&self.document, &self.styles);
+        let nodes = (&self.document, &self.styles, &*self.fonts.ctx);
         let size = (self.size.width, self.size.height);
         if self.images.load_near(size, |n| {
             crate::cssom::viewport_box(nodes, (layout, &boxes), (self.scroll_x, self.scroll_y), n)

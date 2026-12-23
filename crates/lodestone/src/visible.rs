@@ -677,7 +677,7 @@ impl View {
         let scrolled = (!page.offsets.is_empty())
             .then(|| lode_layout::apply_scroll(&page.layout, &page.offsets));
         let layout = scrolled.as_ref().unwrap_or(&page.layout);
-        let doc = (&page.document, &page.styles);
+        let doc = (&page.document, &page.styles, &*page.fonts.ctx);
         let [x, y, width, height] = crate::cssom::viewport_box(
             doc,
             (layout, &page.boxes),
@@ -705,7 +705,7 @@ impl View {
             });
         fixed.is_some_and(|n| {
             *known.entry(n).or_insert_with(|| {
-                let doc = (&page.document, &page.styles);
+                let doc = (&page.document, &page.styles, &*page.fonts.ctx);
                 let at = (&page.layout, &page.boxes);
                 let size = self.viewport.css_size();
                 crate::cssom::viewport_box(doc, at, (page.scroll_x, self.scroll_y), n).is_some_and(

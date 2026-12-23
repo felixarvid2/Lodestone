@@ -134,6 +134,9 @@ fn is_computed(key: &str) -> bool {
             | "font-style"
             | "font-weight"
             | "text-anchor"
+            | "dominant-baseline"
+            | "letter-spacing"
+            | "white-space"
             | "display"
             | "visibility"
             | "vector-effect"
@@ -184,6 +187,9 @@ impl<'a> Style<'a> {
                     | "font-style"
                     | "font-weight"
                     | "text-anchor"
+                    | "dominant-baseline"
+                    | "letter-spacing"
+                    | "white-space"
                     | "display"
                     | "visibility"
                     | "transform"
@@ -234,6 +240,9 @@ impl<'a> Style<'a> {
             if !(computed && is_computed(a.name())) {
                 st.insert(a.name(), a.value())
             }
+        }
+        if n.attribute(("http://www.w3.org/XML/1998/namespace", "space")) == Some("preserve") {
+            st.insert("white-space", "pre");
         }
         let class_cost = n.attribute("class").map_or(0, str::len);
         for rule in rules {

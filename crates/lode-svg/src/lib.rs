@@ -1,6 +1,7 @@
 //! An SVG **image** decoder. Its only inputs are bytes and image limits.
 //! There is no browsing context, script engine, resource callback or font
 //! lookup outside the bundled faces. Only local fragment links are followed.
+pub mod bounds;
 pub mod inline;
 mod path;
 pub mod sprite;
@@ -15,6 +16,11 @@ pub fn path_data(d: &str, limit: usize) -> Option<tiny_skia::Path> {
 
 /// Bounds in a shape's local user coordinate space. This never resolves links.
 pub fn shape_bounds(source: &str, viewport: (f32, f32)) -> Option<[f32; 4]> {
+    let b = shape_path(source, viewport)?.compute_tight_bounds()?;
+    Some([b.x(), b.y(), b.width(), b.height()])
+}
+
+fn shape_path(source: &str, viewport: (f32, f32)) -> Option<Path> {
     if source.len() > 65536 {
         return None;
     }
@@ -28,12 +34,11 @@ pub fn shape_bounds(source: &str, viewport: (f32, f32)) -> Option<[f32; 4]> {
     )
     .ok()?;
     let mut budget = 8192;
-    let path = shapes::shape(xml.root_element(), viewport, &mut budget)?;
-    let b = path.compute_tight_bounds()?;
-    Some([b.x(), b.y(), b.width(), b.height()])
+    shapes::shape(xml.root_element(), viewport, &mut budget)
 }
 mod shapes;
 mod style;
+mod text;
 use lode_image::{DecodedImage, Drawing, ImageError, ImageLimits, NaturalSize};
 use roxmltree::{Document, ParsingOptions};
 use std::borrow::Cow;
@@ -203,6 +208,24 @@ struct Scene<'a> {
     layers: u64,
 }
 impl<'a> Scene<'a> {
+    fn new(
+        ids: HashMap<&'a str, N<'a>>,
+        rules: Vec<style::Rule<'a>>,
+        work: u64,
+        layers: u64,
+    ) -> Self {
+        Scene {
+            ids,
+            rules,
+            visits: 16384,
+            bytes_left: 8 * 1024 * 1024,
+            segments: 65536,
+            expansions: 512,
+            text_bytes: 16384,
+            work,
+            layers,
+        }
+    }
     fn visit(&mut self, n: N<'_>) -> Option<()> {
         self.visits = self.visits.checked_sub(1)?;
         let cost = n.attributes().map(|a| a.value().len()).sum::<usize>();
@@ -379,84 +402,20 @@ impl<'a> Scene<'a> {
         };
         Some(Mask::from_pixmap(layer.as_ref(), kind))
     }
-    fn text(
-        &mut self,
-        pix: &mut Pixmap,
-        n: N<'a>,
-        s: &Style<'a>,
-        sp: Space,
-        pen: &mut (f32, f32),
-    ) -> Option<()> {
-        if sp.depth > MAX_DEPTH {
-            return None;
-        }
-        if s.get("display") != "contents" && n.has_attribute("x") {
-            pen.0 = attr(n, "x", sp.size.0)
-        }
-        if n.has_attribute("y") {
-            pen.1 = attr(n, "y", sp.size.1)
-        }
-        if s.get("display") != "contents" {
-            pen.0 += attr(n, "dx", sp.size.0);
-        }
-        pen.1 += attr(n, "dy", sp.size.1);
-        for child in n.children() {
-            self.visit(child)?;
-            if child.has_tag_name("tspan") {
-                let st = s.cascade(child, &self.rules, &mut self.bytes_left)?;
-                self.text(
-                    pix,
-                    child,
-                    &st,
-                    Space {
-                        depth: sp.depth + 1,
-                        ..sp
-                    },
-                    pen,
-                )?;
-            } else if child.is_text() {
-                let text = child.text().unwrap_or("");
-                self.text_bytes = self.text_bytes.checked_sub(text.len())?;
-                if let Some(p) = shapes::text(text, s, pen, &mut self.segments) {
-                    self.draw(pix, p, s, sp)?
-                }
+    fn text(&mut self, pix: &mut Pixmap, n: N<'a>, s: &Style<'a>, sp: Space) -> Option<()> {
+        let (_, pieces) = self.lay_out_text(n, s, sp.size)?;
+        for piece in pieces {
+            if piece.style.get("visibility") != "hidden"
+                && let Some(p) = piece.path(&mut self.segments)
+            {
+                self.draw(pix, p, &piece.style, sp)?
             }
         }
         Some(())
     }
-    fn node(
-        &mut self,
-        pix: &mut Pixmap,
-        n: N<'a>,
-        parent: &Style<'a>,
-        mut sp: Space,
-        instance: bool,
-    ) -> Option<()> {
-        self.visit(n)?;
-        if sp.depth > MAX_DEPTH {
-            return None;
-        }
-        if !svg(n) {
-            return Some(());
-        }
-        if matches!(n.tag_name().name(), "svg" | "symbol") && empty_view(n) {
-            return Some(());
-        }
-        let s = parent.cascade(n, &self.rules, &mut self.bytes_left)?;
-        if s.get("display") == "none" || s.get("visibility") == "hidden" {
-            return Some(());
-        }
-        if s.get("display") == "contents" {
-            if sp.depth == 0 || !matches!(n.tag_name().name(), "svg" | "g" | "a" | "use") {
-                return Some(());
-            }
-            sp.depth += 1;
-            return self.content(pix, n, &s, sp, instance);
-        }
-        let opacity = s.opacity("opacity");
-        if opacity == 0. {
-            return Some(());
-        }
+    /// The coordinates in `n`, whose style is `s`, in the coordinates `sp`: its transform, and
+    /// the viewport of a nested `<svg>`.
+    fn placed(&mut self, n: N<'a>, s: &Style<'a>, mut sp: Space) -> Space {
         let mut origin = (0., 0.);
         let mut size = sp.size;
         if matches!(s.get("transform-box"), "fill-box" | "stroke-box")
@@ -499,6 +458,42 @@ impl<'a> Scene<'a> {
                 ),
             );
         }
+        sp
+    }
+    fn node(
+        &mut self,
+        pix: &mut Pixmap,
+        n: N<'a>,
+        parent: &Style<'a>,
+        mut sp: Space,
+        instance: bool,
+    ) -> Option<()> {
+        self.visit(n)?;
+        if sp.depth > MAX_DEPTH {
+            return None;
+        }
+        if !svg(n) {
+            return Some(());
+        }
+        if matches!(n.tag_name().name(), "svg" | "symbol") && empty_view(n) {
+            return Some(());
+        }
+        let s = parent.cascade(n, &self.rules, &mut self.bytes_left)?;
+        if s.get("display") == "none" || s.get("visibility") == "hidden" {
+            return Some(());
+        }
+        if s.get("display") == "contents" {
+            if sp.depth == 0 || !matches!(n.tag_name().name(), "svg" | "g" | "a" | "use") {
+                return Some(());
+            }
+            sp.depth += 1;
+            return self.content(pix, n, &s, sp, instance);
+        }
+        let opacity = s.opacity("opacity");
+        if opacity == 0. {
+            return Some(());
+        }
+        sp = self.placed(n, &s, sp);
         sp.depth += 1;
         if !sp.valid() {
             return Some(());
@@ -554,12 +549,29 @@ impl<'a> Scene<'a> {
         );
         Some(())
     }
+    /// The coordinates `target` has in the `<use>` element `n`.
+    fn shown(n: N<'_>, target: N<'_>, mut sp: Space) -> Space {
+        let (w, h) = sp.size;
+        sp.t = sp.t.pre_translate(attr(n, "x", w), attr(n, "y", h));
+        if target.has_tag_name("symbol") {
+            sp = sp.view(
+                target,
+                (
+                    n.attribute("width").and_then(|v| length(v, w)).unwrap_or(w),
+                    n.attribute("height")
+                        .and_then(|v| length(v, h))
+                        .unwrap_or(h),
+                ),
+            );
+        }
+        sp
+    }
     fn content(
         &mut self,
         pix: &mut Pixmap,
         n: N<'a>,
         s: &Style<'a>,
-        mut sp: Space,
+        sp: Space,
         instance: bool,
     ) -> Option<()> {
         match n.tag_name().name() {
@@ -574,22 +586,9 @@ impl<'a> Scene<'a> {
                     return Some(());
                 };
                 self.expansions = self.expansions.checked_sub(1)?;
-                let (w, h) = sp.size;
-                sp.t = sp.t.pre_translate(attr(n, "x", w), attr(n, "y", h));
-                if target.has_tag_name("symbol") {
-                    sp = sp.view(
-                        target,
-                        (
-                            n.attribute("width").and_then(|v| length(v, w)).unwrap_or(w),
-                            n.attribute("height")
-                                .and_then(|v| length(v, h))
-                                .unwrap_or(h),
-                        ),
-                    );
-                }
-                self.node(pix, target, s, sp, true)?;
+                self.node(pix, target, s, Self::shown(n, target, sp), true)?;
             }
-            "text" => self.text(pix, n, s, sp, &mut (0., 0.))?,
+            "text" => self.text(pix, n, s, sp)?,
             _ => {
                 if let Some(p) = shapes::shape(n, sp.size, &mut self.segments) {
                     self.draw(pix, p, s, sp)?
@@ -743,17 +742,12 @@ fn render(
             ids.entry(id).or_insert(n);
         }
     }
-    let mut scene = Scene {
+    let mut scene = Scene::new(
         ids,
         rules,
-        visits: 16384,
-        bytes_left: 8 * 1024 * 1024,
-        segments: 65536,
-        expansions: 512,
-        text_bytes: 16384,
-        work: (*work).min(64 << 20),
-        layers: (limits.max_alloc - pixels * 4).min(32 * 1024 * 1024),
-    };
+        (*work).min(64 << 20),
+        (limits.max_alloc - pixels * 4).min(32 * 1024 * 1024),
+    );
     let mut pix = Pixmap::new(width, height).ok_or_else(invalid)?;
     let sp = Space {
         t: Transform::from_scale(width as f32 / size.0, height as f32 / size.1),

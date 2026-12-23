@@ -3610,7 +3610,8 @@ fn push_content<'a>(
             );
         }
         let mut atomics = line.atomics.iter().rev().peekable();
-        let mut boxes = line.inline_boxes.iter().rev().peekable();
+        let shown = line.inline_boxes.iter().rev().filter(|b| !b.silent);
+        let mut boxes = shown.peekable();
         let flow = |a: &'a lode_layout::AtomicInline| {
             (!is_layered(&a.layout)).then_some(Work::Pseudo(&a.layout, own, None, away))
         };
@@ -14262,6 +14263,7 @@ mod tests {
             node: lode_dom::Document::new().root(),
             before_fragment,
             rect: r,
+            above: r.height,
             border,
             background_color: bg,
             look: None,
@@ -14270,6 +14272,7 @@ mod tests {
             opacity: 1.0,
             visible: true,
             hittable: true,
+            silent: false,
             outline: None,
         }
     }

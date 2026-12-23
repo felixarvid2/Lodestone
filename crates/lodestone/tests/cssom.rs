@@ -85,7 +85,8 @@ fn inline_spans_lines() {
         );
         let (h, w) = m.split_once(' ').unwrap();
         let h: f64 = h.parse().unwrap();
-        assert!(h >= 40.0 && h % 20.0 == 0.0, "{m}");
+        // From the top of the text of the first line to the bottom of that of the last one.
+        assert!(h >= 37.0 && (h - 17.0) % 20.0 == 0.0, "{m}");
         assert!(w.parse::<f64>().unwrap() <= 100.0, "{m}");
     });
 }
@@ -689,7 +690,7 @@ fn range_rects_use_laid_out_glyphs_and_selection_is_unpainted() {
           document.onselectionchange=()=>console.log(String(getSelection()));
           getSelection().addRange(r);"#,
         );
-        assert_eq!(m, ["true true 30 1", "bc"]);
+        assert_eq!(m, ["true true 24 1", "bc"]);
         assert!(v.render().rgba == before.rgba);
     })
 }
@@ -1561,5 +1562,117 @@ fn a_list_item_without_text_has_a_line_for_its_marker() {
              .map(e=>e.getBoundingClientRect().height).join(' '));",
         );
         assert_eq!(got, "20 20 20 20 50 3 20 0");
+    });
+}
+
+/// `id x,y,width,height` for every element with an id, rounded to whole pixels, then the number
+/// of its client rects when it is not one.
+const PLACES: &str = "for(const e of document.querySelectorAll('[id]')){const b=e.getBoundingClientRect(),n=e.getClientRects().length;console.log(e.id+' '+[b.x,b.y,b.width,b.height].map(Math.round).join()+(n==1?'':' '+n))}";
+
+#[test]
+fn an_inline_element_is_as_tall_as_its_font_and_an_empty_one_has_a_place() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<body style='margin:0;width:300px;font:16px/30px Liberation Sans'>\
+             <p style='margin:0'><span id=text>text</span> <span id=padded style='padding:3px 5px;border:2px solid'>padded</span> <span id=empty></span><span id=big style='font-size:24px'>big</span> <span id=wraps>wraps over several lines because it is a long text here</span></p>\
+             <p style='margin:0;line-height:20px'><span id=around><img id=img style='width:20px;height:40px'></span><span id=broken>a<br id=br>b</span><span id=nested><b style='font-size:30px'>x</b></span><span id=in><span></span></span></p>\
+             <section><span id=block>a<div style='height:10px'></div>b</span></section>",
+        );
+        assert_eq!(
+            run(&mut v, PLACES),
+            [
+                "text 0,9,26,17",
+                "padded 30,4,67,27",
+                "empty 102,9,0,17",
+                "big 102,1,32,27",
+                "wraps 0,9,273,47 2",
+                "around 0,89,20,17",
+                "img 0,63,20,40",
+                "broken 0,89,29,42 2",
+                "br 29,89,0,17",
+                "nested 9,114,17,17",
+                "in 26,114,0,17",
+                "block 0,139,300,57 3",
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_line_with_only_empty_inline_elements_has_no_height() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<body style='margin:0;font:16px/30px sans-serif'>\
+             <div id=a><span style='position:relative'></span></div>\
+             <div id=b><span style='font-size:40px'> <i></i></span></div>\
+             <div id=c><span></span><br></div>\
+             <div id=d><span style='padding-left:1px'></span></div>\
+             <div id=e>x<br><span></span></div>",
+        );
+        let m = run(&mut v, PLACES);
+        let heights: Vec<_> = m.iter().map(|m| m.rsplit(',').next().unwrap()).collect();
+        assert_eq!(heights, ["0", "0", "30", "30", "30"], "{m:?}");
+    });
+}
+
+#[test]
+fn elements_in_an_inline_svg_have_rectangles() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<body style='margin:0;font:16px/30px Liberation Sans'><svg id=svg width=200 height=120 viewBox='0 0 100 60' style='display:block;padding:10px'>\
+             <rect id=rect x=10 y=10 width=20 height=10 /><circle id=circle cx=50 cy=20 r=5 stroke=red stroke-width=2 />\
+             <g id=g transform='translate(5 5)'><path id=path d='M0 0H10V10'/><line id=line x1=20 y1=20 x2=30 y2=25 /></g>\
+             <ellipse id=turned cx=80 cy=40 rx=10 ry=5 transform='rotate(45 80 40)'/><g id=none></g>\
+             <defs><rect id=def width=5 height=5 /></defs><use id=use href=#def x=50 y=50 />\
+             <svg id=inner x=60 y=5 width=10 height=10><rect id=half width='50%' height=5 /></svg>\
+             <text id=words x=50 y=50 font-size=10 text-anchor=middle>ab<tspan id=span dy=5>cd</tspan></text></svg>",
+        );
+        assert_eq!(
+            run(&mut v, PLACES),
+            [
+                "svg 0,0,220,140",
+                "rect 30,30,40,20",
+                "circle 100,40,20,20",
+                "g 20,20,60,50",
+                "path 20,20,20,20",
+                "line 60,60,20,10",
+                "turned 149,69,42,42",
+                "none 10,10,0,0",
+                "def 0,0,0,0 0",
+                "use 110,110,10,10",
+                "inner 130,20,10,10",
+                "half 130,20,10,10",
+                "words 88,92,43,32",
+                "span 111,102,21,22",
+            ]
+        );
+        // They follow the document.
+        let m = run(
+            &mut v,
+            "const $=i=>document.getElementById(i),R=b=>[b.x,b.y,b.width,b.height].map(Math.round).join();\
+             $('g').setAttribute('transform','scale(2)');console.log(R($('path').getBoundingClientRect()));\
+             console.log(R($('g').getBBox()),R($('half').getBBox()),R($('svg').getBBox()));",
+        );
+        assert_eq!(m, ["10,10,40,40", "0,0,30,25 0,0,5,5 0,0,91,57"]);
+    });
+}
+
+#[test]
+fn the_outline_of_a_shape_has_a_length_and_points() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<svg><path id=p d='M0 0H30V40M100 100h10'/><circle id=c cx=10 r=10 /><path id=n /></svg>",
+        );
+        let m = run(
+            &mut v,
+            "const $=i=>document.getElementById(i),P=(e,d)=>{const p=e.getPointAtLength(d);return Math.round(p.x)+','+Math.round(p.y)};\
+             console.log($('p').getTotalLength(),P($('p'),-1),P($('p'),40),P($('p'),75),P($('p'),99));\
+             console.log(Math.round($('c').getTotalLength()),$('n').getTotalLength(),'getTotalLength' in document.createElementNS('http://www.w3.org/2000/svg','g'));\
+             try{$('p').getPointAtLength(NaN)}catch(e){console.log(e.name)}",
+        );
+        assert_eq!(
+            m,
+            ["80 0,0 30,10 105,100 110,100", "63 0 false", "TypeError"]
+        );
     });
 }

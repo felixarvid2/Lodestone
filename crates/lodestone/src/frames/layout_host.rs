@@ -248,6 +248,7 @@ impl FrameHost {
         Snapshot {
             doc: &d.document,
             styles: &d.styles,
+            fonts: &d.fonts.ctx,
             layout: self.tree.iter().flatten().next().unwrap_or(&d.layout),
             boxes: &self.boxes,
             scroll_x: d.scroll_x,
@@ -398,6 +399,13 @@ impl LayoutHost for FrameLayout {
         node: NodeId,
     ) -> Result<Vec<[f64; 4]>, LayoutError> {
         self.with_fresh(doc, |h| h.snapshot().client_rects(node))
+    }
+    fn shape_box(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+    ) -> Result<Option<[f32; 4]>, LayoutError> {
+        self.with_fresh(doc, |h| h.snapshot().shape_box(node))
     }
     fn bounding_rect(&mut self, doc: &mut Document, node: NodeId) -> Result<[f64; 4], LayoutError> {
         self.with_fresh(doc, |h| h.snapshot().bounding_rect(node))
