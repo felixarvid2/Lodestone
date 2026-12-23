@@ -106,7 +106,8 @@ fn height_keywords_behave_as_auto() {
 fn invalid_keyword_values_are_ignored() {
     assert_eq!(red_width("width:fit-content(auto)"), 100);
     assert_eq!(red_width("width:fit-content()"), 100);
-    assert_eq!(red_width("width:-webkit-max-content"), 100);
+    assert_eq!(red_width("width:-moz-max-content"), 100);
+    assert_eq!(red_width("width:-webkit-max-content"), 80);
 }
 
 #[test]

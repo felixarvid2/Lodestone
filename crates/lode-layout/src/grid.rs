@@ -2040,15 +2040,20 @@ fn extent(sizes: &[f32], pos: &[f32], start: usize, span: usize) -> (f32, f32) {
 
 /// The contributions of a box to the column sizing, from its content widths (`edges` and the
 /// margins are added).
-fn column_contribution(st: &ComputedStyle, intr: Intrinsic, ph: f32, margins: f32) -> Contrib {
+fn column_contribution(
+    scrolls: bool,
+    st: &ComputedStyle,
+    intr: Intrinsic,
+    ph: f32,
+    margins: f32,
+) -> Contrib {
     let edges = ph + margins;
     let definite = content_size(&st.width, None, ph, st.box_sizing);
     let (lo, hi) = size_limits(st, st.min_width.clone(), st.max_width.clone(), None, ph);
     let clamp = |v: f32| clamp_size(v, (lo, hi));
     let min_auto = matches!(st.min_width, LengthPercentageAuto::Auto);
-    let clips = st.overflow_x.clips() || st.overflow_y.clips();
     let minimum_other = finite(if min_auto { 0.0 } else { lo } + edges);
-    let auto_min = min_auto && !clips;
+    let auto_min = min_auto && !scrolls;
     // The content-based minimum size of a grid item is its specified size suggestion when it
     // has one (Grid 1 §6.6), not the smaller of it and the min-content size as for flex items.
     let automatic = definite.unwrap_or(intr.min).min(hi);
@@ -2066,14 +2071,19 @@ fn column_contribution(st: &ComputedStyle, intr: Intrinsic, ph: f32, margins: f3
 }
 
 /// The contributions of a laid-out box to the row sizing: its natural content height.
-fn row_contribution(st: &ComputedStyle, natural: f32, pv: f32, margins: f32) -> Contrib {
+fn row_contribution(
+    scrolls: bool,
+    st: &ComputedStyle,
+    natural: f32,
+    pv: f32,
+    margins: f32,
+) -> Contrib {
     let edges = pv + margins;
     let outer = finite(non_negative(natural) + edges);
     let (lo, _) = size_limits(st, st.min_height.clone(), st.max_height.clone(), None, pv);
     let min_auto = matches!(st.min_height, LengthPercentageAuto::Auto);
-    let clips = st.overflow_x.clips() || st.overflow_y.clips();
     let minimum_other = finite(if min_auto { 0.0 } else { lo } + edges);
-    let auto_min = min_auto && !clips;
+    let auto_min = min_auto && !scrolls;
     Contrib {
         min_content: outer,
         max_content: outer,
@@ -3184,7 +3194,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             it.width = used_width(it, cbw);
             let (size, m) = self.measure_auto(it.node, it.width, cbw, None);
             it.natural = non_negative(size.height);
-            it.row = row_contribution(&it.node.style, it.natural, it.pv, it.margin_sum(0, 2));
+            it.row = row_contribution(
+                self.scrolls_content(it.node),
+                &it.node.style,
+                it.natural,
+                it.pv,
+                it.margin_sum(0, 2),
+            );
             it.measured = m;
             if it.margins[0].is_some() && it.margins[2].is_some() {
                 let offset = |b: Option<f32>| finite(b.unwrap_or(size.border_bottom));
@@ -3685,8 +3701,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 let st = &b.style;
                 let m = resolve_margin(&st.margin.right, cbw).unwrap_or(0.0)
                     + resolve_margin(&st.margin.left, cbw).unwrap_or(0.0);
-                column_contribution(st, self.content_intrinsic(b), horizontal_edges(st, cbw), m)
-                    .max_content
+                column_contribution(
+                    self.scrolls_content(b),
+                    st,
+                    self.content_intrinsic(b),
+                    horizontal_edges(st, cbw),
+                    m,
+                )
+                .max_content
             })
         });
         let (mut col_t, mut row_t) = grid_templates(
@@ -3968,7 +3990,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             pv_t,
             pv_b,
             intr,
-            col: column_contribution(st, intr, ph, m),
+            col: column_contribution(self.scrolls_content(node), st, intr, ph, m),
             row: Contrib::default(),
             justify: flow_relative(st.justify_self.unwrap_or(cs.justify_items), false),
             align: flow_relative(st.align_self.unwrap_or(cs.align_items), false),
@@ -4511,7 +4533,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     self.measure_auto(item.node, item.width, item_w, None)
                 });
                 let natural = non_negative(size.height);
-                let c = row_contribution(&item.node.style, natural, item.pv, item.margin_sum(0, 2));
+                let c = row_contribution(
+                    self.scrolls_content(item.node),
+                    &item.node.style,
+                    natural,
+                    item.pv,
+                    item.margin_sum(0, 2),
+                );
                 vec![(item.area.row, item.area.rows.max(1), c)]
             };
             inner.extend(c);
@@ -4578,7 +4606,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             self.with_subgrid(ctx, || self.measure_auto(it.node, it.width, area_w, None));
         let natural = non_negative(size.height);
         it.natural = natural;
-        it.row = row_contribution(&it.node.style, natural, it.pv, it.margin_sum(0, 2));
+        it.row = row_contribution(
+            self.scrolls_content(it.node),
+            &it.node.style,
+            natural,
+            it.pv,
+            it.margin_sum(0, 2),
+        );
         // Baseline sharing (Box Alignment 3 §9.3): an item with `align-self: baseline` or
         // `last baseline` and no auto block margins joins the group of its start row. Without
         // a baseline of its own it uses the bottom of its border box (as flex items do).
@@ -4827,7 +4861,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     let m = resolve_margin(&st.margin.left, 0.0).unwrap_or(0.0)
                         + resolve_margin(&st.margin.right, 0.0).unwrap_or(0.0);
                     let intr = self.content_intrinsic(node);
-                    let c = column_contribution(st, intr, ph, m);
+                    let c = column_contribution(self.scrolls_content(b), st, intr, ph, m);
                     min = min.max(c.min_content);
                     max = max.max(c.max_content);
                 }
@@ -4845,7 +4879,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 let m = resolve_margin(&st.margin.left, 0.0).unwrap_or(0.0)
                     + resolve_margin(&st.margin.right, 0.0).unwrap_or(0.0);
                 let intr = self.content_intrinsic(node);
-                let outer = column_contribution(st, intr, ph, m).max_content;
+                let outer =
+                    column_contribution(self.scrolls_content(b), st, intr, ph, m).max_content;
                 let (span, definite) = match resolve_axis(&st.grid_row, &row_t.lines) {
                     Axis::Definite { start, span } => (span, Some(start.max(0) as usize)),
                     Axis::Auto { span } => (span, None),
@@ -4886,7 +4921,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 SItem {
                     start: a.col,
                     span: a.cols.max(1),
-                    c: column_contribution(st, intr, ph, m),
+                    c: column_contribution(self.scrolls_content(b), st, intr, ph, m),
                 }
             })
             .collect();

@@ -991,8 +991,8 @@ fn parse_calc_size(toks: &[Token], block: bool, depth: usize) -> Option<SpecCalc
 
 /// `width`-like value: a length-percentage, `auto`, or an intrinsic size keyword.
 /// `max` makes `none` the keyword instead of `auto`. `block` is the block axis (`height`,
-/// `min-height`, `max-height`), the only axis that accepts `stretch`; its keywords are stored
-/// and applied by layout. `-webkit-` / `-moz-` forms are invalid.
+/// `min-height`, `max-height`), the only one with `stretch()`. The keywords can have the
+/// `-webkit-` prefix, where `stretch` is `-webkit-fill-available`.
 fn parse_size(toks: &[Token], max: bool, block: bool) -> Option<Value> {
     if let [Token::Function(name), ..] = toks
         && name.eq_ignore_ascii_case("anchor-size")
@@ -1006,10 +1006,9 @@ fn parse_size(toks: &[Token], max: bool, block: bool) -> Option<Value> {
     }
     if let [Token::Ident(i)] = toks {
         let k = i.to_ascii_lowercase();
-        if k == "stretch" && block {
-            return Some(Value::Size(SpecSize::Stretch));
-        }
-        return Some(Value::Size(match k.as_str() {
+        let known = ["min-content", "max-content", "fit-content"];
+        return Some(Value::Size(match crate::alias::keyword(&k, &known) {
+            "stretch" | "-webkit-fill-available" => SpecSize::Stretch,
             "min-content" => SpecSize::MinContent,
             "max-content" => SpecSize::MaxContent,
             "fit-content" => SpecSize::FitContent,
@@ -5291,7 +5290,7 @@ fn parse_specified(
             } else {
                 let name = kw(one()?)?;
                 // `-webkit-box` is a block container here (see `ComputedStyle::effective_line_clamp`).
-                let d = match name.as_str() {
+                let d = match crate::alias::keyword(&name, &["flex", "inline-flex"]) {
                     "block" | "-webkit-box" => Display::Block,
                     "grid" => Display::Grid,
                     "inline-grid" => Display::InlineGrid,
@@ -7360,7 +7359,7 @@ fn parse_specified(
         "position" => {
             let v = match kw(one()?)?.as_str() {
                 "static" => Position::Static,
-                "sticky" => Position::Sticky,
+                "sticky" | "-webkit-sticky" => Position::Sticky,
                 "relative" => Position::Relative,
                 "absolute" => Position::Absolute,
                 "fixed" => Position::Fixed,

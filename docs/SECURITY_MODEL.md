@@ -1273,6 +1273,10 @@ for M3.2.
   128 style rules, 128 gradient stops and 8 MiB of repeated attribute and rule work. The
   raster is at most 4096 px per axis and 4194304 pixels. Offscreen layers and masks together
   have a 32 MiB budget. A separate 64 Mi-unit budget charges area and path scan work.
+  A DOCTYPE without an internal subset is skipped, not read; one with declarations is an error.
+  The file is drawn again for each size it is shown at, with the same limits per drawing. An
+  image keeps at most 8 such rasters and 16 MiB of them, and has 2^31 units of work for all of
+  them; after that its last or natural raster is scaled.
   Stricter caller limits on input, dimensions, pixels and buffer allocation take precedence.
 - Per image (`lode_image::ImageLimits`, defaults from `lode_net::limits`): at most 16 MiB of encoded
   bytes (checked before a decoder exists), 16384 px per side and 2^25 px (checked from the

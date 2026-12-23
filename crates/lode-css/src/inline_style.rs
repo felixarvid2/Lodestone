@@ -25,7 +25,7 @@ fn canonical(name: &str) -> String {
     if name.starts_with("--") {
         name.to_owned()
     } else {
-        name.to_ascii_lowercase()
+        crate::standard_name(&name.to_ascii_lowercase()).to_owned()
     }
 }
 

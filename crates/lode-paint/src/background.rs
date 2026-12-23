@@ -5,14 +5,16 @@
 //! Gradients have no intrinsic size or ratio, so `auto`, `cover` and `contain` all resolve to
 //! the positioning area (§3.9). A raster image has an intrinsic size (one image px is one CSS
 //! px) and ratio: `auto` is the intrinsic size (or follows the ratio when the other side is
-//! given), `cover` and `contain` scale it to the larger or smaller fit. A zero-sized image
-//! paints nothing. Sizes are capped at
+//! given), `cover` and `contain` scale it to the larger or smaller fit. An SVG image can have
+//! only some of that (CSS Images 3 §4.3): with just a ratio, `auto` is `contain`. A zero-sized
+//! image paints nothing. Sizes are capped at
 //! [`MAX_TILE_SIZE`] so no coordinate leaves the range where f32 stays exact enough.
 
 use crate::{Rect, Tiling};
 use lode_css::{
     BackgroundRepeat, BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, GradientPoint,
 };
+use lode_image::NaturalSize;
 
 /// Largest image width or height in px; a bigger `background-size` is treated as this.
 pub const MAX_TILE_SIZE: f32 = 1.0e7;
@@ -69,17 +71,16 @@ pub(crate) fn place(
     repeat: BackgroundRepeat,
     area: Rect,
 ) -> Option<Placement> {
-    place_image(size, position, repeat, area, None)
+    place_image(size, position, repeat, area, NaturalSize::default())
 }
 
-/// [`place`] for an image with the intrinsic size `intrinsic` in px (`None`: no intrinsic size
-/// or ratio, like a gradient).
+/// [`place`] for an image with the natural size `natural` in px (a gradient has none).
 pub(crate) fn place_image(
     size: BackgroundSize,
     position: GradientPoint,
     repeat: BackgroundRepeat,
     area: Rect,
-    intrinsic: Option<(f32, f32)>,
+    natural: NaturalSize,
 ) -> Option<Placement> {
     if !(area.x.is_finite()
         && area.y.is_finite()
@@ -96,34 +97,13 @@ pub(crate) fn place_image(
         BackgroundSizeDim::Percent(p) => of * p / 100.0,
         BackgroundSizeDim::Calc(p, x) => (of * p / 100.0 + x).max(0.0),
     };
-    let (w, h) = match (size, intrinsic) {
-        (BackgroundSize::Cover | BackgroundSize::Contain, None) => (area.width, area.height),
-        (BackgroundSize::Dims(w, h), None) => (dim(w, area.width), dim(h, area.height)),
-        (_, Some((iw, ih))) => {
-            if !(iw.is_finite() && iw > 0.0 && ih.is_finite() && ih > 0.0) {
-                return None;
-            }
-            match size {
-                BackgroundSize::Cover | BackgroundSize::Contain => {
-                    let (fx, fy) = (area.width / iw, area.height / ih);
-                    let k = if size == BackgroundSize::Cover {
-                        fx.max(fy)
-                    } else {
-                        fx.min(fy)
-                    };
-                    (iw * k, ih * k)
-                }
-                BackgroundSize::Dims(BackgroundSizeDim::Auto, BackgroundSizeDim::Auto) => (iw, ih),
-                BackgroundSize::Dims(w, BackgroundSizeDim::Auto) => {
-                    let w = dim(w, area.width);
-                    (w, w * ih / iw)
-                }
-                BackgroundSize::Dims(BackgroundSizeDim::Auto, h) => {
-                    let h = dim(h, area.height);
-                    (h * iw / ih, h)
-                }
-                BackgroundSize::Dims(w, h) => (dim(w, area.width), dim(h, area.height)),
-            }
+    let whole = (area.width, area.height);
+    let (w, h) = match size {
+        BackgroundSize::Cover => natural.cover(whole),
+        BackgroundSize::Contain => natural.contain(whole),
+        BackgroundSize::Dims(w, h) => {
+            let side = |d, of| (d != BackgroundSizeDim::Auto).then(|| dim(d, of));
+            natural.concrete(side(w, area.width), side(h, area.height), whole)
         }
     };
     let finite = |v: f32| if v.is_finite() { v } else { 0.0 };

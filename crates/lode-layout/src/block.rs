@@ -869,12 +869,12 @@ fn geometry(
     style: &ComputedStyle,
     cb: ContainingBlock,
     flow: Flow,
-    intr: Option<Intrinsic>,
+    (intr, fits): (Option<Intrinsic>, bool),
     adjoin: Adjoin,
     replaced: bool,
 ) -> Geometry {
     let is_root = !matches!(flow, Flow::Normal);
-    let mut h = horizontal(style, cb, flow, intr);
+    let mut h = horizontal(style, cb, flow, (intr, fits));
     // `scrollbar-gutter: stable` on a scroll container: the gutter is reserved inside the
     // content box (the box's border and padding boxes keep their size; the content width
     // shrinks by the gutter and the padding on those edges grows by it).
@@ -2240,9 +2240,9 @@ pub(crate) fn keyword_width(
         SizeKeyword::FitContentLp(l) => Some(fit(
             content_size(&lp_to_lpa(l), base, edges, sizing).unwrap_or(0.0)
         )),
-        // The block-axis stretch keywords are never an inline-axis `width` keyword (the parser
-        // rejects `width: stretch` and `width: stretch(...)`), so they act as `auto` here.
-        SizeKeyword::Stretch | SizeKeyword::StretchLp(_) => None,
+        SizeKeyword::Stretch => avail.map(|a| non_negative(finite(a))),
+        // The parser rejects it on this axis.
+        SizeKeyword::StretchLp(_) => None,
         SizeKeyword::CalcSize(cs) => calc_size_width(cs, c, avail, base, edges, sizing, 0),
     }
 }
@@ -2330,6 +2330,13 @@ pub(crate) fn size_limits(
     (lo, hi)
 }
 
+/// The content width of a box that fills a containing block `cbw` wide (`stretch`).
+pub(crate) fn stretch_width(style: &ComputedStyle, cbw: f32) -> f32 {
+    let margins = resolve_margin(&style.margin.left, cbw).unwrap_or(0.0)
+        + resolve_margin(&style.margin.right, cbw).unwrap_or(0.0);
+    non_negative(finite(cbw - margins - horizontal_edges(style, cbw)))
+}
+
 /// CSS 2.1 §10.4 / §10.7: the maximum applies first, then the minimum (which
 /// wins when the two conflict).
 pub(crate) fn clamp_size(v: f32, (lo, hi): (f32, f32)) -> f32 {
@@ -2408,7 +2415,7 @@ fn horizontal(
     style: &ComputedStyle,
     cb: ContainingBlock,
     flow: Flow,
-    intr: Option<Intrinsic>,
+    (intr, fits): (Option<Intrinsic>, bool),
 ) -> Horizontal {
     let cbw = cb.width;
     if let Flow::Atomic { width } | Flow::Flex { width, .. } | Flow::Float { width } = flow {
@@ -2491,6 +2498,9 @@ fn horizontal(
             && let Some(measure) = intr
         {
             sizes.min = Some(measure.min.min(sizes.max.unwrap_or(MAX_COORD)));
+        }
+        if sizes.width.is_none() && fits {
+            sizes.width = intr.map(|c| c.max.min(c.min.max(avail)));
         }
     }
 
@@ -3026,12 +3036,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             && !matches!(st.height, LengthPercentageAuto::Auto)
             && !st.overflow_x.is_scrollable()
             && !st.overflow_y.is_scrollable();
+        let fits = matches!(flow, Flow::Normal) && self.fits_content(b);
         let intr = if ratio_min && matches!(flow, Flow::Normal) {
             // The cached width includes the ratio itself. Measure this box
             // without transfer, retaining normal caching on its descendants.
             Some(self.measure_intrinsic(b, false))
         } else {
-            (st.size_keywords.any() && matches!(flow, Flow::Normal | Flow::Root))
+            ((st.size_keywords.any() || fits) && matches!(flow, Flow::Normal | Flow::Root))
                 .then(|| self.content_intrinsic(b))
         };
         // A replaced block-level box in normal flow takes its width from the replaced sizing
@@ -3054,10 +3065,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             &self.style_of(b),
             cb,
             flow,
-            intr,
+            (intr, fits),
             adjoin,
             replaced.is_some(),
         );
+        if g.specified_height.is_none()
+            && let Some((_, Some(height))) = self.text_control_size(b)
+        {
+            g.specified_height = Some(g.clamp_h(height));
+        }
         // The hidden details content follows the summary even when it
         // contributes no height. Its boundary keeps the summary's bottom
         // margin inside the closed disclosure. The top may still collapse.
@@ -3845,7 +3861,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let margins = ml + mr;
         let sizes = width_sizes(style, Some(cb.width), edges, None, None);
         let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
-        let mut fixed = sizes.width.map(|w| clamp_size(w, limits));
+        let own = || {
+            self.fits_content(child)
+                .then(|| self.content_intrinsic(child).max)
+        };
+        let mut fixed = (sizes.width.or_else(own)).map(|w| clamp_size(w, limits));
         let mut min = limits.0;
         if let Some(r) = child.replaced() {
             // A replaced box has its used width from the replaced sizing rules (§10.3.4).
@@ -4273,6 +4293,63 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         self.finish(b, dims, st, (margin_out, false))
     }
 
+    /// The content size that the `size` of a text field, or the `cols` and `rows` of a `textarea`,
+    /// gives it instead of its text (HTML §15.5.4 and §15.5.18); a field has no height of its own.
+    /// The presentational hints carry it as `contain-intrinsic-size`, with the rows in `em`.
+    #[inline(never)]
+    pub(crate) fn text_control_size(&self, b: &BoxNode) -> Option<(f32, Option<f32>)> {
+        let e = self.html_element(b)?;
+        let style = self.style_of(b);
+        let rows = match e.name.as_str() {
+            "textarea" => Some(2.0),
+            "input" if lode_dom::forms::input_type(e).is_some_and(|t| t.is_text_field()) => None,
+            _ => return None,
+        };
+        if style.field_sizing == lode_css::FieldSizing::Content {
+            return None;
+        }
+        // Without the hint (`all: unset`) it has the default size, 20 columns of half an em.
+        let em = non_negative(style.font_size);
+        let width = (style.contain_intrinsic_width.length).map_or(em * 10.0, non_negative);
+        let height = rows.map(|rows| {
+            let rows = match style.contain_intrinsic_height.length {
+                Some(h) if em > 0.0 => non_negative(h) / em,
+                _ => rows,
+            };
+            finite(rows * crate::inline::used_line_height(self.text, &style))
+        });
+        Some((finite(width), height))
+    }
+
+    /// The HTML element whose own box `b` is.
+    fn html_element(&self, b: &BoxNode) -> Option<&lode_dom::ElementData> {
+        let e = self.doc.element(b.node?)?;
+        (e.namespace == lode_dom::Namespace::Html && b.kind != crate::BoxKind::AnonymousBlock)
+            .then_some(e)
+    }
+
+    /// Whether an `auto` width of the block-level box `b` is its `fit-content` width: that of a
+    /// form control is, unlike that of other blocks (HTML §15.5.1).
+    pub(crate) fn fits_content(&self, b: &BoxNode) -> bool {
+        let style = self.style_of(b);
+        matches!(style.width, LengthPercentageAuto::Auto)
+            && style.size_keywords.width == SizeKeyword::None
+            && self.is_form_control(b)
+    }
+
+    /// Whether `b` scrolls, so that it has no automatic minimum size (CSS Flexbox 1 §4.5, CSS
+    /// Grid 1 §6.6). An `<input>` scrolls its text, but does not count as a scroll container.
+    pub(crate) fn scrolls_content(&self, b: &BoxNode) -> bool {
+        let style = self.style_of(b);
+        (style.overflow_x.is_scrollable() || style.overflow_y.is_scrollable())
+            && self.html_element(b).is_none_or(|e| e.name != "input")
+    }
+
+    pub(crate) fn is_form_control(&self, b: &BoxNode) -> bool {
+        self.html_element(b)
+            .is_some_and(|e| matches!(e.name.as_str(), "button" | "input" | "select" | "textarea"))
+    }
+
     /// Where the content of the block container `b` goes in its content box when that is taller:
     /// `align-content` (CSS Box Alignment 3 §5.1.1), and the middle for a button, a drop-down
     /// and the one line of a text field (HTML §15.5). Tables align their cells themselves.
@@ -4295,12 +4372,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             A::End | A::FlexEnd => return safe(1.0),
             A::Stretch => {}
         }
-        let Some(e) = b.node.and_then(|n| self.doc.element(n)) else {
+        let Some(e) = self.html_element(b) else {
             return ContentAlign::START;
         };
-        if e.namespace != lode_dom::Namespace::Html || b.kind != crate::BoxKind::Block {
-            return ContentAlign::START;
-        }
         match e.name.as_str() {
             "button" => safe(0.5),
             "input" => match lode_dom::forms::input_type(e) {

@@ -132,6 +132,12 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-23, morning: gate 2, five more tasks: a definition at Dictionary.com (034), topics of the
+  Rust and Python forums (039, 040), a search at Skatteverket (048) and a topic page of the EU (050).
+  That makes 37 of 50 in one development run, with fixes on the way for the sizes of form controls, content in
+  buttons, generated boxes beside links and SVG images. Left are the three carts below, two
+  search engines and two shops that turn automated visitors away, and six sites that the proxy here
+  blocks. Not a counted run.
 - 2026-12-23, night: gate 2, the tasks themselves. An agent did them over MCP in the sandbox, one
   site at a time, and what stopped it was fixed when it was ours: SVG icons and masks in the wrong
   size and colour, menus painted below the page, table columns, content that was not centred in

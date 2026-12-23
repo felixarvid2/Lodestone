@@ -105,12 +105,13 @@ use std::rc::Rc;
 
 use lode_css::{
     BorderCollapse, BorderStyle, CaptionSide, Color, ComputedStyle, Display, Edges, EmptyCells,
-    LengthPercentageAuto, Overflow, Position, SharedStyle, TableLayout, VerticalAlign, Visibility,
+    LengthPercentageAuto, Overflow, Position, SharedStyle, SizeKeyword, TableLayout, VerticalAlign,
+    Visibility,
 };
 
 use crate::block::{
     BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, PendingAbs, apply_relative,
-    clamp_size, content_size, horizontal_edges, resolve_lp, resolve_margin, size_limits,
+    clamp_size, content_size, horizontal_edges, resolve_lp, size_limits,
 };
 use crate::box_gen::{BoxContent, BoxExtra, BoxNode};
 use crate::intrinsic::{Intrinsic, outer};
@@ -1013,12 +1014,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let own = self.style_of(b);
         let style = &*own;
         let edges = horizontal_edges(style, cbw);
-        let margins = resolve_margin(&style.margin.left, cbw).unwrap_or(0.0)
-            + resolve_margin(&style.margin.right, cbw).unwrap_or(0.0);
+        let room = crate::block::stretch_width(style, cbw);
         let c = self.table_intrinsic(b);
         let width = match content_size(&style.width, Some(cbw), edges, style.box_sizing) {
             Some(w) => w.max(c.min),
-            None => c.min.max(non_negative(cbw - margins - edges)).min(c.max),
+            None if style.size_keywords.width == SizeKeyword::Stretch => room.max(c.min),
+            None => c.min.max(room).min(c.max),
         };
         let limits = size_limits(
             style,

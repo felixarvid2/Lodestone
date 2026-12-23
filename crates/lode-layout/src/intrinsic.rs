@@ -165,7 +165,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
     #[inline(never)]
     fn content_intrinsic_uncached(&self, b: &BoxNode) -> Intrinsic {
-        self.measure_intrinsic(b, true)
+        let mut i = self.measure_intrinsic(b, true);
+        // A form control with a percentage `width` or `max-width` is compressible: it asks for
+        // no width of its own (CSS Box Sizing 3 §5.2.2).
+        let percent = |v: &lode_css::LengthPercentageAuto| {
+            matches!(
+                v,
+                lode_css::LengthPercentageAuto::Percent(_)
+                    | lode_css::LengthPercentageAuto::Calc(_)
+            )
+        };
+        if (percent(&b.style.width) || percent(&b.style.max_width)) && self.is_form_control(b) {
+            i.min = 0.0;
+        }
+        i
     }
 
     #[inline(never)]
@@ -189,6 +202,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 .is_some_and(|ct| ct.placeholder && ct.text.is_empty())
         {
             return Intrinsic::new(1.0, 1.0);
+        }
+        if let Some((w, _)) = self.text_control_size(b) {
+            return Intrinsic::new(w, w);
         }
         let single = self.content_intrinsic_single(b, transfer_ratio);
         let st = &b.style;

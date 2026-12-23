@@ -2275,8 +2275,29 @@ pub fn computed_property_names() -> impl Iterator<Item = &'static str> {
 
 /// Named shorthand accessors. CSSOM indexes only longhands in the declaration.
 pub fn computed_shorthand_names() -> impl Iterator<Item = &'static str> {
-    shorthand::SHORTHANDS.iter().map(|(name, _)| *name)
+    let own = shorthand::SHORTHANDS.iter().map(|(name, _)| *name);
+    let renamed = RENAMED.iter().map(|(name, _)| *name);
+    own.chain(renamed)
+        .chain(crate::logical::NAMES.iter().copied())
 }
+
+/// Older names of properties, with the ones they have now.
+const RENAMED: &[(&str, &str)] = &[
+    ("grid-column-gap", "column-gap"),
+    ("grid-gap", "gap"),
+    ("grid-row-gap", "row-gap"),
+    ("page-break-after", "break-after"),
+    ("page-break-before", "break-before"),
+    ("page-break-inside", "break-inside"),
+    ("word-wrap", "overflow-wrap"),
+    ("-webkit-box-orient", "-webkit-box-orient"),
+    ("-webkit-line-clamp", "line-clamp"),
+    ("-webkit-mask-box-image-outset", "mask-border-outset"),
+    ("-webkit-mask-box-image-repeat", "mask-border-repeat"),
+    ("-webkit-mask-box-image-slice", "mask-border-slice"),
+    ("-webkit-mask-box-image-source", "mask-border-source"),
+    ("-webkit-mask-box-image-width", "mask-border-width"),
+];
 
 /// The resolved value of a supported longhand or shorthand. An unrepresentable
 /// shorthand is the empty string. An unknown property returns `None`.
@@ -2290,6 +2311,31 @@ pub fn computed_property_value(
             .iter()
             .find(|(n, _)| *n == name)
             .map(|(_, f)| f(style, used))
+            .or_else(|| match RENAMED.iter().find(|(old, _)| *old == name) {
+                Some((_, "-webkit-box-orient")) => {
+                    let vertical = style.webkit_box_vertical;
+                    Some(if vertical { "vertical" } else { "horizontal" }.into())
+                }
+                Some((_, new)) => computed_property_value(style, new, used),
+                None => logical(style, name, used),
+            })
+    })
+}
+
+/// A logical property: the value of the physical one, or of both of them.
+fn logical(style: &ComputedStyle, name: &str, used: Option<&UsedValues>) -> Option<String> {
+    let names = crate::logical::physical_names(name, style.writing_mode, style.direction)?;
+    let mut values = names
+        .iter()
+        .map(|n| computed_property_value(style, n, used).unwrap_or_default());
+    let start = values.next()?;
+    Some(match values.next() {
+        Some(end) if end != start => match name {
+            // The two sides of `border-inline` cannot be told apart.
+            "border-block" | "border-inline" => String::new(),
+            _ => format!("{start} {end}"),
+        },
+        _ => start,
     })
 }
 fn longhand(style: &ComputedStyle, name: &str, used: Option<&UsedValues>) -> Option<String> {

@@ -58,6 +58,15 @@ pub(crate) fn draw(
     {
         return;
     }
+    let drawn = image.is_drawing().then(|| {
+        let k = crate::image::device_scale(ts);
+        image.drawn_at(
+            (tile.width, tile.height),
+            (tile.width * k.0, tile.height * k.1),
+        )
+    });
+    let drawn = drawn.flatten();
+    let image = drawn.as_deref().unwrap_or(image);
     let Some(src) = PixmapRef::from_bytes(image.rgba(), image.width(), image.height()) else {
         return;
     };

@@ -139,12 +139,11 @@ fn style_of(tag: &str, attrs: &[(&str, &str)]) -> ComputedStyle {
         .clone()
 }
 
-/// The computed width in px (`ch` is resolved at computed-value time).
+/// The width in px that the control's own size gives its content (`ch` is resolved at
+/// computed-value time); its `width` stays `auto`.
 fn width_px(s: &ComputedStyle) -> f32 {
-    match s.width.clone() {
-        LengthPercentageAuto::Px(v) => v,
-        other => panic!("width is {other:?}, not a length"),
-    }
+    assert_eq!(s.width, LengthPercentageAuto::Auto);
+    s.contain_intrinsic_width.length.expect("the size hint")
 }
 
 #[test]
@@ -176,10 +175,8 @@ fn textarea_cols_and_rows() {
     let s = style_of("textarea", &[("cols", "30"), ("rows", "4")]);
     let s2 = style_of("textarea", &[]);
     assert!((width_px(&s) / 30.0 - width_px(&s2) / 20.0).abs() < 0.01);
-    let h = |s: &ComputedStyle| match s.height.clone() {
-        LengthPercentageAuto::Px(v) => v,
-        other => panic!("{other:?}"),
-    };
+    // One em stands for a row; layout makes it a line.
+    let h = |s: &ComputedStyle| s.contain_intrinsic_height.length.expect("the rows");
     assert!((h(&s) / 4.0 - h(&s2) / 2.0).abs() < 0.01);
 }
 
@@ -284,10 +281,10 @@ fn field_sizing_content_drops_the_size_hints_but_not_author_width() {
     let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
     let s = st.get(i).unwrap();
     assert_eq!(s.field_sizing, FieldSizing::Content);
-    assert_eq!(s.width, LengthPercentageAuto::Auto);
+    assert_eq!(s.contain_intrinsic_width.length, None);
     let s = st.get(ta).unwrap();
-    assert_eq!(s.width, LengthPercentageAuto::Auto);
-    assert_eq!(s.height, LengthPercentageAuto::Auto);
+    assert_eq!(s.contain_intrinsic_width.length, None);
+    assert_eq!(s.contain_intrinsic_height.length, None);
     // An author `width` still sets the size; only the `size` hint gives way.
     assert_eq!(
         st.get(author).unwrap().width,
@@ -299,10 +296,7 @@ fn field_sizing_content_drops_the_size_hints_but_not_author_width() {
     let default = parse_stylesheet("input { field-sizing: fixed }", Origin::Author);
     let st = compute_styles(&d, &[user_agent_stylesheet(), &default]);
     assert_eq!(st.get(fixed).unwrap().field_sizing, FieldSizing::Fixed);
-    assert!(matches!(
-        st.get(fixed).unwrap().width,
-        LengthPercentageAuto::Px(_)
-    ));
+    assert!(width_px(st.get(fixed).unwrap()) > 0.0);
     // Invalid values are dropped, leaving the initial `fixed`; an image keeps its hint.
     let img = el(&mut d, b, "img", &[("width", "10")]);
     let bad = parse_stylesheet(

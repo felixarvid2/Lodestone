@@ -3687,10 +3687,10 @@ fn group_from(
                 Child::Abs(node) => {
                     // A zero-width marker in the line records where the box would have been
                     // (the box's own static position, CSS 2.1 §10.6.4).
-                    if let Some(el) = node.node {
-                        items.push(marker_open(el, style, abs.len()));
-                        items.push(InlineItem::Close);
-                    }
+                    // A pseudo-element has no node of its own.
+                    let el = node.node.unwrap_or(doc.root());
+                    items.push(marker_open(el, style, abs.len()));
+                    items.push(InlineItem::Close);
                     abs.push(AbsChild { anchor: 0, node });
                 }
                 Child::Block(_) | Child::Table(..) => {}
@@ -3759,18 +3759,17 @@ fn group_from(
                 flush(&mut run, &mut blocks, &mut abs, &mut run_abs);
                 blocks.push(b);
             }
-            Child::Abs(node) => match node.node {
-                // Does not split the inline run.
-                Some(el) if !run.is_empty() => {
-                    run.push(marker_open(el, style, run_abs.len()));
-                    run.push(InlineItem::Close);
-                    run_abs.push(node);
-                }
-                _ => abs.push(AbsChild {
-                    anchor: blocks.len(),
-                    node,
-                }),
-            },
+            // Does not split the inline run.
+            Child::Abs(node) if !run.is_empty() => {
+                let el = node.node.unwrap_or(doc.root());
+                run.push(marker_open(el, style, run_abs.len()));
+                run.push(InlineItem::Close);
+                run_abs.push(node);
+            }
+            Child::Abs(node) => abs.push(AbsChild {
+                anchor: blocks.len(),
+                node,
+            }),
             // Wrapped before (see `wrap_in_tables`).
             Child::Table(..) => {}
         }
