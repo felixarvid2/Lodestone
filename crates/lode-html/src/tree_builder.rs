@@ -1510,7 +1510,8 @@ impl TreeBuilder {
         }
     }
 
-    fn insert_text(&mut self, s: &str) {
+    fn insert_text(&mut self, text: impl AsRef<str> + Into<String>) {
+        let s = text.as_ref();
         if s.is_empty() {
             return;
         }
@@ -1532,7 +1533,7 @@ impl TreeBuilder {
         {
             return;
         }
-        let t = self.doc.create_text(s);
+        let t = self.doc.create_text(text);
         let _ = self.doc.insert_before(parent, t, reference);
     }
 
@@ -1932,10 +1933,10 @@ impl TreeBuilder {
                 None
             }
             Token::Character(s) => {
-                self.insert_text(&s);
-                if s.chars().any(|c| !is_ws(c)) {
+                if self.frameset_ok && s.chars().any(|c| !is_ws(c)) {
                     self.frameset_ok = false;
                 }
+                self.insert_text(s);
                 None
             }
             Token::Comment(c) => {
@@ -3585,7 +3586,7 @@ impl TreeBuilder {
     fn in_frameset(&mut self, tok: Token) -> Option<Token> {
         match tok {
             Token::Character(s) => {
-                self.insert_text(&only_ws(&s));
+                self.insert_text(only_ws(&s));
                 None
             }
             Token::Comment(c) => {
@@ -3638,7 +3639,7 @@ impl TreeBuilder {
     fn after_frameset(&mut self, tok: Token) -> Option<Token> {
         match tok {
             Token::Character(s) => {
-                self.insert_text(&only_ws(&s));
+                self.insert_text(only_ws(&s));
                 None
             }
             Token::Comment(c) => {

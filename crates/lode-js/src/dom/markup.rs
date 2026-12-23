@@ -161,20 +161,26 @@ fn import(
     source: &mut Document,
     root: NodeId,
 ) -> JsResult<()> {
-    let mut work = vec![(root, parent, reference)];
-    while let Some((from, to, reference)) = work.pop() {
-        let mut next = source.node(from).first_child();
-        while let Some(child) = next {
-            next = source.node(child).next_sibling();
-            let new = doc
-                .take_node(source, child)
-                .ok_or_else(|| shared.exc("HierarchyRequestError", "invalid fragment child"))?;
-            doc.insert_before(to, new, reference)
-                .map_err(|e| tree::dom_error(shared, e))?;
-            if source.node(child).first_child().is_some() {
-                work.push((child, new, None));
+    let invalid = || shared.exc("HierarchyRequestError", "invalid fragment child");
+    let mut work = Vec::new();
+    let mut top = source.node(root).first_child();
+    while let Some(from) = top {
+        top = source.node(from).next_sibling();
+        let to = doc.take_node(source, from).ok_or_else(invalid)?;
+        work.push((from, to));
+        while let Some((from, to)) = work.pop() {
+            let mut next = source.node(from).first_child();
+            while let Some(child) = next {
+                next = source.node(child).next_sibling();
+                let new = doc.take_node(source, child).ok_or_else(invalid)?;
+                doc.graft(to, new);
+                if source.node(child).first_child().is_some() {
+                    work.push((child, new));
+                }
             }
         }
+        doc.insert_before(parent, to, reference)
+            .map_err(|e| tree::dom_error(shared, e))?;
     }
     Ok(())
 }

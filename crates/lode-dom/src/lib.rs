@@ -118,9 +118,11 @@ pub struct Attribute {
 impl Attribute {
     /// An attribute without a namespace prefix; the name is lower-cased.
     pub fn new(name: impl Into<String>, value: impl Into<String>) -> Self {
+        let mut name = name.into();
+        name.make_ascii_lowercase();
         Attribute {
             prefix: None,
-            name: name.into().to_ascii_lowercase(),
+            name,
             value: value.into(),
             namespace: None,
             from_cssom: false,
@@ -234,28 +236,31 @@ impl ElementData {
     /// An element in `namespace`. HTML names are lower-cased; foreign names
     /// keep their case (the parser already adjusted SVG tag names).
     pub fn new_in(namespace: Namespace, name: impl Into<String>, attrs: Vec<Attribute>) -> Self {
-        let mut out: Vec<Attribute> = Vec::with_capacity(attrs.len());
-        for a in attrs {
-            if !out.iter().any(|b| {
-                if namespace == Namespace::Html {
-                    b.same_name(&a)
-                } else {
-                    b.prefix == a.prefix && b.name == a.name && b.namespace == a.namespace
-                }
-            }) {
-                out.push(a);
+        let same = |b: &Attribute, a: &Attribute| {
+            if namespace == Namespace::Html {
+                b.same_name(a)
+            } else {
+                b.prefix == a.prefix && b.name == a.name && b.namespace == a.namespace
+            }
+        };
+        let mut attrs = attrs;
+        // Stays where it is when there is nothing to leave out.
+        let mut i = 1;
+        while i < attrs.len() {
+            if attrs[..i].iter().any(|b| same(b, &attrs[i])) {
+                attrs.remove(i);
+            } else {
+                i += 1;
             }
         }
-        let name = name.into();
-        let name = if namespace == Namespace::Html {
-            name.to_ascii_lowercase()
-        } else {
-            name
-        };
+        let mut name = name.into();
+        if namespace == Namespace::Html {
+            name.make_ascii_lowercase();
+        }
         ElementData {
             namespace,
             name,
-            attrs: out,
+            attrs,
         }
     }
 
@@ -296,7 +301,9 @@ impl ElementData {
     }
 
     pub fn has_class(&self, class: &str) -> bool {
-        self.classes().any(|c| c == class)
+        self.attr("class").is_some_and(|names| {
+            names.len() >= class.len() && names.split_ascii_whitespace().any(|c| c == class)
+        })
     }
 }
 
@@ -1233,6 +1240,14 @@ impl Document {
         }
     }
 
+    /// Whether anything reads the records of changed children.
+    fn changes_are_seen(&self) -> bool {
+        self.log.enabled
+            || self.log.observations.is_some()
+            || self.custom.is_some()
+            || self.has_shadow_roots()
+    }
+
     fn record(&mut self, m: Mutation) {
         self.record_detail(m, None, None, None);
     }
@@ -1768,7 +1783,7 @@ impl Document {
     /// Creates a detached element in `namespace`.
     pub fn create_element_in(
         &mut self,
-        name: &str,
+        name: impl Into<String>,
         namespace: Namespace,
         attrs: Vec<Attribute>,
     ) -> NodeId {
@@ -2047,20 +2062,53 @@ impl Document {
             Some(r) => self.nodes[r.index()].prev_sibling = Some(child),
             None => self.nodes[parent.index()].last_child = Some(child),
         }
-        self.record_detail(
-            Mutation::Children {
-                parent,
-                added: vec![child],
-                removed: Vec::new(),
-            },
-            None,
-            prev,
-            reference,
-        );
+        if self.changes_are_seen() {
+            self.record_detail(
+                Mutation::Children {
+                    parent,
+                    added: vec![child],
+                    removed: Vec::new(),
+                },
+                None,
+                prev,
+                reference,
+            );
+        } else {
+            // While a parser builds the tree.
+            self.tree_revision = self.tree_revision.wrapping_add(1);
+        }
         for t in targets {
             self.log_state_chain(t);
         }
         Ok(())
+    }
+
+    /// Appends the node `child` to `parent` where both were made just now and nothing has seen
+    /// them: a subtree under construction. Only its insertion into a tree that a page can see is a
+    /// change, so this records none.
+    pub fn graft(&mut self, parent: NodeId, child: NodeId) {
+        debug_assert!(self.node(child).parent.is_none() && child != parent);
+        let prev = self.node(parent).last_child;
+        let c = &mut self.nodes[child.index()];
+        c.parent = Some(parent);
+        c.prev_sibling = prev;
+        match prev {
+            Some(p) => self.nodes[p.index()].next_sibling = Some(child),
+            None => self.nodes[parent.index()].first_child = Some(child),
+        }
+        self.nodes[parent.index()].last_child = Some(child);
+        // It is no garbage of its own.
+        if self.candidates.last() == Some(&child) {
+            self.candidates.pop();
+        }
+        // The slots of a new shadow tree have the nodes assigned that come with it.
+        if self.has_shadow_roots() {
+            self.shadow_change(&Mutation::Children {
+                parent,
+                added: vec![child],
+                removed: Vec::new(),
+            });
+        }
     }
 
     /// Appends text to `parent`: merged into the last child if that is a text node,

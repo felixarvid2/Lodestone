@@ -5,7 +5,7 @@ use crate::dom::node::visible_children;
 fn allocate(d: &mut Document, data: NodeData) -> NodeId {
     match data {
         NodeData::Document => d.root(),
-        NodeData::Element(e) => d.create_element_in(&e.name, e.namespace, e.attrs),
+        NodeData::Element(e) => d.create_element_in(e.name, e.namespace, e.attrs),
         NodeData::TemplateContents => d.create_template_contents(),
         NodeData::ShadowRoot(init) => d.create_shadow_root(init),
         NodeData::Text(t) => d.create_text(t),
@@ -97,8 +97,7 @@ pub(super) fn clone_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) ->
         let dest = other.as_mut().unwrap_or(&mut doc);
         let copy = allocate(dest, data);
         if let Some(p) = parent {
-            dest.append_child(ids[p], copy)
-                .map_err(|e| dom_error(&shared, e))?;
+            dest.graft(ids[p], copy);
         }
         ids.push(copy);
     }
@@ -297,8 +296,7 @@ pub(super) fn transfer(
     for &(n, parent, _) in &nodes {
         let copy = allocate(&mut to, from.data(n).clone());
         if let Some(p) = parent {
-            to.append_child(ids[p], copy)
-                .map_err(|e| dom_error(&dest, e))?
+            to.graft(ids[p], copy);
         }
         ids.push(copy);
     }
