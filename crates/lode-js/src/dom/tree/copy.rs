@@ -92,16 +92,21 @@ pub(super) fn clone_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) ->
         copy.set_quirks_mode(doc.quirks_mode());
     }
     let mut ids = Vec::with_capacity(nodes.len());
+    let mut scripts = shared.scripts.borrow_mut();
     for (n, parent, _) in nodes {
         let data = doc.data(n).clone();
+        let own = other.is_none();
         let dest = other.as_mut().unwrap_or(&mut doc);
         let copy = allocate(dest, data);
+        if own {
+            scripts.copied(dest, n, copy);
+        }
         if let Some(p) = parent {
             dest.graft(ids[p], copy);
         }
         ids.push(copy);
     }
-    drop(doc);
+    drop((doc, scripts));
     if let Some(d) = other {
         return crate::dom::markup::inert(ctx, d);
     }
