@@ -132,6 +132,14 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-23, morning: gate 2, script requests with a body, another method or headers of their own
+  to other origins, as the owner decided. The network service asks the server first (CORS
+  preflight) and sends nothing before it agrees
+  ([the rules](design/RENDERER_ISOLATION.md#subresources-and-redirects-of-other-origins)).
+  Biltema's (026) cart now takes a product, and Merriam-Webster (031) shows its menu. That makes 38
+  of 50 in one development run. IKEA's (021) cart still fails: it sends an `Authorization` header,
+  which the engine never does ([why](SECURITY_MODEL.md)); that is the owner's to decide, like Steam's
+  (022) `javascript:` link. Not a counted run.
 - 2026-12-23, morning: gate 2, five more tasks: a definition at Dictionary.com (034), topics of the
   Rust and Python forums (039, 040), a search at Skatteverket (048) and a topic page of the EU (050).
   That makes 37 of 50 in one development run, with fixes on the way for the sizes of form controls, content in
