@@ -239,7 +239,8 @@ impl Requests {
         Self {
             executable,
             own,
-            foreign: Server::new(foreign.into(), FOREIGN_TIMEOUT),
+            // Some ask the server first, which has the same time as the request itself.
+            foreign: Server::new(foreign.into(), 2 * FOREIGN_TIMEOUT),
             replies,
             sender,
             last: 0,
@@ -615,8 +616,10 @@ fn a_service_that_dies_refuses_its_own_requests_and_is_started_a_few_times_only(
         id,
         url: "https://b.example/a.png".into(),
         kind: lode_ipc::Kind::Image,
-        head: false,
+        method: Method::Get,
         headers: vec![],
+        content_type: None,
+        credentials: false,
         sender: lode_ipc::Sender::Unnamed,
     };
     let own = |id| Message::Fetch {

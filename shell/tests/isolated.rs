@@ -2362,8 +2362,10 @@ fn a_public_page_cannot_reach_this_machine_through_another_name() {
                     id,
                     url: url.clone(),
                     kind: Kind::Image,
-                    head: false,
+                    method: lode_ipc::Method::Get,
                     headers: vec![],
+                    content_type: None,
+                    credentials: false,
                     sender: Sender::Unnamed,
                 };
                 send(&mut input, &message, &[]).unwrap();

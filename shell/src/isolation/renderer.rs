@@ -70,6 +70,29 @@ impl Drop for Line {
 }
 /// How soon a cancelled request lets its thread go.
 const CANCEL: Duration = Duration::from_millis(50);
+fn denied() -> FetchError {
+    FetchError::Network("isolated request denied".into())
+}
+fn method(method: Method) -> Option<lode_ipc::Method> {
+    Some(match method {
+        Method::Get => lode_ipc::Method::Get,
+        Method::Head => lode_ipc::Method::Head,
+        Method::Post => lode_ipc::Method::Post,
+        Method::Put => lode_ipc::Method::Put,
+        Method::Patch => lode_ipc::Method::Patch,
+        Method::Delete => lode_ipc::Method::Delete,
+        _ => return None,
+    })
+}
+fn body(r: &FetchRequest) -> Result<Vec<u8>, FetchError> {
+    let body = r.body.clone().unwrap_or_default();
+    if body.len() > lode_ipc::MAX_REQUEST {
+        return Err(FetchError::TooLarge {
+            limit: lode_ipc::MAX_REQUEST as u64,
+        });
+    }
+    Ok(body)
+}
 struct Transport {
     out: SyncSender<Out>,
     container: Mutex<Option<(Url, String)>>,
@@ -86,13 +109,12 @@ impl Transport {
         body: Vec<u8>,
         cancel: &CancelToken,
     ) -> Result<Answer, FetchError> {
-        let refused = || FetchError::Network("isolated request denied".into());
         // A packet over the limits would end this process.
-        message.check(body.len()).map_err(|_| refused())?;
+        message.check(body.len()).map_err(|_| denied())?;
         let (tx, rx) = mpsc::sync_channel(1);
         self.out
             .send(Out::Request(message, body, tx, cancel.clone()))
-            .map_err(|_| refused())?;
+            .map_err(|_| denied())?;
         let reply = loop {
             match rx.recv_timeout(CANCEL) {
                 // The page is gone. Its long polls must not keep the engine's few threads.
@@ -111,44 +133,49 @@ impl Transport {
                 },
                 body,
             )) => Ok((status, headers, body)),
-            _ => Err(refused()),
+            _ => Err(denied()),
         }
     }
-    /// A subresource of another origin: no body, no cookies, GET or HEAD. A request with a
-    /// preflight (`OPTIONS`) or another method is refused.
+    /// A subresource of another origin, without cookies. A script request with a body, another
+    /// method than GET and HEAD, or a header of its own goes as it is: the service makes its
+    /// preflight (see `asks_first`).
     fn foreign(
         &self,
         r: &FetchRequest,
         kind: Kind,
         cancel: &CancelToken,
     ) -> Result<Answer, FetchError> {
-        let refused = || FetchError::Network("isolated request denied".into());
-        let head = match r.method {
-            Method::Get => false,
-            Method::Head => true,
-            _ => return Err(refused()),
+        let sender = match r.origin_header().as_deref() {
+            None => Sender::Unnamed,
+            Some("null") => Sender::Null,
+            Some(_) => Sender::Own,
         };
+        let script = kind == Kind::Connect && sender != Sender::Unnamed;
         let message = Message::Foreign {
             id: 0,
             url: r.url.to_string(),
             kind,
-            head,
+            method: method(r.method).ok_or_else(denied)?,
             headers: r
                 .headers
                 .iter()
-                .filter(|(n, v)| network::simple_header(n, v))
+                .filter(|(n, v)| {
+                    if script {
+                        network::header(n, v)
+                    } else {
+                        network::simple_header(n, v)
+                    }
+                })
                 .cloned()
                 .collect(),
-            sender: match r.origin_header().as_deref() {
-                None => Sender::Unnamed,
-                Some("null") => Sender::Null,
-                Some(_) => Sender::Own,
-            },
+            content_type: r.content_type.clone(),
+            credentials: r.include_credentials(),
+            sender,
         };
         if network::foreign(&self.own, &message).is_none() {
-            return Err(refused());
+            return Err(denied());
         }
-        self.request(message, vec![], cancel)
+        self.request(message, body(r)?, cancel)
     }
 }
 
@@ -236,6 +263,10 @@ fn container_html(surface: &lode_ipc::Surface) -> String {
     )
 }
 impl Fetcher for Transport {
+    fn asks_first(&self) -> bool {
+        true
+    }
+
     fn open_socket(
         &self,
         req: &FetchRequest,
@@ -274,7 +305,6 @@ impl Fetcher for Transport {
     }
 
     fn fetch(&self, r: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
-        let refused = || FetchError::Network("isolated request denied".into());
         if cancel.is_cancelled() {
             return Err(FetchError::Cancelled);
         }
@@ -282,7 +312,7 @@ impl Fetcher for Transport {
             && let Some((parent, html)) = self.container.lock().unwrap().take()
         {
             if r.url != parent || r.method != Method::Get {
-                return Err(refused());
+                return Err(denied());
             }
             return Ok(FetchResponse::new(
                 200,
@@ -301,7 +331,7 @@ impl Fetcher for Transport {
             Destination::Frame => Kind::Frame,
             Destination::Script => Kind::Script,
             Destination::Connect => Kind::Connect,
-            _ => return Err(refused()),
+            _ => return Err(denied()),
         };
         let answer = |(status, headers, bytes)| {
             if cancel.is_cancelled() {
@@ -316,26 +346,11 @@ impl Fetcher for Transport {
         if r.url.origin() != self.own.origin() && !matches!(kind, Kind::Document | Kind::Frame) {
             return answer(self.foreign(r, kind, cancel)?);
         }
-        let method = match r.method {
-            Method::Get => lode_ipc::Method::Get,
-            Method::Head => lode_ipc::Method::Head,
-            Method::Post => lode_ipc::Method::Post,
-            Method::Put => lode_ipc::Method::Put,
-            Method::Patch => lode_ipc::Method::Patch,
-            Method::Delete => lode_ipc::Method::Delete,
-            _ => return Err(refused()),
-        };
-        let body = r.body.clone().unwrap_or_default();
-        if body.len() > lode_ipc::MAX_REQUEST {
-            return Err(FetchError::TooLarge {
-                limit: lode_ipc::MAX_REQUEST as u64,
-            });
-        }
         let message = Message::Fetch {
             id: 0,
             url: r.url.to_string(),
             kind,
-            method,
+            method: method(r.method).ok_or_else(denied)?,
             // The service has its own `User-Agent`.
             headers: r
                 .headers
@@ -353,7 +368,7 @@ impl Fetcher for Transport {
             credentials: r.include_credentials(),
             cookie: None,
         };
-        let reply = self.request(message, body, cancel);
+        let reply = self.request(message, body(r)?, cancel);
         self.cookies.forget();
         answer(reply?)
     }

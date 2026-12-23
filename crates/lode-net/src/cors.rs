@@ -16,8 +16,8 @@
 //!   `Access-Control-Allow-Origin`. A `cors` request without an initiator fails
 //!   ([`CorsError::NoRequestOrigin`]): there is no origin to check against.
 //!
-//! The script Fetch adapter in lodestone runs CORS preflight inside the redirect loop,
-//! then filters the response headers visible to the page. These primitives perform
+//! The script Fetch adapter in lodestone runs CORS preflight ([`crate::preflight`]) inside the
+//! redirect loop, then filters the response headers visible to the page. These primitives perform
 //! the origin and credentials checks for both preflights and actual requests.
 //!
 //! Header parsing is bounded: only `Access-Control-Allow-Origin` and

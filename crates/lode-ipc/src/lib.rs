@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, ErrorKind::InvalidData, Read, Write};
 
-pub const MAGIC: [u8; 4] = *b"LD\0\x0c";
+pub const MAGIC: [u8; 4] = *b"LD\0\x0d";
 pub const MAX_META: usize = 64 * 1024;
 /// Raw UTF-8 bytes for a single physical copy or paste gesture.
 pub const MAX_CLIPBOARD: usize = 512 * 1024;
@@ -358,14 +358,19 @@ pub enum Message {
         /// The `Cookie` header, from the broker to the service only.
         cookie: Option<String>,
     },
-    /// A subresource of another origin: GET or HEAD, no body and no cookies. Answered like
-    /// `Fetch`.
+    /// A subresource of another origin, without cookies. Answered like `Fetch`. Only a script
+    /// request may have a body (the payload), another method than GET and HEAD, or more headers
+    /// than the few that everything has; the service then asks that server first.
     Foreign {
         id: u32,
         url: String,
         kind: Kind,
-        head: bool,
+        method: Method,
         headers: Vec<(String, String)>,
+        content_type: Option<String>,
+        /// Whether the page asked for cookies. None are sent, but the server's leave must then
+        /// be for a request that has them.
+        credentials: bool,
         sender: Sender,
     },
     Queued,
@@ -427,6 +432,15 @@ pub enum Message {
 fn bad() -> io::Error {
     io::Error::new(InvalidData, "invalid renderer IPC message")
 }
+/// Whether the headers of a request are within the limits.
+fn few(headers: &[(String, String)]) -> bool {
+    headers.len() <= 64
+        && headers
+            .iter()
+            .map(|(n, v)| n.len() + v.len())
+            .sum::<usize>()
+            <= 16 << 10
+}
 impl Message {
     /// Whether the message with a payload of `len` bytes is within the limits.
     pub fn check(&self, len: usize) -> io::Result<()> {
@@ -481,7 +495,7 @@ impl Message {
             },
             Self::Socket { act, .. } if !act.fits(len) => return Err(bad()),
             Self::Content if len > MAX_CONTENT => return Err(bad()),
-            Self::Fetch { .. } if len > MAX_REQUEST => return Err(bad()),
+            Self::Fetch { .. } | Self::Foreign { .. } if len > MAX_REQUEST => return Err(bad()),
             Self::Paste if len > MAX_CLIPBOARD => return Err(bad()),
             Self::Update { .. } if len > MAX_CLIPBOARD => return Err(bad()),
             _ if len != 0
@@ -572,21 +586,36 @@ impl Message {
             } if url.len() > MAX_URL
                 || referrer.as_ref().is_some_and(|r| r.len() > MAX_REFERRER)
                 || (len != 0 && matches!(method, Method::Get | Method::Head))
-                || headers.len() > 64
-                || headers
-                    .iter()
-                    .map(|(n, v)| n.len() + v.len())
-                    .sum::<usize>()
-                    > 16 << 10
+                || !few(headers)
                 || content_type.as_ref().is_some_and(|t| t.len() > 1024)
                 || cookie.as_ref().is_some_and(|c| c.len() > 8 << 10) =>
             {
                 return Err(bad());
             }
-            Self::Foreign { url, headers, .. }
-                if url.len() > MAX_URL
+            Self::Foreign {
+                url,
+                method,
+                headers,
+                content_type,
+                ..
+            } if url.len() > MAX_URL
+                || (len != 0 && matches!(method, Method::Get | Method::Head))
+                || !few(headers)
+                || content_type.as_ref().is_some_and(|t| t.len() > 1024) =>
+            {
+                return Err(bad());
+            }
+            Self::Foreign {
+                kind,
+                method,
+                headers,
+                content_type,
+                ..
+            } if *kind != Kind::Connect
+                && (!matches!(method, Method::Get | Method::Head)
                     || headers.len() > 8
-                    || headers.iter().any(|(n, v)| n.len() > 32 || v.len() > 128) =>
+                    || headers.iter().any(|(n, v)| n.len() > 32 || v.len() > 128)
+                    || content_type.is_some()) =>
             {
                 return Err(bad());
             }
@@ -672,15 +701,33 @@ fn requests_are_bounded() {
 }
 
 #[test]
-fn requests_to_other_origins_carry_no_body_and_few_headers() {
-    let ask = |headers: Vec<(String, String)>| Message::Foreign {
+fn only_script_requests_to_other_origins_carry_a_body_and_many_headers() {
+    let message = |kind, method, headers: Vec<(String, String)>| Message::Foreign {
         id: 1,
         url: "https://b.test/".into(),
-        kind: Kind::Image,
-        head: false,
+        kind,
+        method,
         headers,
-        sender: Sender::Unnamed,
+        content_type: None,
+        credentials: false,
+        sender: Sender::Own,
     };
+    let ask = |headers| message(Kind::Image, Method::Get, headers);
+    assert!(message(Kind::Image, Method::Post, vec![]).check(0).is_err());
+    let script = |method, headers| message(Kind::Connect, method, headers);
+    assert!(script(Method::Post, vec![]).check(MAX_REQUEST).is_ok());
+    assert!(script(Method::Post, vec![]).check(MAX_REQUEST + 1).is_err());
+    assert!(script(Method::Get, vec![]).check(1).is_err());
+    assert!(
+        script(Method::Get, vec![Default::default(); 64])
+            .check(0)
+            .is_ok()
+    );
+    assert!(
+        script(Method::Get, vec![Default::default(); 65])
+            .check(0)
+            .is_err()
+    );
     assert!(ask(vec![]).check(0).is_ok() && ask(vec![]).check(1).is_err());
     assert!(ask(vec![Default::default(); 9]).check(0).is_err());
     assert!(
