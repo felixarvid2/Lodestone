@@ -1370,7 +1370,11 @@ impl Document {
         next: Option<NodeId>,
     ) {
         if let Mutation::Attribute { node, name } = &m {
-            self.names_changed(*node);
+            // Another value of an attribute that stays names nothing new (and see
+            // `remove_matching_attribute`).
+            if old.is_none() || name.ends_with("class") {
+                self.names_changed(*node);
+            }
             if matches!(name.as_str(), "id" | "name") {
                 self.enter_names(*node);
             }
@@ -1735,6 +1739,7 @@ impl Document {
         match e.attrs.iter().position(|a| matches(a, e.namespace)) {
             Some(i) => {
                 let removed = e.attrs.remove(i);
+                self.names_changed(id);
                 self.clear_invoker_attribute(id, &removed.name);
                 self.forget_attribute_start(id, &removed.name);
                 self.aria.clear(id, &removed.name, false);
