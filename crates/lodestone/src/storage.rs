@@ -39,7 +39,8 @@ pub trait StorageBackend: fmt::Debug {
 /// Web storage options for an engine. The default keeps everything in memory.
 #[derive(Clone, Debug)]
 pub struct StorageConfig {
-    /// Maximum bytes of UTF-16 keys and values per origin and area. Capped at 5 MiB.
+    /// Maximum bytes of UTF-16 keys and values per origin and area. Capped at 10 MiB,
+    /// the default: 5,242,880 code units, as in other browsers.
     pub quota_bytes: usize,
     /// When true the backend is never read, written or retained.
     pub private: bool,
@@ -50,7 +51,7 @@ pub struct StorageConfig {
 impl Default for StorageConfig {
     fn default() -> Self {
         Self {
-            quota_bytes: 1024 * 1024,
+            quota_bytes: MAX_STORAGE_BYTES,
             private: false,
             backend: None,
         }
