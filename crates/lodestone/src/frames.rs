@@ -1817,7 +1817,7 @@ impl FrameSet {
             if d.transitions.running() > 0 || d.transitions.has_events() {
                 // The elements whose animated values changed are restyled incrementally.
                 for n in d.transitions.tick(now) {
-                    d.dirty.restyle_element(&d.document, n);
+                    d.dirty.animate_element(&d.document, n);
                     changed = true;
                 }
                 let mut events = d.transitions.take_events().into_iter();
@@ -4657,13 +4657,14 @@ impl FrameDoc {
             (&mut self.transitions, cx.now, old),
         );
         cx.counts.full += 1;
+        self.images.touch_inline();
         self.after_layout();
     }
 
     /// What follows every layout of the document: its background images, scroll containers
     /// and clamped scroll offsets, and a display list to rebuild.
     fn after_layout(&mut self) {
-        self.images.touch_inline();
+        self.images.place_inline();
         images::load_backgrounds(&mut self.images, &self.document, &self.layout);
         self.refresh_scroll();
         self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
@@ -4704,16 +4705,40 @@ impl FrameDoc {
         };
         // As on the page: the styles are final when the containers keep their sizes.
         let mut laid_out = false;
-        if let Some(o) = &outcome
+        if let Some(o) = &mut outcome
             && self.styles.container_sizes().is_some()
             && (layout_needed || o.kind >= lode_css::ChangeKind::Layout)
         {
-            drop(sheets);
-            self.relayout();
             laid_out = true;
-            if !crate::container_sizes_hold(&self.styles, &self.layout) {
+            let inputs = crate::transitions::RestyleInputs {
+                doc: &self.document,
+                sheets: &sheets,
+                viewport,
+                fonts: &fonts::FontUnits::new(&self.fonts.ctx),
+                environment: self.environment,
+            };
+            let holds = crate::settle_container_sizes(
+                &inputs,
+                self.transitions.overrides(),
+                (&mut self.styles, &mut self.layout, o),
+                |styles| {
+                    lode_layout::layout_with_images(
+                        &self.document,
+                        styles,
+                        &self.fonts.ctx,
+                        self.size,
+                        Some(&self.layout_cache),
+                        &self.images.by_node,
+                    )
+                    .0
+                },
+            );
+            if !holds {
                 outcome = None;
             }
+            drop(sheets);
+            self.laid_out = true;
+            self.after_layout();
             sheets = vec![lode_css::user_agent_stylesheet()];
             sheets.extend(self.author.iter());
         }
@@ -4734,11 +4759,7 @@ impl FrameDoc {
                 crate::transitions::Settled::Unchanged => {}
                 crate::transitions::Settled::Restyled(t) => {
                     laid_out &= t.kind == lode_css::ChangeKind::None;
-                    o.kind = o.kind.max(t.kind);
-                    o.changes.extend(t.changes);
-                    // The boxes show the styles from before the first of the two.
-                    o.painted.extend(t.painted);
-                    o.recomputed += t.recomputed;
+                    o.add(t);
                 }
                 crate::transitions::Settled::RestyleAll => outcome = None,
             }
@@ -4760,6 +4781,9 @@ impl FrameDoc {
             return;
         };
         cx.counts.incremental += 1;
+        if images::restyles_svg(&self.document, &o.changes) {
+            self.images.touch_inline();
+        }
         if !layout_needed && o.kind < lode_css::ChangeKind::Layout {
             if o.kind == lode_css::ChangeKind::None {
                 return;
@@ -4770,7 +4794,6 @@ impl FrameDoc {
                 &self.styles,
                 &o.painted,
             ) {
-                self.images.touch_inline();
                 self.stale = true;
                 return;
             }

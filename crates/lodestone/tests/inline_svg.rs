@@ -208,3 +208,48 @@ fn a_mask_shows_what_is_light() {
         assert_eq!(px(&f, 75, 50), WHITE);
     });
 }
+
+/// A drawing is kept through changes to the rest of the page, and only through those: after
+/// every step it is what it would be if the page were drawn from the start.
+#[test]
+fn the_rest_of_the_page_leaves_it() {
+    big_stack(|| {
+        let mut v = load(
+            r##"<style>.r{fill:red}.b rect{fill:blue}.w svg{width:40px}.c{color:lime}.in{color:blue}</style>
+<svg style="display:none"><symbol id=s viewBox="0 0 10 10"><rect id=sr class=r width=10 height=10 /></symbol></svg>
+<p id=p>text</p>
+<div id=d><svg id=v width=20 height=20><rect id=o class=r width=20 height=20 /></svg></div>
+<div id=e class=c><svg width=20 height=20><use href="#s"/></svg><svg width=20 height=20><rect fill=currentColor width=20 height=20 /></svg></div>"##,
+        );
+        v.render();
+        v.debug_check_incremental_layout().unwrap();
+        for step in [
+            // Another layout around it, other styles beside it.
+            "p.textContent = 'more text '.repeat(40)",
+            "p.style.color = 'red'",
+            "p.style.height = '3px'",
+            // Its own size, by itself and by what is around it.
+            "v.setAttribute('height', 10)",
+            "d.className = 'w'",
+            // Its own styles, by itself and by what is around it.
+            "o.style.fill = 'lime'",
+            "o.style.fill = ''; d.className = 'b'",
+            "e.className = 'in'",
+            // What it refers to.
+            "sr.setAttribute('width', 5)",
+            "sr.style.fill = 'blue'; p.style.height = '9px'",
+            "sr.remove()",
+            // It comes and goes.
+            "d.style.display = 'none'",
+            "o.setAttribute('x', 3)",
+            "d.style.display = ''",
+            "e.append(v.cloneNode(true)); v.remove()",
+        ] {
+            assert!(v.evaluate_script(step), "{step}");
+            v.render();
+            if let Err(e) = v.debug_check_incremental_layout() {
+                panic!("after {step}: {e}");
+            }
+        }
+    });
+}

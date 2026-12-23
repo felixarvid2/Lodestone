@@ -161,8 +161,17 @@ impl DirtySet {
         self.mark(doc, doc.root(), LAYOUT_SELF);
     }
 
-    /// Requests recomputing the style of `node` alone (its animated values changed; see the
-    /// `transitions` module). Its children follow when what they inherit changed.
+    /// Notes that the animated values of `node` changed (see the `transitions` module). Its
+    /// children follow when what they inherit changed.
+    pub(crate) fn animate_element(&mut self, doc: &Document, node: NodeId) {
+        if doc.contains(node) {
+            self.mark(doc, node, STYLE_SELF);
+            self.root(node).animated = true;
+        }
+    }
+
+    /// Requests recomputing the style of `node` alone. Its children follow when what they
+    /// inherit changed.
     pub(crate) fn restyle_element(&mut self, doc: &Document, node: NodeId) {
         if !doc.contains(node) {
             return;

@@ -66,7 +66,8 @@ use crate::invalidation::Targets;
 use crate::selector::{Features, SiblingIndex};
 use crate::trees::{KeptSets, RuleSets, SheetList};
 use crate::{
-    ChangeKind, Environment, PseudoElement, StyledDocument, Stylesheet, Viewport, classify,
+    ChangeKind, ContainerSizes, Environment, PseudoElement, StyledDocument, Stylesheet, Viewport,
+    classify,
 };
 
 /// Most dirty roots one [`restyle`] call plans for; more makes it return `None`.
@@ -95,6 +96,9 @@ pub struct DirtyRoot {
     /// values changed (see `transition.rs`). A root that records only a text edit is otherwise
     /// skipped when no selector reads text.
     pub own: bool,
+    /// Only the values that its transitions and animations give the element's own style changed,
+    /// unless something else is recorded.
+    pub animated: bool,
     /// The change can change which form controls are checked or valid (see
     /// [`changes_form_state`]).
     pub form: bool,
@@ -111,6 +115,8 @@ pub enum DirtyKind {
     Text,
     /// See [`DirtyRoot::own`].
     Own,
+    /// See [`DirtyRoot::animated`].
+    Animated,
 }
 
 impl DirtyRoot {
@@ -125,6 +131,7 @@ impl DirtyRoot {
             removed: false,
             text: false,
             own: false,
+            animated: false,
             form: false,
         }
     }
@@ -153,6 +160,7 @@ impl DirtyRoot {
             DirtyKind::Subtree => self.subtree = true,
             DirtyKind::Text => self.text = true,
             DirtyKind::Own => self.own = true,
+            DirtyKind::Animated => self.animated = true,
         }
         self
     }
@@ -172,7 +180,23 @@ impl DirtyRoot {
 
     /// Whether only the text inside changed.
     fn text_only(&self) -> bool {
-        self.text && self.attrs.is_empty() && !self.state && !self.children() && !self.own
+        self.text
+            && self.attrs.is_empty()
+            && !self.state
+            && !self.children()
+            && !self.own
+            && !self.animated
+    }
+
+    /// Whether what it matches and what is declared for it stayed: only animated values changed.
+    fn only_animated(&self) -> bool {
+        self.animated
+            && self.attrs.is_empty()
+            && !self.state
+            && !self.children()
+            && !self.own
+            && !self.text
+            && !self.form
     }
 
     /// Merges what `other` (same node) records.
@@ -192,6 +216,7 @@ impl DirtyRoot {
         self.removed |= other.removed;
         self.text |= other.text;
         self.own |= other.own;
+        self.animated |= other.animated;
         self.form |= other.form;
     }
 }
@@ -210,6 +235,23 @@ pub struct RestyleOutcome {
     pub kind: ChangeKind,
     /// How many elements were recomputed.
     pub recomputed: usize,
+    /// How many of them got other animated values and nothing else.
+    pub animated: usize,
+    /// How many had nothing changed that their styles are computed from.
+    pub kept: usize,
+}
+
+impl RestyleOutcome {
+    /// Adds what another restyle after this one did, before anything was painted: the boxes show
+    /// the styles from before the first of the two.
+    pub fn add(&mut self, next: RestyleOutcome) {
+        self.kind = self.kind.max(next.kind);
+        self.changes.extend(next.changes);
+        self.painted.extend(next.painted);
+        self.recomputed += next.recomputed;
+        self.animated += next.animated;
+        self.kept += next.kept;
+    }
 }
 
 /// The roots a batch of mutations of `doc` describes, for [`restyle`]: what an embedder without
@@ -654,11 +696,12 @@ pub fn restyle_animated_with_environment(
     anim: &crate::Overrides,
     env: &Environment,
 ) -> Option<RestyleOutcome> {
+    styled.clear_first_styles();
     let inc = styled.inc()?;
     let new_sheets = inc.sheets.len() != sheets.len()
         || !inc.sheets.iter().zip(sheets).all(|(old, new)| old.is(new));
     if !new_sheets {
-        return restyle_from(doc, sheets, viewport, styled, roots, fonts, anim, env);
+        return restyle_from(doc, sheets, viewport, styled, roots, &[], fonts, anim, env);
     }
     if !inc.ok {
         return None;
@@ -667,17 +710,58 @@ pub fn restyle_animated_with_environment(
     // only a new sheet asks for is an element it can match, which is recomputed anyway.
     let mut all = roots.to_vec();
     all.extend(sheet_roots(doc, inc, sheets, styled)?);
-    let outcome = restyle_from(doc, sheets, viewport, styled, &all, fonts, anim, env)?;
+    let outcome = restyle_from(doc, sheets, viewport, styled, &all, &[], fonts, anim, env)?;
     let inc = styled.inc_mut()?;
     let list = SheetList::new(doc, sheets);
     if !inc.sets.fits(doc, &list) {
         // Nothing was recomputed.
-        inc.sets = KeptSets::build(doc, &list, inc.vp, inc.env);
+        inc.sets = KeptSets::build(doc, &list, inc.vp, inc.env, Some(&inc.sets));
     }
     inc.features = inc.sets.features.clone();
     // They are of the `:has()` of the sheets before.
     inc.has = Default::default();
     inc.sheets = sheets.iter().map(|&s| s.clone()).collect();
+    Some(outcome)
+}
+
+/// Recomputes the styles in `styled` that the content-box `sizes` of the query containers change,
+/// which a layout of those styles gave. The rest is as in [`restyle_animated_with_environment`],
+/// after which this is for the same update: the transitions of both are decided once, from the
+/// styles before the first.
+#[allow(clippy::too_many_arguments)]
+pub fn restyle_for_container_sizes(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    viewport: Viewport,
+    styled: &mut StyledDocument,
+    sizes: ContainerSizes,
+    fonts: &dyn crate::FontMetricsSource,
+    anim: &crate::Overrides,
+    env: &Environment,
+) -> Option<RestyleOutcome> {
+    let inc = styled.inc_mut()?;
+    if !inc.ok || inc.sheets.len() != sheets.len() {
+        return None;
+    }
+    let old = inc.sizes.as_ref()?;
+    let resized: Vec<NodeId> = sizes
+        .nodes()
+        .chain(old.nodes().filter(|&n| sizes.get(n).is_none()))
+        .filter(|&n| old.get(n) != sizes.get(n) && doc.get(n).is_some() && connected(doc, n))
+        .collect();
+    inc.sizes = Some(std::sync::Arc::new(sizes));
+    let outcome = restyle_from(
+        doc,
+        sheets,
+        viewport,
+        styled,
+        &[],
+        &resized,
+        fonts,
+        anim,
+        env,
+    )?;
+    styled.before_first_change();
     Some(outcome)
 }
 
@@ -840,7 +924,8 @@ fn same_layer_order(old: &[&Stylesheet], new: &[&Stylesheet], inc: &IncState) ->
     pairs.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1)
 }
 
-/// [`restyle_animated_with_environment`] for `roots` alone.
+/// [`restyle_animated_with_environment`] for `roots` alone, and for what is below the containers
+/// `resized`.
 #[allow(clippy::too_many_arguments)]
 fn restyle_from(
     doc: &Document,
@@ -848,11 +933,12 @@ fn restyle_from(
     viewport: Viewport,
     styled: &mut StyledDocument,
     roots: &[DirtyRoot],
+    resized: &[NodeId],
     fonts: &dyn crate::FontMetricsSource,
     anim: &crate::Overrides,
     env: &Environment,
 ) -> Option<RestyleOutcome> {
-    if roots.len() > MAX_RESTYLE_ROOTS {
+    if roots.len().max(resized.len()) > MAX_RESTYLE_ROOTS {
         return None;
     }
     let vp = crate::cascade::sane_viewport(viewport);
@@ -883,6 +969,7 @@ fn restyle_from(
     // everything for it (`None` means it must, even for a text edit, as one under `dir=auto`
     // changes that element's direction).
     if !inc.features.text
+        && resized.is_empty()
         && roots.iter().all(DirtyRoot::text_only)
         && !roots.iter().any(|r| under_auto_direction(doc, r.node))
     {
@@ -893,8 +980,9 @@ fn restyle_from(
     }
     // An element that only shows other animated values matches the same selectors as before, and
     // so does every other: what `:has()` and the form states depend on does not matter then.
-    let matching =
-        |r: &DirtyRoot| !r.attrs.is_empty() || r.state || r.children() || r.text || !r.own;
+    let matching = |r: &DirtyRoot| {
+        !r.attrs.is_empty() || r.state || r.children() || r.text || !(r.own || r.animated)
+    };
     let features = &*inc.features;
     let form = |r: &DirtyRoot| {
         r.form
@@ -942,6 +1030,9 @@ fn restyle_from(
             continue;
         }
         let node = r.node;
+        if r.only_animated() {
+            continue;
+        }
         if !r.text_only() || features.text {
             plan.add(node, Scope::SelfOnly);
         }
@@ -1024,6 +1115,18 @@ fn restyle_from(
         },
     )?;
     plan.resolve();
+    for &n in resized {
+        // Which of the elements read the size is seen when they are visited.
+        plan.add(n, Scope::Subtree);
+    }
+    // The elements that nothing is recomputed for but their animated values.
+    let mut animated = lode_dom::NodeSet::default();
+    for r in roots.iter().filter(|r| r.only_animated()) {
+        if connected(doc, r.node) && !plan.scopes.contains_key(&r.node) {
+            plan.add(r.node, Scope::SelfOnly);
+            animated.insert(r.node);
+        }
+    }
     let scopes = plan.scopes;
     let mut on_path: lode_dom::NodeSet = lode_dom::NodeSet::default();
     for &n in scopes.keys() {
@@ -1061,7 +1164,7 @@ fn restyle_from(
     let kept = if inc.sets.fits(doc, &list) {
         inc.sets.clone()
     } else {
-        KeptSets::build(doc, &list, vp, env)
+        KeptSets::build(doc, &list, vp, env, Some(&inc.sets))
     };
     let sets = RuleSets::of(&list, kept.clone());
     if sets.has_first_line {
@@ -1071,7 +1174,7 @@ fn restyle_from(
     let mut out_changes: Vec<(NodeId, ChangeKind)> = Vec::new();
     let mut painted = Vec::new();
     let mut kind = ChangeKind::None;
-    let mut recomputed = 0usize;
+    let (mut recomputed, mut reanimated, mut kept_styles) = (0usize, 0usize, 0usize);
     let (rem, hasher, generated) = (inc.rem, inc.hasher.clone(), inc.generated_bytes);
     let (final_rem, final_generated, ok) = {
         let mut pass = Pass::new(
@@ -1162,9 +1265,20 @@ fn restyle_from(
                 });
                 continue;
             }
-            let v = pass.visit(c)?;
+            let only_animated = !(all || influence || shown) && animated.contains(&c);
+            let v = match only_animated.then(|| pass.reanimate(c)).flatten() {
+                Some(v) => {
+                    reanimated += 1;
+                    v
+                }
+                None => pass.visit(c)?,
+            };
             recomputed += 1;
-            changed.push((c, v.old_pseudos, v.old));
+            if v.kept {
+                kept_styles += 1;
+            } else {
+                changed.push((c, v.old_pseudos, v.old));
+            }
             let below = all || scope == Some(Scope::Subtree) || v.container;
             if below && doc.has_shadow_roots() {
                 pass.forget_unslotted(c);
@@ -1182,7 +1296,11 @@ fn restyle_from(
         let (_, capped, rem, generated, _) = pass.finish();
         // Classify after the walk: the pass holds the styled document.
         let ok = !capped;
+        let sized = inc.sizes.is_some();
         for (node, old_pseudos, old) in changed {
+            if sized {
+                styled.note_first_style(node, old.clone(), old_pseudos.clone());
+            }
             let k = classify_visit(styled, node, old.as_deref(), &old_pseudos);
             if k != ChangeKind::None {
                 out_changes.push((node, k));
@@ -1216,6 +1334,8 @@ fn restyle_from(
         painted,
         kind,
         recomputed,
+        animated: reanimated,
+        kept: kept_styles,
     })
 }
 

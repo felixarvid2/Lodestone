@@ -238,7 +238,7 @@ fn a_font_size_change_on_the_root_is_a_full_restyle_because_of_rem() {
 }
 
 #[test]
-fn container_query_documents_restyle_fully_only_when_a_container_is_resized() {
+fn a_container_that_is_resized_restyles_what_is_in_it() {
     let e = engine();
     let html = "<style>p{margin:0}.c{container-type:inline-size}\
         @container (min-width:100px){.x{height:900px;width:50cqw}}</style>\
@@ -255,12 +255,40 @@ fn container_query_documents_restyle_fully_only_when_a_container_is_resized() {
     assert_eq!(step("i", "data-a", "1"), (0, 1));
     assert_eq!(step("p", "class", "x"), (0, 2));
     // The container is not wide enough any more, in the same rendering update.
-    assert_eq!(step("c", "style", "width:90px"), (1, 0));
+    assert_eq!(step("c", "style", "width:90px"), (0, 0));
     assert_eq!(step("c", "data-a", "1"), (0, 0));
-    assert_eq!(step("c", "style", ""), (1, 2));
+    assert_eq!(step("c", "style", ""), (0, 2));
     // It stops being one, and is one again.
     assert_eq!(step("c", "style", "container-type:normal").1, 0);
     assert_eq!(step("c", "style", "").1, 2);
+}
+
+#[test]
+fn containers_in_containers_come_to_rest_in_one_update() {
+    let e = engine();
+    // The size of each container follows from a query of the one around it.
+    let html = "<style>div{container-type:inline-size}p{margin:0;height:100px}\
+        @container (min-width:150px){#b{width:80px}}\
+        @container (max-width:100px){#c{width:40px}}\
+        @container (max-width:50px){p{height:700px;margin-left:10cqw}}</style>\
+        <body style='margin:0'><div id=a style='width:120px'><div id=b><div id=c><p id=p></p>\
+        </div></div></div><p id=q></p>";
+    let mut v = loaded(&e, html);
+    assert_eq!(v.document_height(), 200.0);
+    for (style, height) in [
+        ("width:160px", 800.0),
+        ("width:120px", 200.0),
+        ("width:160px;color:red", 800.0),
+        ("width:30px", 800.0),
+    ] {
+        let before = v.debug_counters();
+        apply(&mut v, "a", "style", style);
+        v.debug_check_incremental_layout().unwrap();
+        assert_eq!(v.document_height(), height, "{style}");
+        assert_eq!(since(&v, before).0, 0, "{style}");
+        let page = html.replace("width:120px", style);
+        assert_eq!(v.render(), fresh(&e, &page), "{style}");
+    }
 }
 
 #[test]

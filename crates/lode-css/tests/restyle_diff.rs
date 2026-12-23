@@ -1623,7 +1623,7 @@ fn sheets_that_come_and_go_restyle_what_they_can_change() {
         .iter()
         .map(|(css, _)| parse_stylesheet(css, Origin::Author))
         .collect();
-    let (mut managed, mut recomputed, mut all) = (0, 0, 0);
+    let (mut managed, mut recomputed, mut kept, mut all) = (0, 0, 0, 0);
     for seed in 1..=30 {
         let mut rng = Rng(seed * 7919);
         let mut doc = Document::new();
@@ -1662,6 +1662,7 @@ fn sheets_that_come_and_go_restyle_what_they_can_change() {
                 Some(done) => {
                     managed += 1;
                     recomputed += done.recomputed;
+                    kept += done.kept;
                     all += elements(&doc).len();
                 }
                 None => {
@@ -1678,6 +1679,112 @@ fn sheets_that_come_and_go_restyle_what_they_can_change() {
     }
     assert!(managed > 300, "{managed}");
     assert!(recomputed * 2 < all, "{recomputed} of {all}");
+    // Some of what a sheet or a change could reach is computed from what it was before.
+    assert!(kept * 6 > recomputed, "{kept} of {recomputed}");
+}
+
+/// An element that is asked for again is only computed again when something that its styles are
+/// computed from is not what it was.
+#[test]
+fn an_element_is_computed_again_when_what_it_is_computed_from_changed() {
+    // In a `<div id=p class=p><span id=c>`, below `div`: what is set on which, and how many of
+    // the two keep their styles when all below `body` is asked for.
+    for (css, attrs, id, name, value, kept) in [
+        // Nothing that a rule reads.
+        (".x { top: 1px }", "", "p", "data-y", "1", 2),
+        // The parent looks different, and the child takes nothing of that.
+        (".q { background-color: red }", "", "p", "class", "q", 1),
+        (".q { rotate: 9deg }", "", "p", "class", "q", 1),
+        // The child takes it: by inheritance, by `inherit`, and by a custom property.
+        (".q { color: red }", "", "p", "class", "q", 0),
+        (
+            ".q { width: 9px } span { width: inherit }",
+            "",
+            "p",
+            "class",
+            "q",
+            0,
+        ),
+        (
+            ".q { --w: 9px } span { width: var(--w) }",
+            "",
+            "p",
+            "class",
+            "q",
+            0,
+        ),
+        // Its own rules, attribute and hints.
+        (".q { color: red }", "", "c", "class", "q", 1),
+        (
+            ".p .q { color: red } .q { color: red }",
+            "",
+            "c",
+            "class",
+            "q",
+            1,
+        ),
+        ("", "", "c", "style", "color: red", 1),
+        ("", "", "c", "hidden", "", 1),
+        // Its generated boxes and its text.
+        (".q::before { content: 'x' }", "", "c", "class", "q", 1),
+        (".q::after { content: 'x' }", "", "c", "class", "q", 1),
+        (".q::selection { color: red }", "", "c", "class", "q", 1),
+        (".q::first-letter { color: red }", "", "p", "class", "q", 1),
+        (
+            "div { display: list-item } .q::marker { color: red }",
+            "",
+            "p",
+            "class",
+            "q",
+            1,
+        ),
+        // The value of an attribute is read by the values of properties.
+        (
+            "span { width: attr(data-w px) }",
+            "data-w=3",
+            "c",
+            "data-w",
+            "7",
+            1,
+        ),
+        (
+            "span::before { content: 'x'; width: attr(data-w px) }",
+            "data-w=3",
+            "c",
+            "data-w",
+            "7",
+            1,
+        ),
+    ] {
+        let html = format!("<body><div id=p class=p><span id=c {attrs}>text</span></div>");
+        let mut doc = lode_html::parse_document(&html).document;
+        doc.enable_mutation_log();
+        let sheet = parse_stylesheet(css, Origin::Author);
+        let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+        let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+        let body = doc.body().unwrap();
+        let node = elements(&doc)
+            .into_iter()
+            .find(|&n| doc.element(n).unwrap().id() == Some(id))
+            .unwrap();
+        let mut again = |doc: &Document| {
+            let roots = [DirtyRoot::new(body).with(DirtyKind::Subtree)];
+            let outcome = restyle(doc, &sheets, VP, &mut styled, &roots).unwrap();
+            let full = compute_styles_with_containers(doc, &sheets, VP, &ContainerSizes::new());
+            assert_eq!(styled.first_difference(&full, doc), None, "{css} {name}");
+            // Without `body`.
+            outcome.kept - 1
+        };
+        let reads_attr = usize::from(css.contains("attr("));
+        assert_eq!(again(&doc), 2 - reads_attr, "{css} {name}: nothing changed");
+        doc.set_attribute(node, name, value);
+        assert_eq!(again(&doc), kept, "{css} {name}");
+        assert_eq!(
+            again(&doc),
+            2 - reads_attr,
+            "{css} {name}: nothing changed since"
+        );
+    }
 }
 
 /// `:empty` beside a sibling combinator: a child that comes to an element that has others, or

@@ -5573,21 +5573,35 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
         )
     };
     // With container queries the styles are only final when their layout gives the containers
-    // the sizes they were computed with. If not, everything is restyled below, as often as it
-    // takes. The transitions are decided on the final styles.
+    // the sizes they were computed with. If not, what reads the sizes is restyled, and everything
+    // is below when they do not come to rest. The transitions are decided on the final styles.
     let anchors = scroll_anchor::capture(page, env.scroll_y);
     let mut laid_out = false;
-    if let Some(o) = &outcome
+    if let Some(o) = &mut outcome
         && page.styles.container_sizes().is_some()
         && (layout_needed || o.kind >= lode_css::ChangeKind::Layout)
     {
-        page.layout = layout_kept_styles(
-            (&page.document, &page.styles, &page.fonts.ctx),
-            (&page.layout_cache, &page.images.by_node),
-            env,
-        );
         laid_out = true;
-        if !container_sizes_hold(&page.styles, &page.layout) {
+        let inputs = transitions::RestyleInputs {
+            doc: &page.document,
+            sheets: &sheets,
+            viewport: env.viewport.style_viewport(),
+            fonts: &fonts::FontUnits::new(&page.fonts.ctx),
+            environment: env.environment,
+        };
+        let holds = settle_container_sizes(
+            &inputs,
+            page.transitions.overrides(),
+            (&mut page.styles, &mut page.layout, o),
+            |styles| {
+                layout_kept_styles(
+                    (&page.document, styles, &page.fonts.ctx),
+                    (&page.layout_cache, &page.images.by_node),
+                    env,
+                )
+            },
+        );
+        if !holds {
             outcome = None;
         }
     }
@@ -5613,11 +5627,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
             transitions::Settled::Unchanged => {}
             transitions::Settled::Restyled(t) => {
                 laid_out &= t.kind == lode_css::ChangeKind::None;
-                o.kind = o.kind.max(t.kind);
-                o.changes.extend(t.changes);
-                // The boxes show the styles from before the first of the two.
-                o.painted.extend(t.painted);
-                o.recomputed += t.recomputed;
+                o.add(t);
             }
             // The full restyle below applies the new animated values.
             transitions::Settled::RestyleAll => outcome = None,
@@ -5635,6 +5645,9 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
     };
     if let Some(o) = &outcome {
         env.counters.incremental_restyles += 1;
+        if images::restyles_svg(&page.document, &o.changes) {
+            page.images.touch_inline();
+        }
         // The images that arrived, where the layout does not depend on them.
         let shown = (!layout_needed && o.kind < lode_css::ChangeKind::Layout)
             .then(|| match &arrived {
@@ -5666,9 +5679,6 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 )
             {
                 env.counters.paint_only_updates += 1;
-                if repaint {
-                    page.images.touch_inline();
-                }
                 page.paint_stale = true;
                 return;
             }
@@ -5752,7 +5762,11 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
         env.counters.restyles += 1;
     }
     env.counters.relayouts += 1;
-    page.images.touch_inline();
+    if full {
+        page.images.touch_inline();
+    } else {
+        page.images.place_inline();
+    }
     images::load_backgrounds(&mut page.images, &page.document, &page.layout);
     scroll_anchor::restore(page, &mut env.scroll_y, anchors);
     page.refresh_scroll();
@@ -5787,6 +5801,47 @@ fn container_sizes(layout: &lode_layout::LayoutTree) -> lode_css::ContainerSizes
         sizes.insert(node, w, h);
     }
     sizes
+}
+
+/// Lays out `styles`, which an incremental restyle made (`outcome`), and restyles what the sizes
+/// of the query containers in that layout change, until they are those that the styles were
+/// computed with. `false` when that takes too long or the restyle gives up.
+fn settle_container_sizes(
+    inputs: &transitions::RestyleInputs<'_>,
+    overrides: &lode_css::Overrides,
+    (styles, layout, outcome): (
+        &mut lode_css::StyledDocument,
+        &mut lode_layout::LayoutTree,
+        &mut lode_css::RestyleOutcome,
+    ),
+    mut lay_out: impl FnMut(&lode_css::StyledDocument) -> lode_layout::LayoutTree,
+) -> bool {
+    for _ in 0..MAX_STYLE_LAYOUT_PASSES {
+        *layout = lay_out(styles);
+        let sizes = container_sizes(layout);
+        if styles.container_sizes().is_none_or(|old| *old == sizes) {
+            return true;
+        }
+        let Some(more) = lode_css::restyle_for_container_sizes(
+            inputs.doc,
+            inputs.sheets,
+            inputs.viewport,
+            styles,
+            sizes,
+            inputs.fonts,
+            overrides,
+            &inputs.environment,
+        ) else {
+            return false;
+        };
+        // A layout of the same styles is the same.
+        let settled = more.kind == lode_css::ChangeKind::None;
+        outcome.add(more);
+        if settled {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether the containers have the sizes in `layout`, a layout of `styles`, that the styles were

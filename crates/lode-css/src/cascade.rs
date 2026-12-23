@@ -4,7 +4,7 @@
 //! `var()`); see `custom.rs` for their model and caps.
 
 use std::collections::HashMap;
-use std::hash::RandomState;
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::sync::Arc;
 
 use crate::WritingMode;
@@ -1015,6 +1015,14 @@ fn loner(p: Prop) -> u8 {
     LONERS.iter().position(|&l| l == p).map_or(0, |i| 1 << i)
 }
 
+/// The [`LONERS`] that `cascaded` takes from the parent by `inherit`.
+fn inherited_loners(cascaded: &Cascaded) -> u8 {
+    LONERS
+        .into_iter()
+        .filter(|&p| matches!(cascaded[p as usize], Some(DeclValue::Inherit)))
+        .fold(0, |bits, p| bits | loner(p))
+}
+
 /// Whether `old` and `new` differ in nothing but [`LONERS`] that are not in `inherits`.
 fn only_loners_differ(old: &ComputedStyle, new: &ComputedStyle, inherits: u8) -> bool {
     use crate::transition::{read, write};
@@ -1052,11 +1060,12 @@ fn act<'a>(cascaded: &'a [Option<DeclValue>; PROP_COUNT], p: Prop) -> Act<'a> {
 
 /// Compute sparse tracks against the non-animated cascade. Equal offsets form
 /// one declaration block. The animation origin sits below important declarations.
+/// `cascaded` lends its slots to the keyframes and is as before afterwards.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn resolve_animations(
     style: &mut ComputedStyle,
-    base: &Cascaded,
+    cascaded: &mut Cascaded,
     important: &Priority,
     views: &Views<'_, '_>,
     v: &VarEnv<'_>,
@@ -1129,9 +1138,9 @@ fn resolve_animations(
         let mut initial_timing = None;
         for group in rule.frames.chunk_by(|x, y| x.0 == y.0) {
             let offset = group[0].0;
-            let mut c2 = base.clone();
             let mut declared = Vec::new();
-            let mut props = Vec::new();
+            // The properties of the keyframe, with what was cascaded for them.
+            let mut props: Vec<(Prop, Option<DeclValue>)> = Vec::new();
             let mut timing = None;
             let mut pending_cache: PendingCache = Vec::new();
             var_budget.start_element();
@@ -1174,13 +1183,13 @@ fn resolve_animations(
                 {
                     continue;
                 }
-                if !props.contains(&p) {
-                    props.push(p);
-                }
                 if matches!(val, DeclValue::Inherit) {
                     inherits |= loner(p);
                 }
-                c2[p as usize] = Some(val);
+                let before = cascaded[p as usize].replace(val);
+                if !props.iter().any(|(q, _)| *q == p) {
+                    props.push((p, before));
+                }
             }
             if !declared.is_empty() {
                 let resolved = compute_element_vars(vars, vars, &declared, &rc, hasher, var_budget);
@@ -1209,7 +1218,7 @@ fn resolve_animations(
                 continue;
             }
             let (computed, _) = compute_element(
-                &c2,
+                cascaded,
                 v.parent,
                 pextra,
                 v.rem,
@@ -1218,7 +1227,8 @@ fn resolve_animations(
                 v.fonts,
                 palette_rules,
             );
-            for p in props {
+            for (p, before) in props {
+                cascaded[p as usize] = before;
                 if let Some(value) = read(&computed, p) {
                     let point = (offset, value, timing.clone());
                     if let Some(track) = tracks.iter_mut().find(|t| t.prop == p) {
@@ -6115,7 +6125,76 @@ pub(crate) struct Visit {
     pub hidden: bool,
     /// What `@container` conditions and units anywhere below it read from its style changed.
     pub container: bool,
+    /// Nothing it is computed from changed: it has the styles it had, and `old` and
+    /// `old_pseudos` are left out.
+    pub kept: bool,
 }
+
+/// What the styles of an element were computed from (see [`StyledDocument::set_inputs`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Inputs {
+    /// Stands for what the elements below take from this one: another number when that changed.
+    pub result: u64,
+    /// Hashes of everything that the element's own style and those of its generated boxes and
+    /// parts of the text are a function of. `None` when they are computed from more than that.
+    pub keys: Option<(u64, u64)>,
+}
+
+/// The rules that an element or a part of it matches, as they go into [`Inputs`].
+struct HitHasher<H> {
+    hasher: H,
+}
+
+impl<H: Hasher> HitHasher<H> {
+    /// `part`: what of the element.
+    fn add(&mut self, part: u8, hits: &[Hit], sheet_ids: &[u64]) {
+        let h = &mut self.hasher;
+        h.write_u8(part);
+        h.write_usize(hits.len());
+        for &(sheet, rule, (a, b, c), proximity, rank) in hits {
+            h.write_u64(sheet_ids[sheet]);
+            h.write_u32(rule as u32);
+            h.write_u64(u64::from(a) << 32 | u64::from(proximity));
+            h.write_u64(u64::from(b) << 32 | u64::from(c));
+            h.write_u8(rank);
+        }
+    }
+
+    /// What container query length units are of.
+    fn add_units(&mut self, units: crate::container::CqUnits) {
+        for v in [units.w, units.h, units.i, units.b] {
+            self.hasher.write_u32(v.to_bits());
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.hasher.finish()
+    }
+}
+
+/// Whether a `::first-letter` applies to a box with this `display` (CSS Pseudo-Elements 4 §2.2).
+fn has_first_letter(display: Display) -> bool {
+    matches!(
+        display,
+        Display::Block
+            | Display::ListItem
+            | Display::FlowRootListItem
+            | Display::FlowRoot
+            | Display::InlineBlock
+            | Display::TableCell
+            | Display::TableCaption
+    )
+}
+
+/// The parts of an element in [`HitHasher::add`].
+const PART_SELF: u8 = 0;
+const PART_BEFORE: u8 = 1;
+const PART_AFTER: u8 = 2;
+const PART_MARKER: u8 = 3;
+const PART_PLACEHOLDER: u8 = 4;
+const PART_FIRST_LETTER: u8 = 5;
+const PART_HIGHLIGHT: u8 = 6;
+const PART_SELECTION: u8 = 7;
 
 /// What a later incremental restyle needs to know about the walk that built a
 /// [`StyledDocument`] (see [`crate::restyle`]).
@@ -6236,6 +6315,8 @@ pub(crate) struct Pass<'a, 'o> {
     share_cache: Vec<ShareEntry>,
     id_path: Vec<u64>,
     next_id: u64,
+    /// [`Inputs::result`] of each entry of `var_path`.
+    input_path: Vec<u64>,
     pub(crate) share_tried: u64,
     pub(crate) share_hits: u64,
     /// The animated values of running transitions (see `transition.rs`), applied on top of the
@@ -6363,6 +6444,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             share: true,
             share_cache: Vec::with_capacity(SHARE_CACHE_SIZE),
             id_path: Vec::new(),
+            input_path: Vec::new(),
             next_id: 0,
             share_tried: 0,
             share_hits: 0,
@@ -6463,11 +6545,78 @@ impl<'a, 'o> Pass<'a, 'o> {
         self.cq.push(self.stack.depth(), el, &style, &vars);
         self.next_id += 1;
         self.id_path.push(self.next_id);
+        let input = match self.out.inputs(el) {
+            Some(i) => i.result,
+            None => self.out.set_inputs(el, None, true),
+        };
+        self.input_path.push(input);
         self.var_path.push(vars);
         self.extra_path.push(extra);
         self.fl_frames.push(None);
         self.stack.descend();
         true
+    }
+
+    /// [`Pass::visit`] for an element of which nothing changed but its animated values: they
+    /// replace those of the last visit in the style it has, and nothing is matched or cascaded.
+    /// `None` when that is not enough and it has to be visited: other properties are animated
+    /// than at the last visit, or something besides its style was computed from them.
+    pub(crate) fn reanimate(&mut self, el: lode_dom::NodeId) -> Option<Visit> {
+        let anim = self.anim?;
+        let values = anim.get(el)?;
+        let prev = self.out.shared(el)?.clone();
+        if self.out.has_sampled_variables(el)
+            || anim.has_variables(el)
+            || !self.out.animates_only(el, values)
+        {
+            return None;
+        }
+        // Whether nothing below it reads what is animated.
+        let only_loners = |inherits: u8| values.iter().all(|&(p, _)| loner(p) & !inherits != 0);
+        let alone = only_loners(self.out.inherits);
+        // The generated boxes are computed with the element: they stay when they are not
+        // animated either (one that the element has not got can be: a transition of `display`
+        // brings it back) and read nothing of it.
+        let pseudos = self.out.pseudos(el);
+        if crate::transition::TRANSITION_PSEUDOS
+            .into_iter()
+            .any(|w| anim.has_pseudo(el, w) || self.out.has_pseudo_anim_base(el, w))
+            || !pseudos.is_empty()
+                && !(pseudos.only_boxes() && only_loners(self.out.pseudo_inherits))
+        {
+            return None;
+        }
+        let mut style = prev.clone();
+        for (p, v) in values {
+            crate::transition::write(&mut style, *p, v);
+        }
+        if !self.walk_by(el) {
+            return None;
+        }
+        if style.has_motion() {
+            self.out.note_restyled(el);
+            self.out.note_transitions();
+            self.out.set_before_change(el, prev.clone());
+        }
+        let hidden = style.display == crate::Display::None;
+        let same = *prev == *style;
+        let influence = !same && !alone && !only_loners_differ(&prev, &style, self.out.inherits);
+        if !same {
+            self.out.replace(el, style);
+        }
+        let input = self.out.set_inputs(el, None, influence);
+        if let Some(last) = self.input_path.last_mut() {
+            *last = input;
+        }
+        Some(Visit {
+            old: Some(prev),
+            old_pseudos: pseudos,
+            influence,
+            shown: false,
+            hidden,
+            container: false,
+            kept: false,
+        })
     }
 
     /// Leaves the elements whose subtrees are finished. Afterwards the stack holds exactly the
@@ -6478,6 +6627,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             self.var_path.pop();
             self.extra_path.pop();
             self.id_path.pop();
+            self.input_path.pop();
             self.fl_frames.pop();
         }
     }
@@ -6532,6 +6682,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             share_cache,
             id_path,
             next_id,
+            input_path,
             share_tried,
             share_hits,
             anim,
@@ -6563,7 +6714,6 @@ impl<'a, 'o> Pass<'a, 'o> {
             && !crate::bidi::is_auto(data);
         cq.enter(stack.depth());
         let no_vars = VarMap::default();
-        let pseudos_before = out.take_pseudos(el);
         let parent_vars = var_path.last().unwrap_or(&no_vars);
         let info = |parent_lang| ElementInfo::new(doc, el, data, sibling_index, parent_lang);
         stack.enter(el, info, list, &mut *budget);
@@ -6587,20 +6737,120 @@ impl<'a, 'o> Pass<'a, 'o> {
         // (level, specificity, sheet, rule, declaration index) -> declaration
         let mut matched = views.matching(&mut *budget, None);
         cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
+        let cq_units = cq.units(vp);
+        let cq_bits = (cq_units.w.to_bits(), cq_units.h.to_bits());
+        let rem_bits = rem.to_bits();
+        // An element whose inputs are those of its last visit has the styles of then. Only one
+        // whose styles are a function of what is hashed here: see also where they are stored.
+        let refusals = var_budget.refusals;
+        let own_inputs = input_path.last().filter(|_| {
+            animated.is_none()
+                && web.is_empty()
+                && !anim.is_some_and(|a| a.has_variables(el))
+                && Some(el) != *root_el
+                && !sets.has_first_line
+                && !crate::bidi::is_auto(data)
+                && doc.layer(el).is_none()
+        });
+        let own_key = own_inputs.map(|&parent| {
+            let mut h = HitHasher {
+                hasher: hasher.build_hasher(),
+            };
+            h.add(PART_SELF, &matched, &sets.sheet_ids);
+            (parent, &hint_css, inline_css, rem_bits).hash(&mut h.hasher);
+            h.add_units(cq_units);
+            h.finish()
+        });
+        if let (
+            Some(own_key),
+            Some(Inputs {
+                result,
+                keys: Some(before),
+            }),
+        ) = (own_key, out.inputs(el))
+            && before.0 == own_key
+            && let (Some(style), Some(extra), Some(vars)) =
+                (out.shared(el), out.extra_of(el), out.vars_of(el))
+        {
+            let (style, extra, vars) = (style.clone(), extra.clone(), vars.clone());
+            cq.push(stack.depth(), el, &style, &vars);
+            let mut h = HitHasher {
+                hasher: hasher.build_hasher(),
+            };
+            h.add_units(cq.units(vp));
+            let mut add = |part, which| {
+                let mut hits = views.matching(&mut *budget, Some(which));
+                cq.filter(sheets, &mut hits, vp, rem, &*registry, &*hasher);
+                h.add(part, &hits, &sets.sheet_ids);
+            };
+            add(PART_BEFORE, PseudoElement::Before);
+            add(PART_AFTER, PseudoElement::After);
+            if style.display.is_list_item() {
+                add(PART_MARKER, PseudoElement::Marker);
+            }
+            if lode_dom::forms::text_control(doc, el).is_some() {
+                add(PART_PLACEHOLDER, PseudoElement::Placeholder);
+            }
+            if has_first_letter(style.display) {
+                add(PART_FIRST_LETTER, PseudoElement::FirstLetter);
+            }
+            for i in 0..sets.highlights.len() {
+                add(PART_HIGHLIGHT, PseudoElement::Highlight(i as u8));
+            }
+            if sets.has_selection {
+                add(PART_SELECTION, PseudoElement::Selection);
+            }
+            if h.finish() == before.1 {
+                let hidden = style.display == Display::None;
+                if style.has_motion() {
+                    out.note_restyled(el);
+                    out.note_transitions();
+                    out.set_before_change(el, style);
+                }
+                out.set_class(el, data.attr("class"));
+                *next_id += 1;
+                id_path.push(*next_id);
+                input_path.push(result);
+                var_path.push(vars);
+                extra_path.push(extra);
+                fl_frames.push(None);
+                stack.descend();
+                return Some(Visit {
+                    old: None,
+                    old_pseudos: crate::PseudoSet::default(),
+                    influence: false,
+                    shown: false,
+                    hidden,
+                    container: false,
+                    kept: true,
+                });
+            }
+            cq.enter(stack.depth());
+        }
+        let pseudos_before = out.take_pseudos(el);
+        let mut parts = HitHasher {
+            hasher: hasher.build_hasher(),
+        };
         // `attr()` reads the element's own attributes and the sibling functions read its
         // position among its siblings: neither is a sharing input, so an element whose cascade
         // uses either is computed on its own (see `ShareEntry`).
-        let uses_element_data = matched.iter().any(|&(si, ri, ..)| {
-            let decls = &sheets[si].rules[ri].declarations;
-            decls.iter().any(|d| {
-                crate::custom::declaration_uses_attr(d)
-                    || crate::custom::declaration_uses_sibling(d)
+        let read_element_data = |matched: &[Hit]| {
+            matched.iter().any(|&(si, ri, ..)| {
+                let decls = &sheets[si].rules[ri].declarations;
+                decls.iter().any(|d| {
+                    crate::custom::declaration_uses_attr(d)
+                        || crate::custom::declaration_uses_sibling(d)
+                })
             })
-        }) || inline_css.is_some_and(|s| {
-            let t = tokenize(s);
-            crate::custom::contains_attr(&t) || crate::custom::contains_sibling(&t)
-        });
+        };
+        let uses_element_data = read_element_data(&matched)
+            || inline_css.is_some_and(|s| {
+                let t = tokenize(s);
+                crate::custom::contains_attr(&t) || crate::custom::contains_sibling(&t)
+            });
         let shareable = shareable && !uses_element_data;
+        // Whether the generated boxes and parts of the text are a function of the rules hashed.
+        let mut plain = !uses_element_data;
         let (parent, pextra) = match parent_id {
             Some(p) if doc.element(p).is_some() => match out.get(p) {
                 Some(ps) => (ps, extra_path.last().unwrap_or(&*default_extra)),
@@ -6613,9 +6863,6 @@ impl<'a, 'o> Pass<'a, 'o> {
         let inside_svg = parent_id
             .and_then(|p| doc.element(p))
             .is_some_and(|e| e.namespace == lode_dom::Namespace::Svg);
-        let cq_units = cq.units(vp);
-        let cq_bits = (cq_units.w.to_bits(), cq_units.h.to_bits());
-        let rem_bits = rem.to_bits();
         // Style sharing: an earlier element with the same inputs (see `ShareEntry`).
         let shared = match parent_result {
             Some(pid) if shareable => {
@@ -6667,7 +6914,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     var_budget.refusals,
                     var_budget.document_exhausted(),
                 );
-                let (cascaded, vars, important) = cascade_declarations(
+                let (mut cascaded, vars, important) = cascade_declarations(
                     sheets,
                     &matched,
                     &sets.layer_keys,
@@ -6693,11 +6940,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 );
                 // A result whose substitution had a charge refused depends on the budget left,
                 // so it is never shared.
-                for p in LONERS {
-                    if matches!(cascaded[p as usize], Some(DeclValue::Inherit)) {
-                        out_inherits |= loner(p);
-                    }
-                }
+                out_inherits |= inherited_loners(&cascaded);
                 let clean =
                     var_budget.refusals == refusals && var_budget.document_exhausted() == spent;
                 let var_used = var_budget.used - used;
@@ -6728,7 +6971,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 if style.animation.is_some() || !web.is_empty() {
                     out_inherits |= resolve_animations(
                         &mut style,
-                        &cascaded,
+                        &mut cascaded,
                         &important,
                         &views,
                         &VarEnv {
@@ -6977,6 +7220,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         };
         out.set_starting(el, starting);
         out.inherits |= out_inherits;
+        out.note_sampled_variables(el, anim.is_some_and(|a| a.has_variables(el)));
         // The animations origin: running transitions replace their properties' values, and the
         // after-change values they replace are kept for `Transitions::after_style`.
         let noted = style.has_motion() || out.get(el).is_some_and(|p| p.has_motion());
@@ -7034,6 +7278,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         }
         // The element is a query container for its pseudo-elements and descendants.
         cq.push(stack.depth(), el, &style, &vars);
+        parts.add_units(cq.units(vp));
         // `::first-line` (CSS Pseudo-Elements 4 §2.1): only the properties that apply to it are
         // cascaded. A block container with rules starts a context; inline elements and the plain
         // blocks that continue the first line derive their first-line style from their parent's
@@ -7166,10 +7411,16 @@ impl<'a, 'o> Pass<'a, 'o> {
             }
             let mut matched = views.matching(&mut *budget, Some(which));
             cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
+            let part = match which {
+                PseudoElement::Before => PART_BEFORE,
+                _ => PART_AFTER,
+            };
+            parts.add(part, &matched, &sets.sheet_ids);
             if matched.is_empty() {
                 continue;
             }
-            let (pc, pvars, important) = cascade_declarations(
+            plain &= !read_element_data(&matched);
+            let (mut pc, pvars, important) = cascade_declarations(
                 sheets,
                 &matched,
                 &sets.layer_keys,
@@ -7204,10 +7455,12 @@ impl<'a, 'o> Pass<'a, 'o> {
                 palette_rules,
             );
             ps.transition_variables(important.base.as_ref().unwrap_or(&pvars), registry, hasher);
+            plain &= !ps.has_motion() && ps.animation.is_none();
+            out.pseudo_inherits |= inherited_loners(&pc);
             if ps.animation.is_some() {
-                resolve_animations(
+                out.pseudo_inherits |= resolve_animations(
                     &mut ps,
-                    &pc,
+                    &mut pc,
                     &important,
                     &views,
                     &VarEnv {
@@ -7338,6 +7591,8 @@ impl<'a, 'o> Pass<'a, 'o> {
         if style.display.is_list_item() {
             let mut matched = views.matching(&mut *budget, Some(PseudoElement::Marker));
             cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
+            parts.add(PART_MARKER, &matched, &sets.sheet_ids);
+            plain &= !read_element_data(&matched);
             if !matched.is_empty() {
                 let (mut pc, pvars, important) = cascade_declarations(
                     sheets,
@@ -7385,10 +7640,11 @@ impl<'a, 'o> Pass<'a, 'o> {
                     registry,
                     hasher,
                 );
+                plain &= !ps.has_motion() && ps.animation.is_none();
                 if ps.animation.is_some() {
                     resolve_animations(
                         &mut ps,
-                        &allowed,
+                        &mut allowed,
                         &important,
                         &views,
                         &VarEnv {
@@ -7469,6 +7725,8 @@ impl<'a, 'o> Pass<'a, 'o> {
         if lode_dom::forms::text_control(doc, el).is_some() {
             let mut matched = views.matching(&mut *budget, Some(PseudoElement::Placeholder));
             cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
+            parts.add(PART_PLACEHOLDER, &matched, &sets.sheet_ids);
+            plain &= !read_element_data(&matched);
             if !matched.is_empty() {
                 let (mut pc, _, _) = cascade_declarations(
                     sheets,
@@ -7521,18 +7779,11 @@ impl<'a, 'o> Pass<'a, 'o> {
         // `::first-letter` of a block container (CSS Pseudo-Elements 4 §2.2): only the properties
         // that apply to it are cascaded. Its style is relative to the element; layout re-bases
         // the inherited ones on the innermost inline ancestor of the letter.
-        if matches!(
-            style.display,
-            Display::Block
-                | Display::ListItem
-                | Display::FlowRootListItem
-                | Display::FlowRoot
-                | Display::InlineBlock
-                | Display::TableCell
-                | Display::TableCaption
-        ) {
+        if has_first_letter(style.display) {
             let mut matched = views.matching(&mut *budget, Some(PseudoElement::FirstLetter));
             cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
+            parts.add(PART_FIRST_LETTER, &matched, &sets.sheet_ids);
+            plain &= !read_element_data(&matched);
             if !matched.is_empty() {
                 let (mut pc, _, _) = cascade_declarations(
                     sheets,
@@ -7602,6 +7853,8 @@ impl<'a, 'o> Pass<'a, 'o> {
             }
             let mut matched = views.matching(&mut *budget, Some(PseudoElement::Highlight(i as u8)));
             cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
+            parts.add(PART_HIGHLIGHT, &matched, &sets.sheet_ids);
+            plain &= !read_element_data(&matched);
             if !matched.is_empty() {
                 let (mut pc, _, _) = cascade_declarations(
                     sheets,
@@ -7675,6 +7928,8 @@ impl<'a, 'o> Pass<'a, 'o> {
         if sets.has_selection {
             let mut matched = views.matching(&mut *budget, Some(PseudoElement::Selection));
             cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
+            parts.add(PART_SELECTION, &matched, &sets.sheet_ids);
+            plain &= !read_element_data(&matched);
             if !matched.is_empty() {
                 let (mut pc, _, _) = cascade_declarations(
                     sheets,
@@ -7737,6 +7992,14 @@ impl<'a, 'o> Pass<'a, 'o> {
         if let Some(cascaded) = cascaded {
             spare.give(cascaded);
         }
+        plain &= try_styles.is_empty()
+            && style.position_try_fallbacks.is_empty()
+            && style.animation.is_none()
+            // A starting style is only kept until it is used.
+            && !(sets.has_starting && style.transition.is_some())
+            && parent_anim.is_none()
+            && var_budget.refusals == refusals
+            && !var_budget.document_exhausted();
         out.set_try_styles(el, (!try_styles.is_empty()).then_some(try_styles));
         let old_pseudos = pseudos_before;
         // Equal custom properties keep their map too: the elements below compare it by pointer.
@@ -7815,6 +8078,8 @@ impl<'a, 'o> Pass<'a, 'o> {
             || old_extra.as_ref() != Some(&extra)
             || old_vars.as_ref().is_none_or(|v| !v.ptr_eq(&vars));
         let influence = influence || old.is_none();
+        let keys = own_key.filter(|_| plain && !font_units);
+        input_path.push(out.set_inputs(el, keys.map(|k| (k, parts.finish())), influence));
         var_path.push(vars);
         extra_path.push(extra);
         fl_frames.push(frame);
@@ -7830,6 +8095,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             shown,
             hidden,
             container,
+            kept: false,
         })
     }
 }
@@ -7869,7 +8135,7 @@ fn run_with_budget(
         .and_then(StyledDocument::inc)
         .filter(|inc| inc.vp == vp && inc.env == env && inc.sets.fits(doc, &list))
         .map(|inc| inc.sets.clone())
-        .unwrap_or_else(|| crate::trees::KeptSets::build(doc, &list, vp, env));
+        .unwrap_or_else(|| crate::trees::KeptSets::build(doc, &list, vp, env, None));
     let sets = RuleSets::of(&list, kept.clone());
     // Custom properties: one random hash key per computation (see `varmap.rs`), and the
     // substitution budgets (see `custom.rs`).

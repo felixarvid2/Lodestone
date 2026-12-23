@@ -643,6 +643,49 @@ fn a_container_query_that_flips_during_a_transition_starts_the_childs() {
 }
 
 #[test]
+fn a_style_that_the_container_takes_back_starts_no_transition() {
+    // The class makes the child blue, and what it does to the container's width makes it red
+    // again in the same update: it never was blue. The other way round it goes from red to blue
+    // once, from the start.
+    let page = |on: &str, narrow: &str| {
+        format!(
+            "<style>body{{margin:0}}#c{{container-type:inline-size;width:200px}}\
+             #k{{height:50px;background:rgb(255,0,0);transition:background-color 1s linear}}\
+             .on{{width:100px!important}}.on #k{{background:{on}}}\
+             @container (max-width:150px){{.on #k{{background:{narrow}}}}}</style>\
+             <div id=c><div id=k></div></div>"
+        )
+    };
+    for (on, narrow, runs) in [
+        ("rgb(0,0,255)", "rgb(255,0,0)", false),
+        ("rgb(255,0,0)", "rgb(0,0,255)", true),
+        ("rgb(0,255,0)", "rgb(0,0,255)", true),
+    ] {
+        let mut v = load(&page(on, narrow), false);
+        let t0 = Instant::now();
+        v.pump(t0);
+        v.mutate(|d| {
+            let el = d.element_by_id("c").unwrap();
+            assert!(d.set_attribute(el, "class", "on"));
+        });
+        assert_eq!(v.pump(t0).next_wakeup.is_some(), runs, "{on} {narrow}");
+        assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+        v.pump(t0 + ms(500));
+        let half = if runs {
+            [128, 0, 128, 255]
+        } else {
+            [255, 0, 0, 255]
+        };
+        assert!(
+            near(px(&v.render(), 10, 10), half),
+            "{on} {narrow} {:?}",
+            px(&v.render(), 10, 10)
+        );
+        v.debug_check_incremental_layout().unwrap();
+    }
+}
+
+#[test]
 fn display_none_with_allow_discrete_waits_for_the_fade_out() {
     for allow in [true, false] {
         let behaviour = if allow { " allow-discrete" } else { "" };

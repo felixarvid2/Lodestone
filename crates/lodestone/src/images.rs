@@ -228,6 +228,8 @@ struct InlineSvgs {
     css: String,
     /// The document, its styles or its layout may have changed since the last drawing.
     stale: bool,
+    /// More than the layout may have: what is drawn is worked out again.
+    changed: bool,
     drawn: HashMap<NodeId, DrawnSvg>,
     sprites: Sprites,
 }
@@ -260,6 +262,11 @@ impl Sprites {
 }
 
 impl InlineSvgs {
+    fn touch(&mut self) {
+        self.stale = true;
+        self.changed = true;
+    }
+
     /// Puts the drawings for the boxes in `tree` in `images`. The page has `decoded_bytes` of
     /// other images.
     fn draw(
@@ -276,6 +283,7 @@ impl InlineSvgs {
         if !std::mem::take(&mut self.stale) {
             return;
         }
+        let changed = std::mem::take(&mut self.changed);
         let boxes = lode_layout::svg_boxes(tree, MAX_INLINE_SVGS);
         if boxes.is_empty() && self.drawn.is_empty() {
             return;
@@ -306,15 +314,19 @@ impl InlineSvgs {
         let sprites = &self.sprites;
         let outside = |link: &str| sprites.find(link);
         for (node, (w, h)) in boxes {
+            let size = [w, h, scale].map(f32::to_bits);
+            if !changed && old.get(&node).is_some_and(|d| d.of.size == size) {
+                let kept = old.remove_entry(&node);
+                bytes = bytes.saturating_sub(kept.as_ref().map_or(0, |(_, d)| d.of.xml.len()));
+                drawn.extend(kept);
+                continue;
+            }
             let Some(xml) = lode_svg::inline::painted_source(
                 document, styles, node, &mut bytes, &self.css, by_id, &outside,
             ) else {
                 continue;
             };
-            let of = Arc::new(SvgSnapshot {
-                xml,
-                size: [w, h, scale].map(f32::to_bits),
-            });
+            let of = Arc::new(SvgSnapshot { xml, size });
             let image = same
                 .entry(of.clone())
                 .or_insert_with(|| {
@@ -616,7 +628,7 @@ impl PageImages {
             self.base = base.clone();
             self.backgrounds.clear();
             self.inline.sprites = Sprites::default();
-            self.inline.stale = true;
+            self.inline.touch();
         }
     }
 
@@ -659,12 +671,19 @@ impl PageImages {
         }
         if css != self.inline.css {
             self.inline.css = css;
-            self.inline.stale = true;
+            self.inline.touch();
         }
     }
 
-    /// Notes that the styles or the layout changed, for [`PageImages::draw_inline`].
+    /// Notes that inline `<svg>` elements or their styles may have changed, for
+    /// [`PageImages::draw_inline`].
     pub(crate) fn touch_inline(&mut self) {
+        self.inline.touch();
+    }
+
+    /// Notes that there is another layout, where the inline `<svg>` elements can have boxes of
+    /// other sizes.
+    pub(crate) fn place_inline(&mut self) {
         self.inline.stale = true;
     }
 
@@ -742,7 +761,9 @@ impl PageImages {
             }
             any = true;
         }
-        self.inline.stale |= any;
+        if any {
+            self.inline.touch();
+        }
         any
     }
 
@@ -774,6 +795,7 @@ impl PageImages {
         let mut inline = InlineSvgs {
             css: self.inline.css.clone(),
             stale: true,
+            changed: true,
             drawn: HashMap::new(),
             sprites: self.inline.sprites.clone(),
         };
@@ -800,7 +822,7 @@ impl PageImages {
     /// load have no entry. Only the chosen URL of an element is looked up.
     /// The walk is linear in the document; a flush restyles the whole document anyway.
     pub(crate) fn sync(&mut self, document: &Document) {
-        self.inline.stale = true;
+        self.inline.touch();
         let mut invalid = HashSet::new();
         let mut live: HashMap<NodeId, Choice> = HashMap::new();
         let mut elements = 0;
@@ -1743,6 +1765,23 @@ pub(crate) fn affects_svg(
         (element.namespace == lode_dom::Namespace::Svg).then_some(change)
     });
     changes.max()
+}
+
+/// Whether other styles for the elements in `changes`, in boxes that stay as they are, can change
+/// what an inline `<svg>` shows.
+pub(crate) fn restyles_svg(
+    document: &Document,
+    changes: &[(NodeId, lode_css::ChangeKind)],
+) -> bool {
+    let is_svg = |n: NodeId| {
+        document
+            .element(n)
+            .is_some_and(|e| e.namespace == lode_dom::Namespace::Svg)
+    };
+    // What is in a `<foreignObject>` is of another namespace.
+    changes
+        .iter()
+        .any(|&(n, _)| std::iter::successors(Some(n), |&n| document.get(n)?.parent()).any(is_svg))
 }
 
 /// Whether the mutations in `batch` can change the page's images: an overflowed log, a child

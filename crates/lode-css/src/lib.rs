@@ -156,7 +156,8 @@ pub use query::{QUERY_BUDGET_BASE, QUERY_BUDGET_PER_NODE, QueryError, SelectorLi
 pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
 pub use restyle::{
     DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, changes_form_state, restyle,
-    restyle_animated, restyle_animated_with_environment, restyle_with_fonts, roots_from_mutations,
+    restyle_animated, restyle_animated_with_environment, restyle_for_container_sizes,
+    restyle_with_fonts, roots_from_mutations,
 };
 pub use sizes::{MAX_SIZES_ENTRIES, source_size, source_size_with_environment};
 pub use supports::css_supports;
@@ -1321,6 +1322,10 @@ impl ContainerSizes {
     }
     pub fn get(&self, node: NodeId) -> Option<(f32, f32)> {
         self.sizes.get(&node).copied()
+    }
+    /// The containers with a size.
+    pub fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.sizes.keys().copied()
     }
     pub fn len(&self) -> usize {
         self.sizes.len()
@@ -5253,11 +5258,19 @@ pub struct StyledDocument {
     extras: Vec<Option<(u32, cascade::Extra)>>,
     /// The properties of `cascade::LONERS` that some element takes from its parent by `inherit`.
     pub(crate) inherits: u8,
+    /// The same of `::before`, `::after` and `::backdrop`, which take them from their element.
+    pub(crate) pseudo_inherits: u8,
+    /// The elements with an animated custom property, on themselves or a generated box, when
+    /// they were styled.
+    sampled: lode_dom::NodeSet,
     /// See [`StyledDocument::font_unit_elements`].
     font_units: lode_dom::NodeSet,
     vars: Vec<Option<(u32, varmap::VarMap)>>,
     /// The `class` attribute each element had when it was styled (`None`: it had none).
     classes: Vec<Option<(u32, Option<Box<str>>)>>,
+    /// What the style of each element was computed from.
+    inputs: Vec<Option<(u32, cascade::Inputs)>>,
+    last_input: u64,
     /// The computed styles of the position try fallback options of each element (in the order
     /// of its `position-try-fallbacks`), tagged with the node generation.
     try_styles: Vec<Option<(u32, Vec<SharedStyle>)>>,
@@ -5276,6 +5289,9 @@ pub struct StyledDocument {
     before_change: lode_dom::NodeMap<SharedStyle>,
     /// The same for generated boxes with a `transition-*` style.
     pseudo_before_change: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
+    /// In a document with query containers, what the elements that an update restyled had before
+    /// it: they can be restyled again in the same update, for the sizes of its layout.
+    first_styles: lode_dom::NodeMap<(Option<SharedStyle>, PseudoSet)>,
     /// The styles of the document this one replaced (a full restyle, see
     /// [`StyledDocument::keep_before_change`]), until `Transitions::after_style` takes them: the
     /// before-change styles of the elements the cascade did not note in `before_change`.
@@ -5359,6 +5375,20 @@ pub(crate) struct PseudoSet {
 }
 
 impl PseudoSet {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.before.is_none()
+            && self.after.is_none()
+            && self.backdrop.is_none()
+            && self.marker.is_none()
+            && self.only_boxes()
+    }
+    /// Whether there are styles of boxes only, none of a part of the text.
+    pub(crate) fn only_boxes(&self) -> bool {
+        self.first_letter.is_none()
+            && self.selection.is_none()
+            && self.highlights.is_none()
+            && self.placeholder.is_none()
+    }
     /// The style of the generated box `which` (`::before`, `::after` or `::marker`).
     pub(crate) fn get(&self, which: PseudoElement) -> Option<&SharedStyle> {
         match which {
@@ -5466,7 +5496,11 @@ impl StyledDocument {
             counter_styles: Arc::new(CounterStyles::default()),
             extras: vec![None; node_count],
             classes: vec![None; node_count],
+            inputs: vec![None; node_count],
+            last_input: 0,
             inherits: 0,
+            pseudo_inherits: 0,
+            sampled: Default::default(),
             font_units: Default::default(),
             vars: vec![None; node_count],
             try_styles: Vec::new(),
@@ -5475,6 +5509,7 @@ impl StyledDocument {
             pseudo_anim_base: HashMap::new(),
             has_transitions: false,
             before_change: Default::default(),
+            first_styles: Default::default(),
             pseudo_before_change: Default::default(),
             prior: Vec::new(),
             prior_pseudo: Default::default(),
@@ -5504,6 +5539,39 @@ impl StyledDocument {
         style: SharedStyle,
     ) {
         self.pseudo_before_change.insert((el, which), style);
+    }
+    /// Forgets what the elements restyled so far had before the update: another one starts.
+    pub(crate) fn clear_first_styles(&mut self) {
+        self.first_styles.clear();
+    }
+    /// Notes what `el` had before it was restyled, the first time in an update.
+    pub(crate) fn note_first_style(
+        &mut self,
+        el: NodeId,
+        old: Option<SharedStyle>,
+        pseudos: PseudoSet,
+    ) {
+        self.first_styles.entry(el).or_insert((old, pseudos));
+    }
+    /// After another restyle in the same update: the before-change styles are those from before
+    /// the first.
+    pub(crate) fn before_first_change(&mut self) {
+        for (&el, (old, pseudos)) in &self.first_styles {
+            if let Some(before) = self.before_change.get_mut(&el) {
+                match old {
+                    Some(old) => before.clone_from(old),
+                    None => drop(self.before_change.remove(&el)),
+                }
+            }
+            for which in transition::TRANSITION_PSEUDOS {
+                if let Some(before) = self.pseudo_before_change.get_mut(&(el, which)) {
+                    match pseudos.get(which) {
+                        Some(old) => before.clone_from(old),
+                        None => drop(self.pseudo_before_change.remove(&(el, which))),
+                    }
+                }
+            }
+        }
     }
     /// Notes that an incremental restyle showed `el` from `display: none` (see
     /// [`StyledDocument::shown`]).
@@ -5590,6 +5658,7 @@ impl StyledDocument {
     }
 
     pub(crate) fn take_before_change(&mut self) -> transition::BeforeChange {
+        self.first_styles.clear();
         transition::BeforeChange::new(
             (
                 std::mem::take(&mut self.before_change),
@@ -5685,6 +5754,31 @@ impl StyledDocument {
     }
     pub(crate) fn set_anim_base(&mut self, el: NodeId, base: Vec<(properties::Prop, AnimValue)>) {
         self.anim_base.insert(el, base);
+    }
+    /// Whether `values` are of the properties that were animated on `el` when it was styled, and
+    /// of no others.
+    pub(crate) fn animates_only(
+        &self,
+        el: NodeId,
+        values: &[(properties::Prop, AnimValue)],
+    ) -> bool {
+        self.anim_base.get(&el).is_some_and(|base| {
+            base.len() == values.len()
+                && values.iter().all(|(p, _)| base.iter().any(|(q, _)| p == q))
+        })
+    }
+    pub(crate) fn has_pseudo_anim_base(&self, el: NodeId, which: PseudoElement) -> bool {
+        self.pseudo_anim_base.contains_key(&(el, which))
+    }
+    pub(crate) fn note_sampled_variables(&mut self, el: NodeId, sampled: bool) {
+        if sampled {
+            self.sampled.insert(el);
+        } else if !self.sampled.is_empty() {
+            self.sampled.remove(&el);
+        }
+    }
+    pub(crate) fn has_sampled_variables(&self, el: NodeId) -> bool {
+        self.sampled.contains(&el)
     }
     pub(crate) fn clear_anim_base(&mut self, el: NodeId) {
         if !self.anim_base.is_empty() {
@@ -6204,6 +6298,46 @@ impl StyledDocument {
         )
     }
 
+    /// Keeps the class attribute that `id` has now, when nothing else of it is stored again.
+    pub(crate) fn set_class(&mut self, id: NodeId, class: Option<&str>) {
+        if let Some(Some((g, c))) = self.classes.get_mut(id.index())
+            && *g == id.generation()
+            && c.as_deref() != class
+        {
+            *c = class.map(Box::from);
+        }
+    }
+
+    /// What the style of `id` was computed from, as the last visit stored it.
+    pub(crate) fn inputs(&self, id: NodeId) -> Option<cascade::Inputs> {
+        let (g, inputs) = self.inputs.get(id.index())?.as_ref()?;
+        (*g == id.generation()).then_some(*inputs)
+    }
+
+    /// Stores what the style of `id` was computed from: `keys` is `None` when it cannot be told.
+    /// `influence`: what the elements below it take from it is not what it was. Returns the
+    /// number that stands for that.
+    pub(crate) fn set_inputs(
+        &mut self,
+        id: NodeId,
+        keys: Option<(u64, u64)>,
+        influence: bool,
+    ) -> u64 {
+        let result = match self.inputs(id) {
+            Some(old) if !influence => old.result,
+            _ => {
+                self.last_input += 1;
+                self.last_input
+            }
+        };
+        let i = id.index();
+        if i >= self.inputs.len() {
+            self.inputs.resize(i + 1, None);
+        }
+        self.inputs[i] = Some((id.generation(), cascade::Inputs { result, keys }));
+        result
+    }
+
     /// The classes that `id` gained and lost since it was styled, in lower case; `None` when it
     /// has no style.
     pub(crate) fn changed_classes(&self, doc: &Document, id: NodeId) -> Option<Vec<String>> {
@@ -6255,8 +6389,10 @@ impl StyledDocument {
         clear(&mut self.extras, i);
         clear(&mut self.vars, i);
         clear(&mut self.classes, i);
+        clear(&mut self.inputs, i);
         clear(&mut self.try_styles, i);
         self.font_units.remove(&id);
+        self.sampled.remove(&id);
         self.take_pseudos(id);
     }
 
@@ -6280,6 +6416,7 @@ impl StyledDocument {
         self.anim_base.retain(|id, _| live(id));
         self.pseudo_anim_base.retain(|(id, _), _| live(id));
         self.before_change.retain(|id, _| live(id));
+        self.first_styles.clear();
         self.pseudo_before_change.retain(|(id, _), _| live(id));
         self.prior_pseudo.retain(|(id, _), _| live(id));
         self.starting.retain(|id, _| live(id));
@@ -6290,6 +6427,7 @@ impl StyledDocument {
         self.first_line.retain(|id, _| live(id));
         self.first_line_roots.retain(live);
         self.font_units.retain(live);
+        self.sampled.retain(live);
         self.selection.retain(|id, _| live(id));
         self.highlights.retain(|id, _| live(id));
         self.first_line_pseudo.retain(|(id, _), _| live(id));
@@ -6310,6 +6448,11 @@ impl StyledDocument {
             }
         }
         for (i, e) in self.classes.iter_mut().enumerate() {
+            if e.as_ref().is_some_and(|(g, _)| stale(i, *g)) {
+                *e = None;
+            }
+        }
+        for (i, e) in self.inputs.iter_mut().enumerate() {
             if e.as_ref().is_some_and(|(g, _)| stale(i, *g)) {
                 *e = None;
             }

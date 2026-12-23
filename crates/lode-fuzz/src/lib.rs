@@ -534,7 +534,7 @@ pub fn restyle_run(data: &[u8]) -> u64 {
     };
     let roots = first
         .iter()
-        .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Own))
+        .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Animated))
         .collect();
     restyle(
         &doc,
@@ -677,7 +677,7 @@ pub fn restyle_run(data: &[u8]) -> u64 {
         let changed = transitions.after_style(&doc, &mut styled, Some(t0 + t));
         let roots = changed
             .iter()
-            .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Own))
+            .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Animated))
             .collect();
         restyle(
             &doc,
@@ -695,7 +695,7 @@ pub fn restyle_run(data: &[u8]) -> u64 {
             let changed = transitions.tick(t0 + t);
             let roots = changed
                 .iter()
-                .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Own))
+                .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Animated))
                 .collect();
             restyle(
                 &doc,
@@ -707,7 +707,7 @@ pub fn restyle_run(data: &[u8]) -> u64 {
             let changed = transitions.after_style(&doc, &mut styled, Some(t0 + t));
             let roots = changed
                 .iter()
-                .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Own))
+                .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Animated))
                 .collect();
             restyle(
                 &doc,
