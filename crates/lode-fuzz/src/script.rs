@@ -3,6 +3,7 @@
 
 use std::{cell::RefCell, collections::HashSet, fmt::Write, rc::Rc};
 
+mod batch;
 mod form;
 
 use lode_dom::Document;
@@ -459,6 +460,12 @@ fn run(data: &[u8]) {
         limits,
     );
     page.js_mut().attach_document(doc.clone()).unwrap();
+    if let Some((&first, rest)) = data.split_first()
+        && first & 15 == 12
+        && !rest.is_empty()
+    {
+        batch::check(&mut page, rest);
+    }
     // Exercise body parsing on a subset of pages, preserving pages
     // without a Fetch host and the full DOM sequence on both paths.
     if data.first().is_some_and(|b| b & 15 == 14) {

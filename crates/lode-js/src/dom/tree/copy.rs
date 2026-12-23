@@ -21,7 +21,7 @@ fn allocate(d: &mut Document, data: NodeData) -> NodeId {
     }
 }
 
-fn bytes(data: &NodeData) -> usize {
+pub(super) fn bytes(data: &NodeData) -> usize {
     match data {
         NodeData::Element(e) => {
             e.name.len()
