@@ -11,8 +11,8 @@
 //! them. The `-webkit-mask-*` aliases are not supported.
 
 use crate::background::{
-    self, SpecBgSize, SpecDim, box_keyword, ident_lc, is_position_token, layers_of,
-    parse_repeat_layer, parse_size_layer, repeat_style, size_end, url_at,
+    self, SpecBgSize, SpecDim, box_keyword, ident_lc, layers_of, parse_repeat_layer,
+    parse_size_layer, repeat_style, size_end, url_at,
 };
 use crate::border_image::SpecSource;
 use crate::gradient::{
@@ -203,14 +203,11 @@ fn parse_layer(toks: &[Token]) -> Option<Layer> {
                 boxes.extend(box_keyword(t));
                 i += 1;
             }
-            _ if is_position_token(t) => {
+            _ if background::position_end(toks, i) > i => {
                 if position.is_some() {
                     return None;
                 }
-                let mut end = i;
-                while end < toks.len() && end - i < 4 && is_position_token(&toks[end]) {
-                    end += 1;
-                }
+                let end = background::position_end(toks, i);
                 position = Some(parse_position(&toks[i..end])?);
                 i = end;
                 if matches!(toks.get(i), Some(Token::Delim('/'))) {

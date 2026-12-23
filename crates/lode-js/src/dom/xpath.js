@@ -1,13 +1,14 @@
 // Bounded XPath evaluator. The parser builds closures, never script source.
 // Node sets and parser stacks are private arrays without a prototype.
-(function(P,share,K,revision){
+(function(P,share,K,revision,walk,arrange,attribute){
     "use strict";
     const str=P.String,cut=P.cut,index=P.indexString,def=P.defineProperty,arr=P.isArray;
     const get=P.weakMapGet,set=P.weakMapSet,slots=new P.WeakMap(),key={__proto__:null};
     const fail=n=>{throw new P.DOMException(n,n)},bad=()=>fail("SyntaxError"),limit=()=>fail("QuotaExceededError");
     const list=()=>P.setPrototypeOf([],null),one=x=>{const a=list();if(x)a[0]=x;return a};
     const state=o=>{const v=get(slots,o);if(!v)throw new P.TypeError("Illegal receiver");return v};
-    function push(a,n){if(a.length>=4096)limit();a[a.length]=n}
+    // As many as a document has nodes at most (`MAX_DOC_NODES`).
+    function push(a,n){if(a.length>=1000000)limit();a[a.length]=n}
     // The walker operations are captured before any page script. Attributes
     // have private slots rather than native Node handles. Consult those slots
     // directly, without looking up public properties on arbitrary elements.
@@ -34,6 +35,9 @@
         return 0;
     }
     function unique(a){
+        if(a.length<2)return a;
+        const sorted=arrange(a);
+        if(sorted)return P.setPrototypeOf(sorted,null);
         const seen=new P.WeakMap(),out=list();
         for(let i=0;i<a.length;i++)if(!get(seen,a[i])){set(seen,a[i],true);push(out,a[i])}
         return P.sort(out,order);
@@ -58,7 +62,7 @@
         if(arr(x)||arr(y)){
             if(typeof x==="boolean"||typeof y==="boolean")return test(op,bool(x),bool(y));
             const a=arr(x)?x:oneValue(x),b=arr(y)?y:oneValue(y);
-            if(a.length*b.length>65536)limit();
+            if(a.length*b.length>1000000)limit();
             for(let i=0;i<a.length;i++)for(let j=0;j<b.length;j++)
                 if(test(op,arr(x)?value(a[i]):x,arr(y)?value(b[j]):y))return true;
             return false;
@@ -85,55 +89,73 @@
     const kinds={__proto__:null,node:0,text:3,comment:8,"processing-instruction":7};
     const axes={__proto__:null,child:1,attribute:1,self:1,parent:1,descendant:1,"descendant-or-self":1,
         ancestor:1,"ancestor-or-self":1,following:1,preceding:1,"following-sibling":1,"preceding-sibling":1};
-    function visit(c){if(--c.budget<0)limit()}
-    function axis(c,n,k,match){
-        const a=list(),add=x=>{visit(c);if(kind(x)!==10&&match(x))push(a,x)};
-        if(k==="self")add(n);
-        else if(k==="parent"){if(parent(n))add(parent(n))}
-        else if(k==="attribute"){
-            if(kind(n)===1){
-                const names=B.names(n);
-                for(let i=0;i<names.length;i++){
-                    const name=names[i];
-                    if(name==="xmlns"||index(name,"xmlns:")===0){visit(c);continue}
-                    add(K.attributes().at(n,name));
-                }
+    function visit(c,n=1){if((c.budget-=n)<0)limit()}
+    // What the axis `k` of `n` has of the kind and the name in `t`, and what `t.test` says yes to.
+    function axis(c,n,k,t){
+        if(k==="attribute"){
+            const a=list();
+            if(kind(n)!==1||t.kind)return a;
+            const names=B.names(n);
+            visit(c,names.length);
+            for(let i=0;i<names.length;i++){
+                const name=names[i];
+                if(name==="xmlns"||index(name,"xmlns:")===0)continue;
+                if(t.name!==null&&P.lower(name)!==t.lower&&index(name,":")<0)continue;
+                const x=K.attributes().at(n,name);
+                if(!t.test||t.test(x,c))push(a,x);
             }
-        }else if(kind(n)===2&&(k==="child"||k==="descendant"||k==="descendant-or-self"||
-                k==="following-sibling"||k==="preceding-sibling")){
-            if(k==="descendant-or-self")add(n);
-        }else if(k==="ancestor"||k==="ancestor-or-self"){
-            for(let t=k==="ancestor"?parent(n):n;t;t=parent(t))add(t);
-        }else if(k==="child"){for(let t=T.first(n);t;t=T.next(t))add(t)}
-        else if(k==="following-sibling"){for(let t=T.next(n);t;t=T.next(t))add(t)}
-        else if(k==="preceding-sibling"){for(let t=T.previous(n);t;t=T.previous(t))add(t)}
-        else{
-            const all=k==="preceding"||k==="following",base=all?root(n):n;
-            let t=base;
-            while(t){
-                if(!all){if(t!==base||k==="descendant-or-self")add(t);else visit(c)}
-                else if(k==="preceding"?order(t,n)<0&&!K.contains(t,baseOf(n)):order(t,n)>0&&(attr(n)||!K.contains(n,t)))add(t);
-                else visit(c);
-                const child=T.first(t);
-                if(child){t=child;continue}
-                while(t!==base&&!T.next(t))t=T.parent(t);
-                t=t===base?null:T.next(t);
-            }
-            if(k==="preceding")for(let i=0,j=a.length-1;i<j;i++,j--){const t=a[i];a[i]=a[j];a[j]=t}
+            return a;
         }
+        let from=n,self=null;
+        if(kind(n)===2){
+            if(k==="child"||k==="descendant"||k==="following-sibling"||k==="preceding-sibling")return list();
+            if(k==="self"||k==="descendant-or-self"||k==="ancestor-or-self"){
+                // An attribute is no element, and has no children.
+                self=t.kind===0&&!t.element?n:null;
+                if(k!=="ancestor-or-self")return one(self);
+            }
+            from=parent(n);
+            if(!from)return one(self);
+            // Its element comes first, and what that holds comes after it.
+            if(k==="parent")k="self";
+            else if(k==="ancestor"||k==="ancestor-or-self")k="ancestor-or-self";
+        }
+        const inside=k==="following"&&from!==n?part(c,from,"descendant",t):null;
+        let a=part(c,from,k,t);
+        if(inside){for(let i=0;i<a.length;i++)push(inside,a[i]);a=inside}
+        if(self){const b=one(self);for(let i=0;i<a.length;i++)push(b,a[i]);return b}
         return a;
+    }
+    function part(c,n,k,t){
+        const a=P.setPrototypeOf(walk(n,k,t.element?1:t.kind,t.name),null);
+        const seen=a[a.length-1];
+        visit(c,seen<0?-seen:seen);
+        a.length--;
+        // Below zero: HTML elements of just that name.
+        if(!t.test||seen<0&&c.html&&t.plain)return a;
+        const b=list();
+        for(let i=0;i<a.length;i++)if(t.test(a[i],c))push(b,a[i]);
+        return b;
     }
     function filter(c,a,preds){
         for(let i=0;i<preds.length;i++){
             const b=list(),p=preds[i];
             for(let j=0;j<a.length;j++){
-                visit(c);const v=p(c,a[j],j+1,a.length);
+                visit(c);
+                const v=p.attr===null?p.run(c,a[j],j+1,a.length):kind(a[j])===1&&attribute(a[j],p.attr,c.html)!==null;
                 if(typeof v==="number"?v===j+1:bool(v))push(b,a[j]);
             }
             a=b;
         }
         return a;
     }
+    const any={__proto__:null,kind:0,element:false,name:null,lower:null,test:null};
+    const everything={__proto__:null,forward:true,flat:false,through:false,run:(c,n)=>axis(c,n,"descendant-or-self",any)};
+    // The functions that take a set as the text of its first node.
+    const texts={__proto__:null,contains:1,"starts-with":1,"substring-before":1,"substring-after":1,translate:1,
+        string:1,number:1,"string-length":1,"normalize-space":1,concat:1,substring:1};
+    // The functions that give a number.
+    const numbers={__proto__:null,position:1,last:1,count:1,sum:1,floor:1,ceiling:1,round:1,number:1,"string-length":1};
     // Validate function names and arities even on unvisited branches.
     const arity={__proto__:null,position:0,last:0,true:0,false:0,count:1,boolean:1,not:1,sum:1,
         floor:1,ceiling:1,round:1,contains:2,"starts-with":2,"substring-before":2,
@@ -153,7 +175,10 @@
     }
     function call(name,args,c,n,pos,last){
         const v=list();
-        for(let i=0;i<args.length;i++)v[i]=args[i](c,n,pos,last);
+        for(let i=0;i<args.length;i++){
+            const a=args[i].attr;
+            v[i]=a!==null&&texts[name]?kind(n)===1?attribute(n,a,c.html)??"":"":args[i].run(c,n,pos,last);
+        }
         const first=()=>!v.length?n:check(v[0])[0],s=()=>v.length?string(v[0]):value(n);
         switch(name){
             case "position":return pos;
@@ -242,7 +267,9 @@
     function compile(source,resolver){
         source=str(source);if(source.length>4096)limit();
         const tokens=list(),re=/\s*(\/\/|::|\.\.|!=|<=|>=|[a-zA-Z_\u0080-\uffff][\w.\-\u0080-\uffff]*(?::(?:[\w.\-]+|\*))?|\d+(?:\.\d*)?|\.\d+|"[^"]*"|'[^']*'|[\/()[\]@.,|+\-*<>=])/y;
-        let off=0,i=0;
+        // Whether the expression parsed last is a number, which as a predicate is a position.
+        // If it is `@name` alone, that name: its value is enough for most of what asks.
+        let off=0,i=0,numeric=false,single=null;
         while(off<source.length){
             re.lastIndex=off;const m=P.regexpExec(re,source);
             if(!m){if(P.trim(cut(source,off)))bad();break}
@@ -250,11 +277,24 @@
         }
         const eat=s=>tokens[i]===s?(i++,true):false;
         const expect=s=>{if(!eat(s))bad()};
-        function preds(depth){const a=list();while(eat("[")){push(a,expression(1,depth+1));expect("]")}return a}
-        function step(depth){
-            let axisName="child",match;
-            if(eat(".")){axisName="self";match=()=>true}
-            else if(eat("..")){axisName="parent";match=()=>true}
+        function preds(depth){
+            const a=list();
+            a.positional=false;
+            while(eat("[")){
+                const start=i;
+                push(a,part(1,depth));
+                if(numeric)a.positional=true;
+                for(let j=start;j<i;j++)if(tokens[j]==="position"||tokens[j]==="last")a.positional=true;
+                expect("]");
+            }
+            return a;
+        }
+        // With `deep` the step is the one after `//`: it goes through the subtree at once when no
+        // predicate asks for a position among siblings, and `true` comes with it.
+        function step(depth,deep){
+            let axisName="child",match=any;
+            if(eat("."))axisName="self";
+            else if(eat(".."))axisName="parent";
             else{
                 if(eat("@"))axisName="attribute";
                 else if(tokens[i+1]==="::"){axisName=tokens[i];i+=2;if(!axes[axisName])bad()}
@@ -267,7 +307,8 @@
                         if(!literal||literal[0]!=="'"&&literal[0]!=='"')bad();
                         target=cut(literal,1,-1);
                     }
-                    expect(")");match=x=>(!kinds[k]||kind(x)===kinds[k])&&(target===null||T.name(x)===target);
+                    expect(")");
+                    match={__proto__:null,kind:kinds[k],element:false,name:null,lower:null,test:target===null?null:x=>T.name(x)===target};
                 }else{
                     if(k!=="*"&&!P.regexpExec(/^[a-zA-Z_\u0080-\uffff]/,k))bad();
                     const j=index(k,":"),prefix=j<0?null:cut(k,0,j),name=cut(k,j+1);
@@ -283,68 +324,88 @@
                         if(uri==null)fail("NamespaceError");
                         uri=str(uri);
                     }
-                    match=x=>{
-                        const attribute=axisName==="attribute";
-                        if(kind(x)!==(attribute?2:1))return false;
-                        if(name==="*"&&prefix===null)return true;
-                        const actual=local(x),ns=namespace(x);
-                        const html=isHTML(x);
-                        if(uri!==null)return ns===uri&&(name==="*"||actual===name);
-                        if(html&&(attribute?ns===null:ns==="http://www.w3.org/1999/xhtml"))return P.lower(actual)===P.lower(name);
-                        return ns===null&&actual===name;
-                    };
+                    const attribute=axisName==="attribute",every=name==="*";
+                    const html="http://www.w3.org/1999/xhtml",low=P.lower(name);
+                    match={__proto__:null,kind:0,element:true,name:every?null:name,lower:low,
+                        plain:prefix===null,test:every&&prefix===null?null:(x,c)=>{
+                            const actual=local(x),ns=namespace(x);
+                            if(uri!==null)return ns===uri&&(every||actual===name);
+                            if(ns===(attribute?null:html)&&c.html&&(!attribute||K.uri(baseOf(x))===html))return P.lower(actual)===low;
+                            return ns===null&&actual===name;
+                        }};
                 }
             }
             const filters=preds(depth);
-            return (c,n)=>filter(c,axis(c,n,axisName,match),filters);
+            const through=!deep||filters.positional?undefined:axisName==="child"?"descendant":
+                axisName==="self"?"descendant-or-self":undefined;
+            const name=through??axisName;
+            const forward=name!=="parent"&&name!=="ancestor"&&name!=="ancestor-or-self"&&
+                name!=="preceding"&&name!=="preceding-sibling";
+            return {__proto__:null,attr:axisName==="attribute"&&match.plain&&match.name!==null&&!filters.length?match.name:null,forward,flat:name==="self"||name==="attribute",through:through!==undefined,run:(c,n)=>filter(c,axis(c,n,name,match),filters)};
         }
+        function part(min,depth){const run=expression(min,depth+1);return {__proto__:null,run,attr:single}}
         function expression(min,depth){
             if(depth>32)limit();
             const t=tokens[i];if(!t)bad();
-            let f,more=false;
-            if(eat("-")){const sub=expression(7,depth+1);f=(c,n,p,l)=>-number(sub(c,n,p,l))}
+            let f,more=false,start=false;
+            if(eat("-")){const sub=expression(7,depth+1);f=(c,n,p,l)=>-number(sub(c,n,p,l));numeric=true;single=null}
             else if(eat("(")){f=expression(1,depth+1);expect(")")}
-            else if(t[0]==="'"||t[0]==='"'){i++;const v=cut(t,1,-1);f=()=>v}
-            else if(P.regexpExec(/^(?:[0-9]|\.[0-9])/,t)){i++;f=()=>+t}
+            else if(t[0]==="'"||t[0]==='"'){i++;const v=cut(t,1,-1);f=()=>v;numeric=false;single=null}
+            else if(P.regexpExec(/^(?:[0-9]|\.[0-9])/,t)){i++;f=()=>+t;numeric=true;single=null}
             else if(tokens[i+1]==="("&&kinds[t]===undefined){
                 i+=2;const args=list();
-                if(!eat(")")){do{push(args,expression(1,depth+1))}while(eat(","));expect(")")}
+                if(!eat(")")){do{push(args,part(1,depth))}while(eat(","));expect(")")}
                 validateCall(t,args.length);
                 f=(c,n,p,l)=>call(t,args,c,n,p,l);
+                numeric=!!numbers[t];single=null;
             }else if(t==="/"||t==="//"){
                 f=(c,n)=>one(root(n));
                 if(t==="/"&&(!tokens[i+1]||tokens[i+1]===")"))i++;
-            }else{f=(c,n)=>one(n);more=true}
+                numeric=false;single=null;
+            }else{f=(c,n)=>one(n);more=start=true}
             if(!more&&tokens[i]==="["){
                 const sub=f,filters=preds(depth);
+                single=null;
                 f=(c,n,p,l)=>filter(c,check(sub(c,n,p,l)),filters);
+                numeric=false;
             }
             const steps=list();
             while(more||tokens[i]==="/"||tokens[i]==="//"){
-                if(!more){
-                    if(eat("//"))push(steps,(c,n)=>axis(c,n,"descendant-or-self",()=>true));
-                    else expect("/");
-                }
-                more=false;push(steps,step(depth));
+                const deep=!more&&eat("//");
+                if(!more&&!deep)expect("/");
+                more=false;
+                const next=step(depth,deep);
+                if(deep&&!next.through)push(steps,everything);
+                push(steps,next);
             }
+            if(steps.length)single=start&&steps.length===1?steps[0].attr:null;
             if(steps.length){
                 const sub=f;
+                numeric=false;
                 f=(c,n,p,l)=>{
                     let a=check(sub(c,n,p,l));
                     for(let j=0;j<steps.length;j++){
+                        if(a.length===1&&steps[j].forward){a=steps[j].run(c,a[0]);continue}
                         const b=list();
                         for(let h=0;h<a.length;h++){
-                            const xs=steps[j](c,a[h]);
+                            const xs=steps[j].run(c,a[h]);
                             for(let z=0;z<xs.length;z++)push(b,xs[z]);
                         }
-                        a=unique(b);
+                        a=steps[j].flat?b:unique(b);
                     }
                     return a;
                 };
             }
             while(prec[tokens[i]]>=min){
-                const op=tokens[i++],lhs=f,rhs=expression(prec[op]+1,depth+1);
-                f=(c,n,p,l)=>{
+                const op=tokens[i++],lhs=f,name=single,rhs=expression(prec[op]+1,depth+1);
+                numeric=prec[op]===5||prec[op]===6;
+                const direct=name!==null&&single===null&&(prec[op]===3||prec[op]===4);
+                single=null;
+                f=direct?(c,n,p,l)=>{
+                    const x=kind(n)===1?attribute(n,name,c.html):null,y=rhs(c,n,p,l);
+                    return x===null?typeof y==="boolean"&&test(op,false,y):
+                        test(op,typeof y==="boolean"?true:x,y);
+                }:(c,n,p,l)=>{
                     const x=lhs(c,n,p,l);
                     if(op==="and")return bool(x)&&bool(rhs(c,n,p,l));
                     if(op==="or")return bool(x)||bool(rhs(c,n,p,l));
@@ -357,7 +418,7 @@
     }
     function evaluate(run,n,type,result){
         if(n==null)fail("TypeError");
-        const origin=baseOf(n),version=revision(origin),c={__proto__:null,budget:65536};
+        const origin=baseOf(n),version=revision(origin),c={__proto__:null,budget:16000000,html:isHTML(origin)};
         let v=run(c,n,1,1);
         type=+type||0;
         if(!type)type=arr(v)?4:typeof v==="number"?1:typeof v==="string"?2:3;

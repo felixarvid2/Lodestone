@@ -228,22 +228,13 @@ fn orphans_and_widows_parse_inherit_and_serialize() {
     );
     assert_eq!(one("orphans: 99999999").orphans, MAX_ORPHANS_WIDOWS);
     assert_eq!(one("widows: 99999999").widows, MAX_ORPHANS_WIDOWS);
-    for bad in [
-        "0",
-        "-1",
-        "2.5",
-        "1px",
-        "auto",
-        "none",
-        "3 4",
-        "",
-        "calc(2 + 1)",
-    ] {
+    for bad in ["0", "-1", "2.5", "1px", "auto", "none", "3 4", ""] {
         let s = one(&format!(
             "orphans: 5; widows: 6; orphans: {bad}; widows: {bad}"
         ));
         assert_eq!((s.orphans, s.widows), (5, 6), "{bad} must be invalid");
     }
+    assert_eq!(one("orphans: calc(2 + 1)").orphans, 3);
     // Inherited, with `inherit` / `initial` working as usual.
     let mut d = Document::new();
     let root = d.root();

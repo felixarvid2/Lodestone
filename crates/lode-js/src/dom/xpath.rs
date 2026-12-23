@@ -1,17 +1,223 @@
 //! XPath iterators read a document revision independently of mutation observers.
 use super::{
-    Protos, illegal,
+    MAX_DOC_NODES, Protos, illegal,
     lazy::{Binding, HIDDEN, Lazy, METHOD},
-    this_wrapper,
+    node::{parent, visible_children},
+    this_wrapper, wrap,
 };
-use boa_engine::{Context, JsResult, JsValue};
+use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArray};
+use lode_dom::{Document, Namespace, NodeData, NodeId};
+use std::collections::HashSet;
 fn revision(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let (_, s) = this_wrapper(args.first().ok_or_else(illegal)?)?;
     Ok((s.doc()?.tree_revision() as f64).into())
 }
+
+/// The node after `id` in the document order of the tree under `top`, without its content if
+/// `skip`.
+fn following(d: &Document, top: NodeId, mut id: NodeId, skip: bool) -> Option<NodeId> {
+    if !skip && let Some(child) = visible_children(d, id).next() {
+        return Some(child);
+    }
+    while id != top {
+        if let Some(next) = d.node(id).next_sibling() {
+            return Some(next);
+        }
+        id = parent(d, id)?;
+    }
+    None
+}
+
+/// `walk(node, axis, kind, name)`: the nodes on `axis` of `node` that have the `nodeType` `kind`
+/// (0 for any but a doctype). With a `name` also the elements only that may have it: in any case
+/// and with any prefix; the caller looks closer. At the end, how many nodes were
+/// visited, below zero if all it found are HTML elements of just that name.
+fn walk(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let [node, axis, kind, name] = args else {
+        return Err(illegal());
+    };
+    let axis = axis.as_string().ok_or_else(illegal)?.to_std_string_lossy();
+    let kind = kind.to_u32(ctx)?;
+    let name = name.as_string().map(|n| n.to_std_string_lossy());
+    let (id, shared) = this_wrapper(node)?;
+    let mut found = Vec::new();
+    let mut visited = 0i32;
+    let mut plain = name.is_some();
+    {
+        let d = shared.doc()?;
+        if d.get(id).is_none() {
+            return Err(shared.stale());
+        }
+        let mut add = |n: NodeId| {
+            visited += 1;
+            let wanted = match d.data(n) {
+                NodeData::Element(e) => {
+                    matches!(kind, 0 | 1)
+                        && name.as_ref().is_none_or(|name| {
+                            let local = e.name.rsplit(':').next().unwrap_or_default();
+                            let is = local.eq_ignore_ascii_case(name)
+                                || e.name.eq_ignore_ascii_case(name);
+                            plain &= !is
+                                || e.namespace == Namespace::Html && local.len() == e.name.len();
+                            is
+                        })
+                }
+                NodeData::Text(_) => matches!(kind, 0 | 3),
+                NodeData::ProcessingInstruction { .. } => matches!(kind, 0 | 7),
+                NodeData::Comment(_) => matches!(kind, 0 | 8),
+                NodeData::Doctype { .. } => false,
+                NodeData::Document | NodeData::TemplateContents | NodeData::ShadowRoot(_) => {
+                    kind == 0
+                }
+            };
+            if wanted {
+                found.push(n);
+            }
+        };
+        let up = |from: Option<NodeId>| std::iter::successors(from, |&n| parent(&d, n));
+        match &*axis {
+            "self" => add(id),
+            "parent" => parent(&d, id).into_iter().for_each(add),
+            "ancestor" => up(parent(&d, id)).for_each(add),
+            "ancestor-or-self" => up(Some(id)).for_each(add),
+            "child" => visible_children(&d, id).for_each(add),
+            "following-sibling" if parent(&d, id).is_some() => {
+                std::iter::successors(d.node(id).next_sibling(), |&n| d.node(n).next_sibling())
+                    .for_each(add);
+            }
+            "preceding-sibling" if parent(&d, id).is_some() => {
+                std::iter::successors(d.node(id).prev_sibling(), |&n| d.node(n).prev_sibling())
+                    .filter(|&n| !d.data(n).is_tree_root())
+                    .for_each(add);
+            }
+            "descendant" | "descendant-or-self" => {
+                if axis != "descendant" {
+                    add(id);
+                }
+                std::iter::successors(following(&d, id, id, false), |&n| {
+                    following(&d, id, n, false)
+                })
+                .for_each(add);
+            }
+            "following" => {
+                let top = up(Some(id)).last().unwrap_or(id);
+                std::iter::successors(following(&d, top, id, true), |&n| {
+                    following(&d, top, n, false)
+                })
+                .for_each(add);
+            }
+            "preceding" => {
+                let above: HashSet<NodeId> = up(Some(id)).collect();
+                let top = up(Some(id)).last().unwrap_or(id);
+                std::iter::successors(Some(top), |&n| following(&d, top, n, false))
+                    .take_while(|&n| n != id)
+                    .filter(|n| !above.contains(n))
+                    .for_each(add);
+                found.reverse();
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::with_capacity(found.len() + 1);
+    for id in found {
+        out.push(wrap(&shared, id)?);
+    }
+    out.push(if plain { -visited } else { visited }.into());
+    Ok(JsArray::from_iter(out, ctx).into())
+}
+
+/// `attribute(element, name, html)`: the value of the attribute `name` in no namespace, in any
+/// case on an HTML element if `html`, or `null`.
+fn attribute(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let [element, name, html] = args else {
+        return Err(illegal());
+    };
+    let name = name.as_string().ok_or_else(illegal)?.to_std_string_lossy();
+    let (id, shared) = this_wrapper(element)?;
+    let d = shared.doc()?;
+    let e = d.element(id).ok_or_else(|| shared.stale())?;
+    let html = html.to_boolean() && e.namespace == Namespace::Html;
+    let found = e.attrs.iter().find(|a| {
+        if a.namespace.is_some() || a.prefix.is_some() || a.name == "xmlns" {
+            false
+        } else if html {
+            a.name.eq_ignore_ascii_case(&name)
+        } else {
+            a.name == name
+        }
+    });
+    Ok(found.map_or(JsValue::null(), |a| JsString::from(a.value.as_str()).into()))
+}
+
+/// `arrange(nodes)`: each of `nodes` once, in document order; `null` if they are not all nodes of
+/// one tree (attributes are not).
+fn arrange(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let nodes = args
+        .first()
+        .and_then(JsValue::as_object)
+        .ok_or_else(illegal)?;
+    let len = nodes
+        .get(boa_engine::js_string!("length"), ctx)?
+        .to_u32(ctx)?;
+    let mut set = HashSet::new();
+    let mut tree = None;
+    for i in 0..len.min(MAX_DOC_NODES as u32) {
+        let node = nodes.get(i, ctx)?;
+        let Ok((id, shared)) = this_wrapper(&node) else {
+            return Ok(JsValue::null());
+        };
+        if tree.get_or_insert_with(|| shared.clone()).map.as_ptr() != shared.map.as_ptr() {
+            return Ok(JsValue::null());
+        }
+        set.insert(id);
+    }
+    let Some(shared) = tree else {
+        return Ok(JsArray::from_iter([], ctx).into());
+    };
+    let mut out = Vec::with_capacity(set.len());
+    {
+        let d = shared.doc()?;
+        if set.iter().any(|&id| d.get(id).is_none()) {
+            return Err(shared.stale());
+        }
+        // The nearest node that holds them all.
+        let mut above: Option<Vec<NodeId>> = None;
+        for &id in &set {
+            let up: Vec<NodeId> = std::iter::successors(Some(id), |&n| parent(&d, n)).collect();
+            above = Some(match above {
+                None => up,
+                Some(old) => {
+                    let same = (old.iter().rev().zip(up.iter().rev()))
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    if same == 0 {
+                        return Ok(JsValue::null());
+                    }
+                    old[old.len() - same..].to_vec()
+                }
+            });
+        }
+        let top = above.and_then(|a| a.first().copied());
+        let mut next = top;
+        while let (Some(id), Some(top)) = (next, top) {
+            if set.contains(&id) {
+                out.push(id);
+                if out.len() == set.len() {
+                    break;
+                }
+            }
+            next = following(&d, top, id, false);
+        }
+    }
+    let out = out
+        .into_iter()
+        .map(|id| wrap(&shared, id))
+        .collect::<JsResult<Vec<_>>>()?;
+    Ok(JsArray::from_iter(out, ctx).into())
+}
 pub(super) static BINDING: Binding = Binding {
     source: include_str!("xpath.js"),
-    hooks: &[revision],
+    hooks: &[revision, walk, arrange, attribute],
 };
 // Capture the final document and XML accessors, including those installed by
 // custom elements. Pass XPath the walker operations and the private Attr cache.
