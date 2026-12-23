@@ -544,6 +544,17 @@ fn with_axis(tag: &[u8; 4]) -> WebFont {
             data[i..i + 4].copy_from_slice(tag);
         }
     }
+    if tag == b"ital" {
+        // The OpenType italic axis is binary. Give the fixture an actual
+        // 0..1 fvar range instead of clamping both values to opsz's minimum 8.
+        let record = b"ital\x00\x08\x00\x00\x00\x08\x00\x00\x00\x48\x00\x00";
+        let i = data
+            .windows(record.len())
+            .position(|v| v == record)
+            .unwrap();
+        data[i + 4..i + 12].fill(0);
+        data[i + 12..i + 16].copy_from_slice(&65536u32.to_be_bytes());
+    }
     font(&data)
 }
 
@@ -719,4 +730,22 @@ fn width_and_features_of_the_rule() {
     };
     assert_eq!(glyphs(&[]), 2);
     assert_eq!(glyphs(&[(*b"liga", 1)]), 1);
+}
+
+#[test]
+fn explicit_zero_slant_disables_the_implicit_axis_and_italic_faces_use_ital() {
+    let ctx = FontContext::with_bundled_fonts();
+    for (family, tag) in [("Italic", b"ital"), ("Slanted", b"slnt")] {
+        ctx.add_web_face(
+            desc(family, (400, 400), WebStyle::Normal, &[]),
+            &with_axis(tag),
+        )
+        .unwrap();
+        let tilted = styled(&ctx, &[family], 400, 100., -40.);
+        assert!(ctx.is_slanted(tilted), "{family}");
+        assert!(
+            !ctx.is_slanted(ctx.vary_font(tilted, &[(*tag, 0.)])),
+            "{family}"
+        );
+    }
 }

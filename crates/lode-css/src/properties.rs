@@ -5350,7 +5350,7 @@ fn parse_display_pair(toks: &[Token]) -> Option<Display> {
                     return None;
                 }
             }
-            k @ ("flow" | "flow-root" | "table" | "flex" | "grid" | "grid-lanes") => {
+            k @ ("flow" | "flow-root" | "table" | "flex" | "grid" | "grid-lanes" | "ruby") => {
                 if inside.replace(k.to_owned()).is_some() {
                     return None;
                 }
@@ -5392,6 +5392,7 @@ fn parse_display_pair(toks: &[Token]) -> Option<Display> {
         (true, "flow-root") => Display::InlineBlock,
         (false, "table") => Display::Table,
         (true, "table") => Display::InlineTable,
+        (true, "ruby") => Display::Ruby,
         (false, "flex") => Display::Flex,
         (true, "flex") => Display::InlineFlex,
         (false, "grid") => Display::Grid,
@@ -6412,19 +6413,49 @@ fn parse_specified(
             spec(out, Prop::TextOrientation, Value::TextOrientation(o));
         }
         "text-combine-upright" => {
-            let c = match kw(one()?)?.as_str() {
-                "none" => TextCombineUpright::None,
-                "all" => TextCombineUpright::All,
-                "digits" => TextCombineUpright::Digits,
-                _ => return None,
+            let c = if let [
+                k,
+                Token::Number {
+                    value,
+                    is_int: true,
+                },
+            ] = toks
+            {
+                if kw(k)? != "digits" {
+                    return None;
+                }
+                match *value {
+                    2. => TextCombineUpright::Digits,
+                    3. => TextCombineUpright::Digits3,
+                    4. => TextCombineUpright::Digits4,
+                    _ => return None,
+                }
+            } else {
+                match kw(one()?)?.as_str() {
+                    "none" => TextCombineUpright::None,
+                    "all" => TextCombineUpright::All,
+                    "digits" => TextCombineUpright::Digits,
+                    _ => return None,
+                }
             };
             spec(out, Prop::TextCombineUpright, Value::TextCombineUpright(c));
         }
         "text-autospace" => {
-            let a = match kw(one()?)?.as_str() {
-                "normal" => TextAutospace::Normal,
-                "no-autospace" => TextAutospace::NoAutospace,
-                _ => return None,
+            let a = if let [x, y] = toks {
+                match (kw(x)?.as_str(), kw(y)?.as_str()) {
+                    ("ideograph-alpha", "ideograph-numeric")
+                    | ("ideograph-numeric", "ideograph-alpha") => TextAutospace::AlphaNumeric,
+                    _ => return None,
+                }
+            } else {
+                match kw(one()?)?.as_str() {
+                    "normal" => TextAutospace::Normal,
+                    "auto" => TextAutospace::Auto,
+                    "ideograph-alpha" => TextAutospace::Alpha,
+                    "ideograph-numeric" => TextAutospace::Numeric,
+                    "no-autospace" => TextAutospace::NoAutospace,
+                    _ => return None,
+                }
             };
             spec(out, Prop::TextAutospace, Value::TextAutospace(a));
         }
@@ -7272,6 +7303,7 @@ fn parse_specified(
         // `auto` needs hyphenation dictionaries: invalid.
         "hyphens" => {
             let h = match kw(one()?)?.as_str() {
+                "auto" => Hyphens::Auto,
                 "manual" => Hyphens::Manual,
                 "none" => Hyphens::None,
                 _ => return None,

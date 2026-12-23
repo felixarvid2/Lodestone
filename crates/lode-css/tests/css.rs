@@ -4277,8 +4277,8 @@ fn hyphens_values_auto_invalid_and_inheritance() {
     assert_eq!(one("").hyphens, Hyphens::Manual);
     assert_eq!(one("hyphens: none").hyphens, Hyphens::None);
     assert_eq!(one("hyphens: MANUAL").hyphens, Hyphens::Manual);
-    // `auto` needs dictionaries and is invalid, as is everything else.
-    for bad in ["auto", "none manual", "5", "", "all"] {
+    assert_eq!(one("hyphens:auto").hyphens, Hyphens::Auto);
+    for bad in ["automatic", "none manual", "5", "", "all"] {
         assert_eq!(
             one(&format!("hyphens: none; hyphens: {bad}")).hyphens,
             Hyphens::None,

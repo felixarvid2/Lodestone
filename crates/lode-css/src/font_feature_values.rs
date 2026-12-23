@@ -15,7 +15,7 @@
 //!   CSS-wide keyword in its prelude is invalid, as the spec requires; system font names are not
 //!   recognized (there is no system font list here).
 //! - `@font-feature-values` inside `@media` follows the media query; inside `@container` it is
-//!   dropped; `@layer` order is ignored (source order decides); `@supports` is evaluated at parse
+//!   dropped; `@layer` uses normal cascade order; `@supports` is evaluated at parse
 //!   time like for style rules.
 //! - Only the `font-display` descriptor is accepted at the top level of the rule (validated, then
 //!   ignored); any other descriptor or unknown child block is dropped with a diagnostic.
@@ -184,6 +184,7 @@ pub struct FontFeatureValues {
     /// `@annotation` (indexes are `nalt` feature values).
     pub annotation: FeatureValueMap,
     pub(crate) media: Option<usize>,
+    pub(crate) layer: Option<usize>,
 }
 
 impl FontFeatureValues {
@@ -197,6 +198,7 @@ impl FontFeatureValues {
             ornaments: FeatureValueMap::default(),
             annotation: FeatureValueMap::default(),
             media,
+            layer: None,
         }
     }
 

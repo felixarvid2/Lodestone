@@ -72,9 +72,19 @@ fn text_combine_upright_lays_two_and_four_digits_into_one_em_cells() {
     let (none_width, none_combined, _) = run_vertical("1234", TextCombineUpright::None);
     assert_eq!(none_combined, None);
     assert!(approx(none_width, 32.0), "{none_width}");
-    // `digits` is parsed but not combined (documented as unsupported).
+    // Only ASCII digit runs that fit the requested maximum combine.
     let (digits_width, digits_combined, _) = run_vertical("12", TextCombineUpright::Digits);
-    assert_eq!(digits_combined, None);
+    assert_eq!(digits_combined, Some(1.));
+    assert_eq!(run_vertical("123", TextCombineUpright::Digits).1, None);
+    assert_eq!(
+        run_vertical("123", TextCombineUpright::Digits3).1,
+        Some(16. / 24.)
+    );
+    assert_eq!(
+        run_vertical("1234", TextCombineUpright::Digits4).1,
+        Some(0.5)
+    );
+    assert_eq!(run_vertical("A4", TextCombineUpright::Digits4).1, None);
     // "12" is one em even without combining with the fake metrics.
     assert!(approx(digits_width, 16.0));
 }
@@ -101,6 +111,8 @@ fn text_autospace_adds_one_eighth_em_between_ideographs_and_letters_or_digits() 
     assert!(approx(width("中A中1", TextAutospace::NoAutospace), 32.0));
     // Three boundaries (中/A, A/中, 中/1) each add 1/8 em = 2px.
     assert!(approx(width("中A中1", TextAutospace::Normal), 38.0));
+    assert!(approx(width("中A中1", TextAutospace::Numeric), 34.));
+    assert!(approx(width("中A中1", TextAutospace::Alpha), 36.));
     // No spacing between ideographs, letters or digits of the same side.
     assert!(approx(width("中文AB12", TextAutospace::Normal), 50.0));
     // Kana count as ideographs; punctuation and spaces do not create a boundary gap.

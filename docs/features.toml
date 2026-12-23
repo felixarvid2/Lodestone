@@ -558,8 +558,8 @@ demo = "typography"
 
 [[category.feature]]
 name = "`line-break`"
-status = "partial"
-note = "`anywhere` (a wrap opportunity between every two grapheme clusters, also in min-content), inherited; `auto`, `loose`, `normal`, `strict` parse but all break like `auto` (plain UAX #14, no strictness tailoring)"
+status = "supported"
+note = "Inherited wrapping modes. Anywhere adds opportunities at grapheme boundaries, including for min-content. Strict keeps small kana and prolonged sound marks with the preceding ideograph or kana. Normal allows those breaks. Loose adds iteration marks and selected punctuation. Other language-specific conventions use UAX #14."
 demo = "paint"
 
 [[category.feature]]
@@ -570,8 +570,8 @@ demo = "paint"
 
 [[category.feature]]
 name = "`hyphens` and soft hyphens (`&shy;`)"
-status = "partial"
-note = "`manual` (initial) and `none`, inherited; U+00AD is a wrap opportunity under `manual` that shows U+2010 (else `-`) counted in the line width only when the line breaks there, invisible and zero-width otherwise, min-content includes the hyphen; `hyphens: auto` is invalid (no dictionaries); no break next to spaces or hyphens, no hyphen inside `overflow-wrap` emergency breaks"
+status = "supported"
+note = "`manual` (initial) and `none`, inherited; U+00AD is a wrap opportunity under `manual` that shows U+2010 (else `-`) counted in the line width only when the line breaks there, invisible and zero-width otherwise, min-content includes the hyphen; `auto` uses explicit opportunities when there is no language dictionary (none shipped); no break next to spaces or hyphens, no hyphen inside `overflow-wrap` emergency breaks"
 demo = "typography"
 
 [[category.feature]]
@@ -588,8 +588,8 @@ demo = "typography"
 
 [[category.feature]]
 name = "`font-optical-sizing`, `font-variation-settings`"
-status = "partial"
-note = "Inherited. `font-optical-sizing: auto | none` and `font-variation-settings: normal | [<string> <number>]#` (exactly four printable ASCII characters per tag, at most 32 settings or the declaration is invalid, finite values clamped to ±1 000 000); the `font` shorthand resets both and `getComputedStyle` serializes them. With `auto`, the used font size in CSS px (after `font-size-adjust`) is passed as `opsz` unless `font-variation-settings` names `opsz`; `none` adds no implicit `opsz`. Explicit `font-variation-settings` values always override basic font properties. Axis values become cached `skrifa` instances shared by a page and its frames, at most 4096 per page (past the cap or for a face with no matching axis, the default instance is used), and the varied face is used for shaping, metrics and outlines. Not supported: the `font-variation-settings` `@font-face` descriptor, automatic `font-weight`/`font-stretch`/`font-style` to axis mapping, and `font-optical-sizing` on `::marker`/`::first-letter` beyond inherited application."
+status = "supported"
+note = "Inherited. `font-optical-sizing: auto | none` and `font-variation-settings: normal | [<string> <number>]#` (exactly four printable ASCII characters per tag, at most 32 settings or the declaration is invalid, finite values clamped to ±1 000 000); the `font` shorthand resets both and `getComputedStyle` serializes them. With `auto`, the used font size in CSS px (after `font-size-adjust`) is passed as `opsz` unless `font-variation-settings` names `opsz`; `none` adds no implicit `opsz`. Explicit `font-variation-settings` values always override basic font properties. Axis values become cached `skrifa` instances shared by a page and its frames, at most 4096 per page (past the cap or for a face with no matching axis, the default instance is used), and the varied face is used for shaping, metrics and outlines. Not supported: the `font-variation-settings` `@font-face` descriptor, and `font-optical-sizing` on `::marker`/`::first-letter` beyond inherited application. Variable web fonts receive weight, width and slant settings. When a face has only the binary italic axis, it receives ital. Explicit settings have priority."
 demo = "typography"
 
 [[category.feature]]
@@ -600,8 +600,8 @@ demo = "typography"
 
 [[category.feature]]
 name = "`font-variant-alternates` and `@font-feature-values`"
-status = "partial"
-note = "`font-variant-alternates` (inherited) accepts `normal`, `historical-forms`, `stylistic()`, `styleset()`, `character-variant()`, `swash()`, `ornaments()` and `annotation()`. `@font-feature-values <family-name>#` defines the named values in `@stylistic`, `@styleset`, `@character-variant`, `@swash`, `@ornaments` and `@annotation` blocks. The cascade resolves each name against the element's named `font-family` list (ASCII case-insensitive; the first family with a definition wins, later rules win) into OpenType features (`salt`, `hist`, `ss01`-`ss99`, `cv01`-`cv99`, `swsh`/`cswh`, `ornm`, `nalt`) that reach shaping before `font-feature-settings`; indexes 0 or above 99 enable no feature. The `font-variant` shorthand takes caps keywords and alternates components together with the ligature, numeric, east-asian, position and emoji keywords, `font` resets the property, and computed values serialize in canonical order. Limits: 256 rules per stylesheet, 64 families per prelude, 256 names per rule, 16 indexes per declaration, 16 name references per value, 16 resolved features per element. Not supported: system font family matching, CSSOM objects for `@font-feature-values`, `@layer` ordering (source order decides), `@container` (rule dropped), and the `font-display` descriptor (validated and ignored)."
+status = "supported"
+note = "`font-variant-alternates` (inherited) accepts `normal`, `historical-forms`, `stylistic()`, `styleset()`, `character-variant()`, `swash()`, `ornaments()` and `annotation()`. `@font-feature-values <family-name>#` defines the named values in `@stylistic`, `@styleset`, `@character-variant`, `@swash`, `@ornaments` and `@annotation` blocks. The cascade resolves each name against the element's named `font-family` list (ASCII case-insensitive; the first family with a definition wins, later rules win) into OpenType features (`salt`, `hist`, `ss01`-`ss99`, `cv01`-`cv99`, `swsh`/`cswh`, `ornm`, `nalt`) that reach shaping before `font-feature-settings`; indexes 0 or above 99 enable no feature. The `font-variant` shorthand takes caps keywords and alternates components together with the ligature, numeric, east-asian, position and emoji keywords, `font` resets the property, and computed values serialize in canonical order. Limits: 256 rules per stylesheet, 64 families per prelude, 256 names per rule, 16 indexes per declaration, 16 name references per value, 16 resolved features per element. Not supported: system font family matching, CSSOM objects for `@font-feature-values`, `@container` (rule dropped), and the `font-display` descriptor (validated and ignored). Feature names resolve independently in normal origin, layer and source order across sheets."
 demo = "typography"
 
 [[category.feature]]
@@ -612,8 +612,8 @@ demo = "typography"
 
 [[category.feature]]
 name = "`font-variant-emoji`"
-status = "partial"
-note = "Inherited `normal | text | emoji | unicode` (also in the `font-variant` shorthand with the caps, ligature, numeric, east-asian, position and alternates values, reset by `font`). `text` and `emoji` append VS15 (U+FE0E) or VS16 (U+FE0F) to the 371 Emoji Presentation Participating Code Points (Unicode 16.0 `emoji-variation-sequences.txt`) that no variation selector already follows, before font fallback; a face that has the base and the selector is preferred over one with only the base. `normal` and `unicode` add no selector; an explicit selector in the text always wins. The work is linear in the text length, the expanded text at most 4x. Of the bundled faces, DejaVu Sans Mono has U+2764 but no selectors, so U+2764 in monospace uses DejaVu Sans for `text` and `emoji` and stays in monospace for `normal` and `unicode`. Not supported: colour emoji fonts (no COLR v1, bitmap or SVG tables), and no platform-specific choice between `normal` and `unicode`."
+status = "supported"
+note = "Inherited `normal | text | emoji | unicode` (also in the `font-variant` shorthand with the caps, ligature, numeric, east-asian, position and alternates values, reset by `font`). `text` and `emoji` append VS15 (U+FE0E) or VS16 (U+FE0F) to the 371 Emoji Presentation Participating Code Points (Unicode 16.0 `emoji-variation-sequences.txt`) that no variation selector already follows, before font fallback; a face that has the base and the selector is preferred over one with only the base. `normal` and `unicode` add no selector; an explicit selector in the text always wins. The work is linear in the text length, the expanded text at most 4x. Of the bundled faces, DejaVu Sans Mono has U+2764 but no selectors, so U+2764 in monospace uses DejaVu Sans for `text` and `emoji` and stays in monospace for `normal` and `unicode`. Not supported: COLR v1, bitmap or SVG emoji tables, and no platform-specific choice between `normal` and `unicode`. Explicit variation selectors and emoji modifiers stay with their base character."
 demo = "typography"
 
 [[category.feature]]
@@ -665,26 +665,26 @@ note = "Parsed, inherited and serialized (`horizontal-tb`, `vertical-rl`, `verti
 
 [[category.feature]]
 name = "`text-combine-upright`"
-status = "partial"
-note = "Inherited `none | all | digits` (initial `none`), parsed and serialized. Only in vertical writing modes: `all` lays a shaped text run horizontally inside a one-em cell of the vertical line, scaled down when wider than one em, centred in the column; the glyphs are upright (unrotated). Each run is combined only when at most 256 bytes long (`MAX_COMBINED_UPRIGHT_BYTES`); inline elements with several text runs combine each run separately. `digits` is parsed and computed but not combined (not supported). Not supported: combining across inline element boundaries, combining in horizontal writing modes."
+status = "supported"
+note = "Inherited `none | all | digits` (initial `none`), parsed and serialized. Only in vertical writing modes: `all` lays a shaped text run horizontally inside a one-em cell of the vertical line, scaled down when wider than one em, centred in the column; the glyphs are upright (unrotated). Each run is combined only when at most 256 bytes long (`MAX_COMBINED_UPRIGHT_BYTES`); inline elements with several text runs combine each run separately. `digits` combines ASCII digit runs of two up to the requested maximum (2, 3 or 4, default 2). A mixed run stays uncombined. Not supported: combining across inline element boundaries, combining in horizontal writing modes."
 demo = "text"
 
 [[category.feature]]
 name = "`text-autospace` and `text-spacing-trim`"
-status = "partial"
-note = "Both inherited and serialized. `text-autospace: normal | no-autospace` (other values invalid): `normal` adds 1/8 em between adjacent CJK ideographs/kana/Hangul and non-ideographic letters or digits in either order, in line widths, breaking and painting; `no-autospace` adds none. `text-spacing-trim: normal | space-all | space-first | trim-start`: `space-all` trims nothing; `normal` trims half the advance of the blank side between adjacent fullwidth punctuation and keeps opening punctuation full-width at line start; `trim-start` also trims opening punctuation at every line start; `space-first` trims line-start openings except on a block's first line and after a forced break (the line after a soft wrap is trimmed). Trimming changes line widths and breaking; line-start trimming is applied when a line is finished. Not supported: spacing at boundaries between inline elements or across forced breaks, trimming across separate shaped runs, values `ideograph-alpha`, `ideograph-numeric`, `punctuation`, `auto`, `trim-both`, `trim-all` (invalid here), and CJK vertical-metric tailoring beyond the 1/8 em / half-advance rule."
+status = "supported"
+note = "Both inherited and serialized. `text-autospace: normal | no-autospace` (other values invalid): `normal` adds 1/8 em between adjacent CJK ideographs/kana/Hangul and non-ideographic letters or digits in either order, in line widths, breaking and painting; `no-autospace` adds none. `text-spacing-trim: normal | space-all | space-first | trim-start`: `space-all` trims nothing; `normal` trims half the advance of the blank side between adjacent fullwidth punctuation and keeps opening punctuation full-width at line start; `trim-start` also trims opening punctuation at every line start; `space-first` trims line-start openings except on a block's first line and after a forced break (the line after a soft wrap is trimmed). Trimming changes line widths and breaking; line-start trimming is applied when a line is finished. Not supported: spacing at boundaries between inline elements or across forced breaks, trimming across separate shaped runs, values `punctuation`, `trim-both`, `trim-all` (invalid here), and CJK vertical-metric tailoring beyond the 1/8 em / half-advance rule. Auto uses normal spacing. Ideograph-alpha and ideograph-numeric select the two classes separately or together."
 demo = "typography"
 
 [[category.feature]]
 name = "Ruby layout"
-status = "partial"
-note = "`display: ruby | ruby-base | ruby-text | ruby-base-container | ruby-text-container` parse, compute, serialize, blockify out of flow and work in `@supports`; the UA sheet gives `<ruby>` `display: ruby`, `<rb>` `display: ruby-base; white-space: nowrap`, `<rt>` `display: ruby-text; font-size: 50%; line-height: normal`, `<rtc>` `display: ruby-text-container` and hides `<rp>`. A ruby container generates one atomic inline segment per base (anonymous base and annotation parts included), with two synthetic block children (annotation then base for `over`), so the annotation is centred above its base in the smaller font and the line box grows to fit both. Not supported: multi-keyword `block ruby` / `inline ruby` display values, `inter-character` placement, and spreading a multi-line or multi-fragment annotation."
+status = "supported"
+note = "`display: ruby | ruby-base | ruby-text | ruby-base-container | ruby-text-container` parse, compute, serialize, blockify out of flow and work in `@supports`; the UA sheet gives `<ruby>` `display: ruby`, `<rb>` `display: ruby-base; white-space: nowrap`, `<rt>` `display: ruby-text; font-size: 50%; line-height: normal`, `<rtc>` `display: ruby-text-container` and hides `<rp>`. A ruby container generates one atomic inline segment per base (anonymous base and annotation parts included), with two synthetic block children (annotation then base for `over`), so the annotation is centred above its base in the smaller font and the line box grows to fit both. Both inline ruby and ruby inline map to ruby layout. Horizontal annotations align per line across shaped fragments. Block ruby and inter-character placement are unavailable."
 demo = "text"
 
 [[category.feature]]
 name = "`ruby-position` and `ruby-align`"
-status = "partial"
-note = "Both inherited and serialized, and accepted by `@supports`. `ruby-position: over | under | alternate | inter-character` (initial `over`): `under` puts the annotation below the base, `alternate` flips `over`/`under` by the ruby nesting level, and `inter-character` is parsed and computed but drawn as `over`. `ruby-align: start | center | space-between | space-around` (initial `space-around`): `start` and `center` shift the annotation over the base, `space-between` and `space-around` widen its glyph advances to spread it over the base. In `vertical-rl` the annotation is placed to the right of the base. Not supported: `inter-character` placement, spreading a multi-line or multi-fragment annotation (falls back to centring or start), and ruby alignment in writing modes where the annotation lays out in a column."
+status = "supported"
+note = "Both inherited and serialized, and accepted by `@supports`. `ruby-position: over | under | alternate | inter-character` (initial `over`): `under` puts the annotation below the base, `alternate` flips `over`/`under` by the ruby nesting level, and `inter-character` is parsed and computed but drawn as `over`. `ruby-align: start | center | space-between | space-around` (initial `space-around`): `start` and `center` shift the annotation over the base, `space-between` and `space-around` widen its glyph advances to spread it over the base. In `vertical-rl` the annotation is placed to the right of the base. Spacing is shared between glyph clusters across horizontal text fragments, with half-size outer gaps for space-around. Inter-character placement, atomic children and columns use fallback placement."
 demo = "typography"
 
 [[category.feature]]

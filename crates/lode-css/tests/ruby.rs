@@ -48,11 +48,14 @@ fn display_ruby_types_parse_serialize_and_blockify() {
         let abs = one(&format!("display: {css}; position: absolute"));
         assert_eq!(abs.display, Display::Block, "{css} absolute");
     }
-    // Invalid values and the unsupported multi-keyword forms are ignored.
+    for text in ["inline ruby", "ruby inline"] {
+        assert_eq!(one(&format!("display:{text}")).display, Display::Ruby);
+    }
+    // Invalid values and unsupported block ruby are ignored.
     for bad in [
         "ruby foo",
         "block ruby",
-        "inline ruby",
+        "inline ruby ruby",
         "ruby ruby",
         "ruby-base ruby-text",
         "",

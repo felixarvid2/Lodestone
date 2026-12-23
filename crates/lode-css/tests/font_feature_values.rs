@@ -758,3 +758,27 @@ fn robustness_handles_malformed_and_huge_input() {
     ));
     assert_eq!(value(&s, "font-variant-alternates"), "swash(ok)");
 }
+
+#[test]
+fn layer_order_is_shared_across_sheets_and_compares_each_name() {
+    let (d, n) =
+        skeleton("font-family: Demo; font-variant-alternates: stylistic(fancy) styleset(extra)");
+    let a = parse_stylesheet(
+        "@layer low, high; @layer high { @font-feature-values Demo { @stylistic {fancy:4} } }",
+        Origin::Author,
+    );
+    let b = parse_stylesheet(
+        "@layer low { @font-feature-values Demo { @stylistic {fancy:2} @styleset {extra:7} } }",
+        Origin::Author,
+    );
+    let c = parse_stylesheet(
+        "@font-feature-values Demo { @stylistic {fancy:6} }",
+        Origin::Author,
+    );
+    for (sheets, expected) in [(vec![&a, &b], 4), (vec![&c, &a, &b], 6)] {
+        let styles = compute_styles(&d, &sheets);
+        let tags = styles.get(n).unwrap().font_features();
+        assert!(tags.contains(&(*b"salt", expected)), "{tags:?}");
+        assert!(tags.contains(&(*b"ss07", 1)), "{tags:?}");
+    }
+}

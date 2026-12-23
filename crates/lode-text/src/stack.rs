@@ -317,11 +317,18 @@ impl FontContext {
             let lean = within(number(style.slant, 0.0), slant);
             // `slnt` counts counter-clockwise.
             settings.push((*b"slnt", -lean));
-            slanted = lean != 0.0 && has(b"slnt");
+            // Some variable faces offer only the binary italic axis. Do
+            // not apply both mechanisms to the same requested slant.
+            if !has(b"slnt") && has(b"ital") {
+                settings.push((*b"ital", if lean == 0. { 0. } else { 1. }));
+            }
             for (tag, value) in explicit() {
                 settings.retain(|(t, _)| *t != tag);
                 settings.push((tag, value));
             }
+            slanted = settings
+                .iter()
+                .any(|(tag, v)| matches!(tag, b"ital" | b"slnt") && has(tag) && *v != 0.);
         }
         self.at(base, &settings, bold, slanted)
     }

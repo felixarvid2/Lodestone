@@ -233,6 +233,12 @@ pub(crate) fn is_emoji_presentation_participating(c: char) -> bool {
     PARTICIPATING.get(i).is_some_and(|r| r.0 <= c)
 }
 
+// Emoji modifier sequences keep the base and modifier adjacent (UTS #51).
+// Injecting a selector between them can split the shaping cluster.
+fn keeps_presentation(c: char) -> bool {
+    is_variation_selector(c) || ('🏻'..='🏿').contains(&c)
+}
+
 /// The text with `vs` appended after every participating code point that no variation selector
 /// already follows, and (when something was appended) the map from each byte offset of the new
 /// text to the byte offset of the original text it belongs to: a character's own offset maps to
@@ -243,7 +249,7 @@ pub(crate) fn expand(text: &str, vs: char) -> Option<(String, Vec<(u32, u32)>)> 
     let mut it = text.chars().peekable();
     while let Some(c) = it.next() {
         if is_emoji_presentation_participating(c)
-            && !it.peek().is_some_and(|&n| is_variation_selector(n))
+            && !it.peek().is_some_and(|&n| keeps_presentation(n))
         {
             needs = true;
             break;
@@ -261,7 +267,7 @@ pub(crate) fn expand(text: &str, vs: char) -> Option<(String, Vec<(u32, u32)>)> 
         map.push((at, orig));
         out.push(c);
         if is_emoji_presentation_participating(c)
-            && !chars.peek().is_some_and(|&(_, n)| is_variation_selector(n))
+            && !chars.peek().is_some_and(|&(_, n)| keeps_presentation(n))
         {
             map.push((u32::try_from(out.len()).unwrap_or(u32::MAX), orig));
             out.push(vs);
@@ -493,4 +499,12 @@ mod tests {
             start.elapsed()
         );
     }
+}
+
+#[test]
+fn explicit_modifier_sequences_keep_their_cluster() {
+    for mode in [EmojiVariant::Emoji, EmojiVariant::Text] {
+        assert_eq!(emoji_variation("👍🏾☝🏻", mode), "👍🏾☝🏻");
+    }
+    assert_eq!(emoji_variation("👍🏾❤", EmojiVariant::Emoji), "👍🏾❤️");
 }

@@ -1615,13 +1615,15 @@ pub enum TextOrientation {
 }
 
 /// `text-combine-upright` (CSS Writing Modes 4 §5.1; inherited). Only affects vertical writing modes.
-/// `Digits` is parsed and computed but treated as `None` (not combined).
+/// Digits defaults to two ASCII digits per vertical cell.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TextCombineUpright {
     #[default]
     None,
     All,
     Digits,
+    Digits3,
+    Digits4,
 }
 
 /// `text-autospace` (CSS Text 4 §6.1; inherited).
@@ -1632,6 +1634,10 @@ pub enum TextAutospace {
     Normal,
     /// Add no automatic spacing.
     NoAutospace,
+    Alpha,
+    Numeric,
+    AlphaNumeric,
+    Auto,
 }
 
 /// `text-spacing-trim` (CSS Text 4 §6.2; inherited).
@@ -2163,10 +2169,11 @@ pub enum OverflowWrap {
     Anywhere,
 }
 
-/// `hyphens` (CSS Text 3 §5.4). `auto` is not supported (no hyphenation dictionaries) and is
-/// rejected by the parser.
+/// `hyphens` (CSS Text 3 §5.4). Without a language dictionary `auto` uses explicit
+/// hyphenation opportunities only.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Hyphens {
+    Auto,
     /// U+00AD is a soft wrap opportunity that shows a hyphen when the line breaks there.
     #[default]
     Manual,

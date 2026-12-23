@@ -1660,6 +1660,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("hyphens", |s, _| {
         match s.hyphens {
+            Hyphens::Auto => "auto",
             Hyphens::Manual => "manual",
             Hyphens::None => "none",
         }
@@ -2071,6 +2072,10 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("text-autospace", |s, _| {
         match s.text_autospace {
             TextAutospace::Normal => "normal",
+            TextAutospace::Auto => "auto",
+            TextAutospace::Alpha => "ideograph-alpha",
+            TextAutospace::Numeric => "ideograph-numeric",
+            TextAutospace::AlphaNumeric => "ideograph-alpha ideograph-numeric",
             TextAutospace::NoAutospace => "no-autospace",
         }
         .into()
@@ -2104,6 +2109,8 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             TextCombineUpright::None => "none",
             TextCombineUpright::All => "all",
             TextCombineUpright::Digits => "digits",
+            TextCombineUpright::Digits3 => "digits 3",
+            TextCombineUpright::Digits4 => "digits 4",
         }
         .into()
     }),

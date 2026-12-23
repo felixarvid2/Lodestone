@@ -138,8 +138,8 @@ fn ruby_align_controls_the_annotation_x() {
     assert!(approx(between.0, 0.0));
     assert!(approx(between.1, 32.0));
     let around = annotation_x(RubyAlign::SpaceAround);
-    assert!(approx(around.0, 4.25));
-    assert!(approx(around.1, 27.75));
+    assert!(approx(around.0, 17. / 6.));
+    assert!(approx(around.1, 15. + 34. / 3.));
     assert_ne!(start, center);
     assert_ne!(between, around);
 }
@@ -251,4 +251,38 @@ fn vertical_rl_puts_the_annotation_to_the_right_of_the_base() {
         ann.dimensions.content,
         base.dimensions.content
     );
+}
+
+#[test]
+fn ruby_alignment_distributes_over_nested_annotation_fragments() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        ruby_p(400., |s| s.ruby_align = RubyAlign::SpaceBetween),
+    );
+    let ruby = d.el(
+        p,
+        "ruby",
+        ComputedStyle {
+            ruby_align: RubyAlign::SpaceBetween,
+            ..ruby_style(Display::Ruby)
+        },
+    );
+    d.text(ruby, "base");
+    let rt = d.el(ruby, "rt", rt_style(Display::RubyText));
+    d.text(rt, "a");
+    let span = d.el(rt, "span", rt_style(Display::Inline));
+    d.text(span, "b");
+    let t = d.layout();
+    let seg = &get(&t, p).lines[0].atomics[0].layout;
+    let fs = &seg.children[0].lines[0].fragments;
+    assert!(fs.len() >= 2);
+    let last = fs.last().unwrap();
+    assert!(approx(fs[0].origin.x, 0.));
+    assert!(approx(
+        last.origin.x + last.width,
+        seg.dimensions.content.width
+    ));
 }

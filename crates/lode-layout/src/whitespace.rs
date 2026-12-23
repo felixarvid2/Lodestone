@@ -484,7 +484,7 @@ impl Builder {
         if c == SOFT_HYPHEN {
             // Never part of the text: a wrap opportunity under `hyphens: manual`, else dropped.
             let at = p.text.len();
-            if wrap && self.hyphens == Hyphens::Manual && at > 0 && p.shy.last() != Some(&at) {
+            if wrap && self.hyphens != Hyphens::None && at > 0 && p.shy.last() != Some(&at) {
                 p.shy.push(at);
             }
             return;
