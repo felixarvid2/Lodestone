@@ -3,8 +3,8 @@
 //!
 //! [`Preflight`] is a [`Fetcher`] around a transport, for one hop at a time: the redirect driver
 //! ([`crate::redirect::fetch_with_redirects`]) calls it again for the next one. It is used by
-//! script `fetch()` and, for a sandboxed page, by the network service itself. Header names in a
-//! request are lowercase, with repeated fields combined.
+//! script `fetch()` and, for a sandboxed page, by the network service itself. Repeated fields of a
+//! request have been combined.
 
 use std::time::Instant;
 
@@ -38,7 +38,8 @@ pub fn bounded(headers: &[(String, String)]) -> bool {
             .is_some_and(|n| n <= MAX_HEADER_BYTES)
 }
 
-/// Whether a header may be sent without a preflight ("CORS-safelisted request-header").
+/// Whether a header may be sent without a preflight ("CORS-safelisted request-header"). `name` is
+/// in lowercase.
 pub fn safe(name: &str, value: &str) -> bool {
     if value.len() > 128 {
         return false;
@@ -81,13 +82,14 @@ pub fn safe(name: &str, value: &str) -> bool {
     }
 }
 
-/// The names of the headers of `request` that need a preflight, sorted.
+/// The names of the headers of `request` that need a preflight, in lowercase and sorted.
 pub fn unsafe_names(request: &FetchRequest) -> Vec<String> {
     let mut names: Vec<_> = request
         .headers
         .iter()
+        .map(|(k, v)| (k.to_ascii_lowercase(), v))
         .filter(|(k, v)| !safe(k, v))
-        .map(|(k, _)| k.clone())
+        .map(|(k, _)| k)
         .collect();
     if let Some(ct) = &request.content_type
         && !safe("content-type", ct)
@@ -190,5 +192,29 @@ impl Fetcher for Preflight<'_> {
             }
         }
         self.fetcher.fetch(req, cancel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_engines_own_headers_need_no_preflight_however_they_are_written() {
+        let mut req = FetchRequest::new(
+            url::Url::parse("https://b.example/a.woff2").unwrap(),
+            Destination::Font,
+        );
+        req.headers = vec![
+            ("Accept".into(), "font/woff2,*/*;q=0.1".into()),
+            ("ACCEPT-LANGUAGE".into(), "sv, en;q=0.5".into()),
+        ];
+        assert!(unsafe_names(&req).is_empty());
+        req.headers.push(("X-Token".into(), "k".into()));
+        req.headers.push(("x-a".into(), "1".into()));
+        req.content_type = Some("application/json".into());
+        assert_eq!(unsafe_names(&req), ["content-type", "x-a", "x-token"]);
+        req.content_type = Some("text/plain".into());
+        assert_eq!(unsafe_names(&req), ["x-a", "x-token"]);
     }
 }

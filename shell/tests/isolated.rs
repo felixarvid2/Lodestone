@@ -2297,7 +2297,8 @@ fn a_page_takes_subresources_from_other_origins_without_cookies_or_unchecked_rea
                 "",
                 &format!(
                     "<link rel=stylesheet href='{b}style.css'><script src='{b}hop.js'></script>
-                     <img src='{b}image.svg'><script>
+                     <img src='{b}image.svg'><style>@font-face{{font-family:f;src:url({b}f.woff2)}}
+                     </style><p style='font-family:f'>text</p><script>
                      const ask=(u,o)=>fetch(u,o).then(r=>r.text()).catch(e=>e.name);
                      onload=async()=>{{
                        const seen=[got,document.images[0].naturalWidth,await ask('{b}private',{{credentials:'include'}}),
@@ -2331,6 +2332,8 @@ fn a_page_takes_subresources_from_other_origins_without_cookies_or_unchecked_rea
         seen,
         [
             format!("GET /closed | - | {origin} | - | - | "),
+            // A font is a CORS request, but the server is not asked for its leave first.
+            format!("GET /f.woff2 | - | {origin} | - | - | "),
             "GET /hop.js | - | - | - | - | ".into(),
             "GET /image.svg | - | - | - | - | ".into(),
             format!("GET /open?away | - | {origin} | - | - | "),
