@@ -1219,6 +1219,8 @@ fn classify_visit(
         return ChangeKind::BoxTree;
     };
     let mut kind = match old {
+        // A new element without a box (a `<script>`) adds nothing to the tree.
+        None if new.display == crate::Display::None => return ChangeKind::None,
         None => return ChangeKind::BoxTree,
         Some(old) => classify(old, new),
     };

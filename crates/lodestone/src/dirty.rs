@@ -23,6 +23,10 @@ pub(crate) const BOX_TREE: u8 = 8;
 pub(crate) const LAYOUT_SELF: u8 = 16;
 /// Some descendant has a layout bit.
 pub(crate) const LAYOUT_DESCENDANT: u8 = 32;
+/// Images arrived (only in [`DirtySet::seen`]).
+const IMAGES: u8 = 64;
+/// See [`DirtySet::redraw`] (only in [`DirtySet::seen`]).
+const REDRAW: u8 = 128;
 
 /// Bits that need the cascade to run again.
 const STYLE_BITS: u8 = STYLE_SELF | STYLE_SUBTREE;
@@ -44,6 +48,8 @@ pub(crate) struct DirtySet {
     text: HashSet<u32>,
     /// What changed at each element, for the incremental restyle.
     roots: HashMap<NodeId, lode_css::DirtyRoot>,
+    /// The `<img>` elements whose image arrived or failed.
+    images: Vec<NodeId>,
 }
 
 impl DirtySet {
@@ -99,6 +105,7 @@ impl DirtySet {
         self.sheets = false;
         self.text.clear();
         self.roots.clear();
+        self.images.clear();
     }
 
     /// Marks `node` with `bits` and sets the matching `*_DESCENDANT` bit on its ancestors, stopping
@@ -127,8 +134,29 @@ impl DirtySet {
         }
     }
 
-    /// Requests a layout pass (no restyle) although no mutation happened, for an image that
-    /// arrived: the page's [`crate::images`] map changed under the existing styles.
+    /// Requests showing the images that arrived: those of the elements `nodes`, and those that
+    /// the styles name. Whether that takes a layout depends on their boxes.
+    pub(crate) fn images_arrived(&mut self, nodes: Vec<NodeId>) {
+        self.seen |= IMAGES;
+        self.images.extend(nodes);
+    }
+
+    /// Requests painting again although no style changed, for what is in an inline `<svg>`.
+    pub(crate) fn redraw(&mut self) {
+        self.seen |= REDRAW;
+    }
+
+    pub(crate) fn needs_redraw(&self) -> bool {
+        self.seen & REDRAW != 0
+    }
+
+    /// Takes the elements of [`DirtySet::images_arrived`]; `None` when it was not called.
+    pub(crate) fn take_images(&mut self) -> Option<Vec<NodeId>> {
+        (self.seen & IMAGES != 0).then(|| std::mem::take(&mut self.images))
+    }
+
+    /// Requests a layout pass (no restyle) although no mutation happened: the page's
+    /// [`crate::images`] map changed under the existing styles.
     pub(crate) fn relayout(&mut self, doc: &Document) {
         self.mark(doc, doc.root(), LAYOUT_SELF);
     }
@@ -231,6 +259,9 @@ impl DirtySet {
                         if styles.generated_content_reads_attr(*node, name) {
                             bits |= LAYOUT_SELF;
                         }
+                        if draws_nothing(doc, styles, *node) {
+                            bits &= !LAYOUT_SELF;
+                        }
                         self.mark(doc, *node, bits);
                         let root = self.root(*node);
                         root.add_attr(name);
@@ -263,7 +294,8 @@ impl DirtySet {
                     {
                         // The design says "the containing block"; layout reruns for the whole
                         // document anyway, so the parent element is as good a mark.
-                        self.mark(doc, parent, LAYOUT_SELF);
+                        let hidden = draws_nothing(doc, styles, parent);
+                        self.mark(doc, parent, if hidden { STYLE_SELF } else { LAYOUT_SELF });
                         let root = self.root(parent);
                         root.text = true;
                         root.form |= form;
@@ -281,7 +313,14 @@ impl DirtySet {
                     }
                     // `:first-child` and friends depend on the siblings, so the parent's whole
                     // subtree is restyled (design table: "STYLE_SUBTREE + BOX_TREE").
-                    self.mark(doc, *parent, STYLE_SUBTREE | BOX_TREE);
+                    // A new one that does display is found by the restyle.
+                    let hidden = |n: NodeId| draws_nothing(doc, styles, n);
+                    let mut moved = added.iter().chain(removed);
+                    let boxes = match hidden(*parent) || moved.all(|&n| hidden(n)) {
+                        true => 0,
+                        false => BOX_TREE,
+                    };
+                    self.mark(doc, *parent, STYLE_SUBTREE | boxes);
                     let root = self.root(*parent);
                     root.add_children(added, removed);
                     root.form |= form;
@@ -303,6 +342,23 @@ impl DirtySet {
 /// (`text-transform: uppercase` drops the Greek tonos).
 fn style_only_attribute(name: &str) -> bool {
     matches!(name, "class" | "id" | "style" | "title") || name.starts_with("data-")
+}
+
+/// Whether `node` is a comment, or an element that the layout does not read (as it does the options
+/// of a `<select>`) and that had no box in the last rendering update.
+fn draws_nothing(doc: &Document, styles: &lode_css::StyledDocument, node: NodeId) -> bool {
+    match doc.get(node).map(|n| n.data()) {
+        Some(NodeData::Comment(_)) => true,
+        Some(NodeData::Element(e)) => {
+            e.namespace == lode_dom::Namespace::Html
+                && matches!(
+                    &*e.name,
+                    "script" | "style" | "link" | "meta" | "title" | "base" | "template"
+                )
+                && (styles.get(node)).is_none_or(|s| s.display == lode_css::Display::None)
+        }
+        _ => false,
+    }
 }
 
 /// Whether `node` is in the document tree (its ancestors reach the document node).

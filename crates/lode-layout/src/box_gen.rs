@@ -294,7 +294,7 @@ pub(crate) fn build_root(
         styles,
         images,
         counters: RefCell::new(Counters::with_styles(styles.counter_styles().clone())),
-        orders: tree_order_keys(doc, root),
+        orders: tree_order_keys(doc, styles, root),
         blocks,
         kept,
         spare: RefCell::new(Vec::new()),
@@ -350,8 +350,14 @@ pub(crate) fn build_root(
 /// ::after]`. A walk numbers an element when it is entered, then its `::before`, then (after all
 /// its descendants) its `::after`, so comparing keys compares positions in the document's tree
 /// order, which is the order CSS 2.1 Appendix E paints positioned boxes in. Keys start at 1 (0
-/// means no key). Iterative; one pass over the tree. Slots that are not reached have no keys.
-pub(crate) fn tree_order_keys(doc: &Document, root: NodeId) -> Vec<[u32; 3]> {
+/// means no key). Iterative; one pass over the tree. Slots that are not reached have no keys, and
+/// neither have elements with `display: none` and what is in them: boxes keep their keys when a
+/// `<script>` comes or goes.
+pub(crate) fn tree_order_keys(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    root: NodeId,
+) -> Vec<[u32; 3]> {
     let mut keys = vec![[0u32; 3]; doc.len()];
     let mut next = 1u32;
     // (element, its children not yet visited)
@@ -364,7 +370,8 @@ pub(crate) fn tree_order_keys(doc: &Document, root: NodeId) -> Vec<[u32; 3]> {
         let el = *el;
         match children.next() {
             Some(c) => {
-                if doc.element(c).is_some() {
+                let hidden = || styles.get(c).is_some_and(|s| s.display == Display::None);
+                if doc.element(c).is_some() && !hidden() {
                     if let Some(k) = keys.get_mut(c.index()) {
                         *k = [next, next + 1, 0];
                         next = next.saturating_add(2);

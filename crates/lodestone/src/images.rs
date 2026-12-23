@@ -1063,21 +1063,20 @@ impl PageImages {
         }
     }
 
-    /// Applies a worker's result. Returns whether an `<img>` is affected (the page must be laid out
-    /// again). A result of another page or of a URL no longer pending is ignored.
-    pub(crate) fn apply(&mut self, result: ImageResult) -> bool {
+    /// Applies a worker's result. Returns the `<img>` elements it is for, none for an image that
+    /// only the styles name, or `None` when nothing that is shown can change: a result of another
+    /// page or of a URL no longer pending is ignored.
+    pub(crate) fn apply(&mut self, result: ImageResult) -> Option<Vec<NodeId>> {
         let key = (result.url.clone(), result.cors);
         if result.generation != self.generation {
-            return false;
+            return None;
         }
-        let Some((_, token)) = self.active.remove(&result.request) else {
-            return false;
-        };
+        let (_, token) = self.active.remove(&result.request)?;
         self.encoded_total = self.encoded_total.saturating_add(result.encoded);
         if token.is_cancelled() || !self.loading.remove(&key) {
             self.dispatch();
             self.refresh_counts();
-            return false;
+            return None;
         }
         self.exclusive.remove(&key);
         let url = result.url;
@@ -1115,8 +1114,10 @@ impl PageImages {
         let choices = &self.node_choice;
         self.put_off
             .retain(|n, _| !choices.get(n).is_some_and(same));
+        let mut nodes = Vec::new();
         for (node, choice) in &self.node_choice {
             if same(choice) && !self.refused_nodes.contains(node) {
+                nodes.push(*node);
                 match &image {
                     Some(image) => {
                         self.by_node.insert(
@@ -1134,7 +1135,7 @@ impl PageImages {
         self.dispatch();
         self.refresh_counts();
         // A failure changes the layout too: a broken image may show its alt text.
-        image.is_some() || self.node_choice.values().any(same)
+        (image.is_some() || !nodes.is_empty()).then_some(nodes)
     }
 
     /// The image of `url`: from the resource map, or loaded now if the request cap allows (an
@@ -1572,8 +1573,9 @@ fn fetch_image(
 /// Loads the images of the `background-image: url()` layers of `tree` (absolute, or resolved
 /// against the document base URL) into [`PageImages::backgrounds`]. Safe to call again after a
 /// restyle: URLs already looked up are not fetched again, and one that arrived since is picked up.
-pub(crate) fn load_backgrounds(images: &mut PageImages, tree: &lode_layout::LayoutTree) {
-    images.touch_inline();
+/// Returns whether one was.
+pub(crate) fn load_backgrounds(images: &mut PageImages, tree: &lode_layout::LayoutTree) -> bool {
+    let mut any = false;
     for style_url in lode_layout::background_urls(tree, limits::MAX_SUBRESOURCE_REQUESTS) {
         if images.backgrounds.contains_key(&style_url) {
             continue;
@@ -1586,22 +1588,42 @@ pub(crate) fn load_backgrounds(images: &mut PageImages, tree: &lode_layout::Layo
         }
         if let Some(image) = images.image_of(&url, CrossOrigin::None, images.referrer_policy) {
             images.backgrounds.insert(style_url, image);
+            any = true;
         }
     }
+    any
+}
+
+/// What an `<svg>` that is drawn again needs.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SvgChange {
+    /// Only attributes for the styles changed, which tell themselves what else they change.
+    Paint,
+    Layout,
 }
 
 /// Whether the mutations in `batch` changed something in an `<svg>`, which is then drawn again.
-pub(crate) fn affects_svg(document: &Document, batch: &lode_dom::MutationBatch) -> bool {
-    batch.records.iter().any(|m| {
+pub(crate) fn affects_svg(
+    document: &Document,
+    batch: &lode_dom::MutationBatch,
+) -> Option<SvgChange> {
+    let changes = batch.records.iter().filter_map(|m| {
+        let mut change = SvgChange::Layout;
         let node = match m {
-            lode_dom::Mutation::Attribute { node, .. } => Some(*node),
+            lode_dom::Mutation::Attribute { node, name } => {
+                if matches!(name.as_str(), "class" | "style") {
+                    change = SvgChange::Paint;
+                }
+                Some(*node)
+            }
             lode_dom::Mutation::Text { node } => document.get(*node).and_then(|n| n.parent()),
             lode_dom::Mutation::Children { parent, .. } => Some(*parent),
             _ => None,
         };
-        node.and_then(|n| document.element(n))
-            .is_some_and(|e| e.namespace == lode_dom::Namespace::Svg)
-    })
+        let element = document.element(node?)?;
+        (element.namespace == lode_dom::Namespace::Svg).then_some(change)
+    });
+    changes.max()
 }
 
 /// Whether the mutations in `batch` can change the page's images: an overflowed log, a child

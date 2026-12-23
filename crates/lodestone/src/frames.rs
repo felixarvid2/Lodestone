@@ -2055,7 +2055,7 @@ impl FrameSet {
         let Some(doc) = self.find_doc(&|d| d.images.generation() == generation) else {
             return false;
         };
-        let changed = doc.images.apply(result);
+        let changed = doc.images.apply(result).is_some();
         doc.restyle |= changed;
         changed
     }
@@ -4212,6 +4212,7 @@ impl FrameDoc {
             (&mut transitions, cx.now, lode_css::StyledDocument::new(0)),
         );
         cx.counts.full += 1;
+        images.touch_inline();
         images::load_backgrounds(&mut images, &layout);
         let pointer_rules = author.iter().any(|s| s.uses_pointer_state());
         let mut chain = owner.chain.to_vec();
@@ -4488,7 +4489,7 @@ impl FrameDoc {
         {
             self.images.sync(&self.document);
         }
-        if !full && mutated && images::affects_svg(&self.document, &batch) {
+        if !full && mutated && images::affects_svg(&self.document, &batch).is_some() {
             self.images.touch_inline();
             self.dirty.relayout(&self.document);
         }
@@ -4571,6 +4572,7 @@ impl FrameDoc {
     /// What follows every layout of the document: its background images, scroll containers
     /// and clamped scroll offsets, and a display list to rebuild.
     fn after_layout(&mut self) {
+        self.images.touch_inline();
         images::load_backgrounds(&mut self.images, &self.layout);
         self.refresh_scroll();
         self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());

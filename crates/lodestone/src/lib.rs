@@ -3694,24 +3694,22 @@ impl View {
         }
     }
 
-    /// Applies the image results workers queued: a new image lays the page out again (the next
-    /// `flush_rendering` does it and invalidates the frame); results of an earlier page are
+    /// Applies the image results workers queued: a new image is shown, with a layout if that can
+    /// change it (the next `flush_rendering` does it and invalidates the frame); results of an earlier page are
     /// ignored. Queues `ResourceBlocked` for blocked images and the held `LoadFinished` once
     /// nothing is pending.
     fn apply_image_results(&mut self) {
-        let mut arrived = false;
         while let Some(result) = self.net.try_recv_image() {
             if let Some(page) = &mut self.page {
                 if result.generation() == page.images.generation() {
-                    arrived |= page.images.apply(result);
+                    if let Some(nodes) = page.images.apply(result) {
+                        page.dirty.images_arrived(nodes);
+                    }
                 } else {
                     // An image of a frame's document, or of a page that is gone.
                     page.frames_stale |= page.subframes.apply_image(result);
                 }
             }
-        }
-        if arrived && let Some(page) = &mut self.page {
-            page.dirty.relayout(&page.document);
         }
         self.queue_blocked_images();
     }
@@ -4926,6 +4924,7 @@ impl View {
                 (&layout_cache, &images.by_node),
             );
         }
+        images.touch_inline();
         images::load_backgrounds(&mut images, &layout);
         let css_errors = author.iter().map(|s| s.diagnostics().len()).sum();
         let has_viewport_effects = lode_layout::has_viewport_effects(&layout);
@@ -5173,7 +5172,12 @@ impl View {
         // An animation that runs keeps its frames as close as they can be.
         let rest = match self.transitions_wakeup(now) {
             Some(_) => Duration::ZERO,
-            None => (end - start).min(MAX_UPDATE_REST),
+            None => {
+                // While the page loads, what comes in would keep it updating half of the time,
+                // and the scripts that make the content wait for that.
+                let loads = self.load_finished_waiting.is_some();
+                ((end - start) * if loads { 3 } else { 1 }).min(MAX_UPDATE_REST)
+            }
         };
         Some(frame.max(end + rest)).filter(|&due| now < due)
     }
@@ -5330,9 +5334,12 @@ fn take_in_changes(page: &mut Page, env: &mut FlushEnv) {
         {
             page.images.sync(&page.document);
         }
-        if images::affects_svg(&page.document, &batch) {
+        if let Some(change) = images::affects_svg(&page.document, &batch) {
             page.images.touch_inline();
-            page.dirty.relayout(&page.document);
+            match change {
+                images::SvgChange::Paint => page.dirty.redraw(),
+                images::SvgChange::Layout => page.dirty.relayout(&page.document),
+            }
         }
         let title = page.document.title();
         if title != page.title {
@@ -5472,6 +5479,8 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     // New sheets can bring faces and keyframes besides the styles.
     let layout_needed = page.dirty.needs_layout() || new_sheets;
     let roots = page.dirty.take_roots();
+    let arrived = page.dirty.take_images();
+    let redraw = page.dirty.needs_redraw();
     page.dirty.clear();
     let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
     sheets.extend(page.author.iter());
@@ -5482,7 +5491,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     } else if roots.is_empty() && !new_sheets {
         // Only a layout, for example for an image that arrived: with container queries it must
         // leave the containers their sizes, which is checked below.
-        (!restyle && page.styles.container_sizes().is_some())
+        (!restyle && (!layout_needed || page.styles.container_sizes().is_some()))
             .then(lode_css::RestyleOutcome::default)
     } else {
         lode_css::restyle_animated_with_environment(
@@ -5559,19 +5568,38 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     };
     if let Some(o) = &outcome {
         env.counters.incremental_restyles += 1;
-        if !layout_needed && o.kind < lode_css::ChangeKind::Layout {
-            if o.kind == lode_css::ChangeKind::None {
+        // The images that arrived, where the layout does not depend on them.
+        let shown = (!layout_needed && o.kind < lode_css::ChangeKind::Layout)
+            .then(|| match &arrived {
+                Some(nodes) => lode_layout::place_images(
+                    &mut page.layout,
+                    &page.document,
+                    &page.styles,
+                    &page.images.by_node,
+                    nodes,
+                )
+                .map(|shown| images::load_backgrounds(&mut page.images, &page.layout) | shown),
+                None => Some(false),
+            })
+            .flatten();
+        if let Some(shown) = shown {
+            let repaint = o.kind != lode_css::ChangeKind::None;
+            if !repaint && !shown && !redraw {
                 // The styles came out as they were: nothing to lay out or paint.
                 return;
             }
-            if lode_layout::repaint_styles(
-                &mut page.layout,
-                &page.document,
-                &page.styles,
-                &o.painted,
-            ) {
+            if !repaint
+                || lode_layout::repaint_styles(
+                    &mut page.layout,
+                    &page.document,
+                    &page.styles,
+                    &o.painted,
+                )
+            {
                 env.counters.paint_only_updates += 1;
-                page.images.touch_inline();
+                if repaint {
+                    page.images.touch_inline();
+                }
                 page.rebuild_paint(env.scroll_y);
                 env.counters.display_list_builds += 1;
                 if notify {
@@ -5659,6 +5687,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
         env.counters.restyles += 1;
     }
     env.counters.relayouts += 1;
+    page.images.touch_inline();
     images::load_backgrounds(&mut page.images, &page.layout);
     scroll_anchor::restore(page, &mut env.scroll_y, anchors);
     page.refresh_scroll();

@@ -505,3 +505,69 @@ fn product_badge_mutation_matches_a_fresh_grid_without_relayout() {
     assert_eq!((full, incremental, layout, paint), (0, 1, 0, 1));
     assert_eq!(actual.rgba, fresh(&e, &page("selected")).rgba);
 }
+
+/// A script does this for every script it loads: nothing on the page moves.
+#[test]
+fn elements_that_show_nothing_come_and_go_without_a_layout() {
+    let e = engine();
+    let mut v = loaded(
+        &e,
+        "<style>.b::before{content:'x';display:block;height:9px;background:red}\
+         .c::before{background:blue}</style>\
+         <body style='margin:0'><i id=i>a</i><div id=d class=b>text</div>",
+    );
+    let add = |v: &mut View, to: &str, name: &str| {
+        let before = v.debug_counters();
+        v.mutate(|d| {
+            let to = d.element_by_id(to).unwrap();
+            let el = d.create_element(name);
+            d.set_attribute(el, "id", name);
+            let text = d.create_text("x");
+            d.append_child(el, text);
+            d.append_child(to, el);
+        });
+        v.pump(Instant::now());
+        v.debug_check_incremental_layout().unwrap();
+        since(v, before)
+    };
+    for name in ["script", "meta", "template"] {
+        assert_eq!(add(&mut v, "i", name), (0, 1, 0, 0, 0), "{name}");
+    }
+    assert_eq!(add(&mut v, "i", "b").2, 1);
+    // The boxes are still known by their place: a generated one is found.
+    let before = v.debug_counters();
+    apply(&mut v, "d", "class", "b c");
+    assert_eq!(since(&v, before), (0, 1, 0, 1, 1));
+    v.debug_check_incremental_layout().unwrap();
+    // It moves nothing when it goes either, as long as it is not shown.
+    let remove = |v: &mut View, id: &str| {
+        let before = v.debug_counters();
+        v.mutate(|d| {
+            let n = d.element_by_id(id).unwrap();
+            d.detach(n);
+        });
+        v.pump(Instant::now());
+        v.debug_check_incremental_layout().unwrap();
+        since(v, before).2
+    };
+    assert_eq!(remove(&mut v, "script"), 0);
+    apply(&mut v, "meta", "style", "display:block");
+    v.debug_check_incremental_layout().unwrap();
+    assert_eq!(remove(&mut v, "meta"), 1);
+}
+
+/// An `<svg>` is one picture: a colour in it changes that and no box.
+#[test]
+fn a_colour_in_an_inline_svg_is_paint_only() {
+    let e = engine();
+    let page = "<style>.on{fill:#00f;opacity:.5}</style><body style='margin:0'>\
+        <svg id=s width=40 height=40 style='display:block'><g><path id=p d='M0 0H40V40H0z'/></g></svg>";
+    let mut v = loaded(&e, page);
+    assert_eq!(pixel(&v.render(), 9, 9), [0, 0, 0, 255]);
+    let before = v.debug_counters();
+    apply(&mut v, "p", "class", "on");
+    assert_eq!(since(&v, before), (0, 1, 0, 1, 1));
+    let html = page.replace("<path ", "<path class=on ");
+    assert_eq!(v.render(), fresh(&e, &html));
+    v.debug_check_incremental_layout().unwrap();
+}
