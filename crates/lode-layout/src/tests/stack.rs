@@ -1,19 +1,26 @@
 //! Stack budget of the recursive layout: `MAX_DEPTH` levels of every kind of nesting must lay out
 //! on a small thread stack in a debug build (see `docs/SECURITY_MODEL.md`).
 
+use lode_css::Float;
+
 use super::*;
 
 /// Nests `MAX_DEPTH + 1` boxes of `display` (each with a text sibling, `columns` columns when
 /// set) and lays them out on a thread with a `stack` byte stack.
 fn nested(display: Display, columns: Option<u32>, stack: usize) -> bool {
-    nested_at(display, columns, lode_css::Position::Static, stack)
+    nested_at(
+        display,
+        columns,
+        (lode_css::Position::Static, Float::None),
+        stack,
+    )
 }
 
-/// [`nested`] with every nested box at `position`.
+/// [`nested`] with every nested box at `position` and with `float`.
 fn nested_at(
     display: Display,
     columns: Option<u32>,
-    position: lode_css::Position,
+    (position, float): (lode_css::Position, Float),
     stack: usize,
 ) -> bool {
     std::thread::Builder::new()
@@ -32,6 +39,7 @@ fn nested_at(
                         padding: Edges::all(LP::Px(1.0)),
                         column_count: columns,
                         position,
+                        float,
                         ..ComputedStyle::default()
                     },
                 );
@@ -78,8 +86,23 @@ fn maximum_nesting_of_positioned_boxes_fits_in_the_stack_budget() {
     const KIB: usize = 1500;
     for position in [lode_css::Position::Absolute, lode_css::Position::Fixed] {
         assert!(
-            nested_at(Display::Block, None, position, KIB * 1024),
+            nested_at(Display::Block, None, (position, Float::None), KIB * 1024),
             "{position:?} nesting overflowed a {KIB} KiB stack"
         );
     }
+}
+
+#[test]
+fn maximum_nesting_of_floats_in_text_fits_in_the_stack_budget() {
+    // A float after text is laid out before the lines of its block are made.
+    const KIB: usize = 1500;
+    assert!(
+        nested_at(
+            Display::Block,
+            None,
+            (lode_css::Position::Static, Float::Left),
+            KIB * 1024
+        ),
+        "nesting of floats overflowed a {KIB} KiB stack"
+    );
 }

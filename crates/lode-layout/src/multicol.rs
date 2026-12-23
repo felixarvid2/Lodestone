@@ -163,6 +163,8 @@ struct Collect {
     last_bottom: f32,
     /// The number of line lists that got a [`LineRule`] block index.
     line_blocks: usize,
+    /// The top and the bottom margin edge of the floats.
+    floats: Vec<(f32, f32)>,
 }
 
 impl Collect {
@@ -211,6 +213,26 @@ impl Collect {
             avoid,
             line,
         });
+    }
+
+    /// Floats are not cut: a column that a float starts in holds all of it, but for one taller than
+    /// the columns can be (`height`), which is clipped wherever it is.
+    fn hold_floats(&mut self, height: Option<f32>) {
+        if let Some(h) = height {
+            self.floats.retain(|f| f.1 - f.0 <= h + EPS);
+        }
+        self.floats.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut floats = self.floats.iter().peekable();
+        let mut lowest = f32::NEG_INFINITY;
+        for c in &mut self.cands {
+            while let Some(f) = floats.next_if(|f| f.0 < c.top - EPS) {
+                lowest = lowest.max(f.1);
+            }
+            c.prev_bottom = c.prev_bottom.max(lowest);
+        }
+        for f in &self.floats {
+            self.last_bottom = self.last_bottom.max(f.1);
+        }
     }
 
     /// Drops break opportunities at or past the end of the content: nothing follows them, so
@@ -338,7 +360,12 @@ fn collect(
     let mut avoid_after = false;
     for c in children {
         let bb = c.dimensions.border_box();
-        if c.style.float != Float::None || out_of_flow(c) {
+        if out_of_flow(c) {
+            continue;
+        }
+        if c.style.float != Float::None {
+            let m = c.dimensions.margin_box();
+            acc.floats.push((finite(m.y), finite(m.y + m.height)));
             continue;
         }
         let before_forced = forces_column(c.style.break_before);
@@ -721,7 +748,7 @@ fn rule_box(style: &ComputedStyle, x: f32, y: f32, height: f32) -> LayoutBox {
 }
 
 /// Distributes the single-column content of a container over its columns.
-pub(crate) fn layout_columns(style: &ComputedStyle, input: Input) -> Output {
+pub(crate) fn layout_columns(style: &ComputedStyle, mut input: Input) -> Output {
     let mut acc = Collect {
         last_bottom: input.top,
         ..Collect::default()
@@ -735,7 +762,11 @@ pub(crate) fn layout_columns(style: &ComputedStyle, input: Input) -> Output {
         false,
         (style.orphans as usize, style.widows as usize),
     );
+    acc.hold_floats(input.height);
     acc.trim_end();
+    if !acc.floats.is_empty() {
+        input.bottom = input.bottom.max(acc.last_bottom);
+    }
     let (breaks, height) = plan(&input, style.column_fill, &acc.cands, acc.line_blocks);
     let height = non_negative(finite(height));
     let stride = finite(input.columns.width + input.gap);
