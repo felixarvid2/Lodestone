@@ -2384,7 +2384,7 @@ fn interpolate_shadows(a: &[BoxShadow], b: &[BoxShadow], p: f32) -> Option<Vec<B
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overrides {
     pub(crate) variables: HashMap<Target, VariableSamples>,
-    map: HashMap<NodeId, Vec<(Prop, AnimValue)>>,
+    map: lode_dom::NodeMap<Vec<(Prop, AnimValue)>>,
     pseudo: HashMap<(NodeId, PseudoElement), Vec<(Prop, AnimValue)>>,
 }
 
@@ -2438,8 +2438,8 @@ impl Overrides {
     /// (an entry of `other` replaces the same property, others are kept).
     pub fn extend(&mut self, other: &Overrides) {
         fn merge(
-            dest: &mut HashMap<NodeId, Vec<(Prop, AnimValue)>>,
-            src: &HashMap<NodeId, Vec<(Prop, AnimValue)>>,
+            dest: &mut lode_dom::NodeMap<Vec<(Prop, AnimValue)>>,
+            src: &lode_dom::NodeMap<Vec<(Prop, AnimValue)>>,
         ) {
             for (el, vals) in src {
                 let list = dest.entry(*el).or_default();
@@ -2668,28 +2668,28 @@ impl<P, V> Run<P, V> {
 /// The before-change styles of one rendering update (see [`Transitions::after_style`]): the
 /// ones the cascade noted, then the styles of the document a full restyle replaced.
 pub(crate) struct BeforeChange {
-    noted: HashMap<NodeId, crate::SharedStyle>,
-    noted_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+    noted: lode_dom::NodeMap<crate::SharedStyle>,
+    noted_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
     prior: Vec<Option<(u32, crate::SharedStyle)>>,
-    prior_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
-    starting: HashMap<NodeId, crate::SharedStyle>,
-    starting_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+    prior_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
+    starting: lode_dom::NodeMap<crate::SharedStyle>,
+    starting_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
     /// The generated boxes computed with `display: none` that can hide with a `display`
     /// transition (not generated, so not in the styles).
-    hidden_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+    hidden_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
     /// The elements an incremental restyle showed from `display: none`.
-    shown: HashSet<NodeId>,
+    shown: lode_dom::NodeSet,
 }
 
 /// Before-change styles of elements, and of generated boxes.
 type NotedStyles = (
-    HashMap<NodeId, crate::SharedStyle>,
-    HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+    lode_dom::NodeMap<crate::SharedStyle>,
+    HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
 );
 /// The styles of a replaced document: of elements by arena slot, and of generated boxes.
 type PriorStyles = (
     Vec<Option<(u32, crate::SharedStyle)>>,
-    HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+    HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
 );
 
 impl BeforeChange {
@@ -2697,8 +2697,8 @@ impl BeforeChange {
         (noted, noted_pseudo): NotedStyles,
         (prior, prior_pseudo): PriorStyles,
         (starting, starting_pseudo): NotedStyles,
-        hidden_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
-        shown: HashSet<NodeId>,
+        hidden_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
+        shown: lode_dom::NodeSet,
     ) -> Self {
         BeforeChange {
             noted,
@@ -2791,7 +2791,7 @@ pub struct Transitions {
     /// The roots of the subtrees inserted into a tree since the last `after_style` (see
     /// [`Transitions::note_mutations`]): their elements were not in the document at the last
     /// style change, so they have no before-change style.
-    inserted: HashSet<NodeId>,
+    inserted: lode_dom::NodeSet,
     /// Insertions happened that were not noted (an overflowed mutation log): every element is
     /// treated as inserted at the next `after_style`.
     inserted_unknown: bool,
@@ -2928,7 +2928,7 @@ impl Transitions {
     /// has nothing to examine, see [`Transitions::needs_scan`]).
     pub fn clear_inserted(&mut self) {
         if !self.inserted.is_empty() {
-            self.inserted = HashSet::new();
+            self.inserted = Default::default();
         }
         self.inserted_unknown = false;
     }
@@ -3490,7 +3490,7 @@ fn placement(
     doc: &Document,
     (styles, previous): (&StyledDocument, &BeforeChange),
     el: NodeId,
-    inserted: &HashSet<NodeId>,
+    inserted: &lode_dom::NodeSet,
 ) -> (bool, bool, bool) {
     let root = doc.root();
     let mut fresh = false;

@@ -125,8 +125,8 @@ pub(crate) fn invalidate(
         });
     };
     // The siblings below a parent that was looked at, and the ancestors that were.
-    let mut rows: HashSet<NodeId> = HashSet::new();
-    let mut seen: HashSet<NodeId> = HashSet::new();
+    let mut rows: lode_dom::NodeSet = lode_dom::NodeSet::default();
+    let mut seen: lode_dom::NodeSet = lode_dom::NodeSet::default();
     let mut row = |parent: NodeId, anchor: &mut dyn FnMut(NodeId, &ElementData, bool)| {
         if sibling_rules && rows.insert(parent) {
             for c in doc.children(parent) {
@@ -165,12 +165,12 @@ impl Answers {
         if self.0.is_empty() {
             return;
         }
-        let renamed: HashSet<NodeId> = roots
+        let renamed: lode_dom::NodeSet = roots
             .iter()
             .filter(|r| r.attrs.iter().any(|a| a == "class" || a == "id"))
             .map(|r| r.node)
             .collect();
-        let moved: HashSet<NodeId> = roots
+        let moved: lode_dom::NodeSet = roots
             .iter()
             .filter(|r| r.children())
             .map(|r| r.node)

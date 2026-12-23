@@ -162,7 +162,7 @@ pub use svg::{SvgColor, SvgOwnStyle, SvgPaint, SvgStyle};
 pub use text_stroke::{MAX_TEXT_STROKE_WIDTH, PaintOrder, PaintOrderComponent};
 pub use transform::{MAX_TRANSFORM_FUNCTIONS, geometry_transforms};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use lode_dom::{Document, NodeId};
@@ -1191,7 +1191,7 @@ pub enum ContainerType {
 /// (see [`compute_styles_with_containers`]). An element that generated no box has no entry.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ContainerSizes {
-    sizes: HashMap<NodeId, (f32, f32)>,
+    sizes: lode_dom::NodeMap<(f32, f32)>,
 }
 
 impl ContainerSizes {
@@ -5081,21 +5081,21 @@ pub struct StyledDocument {
     /// Styles of generated boxes by `(element, which)`; only pseudo-elements that
     /// generate a box (`content` is a string and `display` is not `none`) are present. Also
     /// holds the `::placeholder` style of a text control when a rule matches it.
-    pseudo: HashMap<(NodeId, PseudoElement), SharedStyle>,
+    pseudo: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
     /// `::first-letter` styles by element: the style computed against the element, and the
     /// longhands the `::first-letter` rules declared (see [`StyledDocument::first_letter_style`]).
     /// Boxed: an entry holds two styles, and is moved whenever an element is restyled.
-    first_letter: HashMap<NodeId, Box<FirstLetterEntry>>,
+    first_letter: lode_dom::NodeMap<Box<FirstLetterEntry>>,
     /// `::first-line` styles by element (see [`StyledDocument::first_line`]).
-    first_line: HashMap<NodeId, ComputedStyle>,
+    first_line: lode_dom::NodeMap<ComputedStyle>,
     /// Elements with a matching `::first-line` rule that got a first-line style.
-    first_line_roots: std::collections::HashSet<NodeId>,
+    first_line_roots: lode_dom::NodeSet,
     /// `::selection` colours by element (see [`StyledDocument::selection_style`]).
-    selection: HashMap<NodeId, SelectionStyle>,
-    highlights: HashMap<NodeId, HighlightStyles>,
+    selection: lode_dom::NodeMap<SelectionStyle>,
+    highlights: lode_dom::NodeMap<HighlightStyles>,
     /// The first-line styles of `::before` / `::after` boxes (see
     /// [`StyledDocument::first_line_pseudo`]).
-    first_line_pseudo: HashMap<(NodeId, PseudoElement), ComputedStyle>,
+    first_line_pseudo: HashMap<(NodeId, PseudoElement), ComputedStyle, lode_dom::NodeHashing>,
     /// The counter styles of the document (`@counter-style` rules over the predefined ones).
     counter_styles: Arc<CounterStyles>,
     /// Per element (by arena index): what its children inherit besides the computed style, and
@@ -5104,7 +5104,7 @@ pub struct StyledDocument {
     /// The properties of `cascade::LONERS` that some element takes from its parent by `inherit`.
     pub(crate) inherits: u8,
     /// See [`StyledDocument::font_unit_elements`].
-    font_units: std::collections::HashSet<NodeId>,
+    font_units: lode_dom::NodeSet,
     vars: Vec<Option<(u32, varmap::VarMap)>>,
     /// The `class` attribute each element had when it was styled (`None`: it had none).
     classes: Vec<Option<(u32, Option<Box<str>>)>>,
@@ -5115,7 +5115,7 @@ pub struct StyledDocument {
     inc: Option<cascade::IncState>,
     /// The after-change values that animated values replaced, per element with running
     /// transitions (see `transition.rs`).
-    anim_base: HashMap<NodeId, Vec<(properties::Prop, AnimValue)>>,
+    anim_base: lode_dom::NodeMap<Vec<(properties::Prop, AnimValue)>>,
     /// The same for the generated boxes (`::before`, `::after`, `::marker`) with running
     /// transitions.
     pseudo_anim_base: HashMap<(NodeId, PseudoElement), Vec<(properties::Prop, AnimValue)>>,
@@ -5123,29 +5123,29 @@ pub struct StyledDocument {
     has_transitions: bool,
     /// The styles elements with a `transition-*` style had before they were restyled, until
     /// `Transitions::after_style` takes them.
-    before_change: HashMap<NodeId, SharedStyle>,
+    before_change: lode_dom::NodeMap<SharedStyle>,
     /// The same for generated boxes with a `transition-*` style.
-    pseudo_before_change: HashMap<(NodeId, PseudoElement), SharedStyle>,
+    pseudo_before_change: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
     /// The styles of the document this one replaced (a full restyle, see
     /// [`StyledDocument::keep_before_change`]), until `Transitions::after_style` takes them: the
     /// before-change styles of the elements the cascade did not note in `before_change`.
     prior: Vec<Option<(u32, SharedStyle)>>,
     /// The generated-box styles of the document a full restyle replaced, as `prior`.
-    prior_pseudo: HashMap<(NodeId, PseudoElement), SharedStyle>,
+    prior_pseudo: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
     /// The starting styles (CSS Transitions 2 §3.3: the after-change style with the
     /// `@starting-style` rules applied in addition) of the elements the cascade computed with a
     /// transition style that an `@starting-style` rule matches, until
     /// `Transitions::after_style` takes them (it uses one when the element has no
     /// before-change style).
-    starting: HashMap<NodeId, SharedStyle>,
+    starting: lode_dom::NodeMap<SharedStyle>,
     /// The same for generated boxes.
-    pseudo_starting: HashMap<(NodeId, PseudoElement), SharedStyle>,
+    pseudo_starting: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
     /// The styles of the `::before` / `::after` boxes the cascade computed with
     /// `display: none` and a `display` transition with `allow-discrete` (no box is generated,
     /// `pseudo` has none), until `Transitions::after_style` takes them: a box that was
     /// generated starts hiding with them, and stays generated while its `display` transition
     /// runs (the cascade applies the animated `display`).
-    pseudo_hidden: HashMap<(NodeId, PseudoElement), SharedStyle>,
+    pseudo_hidden: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
     /// Elements the cascade recomputed with a `transition-*` style before or after (on the
     /// element or one of its generated boxes), until
     /// `Transitions::after_style` takes them; `restyled_all` when every element must be
@@ -5156,7 +5156,7 @@ pub struct StyledDocument {
     /// `display: none`, their after-change style does not), until `Transitions::after_style`
     /// takes them: neither they nor their descendants have a before-change style. At most
     /// `MAX_NOTED_RESTYLES`; past that, the descendants of the others use their stored styles.
-    shown: HashSet<NodeId>,
+    shown: lode_dom::NodeSet,
 }
 
 impl PseudoSet {
@@ -5306,34 +5306,34 @@ impl StyledDocument {
     pub fn new(node_count: usize) -> Self {
         StyledDocument {
             styles: vec![None; node_count],
-            pseudo: HashMap::new(),
-            first_letter: HashMap::new(),
-            first_line: HashMap::new(),
-            first_line_roots: std::collections::HashSet::new(),
-            selection: HashMap::new(),
-            highlights: HashMap::new(),
-            first_line_pseudo: HashMap::new(),
+            pseudo: Default::default(),
+            first_letter: Default::default(),
+            first_line: Default::default(),
+            first_line_roots: Default::default(),
+            selection: Default::default(),
+            highlights: Default::default(),
+            first_line_pseudo: Default::default(),
             counter_styles: Arc::new(CounterStyles::default()),
             extras: vec![None; node_count],
             classes: vec![None; node_count],
             inherits: 0,
-            font_units: std::collections::HashSet::new(),
+            font_units: Default::default(),
             vars: vec![None; node_count],
             try_styles: Vec::new(),
             inc: None,
-            anim_base: HashMap::new(),
+            anim_base: Default::default(),
             pseudo_anim_base: HashMap::new(),
             has_transitions: false,
-            before_change: HashMap::new(),
-            pseudo_before_change: HashMap::new(),
+            before_change: Default::default(),
+            pseudo_before_change: Default::default(),
             prior: Vec::new(),
-            prior_pseudo: HashMap::new(),
-            starting: HashMap::new(),
-            pseudo_starting: HashMap::new(),
-            pseudo_hidden: HashMap::new(),
+            prior_pseudo: Default::default(),
+            starting: Default::default(),
+            pseudo_starting: Default::default(),
+            pseudo_hidden: Default::default(),
             restyled: Vec::new(),
             restyled_all: true,
-            shown: HashSet::new(),
+            shown: Default::default(),
         }
     }
     /// Whether some element was computed with a non-initial `transition-*` style (a document
@@ -6192,7 +6192,11 @@ impl StyledDocument {
     pub(crate) fn take_pseudos(&mut self, id: NodeId) -> PseudoSet {
         /// `map.remove(key)`, without hashing the key when the map is empty (most documents
         /// have no generated boxes, and the cascade takes them for every element).
-        fn take<K: std::hash::Hash + Eq, V>(map: &mut HashMap<K, V>, key: &K) -> Option<V> {
+        fn take<K, V, S>(map: &mut HashMap<K, V, S>, key: &K) -> Option<V>
+        where
+            K: std::hash::Hash + Eq,
+            S: std::hash::BuildHasher,
+        {
             if map.is_empty() {
                 None
             } else {

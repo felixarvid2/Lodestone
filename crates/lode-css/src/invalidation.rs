@@ -306,7 +306,7 @@ impl Places {
         &self,
         doc: &Document,
         parent: NodeId,
-        added: &HashSet<NodeId>,
+        added: &lode_dom::NodeSet,
         removed: bool,
         mut own: impl FnMut(NodeId),
         mut others: impl FnMut(NodeId, &Targets),
@@ -397,11 +397,11 @@ const MAX_ACTIVE: usize = 8;
 /// `skip`: everything below the element is restyled anyway.
 pub(crate) fn find(
     doc: &Document,
-    starts: &HashMap<NodeId, Targets>,
+    starts: &lode_dom::NodeMap<Targets>,
     skip: impl Fn(NodeId) -> bool,
 ) -> (Vec<NodeId>, Vec<NodeId>) {
     let (mut found, mut everything) = (Vec::new(), Vec::new());
-    let mut above: HashSet<NodeId> = HashSet::new();
+    let mut above: lode_dom::NodeSet = lode_dom::NodeSet::default();
     for &start in starts.keys() {
         for a in doc.flat_ancestors(start) {
             if !above.insert(a) {

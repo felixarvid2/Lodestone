@@ -2,7 +2,7 @@
 //! Range.createContextualFragment produce fresh scripts or module preload links. Other parsed fragments and inert documents never enter this registry.
 //! The host takes newly connected elements at the end of a script turn.
 
-use std::{collections::HashSet, rc::Rc};
+use std::rc::Rc;
 
 use boa_engine::{JsResult, JsString, JsValue};
 use lode_dom::{Document, NodeData, NodeId};
@@ -17,8 +17,8 @@ const MAX_CREATED: usize = 1000;
 #[derive(Default)]
 pub(super) struct Created {
     // Force-async until the author sets the async IDL attribute.
-    fresh: HashSet<NodeId>,
-    pub(super) forced: HashSet<NodeId>,
+    fresh: lode_dom::NodeSet,
+    pub(super) forced: lode_dom::NodeSet,
     pub(super) current: Option<NodeId>,
     queued: Vec<(NodeId, bool)>,
     count: usize,

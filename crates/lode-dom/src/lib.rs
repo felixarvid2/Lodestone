@@ -18,6 +18,7 @@ pub use attribute_handles::AttributeHandle;
 pub mod canvas;
 pub mod custom;
 mod layers;
+mod node_map;
 pub mod validation;
 pub use layers::{InvokerTarget, Layer};
 pub mod forms;
@@ -25,6 +26,7 @@ pub mod numeric;
 mod observations;
 pub mod positions;
 mod shadow;
+pub use node_map::{NodeHasher, NodeHashing, NodeMap, NodeSet};
 pub use observations::Observation;
 pub use shadow::{
     FlatChildren, FlatDescendants, MAX_SHADOW_SHEET_BYTES, MAX_SHADOW_SHEETS, ShadowInit,
@@ -548,16 +550,16 @@ pub struct Document {
     /// Prune `candidates` when it reaches this length.
     prune_at: usize,
     /// Counted pins, see [`Document::pin`].
-    pins: HashMap<NodeId, u32>,
+    pins: NodeMap<u32>,
     // Weak ids in creation order. Never root an image merely to load it.
     script_images: Vec<NodeId>,
-    canvases: HashMap<NodeId, canvas::Canvas>,
+    canvases: NodeMap<canvas::Canvas>,
     validation: validation::Registry,
     edit_range: Option<positions::PositionHandle>,
     highlights: Vec<(std::sync::Arc<str>, positions::HighlightRange)>,
     design_mode: bool,
     tree_revision: u64,
-    canvas_epochs: HashMap<NodeId, u32>,
+    canvas_epochs: NodeMap<u32>,
     layers: Vec<(NodeId, Layer)>,
     invoker_targets: HashMap<(NodeId, InvokerTarget), NodeId>,
     aria: aria::References,
@@ -583,7 +585,7 @@ pub struct Document {
     form: forms::FormState,
     /// A Content Security Policy forbids inline styles: `style` attributes are not applied.
     inline_styles_blocked: bool,
-    motion: HashMap<NodeId, Vec<WebAnimation>>,
+    motion: NodeMap<Vec<WebAnimation>>,
     registered_properties: Vec<(String, String)>,
     adopted_styles: Vec<String>,
     quirks_mode: bool,
@@ -593,7 +595,7 @@ pub struct Document {
     had_cq: bool,
     /// Where the HTML parser saw the values of some attributes start in the document's source
     /// (see [`Document::note_attribute_start`]), per element.
-    attribute_starts: HashMap<NodeId, Vec<AttributeStart>>,
+    attribute_starts: NodeMap<Vec<AttributeStart>>,
     /// Entries in `attribute_starts` (at most [`MAX_ATTRIBUTE_STARTS`]).
     attribute_start_count: usize,
 }
@@ -625,15 +627,15 @@ impl Document {
             live: 1,
             candidates: Vec::new(),
             prune_at: MIN_CANDIDATE_PRUNE,
-            pins: HashMap::new(),
+            pins: NodeMap::default(),
             script_images: Vec::new(),
-            canvases: HashMap::new(),
+            canvases: NodeMap::default(),
             validation: Default::default(),
             edit_range: None,
             highlights: vec![],
             design_mode: false,
             tree_revision: 0,
-            canvas_epochs: HashMap::new(),
+            canvas_epochs: NodeMap::default(),
             layers: vec![],
             invoker_targets: HashMap::new(),
             aria: aria::References::default(),
@@ -650,13 +652,13 @@ impl Document {
             focus_visible: false,
             form: forms::FormState::default(),
             inline_styles_blocked: false,
-            motion: HashMap::new(),
+            motion: NodeMap::default(),
             registered_properties: Vec::new(),
             adopted_styles: Vec::new(),
             quirks_mode: false,
             had_base: false,
             had_cq: false,
-            attribute_starts: HashMap::new(),
+            attribute_starts: NodeMap::default(),
             attribute_start_count: 0,
         }
     }
@@ -1057,7 +1059,7 @@ impl Document {
         if self.candidates.is_empty() {
             return 0;
         }
-        let mut kept_roots: HashSet<NodeId> = HashSet::new();
+        let mut kept_roots: NodeSet = NodeSet::default();
         // The nodes whose root is known.
         let mut seen_nodes = vec![false; self.nodes.len()];
         let held = self
@@ -1082,7 +1084,7 @@ impl Document {
             }
         }
         let candidates = std::mem::take(&mut self.candidates);
-        let mut seen: HashSet<NodeId> = HashSet::new();
+        let mut seen: NodeSet = NodeSet::default();
         let mut freed = 0;
         for c in candidates {
             if c.index() == 0 || !seen.insert(c) {
@@ -1603,6 +1605,25 @@ impl Document {
     /// Whether a `style` attribute can have a container query length unit (`cqw` and so on).
     pub fn styles_may_use_cq_units(&self) -> bool {
         self.had_cq
+    }
+
+    /// Moves what the node `from` of `source` holds into a new detached node of this document:
+    /// `None` for a document or a doctype. The children stay behind, and `from` holds nothing
+    /// after it.
+    pub fn take_node(&mut self, source: &mut Document, from: NodeId) -> Option<NodeId> {
+        let data = match &mut source.nodes[from.index()].data {
+            NodeData::Document | NodeData::Doctype { .. } => return None,
+            NodeData::ShadowRoot(init) => {
+                let init = *init;
+                return Some(self.create_shadow_root(init));
+            }
+            data => std::mem::replace(data, NodeData::TemplateContents),
+        };
+        if let NodeData::Element(element) = &data {
+            self.had_base |= element.name == "base";
+            self.had_cq |= style_has_cq(element);
+        }
+        Some(self.push(data))
     }
 
     /// The namespace of the element `id` (HTML for non-elements).

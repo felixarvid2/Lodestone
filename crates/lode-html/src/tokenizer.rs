@@ -412,6 +412,15 @@ impl Tokenizer {
         self.text.push(c);
     }
 
+    /// Emits `c` and the characters after it up to the first that `stop` picks.
+    fn emit_run(&mut self, c: char, stop: impl Fn(char) -> bool) {
+        self.emit_char(c);
+        let rest = &self.chars[self.pos..];
+        let run = rest.iter().position(|&c| stop(c)).unwrap_or(rest.len());
+        self.text.extend(&rest[..run]);
+        self.pos += run;
+    }
+
     fn emit_token(&mut self, t: Token) {
         self.flush_text();
         self.queue.push_back(t);
@@ -677,7 +686,7 @@ impl Tokenizer {
                     }
                 }
                 Some('\0') => self.emit_char('\u{fffd}'),
-                Some(c) => self.emit_char(c),
+                Some(c) => self.emit_run(c, |c| matches!(c, '<' | '\0')),
                 None => self.eof(),
             },
             St::ScriptEscapeStart | St::ScriptEscapeStartDash => match c {
@@ -807,7 +816,7 @@ impl Tokenizer {
                 }
                 Some('<') => self.state = St::TagOpen,
                 Some('\0') if self.foreign => self.emit_token(Token::Null),
-                Some(c) => self.emit_char(c),
+                Some(c) => self.emit_run(c, |c| matches!(c, '&' | '<' | '\0')),
                 None => self.eof(),
             },
             St::Rcdata => match self.next() {
@@ -817,13 +826,13 @@ impl Tokenizer {
                 }
                 Some('<') => self.raw_less_than(),
                 Some('\0') => self.emit_char('\u{fffd}'),
-                Some(c) => self.emit_char(c),
+                Some(c) => self.emit_run(c, |c| matches!(c, '&' | '<' | '\0')),
                 None => self.eof(),
             },
             St::Rawtext => match self.next() {
                 Some('<') => self.raw_less_than(),
                 Some('\0') => self.emit_char('\u{fffd}'),
-                Some(c) => self.emit_char(c),
+                Some(c) => self.emit_run(c, |c| matches!(c, '&' | '<' | '\0')),
                 None => self.eof(),
             },
             St::Script

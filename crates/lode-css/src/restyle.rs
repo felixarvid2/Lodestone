@@ -58,8 +58,6 @@
 //! match, custom property, generated content or `dir=auto` budget (their results depend on the
 //! order of the walk).
 
-use std::collections::{HashMap, HashSet};
-
 use lode_dom::{Document, Mutation, MutationBatch, NodeId};
 
 use crate::cascade::{IncState, LayerKeys, MAX_INDEXED_SELECTORS, Pass, candidates, layer_keys};
@@ -222,7 +220,7 @@ pub fn roots_from_mutations(doc: &Document, batch: &MutationBatch) -> Option<Vec
     if batch.overflowed {
         return None;
     }
-    let mut roots: HashMap<NodeId, DirtyRoot> = HashMap::new();
+    let mut roots: lode_dom::NodeMap<DirtyRoot> = lode_dom::NodeMap::default();
     for m in &batch.records {
         let form = changes_form_state(doc, m);
         match m {
@@ -419,9 +417,9 @@ enum Scope {
 
 struct Plan<'d> {
     doc: &'d Document,
-    scopes: HashMap<NodeId, Scope>,
+    scopes: lode_dom::NodeMap<Scope>,
     /// What to look for below elements (and the document).
-    below: HashMap<NodeId, Targets>,
+    below: lode_dom::NodeMap<Targets>,
 }
 
 impl Plan<'_> {
@@ -470,7 +468,7 @@ impl Plan<'_> {
         if in_slots || by_order || features.counts_siblings || doc.children(node).any(counts) {
             return self.add(node, Scope::Subtree);
         }
-        let added: HashSet<NodeId> = r
+        let added: lode_dom::NodeSet = r
             .added
             .iter()
             .copied()
@@ -767,8 +765,8 @@ fn tree_roots(doc: &Document, old: &[Stylesheet], new: &[&Stylesheet]) -> Option
     }
     fn by_tree<'s>(
         sheets: impl Iterator<Item = &'s Stylesheet>,
-    ) -> HashMap<NodeId, Vec<(u32, &'s Stylesheet)>> {
-        let mut trees: HashMap<NodeId, Vec<(u32, &Stylesheet)>> = HashMap::new();
+    ) -> lode_dom::NodeMap<Vec<(u32, &'s Stylesheet)>> {
+        let mut trees: lode_dom::NodeMap<Vec<(u32, &Stylesheet)>> = lode_dom::NodeMap::default();
         for sheet in sheets {
             for &(root, place) in &sheet.trees {
                 trees.entry(root).or_default().push((place, sheet));
@@ -922,12 +920,12 @@ fn restyle_from(
     // ---- plan ----
     let mut plan = Plan {
         doc,
-        scopes: HashMap::new(),
-        below: HashMap::new(),
+        scopes: Default::default(),
+        below: Default::default(),
     };
     // What came is recomputed with all below it, and what that means for the rest is told from
     // where it came: nothing in it was there before.
-    let came: HashSet<NodeId> = roots
+    let came: lode_dom::NodeSet = roots
         .iter()
         .flat_map(|r| r.added.iter().map(|&c| (r.node, c)))
         .filter(|&(p, c)| doc.get(c).is_some_and(|n| n.parent() == Some(p)))
@@ -1020,7 +1018,7 @@ fn restyle_from(
     )?;
     plan.resolve();
     let scopes = plan.scopes;
-    let mut on_path: HashSet<NodeId> = HashSet::new();
+    let mut on_path: lode_dom::NodeSet = lode_dom::NodeSet::default();
     for &n in scopes.keys() {
         // The walk follows the flat tree, and never comes to a node that is not in it.
         let mut cur = doc.flat_parent(n);

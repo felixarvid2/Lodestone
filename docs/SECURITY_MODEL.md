@@ -3091,8 +3091,9 @@ on the documents that scripts can create and modify.
   1 MiB budget for expanded node data (`MAX_FRAGMENT_BYTES`). Serialization enforces the same
   byte limit as it writes, including character escapes. Size violations throw `QuotaExceededError`.
   Dynamic HTML is not sanitized. Handler attributes on the active page remain subject to its CSP.
-- `DOMParser` accepts only `text/html`. Up to 16 live parsed documents per realm
-  (`MAX_PARSED_DOCUMENTS`) share the page's prototypes. Each has a separate node arena and
+- `DOMParser` accepts only `text/html`. Up to 256 live parsed documents per realm
+  (`MAX_PARSED_DOCUMENTS`) share the page's prototypes; from the 17th on
+  (`MAX_LARGE_PARSED_DOCUMENTS`) all of them together hold at most `MAX_DOC_NODES` nodes. Each has a separate node arena and
   wrapper map, with no script execution, layout or resource loader. An insertion adopts
   a node of another document within the caps of `adoptNode`; its scripts stay inert. The registry holds only weak references.
 - Selectors: `querySelector` / `querySelectorAll` take at most 64 KiB of selector text
