@@ -672,7 +672,9 @@ In place or being built:
   shaping cache (web faces keep no shaping plans, bundled and system faces keep at most 32), so
   memory is bounded by the cap and the font files already counted. `font-optical-sizing: auto`
   adds at most one `opsz` setting. `@font-face` metric overrides clamp each percentage to 1000%
-  of the font size (`lode_css::MAX_METRIC_OVERRIDE`), keeping line metrics finite.
+  of the font size (`lode_css::MAX_METRIC_OVERRIDE`), and `size-adjust` clamps its multiplier to
+  1000% (`lode_css::MAX_SIZE_ADJUST_DESCRIPTOR`), keeping outlines, advances and line metrics
+  finite and at most 10 times the font size.
 - `font-feature-settings`: at most 32 settings per value (`lode_css::MAX_FONT_FEATURES`; a longer
   list makes the declaration invalid, so no partial list is kept); the shaper takes at most 64
   features per call (`lode_text::MAX_SHAPE_FEATURES`, the variants and alternates add at most 31
@@ -1218,8 +1220,8 @@ Limits (constants in `lode_net::limits`; starting values accepted by the owner, 
 
 Web fonts (`@font-face`, `lodestone::fonts`, `lode_css::font_face`, `lode_text::web`) add these caps: at most 256
 `@font-face` rules per stylesheet (`MAX_FONT_FACE_RULES`) and 256 declared per page (`MAX_DECLARED_FACES`; later ones are
-ignored), 16 `src` entries per rule and 256 `unicode-range` ranges (a longer list makes that descriptor invalid), family
-and `local()` names up to 256 bytes, at most 1024 source attempts per page (`MAX_SUBRESOURCE_REQUESTS`), 6 font
+ignored), 16 `src` entries per rule, 256 `unicode-range` ranges (a longer list makes that descriptor invalid), a
+`size-adjust` multiplier clamped to 0..=1000%, family and `local()` names up to 256 bytes, at most 1024 source attempts per page (`MAX_SUBRESOURCE_REQUESTS`), 6 font
 fetches in flight, 16 MiB per font body and 64 MiB of font data per page, at most 256 registered faces per page
 (`MAX_WEB_FACES`), and for WOFF 1.0 at most 64 tables and 64 MiB decoded (`MAX_WEB_FONT_BYTES`, `MAX_WOFF_TABLES`; each
 table is inflated under its declared size plus one byte, so a compression bomb stops at the declared limits and a

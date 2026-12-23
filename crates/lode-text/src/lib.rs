@@ -58,10 +58,10 @@ mod woff2_tests;
 pub use stack::FaceStyle;
 use system::SystemFonts;
 pub use system::{MAX_FONT_FILE_BYTES, MAX_SYSTEM_FACES};
-use web::{ID_RANGES, Linked, WEB_FONT_ID_BASE, WebFonts};
+use web::{ID_RANGES, Linked, VARIATION_ID_BASE, WEB_FONT_ID_BASE, WebFonts};
 pub use web::{
-    MAX_VARIATION_INSTANCES, MAX_WEB_FACES, MAX_WEB_FONT_BYTES, MAX_WOFF_TABLES, WebFaceDesc,
-    WebFont, WebFontError, WebStyle,
+    MAX_SIZE_ADJUST_DESCRIPTOR, MAX_VARIATION_INSTANCES, MAX_WEB_FACES, MAX_WEB_FONT_BYTES,
+    MAX_WOFF_TABLES, WebFaceDesc, WebFont, WebFontError, WebStyle,
 };
 pub use woff2::{MAX_WOFF2_GLYPH_POINTS, MAX_WOFF2_GLYPHS, decode_woff2};
 
@@ -900,6 +900,8 @@ impl FontContext {
     /// `unicode-range`). Faces are tried before system and bundled faces for a family list that
     /// names the family. Adding a face changes what [`FontContext::select_named_with`] returns
     /// for that family, so a caller that cached shaping must drop its cache.
+    /// `desc.size_adjust` scales the face's outlines, advances and every metric (the metric
+    /// overrides included) in shaping, outlines and measurements.
     pub fn add_web_face(&self, desc: WebFaceDesc, font: &WebFont) -> Result<(), WebFontError> {
         let mut web = self.web.write().map_err(|_| WebFontError::Invalid)?;
         web.add(desc, font).map(|_| ())
@@ -1171,7 +1173,7 @@ impl FontContext {
     }
 
     pub fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics {
-        let size = sanitize_size(size_px);
+        let size = self.adjusted_size(font, size_px);
         let Some(face) = self.face(font) else {
             return FontMetrics {
                 ascent: 0.0,
@@ -1209,20 +1211,46 @@ impl FontContext {
         .unwrap_or((None, None, None))
     }
 
+    /// The `@font-face` `size-adjust` multiplier of the web face behind `id` (this context or
+    /// a linked frame context; a variation instance uses its base face's). 1 for other faces.
+    fn web_size_adjust(&self, id: u16) -> f32 {
+        // Bundled and system faces are below the variation ids: no registry or web lookup.
+        if id < VARIATION_ID_BASE {
+            return 1.0;
+        }
+        let base = if id >= WEB_FONT_ID_BASE {
+            id
+        } else {
+            match self.variation_base(FontId(id)) {
+                Some(base) if base.0 >= WEB_FONT_ID_BASE => base.0,
+                _ => return 1.0,
+            }
+        };
+        self.with_web(base, |f| f.size_adjust).unwrap_or(1.0)
+    }
+
+    /// `size_px` (sanitized) scaled by the face's `size-adjust`: the size its outlines,
+    /// advances and metrics are computed at. The product is kept finite.
+    fn adjusted_size(&self, font: FontId, size_px: f32) -> f32 {
+        let size = sanitize_size(size_px) * self.web_size_adjust(font.0);
+        if size.is_finite() { size } else { 0.0 }
+    }
+
     /// The x-height at `size_px`, in px: the height of the lowercase `x` outline above the
     /// baseline (the bundled faces carry no usable `OS/2` `sxHeight`). Falls back to 0.5 em
     /// when the face has no such glyph.
     pub fn x_height(&self, font: FontId, size_px: f32) -> f32 {
-        let size = sanitize_size(size_px);
+        let specified = sanitize_size(size_px);
         // The unemboldened face: `ex` does not change with a synthetic bold.
         let font = self
             .synthetic_base(font)
             .map_or(font, |i| FontId(u16::try_from(i).unwrap_or(0)));
+        let size = self.adjusted_size(font, size_px);
         let top = self
-            .shape(font, size, "x")
+            .shape(font, specified, "x")
             .glyphs
             .first()
-            .and_then(|g| self.glyph_outline(g.font, g.glyph_id, size))
+            .and_then(|g| self.glyph_outline(g.font, g.glyph_id, specified))
             .and_then(|o| {
                 // y-down: the highest point has the smallest y.
                 o.commands
@@ -1248,11 +1276,12 @@ impl FontContext {
     /// [`FontContext::x_height`] measures `x`). Falls back to 0.7 em when the face has no such
     /// glyph or an unusable value.
     pub fn cap_height(&self, font: FontId, size_px: f32) -> f32 {
-        let size = sanitize_size(size_px);
+        let specified = sanitize_size(size_px);
         // The unemboldened face: trimming reads the font metrics, not the synthetic stroke.
         let font = self
             .synthetic_base(font)
             .map_or(font, |i| FontId(u16::try_from(i).unwrap_or(0)));
+        let size = self.adjusted_size(font, size_px);
         if let Some(face) = self.face(font)
             && let Some(cap) = face.font.metrics().cap_height
         {
@@ -1262,10 +1291,10 @@ impl FontContext {
             }
         }
         let top = self
-            .shape(font, size, "H")
+            .shape(font, specified, "H")
             .glyphs
             .first()
-            .and_then(|g| self.glyph_outline(g.font, g.glyph_id, size))
+            .and_then(|g| self.glyph_outline(g.font, g.glyph_id, specified))
             .and_then(|o| {
                 // y-down: the highest point has the smallest y.
                 o.commands
@@ -1287,7 +1316,7 @@ impl FontContext {
 
     /// The CSS ideographic advance of U+6C34, falling back to one em.
     pub fn ideographic_advance(&self, font: FontId, size_px: f32, vertical: bool) -> f32 {
-        let size = sanitize_size(size_px);
+        let size = self.adjusted_size(font, size_px);
         let Some(face) = self.face(font) else {
             return size;
         };
@@ -1322,10 +1351,11 @@ impl FontContext {
     /// without one) and the widest one (the width of the font's bounding box, in whole pixels).
     pub fn field_chars(&self, font: FontId, size_px: f32) -> (f32, f32) {
         use skrifa::raw::TableProvider;
-        let size = sanitize_size(size_px);
+        let specified = sanitize_size(size_px);
         let base = self
             .synthetic_base(font)
             .map_or(font, |i| FontId(u16::try_from(i).unwrap_or(0)));
+        let size = self.adjusted_size(base, size_px);
         let sane = |v: f32| (v.is_finite() && v > 0.0 && v <= 8.0 * size).then_some(v);
         let face = self.face(base);
         let average = face
@@ -1334,7 +1364,7 @@ impl FontContext {
                 let os2 = f.font.tables().os2().ok()?;
                 sane(f32::from(os2.x_avg_char_width()) * size / f.units_per_em)
             })
-            .unwrap_or_else(|| self.shape(base, size, "x").width);
+            .unwrap_or_else(|| self.shape(base, specified, "x").width);
         let average = average.max(average.round());
         let widest = face
             .and_then(|f| {
@@ -1350,7 +1380,7 @@ impl FontContext {
     /// tables, scaled to `size_px`. Missing, zero or implausible values (thickness outside
     /// `0..=0.5 em`, positions outside `+-2 em`) fall back to em-based defaults per line.
     pub fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics {
-        let size = sanitize_size(size_px);
+        let size = self.adjusted_size(font, size_px);
         let fallback = DecorationMetrics::fallback(size);
         let Some(face) = self.face(font) else {
             return fallback;
@@ -1690,7 +1720,8 @@ impl FontContext {
             .flatten()
             .flatten();
         let features = own.as_deref().unwrap_or(features);
-        let scale = sanitize_size(size_px) / face.units_per_em;
+        let size = self.adjusted_size(font, size_px);
+        let scale = size / face.units_per_em;
         // Taken out of the cell (not borrowed), so a panic or an early return just frees it.
         let reuse = face.keep_plans;
         let mut buffer = reuse
@@ -1727,7 +1758,7 @@ impl FontContext {
         let base = u32::try_from(base).unwrap_or(u32::MAX);
         let mut width = 0.0;
         let extra = if self.synthetic_base(font).is_some() {
-            synthetic_bold_extra(size_px)
+            synthetic_bold_extra(size)
         } else {
             0.0
         };
@@ -1764,7 +1795,8 @@ impl FontContext {
     pub fn glyph_outline(&self, font: FontId, glyph_id: u16, size_px: f32) -> Option<GlyphOutline> {
         let font = self.glyph_font(font);
         let face = self.face(font)?;
-        let scale = sanitize_size(size_px) / face.units_per_em;
+        let size = self.adjusted_size(font, size_px);
+        let scale = size / face.units_per_em;
         let outline = match &face {
             FaceRef::Bundled(f) => f.bundled_outline(self.face_index(font), glyph_id, scale),
             FaceRef::System(f) => f.draw_outline(glyph_id, scale),
@@ -1772,11 +1804,11 @@ impl FontContext {
         if self.synthetic_base(font).is_some() {
             // Grow by half the stroke on every side and move right by it, so the ink stays inside
             // the (widened) advance box.
-            let e = synthetic_bold_extra(size_px) / 2.0;
+            let e = synthetic_bold_extra(size) / 2.0;
             return Some(outline.emboldened(e).shifted(e));
         }
         if self.emboldens(font) {
-            return Some(outline.emboldened(synthetic_bold_extra(size_px) / 2.0));
+            return Some(outline.emboldened(synthetic_bold_extra(size) / 2.0));
         }
         Some(outline)
     }

@@ -132,8 +132,8 @@ pub use env::Environment;
 pub use filter::MAX_FILTER_FUNCTIONS;
 pub use font_face::{
     AutoDescriptors, FontDisplay, FontFaceRule, FontFaceStyle, FontSource, MAX_FONT_FACE_RULES,
-    MAX_FONT_FACE_SOURCES, MAX_FONT_NAME_BYTES, MAX_METRIC_OVERRIDE, MAX_UNICODE_RANGES,
-    script_font_face,
+    MAX_FONT_FACE_SOURCES, MAX_FONT_NAME_BYTES, MAX_METRIC_OVERRIDE, MAX_SIZE_ADJUST_DESCRIPTOR,
+    MAX_UNICODE_RANGES, script_font_face,
 };
 pub use font_feature_values::{
     FeatureValueMap, FeatureValueType, FontFeatureValues, FontVariantAlternates,
