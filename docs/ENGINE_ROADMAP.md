@@ -346,7 +346,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Lengths are clamped to ±1e7 px; font-size is limited to 0..=10 000 px.
   - `display: grid | inline-grid` lay out as grid containers (Layout, "Grid"); `display: grid-lanes |
     inline-grid-lanes` (CSS Grid 3) parse and compute; a `grid-lanes` container in column lanes (`grid-lanes-direction: column`, or
-    `normal` unless only `grid-template-rows` has tracks) lays out its items in lanes (the grid columns): each auto item goes to the lane run with the lowest running position (every run within `fit-tolerance` of it ties — `normal` is 1em of the container's font, a percentage of the grid-axis content width, `infinite` ties every run — and the first tied run at or after the cursor wins; spans, `track-reverse`) and stacks at its own height (`row-gap`, `fill-reverse`, `align-content`); `justify-items` / `justify-self` align an item in its lane, and `align-items` / `align-self` in the stacking axis for the items that have free space there (the track opening below an item, which a spanning item or the end of the lane leaves; `flow-start` / `flow-end` follow the placement and fill directions, `stretch` grows over it); `grid-auto-flow: dense` backtracks into a skipped space (the first opening within the tie threshold of the lowest and before the item's normal position, over tracks of the same total size); an out-of-flow child's static position is the content box start of the stacking axis (not moved by `align-content`; with `track-reverse` it is the end of the lanes axis instead); a row lanes container lays out the rows of its explicit grid as the lanes, sized from the items measured at their shrink-to-fit inline size (every run within `fit-tolerance` ties — a percentage of the block-axis content size — and the first tied run at or after the cursor wins; `grid-auto-flow: dense` packs into a skipped space of a lane row; `track-reverse`, `align-content`; `fill-reverse` mirrors the items from the inline end; `align-items` / `align-self` align an item in the lanes — the block axis — with `stretch` growing an auto height over its rows, `first baseline` shifting a member down to the largest baseline of its start lane and `last baseline` placing it against the lane's block end, the container's own first and last baselines being those of the items intersecting its first and last non-empty lane (a row subgrid's items included), and `justify-items` / `justify-self` move it through the track opening after it in the stacking axis — the smallest one, the end of the lane reaching the inline content end — with `flow-start` / `flow-end` following the placement and fill directions; stacking-axis `stretch`, `justify-content`, stacking-axis `last baseline` and an item's percentage height in row lanes are not supported yet); a row subgrid's own row is the lanes' stacking row it takes, sized only by its items in that row (its whole content overflows, like a grid parent's rows; a numeric `repeat(<integer>, <line-names>)` in a subgrid template is still invalid); `display: flow-root` is a block that establishes a block formatting context; `display: contents` generates no box (the children and the `::before` / `::after` text take part in the parent's layout; computes to `none` behaviour on `br`, `img`, form controls, `iframe`, media, `canvas`, `meter`, `progress`, `hr`, `wbr`; on the root it is `block`); on SVG it follows CSS Display 3 Appendix B.2 (hoisted for renderable containers, text content children and `use`, `none` for the outer `svg`, `text` and other elements; SVG text content children always lay out inline, `<use>` renders its referenced element as shadow content, and never-rendered containers such as `defs` generate no box); `display: run-in` runs a box into the block that follows it (CSS Display 3 §5; the CSS 2 rule of the tests: collapsible white space and out-of-flow boxes are skipped, a run-in followed by a run-in or inline content lays out as a block, and only inline-only contents run in); multi-keyword `display` (`block flow`, `inline flex`, `flow-root list-item`, ...) maps to the legacy values, while `inline list-item` and the multi-keyword ruby forms (`block ruby`, `inline ruby`) are invalid (not supported; the single-keyword ruby display types are supported, see the ruby entry); `inline-block`, `inline-flex`, `inline-grid` and `inline-table` are atomic
+    `normal` unless only `grid-template-rows` has tracks) lays out its items in lanes (the grid columns): each auto item goes to the lane run with the lowest running position (every run within `fit-tolerance` of it ties — `normal` is 1em of the container's font, a percentage of the grid-axis content width, `infinite` ties every run — and the first tied run at or after the cursor wins; spans, `track-reverse`) and stacks at its own height (`row-gap`, `fill-reverse`, `align-content`); `justify-items` / `justify-self` align an item in its lane, and `align-items` / `align-self` in the stacking axis for the items that have free space there (the track opening below an item, which a spanning item or the end of the lane leaves; `flow-start` / `flow-end` follow the placement and fill directions, `stretch` grows over it); `grid-auto-flow: dense` backtracks into a skipped space (the first opening within the tie threshold of the lowest and before the item's normal position, over tracks of the same total size); an out-of-flow child's static position is the content box start of the stacking axis (not moved by `align-content`; with `track-reverse` it is the end of the lanes axis instead); a row lanes container lays out the rows of its explicit grid as the lanes, sized from the items measured at their shrink-to-fit inline size (every run within `fit-tolerance` ties — a percentage of the block-axis content size — and the first tied run at or after the cursor wins; `grid-auto-flow: dense` packs into a skipped space of a lane row; `track-reverse`, `align-content`; `fill-reverse` mirrors the items from the inline end; `align-items` / `align-self` align an item in the lanes — the block axis — with `stretch` growing an auto height over its rows, `first baseline` shifting a member down to the largest baseline of its start lane and `last baseline` placing it against the lane's block end, the container's own first and last baselines being those of the items intersecting its first and last non-empty lane (a row subgrid's items included), and `justify-items` / `justify-self` move it through the track opening after it in the stacking axis — the smallest one, the end of the lane reaching the inline content end — with `flow-start` / `flow-end` following the placement and fill directions; stacking-axis `stretch`, `justify-content`, stacking-axis `last baseline` and an item's percentage height in row lanes are not supported yet); a row subgrid's own row is the lanes' stacking row it takes, sized only by its items in that row (its whole content overflows, like a grid parent's rows; a numeric `repeat(<integer>, <line-names>)` in a subgrid template is still invalid); `display: flow-root` is a block that establishes a block formatting context; `display: contents` generates no box (the children and the `::before` / `::after` text take part in the parent's layout; computes to `none` behaviour on `br`, `img`, form controls, `iframe`, media, `canvas`, `meter`, `progress`, `hr`, `wbr`; on the root it is `block`); on SVG it follows CSS Display 3 Appendix B.2 (hoisted for renderable containers, text content children and `use`, `none` for the outer `svg`, `text` and other elements; SVG text content children always lay out inline, `<use>` renders its referenced element as shadow content, and never-rendered containers such as `defs` generate no box); `display: run-in` runs a box into the block that follows it (CSS Display 3 §5; the CSS 2 rule of the tests: collapsible white space and out-of-flow boxes are skipped, a run-in followed by a run-in or inline content lays out as a block, and only inline-only contents run in); multi-keyword `display` (`block flow`, `inline flex`, `flow-root list-item`, ...) maps to the legacy values, while `inline list-item` and `block ruby` are invalid (not supported; the single-keyword ruby display types are supported, see the ruby entry); `inline-block`, `inline-flex`, `inline-grid` and `inline-table` are atomic
     inlines (see Layout). `table`, `inline-table` and the
     `table-*` values (row groups, header / footer groups, row, column (group), cell, caption) are
     their own computed values (Layout, Tables); `border-spacing` (one or two non-negative lengths,
@@ -385,12 +385,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     font's tab glyph, not its stop; with `text-align: center/right/justify` stops are still
     measured from the unaligned line start; a tab at the end of a `pre-wrap` line hangs.
   - `line-break` (`auto`, `loose`, `normal`, `strict`, `anywhere`), inherited (CSS Text 3 §5.3);
-    other values are invalid. Partial: `anywhere` adds a soft wrap opportunity between every two
+    other values are invalid. `anywhere` adds a soft wrap opportunity between every two
     grapheme clusters (UAX #29), also around punctuation and spaces, unlike `break-all`, and
     counts in min-content (the widest cluster, not the widest word); never under `nowrap`/`pre`.
-    `loose`, `normal` and `strict` are accepted but behave like `auto` (the UAX #14 default): the
-    CJK tailorings (small kana, prolonged sound mark, hyphens, iteration marks) are not
-    implemented. Soft wrap opportunities before and after an atomic inline are kept except next to
+    `strict` keeps small kana and prolonged sound marks with preceding ideographs or kana.
+    `normal` allows those breaks and `loose` adds iteration marks and selected punctuation.
+    Other language conventions follow the default breaker. Soft wrap opportunities before and after an atomic inline are kept except next to
     no-break glue other than U+00A0 (U+0F12, U+202F, ...), a word joiner or a zero-width joiner.
     `auto`, `loose`, `normal` and `strict` are parsed and inherited but all break like `auto`
     (plain UAX #14, no per-strictness tailoring of small kana, iteration marks or punctuation).
@@ -407,9 +407,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     widths (kerning ignored when deciding), edge widths of inline boxes inside the word are not
     counted when choosing breaks, and nothing breaks when `white-space`
     is `nowrap` or `pre`.
-  - `hyphens: manual | none` (inherited; initial `manual`; `auto` is invalid, there are no
+  - `hyphens: manual | none | auto` (inherited, initial `manual`, there are no
     hyphenation dictionaries) and soft hyphens (CSS Text 3 §5.4). U+00AD never stays in the
-    text. Under `manual` it is a soft wrap opportunity (not for `nowrap`/`pre`, not next to white
+    text. Under `manual` or `auto` it is a soft wrap opportunity (not for `nowrap`/`pre`, not next to white
     space or a hyphen character, not at the start or end of a paragraph): a line broken there ends
     in U+2010 (U+002D when the font has no glyph for it), shaped in the font of the preceding text
     and counted in the fit (so a word part only fits if its hyphen does); otherwise it is
@@ -834,7 +834,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `inline math`, raising superscripts), `math-shift`, `text-transform: math-auto`,
   `font-family: math` and the OpenType MATH table. Tests in `lode-css/tests/css.rs` and
   `lodestone/tests/mathml.rs`.
-- `font-optical-sizing` and `font-variation-settings`: **Implemented** (partial; inherited).
+- `font-optical-sizing` and `font-variation-settings`: **Implemented** (inherited).
   `font-optical-sizing: auto | none` and `font-variation-settings: normal | [<string> <number>]#`
   (four printable ASCII tag characters, at most 32 settings, values clamped to ±1 000 000) parse,
   inherit, serialize and are reset by the `font` shorthand. With `auto`, layout passes the used
@@ -844,7 +844,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   face lacks are ignored; the default face is used when no coordinate changes or past the cap),
   caches it in the page-wide variation registry (`MAX_VARIATION_INSTANCES` 4096, shared with
   frames) and returns its id for shaping, metrics and outlines. Not supported: the
-  `font-variation-settings` `@font-face` descriptor and automatic `wght`/`wdth`/`slnt` mapping.
+  `font-variation-settings` `@font-face` descriptor. Variable web fonts receive `wght`, `wdth` and
+  `slnt`, with `ital` used for faces without a slant axis. Explicit settings win.
+  Feature value definitions follow origin, layer and source order across document sheets.
+  Emoji presentation overrides preserve selectors and skin-tone modifier sequences.
 - `font-variant-caps` and `font-variant`: **Implemented** (inherited). `font-variant-caps: normal |
   small-caps | all-small-caps | petite-caps | all-petite-caps | unicase | titling-caps`. The `font-variant` shorthand accepts the keywords of all seven
   sub-properties (ligatures, caps, alternates, numeric, east-asian, position and emoji) in any
@@ -898,15 +901,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `inter-character`). `auto` uses inter-character spacing on lines containing Han, kana or Hangul
   with no U+0020, and inter-word spacing elsewhere. See `text-align: justify` for the
   justification opportunities each value gives.
-- `text-combine-upright`: **Implemented** (partial; inherited). `none | all | digits`; in
+- `text-combine-upright`: **Implemented** (inherited). `none | all | digits [2-4]?`; in
   vertical writing modes `all` draws a shaped run horizontally inside a one-em cell of the
-  column, scaled down when wider than one em; `digits` is parsed but not combined. Runs longer
-  than 256 bytes stay uncombined. `text-autospace` (`normal | no-autospace`) and
-  `text-spacing-trim` (`normal | space-all | space-first | trim-start`) are **partial**: 1/8 em
+  column, scaled down when wider than one em; `digits` combines ASCII digit runs from two to the given maximum (default two). Runs longer
+  than 256 bytes stay uncombined. `text-autospace` (normal, auto, no-autospace and ideograph-alpha or ideograph-numeric or both) and
+  `text-spacing-trim` (`normal | space-all | space-first | trim-start`) use 1/8 em
   between ideographs/kana/Hangul and letters or digits, and half-advance trimming of blank
   halves between adjacent fullwidth punctuation and at line starts (`trim-start`, `space-first`),
   within one shaped run.
-- Ruby layout, `ruby-position` and `ruby-align`: **Implemented** (partial; both properties
+- Ruby layout, `ruby-position` and `ruby-align`: **Implemented** (both properties
   inherited). `display: ruby | ruby-base | ruby-text | ruby-base-container |
   ruby-text-container` parse, compute, serialize, blockify out of flow and work in
   `@supports`; the UA sheet styles `<ruby>`, `<rb>`, `<rt>`, `<rtc>` and hides `<rp>`. A ruby
@@ -919,8 +922,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `inter-character` is parsed and computed but drawn as `over`. `ruby-align: start | center |
   space-between | space-around` shifts the annotation over the base or widens its glyph
   advances to spread it. In `vertical-rl` the annotation is placed to the right of the base.
-  Not supported: multi-keyword `block ruby` / `inline ruby`, `inter-character` placement, and
-  spreading for a multi-line or multi-fragment annotation (falls back to centring or start).
+  `inline ruby` and `ruby inline` select inline ruby layout. Horizontal text annotations
+  distribute spacing across clusters on each line. Vertical columns and atomic children retain
+  natural placement. `block ruby` and `inter-character` placement are unsupported.
 - Media and container size queries evaluate `env()` in length math using the current insets.
   The same insets reach picture sources, sizes conditions, module preloads and conditional font,
   palette, property and page rules. Safe-area changes reselect responsive images in the page

@@ -1268,9 +1268,10 @@ impl RuleParser<'_> {
             return end;
         }
         let body = &toks[j + 1..if closed { end - 1 } else { end }];
-        if let Some(rule) =
+        if let Some(mut rule) =
             parse_font_feature_values_rule(&toks[i + 1..j], body, parent, self.diags)
         {
+            rule.layer = self.layer;
             self.feature_values.push(rule);
         }
         end

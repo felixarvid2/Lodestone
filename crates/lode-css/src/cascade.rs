@@ -6289,10 +6289,26 @@ impl<'a, 'o> Pass<'a, 'o> {
             .flat_map(|s| s.font_palette_values_with_environment(vp, &env))
             .cloned()
             .collect();
-        let feature_values: Vec<FontFeatureValues> = sheets
-            .iter()
-            .flat_map(|s| s.font_feature_values_with_environment(vp, &env))
-            .cloned()
+        // Each feature name resolves independently. A stable sort by normal
+        // origin and layer rank preserves source order for ties, including
+        // definitions in a layer reopened by a later sheet.
+        let mut definitions = Vec::new();
+        for (si, s) in sheets.iter().enumerate() {
+            for rule in s.font_feature_values_with_environment(vp, &env) {
+                let layer = match rule.layer {
+                    None => UNLAYERED.0,
+                    Some(id) => match sets.layer_keys[si].get(id).copied().flatten() {
+                        Some(key) => key.0,
+                        None => continue,
+                    },
+                };
+                definitions.push(((importance_level(s.origin, false), layer), rule));
+            }
+        }
+        definitions.sort_by_key(|(key, _)| *key);
+        let feature_values: Vec<_> = definitions
+            .into_iter()
+            .map(|(_, rule)| rule.clone())
             .collect();
         let mut feature_family_index: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, rule) in feature_values.iter().enumerate() {

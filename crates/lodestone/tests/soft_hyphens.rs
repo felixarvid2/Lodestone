@@ -80,13 +80,18 @@ fn an_unbroken_soft_hyphen_is_invisible() {
 }
 
 #[test]
-fn hyphens_auto_is_invalid_and_leaves_the_value_alone() {
-    // `auto` is dropped, so the inherited `none` stays in effect.
+fn hyphens_auto_overrides_none_and_uses_manual_points_without_a_dictionary() {
     let l = lines(
         CSS,
-        "<div style='hyphens:none'><p style='hyphens:auto'>extra&shy;ordi&shy;nary</p></div>",
+        "<div style='hyphens:none'><p style='hyphens:auto'>extra&shy;ordinary</p></div>",
     );
-    assert_eq!(l, ["extraordinary"]);
+    assert_eq!(l.len(), 2);
+    assert!(is_hyphen(l[0].chars().next_back().unwrap()));
+    assert_eq!(l[1], "ordinary");
+    assert_eq!(
+        lines(CSS, "<div style='hyphens:auto'>extraordinary</div>"),
+        ["extraordinary"]
+    );
 }
 
 #[test]
