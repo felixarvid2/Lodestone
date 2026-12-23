@@ -100,6 +100,11 @@ fn op(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         .get(1)
         .and_then(JsValue::as_object)
         .ok_or_else(illegal)?;
+    if cmd == "isPort" {
+        return Ok(lookup(ctx, &o)
+            .is_some_and(|(_, broadcast)| !broadcast)
+            .into());
+    }
     let value = args.get(2).cloned().unwrap_or_default();
     if cmd == "open" || cmd == "broadcast" {
         let name = value.as_string().map(|s| s.to_std_string_escaped());

@@ -193,7 +193,8 @@ fn assigned(
     this_slot(this)?;
     let flatten = match args.first().and_then(JsValue::as_object) {
         Some(o) => o.get(js_string!("flatten"), ctx)?.to_boolean(),
-        None => false,
+        None if args.first().is_none_or(JsValue::is_null_or_undefined) => false,
+        None => return Err(type_error("expected slot assignment options")),
     };
     let (id, shared) = this_slot(this)?;
     let nodes = read(&shared, id, |d| {
@@ -217,6 +218,7 @@ fn assigned(
 fn assign(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let (id, shared) = this_slot(this)?;
     let mut nodes = Vec::with_capacity(args.len());
+    let mut seen = std::collections::HashSet::new();
     for a in args {
         let n = arg_node(&shared, a, "a slot argument")?;
         if !read(&shared, n, |d| {
@@ -229,7 +231,7 @@ fn assign(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue
                 "only elements and text can be assigned to a slot",
             ));
         }
-        if !nodes.contains(&n) {
+        if seen.insert(n) {
             nodes.push(n);
         }
     }

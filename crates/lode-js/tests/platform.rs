@@ -3283,3 +3283,142 @@ fn motion_keyframes_timing_handles_and_limits() {
     "###,
     );
 }
+
+#[test]
+fn layout_observers_keep_distinct_receivers_and_convert_box_once() {
+    check(
+        r###"
+    const r=new ResizeObserver(()=>{}), i=new IntersectionObserver(()=>{},{threshold:[1,.5,0]});
+    let reads=0;
+    const options={get box(){++reads;return {toString(){return 'border-box'}}}};
+    throws('TypeError',()=>r.observe.call(i,a,options));
+    ok(!reads,'invalid receiver before converting options');
+    r.observe(a,options);
+    i.observe(a);
+    ok(reads===1 && i.thresholds.join()==='0,0.5,1','options');
+    for(const [x,y] of [[r,i],[i,r]]){
+        throws('TypeError',()=>x.unobserve.call(y,a));
+        throws('TypeError',()=>x.disconnect.call(y));
+        x.unobserve(a); x.disconnect();
+    }
+    throws('TypeError',()=>r.observe(a,{box:null}));
+    ok(Object.prototype.toString.call(i)==='[object IntersectionObserver]','tag');
+    "###,
+    );
+}
+
+#[test]
+fn registry_checks_required_arguments_and_accepts_explicit_undefined_as_a_name() {
+    check(
+        r###"
+    const ce=customElements;
+    throws('TypeError',()=>ce.get());
+    throws('TypeError',()=>ce.getName({}));
+    throws('TypeError',()=>ce.define('missing'));
+    ok(ce.get(undefined)===undefined&&ce.getName(class {})===null,'unregistered');
+    globalThis.asyncResult=false;
+    ce.whenDefined().catch(e=>globalThis.asyncResult=e instanceof TypeError);
+    "###,
+    );
+}
+
+#[test]
+fn transfer_conversion_cannot_write_after_a_missing_or_invalid_argument() {
+    check(
+        r###"
+    const dt=new DataTransfer();
+    dt.setData('text','old');
+    throws('TypeError',()=>dt.setData('text'));
+    throws('TypeError',()=>dt.setData('text',Symbol()));
+    throws('TypeError',()=>dt.getData());
+    throws('TypeError',()=>dt.clearData(Symbol()));
+    let reads=0;
+    throws('TypeError',()=>dt.setData.call({}, {toString(){++reads}},'x'));
+    ok(!reads&&dt.getData('text/plain')==='old','write stays atomic');
+    "###,
+    );
+}
+
+#[test]
+fn manual_slots_keep_first_occurrence_and_reject_non_dictionary_options() {
+    check(
+        r###"
+    const host=d.createElement("div"),s=d.createElement("slot");
+    const root=host.attachShadow({mode:"open",slotAssignment:"manual"});
+    root.append(s);host.append(a,b);
+    s.assign(b,a,b,a);
+    ok(s.assignedElements(null).map(e=>e.id).join()==="b,a","dedup and order");
+    throws("TypeError",()=>s.assignedNodes(true));
+    throws("TypeError",()=>s.assign(a,d.createComment("x")));
+    ok(s.assignedNodes().length===2,"atomic");
+    "###,
+    );
+}
+
+#[test]
+fn form_controls_preserve_validity_and_form_data_on_conversion_errors() {
+    check(
+        r###"
+    class Field extends HTMLElement{
+        static formAssociated=true;
+        constructor(){super();this.ctl=this.attachInternals()}
+    }
+    customElements.define("x-field",Field);
+    m.innerHTML='<form><x-field name=f></x-field><input name=n value=old></form>';
+    const f=m.firstChild,x=f.firstChild,c=x.ctl,n=f.lastChild, controls=f.elements;
+    c.setFormValue("kept");throws("TypeError",()=>c.setFormValue());
+    c.setValidity({customError:true},0);
+    ok(c.validationMessage==="0"&&!f.checkValidity(),"stringify");
+    throws("TypeError",()=>c.setValidity({customError:true},{toString:()=>""}));
+    throws("TypeError",()=>c.setValidity(true));
+    c.setValidity(null,"ignored");
+    ok(c.validationMessage===""&&f.checkValidity(),"clear");
+    n.value="changed";n.remove();ok(controls.length===1,"remove");
+    f.prepend(n);f.reset();
+    ok(controls[0]===n&&n.value==="old","reset and ordering");
+    "###,
+    );
+}
+
+#[test]
+fn file_reader_handles_empty_files_and_requires_progress_event_type() {
+    check(
+        r###"
+    throws("TypeError",()=>new ProgressEvent());
+    const r=new FileReader(),f=new File([], "empty.txt",{type:"text/plain"});
+    globalThis.asyncResult=false;
+    r.onloadend=()=>globalThis.asyncResult=r.readyState===FileReader.DONE&&r.result===""&&r.error===null;
+    r.readAsText(f);
+    "###,
+    );
+}
+
+#[test]
+fn label_lookup_follows_custom_element_upgrade_and_ignores_template_contents() {
+    check(
+        r###"
+    m.innerHTML='<form><label><template><input></template><x-labelled id=q></x-labelled><input id=fallback></label><label for=q></label></form>';
+    const f=m.firstChild,l=f.firstChild,x=d.getElementById("q"),i=d.getElementById("fallback");
+    ok(l.control===i,"skip template");
+    class Field extends HTMLElement{
+        static formAssociated=true;
+        constructor(){super();this.ctl=this.attachInternals()}
+    }
+    customElements.define("x-labelled",Field);
+    ok(l.control===x&&l.form===f&&f.lastChild.control===x,"upgrade");
+    ok(x.ctl.labels.length===2&&!i.labels.length,"both ways");
+    x.remove();ok(l.control===i&&i.labels[0]===l,"removal");
+    "###,
+    );
+}
+
+#[test]
+fn command_discovery_matches_the_editor_without_authorizing_clipboard_writes() {
+    check(
+        r###"
+    for(const cmd of ["insertText","delete","forwardDelete","selectAll","insertParagraph","copy"])
+        ok(d.queryCommandSupported(cmd.toUpperCase()),cmd);
+    ok(!d.queryCommandSupported("bold")&&!d.execCommand("copy"),"no activation");
+    "###,
+    );
+}
