@@ -689,3 +689,25 @@ fn option_scan_detects_a_truncated_list_from_markup_before_changing_length() {
         "#,
     );
 }
+
+#[test]
+fn imports_use_tokenized_urls_and_predeclared_layers() {
+    check(
+        r#"
+        const style=d.createElement("style");
+        style.textContent="@layer a, b; p {color:red}";
+        d.body.append(style);
+        const sheet=style.sheet;
+        sheet.insertRule('@import url( "with ) space.css" ) layer(b.inner) supports(unknown: value);',1);
+        const rule=sheet.cssRules[1];
+        ok(rule.href==="with ) space.css" && rule.layerName==="b.inner",rule.cssText);
+        sheet.insertRule('@import "x" layer;',2);
+        sheet.insertRule('@import "y";',3);
+        ok(sheet.cssRules[2].layerName==="" && sheet.cssRules[3].layerName===null);
+        throws("HierarchyRequestError",()=>sheet.insertRule("p{}",2));
+        throws("HierarchyRequestError",()=>sheet.insertRule('@import "last";',5));
+        throws("SyntaxError",()=>sheet.insertRule('@import url("bad" other);',0));
+        ok(sheet.cssRules.length===5);
+    "#,
+    );
+}

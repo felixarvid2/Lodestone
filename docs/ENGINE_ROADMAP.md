@@ -611,8 +611,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   attribute counts as above the unlayered rules; `revert` goes to the user agent sheet), `unset`
   when there is none; for a custom property they act as `unset`. In keyframes they are not
   supported. `all` takes a CSS-wide keyword and sets every longhand except `direction` and
-  `unicode-bidi`. Not supported: `@import ... layer()` (the import is dropped; `@import ...
-  supports()` is evaluated at parse time). Capped at 1024 layers and at 131072 history entries
+  `unicode-bidi`. Leading named layer statements order subsequent imports. Imports accept
+  `layer`, `layer(name)` and `supports()`. Capped at 1024 layers and at 131072 history entries
   looked at per element's rollbacks (see `SECURITY_MODEL.md`).
 - `@scope` (CSS Cascade 6 §2.5): **Implemented** (partial: no `&`). `@scope [(<scope-start>)] [to
   (<scope-end>)] { rules }` with selector lists in both preludes (no pseudo-elements), the
@@ -928,7 +928,6 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   including two length units alongside a percentage.
   Substitution shares the prelude and nesting limits. The selected fallback can only
   shrink the token stream.
-- Not supported: `url()` in `border-image-source` and `mask-image`, `@import ... layer()` / `supports()`.
 - External stylesheets (phase 6 M3.6): **Implemented** (partial, see the deviations). `<link rel=stylesheet href>` (`rel`
   token matching is ASCII case-insensitive; `alternate`, `disabled` and a `type` other than empty or `text/css` are
   ignored) and `@import url(...)` / `@import "..."` (only before other rules, `@charset` allowed first, with a media
@@ -953,8 +952,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   URL) for `<link href>`, the `@import` of `<style>` elements (now loaded, resolved against the base) and `<img src>`;
   `url()` resolves against the URL of the sheet it is written in (an imported sheet: its own URL; `<style>`: the
   document base) because the sheet parser makes it absolute (`parse_stylesheet_with_base`); a `url()` produced by
-  `var()` substitution is not resolved that way; a redirected sheet resolves against its requested URL; no
-  `@import layer()` / `supports()`; `<link crossorigin>` selects CORS mode (see the CORS entry); no `<link>` `integrity` / `blocking`; no alternate style sets.
+  `var()` substitution is not resolved that way. The loader checks CORS for `<link crossorigin>`
+  and its imports. Alternate style sets are not implemented.
 - Further selectors and properties: **Planned**
 
 ### Text

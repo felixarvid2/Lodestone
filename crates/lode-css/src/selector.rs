@@ -396,7 +396,7 @@ pub(crate) enum Logical {
 /// `:hover` and `:active` read the interaction state the page keeps in the document
 /// ([`Document::hover`], [`Document::active`]); `:focus`, `:focus-visible` and `:focus-within`
 /// read [`Document::focus`]; `:target` and `:target-within` read [`Document::target`]; `:link`
-/// and `:any-link` match `a` and `area` elements with an `href` (no history, so nothing is
+/// and `:any-link` match HTML hyperlinks and SVG anchors with an `href` or XLink reference (no history, so nothing is
 /// `:visited`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum State {
@@ -3654,9 +3654,18 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
             }
         }
         Pseudo::State(State::Visited) => false,
-        Pseudo::State(State::Link) => {
-            (el.data.name == "a" || el.data.name == "area") && el.data.attr("href").is_some()
-        }
+        Pseudo::State(State::Link) => match el.namespace_uri(m) {
+            Ok(Some(XHTML_NS)) => {
+                matches!(el.data.name.as_str(), "a" | "area" | "link")
+                    && el.data.attr("href").is_some()
+            }
+            Ok(Some(SVG_NS)) if el.data.name == "a" => el.data.attrs.iter().any(|a| {
+                a.name == "href"
+                    && ((a.prefix.is_none() && a.namespace.is_none())
+                        || matches!(el.attribute_namespace_uri(a, m), Ok(Some(XLINK_NS))))
+            }),
+            _ => false,
+        },
         Pseudo::CustomState(name) => el.doc.custom_state(el.node, name),
         Pseudo::Lang(ranges) => matches_lang(ranges, el, m),
         Pseudo::Dir(dir) => {

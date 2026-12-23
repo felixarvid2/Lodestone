@@ -85,7 +85,9 @@ fn pixel(v: &mut View, x: usize, y: usize) -> [u8; 4] {
 
 const PROBE: &str = r#"for(const id of ["same","cross","corsok","corsbad","redir","redircors","redirbad","imp"]){
     const s=document.getElementById(id).sheet, out=[id];
-    for(const op of [()=>s.cssRules.length,()=>s.insertRule("a{}"),()=>s.deleteRule(0)]){
+    // Insert after the import so this tests access independently of rule ordering.
+    const index=id==="imp"?1:0;
+    for(const op of [()=>s.cssRules.length,()=>s.insertRule("a{}",index),()=>s.deleteRule(index)]){
         try{out.push(String(op()))}catch(e){out.push(e.name)}
     }
     console.log(out.join(" "));
@@ -156,7 +158,7 @@ const EXPECTED: [&str; 8] = [
     "redirbad SecurityError SecurityError SecurityError",
     // A clean sheet importing a cross-origin sheet stays readable; the import's own sheet is
     // never exposed.
-    "imp 2 0 undefined",
+    "imp 2 1 undefined",
 ];
 
 #[test]
