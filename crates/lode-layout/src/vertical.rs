@@ -89,9 +89,9 @@
 use std::collections::HashMap;
 
 use lode_css::{
-    BoxSizing, ComputedStyle, ContainerType, ContentVisibility, Direction, Display, Edges, Float,
-    InitialLetter, LengthPercentage, LengthPercentageAuto, Position, SharedStyle, SizeKeyword,
-    TextOrientation, TextOverflow, WritingMode,
+    BoxSizing, ComputedStyle, ContainerType, Containment, ContentVisibility, Direction, Display,
+    Edges, Float, InitialLetter, LengthPercentage, LengthPercentageAuto, Position, SharedStyle,
+    SizeKeyword, TextOrientation, TextOverflow, WritingMode,
 };
 use lode_dom::{Document, NodeData};
 use lode_text::ShapedGlyph;
@@ -251,6 +251,7 @@ fn eligible_atomic(
         && s.will_change.is_empty()
         && s.content_visibility == ContentVisibility::Visible
         && s.container_type == ContainerType::Normal
+        && s.contain == Containment::NONE
         && crate::block::size_containment(s) == (false, false)
         && !s.is_multicol()
         && s.aspect_ratio.is_none()
@@ -931,6 +932,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         s.text_overflow = TextOverflow::Clip;
         s.content_visibility = ContentVisibility::Visible;
         s.container_type = ContainerType::Normal;
+        s.contain = Containment::NONE;
         let padding = sizes_to_logical(phys_layout.dimensions.padding, mode);
         s.padding = Edges {
             top: LengthPercentage::Px(padding.top),
@@ -1040,6 +1042,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         s.text_overflow = TextOverflow::Clip;
         s.content_visibility = ContentVisibility::Visible;
         s.container_type = ContainerType::Normal;
+        s.contain = Containment::NONE;
         let pad = sizes_to_logical(pd.padding, mode);
         s.padding = Edges {
             top: LengthPercentage::Px(pad.top),

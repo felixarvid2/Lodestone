@@ -1090,6 +1090,33 @@ fn svg(s: &ComputedStyle, p: Prop) -> String {
     crate::svg::value(p, style, own, Some(s.color)).unwrap_or_default()
 }
 
+/// The computed `contain` value (CSS Containment 2 §2): `none` or the longhand keywords in
+/// canonical order (`size` or `inline-size`, then `layout`, `style`, `paint`). `strict` and
+/// `content` compute to their longhands.
+fn containment_text(c: crate::Containment) -> String {
+    if c.is_none() {
+        return "none".into();
+    }
+    let mut out: Vec<&str> = Vec::new();
+    if c.inline_size && c.block_size {
+        out.push("size");
+    } else if c.inline_size {
+        out.push("inline-size");
+    } else if c.block_size {
+        out.push("size");
+    }
+    if c.layout {
+        out.push("layout");
+    }
+    if c.style {
+        out.push("style");
+    }
+    if c.paint {
+        out.push("paint");
+    }
+    out.join(" ")
+}
+
 /// The serialized properties. One row per property: the name (a longhand, lower case) and the
 /// function that writes its resolved value. [`UsedValues`] is `Some` only for an element with a
 /// box of its own.
@@ -1395,13 +1422,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("column-width", |s, _| {
         s.column_width.map_or_else(|| "auto".into(), px)
     }),
-    ("contain", |s, _| {
-        if s.contain_layout {
-            "layout".into()
-        } else {
-            "none".into()
-        }
-    }),
+    ("contain", |s, _| containment_text(s.contain)),
     ("contain-intrinsic-height", |s, _| {
         contain_intrinsic_text(s.contain_intrinsic_height)
     }),

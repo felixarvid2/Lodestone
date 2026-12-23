@@ -3637,10 +3637,10 @@ fn compute_element_into(
         Act::Value(Value::CaptionSide(v)) => *v,
         Act::Value(_) => parent.caption_side,
     };
-    s.contain_layout = match act(cascaded, Prop::Contain) {
-        Act::Inherit => parent.contain_layout,
-        Act::Value(Value::ContainLayout(v)) => *v,
-        _ => false,
+    s.contain = match act(cascaded, Prop::Contain) {
+        Act::Inherit => parent.contain,
+        Act::Value(Value::Contain(v)) => *v,
+        _ => crate::Containment::NONE,
     };
     s.content_visibility = match act(cascaded, Prop::ContentVisibility) {
         Act::Inherit => parent.content_visibility,

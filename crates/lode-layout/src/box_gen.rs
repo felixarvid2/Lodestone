@@ -1296,6 +1296,10 @@ impl Builder<'_> {
                         }
                         continue;
                     }
+                    let scoped = cs.has_style_containment();
+                    if scoped {
+                        self.counters.borrow_mut().enter_style_scope();
+                    }
                     let b = self.flex_item(c, &cs, n, depth + 1);
                     if is_out_of_flow(&cs) {
                         // CSS Flexbox §4.1: not a flex item. Its static position is the
@@ -1304,6 +1308,9 @@ impl Builder<'_> {
                     } else {
                         flush_anonymous(run, items, container, self.doc);
                         items.push(b);
+                    }
+                    if scoped {
+                        self.counters.borrow_mut().exit_style_scope();
                     }
                 }
                 _ => {}
@@ -1724,129 +1731,20 @@ impl Builder<'_> {
             return;
         }
         let ordinal = self.enter(c, cs);
-        // An SVG text content child (`tspan`, `textPath`) is laid out as inline text content
-        // whatever its `display` says, except `none`; `contents` just hoists its children
-        // (CSS Display 3 Appendix B.2, SVG 2 §11.3).
-        if svg && matches!(e.name.as_str(), "tspan" | "textPath") && cs.display != Display::None {
-            if cs.display == Display::Contents {
-                self.collect(c, cs, alpha, depth + 1, out);
-                return;
-            }
-            let a = alpha * cs.opacity.clamp(0.0, 1.0);
-            let boxed = has_inline_box(cs);
-            if boxed {
-                self.push_open(c, cs, a, out);
-            }
-            self.collect(c, cs, a, depth + 1, out);
-            if boxed {
-                out.push(Child::Inline(InlineItem::Close));
-            }
-            return;
+        let scoped = cs.has_style_containment();
+        if scoped {
+            self.counters.borrow_mut().enter_style_scope();
         }
-        // `<use>` renders the element it references as its shadow content. `display: contents`
-        // strips the `use` box and hoists the shadow content (Appendix B.2).
-        if svg && e.name == "use" {
-            if cs.display == Display::Contents {
-                self.collect_use(c, cs, alpha, depth, out);
-                return;
-            }
-            let a = alpha * cs.opacity.clamp(0.0, 1.0);
-            let boxed = has_inline_box(cs);
-            if boxed {
-                self.push_open(c, cs, a, out);
-            }
-            self.collect_use(c, cs, a, depth, out);
-            if boxed {
-                out.push(Child::Inline(InlineItem::Close));
-            }
-            return;
-        }
-        match cs.display {
-            Display::None => {}
-            // No box: the children (and `::before` / `::after`) are laid out as
-            // children of `parent`, with the contents element's inherited style.
-            Display::Contents => {
-                if !svg || svg_contents_hoists(&e.name, self.parent_is_svg(parent)) {
-                    self.collect(c, cs, alpha, depth + 1, out);
-                }
-            }
-            // A block-level `grid-lanes` container is a block here: this collects
-            // inline content, and the container's own items are its children.
-            // A `run-in` box is a block until [`group_from`] decides whether it
-            // runs into the block that follows it (CSS Display 3 §5).
-            Display::Block | Display::FlowRoot | Display::GridLanes | Display::RunIn => {
-                self.push_block(c, cs, depth + 1, None, alpha, out);
-            }
-            Display::ListItem | Display::FlowRootListItem => {
-                self.push_block(c, cs, depth + 1, Some(ordinal), alpha, out);
-            }
-            Display::Inline if e.name == "br" => {
-                out.push(Child::Inline(InlineItem::LineBreak));
-            }
-            // A replaced element is an atomic inline.
-            Display::Inline
-                if matches!(e.name.as_str(), "img" | "canvas" | "video")
-                    || self.replaced_svg(c, e)
-                    || (e.namespace == lode_dom::Namespace::Html
-                        && matches!(
-                            e.name.as_str(),
-                            "input" | "textarea" | "select" | "button" | "iframe"
-                        )) =>
+        'element: {
+            // An SVG text content child (`tspan`, `textPath`) is laid out as inline text content
+            // whatever its `display` says, except `none`; `contents` just hoists its children
+            // (CSS Display 3 Appendix B.2, SVG 2 §11.3).
+            if svg && matches!(e.name.as_str(), "tspan" | "textPath") && cs.display != Display::None
             {
-                let wrap = parent_style.wraps();
-                self.push_atomic(c, cs, wrap, alpha, depth + 1, out);
-            }
-            Display::Inline => {
-                let a = alpha * cs.opacity.clamp(0.0, 1.0);
-                // An empty element with its own line height or font size still
-                // influences the line it is in (CSS 2.1 §10.8.1), and scripts read where it is.
-                let boxed = has_inline_box(cs) || no_text_or_element(self.doc, c);
-                if boxed {
-                    self.push_open(c, cs, a, out);
+                if cs.display == Display::Contents {
+                    self.collect(c, cs, alpha, depth + 1, out);
+                    break 'element;
                 }
-                self.collect(c, cs, a, depth + 1, out);
-                if boxed {
-                    out.push(Child::Inline(InlineItem::Close));
-                }
-            }
-            Display::Flex | Display::Grid | Display::Table => {
-                self.push_block(c, cs, depth + 1, None, alpha, out);
-            }
-            Display::TableRowGroup
-            | Display::TableHeaderGroup
-            | Display::TableFooterGroup
-            | Display::TableRow
-            | Display::TableCell
-            | Display::TableCaption => {
-                self.push_table_part(
-                    c,
-                    cs,
-                    parent_style.display == Display::Inline,
-                    depth + 1,
-                    out,
-                );
-            }
-            Display::TableColumn | Display::TableColumnGroup => {
-                out.push(Child::Table(self.column_box(c, cs), false));
-            }
-            Display::InlineBlock
-            | Display::InlineFlex
-            | Display::InlineGrid
-            | Display::InlineGridLanes
-            | Display::InlineTable => {
-                let wrap = parent_style.wraps();
-                self.push_atomic(c, cs, wrap, alpha, depth + 1, out);
-            }
-            Display::Ruby => {
-                let wrap = parent_style.wraps();
-                self.push_ruby(c, cs, wrap, alpha, depth + 1, out);
-            }
-            Display::RubyBase
-            | Display::RubyText
-            | Display::RubyBaseContainer
-            | Display::RubyTextContainer => {
-                // An internal ruby box outside a ruby container is laid out as an inline box,
-                // like browsers do for a stray `rt` / `rb`.
                 let a = alpha * cs.opacity.clamp(0.0, 1.0);
                 let boxed = has_inline_box(cs);
                 if boxed {
@@ -1856,7 +1754,126 @@ impl Builder<'_> {
                 if boxed {
                     out.push(Child::Inline(InlineItem::Close));
                 }
+                break 'element;
             }
+            // `<use>` renders the element it references as its shadow content. `display: contents`
+            // strips the `use` box and hoists the shadow content (Appendix B.2).
+            if svg && e.name == "use" {
+                if cs.display == Display::Contents {
+                    self.collect_use(c, cs, alpha, depth, out);
+                    break 'element;
+                }
+                let a = alpha * cs.opacity.clamp(0.0, 1.0);
+                let boxed = has_inline_box(cs);
+                if boxed {
+                    self.push_open(c, cs, a, out);
+                }
+                self.collect_use(c, cs, a, depth, out);
+                if boxed {
+                    out.push(Child::Inline(InlineItem::Close));
+                }
+                break 'element;
+            }
+            match cs.display {
+                Display::None => {}
+                // No box: the children (and `::before` / `::after`) are laid out as
+                // children of `parent`, with the contents element's inherited style.
+                Display::Contents => {
+                    if !svg || svg_contents_hoists(&e.name, self.parent_is_svg(parent)) {
+                        self.collect(c, cs, alpha, depth + 1, out);
+                    }
+                }
+                // A block-level `grid-lanes` container is a block here: this collects
+                // inline content, and the container's own items are its children.
+                // A `run-in` box is a block until [`group_from`] decides whether it
+                // runs into the block that follows it (CSS Display 3 §5).
+                Display::Block | Display::FlowRoot | Display::GridLanes | Display::RunIn => {
+                    self.push_block(c, cs, depth + 1, None, alpha, out);
+                }
+                Display::ListItem | Display::FlowRootListItem => {
+                    self.push_block(c, cs, depth + 1, Some(ordinal), alpha, out);
+                }
+                Display::Inline if e.name == "br" => {
+                    out.push(Child::Inline(InlineItem::LineBreak));
+                }
+                // A replaced element is an atomic inline.
+                Display::Inline
+                    if matches!(e.name.as_str(), "img" | "canvas" | "video")
+                        || self.replaced_svg(c, e)
+                        || (e.namespace == lode_dom::Namespace::Html
+                            && matches!(
+                                e.name.as_str(),
+                                "input" | "textarea" | "select" | "button" | "iframe"
+                            )) =>
+                {
+                    let wrap = parent_style.wraps();
+                    self.push_atomic(c, cs, wrap, alpha, depth + 1, out);
+                }
+                Display::Inline => {
+                    let a = alpha * cs.opacity.clamp(0.0, 1.0);
+                    // An empty element with its own line height or font size still
+                    // influences the line it is in (CSS 2.1 §10.8.1), and scripts read where it is.
+                    let boxed = has_inline_box(cs) || no_text_or_element(self.doc, c);
+                    if boxed {
+                        self.push_open(c, cs, a, out);
+                    }
+                    self.collect(c, cs, a, depth + 1, out);
+                    if boxed {
+                        out.push(Child::Inline(InlineItem::Close));
+                    }
+                }
+                Display::Flex | Display::Grid | Display::Table => {
+                    self.push_block(c, cs, depth + 1, None, alpha, out);
+                }
+                Display::TableRowGroup
+                | Display::TableHeaderGroup
+                | Display::TableFooterGroup
+                | Display::TableRow
+                | Display::TableCell
+                | Display::TableCaption => {
+                    self.push_table_part(
+                        c,
+                        cs,
+                        parent_style.display == Display::Inline,
+                        depth + 1,
+                        out,
+                    );
+                }
+                Display::TableColumn | Display::TableColumnGroup => {
+                    out.push(Child::Table(self.column_box(c, cs), false));
+                }
+                Display::InlineBlock
+                | Display::InlineFlex
+                | Display::InlineGrid
+                | Display::InlineGridLanes
+                | Display::InlineTable => {
+                    let wrap = parent_style.wraps();
+                    self.push_atomic(c, cs, wrap, alpha, depth + 1, out);
+                }
+                Display::Ruby => {
+                    let wrap = parent_style.wraps();
+                    self.push_ruby(c, cs, wrap, alpha, depth + 1, out);
+                }
+                Display::RubyBase
+                | Display::RubyText
+                | Display::RubyBaseContainer
+                | Display::RubyTextContainer => {
+                    // An internal ruby box outside a ruby container is laid out as an inline box,
+                    // like browsers do for a stray `rt` / `rb`.
+                    let a = alpha * cs.opacity.clamp(0.0, 1.0);
+                    let boxed = has_inline_box(cs);
+                    if boxed {
+                        self.push_open(c, cs, a, out);
+                    }
+                    self.collect(c, cs, a, depth + 1, out);
+                    if boxed {
+                        out.push(Child::Inline(InlineItem::Close));
+                    }
+                }
+            }
+        }
+        if scoped {
+            self.counters.borrow_mut().exit_style_scope();
         }
     }
 
@@ -2616,6 +2633,7 @@ impl Builder<'_> {
                         || is_out_of_flow(&style)
                         || style.display == Display::InlineBlock
                         || style.content_visibility == lode_css::ContentVisibility::Hidden
+                        || style.has_style_containment()
                         || !SharedStyle::ptr_eq(&style, &b.style)
                     {
                         return Err(c);
@@ -3093,6 +3111,7 @@ impl Builder<'_> {
             && cs.counter_reset.is_empty()
             && cs.counter_increment.is_empty()
             && cs.counter_set.is_empty()
+            && !cs.has_style_containment()
             && self.styles.first_line(ch).is_none()
     }
 
@@ -3322,6 +3341,7 @@ impl Builder<'_> {
                     && cs.counter_set.is_empty()
                     && !matches!(e.name.as_str(), "li" | "ol" | "ul" | "menu")))
             && cs.content_image().is_none()
+            && !cs.has_style_containment()
             && !self.styles.has_first_letter(el)
             && !self.styles.has_first_line(el)
             && self.styles.first_line(el).is_none();

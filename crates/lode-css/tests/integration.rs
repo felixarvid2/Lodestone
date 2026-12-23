@@ -27,6 +27,8 @@ mod calc_size;
 mod clear;
 #[path = "color_scheme.rs"]
 mod color_scheme;
+#[path = "contain.rs"]
+mod contain;
 #[path = "contain_intrinsic.rs"]
 mod contain_intrinsic;
 #[path = "container.rs"]

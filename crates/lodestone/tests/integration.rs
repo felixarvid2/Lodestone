@@ -71,6 +71,8 @@ mod compressible_images;
 mod container_queries;
 #[path = "container_units.rs"]
 mod container_units;
+#[path = "containment.rs"]
+mod containment;
 #[path = "context_menu.rs"]
 mod context_menu;
 #[path = "control_look.rs"]

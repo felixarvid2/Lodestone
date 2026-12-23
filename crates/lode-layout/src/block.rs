@@ -858,18 +858,20 @@ pub(crate) fn menu_labels(doc: &Document, select: NodeId) -> u64 {
 }
 
 /// Which axes have size containment (CSS Containment 2 §3): `(inline, block)`. A box whose
-/// contents are skipped (`content-visibility: hidden`) and a `container-type: size` box have both;
-/// `container-type: inline-size` has the inline axis only (writing mode is horizontal-tb, so the
-/// inline axis is the width).
+/// contents are skipped (`content-visibility: hidden`), a `container-type: size` box, a
+/// `contain: size` box and a `contain: inline-size` box (inline axis only) are contained. The
+/// writing mode is horizontal-tb, so the inline axis is the width.
 pub(crate) fn size_containment(style: &ComputedStyle) -> (bool, bool) {
     if style.content_visibility == lode_css::ContentVisibility::Hidden {
         return (true, true);
     }
-    match style.container_type {
+    let (inline, block) = match style.container_type {
         lode_css::ContainerType::Normal => (false, false),
         lode_css::ContainerType::InlineSize => (true, false),
         lode_css::ContainerType::Size => (true, true),
-    }
+    };
+    let (ci, cb) = style.has_size_containment();
+    (inline || ci, block || cb)
 }
 
 /// Whether the style alone makes a block box establish a new block formatting context (CSS 2.1
@@ -881,9 +883,12 @@ pub(crate) fn size_containment(style: &ComputedStyle) -> (bool, bool) {
 /// them. Size query containers and layout containment establish independent contexts.
 pub(crate) fn establishes_bfc(style: &ComputedStyle) -> bool {
     let scrolls = |o| !matches!(o, Overflow::Visible | Overflow::Clip);
+    let (size_inline, size_block) = style.has_size_containment();
     matches!(style.display, Display::FlowRoot | Display::FlowRootListItem)
         || style.float != Float::None
         || style.has_layout_containment()
+        || size_inline
+        || size_block
         || style.container_type != lode_css::ContainerType::Normal
         || style.content_visibility != lode_css::ContentVisibility::Visible
         || scrolls(style.overflow_x)
@@ -4539,7 +4544,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let (cursor, pending) = (st.cursor, st.pending);
         // Size containment (`container-type: size`, CSS Containment 2 §3): an `auto` height
         // ignores the contents, which overflow.
-        let contained = self.style_of(b).container_type == lode_css::ContainerType::Size;
+        let contained = size_containment(&self.style_of(b)).1;
         let (height, margin_out) = match g.specified_height {
             None if contained => (g.clamp_h(0.0), CollapsedMargin::new(g.mb)),
             Some(hgt) => (

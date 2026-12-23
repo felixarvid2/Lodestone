@@ -1304,6 +1304,68 @@ pub enum ContainerType {
     Size,
 }
 
+/// `contain` (CSS Containment 2 §2): the containment types applied to the element's principal
+/// box. `strict` computes to `size layout paint style` and `content` to `layout paint style`;
+/// `size` and `inline-size` are mutually exclusive.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Containment {
+    /// Size containment on the inline axis (`size` sets both axes).
+    pub inline_size: bool,
+    /// Size containment on the block axis (`size` sets both axes).
+    pub block_size: bool,
+    pub layout: bool,
+    pub style: bool,
+    pub paint: bool,
+}
+
+impl Containment {
+    /// `contain: none`.
+    pub const NONE: Self = Containment {
+        inline_size: false,
+        block_size: false,
+        layout: false,
+        style: false,
+        paint: false,
+    };
+    /// `contain: strict`: `size layout paint style`.
+    pub const STRICT: Self = Containment {
+        inline_size: true,
+        block_size: true,
+        layout: true,
+        style: true,
+        paint: true,
+    };
+    /// `contain: content`: `layout paint style`.
+    pub const CONTENT: Self = Containment {
+        inline_size: false,
+        block_size: false,
+        layout: true,
+        style: true,
+        paint: true,
+    };
+
+    /// Whether no containment applies.
+    pub fn is_none(&self) -> bool {
+        !self.inline_size && !self.block_size && !self.layout && !self.style && !self.paint
+    }
+
+    /// Size containment on the `(inline, block)` axes.
+    pub fn size_containment(&self) -> (bool, bool) {
+        (self.inline_size, self.block_size)
+    }
+
+    /// Whether layout or paint containment applies: both establish an independent formatting
+    /// context, a containing block for positioned descendants and a stacking context.
+    pub fn has_layout(&self) -> bool {
+        self.layout || self.paint
+    }
+
+    /// Whether style containment applies: counters and quotes are scoped to the subtree.
+    pub fn has_style(&self) -> bool {
+        self.style
+    }
+}
+
 /// The content-box sizes of the query containers, by element, as laid out by a previous pass
 /// (see [`compute_styles_with_containers`]). An element that generated no box has no entry.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -4003,8 +4065,8 @@ pub struct ComputedStyle {
     /// Inherited; applies to table captions.
     pub caption_side: CaptionSide,
     pub table_layout: TableLayout,
-    /// `contain: none | layout`. Not inherited.
-    pub contain_layout: bool,
+    /// `contain` (CSS Containment 2 §2). Not inherited.
+    pub contain: Containment,
     /// Not inherited. Auto keeps geometry available for scrolling and search.
     pub content_visibility: ContentVisibility,
     /// `contain-intrinsic-width` (the width axis; `contain-intrinsic-inline-size` maps to it).
@@ -4663,7 +4725,7 @@ impl Default for ComputedStyle {
             border_collapse: BorderCollapse::Separate,
             caption_side: CaptionSide::Top,
             table_layout: TableLayout::Auto,
-            contain_layout: false,
+            contain: Containment::NONE,
             content_visibility: ContentVisibility::Visible,
             contain_intrinsic_width: ContainIntrinsic::default(),
             contain_intrinsic_height: ContainIntrinsic::default(),
@@ -4976,27 +5038,50 @@ impl ComputedStyle {
             .any(|f| f.eq_ignore_ascii_case(property))
     }
 
-    /// Layout containment requires a principal box and excludes non-atomic
-    /// inlines, internal ruby boxes and internal table boxes other than cells.
+    /// Layout or paint containment (CSS Containment 2 §3.3, §3.5): both require a principal
+    /// box and exclude non-atomic inlines, internal ruby boxes and internal table boxes other
+    /// than cells.
     pub fn has_layout_containment(&self) -> bool {
-        self.contain_layout
-            && !matches!(
-                self.display,
-                Display::None
-                    | Display::Contents
-                    | Display::Inline
-                    | Display::Ruby
-                    | Display::RubyBase
-                    | Display::RubyBaseContainer
-                    | Display::RubyText
-                    | Display::RubyTextContainer
-                    | Display::TableColumn
-                    | Display::TableColumnGroup
-                    | Display::TableHeaderGroup
-                    | Display::TableFooterGroup
-                    | Display::TableRowGroup
-                    | Display::TableRow
-            )
+        self.contain.has_layout() && self.containment_principal_box()
+    }
+
+    /// Paint containment (CSS Containment 2 §3.5): clips the contents to the overflow clip
+    /// edge, and like layout containment makes the box a formatting context, a containing
+    /// block and a stacking context.
+    pub fn has_paint_containment(&self) -> bool {
+        self.contain.paint && self.containment_principal_box()
+    }
+
+    /// Style containment (CSS Containment 2 §3.4): has no effect on an element that does not
+    /// generate a principal box (`display: none` or `contents`). Inline boxes do generate one.
+    pub fn has_style_containment(&self) -> bool {
+        self.contain.style && !matches!(self.display, Display::None | Display::Contents)
+    }
+
+    /// Width and height of a box have size containment (CSS Containment 2 §3.1). Any element
+    /// with `contain: size | inline-size` is affected, as for `container-type`.
+    pub fn has_size_containment(&self) -> (bool, bool) {
+        self.contain.size_containment()
+    }
+
+    fn containment_principal_box(&self) -> bool {
+        !matches!(
+            self.display,
+            Display::None
+                | Display::Contents
+                | Display::Inline
+                | Display::Ruby
+                | Display::RubyBase
+                | Display::RubyBaseContainer
+                | Display::RubyText
+                | Display::RubyTextContainer
+                | Display::TableColumn
+                | Display::TableColumnGroup
+                | Display::TableHeaderGroup
+                | Display::TableFooterGroup
+                | Display::TableRowGroup
+                | Display::TableRow
+        )
     }
 
     /// Whether `will-change` makes the box a stacking context (CSS Will Change 1 §2.1):

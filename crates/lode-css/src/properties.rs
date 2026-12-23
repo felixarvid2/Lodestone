@@ -25,9 +25,9 @@ use crate::values::{
 };
 use crate::{
     AlignContent, AlignItems, BackgroundAttachment, BackgroundBox, BackgroundRepeat, BlendMode,
-    BorderCollapse, BorderStyle, BoxSizing, BreakBetween, BreakInside, CaptionSide, Clear, Cursor,
-    Direction, Display, EmptyCells, FieldSizing, FlexDirection, FlexWrap, Float,
-    FontFeatureSetting, FontKerning, FontOpticalSizing, FontSizeAdjust, FontStyle,
+    BorderCollapse, BorderStyle, BoxSizing, BreakBetween, BreakInside, CaptionSide, Clear,
+    Containment, Cursor, Direction, Display, EmptyCells, FieldSizing, FlexDirection, FlexWrap,
+    Float, FontFeatureSetting, FontKerning, FontOpticalSizing, FontSizeAdjust, FontStyle,
     FontVariantAlternates, FontVariantCaps, FontVariantEastAsian, FontVariantEmoji,
     FontVariantLigatures, FontVariantNumeric, FontVariantPosition, FontVariationSetting,
     GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak,
@@ -1232,7 +1232,8 @@ pub(crate) enum Value {
     WordBreak(WordBreak),
     BorderCollapse(BorderCollapse),
     CaptionSide(CaptionSide),
-    ContainLayout(bool),
+    /// `contain` (CSS Containment 2 §2); canonical longhand values.
+    Contain(Containment),
     ContentVisibility(crate::ContentVisibility),
     TableLayout(TableLayout),
     EmptyCells(EmptyCells),
@@ -7247,12 +7248,75 @@ fn parse_specified(
             );
         }
         "contain" => {
-            let layout = match kw(one()?)?.as_str() {
-                "none" => false,
-                "layout" => true,
-                _ => return None,
+            // CSS Containment 2 §2: `none | strict | content | [ [size | inline-size] ||
+            // layout || style || paint ]`. `strict` and `content` compute to their longhands.
+            let parts = components(toks)?;
+            if parts.is_empty() || parts.len() > 4 {
+                return None;
+            }
+            let keyword = |part: &[Token]| match part {
+                [t] => kw(t),
+                _ => None,
             };
-            spec(out, Prop::Contain, Value::ContainLayout(layout));
+            if parts.len() == 1 {
+                match keyword(parts[0])?.as_str() {
+                    "none" => {
+                        spec(out, Prop::Contain, Value::Contain(Containment::NONE));
+                        return Some(());
+                    }
+                    "strict" => {
+                        spec(out, Prop::Contain, Value::Contain(Containment::STRICT));
+                        return Some(());
+                    }
+                    "content" => {
+                        spec(out, Prop::Contain, Value::Contain(Containment::CONTENT));
+                        return Some(());
+                    }
+                    _ => {}
+                }
+            }
+            let mut contain = Containment::NONE;
+            let mut size = None;
+            for part in &parts {
+                match keyword(part)?.as_str() {
+                    "size" => {
+                        if size.is_some() {
+                            return None;
+                        }
+                        size = Some(true);
+                    }
+                    "inline-size" => {
+                        if size.is_some() {
+                            return None;
+                        }
+                        size = Some(false);
+                    }
+                    "layout" => {
+                        if contain.layout {
+                            return None;
+                        }
+                        contain.layout = true;
+                    }
+                    "style" => {
+                        if contain.style {
+                            return None;
+                        }
+                        contain.style = true;
+                    }
+                    "paint" => {
+                        if contain.paint {
+                            return None;
+                        }
+                        contain.paint = true;
+                    }
+                    _ => return None,
+                }
+            }
+            if let Some(both) = size {
+                contain.inline_size = true;
+                contain.block_size = both;
+            }
+            spec(out, Prop::Contain, Value::Contain(contain));
         }
         "content-visibility" => {
             let v = match kw(one()?)?.as_str() {
