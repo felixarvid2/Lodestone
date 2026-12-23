@@ -372,7 +372,7 @@ impl Styled<'_> {
 pub fn uncovered_rules(css: &str) -> String {
     let mut out = String::new();
     for rule in css.split_inclusive('}') {
-        if ["transform-box", "clip-path", "mask"]
+        if ["transform-box", "clip-path", "mask", "filter", "flood-"]
             .iter()
             .any(|p| rule.contains(p))
         {

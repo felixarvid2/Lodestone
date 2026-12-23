@@ -173,6 +173,9 @@ impl<'a> Style<'a> {
                     | "clip-path"
                     | "mask"
                     | "mask-type"
+                    | "filter"
+                    | "flood-color"
+                    | "flood-opacity"
                     | "clip-rule"
                     | "stroke-width"
                     | "stroke-linecap"
@@ -221,6 +224,9 @@ impl<'a> Style<'a> {
             "opacity",
             "clip-path",
             "mask",
+            "filter",
+            "flood-color",
+            "flood-opacity",
             "mask-type",
             "display",
             "transform",
@@ -278,6 +284,10 @@ impl<'a> Style<'a> {
     }
     pub fn opacity(&self, k: &str) -> f32 {
         length(self.get(k), 1.).unwrap_or(1.).clamp(0., 1.)
+    }
+    /// `flood-color` with `flood-opacity`.
+    pub fn flood(&self) -> Option<sk::Color> {
+        self.color(self.get("flood-color"), self.opacity("flood-opacity"))
     }
     fn color(&self, text: &str, opacity: f32) -> Option<sk::Color> {
         let text = if text.eq_ignore_ascii_case("currentColor") {
@@ -337,9 +347,11 @@ impl<'a> Style<'a> {
         }
         Some(stroke)
     }
+    /// What `key` (`fill` or `stroke`) paints with, `fade` times as opaque.
     pub fn shader(
         &self,
         key: &str,
+        fade: f32,
         p: &sk::Path,
         scene: &mut crate::Scene<'a>,
         size: (f32, f32),
@@ -352,7 +364,7 @@ impl<'a> Style<'a> {
             "stroke-opacity"
         } else {
             "fill-opacity"
-        });
+        }) * fade;
         let Some(id) = crate::fragment(text) else {
             return self.color(text, alpha).map(sk::Shader::SolidColor);
         };

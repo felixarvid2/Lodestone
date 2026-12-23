@@ -95,6 +95,21 @@ pub fn places(source: &str, size: (f32, f32)) -> Option<Vec<(usize, Place)>> {
 type Out<'o> = Option<&'o mut Vec<(usize, Place)>>;
 
 impl<'a> Scene<'a> {
+    /// The box of what is in `n` (a container, `<use>` or `<text>`), in its own coordinates.
+    pub(crate) fn content_box(&mut self, n: N<'a>, s: &Style<'a>, sp: Space) -> Option<[f32; 4]> {
+        if n.has_tag_name("text") {
+            return self.text_box(n, s, sp, &mut None)?;
+        }
+        if n.has_tag_name("use") {
+            let target = href(n).and_then(|k| self.ids.get(k)).copied()?;
+            self.expansions = self.expansions.checked_sub(1)?;
+            let shown = Self::shown(n, target, sp);
+            let own = self.place_of(target, s, shown, true, &mut None)??;
+            return into(sp, shown, own);
+        }
+        self.children(n, s, sp, &mut None)?
+    }
+
     /// The box of the children of `n` in the coordinates `sp`.
     fn children(
         &mut self,

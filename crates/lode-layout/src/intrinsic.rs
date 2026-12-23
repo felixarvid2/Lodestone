@@ -267,7 +267,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     #[inline(never)]
     fn content_intrinsic_uncached(&self, b: &BoxNode) -> Intrinsic {
         let mut i = self.measure_intrinsic(b, true);
-        if self.compressible(b) {
+        // What a button holds still counts for its own `width: min-content`.
+        if b.replaced().is_some() && self.compressible(b) {
             i.min = 0.0;
         }
         i

@@ -12,14 +12,17 @@ and the device pixels it is shown in; the last eight such bitmaps are kept.
 - Presentation attributes, style attributes and simple type, ID and class selectors set
   paint and text properties. Shapes support fills, stroke caps, joins, miter limits and
   dashes, winding and even-odd rules, opacity, transforms, linear and radial gradients
-  and user-space clip paths. Viewports honor preserveAspectRatio.
+  and user-space clip paths, masks and patterns. Viewports honor preserveAspectRatio.
+- Filters: `feBlend`, `feColorMatrix`, `feComponentTransfer`, `feComposite`, `feDropShadow`,
+  `feFlood`, `feGaussianBlur`, `feMerge`, `feMorphology` and `feOffset`, with regions, named
+  results and both colour spaces. A filter with another primitive is not applied.
 - Text and tspan use bundled lode-text outlines. There is no system font lookup.
 - CSS background URLs, list markers, single-URL generated content and img share a cache.
   Marker size defaults to one em. Generated images use the specified box size with
   one em for automatic dimensions. Canvas drawImage uses the same origin decision as img.
 
 The renderer has no external resource resolver. Script, event handlers, external href,
-imports, foreignObject, filters, masks, patterns, markers and animation are unsupported.
+imports, foreignObject, markers and animation are unsupported.
 Inline SVG roots are snapshotted as bounded images. Links inside them are inert. Top-level SVG navigation is unsupported.
 See [the security model](../../docs/SECURITY_MODEL.md) for budgets and
 [the testing guide](../../docs/ENGINE_TESTING.md) for fuzzing.
