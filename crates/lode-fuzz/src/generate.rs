@@ -1832,6 +1832,7 @@ li { margin: 0.5px 0 }
 .blk { display: block } .none { display: none } .li { display: list-item }
 .op { opacity: .5 } .op0 { opacity: 0 }
 [title]::after { content: attr(title) } li[title]::marker { content: attr(title) \". \" }
+p[title]::before { content: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAkAAAAOCAIAAABy9qH/AAAAE0lEQVR42mP4z8CACzGMytFNDgCcMn2DEzXo9QAAAABJRU5ErkJggg==) \" \" attr(title) }
 .bef::before { content: \"B \" } .aft::after { content: \" A\" }
 .q::before { content: open-quote } .q::after { content: close-quote }
 .cnt { counter-increment: n } .cnt::before { content: counter(n) \". \" }

@@ -3120,14 +3120,14 @@ fn paint_head<'a>(
     // A replaced element's image fills the content box, above the background and border.
     if visible
         && paints
-        && let Some(image) = b
-            .style
-            .content_image()
-            .and_then(|u| images.get(u))
-            .or_else(|| match b.replaced.as_ref()? {
-                r if r.svg.is_some() => images.get(&inline_svg_key(b.node?)),
-                r => r.image.as_ref(),
-            })
+        && let Some(image) = b.replaced.as_ref().and_then(|r| match r {
+            r if r.svg.is_some() => images.get(&inline_svg_key(b.node?)),
+            // The current frame of an animated image is in `images`.
+            r => {
+                let url = b.style.content_image();
+                url.and_then(|u| images.get(u)).or(r.image.as_ref())
+            }
+        })
     {
         let content = dims.content;
         if content.width > 0.0 && content.height > 0.0 {
@@ -3137,18 +3137,13 @@ fn paint_head<'a>(
                 .inset(dims.border)
                 .inset(dims.padding)
                 .scaled_to_fit(content.width, content.height);
-            // The density of the image: the chosen `srcset` source's for a replaced element
-            // (the same clamp as layout), else the `content: image-set()` resolution.
+            // The density of the image: the chosen `srcset` or `content: image-set()` source's
+            // (the same clamp as layout).
             let d = match b.replaced.as_ref() {
-                Some(r) if r.image.is_some() => {
-                    if r.density.is_finite() && r.density > 0.0 {
-                        r.density
-                            .clamp(lode_layout::MIN_DENSITY, lode_layout::MAX_DENSITY)
-                    } else {
-                        1.0
-                    }
-                }
-                _ => b.style.content_image_density(),
+                Some(r) if r.image.is_some() && r.density.is_finite() && r.density > 0.0 => r
+                    .density
+                    .clamp(lode_layout::MIN_DENSITY, lode_layout::MAX_DENSITY),
+                _ => 1.0,
             };
             let d = if d.is_finite() && d > 0.0 { d } else { 1.0 };
             // The natural size is scaled by `zoom` (CSS Viewport 1 §4): lowering the density

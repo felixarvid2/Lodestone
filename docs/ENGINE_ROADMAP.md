@@ -1178,7 +1178,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   first line of the first plain block descendant; before a table, flex container, scroll container
   or atomic box it gets an anonymous line of its own), with bullets as the glyphs U+2022 / U+25E6 /
   U+25AA instead of shapes. An outside image marker has its natural size, 7 px beside the content with its bottom
-  edge on the baseline (a tall one does not make its line taller), an inside one a one-em box; `list-style-image` takes a `url()`
+  edge on the baseline (a tall one does not make its line taller), an inside one is an inline image; `list-style-image` takes a `url()`
   or an `image-set()` chosen by the device pixel ratio. The markers are the value of the
   implicit `list-item` counter (next item), so `counter-reset: list-item`, `counter-increment:
   list-item`, `counter()` / `counters()` on `list-item` and `ol start` / `reversed` / `li value`

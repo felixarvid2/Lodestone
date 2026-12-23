@@ -1047,6 +1047,22 @@ pub fn background_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>
     out
 }
 
+/// The URLs of the images in `content` that have a box in `tree`, at most `max`. The layout depends
+/// on the sizes of these images (see [`ImageMap::urls`]). Iterative.
+pub fn content_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>> {
+    let mut out = Vec::new();
+    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
+    while let Some(b) = stack.pop() {
+        if out.len() == max {
+            break;
+        }
+        out.extend(b.style.content_image().cloned());
+        stack.extend(b.lines.iter().flat_map(|l| &l.atomics).map(|a| &a.layout));
+        stack.extend(&b.children);
+    }
+    out
+}
+
 /// The inline `<svg>` elements that have a box in `tree`, at most `max`, with the size of their
 /// content box.
 pub fn svg_boxes(tree: &LayoutTree, max: usize) -> Vec<(NodeId, (f32, f32))> {
