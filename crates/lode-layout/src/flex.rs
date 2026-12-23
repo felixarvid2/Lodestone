@@ -1625,7 +1625,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
         // The content size (max-content width in a row, height in a column) and its minimum.
         let content_max = it.natural.or(it.intrinsic.map(|i| i.max)).unwrap_or(0.0);
-        let content_min = it.natural.or(it.intrinsic.map(|i| i.min)).unwrap_or(0.0);
+        // The automatic minimum of a replaced item is its size, also with a percentage `width`.
+        let replaced = it.node.replaced().is_some();
+        let least = |i: Intrinsic| if replaced { i.max } else { i.min };
+        let content_min = it.natural.or(it.intrinsic.map(least)).unwrap_or(0.0);
         let base = non_negative(finite(basis.or(ratio_base).unwrap_or(content_max)));
         let min = if min_auto {
             if !svg && !scrolls {

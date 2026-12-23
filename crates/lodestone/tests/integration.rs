@@ -65,6 +65,8 @@ mod color_fonts;
 mod color_functions;
 #[path = "complex_selectors.rs"]
 mod complex_selectors;
+#[path = "compressible_images.rs"]
+mod compressible_images;
 #[path = "container_queries.rs"]
 mod container_queries;
 #[path = "container_units.rs"]
