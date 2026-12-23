@@ -831,6 +831,13 @@ Where style sheets are fetched by the pump (`LoadMode::Deferred`, the browser), 
 right after the parse and shown first: the deferred scripts and `DOMContentLoaded` then run in the
 following pumps (`ScriptHost::finish_ready`), as they arrive but in document order, for about 50 ms
 a pump, and `load` waits for them. A page whose sheets are not there yet waits for those first.
+The parser itself can stop too (`script_parse.rs`): at a blocking script that has not arrived, or
+before the next script when the parse has gone on for 50 ms, once the body has something to show. The
+page is then built from the document so far and shown, and the parser goes on in the pumps, before the
+deferred scripts. Nothing after a script is in the document before the script has run, so scripts see
+the same document either way. Before a script the parser also lets the page request the sheets of
+the `<link>` elements it made since, and the script waits for those. A frame's document, a page with
+a fragment in its URL or from the history, and `LoadMode::Immediate` are parsed in one go.
 Before the parse, `preload.rs` scans the source without running anything, and the scripts
 (at most 64) and style sheets that it names are requested together. A script that then asks for
 just the same takes that answer over; another makes its own request. A script also waits for the

@@ -1676,6 +1676,13 @@ pub(crate) struct ScrollState {
     pub(crate) offsets: std::collections::HashMap<NodeId, (f32, f32)>,
 }
 
+impl ScrollState {
+    /// Whether anything is scrolled, or on its way.
+    pub(crate) fn moved(&self) -> bool {
+        self.x != 0.0 || self.y != 0.0 || !self.offsets.is_empty() || self.smooth.active()
+    }
+}
+
 impl LayoutHost for ParseHost {
     fn font_rules(
         &mut self,

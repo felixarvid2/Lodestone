@@ -747,7 +747,7 @@ impl View {
     /// call or navigation.
     pub fn read_page(&mut self, whole: bool) -> PageContent {
         self.flush_rendering(false);
-        let Some(page) = self.page.as_ref().filter(|p| p.render_block.is_none()) else {
+        let Some(page) = self.page.as_ref().filter(|p| !p.unpainted()) else {
             self.controls_read.clear();
             return PageContent::default();
         };

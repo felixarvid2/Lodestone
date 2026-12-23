@@ -102,6 +102,7 @@ mod script_loader;
 mod script_loop;
 mod script_modules;
 mod script_navigation;
+mod script_parse;
 mod scroll;
 mod scroll_anchor;
 mod scrollbar;
@@ -344,6 +345,7 @@ impl Engine {
             header_csp: lode_net::Csp::default(),
             document_status: 0,
             next_is_xml: false,
+            may_pause: false,
             image_seed: None,
             refresh_streak: 0,
             shown_favicon: None,
@@ -1124,6 +1126,8 @@ struct Page {
     /// The first paint waits for the sheets that were pending at the build until this time (see
     /// [`View::pump`]); `None` once released or if nothing was pending.
     render_block: Option<Instant>,
+    /// The parser of the shown page made a `<link>` and waits for its sheet.
+    new_links: bool,
     /// The deferred scripts wait for the first frame, which a pump has offered since.
     presented: bool,
     /// `author` is not what the styles were computed with.
@@ -1276,6 +1280,13 @@ struct Page {
     /// Console and error events of the scripts that ran while the page was built, reported by
     /// the commit.
     script_events: Vec<script::ScriptEvent>,
+}
+
+impl Page {
+    /// The first paint waits for style sheets.
+    fn unpainted(&self) -> bool {
+        self.render_block.is_some() && !self.presented
+    }
 }
 
 /// The favicon of `page` (see the `favicon` module), under the embedder's resource policy.
@@ -2015,6 +2026,9 @@ pub struct View {
     /// `build_page` (see the `csp` module).
     header_csp: lode_net::Csp,
     document_status: u16,
+    /// The document being committed can be shown before all of it is parsed (see the
+    /// `script_parse` module), taken by `build_page`.
+    may_pause: bool,
     /// The document being committed is XHTML, parsed as XML, taken by `build_page`.
     next_is_xml: bool,
     /// The image of the image document being committed, taken by `build_page` (see the
@@ -2337,12 +2351,24 @@ impl View {
             let wake = now + script_loop::FRAME_INTERVAL;
             next_wakeup = Some(next_wakeup.map_or(wake, |w| w.min(wake)));
         }
+        // What the parser adds to a page that is shown waits for the sheets before it.
+        if let Some(page) = &mut self.page
+            && std::mem::take(&mut page.new_links)
+            && page.sheet_cache.pending_applied() > 0
+        {
+            page.render_block
+                .get_or_insert(now + stylesheets::BLOCKING_TIMEOUT);
+        }
         // The first paint of a page waits for its pending sheets, but not past the deadline.
         if let Some(page) = &mut self.page
             && let Some(deadline) = page.render_block
         {
             if page.sheet_cache.pending_applied() == 0 || now >= deadline {
                 page.render_block = None;
+                if page.presented {
+                    // The parser goes on.
+                    next_wakeup = Some(now);
+                }
                 self.invalidate_frame();
             } else {
                 next_wakeup = Some(next_wakeup.map_or(deadline, |w: Instant| w.min(deadline)));
@@ -2598,16 +2624,41 @@ impl View {
         }
         // Through the page lease (see `cssom`), so that timer and frame callbacks can read
         // geometry and computed style; the lease delivers the script's events when it ends.
-        let presented = self.page.as_ref().is_some_and(|p| p.presented);
+        let shown = (self.page.as_ref()).is_some_and(|p| p.presented && p.render_block.is_none());
         let tick = self.run_in_page(|host, doc| {
-            let more = presented && host.finish_ready(doc, script_loop::FINISH_BUDGET);
+            let turn = match shown {
+                true => host.finish_ready(doc, script_loop::FINISH_BUDGET),
+                false => script_parse::Turn::Rest,
+            };
             let mut tick = host.tick(doc, now);
-            if more {
+            if turn != script_parse::Turn::Rest {
                 tick.next_wakeup = Some(now);
             }
-            tick
-        })?;
+            (tick, turn, host.late_errors.take())
+        });
+        let (tick, turn, late_errors) = tick?;
+        if let Some(errors) = late_errors {
+            self.late_parse(errors);
+        }
+        if let Some(page) = &mut self.page {
+            page.new_links = turn == script_parse::Turn::Links;
+        }
         tick.next_wakeup
+    }
+
+    /// The parse of a page that was shown before its end is over: what the page takes from its
+    /// whole document and does not follow, with the number of the parse errors since.
+    fn late_parse(&mut self, html_errors: usize) {
+        let Some(page) = &mut self.page else { return };
+        if page.refresh.is_none() {
+            page.refresh = refresh::discover(&page.document, &page.url, &page.base, None);
+        }
+        if html_errors > 0 {
+            self.events.push_back(ViewEvent::Diagnostics {
+                html_errors,
+                css_errors: 0,
+            });
+        }
     }
 
     /// Whether a pump at `now` can show the page for the first time, and the page has deferred
@@ -3451,7 +3502,7 @@ impl View {
     /// as [`View::pump`], without its event), so the frame shows the latest state even when
     /// the embedder did not pump; it does not run queued navigations.
     pub fn render(&mut self) -> Frame {
-        self.flush_rendering(false);
+        self.flush_for_frame();
         self.collect_garbage();
         self.frame_wanted = false;
         let (w, h, scale) = (
@@ -3460,7 +3511,7 @@ impl View {
             self.viewport.scale_factor,
         );
         let image = match &self.page {
-            Some(page) if page.render_block.is_none() => {
+            Some(page) if !page.unpainted() => {
                 let (image, visited) = lode_paint::rasterize_viewport_counted(
                     &page.display_list,
                     Some(&page.display_index),
@@ -3502,7 +3553,7 @@ impl View {
     pub fn frame_has_content(&self) -> bool {
         self.page
             .as_ref()
-            .is_some_and(|p| p.render_block.is_none() && Self::contentful(&p.display_list))
+            .is_some_and(|p| !p.unpainted() && Self::contentful(&p.display_list))
     }
 
     fn contentful(list: &lode_paint::DisplayList) -> bool {
@@ -3519,7 +3570,7 @@ impl View {
     /// The first paint and first contentful paint timings of the page's script host, noted
     /// by each frame the embedder takes ([`View::render`] or [`View::paint_snapshot`]).
     fn record_paint_timings(&mut self) {
-        if let Some(p) = self.page.as_mut().filter(|p| p.render_block.is_none())
+        if let Some(p) = self.page.as_mut().filter(|p| !p.unpainted())
             && let Some(h) = p.script.as_mut()
             && let Some(el) = h.el.as_mut()
         {
@@ -3539,7 +3590,7 @@ impl View {
     /// at. Runs the same rendering update as [`View::render`] and counts as a frame. `None`
     /// without a document or while its first paint waits for stylesheets: show a white frame.
     pub fn paint_snapshot(&mut self) -> Option<PaintSnapshot> {
-        self.flush_rendering(false);
+        self.flush_for_frame();
         self.collect_garbage();
         self.frame_wanted = false;
         // Smooth scrolls of the page script asks for from now on go to the compositor, while
@@ -3564,7 +3615,7 @@ impl View {
         let snapshot = self
             .page
             .as_ref()
-            .filter(|p| p.render_block.is_none())
+            .filter(|p| !p.unpainted())
             .map(|page| (page, page.wheel_regions().unwrap_or_default()))
             .map(|(page, regions)| PaintSnapshot {
                 motion: page.hit_map.motion_layers(&page.transitions, &page.styles),
@@ -3694,7 +3745,7 @@ impl View {
     fn tick_image_animations(&mut self, now: Instant) -> Option<Instant> {
         let page = self.page.as_mut()?;
         // While the first paint waits for stylesheets, nothing is painted yet.
-        if page.render_block.is_some() {
+        if page.unpainted() {
             return None;
         }
         let (changed, wake) = page.animations.tick(&page.display_list.items, now);
@@ -3706,7 +3757,7 @@ impl View {
 
     fn invalidate_frame(&mut self) {
         // The first paint waits for the stylesheets pending at the build: nothing to show yet.
-        if self.page.as_ref().is_some_and(|p| p.render_block.is_some()) {
+        if self.page.as_ref().is_some_and(Page::unpainted) {
             return;
         }
         self.frame_wanted = true;
@@ -4489,6 +4540,10 @@ impl View {
                 self.header_csp = doc.csp.clone();
                 self.document_status = doc.status;
                 self.next_is_xml = net::is_xml_kind(&doc.kind);
+                // A place to scroll to can be past what is there first.
+                self.may_pause = self.subresource_mode == LoadMode::Deferred
+                    && cause != NavigationCause::BackForward
+                    && doc.url.fragment().is_none();
                 self.commit_load(nav, doc.url.clone(), Rc::from(text), encoding);
                 LoadOutcome::Committed(doc.url)
             }
@@ -4824,6 +4879,7 @@ impl View {
         origin: Origin,
     ) -> (Page, usize, usize) {
         let xml = std::mem::take(&mut self.next_is_xml);
+        let may_pause = std::mem::take(&mut self.may_pause);
         let referrer = self.document_referrer.take();
         let header_csp = std::mem::take(&mut self.header_csp);
         let status = std::mem::take(&mut self.document_status);
@@ -4918,19 +4974,17 @@ impl View {
                     parse_sheets.clone(),
                     parse_styles.clone(),
                 )));
-                let mut parsed = lode_html::parse_document_with_script_and_preload_hook(
-                    &html,
-                    lode_html::ParserOptions {
-                        scripting: true,
-                        ..Default::default()
-                    },
-                    &mut |doc, node, start| {
-                        host.guarded(doc, |host, doc| host.script_ended(doc, node, start));
-                        host.take_written()
-                    },
-                );
+                if may_pause {
+                    host.pausing = script_parse::Pausing::Content;
+                    if let Some(loader) = &mut host.loader {
+                        loader.wakes = true;
+                    }
+                }
+                let mut parsed = host.parse(&html);
                 let later = self.subresource_mode == LoadMode::Deferred;
+                let paused = host.parse_paused();
                 host.guarded(&mut parsed.document, |host, doc| match later {
+                    true if paused => host.end_parse_layout(),
                     true => host.finish_later(doc),
                     false => host.finish(doc),
                 });
@@ -5193,6 +5247,7 @@ impl View {
             sheet_stats: loaded.stats,
             render_block: None,
             presented: false,
+            new_links: false,
             new_sheets: false,
             nav: None,
             blocked_at_build: Vec::new(),
@@ -5370,6 +5425,14 @@ impl View {
         self.queue_blocked_images();
     }
 
+    /// The rendering update before a frame is taken. Style sheets that the parser of a shown page
+    /// waits for hold back what came with them.
+    fn flush_for_frame(&mut self) {
+        if !(self.page.as_ref()).is_some_and(|p| p.presented && p.render_block.is_some()) {
+            self.flush_rendering(false);
+        }
+    }
+
     fn flush_rendering_inner(&mut self, notify: bool) {
         if self.page.is_none() {
             return;
@@ -5386,6 +5449,10 @@ impl View {
     /// [`EngineConfig::frame_pacing`]).
     fn update_waits(&self, now: Instant) -> Option<Instant> {
         let page = self.page.as_ref()?;
+        if page.new_links {
+            // Their sheets are requested first.
+            return Some(now);
+        }
         if let Some(deadline) = page.render_block {
             return (page.sheet_cache.pending_applied() > 0 && now < deadline).then_some(deadline);
         }
@@ -5485,7 +5552,7 @@ impl FlushEnv {
     /// [`View::invalidate_frame`] for the page being updated.
     pub(crate) fn invalidate_frame(&mut self, page: &Page) {
         // The first paint waits for the stylesheets pending at the build: nothing to show yet.
-        if page.render_block.is_some() {
+        if page.unpainted() {
             return;
         }
         self.frame_wanted = true;
@@ -5693,7 +5760,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
     // build is part of the document's first styles (CSS Transitions 2 §3.3): no element has
     // a before-change style, so the transition records of the build are dropped and its
     // styles are not kept as the before-change styles of the new ones.
-    let first_style = new_sheets && page.render_block.is_some();
+    let first_style = new_sheets && page.unpainted();
     let restyle = page.dirty.needs_restyle() || new_sheets;
     // The styles that are there can be kept where the sheet changes nothing: they only have to
     // count as the first, without what was animated. Starting styles are worked out for elements

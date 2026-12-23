@@ -291,6 +291,8 @@ mod overscroll_behavior;
 mod page_screen;
 #[path = "paint_order.rs"]
 mod paint_order;
+#[path = "paused_parse.rs"]
+mod paused_parse;
 #[path = "pixel_snapping.rs"]
 mod pixel_snapping;
 #[path = "pointer.rs"]

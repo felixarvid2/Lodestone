@@ -366,6 +366,8 @@ pub(crate) struct Loader {
     /// The page's bounds (`fetches` and `source_bytes` apply here).
     limits: crate::ScriptLimits,
     partition: CodePartition,
+    /// The parser does not wait here for the scripts it needs: each wakes the embedder.
+    pub(crate) wakes: bool,
 }
 
 /// Where the compiled scripts of a document of `origin` are kept, on the page or in a frame of
@@ -409,6 +411,7 @@ impl Loader {
             blobs: None,
             encoding: Encoding::Utf8,
             limits: net.limits,
+            wakes: false,
         })
     }
 
@@ -429,6 +432,9 @@ impl Loader {
         self.refusal.take()
     }
 
+    ///
+    /// Returns whether the parser has to have the script before it goes on: [`wait`](Self::wait)
+    /// and [`poll`](Self::poll) give it.
     pub(crate) fn start(
         &mut self,
         doc: &mut Document,
@@ -436,7 +442,7 @@ impl Loader {
         id: NodeId,
         csp: &Csp,
         inserted: Option<bool>,
-    ) -> Result<Option<Completion>, ()> {
+    ) -> Result<bool, ()> {
         if self.started >= self.limits.fetches {
             self.refusal = Some(format!(
                 "script not loaded: a page may fetch at most {} classic scripts",
@@ -488,13 +494,13 @@ impl Loader {
         }
         if !asynchronous {
             if !defer {
-                return Ok(Some(self.wait(id)));
+                return Ok(true);
             }
             if self.deferred.back() != Some(&id) {
                 self.deferred.push_back(id);
             }
         }
-        Ok(None)
+        Ok(false)
     }
 
     /// What the script element `id` asks for.
@@ -726,7 +732,7 @@ impl Loader {
             queued.request.clone(),
             queued.req.clone(),
             token.clone(),
-            asynchronous || self.deferred.contains(&id),
+            asynchronous || self.wakes || self.deferred.contains(&id),
         );
         let submitted = (self.pool).try_submit(queued.request.place(&queued.req), job);
         let outcome = match submitted {
@@ -808,7 +814,7 @@ impl Loader {
     }
 
     // One shared blocking budget, even with many slow or broken fetchers.
-    fn wait(&mut self, id: NodeId) -> Completion {
+    pub(crate) fn wait(&mut self, id: NodeId) -> Completion {
         let start = Instant::now();
         // A queued script the parser now waits on is submitted at once, past `MAX_PENDING` by
         // at most this one: the slots may be held by async scripts that only run later.
@@ -856,13 +862,21 @@ impl Loader {
     /// [`Loader::deferred`] without waiting: pending while the script is not there. When it
     /// arrives, the embedder is woken.
     pub(crate) fn poll_deferred(&mut self) -> Poll<Option<Completion>> {
-        while let Ok(done) = self.rx.try_recv() {
-            self.received(done);
-        }
         let Some(&id) = self.deferred.front() else {
             return Poll::Ready(None);
         };
-        // Its turn has come: the places may be held by async scripts.
+        self.poll(id).map(|done| {
+            self.deferred.pop_front();
+            Some(done.unwrap_or((id, Outcome::Failed)))
+        })
+    }
+
+    /// The script `id`, whose turn has come, if it is there. `None` when it was given up.
+    pub(crate) fn poll(&mut self, id: NodeId) -> Poll<Option<Completion>> {
+        while let Ok(done) = self.rx.try_recv() {
+            self.received(done);
+        }
+        // The places may be held by async scripts.
         if let Some(i) = self.queued.iter().position(|q| q.id == id)
             && let Some(queued) = self.queued.remove(i)
             && let Err(queued) = self.submit(queued)
@@ -871,12 +885,12 @@ impl Loader {
             self.retry_at = Some(Instant::now() + POOL_RETRY_DELAY);
             return Poll::Pending;
         }
-        if (self.waiting.get(&id))
-            .is_some_and(|p| p.outcome.is_none() && Instant::now() < p.deadline)
-        {
+        let Some(pending) = self.waiting.get(&id) else {
+            return Poll::Ready(None);
+        };
+        if pending.outcome.is_none() && Instant::now() < pending.deadline {
             return Poll::Pending;
         }
-        self.deferred.pop_front();
         Poll::Ready(Some(self.take(id)))
     }
 

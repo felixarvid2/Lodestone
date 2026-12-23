@@ -730,10 +730,91 @@ pub(crate) struct TreeBuilder {
     /// a script's text starts.
     hook_ready: Option<(NodeId, Option<crate::ScriptStart>)>,
     preload_links: bool,
+    /// How many `link` elements were inserted.
+    links: usize,
+    /// The end of the input was parsed.
+    ended: bool,
     /// Where the values of the `on*` attributes of the start tag being processed start
     /// (document parsing only, see [`TreeBuilder::note_attribute_starts`]).
     attr_starts: Vec<crate::AttributeStart>,
     errors: Vec<ParseError>,
+}
+
+/// The parser of a document that the host keeps between its steps, for a page that is shown before
+/// all of it is parsed. It makes the same tree as
+/// [`parse_document_with_script_and_preload_hook`](crate::parse_document_with_script_and_preload_hook).
+///
+/// The document is the host's: every call gets the same one. In between it may be changed in any
+/// way, as in a script hook: what the parser holds is pinned, so the host must not
+/// [`Document::unpin`] what it did not pin itself.
+pub struct Parser {
+    builder: TreeBuilder,
+    held: Vec<NodeId>,
+}
+
+/// Where a [`Parser`] stopped.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// After this script element, whose text starts there, or this module preload link.
+    Script(NodeId, Option<crate::ScriptStart>),
+    /// At the end of the document.
+    End,
+}
+
+impl std::fmt::Debug for Parser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Parser").finish_non_exhaustive()
+    }
+}
+
+impl Parser {
+    pub fn new(input: &str, options: ParserOptions) -> Self {
+        let mut builder = TreeBuilder::new(input, options);
+        builder.preload_links = true;
+        builder.begin(true);
+        Parser {
+            builder,
+            held: Vec::new(),
+        }
+    }
+
+    /// Parses into `doc` up to the next script (see
+    /// [`parse_document_with_script_hook`](crate::parse_document_with_script_hook)) or to the end.
+    pub fn run(&mut self, doc: &mut Document) -> Step {
+        self.release(doc);
+        std::mem::swap(&mut self.builder.doc, doc);
+        let step = match self.builder.next_script() {
+            Some((script, start)) => {
+                self.held = self.builder.hold(script);
+                Step::Script(script, start)
+            }
+            None => Step::End,
+        };
+        std::mem::swap(&mut self.builder.doc, doc);
+        step
+    }
+
+    /// Parses `text` next, before the rest: what the last script wrote.
+    pub fn insert(&mut self, text: &str) {
+        self.builder.tok.insert(text);
+    }
+
+    /// Lets go of what the parser holds in `doc`, for a parse that does not go on.
+    pub fn release(&mut self, doc: &mut Document) {
+        for id in self.held.drain(..) {
+            doc.unpin(id);
+        }
+    }
+
+    /// How many `link` elements the parser made so far.
+    pub fn links(&self) -> usize {
+        self.builder.links
+    }
+
+    /// The parse errors since the last call: each time as many at most as a whole parse gives.
+    pub fn take_errors(&mut self) -> Vec<ParseError> {
+        self.builder.take_errors()
+    }
 }
 
 impl TreeBuilder {
@@ -767,6 +848,8 @@ impl TreeBuilder {
             script_start: None,
             hook_ready: None,
             preload_links: false,
+            links: 0,
+            ended: false,
             attr_starts: Vec::new(),
             errors: Vec::new(),
         }
@@ -826,15 +909,40 @@ impl TreeBuilder {
     }
 
     fn run_inner(mut self, mut hook: Option<&mut crate::ScriptHook<'_>>) -> ParseOutput {
+        // Only the markup of a document the host parses for display (with a hook) gets attribute
+        // positions: not a fragment's, nor that of a document script parses from a string.
+        self.begin(hook.is_some());
+        while let Some((script, start)) = self.next_script() {
+            if let Some(hook) = hook.as_mut() {
+                let held = self.hold(script);
+                if let Some(text) = hook(&mut self.doc, script, start) {
+                    self.tok.insert(&text);
+                }
+                for id in held {
+                    self.doc.unpin(id);
+                }
+            }
+        }
+        ParseOutput {
+            errors: self.take_errors(),
+            document: self.doc,
+        }
+    }
+
+    /// Before the first token. With `attribute_starts` the document keeps where the values of
+    /// its `on*` attributes start.
+    fn begin(&mut self, attribute_starts: bool) {
         if let Some(context) = self.context.clone() {
             self.start_fragment(&context);
         }
-        // Only the markup of a document the host parses for display (with a hook) gets attribute
-        // positions: not a fragment's, nor that of a document script parses from a string.
         self.tok
-            .record_attribute_starts(hook.is_some() && self.context.is_none());
+            .record_attribute_starts(attribute_starts && self.context.is_none());
+    }
 
-        loop {
+    /// Parses up to the next finished script or module preload link that is not in the contents
+    /// of a template, and to the end when there is none.
+    fn next_script(&mut self) -> Option<(NodeId, Option<crate::ScriptStart>)> {
+        while !self.ended {
             // The tokenizer needs the adjusted current node for `<![CDATA[`.
             self.tok
                 .set_foreign(self.adjusted_namespace() != Namespace::Html);
@@ -845,45 +953,33 @@ impl TreeBuilder {
                 Vec::new()
             };
             // Every mode eventually stops parsing on end-of-file (after reprocessing).
-            let eof = tok == Token::Eof;
+            self.ended = tok == Token::Eof;
             self.process(tok);
             if let Some((script, start)) = self.hook_ready.take()
-                && let Some(hook) = hook.as_mut()
+                && !self.doc.in_template_contents(script)
             {
-                self.call_hook(&mut **hook, script, start);
-            }
-            if eof {
-                break;
+                return Some((script, start));
             }
         }
-        if self.saw_selectedcontent {
+        if std::mem::take(&mut self.saw_selectedcontent) {
             crate::selectedcontent::update(&mut self.doc);
         }
+        None
+    }
+
+    fn take_errors(&mut self) -> Vec<ParseError> {
         let mut errors = self.tok.take_errors();
         errors.append(&mut self.errors);
         errors.sort_by_key(|e| e.offset);
-        ParseOutput {
-            document: self.doc,
-            errors,
-        }
+        errors
     }
 
-    /// Runs the hook for a finished script or a module preload link. The hook may restructure
-    /// the tree (detach, move or remove any node, even free detached ones with
-    /// [`Document::collect`]), so every node the builder holds is pinned for the call: ids stay
-    /// valid, and the builder goes on inserting into nodes that script detached, as the spec
-    /// says. A script element in template contents is not connected and is not run.
-    fn call_hook(
-        &mut self,
-        hook: &mut crate::ScriptHook<'_>,
-        script: NodeId,
-        start: Option<crate::ScriptStart>,
-    ) {
-        if self.doc.in_template_contents(script) {
-            return;
-        }
-        let held: Vec<NodeId> = self
-            .stack
+    /// Pins every node the builder holds, and `script`: the host may restructure the tree now
+    /// (detach, move or remove any node, even free detached ones with [`Document::collect`]).
+    /// Ids stay valid, and the builder goes on inserting into nodes that script detached, as the
+    /// spec says. Returns what to unpin.
+    fn hold(&mut self, script: NodeId) -> Vec<NodeId> {
+        self.stack
             .iter()
             .copied()
             .chain(self.afe.iter().filter_map(|e| match e {
@@ -895,13 +991,7 @@ impl TreeBuilder {
             .chain(self.form)
             .chain([script])
             .filter(|&id| self.doc.pin(id))
-            .collect();
-        if let Some(text) = hook(&mut self.doc, script, start) {
-            self.tok.insert(&text);
-        }
-        for id in held {
-            self.doc.unpin(id);
-        }
+            .collect()
     }
 
     /// The tokenizer state for a context element (section 13.4). Only an HTML
@@ -1404,6 +1494,7 @@ impl TreeBuilder {
         self.note_attribute_starts(id);
         let place = self.appropriate_place(None);
         self.insert_at(place, id);
+        self.links += usize::from(name == "link");
         if self.preload_links
             && name == "link"
             && self
