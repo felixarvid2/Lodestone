@@ -2864,6 +2864,18 @@ fn build_lists(
                             );
                             continue;
                         }
+                        // On whole pixels; the line of a circle runs along the edge of its box.
+                        let line = if *shape == BulletShape::Circle {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                        let rect = Rect {
+                            x: rect.x.round() - line / 2.0,
+                            y: rect.y.round() - line / 2.0,
+                            width: rect.width + line,
+                            height: rect.height + line,
+                        };
                         out.push(
                             DisplayItem::Bullet {
                                 shape: *shape,
@@ -8383,8 +8395,8 @@ fn draw_bullet(pm: &mut Pixmap, ts: Transform, shape: BulletShape, rect: Rect, c
             }
         }
         BulletShape::Circle => {
-            // A ring inside the bounds: stroke centred half a line width inwards.
-            let line = (r / 4.0).max(0.5).min(r);
+            // A ring of one pixel inside the bounds.
+            let line = r.min(1.0);
             if let Some(p) = PathBuilder::from_circle(cx, cy, r - line / 2.0) {
                 let stroke = Stroke {
                     width: line,

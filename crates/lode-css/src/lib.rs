@@ -817,6 +817,24 @@ pub enum AlignContent {
     SpaceEvenly,
     Start,
     End,
+    /// `safe center`, `safe end` and `safe flex-end`: the start when there is no room
+    /// (CSS Box Alignment 3 §4.4), see [`Self::with_room`].
+    SafeCenter,
+    SafeEnd,
+    SafeFlexEnd,
+}
+
+impl AlignContent {
+    /// The alignment with `free` px left over (negative: the content overflows).
+    pub fn with_room(self, free: f32) -> Self {
+        match self {
+            Self::SafeCenter | Self::SafeEnd | Self::SafeFlexEnd if free < 0.0 => Self::Start,
+            Self::SafeCenter => Self::Center,
+            Self::SafeEnd => Self::End,
+            Self::SafeFlexEnd => Self::FlexEnd,
+            a => a,
+        }
+    }
 }
 
 /// `row-gap` / `column-gap` (CSS Box Alignment 3 §8). `normal` is 0 in a flex container.
@@ -1131,6 +1149,24 @@ pub enum JustifyContent {
     End,
     Left,
     Right,
+    /// `safe center`, `safe end` and `safe flex-end`: the start when there is no room
+    /// (CSS Box Alignment 3 §4.4), see [`Self::with_room`].
+    SafeCenter,
+    SafeEnd,
+    SafeFlexEnd,
+}
+
+impl JustifyContent {
+    /// The alignment with `free` px left over (negative: the content overflows).
+    pub fn with_room(self, free: f32) -> Self {
+        match self {
+            Self::SafeCenter | Self::SafeEnd | Self::SafeFlexEnd if free < 0.0 => Self::Start,
+            Self::SafeCenter => Self::Center,
+            Self::SafeEnd => Self::End,
+            Self::SafeFlexEnd => Self::FlexEnd,
+            a => a,
+        }
+    }
 }
 
 impl JustifyContent {
@@ -1167,6 +1203,24 @@ pub enum AlignItems {
     End,
     FlowStart,
     FlowEnd,
+    /// `safe center`, `safe end` and `safe flex-end`: the start when there is no room
+    /// (CSS Box Alignment 3 §4.4), see [`Self::with_room`].
+    SafeCenter,
+    SafeEnd,
+    SafeFlexEnd,
+}
+
+impl AlignItems {
+    /// The alignment with `free` px left over (negative: the content overflows).
+    pub fn with_room(self, free: f32) -> Self {
+        match self {
+            Self::SafeCenter | Self::SafeEnd | Self::SafeFlexEnd if free < 0.0 => Self::Start,
+            Self::SafeCenter => Self::Center,
+            Self::SafeEnd => Self::End,
+            Self::SafeFlexEnd => Self::FlexEnd,
+            a => a,
+        }
+    }
 }
 
 /// `-webkit-box-align`, `-webkit-box-pack`, `-webkit-box-direction: reverse` and
@@ -3774,6 +3828,8 @@ pub struct ComputedStyle {
     /// The named families of `font-family` before its first generic keyword, in order. Used
     /// only when the embedder enables system fonts; `font_family` is what bundled fonts use.
     pub font_family_names: Arc<[String]>,
+    /// The whole list as it is serialized; `None` for the initial value.
+    pub font_family_list: Option<Arc<str>>,
     /// px
     pub font_size: f32,
     /// `math-depth` (MathML Core §4.5); inherited, initial `0`. Used by `font-size: math`.
@@ -4514,6 +4570,7 @@ impl Default for ComputedStyle {
             color_scheme: ColorScheme::Normal,
             font_family: GenericFamily::SansSerif,
             font_family_names: Arc::from([]),
+            font_family_list: None,
             font_size: 16.0,
             math_depth: 0,
             math_style: MathStyle::Normal,
@@ -5053,6 +5110,7 @@ impl ComputedStyle {
             effective_zoom: parent.effective_zoom,
             font_family: parent.font_family,
             font_family_names: parent.font_family_names.clone(),
+            font_family_list: parent.font_family_list.clone(),
             font_size: parent.font_size,
             math_depth: parent.math_depth,
             math_style: parent.math_style,
@@ -5814,6 +5872,7 @@ impl StyledDocument {
                 Prop::FontFamily => {
                     s.font_family = fl.font_family;
                     s.font_family_names = fl.font_family_names.clone();
+                    s.font_family_list = fl.font_family_list.clone();
                     s.font_palette_resolved = fl.font_palette_resolved.clone();
                     s.font_variant_alternates_resolved =
                         fl.font_variant_alternates_resolved.clone();

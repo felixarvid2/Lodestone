@@ -750,6 +750,7 @@ pub(crate) struct Extra {
     raw_border_width: [f32; 4],
     /// `line-height: <number>` factor, inherited as a number.
     line_height_factor: Option<f32>,
+    font_basis: FontBasis,
     /// The after-change values (see `transition.rs`) of the inherited properties whose computed
     /// values are animated, on the element or on the ancestor it inherits them from: what a
     /// child that inherits one transitions to (CSS Transitions 1 §3: the after-change style
@@ -762,6 +763,7 @@ fn initial_extra() -> Extra {
         current_color: 0b11110,
         raw_border_width: [MEDIUM_BORDER_WIDTH; 4],
         line_height_factor: None,
+        font_basis: FontBasis::Keyword(MEDIUM_FONT_SIZE),
         relative: Default::default(),
         anim_inherit: None,
     }
@@ -2415,6 +2417,46 @@ fn font_size_value(
     }
 }
 
+/// Where a font size comes from, for the size of `monospace` (see [`monospace_size`]).
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+enum FontBasis {
+    /// A keyword, with its size in px for other families.
+    Keyword(f32),
+    /// Relative to one that is not absolute.
+    Relative,
+    /// A length of its own.
+    #[default]
+    Absolute,
+}
+
+/// Whether `font-family` is the keyword `monospace` alone.
+fn is_monospace(s: &ComputedStyle) -> bool {
+    s.font_family == crate::GenericFamily::Monospace
+        && s.font_family_list.as_deref() == Some("monospace")
+}
+
+/// Text in `monospace` alone is 13px where other text is 16px, as in other browsers (`pre` and
+/// `code` rely on it), unless the size was given as a length. `fs` is the size worked out from
+/// the parent's, which is in `monospace` if `parent_mono`.
+fn monospace_size(fs: f32, basis: FontBasis, parent_mono: bool, mono: bool) -> f32 {
+    match basis {
+        FontBasis::Absolute => fs,
+        FontBasis::Keyword(px) if mono => match px as i32 {
+            13 => 12.0,
+            16 => 13.0,
+            18 => 16.0,
+            24 => 20.0,
+            32 => 26.0,
+            48 => 39.0,
+            _ => px,
+        },
+        FontBasis::Keyword(px) => px,
+        FontBasis::Relative if mono == parent_mono => fs,
+        FontBasis::Relative if mono => fs * 13.0 / 16.0,
+        FontBasis::Relative => fs * 16.0 / 13.0,
+    }
+}
+
 /// The computed integer of a specified `math-depth` (MathML Core §4.5), given the inherited
 /// (parent's) depth and `math-style`. `auto-add` adds one when the inherited `math-style`
 /// is `compact`, saturating at the `i32` bounds.
@@ -2924,6 +2966,47 @@ fn compute_element_into(
         ),
         Act::Value(_) => parent.font_size,
     };
+    let family = match act(cascaded, Prop::FontFamily) {
+        Act::Initial => None,
+        Act::Value(Value::FontFamily(v, names, list)) => {
+            Some((*v, names.clone(), Some(Arc::clone(list))))
+        }
+        Act::Inherit | Act::Value(_) => Some((
+            parent.font_family,
+            parent.font_family_names.clone(),
+            parent.font_family_list.clone(),
+        )),
+    };
+    if let Some(f) = family {
+        (s.font_family, s.font_family_names, s.font_family_list) = f;
+    }
+    x.font_basis = match act(cascaded, Prop::FontSize) {
+        Act::Initial => FontBasis::Keyword(MEDIUM_FONT_SIZE),
+        Act::Value(Value::FontSize(v)) => match v {
+            FontSizeValue::Absolute(px) => FontBasis::Keyword(*px),
+            FontSizeValue::Length(Length::Em(_) | Length::Ex(_) | Length::Ch(_))
+            | FontSizeValue::Percent(_)
+            | FontSizeValue::Smaller
+            | FontSizeValue::Larger
+            | FontSizeValue::Math
+                if pextra.font_basis != FontBasis::Absolute =>
+            {
+                FontBasis::Relative
+            }
+            _ => FontBasis::Absolute,
+        },
+        Act::Inherit | Act::Value(_) => pextra.font_basis,
+    };
+    let (parent_mono, mono) = (is_monospace(parent), is_monospace(s));
+    let own = matches!(
+        act(cascaded, Prop::FontSize),
+        Act::Initial | Act::Value(Value::FontSize(_))
+    );
+    let fs = if own || mono != parent_mono {
+        monospace_size(fs, x.font_basis, parent_mono, mono)
+    } else {
+        fs
+    };
     let fs = clamp_font_size(fs);
     s.font_size = fs;
 
@@ -3086,15 +3169,6 @@ fn compute_element_into(
         Act::Initial => true,
         Act::Value(Value::FontSynthesis(v)) => *v,
         Act::Value(_) => parent.font_synthesis_position,
-    };
-    (s.font_family, s.font_family_names) = match act(cascaded, Prop::FontFamily) {
-        Act::Inherit => (parent.font_family, parent.font_family_names.clone()),
-        Act::Initial => {
-            let d = ComputedStyle::default();
-            (d.font_family, d.font_family_names)
-        }
-        Act::Value(Value::FontFamily(v, names)) => (*v, names.clone()),
-        Act::Value(_) => (parent.font_family, parent.font_family_names.clone()),
     };
     s.font_palette_resolved =
         crate::font_palette::resolve(&s.font_palette, &s.font_family_names, font_rules.palettes);
