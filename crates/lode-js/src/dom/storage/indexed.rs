@@ -2,7 +2,10 @@
 //! origin. Only owned clone graphs survive a document, never JS objects.
 //! An optimistic revision check prevents stale snapshots overwriting data.
 use super::{access, error, events, illegal};
-use crate::dom::{lazy, navigation::HistoryState};
+use crate::dom::{
+    lazy,
+    navigation::{HistoryState, state::MAX_DATA_BYTES},
+};
 use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArray};
 use std::{
     cell::{Cell, RefCell},
@@ -36,8 +39,16 @@ impl DatabaseArea {
         }
     }
 }
+/// A copy of one record.
+fn record(value: &JsValue, s: &crate::dom::Shared, ctx: &mut Context) -> JsResult<HistoryState> {
+    HistoryState::bounded_copy(value, &s.protos.dom_exception, ctx, &[], MAX_DATA_BYTES)
+}
 fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let s = events::shared_of(ctx)?;
+    if a[0].as_string().is_some_and(|c| c == "clone") {
+        let value = a.get(1).cloned().unwrap_or_default();
+        return record(&value, &s, ctx)?.read(ctx);
+    }
     let host = access(&s)?;
     let area = host.databases().map_err(|e| error(&s, e))?;
     let quota = || s.exc("QuotaExceededError", "IndexedDB limit");
@@ -107,7 +118,7 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let mut rows = Vec::new();
     for i in 0..count {
         let v = list.get(i as u32, ctx)?;
-        let row = HistoryState::copy(&v, &s.protos.dom_exception, ctx)?;
+        let row = record(&v, &s, ctx)?;
         bytes += row.charge();
         if bytes > area.limit {
             return Err(quota());

@@ -113,15 +113,20 @@ fn clip_path_is_not_inherited_and_does_not_make_a_containing_block() {
          #a{position:absolute;left:0;top:0;width:20px;height:20px;background:blue}\
          #p2{margin-left:120px;width:60px;height:60px;clip-path:circle(10px)}\
          #q{width:50px;height:50px;background:red;margin-top:100px}\
+         #p3{margin:10px 120px;height:10px;clip-path:inset(-500px)}\
+         #b{position:absolute;left:20px;top:0;width:20px;height:20px;background:blue}\
          </style><div id=p><div id=c></div></div><div id=p2><div id=a></div></div>\
-         <div id=q></div>",
+         <div id=p3><div id=b></div></div><div id=q></div>",
     );
     let f = v.render();
     // The child is not clipped by its own (inherited) clip-path: it fills its 50 x 50 box.
     assert_eq!(px(&f, 40, 40), RED);
-    // `#a` is absolutely positioned with no positioned ancestor: clip-path is no containing
-    // block, so it sits at the page origin, outside `#p2`'s clip, and shows.
-    assert_eq!(px(&f, 5, 5), BLUE);
+    // `#a` and `#b` are absolutely positioned with no positioned ancestor: clip-path is no
+    // containing block, so they sit at the page origin.
+    assert_eq!(px(&f, 25, 5), BLUE);
+    // It is a stacking context, and clips all that is in it (CSS Masking 1 §3.5): `#p2`'s circle
+    // leaves nothing of `#a`.
+    assert_eq!(px(&f, 5, 5), RED);
 }
 
 #[test]
@@ -208,4 +213,25 @@ fn shape_edge_offsets_follow_the_reference_box() {
     assert!(a.rgba == b.rgba);
     assert_eq!(px(&a, 60, 150), WHITE);
     assert_eq!(px(&a, 115, 100), RED);
+}
+
+/// `clip: rect()` (CSS Masking 1 §8.1): offsets from the border box's top left corner, for an
+/// absolutely positioned box and everything in it; other boxes ignore it.
+#[test]
+fn clip_cuts_an_absolutely_positioned_box() {
+    let f = frame("clip:rect(20px, 90px, auto, 10px)");
+    assert_eq!(px(&f, 100, 90), RED);
+    assert_eq!(px(&f, 100, 75), BLUE);
+    assert_eq!(px(&f, 100, 65), WHITE, "above the clip");
+    assert_eq!(px(&f, 55, 90), WHITE, "left of it");
+    assert_eq!(px(&f, 145, 75), WHITE, "right of it, the child as well");
+    assert_eq!(px(&f, 100, 175), RED, "auto is the border box's edge");
+    // `auto` ends at the border box, so an overflowing child is cut there.
+    let f = frame("clip:rect(auto, auto, auto, auto);width:50px");
+    assert_eq!(px(&f, 140, 75), WHITE);
+    // The idiom that hides text from sight.
+    let f = frame("clip:rect(0 0 0 0)");
+    assert_eq!(px(&f, 100, 100), WHITE);
+    let f = frame("clip:rect(0 0 0 0);position:relative;left:0;top:0");
+    assert_eq!(px(&f, 50, 50), RED);
 }

@@ -170,7 +170,7 @@ impl InForce {
 }
 
 /// The `content` of `node` if it is a `<meta http-equiv="Content-Security-Policy">` element.
-fn meta_policy(document: &Document, node: NodeId) -> Option<&str> {
+pub(crate) fn meta_policy(document: &Document, node: NodeId) -> Option<&str> {
     let el = document.element(node)?;
     if el.name != "meta"
         || !el
@@ -189,7 +189,7 @@ pub(crate) fn style_element_allowed(csp: &Csp, document: &Document, node: NodeId
 }
 
 /// Applies the inline-style rules of `csp` to the document: `style` attributes are ignored
-/// unless the policy allows them.
+/// unless the policy allows them or script wrote them through the CSSOM.
 pub(crate) fn apply_to_document(csp: &Csp, document: &mut Document) {
     let blocked = !csp.allows_inline(InlineStyle::Attribute);
     document.set_inline_styles_blocked(blocked);
@@ -315,10 +315,11 @@ impl Reports {
     pub(crate) fn style(&self, csp: &Csp, doc: &Document, node: NodeId, attribute: bool) {
         let Some(el) = doc.element(node) else { return };
         if attribute {
-            if let Some(text) = el.attr("style")
+            if let Some(style) = el.attrs.iter().find(|a| a.matches("style"))
+                && !style.from_cssom
                 && let Some(meta) = csp.refused_style(InlineStyle::Attribute)
             {
-                self.inline("style-src-attr", Some(meta), text);
+                self.inline("style-src-attr", Some(meta), &style.value);
             }
         } else if doc.is_element(node, "style")
             && let Some(meta) = csp.refused_style(InlineStyle::Element {

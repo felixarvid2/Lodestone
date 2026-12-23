@@ -1,9 +1,11 @@
 # SVG images
 
 `lode_svg::decode` rasterizes UTF-8 XML to the premultiplied RGBA bitmap used by the
-image cache and canvas. Width and height give the intrinsic dimensions. A missing axis
-uses the viewBox ratio when available. With neither dimension the viewBox supplies
-both, falling back to 300 by 150. Rendering happens at intrinsic size.
+image cache and canvas. The width and height attributes give the natural size, and the
+viewBox the ratio when one of them is missing. With neither, the image is sized by the box
+it is shown in (CSS Images 3, section 4.3), 300 by 150 at most.
+The bitmap has the natural size. `DecodedImage::drawn_at` draws the file again for the box
+and the device pixels it is shown in; the last eight such bitmaps are kept.
 
 - The renderer supports svg, g, defs, internal use and symbol, basic shapes and all path
   commands. Elliptical arcs use cubics of at most a quarter turn.

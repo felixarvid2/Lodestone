@@ -1528,3 +1528,47 @@ fn scripting_query_matches_document_policy_and_survives_environment_updates() {
         }
     });
 }
+
+#[test]
+fn media_features_gate_links_and_conditions_with_scripting_policy() {
+    big_stack(|| {
+        const WHITE: [u8; 4] = [255, 255, 255, 255];
+        let css = "data:text/css,.a%7Bbackground:red%7D";
+        let frame = format!(
+            "<link rel=stylesheet media='(scripting: enabled)' href='{css}'>\
+             <style>body{{margin:0}}div{{width:10px;height:10px;\
+             background:if(media(scripting: enabled): blue; else: green)}}</style>\
+             <div class=a></div><div></div>"
+        );
+        let html = format!(
+            r#"<style>body{{margin:0}}.a{{width:10px;height:10px}}
+            #b,#c{{height:10px;background:white}}
+            @media (update: fast) and (display-mode: browser) and (prefers-reduced-transparency: no-preference) {{ #b {{ background: green }} }}
+            @media (update: slow) {{ #c {{ background: blue }} }}
+            #d {{ height:10px; background: if(media(scripting: enabled): red; else: blue); }}
+            iframe{{display:block;border:0;width:60px;height:20px}}</style>
+            <link rel=stylesheet media="(scripting: enabled)" href="{css}">
+            <div class=a></div><div id=b></div><div id=c></div><div id=d></div>
+            <iframe sandbox srcdoc="{frame}"></iframe>
+            <iframe sandbox="allow-scripts" srcdoc="{frame}"></iframe>"#
+        );
+        for enabled in [false, true] {
+            let (mut v, events) = load(enabled, &html);
+            assert!(errors(&events).is_empty(), "{events:?}");
+            let f = v.render();
+            let a = if enabled { RED } else { WHITE };
+            assert!(is(&f, 5, 5, a), "link scripting: {enabled}");
+            assert!(is(&f, 5, 15, GREEN), "display/update sheet: {enabled}");
+            assert!(is(&f, 5, 25, WHITE), "update: slow must not match");
+            let d = if enabled { RED } else { BLUE };
+            assert!(is(&f, 5, 35, d), "if(media(scripting)): {enabled}");
+            // A sandboxed frame without `allow-scripts` has scripting off; with it, the
+            // frame follows the page. Its link and `if()` see the frame's own policy.
+            assert!(is(&f, 5, 45, GREEN), "sandboxed frame link: {enabled}");
+            assert!(is(&f, 5, 55, GREEN), "sandboxed frame if(): {enabled}");
+            let (first, second) = if enabled { (RED, BLUE) } else { (GREEN, GREEN) };
+            assert!(is(&f, 5, 65, first), "scripted frame link: {enabled}");
+            assert!(is(&f, 5, 75, second), "scripted frame if(): {enabled}");
+        }
+    });
+}

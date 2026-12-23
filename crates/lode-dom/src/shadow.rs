@@ -39,17 +39,17 @@ pub struct ShadowInit {
 /// Which nodes fill which slots of one shadow tree.
 #[derive(Clone, Debug, Default)]
 struct Assignment {
-    nodes: HashMap<NodeId, Vec<NodeId>>,
-    slot: HashMap<NodeId, NodeId>,
+    nodes: crate::NodeMap<Vec<NodeId>>,
+    slot: crate::NodeMap<NodeId>,
 }
 
 #[derive(Clone, Debug, Default)]
 struct Tree {
     assignment: OnceLock<Assignment>,
     /// What `slot.assign()` named, per slot (manual assignment only).
-    manual: HashMap<NodeId, Vec<NodeId>>,
+    manual: crate::NodeMap<Vec<NodeId>>,
     /// The non-empty assignments the last `slotchange` events told about.
-    told: HashMap<NodeId, Vec<NodeId>>,
+    told: crate::NodeMap<Vec<NodeId>>,
     /// The assignment may differ from `told`.
     stale: bool,
     /// The constructed sheets of `adoptedStyleSheets`, by their number in [`Trees::sheets`].
@@ -59,7 +59,7 @@ struct Tree {
 /// The side data of every shadow root of a document, by root, and the text of the constructed
 /// sheets they adopt. Components of one kind share a sheet: it is kept once.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Trees(HashMap<NodeId, Tree>, HashMap<u32, Arc<str>>);
+pub(super) struct Trees(crate::NodeMap<Tree>, HashMap<u32, Arc<str>>);
 
 /// Hosts in the shadow trees of hosts that delegated focus follows.
 const MAX_DELEGATES: usize = 16;

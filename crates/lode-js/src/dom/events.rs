@@ -55,7 +55,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Instant;
 
 use boa_engine::object::builtins::JsArray;
 use boa_engine::object::{ConstructorBuilder, ObjectInitializer};
@@ -238,7 +237,7 @@ pub(super) struct EventsShared {
     inline_allowed: Cell<bool>,
     limits: Cell<Limits>,
     global: JsObject,
-    origin: Instant,
+    clock: Rc<crate::event_loop::PageClock>,
     last_live: Cell<usize>,
     /// The event loop's location cell ([`crate::event_loop::CurrentLocation`]), if any.
     location: Option<Rc<RefCell<Option<ScriptLocation>>>>,
@@ -264,7 +263,7 @@ impl EventsShared {
             inline_allowed: Cell::new(true),
             limits: Cell::new(Limits::default()),
             global: ctx.global_object(),
-            origin: Instant::now(),
+            clock: crate::event_loop::PageClock::of(ctx),
             last_live: Cell::new(usize::MAX),
             location: ctx
                 .get_data::<crate::event_loop::CurrentLocation>()
@@ -368,9 +367,9 @@ impl EventsShared {
         &self.global
     }
 
-    /// Milliseconds since this context was created (`Event.timeStamp`).
-    pub(super) fn now_ms(&self) -> f64 {
-        self.origin.elapsed().as_secs_f64() * 1000.0
+    /// The clock of `performance.now()` and `Event.timeStamp`.
+    pub(super) fn clock(&self) -> &crate::event_loop::PageClock {
+        &self.clock
     }
 
     /// Listeners in the whole context.
@@ -1735,6 +1734,10 @@ pub(super) fn listened_host(
         HostTarget::Window => {
             if let Some((id, _)) = event.message.as_ref().and_then(|m| m.data.route()) {
                 let Some(o) = super::channels::target(ctx, id) else {
+                    // The port of a worker: the message goes on to its thread.
+                    if let Some(message) = &event.message {
+                        super::workers::forward(shared, ctx, id, &message.data);
+                    }
                     return Ok(None);
                 };
                 Recv::Obj(o)

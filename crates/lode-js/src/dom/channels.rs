@@ -2,7 +2,10 @@
 //! Transfer copies the graph before detaching anything from the sender.
 use super::{
     Shared, events, illegal,
-    navigation::state::HistoryState,
+    navigation::{
+        MAX_STATE_BYTES,
+        state::{HistoryState, MAX_DATA_BYTES},
+    },
     transferables::Transferables,
     windows::{Message, host_of},
 };
@@ -28,11 +31,14 @@ fn lookup(ctx: &Context, o: &JsObject) -> Option<(u64, bool)> {
         .find(|(_, p)| JsObject::equals(&p.0, o))
         .map(|(&id, p)| (id, p.1))
 }
+/// Copies `v` and takes what `list` transfers from this context. `source`: the port the message
+/// goes through, which cannot transfer itself. `available`: the most bytes the copy may charge.
 pub(super) fn copy(
     s: &Shared,
     v: &JsValue,
     list: &JsValue,
     source: Option<u64>,
+    available: usize,
     ctx: &mut Context,
 ) -> JsResult<Message> {
     let bad = || s.exc("DataCloneError", "Invalid or detached port");
@@ -46,7 +52,7 @@ pub(super) fn copy(
         }
         ids.push(id);
     }
-    let graph = HistoryState::copy_with_ports(v, &s.protos.dom_exception, ctx, objects)?;
+    let graph = HistoryState::bounded_copy(v, &s.protos.dom_exception, ctx, objects, available)?;
     transfer.check(&s.protos.dom_exception, ctx)?;
     let mut active = store(ctx)?.active.borrow_mut();
     if ids.iter().any(|id| !active.contains_key(id)) {
@@ -66,6 +72,11 @@ pub(super) fn receive(s: &Shared, ids: &[u64], ctx: &mut Context) -> JsResult<Ve
     if !host_of(s).is_some_and(|h| h.receive_ports(ids)) {
         return Err(illegal());
     }
+    adopt(s, ids, ctx)
+}
+
+/// Makes the objects of ports that this context's window owns.
+pub(super) fn adopt(s: &Shared, ids: &[u64], ctx: &mut Context) -> JsResult<Vec<JsObject>> {
     let ports = store(ctx)?;
     let mut out = vec![];
     for id in ids {
@@ -109,7 +120,14 @@ fn op(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             "start" if !bc => h.start_port(id),
             "post" | "publish" if bc == (cmd == "publish") => {
                 let list = args.get(3).cloned().unwrap_or_default();
-                let message = copy(&s, &value, &list, Some(id), ctx)?;
+                // The way to or from a worker has the budget of the workers.
+                let leaves = !bc && h.peer(id).is_none_or(|p| super::workers::holds(ctx, p));
+                let most = if leaves {
+                    MAX_DATA_BYTES
+                } else {
+                    MAX_STATE_BYTES
+                };
+                let message = copy(&s, &value, &list, Some(id), most, ctx)?;
                 h.send_port(id, message);
             }
             _ => return Err(illegal()),

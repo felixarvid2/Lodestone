@@ -1,5 +1,6 @@
 //! Host chrome. Render a separate, fixed document above the page bitmap.
-//! The only input from a page is a bounded plain-text label.
+//! The only input from a page is a bounded plain-text label. The host of the page, next to it, is
+//! the broker's own.
 use super::tabs::LIMIT;
 use lodestone::{AllowAll, Engine, Frame, Url, View, ViewConfig};
 use std::fmt::Write;
@@ -33,6 +34,28 @@ pub(super) fn shortcut(key: &Key, mods: u8, active: usize, count: usize) -> Opti
     }
 }
 
+/// Where the page is from, by the broker's address of it: the host in ASCII, with the scheme when
+/// it is not `https`. Of a long one the end says who owns it.
+fn site(address: &str) -> Option<String> {
+    /// So that what is shown never has to be cut at that end.
+    const FITS: usize = 25;
+    let url = Url::parse(address).ok()?;
+    let mut site = url.host_str()?.to_owned();
+    if let Some(port) = url.port() {
+        write!(site, ":{port}").ok()?;
+    }
+    let scheme = match url.scheme() {
+        "https" => String::new(),
+        other => format!("{other}://"),
+    };
+    // A serialized host is ASCII.
+    let cut = (site.len() + scheme.len()).saturating_sub(FITS);
+    if cut > 0 {
+        site = format!("…{}", site.get(cut..)?);
+    }
+    Some(scheme + &site)
+}
+
 pub(super) struct Strip {
     ui: Box<View>,
     scale: f32,
@@ -44,7 +67,7 @@ impl Strip {
         width: u32,
         scale: f32,
         titles: &[&str],
-        active: usize,
+        (active, address): (usize, &str),
         failed: bool,
     ) -> Self {
         let config = ViewConfig {
@@ -56,9 +79,14 @@ impl Strip {
             Box::new(Engine::new(Default::default()).create_view(config, Box::new(AllowAll)));
         let mut html = include_str!("strip.html").to_string();
         let available = (width as f32 / scale) as usize;
-        let address = available >= 440;
+        // What the location button takes: with room for a host, for its name, or none.
+        let location = match available {
+            640.. => 240,
+            440.. => 127,
+            _ => 0,
+        };
         let count = titles.len();
-        let space = available.saturating_sub(if address { 186 } else { 52 });
+        let space = available.saturating_sub(if location > 0 { location + 59 } else { 52 });
         let step = (space / count).min(210);
         for i in 0..count {
             let left = 6 + i * step;
@@ -83,8 +111,15 @@ impl Strip {
             )
             .unwrap();
         }
-        if address {
-            html.push_str(r#"<div id="address">Address · Ctrl+L</div>"#);
+        let site = site(address).filter(|_| location > 127);
+        if location > 0 {
+            let class = if site.is_some() { "site" } else { "" };
+            let text = site.as_deref().unwrap_or("Address · Ctrl+L");
+            write!(
+                html,
+                r#"<div id="address" class="{class}" style="width:{location}px"><span id="address">{text}</span></div>"#
+            )
+            .unwrap();
         }
         if failed {
             html.push_str(r#"<p>This tab stopped.</p><div id="retry">Reload · F5</div>"#);
@@ -150,7 +185,7 @@ mod tests {
                 (800. * scale) as u32,
                 scale,
                 &["</div><div id=new>", "Second"],
-                1,
+                (1, "https://a.test/"),
                 false,
             );
             for (x, a) in [
@@ -166,10 +201,61 @@ mod tests {
         }
     }
     #[test]
+    fn the_strip_names_the_host_that_the_broker_knows() {
+        for (address, want) in [
+            (
+                "https://bank.example/sign-in?a=https://other.example",
+                "bank.example",
+            ),
+            ("http://127.0.0.1:8000/x", "http://127.0.0.1:8000"),
+            (
+                "https://xn--bnk-ula.example:444/",
+                "xn--bnk-ula.example:444",
+            ),
+            (
+                "https://bank.example.accounts.sign-in.attacker.example/",
+                "….sign-in.attacker.example",
+            ),
+            (
+                "http://bank.example.accounts.attacker.example/",
+                "http://…s.attacker.example",
+            ),
+        ] {
+            assert_eq!(site(address).as_deref(), Some(want));
+        }
+        for address in ["", "about:blank", "file:///etc/passwd"] {
+            assert_eq!(site(address), None);
+        }
+        let strip = |width, address| Strip::new(width, 1., &["Bank"], (0, address), false);
+        let ends = |s: &Strip| {
+            // The columns of the button that are not all background.
+            let (w, back) = (s.image.width as usize, [0xf6, 0xf9, 0xff]);
+            let ink = |x: usize| (12..30).any(|y| s.image.rgba[(y * w + x) * 4..][..3] != back);
+            let columns: Vec<usize> = (w - 240..w - 14).filter(|&x| ink(x)).collect();
+            (columns[0], *columns.last().unwrap())
+        };
+        let (left, right) = ends(&strip(800, "https://a.example/"));
+        assert!(left > 700 && right > 770, "{left} {right}");
+        // The widest text ends where the short one does.
+        let wide = strip(800, "https://mmmmmmmmmmmmmmmmmmmmmmmmmmmmm.a.example/");
+        assert_eq!(ends(&wide).1, right);
+        // A narrow window has only the button.
+        assert_eq!(
+            strip(600, "https://a.example/").image.rgba,
+            strip(600, "").image.rgba
+        );
+    }
+    #[test]
     fn retry_button_only_exists_on_the_host_error_page() {
         for scale in [1., 1.5, 3.] {
             for failed in [false, true] {
-                let s = Strip::new((640. * scale) as u32, scale, &["Tab stopped"], 0, failed);
+                let s = Strip::new(
+                    (640. * scale) as u32,
+                    scale,
+                    &["Tab stopped"],
+                    (0, ""),
+                    failed,
+                );
                 assert_eq!(
                     s.hit(55. * scale, 105. * scale),
                     failed.then_some(Action::Retry)
@@ -180,7 +266,7 @@ mod tests {
     }
     #[test]
     fn a_page_can_only_draw_below_the_strip() {
-        let s = Strip::new(640, 1., &["A", "B", "C", "D"], 0, false);
+        let s = Strip::new(640, 1., &["A", "B", "C", "D"], (0, ""), false);
         let mut out = Frame {
             width: 0,
             height: 0,

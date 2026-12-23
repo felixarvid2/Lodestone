@@ -15,8 +15,6 @@
 //! produced, so hostile markup (a select with a million options, a million radio buttons) costs
 //! bounded work per query.
 
-use std::collections::HashMap;
-
 use crate::{Document, ElementData, Mutation, Namespace, NodeData, NodeId};
 
 /// Nodes visited by one scan of a subtree (the options of a `select`, the members of a radio
@@ -49,27 +47,45 @@ struct SelectionAnchor {
 /// embedder changed; each value holds at most [`MAX_CONTROL_CHARS`] characters.
 #[derive(Clone, Debug, Default)]
 pub struct FormState {
-    values: HashMap<NodeId, String>,
-    checked: HashMap<NodeId, bool>,
+    values: crate::NodeMap<String>,
+    checked: crate::NodeMap<bool>,
     /// The checkboxes whose `indeterminate` a script set.
-    indeterminate: std::collections::HashSet<NodeId>,
+    indeterminate: crate::NodeSet,
     // An empty vector is an explicit empty selection, distinct from the HTML default.
-    selected: HashMap<NodeId, Vec<NodeId>>,
+    selected: crate::NodeMap<Vec<NodeId>>,
     // The anchor (where a Shift range starts) and cursor (the keyboard position) of a
     // list-box `select`; cleared by scripts and reset.
-    select_anchor: HashMap<NodeId, NodeId>,
-    select_cursor: HashMap<NodeId, NodeId>,
-    detached_options: HashMap<NodeId, bool>,
-    files: std::collections::HashSet<NodeId>,
+    select_anchor: crate::NodeMap<NodeId>,
+    select_cursor: crate::NodeMap<NodeId>,
+    detached_options: crate::NodeMap<bool>,
+    files: crate::NodeSet,
     edited: Option<(NodeId, String)>,
-    carets: HashMap<NodeId, usize>,
-    anchors: HashMap<NodeId, SelectionAnchor>,
+    carets: crate::NodeMap<usize>,
+    anchors: crate::NodeMap<SelectionAnchor>,
 }
 
 impl FormState {
+    /// Whether no control was edited.
+    fn is_empty(&self) -> bool {
+        self.values.is_empty()
+            && self.checked.is_empty()
+            && self.indeterminate.is_empty()
+            && self.selected.is_empty()
+            && self.select_anchor.is_empty()
+            && self.select_cursor.is_empty()
+            && self.detached_options.is_empty()
+            && self.files.is_empty()
+            && self.edited.is_none()
+            && self.carets.is_empty()
+            && self.anchors.is_empty()
+    }
+
     /// Drops the entries of freed nodes (see `Document::collect`).
     pub(crate) fn forget(&mut self, ids: &[NodeId]) {
-        let gone: std::collections::HashSet<NodeId> = ids.iter().copied().collect();
+        if self.is_empty() {
+            return;
+        }
+        let gone: crate::NodeSet = ids.iter().copied().collect();
         self.files.retain(|k| !gone.contains(k));
         self.values.retain(|k, _| !gone.contains(k));
         self.checked.retain(|k, _| !gone.contains(k));
@@ -736,6 +752,8 @@ pub enum InputType {
     Range,
     /// A colour well ([`color_value`]); drawn as a swatch, there is no picker.
     Color,
+    /// A submit button that shows an image (`src`, or `alt` without one).
+    Image,
     /// A file chooser button. The JS host owns picked files and FileList objects.
     File,
 }
@@ -747,7 +765,7 @@ impl InputType {
             return InputType::Text;
         };
         let v = v.trim_matches(|c: char| c.is_ascii_whitespace());
-        const TABLE: [(&str, InputType); 14] = [
+        const TABLE: [(&str, InputType); 15] = [
             ("password", InputType::Password),
             ("search", InputType::Search),
             ("email", InputType::Email),
@@ -757,6 +775,7 @@ impl InputType {
             ("checkbox", InputType::Checkbox),
             ("radio", InputType::Radio),
             ("submit", InputType::Submit),
+            ("image", InputType::Image),
             ("reset", InputType::Reset),
             ("hidden", InputType::Hidden),
             ("range", InputType::Range),
@@ -807,6 +826,15 @@ fn html(d: &ElementData) -> bool {
 /// The type of `d` when it is an HTML `<input>`.
 pub fn input_type(d: &ElementData) -> Option<InputType> {
     (html(d) && d.name == "input").then(|| InputType::parse(d.attr("type")))
+}
+
+/// Whether `d` shows the image its `src` names: an `<img>` or an `<input type=image>`.
+pub fn is_image(d: &ElementData) -> bool {
+    match d.name.as_str() {
+        "img" => true,
+        "input" => input_type(d) == Some(InputType::Image),
+        _ => false,
+    }
 }
 
 /// Elements the `form` attribute applies to (HTML §4.10.18.3 "form owner"; `object`, `output`
@@ -1130,10 +1158,10 @@ pub fn is_default(doc: &Document, node: NodeId) -> bool {
     }
 }
 
-/// A submit button: `input type=submit`, or a `button` whose type is not `button` / `reset`.
+/// A submit button: `input type=submit` or `type=image`, or a `button` whose type is not `button` / `reset`.
 pub fn is_submit_button(d: &ElementData) -> bool {
     match d.name.as_str() {
-        "input" => input_type(d) == Some(InputType::Submit),
+        "input" => matches!(input_type(d), Some(InputType::Submit | InputType::Image)),
         "button" => {
             let t = d.attr("type").unwrap_or("").trim();
             d.attr("commandfor").is_none()
@@ -1543,7 +1571,10 @@ pub fn meter_state(doc: &Document, node: NodeId) -> Option<MeterState> {
 
 /// What an `input type=file` shows: the button label and the "nothing chosen" text (there is no
 /// file picker, so a file is never chosen).
-pub const FILE_INPUT_TEXT: &str = "Choose file  No file chosen";
+pub const FILE_INPUT_TEXT: &str = "No file chosen";
+
+/// The text on the button of `<input type=file>`, for one file and for several.
+pub const FILE_BUTTON_TEXT: [&str; 2] = ["Choose File", "Choose Files"];
 
 /// What a control paints inside itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2057,6 +2088,15 @@ fn entries(
             }
             continue;
         }
+        if input_type(d) == Some(InputType::Image) {
+            // Where it was clicked, for which its upper left corner stands here.
+            if submitter == Some(n) {
+                let dot = if name.is_empty() { "" } else { "." };
+                push(&mut out, &format!("{name}{dot}x"), Some("0"), None)?;
+                push(&mut out, &format!("{name}{dot}y"), Some("0"), None)?;
+            }
+            continue;
+        }
         if name.is_empty() {
             continue;
         }
@@ -2076,9 +2116,6 @@ fn entries(
             "textarea" => push(&mut out, name, Some(&current_text(doc, n)), None)?,
             "input" => {
                 let raw_type = d.attr("type").map(str::trim);
-                if raw_type.is_some_and(|t| t.eq_ignore_ascii_case("image")) {
-                    continue;
-                }
                 if raw_type.is_some_and(|t| t.eq_ignore_ascii_case("file")) {
                     if files {
                         push(&mut out, name, None, Some(n))?;
@@ -2103,7 +2140,7 @@ fn entries(
                             push(&mut out, name, d.attr("value"), None)?;
                         }
                     }
-                    InputType::Reset | InputType::Button | InputType::File => {}
+                    InputType::Reset | InputType::Button | InputType::File | InputType::Image => {}
                     InputType::Range | InputType::Color => {
                         push(
                             &mut out,
@@ -2712,6 +2749,13 @@ mod tests {
                 p("ta", "l1\r\nl2"),
             ]
         );
+        // An image button names the place it was clicked at.
+        let image = d
+            .descendants(f)
+            .find(|&n| d.element(n).and_then(input_type) == Some(InputType::Image));
+        let sent = pairs(&d, f, image);
+        assert_eq!(sent.len(), 8);
+        assert!(sent.contains(&p("img.x", "0")) && sent.contains(&p("img.y", "0")));
     }
 
     #[test]
@@ -3067,7 +3111,7 @@ mod tests {
         let (mut d, r) = root();
         let f = el(&mut d, r, "input", &[("type", "file")]);
         assert_eq!(control_text(&d, f).unwrap().text, FILE_INPUT_TEXT);
-        assert!(FILE_INPUT_TEXT.starts_with("Choose file"));
+        assert!(FILE_INPUT_TEXT.starts_with("No file"));
         assert!(FILE_INPUT_TEXT.ends_with("No file chosen"));
     }
 

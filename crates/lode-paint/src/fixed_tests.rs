@@ -323,7 +323,7 @@ fn boxed(color: u8, rect: Rect) -> lode_layout::LayoutBox {
             content: rect,
             ..Default::default()
         },
-        children: vec![],
+        children: Default::default(),
         lines: Default::default(),
         marker: None,
         replaced: None,
@@ -369,15 +369,15 @@ fn colors(list: &DisplayList) -> String {
 fn a_fixed_box_and_its_subtree_form_one_group() {
     let mut root = boxed(1, r(0.0, 0.0, 100.0, 1000.0));
     let mut f = fixed_box(2, r(0.0, 0.0, 50.0, 20.0));
-    f.children = vec![boxed(3, r(0.0, 0.0, 10.0, 10.0))];
-    root.children = vec![f, boxed(4, r(0.0, 500.0, 10.0, 10.0))];
+    f.children = vec![boxed(3, r(0.0, 0.0, 10.0, 10.0))].into();
+    root.children = vec![f, boxed(4, r(0.0, 500.0, 10.0, 10.0))].into();
     assert_eq!(colors(&build(root)), "1 4 ( 2 3 )");
 }
 
 #[test]
 fn a_fixed_box_that_paints_nothing_leaves_no_group() {
     let mut root = boxed(1, r(0.0, 0.0, 100.0, 1000.0));
-    root.children = vec![fixed_box(2, r(0.0, 0.0, 0.0, 0.0))];
+    root.children = vec![fixed_box(2, r(0.0, 0.0, 0.0, 0.0))].into();
     let list = build(root);
     assert_eq!(fixed_items(&list), (0, 0));
 }
@@ -391,8 +391,8 @@ fn a_fixed_box_in_a_transformed_ancestor_is_not_fixed() {
         lode_css::LengthPercentage::Px(5.0),
         lode_css::LengthPercentage::Px(0.0),
     )];
-    t.children = vec![fixed_box(3, r(0.0, 0.0, 10.0, 10.0))];
-    root.children = vec![t];
+    t.children = vec![fixed_box(3, r(0.0, 0.0, 10.0, 10.0))].into();
+    root.children = vec![t].into();
     assert_eq!(colors(&build(root)), "1 < 2 3 >");
 }
 
@@ -400,8 +400,8 @@ fn a_fixed_box_in_a_transformed_ancestor_is_not_fixed() {
 fn a_fixed_box_inside_a_fixed_box_is_part_of_the_outer_group() {
     let mut root = boxed(1, r(0.0, 0.0, 100.0, 1000.0));
     let mut outer = fixed_box(2, r(0.0, 0.0, 50.0, 50.0));
-    outer.children = vec![fixed_box(3, r(0.0, 0.0, 10.0, 10.0))];
-    root.children = vec![outer];
+    outer.children = vec![fixed_box(3, r(0.0, 0.0, 10.0, 10.0))].into();
+    root.children = vec![outer].into();
     assert_eq!(colors(&build(root)), "1 ( 2 3 )");
 }
 
@@ -409,7 +409,7 @@ fn a_fixed_box_inside_a_fixed_box_is_part_of_the_outer_group() {
 fn a_faded_root_extends_its_layer_over_the_fixed_group() {
     let mut root = boxed(1, r(0.0, 0.0, 100.0, 100.0));
     root.style.opacity = 0.5;
-    root.children = vec![fixed_box(2, r(0.0, 0.0, 10.0, 10.0))];
+    root.children = vec![fixed_box(2, r(0.0, 0.0, 10.0, 10.0))].into();
     let list = build(root);
     let Some(DisplayItem::PushLayer { bounds, .. }) = list.items.first() else {
         panic!("a layer first: {:?}", list.items);

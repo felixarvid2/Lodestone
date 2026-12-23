@@ -11,8 +11,8 @@ use base64::Engine as _;
 use rustls::{ClientConfig, ClientConnection, pki_types::ServerName};
 use url::{Host, Url};
 
-use crate::AddressSpace;
 use crate::limits::CONNECT_TIMEOUT;
+use crate::reach::Reach;
 use crate::websocket::{
     Accepted, Decoder, Frame, MAX_HANDSHAKE_BYTES, Socket, SocketEvent, SocketMessage, SocketSink,
     WINDOW_BYTES, check_answer, encode_close, encode_message, encode_pong, request_head,
@@ -35,8 +35,8 @@ pub(crate) struct Opening {
     pub origin: String,
     pub protocols: Vec<String>,
     pub cookie: Option<String>,
-    /// The addresses it may connect to, all when `None`.
-    pub space: Option<AddressSpace>,
+    /// The addresses it may connect to.
+    pub reach: Reach,
     /// Stores the cookies of the answer and gives back those the caller must handle.
     pub store: Box<dyn Fn(Vec<String>) -> Vec<String> + Send>,
 }
@@ -237,16 +237,16 @@ fn tls_config() -> Option<Arc<ClientConfig>> {
         .clone()
 }
 
-/// The addresses of `url` that `space` reaches. The connection uses these, so a name that
+/// The addresses of `url` in `reach`. The connection uses these, so a name that
 /// changes afterwards gains nothing.
-fn addresses(url: &Url, space: Option<AddressSpace>) -> io::Result<Vec<SocketAddr>> {
+fn addresses(url: &Url, reach: &Reach) -> io::Result<Vec<SocketAddr>> {
     let port = url.port_or_known_default().ok_or(ErrorKind::InvalidInput)?;
     let mut found: Vec<SocketAddr> = match url.host().ok_or(ErrorKind::InvalidInput)? {
         Host::Ipv4(ip) => vec![(ip, port).into()],
         Host::Ipv6(ip) => vec![(ip, port).into()],
         Host::Domain(name) => (name, port).to_socket_addrs()?.collect(),
     };
-    found.retain(|a| space.is_none_or(|s| s.reaches(a.ip())));
+    reach.admit(&mut found);
     found.truncate(8);
     Ok(found)
 }
@@ -310,7 +310,7 @@ fn connect(
     .ok_or(ErrorKind::InvalidInput)?;
     let mut last = io::Error::from(ErrorKind::HostUnreachable);
     let mut tcp = None;
-    for address in addresses(&opening.url, opening.space)? {
+    for address in addresses(&opening.url, &opening.reach)? {
         if shared.lock().dead {
             return Err(ErrorKind::ConnectionAborted.into());
         }

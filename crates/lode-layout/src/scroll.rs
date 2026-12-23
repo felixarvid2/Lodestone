@@ -28,6 +28,7 @@ use lode_css::{ComputedStyle, Overflow, ScrollbarGutter, ScrollbarWidth};
 use lode_dom::NodeId;
 
 use crate::coords::{shift_children, shift_own_content};
+use crate::edits::{Edits, Slot, inside};
 use crate::text_system::{finite, non_negative};
 use crate::{LayoutBox, LayoutTree, Point, Rect, content_origin, placed};
 
@@ -321,8 +322,7 @@ fn frames_where(
         .map(|b| (b, None, false, Point::default()))
         .collect();
     while let Some((b, clip, transformed, frame)) = stack.pop() {
-        let transformed =
-            transformed || !b.style.transform.is_empty() || b.style.perspective.is_some();
+        let transformed = transformed || b.style.has_transform() || b.style.perspective.is_some();
         if let Some((node, port)) = pick(b, frame) {
             out.insert(
                 node,
@@ -463,13 +463,15 @@ fn shifted_area(b: &LayoutBox, frame: Point, offset: (f32, f32)) -> Rect {
 /// The document height and width are unchanged.
 pub fn apply_scroll(tree: &LayoutTree, offsets: &HashMap<NodeId, (f32, f32)>) -> LayoutTree {
     let mut out = tree.clone();
-    if offsets.is_empty() {
+    let Some(root) = tree.root.as_ref().filter(|_| !offsets.is_empty()) else {
         return out;
-    }
-    // (box, document position of its parent's content-box origin, after the shifts above it)
-    let mut stack: Vec<(&mut LayoutBox, Point)> =
-        out.root.iter_mut().map(|b| (b, Point::default())).collect();
-    while let Some((b, frame)) = stack.pop() {
+    };
+    let mut edits = Edits::new();
+    // (box, its number, document position of its parent's content-box origin, after the shifts
+    // above it)
+    let mut stack = vec![(root, edits.enter(0, Slot::Root), Point::default())];
+    while let Some((b, at, frame)) = stack.pop() {
+        let mut own = content_origin(b, frame);
         if let Some(node) = b.node
             && let Some(&off) = offsets.get(&node)
             && let Some(c) = container_of(b, frame)
@@ -477,18 +479,21 @@ pub fn apply_scroll(tree: &LayoutTree, offsets: &HashMap<NodeId, (f32, f32)>) ->
             let (dx, dy) = c.clamp(off);
             if dx != 0.0 || dy != 0.0 {
                 out.scroll_offsets.insert(node, (dx, dy));
-                // The content moves by changing the offsets of the direct content: the
-                // descendants follow. The box itself and its list marker stay.
-                shift_own_content(b, -dx, -dy, false);
-                shift_children(b, -dx, -dy);
+                edits.to(at, (dx, dy));
+                (own.x, own.y) = (finite(own.x - dx), finite(own.y - dy));
             }
         }
-        let own = content_origin(b, frame);
-        let LayoutBox {
-            children, lines, ..
-        } = b;
-        stack.extend(children.iter_mut().map(|c| (c, own)));
-        stack.extend(lines.atomics_mut().map(|a| (&mut a.layout, own)));
+        for (slot, c) in inside(b) {
+            stack.push((c, edits.enter(at, slot), own));
+        }
+    }
+    if let Some(root) = &mut out.root {
+        edits.apply(root, |b, (dx, dy)| {
+            // The content moves by changing the offsets of the direct content: the descendants
+            // follow. The box itself and its list marker stay.
+            shift_own_content(b, -dx, -dy, false);
+            shift_children(b, -dx, -dy);
+        });
     }
     out
 }

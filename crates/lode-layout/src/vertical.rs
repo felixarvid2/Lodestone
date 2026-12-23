@@ -162,7 +162,7 @@ fn inline_style_ok(s: &ComputedStyle, mode: WritingMode) -> bool {
     s.writing_mode == mode
         && s.position == Position::Static
         && s.initial_letter == InitialLetter::Normal
-        && s.transform.is_empty()
+        && !s.has_transform()
         && s.filter.is_empty()
         && s.backdrop_filter.is_empty()
         && s.perspective.is_none()
@@ -244,7 +244,7 @@ fn eligible_atomic(
         && s.position == Position::Static
         && s.float == Float::None
         && s.column_span == lode_css::ColumnSpan::None
-        && s.transform.is_empty()
+        && !s.has_transform()
         && s.filter.is_empty()
         && s.backdrop_filter.is_empty()
         && s.perspective.is_none()
@@ -313,7 +313,7 @@ fn eligible(
         && (s.position == Position::Static || (depth == 0 && s.position == Position::Relative))
         && (s.float == Float::None || s.writing_mode != WritingMode::HorizontalTb)
         && s.column_span == lode_css::ColumnSpan::None
-        && s.transform.is_empty()
+        && !s.has_transform()
         && s.filter.is_empty()
         && s.backdrop_filter.is_empty()
         && s.perspective.is_none()
@@ -728,6 +728,10 @@ impl Mapper {
         for ib in &mut line.inline_boxes {
             ib.rect = self.map_rect(ib.rect);
             ib.border = to_physical(ib.border, self.mode);
+            if let Some(look) = &mut ib.look {
+                look.padding = to_physical(look.padding, self.mode);
+                look.slice = None;
+            }
         }
         true
     }
@@ -1005,7 +1009,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             phys_cb,
             0.0,
             CollapsedMargin::default(),
-            Flow::Atomic { width },
+            Flow::Atomic {
+                width,
+                claims: true,
+            },
         );
         self.vertical_mode.set(previous);
         let phys_layout = phys.layout;
@@ -1075,9 +1082,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             CollapsedMargin::default(),
             Flow::Atomic {
                 width: non_negative(pd.content.height),
+                claims: true,
             },
         );
-        let placed = place_atomic(&synthetic.style, placeholder);
+        let placed = place_atomic(&synthetic.style, placeholder, None);
         let key = std::ptr::from_ref(&a.node) as usize;
         let mut stack = self.vertical_orthogonal.borrow_mut();
         let top = stack.last_mut()?;

@@ -531,6 +531,14 @@ impl Store {
                 h.word(r.image.as_ref().map_or(0, |i| Arc::as_ptr(i).addr() as u64));
                 h.float(r.density);
                 h.word(r.control.map_or(0, control));
+                h.word(u64::from(r.svg.is_some()));
+                if let Some(svg) = r.svg {
+                    let view = svg.view.map(|(w, h)| [w, h]).unwrap_or([-1.0; 2]);
+                    h.float(svg.width.unwrap_or(-1.0));
+                    h.float(svg.height.unwrap_or(-1.0));
+                    h.float(view[0]);
+                    h.float(view[1]);
+                }
             }
             Some(BoxExtra::Decor(m)) => {
                 h.word(4);
@@ -830,8 +838,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         match flow {
             Flow::Normal => h.word(1),
             Flow::Root => h.word(2),
-            Flow::Atomic { width } => {
-                h.word(3);
+            Flow::Atomic { width, claims } => {
+                h.word(if claims { 9 } else { 3 });
                 h.float(width);
             }
             Flow::Flex { width, height } => {

@@ -58,7 +58,9 @@ pub fn repaint_styles(
     let root_el = doc.document_element();
     // The boxes of generated content have no node: they are known by their place in tree order.
     let orders = match changed.iter().any(|(_, which, _)| which.is_some()) {
-        true => root_el.map_or(Vec::new(), |r| crate::box_gen::tree_order_keys(doc, r)),
+        true => root_el.map_or(Vec::new(), |r| {
+            crate::box_gen::tree_order_keys(doc, styles, r)
+        }),
         false => Vec::new(),
     };
     let mut wanted: HashMap<BoxOf, Change<'_>> = HashMap::new();
@@ -91,23 +93,28 @@ pub fn repaint_styles(
             new,
             background: !same_background(old, new),
             opacity: old.opacity.to_bits() != new.opacity.to_bits(),
-            transform: old.transform != new.transform,
+            transform: old.transform != new.transform
+                || old.individual_transforms != new.individual_transforms,
             seen: false,
         };
-        if !change.is_all() || !change.applies(doc, styles) {
+        if !change.is_svg_content(doc) && (!change.is_all() || !change.applies(doc, styles)) {
             return false;
         }
         wanted.insert(key, change);
     }
     // First pass: check everything, change nothing.
     let mut ok = true;
+    let mut pictures: Vec<NodeId> = Vec::new();
     visit(tree, &mut |b| {
+        if b.replaced.as_ref().is_some_and(|r| r.svg.is_some()) {
+            pictures.extend(b.node);
+        }
         if ok && let Some(change) = wanted.get_mut(&BoxOf::of(b)) {
-            ok = change.fits(b);
+            ok = !change.is_svg_content(doc) && change.fits(b);
             change.seen = true;
         }
     });
-    if !ok || wanted.values().any(|c| !c.seen) {
+    if !ok || (wanted.values()).any(|c| !c.seen && !(c.in_picture(doc, &pictures))) {
         return false;
     }
     visit(tree, &mut |b| {
@@ -116,6 +123,89 @@ pub fn repaint_styles(
         }
     });
     true
+}
+
+/// Shows the images of the `<img>` elements `nodes`, which have changed in `images`, in a finished
+/// layout, so that it equals a fresh [`crate::layout_with_images`] without laying out. Returns
+/// whether a box shows another image, or `None` when the layout can depend on the image: only a
+/// box whose `width` and `height` are lengths is known not to.
+pub fn place_images(
+    tree: &mut LayoutTree,
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    images: &crate::ImageMap,
+    nodes: &[NodeId],
+) -> Option<bool> {
+    if nodes.is_empty() {
+        return Some(false);
+    }
+    let nodes: std::collections::HashSet<NodeId> = nodes.iter().copied().collect();
+    let mut ok = true;
+    let mut any = false;
+    // A tree with nothing to change is not touched: boxes that others share would be copied.
+    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
+    while let Some(b) = stack.pop() {
+        if let Some(n) = b.node.filter(|n| nodes.contains(n)) {
+            any = true;
+            ok &= has_own_size(doc, styles, b, n)
+                && images.get(&n).is_some_and(|e| e.image.is_some());
+        }
+        stack.extend(b.children.iter());
+        stack.extend(b.lines.iter().flat_map(|l| &l.atomics).map(|a| &a.layout));
+    }
+    if !ok {
+        return None;
+    }
+    if any {
+        visit(tree, &mut |b| {
+            if let Some(n) = b.node.filter(|n| nodes.contains(n))
+                && let (Some(entry), Some(r)) = (images.get(&n), &mut b.replaced)
+            {
+                r.image = entry.image_for(b.style.image_orientation);
+                r.density = crate::replaced::sane_density(entry.density);
+            }
+        });
+    }
+    Some(any)
+}
+
+/// Whether the replaced box `b` of the element `node` has a size that its image has no part in,
+/// and nothing around it asks for the size of the image.
+fn has_own_size(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    b: &LayoutBox,
+    node: NodeId,
+) -> bool {
+    use lode_css::LengthPercentageAuto::Px;
+    let Some(s) = styles.get(node) else {
+        return false;
+    };
+    // The automatic minimum size of a flex or grid item is that of its content.
+    let mut above = doc.flat_parent(node);
+    let item = loop {
+        match above.and_then(|a| Some((a, styles.get(a)?.display))) {
+            Some((a, Display::Contents)) => above = doc.flat_parent(a),
+            Some((_, d)) => {
+                break !matches!(
+                    d,
+                    Display::Block
+                        | Display::FlowRoot
+                        | Display::Inline
+                        | Display::InlineBlock
+                        | Display::ListItem
+                        | Display::TableCell
+                );
+            }
+            None => break true,
+        }
+    };
+    !item
+        && matches!((&s.width, &s.height), (Px(_), Px(_)))
+        && s.size_keywords == Default::default()
+        && b.replaced
+            .as_ref()
+            .is_some_and(|r| r.svg.is_none() && r.control.is_none() && r.canvas_size.is_none())
 }
 
 /// Whose box a [`LayoutBox`] is.
@@ -133,19 +223,34 @@ impl BoxOf {
 }
 
 impl Change<'_> {
+    /// Whether the element is in an `<svg>`: that is drawn as one picture, from the styles, when
+    /// it has a replaced box.
+    fn is_svg_content(&self, doc: &Document) -> bool {
+        !self.pseudo
+            && is_svg(doc, self.node)
+            && doc.flat_parent(self.node).is_some_and(|p| is_svg(doc, p))
+    }
+
+    /// Whether the element is in one of the `<svg>` elements `pictures`.
+    fn in_picture(&self, doc: &Document, pictures: &[NodeId]) -> bool {
+        self.is_svg_content(doc) && doc.flat_ancestors(self.node).any(|a| pictures.contains(&a))
+    }
+
     /// Whether the fields this module replaces are all that differs.
     fn is_all(&self) -> bool {
         let mut t = (**self.old).clone();
         copy_background(&mut t, self.new);
         t.opacity = self.new.opacity;
         t.transform.clone_from(&self.new.transform);
+        t.individual_transforms
+            .clone_from(&self.new.individual_transforms);
         t.transition.clone_from(&self.new.transition);
         t == **self.new
     }
 
     /// Whether the new opacity and transform belong to the box as they are.
     fn applies(&self, doc: &Document, styles: &lode_css::StyledDocument) -> bool {
-        if self.transform && (self.old.transform.is_empty() || self.new.transform.is_empty()) {
+        if self.transform && (!self.old.has_transform() || !self.new.has_transform()) {
             return false;
         }
         // The anonymous boxes in a ruby container have copies of its style.
@@ -191,7 +296,8 @@ impl Change<'_> {
                 // The other boxes of a split inline element are fragments of lines.
                 || (self.new.display == Display::Inline && b.replaced.is_none())
                 || b.style.opacity.to_bits() != self.old.opacity.to_bits()
-                || b.style.transform != self.old.transform)
+                || b.style.transform != self.old.transform
+                || b.style.individual_transforms != self.old.individual_transforms)
         {
             return false;
         }
@@ -220,6 +326,8 @@ impl Change<'_> {
         }
         if self.transform {
             to.transform.clone_from(&self.new.transform);
+            to.individual_transforms
+                .clone_from(&self.new.individual_transforms);
         }
         to.transition.clone_from(&self.new.transition);
     }
@@ -231,6 +339,11 @@ impl Change<'_> {
             self.write(&mut b.style);
         }
     }
+}
+
+fn is_svg(doc: &Document, node: NodeId) -> bool {
+    doc.element(node)
+        .is_some_and(|e| e.namespace == lode_dom::Namespace::Svg)
 }
 
 fn same_background(a: &ComputedStyle, b: &ComputedStyle) -> bool {

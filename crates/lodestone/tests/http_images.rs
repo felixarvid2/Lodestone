@@ -633,14 +633,14 @@ impl Fetcher for SlowPaths {
 
 const BLUE_PNG: &str = "http://example.test/blue.png";
 
-/// An engine whose worker pool and queue are full of hanging image fetches (4 views of 6 images
-/// each: 24 jobs for 4 workers and 16 queue slots; the views are returned, they must live as
+/// An engine whose worker pool and queue are full of hanging image fetches (14 views of 6 images
+/// each: 84 jobs for 16 workers and 64 queue slots; the views are returned, they must live as
 /// long as the test needs the pool full), a fetcher for more views of it (`blue.png` answers
 /// at once) and the gate of the hanging fetches.
 fn full_engine() -> (Engine, Arc<SlowPaths>, Arc<MockFetcher>, Vec<View>) {
     let mock = Arc::new(MockFetcher::new());
     let red = png(2, 2, RED);
-    for f in 0..4 {
+    for f in 0..14 {
         for i in 0..6 {
             let url = format!("http://example.test/slow{f}-{i}.png");
             mock.respond(&url, 200, &[("Content-Type", "image/png")], &red);
@@ -657,7 +657,7 @@ fn full_engine() -> (Engine, Arc<SlowPaths>, Arc<MockFetcher>, Vec<View>) {
         open: AtomicBool::new(false),
     });
     let engine = Engine::new(EngineConfig::default());
-    let mut fillers: Vec<View> = (0..4)
+    let mut fillers: Vec<View> = (0..14)
         .map(|f| {
             let mut v = view_on(&engine, slow.clone());
             let imgs: String = (0..6)
@@ -681,7 +681,7 @@ fn full_engine() -> (Engine, Arc<SlowPaths>, Arc<MockFetcher>, Vec<View>) {
             .iter()
             .map(View::pending_subresources)
             .sum::<usize>(),
-        24
+        84
     );
     (engine, slow, mock, fillers)
 }
@@ -816,4 +816,77 @@ fn a_frames_image_the_full_pool_refuses_loads_once_the_pool_has_room() {
     assert_eq!(finished(&events), 1);
     assert_eq!(requests_for(&mock, BLUE_PNG), 1);
     assert_px(&v.render(), BLUE);
+}
+
+/// An image whose box has its own size is shown without a layout, and the page is as after one.
+#[test]
+fn an_image_that_cannot_move_anything_needs_no_layout() {
+    let size = "width:20px;height:10px";
+    // The page, the place of a red pixel (if any) and whether it is laid out again.
+    type Case = (&'static str, Option<(u32, u32)>, bool);
+    let cases: &[Case] = &[
+        (
+            "<img src=/a.png style='display:block;SIZE'>",
+            Some((3, 3)),
+            false,
+        ),
+        ("ab <img src=/a.png style='SIZE'> cd<p>e</p>", None, false),
+        (
+            "<div style='position:relative'><img src=/a.png \
+             style='position:absolute;left:5px;top:5px;max-width:50%;SIZE'></div>",
+            Some((8, 8)),
+            false,
+        ),
+        (
+            "<table><tr><td><img src=/a.png srcset='/a.png 2x' style='SIZE'><td>x</table>",
+            None,
+            false,
+        ),
+        (
+            "<img src=/a.png style='display:none'><img src=/gone.png alt=text style='display:none'>",
+            None,
+            false,
+        ),
+        (
+            "<div style='SIZE;background-image:url(/a.png)'></div>",
+            Some((3, 3)),
+            false,
+        ),
+        (
+            "<img src=/a.png style='display:block'><p>x</p>",
+            Some((1, 1)),
+            true,
+        ),
+        (
+            "<img src=/a.png style='display:block;width:20px'>x",
+            Some((3, 3)),
+            true,
+        ),
+        (
+            "<div style='display:flex'><img src=/a.png style='SIZE'>x</div>",
+            Some((3, 3)),
+            true,
+        ),
+        ("<img src=/gone.png alt=text style='SIZE'>", None, true),
+    ];
+    for &(html, red, layout) in cases {
+        let html = html.replace("SIZE", size);
+        let fetcher = Arc::new(MockFetcher::new());
+        fetcher.respond("http://example.test/a.png", 200, &[], &png(4, 8, RED));
+        fetcher.respond("http://example.test/gone.png", 404, &[], b"");
+        let mut v = view_with(Some(fetcher), None);
+        v.load_html(&img_page(&html), u("http://example.test/"));
+        let before = v.debug_counters();
+        settle(&mut v);
+        let n = v.debug_counters().relayouts - before.relayouts;
+        assert_eq!(n > 0, layout, "{html}: {n} layouts");
+        let frame = v.render();
+        if let Some((x, y)) = red {
+            assert_eq!(px(&frame, x, y), RED, "{html}");
+        }
+        if !html.contains("background-image") {
+            v.debug_check_incremental_layout()
+                .unwrap_or_else(|e| panic!("{html}: {e}"));
+        }
+    }
 }

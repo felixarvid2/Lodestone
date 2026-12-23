@@ -35,7 +35,7 @@ fn lbox(rect: Rect, bg: Color) -> LayoutBox {
             content: rect,
             ..Default::default()
         },
-        children: vec![],
+        children: Default::default(),
         lines: Default::default(),
         marker: None,
         replaced: None,
@@ -63,7 +63,7 @@ fn pct(v: f32) -> LengthPercentage {
 fn list_of(children: Vec<LayoutBox>, size: u32) -> DisplayList {
     let size = size as f32;
     let mut root = lbox(r(0.0, 0.0, size, size), Color::TRANSPARENT);
-    root.children = children;
+    root.children = children.into();
     build_display_list(&LayoutTree {
         root: Some(root),
         viewport: Size {
@@ -275,7 +275,7 @@ fn a_non_invertible_transform_paints_the_box_and_its_children_as_nothing() {
         lbox(r(0.0, 0.0, 10.0, 10.0), RED),
         vec![TF::Scale(0.0, 1.0)],
     );
-    b.children = vec![lbox(r(0.0, 0.0, 5.0, 5.0), BLUE)];
+    b.children = vec![lbox(r(0.0, 0.0, 5.0, 5.0), BLUE)].into();
     let l = list_of(vec![b, lbox(r(20.0, 0.0, 5.0, 5.0), BLUE)], 50);
     assert_eq!(kinds(&l), ["rect"]);
 }
@@ -300,7 +300,7 @@ fn nested_groups_propagate_transformed_bounds() {
         lbox(r(0.0, 0.0, 10.0, 10.0), BLUE),
         vec![TF::Translate(px(50.0), px(0.0))],
     );
-    outer.children = vec![inner];
+    outer.children = vec![inner].into();
     let l = list_of(vec![outer], 100);
     assert_eq!(
         kinds(&l),
@@ -324,7 +324,7 @@ fn clips_outside_a_group_apply_to_its_transformed_bounds_not_its_items() {
     let mut clipper = lbox(r(0.0, 0.0, 20.0, 20.0), Color::TRANSPARENT);
     clipper.style.overflow_x = Overflow::Hidden;
     clipper.style.overflow_y = Overflow::Hidden;
-    clipper.children = vec![child];
+    clipper.children = vec![child].into();
     let l = list_of(vec![clipper], 100);
     assert_eq!(kinds(&l), ["pushC", "pushT", "rect", "popT", "popC"]);
     let img = render(&l, 100);
@@ -340,7 +340,7 @@ fn clips_outside_a_group_apply_to_its_transformed_bounds_not_its_items() {
     let mut clipper = lbox(r(0.0, 0.0, 20.0, 20.0), Color::TRANSPARENT);
     clipper.style.overflow_x = Overflow::Hidden;
     clipper.style.overflow_y = Overflow::Hidden;
-    clipper.children = vec![away];
+    clipper.children = vec![away].into();
     assert!(kinds(&list_of(vec![clipper], 100)).is_empty());
 }
 
@@ -355,7 +355,7 @@ fn deep_nesting_builds_and_renders() {
             lbox(r(0.0, 0.0, 40.0, 40.0), BLUE),
             vec![TF::Rotate(1.0), TF::Scale(1.001, 1.001)],
         );
-        p.children = vec![b];
+        p.children = vec![b].into();
         b = p;
     }
     let l = list_of(vec![b], 60);
@@ -510,7 +510,7 @@ fn nested_transforms_compose() {
         lbox(r(10.0, 10.0, 10.0, 10.0), BLUE),
         vec![TF::Scale(2.0, 2.0)],
     );
-    parent.children = vec![child];
+    parent.children = vec![child].into();
     // The child covers 5..25 untransformed, 35..55 after the parent's move.
     let img = render(&list_of(vec![parent], 100), 100);
     assert!(is(&img, 36, 7, BLUE_PX, 0));
@@ -527,7 +527,7 @@ fn children_and_borders_move_with_the_box() {
         vec![TF::Translate(px(50.0), px(0.0))],
     );
     // Document (15, 15); relative to the content origin (12, 12) set below.
-    b.children = vec![lbox(r(3.0, 3.0, 10.0, 10.0), BLUE)];
+    b.children = vec![lbox(r(3.0, 3.0, 10.0, 10.0), BLUE)].into();
     b.style.border_width = Edges::all(2.0);
     b.style.border_style = Edges::all(BorderStyle::Solid);
     b.style.border_color = Edges::all(RED);
@@ -555,7 +555,7 @@ fn an_outer_clip_crops_the_composited_group() {
     let mut clipper = lbox(r(0.0, 0.0, 50.0, 50.0), Color::TRANSPARENT);
     clipper.style.overflow_x = Overflow::Hidden;
     clipper.style.overflow_y = Overflow::Hidden;
-    clipper.children = vec![child];
+    clipper.children = vec![child].into();
     let img = render(&list_of(vec![clipper], 100), 100);
     assert!(is(&img, 45, 10, RED_PX, 0));
     assert!(is(&img, 49, 10, RED_PX, 0));
@@ -573,7 +573,7 @@ fn an_inner_clip_is_transformed_with_the_content() {
     b.style.overflow_x = Overflow::Hidden;
     b.style.overflow_y = Overflow::Hidden;
     // At the box's own content origin (30, 45).
-    b.children = vec![lbox(r(0.0, 0.0, 200.0, 200.0), RED)];
+    b.children = vec![lbox(r(0.0, 0.0, 200.0, 200.0), RED)].into();
     let img = render(&list_of(vec![b], 100), 100);
     assert!(is(&img, 50, 60, RED_PX, 2));
     // Without the clip the child would reach far past the box; rotated, it would cover the
@@ -627,7 +627,7 @@ fn a_box_translated_into_view_is_not_culled() {
         vec![TF::Translate(px(0.0), px(-4960.0))],
     );
     let mut tall = lbox(r(0.0, 0.0, 100.0, 6000.0), Color::TRANSPARENT);
-    tall.children = vec![b, lbox(r(60.0, 5000.0, 20.0, 20.0), BLUE)];
+    tall.children = vec![b, lbox(r(60.0, 5000.0, 20.0, 20.0), BLUE)].into();
     let l = build_display_list(&LayoutTree {
         root: Some(tall),
         viewport: Size {
@@ -786,7 +786,7 @@ fn a_transformed_box_is_one_stacking_context_group_with_its_z_layers() {
     );
     let neg = positioned(lbox(r(5.0, 5.0, 10.0, 10.0), BLUE), Some(-1));
     let pos = positioned(lbox(r(10.0, 10.0, 10.0, 10.0), RED), Some(1));
-    p.children = vec![pos, neg];
+    p.children = vec![pos, neg].into();
     // Outside siblings in the root context: one far below (-5), one above everything (5).
     let low = positioned(
         lbox(r(0.0, 60.0, 10.0, 10.0), Color::rgb(1, 1, 1)),

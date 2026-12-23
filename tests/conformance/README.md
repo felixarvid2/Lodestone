@@ -122,7 +122,8 @@ including redirects, to HTTP on the selected port and these logical host names
 always connects to 127.0.0.1, so server-side Host-dependent tests have limitations.
 The View keeps the logical URL. It can also open `about:blank`. HTTPS ports in
 server templates use WPT's test certificates. The View cannot connect to them.
-CSP, CORS and the engine's usual limits still apply. The test service does not
+CSP, CORS and the engine's usual limits still apply. One task may run for 5 s, as in the
+browser's renderer process, and not 1 s. The test service does not
 provide a sandbox and the normal browser never starts it.
 
 Limits are 1 MiB per command, 8 MiB per script completion, 12 MiB per host reply,
@@ -153,6 +154,9 @@ first. The default engine script limits are unchanged.
 On 2026-12-22 the engine changed (D21). The same 103,968 variants gave 86,868 passes and 17,100
 failures, and no lost process. The figure is up in nearly every directory; six `intl402` variants
 that passed on Boa do not.
+
+The same day `Intl` got the locales of CLDR, and 892 more `intl402` variants passed: 87,760 in all.
+Most of what fails there needs `Temporal`, `DurationFormat` or another calendar than the Gregorian.
 
 ## Initial WPT measurement
 

@@ -39,6 +39,7 @@ use ureq::{Agent, Error as UreqError, RequestBuilder};
 use crate::cookies::{CookieJar, SiteContext, site_context};
 use crate::limits::{CONNECT_TIMEOUT, MAX_REQUEST_BODY_BYTES, READ_TIMEOUT, TOTAL_TIMEOUT};
 use crate::names::{Lookup, Names};
+use crate::reach::Reach;
 use crate::request::{CancelToken, FetchError, FetchRequest, FetchResponse, Fetcher, Method};
 use crate::socket::Opening;
 use crate::websocket::{Socket, SocketSink, valid_protocols};
@@ -79,8 +80,8 @@ pub struct HttpFetcher {
     /// The names its agent has looked up.
     names: Names,
     jar: Option<CookieJar>,
-    /// The addresses it connects to, all when `None`.
-    space: Option<AddressSpace>,
+    /// The addresses it connects to.
+    reach: Reach,
 }
 
 impl std::fmt::Debug for HttpFetcher {
@@ -97,20 +98,29 @@ impl Default for HttpFetcher {
 
 impl HttpFetcher {
     pub fn new() -> HttpFetcher {
-        HttpFetcher::build(None, TOTAL_TIMEOUT)
+        HttpFetcher::build(Reach::default(), TOTAL_TIMEOUT)
     }
 
     /// A fetcher for a page's requests to other origins: it connects only to addresses that
     /// `space` reaches, and gives each request `timeout` with its body.
     pub fn within(space: AddressSpace, timeout: Duration) -> HttpFetcher {
-        HttpFetcher::build(Some(space), timeout)
+        HttpFetcher::build(Reach::within(space), timeout)
     }
 
-    fn build(space: Option<AddressSpace>, timeout: Duration) -> HttpFetcher {
+    /// A fetcher for the requests of a page to its own origin, and to nothing else. It connects
+    /// to the addresses that `space` reaches (all when `None`), and once the host was found on
+    /// the public web never to a private or loopback address, nor from the private network to
+    /// this machine: a name that gets another address must not make a page same-origin with a
+    /// local service (DNS rebinding).
+    pub fn for_origin(space: Option<AddressSpace>, timeout: Duration) -> HttpFetcher {
+        HttpFetcher::build(Reach::pinned(space), timeout)
+    }
+
+    fn build(reach: Reach, timeout: Duration) -> HttpFetcher {
         let names = Names::default();
         let lookup = Lookup {
             names: names.clone(),
-            space,
+            reach: reach.clone(),
             inner: DefaultResolver::default(),
         };
         HttpFetcher {
@@ -121,7 +131,7 @@ impl HttpFetcher {
             ),
             names,
             jar: None,
-            space,
+            reach,
         }
     }
 
@@ -204,15 +214,14 @@ impl Fetcher for HttpFetcher {
             return None;
         }
         let initiator = req.initiator.as_ref()?;
-        let mut space = self.space;
+        let mut reach = self.reach.clone();
         if !initiator.same_origin(&Origin::of(&req.url)) {
             let page = Url::parse(&initiator.ascii_serialization()).ok()?;
             for page in [Some(&page), req.top_level_url.as_ref()]
                 .into_iter()
                 .flatten()
             {
-                let page = AddressSpace::of_page(page);
-                space = Some(space.map_or(page, |s| s.min(page)));
+                reach = reach.elsewhere(AddressSpace::of_page(page));
             }
         }
         let context = site_context(req);
@@ -228,7 +237,7 @@ impl Fetcher for HttpFetcher {
             origin: initiator.ascii_serialization(),
             protocols: protocols.to_vec(),
             cookie,
-            space,
+            reach,
             store: Box::new(move |cookies| {
                 if let Some(jar) = &jar
                     && context != SiteContext::CrossSite

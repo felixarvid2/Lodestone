@@ -159,12 +159,13 @@ fn event_target_is_constructible_and_subclassable() {
             .contains("Illegal invocation")
         );
         // The chain: Node and window inherit from EventTarget.
+        // Named access on the window lives in an object between the two (Web IDL §3.7.4).
         yes(
             &mut c,
             "Object.getPrototypeOf(Node.prototype) === EventTarget.prototype \
              && Object.getPrototypeOf(Node) === EventTarget \
              && document instanceof EventTarget && byId('btn') instanceof EventTarget \
-             && window instanceof EventTarget && Object.getPrototypeOf(window) === Window.prototype && Object.getPrototypeOf(Window.prototype) === EventTarget.prototype",
+             && window instanceof EventTarget && Object.getPrototypeOf(window) === Window.prototype && Object.getPrototypeOf(Object.getPrototypeOf(Window.prototype)) === EventTarget.prototype",
         );
         // The standard's arity.
         num(&mut c, "EventTarget.prototype.addEventListener.length", 2.0);

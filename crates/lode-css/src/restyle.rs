@@ -11,11 +11,13 @@
 //!
 //! - the element itself is always recomputed;
 //! - a changed attribute (or state) whose name appears in a compound that is matched against
-//!   ancestors (left of a descendant or child combinator) recomputes the whole subtree;
-//! - one that appears left of a sibling combinator, or in `:nth-child(.. of S)`, recomputes the
-//!   subtree of the parent (the following siblings and everything below them);
-//! - inserted or removed children (`subtree`) recompute the whole subtree of the parent, so
-//!   `:first-child`, `:nth-*` and `+`/`~` see the new structure;
+//!   ancestors (left of a descendant or child combinator) recomputes the elements below that
+//!   the subjects of those selectors can match (see the `invalidation` module);
+//! - one that appears left of a sibling combinator, or in `:nth-child(.. of S)`, recomputes
+//!   those among and below the siblings;
+//! - inserted children are recomputed with everything below them. Of the other children, those
+//!   that a selector asks for their place (`:first-child`, `:nth-*`, `+`, `~`) are, if the
+//!   change can have moved them, or what such a selector matches below them;
 //! - elements that compute their direction from their content (`dir=auto`, `<bdi>`) above a
 //!   change, and the ancestors of a
 //!   `:hover` / `:active` / `:focus` target whose subtree moved (a structural mutation logs
@@ -56,13 +58,12 @@
 //! match, custom property, generated content or `dir=auto` budget (their results depend on the
 //! order of the walk).
 
-use std::collections::{HashMap, HashSet};
-
 use lode_dom::{Document, Mutation, MutationBatch, NodeId};
 
-use crate::cascade::{MAX_INDEXED_SELECTORS, Pass, candidates};
+use crate::cascade::{IncState, LayerKeys, MAX_INDEXED_SELECTORS, Pass, candidates, layer_keys};
 use crate::has::Reach;
-use crate::selector::{Features, Names, SiblingIndex};
+use crate::invalidation::Targets;
+use crate::selector::{Features, SiblingIndex};
 use crate::trees::{KeptSets, RuleSets, SheetList};
 use crate::{
     ChangeKind, Environment, PseudoElement, StyledDocument, Stylesheet, Viewport, classify,
@@ -82,9 +83,12 @@ pub struct DirtyRoot {
     pub attrs: Vec<String>,
     /// The `:hover`, `:active` or focus state of the element changed.
     pub state: bool,
-    /// Children were inserted or removed, or the element must be recomputed with everything
-    /// below it.
+    /// The element must be recomputed with everything below it.
     pub subtree: bool,
+    /// Children were inserted: these, or some of them were (they may be gone again).
+    pub added: Vec<NodeId>,
+    /// Children were removed.
+    pub removed: bool,
     /// The text inside the element changed (a text node child, not the element's attributes).
     pub text: bool,
     /// The element's own style must be recomputed whatever else is recorded: its animated
@@ -117,6 +121,8 @@ impl DirtyRoot {
             attrs: Vec::new(),
             state: false,
             subtree: false,
+            added: Vec::new(),
+            removed: false,
             text: false,
             own: false,
             form: false,
@@ -151,6 +157,24 @@ impl DirtyRoot {
         self
     }
 
+    /// Records that the children `added` came and `removed` went. Neither: that the children are
+    /// shown in other places (the slots of a shadow tree).
+    pub fn add_children(&mut self, added: &[NodeId], removed: &[NodeId]) {
+        self.subtree |= added.is_empty() && removed.is_empty();
+        self.added.extend_from_slice(added);
+        self.removed |= !removed.is_empty();
+    }
+
+    /// Whether children came or went.
+    pub(crate) fn children(&self) -> bool {
+        self.subtree || self.removed || !self.added.is_empty()
+    }
+
+    /// Whether only the text inside changed.
+    fn text_only(&self) -> bool {
+        self.text && self.attrs.is_empty() && !self.state && !self.children() && !self.own
+    }
+
     /// Merges what `other` (same node) records.
     pub fn merge(&mut self, other: &DirtyRoot) {
         for a in &other.attrs {
@@ -164,6 +188,8 @@ impl DirtyRoot {
         }
         self.state |= other.state;
         self.subtree |= other.subtree;
+        self.added.extend_from_slice(&other.added);
+        self.removed |= other.removed;
         self.text |= other.text;
         self.own |= other.own;
         self.form |= other.form;
@@ -194,7 +220,7 @@ pub fn roots_from_mutations(doc: &Document, batch: &MutationBatch) -> Option<Vec
     if batch.overflowed {
         return None;
     }
-    let mut roots: HashMap<NodeId, DirtyRoot> = HashMap::new();
+    let mut roots: lode_dom::NodeMap<DirtyRoot> = lode_dom::NodeMap::default();
     for m in &batch.records {
         let form = changes_form_state(doc, m);
         match m {
@@ -215,11 +241,15 @@ pub fn roots_from_mutations(doc: &Document, batch: &MutationBatch) -> Option<Vec
                     root.form |= form;
                 }
             }
-            Mutation::Children { parent, .. } if connected(doc, *parent) => {
+            Mutation::Children {
+                parent,
+                added,
+                removed,
+            } if connected(doc, *parent) => {
                 let root = roots
                     .entry(*parent)
                     .or_insert_with(|| DirtyRoot::new(*parent));
-                root.subtree = true;
+                root.add_children(added, removed);
                 root.form |= form;
             }
             Mutation::Attribute { .. }
@@ -360,7 +390,16 @@ pub(crate) fn scan_features(sheets: &[&Stylesheet]) -> Features {
             {
                 f.attr = true;
             }
+            f.counts_siblings |= rule
+                .declarations
+                .iter()
+                .any(crate::custom::declaration_uses_sibling);
         }
+        f.counts_siblings |= sheet
+            .position_tries
+            .iter()
+            .flat_map(|r| &r.declarations)
+            .any(crate::custom::declaration_uses_sibling);
         for scope in &sheet.scopes {
             for sel in scope.start.iter().flatten().chain(&scope.end) {
                 sel.scan_boundary(&mut f);
@@ -378,23 +417,111 @@ enum Scope {
 
 struct Plan<'d> {
     doc: &'d Document,
-    scopes: HashMap<NodeId, Scope>,
+    scopes: lode_dom::NodeMap<Scope>,
+    /// What to look for below elements (and the document).
+    below: lode_dom::NodeMap<Targets>,
 }
 
 impl Plan<'_> {
+    /// Recomputes what `to` means below `node`.
+    fn add_below(&mut self, node: NodeId, to: Targets) {
+        if to.is_everything() {
+            return self.add(node, Scope::Subtree);
+        }
+        if to.is_empty() {
+            return;
+        }
+        // The children of a host are somewhere below it, in slots.
+        let to = match self.doc.has_shadow_roots() {
+            true => to.at_any_level(),
+            false => to,
+        };
+        let node = match self.doc.shadow_init(node) {
+            Some(_) => self.doc.node(node).parent().unwrap_or(node),
+            None => node,
+        };
+        self.below.entry(node).or_default().add(&to);
+    }
+
+    /// Recomputes what `to` means among the siblings of `node` and below them.
+    fn add_beside(&mut self, node: NodeId, to: Targets) {
+        match self.doc.node(node).parent() {
+            Some(p) => self.add_below(p, to.through_parent()),
+            None => self.add(node, Scope::Subtree),
+        }
+    }
+
+    /// Recomputes what the children that came and went at `r` can change.
+    fn add_children(&mut self, r: &DirtyRoot, features: &Features) {
+        let (doc, node) = (self.doc, r.node);
+        if r.added.is_empty() && !r.removed {
+            return;
+        }
+        let in_slots = doc.has_shadow_roots()
+            && (doc.shadow_root(node).is_some() || doc.is_element(node, "slot"));
+        // The first `<legend>` in it is not disabled with the rest.
+        let by_order = doc.is_element(node, "fieldset");
+        let counts = |c: NodeId| {
+            let style = doc.element(c).and_then(|e| e.attr("style"));
+            style.is_some_and(mentions_siblings)
+        };
+        if in_slots || by_order || features.counts_siblings || doc.children(node).any(counts) {
+            return self.add(node, Scope::Subtree);
+        }
+        let added: lode_dom::NodeSet = r
+            .added
+            .iter()
+            .copied()
+            .filter(|&c| doc.get(c).is_some_and(|n| n.parent() == Some(node)))
+            .collect();
+        for &c in &added {
+            self.add(c, Scope::Subtree);
+        }
+        let (mut own, mut others) = (Vec::new(), Vec::new());
+        features.places.changed(
+            doc,
+            node,
+            &added,
+            r.removed,
+            |c| own.push(c),
+            |c, to| others.push((c, to.clone())),
+        );
+        for c in own {
+            self.add(c, Scope::SelfOnly);
+        }
+        for (c, to) in others {
+            self.add_below(c, to);
+        }
+    }
+
+    /// Adds the elements that are looked for.
+    fn resolve(&mut self) {
+        if self.below.is_empty() {
+            return;
+        }
+        let below = std::mem::take(&mut self.below);
+        let (found, everything) = crate::invalidation::find(self.doc, &below, |n| {
+            self.scopes.get(&n) == Some(&Scope::Subtree)
+        });
+        for n in found {
+            self.add(n, Scope::SelfOnly);
+        }
+        for n in everything {
+            self.add(n, Scope::Subtree);
+        }
+    }
+
     fn add(&mut self, node: NodeId, scope: Scope) {
-        // The document node itself is not styled: its element children stand in for it. So does
-        // the host for a shadow root.
+        // The document node itself is not styled, and neither are the contents of a template:
+        // their element children stand in for them. So does the host for a shadow root.
         if self.doc.element(node).is_none() {
             if let Some(host) = self.doc.shadow_init(node).and(self.doc.node(node).parent()) {
-                self.add(host, Scope::Subtree);
+                return self.add(host, Scope::Subtree);
             }
-            if node == self.doc.root() {
-                let kids: Vec<NodeId> = self.doc.children(node).collect();
-                for c in kids {
-                    if self.doc.element(c).is_some() {
-                        self.add(c, Scope::Subtree);
-                    }
+            let kids: Vec<NodeId> = self.doc.children(node).collect();
+            for c in kids {
+                if self.doc.element(c).is_some() {
+                    self.add(c, Scope::Subtree);
                 }
             }
             return;
@@ -411,6 +538,13 @@ impl Plan<'_> {
             None => self.add(node, Scope::Subtree),
         }
     }
+}
+
+/// Whether the `style` attribute can have a `sibling-index()` or `sibling-count()` in it.
+fn mentions_siblings(style: &str) -> bool {
+    let b = style.as_bytes();
+    // An escape can spell anything.
+    b.contains(&b'\\') || b.windows(8).any(|w| w.eq_ignore_ascii_case(b"sibling-"))
 }
 
 /// Whether `node` or an ancestor takes its direction from the text below it (`dir=auto`,
@@ -532,7 +666,7 @@ pub fn restyle_animated_with_environment(
     // The names that matter to the sheets from before decide what the mutations reach. What
     // only a new sheet asks for is an element it can match, which is recomputed anyway.
     let mut all = roots.to_vec();
-    all.extend(sheet_roots(doc, &inc.sheets, sheets, styled)?);
+    all.extend(sheet_roots(doc, inc, sheets, styled)?);
     let outcome = restyle_from(doc, sheets, viewport, styled, &all, fonts, anim, env)?;
     let inc = styled.inc_mut()?;
     let list = SheetList::new(doc, sheets);
@@ -541,6 +675,8 @@ pub fn restyle_animated_with_environment(
         inc.sets = KeptSets::build(doc, &list, inc.vp, inc.env);
     }
     inc.features = inc.sets.features.clone();
+    // They are of the `:has()` of the sheets before.
+    inc.has = Default::default();
     inc.sheets = sheets.iter().map(|&s| s.clone()).collect();
     Some(outcome)
 }
@@ -549,27 +685,47 @@ pub fn restyle_animated_with_environment(
 /// rules and `@media`, `@keyframes`, `@font-face` and `@page` rules. `None`: everything.
 fn sheet_roots(
     doc: &Document,
-    old: &[Stylesheet],
-    new: &[&Stylesheet],
+    inc: &IncState,
+    all: &[&Stylesheet],
     styled: &StyledDocument,
 ) -> Option<Vec<DirtyRoot>> {
-    if doc.has_shadow_roots() {
+    // Indexes leave out rules above a limit, which these would move.
+    let selectors = |s: &Stylesheet| s.rules.iter().map(|r| r.selectors.len()).sum::<usize>();
+    if inc.sheets.iter().map(selectors).sum::<usize>() > MAX_INDEXED_SELECTORS
+        || all.iter().map(|s| selectors(s)).sum::<usize>() > MAX_INDEXED_SELECTORS
+    {
         return None;
     }
+    // The first to ask for the sizes of containers needs a layout first. After that the caller
+    // compares them with those of the layout (see `StyledDocument::container_sizes`).
+    if inc.sizes.is_none() && all.iter().any(|s| s.asks_containers()) {
+        return None;
+    }
+    let mut roots = tree_roots(doc, &inc.sheets, all)?;
+    // The sheets of the document.
+    let of_document = |s: &&Stylesheet| s.is_of_document();
+    let old: Vec<&Stylesheet> = inc.sheets.iter().filter(of_document).collect();
+    let new: Vec<&Stylesheet> = all.iter().copied().filter(of_document).collect();
+    let (old, new) = (&old[..], &new[..]);
     // Both lists without their common start and end.
-    let start = old.iter().zip(new).take_while(|(a, b)| a.is(b)).count();
+    let same = |(a, b): &(&&Stylesheet, &&Stylesheet)| a.is(b);
+    let start = old.iter().zip(new).take_while(same).count();
     let end = old[start..]
         .iter()
         .rev()
         .zip(new[start..].iter().rev())
-        .take_while(|(a, b)| a.is(b))
+        .take_while(same)
         .count();
     let (went, came) = (&old[start..old.len() - end], &new[start..new.len() - end]);
     let stays = |a: &&Stylesheet| came.iter().any(|b| a.is(b));
     let stayed = |b: &&Stylesheet| went.iter().any(|a| a.is(b));
+    if start == old.len() && start == new.len() {
+        return Some(roots);
+    }
     let mut kept = came.iter().copied().filter(stayed);
     if !went
         .iter()
+        .copied()
         .filter(stays)
         .all(|a| kept.next().is_some_and(|b| a.is(b)))
         || kept.next().is_some()
@@ -579,32 +735,109 @@ fn sheet_roots(
     }
     let differ: Vec<&Stylesheet> = went
         .iter()
+        .copied()
         .filter(|a| !stays(a))
         .chain(came.iter().copied().filter(|b| !stayed(b)))
         .collect();
-    if !differ.iter().all(|s| s.only_adds_rules()) {
+    if !differ.iter().all(|s| s.only_adds_rules(false)) {
         return None;
     }
-    // Indexes leave out rules above a limit, which these would move.
-    let selectors = |s: &Stylesheet| s.rules.iter().map(|r| r.selectors.len()).sum::<usize>();
-    if old.iter().map(selectors).sum::<usize>() > MAX_INDEXED_SELECTORS
-        || new.iter().map(|s| selectors(s)).sum::<usize>() > MAX_INDEXED_SELECTORS
-    {
+    if !same_layer_order(old, new, inc) {
         return None;
     }
     let mut nodes = candidates(doc, &differ, &SiblingIndex::build(doc), MAX_RESTYLE_ROOTS)?;
     if differ.iter().any(|s| !s.keyframes.is_empty()) {
         nodes.extend(styled.animated_elements(doc));
     }
-    Some(
+    roots.extend(
         nodes
             .into_iter()
-            .map(|node| DirtyRoot {
-                own: true,
-                ..DirtyRoot::new(node)
-            })
-            .collect(),
-    )
+            .map(|node| DirtyRoot::new(node).with(DirtyKind::Own)),
+    );
+    Some(roots)
+}
+
+/// The hosts of the shadow trees whose sheets are others than before: all below them is
+/// restyled. `None`: everything.
+fn tree_roots(doc: &Document, old: &[Stylesheet], new: &[&Stylesheet]) -> Option<Vec<DirtyRoot>> {
+    if old.iter().all(Stylesheet::is_of_document) && new.iter().all(|s| s.is_of_document()) {
+        return Some(Vec::new());
+    }
+    fn by_tree<'s>(
+        sheets: impl Iterator<Item = &'s Stylesheet>,
+    ) -> lode_dom::NodeMap<Vec<(u32, &'s Stylesheet)>> {
+        let mut trees: lode_dom::NodeMap<Vec<(u32, &Stylesheet)>> = lode_dom::NodeMap::default();
+        for sheet in sheets {
+            for &(root, place) in &sheet.trees {
+                trees.entry(root).or_default().push((place, sheet));
+            }
+        }
+        trees.values_mut().for_each(|t| t.sort_by_key(|s| s.0));
+        trees
+    }
+    let (old, new) = (by_tree(old.iter()), by_tree(new.iter().copied()));
+    let none = Vec::new();
+    let mut roots = Vec::new();
+    for &root in new
+        .keys()
+        .chain(old.keys().filter(|r| !new.contains_key(r)))
+    {
+        let (a, b) = (
+            old.get(&root).unwrap_or(&none),
+            new.get(&root).unwrap_or(&none),
+        );
+        let same = |(a, b): (&(u32, &Stylesheet), &(u32, &Stylesheet))| {
+            a.1.same_content(b.1) && a.1.scope_owner == b.1.scope_owner
+        };
+        if a.len() == b.len() && a.iter().zip(b).all(same) {
+            continue;
+        }
+        if !a.iter().chain(b).all(|s| s.1.only_adds_rules(true)) {
+            return None;
+        }
+        if let Some(host) = doc.get(root).and_then(|r| r.parent())
+            && connected(doc, host)
+        {
+            roots.push(DirtyRoot::new(host).with(DirtyKind::Subtree));
+        }
+    }
+    Some(roots)
+}
+
+/// Whether the layers of the document's sheets that stayed are in the same order as before.
+fn same_layer_order(old: &[&Stylesheet], new: &[&Stylesheet], inc: &IncState) -> bool {
+    let any = |list: &[&Stylesheet]| list.iter().any(|s| !s.layers.is_empty());
+    if !any(old) || !any(new) {
+        return true;
+    }
+    let keys = |list: &[&Stylesheet]| {
+        let mut keys: LayerKeys = list.iter().map(|s| vec![None; s.layers.len()]).collect();
+        let which: Vec<usize> = (0..list.len()).collect();
+        layer_keys(list, &which, inc.vp, &inc.env, &mut keys);
+        keys
+    };
+    let (was, is) = (keys(old), keys(new));
+    let mut pairs = Vec::new();
+    let mut from = 0;
+    for (a, was) in old.iter().zip(&was) {
+        // Those that stayed are in the same order.
+        let Some(at) = new[from..].iter().position(|b| a.is(b)) else {
+            continue;
+        };
+        let is = &is[from + at];
+        from += at + 1;
+        for (a, b) in was.iter().zip(is) {
+            match (a, b) {
+                (Some(a), Some(b)) => pairs.push((a.0, b.0)),
+                (None, None) => {}
+                _ => return false,
+            }
+        }
+    }
+    // The same layer can be in several sheets.
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1)
 }
 
 /// [`restyle_animated_with_environment`] for `roots` alone.
@@ -650,9 +883,7 @@ fn restyle_from(
     // everything for it (`None` means it must, even for a text edit, as one under `dir=auto`
     // changes that element's direction).
     if !inc.features.text
-        && roots
-            .iter()
-            .all(|r| r.text && r.attrs.is_empty() && !r.state && !r.subtree && !r.own)
+        && roots.iter().all(DirtyRoot::text_only)
         && !roots.iter().any(|r| under_auto_direction(doc, r.node))
     {
         return Some(RestyleOutcome::default());
@@ -662,7 +893,8 @@ fn restyle_from(
     }
     // An element that only shows other animated values matches the same selectors as before, and
     // so does every other: what `:has()` and the form states depend on does not matter then.
-    let matching = |r: &DirtyRoot| !r.attrs.is_empty() || r.state || r.subtree || r.text || !r.own;
+    let matching =
+        |r: &DirtyRoot| !r.attrs.is_empty() || r.state || r.children() || r.text || !r.own;
     let features = &*inc.features;
     let form = |r: &DirtyRoot| {
         r.form
@@ -688,7 +920,21 @@ fn restyle_from(
     // ---- plan ----
     let mut plan = Plan {
         doc,
-        scopes: HashMap::new(),
+        scopes: Default::default(),
+        below: Default::default(),
+    };
+    // What came is recomputed with all below it, and what that means for the rest is told from
+    // where it came: nothing in it was there before.
+    let came: lode_dom::NodeSet = roots
+        .iter()
+        .flat_map(|r| r.added.iter().map(|&c| (r.node, c)))
+        .filter(|&(p, c)| doc.get(c).is_some_and(|n| n.parent() == Some(p)))
+        .map(|(_, c)| c)
+        .collect();
+    let is_new = |node: NodeId| {
+        !came.is_empty()
+            && std::iter::successors(Some(node), |&n| doc.get(n)?.parent())
+                .any(|n| came.contains(&n))
     };
     let mut all_classes = Some(Vec::new());
     for r in roots {
@@ -696,55 +942,64 @@ fn restyle_from(
             continue;
         }
         let node = r.node;
-        let text_only = r.text && r.attrs.is_empty() && !r.state && !r.subtree && !r.own;
-        if !text_only || features.text {
+        if !r.text_only() || features.text {
             plan.add(node, Scope::SelfOnly);
         }
         let classes = match r.attrs.iter().any(|a| a == "class") {
             true => styled.changed_classes(doc, node),
             false => Some(Vec::new()),
         };
+        let new = is_new(node);
         for a in &r.attrs {
-            let matters = |names: &Names| match a.as_str() {
-                "class" => names.classes_matter(classes.as_deref()),
-                a => names.attr_matters(a),
-            };
             if features.attr {
                 // `attr()` in a declaration reads the element's own attributes.
                 plan.add(node, Scope::SelfOnly);
             }
-            if matters(&features.anc) {
-                plan.add(node, Scope::Subtree);
+            if new {
+                continue;
             }
-            if matters(&features.sib) {
-                plan.add_parent_subtree(node);
+            plan.add_below(node, features.anc.targets(a, classes.as_deref()));
+            plan.add_beside(node, features.sib.targets(a, classes.as_deref()));
+            if crate::legacy_html::reaches_cells(a)
+                && doc.element(node).is_some_and(|el| el.name == "table")
+            {
+                // The cells read it.
+                plan.add(node, Scope::Subtree);
             }
         }
         match (&mut all_classes, classes) {
             (Some(all), Some(c)) => all.extend(c),
             (all, _) => *all = None,
         }
-        if r.state {
-            if features.anc.all {
-                plan.add(node, Scope::Subtree);
-            }
-            if features.sib.all {
-                plan.add_parent_subtree(node);
-            }
+        if r.state && !new {
+            plan.add_below(node, features.anc.to_all.clone());
+            plan.add_beside(node, features.sib.to_all.clone());
         }
-        if features.empty_sibling && (r.text || r.subtree) {
+        // With an element inside that was there before, it was not empty and is not now.
+        let stays_full = || {
+            !r.subtree
+                && doc
+                    .children(node)
+                    .any(|c| doc.element(c).is_some() && !came.contains(&c))
+        };
+        if features.empty_sibling && !new && (r.text || r.children()) && !stays_full() {
             // A change to this element's children can affect following siblings
             // and their descendants, e.g. aside:empty + main p.
             plan.add_parent_subtree(node);
         }
         if r.subtree {
             plan.add(node, Scope::Subtree);
+        } else if !new {
+            plan.add_children(r, features);
         }
         // Ancestors that take their direction from the text below them.
         let mut cur = Some(node);
         while let Some(a) = cur {
             if doc.element(a).is_some_and(crate::bidi::is_auto) {
-                plan.add(a, Scope::SelfOnly);
+                match features.dir {
+                    true => plan.add_parent_subtree(a),
+                    false => plan.add(a, Scope::SelfOnly),
+                }
             }
             cur = doc.get(a).and_then(|n| n.parent());
         }
@@ -762,14 +1017,15 @@ fn restyle_from(
         all_classes,
         &sibling_index,
         answers,
-        |node, reach| match reach {
+        |node, reach, to| match reach {
             Reach::Element => plan.add(node, Scope::SelfOnly),
-            Reach::Subtree => plan.add(node, Scope::Subtree),
-            Reach::Siblings => plan.add_parent_subtree(node),
+            Reach::Subtree => plan.add_below(node, to.clone()),
+            Reach::Siblings => plan.add_beside(node, to.clone()),
         },
     )?;
+    plan.resolve();
     let scopes = plan.scopes;
-    let mut on_path: HashSet<NodeId> = HashSet::new();
+    let mut on_path: lode_dom::NodeSet = lode_dom::NodeSet::default();
     for &n in scopes.keys() {
         // The walk follows the flat tree, and never comes to a node that is not in it.
         let mut cur = doc.flat_parent(n);
@@ -782,9 +1038,14 @@ fn restyle_from(
     }
 
     if doc.has_shadow_roots() {
-        // What moved to where no slot shows it is not rendered any more.
-        for (&n, &scope) in &scopes {
-            if scope == Scope::Subtree && !doc.is_flat_inclusive_ancestor(doc.root(), n) {
+        // What moved to where no slot shows it is not rendered any more. What moved below
+        // something that moved too is in no scope of its own.
+        let dirty = scopes
+            .iter()
+            .filter(|&(_, &scope)| scope == Scope::Subtree)
+            .map(|(&n, _)| n);
+        for n in dirty.chain(came.iter().copied()) {
+            if !doc.is_flat_inclusive_ancestor(doc.root(), n) {
                 styled.forget_tree(doc, n);
             }
         }
@@ -968,6 +1229,8 @@ fn classify_visit(
         return ChangeKind::BoxTree;
     };
     let mut kind = match old {
+        // A new element without a box (a `<script>`) adds nothing to the tree.
+        None if new.display == crate::Display::None => return ChangeKind::None,
         None => return ChangeKind::BoxTree,
         Some(old) => classify(old, new),
     };
@@ -1029,6 +1292,14 @@ mod tests {
         let f = features("input:disabled { color: red }");
         assert!(f.anc.attr_matters("disabled") && !f.anc.attr_matters("class"));
         assert!(features("textarea:placeholder-shown { color: red }").text);
+    }
+
+    #[test]
+    fn dir_reads_the_nearest_dir_attribute_and_text() {
+        let f = features("p:dir(rtl) { color: red }");
+        assert!(f.anc.attr_matters("dir") && f.sib.attr_matters("dir"));
+        assert!(f.dir && f.text && !f.global);
+        assert!(features(":has(:dir(rtl)) { color: red }").global);
     }
 
     #[test]

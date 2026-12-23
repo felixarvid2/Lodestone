@@ -41,10 +41,11 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use boa_engine::object::ConstructorBuilder;
+use boa_engine::object::{ConstructorBuilder, FunctionObjectBuilder, builtins::JsArray};
 use boa_engine::property::Attribute;
 use boa_engine::{
-    Context, JsData, JsError, JsObject, JsResult, JsString, JsValue, NativeFunction, js_string,
+    Context, JsData, JsError, JsObject, JsResult, JsString, JsSymbol, JsValue, NativeFunction,
+    js_string,
 };
 use boa_gc::{Finalize, Trace};
 use lode_dom::{Document, NodeId};
@@ -65,9 +66,37 @@ pub struct Geometry {
     /// Content rect relative to the padding edge, unscaled.
     pub content: [f32; 4],
     pub clips: [bool; 2],
+    /// `position: fixed`: no scroll of the viewport moves the box.
+    pub fixed: bool,
     /// The element's effective zoom (1 for the viewport and the root's viewport metrics),
     /// for the observers' scaled client boxes.
     pub zoom: f32,
+}
+
+/// The answer of [`LayoutHost::visible_part`], in CSS pixels relative to the viewport.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct VisiblePart {
+    /// The border box as `[x, y, width, height]`.
+    pub rect: [f64; 4],
+    /// The left, top, right and bottom edge that clipping leaves, infinite where nothing clips.
+    pub clip: [f64; 4],
+    /// Whether the element has a box or text at all.
+    pub rendered: bool,
+}
+
+impl Default for VisiblePart {
+    fn default() -> Self {
+        VisiblePart {
+            rect: [0.0; 4],
+            clip: [
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::INFINITY,
+            ],
+            rendered: false,
+        }
+    }
 }
 
 impl Default for Geometry {
@@ -80,6 +109,7 @@ impl Default for Geometry {
             auto_skipped: false,
             content: [0.0; 4],
             clips: [false; 2],
+            fixed: false,
             zoom: 1.0,
         }
     }
@@ -189,9 +219,31 @@ pub trait LayoutHost {
     /// all zeros for an element without a box.
     fn bounding_rect(&mut self, doc: &mut Document, node: NodeId) -> Result<[f64; 4], LayoutError>;
 
-    /// Untransformed layout metrics. A missing node denotes the viewport.
-    fn geometry(&mut self, _: &mut Document, _: Option<NodeId>) -> Result<Geometry, LayoutError> {
+    /// Untransformed layout metrics. A missing node denotes the viewport. The scrollable size
+    /// takes a walk of all that is in the element, so it is only there when `scrollable` asks
+    /// for it.
+    fn geometry(
+        &mut self,
+        _: &mut Document,
+        _: Option<NodeId>,
+        _scrollable: bool,
+    ) -> Result<Geometry, LayoutError> {
         Ok(Geometry::default())
+    }
+
+    /// What `IntersectionObserver` asks of a target: where it is, and what the boxes between it
+    /// and `root` (all of them without one) leave of it.
+    fn visible_part(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        _root: Option<NodeId>,
+    ) -> Result<VisiblePart, LayoutError> {
+        Ok(VisiblePart {
+            rect: self.bounding_rect(doc, node)?,
+            rendered: !self.client_rects(doc, node)?.is_empty(),
+            ..VisiblePart::default()
+        })
     }
 
     /// Element owners in front-to-back paint order, for a viewport point.
@@ -608,7 +660,7 @@ fn get_property_value(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
     let name = if name.starts_with("--") {
         name
     } else {
-        name.to_ascii_lowercase()
+        lode_css::standard_name(&name.to_ascii_lowercase()).to_owned()
     };
     Ok(js_str(
         &read_property(id, &shared, pseudo, &name)?.unwrap_or_default(),
@@ -628,6 +680,18 @@ fn length(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::from(
         lode_css::computed_property_names().count() as u32
     ))
+}
+
+/// `[Symbol.iterator]`: the names of the properties.
+fn names(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let n = length(this, &[], ctx)?.to_u32(ctx)?;
+    let names = (0..n)
+        .map(|i| item(this, &[i.into()], ctx))
+        .collect::<JsResult<Vec<_>>>()?;
+    let list = JsArray::from_iter(names, ctx);
+    let values = list.get(JsSymbol::iterator(), ctx)?;
+    let values = values.as_callable().ok_or_else(illegal)?;
+    values.call(&list.into(), &[], ctx)
 }
 
 fn item(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -689,8 +753,16 @@ fn style_members(b: &mut Builder<'_>) {
         Ok(JsValue::null())
     });
     super::accessor(b, "cssText", css_text_get, set_property);
+    let names = NativeFunction::from_fn_ptr(names);
+    let names = FunctionObjectBuilder::new(b.context().realm(), names)
+        .name(js_string!("values"))
+        .length(0)
+        .build();
+    let hidden = Attribute::WRITABLE | Attribute::CONFIGURABLE;
+    b.property(JsSymbol::iterator(), names, hidden);
     let realm = b.context().realm().clone();
     let setter: Native = set_property;
+    let prefixed: Vec<_> = lode_css::prefixed_names().collect();
     for name in lode_css::computed_property_names().chain(lode_css::computed_shorthand_names()) {
         let get = property_getter(name).to_js_function(&realm);
         let set = NativeFunction::from_fn_ptr(setter).to_js_function(&realm);
@@ -702,8 +774,26 @@ fn style_members(b: &mut Builder<'_>) {
             attr,
         );
         let camel = lode_css::camel_case(name);
+        let mut also = |key: &str| {
+            b.accessor(
+                JsString::from(key),
+                Some(get.clone()),
+                Some(set.clone()),
+                attr,
+            );
+        };
+        // `-webkit-x` is `WebkitX` and `webkitX`.
+        if let Some(rest) = camel.strip_prefix('W').filter(|_| name.starts_with('-')) {
+            also(&format!("w{rest}"));
+        }
         if camel != name {
-            b.accessor(JsString::from(camel.as_str()), Some(get), Some(set), attr);
+            also(&camel);
+        }
+        for (old, _) in prefixed.iter().filter(|(_, new)| *new == name) {
+            let camel = lode_css::camel_case(old);
+            also(old);
+            also(&camel);
+            also(&format!("w{}", &camel[1..]));
         }
     }
 }

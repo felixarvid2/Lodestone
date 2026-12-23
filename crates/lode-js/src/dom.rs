@@ -119,6 +119,7 @@ mod markup;
 mod matrix;
 mod media;
 mod mime;
+mod named_window;
 pub mod navigation;
 mod node;
 mod numeric;
@@ -195,7 +196,10 @@ pub const MAX_MARKUP_BYTES: usize = 1 << 20;
 /// Maximum bytes in one serialized HTML string or the expanded data of one fragment.
 pub const MAX_FRAGMENT_BYTES: usize = 1 << 20;
 /// Maximum live documents created by DOMParser in one realm.
-pub const MAX_PARSED_DOCUMENTS: usize = 16;
+pub const MAX_PARSED_DOCUMENTS: usize = 256;
+/// The live documents that DOMParser may have created in one realm whatever their size. With
+/// more, all of them together hold at most [`MAX_DOC_NODES`] nodes.
+pub const MAX_LARGE_PARSED_DOCUMENTS: usize = 16;
 
 /// What the host needs from the event machinery (see `events.rs`), as plain functions so that
 /// `JsContext` does not reach into [`Shared`].
@@ -334,7 +338,7 @@ pub(crate) struct Shared {
     charset: std::cell::Cell<&'static str>,
     referrer: RefCell<String>,
     doc: Rc<RefCell<Document>>,
-    map: RefCell<HashMap<NodeId, WeakGc<WrapCell>>>,
+    map: RefCell<lode_dom::NodeMap<WeakGc<WrapCell>>>,
     /// Static lists can follow an adopted node before its first wrapper exists.
     snapshots: collections::snapshot::Pins,
     cursors: positions::Cursors,
@@ -357,6 +361,8 @@ pub(crate) struct Shared {
     storage: RefCell<Option<Rc<dyn storage::StorageHost>>>,
     /// The other windows (see [`windows`]); no host until one is attached.
     windows: RefCell<windows::Windows>,
+    names: named_window::Names,
+    texts: node::Texts,
     events: events::EventsShared,
 }
 
@@ -376,7 +382,7 @@ impl Shared {
             charset: std::cell::Cell::new("UTF-8"),
             referrer: RefCell::default(),
             doc,
-            map: RefCell::new(HashMap::new()),
+            map: RefCell::new(Default::default()),
             snapshots: Default::default(),
             cursors: Default::default(),
             controls: Default::default(),
@@ -391,6 +397,8 @@ impl Shared {
             navigation: RefCell::new(None),
             storage: RefCell::new(None),
             windows: RefCell::default(),
+            names: Default::default(),
+            texts: Default::default(),
             events,
         })
     }
@@ -761,6 +769,16 @@ fn accessor(b: &mut Builder<'_>, name: &'static str, get: Native, set: Native) {
 
 /// Builds the interface objects, wraps the document node and defines the globals `document`,
 /// `window` and `self`.
+/// Whether a member that no script can delete from a window stays: a worker, which has the same
+/// bindings over an empty document, deletes what only windows have (see `workers`).
+fn fixed(ctx: &Context) -> Attribute {
+    if ctx.get_data::<workers::Realm>().is_some() {
+        Attribute::CONFIGURABLE
+    } else {
+        Attribute::PERMANENT
+    }
+}
+
 pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult<Rc<Shared>> {
     let root = doc
         .try_borrow()
@@ -776,16 +794,17 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     let shared = Shared::new(ctx, doc, protos.clone(), true);
     events::finish_install(ctx, &shared)?;
     let doc_obj = wrap(&shared, root)?;
+    let fixed = fixed(ctx);
     ctx.register_global_property(
         js_string!("document"),
         doc_obj,
-        Attribute::READONLY | Attribute::NON_ENUMERABLE | Attribute::PERMANENT,
+        Attribute::READONLY | Attribute::NON_ENUMERABLE | fixed,
     )?;
     let global = ctx.global_object();
     ctx.register_global_property(
         js_string!("window"),
         global.clone(),
-        Attribute::READONLY | Attribute::NON_ENUMERABLE | Attribute::PERMANENT,
+        Attribute::READONLY | Attribute::NON_ENUMERABLE | fixed,
     )?;
     ctx.register_global_property(
         js_string!("self"),
@@ -793,6 +812,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
     )?;
     platform::lifecycle(ctx)?;
+    named_window::install(ctx, &protos.window, &protos.event_target)?;
     let matrix = matrix::install(ctx)?;
     // Before any page script: the DOM's primordials for the lazy bindings are captured here.
     let lazy = lazy::Lazy::extend_with_dom(ctx, matrix)?;

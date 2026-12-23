@@ -31,6 +31,10 @@ use url::Url;
 /// Messages (and iframe `load` events) that can wait for delivery; more are dropped.
 pub(crate) const MAX_QUEUED: usize = 256;
 
+/// The most that the queued messages may charge together. Those between windows reach it only
+/// all at once; the ones to and from workers can be larger.
+const MAX_QUEUED_BYTES: usize = 16 << 20;
+
 /// Messages delivered in one pump; the rest wait for the next.
 pub(crate) const MAX_DELIVERED_PER_PUMP: usize = 64;
 
@@ -300,9 +304,19 @@ impl WindowTree {
     }
 
     fn push(&mut self, work: Work) {
-        if self.queue.len() < MAX_QUEUED {
-            self.queue.push_back(work);
+        if self.queue.len() >= MAX_QUEUED {
+            return;
         }
+        if let Work::Message { data, .. } = &work {
+            let queued = self.queue.iter().map(|w| match w {
+                Work::Message { data, .. } => data.charge(),
+                _ => 0,
+            });
+            if queued.sum::<usize>() + data.charge() > MAX_QUEUED_BYTES {
+                return;
+            }
+        }
+        self.queue.push_back(work);
     }
 
     pub(crate) fn has_work(&self) -> bool {
@@ -504,6 +518,9 @@ impl WindowsHost for ContextWindows {
             }
         }
         true
+    }
+    fn peer(&self, id: u64) -> Option<u64> {
+        self.tree.borrow().ports.get(&id)?.peer
     }
     fn send_port(&self, id: u64, data: Message) {
         let mut t = self.tree.borrow_mut();

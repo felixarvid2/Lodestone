@@ -119,6 +119,11 @@ fn describe(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         desc.create_data_property_or_throw(js_string!("configurable"), true, ctx)?;
         return Ok(desc.into());
     }
+    reflect_describe(args, ctx)
+}
+
+/// `Reflect.getOwnPropertyDescriptor(...args)` as it was before any page script, for a trap.
+pub(in crate::dom) fn reflect_describe(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let f = ctx
         .get_data::<Reflect>()
         .ok_or_else(illegal)?

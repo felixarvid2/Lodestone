@@ -1070,6 +1070,10 @@ mod tests {
         parse_media_query_list(&tokenize(q)).is_ok_and(|l| l.matches(v))
     }
 
+    fn me(q: &str, vp: Viewport, env: &Environment) -> bool {
+        parse_media_query_list(&tokenize(q)).is_ok_and(|l| l.matches_with_env(vp, env))
+    }
+
     fn d() -> Viewport {
         vp(800.0, 600.0)
     }
@@ -1153,22 +1157,79 @@ mod tests {
 
     #[test]
     fn desktop_display_features() {
-        for (feature, current, other, boolean) in [
-            ("update", "fast", "slow", true),
-            ("display-mode", "browser", "standalone", true),
+        for (feature, values, current, boolean) in [
+            ("update", &["none", "slow", "fast"][..], "fast", true),
+            (
+                "display-mode",
+                &[
+                    "browser",
+                    "fullscreen",
+                    "standalone",
+                    "minimal-ui",
+                    "picture-in-picture",
+                    "window-controls-overlay",
+                ][..],
+                "browser",
+                true,
+            ),
             (
                 "prefers-reduced-transparency",
+                &["no-preference", "reduce"][..],
                 "no-preference",
-                "reduce",
                 false,
             ),
         ] {
             assert_eq!(m(&format!("({feature})"), d()), boolean);
-            assert!(m(&format!("({feature}: {current})"), d()));
-            assert!(!m(&format!("({feature}: {other})"), d()));
-            assert!(m(&format!("not ({feature}: {other})"), d()));
+            assert_eq!(m(&format!("not ({feature})"), d()), !boolean);
+            for v in values {
+                let q = format!("({feature}: {v})");
+                assert_eq!(m(&q, d()), *v == current, "{q}");
+                assert_eq!(m(&format!("not {q}"), d()), *v != current, "{q}");
+            }
+            // Unknown values and non-discrete forms are unknown (false), even negated.
+            assert!(!m(&format!("({feature}: bogus)"), d()));
+            assert!(!m(&format!("not ({feature}: bogus)"), d()));
+            assert!(!m(&format!("({feature}: {current} {current})"), d()));
             assert!(!m(&format!("(min-{feature}: {current})"), d()));
+            assert!(!m(&format!("(max-{feature}: {current})"), d()));
+            assert!(!m(&format!("({feature} >= 1)"), d()));
         }
+        assert!(m("(UPDATE: FAST)", d()));
+        assert!(m("not (display-mode: standalone)", d()));
+        assert!(m("(prefers-reduced-transparency: no-preference)", d()));
+    }
+
+    #[test]
+    fn scripting_media_feature_follows_the_environment() {
+        let off = Environment::default();
+        let on = Environment {
+            scripting: true,
+            ..Environment::default()
+        };
+        for (env, current, boolean) in [(&off, "none", false), (&on, "enabled", true)] {
+            assert_eq!(me("(scripting)", d(), env), boolean);
+            assert_eq!(me("not (scripting)", d(), env), !boolean);
+            for v in ["none", "initial-only", "enabled"] {
+                let q = format!("(scripting: {v})");
+                assert_eq!(me(&q, d(), env), v == current, "{q}");
+                assert_eq!(me(&format!("not {q}"), d(), env), v != current, "{q}");
+            }
+            assert!(!me("(scripting: bogus)", d(), env));
+            assert!(!me("not (scripting: bogus)", d(), env));
+            assert!(!me("(scripting: enabled none)", d(), env));
+            assert!(!me("(min-scripting: none)", d(), env));
+            assert!(!me("(scripting >= 1)", d(), env));
+            assert_eq!(
+                me("screen and (scripting: none)", d(), env),
+                current == "none"
+            );
+        }
+        assert!(me("(SCRIPTING: ENABLED)", d(), &on));
+        assert!(!me("(scripting: enabled)", d(), &off));
+        // Container conditions know no scripting feature: unknown, even negated.
+        let cenv = cenv(Some(400.0), Some(200.0));
+        assert!(!c("(scripting: enabled)", cenv));
+        assert!(!c("not (scripting: enabled)", cenv));
     }
 
     #[test]

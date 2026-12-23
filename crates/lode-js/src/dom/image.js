@@ -1,6 +1,6 @@
 // The only host reads are the existing image status and layout lease.
 // Delivery still requires a frame checkpoint and the native image gate.
-(function(P,share,C,status,gate,htmlName,metrics){
+(function(P,share,C,status,gate,htmlName,metrics,fragments){
     "use strict";
     const p=C.image,get=P.attr,set=P.attribute,lower=P.lower;
     const PromiseCtor=C.Promise,Exception=P.DOMException,push=P.arrayPush;
@@ -32,8 +32,10 @@
     prop("currentSrc",el=>status(el)?.[0]??"");
     prop("naturalWidth",el=>status(el)?.[1]??0);
     prop("naturalHeight",el=>status(el)?.[2]??0);
+    // The size it is shown at; without a box what the attribute or the image says.
     function size(key,i){
         prop(key,el=>{
+            if(C.connected(el)&&fragments(el).length)return P.mathRound(metrics(el)[13+i]);
             const value=get(el,key);
             return value===null?status(el)?.[i]??0:C.max(0,C.parseInt(value,10)||0)>>>0;
         },(el,v)=>set(el,key,v>>>0));

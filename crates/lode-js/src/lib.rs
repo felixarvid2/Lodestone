@@ -36,6 +36,7 @@ pub mod dom;
 pub mod event_loop;
 pub mod modules;
 mod origin;
+pub mod prepare;
 mod sort;
 #[cfg(feature = "test-panic")]
 #[doc(hidden)]
@@ -45,7 +46,7 @@ pub mod test_panic;
 static IMAGES: &[boa_engine::images::Image] = include!(concat!(env!("OUT_DIR"), "/images.rs"));
 
 pub use console::ConsoleLevel;
-pub use dom::cssom::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo};
+pub use dom::cssom::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo, VisiblePart};
 pub use event_loop::{EventLoop, LoopLimits, QueueError, TaskReport, TaskSource};
 
 use std::rc::Rc;
@@ -311,6 +312,12 @@ impl JsContext {
     /// import from.
     pub fn set_module_resolver(&mut self, base: &str, resolver: modules::Resolver) {
         self.modules.set_resolver(base.to_owned(), resolver);
+    }
+
+    /// Keeps the compiled scripts of this context for others of the same `partition`. Without
+    /// one, none are kept.
+    pub fn set_code_partition(&mut self, partition: prepare::CodePartition) {
+        self.modules.set_partition(partition);
     }
 
     /// Whether [`JsContext::set_module_resolver`] was called.
@@ -677,11 +684,24 @@ impl JsContext {
     pub fn collect_garbage(&mut self) {
         self.ctx.clear_kept_objects();
         self.ctx.collect_garbage();
+        self.release_dead();
+    }
+
+    /// Releases what the wrappers and nodes that are gone held.
+    fn release_dead(&mut self) {
         self.sweep_wrappers();
         // The listeners of nodes the host freed since the last sweep go too.
         if let Some(d) = &self.dom {
             dom::host::purge(d);
         }
+    }
+
+    /// [`collect_garbage`](Self::collect_garbage) for a host that only tidies up: a large heap
+    /// that has hardly grown since its last collection is not collected again.
+    pub fn collect_garbage_if_worthwhile(&mut self) {
+        self.ctx.clear_kept_objects();
+        self.ctx.collect_garbage_if_worthwhile();
+        self.release_dead();
     }
 
     /// Entries in the wrapper identity map, live or dead and not yet swept (0 without a
@@ -749,11 +769,8 @@ impl JsContext {
                 max: self.limits.max_source_bytes,
             });
         }
-        if !check_nesting(
-            source,
-            self.limits.max_nesting,
-            self.limits.max_operator_run,
-        ) {
+        self.modules.partition().enter();
+        if !nests_within(source, &self.limits, false) {
             return Err(JsError::TooDeeplyNested);
         }
         // The script's code is attributed to the location in effect (see the `origin` module).
@@ -787,6 +804,9 @@ impl JsContext {
                 self.mark_checkpoint_error(&delivered);
                 delivered?;
             }
+            if let Some(micro) = &self.micro {
+                micro.begin(deadline)
+            }
             let run = self.on_base(move |ctx| run_script(&script, ctx, deadline));
             match run {
                 Ok(Some(r)) => r,
@@ -802,6 +822,8 @@ impl JsContext {
         // script threw. Under an event loop they are bounded in number and checked against the
         // deadline between jobs; otherwise only the loop and recursion limits apply (see the
         // crate docs).
+        // A binding that waited for the host moved the deadline.
+        let deadline = self.micro.as_ref().map_or(deadline, |m| m.deadline());
         let drained = self.drain_jobs(deadline);
         let value = value.map_err(|e| {
             if e.as_engine().is_none() {
@@ -992,6 +1014,13 @@ impl JsContext {
 /// the parser, or a sandboxed process.
 pub fn check_nesting(source: &str, max_nesting: usize, max_operator_run: usize) -> bool {
     scan(source, max_nesting, max_operator_run, |_, _| {})
+}
+
+/// [`check_nesting`] for a script (or `module`) that this thread is about to compile in the
+/// partition it is in. One that is parsed already went through it before that.
+pub(crate) fn nests_within(source: &str, limits: &Limits, module: bool) -> bool {
+    boa_engine::script::is_parsed(source.as_bytes(), module)
+        || check_nesting(source, limits.max_nesting, limits.max_operator_run)
 }
 
 /// A token [`scan`] reports: a name, keyword or number, or a punctuator byte (one byte of a

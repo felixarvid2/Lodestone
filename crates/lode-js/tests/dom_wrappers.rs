@@ -1497,3 +1497,42 @@ fn a_wrapper_is_released_after_a_species_getter_throws_for_a_rejected_module() {
     c.collect_garbage();
     assert!(!f.doc.borrow().is_pinned(f.a));
 }
+
+/// A long text is not copied again while the tree stands still, so every kind of change to it
+/// must be seen by the next read.
+#[test]
+fn a_long_text_content_follows_every_change() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    let script = r#"
+        const a=document.getElementById('a'),b=document.getElementById('b');
+        const long='å–'+'x'.repeat(3000);
+        b.textContent=long;
+        const seen=[];
+        const look=()=>{
+            const all=[a,b,document.body,document.documentElement,a,b].map(n=>n.textContent);
+            for(const [n,text] of [a,b,document.body,document.documentElement,a,b].entries()){
+                const parts=[],walk=x=>{for(const k of x.childNodes)k.nodeType===3?parts.push(k.data):k.nodeType===1&&walk(k)};
+                walk(text);
+                if(parts.join('')!==all[n])throw Error(seen.length+' '+n);
+            }
+            seen.push(a.textContent.length);
+        };
+        look();look();
+        b.firstChild.data+='!';look();
+        b.firstChild.appendData('more');look();
+        a.insertBefore(document.createTextNode('new'),b);look();
+        const gone=b.firstChild;b.removeChild(gone);look();
+        a.append(gone);look();
+        b.innerHTML='<i>'+'y'.repeat(2000)+'</i>';look();
+        b.normalize();gone.splitText(1500);look();
+        const s=document.createElement('script');s.type='x';s.textContent=long;
+        const first=s.text;s.append('z');
+        seen.push(first.length,s.text.length,s.textContent===s.text);
+        seen.join()
+    "#;
+    assert_eq!(
+        c.eval(script),
+        s("3008,3008,3009,3013,3016,9,3016,5016,5016,3002,3003,true")
+    );
+}

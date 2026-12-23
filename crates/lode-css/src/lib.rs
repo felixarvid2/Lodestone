@@ -6,6 +6,7 @@
 //! `author_stylesheets` and `compute_styles` must not change without the architect's
 //! agreement. Everything else in this crate is internal and may be organised freely.
 
+mod alias;
 mod animation;
 mod aspect;
 mod background;
@@ -30,7 +31,7 @@ mod computed_value;
 mod inline_style;
 mod rule_text;
 pub use inline_style::InlineStyle;
-pub use known_sheets::KnownSheets;
+pub use known_sheets::{KnownSheets, ParsedSheet, SheetContext};
 pub use rule_text::{RuleText, page_parts, split_rule_text};
 mod attr;
 mod container;
@@ -55,7 +56,10 @@ pub use page::{
 mod gradient;
 mod has;
 mod image_set;
+mod individual;
+mod invalidation;
 mod known_sheets;
+mod legacy_html;
 mod logical;
 mod mask;
 mod mask_border;
@@ -88,6 +92,7 @@ pub use transition::{
     TransitionEventKind, TransitionStyle, TransitionTarget, Transitions, interpolate,
     interpolate_color,
 };
+mod svg;
 mod ua;
 mod values;
 #[cfg(test)]
@@ -98,11 +103,12 @@ mod zoom;
 use crate::properties::Prop;
 pub use aspect::{MAX_ASPECT_RATIO, MIN_ASPECT_RATIO};
 pub use bidi::{MAX_AUTO_DIR_VISITS, first_strong};
-pub use cascade::MAX_FONT_SIZE;
+pub use cascade::{MAX_FONT_SIZE, blockified};
 
 /// Largest `zoom` (and effective zoom): larger factors are clamped (a guard against huge
 /// lengths and layout coordinates; documented in `docs/SECURITY_MODEL.md`).
 pub const MAX_ZOOM: f32 = 1e6;
+pub use alias::{prefixed_names, standard_name};
 pub use change::{ChangeKind, PAINT_ONLY_PROPERTIES, classify, paints_background_image};
 pub use clip_path::{MAX_CLIP_PATH_POINTS, MAX_SHAPE_COMMANDS};
 pub use computed_value::{
@@ -125,7 +131,7 @@ pub use emphasis::{
 pub use env::Environment;
 pub use filter::MAX_FILTER_FUNCTIONS;
 pub use font_face::{
-    FontDisplay, FontFaceRule, FontFaceStyle, FontSource, MAX_FONT_FACE_RULES,
+    AutoDescriptors, FontDisplay, FontFaceRule, FontFaceStyle, FontSource, MAX_FONT_FACE_RULES,
     MAX_FONT_FACE_SOURCES, MAX_FONT_NAME_BYTES, MAX_METRIC_OVERRIDE, MAX_UNICODE_RANGES,
     script_font_face,
 };
@@ -142,6 +148,7 @@ pub use font_features::{
     NumericFigure, NumericFraction, NumericSpacing,
 };
 pub use image_set::{ImageSet, ImageSetOption, MAX_IMAGE_SET_OPTIONS, MAX_IMAGE_SET_TYPE_BYTES};
+pub use individual::{IndividualTransforms, Rotate, Translate};
 pub use properties::{
     Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES, MAX_WILL_CHANGE_FEATURES,
 };
@@ -153,10 +160,11 @@ pub use restyle::{
 };
 pub use sizes::{MAX_SIZES_ENTRIES, source_size, source_size_with_environment};
 pub use supports::css_supports;
+pub use svg::{SvgColor, SvgOwnStyle, SvgPaint, SvgStyle};
 pub use text_stroke::{MAX_TEXT_STROKE_WIDTH, PaintOrder, PaintOrderComponent};
 pub use transform::{MAX_TRANSFORM_FUNCTIONS, geometry_transforms};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use lode_dom::{Document, NodeId};
@@ -397,9 +405,7 @@ pub enum SizeKeyword {
     /// `fit-content(<length-percentage>)`: `min(max-content, max(min-content, L))`.
     FitContentLp(LengthPercentage),
     /// `stretch`: the stretch-fit size (CSS Box Sizing 3 §3.2, Box Sizing 4 §4.2): the containing
-    /// block's size in the axis, minus the box's margins, border and padding. Supported on the
-    /// block axis only (`width: stretch` is invalid; the inline stretch-fit size is what `auto`
-    /// gives a block-level box in normal flow).
+    /// block's size in the axis, minus the box's margins, border and padding.
     Stretch,
     /// `stretch(<length-percentage>)`: the stretch-fit size of that argument.
     StretchLp(LengthPercentage),
@@ -508,22 +514,89 @@ pub struct Linear {
 
 impl Linear {
     fn at(&self, base: f32) -> f32 {
-        self.px + self.percent / 100.0 * base
+        if self.percent == 0.0 {
+            self.px
+        } else if self.px == 0.0 {
+            self.percent / 100.0 * base
+        } else {
+            self.px + self.percent / 100.0 * base
+        }
     }
 }
 
 /// A computed `calc()` that depends on the percentage basis, which is only known at layout
-/// time: `max(lo..., min(value, hi...))` where `value`, `lo` and `hi` are [`Linear`]. Plain
-/// sums have no bounds; `min(a, b)` is `value: a, hi: [b]`; `max(a, b)` is `value: a,
-/// lo: [b]`; `clamp(l, v, h)` has one of each. Use [`Calc::resolve`]; style computation only
-/// produces this when a percentage is involved (otherwise the result is a plain `Px`).
-#[derive(Copy, Clone, Debug, PartialEq, Default)]
+/// time: `max(lo..., min(value + nl + hypot + term, hi...))` where `value`, `lo` and `hi` are
+/// [`Linear`]. Plain sums have no bounds; `min(a, b)` is `value: a, hi: [b]`; `max(a, b)` is
+/// `value: a, lo: [b]`; `clamp(l, v, h)` has one of each. Use [`Calc::resolve`]; style
+/// computation only produces this when a percentage is involved (otherwise the result is a
+/// plain `Px`).
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Calc {
     pub value: Linear,
     pub lo: [Option<Linear>; 2],
     pub hi: [Option<Linear>; 2],
     /// An extra term added to `value` before the bounds apply.
     pub nl: Option<Nl>,
+    /// A `hypot()` term `k * hypot(args...)` added to `value` before the bounds apply
+    /// (CSS Values 4 §10.5). Only present when its arguments depend on a percentage basis.
+    pub hypot: Option<Box<Hypot>>,
+    /// A term `k * op(args...)` added to `value` before the bounds apply: what the bounds cannot
+    /// express, such as `max(1em, min(50%, 420px))`.
+    pub term: Option<Box<Term>>,
+}
+
+/// The operation of a [`Term`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TermOp {
+    Sum,
+    Min,
+    Max,
+}
+
+impl TermOp {
+    pub(crate) fn of(self, args: impl IntoIterator<Item = f64>) -> f64 {
+        let args = args.into_iter();
+        match self {
+            TermOp::Sum => args.sum(),
+            TermOp::Min => args.reduce(f64::min).unwrap_or(0.0),
+            TermOp::Max => args.reduce(f64::max).unwrap_or(0.0),
+        }
+    }
+}
+
+/// `k * op(args...)` over whole expressions (CSS Values 4 §10.2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Term {
+    pub op: TermOp,
+    pub k: f32,
+    pub args: Vec<Calc>,
+}
+
+impl Term {
+    fn at(&self, base: f32) -> f32 {
+        let args = self.args.iter().map(|a| f64::from(a.resolve(base)));
+        (self.op.of(args) * f64::from(self.k)) as f32
+    }
+}
+
+/// `k * hypot(args...)` of length-percentages (CSS Values 4 §10.5): the square root of the
+/// sum of the squares of the arguments, scaled by `k`. NaN counts as 0 and infinity as the
+/// largest length, as for the rest of a [`Calc`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hypot {
+    pub k: f32,
+    pub args: Vec<Linear>,
+}
+
+impl Hypot {
+    fn at(&self, base: f32) -> f32 {
+        if self.k == 0.0 {
+            return 0.0;
+        }
+        let args: Vec<f64> = self.args.iter().map(|l| f64::from(l.at(base))).collect();
+        let r = calc::hypot_f64(&args) * f64::from(self.k);
+        if r.is_nan() { 0.0 } else { r as f32 }
+    }
 }
 
 /// The operation of an [`Nl`] term.
@@ -562,9 +635,21 @@ impl Nl {
 }
 
 impl Calc {
+    /// Only `value`: no bounds and no other terms.
+    pub fn is_linear(&self) -> bool {
+        self.lo == [None, None]
+            && self.hi == [None, None]
+            && self.nl.is_none()
+            && self.hypot.is_none()
+            && self.term.is_none()
+    }
+
     /// The value in px for a percentage basis of `base` px, clamped to `±1e7`; never NaN.
     pub fn resolve(&self, base: f32) -> f32 {
-        let mut v = self.value.at(base) + self.nl.map_or(0.0, |n| n.at(base));
+        let mut v = self.value.at(base)
+            + self.nl.map_or(0.0, |n| n.at(base))
+            + self.hypot.as_deref().map_or(0.0, |h| h.at(base))
+            + self.term.as_deref().map_or(0.0, |t| t.at(base));
         for h in self.hi.iter().flatten() {
             v = v.min(h.at(base));
         }
@@ -717,8 +802,8 @@ pub enum FlexWrap {
     WrapReverse,
 }
 
-/// `align-content` (CSS Flexbox 1 §8.4; only used by multi-line flex containers). `normal`
-/// computes to `Stretch`; `left`, `right`, `baseline` and the `safe` / `unsafe` keywords are
+/// `align-content` (CSS Box Alignment 3 §5.1): the lines of a multi-line flex container, the
+/// tracks of a grid and the content of a block container. `normal` computes to `Stretch`; `left`, `right`, `baseline` and the `safe` / `unsafe` keywords are
 /// not supported (invalid). `Start` / `End` are physical sides of the cross axis, while
 /// `FlexStart` / `FlexEnd` swap in a `wrap-reverse` container.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -733,6 +818,24 @@ pub enum AlignContent {
     SpaceEvenly,
     Start,
     End,
+    /// `safe center`, `safe end` and `safe flex-end`: the start when there is no room
+    /// (CSS Box Alignment 3 §4.4), see [`Self::with_room`].
+    SafeCenter,
+    SafeEnd,
+    SafeFlexEnd,
+}
+
+impl AlignContent {
+    /// The alignment with `free` px left over (negative: the content overflows).
+    pub fn with_room(self, free: f32) -> Self {
+        match self {
+            Self::SafeCenter | Self::SafeEnd | Self::SafeFlexEnd if free < 0.0 => Self::Start,
+            Self::SafeCenter => Self::Center,
+            Self::SafeEnd => Self::End,
+            Self::SafeFlexEnd => Self::FlexEnd,
+            a => a,
+        }
+    }
 }
 
 /// `row-gap` / `column-gap` (CSS Box Alignment 3 §8). `normal` is 0 in a flex container.
@@ -1047,6 +1150,24 @@ pub enum JustifyContent {
     End,
     Left,
     Right,
+    /// `safe center`, `safe end` and `safe flex-end`: the start when there is no room
+    /// (CSS Box Alignment 3 §4.4), see [`Self::with_room`].
+    SafeCenter,
+    SafeEnd,
+    SafeFlexEnd,
+}
+
+impl JustifyContent {
+    /// The alignment with `free` px left over (negative: the content overflows).
+    pub fn with_room(self, free: f32) -> Self {
+        match self {
+            Self::SafeCenter | Self::SafeEnd | Self::SafeFlexEnd if free < 0.0 => Self::Start,
+            Self::SafeCenter => Self::Center,
+            Self::SafeEnd => Self::End,
+            Self::SafeFlexEnd => Self::FlexEnd,
+            a => a,
+        }
+    }
 }
 
 impl JustifyContent {
@@ -1083,6 +1204,36 @@ pub enum AlignItems {
     End,
     FlowStart,
     FlowEnd,
+    /// `safe center`, `safe end` and `safe flex-end`: the start when there is no room
+    /// (CSS Box Alignment 3 §4.4), see [`Self::with_room`].
+    SafeCenter,
+    SafeEnd,
+    SafeFlexEnd,
+}
+
+impl AlignItems {
+    /// The alignment with `free` px left over (negative: the content overflows).
+    pub fn with_room(self, free: f32) -> Self {
+        match self {
+            Self::SafeCenter | Self::SafeEnd | Self::SafeFlexEnd if free < 0.0 => Self::Start,
+            Self::SafeCenter => Self::Center,
+            Self::SafeEnd => Self::End,
+            Self::SafeFlexEnd => Self::FlexEnd,
+            a => a,
+        }
+    }
+}
+
+/// `-webkit-box-align`, `-webkit-box-pack`, `-webkit-box-direction: reverse` and
+/// `-webkit-box-flex`. The first three take the place of `align-items`, `justify-content` and
+/// `flex-direction` in a `-webkit-box`; the last one that of `flex-grow` and `flex-shrink` in its
+/// items.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct WebkitFlex {
+    pub align: AlignItems,
+    pub pack: JustifyContent,
+    pub reverse: bool,
+    pub flex: f32,
 }
 
 /// The computed `flex-basis` (CSS Flexbox 1 §7.2.3). Intrinsic sizes resolve on the main axis.
@@ -1155,7 +1306,7 @@ pub enum ContainerType {
 /// (see [`compute_styles_with_containers`]). An element that generated no box has no entry.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ContainerSizes {
-    sizes: HashMap<NodeId, (f32, f32)>,
+    sizes: lode_dom::NodeMap<(f32, f32)>,
 }
 
 impl ContainerSizes {
@@ -1318,16 +1469,21 @@ impl FontStyle {
     /// because a near-horizontal skew only smears glyphs; this is Lodestone's own limit.
     pub const MAX_SYNTHETIC_OBLIQUE_DEG: f32 = 30.0;
 
+    /// The slant in degrees, clockwise: 0 for `normal`.
+    pub fn slant(self) -> f32 {
+        match self {
+            FontStyle::Normal => 0.0,
+            FontStyle::Italic => Self::DEFAULT_OBLIQUE_DEG,
+            FontStyle::Oblique(a) if a.is_finite() => a,
+            FontStyle::Oblique(_) => 0.0,
+        }
+    }
+
     /// Horizontal shear for synthesizing this style: how far outlines move right per unit
     /// above the baseline. 0 for `normal`; otherwise `tan` of the angle clamped to
     /// [`Self::MAX_SYNTHETIC_OBLIQUE_DEG`]. Always finite.
     pub fn skew(self) -> f32 {
-        let deg = match self {
-            FontStyle::Normal => return 0.0,
-            FontStyle::Italic => Self::DEFAULT_OBLIQUE_DEG,
-            FontStyle::Oblique(a) if a.is_finite() => a,
-            FontStyle::Oblique(_) => 0.0,
-        };
+        let deg = self.slant();
         let max = Self::MAX_SYNTHETIC_OBLIQUE_DEG;
         deg.clamp(-max, max).to_radians().tan()
     }
@@ -1353,6 +1509,44 @@ pub enum TextAlign {
     Center,
     /// Stretches the word spaces of every line but the last and those before a forced break.
     Justify,
+    /// `-webkit-left`: like `left`, and places the block children too. This and the next two
+    /// are what `<center>` and `align` mean (HTML "align descendants").
+    WebkitLeft,
+    /// `-webkit-right`.
+    WebkitRight,
+    /// `-webkit-center`.
+    WebkitCenter,
+}
+
+/// Where a box places its block children that are narrower than it (see
+/// [`TextAlign::WebkitCenter`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BlockSide {
+    Left,
+    Center,
+    Right,
+}
+
+impl TextAlign {
+    /// The side of the block children, for a `-webkit-` value.
+    pub fn block_side(self) -> Option<BlockSide> {
+        match self {
+            TextAlign::WebkitLeft => Some(BlockSide::Left),
+            TextAlign::WebkitCenter => Some(BlockSide::Center),
+            TextAlign::WebkitRight => Some(BlockSide::Right),
+            _ => None,
+        }
+    }
+
+    /// The value for the text itself.
+    pub fn of_text(self) -> TextAlign {
+        match self {
+            TextAlign::WebkitLeft => TextAlign::Left,
+            TextAlign::WebkitCenter => TextAlign::Center,
+            TextAlign::WebkitRight => TextAlign::Right,
+            other => other,
+        }
+    }
 }
 
 /// `text-justify` (CSS Text 3 §6.4): how `text-align: justify` distributes the free space
@@ -2070,13 +2264,34 @@ impl ColorScheme {
 
 /// `pointer-events` (CSS UI 4 / SVG 2, HTML boxes only): `none` makes the element and its
 /// painted fragments transparent to hit testing and pointer input; the pointer reaches whatever
-/// is painted below. Inherited, so a descendant can switch back to `auto`. The other SVG keywords
-/// (`visiblePainted`, `all`, ...) are not supported and make the declaration invalid.
+/// is painted below. Inherited, so a descendant can switch back to `auto`.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum PointerEvents {
     #[default]
     Auto,
     None,
+    /// A keyword for the parts of an SVG shape (one of [`PointerEvents::SVG`]). For the boxes of
+    /// HTML it is `auto`.
+    Svg(&'static str),
+}
+
+impl PointerEvents {
+    pub(crate) const SVG: [&'static str; 9] = [
+        "bounding-box",
+        "visiblePainted",
+        "visibleFill",
+        "visibleStroke",
+        "visible",
+        "painted",
+        "fill",
+        "stroke",
+        "all",
+    ];
+
+    /// Whether the pointer reaches a box.
+    pub fn hits(self) -> bool {
+        self != PointerEvents::None
+    }
 }
 
 /// `user-select` (CSS UI 4 §6.2). The used value of `auto` follows a
@@ -2152,15 +2367,15 @@ impl Cursor {
             "move" => Cursor::Move,
             "no-drop" => Cursor::NoDrop,
             "not-allowed" => Cursor::NotAllowed,
-            "grab" => Cursor::Grab,
-            "grabbing" => Cursor::Grabbing,
+            "grab" | "-webkit-grab" => Cursor::Grab,
+            "grabbing" | "-webkit-grabbing" => Cursor::Grabbing,
             "all-scroll" => Cursor::AllScroll,
             "col-resize" => Cursor::ColResize,
             "row-resize" => Cursor::RowResize,
             "ew-resize" => Cursor::EwResize,
             "ns-resize" => Cursor::NsResize,
-            "zoom-in" => Cursor::ZoomIn,
-            "zoom-out" => Cursor::ZoomOut,
+            "zoom-in" | "-webkit-zoom-in" => Cursor::ZoomIn,
+            "zoom-out" | "-webkit-zoom-out" => Cursor::ZoomOut,
             _ => return None,
         })
     }
@@ -3194,7 +3409,7 @@ pub struct BackgroundRepeat {
 }
 
 /// One dimension of a `background-size`. Mixed terms are clamped after resolving the percentage.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum BackgroundSizeDim {
     Auto,
     Px(f32),
@@ -3202,10 +3417,12 @@ pub enum BackgroundSizeDim {
     Percent(f32),
     /// Percentage and CSS pixels, resolved against the positioning area.
     Calc(f32, f32),
+    /// A `min()`, `max()` or the like that needs the size of the positioning area.
+    Math(Arc<Calc>),
 }
 
 /// `background-size` of one layer (CSS Backgrounds 3 §3.9).
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum BackgroundSize {
     Cover,
     Contain,
@@ -3216,7 +3433,7 @@ pub enum BackgroundSize {
 /// The per-layer properties other than the image of one background layer. The position is
 /// `percent * (area - image) + px` on each axis (not `percent * size`, unlike a gradient's
 /// `at <position>`); `GradientPoint` is reused for its four numbers.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BackgroundLayerStyle {
     /// Whether this layer has a gradient image; the gradients of the layers that have one are
     /// the entries of [`ComputedStyle::background_image`], in the same order. A `url()` layer
@@ -3612,6 +3829,8 @@ pub struct ComputedStyle {
     /// The named families of `font-family` before its first generic keyword, in order. Used
     /// only when the embedder enables system fonts; `font_family` is what bundled fonts use.
     pub font_family_names: Arc<[String]>,
+    /// The whole list as it is serialized; `None` for the initial value.
+    pub font_family_list: Option<Arc<str>>,
     /// px
     pub font_size: f32,
     /// `math-depth` (MathML Core §4.5); inherited, initial `0`. Used by `font-size: math`.
@@ -3624,6 +3843,8 @@ pub struct ComputedStyle {
     pub font_style: FontStyle,
     pub line_height: LineHeight,
     pub text_align: TextAlign,
+    /// Where the parent's `text-align` places this box, if it is one of the `-webkit-` values.
+    pub parent_align: Option<BlockSide>,
     /// A table column alignment character. Other boxes use the keyword alone.
     pub text_align_char: Option<char>,
     /// Inherited.
@@ -3671,8 +3892,11 @@ pub struct ComputedStyle {
     pub line_clamp_auto: bool,
     /// End marker of the last retained line, including in an in-flow descendant.
     pub block_ellipsis: TextOverflowSide,
-    /// `display: -webkit-box` (computes to `block`; not inherited).
+    /// `display: -webkit-box` or `-webkit-inline-box` (not inherited): a flex container, or a
+    /// block container when it clamps its lines.
     pub webkit_box: bool,
+    /// The other properties of the first flexbox draft (not inherited).
+    pub webkit_flex: WebkitFlex,
     /// `-webkit-box-orient: vertical` (not inherited).
     pub webkit_box_vertical: bool,
     /// Inherited. A hidden box keeps its layout but paints nothing of its own.
@@ -4036,6 +4260,9 @@ pub struct ComputedStyle {
     /// `transform` as a list of functions applied left to right in the box's local coordinate
     /// system; empty for `none`; at most [`MAX_TRANSFORM_FUNCTIONS`] (not inherited).
     pub transform: Vec<TransformFunction>,
+    /// `translate`, `rotate` and `scale` (not inherited); `None` when all are `none`. See
+    /// [`ComputedStyle::has_transform`] and [`ComputedStyle::transform_list`].
+    pub individual_transforms: Option<Arc<IndividualTransforms>>,
     /// The `transition-*` longhands (not inherited); `None` when all have their initial values.
     pub transition: Option<Arc<TransitionStyle>>,
     /// The `animation-*` longhands (not inherited); `None` when all have their initial values.
@@ -4064,6 +4291,9 @@ pub struct ComputedStyle {
     pub backdrop_filter: Vec<FilterFunction>,
     /// `clip-path` (CSS Masking 1 §5); `None` for `none` (not inherited).
     pub clip_path: Option<Arc<ClipPath>>,
+    /// `clip: rect(top, right, bottom, left)` in px from the top left corner of the border box; a
+    /// side is `None` for `auto`. Only absolutely positioned boxes are clipped.
+    pub clip: Option<[Option<f32>; 4]>,
     /// `shape-outside` (CSS Shapes 1 §3) on floats; `None` for `none` (not inherited).
     pub shape_outside: Option<Arc<ShapeOutside>>,
     /// `shape-margin` (CSS Shapes 1 §4): non-negative; percentages resolve against the
@@ -4143,6 +4373,10 @@ pub struct ComputedStyle {
     /// `auto`, the element's own `color`: nothing reads the property yet, so a field paints its
     /// caret in the text colour.
     pub caret_color: Option<Color>,
+    /// What paints SVG: `fill`, `stroke` and the like (inherited). `None` is all initial.
+    pub svg: Option<Arc<SvgStyle>>,
+    /// `stop-color`, `stop-opacity` and `vector-effect`. `None` is all initial.
+    pub svg_own: Option<Arc<SvgOwnStyle>>,
     /// `appearance` (not inherited): whether a form control keeps the user agent's own
     /// appearance (see [`Appearance::draws_native`]).
     pub appearance: Appearance,
@@ -4337,6 +4571,7 @@ impl Default for ComputedStyle {
             color_scheme: ColorScheme::Normal,
             font_family: GenericFamily::SansSerif,
             font_family_names: Arc::from([]),
+            font_family_list: None,
             font_size: 16.0,
             math_depth: 0,
             math_style: MathStyle::Normal,
@@ -4344,6 +4579,7 @@ impl Default for ComputedStyle {
             font_style: FontStyle::Normal,
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,
+            parent_align: None,
             text_align_char: None,
             text_align_last: TextAlignLast::Auto,
             text_justify: TextJustify::Auto,
@@ -4367,6 +4603,7 @@ impl Default for ComputedStyle {
             line_clamp_auto: false,
             block_ellipsis: TextOverflowSide::Ellipsis,
             webkit_box: false,
+            webkit_flex: WebkitFlex::default(),
             webkit_box_vertical: false,
             visibility: Visibility::Visible,
             pointer_events: PointerEvents::Auto,
@@ -4532,6 +4769,7 @@ impl Default for ComputedStyle {
             overflow_anchor: true,
             overflow_clip_margin: 0.0,
             transform: Vec::new(),
+            individual_transforms: None,
             transition: None,
             animation: None,
             scroll_timeline: None,
@@ -4542,6 +4780,7 @@ impl Default for ComputedStyle {
             filter: Vec::new(),
             backdrop_filter: Vec::new(),
             clip_path: None,
+            clip: None,
             shape_outside: None,
             shape_margin: LengthPercentage::Px(0.0),
             mix_blend_mode: BlendMode::Normal,
@@ -4572,6 +4811,8 @@ impl Default for ComputedStyle {
             scrollbar_color: ScrollbarColor::Auto,
             accent_color: None,
             caret_color: None,
+            svg: None,
+            svg_own: None,
             appearance: Appearance::None,
             anchor_name: Vec::new(),
             position_anchor: None,
@@ -4749,6 +4990,9 @@ impl ComputedStyle {
         const CREATES: &[&str] = &[
             "opacity",
             "transform",
+            "translate",
+            "rotate",
+            "scale",
             "perspective",
             "filter",
             "backdrop-filter",
@@ -4773,6 +5017,9 @@ impl ComputedStyle {
     pub fn will_change_containing_block(&self) -> bool {
         const CREATES: &[&str] = &[
             "transform",
+            "translate",
+            "rotate",
+            "scale",
             "perspective",
             "filter",
             "backdrop-filter",
@@ -4807,8 +5054,7 @@ impl ComputedStyle {
 
     /// The number of lines this box clamps its content to, if it is a clamping block container:
     /// `line-clamp: N` on any block container, `-webkit-line-clamp: N` only with `display:
-    /// -webkit-box` and `-webkit-box-orient: vertical` (the one case browsers support; the
-    /// legacy flex-like box layout is not implemented, a `-webkit-box` lays out as a block).
+    /// -webkit-box` and `-webkit-box-orient: vertical` (the one case browsers support).
     pub fn effective_line_clamp(&self) -> Option<u32> {
         let n = self.line_clamp?;
         let block = matches!(
@@ -4865,6 +5111,7 @@ impl ComputedStyle {
             effective_zoom: parent.effective_zoom,
             font_family: parent.font_family,
             font_family_names: parent.font_family_names.clone(),
+            font_family_list: parent.font_family_list.clone(),
             font_size: parent.font_size,
             math_depth: parent.math_depth,
             math_style: parent.math_style,
@@ -4927,6 +5174,7 @@ impl ComputedStyle {
             scrollbar_color: parent.scrollbar_color,
             accent_color: parent.accent_color,
             caret_color: parent.caret_color,
+            svg: parent.svg.clone(),
             border_spacing: parent.border_spacing,
             border_collapse: parent.border_collapse,
             caption_side: parent.caption_side,
@@ -4976,21 +5224,21 @@ pub struct StyledDocument {
     /// Styles of generated boxes by `(element, which)`; only pseudo-elements that
     /// generate a box (`content` is a string and `display` is not `none`) are present. Also
     /// holds the `::placeholder` style of a text control when a rule matches it.
-    pseudo: HashMap<(NodeId, PseudoElement), SharedStyle>,
+    pseudo: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
     /// `::first-letter` styles by element: the style computed against the element, and the
     /// longhands the `::first-letter` rules declared (see [`StyledDocument::first_letter_style`]).
     /// Boxed: an entry holds two styles, and is moved whenever an element is restyled.
-    first_letter: HashMap<NodeId, Box<FirstLetterEntry>>,
+    first_letter: lode_dom::NodeMap<Box<FirstLetterEntry>>,
     /// `::first-line` styles by element (see [`StyledDocument::first_line`]).
-    first_line: HashMap<NodeId, ComputedStyle>,
+    first_line: lode_dom::NodeMap<ComputedStyle>,
     /// Elements with a matching `::first-line` rule that got a first-line style.
-    first_line_roots: std::collections::HashSet<NodeId>,
+    first_line_roots: lode_dom::NodeSet,
     /// `::selection` colours by element (see [`StyledDocument::selection_style`]).
-    selection: HashMap<NodeId, SelectionStyle>,
-    highlights: HashMap<NodeId, HighlightStyles>,
+    selection: lode_dom::NodeMap<SelectionStyle>,
+    highlights: lode_dom::NodeMap<HighlightStyles>,
     /// The first-line styles of `::before` / `::after` boxes (see
     /// [`StyledDocument::first_line_pseudo`]).
-    first_line_pseudo: HashMap<(NodeId, PseudoElement), ComputedStyle>,
+    first_line_pseudo: HashMap<(NodeId, PseudoElement), ComputedStyle, lode_dom::NodeHashing>,
     /// The counter styles of the document (`@counter-style` rules over the predefined ones).
     counter_styles: Arc<CounterStyles>,
     /// Per element (by arena index): what its children inherit besides the computed style, and
@@ -4999,7 +5247,7 @@ pub struct StyledDocument {
     /// The properties of `cascade::LONERS` that some element takes from its parent by `inherit`.
     pub(crate) inherits: u8,
     /// See [`StyledDocument::font_unit_elements`].
-    font_units: std::collections::HashSet<NodeId>,
+    font_units: lode_dom::NodeSet,
     vars: Vec<Option<(u32, varmap::VarMap)>>,
     /// The `class` attribute each element had when it was styled (`None`: it had none).
     classes: Vec<Option<(u32, Option<Box<str>>)>>,
@@ -5010,7 +5258,7 @@ pub struct StyledDocument {
     inc: Option<cascade::IncState>,
     /// The after-change values that animated values replaced, per element with running
     /// transitions (see `transition.rs`).
-    anim_base: HashMap<NodeId, Vec<(properties::Prop, AnimValue)>>,
+    anim_base: lode_dom::NodeMap<Vec<(properties::Prop, AnimValue)>>,
     /// The same for the generated boxes (`::before`, `::after`, `::marker`) with running
     /// transitions.
     pseudo_anim_base: HashMap<(NodeId, PseudoElement), Vec<(properties::Prop, AnimValue)>>,
@@ -5018,29 +5266,29 @@ pub struct StyledDocument {
     has_transitions: bool,
     /// The styles elements with a `transition-*` style had before they were restyled, until
     /// `Transitions::after_style` takes them.
-    before_change: HashMap<NodeId, SharedStyle>,
+    before_change: lode_dom::NodeMap<SharedStyle>,
     /// The same for generated boxes with a `transition-*` style.
-    pseudo_before_change: HashMap<(NodeId, PseudoElement), SharedStyle>,
+    pseudo_before_change: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
     /// The styles of the document this one replaced (a full restyle, see
     /// [`StyledDocument::keep_before_change`]), until `Transitions::after_style` takes them: the
     /// before-change styles of the elements the cascade did not note in `before_change`.
     prior: Vec<Option<(u32, SharedStyle)>>,
     /// The generated-box styles of the document a full restyle replaced, as `prior`.
-    prior_pseudo: HashMap<(NodeId, PseudoElement), SharedStyle>,
+    prior_pseudo: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
     /// The starting styles (CSS Transitions 2 §3.3: the after-change style with the
     /// `@starting-style` rules applied in addition) of the elements the cascade computed with a
     /// transition style that an `@starting-style` rule matches, until
     /// `Transitions::after_style` takes them (it uses one when the element has no
     /// before-change style).
-    starting: HashMap<NodeId, SharedStyle>,
+    starting: lode_dom::NodeMap<SharedStyle>,
     /// The same for generated boxes.
-    pseudo_starting: HashMap<(NodeId, PseudoElement), SharedStyle>,
+    pseudo_starting: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
     /// The styles of the `::before` / `::after` boxes the cascade computed with
     /// `display: none` and a `display` transition with `allow-discrete` (no box is generated,
     /// `pseudo` has none), until `Transitions::after_style` takes them: a box that was
     /// generated starts hiding with them, and stays generated while its `display` transition
     /// runs (the cascade applies the animated `display`).
-    pseudo_hidden: HashMap<(NodeId, PseudoElement), SharedStyle>,
+    pseudo_hidden: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
     /// Elements the cascade recomputed with a `transition-*` style before or after (on the
     /// element or one of its generated boxes), until
     /// `Transitions::after_style` takes them; `restyled_all` when every element must be
@@ -5051,7 +5299,7 @@ pub struct StyledDocument {
     /// `display: none`, their after-change style does not), until `Transitions::after_style`
     /// takes them: neither they nor their descendants have a before-change style. At most
     /// `MAX_NOTED_RESTYLES`; past that, the descendants of the others use their stored styles.
-    shown: HashSet<NodeId>,
+    shown: lode_dom::NodeSet,
 }
 
 impl PseudoSet {
@@ -5201,34 +5449,34 @@ impl StyledDocument {
     pub fn new(node_count: usize) -> Self {
         StyledDocument {
             styles: vec![None; node_count],
-            pseudo: HashMap::new(),
-            first_letter: HashMap::new(),
-            first_line: HashMap::new(),
-            first_line_roots: std::collections::HashSet::new(),
-            selection: HashMap::new(),
-            highlights: HashMap::new(),
-            first_line_pseudo: HashMap::new(),
+            pseudo: Default::default(),
+            first_letter: Default::default(),
+            first_line: Default::default(),
+            first_line_roots: Default::default(),
+            selection: Default::default(),
+            highlights: Default::default(),
+            first_line_pseudo: Default::default(),
             counter_styles: Arc::new(CounterStyles::default()),
             extras: vec![None; node_count],
             classes: vec![None; node_count],
             inherits: 0,
-            font_units: std::collections::HashSet::new(),
+            font_units: Default::default(),
             vars: vec![None; node_count],
             try_styles: Vec::new(),
             inc: None,
-            anim_base: HashMap::new(),
+            anim_base: Default::default(),
             pseudo_anim_base: HashMap::new(),
             has_transitions: false,
-            before_change: HashMap::new(),
-            pseudo_before_change: HashMap::new(),
+            before_change: Default::default(),
+            pseudo_before_change: Default::default(),
             prior: Vec::new(),
-            prior_pseudo: HashMap::new(),
-            starting: HashMap::new(),
-            pseudo_starting: HashMap::new(),
-            pseudo_hidden: HashMap::new(),
+            prior_pseudo: Default::default(),
+            starting: Default::default(),
+            pseudo_starting: Default::default(),
+            pseudo_hidden: Default::default(),
             restyled: Vec::new(),
             restyled_all: true,
-            shown: HashSet::new(),
+            shown: Default::default(),
         }
     }
     /// Whether some element was computed with a non-initial `transition-*` style (a document
@@ -5321,6 +5569,19 @@ impl StyledDocument {
         let all = std::mem::replace(&mut self.restyled_all, false);
         (std::mem::take(&mut self.restyled), all)
     }
+    /// Makes these the document's first styles for CSS transitions: no element has a before-change
+    /// style, and all of them are looked at (see [`crate::Transitions::after_style`]).
+    pub fn count_as_first(&mut self) {
+        self.before_change.clear();
+        self.pseudo_before_change.clear();
+        self.prior.clear();
+        self.prior_pseudo.clear();
+        self.pseudo_hidden.clear();
+        self.shown.clear();
+        self.restyled.clear();
+        self.restyled_all = true;
+    }
+
     pub(crate) fn take_before_change(&mut self) -> transition::BeforeChange {
         transition::BeforeChange::new(
             (
@@ -5472,7 +5733,15 @@ impl StyledDocument {
     /// of `@font-face` fetches a face only when its family is in this set.
     pub fn used_font_families(&self) -> std::collections::HashSet<String> {
         let mut out = std::collections::HashSet::new();
+        // Most elements share the list of an ancestor.
+        let mut seen = std::collections::HashSet::new();
+        let mut last = std::ptr::null();
         let mut add = |s: &ComputedStyle| {
+            let list = Arc::as_ptr(&s.font_family_names).cast::<String>();
+            if list == last || !seen.insert(list) {
+                return;
+            }
+            last = list;
             for n in s.font_family_names.iter() {
                 if out.len() < 4096 {
                     out.insert(n.to_ascii_lowercase());
@@ -5625,6 +5894,7 @@ impl StyledDocument {
                 Prop::FontFamily => {
                     s.font_family = fl.font_family;
                     s.font_family_names = fl.font_family_names.clone();
+                    s.font_family_list = fl.font_family_list.clone();
                     s.font_palette_resolved = fl.font_palette_resolved.clone();
                     s.font_variant_alternates_resolved =
                         fl.font_variant_alternates_resolved.clone();
@@ -5869,6 +6139,17 @@ impl StyledDocument {
             .collect()
     }
 
+    /// Whether an element has an animation that follows a scroll or view timeline.
+    pub fn has_scroll_timelines(&self, doc: &Document) -> bool {
+        let follows =
+            |t: &AnimationTimeline| !matches!(t, AnimationTimeline::Auto | AnimationTimeline::None);
+        self.has_transitions
+            && doc
+                .descendants(doc.root())
+                .filter_map(|n| self.get(n)?.animation.as_deref())
+                .any(|a| a.timeline.iter().any(follows))
+    }
+
     /// Records whether the style of `id` was computed from a `ch` or `ex`.
     pub(crate) fn note_font_units(&mut self, id: NodeId, uses: bool) {
         if uses {
@@ -6055,7 +6336,11 @@ impl StyledDocument {
     pub(crate) fn take_pseudos(&mut self, id: NodeId) -> PseudoSet {
         /// `map.remove(key)`, without hashing the key when the map is empty (most documents
         /// have no generated boxes, and the cascade takes them for every element).
-        fn take<K: std::hash::Hash + Eq, V>(map: &mut HashMap<K, V>, key: &K) -> Option<V> {
+        fn take<K, V, S>(map: &mut HashMap<K, V, S>, key: &K) -> Option<V>
+        where
+            K: std::hash::Hash + Eq,
+            S: std::hash::BuildHasher,
+        {
             if map.is_empty() {
                 None
             } else {
@@ -6103,16 +6388,18 @@ impl StyledDocument {
         &self,
         other: &StyledDocument,
         doc: &Document,
-    ) -> Option<(NodeId, &'static str)> {
+    ) -> Option<(NodeId, &'static str, [String; 2])> {
         for el in doc.descendants(doc.root()) {
             if doc.element(el).is_none() {
                 continue;
             }
             if self.get(el) != other.get(el) {
-                return Some((el, "style"));
+                let shown = [self, other].map(|s| format!("{:#?}", s.get(el)));
+                return Some((el, "style", shown));
             }
             if self.pseudos(el) != other.pseudos(el) {
-                return Some((el, "pseudo-element styles"));
+                let shown = [self, other].map(|s| format!("{:#?}", s.pseudos(el)));
+                return Some((el, "pseudo-element styles", shown));
             }
         }
         None
@@ -6139,6 +6426,10 @@ impl Stylesheet {
         std::sync::Arc::ptr_eq(&self.content, &other.content)
             && self.scope_owner == other.scope_owner
             && self.trees == other.trees
+    }
+    /// Whether the two have the same (shared) content, wherever they are.
+    pub(crate) fn same_content(&self, other: &Stylesheet) -> bool {
+        std::sync::Arc::ptr_eq(&self.content, &other.content)
     }
 }
 
@@ -6183,6 +6474,9 @@ pub struct SheetContent {
     /// The `@import` rules at the top, in order (see [`Stylesheet::imports`]).
     pub(crate) imports: Vec<ImportRule>,
     pub(crate) diagnostics: Vec<String>,
+    /// [`Stylesheet::uses_pointer_state`], [`Stylesheet::uses_target_state`] and
+    /// [`Stylesheet::has_starting_styles`], once asked.
+    uses_state: OnceLock<(bool, bool, bool)>,
 }
 
 impl Stylesheet {
@@ -6190,11 +6484,7 @@ impl Stylesheet {
     /// somewhere in a selector). `@scope` blocks count as using it (their start selectors are
     /// not inspected). A page without such rules needs no restyle when the pointer moves.
     pub fn uses_pointer_state(&self) -> bool {
-        !self.scopes.is_empty()
-            || self
-                .rules
-                .iter()
-                .any(|r| r.selectors.iter().any(|s| s.uses_pointer_state()))
+        self.uses_state().0
     }
 
     /// Whether any rule can match differently when the document's fragment target changes
@@ -6202,11 +6492,24 @@ impl Stylesheet {
     /// it (their start selectors are not inspected). A page without such rules needs no restyle
     /// when the fragment changes.
     pub fn uses_target_state(&self) -> bool {
-        !self.scopes.is_empty()
-            || self
-                .rules
-                .iter()
-                .any(|r| r.selectors.iter().any(|s| s.uses_target_state()))
+        self.uses_state().1
+    }
+
+    /// Whether any rule is in an `@starting-style` block.
+    pub fn has_starting_styles(&self) -> bool {
+        self.uses_state().2
+    }
+
+    fn uses_state(&self) -> (bool, bool, bool) {
+        *self.uses_state.get_or_init(|| {
+            let selectors = || self.rules.iter().flat_map(|r| r.selectors.iter());
+            let scoped = !self.scopes.is_empty();
+            (
+                scoped || selectors().any(|s| s.uses_pointer_state()),
+                scoped || selectors().any(|s| s.uses_target_state()),
+                self.rules.iter().any(|r| r.starting),
+            )
+        })
     }
 }
 
@@ -6254,6 +6557,7 @@ impl Default for Stylesheet {
             cq_units: false,
             imports: Vec::new(),
             diagnostics: Vec::new(),
+            uses_state: OnceLock::new(),
         })
     }
 }
@@ -6311,17 +6615,23 @@ impl Stylesheet {
             .iter()
             .any(|b| matches!(b.cond, parser::BlockCond::Container(_)))
     }
-    /// Whether all that the sheet does to the styles is that its rules match elements, and that
-    /// its keyframes have a name (see [`restyle`]).
-    pub(crate) fn only_adds_rules(&self) -> bool {
+    /// Whether a style can depend on the size of a container because of the sheet.
+    pub(crate) fn asks_containers(&self) -> bool {
+        self.cq_units || self.has_container_queries()
+    }
+    /// Whether all that the sheet does to the styles is that its rules match elements, that its
+    /// keyframes have a name, and that its layers have an order (see [`restyle`]). `across`: the
+    /// elements may also be in other trees than the sheet.
+    pub(crate) fn only_adds_rules(&self, across: bool) -> bool {
         let SheetContent {
             // Read by the caller, for the SVG images of the page.
             svg_presentation: _,
             origin,
             rules,
             media: _,
-            layers,
-            layer_events,
+            // Compared by the caller.
+            layers: _,
+            layer_events: _,
             scopes,
             counter_styles,
             // Loaded and laid out with by the caller.
@@ -6333,28 +6643,24 @@ impl Stylesheet {
             palettes,
             feature_values,
             properties,
-            cq_units,
+            // Compared by the caller (see `Stylesheet::asks_containers`).
+            cq_units: _,
             // Sheets of their own.
             imports: _,
             diagnostics: _,
+            // Of the rules.
+            uses_state: _,
         } = &*self.content;
         let plain = |s: &selector::Selector| {
-            let mut f = selector::Features::default();
-            s.scan_features(&mut f);
-            f.has.is_empty() && s.highlight_name.is_none() && s.part.is_empty()
+            s.highlight_name.is_none() && (across || s.crosses().is_none())
         };
         *origin == Origin::Author
-            && self.trees.is_empty()
-            && layers.is_empty()
-            && layer_events.is_empty()
             && scopes.is_empty()
             && counter_styles.is_empty()
             && position_tries.is_empty()
             && palettes.is_empty()
             && feature_values.is_empty()
             && properties.is_empty()
-            && !cq_units
-            && !self.has_container_queries()
             && rules
                 .iter()
                 .all(|r| !r.starting && r.selectors.iter().all(plain))
@@ -6625,6 +6931,7 @@ pub fn parse_stylesheet_with_base_and_layer(
         cq_units: mentions_cq_units(source),
         imports: parsed.imports,
         diagnostics,
+        uses_state: OnceLock::new(),
     })
 }
 
@@ -6649,11 +6956,12 @@ pub fn needs_container_pass(doc: &Document, sheets: &[&Stylesheet]) -> bool {
 }
 
 fn style_attrs_use_cq_units(doc: &Document) -> bool {
-    doc.descendants(doc.root()).any(|n| {
-        doc.element(n)
-            .and_then(|e| e.attr("style"))
-            .is_some_and(mentions_cq_units)
-    })
+    doc.styles_may_use_cq_units()
+        && doc.descendants(doc.root()).any(|n| {
+            doc.element(n)
+                .and_then(|e| e.attr("style"))
+                .is_some_and(mentions_cq_units)
+        })
 }
 
 /// The built-in user-agent stylesheet (display of HTML elements, default margins, headings, ...).
@@ -6862,6 +7170,7 @@ pub fn compute_styles_animated(
         fonts,
         anim,
         Environment::default(),
+        None,
     )
 }
 
@@ -6877,7 +7186,25 @@ pub fn compute_styles_with_environment(
     anim: &Overrides,
     environment: &Environment,
 ) -> StyledDocument {
-    cascade::run_animated(doc, sheets, viewport, containers, fonts, anim, *environment)
+    let env = *environment;
+    cascade::run_animated(doc, sheets, viewport, containers, fonts, anim, env, None)
+}
+
+/// [`compute_styles_with_environment`] for a document that has styles from `before`. The result
+/// does not depend on them, but what they were computed with is there already.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_styles_again(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    viewport: Viewport,
+    containers: &ContainerSizes,
+    fonts: &dyn FontMetricsSource,
+    anim: &Overrides,
+    environment: &Environment,
+    before: &StyledDocument,
+) -> StyledDocument {
+    let (env, before) = (*environment, Some(before));
+    cascade::run_animated(doc, sheets, viewport, containers, fonts, anim, env, before)
 }
 
 /// [`compute_styles_with_fonts`] without style sharing (an element taking a copy of an earlier

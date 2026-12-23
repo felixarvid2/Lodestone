@@ -129,6 +129,30 @@ fn reduced(w0: usize, h0: usize, src: &[u8], scale: f32) -> (usize, usize, Optio
     (w, h, data)
 }
 
+/// Device px per px of each axis under `ts`.
+pub(crate) fn device_scale(ts: Transform) -> (f32, f32) {
+    (ts.sx.hypot(ts.ky), ts.kx.hypot(ts.sy))
+}
+
+/// `r` with its edges on whole device pixels under `ts`, if that only scales and moves.
+fn on_pixels(r: Rect, ts: Transform) -> Rect {
+    if ts.kx != 0.0 || ts.ky != 0.0 || !(ts.sx > 0.0 && ts.sy > 0.0) {
+        return r;
+    }
+    let edge = |v: f32, k: f32, t: f32| ((v * k + t).round() - t) / k;
+    let (x0, x1) = (edge(r.x, ts.sx, ts.tx), edge(r.x + r.width, ts.sx, ts.tx));
+    let (y0, y1) = (edge(r.y, ts.sy, ts.ty), edge(r.y + r.height, ts.sy, ts.ty));
+    let snapped = Rect {
+        x: x0,
+        y: y0,
+        width: x1 - x0,
+        height: y1 - y0,
+    };
+    // Less than half a pixel stays what it is.
+    let ok = snapped.width > 0.0 && snapped.height > 0.0;
+    if ok { snapped } else { r }
+}
+
 /// Draws `image` at `dest`, clipped to the content box `rect` (document px), on `pm` through
 /// `ts`; `flat` is the opacity. `view` is the `object-view-box` source rectangle in image
 /// pixels: only the image pixels inside it are drawn, mapped onto `dest`, and the rest of the
@@ -137,7 +161,7 @@ fn reduced(w0: usize, h0: usize, src: &[u8], scale: f32) -> (usize, usize, Optio
 pub(crate) fn draw(
     pm: &mut Pixmap,
     ts: Transform,
-    (rect, dest, view): (Rect, Rect, Option<Rect>),
+    (rect, full_dest, view): (Rect, Rect, Option<Rect>),
     image: &DecodedImage,
     radii: &CornerRadii,
     rendering: ImageRendering,
@@ -148,9 +172,35 @@ pub(crate) fn draw(
             && r.width > 0.0
             && r.height > 0.0
     };
-    if !area(&rect) || !area(&dest) || !flat.is_finite() || flat <= 0.0 {
+    if !area(&rect) || !area(&full_dest) || !flat.is_finite() || flat <= 0.0 {
         return;
     }
+    let (rect, dest, view, drawn) = if image.is_drawing() {
+        // A drawing is made for the device pixels it covers.
+        let dest = on_pixels(full_dest, ts);
+        let rect = if rect == full_dest { dest } else { rect };
+        let (w, h) = (image.width() as f32, image.height() as f32);
+        let whole = view.map_or((dest.width, dest.height), |v| {
+            (dest.width * w / v.width, dest.height * h / v.height)
+        });
+        let k = device_scale(ts);
+        let drawn = image.drawn_at(whole, (whole.0 * k.0, whole.1 * k.1));
+        let view = view.map(|v| {
+            let (dw, dh) = drawn
+                .as_ref()
+                .map_or((w, h), |d| (d.width() as f32, d.height() as f32));
+            Rect {
+                x: v.x * dw / w,
+                y: v.y * dh / h,
+                width: v.width * dw / w,
+                height: v.height * dh / h,
+            }
+        });
+        (rect, dest, view, drawn)
+    } else {
+        (rect, full_dest, view, None)
+    };
+    let image = drawn.as_deref().unwrap_or(image);
     let (img_w, img_h) = (image.width(), image.height());
     let v = view.unwrap_or(Rect {
         x: 0.0,

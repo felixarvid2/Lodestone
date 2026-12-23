@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 
 use lode_dom::{Document, ElementData, NodeId};
 
+use crate::invalidation::Targets;
 use crate::restyle::DirtyRoot;
 use crate::selector::{HasRule, HasRules, MatchBudget, SiblingIndex, has_matches};
 
@@ -61,7 +62,8 @@ impl Changed<'_> {
     }
 }
 
-/// Calls `reach` for every anchor of `rules` that `roots` (all in the document) can have changed.
+/// Calls `reach` for every anchor of `rules` that `roots` (all in the document) can have changed,
+/// with what that matters to besides the anchor.
 /// `None` when the change can matter to an anchor below it: everything must be restyled.
 pub(crate) fn invalidate(
     doc: &Document,
@@ -70,7 +72,7 @@ pub(crate) fn invalidate(
     classes: Option<Vec<String>>,
     siblings: &SiblingIndex,
     answers: &mut Answers,
-    mut reach: impl FnMut(NodeId, Reach),
+    mut reach: impl FnMut(NodeId, Reach, &Targets),
 ) -> Option<()> {
     if rules.is_empty() {
         return Some(());
@@ -84,7 +86,7 @@ pub(crate) fn invalidate(
             .collect(),
         state: roots.iter().any(|r| r.state),
         text: roots.iter().any(|r| r.text),
-        tree: roots.iter().any(|r| r.subtree),
+        tree: roots.iter().any(|r| r.children()),
     };
     let concerned: Vec<bool> = rules.all().iter().map(|r| changed.concerns(r)).collect();
     let mut sibling_rules = false;
@@ -105,7 +107,7 @@ pub(crate) fn invalidate(
                 return;
             }
             let Some(to) = rule.reach() else {
-                return reach(node, Reach::Element);
+                return reach(node, Reach::Element, rules.targets(i));
             };
             let now = (!rule.host)
                 .then(|| has_matches(&rule.args, doc, node, siblings, &mut budget))
@@ -118,13 +120,13 @@ pub(crate) fn invalidate(
                 }
             };
             if now.is_none() || before != now {
-                reach(node, to);
+                reach(node, to, rules.targets(i));
             }
         });
     };
     // The siblings below a parent that was looked at, and the ancestors that were.
-    let mut rows: HashSet<NodeId> = HashSet::new();
-    let mut seen: HashSet<NodeId> = HashSet::new();
+    let mut rows: lode_dom::NodeSet = lode_dom::NodeSet::default();
+    let mut seen: lode_dom::NodeSet = lode_dom::NodeSet::default();
     let mut row = |parent: NodeId, anchor: &mut dyn FnMut(NodeId, &ElementData, bool)| {
         if sibling_rules && rows.insert(parent) {
             for c in doc.children(parent) {
@@ -135,7 +137,7 @@ pub(crate) fn invalidate(
         }
     };
     for r in roots {
-        if r.subtree {
+        if r.children() {
             row(r.node, &mut anchor);
         }
         let mut cur = Some(r.node);
@@ -163,12 +165,16 @@ impl Answers {
         if self.0.is_empty() {
             return;
         }
-        let renamed: HashSet<NodeId> = roots
+        let renamed: lode_dom::NodeSet = roots
             .iter()
             .filter(|r| r.attrs.iter().any(|a| a == "class" || a == "id"))
             .map(|r| r.node)
             .collect();
-        let moved: HashSet<NodeId> = roots.iter().filter(|r| r.subtree).map(|r| r.node).collect();
+        let moved: lode_dom::NodeSet = roots
+            .iter()
+            .filter(|r| r.children())
+            .map(|r| r.node)
+            .collect();
         self.0.retain(|(node, _), _| {
             if renamed.contains(node) || !doc.contains(*node) {
                 return false;

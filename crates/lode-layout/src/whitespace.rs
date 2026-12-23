@@ -1049,7 +1049,6 @@ fn trim_plan(
 }
 
 /// Applies white-space processing to the items of one inline formatting context.
-#[cfg(test)]
 pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
     process_with_trim(items, doc, Styling::default(), WhiteSpaceTrim::NONE)
 }
