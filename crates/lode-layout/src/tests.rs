@@ -2068,7 +2068,9 @@ mod list_markers {
             panic!("bullet")
         };
         assert_eq!(*shape, BulletShape::Circle);
-        assert!(rect.y >= 50.0 && rect.y + rect.height <= 50.0 + 19.2 + 1.0);
+        // The first item is as tall as the line of its marker.
+        assert!(approx(b.dimensions.content.height, 19.2));
+        assert!(rect.y >= 69.2 && rect.y + rect.height <= 69.2 + 19.2 + 1.0);
     }
 
     #[test]

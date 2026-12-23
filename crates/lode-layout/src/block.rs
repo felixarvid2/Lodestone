@@ -3813,8 +3813,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
             left -= 1;
             set = set.join(resolve_margin(&s.margin.top, cbw).unwrap_or(0.0));
-            let item = s.display == Display::ListItem;
-            let plain = (item || matches!(s.display, Display::Block | Display::RunIn))
+            let marked = matches!(child.extra.as_deref(), Some(BoxExtra::Marker(..)));
+            let plain = (s.display == Display::ListItem
+                || matches!(s.display, Display::Block | Display::RunIn))
                 && matches!(
                     child.kind,
                     crate::BoxKind::Block | crate::BoxKind::AnonymousBlock
@@ -3829,7 +3830,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 matches!(v, LengthPercentageAuto::Auto) || *v == LengthPercentageAuto::Px(0.0)
             };
             // An empty list item is as tall as its marker.
-            let open = !item
+            let open = !marked
                 && s.border_width.bottom <= 0.0
                 && resolve_lp(&s.padding.bottom, cbw) <= 0.0
                 && zero(&s.height)
@@ -4494,6 +4495,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         } else {
             floats_bottom
         };
+        if st.first_baseline.is_none() && matches!(b.extra.as_deref(), Some(BoxExtra::Marker(..))) {
+            self.marker_line(b, y, &mut st);
+        }
         let zero_height = g.specified_height.is_none_or(|h| h == 0.0) && g.min_h == 0.0;
         if !st.has_content && !g.separated_top && !g.separated_bottom && zero_height {
             // Collapses through: top and bottom margins (and those of the empty
@@ -5825,6 +5829,29 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             trim_end: false,
         };
         (flow, cbk, known_y, vertical, imcb)
+    }
+
+    /// Makes room for the line of the marker of the list item `b`, which has no line of its own.
+    #[inline(never)]
+    fn marker_line(&self, b: &BoxNode, y: f32, st: &mut Flowed<'_>) {
+        let top = match st.content_y {
+            Some(top) => top,
+            None => {
+                let top = finite(y + std::mem::take(&mut st.pending).resolve());
+                (st.content_y, st.cursor) = (Some(top), top);
+                top
+            }
+        };
+        let line = vertical_metrics(self.text, &self.style_of(b));
+        let bottom = finite(top + line.above + line.below);
+        if st.cursor < bottom {
+            (st.cursor, st.pending) = (bottom, CollapsedMargin::default());
+        }
+        let baseline = Some(finite(top + line.above));
+        st.first_baseline = baseline;
+        st.baseline = st.baseline.or(baseline);
+        st.last_baseline = st.last_baseline.or(baseline);
+        st.has_content = true;
     }
 
     /// The positioned marker of a list item: on the first line's baseline, or

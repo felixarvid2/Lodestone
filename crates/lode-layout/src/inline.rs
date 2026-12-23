@@ -663,7 +663,7 @@ pub(crate) struct ItemFont {
     pub(crate) font: FontId,
     pub(crate) size: f32,
     pub(crate) above: f32,
-    below: f32,
+    pub(crate) below: f32,
     /// Font ascent and descent (the content area, no leading); for an atomic inline its
     /// margin box above and below the baseline.
     pub(crate) ascent: f32,

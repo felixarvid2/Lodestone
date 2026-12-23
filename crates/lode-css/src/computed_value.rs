@@ -26,7 +26,7 @@
 //! - Background and mask lists use the layer counts retained by the cascade.
 //! - `align-items` and `align-content` compute to `stretch` here whether the author wrote
 //!   `stretch` or nothing, and are reported as `normal` (what a page that wrote nothing reads);
-//!   `letter-spacing` and `word-spacing` report `normal` for 0 (the keyword is not kept).
+//!   `letter-spacing` reports `normal` for 0 (the keyword is not kept).
 //! - A `calc()` that mixes units and percentages is serialized as `calc(<px> + <percent>%)`
 //!   (with the functions around it); with a [`UsedValues`] the used px are shown instead.
 //! - `font-family` is the named families then the generic keyword; a generic keyword the
@@ -1284,7 +1284,8 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("border-right-width", |s, _| px(s.border_width.right)),
     ("border-spacing", |s, _| {
-        format!("{} {}", px(s.border_spacing.0), px(s.border_spacing.1))
+        let (x, y) = (px(s.border_spacing.0), px(s.border_spacing.1));
+        if x == y { x } else { format!("{x} {y}") }
     }),
     ("border-top-color", |s, _| color(s.border_color.top)),
     ("border-top-left-radius", |s, u| {
@@ -2371,7 +2372,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
-    ("word-spacing", |s, _| spacing(s.word_spacing)),
+    ("word-spacing", |s, _| px(s.word_spacing)),
     ("writing-mode", |s, _| {
         match s.writing_mode {
             WritingMode::HorizontalTb => "horizontal-tb",
