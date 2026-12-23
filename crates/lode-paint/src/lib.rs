@@ -1805,7 +1805,11 @@ enum Work<'a> {
     Entry(Entry<'a>),
     /// A text fragment and the rectangle of the line it sits on (in document px).
     Text(&'a lode_layout::TextFragment, Rect, Point),
-    InlineBox(&'a lode_layout::InlineBoxFragment, Point),
+    InlineBox(
+        &'a lode_layout::InlineBoxFragment,
+        &'a lode_layout::LineBox,
+        Point,
+    ),
     /// The outline ring of an inline element's fragment, after the content of its line.
     InlineOutline(&'a lode_layout::InlineBoxFragment, Point),
     /// Appendix E step 10, immediately before this context's clip closes.
@@ -2919,7 +2923,7 @@ fn build_lists(
                     _ => push_fragment(&mut out, f, at),
                 }
             }
-            Work::InlineBox(f, at) => push_inline_box(&mut out, f, at),
+            Work::InlineBox(f, line, at) => push_inline_box(&mut out, f, (line, at), images),
             Work::InlineOutline(f, at) => push_inline_outline(&mut out, f, at),
             Work::EndNoFixed => {
                 out.no_fixed -= 1;
@@ -3612,7 +3616,7 @@ fn push_content<'a>(
                 stack.extend(flow(a));
             }
             while let Some(b) = boxes.next_if(|b| b.before_fragment > i) {
-                stack.push(Work::InlineBox(b, own));
+                stack.push(Work::InlineBox(b, line, own));
             }
             stack.push(Work::Text(f, moved(line.rect, own), own));
         }
@@ -3620,7 +3624,7 @@ fn push_content<'a>(
             stack.extend(flow(a));
         }
         for b in boxes {
-            stack.push(Work::InlineBox(b, own));
+            stack.push(Work::InlineBox(b, line, own));
         }
     }
     if b.marker.is_some() {
@@ -4464,61 +4468,159 @@ fn push_outline_item(out: &mut ListBuilder, item: DisplayItem) {
 /// single long inline can wrap onto thousands of lines sharing the same style.
 pub const MAX_INLINE_GRADIENT_STOPS: usize = 65_536;
 
-fn inline_gradients(
+/// Paints a fragment of an inline element that has an [`lode_layout::InlineLook`] as a box of its
+/// own. One of several fragments shows its part of the box that all of them make on one line.
+#[inline(never)]
+fn push_inline_look(
     out: &mut ListBuilder,
     f: &lode_layout::InlineBoxFragment,
-    rect: Rect,
-    opacity: f32,
+    look: &lode_layout::InlineLook,
+    (line, at): (&lode_layout::LineBox, Point),
+    images: &BackgroundImages,
 ) {
-    let Some((style, padding)) = &f.gradients else {
-        return;
+    let style = &look.style;
+    let part = moved(f.rect, at);
+    let (rect, border) = match look.slice {
+        Some((left, width)) => (
+            Rect {
+                x: part.x - left,
+                width,
+                ..part
+            },
+            EdgeSizes {
+                top: style.border_width.top,
+                right: style.border_width.right,
+                bottom: style.border_width.bottom,
+                left: style.border_width.left,
+            },
+        ),
+        None => (part, f.border),
     };
-    let inset = |r: Rect, e: EdgeSizes| Rect {
-        x: r.x + e.left,
-        y: r.y + e.top,
-        width: (r.width - e.left - e.right).max(0.),
-        height: (r.height - e.top - e.bottom).max(0.),
+    let p = look.padding;
+    let content = Rect {
+        x: rect.x + border.left + p.left,
+        y: rect.y + border.top + p.top,
+        width: (rect.width - border.left - border.right - p.left - p.right).max(0.0),
+        height: (rect.height - border.top - border.bottom - p.top - p.bottom).max(0.0),
     };
-    let inner = inset(rect, f.border);
-    let boxes = BackgroundBoxes {
-        border: (rect, CornerRadii::ZERO),
-        padding: (inner, CornerRadii::ZERO),
-        content: (inset(inner, *padding), CornerRadii::ZERO),
+    let dims = lode_layout::Dimensions {
+        content,
+        padding: p,
+        border,
+        ..Default::default()
     };
-    let layers = style.background_layers.iter().rev().filter(|l| l.has_image);
-    for (layer, gradient) in layers.zip(style.background_image.iter().rev()) {
-        if out.inline_stops == 0 {
-            break;
-        }
-        if layer.clip == lode_css::BackgroundBox::Text {
-            continue;
-        }
-        let fixed = layer.attachment == lode_css::BackgroundAttachment::Fixed && out.no_fixed == 0;
-        let origin = if fixed {
-            out.viewport
-        } else {
-            boxes.get(layer.origin).0
+    let text = style.background_color_clip == lode_css::BackgroundBox::Text
+        || style
+            .background_layers
+            .iter()
+            .any(|l| l.clip == lode_css::BackgroundBox::Text);
+    // The element's text on this line, for `background-clip: text`.
+    let mut lines = Vec::new();
+    if text {
+        let within = |t: &&lode_layout::TextFragment| {
+            let x = t.origin.x + t.width / 2.0;
+            x >= f.rect.x && x <= f.rect.x + f.rect.width
         };
-        let (clip, radii) = boxes.get(layer.clip);
-        if let Some(mut item) = gradient_layer_item(gradient, layer, origin, clip, radii, fixed)
-            && let DisplayItem::Gradient { stops, .. } = &mut item
-        {
-            if stops.len() > out.inline_stops {
-                out.inline_stops = 0;
-                break;
-            }
-            out.inline_stops -= stops.len();
-            if opacity < 1. {
-                for stop in stops {
-                    stop.color = fade(stop.color, opacity);
-                }
-            }
-            out.push(item, Extent::of_rect(clip));
+        lines.push(lode_layout::LineBox {
+            fragments: line.fragments.iter().filter(within).cloned().collect(),
+            atomics: Vec::new(),
+            inline_boxes: Vec::new(),
+            ..*line
+        });
+    }
+    let b = lode_layout::LayoutBox {
+        kind: lode_layout::BoxKind::InlineBlock,
+        node: None,
+        order: 0,
+        style: style.clone(),
+        dimensions: dims,
+        children: Vec::new(),
+        lines: lines.into(),
+        marker: None,
+        replaced: None,
+    };
+    // What places the text of `b` where the line has it.
+    let frame = Point {
+        x: at.x - content.x,
+        y: at.y - content.y,
+    };
+    let clip = style
+        .clip_path
+        .as_deref()
+        .map(|c| clip_path::resolve(c, &style.border_radius, &dims));
+    if clip.as_ref().is_some_and(|s| s.bounds().is_none()) {
+        return;
+    }
+    let mask = if style.mask.is_empty() {
+        None
+    } else {
+        match mask_layers(&b, &dims, images) {
+            Some(m) => Some(m),
+            None => return,
         }
+    };
+    let mut groups = 0;
+    let opacity = sane_opacity(f.opacity);
+    if opacity < 1.0 {
+        out.push_layer(opacity);
+        groups += 1;
+    }
+    if let Some(shape) = clip {
+        out.push_clip_path(shape);
+        groups += 1;
+    }
+    if let Some((area, layers)) = mask {
+        out.push_mask(area, layers);
+        groups += 1;
+    }
+    let shadows = !style.box_shadow.is_empty();
+    if shadows {
+        let radii = if look.slice.is_some() {
+            CornerRadii::ZERO
+        } else {
+            CornerRadii::resolve(&style.border_radius, part.width, part.height)
+        };
+        push_shadows(out, &b, part, radii, false);
+    }
+    if look.slice.is_some() {
+        out.push_clip(part);
+    }
+    let radii = CornerRadii::resolve(&style.border_radius, rect.width, rect.height);
+    if style.background_image.is_empty() || out.inline_stops > 0 {
+        let first = out.items.len();
+        paint_backgrounds(out, &b, frame, None, images, (&dims, rect, radii));
+        let stops = out.items[first..].iter().map(|i| match i {
+            DisplayItem::Gradient { stops, .. } => stops.len(),
+            _ => 0,
+        });
+        out.inline_stops = out.inline_stops.saturating_sub(stops.sum());
+    }
+    if shadows {
+        push_shadows(out, &b, rect, radii, true);
+    }
+    let edges = [border.top, border.right, border.bottom, border.left];
+    let st = f.border_style;
+    if [st.top, st.right, st.bottom, st.left]
+        .iter()
+        .zip(edges)
+        .any(|(s, w)| w > 0.0 && s.paints())
+    {
+        shade::push_border(out, rect, border, f.border_color, st, radii);
+    }
+    if look.slice.is_some() {
+        out.pop_clip();
+    }
+    for _ in 0..groups {
+        out.pop_group();
     }
 }
 
-fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment, at: Point) {
+fn push_inline_box(
+    out: &mut ListBuilder,
+    f: &lode_layout::InlineBoxFragment,
+    (line, at): (&lode_layout::LineBox, Point),
+    images: &BackgroundImages,
+) {
     let opacity = sane_opacity(f.opacity);
     let rect = moved(f.rect, at);
     if !f.visible || !(rect.width > 0.0 && rect.height > 0.0) {
@@ -4528,6 +4630,10 @@ fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment, at
         out.inline_hit(rect, f.node, f.opacity);
     }
     if opacity <= 0.0 {
+        return;
+    }
+    if let Some(look) = &f.look {
+        push_inline_look(out, f, look, (line, at), images);
         return;
     }
     let background = fade(f.background_color, opacity);
@@ -4540,7 +4646,6 @@ fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment, at
             Extent::of_rect(rect),
         );
     }
-    inline_gradients(out, f, rect, opacity);
     let w = f.border;
     let styles = f.border_style;
     let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st.paints();
@@ -14100,7 +14205,7 @@ mod tests {
             rect: r,
             border,
             background_color: bg,
-            gradients: None,
+            look: None,
             border_color: Edges::all(BLUE),
             border_style: Edges::all(BorderStyle::Solid),
             opacity: 1.0,

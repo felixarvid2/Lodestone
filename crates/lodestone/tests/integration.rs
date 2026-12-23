@@ -211,6 +211,8 @@ mod incremental_relayout;
 mod incremental_restyle;
 #[path = "individual_transforms.rs"]
 mod individual_transforms;
+#[path = "inline_look.rs"]
+mod inline_look;
 #[path = "inline_relative.rs"]
 mod inline_relative;
 #[path = "inline_svg.rs"]

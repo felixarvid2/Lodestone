@@ -3201,6 +3201,12 @@ Next, in order (the milestone each item serves in brackets):
   `name.y`, which are 0. It was a text field before.
 - `<input type=file>` has a button and a text after it; `::file-selector-button` is not supported.
   Date and time fields are still text fields for the value as it is submitted.
+- An inline element without a box of its own shows `url()` images, `border-radius`, `box-shadow`,
+  `background-clip: text`, `mask-image` and `clip-path` (`InlineLook`): cut over several lines it
+  is one box in parts, or a whole one on each with `box-decoration-break: clone`. Its text is not
+  masked or clipped, and `border-image` is not drawn.
+- `element.style` works under a Content Security Policy without `'unsafe-inline'`, which blocks
+  `style` attributes only. Scripted menus and hidden texts of such sites were shown before.
 
 ### Web platform part 27
 

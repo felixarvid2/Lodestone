@@ -382,6 +382,7 @@ fn layout_lines<T: TextSystem>(
         cx.layout_paragraph(p, i, starts_after_break(&paragraphs, i));
     }
     let statics = take_statics(&mut cx);
+    join_slices(&mut cx.lines);
     (cx.lines, statics)
 }
 
@@ -2500,7 +2501,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         // A relatively positioned element is tracked for the out-of-flow boxes it contains.
         let tracked = self.track && s.position == lode_css::Position::Relative;
         if s.background_color.is_transparent()
-            && s.background_image.is_empty()
+            && !has_look(s)
             && !has_border
             && outline.is_none()
             && !tracked
@@ -2543,14 +2544,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
             },
             border,
             background_color: s.background_color,
-            gradients: (!s.background_image.is_empty()).then(|| {
-                (
-                    s.clone(),
-                    EdgeSizes {
-                        left: if first { padding.left } else { 0. },
-                        ..padding
-                    },
-                )
+            look: has_look(s).then(|| crate::InlineLook {
+                style: s.clone(),
+                padding,
+                slice: None,
             }),
             border_color: s.border_color,
             border_style: s.border_style,
@@ -2769,7 +2766,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 .iter()
                 .any(|w| *w > 0.0);
             if b.background_color.is_transparent()
-                && b.gradients.is_none()
+                && b.look.is_none()
                 && !has_border
                 && b.outline.is_none()
                 && !hit_padding(s, self.width)
@@ -3374,9 +3371,6 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 }
             } else if let Some(b) = boxes.get_mut(slot) {
                 b.rect.width = finite(pen - b.rect.x);
-                if let Some((_, padding)) = &mut b.gradients {
-                    padding.right = 0.;
-                }
             }
         }
         // Bidi lines: the inline boxes span their own edges (and the line's content where an
@@ -3507,12 +3501,13 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     },
                     border: EdgeSizes::default(),
                     background_color: fl.style.background_color,
-                    gradients: (!fl.style.background_image.is_empty()).then(|| {
-                        (
-                            lode_css::SharedStyle::new(fl.style.clone()),
-                            EdgeSizes::default(),
-                        )
-                    }),
+                    look: (!fl.style.background_image.is_empty() || has_url(&fl.style)).then(
+                        || crate::InlineLook {
+                            style: lode_css::SharedStyle::new(fl.style.clone()),
+                            padding: EdgeSizes::default(),
+                            slice: None,
+                        },
+                    ),
                     border_color: fl.style.border_color,
                     border_style: fl.style.border_style,
                     opacity: 1.0,
@@ -3563,6 +3558,58 @@ impl<T: TextSystem> InlineContext<'_, T> {
         self.line_ext = 0.0;
         self.refresh_range();
         carried
+    }
+}
+
+fn has_url(s: &ComputedStyle) -> bool {
+    s.background_urls.iter().any(Option::is_some)
+}
+
+/// Whether an inline element with the style `s` needs an [`crate::InlineLook`].
+fn has_look(s: &ComputedStyle) -> bool {
+    !s.background_image.is_empty()
+        || has_url(s)
+        || s.border_radius != lode_css::BorderRadius::ZERO
+        || !s.box_shadow.is_empty()
+        || !s.mask.is_empty()
+        || s.clip_path.is_some()
+}
+
+/// Gives the fragments of each inline element that is cut over several lines their place in the
+/// whole ([`crate::InlineLook::slice`]).
+fn join_slices(lines: &mut [LineBox]) {
+    let sliced = |b: &InlineBoxFragment| {
+        b.look
+            .as_ref()
+            .is_some_and(|l| l.style.box_decoration_break == lode_css::BoxDecorationBreak::Slice)
+    };
+    let mut widths: HashMap<lode_dom::NodeId, (usize, f32)> = HashMap::new();
+    for b in lines.iter().flat_map(|l| &l.inline_boxes) {
+        if sliced(b) {
+            let (n, w) = widths.entry(b.node).or_default();
+            *n += 1;
+            *w = finite(*w + b.rect.width);
+        }
+    }
+    widths.retain(|_, (n, _)| *n > 1);
+    if widths.is_empty() {
+        return;
+    }
+    let mut before: HashMap<lode_dom::NodeId, f32> = HashMap::new();
+    for b in lines.iter_mut().flat_map(|l| &mut l.inline_boxes) {
+        if sliced(b)
+            && let Some(&(_, all)) = widths.get(&b.node)
+            && let Some(look) = &mut b.look
+        {
+            let at = before.entry(b.node).or_default();
+            let left = if look.style.direction == Direction::Rtl {
+                finite(all - *at - b.rect.width)
+            } else {
+                *at
+            };
+            look.slice = Some((left, all));
+            *at = finite(*at + b.rect.width);
+        }
     }
 }
 

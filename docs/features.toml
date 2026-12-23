@@ -330,7 +330,7 @@ note = "`alignment-baseline: baseline | <baseline-metric>` (not inherited, initi
 [[category.feature]]
 name = "Inline elements' own background, border and padding"
 status = "supported"
-note = "Per line fragment; `box-decoration-break: slice | clone` (clone: both edges on every fragment, reserved in line breaking, margins outside the painted box; sliced in bidi paragraphs and in multicol column fragments); rectangular (no `border-radius` on inline fragments)"
+note = "Per line fragment; `box-decoration-break: slice | clone` (clone: both edges on every fragment, reserved in line breaking, margins outside the painted box; sliced in bidi paragraphs and in multicol column fragments); images, `border-radius`, `box-shadow`, `background-clip: text`, `mask-image` and `clip-path` on the fragments (the text of the element is not masked or clipped; no `border-image`)"
 
 [[category.feature]]
 name = "Lists (`list-item`, markers, `<ol start reversed>`, `<li value>`)"

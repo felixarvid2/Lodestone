@@ -728,6 +728,10 @@ impl Mapper {
         for ib in &mut line.inline_boxes {
             ib.rect = self.map_rect(ib.rect);
             ib.border = to_physical(ib.border, self.mode);
+            if let Some(look) = &mut ib.look {
+                look.padding = to_physical(look.padding, self.mode);
+                look.slice = None;
+            }
         }
         true
     }

@@ -6528,11 +6528,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         // An element with animated values neither shares nor is shared (its result is not a
         // function of the cascade inputs alone).
         let animated = anim.and_then(|a| a.get(el));
-        let web = if doc.inline_styles_blocked() {
-            &[][..]
-        } else {
-            doc.web_animations(el)
-        };
+        let web = doc.web_animations(el);
         // The result id of the parent, when it was visited in this pass (it then is on top).
         let parent_result = id_path.last().copied();
         let shareable = *share
@@ -6550,10 +6546,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         let info = |parent_lang| ElementInfo::new(doc, el, data, sibling_index, parent_lang);
         stack.enter(el, info, list, &mut *budget);
         let views = stack.views(sets);
-        let inline_css = match data.attr("style") {
-            _ if doc.inline_styles_blocked() => None,
-            attr => attr,
-        };
+        let inline_css = doc.style_attribute(data);
         let mut hint_css = presentational_hint_css(doc, el, data);
         // Resolve once, before logical declarations are mapped to physical sides.
         // An author direction still wins over this HTML hint.
