@@ -77,9 +77,10 @@ impl Page {
                                     .iter()
                                     .all(|k| e.attr(k).is_none())
                         })
-                        && self.styles.get(n).is_some_and(|s| {
-                            s.position == Position::Absolute && !s.transform.is_empty()
-                        })
+                        && self
+                            .styles
+                            .get(n)
+                            .is_some_and(|s| s.position == Position::Absolute && s.has_transform())
                 });
                 if label || decoration {
                     sample.blocked = Some(run.node);

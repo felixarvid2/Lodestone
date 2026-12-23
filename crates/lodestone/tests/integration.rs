@@ -207,6 +207,8 @@ mod images;
 mod incremental_relayout;
 #[path = "incremental_restyle.rs"]
 mod incremental_restyle;
+#[path = "individual_transforms.rs"]
+mod individual_transforms;
 #[path = "inline_relative.rs"]
 mod inline_relative;
 #[path = "inline_svg.rs"]
@@ -363,6 +365,8 @@ mod sticky;
 mod stylesheets;
 #[path = "svg_images.rs"]
 mod svg_images;
+#[path = "svg_sprites.rs"]
+mod svg_sprites;
 #[path = "system_fonts.rs"]
 mod system_fonts;
 #[path = "tab_size.rs"]

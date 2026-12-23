@@ -251,6 +251,22 @@ impl<'a> Style<'a> {
         }
         Some(st)
     }
+    /// The declarations of `rules` for `n`, then those of its `style`.
+    pub fn declared(n: N<'a>, rules: &[Rule<'a>], budget: &mut usize) -> Option<String> {
+        let mut out = String::new();
+        let own = n.attribute("style").unwrap_or("");
+        let class_cost = n.attribute("class").map_or(0, str::len);
+        for rule in rules {
+            *budget = budget.checked_sub(class_cost + rule.selector.len())?;
+            if matches(n, rule.selector) {
+                out.push_str(rule.body);
+                out.push(';');
+            }
+        }
+        out.push_str(own);
+        *budget = budget.checked_sub(out.len())?;
+        Some(out)
+    }
     pub fn opacity(&self, k: &str) -> f32 {
         length(self.get(k), 1.).unwrap_or(1.).clamp(0., 1.)
     }

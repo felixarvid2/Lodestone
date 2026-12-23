@@ -12,6 +12,7 @@ use crate::counter_style::parse_list_style_type_token;
 use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_backdrop_filter, parse_filter};
 use crate::gradient::{SpecAxis, SpecPoint, split_commas};
+use crate::individual::{self, SpecTranslate};
 use crate::mask;
 use crate::mask_border;
 use crate::object_view_box::{SpecViewBox, parse_view_box};
@@ -119,6 +120,10 @@ pub(crate) enum Prop {
     LineClamp,
     WebkitBox,
     WebkitBoxOrient,
+    WebkitBoxAlign,
+    WebkitBoxPack,
+    WebkitBoxDirection,
+    WebkitBoxFlex,
     ListStyleType,
     ListStyleImage,
     ListStylePosition,
@@ -210,6 +215,9 @@ pub(crate) enum Prop {
     JustifyItems,
     JustifySelf,
     Transform,
+    Translate,
+    Rotate,
+    Scale,
     TransformOrigin,
     TextOverflow,
     ScrollbarWidth,
@@ -245,6 +253,7 @@ pub(crate) enum Prop {
     TransformStyle,
     AspectRatio,
     ClipPath,
+    Clip,
     ShapeOutside,
     ShapeMargin,
     TextUnderlineOffset,
@@ -438,6 +447,10 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::LineClamp,
     Prop::WebkitBox,
     Prop::WebkitBoxOrient,
+    Prop::WebkitBoxAlign,
+    Prop::WebkitBoxPack,
+    Prop::WebkitBoxDirection,
+    Prop::WebkitBoxFlex,
     Prop::ListStyleType,
     Prop::ListStyleImage,
     Prop::ListStylePosition,
@@ -529,6 +542,9 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::JustifyItems,
     Prop::JustifySelf,
     Prop::Transform,
+    Prop::Translate,
+    Prop::Rotate,
+    Prop::Scale,
     Prop::TransformOrigin,
     Prop::TextOverflow,
     Prop::ScrollbarWidth,
@@ -564,6 +580,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TransformStyle,
     Prop::AspectRatio,
     Prop::ClipPath,
+    Prop::Clip,
     Prop::ShapeOutside,
     Prop::ShapeMargin,
     Prop::TextUnderlineOffset,
@@ -1304,6 +1321,10 @@ pub(crate) enum Value {
     Transform(Vec<SpecFn>),
     /// `transform-origin` (x, y).
     TransformOrigin(Lp, Lp),
+    /// `translate`, `rotate` and `scale`: `None` for `none`.
+    Translate(Option<SpecTranslate>),
+    Rotate(Option<crate::Rotate>),
+    Scale(Option<[f32; 3]>),
     /// `perspective`: `None` for `none`, else the distance (non-negative length).
     Perspective(Option<Length>),
     /// `perspective-origin` (x, y).
@@ -1322,6 +1343,8 @@ pub(crate) enum Value {
     MaskPos(Vec<SpecPoint>),
     /// `clip-path`: `None` for `none`.
     ClipPath(Option<SpecClipPath>),
+    /// `clip`: the sides of `rect()`.
+    Clip(Option<Box<[Option<Lp>; 4]>>),
     /// `shape-outside`: `None` for `none`.
     ShapeOutside(Option<Box<SpecShapeOutside>>),
     /// `mix-blend-mode`.
@@ -2555,6 +2578,10 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-box" => vec![Prop::TextBoxTrim, Prop::TextBoxEdge],
         "line-clamp" | "-webkit-line-clamp" => vec![Prop::LineClamp],
         "-webkit-box-orient" => vec![Prop::WebkitBoxOrient],
+        "-webkit-box-align" => vec![Prop::WebkitBoxAlign],
+        "-webkit-box-pack" => vec![Prop::WebkitBoxPack],
+        "-webkit-box-direction" => vec![Prop::WebkitBoxDirection],
+        "-webkit-box-flex" => vec![Prop::WebkitBoxFlex],
         "visibility" => vec![Prop::Visibility],
         "touch-action" => vec![Prop::TouchAction],
         "scroll-behavior" => vec![Prop::ScrollBehavior],
@@ -2674,11 +2701,15 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "opacity" => vec![Prop::Opacity],
         "transform" => vec![Prop::Transform],
         "transform-origin" => vec![Prop::TransformOrigin],
+        "translate" => vec![Prop::Translate],
+        "rotate" => vec![Prop::Rotate],
+        "scale" => vec![Prop::Scale],
         "perspective" => vec![Prop::Perspective],
         "perspective-origin" => vec![Prop::PerspectiveOrigin],
         "filter" => vec![Prop::Filter],
         "backdrop-filter" => vec![Prop::BackdropFilter],
         "clip-path" => vec![Prop::ClipPath],
+        "clip" => vec![Prop::Clip],
         "shape-outside" => vec![Prop::ShapeOutside],
         "shape-margin" => vec![Prop::ShapeMargin],
         "mask-image" => vec![Prop::MaskImage],
@@ -3833,14 +3864,19 @@ fn parse_breadth(toks: &[Token], flexible: bool) -> Option<SpecBreadth> {
 /// One `<track-size>`: a breadth or `minmax(<inflexible-breadth>, <track-breadth>)`.
 /// A fit-content() track can stand alone or be repeated but cannot be a minmax() argument.
 fn parse_track_size(toks: &[Token]) -> Option<SpecTrack> {
-    if let Some(Token::Function(name)) = toks.first() {
-        if name.eq_ignore_ascii_case("fit-content") && toks.last() == Some(&Token::RParen) {
-            return Some(SpecTrack {
-                min: SpecBreadth::Auto,
-                max: SpecBreadth::FitContent(parse_lp(&toks[1..toks.len() - 1], false)?),
-            });
-        }
-        if !name.eq_ignore_ascii_case("minmax") || toks.last() != Some(&Token::RParen) {
+    if let Some(Token::Function(name)) = toks.first()
+        && name.eq_ignore_ascii_case("fit-content")
+        && toks.last() == Some(&Token::RParen)
+    {
+        return Some(SpecTrack {
+            min: SpecBreadth::Auto,
+            max: SpecBreadth::FitContent(parse_lp(&toks[1..toks.len() - 1], false)?),
+        });
+    }
+    if let Some(Token::Function(name)) = toks.first()
+        && name.eq_ignore_ascii_case("minmax")
+    {
+        if toks.last() != Some(&Token::RParen) {
             return None;
         }
         let args = split_commas(&toks[1..toks.len() - 1]);
@@ -4707,6 +4743,34 @@ fn parse_flex(toks: &[Token]) -> Option<(f32, f32, Value)> {
     ))
 }
 
+/// `clip: auto | rect(<top>, <right>, <bottom>, <left>)` (Masking 1 §8.1): each side is a length
+/// from the top or left border edge, or `auto` (`None`). The commas may be left out.
+fn parse_clip(toks: &[Token]) -> Option<Option<Box<[Option<Lp>; 4]>>> {
+    if let [t] = toks {
+        return (kw(t).as_deref() == Some("auto")).then_some(None);
+    }
+    let [Token::Function(name), inner @ .., Token::RParen] = toks else {
+        return None;
+    };
+    if !name.eq_ignore_ascii_case("rect") {
+        return None;
+    }
+    let sides = split_commas(inner);
+    let sides = match sides.len() {
+        4 => sides,
+        1 => components(inner)?,
+        _ => return None,
+    };
+    let sides: Vec<Option<Lp>> = sides
+        .into_iter()
+        .map(|side| match side {
+            [t] if kw(t).as_deref() == Some("auto") => Some(None),
+            side => crate::values::parse_length_only(side, true).map(Some),
+        })
+        .collect::<Option<_>>()?;
+    Some(Some(Box::new(sides.try_into().ok()?)))
+}
+
 fn parse_max(toks: &[Token]) -> Option<Lpa> {
     if let [Token::Ident(i)] = toks {
         return i.eq_ignore_ascii_case("none").then_some(Lpa::Auto);
@@ -5289,7 +5353,7 @@ fn parse_specified(
                 (parse_display_pair(toks)?, false)
             } else {
                 let name = kw(one()?)?;
-                // `-webkit-box` is a block container here (see `ComputedStyle::effective_line_clamp`).
+                // The cascade makes a flex container of a `-webkit-box` that does not clamp lines.
                 let d = match crate::alias::keyword(&name, &["flex", "inline-flex"]) {
                     "block" | "-webkit-box" => Display::Block,
                     "grid" => Display::Grid,
@@ -5310,7 +5374,7 @@ fn parse_specified(
                     "flex" => Display::Flex,
                     "inline-flex" => Display::InlineFlex,
                     "inline" => Display::Inline,
-                    "inline-block" => Display::InlineBlock,
+                    "inline-block" | "-webkit-inline-box" => Display::InlineBlock,
                     "ruby" => Display::Ruby,
                     "ruby-base" => Display::RubyBase,
                     "ruby-text" => Display::RubyText,
@@ -5322,7 +5386,7 @@ fn parse_specified(
                     "none" => Display::None,
                     _ => return None,
                 };
-                (d, name == "-webkit-box")
+                (d, matches!(&*name, "-webkit-box" | "-webkit-inline-box"))
             };
             spec(out, Prop::Display, Value::Display(d));
             spec(out, Prop::WebkitBox, Value::Flag(webkit_box));
@@ -5383,12 +5447,12 @@ fn parse_specified(
             spec(
                 out,
                 Prop::BackgroundPositionX,
-                Value::BgPosAxis(v.iter().map(|p| p.x).collect()),
+                Value::BgPosAxis(v.iter().map(|p| p.x.clone()).collect()),
             );
             spec(
                 out,
                 Prop::BackgroundPositionY,
-                Value::BgPosAxis(v.iter().map(|p| p.y).collect()),
+                Value::BgPosAxis(v.iter().map(|p| p.y.clone()).collect()),
             );
         }
         "background" => {
@@ -5403,7 +5467,7 @@ fn parse_specified(
             spec(
                 out,
                 Prop::BackgroundSize,
-                Value::BgSize(l.iter().map(|x| x.size).collect()),
+                Value::BgSize(l.iter().map(|x| x.size.clone()).collect()),
             );
             spec(
                 out,
@@ -5434,12 +5498,12 @@ fn parse_specified(
             spec(
                 out,
                 Prop::BackgroundPositionX,
-                Value::BgPosAxis(l.iter().map(|x| x.position.x).collect()),
+                Value::BgPosAxis(l.iter().map(|x| x.position.x.clone()).collect()),
             );
             spec(
                 out,
                 Prop::BackgroundPositionY,
-                Value::BgPosAxis(l.iter().map(|x| x.position.y).collect()),
+                Value::BgPosAxis(l.iter().map(|x| x.position.y.clone()).collect()),
             );
         }
         "margin" => {
@@ -6538,8 +6602,6 @@ fn parse_specified(
             spec(out, Prop::LineClamp, value);
         }
         "-webkit-box-orient" => {
-            // `horizontal` and `inline-axis` are accepted but make the clamp inert: only the
-            // vertical orientation is laid out (as a block container).
             let vertical = match kw(one()?)?.as_str() {
                 "vertical" | "block-axis" => true,
                 "horizontal" | "inline-axis" => false,
@@ -6547,10 +6609,59 @@ fn parse_specified(
             };
             spec(out, Prop::WebkitBoxOrient, Value::Flag(vertical));
         }
+        "-webkit-box-align" => {
+            let a = match kw(one()?)?.as_str() {
+                "stretch" => AlignItems::Stretch,
+                "start" => AlignItems::FlexStart,
+                "end" => AlignItems::FlexEnd,
+                "center" => AlignItems::Center,
+                "baseline" => AlignItems::Baseline,
+                _ => return None,
+            };
+            spec(out, Prop::WebkitBoxAlign, Value::AlignItems(a));
+        }
+        "-webkit-box-pack" => {
+            let j = match kw(one()?)?.as_str() {
+                "start" => JustifyContent::FlexStart,
+                "end" => JustifyContent::FlexEnd,
+                "center" => JustifyContent::Center,
+                "justify" => JustifyContent::SpaceBetween,
+                _ => return None,
+            };
+            spec(out, Prop::WebkitBoxPack, Value::JustifyContent(j));
+        }
+        "-webkit-box-direction" => {
+            let reverse = match kw(one()?)?.as_str() {
+                "normal" => false,
+                "reverse" => true,
+                _ => return None,
+            };
+            spec(out, Prop::WebkitBoxDirection, Value::Flag(reverse));
+        }
+        "-webkit-box-flex" => spec(
+            out,
+            Prop::WebkitBoxFlex,
+            Value::Number(flex_factor(one()?)?),
+        ),
         "transform" => spec(
             out,
             Prop::Transform,
             Value::Transform(parse_transform(toks)?),
+        ),
+        "translate" => spec(
+            out,
+            Prop::Translate,
+            Value::Translate(individual::parse_translate(toks)?),
+        ),
+        "rotate" => spec(
+            out,
+            Prop::Rotate,
+            Value::Rotate(individual::parse_rotate(toks)?),
+        ),
+        "scale" => spec(
+            out,
+            Prop::Scale,
+            Value::Scale(individual::parse_scale(toks)?),
         ),
         "filter" => spec(out, Prop::Filter, Value::Filter(parse_filter(toks)?)),
         "backdrop-filter" => spec(
@@ -6672,12 +6783,12 @@ fn parse_specified(
             spec(
                 out,
                 Prop::MaskPosition,
-                Value::MaskPos(l.iter().map(|x| x.position).collect()),
+                Value::MaskPos(l.iter().map(|x| x.position.clone()).collect()),
             );
             spec(
                 out,
                 Prop::MaskSize,
-                Value::BgSize(l.iter().map(|x| x.size).collect()),
+                Value::BgSize(l.iter().map(|x| x.size.clone()).collect()),
             );
             spec(
                 out,
@@ -6699,6 +6810,7 @@ fn parse_specified(
                 out.push((p, DeclValue::Initial));
             }
         }
+        "clip" => spec(out, Prop::Clip, Value::Clip(parse_clip(toks)?)),
         "clip-path" => spec(out, Prop::ClipPath, Value::ClipPath(parse_clip_path(toks)?)),
         "shape-outside" => spec(
             out,

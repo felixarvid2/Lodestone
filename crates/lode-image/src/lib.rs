@@ -318,6 +318,11 @@ impl DecodedImage {
         self.vector.is_some()
     }
 
+    /// The file of a drawing, which other drawings can take parts of (`<use>`).
+    pub fn drawing_source(&self) -> Option<&[u8]> {
+        self.vector.as_ref()?.source()
+    }
+
     /// The image for a box of `size` CSS px that is `pixels` device pixels: a drawing is
     /// rasterized for it (or was before) and fills it, with `preserveAspectRatio` where the
     /// proportions differ. The size of the raster is `pixels` rounded up, or less when that is

@@ -1335,6 +1335,11 @@ pub fn fuzz_svg(data: &[u8]) {
         max_side: 512,
         max_alloc: 1024 * 1024,
     };
+    for part in lode_svg::sprite::parts(data, "p-", &["", "a", "g"], &mut (1 << 20)) {
+        let part = part.map_or(String::new(), |p| p.xml);
+        let icon = format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{part}</svg>");
+        let _ = lode_svg::draw(&icon, (8.0, 8.0), 1.0, &limits, &mut (1 << 20));
+    }
     if let Ok(img) = lode_svg::decode(data, &limits) {
         let n = u64::from(img.width()) * u64::from(img.height());
         assert!(n > 0 && n <= limits.max_pixels);

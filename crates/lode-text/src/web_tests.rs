@@ -20,6 +20,10 @@ fn desc(family: &str, weight: (u16, u16), style: WebStyle, ranges: &[(u32, u32)]
         family: family.into(),
         weight,
         style,
+        auto_weight: false,
+        width: None,
+        slant: None,
+        features: Vec::new(),
         unicode_ranges: ranges.to_vec(),
         order: 0,
         ascent_override: None,
@@ -475,6 +479,10 @@ fn metric_overrides_replace_ascent_descent_and_line_gap() {
             family: "Overridden".into(),
             weight: (400, 400),
             style: WebStyle::Normal,
+            auto_weight: false,
+            width: None,
+            slant: None,
+            features: Vec::new(),
             unicode_ranges: vec![],
             order: 0,
             ascent_override: Some(0.9),
@@ -495,6 +503,10 @@ fn metric_overrides_replace_ascent_descent_and_line_gap() {
             family: "AscentOnly".into(),
             weight: (400, 400),
             style: WebStyle::Normal,
+            auto_weight: false,
+            width: None,
+            slant: None,
+            features: Vec::new(),
             unicode_ranges: vec![],
             order: 0,
             ascent_override: Some(0.5),
@@ -512,4 +524,199 @@ fn metric_overrides_replace_ascent_descent_and_line_gap() {
     // A variation instance of a web face keeps its base face's overrides.
     let varied = ctx.vary_font(a, &[(*b"opsz", 40.0)]);
     assert_eq!(varied, a, "a static face has no opsz axis");
+}
+
+fn styled(ctx: &FontContext, names: &[&str], weight: u16, width: f32, slant: f32) -> FontId {
+    let style = FaceStyle {
+        weight,
+        width,
+        slant,
+        synthesize_bold: true,
+    };
+    ctx.select_styled(&q(weight.clamp(100, 900), slant != 0.0), names, &style)
+}
+
+/// The test font with its one axis (8 to 72, default 8) under another tag.
+fn with_axis(tag: &[u8; 4]) -> WebFont {
+    let mut data = OPSZ.to_vec();
+    for i in 0..data.len() - 4 {
+        if &data[i..i + 4] == b"opsz" {
+            data[i..i + 4].copy_from_slice(tag);
+        }
+    }
+    font(&data)
+}
+
+#[test]
+fn a_variable_web_face_takes_the_weight_of_the_style() {
+    let ctx = FontContext::with_bundled_fonts();
+    let axis = with_axis(b"wght");
+    ctx.add_web_face(desc("Ranged", (1, 40), WebStyle::Normal, &[]), &axis)
+        .unwrap();
+    let auto = WebFaceDesc {
+        auto_weight: true,
+        ..desc("Auto", (400, 400), WebStyle::Normal, &[])
+    };
+    ctx.add_web_face(auto, &axis).unwrap();
+    let at = |font: FontId| ctx.variation_coords(font).first().copied().unwrap_or(0.0);
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "{a} {b}");
+    near(at(styled(&ctx, &["Ranged"], 24, 100.0, 0.0)), 0.25);
+    // Clamped to the declared range, or to the axis without one.
+    near(at(styled(&ctx, &["Ranged"], 900, 100.0, 0.0)), 0.5);
+    near(at(styled(&ctx, &["Auto"], 900, 100.0, 0.0)), 1.0);
+    // `font-variation-settings` win.
+    let base = styled(&ctx, &["Ranged"], 24, 100.0, 0.0);
+    near(at(ctx.vary_font(base, &[(*b"wght", 72.0)])), 1.0);
+    // The glyphs carry the varied face, not the id of the stack.
+    let glyph = ctx.shape(base, 20.0, "H").glyphs[0].font;
+    assert_ne!(glyph, base);
+    near(at(glyph), 0.25);
+    // A size for `opsz` makes no new stack where the font has no such axis.
+    assert_eq!(ctx.vary_font(base, &[(*b"opsz", 17.0)]), base);
+}
+
+#[test]
+fn a_style_leans_and_widens_a_variable_web_face() {
+    let ctx = FontContext::with_bundled_fonts();
+    let width = WebFaceDesc {
+        width: Some((8.0, 40.0)),
+        ..desc("Width", (400, 400), WebStyle::Normal, &[])
+    };
+    ctx.add_web_face(width, &with_axis(b"wdth")).unwrap();
+    let font = styled(&ctx, &["Width"], 400, 100.0, 0.0);
+    assert!((ctx.variation_coords(font)[0] - 0.5).abs() < 0.01);
+    // The axis of the test font has only positive values, and `slnt` counts the other way.
+    ctx.add_web_face(
+        desc("Slant", (400, 400), WebStyle::Normal, &[]),
+        &with_axis(b"slnt"),
+    )
+    .unwrap();
+    let left = styled(&ctx, &["Slant"], 400, 100.0, -40.0);
+    assert!((ctx.variation_coords(left)[0] - 0.5).abs() < 0.01);
+    assert!(ctx.is_slanted(ctx.shape(left, 20.0, "H").glyphs[0].font));
+    assert!(!ctx.is_slanted(styled(&ctx, &["Slant"], 400, 100.0, 0.0)));
+}
+
+#[test]
+fn a_light_web_face_is_emboldened_without_getting_wider() {
+    let ctx = FontContext::with_bundled_fonts();
+    ctx.add_web_face(
+        desc("Light", (400, 400), WebStyle::Normal, &[]),
+        &font(MONO),
+    )
+    .unwrap();
+    ctx.add_web_face(desc("Bold", (700, 700), WebStyle::Italic, &[]), &font(MONO))
+        .unwrap();
+    let ink = |font: FontId| {
+        let run = ctx.shape(font, 40.0, "l");
+        let glyph = run.glyphs[0];
+        let outline = ctx.glyph_outline(glyph.font, glyph.glyph_id, 40.0).unwrap();
+        let (left, _, right, _) = outline.bounds().unwrap();
+        (right - left, run.width)
+    };
+    let (thin, advance) = ink(styled(&ctx, &["Light"], 400, 100.0, 0.0));
+    let (thick, same) = ink(styled(&ctx, &["Light"], 700, 100.0, 0.0));
+    assert!(thick > thin + 0.5, "{thick} {thin}");
+    assert_eq!(advance, same);
+    // A face that says it is bold stays as it is.
+    assert_eq!(ink(styled(&ctx, &["Bold"], 700, 100.0, 0.0)).0, thin);
+    // `font-synthesis: none`.
+    let style = FaceStyle {
+        weight: 700,
+        width: 100.0,
+        slant: 0.0,
+        synthesize_bold: false,
+    };
+    let plain = ctx.select_styled(&q(700, false), &["Light"], &style);
+    assert_eq!(ink(plain).0, thin);
+    // An italic face is not leaned once more.
+    assert!(ctx.is_slanted(styled(&ctx, &["Bold"], 700, 100.0, 14.0)));
+    assert!(!ctx.is_slanted(styled(&ctx, &["Light"], 400, 100.0, 14.0)));
+}
+
+#[test]
+fn the_whole_family_list_is_searched_for_each_character() {
+    let ctx = FontContext::with_bundled_fonts();
+    let add = |name: &str, data: &[u8], ranges: &[(u32, u32)], order: u32| {
+        let d = WebFaceDesc {
+            order,
+            ..desc(name, (400, 400), WebStyle::Normal, ranges)
+        };
+        ctx.add_web_face(d, &font(data)).unwrap();
+    };
+    add("Digits", SANS_BOLD, &[(0x30, 0x39)], 0);
+    add("Text", MONO, &[(0, 0xff)], 1);
+    add("Text", SERIF, &[(0x100, 0x2ff)], 2);
+    let font = styled(&ctx, &["Digits", "Text"], 400, 100.0, 0.0);
+    let run = ctx.shape(font, 20.0, "a1 \u{101}");
+    let ids: Vec<u16> = run.glyphs.iter().map(|g| g.font.0 - 0x4000).collect();
+    assert_eq!(ids, [1, 0, 1, 2]);
+    // The line is that of the first face with a space, and so is a space on its own.
+    let mono = ctx.select_named(&q(400, false), &["Digits", "Text"]).0;
+    assert_eq!(mono, 0x4000, "the first family, whatever it covers");
+    assert_eq!(ctx.metrics(font, 20.0), ctx.metrics(FontId(0x4001), 20.0));
+    let space = ctx.shape(font, 20.0, " ");
+    assert_eq!(space.glyphs[0].font, FontId(0x4001));
+    // A bundled face before a web family, and the generic face after them.
+    let icons = styled(&ctx, &["Arial", "Digits"], 400, 100.0, 0.0);
+    let run = ctx.shape(icons, 20.0, "1");
+    assert!(ctx.is_bundled(run.glyphs[0].font));
+    let serif = FontQuery {
+        family: Family::Serif,
+        ..q(400, false)
+    };
+    let style = FaceStyle {
+        weight: 400,
+        width: 100.0,
+        slant: 0.0,
+        synthesize_bold: true,
+    };
+    let font = ctx.select_styled(&serif, &["Digits"], &style);
+    assert_eq!(
+        ctx.shape(font, 20.0, "a").glyphs[0].font,
+        ctx.select(&serif)
+    );
+    assert_eq!(
+        ctx.metrics(font, 20.0),
+        ctx.metrics(ctx.select(&serif), 20.0)
+    );
+}
+
+#[test]
+fn width_and_features_of_the_rule() {
+    let ctx = FontContext::with_bundled_fonts();
+    for (i, width) in [(75.0, 75.0), (100.0, 100.0), (125.0, 150.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let d = WebFaceDesc {
+            order: i as u32,
+            width: Some(width),
+            ..desc("W", (400, 400), WebStyle::Normal, &[])
+        };
+        ctx.add_web_face(d, &font(MONO)).unwrap();
+    }
+    let pick = |width: f32| {
+        let font = styled(&ctx, &["W"], 400, width, 0.0);
+        ctx.shape(font, 20.0, "a").glyphs[0].font.0 - 0x4000
+    };
+    assert_eq!(
+        [50.0, 80.0, 100.0, 110.0, 140.0, 200.0].map(pick),
+        [0, 0, 1, 2, 2, 2]
+    );
+    // `liga` off in the rule, on again in the style.
+    let sans = include_bytes!("../fonts/DejaVuSans.ttf");
+    let d = WebFaceDesc {
+        features: vec![(*b"liga", 0)],
+        ..desc("L", (400, 400), WebStyle::Normal, &[])
+    };
+    ctx.add_web_face(d, &font(sans)).unwrap();
+    let l = styled(&ctx, &["L"], 400, 100.0, 0.0);
+    let glyphs = |features: &[([u8; 4], u32)]| {
+        ctx.shape_features(l, 20.0, "fi", false, features)
+            .glyphs
+            .len()
+    };
+    assert_eq!(glyphs(&[]), 2);
+    assert_eq!(glyphs(&[(*b"liga", 1)]), 1);
 }

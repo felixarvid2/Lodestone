@@ -168,7 +168,7 @@ demo = "queries"
 [[category.feature]]
 name = "`calc()`, `min()`, `max()`, `clamp()`"
 status = "supported"
-note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; also round(), mod(), rem(), abs(), sign() and the constants e, pi, infinity, NaN (no nesting of non-linear terms in lengths); scalar pow(), sqrt(), exp(), log(), hypot(), trigonometry and inverse functions, with typed angles in transforms. Dimensional hypot() and atan2() need matching units. Property grammars still determine where calculations are accepted; a percentage that cancels (`10% - 10%`) still counts as a percentage (auto against an indefinite basis); calc() of lengths in media-query width/height features (negative clamps to 0) and in gradient/background `<position>` values (at most two units besides the percentage; including three- and four-component edge offsets and single-axis background positions)"
+note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; also round(), mod(), rem(), abs(), sign() and the constants e, pi, infinity, NaN (they nest and add in lengths, at most 128 parts in one value; round(), mod(), rem(), abs() and hypot() take no such functions of percentages as arguments); scalar pow(), sqrt(), exp(), log(), hypot(), trigonometry and inverse functions, with typed angles in transforms. Dimensional hypot() and atan2() need matching units. Property grammars still determine where calculations are accepted; a percentage that cancels (`10% - 10%`) still counts as a percentage (auto against an indefinite basis); calc() of lengths in media-query width/height features (negative clamps to 0) and in gradient/background `<position>` values (at most two units besides the percentage; including three- and four-component edge offsets and single-axis background positions)"
 demo = "boxmodel"
 
 [[category.feature]]
@@ -741,9 +741,9 @@ note = "Offscreen layers (32 deep, 2^27 px); on an inline element it is applied 
 demo = "effects"
 
 [[category.feature]]
-name = "Transforms (`transform`, `transform-origin`, `perspective`, `perspective-origin`, `backface-visibility`)"
+name = "Transforms (`transform`, `translate`, `rotate`, `scale`, `transform-origin`, `perspective`, `perspective-origin`, `backface-visibility`)"
 status = "supported"
-note = "matrix, translate, scale, rotate, skew, the 3D functions (`translateZ()`, `translate3d()`, `scaleZ()`, `scale3d()`, `rotateX/Y/Z()`, `rotate3d()`, `matrix3d()` with a perspective row) and `perspective()`, composed in 4x4 and projected orthographically or through a homography (bilinear per pixel, boxes with a corner on or behind the viewer plane paint nothing); `perspective` and `perspective-origin` on a parent apply to its children, create a stacking context and a containing block for absolute/fixed boxes; `transform-style: preserve-3d` accumulates 4x4 transforms and perspectives from the 3D rendering context root and projects each plane separately in paint order (no depth sorting; grouping properties, overflow clips, fixed/sticky and `will-change` naming a grouping property flatten; animated or transitioned 3D contexts stay on the CPU); `backface-visibility: hidden` hides a box whose projected normal faces away (including the accumulated 3D context transform); painted through an offscreen surface; 3D matrices use perspective, translation, skew, scale and quaternion interpolation. Singular matrices and incompatible lists requiring a percentage basis fall back to discrete changes. Upscaled content is resampled"
+note = "matrix, translate, scale, rotate, skew, the 3D functions (`translateZ()`, `translate3d()`, `scaleZ()`, `scale3d()`, `rotateX/Y/Z()`, `rotate3d()`, `matrix3d()` with a perspective row) and `perspective()`, composed in 4x4 and projected orthographically or through a homography (bilinear per pixel, boxes with a corner on or behind the viewer plane paint nothing); `perspective` and `perspective-origin` on a parent apply to its children, create a stacking context and a containing block for absolute/fixed boxes; `transform-style: preserve-3d` accumulates 4x4 transforms and perspectives from the 3D rendering context root and projects each plane separately in paint order (no depth sorting; grouping properties, overflow clips, fixed/sticky and `will-change` naming a grouping property flatten; animated or transitioned 3D contexts stay on the CPU); `backface-visibility: hidden` hides a box whose projected normal faces away (including the accumulated 3D context transform); painted through an offscreen surface; 3D matrices use perspective, translation, skew, scale and quaternion interpolation. Singular matrices and incompatible lists requiring a percentage basis fall back to discrete changes. Upscaled content is resampled. `translate`, `rotate` and `scale` apply before the functions of `transform` and animate on their own, on the main thread"
 demo = "layout"
 
 [[category.feature]]
@@ -761,6 +761,11 @@ note = "blur, brightness, contrast, grayscale, hue-rotate, invert, opacity, satu
 name = "`backdrop-filter` (filter functions)"
 status = "supported"
 note = "blur, drop-shadow and the colour functions (grayscale, brightness, contrast, invert, sepia, saturate, hue-rotate, opacity; at most 32, blur capped at 100 px, first 8 blur/drop-shadow applied); spatial functions sample the backdrop with the mirror edge mode at the border box; filters the backdrop behind the border box (clipped by border-radius) before the box paints, through an offscreen group; creates a stacking context, a containing block for absolute/fixed boxes and a backdrop root; opacity fades the filtered backdrop too; no url() (SVG) filters, no element transform/mask/clip-path/filter on the backdrop; past the layer or filter-work caps the effect is skipped"
+
+[[category.feature]]
+name = "`clip`"
+status = "supported"
+note = "`auto | rect(<top>, <right>, <bottom>, <left>)`, with or without commas, each a length or `auto`; on absolutely positioned and fixed boxes only, clips descendants and hit testing, animates between rectangles; fixed boxes inside are not clipped"
 
 [[category.feature]]
 name = "`clip-path` (basic shapes)"

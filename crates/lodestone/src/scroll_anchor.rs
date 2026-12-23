@@ -35,7 +35,7 @@ fn visit(tree: &LayoutTree, mut accept: impl FnMut(Owner, NodeId, Rect, f32)) {
         remaining -= 1;
         let s = &b.style;
         if !s.overflow_anchor
-            || !s.transform.is_empty()
+            || s.has_transform()
             || s.perspective.is_some()
             || matches!(
                 s.position,

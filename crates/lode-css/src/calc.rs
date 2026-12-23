@@ -11,15 +11,16 @@
 //! `ch`, `ex`, `vw`, `vh`, `vmin`, `vmax`, `cqw`, `cqh`, `cqmin`, `cqmax`, `%`), which is closed under `+`, `-`, and `*` / `/` by a number.
 //! `min`, `max` and `clamp` of linear arguments become bounds on the first one; bounds are
 //! dropped when one argument is at least as small in every coefficient (all units are
-//! non-negative quantities). A bounded value can be shifted and scaled by a number but two
-//! bounded values cannot be added, and a `min`/`max` keeps at most [`MAX_BOUNDS`] bounds on a
-//! side; both cases make the declaration invalid. `ch` and `ex` stay
+//! non-negative quantities). A bounded value can be shifted and scaled by a number. What does not
+//! fit (a `min()` inside a `max()`, more than [`MAX_BOUNDS`] bounds on a side, the sum of two
+//! bounded values) is one extra term `value + k * op(args...)` whose arguments are again such
+//! expressions ([`STerm`]). `ch` and `ex` stay
 //! separate coefficients until the element's font is known.
 //!
 //! `round()`, `mod()`, `rem()` and `abs()` of length-percentages cannot be reduced to that form
 //! (the percentage basis is only known at layout). Such an expression is kept as one extra term
 //! of the reduced form, `value + k * op(a, b)` with `a` and `b` linear combinations ([`SNl`]); it
-//! can be shifted and scaled like a bounded value but two of them cannot be added, and their
+//! can be shifted and scaled like a bounded value, and its
 //! arguments must be plain linear combinations (no nested `min()`, `round()` ...), otherwise the
 //! declaration is invalid. All-number arguments (including the constants `e`, `pi`, `infinity`,
 //! `-infinity` and `NaN`) are folded while parsing, as are length arguments that are all px.
@@ -32,20 +33,22 @@
 //! invalid). Collinear non-negative length combinations fold while parsing; otherwise the
 //! value is kept as one extra term `value + k * hypot(args...)` ([`SHypot`]), evaluated after
 //! relative units resolve at computed-value time and against the percentage basis at layout.
-//! Bounded or `round()`-like terms cannot be `hypot()` arguments, and at most one extra term
-//! fits in a sum.
+//! Bounded or `round()`-like terms cannot be `hypot()` arguments.
 //!
-//! Limits: nesting deeper than [`MAX_DEPTH`] or more than [`MAX_TERMS`] operands is invalid.
+//! Limits: nesting deeper than [`MAX_DEPTH`] or more than [`MAX_TERMS`] operands is invalid, and
+//! so is a value with more than [`MAX_PARTS`] nested expressions.
 //! Division by zero is invalid. All arithmetic is finite: coefficients saturate at ±[`BIG`].
 
-use crate::NlOp;
 use crate::tokenizer::Token;
 use crate::values::unit_lin;
+use crate::{NlOp, TermOp};
 
 pub(crate) const MAX_DEPTH: usize = 16;
 pub(crate) const MAX_TERMS: usize = 64;
 /// Most `min()` / `max()` arguments (beyond the first) that survive reduction.
 pub(crate) const MAX_BOUNDS: usize = 2;
+/// Most expressions the terms of one value hold, nested ones included.
+pub(crate) const MAX_PARTS: usize = 128;
 /// Coefficients saturate here instead of overflowing to infinity.
 const BIG: f64 = 1e30;
 
@@ -160,8 +163,18 @@ pub(crate) struct SCalc {
     /// An extra term `k * op(a, b)` added to `value` (before the bounds apply).
     pub nl: Option<Box<SNl>>,
     /// An extra term `k * hypot(args...)` added to `value` (before the bounds apply).
-    /// Only one of `nl` and `hypot` is present.
     pub hypot: Option<Box<SHypot>>,
+    /// An extra term `k * op(args...)` added to `value` (before the bounds apply).
+    /// At most one of `nl`, `hypot` and `term` is present.
+    pub term: Option<Box<STerm>>,
+}
+
+/// `k * op(args...)`: a sum, `min()` or `max()` of expressions that are not linear.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct STerm {
+    pub op: TermOp,
+    pub k: f64,
+    pub args: Vec<SCalc>,
 }
 
 /// `k * op(a, b)`: a `round()`, `mod()`, `rem()` or `abs()` (then `b` is unused).
@@ -188,10 +201,39 @@ impl SCalc {
             hi: Vec::new(),
             nl: None,
             hypot: None,
+            term: None,
         }
     }
     pub(crate) fn is_plain(&self) -> bool {
-        self.lo.is_empty() && self.hi.is_empty() && self.nl.is_none() && self.hypot.is_none()
+        self.lo.is_empty()
+            && self.hi.is_empty()
+            && self.nl.is_none()
+            && self.hypot.is_none()
+            && self.term.is_none()
+    }
+    /// The expression that is only `op(args...)`; `None` when it has too many parts.
+    fn of_term(op: TermOp, args: Vec<SCalc>) -> Option<SCalc> {
+        let c = SCalc {
+            term: Some(Box::new(STerm { op, k: 1.0, args })),
+            ..SCalc::plain(Lin::default())
+        };
+        (c.parts() <= MAX_PARTS).then_some(c)
+    }
+    /// This expression and the ones in its term, counted.
+    fn parts(&self) -> usize {
+        let below = self
+            .term
+            .as_ref()
+            .map_or(0, |t| t.args.iter().map(SCalc::parts).sum());
+        below + 1
+    }
+    /// The arguments of the sum this expression is, else the expression itself.
+    fn into_summands(self) -> Vec<SCalc> {
+        let whole = self.value == Lin::default() && self.lo.is_empty() && self.hi.is_empty();
+        match self.term {
+            Some(t) if whole && t.op == TermOp::Sum && t.k == 1.0 => t.args,
+            term => vec![SCalc { term, ..self }],
+        }
     }
     fn map(&self, f: impl Fn(Lin) -> Lin) -> SCalc {
         SCalc {
@@ -200,9 +242,10 @@ impl SCalc {
             hi: self.hi.iter().map(|l| f(*l)).collect(),
             nl: self.nl.clone(),
             hypot: self.hypot.clone(),
+            term: self.term.clone(),
         }
     }
-    fn neg(&self) -> SCalc {
+    pub(crate) fn neg(&self) -> SCalc {
         SCalc {
             value: self.value.scale(-1.0),
             lo: self.hi.iter().map(|l| l.scale(-1.0)).collect(),
@@ -217,6 +260,12 @@ impl SCalc {
                 Box::new(SHypot {
                     k: sane(-h.k),
                     args: h.args.clone(),
+                })
+            }),
+            term: self.term.as_ref().map(|t| {
+                Box::new(STerm {
+                    k: sane(-t.k),
+                    ..(**t).clone()
                 })
             }),
         }
@@ -234,6 +283,9 @@ impl SCalc {
             if let Some(h) = &mut s.hypot {
                 h.k = sane(h.k * k);
             }
+            if let Some(t) = &mut s.term {
+                t.k = sane(t.k * k);
+            }
             s
         }
     }
@@ -242,7 +294,11 @@ impl SCalc {
             (true, true) => Some(SCalc::plain(self.value.add(o.value))),
             (false, true) => Some(self.map(|l| l.add(o.value))),
             (true, false) => Some(o.map(|l| l.add(self.value))),
-            (false, false) => None,
+            (false, false) => {
+                let mut args = self.clone().into_summands();
+                args.extend(o.clone().into_summands());
+                SCalc::of_term(TermOp::Sum, args)
+            }
         }
     }
 
@@ -288,6 +344,10 @@ impl SCalc {
                 .hypot
                 .as_ref()
                 .is_some_and(|h| h.args.iter().any(Lin::has_pct))
+            || self
+                .term
+                .as_ref()
+                .is_some_and(|t| t.args.iter().any(SCalc::has_percent))
             || self.value.has_pct()
             || self.lo.iter().any(Lin::has_pct)
             || self.hi.iter().any(Lin::has_pct)
@@ -306,14 +366,15 @@ impl SCalc {
                 .hypot
                 .as_ref()
                 .is_some_and(|h| h.args.iter().any(|l| l.sz != 0.0))
+            || self
+                .term
+                .as_ref()
+                .is_some_and(|t| t.args.iter().any(SCalc::has_size))
     }
 
     /// Whether this expression is exactly the `size` keyword (coefficient 1, no other term).
     pub(crate) fn is_size_only(&self) -> bool {
-        self.lo.is_empty()
-            && self.hi.is_empty()
-            && self.nl.is_none()
-            && self.hypot.is_none()
+        self.is_plain()
             && self.value.sz == 1.0
             && self.value.pct_seen == 0.0
             && self
@@ -349,6 +410,14 @@ impl SCalc {
             let r = hypot_f64(&args) * h.k;
             v += if r.is_nan() { 0.0 } else { r };
         }
+        if let Some(t) = &self.term {
+            let args: Vec<f64> = t
+                .args
+                .iter()
+                .map(|a| a.eval(base, size).map(f64::from))
+                .collect::<Option<_>>()?;
+            v += t.op.of(args) * t.k;
+        }
         for h in &self.hi {
             v = v.min(at(h)?);
         }
@@ -363,6 +432,8 @@ impl SCalc {
     }
 }
 
+// A value lives on the stack while one declaration is parsed.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CalcValue {
     /// Canonical degrees. Kept distinct from lengths and scalar radians.
@@ -421,18 +492,22 @@ fn min_max(is_min: bool, args: Vec<CalcValue>) -> Option<CalcValue> {
         };
         return Some(CalcValue::Number(n));
     }
-    let mut lins = Vec::new();
+    let mut dims = Vec::new();
     for a in args {
         match a {
-            CalcValue::Dim(c) if c.is_plain() => lins.push(c.value),
-            _ => return None,
+            CalcValue::Dim(c) => dims.push(c),
+            CalcValue::Number(_) | CalcValue::Angle(_) => return None,
         }
     }
-    let mut kept = reduce(lins, is_min).into_iter();
+    let op = if is_min { TermOp::Min } else { TermOp::Max };
+    if !dims.iter().all(SCalc::is_plain) {
+        return SCalc::of_term(op, dims).map(CalcValue::Dim);
+    }
+    let mut kept = reduce(dims.iter().map(|c| c.value).collect(), is_min).into_iter();
     let first = kept.next()?;
     let rest: Vec<Lin> = kept.collect();
     if rest.len() > MAX_BOUNDS {
-        return None;
+        return SCalc::of_term(op, dims).map(CalcValue::Dim);
     }
     let mut c = SCalc::plain(first);
     if is_min {
@@ -533,7 +608,13 @@ fn clamp_fn(args: Vec<CalcValue>) -> Option<CalcValue> {
                 hi: vec![hi.value],
                 nl: None,
                 hypot: None,
+                term: None,
             }))
+        }
+        // `max(lo, min(v, hi))`.
+        (lo @ CalcValue::Dim(_), v @ CalcValue::Dim(_), hi @ CalcValue::Dim(_)) => {
+            let upper = min_max(true, vec![v, hi])?;
+            min_max(false, vec![lo, upper])
         }
         _ => None,
     }
@@ -865,6 +946,7 @@ fn hypot_function(args: Vec<CalcValue>) -> Option<CalcValue> {
         hi: Vec::new(),
         nl: None,
         hypot: Some(Box::new(SHypot { k: 1.0, args: lins })),
+        term: None,
     }))
 }
 
@@ -1262,11 +1344,24 @@ pub(crate) fn substitute_size(c: &SCalc, basis: &Lin) -> Option<SCalc> {
             args: map_list(&h.args),
         })
     });
+    let term = match &c.term {
+        Some(t) => Some(Box::new(STerm {
+            op: t.op,
+            k: t.k,
+            args: t
+                .args
+                .iter()
+                .map(|a| substitute_size(a, basis))
+                .collect::<Option<_>>()?,
+        })),
+        None => None,
+    };
     Some(SCalc {
         value: sub(&c.value),
         lo: map_list(&c.lo),
         hi: map_list(&c.hi),
         nl,
         hypot,
+        term,
     })
 }

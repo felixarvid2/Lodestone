@@ -441,8 +441,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   **Implemented**.
 - `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
   min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
-  **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Not supported: adding
-  two min/max results, nested bounded functions as arguments, and calc in non-length properties.
+  **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Not supported:
+  calc in some non-length properties.
 - `progress()` (CSS Values 5): **Implemented** (partial). `progress(<value>, <start>, <end>)` in
   `calc()` and the other math contexts returns a number clamped to 0..1; a zero range returns 0
   and NaN returns 0. Number arguments are folded at parse time. Length and percentage arguments
@@ -2111,8 +2111,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the context accumulates the 4x4 matrices and `perspective` matrices of the context root
   through its ancestors, and each plane is projected once through its accumulated matrix
   (painted in paint order, no depth sorting). With `flat` (or a flattened box) children are
-  flattened into the box's plane as before. The individual `translate`/`rotate`/`scale` properties
-  are unsupported (invalid or ignored).
+  flattened into the box's plane as before. For `translate`, `rotate` and `scale` see
+  part 26.
   `backface-visibility: visible | hidden` (not inherited): a `hidden` box whose projected normal has
   a negative z component (`rotateY(180deg)`, `rotateX(180deg)`, `scaleX(-1)`, also through a
   perspective row or the accumulated transform of a 3D rendering context; the inverse-transpose
@@ -3180,6 +3180,45 @@ Next, in order (the milestone each item serves in brackets):
    external services and accessibility with users.
 5. The remaining phase 6 gaps: clipboard and download handling in the shell.
 6. Ferrite integration (phase 8, D14) as an opt-in engine, once approved (M6).
+
+### Web platform part 26
+
+- Icons from a file of their own: `<use href="icons.svg#menu">` in an inline `<svg>` shows the
+  element with that id, or the whole file. As in browsers the file has to be of the document's own
+  origin, also after redirects, and is loaded under the policies for images; its own sheets apply to
+  it and those of the document do not. A URL of the document itself is the same as `#id`.
+- `translate`, `rotate` and `scale` (`lode-css/src/individual.rs`), in 2D and 3D: they come before
+  the functions of `transform`, animate and transition each on its own, and any value but `none`
+  makes a stacking context and places fixed boxes. An animation of them runs on the main thread.
+- `offsetLeft` and `offsetTop` against a static `<body>` are those from the document's corner.
+- A page may measure as often as it wants while it parses, up to 4 000 000 nodes in all, where 64
+  measurements after changes were the limit.
+- Computed `calc()` values have the percentage first, as in browsers.
+- `display: -webkit-box` and `-webkit-inline-box` are flex containers with `-webkit-box-align`,
+  `-webkit-box-pack`, `-webkit-box-orient`, `-webkit-box-direction` and, on their items,
+  `-webkit-box-flex`. One that clamps its lines is a block container as before.
+  `-webkit-box-ordinal-group` is not supported, and an inline child is an item of its own.
+- Web fonts (`lode-text/src/stack.rs`): a variable face gets `font-weight`, `font-stretch` and
+  `font-style` on its `wght`, `wdth` and `slnt` axes, clamped to the ranges of its `@font-face`
+  rule or, without the descriptor, to those of the font; `font-variation-settings` override them.
+  A face below 600 is emboldened for a bold request, and one that is italic already is not leaned
+  once more. `font-stretch` takes part in the matching. `format("woff2-variations")` and
+  `font-feature-settings` in the rule work.
+- Each character takes the first face of the whole `font-family` list that has it, while the line
+  height comes from the first face whose `unicode-range` has the space. Text outside the first
+  family fell back to the bundled sans-serif before, and a space on its own was as wide as in the
+  subset declared last.
+- Math functions nest and add in every length and percentage (`max(160px, min(50%, 420px))`,
+  `min(1%, 2px) + min(3%, 4px)`), at most 128 parts in one value, also in `flex`, grid tracks,
+  background sizes and positions. Computed values print them as browsers do.
+- `clip: rect()` on absolutely positioned boxes, in painting and hit testing. It does not cut fixed
+  boxes inside.
+- An empty `::before` or `::after` of a flex or grid container is an item with its own size, as
+  icons are made. The computed `display` of an item is the blockified one.
+- An item with a percentage height is placed again when its container gets its final height.
+  An `<svg>` or image with one gets its width from its ratio. Not done in grids.
+- White space between flex or grid items is no item under any `white-space`, and an element with
+  `display: contents` draws no text decoration.
 
 ### Web platform part 25
 

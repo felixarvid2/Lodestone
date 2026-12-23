@@ -56,6 +56,7 @@ pub use page::{
 mod gradient;
 mod has;
 mod image_set;
+mod individual;
 mod known_sheets;
 mod legacy_html;
 mod logical;
@@ -101,7 +102,7 @@ mod zoom;
 use crate::properties::Prop;
 pub use aspect::{MAX_ASPECT_RATIO, MIN_ASPECT_RATIO};
 pub use bidi::{MAX_AUTO_DIR_VISITS, first_strong};
-pub use cascade::MAX_FONT_SIZE;
+pub use cascade::{MAX_FONT_SIZE, blockified};
 
 /// Largest `zoom` (and effective zoom): larger factors are clamped (a guard against huge
 /// lengths and layout coordinates; documented in `docs/SECURITY_MODEL.md`).
@@ -129,7 +130,7 @@ pub use emphasis::{
 pub use env::Environment;
 pub use filter::MAX_FILTER_FUNCTIONS;
 pub use font_face::{
-    FontDisplay, FontFaceRule, FontFaceStyle, FontSource, MAX_FONT_FACE_RULES,
+    AutoDescriptors, FontDisplay, FontFaceRule, FontFaceStyle, FontSource, MAX_FONT_FACE_RULES,
     MAX_FONT_FACE_SOURCES, MAX_FONT_NAME_BYTES, MAX_METRIC_OVERRIDE, MAX_UNICODE_RANGES,
     script_font_face,
 };
@@ -146,6 +147,7 @@ pub use font_features::{
     NumericFigure, NumericFraction, NumericSpacing,
 };
 pub use image_set::{ImageSet, ImageSetOption, MAX_IMAGE_SET_OPTIONS, MAX_IMAGE_SET_TYPE_BYTES};
+pub use individual::{IndividualTransforms, Rotate, Translate};
 pub use properties::{
     Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES, MAX_WILL_CHANGE_FEATURES,
 };
@@ -522,7 +524,7 @@ impl Linear {
 }
 
 /// A computed `calc()` that depends on the percentage basis, which is only known at layout
-/// time: `max(lo..., min(value + nl + hypot, hi...))` where `value`, `lo` and `hi` are
+/// time: `max(lo..., min(value + nl + hypot + term, hi...))` where `value`, `lo` and `hi` are
 /// [`Linear`]. Plain sums have no bounds; `min(a, b)` is `value: a, hi: [b]`; `max(a, b)` is
 /// `value: a, lo: [b]`; `clamp(l, v, h)` has one of each. Use [`Calc::resolve`]; style
 /// computation only produces this when a percentage is involved (otherwise the result is a
@@ -537,6 +539,43 @@ pub struct Calc {
     /// A `hypot()` term `k * hypot(args...)` added to `value` before the bounds apply
     /// (CSS Values 4 §10.5). Only present when its arguments depend on a percentage basis.
     pub hypot: Option<Box<Hypot>>,
+    /// A term `k * op(args...)` added to `value` before the bounds apply: what the bounds cannot
+    /// express, such as `max(1em, min(50%, 420px))`.
+    pub term: Option<Box<Term>>,
+}
+
+/// The operation of a [`Term`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TermOp {
+    Sum,
+    Min,
+    Max,
+}
+
+impl TermOp {
+    pub(crate) fn of(self, args: impl IntoIterator<Item = f64>) -> f64 {
+        let args = args.into_iter();
+        match self {
+            TermOp::Sum => args.sum(),
+            TermOp::Min => args.reduce(f64::min).unwrap_or(0.0),
+            TermOp::Max => args.reduce(f64::max).unwrap_or(0.0),
+        }
+    }
+}
+
+/// `k * op(args...)` over whole expressions (CSS Values 4 §10.2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Term {
+    pub op: TermOp,
+    pub k: f32,
+    pub args: Vec<Calc>,
+}
+
+impl Term {
+    fn at(&self, base: f32) -> f32 {
+        let args = self.args.iter().map(|a| f64::from(a.resolve(base)));
+        (self.op.of(args) * f64::from(self.k)) as f32
+    }
 }
 
 /// `k * hypot(args...)` of length-percentages (CSS Values 4 §10.5): the square root of the
@@ -595,11 +634,21 @@ impl Nl {
 }
 
 impl Calc {
+    /// Only `value`: no bounds and no other terms.
+    pub fn is_linear(&self) -> bool {
+        self.lo == [None, None]
+            && self.hi == [None, None]
+            && self.nl.is_none()
+            && self.hypot.is_none()
+            && self.term.is_none()
+    }
+
     /// The value in px for a percentage basis of `base` px, clamped to `±1e7`; never NaN.
     pub fn resolve(&self, base: f32) -> f32 {
         let mut v = self.value.at(base)
             + self.nl.map_or(0.0, |n| n.at(base))
-            + self.hypot.as_deref().map_or(0.0, |h| h.at(base));
+            + self.hypot.as_deref().map_or(0.0, |h| h.at(base))
+            + self.term.as_deref().map_or(0.0, |t| t.at(base));
         for h in self.hi.iter().flatten() {
             v = v.min(h.at(base));
         }
@@ -1120,6 +1169,18 @@ pub enum AlignItems {
     FlowEnd,
 }
 
+/// `-webkit-box-align`, `-webkit-box-pack`, `-webkit-box-direction: reverse` and
+/// `-webkit-box-flex`. The first three take the place of `align-items`, `justify-content` and
+/// `flex-direction` in a `-webkit-box`; the last one that of `flex-grow` and `flex-shrink` in its
+/// items.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct WebkitFlex {
+    pub align: AlignItems,
+    pub pack: JustifyContent,
+    pub reverse: bool,
+    pub flex: f32,
+}
+
 /// The computed `flex-basis` (CSS Flexbox 1 §7.2.3). Intrinsic sizes resolve on the main axis.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum FlexBasis {
@@ -1353,16 +1414,21 @@ impl FontStyle {
     /// because a near-horizontal skew only smears glyphs; this is Lodestone's own limit.
     pub const MAX_SYNTHETIC_OBLIQUE_DEG: f32 = 30.0;
 
+    /// The slant in degrees, clockwise: 0 for `normal`.
+    pub fn slant(self) -> f32 {
+        match self {
+            FontStyle::Normal => 0.0,
+            FontStyle::Italic => Self::DEFAULT_OBLIQUE_DEG,
+            FontStyle::Oblique(a) if a.is_finite() => a,
+            FontStyle::Oblique(_) => 0.0,
+        }
+    }
+
     /// Horizontal shear for synthesizing this style: how far outlines move right per unit
     /// above the baseline. 0 for `normal`; otherwise `tan` of the angle clamped to
     /// [`Self::MAX_SYNTHETIC_OBLIQUE_DEG`]. Always finite.
     pub fn skew(self) -> f32 {
-        let deg = match self {
-            FontStyle::Normal => return 0.0,
-            FontStyle::Italic => Self::DEFAULT_OBLIQUE_DEG,
-            FontStyle::Oblique(a) if a.is_finite() => a,
-            FontStyle::Oblique(_) => 0.0,
-        };
+        let deg = self.slant();
         let max = Self::MAX_SYNTHETIC_OBLIQUE_DEG;
         deg.clamp(-max, max).to_radians().tan()
     }
@@ -3288,7 +3354,7 @@ pub struct BackgroundRepeat {
 }
 
 /// One dimension of a `background-size`. Mixed terms are clamped after resolving the percentage.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum BackgroundSizeDim {
     Auto,
     Px(f32),
@@ -3296,10 +3362,12 @@ pub enum BackgroundSizeDim {
     Percent(f32),
     /// Percentage and CSS pixels, resolved against the positioning area.
     Calc(f32, f32),
+    /// A `min()`, `max()` or the like that needs the size of the positioning area.
+    Math(Arc<Calc>),
 }
 
 /// `background-size` of one layer (CSS Backgrounds 3 §3.9).
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum BackgroundSize {
     Cover,
     Contain,
@@ -3310,7 +3378,7 @@ pub enum BackgroundSize {
 /// The per-layer properties other than the image of one background layer. The position is
 /// `percent * (area - image) + px` on each axis (not `percent * size`, unlike a gradient's
 /// `at <position>`); `GradientPoint` is reused for its four numbers.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BackgroundLayerStyle {
     /// Whether this layer has a gradient image; the gradients of the layers that have one are
     /// the entries of [`ComputedStyle::background_image`], in the same order. A `url()` layer
@@ -3767,8 +3835,11 @@ pub struct ComputedStyle {
     pub line_clamp_auto: bool,
     /// End marker of the last retained line, including in an in-flow descendant.
     pub block_ellipsis: TextOverflowSide,
-    /// `display: -webkit-box` (computes to `block`; not inherited).
+    /// `display: -webkit-box` or `-webkit-inline-box` (not inherited): a flex container, or a
+    /// block container when it clamps its lines.
     pub webkit_box: bool,
+    /// The other properties of the first flexbox draft (not inherited).
+    pub webkit_flex: WebkitFlex,
     /// `-webkit-box-orient: vertical` (not inherited).
     pub webkit_box_vertical: bool,
     /// Inherited. A hidden box keeps its layout but paints nothing of its own.
@@ -4132,6 +4203,9 @@ pub struct ComputedStyle {
     /// `transform` as a list of functions applied left to right in the box's local coordinate
     /// system; empty for `none`; at most [`MAX_TRANSFORM_FUNCTIONS`] (not inherited).
     pub transform: Vec<TransformFunction>,
+    /// `translate`, `rotate` and `scale` (not inherited); `None` when all are `none`. See
+    /// [`ComputedStyle::has_transform`] and [`ComputedStyle::transform_list`].
+    pub individual_transforms: Option<Arc<IndividualTransforms>>,
     /// The `transition-*` longhands (not inherited); `None` when all have their initial values.
     pub transition: Option<Arc<TransitionStyle>>,
     /// The `animation-*` longhands (not inherited); `None` when all have their initial values.
@@ -4160,6 +4234,9 @@ pub struct ComputedStyle {
     pub backdrop_filter: Vec<FilterFunction>,
     /// `clip-path` (CSS Masking 1 §5); `None` for `none` (not inherited).
     pub clip_path: Option<Arc<ClipPath>>,
+    /// `clip: rect(top, right, bottom, left)` in px from the top left corner of the border box; a
+    /// side is `None` for `auto`. Only absolutely positioned boxes are clipped.
+    pub clip: Option<[Option<f32>; 4]>,
     /// `shape-outside` (CSS Shapes 1 §3) on floats; `None` for `none` (not inherited).
     pub shape_outside: Option<Arc<ShapeOutside>>,
     /// `shape-margin` (CSS Shapes 1 §4): non-negative; percentages resolve against the
@@ -4468,6 +4545,7 @@ impl Default for ComputedStyle {
             line_clamp_auto: false,
             block_ellipsis: TextOverflowSide::Ellipsis,
             webkit_box: false,
+            webkit_flex: WebkitFlex::default(),
             webkit_box_vertical: false,
             visibility: Visibility::Visible,
             pointer_events: PointerEvents::Auto,
@@ -4633,6 +4711,7 @@ impl Default for ComputedStyle {
             overflow_anchor: true,
             overflow_clip_margin: 0.0,
             transform: Vec::new(),
+            individual_transforms: None,
             transition: None,
             animation: None,
             scroll_timeline: None,
@@ -4643,6 +4722,7 @@ impl Default for ComputedStyle {
             filter: Vec::new(),
             backdrop_filter: Vec::new(),
             clip_path: None,
+            clip: None,
             shape_outside: None,
             shape_margin: LengthPercentage::Px(0.0),
             mix_blend_mode: BlendMode::Normal,
@@ -4852,6 +4932,9 @@ impl ComputedStyle {
         const CREATES: &[&str] = &[
             "opacity",
             "transform",
+            "translate",
+            "rotate",
+            "scale",
             "perspective",
             "filter",
             "backdrop-filter",
@@ -4876,6 +4959,9 @@ impl ComputedStyle {
     pub fn will_change_containing_block(&self) -> bool {
         const CREATES: &[&str] = &[
             "transform",
+            "translate",
+            "rotate",
+            "scale",
             "perspective",
             "filter",
             "backdrop-filter",
@@ -4910,8 +4996,7 @@ impl ComputedStyle {
 
     /// The number of lines this box clamps its content to, if it is a clamping block container:
     /// `line-clamp: N` on any block container, `-webkit-line-clamp: N` only with `display:
-    /// -webkit-box` and `-webkit-box-orient: vertical` (the one case browsers support; the
-    /// legacy flex-like box layout is not implemented, a `-webkit-box` lays out as a block).
+    /// -webkit-box` and `-webkit-box-orient: vertical` (the one case browsers support).
     pub fn effective_line_clamp(&self) -> Option<u32> {
         let n = self.line_clamp?;
         let block = matches!(

@@ -819,6 +819,7 @@ css/css-transforms/gradientTransform/svg-gradientTransform-001.html
 css/css-transforms/gradientTransform/svg-gradientTransform-combination-003.html
 css/css-transforms/group/svg-transform-group-003.html
 css/css-transforms/group/svg-transform-nested-027.html
+css/css-transforms/individual-transform/translate-fill-box.html
 css/css-transforms/matrix/svg-matrix-023.html
 css/css-transforms/matrix/svg-matrix-040.html
 css/css-transforms/perspective-children-only-fixpos.html
