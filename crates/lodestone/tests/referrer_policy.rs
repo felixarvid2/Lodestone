@@ -557,3 +557,49 @@ fn refresh_navigations_carry_the_page_as_referrer() {
         Some("https://a.test/dir/refreshing")
     );
 }
+
+#[test]
+fn sheet_headers_restrict_imports_without_broadening_the_document_policy() {
+    for (doc, policy, expected) in [
+        ("unsafe-url", "invalid, no-referrer, invalid", None),
+        ("no-referrer", "unsafe-url", None),
+        (
+            "strict-origin-when-cross-origin",
+            "origin",
+            Some(PAGE_ORIGIN),
+        ),
+        (
+            "same-origin",
+            "unsafe-url",
+            Some("https://a.test/theme.css?query"),
+        ),
+    ] {
+        let mut s = setup(&[("Referrer-Policy", doc)], "<p>text</p>");
+        s.mock.respond(
+            "https://a.test/theme.css?query",
+            200,
+            &[("Content-Type", "text/css"), ("Referrer-Policy", policy)],
+            b"@import 'child.css';",
+        );
+        s.mock.respond(
+            "https://a.test/child.css",
+            200,
+            &[("Content-Type", "text/css")],
+            b"p{color:red}",
+        );
+        s.view.mutate(|d| {
+            let link = d.create_element("link");
+            d.set_attribute(link, "rel", "stylesheet");
+            d.set_attribute(link, "href", "/theme.css?query");
+            let head = d.elements_by_tag("head")[0];
+            d.append_child(head, link);
+        });
+        s.view.pump(Instant::now());
+        settle(&mut s.view);
+        assert_eq!(
+            s.referrer("https://a.test/child.css").as_deref(),
+            expected,
+            "{doc}, {policy}"
+        );
+    }
+}

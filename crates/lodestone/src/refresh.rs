@@ -12,9 +12,8 @@
 //!
 //! Which refresh applies: the `Refresh` header, if it parses (it is processed when the document is
 //! created, before any element exists), else the first `<meta http-equiv=refresh>` in tree order
-//! (outside `<template>` contents) with a valid `content`. The meta is read once, when the page is
-//! built: a later mutation (an inserted, removed or changed `<meta>`) neither schedules nor cancels
-//! a refresh. The target resolves against the document base URL for a meta and against the document
+//! (outside `<template>` contents) with a valid `content`. If none exists yet, a mutation
+//! can provide the first valid directive. Later mutations cannot replace or cancel it. The target resolves against the document base URL for a meta and against the document
 //! URL for the header, also at build time (a later `<base>` change does not move it).
 //!
 //! The timer starts at the first `pump(now)` after the page was committed (the engine has no clock
@@ -29,8 +28,17 @@
 
 use std::time::{Duration, Instant};
 
-use lode_dom::Document;
+use lode_dom::{Document, Mutation, MutationBatch};
 use url::Url;
+
+pub(crate) fn affects(batch: &MutationBatch) -> bool {
+    batch.overflowed
+        || batch.records.iter().any(|m| match m {
+            Mutation::Attribute { name, .. } => matches!(name.as_str(), "http-equiv" | "content"),
+            Mutation::Children { added, .. } => !added.is_empty(),
+            _ => false,
+        })
+}
 
 /// Longest delay honoured; a longer one is ignored (and cannot overflow `Instant`).
 pub(crate) const MAX_DELAY: Duration = Duration::from_secs(24 * 60 * 60);

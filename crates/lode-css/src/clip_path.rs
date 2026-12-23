@@ -5,8 +5,7 @@
 //! with `inset()` (with an optional `round <border-radius>`), `circle()`, `ellipse()` and
 //! `polygon()`, `shape()`, and a box (`border-box`, `padding-box`, `content-box`, `margin-box`) before
 //! or after the shape. `clip-path` defaults to `border-box`, `shape-outside` to `margin-box`.
-//! A `<position>` after `at` takes one or two values (keywords or length-percentages); the
-//! three- and four-value edge-offset forms are invalid. Deliberate limits: `url()`, `path()`,
+//! Positions accept edge offsets. Rectangles lower to insets. Deliberate limits: `url()`, `path()`,
 //! the SVG boxes (`fill-box`, `stroke-box`, `view-box`) and the other shape functions are
 //! invalid, and a polygon with more than [`MAX_CLIP_PATH_POINTS`] vertices is invalid.
 
@@ -175,8 +174,7 @@ fn radii_and_position(parts: &[&[Token]], n: usize) -> Option<(Vec<SpecRadius>, 
         .collect::<Option<Vec<_>>>()?;
     let pos = match after {
         None => center(),
-        Some(p) if p.len() == 1 || p.len() == 2 => parse_position(p)?,
-        Some(_) => return None,
+        Some(p) => position_parts(p)?,
     };
     Some((radii, pos))
 }
@@ -205,6 +203,65 @@ fn parse_inset(inner: &[Token]) -> Option<SpecShape> {
         [a, b, c] => [a.clone(), b.clone(), c.clone(), b.clone()],
         [a, b, c, d] => [a.clone(), b.clone(), c.clone(), d.clone()],
         _ => return None,
+    };
+    Some(SpecShape::Inset { offsets, radius })
+}
+
+/// Convert coordinates measured from the start to insets measured from
+/// the end. Keep percentages in CSS math until the shape box is known.
+fn end_inset(terms: &[&[Token]]) -> Option<Lp> {
+    let mut expr = vec![Token::Function("calc".into()), Token::Percentage(100.0)];
+    for &part in terms {
+        if is_ident(part, "auto") || matches!(part, [Token::Number { value: 0.0, .. }]) {
+            if is_ident(part, "auto") {
+                return Some(Lp::Percent(0.0));
+            }
+            continue;
+        }
+        expr.push(Token::Delim('-'));
+        expr.extend_from_slice(part);
+    }
+    expr.push(Token::RParen);
+    parse_lp(&expr, true)
+}
+
+fn rectangle(inner: &[Token], xywh: bool) -> Option<SpecShape> {
+    let parts = components(inner)?;
+    let [a, b, c, d, rest @ ..] = parts.as_slice() else {
+        return None;
+    };
+    let radius = if rest.is_empty() {
+        None
+    } else {
+        if !is_ident(rest[0], "round") {
+            return None;
+        }
+        let skip: usize = parts[..5].iter().map(|p| p.len()).sum();
+        Some(border_radius_values(&inner[skip..])?)
+    };
+    let offsets = if xywh {
+        parse_lp(c, false)?;
+        parse_lp(d, false)?;
+        [
+            parse_lp(b, true)?,
+            end_inset(&[a, c])?,
+            end_inset(&[b, d])?,
+            parse_lp(a, true)?,
+        ]
+    } else {
+        let start = |part: &[Token]| {
+            if is_ident(part, "auto") {
+                Some(Lp::Percent(0.))
+            } else {
+                parse_lp(part, true)
+            }
+        };
+        for part in [b, c] {
+            if !is_ident(part, "auto") {
+                parse_lp(part, true)?;
+            }
+        }
+        [start(a)?, end_inset(&[b])?, end_inset(&[c])?, start(d)?]
     };
     Some(SpecShape::Inset { offsets, radius })
 }
@@ -541,6 +598,8 @@ fn parse_shape_function(inner: &[Token]) -> Option<SpecShape> {
 
 fn parse_shape(name: &str, inner: &[Token]) -> Option<SpecShape> {
     match name {
+        "rect" => rectangle(inner, false),
+        "xywh" => rectangle(inner, true),
         "inset" => parse_inset(inner),
         "polygon" => parse_polygon(inner),
         "circle" => {
@@ -686,8 +745,8 @@ mod tests {
             "none border-box",
             "border-box none",
             "auto",
-            "rect(0 0 0 0)",
-            "xywh(0 0 5px 5px)",
+            "rect(0 0 auto)",
+            "xywh(0 0 -5px 5px)",
             "inset()",
             "inset(1px 2px 3px 4px 5px)",
             "inset(1px round)",
@@ -698,7 +757,7 @@ mod tests {
             "circle(5px 6px)",
             "circle(at)",
             "circle(at 1px 2px 3px)",
-            "circle(at left 5px top 5px)",
+            "circle(at left 5px right 5px)",
             "circle(closest-side farthest-side)",
             "ellipse(5px)",
             "ellipse(5px 6px 7px)",

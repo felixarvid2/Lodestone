@@ -84,6 +84,15 @@ pub(super) fn visible(
     if !bounded(headers) {
         return Err(Failure::Network);
     }
+    // Parse the combined exposure list once, even with repeated fields.
+    // In a credentialed request "*" is a literal header name.
+    let mut exposed = std::collections::BTreeSet::new();
+    if cors {
+        for name in tokens(headers, "access-control-expose-headers") {
+            exposed.insert(name.to_ascii_lowercase());
+        }
+    }
+    let wildcard = !include && exposed.contains("*");
     let mut out = Vec::new();
     for (name, value) in headers {
         let name = name.to_ascii_lowercase();
@@ -104,11 +113,46 @@ pub(super) fn visible(
                     | "last-modified"
                     | "pragma"
             )
-            || tokens(headers, "access-control-expose-headers")
-                .any(|v| v.eq_ignore_ascii_case(&name) || (!include && v == "*"))
+            || wildcard
+            || exposed.contains(&name)
         {
             coalesce(&mut out, name, value.trim_matches([' ', '\t']));
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn repeated_cors_exposure_uses_the_credentials_mode_and_filters_cookies() {
+        let headers: Headers = [
+            ("Access-Control-Expose-Headers", "*, X-one"),
+            ("access-control-expose-headers", "X-TWO, x-One, set-cookie"),
+            ("X-ONE", "1"),
+            ("x-two", "2"),
+            ("x-three", "3"),
+            ("*", "literal"),
+            ("Set-Cookie", "a=1"),
+            ("Set-Cookie2", "b=1"),
+            ("Content-Language", "sv"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        for include in [false, true] {
+            let names = visible(&headers, true, include)
+                .ok()
+                .unwrap()
+                .into_iter()
+                .map(|(k, _)| k)
+                .collect::<Vec<_>>();
+            for exposed in ["x-one", "x-two", "*", "content-language"] {
+                assert!(names.iter().any(|k| k == exposed));
+            }
+            assert_eq!(names.iter().any(|k| k == "x-three"), !include);
+            assert!(!names.iter().any(|k| k.starts_with("set-cookie")));
+        }
+    }
 }

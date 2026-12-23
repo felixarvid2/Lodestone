@@ -455,3 +455,52 @@ fn a_failed_request_is_an_error_not_a_stale_body() {
     // The 500 is what the caller sees; the stale entry is not served in its place.
     assert_eq!(get(&f, &doc(s.url("/"))), (500, b"boom".to_vec()));
 }
+
+#[test]
+fn min_fresh_requires_enough_remaining_lifetime() {
+    let s = serve(|_, _| {
+        reply(
+            "200 OK",
+            &[("Cache-Control", "max-age=3600"), ("Age", "1800")],
+            b"one",
+        )
+    });
+    let f = fetcher();
+    let mut req = doc(s.url("/a"));
+    get(&f, &req);
+    for (value, requests) in [
+        ("min-fresh=10", 1),
+        ("min-fresh=2400, MIN-FRESH=1", 2),
+        ("min-fresh=invalid", 3),
+    ] {
+        req.headers = vec![("Cache-Control".into(), value.into())];
+        get(&f, &req);
+        assert_eq!(s.requests(), requests);
+    }
+}
+
+#[test]
+fn only_if_cached_never_goes_to_the_transport_even_for_validation() {
+    let s = serve(|_, _| {
+        reply(
+            "200 OK",
+            &[("Cache-Control", "max-age=300"), ("ETag", "\"test\"")],
+            b"hit",
+        )
+    });
+    let f = fetcher();
+    let mut req = doc(s.url("/offline"));
+    req.headers = vec![("Cache-Control".into(), "only-if-cached".into())];
+    assert_eq!(get(&f, &req).0, 504);
+    assert_eq!(s.requests(), 0);
+    get(&f, &doc(req.url.clone()));
+    assert_eq!(get(&f, &req), (200, b"hit".to_vec()));
+    for mode in [CacheMode::NoCache, CacheMode::Reload, CacheMode::NoStore] {
+        req.cache_mode = mode;
+        assert_eq!(get(&f, &req).0, 504);
+    }
+    req.cache_mode = CacheMode::Default;
+    req.headers.push(("Range".into(), "bytes=2-".into()));
+    assert_eq!(get(&f, &req).0, 504);
+    assert_eq!(s.requests(), 1);
+}

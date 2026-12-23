@@ -97,6 +97,8 @@ enum PortPattern {
 pub struct Refusal {
     pub original_policy: std::sync::Arc<str>,
     pub report_sample: bool,
+    /// Observation of a report-only policy, never grounds for blocking.
+    pub report_only: bool,
 }
 
 impl std::fmt::Debug for Refusal {
@@ -748,6 +750,8 @@ impl Policy {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Csp {
     policies: Vec<Policy>,
+    /// Separate budget and storage. Never consulted by any enforcement path.
+    monitors: Vec<Policy>,
     /// The `frame-ancestors` source list of each header policy that has the directive (see
     /// [`Csp::allows_ancestors`]); a `<meta>` policy never adds one.
     ancestors: Vec<SourceList>,
@@ -767,7 +771,7 @@ pub struct Csp {
 impl Csp {
     /// The policies of the `Content-Security-Policy` header values of a response (one string per
     /// header field; each may hold several comma-separated policies). A policy without any
-    /// directive is dropped. Pass the `-Report-Only` header to nothing: it is not enforced.
+    /// directive is dropped. Pass report-only values to [`Self::add_report_only_headers`].
     pub fn parse_headers<'a>(values: impl IntoIterator<Item = &'a str>) -> Csp {
         let mut csp = Csp::default();
         for value in values {
@@ -871,18 +875,18 @@ impl Csp {
         }
     }
 
-    /// Adds the policies of `Content-Security-Policy-Report-Only` header values. Only their
-    /// Trusted Types directives are kept, and they never refuse anything: a violation of one is
-    /// reported (in the page, never over the network) with the `report` disposition. Every other
-    /// directive of a report-only policy is ignored, as before. Over a cap a value or policy is
-    /// dropped (a report-only policy cannot fail closed).
+    /// Keep Trusted Types and subresource monitoring separate from enforcement.
+    /// No reports are transmitted. Drop oversized policies and excess monitors.
     pub fn add_report_only_headers<'a>(&mut self, values: impl IntoIterator<Item = &'a str>) {
         for value in values {
             if value.len() > MAX_HEADER_BYTES {
                 continue;
             }
             for text in value.split(',') {
-                if text.trim().is_empty() || self.trusted_types_report.len() >= MAX_POLICIES {
+                if text.trim().is_empty()
+                    || (self.trusted_types_report.len() >= MAX_POLICIES
+                        && self.monitors.len() >= MAX_POLICIES)
+                {
                     continue;
                 }
                 let policy = Policy::parse(text);
@@ -890,8 +894,17 @@ impl Csp {
                     // Over the directive cap: nothing to report reliably.
                     continue;
                 }
-                if let Some(rule) = TrustedTypesRule::of(&policy, text) {
+                if self.trusted_types_report.len() < MAX_POLICIES
+                    && let Some(rule) = TrustedTypesRule::of(&policy, text)
+                {
                     self.trusted_types_report.push(rule);
+                }
+                if !policy.directives.is_empty() && self.monitors.len() < MAX_POLICIES {
+                    let mut monitor = policy;
+                    for (_, list) in &mut monitor.directives {
+                        list.observation.0.report_only = true;
+                    }
+                    self.monitors.push(monitor);
                 }
             }
         }
@@ -963,6 +976,8 @@ impl Csp {
                 self.trusted_types_report.push(r);
             }
         }
+        let room = MAX_POLICIES.saturating_sub(self.monitors.len());
+        self.monitors.extend(other.monitors.into_iter().take(room));
         for p in other.policies {
             self.push(p);
         }
@@ -1054,6 +1069,39 @@ impl Csp {
         self.policies
             .iter()
             .all(|p| p.allows_url(destination, url, document, redirected))
+    }
+
+    /// Whether a report-only subresource list needs observation.
+    pub fn monitors_resources(&self) -> bool {
+        !self.monitors.is_empty()
+    }
+
+    /// Passive observations only. Match the same effective lists, fallback
+    /// order and redirect rules as enforcement without changing its decision.
+    pub fn resource_reports<'a>(
+        &'a self,
+        destination: Destination,
+        url: &'a Url,
+        document: &'a Url,
+        redirected: bool,
+    ) -> impl Iterator<Item = &'a Refusal> {
+        self.monitors
+            .iter()
+            .filter_map(move |p| p.url_list(destination))
+            .filter(move |list| !list.matches(url, document, redirected))
+            .map(|list| &list.observation.0)
+    }
+
+    /// Local reports for style attributes and elements, including nonces.
+    pub fn style_reports<'a>(
+        &'a self,
+        inline: InlineStyle<'a>,
+    ) -> impl Iterator<Item = &'a Refusal> {
+        self.monitors
+            .iter()
+            .filter(move |p| !p.allows_inline(inline))
+            .filter_map(move |p| p.list(Policy::style_chain(inline)))
+            .map(|list| &list.observation.0)
     }
 
     /// Passive detail for a resource request. Script loaders with a nonce or
@@ -2050,4 +2098,41 @@ fn blob_workers_require_an_explicit_scheme_in_each_effective_list() {
     c.retain_constraints(&Csp::parse_meta("worker-src blob:"));
     assert!(!c.allows_blob_worker());
     assert!(Csp::default().allows_blob_worker());
+}
+
+#[test]
+fn report_only_subresources_are_bounded_and_do_not_change_enforcement() {
+    let source = Url::parse("https://a.test/").unwrap();
+    let target = Url::parse("https://b.test/i").unwrap();
+    let mut monitors = Csp::default();
+    let rule = "default-src 'none'; style-src-elem 'nonce-ok'";
+    monitors.add_report_only_headers(std::iter::repeat_n(rule, MAX_POLICIES + 10));
+    let mut c = Csp::default();
+    c.extend(monitors);
+    assert!(c.is_empty());
+    assert!(c.allows_url(Destination::Image, &target, &source, false));
+    let rows: Vec<_> = c
+        .resource_reports(Destination::Image, &target, &source, false)
+        .collect();
+    assert_eq!(rows.len(), MAX_POLICIES);
+    assert!(
+        rows.iter()
+            .all(|r| r.report_only && &*r.original_policy == rule)
+    );
+    assert_eq!(
+        c.style_reports(InlineStyle::Element { nonce: Some("ok") })
+            .count(),
+        0
+    );
+    assert_eq!(
+        c.style_reports(InlineStyle::Attribute).count(),
+        MAX_POLICIES
+    );
+    c.extend(Csp::parse_headers(["img-src 'none'"]));
+    assert!(!c.allows_url(Destination::Image, &target, &source, false));
+    assert!(
+        !c.refused_url(Destination::Image, &target, &source, false)
+            .unwrap()
+            .report_only
+    );
 }

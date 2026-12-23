@@ -1193,6 +1193,8 @@ impl JustifyContent {
 pub enum AlignItems {
     #[default]
     Stretch,
+    /// Align an absolutely positioned item with its default anchor.
+    AnchorCenter,
     FlexStart,
     FlexEnd,
     Center,

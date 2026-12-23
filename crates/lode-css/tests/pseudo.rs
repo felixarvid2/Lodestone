@@ -118,9 +118,6 @@ fn invalid_content_values_drop_the_declaration() {
         "counters(n, 5)",
         "counters(n, '.', default)",
         "attr()",
-        "attr(title, 'x')",
-        "attr(title string)",
-        "attr(title, string)",
         "attr(ns|title)",
         "linear-gradient(red, blue)",
         "open-quotes",
@@ -396,5 +393,18 @@ fn content_mixes_images_and_text_and_takes_an_alternative_text() {
         "url(a.png), url(b.png)",
     ] {
         assert_eq!(content(invalid), None, "{invalid}");
+    }
+}
+
+#[test]
+fn pseudo_attributes_substitute_before_content_validation() {
+    let before = PseudoElement::Before;
+    assert_eq!(
+        content_of("p::before{content:attr(title, 'x')}", before).as_deref(),
+        Some("x")
+    );
+    for value in ["attr(title string)", "attr(title, string)"] {
+        let css = format!("p::before{{content:'ok';content:{value}}}");
+        assert_eq!(content_of(&css, before), None, "{value}");
     }
 }

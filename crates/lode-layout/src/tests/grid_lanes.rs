@@ -1997,3 +1997,26 @@ fn a_row_lanes_container_last_baseline_is_its_last_lane() {
     near(rect(&t, c), (0.0, 0.0, 300.0, 100.0));
     assert!(approx(rect(&t, text).1, 50.0), "{:?}", rect(&t, text));
 }
+
+#[test]
+fn row_lanes_pack_the_stack_with_justify_content() {
+    for (justify, reverse, a, b) in [
+        (JustifyContent::Center, false, 115., 145.),
+        (JustifyContent::End, false, 230., 260.),
+        (JustifyContent::Start, true, 50., 0.),
+        (JustifyContent::Center, true, 165., 115.),
+    ] {
+        let (d, _, ids) = grid_of(
+            rows(|s| {
+                s.grid_template_rows = vec![px(50.0)];
+                s.column_gap = Gap::Size(LengthPercentage::Px(10.));
+                s.grid_lanes_direction.fill_reverse = reverse;
+                s.justify_content = justify;
+            }),
+            vec![item(20., 10.), item(40., 10.)],
+        );
+        let t = d.layout();
+        near(rect(&t, ids[0]), (a, 0., 20., 10.));
+        near(rect(&t, ids[1]), (b, 0., 40., 10.));
+    }
+}

@@ -510,3 +510,37 @@ fn calc_size_with_a_percentage_basis_transitions_to_a_length() {
     v.pump(t0 + ms(1000));
     assert_eq!(red_width_of(&v.render()), 60);
 }
+
+#[test]
+fn stretch_basis_uses_available_content_width_once() {
+    assert_eq!(red_width("width:calc-size(stretch, size / 2)"), 100);
+    assert_eq!(
+        red_width("width:calc-size(calc-size(stretch, size - 20px), size / 2)"),
+        90
+    );
+    assert_eq!(
+        red_width("width:calc-size(stretch, size / 2);margin-right:40px"),
+        80
+    );
+}
+
+#[test]
+fn intrinsic_fallback_height_in_item_and_positioned_layout() {
+    for parent in [
+        "display:flex;align-items:start",
+        "display:grid;align-items:start",
+        "position:relative",
+    ] {
+        let pos = if parent.starts_with("position") {
+            "position:absolute;top:0;left:0;"
+        } else {
+            ""
+        };
+        for (extra, expected) in [("", 25), ("height:12px", 12), ("max-height:18px", 18)] {
+            let frame = render(&format!(
+                "<!doctype html><style>body{{margin:0}}div{{{parent}}}section{{{pos}background:red;width:50px;container-type:size;contain-intrinsic-size:auto 25px;{extra}}}</style><div><section></section></div>"
+            ));
+            assert_eq!(red_height_of(&frame), expected, "{parent} {extra}");
+        }
+    }
+}

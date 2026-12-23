@@ -215,7 +215,9 @@ query that flips while its container's width transitions, and `display: none` wi
 the fade ends. `incremental_layout.rs` checks that every frame of
 a width transition equals a full style and layout with the same animated values (block reuse
 and the block cache stay exact) and that a finished transition leaves exactly the after-change
-style. Timing functions and interpolation have unit tests in `lode-css` (`transition.rs`).
+style. Timing functions and interpolation have unit tests in `lode-css` (`transition.rs`),
+including `math-depth` transitions between `add()`, `auto-add` and integer values
+and the rescaling of `font-size: math`.
 `crates/lodestone/tests/calc_size.rs` pumps transitions between lengths and sizing keywords
 (`auto`, `min-content`, `max-content`, `fit-content`, `min-` / `max-` forms) and `calc-size()`
 values through `interpolate-size: allow-keywords` and checks the used width and height half

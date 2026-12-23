@@ -103,3 +103,19 @@ fn shape_excludes_two_contours_without_a_bridge() {
     assert!(has_ink(&f, (0, 80), (40, 80)));
     assert!(solid_white(&f, (0, 150), (100, 120)));
 }
+
+#[test]
+fn rectangle_and_edge_coordinates_exclude_the_same_ink() {
+    for shape in [
+        "rect(auto 50% auto 0)",
+        "xywh(20px 0 80px 100% round 2px)",
+        "ellipse(50px 50px at right 150px bottom 50px)",
+    ] {
+        let html = format!(
+            "<!doctype html><style>body{{margin:0;background:white;font-size:16px;line-height:20px}}div{{float:left;width:200px;height:100px;shape-outside:{shape}}}</style><div></div>{TEXT}"
+        );
+        let f = render(&html);
+        assert!(solid_white(&f, (0, 90), (40, 60)), "{shape}");
+        assert!(has_ink(&f, (102, 160), (40, 60)), "{shape}");
+    }
+}

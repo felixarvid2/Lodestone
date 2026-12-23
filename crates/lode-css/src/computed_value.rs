@@ -635,6 +635,7 @@ fn align_items(a: AlignItems) -> &'static str {
         AlignItems::FlexStart => "flex-start",
         AlignItems::FlexEnd => "flex-end",
         AlignItems::Center => "center",
+        AlignItems::AnchorCenter => "anchor-center",
         AlignItems::Baseline => "baseline",
         AlignItems::LastBaseline => "last baseline",
         AlignItems::SafeCenter => "safe center",
