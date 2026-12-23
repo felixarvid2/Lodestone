@@ -93,3 +93,21 @@ fn trim_start_only_moves_the_label_up_and_leaves_the_bottom() {
     let (ink_top, _) = ink_rows(&start);
     assert!((4..=9).contains(&ink_top), "ink top {ink_top}");
 }
+
+#[test]
+fn vertical_trim_takes_leading_off_the_column_not_its_inline_extent() {
+    for mode in ["vertical-lr", "vertical-rl"] {
+        let bounds = |trim: &str| {
+            let f = render(&format!(
+                "<style>body{{margin:0}}div{{writing-mode:{mode};height:90px;font:32px/60px sans-serif;background:blue;text-box-trim:{trim};text-box-edge:cap alphabetic}}</style><div>H</div>"
+            ));
+            let xs: Vec<_> = (0..f.width).filter(|x| blue(&f, *x, 75)).collect();
+            let x = xs[xs.len() / 2];
+            (xs.len(), blue_rows(&f, x).unwrap())
+        };
+        let (w, h) = bounds("none");
+        let (tw, th) = bounds("trim-both");
+        assert_eq!(h, th, "{mode}");
+        assert!(w >= 58 && tw > 10 && tw < w - 10, "{mode}: {w} {tw}");
+    }
+}

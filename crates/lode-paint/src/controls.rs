@@ -123,8 +123,9 @@ fn bar(out: &mut Vec<(DisplayItem, Rect)>, r: Rect, part: (f32, f32), color: Col
 pub(crate) fn items(
     mark: ControlMark,
     content: Rect,
-    accent_color: Option<Color>,
+    style: &ComputedStyle,
 ) -> Vec<(DisplayItem, Rect)> {
+    let accent_color = style.accent_color;
     let mut out = Vec::new();
     let rect = content;
     if !(rect.width > 0.0 && rect.height > 0.0 && rect.width.is_finite() && rect.height.is_finite())
@@ -201,6 +202,25 @@ pub(crate) fn items(
             bar(&mut out, middle(rect), part, color, METER_LINE);
         }
         ControlMark::Range { permille, disabled } => {
+            // Lay out the slider in logical coordinates, then transpose only
+            // this mark. CSS zoom is already in the physical content box.
+            let vertical = style.writing_mode.is_vertical();
+            let rtl = style.direction == lode_css::Direction::Rtl;
+            let rect = if vertical {
+                Rect {
+                    x: content.y,
+                    y: content.x,
+                    width: content.height,
+                    height: content.width,
+                }
+            } else {
+                content
+            };
+            let permille = if rtl {
+                1000u16.saturating_sub(permille)
+            } else {
+                permille
+            };
             // The track in the middle, the part up to the thumb in the accent colour, and a disc
             // nearly as high as the box whose centre runs from one radius in to one radius
             // short of the right edge.
@@ -219,7 +239,12 @@ pub(crate) fn items(
                 width: (track.width - 2.0).max(0.0),
                 ..track
             };
-            let part = (0.0, (cx - track.x).max(0.0));
+            let amount = (cx - track.x).clamp(0.0, track.width);
+            let part = if rtl {
+                (amount, track.width - amount)
+            } else {
+                (0.0, amount)
+            };
             bar(&mut out, track, part, accent, BAR_LINE);
             let thumb = Rect {
                 x: cx - r,
@@ -235,6 +260,21 @@ pub(crate) fn items(
                 },
                 thumb,
             ));
+            if vertical {
+                for (item, area) in &mut out {
+                    std::mem::swap(&mut area.x, &mut area.y);
+                    std::mem::swap(&mut area.width, &mut area.height);
+                    match item {
+                        DisplayItem::RoundedRect { rect, radii, .. }
+                        | DisplayItem::RoundedBorder { rect, radii, .. } => {
+                            *rect = *area;
+                            std::mem::swap(&mut radii.bottom_left, &mut radii.top_right);
+                        }
+                        DisplayItem::Bullet { rect, .. } => *rect = *area,
+                        _ => {}
+                    }
+                }
+            }
         }
         ControlMark::Color {
             rgb: [r, g, b],

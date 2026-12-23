@@ -7277,6 +7277,10 @@ pub fn snap_line_width(width: f32, scale: f32) -> f32 {
 /// Where the cascade gets the metrics behind `ch` and `ex` (this crate has no font code; the
 /// embedder implements this on its text system).
 pub trait FontMetricsSource {
+    /// Absolute percentages, relative to the unscripted size, at depths 1 and 2.
+    fn math_script_percentages(&self, _parent: &ComputedStyle) -> Option<(u8, u8)> {
+        None
+    }
     /// Whether the selected face advertises a substitution in its OpenType feature list.
     fn has_substitution(&self, _style: &ComputedStyle, _tag: [u8; 4]) -> bool {
         false
