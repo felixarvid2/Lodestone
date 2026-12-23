@@ -660,8 +660,14 @@ pub(crate) enum Flow {
     /// A flex item laid out by [`crate::flex`]: like `Atomic` (a formatting context root with
     /// auto margins 0, which the flex algorithm resolves itself), and `height`, when set, is the
     /// used content height (the main size or the stretched cross size decided by the flex
-    /// algorithm; `min-height` / `max-height` were applied there).
-    Flex { width: f32, height: Option<f32> },
+    /// algorithm; `min-height` / `max-height` were applied there). `content`: the box is laid out
+    /// to learn the height of its content, so its own `height`, `min-height` and `max-height`
+    /// count as `auto`, 0 and `none`.
+    Flex {
+        width: f32,
+        height: Option<f32>,
+        content: bool,
+    },
     /// An out-of-flow box with its geometry decided; it establishes a block formatting context.
     Abs(AbsFlow),
     /// A floating box with its used content width (CSS 2.1 §10.3.5: shrink-to-fit, auto
@@ -959,7 +965,19 @@ fn geometry(
         content_min_size(&style.min_height, cb.height, vedges, style.box_sizing).unwrap_or(0.0)
     });
     let max_h = stretch(&k.max_height).or_else(|| hsize(&style.max_height));
-    let hsize = |v: &LengthPercentageAuto| stretch(&k.height).or_else(|| hsize(v));
+    let content_only = matches!(flow, Flow::Flex { content: true, .. });
+    let (min_h, max_h) = if content_only {
+        (0.0, None)
+    } else {
+        (min_h, max_h)
+    };
+    let hsize = |v: &LengthPercentageAuto| {
+        if content_only {
+            None
+        } else {
+            stretch(&k.height).or_else(|| hsize(v))
+        }
+    };
     let is_flex = matches!(style.display, Display::Flex | Display::InlineFlex);
     let is_grid = style.is_grid_layout();
     let is_table = style.display.is_table();
@@ -2136,6 +2154,9 @@ pub(crate) struct BlockLayout<'a, T> {
     /// Floats laid out ahead of the text before them that may still be (see
     /// [`MAX_FLOAT_RELAYOUTS`]).
     pub float_relayouts: Cell<usize>,
+    /// The outermost element whose style a percentage height needed since the last box around it
+    /// was measured ([`Self::covers_heights`]).
+    pub heights_from: Cell<Option<NodeId>>,
     /// Content intrinsic widths by box address ([`Self::content_intrinsic`]), so that every box
     /// is measured once per layout, not once per ancestor that measures it.
     pub intrinsics:

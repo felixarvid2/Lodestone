@@ -867,6 +867,7 @@ pub(crate) fn layout_images<T: TextSystem>(
             blocks_begun: std::cell::Cell::new(0),
             flex_relayout_work: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUT_WORK),
             table_cache: Default::default(),
+            heights_from: Default::default(),
             intrinsics: Default::default(),
             item_sizes: Default::default(),
             grid_relayout_work: std::cell::Cell::new(grid::MAX_GRID_RELAYOUT_WORK),
