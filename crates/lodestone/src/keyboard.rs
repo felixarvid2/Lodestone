@@ -433,7 +433,7 @@ impl View {
                 return;
             };
             if changed {
-                page.frames_stale = true;
+                page.paint_stale = true;
             }
             (rest, changed, path.first().copied())
         };
@@ -462,7 +462,7 @@ impl View {
                 return;
             };
             if changed {
-                page.frames_stale = true;
+                page.paint_stale = true;
             }
             (rest, changed, path.first().copied())
         };
@@ -487,7 +487,7 @@ impl View {
         };
         if changed {
             if let Some(page) = self.page.as_mut() {
-                page.frames_stale = true;
+                page.paint_stale = true;
             }
             self.invalidate_frame();
         }
@@ -651,7 +651,7 @@ impl View {
         page.subframes = set;
         page.user_frame_focus = page.subframes.focused_position();
         if changed {
-            page.frames_stale = true;
+            page.paint_stale = true;
             self.invalidate_frame();
         }
         let after = self.focused_position();
@@ -665,7 +665,10 @@ impl View {
     pub(crate) fn reveal_stop(&mut self, stop: &TabStop) {
         if stop.path.is_empty() {
             let rect = self.reveal_in_containers(stop.node, stop.rect, false);
-            self.scroll_into_view(rect);
+            // The page's scroll does not move a fixed box.
+            if !(self.page.as_ref()).is_some_and(|p| p.in_fixed(stop.node)) {
+                self.scroll_into_view(rect);
+            }
             return;
         }
         let outer = stop.path[0];
@@ -676,7 +679,7 @@ impl View {
             if !page.subframes.reveal(&stop.path, stop.node, stop.rect) {
                 return;
             }
-            page.frames_stale = true;
+            page.paint_stale = true;
             page.element_rects(&HashSet::from([outer]))
                 .get(&outer)
                 .copied()
@@ -686,7 +689,9 @@ impl View {
         self.invalidate_frame();
         if let Some(rect) = rect {
             let rect = self.reveal_in_containers(outer, rect, false);
-            self.scroll_into_view(rect);
+            if !(self.page.as_ref()).is_some_and(|p| p.in_fixed(outer)) {
+                self.scroll_into_view(rect);
+            }
         }
     }
 
@@ -738,7 +743,7 @@ impl View {
         page.subframes = set;
         page.user_frame_focus = page.subframes.focused_position();
         if frame_changed {
-            page.frames_stale = true;
+            page.paint_stale = true;
         }
         if page_changed || frame_changed {
             self.invalidate_frame();
@@ -760,7 +765,7 @@ impl View {
         let frames_changed = set.clear_focus();
         page.subframes = set;
         if frames_changed {
-            page.frames_stale = true;
+            page.paint_stale = true;
         }
         changed |= frames_changed;
         if changed {

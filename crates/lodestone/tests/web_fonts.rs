@@ -478,7 +478,7 @@ fn an_http_font_arrives_after_the_first_layout() {
 }
 
 /// Only `ch` and `ex` take something of the font into the styles: without them a face that
-/// arrives lays the page out and restyles nothing, on the page as in a frame.
+/// arrives lays the page out and restyles nothing, and with them only the elements that use one.
 #[test]
 fn an_arriving_font_restyles_only_a_page_with_font_units() {
     let sized = |width: &str, family: &str, face: &str| {
@@ -495,11 +495,14 @@ fn an_arriving_font_restyles_only_a_page_with_font_units() {
         let html = sized(width, "Webby, sans-serif", &webby);
         v.load_html(&html, u(&format!("{origin}/")));
         v.render();
-        let before = v.debug_counters().restyles;
+        let before = v.debug_counters();
         release.store(true, Ordering::SeqCst);
         pump_until(&mut v, |v| v.pending_subresources() == 0);
         let shown = v.render().rgba;
-        assert_eq!(v.debug_counters().restyles - before, restyles, "{width}");
+        let after = v.debug_counters();
+        assert_eq!(after.restyles, before.restyles, "{width}");
+        let some = after.incremental_restyles - before.incremental_restyles;
+        assert_eq!(some, restyles, "{width}");
         let same = sized(width, "serif", "");
         assert_eq!(shown, render_page(&same, "https://x.test/").rgba, "{width}");
     }
@@ -653,13 +656,13 @@ impl Fetcher for SlowPaths {
 
 const W_TTF: &str = "http://example.test/w.ttf";
 
-/// An engine whose worker pool and queue are full of hanging image fetches (4 views of 6 images
-/// each: 24 jobs for 4 workers and 16 queue slots; the views are returned, they must live as
+/// An engine whose worker pool and queue are full of hanging image fetches (14 views of 6 images
+/// each: 84 jobs for 16 workers and 64 queue slots; the views are returned, they must live as
 /// long as the test needs the pool full), a fetcher for more views of it (`w.ttf` answers at
 /// once, with `Access-Control-Allow-Origin: *`) and the gate of the hanging fetches.
 fn full_engine() -> (Engine, Arc<SlowPaths>, Arc<MockFetcher>, Vec<View>) {
     let mock = Arc::new(MockFetcher::new());
-    for f in 0..4 {
+    for f in 0..14 {
         for i in 0..6 {
             let url = format!("http://example.test/slow{f}-{i}.png");
             mock.respond(&url, 404, &[], b"");
@@ -671,7 +674,7 @@ fn full_engine() -> (Engine, Arc<SlowPaths>, Arc<MockFetcher>, Vec<View>) {
         open: AtomicBool::new(false),
     });
     let engine = Engine::new(EngineConfig::default());
-    let mut fillers: Vec<View> = (0..4)
+    let mut fillers: Vec<View> = (0..14)
         .map(|f| {
             let mut v = view(&engine, Some(slow.clone()), None);
             let imgs: String = (0..6)
@@ -700,7 +703,7 @@ fn full_engine() -> (Engine, Arc<SlowPaths>, Arc<MockFetcher>, Vec<View>) {
             .iter()
             .map(View::pending_subresources)
             .sum::<usize>(),
-        24
+        84
     );
     (engine, slow, mock, fillers)
 }

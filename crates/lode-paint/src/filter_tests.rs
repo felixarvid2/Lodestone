@@ -32,7 +32,7 @@ fn lbox(rect: Rect, bg: Color) -> LayoutBox {
             content: rect,
             ..Default::default()
         },
-        children: vec![],
+        children: Default::default(),
         lines: Default::default(),
         marker: None,
         replaced: None,
@@ -46,7 +46,7 @@ fn filtered(mut b: LayoutBox, f: Vec<F>) -> LayoutBox {
 
 fn tree(children: Vec<LayoutBox>, w: f32, h: f32) -> LayoutTree {
     let mut root = lbox(r(0.0, 0.0, w, h), Color::TRANSPARENT);
-    root.children = children;
+    root.children = children.into();
     LayoutTree {
         root: Some(root),
         viewport: Size {
@@ -164,7 +164,7 @@ fn a_filtered_box_contains_its_negative_z_children() {
     child.style.position = Position::Relative;
     child.style.z_index = Some(-1);
     let mut parent = lbox(r(0.0, 0.0, 20.0, 20.0), RED);
-    parent.children = vec![child.clone()];
+    parent.children = vec![child.clone()].into();
     // Without a filter the child escapes behind the parent's background.
     let l = list_of(vec![parent.clone()], 40);
     assert_eq!(kinds(&l), ["blue", "red"]);
@@ -200,7 +200,8 @@ fn clips_outside_a_group_apply_to_its_grown_bounds() {
     clip.children = vec![filtered(
         lbox(r(20.0, 20.0, 40.0, 40.0), RED),
         vec![F::Blur(5.0)],
-    )];
+    )]
+    .into();
     let l = list_of(vec![clip], 80);
     assert_eq!(kinds(&l), ["clip", "pushF", "red", "popF", "unclip"]);
     let DisplayItem::PushFilter { bounds, .. } = &l.items[1] else {
@@ -223,7 +224,8 @@ fn a_filtered_box_wholly_outside_a_clip_is_removed() {
     clip.children = vec![filtered(
         lbox(r(50.0, 50.0, 10.0, 10.0), RED),
         vec![F::Blur(1.0)],
-    )];
+    )]
+    .into();
     let l = list_of(vec![clip], 80);
     assert!(!kinds(&l).contains(&"pushF"), "{:?}", kinds(&l));
 }
@@ -670,7 +672,7 @@ fn deeply_nested_filters_render() {
             lbox(r(0.0, 0.0, 30.0, 30.0), Color::TRANSPARENT),
             vec![F::Brightness(1.0)],
         );
-        outer.children = vec![b];
+        outer.children = vec![b].into();
         b = outer;
     }
     let l = list_of(vec![b], 30);

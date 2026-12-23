@@ -17,7 +17,7 @@ use ureq::http::Uri;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::NextTimeout;
 
-use crate::AddressSpace;
+use crate::reach::Reach;
 
 /// How long an answer is used.
 const KEPT: Duration = Duration::from_secs(60);
@@ -68,8 +68,8 @@ fn key(host: &str, port: Option<u16>) -> String {
 #[derive(Debug)]
 pub(crate) struct Lookup<R = DefaultResolver> {
     pub(crate) names: Names,
-    /// The addresses it answers with, all when `None`.
-    pub(crate) space: Option<AddressSpace>,
+    /// The addresses it answers with.
+    pub(crate) reach: Reach,
     pub(crate) inner: R,
 }
 
@@ -105,14 +105,14 @@ impl<R: Resolver> Resolver for Lookup<R> {
         config: &Config,
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, Error> {
-        let mut kept = self.empty();
-        for addr in self.addresses(uri, config, timeout)? {
-            if self.space.is_none_or(|space| space.reaches(addr.ip())) {
-                kept.push(addr);
-            }
-        }
-        if kept.is_empty() {
+        let mut found = self.addresses(uri, config, timeout)?;
+        self.reach.admit(&mut found);
+        if found.is_empty() {
             return Err(Error::HostNotFound);
+        }
+        let mut kept = self.empty();
+        for addr in found {
+            kept.push(addr);
         }
         Ok(kept)
     }
@@ -157,11 +157,11 @@ mod tests {
         found.ok().map(|a| a.len())
     }
 
-    fn lookup(space: Option<AddressSpace>, names: &Names) -> (Lookup<Fake>, Arc<AtomicUsize>) {
+    fn lookup(reach: Reach, names: &Names) -> (Lookup<Fake>, Arc<AtomicUsize>) {
         let asked = Arc::new(AtomicUsize::new(0));
         let lookup = Lookup {
             names: names.clone(),
-            space,
+            reach,
             inner: Fake(asked.clone()),
         };
         (lookup, asked)
@@ -170,7 +170,7 @@ mod tests {
     #[test]
     fn a_name_is_looked_up_once_until_a_request_fails() {
         let names = Names::default();
-        let (all, asked) = lookup(None, &names);
+        let (all, asked) = lookup(Reach::default(), &names);
         let count = || asked.load(Ordering::Relaxed);
         for path in ["a", "b", "c"] {
             assert_eq!(ask(&all, &format!("https://A.test/{path}")), Some(2));
@@ -192,9 +192,9 @@ mod tests {
     #[test]
     fn a_kept_answer_is_checked_for_every_request() {
         let names = Names::default();
-        let (all, _) = lookup(None, &names);
+        let (all, _) = lookup(Reach::default(), &names);
         assert_eq!(ask(&all, "https://a.test/"), Some(2));
-        let (public, asked) = lookup(Some(AddressSpace::Public), &names);
+        let (public, asked) = lookup(Reach::within(crate::AddressSpace::Public), &names);
         assert_eq!(ask(&public, "https://a.test/"), Some(1));
         assert_eq!(asked.load(Ordering::Relaxed), 0);
     }

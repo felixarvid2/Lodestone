@@ -97,6 +97,7 @@
 //! anti-aliased as drawn. Inside a transform, filter, mask or clip-path group the snapping is
 //! to that group's surface, which has the same scale as the frame.
 
+mod adopt;
 mod background;
 mod background_image;
 mod border_image;
@@ -108,6 +109,7 @@ mod gradient;
 mod image;
 mod mask;
 mod png_encode;
+mod shade;
 mod targets;
 pub mod transform;
 
@@ -508,9 +510,8 @@ pub enum DisplayItem {
         stops: Vec<ColorStop>,
     },
     /// A `border-image` with a `url()` image source (CSS Backgrounds 3 §6): `rect` is the
-    /// border image area, `slice` the slice offsets in image px and `widths` the used
-    /// border-image widths (px, already scaled to fit); `image` is the decoded image, whose
-    /// natural size is its pixel size. The nine parts are drawn as for
+    /// border image area, `slice` the slice offsets in the image as it is `natural` px large and
+    /// `widths` the used border-image widths (px, already scaled to fit). The nine parts are drawn as for
     /// [`DisplayItem::BorderImage`], with each slice of the image scaled onto its piece.
     /// Not clipped by `border-radius`.
     BorderImageUrl {
@@ -520,6 +521,7 @@ pub enum DisplayItem {
         fill: bool,
         repeat: [lode_css::BorderImageRepeat; 2],
         image: std::sync::Arc<lode_image::DecodedImage>,
+        natural: (f32, f32),
     },
     /// A replaced element's image (`<img>`), drawn at `dest` and clipped to `rect` (the
     /// element's content box, in document px); `dest` is the image's place inside the box from
@@ -1710,6 +1712,21 @@ struct Entry<'a> {
     /// Whether the plane this box paints in faces away from the viewer (for
     /// `backface-visibility: hidden` on a flattened entry or float of a 3D context).
     away: bool,
+    /// The context this box is painted beside instead of in its own layer (see [`adopt`]).
+    beside: Option<adopt::Layer>,
+}
+
+impl Entry<'_> {
+    /// The order of the entries of a context: by layer, then by tree order
+    /// (`LayoutBox::order`): layout puts out-of-flow boxes after the in-flow siblings, so the
+    /// order of the tree is not the document order.
+    fn key(&self) -> (i32, u32, i8, i32, u32) {
+        let order = self.b.order;
+        match self.beside {
+            None => (self.z, order, 0, 0, 0),
+            Some((z, at)) => (z, at, if self.z < 0 { -1 } else { 1 }, self.z, order),
+        }
+    }
 }
 
 /// The transform space a box is painted in, from its parent.
@@ -1788,7 +1805,11 @@ enum Work<'a> {
     Entry(Entry<'a>),
     /// A text fragment and the rectangle of the line it sits on (in document px).
     Text(&'a lode_layout::TextFragment, Rect, Point),
-    InlineBox(&'a lode_layout::InlineBoxFragment, Point),
+    InlineBox(
+        &'a lode_layout::InlineBoxFragment,
+        &'a lode_layout::LineBox,
+        Point,
+    ),
     /// The outline ring of an inline element's fragment, after the content of its line.
     InlineOutline(&'a lode_layout::InlineBoxFragment, Point),
     /// Appendix E step 10, immediately before this context's clip closes.
@@ -1831,7 +1852,7 @@ enum Work<'a> {
 fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
     b.style.animated_layer()
         || sane_opacity(b.style.opacity) < 1.0
-        || !b.style.transform.is_empty()
+        || b.style.has_transform()
         || b.style.perspective.is_some()
         || !b.style.filter.is_empty()
         || !b.style.backdrop_filter.is_empty()
@@ -2002,6 +2023,7 @@ fn collect_entries<'a>(
     want_layered: bool,
     doc: Option<&lode_dom::Document>,
     root_ctx: Option<RootCtx>,
+    adopted: &adopt::Adopted<'a>,
 ) -> Collected<'a> {
     // The `overflow` clips met on the way down as a tree in an arena (no recursive drop):
     // (padding box, parent index).
@@ -2034,6 +2056,16 @@ fn collect_entries<'a>(
     }) = stack.pop()
     {
         let mut nested = nested;
+        // The `clip` of a box that paints in several places of this context is one of the
+        // clips on the way down; a stacking context opens its own.
+        let mut chain = chain;
+        if let Some(clip) = css_clip(b, frame)
+            && !is_item_context(parent, b)
+            && !is_stacking_context(b)
+        {
+            arena.push((clip, chain));
+            chain = Some(arena.len() - 1);
+        }
         // `b` has no transform or perspective of its own when it is not a stacking
         // context, so its children inherit the same accumulated matrix when it preserves 3D.
         let child_acc = match acc {
@@ -2058,7 +2090,7 @@ fn collect_entries<'a>(
         };
         match placement(parent, b, inline) {
             Placement::Layered => {
-                if !want_layered {
+                if !want_layered || adopted.moved.contains(&std::ptr::from_ref(b)) {
                     continue;
                 }
                 let item = is_item_context(parent, b);
@@ -2091,6 +2123,7 @@ fn collect_entries<'a>(
                     incoming,
                     wrapper,
                     away,
+                    beside: adopted.beside.get(&std::ptr::from_ref(b)).copied(),
                 });
                 if stacking {
                     continue;
@@ -2109,6 +2142,7 @@ fn collect_entries<'a>(
                         incoming: Incoming::Flat(None),
                         wrapper: None,
                         away: flat_away,
+                        beside: None,
                     });
                 }
                 if !want_layered {
@@ -2148,6 +2182,26 @@ fn collect_entries<'a>(
                 stack.push(visit(&a.layout, true));
             }
         }
+    }
+    let more = want_layered
+        .then(|| adopted.into.get(&std::ptr::from_ref(root)))
+        .flatten();
+    for m in more.into_iter().flatten() {
+        out.layered.push(Entry {
+            b: m.b,
+            frame: m.frame,
+            z: z_layer(m.b),
+            stacking: is_stacking_context(m.b),
+            clips: css_clip(m.b, m.frame)
+                .filter(|_| !is_stacking_context(m.b))
+                .into_iter()
+                .collect(),
+            direct: false,
+            incoming: Incoming::Flat(None),
+            wrapper: root_ctx.and_then(|c| c.projection),
+            away: root_ctx.is_some_and(|c| c.away),
+            beside: m.beside,
+        });
     }
     out
 }
@@ -2223,6 +2277,12 @@ pub fn build_display_list_with_hits(tree: &lode_layout::LayoutTree) -> (DisplayL
 /// and the other URL lists. A reference whose URL is not in the map (not loaded, broken)
 /// paints nothing.
 pub type BackgroundImages = HashMap<std::sync::Arc<str>, std::sync::Arc<lode_image::DecodedImage>>;
+
+/// The key in [`BackgroundImages`] of the image of the inline `<svg>` element `node`. It is no
+/// URL that a style can have: CSS has no NUL.
+pub fn inline_svg_key(node: lode_dom::NodeId) -> std::sync::Arc<str> {
+    format!("\0svg {} {}", node.index(), node.generation()).into()
+}
 
 /// The painted nested document of an `<iframe>` (a replaced box with
 /// [`lode_layout::ControlMark::Frame`]), for [`build_display_list_with_frames`].
@@ -2340,6 +2400,10 @@ fn build_lists(
         sticky: sticky.clone(),
         scrollers: scrollers.clone(),
     };
+    let adopted = match (&tree.root, doc) {
+        (Some(root), Some(doc)) => adopt::find(root, doc, scrollers),
+        _ => Default::default(),
+    };
     let mut stack: Vec<Work> = tree
         .root
         .iter()
@@ -2430,7 +2494,7 @@ fn build_lists(
                     canvas_of(b),
                     None,
                 );
-                let mut floats = collect_entries(b, frame, false, doc, None).floats;
+                let mut floats = collect_entries(b, frame, false, doc, None, &adopted).floats;
                 for f in &mut floats {
                     f.away = away;
                 }
@@ -2496,11 +2560,14 @@ fn build_lists(
                 // paints the box and everything inside it as nothing; the identity needs no
                 // group. A parent's perspective combines with the box's own transform in 4x4
                 // before the plane is projected.
-                let own = if b.style.transform.is_empty() {
+                let own = if !b.style.has_transform() {
                     transform::Matrix4::IDENTITY
                 } else {
-                    match transform::matrix4(&b.style.transform, &b.style.transform_origin, border)
-                    {
+                    match transform::matrix4(
+                        &b.style.transform_list(),
+                        &b.style.transform_origin,
+                        border,
+                    ) {
                         Some(m) => m,
                         None => continue,
                     }
@@ -2534,13 +2601,13 @@ fn build_lists(
                 let has_3d_space = b.style.transform_style == lode_css::TransformStyle::Preserve3d
                     && !flattens_3d(&b.style)
                     && (acc3d.is_some()
-                        || !b.style.transform.is_empty()
+                        || b.style.has_transform()
                         || b.style.perspective.is_some());
                 if has_3d_space {
                     // No group wraps the whole context: its own plane (head, flow content,
                     // outline and flattened entries) gets the box's projected transform, and
                     // each participating child gets the accumulated 4x4 projected on its own.
-                    if !b.style.transform.is_empty() || b.style.perspective.is_some() {
+                    if b.style.has_transform() || b.style.perspective.is_some() {
                         out.no_fixed += 1;
                         out.fixed_blocked += 1;
                         stack.push(Work::EndNoFixed);
@@ -2570,10 +2637,10 @@ fn build_lists(
                     let Collected {
                         layered: mut entries,
                         floats,
-                    } = collect_entries(b, frame, true, doc, root_ctx);
-                    entries.sort_by_key(|e| (e.z, e.b.order));
-                    let first_zero = entries.partition_point(|e| e.z < 0);
-                    let first_positive = entries.partition_point(|e| e.z <= 0);
+                    } = collect_entries(b, frame, true, doc, root_ctx, &adopted);
+                    entries.sort_by_key(Entry::key);
+                    let first_zero = entries.partition_point(|e| e.key().0 < 0);
+                    let first_positive = entries.partition_point(|e| e.key().0 <= 0);
                     let mut above = entries.split_off(first_positive);
                     let mut zero = entries.split_off(first_zero);
                     let mut below = entries;
@@ -2641,7 +2708,7 @@ fn build_lists(
                     stack.push(Work::PopFixed);
                 }
                 let outermost = out.no_fixed == 0 && out.fixed_blocked == 0;
-                if !b.style.transform.is_empty()
+                if b.style.has_transform()
                     || !b.style.filter.is_empty()
                     || has_backdrop
                     || b.style.perspective.is_some()
@@ -2716,6 +2783,9 @@ fn build_lists(
                     out.push_clip_path(shape);
                     stack.push(Work::PopClipPath);
                 }
+                if let Some(clip) = css_clip(b, frame) {
+                    push_overflow_clip(&mut out, &mut stack, &clip);
+                }
                 // The filter is innermost: it runs in the box's own coordinates, before the
                 // transform moves the result and the opacity fades it (Filter Effects 1 §2).
                 if !b.style.filter.is_empty() {
@@ -2735,7 +2805,7 @@ fn build_lists(
                 let Collected {
                     layered: mut entries,
                     floats,
-                } = collect_entries(b, frame, true, doc, None);
+                } = collect_entries(b, frame, true, doc, None, &adopted);
                 if let Some(p) = persp {
                     for e in &mut entries {
                         if e.direct && e.stacking && matches!(e.incoming, Incoming::Flat(_)) {
@@ -2743,12 +2813,10 @@ fn build_lists(
                         }
                     }
                 }
-                // By layer, then by tree order (`LayoutBox::order`): layout puts out-of-flow
-                // boxes after the in-flow siblings, so the order of the tree is not the document
-                // order. One sort per context; stable for boxes without a key.
-                entries.sort_by_key(|e| (e.z, e.b.order));
-                let first_zero = entries.partition_point(|e| e.z < 0);
-                let first_positive = entries.partition_point(|e| e.z <= 0);
+                // One sort per context; stable for boxes without a key.
+                entries.sort_by_key(Entry::key);
+                let first_zero = entries.partition_point(|e| e.key().0 < 0);
+                let first_positive = entries.partition_point(|e| e.key().0 <= 0);
                 let mut above = entries.split_off(first_positive);
                 let mut zero = entries.split_off(first_zero);
                 let mut below = entries;
@@ -2805,6 +2873,18 @@ fn build_lists(
                             );
                             continue;
                         }
+                        // On whole pixels; the line of a circle runs along the edge of its box.
+                        let line = if *shape == BulletShape::Circle {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                        let rect = Rect {
+                            x: rect.x.round() - line / 2.0,
+                            y: rect.y.round() - line / 2.0,
+                            width: rect.width + line,
+                            height: rect.height + line,
+                        };
                         out.push(
                             DisplayItem::Bullet {
                                 shape: *shape,
@@ -2847,7 +2927,7 @@ fn build_lists(
                     _ => push_fragment(&mut out, f, at),
                 }
             }
-            Work::InlineBox(f, at) => push_inline_box(&mut out, f, at),
+            Work::InlineBox(f, line, at) => push_inline_box(&mut out, f, (line, at), images),
             Work::InlineOutline(f, at) => push_inline_outline(&mut out, f, at),
             Work::EndNoFixed => {
                 out.no_fixed -= 1;
@@ -2933,7 +3013,16 @@ fn paint_head<'a>(
     }
     // The box model in document px: the content rectangle at its position, the rest derived.
     let wrapper = lode_layout::placed(b, frame);
-    let dims = b.table_grid_dimensions(wrapper);
+    let mut dims = b.table_grid_dimensions(wrapper);
+    let mut clipped = dims;
+    let legend = controls::legend(b, &dims);
+    if let Some((down, _)) = legend {
+        dims.content.y += down;
+        dims.content.height -= down;
+        // The legend is not in what `overflow` clips.
+        clipped.padding.top += clipped.border.top;
+        clipped.border.top = 0.0;
+    }
     let rect = dims.border_box();
     // `visibility: hidden` skips the box's own items (background, border, outline, marker)
     // but keeps its layers and clips, so visible descendants still paint inside them.
@@ -2942,8 +3031,11 @@ fn paint_head<'a>(
     // The inline content step paints no background, border or replaced content of the box.
     let paints = phase != Phase::Inline;
     let has_area = area && paints;
-    let hittable = b.style.pointer_events == lode_css::PointerEvents::Auto;
-    let radii = if has_area {
+    let hittable = b.style.pointer_events.hits();
+    let native = has_area.then(|| controls::native_look(&b.style)).flatten();
+    let radii = if let Some(n) = &native {
+        controls::round(n.radius)
+    } else if has_area {
         CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height)
     } else {
         CornerRadii::ZERO
@@ -2960,7 +3052,16 @@ fn paint_head<'a>(
         // Outer shadows paint below the background, the last one first.
         push_shadows(out, b, rect, radii, false);
     }
-    if has_area {
+    if let Some(n) = &native {
+        out.push(
+            DisplayItem::RoundedRect {
+                rect,
+                color: n.face,
+                radii,
+            },
+            Extent::of_rect(rect),
+        );
+    } else if has_area {
         paint_backgrounds(out, b, frame, canvas, images, (&dims, rect, radii));
     }
     if shadows {
@@ -2991,27 +3092,26 @@ fn paint_head<'a>(
             || solid(w.bottom, styles.bottom)
             || solid(w.left, styles.left))
     {
-        let widths = dims.border;
-        let colors = b.style.border_color;
-        out.push(
-            if radii.is_zero() {
-                DisplayItem::Border {
-                    rect,
-                    widths,
-                    colors,
-                    styles,
-                }
-            } else {
-                DisplayItem::RoundedBorder {
-                    rect,
-                    widths,
-                    colors,
-                    styles,
-                    radii,
-                }
-            },
-            Extent::of_rect(rect),
-        );
+        let (widths, colors, styles) = match &native {
+            Some(n) => (
+                EdgeSizes {
+                    top: n.width,
+                    right: n.width,
+                    bottom: n.width,
+                    left: n.width,
+                },
+                Edges::all(n.border),
+                Edges::all(BorderStyle::Solid),
+            ),
+            None => (dims.border, b.style.border_color, styles),
+        };
+        if let Some((_, gap)) = legend {
+            out.push_clip_path(controls::all_but(rect, gap));
+        }
+        shade::push_border(out, rect, widths, colors, styles, radii);
+        if legend.is_some() {
+            out.pop_group();
+        }
     }
     // A replaced element's image fills the content box, above the background and border.
     if visible
@@ -3020,7 +3120,10 @@ fn paint_head<'a>(
             .style
             .content_image()
             .and_then(|u| images.get(u))
-            .or_else(|| b.replaced.as_ref()?.image.as_ref())
+            .or_else(|| match b.replaced.as_ref()? {
+                r if r.svg.is_some() => images.get(&inline_svg_key(b.node?)),
+                r => r.image.as_ref(),
+            })
     {
         let content = dims.content;
         if content.width > 0.0 && content.height > 0.0 {
@@ -3048,7 +3151,15 @@ fn paint_head<'a>(
             // by the effective zoom maps image pixels to the scaled layout px.
             let z = sane_zoom(b.style.effective_zoom);
             let d = if z > 0.0 { d / z } else { d };
-            let (nw, nh) = (image.width() as f32 / d, image.height() as f32 / d);
+            let natural = image.natural_size().scaled(1.0 / d);
+            let (nw, nh) = if b.style.object_view_box.is_some() {
+                (image.width() as f32 / d, image.height() as f32 / d)
+            } else if natural.ratio.is_some() {
+                natural.concrete(None, None, (content.width, content.height))
+            } else {
+                // An SVG image without proportions takes those of the box.
+                (content.width, content.height)
+            };
             // `object-view-box`: the view box in image pixels; it replaces the natural size
             // used for `object-fit` / `object-position`.
             let view = b.style.object_view_box.as_ref().map(|vb| {
@@ -3110,8 +3221,19 @@ fn paint_head<'a>(
         && let Some(mark) = b.replaced.as_ref().and_then(|r| r.control)
         && (b.style.appearance.draws_native() || !controls::removed_by_appearance(mark))
     {
-        for (item, area) in controls::items(mark, rect, dims.content, b.style.accent_color) {
+        for (item, area) in controls::items(mark, dims.content, b.style.accent_color) {
             out.push(item, Extent::of_rect(area));
+        }
+        if let Some((points, color)) = controls::shape(mark, (rect, dims.content), &b.style) {
+            out.push_clip_path(ClipShape::Polygon {
+                points,
+                evenodd: false,
+            });
+            out.push(
+                DisplayItem::SolidRect { rect, color },
+                Extent::of_rect(rect),
+            );
+            out.pop_group();
         }
     }
     // The outline paints after everything else of the box (own content and descendants),
@@ -3127,7 +3249,7 @@ fn paint_head<'a>(
         }
     }
     if b.style.overflow_x.clips() || b.style.overflow_y.clips() {
-        push_overflow_clip(out, stack, &overflow_clip(b, &dims));
+        push_overflow_clip(out, stack, &overflow_clip(b, &clipped));
     }
 }
 
@@ -3142,6 +3264,30 @@ struct OverflowClip {
     /// The padding edge with the inner radii (CSS Backgrounds 3 §5.3: the outer radii minus the
     /// border widths, floored at 0); `None` for square corners.
     shape: Option<ClipShape>,
+}
+
+/// The rectangle of `clip: rect()` for an absolutely positioned box (Masking 1 §8.1): the sides
+/// count from the top left corner of the border box, `auto` is the border edge.
+fn css_clip(b: &lode_layout::LayoutBox, frame: Point) -> Option<OverflowClip> {
+    let [top, right, bottom, left] = b.style.clip?;
+    if !matches!(
+        b.style.position,
+        lode_css::Position::Absolute | lode_css::Position::Fixed
+    ) {
+        return None;
+    }
+    let r = lode_layout::placed(b, frame).border_box();
+    let (x0, y0) = (left.unwrap_or(0.0), top.unwrap_or(0.0));
+    Some(OverflowClip {
+        node: None,
+        rect: Rect {
+            x: r.x + x0,
+            y: r.y + y0,
+            width: (right.unwrap_or(r.width) - x0).max(0.0),
+            height: (bottom.unwrap_or(r.height) - y0).max(0.0),
+        },
+        shape: None,
+    })
 }
 
 fn overflow_clip(b: &lode_layout::LayoutBox, d: &lode_layout::Dimensions) -> OverflowClip {
@@ -3474,7 +3620,7 @@ fn push_content<'a>(
                 stack.extend(flow(a));
             }
             while let Some(b) = boxes.next_if(|b| b.before_fragment > i) {
-                stack.push(Work::InlineBox(b, own));
+                stack.push(Work::InlineBox(b, line, own));
             }
             stack.push(Work::Text(f, moved(line.rect, own), own));
         }
@@ -3482,7 +3628,7 @@ fn push_content<'a>(
             stack.extend(flow(a));
         }
         for b in boxes {
-            stack.push(Work::InlineBox(b, own));
+            stack.push(Work::InlineBox(b, line, own));
         }
     }
     if b.marker.is_some() {
@@ -3868,7 +4014,7 @@ fn gradient_layer_item(
     if !(clip.width > 0.0 && clip.height > 0.0) {
         return None;
     }
-    let p = background::place(layer.size, layer.position, layer.repeat, origin)?;
+    let p = background::place(layer.size.clone(), layer.position, layer.repeat, origin)?;
     let r = gradient::resolve(g, p.tile.width, p.tile.height)?;
     Some(DisplayItem::Gradient {
         rect: clip,
@@ -3911,16 +4057,13 @@ fn image_layer_item(
     } else {
         1.0
     };
-    let intrinsic = (
-        image.width() as f32 / density * zoom,
-        image.height() as f32 / density * zoom,
-    );
+    let intrinsic = image.natural_size().scaled(zoom / density);
     let p = background::place_image(
-        layer.size,
+        layer.size.clone(),
         layer.position,
         layer.repeat,
         origin,
-        Some(intrinsic),
+        intrinsic,
     )?;
     Some(DisplayItem::BackgroundImage {
         rect: clip,
@@ -3981,7 +4124,7 @@ fn mask_layers(
                 if !visible_box {
                     return None;
                 }
-                let p = background::place(l.size, l.position, l.repeat, origin)?;
+                let p = background::place(l.size.clone(), l.position, l.repeat, origin)?;
                 let r = gradient::resolve(g, p.tile.width, p.tile.height)?;
                 if !bound(clip) {
                     return None;
@@ -4006,13 +4149,13 @@ fn mask_layers(
                     }
                     any = true;
                     let img = images.get(url)?;
-                    let intrinsic = (img.width() as f32 * zoom, img.height() as f32 * zoom);
+                    let intrinsic = img.natural_size().scaled(zoom);
                     let p = background::place_image(
-                        l.size,
+                        l.size.clone(),
                         l.position,
                         l.repeat,
                         origin,
-                        Some(intrinsic),
+                        intrinsic,
                     )?;
                     Some(MaskImage {
                         rect: clip,
@@ -4070,7 +4213,7 @@ fn mask_layers(
                     &bi,
                     rect,
                     d.border,
-                    (img.width() as f32 * zoom, img.height() as f32 * zoom),
+                    img.natural_size().scaled(zoom),
                 ) && bound(Some(geo.area))
                 {
                     any = true;
@@ -4081,7 +4224,7 @@ fn mask_layers(
                         fill: geo.fill,
                         repeat: geo.repeat,
                         gradient: None,
-                        image: Some(std::sync::Arc::clone(img)),
+                        image: Some((std::sync::Arc::clone(img), geo.image)),
                     });
                 }
             } else if bound(Some(rect)) {
@@ -4138,7 +4281,7 @@ fn border_image_item(
             style,
             rect,
             b.dimensions.border,
-            (image.width() as f32 * z, image.height() as f32 * z),
+            image.natural_size().scaled(z),
         )?;
         return Some(DisplayItem::BorderImageUrl {
             rect: g.area,
@@ -4147,6 +4290,7 @@ fn border_image_item(
             fill: g.fill,
             repeat: g.repeat,
             image: std::sync::Arc::clone(image),
+            natural: g.image,
         });
     }
     let source = style.source.as_ref()?;
@@ -4328,61 +4472,159 @@ fn push_outline_item(out: &mut ListBuilder, item: DisplayItem) {
 /// single long inline can wrap onto thousands of lines sharing the same style.
 pub const MAX_INLINE_GRADIENT_STOPS: usize = 65_536;
 
-fn inline_gradients(
+/// Paints a fragment of an inline element that has an [`lode_layout::InlineLook`] as a box of its
+/// own. One of several fragments shows its part of the box that all of them make on one line.
+#[inline(never)]
+fn push_inline_look(
     out: &mut ListBuilder,
     f: &lode_layout::InlineBoxFragment,
-    rect: Rect,
-    opacity: f32,
+    look: &lode_layout::InlineLook,
+    (line, at): (&lode_layout::LineBox, Point),
+    images: &BackgroundImages,
 ) {
-    let Some((style, padding)) = &f.gradients else {
-        return;
+    let style = &look.style;
+    let part = moved(f.rect, at);
+    let (rect, border) = match look.slice {
+        Some((left, width)) => (
+            Rect {
+                x: part.x - left,
+                width,
+                ..part
+            },
+            EdgeSizes {
+                top: style.border_width.top,
+                right: style.border_width.right,
+                bottom: style.border_width.bottom,
+                left: style.border_width.left,
+            },
+        ),
+        None => (part, f.border),
     };
-    let inset = |r: Rect, e: EdgeSizes| Rect {
-        x: r.x + e.left,
-        y: r.y + e.top,
-        width: (r.width - e.left - e.right).max(0.),
-        height: (r.height - e.top - e.bottom).max(0.),
+    let p = look.padding;
+    let content = Rect {
+        x: rect.x + border.left + p.left,
+        y: rect.y + border.top + p.top,
+        width: (rect.width - border.left - border.right - p.left - p.right).max(0.0),
+        height: (rect.height - border.top - border.bottom - p.top - p.bottom).max(0.0),
     };
-    let inner = inset(rect, f.border);
-    let boxes = BackgroundBoxes {
-        border: (rect, CornerRadii::ZERO),
-        padding: (inner, CornerRadii::ZERO),
-        content: (inset(inner, *padding), CornerRadii::ZERO),
+    let dims = lode_layout::Dimensions {
+        content,
+        padding: p,
+        border,
+        ..Default::default()
     };
-    let layers = style.background_layers.iter().rev().filter(|l| l.has_image);
-    for (layer, gradient) in layers.zip(style.background_image.iter().rev()) {
-        if out.inline_stops == 0 {
-            break;
-        }
-        if layer.clip == lode_css::BackgroundBox::Text {
-            continue;
-        }
-        let fixed = layer.attachment == lode_css::BackgroundAttachment::Fixed && out.no_fixed == 0;
-        let origin = if fixed {
-            out.viewport
-        } else {
-            boxes.get(layer.origin).0
+    let text = style.background_color_clip == lode_css::BackgroundBox::Text
+        || style
+            .background_layers
+            .iter()
+            .any(|l| l.clip == lode_css::BackgroundBox::Text);
+    // The element's text on this line, for `background-clip: text`.
+    let mut lines = Vec::new();
+    if text {
+        let within = |t: &&lode_layout::TextFragment| {
+            let x = t.origin.x + t.width / 2.0;
+            x >= f.rect.x && x <= f.rect.x + f.rect.width
         };
-        let (clip, radii) = boxes.get(layer.clip);
-        if let Some(mut item) = gradient_layer_item(gradient, layer, origin, clip, radii, fixed)
-            && let DisplayItem::Gradient { stops, .. } = &mut item
-        {
-            if stops.len() > out.inline_stops {
-                out.inline_stops = 0;
-                break;
-            }
-            out.inline_stops -= stops.len();
-            if opacity < 1. {
-                for stop in stops {
-                    stop.color = fade(stop.color, opacity);
-                }
-            }
-            out.push(item, Extent::of_rect(clip));
+        lines.push(lode_layout::LineBox {
+            fragments: line.fragments.iter().filter(within).cloned().collect(),
+            atomics: Vec::new(),
+            inline_boxes: Vec::new(),
+            ..*line
+        });
+    }
+    let b = lode_layout::LayoutBox {
+        kind: lode_layout::BoxKind::InlineBlock,
+        node: None,
+        order: 0,
+        style: style.clone(),
+        dimensions: dims,
+        children: Default::default(),
+        lines: lines.into(),
+        marker: None,
+        replaced: None,
+    };
+    // What places the text of `b` where the line has it.
+    let frame = Point {
+        x: at.x - content.x,
+        y: at.y - content.y,
+    };
+    let clip = style
+        .clip_path
+        .as_deref()
+        .map(|c| clip_path::resolve(c, &style.border_radius, &dims));
+    if clip.as_ref().is_some_and(|s| s.bounds().is_none()) {
+        return;
+    }
+    let mask = if style.mask.is_empty() {
+        None
+    } else {
+        match mask_layers(&b, &dims, images) {
+            Some(m) => Some(m),
+            None => return,
         }
+    };
+    let mut groups = 0;
+    let opacity = sane_opacity(f.opacity);
+    if opacity < 1.0 {
+        out.push_layer(opacity);
+        groups += 1;
+    }
+    if let Some(shape) = clip {
+        out.push_clip_path(shape);
+        groups += 1;
+    }
+    if let Some((area, layers)) = mask {
+        out.push_mask(area, layers);
+        groups += 1;
+    }
+    let shadows = !style.box_shadow.is_empty();
+    if shadows {
+        let radii = if look.slice.is_some() {
+            CornerRadii::ZERO
+        } else {
+            CornerRadii::resolve(&style.border_radius, part.width, part.height)
+        };
+        push_shadows(out, &b, part, radii, false);
+    }
+    if look.slice.is_some() {
+        out.push_clip(part);
+    }
+    let radii = CornerRadii::resolve(&style.border_radius, rect.width, rect.height);
+    if style.background_image.is_empty() || out.inline_stops > 0 {
+        let first = out.items.len();
+        paint_backgrounds(out, &b, frame, None, images, (&dims, rect, radii));
+        let stops = out.items[first..].iter().map(|i| match i {
+            DisplayItem::Gradient { stops, .. } => stops.len(),
+            _ => 0,
+        });
+        out.inline_stops = out.inline_stops.saturating_sub(stops.sum());
+    }
+    if shadows {
+        push_shadows(out, &b, rect, radii, true);
+    }
+    let edges = [border.top, border.right, border.bottom, border.left];
+    let st = f.border_style;
+    if [st.top, st.right, st.bottom, st.left]
+        .iter()
+        .zip(edges)
+        .any(|(s, w)| w > 0.0 && s.paints())
+    {
+        shade::push_border(out, rect, border, f.border_color, st, radii);
+    }
+    if look.slice.is_some() {
+        out.pop_clip();
+    }
+    for _ in 0..groups {
+        out.pop_group();
     }
 }
 
-fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment, at: Point) {
+fn push_inline_box(
+    out: &mut ListBuilder,
+    f: &lode_layout::InlineBoxFragment,
+    (line, at): (&lode_layout::LineBox, Point),
+    images: &BackgroundImages,
+) {
     let opacity = sane_opacity(f.opacity);
     let rect = moved(f.rect, at);
     if !f.visible || !(rect.width > 0.0 && rect.height > 0.0) {
@@ -4392,6 +4634,10 @@ fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment, at
         out.inline_hit(rect, f.node, f.opacity);
     }
     if opacity <= 0.0 {
+        return;
+    }
+    if let Some(look) = &f.look {
+        push_inline_look(out, f, look, (line, at), images);
         return;
     }
     let background = fade(f.background_color, opacity);
@@ -4404,7 +4650,6 @@ fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment, at
             Extent::of_rect(rect),
         );
     }
-    inline_gradients(out, f, rect, opacity);
     let w = f.border;
     let styles = f.border_style;
     let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st.paints();
@@ -4414,15 +4659,8 @@ fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment, at
         || solid(w.left, styles.left)
     {
         let c = f.border_color;
-        out.push(
-            DisplayItem::Border {
-                rect,
-                widths: w,
-                colors: fade_edges(c, opacity),
-                styles,
-            },
-            Extent::of_rect(rect),
-        );
+        let colors = fade_edges(c, opacity);
+        shade::push_border(out, rect, w, colors, styles, CornerRadii::ZERO);
     }
 }
 
@@ -5121,7 +5359,7 @@ fn glyph_path(
     skew: f32,
 ) -> Option<Path> {
     let mut outline = fonts.glyph_outline(font, glyph, size)?;
-    if skew != 0.0 && !font.is_bundled_italic() {
+    if skew != 0.0 && !fonts.is_slanted(font) {
         outline = outline.skewed(skew);
     }
     let mut pb = PathBuilder::new();
@@ -8291,8 +8529,8 @@ fn draw_bullet(pm: &mut Pixmap, ts: Transform, shape: BulletShape, rect: Rect, c
             }
         }
         BulletShape::Circle => {
-            // A ring inside the bounds: stroke centred half a line width inwards.
-            let line = (r / 4.0).max(0.5).min(r);
+            // A ring of one pixel inside the bounds.
+            let line = r.min(1.0);
             if let Some(p) = PathBuilder::from_circle(cx, cy, r - line / 2.0) {
                 let stroke = Stroke {
                     width: line,
@@ -10202,6 +10440,7 @@ fn rasterize_inner(
                 fill,
                 repeat,
                 image,
+                natural,
             } => {
                 if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
                     || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
@@ -10212,7 +10451,7 @@ fn rasterize_inner(
                     geometry: border_image::Geometry {
                         // As for the gradient arm: the area and the piece widths snap.
                         area: snap.rect(*rect),
-                        image: (image.width() as f32, image.height() as f32),
+                        image: *natural,
                         slice: *slice,
                         widths: snap.sides(*widths),
                         fill: *fill,
@@ -10512,7 +10751,7 @@ mod tests {
                 content: rect,
                 ..Default::default()
             },
-            children: vec![],
+            children: Default::default(),
             lines: Default::default(),
             marker: None,
             replaced: None,
@@ -10598,9 +10837,9 @@ mod tests {
             vertical: false,
         }];
         let mut child = lbox(rect(10.0, 10.0, 20.0, 20.0), Color::rgb(2, 2, 2));
-        child.children = vec![lbox(rect(12.0, 12.0, 5.0, 5.0), Color::rgb(3, 3, 3))];
+        child.children = vec![lbox(rect(12.0, 12.0, 5.0, 5.0), Color::rgb(3, 3, 3))].into();
         let sibling = lbox(rect(50.0, 50.0, 5.0, 5.0), Color::rgb(4, 4, 4));
-        root.children = vec![child, sibling];
+        root.children = vec![child, sibling].into();
         let list = build_display_list(&tree(root));
         let kinds: Vec<String> = list
             .items
@@ -10676,7 +10915,7 @@ mod tests {
             inline_boxes: vec![],
             vertical: false,
         }];
-        ib.children = vec![lbox(rect(10.0, 10.0, 5.0, 5.0), Color::rgb(6, 6, 6))];
+        ib.children = vec![lbox(rect(10.0, 10.0, 5.0, 5.0), Color::rgb(6, 6, 6))].into();
         let mut last = lbox(rect(40.0, 0.0, 5.0, 5.0), Color::rgb(7, 7, 7));
         last.style.opacity = 0.5;
         *root.lines = vec![LineBox {
@@ -10696,7 +10935,7 @@ mod tests {
             inline_boxes: vec![],
             vertical: false,
         }];
-        root.children = vec![lbox(rect(0.0, 50.0, 5.0, 5.0), Color::rgb(8, 8, 8))];
+        root.children = vec![lbox(rect(0.0, 50.0, 5.0, 5.0), Color::rgb(8, 8, 8))].into();
         let list = build_display_list(&tree(root));
         let kinds: Vec<String> = list
             .items
@@ -10730,7 +10969,7 @@ mod tests {
         let mut root = lbox(rect(0.0, 0.0, 200.0, 200.0), Color::TRANSPARENT);
         let mut outer = lbox(rect(10.0, 20.0, 150.0, 150.0), Color::TRANSPARENT);
         let mut mid = lbox(rect(5.0, 5.0, 100.0, 100.0), Color::TRANSPARENT);
-        mid.children = vec![lbox(rect(2.0, 3.0, 10.0, 10.0), RED)];
+        mid.children = vec![lbox(rect(2.0, 3.0, 10.0, 10.0), RED)].into();
         let mut f = fragment("a");
         f.origin = Point { x: 4.0, y: 12.0 };
         f.find = vec![lode_layout::TextSelection {
@@ -10760,8 +10999,8 @@ mod tests {
             rect: rect(-8.0, 4.0, 4.0, 4.0),
             color: BLUE,
         });
-        outer.children = vec![mid];
-        root.children = vec![outer];
+        outer.children = vec![mid].into();
+        root.children = vec![outer].into();
         let list = build_display_list(&tree(root));
         let rects: Vec<Rect> = list
             .items
@@ -10815,8 +11054,9 @@ mod tests {
                 let mut c = lbox(rect(5.0, 5.0, 10.0, 10.0), Color::TRANSPARENT);
                 c.node = Some(lode_dom::Document::new().root());
                 c
-            }];
-            r.children = vec![o];
+            }]
+            .into();
+            r.children = vec![o].into();
             r
         }));
         assert!(
@@ -10832,7 +11072,7 @@ mod tests {
     #[test]
     fn transparent_and_empty_skipped() {
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
-        root.children = vec![lbox(rect(0.0, 0.0, 0.0, 10.0), RED)];
+        root.children = vec![lbox(rect(0.0, 0.0, 0.0, 10.0), RED)].into();
         let list = build_display_list(&tree(root));
         assert!(list.items.is_empty());
         let none = LayoutTree {
@@ -10847,7 +11087,7 @@ mod tests {
         let mut b = lbox(rect(0.0, 0.0, 10.0, 10.0), RED);
         for _ in 0..50_000 {
             let mut p = lbox(rect(0.0, 0.0, 10.0, 10.0), RED);
-            p.children = vec![b];
+            p.children = vec![b].into();
             b = p;
         }
         let t = tree(b);
@@ -11364,7 +11604,7 @@ mod tests {
         let mut round = plain.clone();
         round.style.border_radius = uniform_radius(8.0);
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
-        root.children = vec![plain, round];
+        root.children = vec![plain, round].into();
         let list = build_display_list(&tree(root));
         assert_eq!(list.items.len(), 4);
         assert!(matches!(list.items[0], DisplayItem::SolidRect { .. }));
@@ -12499,9 +12739,9 @@ mod tests {
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
         let mut group = with_opacity(lbox(rect(10.0, 10.0, 30.0, 20.0), RED), 0.5);
         // Children are relative to the parent's content-box origin (10, 10).
-        group.children = vec![lbox(rect(10.0, 5.0, 40.0, 40.0), BLUE)];
+        group.children = vec![lbox(rect(10.0, 5.0, 40.0, 40.0), BLUE)].into();
         let after = lbox(rect(70.0, 70.0, 5.0, 5.0), GREEN);
-        root.children = vec![group, after];
+        root.children = vec![group, after].into();
         let list = build_display_list(&tree(root));
         assert_eq!(list.items.len(), 5, "{:?}", list.items);
         // The group is a stacking context, painted after the in-flow `after`. Its bounds are the
@@ -12523,9 +12763,9 @@ mod tests {
     fn opacity_zero_paints_nothing_and_full_opacity_makes_no_layer() {
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
         let mut hidden = with_opacity(lbox(rect(0.0, 0.0, 10.0, 10.0), RED), 0.0);
-        hidden.children = vec![lbox(rect(0.0, 0.0, 5.0, 5.0), BLUE)];
+        hidden.children = vec![lbox(rect(0.0, 0.0, 5.0, 5.0), BLUE)].into();
         let opaque = with_opacity(lbox(rect(20.0, 0.0, 10.0, 10.0), GREEN), 1.0);
-        root.children = vec![hidden, opaque];
+        root.children = vec![hidden, opaque].into();
         let list = build_display_list(&tree(root));
         assert_eq!(list.items.len(), 1);
         assert!(matches!(list.items[0], DisplayItem::SolidRect { color, .. } if color == GREEN));
@@ -12540,8 +12780,8 @@ mod tests {
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
         let empty = with_opacity(lbox(rect(0.0, 0.0, 10.0, 10.0), Color::TRANSPARENT), 0.5);
         let mut outer = with_opacity(lbox(rect(0.0, 0.0, 10.0, 10.0), Color::TRANSPARENT), 0.5);
-        outer.children = vec![with_opacity(lbox(rect(30.0, 40.0, 10.0, 10.0), RED), 0.5)];
-        root.children = vec![empty, outer];
+        outer.children = vec![with_opacity(lbox(rect(30.0, 40.0, 10.0, 10.0), RED), 0.5)].into();
+        root.children = vec![empty, outer].into();
         let list = build_display_list(&tree(root));
         let pushes: Vec<Rect> = list
             .items
@@ -12796,7 +13036,7 @@ mod tests {
         let mut b = lbox(rect(0.0, 0.0, 10.0, 10.0), RED);
         for _ in 0..30_000 {
             let mut p = with_opacity(lbox(rect(0.0, 0.0, 10.0, 10.0), RED), 0.999);
-            p.children = vec![b];
+            p.children = vec![b].into();
             b = p;
         }
         let t = tree(b);
@@ -12814,7 +13054,7 @@ mod tests {
         group.children = (0..20_000)
             .map(|i| lbox(rect(0.0, i as f32 * 250.0, 1000.0, 100.0), BLUE))
             .collect();
-        root.children = vec![group];
+        root.children = vec![group].into();
         let l = build_display_list(&tree(root));
         // The layer is 5e6 px tall, but the rasterizer only allocates the visible part.
         let img = rasterize_viewport(
@@ -12878,7 +13118,7 @@ mod tests {
             left: 4.0,
         };
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
-        root.children = vec![group];
+        root.children = vec![group].into();
         let l = build_display_list(&tree(root));
         let kinds: Vec<&str> = l
             .items
@@ -13221,8 +13461,8 @@ mod tests {
             inline_boxes: vec![],
             vertical: false,
         }];
-        b.children = vec![lbox(rect(30.0, 30.0, 200.0, 5.0), Color::rgb(2, 2, 2))];
-        root.children = vec![b];
+        b.children = vec![lbox(rect(30.0, 30.0, 200.0, 5.0), Color::rgb(2, 2, 2))].into();
+        root.children = vec![b].into();
         let l = build_display_list(&tree(root));
         let padding_box = rect(17.0, 17.0, 46.0, 46.0);
         assert_eq!(l.items.len(), 8, "{:?}", l.items);
@@ -13254,9 +13494,9 @@ mod tests {
         b.style.border_radius = uniform_radius(radius);
         b.style.overflow_x = axes.0;
         b.style.overflow_y = axes.1;
-        b.children = vec![lbox(rect(0.0, 0.0, 100.0, 100.0), RED)];
+        b.children = vec![lbox(rect(0.0, 0.0, 100.0, 100.0), RED)].into();
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
-        root.children = vec![b];
+        root.children = vec![b].into();
         tree(root)
     }
 
@@ -13405,8 +13645,8 @@ mod tests {
         inner.style.border_radius = uniform_radius(20.0);
         inner.style.overflow_x = Overflow::Hidden;
         inner.style.overflow_y = Overflow::Hidden;
-        inner.children = vec![lbox(rect(0.0, 0.0, 100.0, 100.0), RED)];
-        o.children = vec![inner];
+        inner.children = vec![lbox(rect(0.0, 0.0, 100.0, 100.0), RED)].into();
+        o.children = vec![inner].into();
         let img = rasterize(&build_display_list(&outer), &fonts(), 100, 100, 1.0);
         assert_eq!(img.pixel(30, 30), RED_PX, "inside both");
         assert_eq!(img.pixel(11, 11), WHITE_PX, "outside the outer");
@@ -13429,8 +13669,8 @@ mod tests {
             let mut b = lbox(rect(0.0, 0.0, 50.0, 50.0), RED);
             b.style.overflow_x = o;
             b.style.overflow_y = o;
-            b.children = vec![lbox(rect(10.0, 10.0, 5.0, 5.0), BLUE)];
-            root.children = vec![b];
+            b.children = vec![lbox(rect(10.0, 10.0, 5.0, 5.0), BLUE)].into();
+            root.children = vec![b].into();
             build_display_list(&tree(root)).items
         };
         assert_eq!(build(Overflow::Visible).len(), 2);
@@ -13445,8 +13685,8 @@ mod tests {
             let mut b = lbox(rect(10.0, 20.0, 30.0, 40.0), RED);
             b.style.overflow_x = x;
             b.style.overflow_y = y;
-            b.children = vec![lbox(rect(0.0, 0.0, 90.0, 90.0), BLUE)];
-            root.children = vec![b];
+            b.children = vec![lbox(rect(0.0, 0.0, 90.0, 90.0), BLUE)].into();
+            root.children = vec![b].into();
             let l = build_display_list(&tree(root));
             l.items.iter().find_map(|i| match i {
                 DisplayItem::PushClip { rect } => Some(*rect),
@@ -13473,15 +13713,16 @@ mod tests {
         b.children = vec![
             lbox(rect(100.0, 100.0, 10.0, 10.0), RED), // wholly outside
             lbox(rect(40.0, 40.0, 30.0, 30.0), GREEN), // straddles
-        ];
+        ]
+        .into();
         // A clip with only invisible content disappears entirely.
         let mut empty = clipping(lbox(rect(100.0, 0.0, 50.0, 50.0), Color::TRANSPARENT));
         // (Child offsets are relative to the parent's content-box origin.)
-        empty.children = vec![lbox(rect(-100.0, 0.0, 10.0, 10.0), BLUE)];
+        empty.children = vec![lbox(rect(-100.0, 0.0, 10.0, 10.0), BLUE)].into();
         // A zero-height clip hides its content.
         let mut zero = clipping(lbox(rect(0.0, 100.0, 50.0, 0.0), Color::TRANSPARENT));
-        zero.children = vec![lbox(rect(0.0, 0.0, 50.0, 50.0), BLUE)];
-        root.children = vec![b, empty, zero];
+        zero.children = vec![lbox(rect(0.0, 0.0, 50.0, 50.0), BLUE)].into();
+        root.children = vec![b, empty, zero].into();
         let l = build_display_list(&tree(root));
         assert_eq!(
             l.items,
@@ -13503,9 +13744,10 @@ mod tests {
             lbox(rect(-40.0, -40.0, 10.0, 10.0), RED), // inside inner only
             lbox(rect(70.0, 70.0, 10.0, 10.0), BLUE),  // inside inner only, outside outer
             lbox(rect(10.0, 10.0, 10.0, 10.0), GREEN), // inside both
-        ];
-        outer.children = vec![inner];
-        root.children = vec![outer];
+        ]
+        .into();
+        outer.children = vec![inner].into();
+        root.children = vec![outer].into();
         let l = build_display_list(&tree(root));
         assert_eq!(
             l.items,
@@ -13523,8 +13765,8 @@ mod tests {
     fn layer_bounds_are_limited_to_the_clip() {
         let mut root = lbox(rect(0.0, 0.0, 400.0, 400.0), Color::TRANSPARENT);
         let mut b = clipping(lbox(rect(0.0, 0.0, 50.0, 50.0), Color::TRANSPARENT));
-        b.children = vec![with_opacity(lbox(rect(10.0, 10.0, 300.0, 300.0), RED), 0.5)];
-        root.children = vec![b];
+        b.children = vec![with_opacity(lbox(rect(10.0, 10.0, 300.0, 300.0), RED), 0.5)].into();
+        root.children = vec![b].into();
         let l = build_display_list(&tree(root));
         match &l.items[1] {
             DisplayItem::PushLayer { bounds, .. } => {
@@ -13555,8 +13797,8 @@ mod tests {
         b.style.border_color = Edges::all(Color::BLACK);
         // Border box: 4..=46 (x and y); padding box: 8..=42.
         // At document (20, 20): relative to the content origin (10, 10).
-        b.children = vec![lbox(rect(10.0, 10.0, 100.0, 10.0), GREEN)];
-        root.children = vec![b];
+        b.children = vec![lbox(rect(10.0, 10.0, 100.0, 10.0), GREEN)].into();
+        root.children = vec![b].into();
         let img = rasterize(&build_display_list(&tree(root)), &fonts(), 100, 100, 1.0);
         assert_eq!(img.pixel(41, 25), [0, 255, 0, 255]);
         // The border (outside the padding box) is not painted over by the child.
@@ -13867,7 +14109,7 @@ mod tests {
             let mut p = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
             p.style.overflow_x = Overflow::Hidden;
             p.style.overflow_y = Overflow::Hidden;
-            p.children = vec![b];
+            p.children = vec![b].into();
             b = p;
         }
         let t = tree(b);
@@ -13886,7 +14128,7 @@ mod tests {
             .collect();
         b.children
             .push(lbox(rect(-1e9, -1e9, 2e9, 2e9), Color::rgb(0, 128, 0)));
-        root.children = vec![b];
+        root.children = vec![b].into();
         let l = build_display_list(&tree(root));
         // Only the items that intersect the clip were kept.
         assert!(l.items.len() < 10, "{}", l.items.len());
@@ -13950,7 +14192,7 @@ mod tests {
             rect: rect(-10.0, 10.0, 6.0, 6.0),
             color: BLUE,
         });
-        root.children = vec![li];
+        root.children = vec![li].into();
         // The marker sits outside the item's padding box, so the clip hides it.
         let l = build_display_list(&tree(root));
         assert!(l.items.is_empty(), "{:?}", l.items);
@@ -13970,7 +14212,7 @@ mod tests {
             rect: r,
             border,
             background_color: bg,
-            gradients: None,
+            look: None,
             border_color: Edges::all(BLUE),
             border_style: Edges::all(BorderStyle::Solid),
             opacity: 1.0,
@@ -14169,8 +14411,8 @@ mod tests {
         child.style.visibility = lode_css::Visibility::Visible;
         let mut hidden_child = lbox(rect(70.0, 0.0, 10.0, 10.0), GREEN);
         hide(&mut hidden_child);
-        parent.children = vec![child, hidden_child];
-        root.children = vec![parent];
+        parent.children = vec![child, hidden_child].into();
+        root.children = vec![parent].into();
         let list = build_display_list(&tree(root));
         assert_eq!(list.items.len(), 1, "{:?}", list.items);
         assert!(matches!(list.items[0], DisplayItem::SolidRect { color, .. } if color == BLUE));
@@ -14204,8 +14446,8 @@ mod tests {
         hide(&mut parent);
         let mut child = lbox(rect(10.0, 10.0, 100.0, 10.0), BLUE);
         child.style.visibility = lode_css::Visibility::Visible;
-        parent.children = vec![child];
-        root.children = vec![parent];
+        parent.children = vec![child].into();
+        root.children = vec![parent].into();
         let list = build_display_list(&tree(root));
         assert!(
             matches!(list.items[0], DisplayItem::PushLayer { opacity, .. } if opacity == 0.5),

@@ -6,6 +6,7 @@ mod mcp;
 mod network;
 mod renderer;
 mod service;
+mod tip;
 mod window;
 use crate::cli::{self, Options};
 use broker::{Session, Settings, Source};

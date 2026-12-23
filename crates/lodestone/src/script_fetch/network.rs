@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lode_js::dom::fetch::{Failure, FetchProgress, Progress, Request, Response};
+use lode_js::dom::fetch::{Failure, FetchProgress, Progress, Request, Response, WorkerScript};
 use lode_net::{
     BlockReason, CancelToken, CredentialsMode, Csp, Destination, FetchError, FetchRequest,
     FetchResponse, Fetcher, Initiator, Method, Origin, ReferrerPolicy, RequestMode, Url, cors,
@@ -75,11 +75,21 @@ impl Read for Counted {
     }
 }
 
+/// Whether `content_type` names JavaScript.
+pub(super) fn javascript(content_type: &str) -> bool {
+    lode_net::sniff::mime_essence(content_type)
+        .is_some_and(|s| crate::script::is_javascript_type(&s))
+}
+
 pub(crate) fn valid_url(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https")
         && url.username().is_empty()
         && url.password().is_none()
         && url.as_str().len() <= lode_js::dom::navigation::MAX_URL_BYTES
+}
+
+pub(super) fn destination(script: Option<WorkerScript>) -> Destination {
+    script.map_or(Destination::Connect, |_| Destination::Script)
 }
 
 pub(super) fn build(
@@ -88,7 +98,8 @@ pub(super) fn build(
     origin: Origin,
     policy: ReferrerPolicy,
 ) -> Result<FetchRequest, Failure> {
-    let mut req = FetchRequest::new(input.url, Destination::Connect);
+    let destination = destination(input.script);
+    let mut req = FetchRequest::new(input.url, destination);
     req.url.set_fragment(None);
     req.mode = match input.mode.as_str() {
         "cors" => RequestMode::Cors,
@@ -105,7 +116,10 @@ pub(super) fn build(
     req.method = method(&input.method)?;
     req.initiator = Some(origin);
     req.top_level_url = Some(top_level.clone());
-    req.referrer_policy = policy;
+    req.referrer_policy = match input.referrer_policy.as_str() {
+        "" => policy,
+        name => ReferrerPolicy::from_token(name).ok_or(Failure::Network)?,
+    };
     req.body = input.body;
     for (name, value) in input.headers {
         if name == "content-type" {
@@ -128,6 +142,8 @@ pub(super) struct Client {
     pub policy: Option<Arc<dyn ResourcePolicy>>,
     /// The page's URL for a frame's requests (see `ScriptNet::top_level`).
     pub top_level: Option<Url>,
+    /// What the request loads for a worker (see [`Request::script`]).
+    pub script: Option<WorkerScript>,
 }
 
 impl Client {
@@ -139,18 +155,22 @@ impl Client {
         url: &Url,
         redirected: bool,
     ) -> bool {
+        let destination = destination(self.script);
+        let refused = || match self.script {
+            Some(WorkerScript::Main) => csp.refused_worker_url(url, source, redirected),
+            _ => csp.refused_url(destination, url, source, redirected),
+        };
+        let allowed = match self.script {
+            Some(WorkerScript::Main) => refused().is_none(),
+            _ => csp.allows_url(destination, url, source, redirected),
+        };
         valid_url(url)
-            && self.reports.observe(
-                Destination::Connect,
-                url,
-                source,
-                redirected,
-                csp.allows_url(Destination::Connect, url, source, redirected),
-                || csp.refused_url(Destination::Connect, url, source, redirected),
-            )
+            && self
+                .reports
+                .observe(destination, url, source, redirected, allowed, refused)
             && self.policy.as_ref().is_none_or(|policy| {
                 policy.resource_request(&ResourceRequest {
-                    destination: Destination::Connect,
+                    destination,
                     url: url.clone(),
                     document_url: source.clone(),
                     initiator: self.origin.clone(),
@@ -260,7 +280,14 @@ impl Client {
             .iter()
             .chain(std::iter::once(&result.url))
             .any(|url| Origin::of(url) != self.origin);
-        if cross && mode == RequestMode::NoCors {
+        if self.script.is_some()
+            && !((200..=299).contains(&result.response.status)
+                && javascript(result.response.header("content-type").unwrap_or_default()))
+        {
+            return Err(FetchError::Blocked(BlockReason::Embedder));
+        }
+        // A worker's script runs whoever sent it; its bytes stay out of reach of the page.
+        if cross && mode == RequestMode::NoCors && self.script.is_none() {
             // Do not expose redirects, headers, status or bytes of an opaque response.
             return Ok((
                 Response {

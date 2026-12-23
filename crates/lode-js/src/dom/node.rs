@@ -2,6 +2,8 @@
 //! Mutating members live in `tree`, lookups in `lookup`.
 
 mod relation;
+use std::cell::RefCell;
+
 use super::traversal::AttrNode;
 
 use boa_engine::object::builtins::JsArray;
@@ -10,9 +12,9 @@ use boa_engine::{Context, JsResult, JsString, JsValue};
 use lode_dom::{Document, Namespace, NodeData, NodeId};
 
 use super::{
-    Builder, MAX_ATTR_NAME_BYTES, MAX_ATTR_VALUE_BYTES, MAX_ATTRS_PER_ELEMENT, arg_string, getter,
-    invalid_character, markup::xml, method, read, string_or_null, this_document, this_element,
-    this_wrapper, tree, wrap_opt,
+    Builder, MAX_ATTR_NAME_BYTES, MAX_ATTR_VALUE_BYTES, MAX_ATTRS_PER_ELEMENT, Shared, arg_string,
+    getter, invalid_character, markup::xml, method, read, string_or_null, this_document,
+    this_element, this_wrapper, tree, wrap_opt,
 };
 
 /// `Node.ELEMENT_NODE` and the rest, from the DOM Standard.
@@ -60,6 +62,42 @@ fn node_name(data: &NodeData) -> String {
         NodeData::Document => "#document".into(),
         NodeData::Doctype { name, .. } => name.clone(),
         NodeData::TemplateContents | NodeData::ShadowRoot(_) => "#document-fragment".into(),
+    }
+}
+
+/// The long texts a script read last: a page that asks for the text of the same large element
+/// again and again gets the string it already has, not another copy of half a megabyte.
+#[derive(Default)]
+pub(super) struct Texts(RefCell<Vec<(NodeId, u64, JsString)>>);
+
+impl Texts {
+    /// How many texts are kept, and from which length on.
+    const KEPT: usize = 4;
+    const LONG: usize = 1024;
+
+    /// `textContent` of `id`.
+    pub(super) fn get(&self, shared: &Shared, id: NodeId) -> JsResult<JsValue> {
+        read(shared, id, |d| {
+            let revision = d.tree_revision();
+            let mut kept = self.0.borrow_mut();
+            if let Some(at) = kept
+                .iter()
+                .position(|(node, at, _)| *node == id && *at == revision)
+            {
+                kept[..=at].rotate_right(1);
+                return kept[0].2.clone().into();
+            }
+            let Some(text) = text_content(d, id) else {
+                return JsValue::null();
+            };
+            let made = JsString::from(text.as_str());
+            if text.len() >= Self::LONG {
+                kept.retain(|(_, at, _)| *at == revision);
+                kept.truncate(Self::KEPT - 1);
+                kept.insert(0, (id, revision, made.clone()));
+            }
+            made.into()
+        })
     }
 }
 
@@ -190,7 +228,7 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
                 return Ok(JsString::from(attr.value()?).into());
             }
             let (id, shared) = this_wrapper(this)?;
-            read(&shared, id, |d| string_or_null(text_content(d, id)))
+            shared.texts.get(&shared, id)
         },
         tree::set_text_content,
     );
@@ -388,7 +426,26 @@ pub(super) fn set_named_attribute(
     name: &str,
     value: &str,
 ) -> JsResult<()> {
-    write_named_attribute(shared, id, name, value, true)
+    write_named_attribute(shared, id, name, value, Write::Plain)
+}
+
+/// The `style` attribute, written by the element's `style` object.
+pub(super) fn set_cssom_style(
+    shared: &std::rc::Rc<super::Shared>,
+    id: NodeId,
+    css: &str,
+) -> JsResult<()> {
+    write_named_attribute(shared, id, "style", css, Write::Cssom)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Write {
+    /// An existing attribute in a namespace is left alone.
+    Plain,
+    /// As `setAttribute`.
+    Qualified,
+    /// As [`set_cssom_style`].
+    Cssom,
 }
 
 /// As `setAttribute`: replaces the first attribute with the qualified name.
@@ -398,16 +455,15 @@ pub(super) fn set_qualified_attribute(
     name: &str,
     value: &str,
 ) -> JsResult<()> {
-    write_named_attribute(shared, id, name, value, false)
+    write_named_attribute(shared, id, name, value, Write::Qualified)
 }
 
-/// `plain`: an existing attribute in a namespace is left alone.
 fn write_named_attribute(
     shared: &std::rc::Rc<super::Shared>,
     id: NodeId,
     name: &str,
     value: &str,
-    plain: bool,
+    write: Write,
 ) -> JsResult<()> {
     check_attribute_size(value)?;
     let mut doc = shared.doc_mut()?;
@@ -419,7 +475,9 @@ fn write_named_attribute(
             .with_message("the element has too many attributes")
             .into());
     }
-    if plain {
+    if write == Write::Cssom {
+        doc.set_cssom_style(id, value);
+    } else if write == Write::Plain {
         doc.set_plain_attribute(id, name, value);
     } else {
         doc.set_qualified_attribute(id, name, value);

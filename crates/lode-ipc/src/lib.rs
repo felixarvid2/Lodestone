@@ -10,6 +10,8 @@ pub const MAX_CLIPBOARD: usize = 512 * 1024;
 pub const MAX_BODY: usize = 16 << 20;
 pub const MAX_PIXELS: usize = 16 << 20;
 pub const MAX_URL: usize = 8192;
+/// Longest `Referer` (`lode_net` cuts longer ones to the origin), bytes.
+const MAX_REFERRER: usize = 4096;
 /// One optional pre-Open font snapshot. The renderer never requests a file.
 pub const MAX_FONT_FILES: usize = 64;
 pub const MAX_FONT_SET: usize = 32 << 20;
@@ -349,6 +351,8 @@ pub enum Message {
         method: Method,
         headers: Vec<(String, String)>,
         content_type: Option<String>,
+        /// The `Referer`: an address of the page's own origin, or none.
+        referrer: Option<String>,
         /// Whether cookies may go with it and be stored from the answer.
         credentials: bool,
         /// The `Cookie` header, from the broker to the service only.
@@ -562,9 +566,11 @@ impl Message {
                 method,
                 headers,
                 content_type,
+                referrer,
                 cookie,
                 ..
             } if url.len() > MAX_URL
+                || referrer.as_ref().is_some_and(|r| r.len() > MAX_REFERRER)
                 || (len != 0 && matches!(method, Method::Get | Method::Head))
                 || headers.len() > 64
                 || headers
@@ -639,6 +645,7 @@ fn requests_are_bounded() {
         method,
         headers,
         content_type: None,
+        referrer: None,
         credentials: true,
         cookie: None,
     };

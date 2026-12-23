@@ -323,14 +323,77 @@ fn hostile_tilings_do_not_panic() {
 mod image_sizes {
     use super::*;
     use crate::background::place_image;
+    use lode_image::NaturalSize;
 
-    fn tile_size(size: BackgroundSize, intrinsic: (f32, f32)) -> Option<(f32, f32)> {
+    #[test]
+    fn a_drawing_can_lack_a_size_or_a_ratio() {
+        let auto = BackgroundSize::Dims(D::Auto, D::Auto);
+        let wide = BackgroundSize::Dims(D::Px(30.0), D::Auto);
+        let high = BackgroundSize::Dims(D::Auto, D::Px(30.0));
+        let (cover, contain) = (BackgroundSize::Cover, BackgroundSize::Contain);
+        let n = |width, height, ratio| NaturalSize {
+            width,
+            height,
+            ratio,
+            stretches: false,
+        };
+        for (natural, expected) in [
+            (
+                n(None, None, Some(1.0)),
+                [
+                    (40.0, 40.0),
+                    (30.0, 30.0),
+                    (30.0, 30.0),
+                    (100.0, 100.0),
+                    (40.0, 40.0),
+                ],
+            ),
+            (
+                n(Some(20.0), None, None),
+                [
+                    (20.0, 40.0),
+                    (30.0, 40.0),
+                    (20.0, 30.0),
+                    (100.0, 40.0),
+                    (100.0, 40.0),
+                ],
+            ),
+            (
+                n(None, None, None),
+                [
+                    (100.0, 40.0),
+                    (30.0, 40.0),
+                    (100.0, 30.0),
+                    (100.0, 40.0),
+                    (100.0, 40.0),
+                ],
+            ),
+        ] {
+            for (size, tile) in [&auto, &wide, &high, &cover, &contain]
+                .into_iter()
+                .zip(expected)
+            {
+                let size = size.clone();
+                assert_eq!(
+                    natural_tile(size.clone(), natural),
+                    Some(tile),
+                    "{size:?} {natural:?}"
+                );
+            }
+        }
+    }
+
+    fn tile_size(size: BackgroundSize, (w, h): (f32, f32)) -> Option<(f32, f32)> {
+        natural_tile(size, NaturalSize::of(w, h))
+    }
+
+    fn natural_tile(size: BackgroundSize, natural: NaturalSize) -> Option<(f32, f32)> {
         let p = place_image(
             size,
             TOP_LEFT,
             rep(R::NoRepeat, R::NoRepeat),
             area(100.0, 40.0),
-            Some(intrinsic),
+            natural,
         )?;
         Some((p.tile.width, p.tile.height))
     }
@@ -367,8 +430,8 @@ mod image_sizes {
     #[test]
     fn degenerate_images_and_sizes_place_nothing() {
         let auto = BackgroundSize::Dims(D::Auto, D::Auto);
-        assert_eq!(tile_size(auto, (0.0, 10.0)), None);
-        assert_eq!(tile_size(auto, (f32::NAN, 10.0)), None);
+        assert_eq!(tile_size(auto.clone(), (0.0, 10.0)), None);
+        assert_eq!(tile_size(auto.clone(), (f32::NAN, 10.0)), None);
         assert_eq!(
             tile_size(BackgroundSize::Dims(D::Px(0.0), D::Auto), (20.0, 10.0)),
             None

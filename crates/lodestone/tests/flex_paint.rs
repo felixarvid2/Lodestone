@@ -291,3 +291,88 @@ fn intrinsic_block_size_precedes_cross_axis_stretch() {
         }
     }
 }
+
+/// `content: ""` with a size and a background or mask is how sites draw icons: as the
+/// `::before` or `::after` of a flex or grid container it is an item without any text.
+#[test]
+fn an_empty_generated_item_has_its_size() {
+    let css = "div{align-items:center} \
+         div::after{content:'';width:20px;height:20px;background:red} \
+         b{width:30px;height:40px;background:blue}";
+    for (display, x, y) in [("flex", 35, 20), ("inline-flex", 35, 20), ("grid", 5, 50)] {
+        let f = render(&page(
+            &format!("{css} div{{display:{display}}}"),
+            "<div><b></b></div>",
+        ));
+        assert_eq!(px(&f, 5, 20), BLUE, "{display}");
+        assert_eq!(px(&f, x, y), RED, "{display}");
+    }
+    // Without `content` there is no box.
+    let f = render(&page(
+        "div{display:flex} div::after{width:20px;height:20px;background:red}",
+        "<div></div>",
+    ));
+    assert_eq!(px(&f, 5, 5), WHITE);
+}
+
+/// A percentage height of an item resolves once its container has a height: the item is not
+/// centred at the size it was measured with before that.
+#[test]
+fn a_percentage_height_item_follows_its_containers_final_height() {
+    let f = render(&page(
+        "section{display:flex;height:60px} ol{display:flex;align-items:center;height:100%;\
+         margin:0;padding:0} li{display:flex;height:100%;width:20px;background:red} \
+         a{width:20px;height:24px}",
+        "<section><nav><ol><li><a></a></li></ol></nav></section>",
+    ));
+    for y in [2, 30, 57] {
+        assert_eq!(px(&f, 10, y), RED, "{y}");
+    }
+    assert_eq!(px(&f, 10, 62), WHITE);
+}
+
+/// An `<svg>` or image whose height is a percentage of the container gets its width from its
+/// ratio, in rows and columns.
+#[test]
+fn a_percentage_height_gives_a_replaced_item_its_width() {
+    let svg = "<svg viewBox='0 0 120 60' style='height:50%'>\
+               <rect width='120' height='60' fill='red'/></svg>";
+    let img = "<img style='height:50%' src=\"data:image/svg+xml,\
+               <svg xmlns='http://www.w3.org/2000/svg' width='12' height='6'>\
+               <rect width='12' height='6' fill='red'/></svg>\">";
+    for item in [svg, img] {
+        for css in ["flex-direction:column;", "", "align-items:center;"] {
+            let f = render(&page(
+                &format!(
+                    "div{{display:flex;align-items:flex-start;width:300px;height:80px;{css}}}"
+                ),
+                &format!("<div>{item}</div>"),
+            ));
+            // 40 px high, so 80 px wide.
+            assert_eq!(px(&f, 2, 38), RED, "{css} {item}");
+            assert_eq!(px(&f, 77, 38), RED, "{css} {item}");
+            assert_eq!(px(&f, 83, 38), WHITE, "{css} {item}");
+        }
+    }
+}
+
+/// White space between the items is no item of its own under any `white-space`, so it takes no
+/// `gap` either.
+#[test]
+fn white_space_alone_is_not_an_item() {
+    for space in ["normal", "nowrap", "pre", "pre-wrap", "pre-line"] {
+        for display in ["flex", "grid;grid-auto-flow:column;justify-content:start"] {
+            let f = render(&page(
+                &format!(
+                    "div{{display:{display};gap:10px;white-space:{space}}} \
+                     b{{width:20px;height:20px;background:red}}"
+                ),
+                "<div>\n <b></b> \n <b></b>\n</div>",
+            ));
+            assert_eq!(px(&f, 1, 5), RED, "{space} {display}");
+            assert_eq!(px(&f, 25, 5), WHITE, "{space} {display}");
+            assert_eq!(px(&f, 31, 5), RED, "{space} {display}");
+            assert_eq!(px(&f, 49, 5), RED, "{space} {display}");
+        }
+    }
+}

@@ -1,6 +1,12 @@
 //! `queueMicrotask`, `requestAnimationFrame`, `performance` and unhandled rejections on the
 //! event loop (the host paces frames and sets the clock; nothing here sleeps).
 
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
 use lode_js::{
     EventLoop, JsError, LimitKind, Limits, LoopLimits, TaskReport, TaskSource, Value,
     event_loop::PERFORMANCE_RESOLUTION_US,
@@ -302,6 +308,55 @@ fn performance_now_follows_the_clock_coarsened_to_100_microseconds() {
         ),
         1.0
     );
+}
+
+/// A loop that follows the real time shows it during a task, in whole milliseconds, and never
+/// goes back. `Event.timeStamp` is on the same clock and no finer.
+#[test]
+fn a_clock_that_follows_the_real_time_moves_during_a_task() {
+    let mut l = new_loop();
+    l.js_mut()
+        .attach_document(Rc::new(RefCell::new(lode_dom::Document::new())))
+        .unwrap();
+    l.follow_time(Instant::now());
+    let steps = "
+        const from = performance.now(), seen = [];
+        while (performance.now() < from + 20) seen.push(performance.now(), new Event('x').timeStamp);
+        seen.every((v, i) => Number.isInteger(v) && (i === 0 || v >= seen[i - 1])) ? 1 : 0";
+    assert_eq!(num(&mut l, steps), 1.0);
+    // The time that the host sets counts where it is ahead.
+    l.set_time_micros(3_600_000_250);
+    assert_eq!(num(&mut l, "performance.now()"), 3_600_000.2);
+    assert_eq!(num(&mut l, "new Event('x').timeStamp"), 3_600_000.2);
+}
+
+/// Before the host's clock starts, the time that a script reads is the real one, and the clock
+/// goes on from it. Timers of that time still wait in full from the start.
+#[test]
+fn the_clock_goes_on_from_what_was_read_before_it_started() {
+    let mut l = new_loop();
+    l.follow_time_early();
+    let begin = Instant::now();
+    run(
+        &mut l,
+        "var fired = 0; setTimeout(() => { fired = performance.now() }, 50);
+         while (performance.now() < 20);",
+    );
+    let now = begin + Duration::from_secs(60);
+    let zero = l.start_clock(now);
+    assert!(zero <= begin);
+    let start = u64::try_from((now - zero).as_micros()).unwrap();
+    l.set_time_micros(start + 48_000);
+    l.run_until_idle();
+    assert_eq!(num(&mut l, "fired"), 0.0);
+    l.set_time_micros(start + 51_000);
+    l.run_until_idle();
+    assert!(num(&mut l, "fired") >= 60_050.0);
+
+    // Nobody looked: the first time of the host is zero.
+    let mut l = new_loop();
+    l.follow_time_early();
+    assert_eq!(l.start_clock(now), now);
 }
 
 #[test]

@@ -276,12 +276,13 @@ fn a_caption_sits_above_the_grid_and_widens_the_table() {
     let t = d.layout();
     let c = content(&t, cap);
     assert_close(c.y, 0.0);
-    assert_close(c.width, 14.0 * 8.0);
-    assert_close(content(&t, table).width, 14.0 * 8.0);
-    assert_close(content(&t, td).y, 19.2);
+    // As wide as its longest word (CSS Tables 3 §3.8.1): "a long" and "caption" are two lines.
+    assert_close(c.width, 7.0 * 8.0);
+    assert_close(content(&t, table).width, 7.0 * 8.0);
+    assert_close(content(&t, td).y, 2.0 * 19.2);
     // The only column takes all the width.
-    assert_close(content(&t, td).width, 14.0 * 8.0);
-    assert_close(content(&t, table).height, 2.0 * 19.2);
+    assert_close(content(&t, td).width, 7.0 * 8.0);
+    assert_close(content(&t, table).height, 3.0 * 19.2);
 }
 
 #[test]

@@ -268,7 +268,7 @@ them:
   accessor on `Array.prototype` is never reached; an `ownKeys` trap returns such an array;
 - state records have no prototype (`{__proto__: null, ...}`), so that an accessor on
   `Object.prototype` neither sees the record nor supplies a missing field;
-- whatever goes to `JSON.stringify` (the canvas painter's payload) has no prototype, records and
+- whatever goes to `JSON.stringify` (the options of a canvas draw command) has no prototype, records and
   arrays alike, since it reads `toJSON` of every object;
 - a function bound to an internal object, or called with it as `this`, is one of the shim's own
   (a member list decides which names are served from the target; the rest are read with the public

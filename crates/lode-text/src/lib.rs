@@ -45,6 +45,7 @@ mod emoji;
 pub use emoji::{EmojiVariant, emoji_variation};
 #[cfg(test)]
 mod color_tests;
+mod stack;
 mod system;
 #[cfg(test)]
 mod system_tests;
@@ -54,9 +55,10 @@ mod web_tests;
 mod woff2;
 #[cfg(test)]
 mod woff2_tests;
+pub use stack::FaceStyle;
 use system::SystemFonts;
 pub use system::{MAX_FONT_FILE_BYTES, MAX_SYSTEM_FACES};
-use web::{ID_RANGES, Linked, VARIATION_ID_BASE, VariationEntry, WEB_FONT_ID_BASE, WebFonts};
+use web::{ID_RANGES, Linked, WEB_FONT_ID_BASE, WebFonts};
 pub use web::{
     MAX_VARIATION_INSTANCES, MAX_WEB_FACES, MAX_WEB_FONT_BYTES, MAX_WOFF_TABLES, WebFaceDesc,
     WebFont, WebFontError, WebStyle,
@@ -884,38 +886,13 @@ impl FontContext {
     /// The face behind a web face id of this context or of another context of the page (see
     /// [`FontContext::fork_linked`]).
     fn web_face(&self, id: u16) -> Option<Arc<Face>> {
-        if let Ok(web) = self.web.read()
-            && let Some(f) = web.get(id)
-        {
-            return Some(f.face.clone());
-        }
-        let children = self.linked.children.read().ok()?;
-        children.iter().find_map(|w| {
-            let child = w.upgrade()?;
-            let web = child.web.read().ok()?;
-            web.get(id).map(|f| f.face.clone())
-        })
+        self.with_web(id, |f| f.face.clone())
     }
 
     /// Whether the web face `id` (of this context or a linked one) is used for `c`.
     fn web_covers(&self, id: u16, c: char) -> bool {
         let id = self.variation_base(FontId(id)).map_or(id, |base| base.0);
-        if let Ok(web) = self.web.read()
-            && let Some(f) = web.get(id)
-        {
-            return f.covers(c);
-        }
-        let Ok(children) = self.linked.children.read() else {
-            return false;
-        };
-        children.iter().any(|w| {
-            w.upgrade().is_some_and(|child| {
-                child
-                    .web
-                    .read()
-                    .is_ok_and(|web| web.get(id).is_some_and(|f| f.covers(c)))
-            })
-        })
+        self.with_web(id, |f| f.covers(c)).unwrap_or(false)
     }
 
     /// Registers a validated web font under `desc` (CSS Fonts 4 §4: the face is found by
@@ -957,66 +934,6 @@ impl FontContext {
             .is_some_and(|base| base.0 >= WEB_FONT_ID_BASE)
     }
 
-    /// The base face of a variation-instance id, if `font` is one.
-    fn variation_base(&self, font: FontId) -> Option<FontId> {
-        let index = usize::from(font.0.checked_sub(VARIATION_ID_BASE)?);
-        let registry = self.linked.variations.lock().ok()?;
-        registry.entries.get(index).map(|e| e.base)
-    }
-
-    /// The varied face behind a variation-instance id, if `font` is one.
-    fn variation_face(&self, font: FontId) -> Option<Arc<Face>> {
-        let index = usize::from(font.0.checked_sub(VARIATION_ID_BASE)?);
-        let registry = self.linked.variations.lock().ok()?;
-        registry.entries.get(index).map(|e| Arc::clone(&e.face))
-    }
-
-    /// Applies user-space variation `settings` (`tag`, value) to the base face `font` and returns
-    /// the id of the face at that variation location (the same id for the same location, at most
-    /// [`MAX_VARIATION_INSTANCES`] per page). Axes the face does not have are ignored; when no
-    /// axis changes or the cap is reached, `font` itself is returned.
-    pub fn vary_font(&self, font: FontId, settings: &[([u8; 4], f32)]) -> FontId {
-        let base = self.variation_base(font).unwrap_or(font);
-        if settings.is_empty() || self.synthetic_base(base).is_some() {
-            return base;
-        }
-        let Some(face) = self.face(base) else {
-            return base;
-        };
-        if face.font.axes().is_empty() {
-            return base;
-        }
-        let vars: Vec<(skrifa::Tag, f32)> = settings
-            .iter()
-            .filter(|(_, v)| v.is_finite())
-            .map(|&(tag, value)| (skrifa::Tag::new(&tag), value))
-            .collect();
-        let varied_font = face.font.instance_builder().variations(vars).build();
-        let key: Vec<i16> = varied_font
-            .normalized_coords()
-            .iter()
-            .map(|c| c.to_bits())
-            .collect();
-        if key.is_empty() || key.iter().all(|&b| b == 0) {
-            return base;
-        }
-        let mut registry = match self.linked.variations.lock() {
-            Ok(r) => r,
-            Err(_) => return base,
-        };
-        if let Some(&id) = registry.map.get(&(base.0, key.clone())) {
-            return FontId(id);
-        }
-        if registry.entries.len() >= MAX_VARIATION_INSTANCES {
-            return base;
-        }
-        let varied = Arc::new(face.varied(varied_font));
-        let id = VARIATION_ID_BASE + u16::try_from(registry.entries.len()).unwrap_or(0);
-        registry.entries.push(VariationEntry { base, face: varied });
-        registry.map.insert((base.0, key), id);
-        FontId(id)
-    }
-
     /// The normalized variation coordinates active for `font` (empty for a non-variable face or
     /// the default instance). Used for diagnostics and tests of `font-variation-settings` and
     /// `font-optical-sizing`.
@@ -1052,6 +969,7 @@ impl FontContext {
         if let Some(face) = self.variation_face(font) {
             return Some(FaceRef::System(face));
         }
+        let font = self.variation_base(font).unwrap_or(font);
         if font.0 >= WEB_FONT_ID_BASE {
             return Some(FaceRef::System(self.web_face(font.0)?));
         }
@@ -1198,7 +1116,12 @@ impl FontContext {
         for name in names {
             let name = name.as_ref();
             if let Some(web) = &web {
-                for i in web.ordered(&name.to_ascii_lowercase(), query.weight, query.italic) {
+                for i in web.ordered(
+                    &name.to_ascii_lowercase(),
+                    query.weight,
+                    query.italic,
+                    width,
+                ) {
                     if !require_space || web.faces[i].range_has(' ') {
                         return Some(FontId(web.id_of(i)?));
                     }
@@ -1268,26 +1191,10 @@ impl FontContext {
     /// frame context; a variation instance uses its base face's overrides).
     fn web_metric_overrides(&self, id: u16) -> (Option<f32>, Option<f32>, Option<f32>) {
         let id = self.variation_base(FontId(id)).map_or(id, |base| base.0);
-        let read = |web: &WebFonts| {
-            web.get(id)
-                .map(|f| (f.ascent_override, f.descent_override, f.line_gap_override))
-        };
-        if let Ok(web) = self.web.read()
-            && let Some(found) = read(&web)
-        {
-            return found;
-        }
-        let Ok(children) = self.linked.children.read() else {
-            return (None, None, None);
-        };
-        children
-            .iter()
-            .find_map(|w| {
-                let child = w.upgrade()?;
-                let web = child.web.read().ok()?;
-                read(&web)
-            })
-            .unwrap_or((None, None, None))
+        self.with_web(id, |f| {
+            (f.ascent_override, f.descent_override, f.line_gap_override)
+        })
+        .unwrap_or((None, None, None))
     }
 
     /// The x-height at `size_px`, in px: the height of the lowercase `x` outline above the
@@ -1303,7 +1210,7 @@ impl FontContext {
             .shape(font, size, "x")
             .glyphs
             .first()
-            .and_then(|g| self.glyph_outline(font, g.glyph_id, size))
+            .and_then(|g| self.glyph_outline(g.font, g.glyph_id, size))
             .and_then(|o| {
                 // y-down: the highest point has the smallest y.
                 o.commands
@@ -1346,7 +1253,7 @@ impl FontContext {
             .shape(font, size, "H")
             .glyphs
             .first()
-            .and_then(|g| self.glyph_outline(font, g.glyph_id, size))
+            .and_then(|g| self.glyph_outline(g.font, g.glyph_id, size))
             .and_then(|o| {
                 // y-down: the highest point has the smallest y.
                 o.commands
@@ -1396,6 +1303,35 @@ impl FontContext {
     /// Advance of the character "0" at `size_px`, in px (the CSS `ch` unit).
     pub fn zero_advance(&self, font: FontId, size_px: f32) -> f32 {
         self.shape(font, size_px, "0").width
+    }
+
+    /// What browsers size text fields by, in px at `size_px`: the average width of a character
+    /// (`OS/2` `xAvgCharWidth`, never less than the nearest whole pixel; the advance of `x`
+    /// without one) and the widest one (the width of the font's bounding box, in whole pixels).
+    pub fn field_chars(&self, font: FontId, size_px: f32) -> (f32, f32) {
+        use skrifa::raw::TableProvider;
+        let size = sanitize_size(size_px);
+        let base = self
+            .synthetic_base(font)
+            .map_or(font, |i| FontId(u16::try_from(i).unwrap_or(0)));
+        let sane = |v: f32| (v.is_finite() && v > 0.0 && v <= 8.0 * size).then_some(v);
+        let face = self.face(base);
+        let average = face
+            .as_ref()
+            .and_then(|f| {
+                let os2 = f.font.tables().os2().ok()?;
+                sane(f32::from(os2.x_avg_char_width()) * size / f.units_per_em)
+            })
+            .unwrap_or_else(|| self.shape(base, size, "x").width);
+        let average = average.max(average.round());
+        let widest = face
+            .and_then(|f| {
+                let head = f.font.tables().head().ok()?;
+                let width = f32::from(head.x_max()) - f32::from(head.x_min());
+                sane((width * size / f.units_per_em).round())
+            })
+            .unwrap_or(average);
+        (average, widest)
     }
 
     /// Underline and strikeout position and thickness from the font's `post` and `OS/2`
@@ -1482,7 +1418,7 @@ impl FontContext {
             return empty;
         }
         // A web face may have a `unicode-range`, so even ASCII text needs the per-character check.
-        let runs = if text.is_ascii() && !self.is_web(font) {
+        let runs = if text.is_ascii() && !self.is_web(font) && self.stack_request(font).is_none() {
             Vec::new()
         } else {
             self.face_runs(font, text)
@@ -1542,7 +1478,7 @@ impl FontContext {
     /// The id a lookup of `font` ends up using: itself when it names a loaded face, else 0.
     fn resolve(&self, font: FontId) -> FontId {
         if font.0 < FIRST_DYNAMIC_FONT_ID
-            || self.variation_face(font).is_some()
+            || self.variation_base(font).is_some()
             || (font.0 >= WEB_FONT_ID_BASE && self.face(font).is_some())
             || (font.0 < WEB_FONT_ID_BASE
                 && self
@@ -1579,20 +1515,24 @@ impl FontContext {
         let mut order: Vec<FontId> = vec![font];
         // The other faces of a web face's family (same family, other subsets or weights), best
         // match for the requested face first.
+        let stack = self.stack_request(font);
         let web_id = self.variation_base(font).map_or(font.0, |base| base.0);
-        if self.is_web(font)
+        if let Some(request) = &stack {
+            order = self.stack_faces(request);
+        } else if self.is_web(font)
             && let Ok(web) = self.web.read()
-            && let Some((family, weight, italic)) = web.query_of(web_id)
+            && let Some((family, weight, italic, width)) = web.query_of(web_id)
         {
             order.extend(
-                web.ordered(&family, weight, italic)
+                web.ordered(&family, weight, italic, width)
                     .into_iter()
                     .filter_map(|i| web.id_of(i))
                     .map(FontId),
             );
         }
         // The real faces in id order, without the one a synthetic bold is made from.
-        let skip = self.synthetic_base(font);
+        let own = self.glyph_font(font);
+        let skip = self.synthetic_base(own);
         let bundled = (0..4usize)
             .filter(move |&i| Some(i) != skip)
             .filter_map(|i| u16::try_from(i).ok());
@@ -1615,8 +1555,26 @@ impl FontContext {
             }
             self.face(id).is_some_and(|f| f.covers(c))
         };
+        // The faces of a stack as its style wants them, made when a character needs one.
+        let mut styled: Vec<(FontId, FontId)> = Vec::new();
+        let mut style = |id: FontId| match &stack {
+            Some(request) if id.0 >= WEB_FONT_ID_BASE => {
+                if let Some(&(_, face)) = styled.iter().find(|(from, _)| *from == id) {
+                    return face;
+                }
+                let face = self.instance(id, request);
+                styled.push((id, face));
+                face
+            }
+            _ => id,
+        };
         let mut runs: Vec<(usize, FontId)> = Vec::new();
-        let mut current = font;
+        // White space before any text is that of the first face with a space.
+        let mut current = order
+            .iter()
+            .copied()
+            .find(|&id| covers(id, ' '))
+            .map_or(own, &mut style);
         for (start, cluster) in text.grapheme_indices(true) {
             // VS15 / VS16 on an emoji presentation participating base decide the face too: the
             // face must have the selector as well, else the `or_else` below ignores it.
@@ -1628,7 +1586,16 @@ impl FontContext {
                 })
             };
             let face = if required().next().is_none() {
-                current
+                // White space stays with the text before it where that face is for it at all.
+                let space = cluster.chars().next().filter(|c| c.is_whitespace());
+                match space {
+                    Some(c) if self.is_web(current) && !covers(current, c) => order
+                        .iter()
+                        .copied()
+                        .find(|&id| covers(id, c))
+                        .map_or(current, &mut style),
+                    _ => current,
+                }
             } else {
                 order
                     .iter()
@@ -1647,15 +1614,15 @@ impl FontContext {
                         }
                         Some(found)
                     })
-                    .unwrap_or(font)
+                    .map_or(own, &mut style)
             };
             match runs.last() {
                 None => runs.push((0, face)),
                 Some(&(_, last)) if last != face => {
                     if runs.len() + 1 >= MAX_FALLBACK_RUNS {
                         // Cap reached: the rest uses the requested face.
-                        if last != font {
-                            runs.push((start, font));
+                        if last != own {
+                            runs.push((start, own));
                         }
                         break;
                     }
@@ -1695,6 +1662,22 @@ impl FontContext {
         let Some(face) = self.face(font) else {
             return empty;
         };
+        // The features of the `@font-face` rule come first: those of the style win.
+        let base_id = self.variation_base(font).unwrap_or(font).0;
+        let own: Option<Vec<harfrust::Feature>> = (base_id >= WEB_FONT_ID_BASE)
+            .then(|| {
+                self.with_web(base_id, |f| {
+                    (!f.features.is_empty()).then(|| {
+                        let all = f.features.iter().map(|&(tag, value)| {
+                            harfrust::Feature::new(harfrust::Tag::new(&tag), value, ..)
+                        });
+                        all.chain(features.iter().copied()).collect()
+                    })
+                })
+            })
+            .flatten()
+            .flatten();
+        let features = own.as_deref().unwrap_or(features);
         let scale = sanitize_size(size_px) / face.units_per_em;
         // Taken out of the cell (not borrowed), so a panic or an early return just frees it.
         let reuse = face.keep_plans;
@@ -1767,6 +1750,7 @@ impl FontContext {
 
     /// Outline of a glyph at `size_px`; `None` for empty glyphs (e.g. space).
     pub fn glyph_outline(&self, font: FontId, glyph_id: u16, size_px: f32) -> Option<GlyphOutline> {
+        let font = self.glyph_font(font);
         let face = self.face(font)?;
         let scale = sanitize_size(size_px) / face.units_per_em;
         let outline = match &face {
@@ -1778,6 +1762,9 @@ impl FontContext {
             // the (widened) advance box.
             let e = synthetic_bold_extra(size_px) / 2.0;
             return Some(outline.emboldened(e).shifted(e));
+        }
+        if self.emboldens(font) {
+            return Some(outline.emboldened(synthetic_bold_extra(size_px) / 2.0));
         }
         Some(outline)
     }

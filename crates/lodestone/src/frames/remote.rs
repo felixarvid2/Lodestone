@@ -123,7 +123,7 @@ impl super::FrameSet {
                 url: proxy.url.clone(),
                 sandbox: proxy.sandbox.clone(),
                 rect,
-                pointer: b.style.pointer_events == lode_css::PointerEvents::Auto,
+                pointer: b.style.pointer_events.hits(),
                 inert: doc.inert(node),
                 linear: [m.a as f32, m.b as f32, m.c as f32, m.d as f32],
             });

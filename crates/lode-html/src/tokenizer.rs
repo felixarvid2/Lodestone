@@ -215,24 +215,39 @@ impl std::fmt::Debug for DoctypeBuilder {
     }
 }
 
+/// The characters of `input` with CR LF and lone CR as LF, and the byte each one starts
+/// at, with the end of the input after the last.
+fn characters(input: &str) -> (Vec<char>, Vec<usize>) {
+    let mut chars = Vec::with_capacity(input.len());
+    let mut offsets = Vec::with_capacity(input.len() + 1);
+    let mut it = input.char_indices().peekable();
+    while let Some((i, c)) = it.next() {
+        if c == '\r' {
+            if matches!(it.peek(), Some(&(_, '\n'))) {
+                it.next();
+            }
+            chars.push('\n');
+        } else {
+            chars.push(c);
+        }
+        offsets.push(i);
+    }
+    offsets.push(input.len());
+    (chars, offsets)
+}
+
 impl Tokenizer {
     /// Preprocesses `input` (CR LF and lone CR become LF) and starts in the data state.
     pub fn new(input: &str) -> Self {
-        let mut chars = Vec::with_capacity(input.len());
-        let mut offsets = Vec::with_capacity(input.len() + 1);
-        let mut it = input.char_indices().peekable();
-        while let Some((i, c)) = it.next() {
-            if c == '\r' {
-                if matches!(it.peek(), Some(&(_, '\n'))) {
-                    it.next();
-                }
-                chars.push('\n');
-            } else {
-                chars.push(c);
-            }
-            offsets.push(i);
-        }
-        offsets.push(input.len());
+        let (chars, offsets) = if input.bytes().all(|b| b.is_ascii() && b != b'\r') {
+            // One byte, one character: most of what scripts write.
+            (
+                input.bytes().map(char::from).collect(),
+                (0..=input.len()).collect(),
+            )
+        } else {
+            characters(input)
+        };
         Tokenizer {
             chars,
             offsets,
@@ -410,6 +425,15 @@ impl Tokenizer {
 
     fn emit_char(&mut self, c: char) {
         self.text.push(c);
+    }
+
+    /// Emits `c` and the characters after it up to the first that `stop` picks.
+    fn emit_run(&mut self, c: char, stop: impl Fn(char) -> bool) {
+        self.emit_char(c);
+        let rest = &self.chars[self.pos..];
+        let run = rest.iter().position(|&c| stop(c)).unwrap_or(rest.len());
+        self.text.extend(&rest[..run]);
+        self.pos += run;
     }
 
     fn emit_token(&mut self, t: Token) {
@@ -677,7 +701,7 @@ impl Tokenizer {
                     }
                 }
                 Some('\0') => self.emit_char('\u{fffd}'),
-                Some(c) => self.emit_char(c),
+                Some(c) => self.emit_run(c, |c| matches!(c, '<' | '\0')),
                 None => self.eof(),
             },
             St::ScriptEscapeStart | St::ScriptEscapeStartDash => match c {
@@ -807,7 +831,7 @@ impl Tokenizer {
                 }
                 Some('<') => self.state = St::TagOpen,
                 Some('\0') if self.foreign => self.emit_token(Token::Null),
-                Some(c) => self.emit_char(c),
+                Some(c) => self.emit_run(c, |c| matches!(c, '&' | '<' | '\0')),
                 None => self.eof(),
             },
             St::Rcdata => match self.next() {
@@ -817,13 +841,13 @@ impl Tokenizer {
                 }
                 Some('<') => self.raw_less_than(),
                 Some('\0') => self.emit_char('\u{fffd}'),
-                Some(c) => self.emit_char(c),
+                Some(c) => self.emit_run(c, |c| matches!(c, '&' | '<' | '\0')),
                 None => self.eof(),
             },
             St::Rawtext => match self.next() {
                 Some('<') => self.raw_less_than(),
                 Some('\0') => self.emit_char('\u{fffd}'),
-                Some(c) => self.emit_char(c),
+                Some(c) => self.emit_run(c, |c| matches!(c, '&' | '<' | '\0')),
                 None => self.eof(),
             },
             St::Script

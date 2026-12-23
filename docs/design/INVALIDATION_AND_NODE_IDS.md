@@ -144,7 +144,7 @@ combinators, `:first-child`, no `+`/`~`):
 | `class`, `id`, other attribute | `STYLE_SUBTREE` on the element (descendant selectors may depend on it). Later: only `STYLE_SELF` when the rule index shows the name never appears in a non-rightmost compound. |
 | Text change | `LAYOUT_SELF` on the containing block; `STYLE_SUBTREE` if the parent is `<style>` (sheet change) |
 | Insert/remove | `STYLE_SUBTREE` + `BOX_TREE` on the inserted node / parent; `STYLE_SELF` on the old and new first element child (`:first-child`) |
-| `<style>`/`<link>` added, removed or loaded | Full restyle |
+| `<style>`/`<link>` added, removed or loaded | The elements its rules can match; a full restyle when it does more than match elements (see step 6) |
 
 ### Incremental restyle (I6)
 
@@ -245,7 +245,7 @@ Targets, to confirm after step 0: resize of the 540 KB page under 100 ms; of the
 
 - `lode-dom`: `Document::enable_mutation_log()` (off after `Document::new()`; `lodestone` turns it
   on right after the parse), `take_mutations() -> MutationBatch { records, overflowed }`,
-  `has_pending_mutations()`, `mutation_log_cap() = max(1024, nodes / 8)`. `Mutation` is
+  `has_pending_mutations()`, `mutation_log_cap() = max(8192, nodes / 2)`. `Mutation` is
   `#[non_exhaustive]`: `Attribute { node, name: String }` (no `LocalName` type exists),
   `Text { node }`, `Children { parent, added: Vec<NodeId>, removed: Vec<NodeId> }` (a `Vec`, not a
   `SmallList`; the log is bounded). `set_attribute`, `remove_attribute`, `set_text`,
@@ -315,11 +315,18 @@ Targets, to confirm after step 0: resize of the 540 KB page under 100 ms; of the
 - Container queries: the styles keep the container sizes they were computed with. The layout after
   an incremental restyle must give the same sizes, else the page is restyled in full with the new
   ones. A container that changed its type or name recomputes what is below it.
-- Web fonts: a face that arrives restyles the document only when some style was computed from a
-  `ch` or `ex` (`StyledDocument::uses_font_units`). Otherwise it is laid out again.
+- Web fonts: a face that arrives restyles the elements whose style was computed from a `ch` or
+  `ex` (`StyledDocument::font_unit_elements`), and the document is laid out again.
+- Style sheets: `StyledDocument` keeps the sheets it was computed with. When `restyle` gets others,
+  the elements that a rule of the added and removed ones can match become roots
+  (`cascade::candidates`), and those with an animation when keyframes changed. The mutations are
+  judged by the old sheets' features: what only a new sheet asks for is an element it can match.
+  A sheet with layers, scopes, container queries or units, `:has()`, `::part()`, highlights,
+  `@starting-style`, `@property`, `@counter-style`, `@position-try` or font palettes and feature
+  values restyles everything, and so does another order, a document with shadow roots, and the
+  first styles of a page.
 - Fallback (`None`, then `lodestone` runs the full restyle): `@scope`, the first query units in a
-  `style` attribute, `::first-line` rules, a changed form control when a selector asks
-  for `:checked`, `:default`, `:indeterminate` or validity, a change that the arguments of a `:has()` name and can match outside its anchor, a
+  `style` attribute, `::first-line` rules, a change that the arguments of a `:has()` name and can match outside its anchor, a
   different viewport, a changed root `font-size` (`rem`), more than 4096 roots, and any spent budget (rule
   matching, `:has()`, custom properties, generated content, `dir=auto`). Text-only edits keep the
   old behaviour (layout only) in documents where `restyle` declines.
@@ -329,13 +336,18 @@ Targets, to confirm after step 0: resize of the 540 KB page under 100 ms; of the
   style has a background image), and if that equals the new style the change is **paint**;
   `display`, `position` or `float` differing, or an element styled for the first time, is **box
   tree**; the rest is **layout**. A changed pseudo-element style is layout (box tree if a box
-  appeared or vanished), `::selection` colours are paint. `opacity` and `visibility` are
-  deliberately layout.
+  appeared or vanished, and as for an element for `::before` and `::after`), `::selection` colours
+  are paint. `opacity` and `transform` are paint while both values are something else than none;
+  `visibility` is deliberately layout.
+- Form controls: a changed control recomputes the elements with a form state (`:checked`,
+  `:disabled`, validity ...) and what selectors reach from them.
+- Classes: only those an element gained or lost count, compared with the class it was styled with.
 - `lodestone`: `flush_rendering` takes the roots, runs `restyle`, and then (a) nothing differs and
   no layout bit is set: nothing at all (no layout, no display list); (b) only paint changes and no
-  layout bit: `lode_layout::patch_background` replaces the `background-color` (and the background
-  layer bookkeeping) of the changed block boxes in the existing layout after checking that each
-  box's style equals the new one apart from that, then only the display list is rebuilt
+  layout bit: `lode_layout::repaint_styles` replaces the `background-color` (and the background
+  layer bookkeeping), `opacity` and `transform` of the changed block boxes, generated ones too, in
+  the existing layout after checking that each box's style equals the old one, then only the display
+  list is rebuilt
   (`rebuild_paint`); it refuses (and the layout is redone) for inline elements, the root element
   and `<body>` (canvas propagation) and for any change in a text colour, because fragments carry
   copies of colours; (c) otherwise the layout runs again on the new styles.
@@ -360,6 +372,10 @@ generation, relayout, display list) runs per `pump()` and in `render()`, which b
 so it can flush (rejected alternative: keep `&self` and render stale content when the embedder
 forgets to pump). Script layout queries (`offsetHeight`, `getBoundingClientRect`) force the same
 update synchronously, which is why it is one function, `flush_rendering()`.
+
+With `EngineConfig::frame_pacing`, which the shell turns on, a `pump()` leaves its update to a later
+one when the last was less than a frame ago, or, after a slow one, less than the time it took (at
+most 50 ms). A page that waits for its first stylesheets has no update before they are there.
 
 **As built (step 4).**
 

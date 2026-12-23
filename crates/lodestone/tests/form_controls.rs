@@ -86,15 +86,14 @@ fn blue(p: [u8; 4]) -> bool {
 
 #[test]
 fn text_input_width_follows_the_size_attribute() {
-    // Border 2 + padding 2 on each side: the content width is 4 characters for `size=4` and
-    // twice that for `size=8`; the default is 20 characters.
+    // Each character of the size adds the average width of one (8px here; the sum is
+    // rounded up), to a field that has room for its widest; the default is 20 characters.
     let (w4, h4) = size("<input size=4>");
     let (w8, h8) = size("<input size=8>");
     let (w20, _) = size("<input>");
     let (w20b, _) = size("<input size=20>");
     assert_eq!(w20, w20b);
-    assert_eq!((w8 - 8) as f32 / (w4 - 8) as f32, 2.0);
-    assert!(((w20 - 8) as f32 / (w4 - 8) as f32 - 5.0).abs() < 0.05);
+    assert_eq!((w8 - w4, w20 - w4), (32, 128));
     // One line of text with padding and borders: a normal input height.
     assert_eq!(h4, h8);
     assert!((18..=26).contains(&h4), "height {h4}");
@@ -114,9 +113,10 @@ fn textarea_size_follows_cols_and_rows() {
     let (w20, h4) = size("<textarea cols=20 rows=4></textarea>");
     assert!(w20 > w10);
     assert!(h4 > h2);
-    // Content sizes are proportional (borders and padding are 8px of width, 4px + 4px of height).
-    assert_eq!((w20 - 8) as f32 / (w10 - 8) as f32, 2.0);
-    assert!(((h4 - 8) as f32 / (h2 - 8) as f32 - 2.0).abs() < 0.1);
+    // Content sizes are proportional (3px of border and padding on each side, and 15px for a
+    // scroll bar).
+    assert!((i64::from(w20 - 21) - 2 * i64::from(w10 - 21)).abs() <= 1);
+    assert!(((h4 - 6) as f32 / (h2 - 6) as f32 - 2.0).abs() < 0.1);
     assert_eq!(
         size("<textarea></textarea>"),
         size("<textarea cols=20 rows=2></textarea>")
@@ -271,7 +271,7 @@ fn disabled_controls_are_greyed() {
     let (_v, f) = render("<input value='abc' disabled>", 200, 40);
     let (x0, y0, _, y1) = bbox(&f);
     let inside = px(&f, x0 + 120, (y0 + y1) / 2);
-    assert_eq!(inside, [235, 235, 235, 255]);
+    assert_eq!(inside, [250, 250, 250, 255]);
     assert_eq!(
         inner_count(&f, |p| p[0] < 60),
         0,
@@ -442,10 +442,11 @@ fn buttons_size_to_their_label() {
 fn select_shows_the_selected_option() {
     // Closed state: only the selected option's label; the options themselves paint nothing.
     let (_v, picked) = render("<select><option>One<option selected>Two</select>", 200, 40);
-    let (_v, only) = render("<select><option>Two</select>", 200, 40);
+    // (The box is as wide as the widest option, so the other pages have the same ones.)
+    let (_v, only) = render("<select><option>Two<option>One</select>", 200, 40);
     assert_eq!(picked.rgba, only.rgba);
     let (_v, first) = render("<select><option>One<option>Two</select>", 200, 40);
-    let (_v, only_first) = render("<select><option>One</select>", 200, 40);
+    let (_v, only_first) = render("<select><option>One<option>Two</select>", 200, 40);
     assert_eq!(first.rgba, only_first.rgba);
     assert_ne!(first.rgba, picked.rgba);
     // The last `selected` wins; an optgroup's options count.
@@ -454,7 +455,11 @@ fn select_shows_the_selected_option() {
         200,
         40,
     );
-    let (_v, three) = render("<select><option>Three</select>", 200, 40);
+    let (_v, three) = render(
+        "<select><option>Three<optgroup label=g><option>Two<option>Three</select>",
+        200,
+        40,
+    );
     assert_eq!(last.rgba, three.rgba);
     // Text and arrow are painted.
     assert!(count_pixels(&picked, dark) > 10);
@@ -527,34 +532,34 @@ fn text_bands(f: &Frame) -> Vec<(u32, u32)> {
 #[test]
 fn list_boxes_are_rows_high_with_one_option_per_line() {
     let style = "<style>select{font-size:10px}</style>";
-    // Three rows of 1.2em (12px) plus the 1px border above and below: 38px.
+    // Three rows of 1.2em and 1px (13px) plus the 1px border above and below: 41px.
     let (_, f) = render(
-        &format!("{style}<select size=3><option>A<option>B<option>C</select>"),
+        &format!("{style}<select size=3><option>A<option>B<option>E</select>"),
         200,
         120,
     );
-    assert_eq!(some_size(&f).1, 38.0);
+    assert_eq!(some_size(&f).1, 41.0);
     assert_eq!(text_bands(&f).len(), 3, "one line per option");
-    // `multiple` defaults to 4 rows (50px); `size` overrides the default (26px for 2).
+    // `multiple` defaults to 4 rows (54px); `size` overrides the default (28px for 2).
     let (_, f) = render(
         &format!("{style}<select multiple><option>A</select>"),
         200,
         120,
     );
-    assert_eq!(some_size(&f).1, 50.0);
+    assert_eq!(some_size(&f).1, 54.0);
     let (_, f) = render(
         &format!("{style}<select multiple size=2><option>A</select>"),
         200,
         120,
     );
-    assert_eq!(some_size(&f).1, 26.0);
+    assert_eq!(some_size(&f).1, 28.0);
     // The box is N rows high even with a single option; the rest is clipped, not painted.
     let (_, f) = render(
         &format!("{style}<select size=5><option>A</select>"),
         200,
         120,
     );
-    assert_eq!(some_size(&f).1, 62.0);
+    assert_eq!(some_size(&f).1, 67.0);
     // A drop-down (no `multiple`, size 1) is one line high with only its selected label.
     let (_, f) = render(
         &format!("{style}<select><option>A<option>B</select>"),
@@ -565,7 +570,7 @@ fn list_boxes_are_rows_high_with_one_option_per_line() {
     assert_eq!(text_bands(&f).len(), 1);
     // An empty list box has no text bands but keeps its rows.
     let (_, f) = render(&format!("{style}<select size=3></select>"), 200, 120);
-    assert_eq!(some_size(&f).1, 38.0);
+    assert_eq!(some_size(&f).1, 41.0);
     assert!(text_bands(&f).is_empty());
 }
 
@@ -591,7 +596,7 @@ fn list_boxes_highlight_selected_options() {
         120,
     );
     assert_eq!(count_pixels(&none, is_highlight_blue), 0);
-    // A `selected` option is highlighted over the whole line (12px high, in its row).
+    // A `selected` option is highlighted over the whole line (13px high, in its row).
     let (_, first) = render(
         &format!("{style}<select size=3><option selected>One<option>Two<option>Three</select>"),
         200,
@@ -600,7 +605,7 @@ fn list_boxes_highlight_selected_options() {
     let (_, y0, _, _) = bbox(&first);
     let rows = highlight_rows(&first);
     assert!(!rows.is_empty());
-    assert!(rows[0] > y0 && *rows.last().unwrap() <= y0 + 12);
+    assert!(rows[0] > y0 && *rows.last().unwrap() <= y0 + 13);
     assert!(count_pixels(&first, is_highlight_blue) > 50);
     // Highlighting the second option moves the highlight to its row.
     let (_, second) = render(
@@ -610,7 +615,7 @@ fn list_boxes_highlight_selected_options() {
     );
     let rows = highlight_rows(&second);
     assert!(!rows.is_empty());
-    assert!(rows[0] >= y0 + 13 && *rows.last().unwrap() <= y0 + 24);
+    assert!(rows[0] >= y0 + 14 && *rows.last().unwrap() <= y0 + 26);
     // A `multiple` list box highlights every selected option.
     let (_, both) = render(
         &format!(
@@ -621,9 +626,9 @@ fn list_boxes_highlight_selected_options() {
     );
     let (_, y0, _, _) = bbox(&both);
     let rows = highlight_rows(&both);
-    assert!(rows.iter().any(|&y| (y0 + 1..=y0 + 12).contains(&y)));
-    assert!(!rows.iter().any(|&y| (y0 + 13..=y0 + 24).contains(&y)));
-    assert!(rows.iter().any(|&y| (y0 + 25..=y0 + 36).contains(&y)));
+    assert!(rows.iter().any(|&y| (y0 + 1..=y0 + 13).contains(&y)));
+    assert!(!rows.iter().any(|&y| (y0 + 14..=y0 + 26).contains(&y)));
+    assert!(rows.iter().any(|&y| (y0 + 27..=y0 + 39).contains(&y)));
     // A drop-down shows only the selected label, never a row highlight.
     let (_, drop) = render(
         &format!("{style}<select><option selected>One<option>Two</select>"),
@@ -642,7 +647,7 @@ fn hostile_list_box_stays_bounded() {
     body.push_str("</select>");
     let (_v, f) = render(&body, 300, 200);
     assert_eq!(f.width, 300);
-    assert_eq!(some_size(&f).1, 66.0);
+    assert_eq!(some_size(&f).1, 70.0);
     // A 300 KB option label is cut at MAX_CONTROL_CHARS; the box is clipped to the view.
     let huge = "x".repeat(300_000);
     let (_v, f) = render(

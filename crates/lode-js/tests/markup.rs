@@ -349,6 +349,30 @@ fn parsed_document_quota_is_released_when_wrappers_die() {
     });
 }
 
+/// More documents than [`lode_js::dom::MAX_LARGE_PARSED_DOCUMENTS`] share one budget of nodes.
+#[test]
+fn many_parsed_documents_share_a_budget_of_nodes() {
+    page(|c, _, _| {
+        let many = lode_js::dom::MAX_LARGE_PARSED_DOCUMENTS;
+        c.eval(&format!(
+            "var p = new DOMParser(), big = '<i></i>'.repeat(100000);
+             var held = Array.from({{length: {many}}}, (_, i) => p.parseFromString(i < 10 ? big : 'x', 'text/html'));"
+        ))
+        .unwrap();
+        exception(
+            c,
+            "p.parseFromString('x', 'text/html')",
+            "QuotaExceededError",
+        );
+        c.eval("held.length = 9").unwrap();
+        is(
+            c,
+            "for (let i = 0; i < 20; i++) held.push(p.parseFromString('x', 'text/html')); String(held.length)",
+            "29",
+        );
+    });
+}
+
 #[test]
 fn document_body_replacement_checks_the_element_before_detaching() {
     page(|c, _, _| {

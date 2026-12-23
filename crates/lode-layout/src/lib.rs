@@ -77,6 +77,7 @@ mod box_reuse;
 mod cache;
 mod coords;
 mod counters;
+mod edits;
 mod ellipsis;
 mod emphasis;
 mod first_letter;
@@ -94,6 +95,7 @@ mod scroll;
 mod shape;
 pub use shape::flatten_shape;
 mod sticky;
+mod subtree;
 mod table;
 mod table_grid;
 mod text_system;
@@ -115,7 +117,7 @@ pub use box_gen::MAX_DEPTH;
 pub use coords::{content_origin, placed, placed_border_box};
 pub use emphasis::{EmphasisMarks, MAX_EMPHASIS_MARKS};
 pub use list::{BulletShape, ListMarker};
-pub use repaint::patch_background;
+pub use repaint::{place_images, repaint_styles};
 pub use replaced::{
     ControlMark, FRAME_HEIGHT, FRAME_WIDTH, ImageEntry, ImageMap, MAX_ALT_CHARS, MAX_DENSITY,
     MIN_DENSITY, ReplacedContent,
@@ -438,6 +440,94 @@ impl From<Vec<LineBox>> for Lines {
     }
 }
 
+/// The child boxes of a [`LayoutBox`]. Copies of a box share them, so keeping, reusing and
+/// scrolling a layout costs what changes in it and not its size. It reads as a `Vec<LayoutBox>`;
+/// a write through it copies a shared list first (one level: what is below stays shared until it
+/// is written to), so walks that write should look before they borrow for writing.
+#[derive(Clone, Default)]
+pub struct Children(Option<std::sync::Arc<Vec<LayoutBox>>>);
+
+static NO_CHILDREN: Vec<LayoutBox> = Vec::new();
+
+impl Children {
+    /// Whether both are the same list, not only equal ones.
+    pub fn same(&self, other: &Children) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// The boxes as a list of their own (copied when shared).
+    pub fn into_vec(self) -> Vec<LayoutBox> {
+        self.0
+            .map_or_else(Vec::new, std::sync::Arc::unwrap_or_clone)
+    }
+}
+
+impl From<Vec<LayoutBox>> for Children {
+    fn from(v: Vec<LayoutBox>) -> Children {
+        // A leaf needs no allocation. A list with room for what is still to come keeps it.
+        Children((v.capacity() != 0).then(|| std::sync::Arc::new(v)))
+    }
+}
+
+impl FromIterator<LayoutBox> for Children {
+    fn from_iter<I: IntoIterator<Item = LayoutBox>>(boxes: I) -> Children {
+        Vec::from_iter(boxes).into()
+    }
+}
+
+impl IntoIterator for Children {
+    type Item = LayoutBox;
+    type IntoIter = std::vec::IntoIter<LayoutBox>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.into_vec().into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Children {
+    type Item = &'a LayoutBox;
+    type IntoIter = std::slice::Iter<'a, LayoutBox>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Children {
+    type Item = &'a mut LayoutBox;
+    type IntoIter = std::slice::IterMut<'a, LayoutBox>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
+impl std::ops::Deref for Children {
+    type Target = Vec<LayoutBox>;
+    fn deref(&self) -> &Vec<LayoutBox> {
+        self.0.as_deref().unwrap_or(&NO_CHILDREN)
+    }
+}
+
+impl std::ops::DerefMut for Children {
+    fn deref_mut(&mut self) -> &mut Vec<LayoutBox> {
+        std::sync::Arc::make_mut(self.0.get_or_insert_default())
+    }
+}
+
+impl PartialEq for Children {
+    fn eq(&self, other: &Children) -> bool {
+        self.same(other) || **self == **other
+    }
+}
+
+impl std::fmt::Debug for Children {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
+}
+
 impl std::ops::Deref for Lines {
     type Target = Vec<LineBox>;
     fn deref(&self) -> &Vec<LineBox> {
@@ -518,9 +608,9 @@ pub struct InlineBoxFragment {
     /// Border widths on this fragment (left / right are 0 on a fragment without that edge).
     pub border: EdgeSizes,
     pub background_color: Color,
-    /// Shared gradient layers and resolved padding when this inline paints gradients.
-    /// The stop lists are shared across wrapped fragments.
-    pub gradients: Option<(SharedStyle, EdgeSizes)>,
+    /// What painting needs besides a color and square borders: `Some` for an element with
+    /// images, rounded corners, shadows, a mask or a clip path.
+    pub look: Option<InlineLook>,
     pub border_color: lode_css::Edges<Color>,
     pub border_style: lode_css::Edges<lode_css::BorderStyle>,
     /// Product of the `opacity` of the element and the inline elements around it, applied to the
@@ -534,6 +624,18 @@ pub struct InlineBoxFragment {
     /// ring per line fragment). Elements with an outline get a fragment even without a
     /// background or border.
     pub outline: Option<InlineOutline>,
+}
+
+/// How an inline element with more than a color and square borders looks. The style is shared by
+/// its fragments.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineLook {
+    pub style: SharedStyle,
+    /// The resolved padding of the whole element (also on a fragment without that edge).
+    pub padding: EdgeSizes,
+    /// For one of several fragments of a box that `box-decoration-break: slice` cuts: the width
+    /// of what is to the left of this one when all are put on one line, and that of all of them.
+    pub slice: Option<(f32, f32)>,
 }
 
 /// The outline of an inline element, as painted around each of its line fragments. The style is
@@ -588,7 +690,7 @@ pub struct LayoutBox {
     /// Boxed to keep `LayoutBox` small; `ComputedStyle` is large.
     pub style: SharedStyle,
     pub dimensions: Dimensions,
-    pub children: Vec<LayoutBox>,
+    pub children: Children,
     pub lines: Lines,
     /// The outside list marker of a `display: list-item` box (`None` for
     /// `list-style-type: none` and for other boxes).
@@ -742,6 +844,12 @@ pub(crate) fn layout_images<T: TextSystem>(
             trim_start: false,
             trim_end: false,
         };
+        if let Some(subtrees) = cache.and_then(|c| c.subtrees.as_ref()) {
+            let roots: Vec<&box_gen::BoxNode> =
+                std::iter::once(&root_box).chain(layers.iter()).collect();
+            let viewport = (viewport.height, inner_width);
+            subtrees.borrow_mut().begin(doc, styles, &roots, viewport);
+        }
         let engine = BlockLayout {
             doc,
             styles,
@@ -830,6 +938,9 @@ pub(crate) fn layout_images<T: TextSystem>(
     if let Some(blocks) = cache.and_then(|cache| cache.blocks.as_ref()) {
         blocks.borrow_mut().finish_pass();
     }
+    if let Some(subtrees) = cache.and_then(|c| c.subtrees.as_ref()) {
+        subtrees.borrow_mut().finish();
+    }
     let canvas_background = match root.as_mut() {
         Some(r) => propagate_background(doc, styles, r),
         // A `display: none` root generates no box, but its background still colours the canvas
@@ -898,11 +1009,15 @@ pub fn container_sizes(tree: &LayoutTree) -> Vec<(NodeId, f32, f32)> {
 pub fn background_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>> {
     let mut out: Vec<std::sync::Arc<str>> = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let mut add = |url: &std::sync::Arc<str>| {
+        if out.len() < max && seen.insert(std::sync::Arc::clone(url)) {
+            out.push(std::sync::Arc::clone(url));
+        }
+    };
     let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
     while let Some(b) = stack.pop() {
         let marker = b.marker.as_ref().and(b.style.list_style_image.as_ref());
-        for url in b
-            .style
+        b.style
             .background_urls
             .iter()
             .flatten()
@@ -912,10 +1027,35 @@ pub fn background_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>
             .chain(b.style.border_image.source_url.iter())
             .chain(b.style.mask_border.source_url.iter())
             .chain(b.style.mask.iter().filter_map(|l| l.url.as_ref()))
-        {
-            if out.len() < max && seen.insert(std::sync::Arc::clone(url)) {
-                out.push(std::sync::Arc::clone(url));
+            .for_each(&mut add);
+        for line in &b.lines {
+            for look in line.inline_boxes.iter().filter_map(|i| i.look.as_ref()) {
+                let s = &look.style;
+                s.background_urls
+                    .iter()
+                    .flatten()
+                    .chain(s.mask.iter().filter_map(|l| l.url.as_ref()))
+                    .for_each(&mut add);
             }
+            stack.extend(line.atomics.iter().map(|a| &a.layout));
+        }
+        stack.extend(b.children.iter().rev());
+    }
+    out
+}
+
+/// The inline `<svg>` elements that have a box in `tree`, at most `max`, with the size of their
+/// content box.
+pub fn svg_boxes(tree: &LayoutTree, max: usize) -> Vec<(NodeId, (f32, f32))> {
+    let mut out = Vec::new();
+    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
+    while let Some(b) = stack.pop() {
+        if out.len() == max {
+            break;
+        }
+        if let (Some(node), true) = (b.node, b.replaced.as_ref().is_some_and(|r| r.svg.is_some())) {
+            let c = b.dimensions.content;
+            out.push((node, (c.width, c.height)));
         }
         for line in &b.lines {
             stack.extend(line.atomics.iter().map(|a| &a.layout));
@@ -979,6 +1119,14 @@ pub(crate) fn translate(b: &mut LayoutBox, dx: f32, dy: f32) {
             stack.extend(line.atomics.iter_mut().map(|a| &mut a.layout));
         }
         stack.extend(children.iter_mut());
+    }
+}
+
+/// [`translate`] for line boxes and the atomic inlines in them.
+pub(crate) fn translate_lines(lines: &mut [LineBox], dy: f32) {
+    coords::shift_lines(lines, 0.0, finite(dy));
+    for a in lines.iter_mut().flat_map(|l| l.atomics.iter_mut()) {
+        translate(&mut a.layout, 0.0, dy);
     }
 }
 

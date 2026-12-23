@@ -380,7 +380,7 @@ pub(crate) fn parse_counter_style_rule(
 // ---------- the registry and the algorithms ----------
 
 /// The counter styles of a document: its `@counter-style` rules over the predefined styles.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CounterStyles {
     user: HashMap<Arc<str>, CounterStyleRule>,
 }

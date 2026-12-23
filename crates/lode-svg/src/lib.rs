@@ -3,6 +3,7 @@
 //! lookup outside the bundled faces. Only local fragment links are followed.
 pub mod inline;
 mod path;
+pub mod sprite;
 
 /// Share the image path grammar with Path2D, including relative commands and arcs.
 pub fn path_data(d: &str, limit: usize) -> Option<tiny_skia::Path> {
@@ -33,9 +34,11 @@ pub fn shape_bounds(source: &str, viewport: (f32, f32)) -> Option<[f32; 4]> {
 }
 mod shapes;
 mod style;
-use lode_image::{DecodedImage, ImageError, ImageLimits};
+use lode_image::{DecodedImage, Drawing, ImageError, ImageLimits, NaturalSize};
 use roxmltree::{Document, ParsingOptions};
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 use style::Style;
 use tiny_skia::{self as sk, FillRule, Mask, Path, Pixmap, Transform};
 
@@ -90,24 +93,35 @@ fn viewbox(n: N<'_>) -> Option<(f32, f32, f32, f32)> {
     };
     (w > 0. && h > 0.).then_some((x, y, w, h))
 }
-fn size(root: N<'_>, style: &Style<'_>) -> Option<(u32, u32)> {
-    let vb = viewbox(root);
-    let absolute = |k| match Some(style.get(k)).filter(|v| !v.is_empty()) {
-        Some(v) if !v.trim().ends_with('%') && v.trim() != "auto" => length(v, 1.).map(Some),
-        _ => Some(None),
+/// The natural size of the image: the `width` and `height` attributes that are lengths, and the
+/// proportions of those or of the `viewBox` (SVG 2 §8.3.4). As in browsers the style of the root
+/// has no say in it.
+fn natural(root: N<'_>) -> NaturalSize {
+    let side = |k| {
+        let v = root.attribute(k)?.trim();
+        length(v, 1.).filter(|n| *n >= 0. && !v.ends_with('%'))
     };
-    let (a, b) = vb.map(|(_, _, w, h)| (w, h)).unwrap_or((300., 150.));
-    let (w, h) = match (absolute("width")?, absolute("height")?) {
-        (Some(w), Some(h)) => (w, h),
-        (Some(w), None) if vb.is_some() => (w, w * b / a),
-        (None, Some(h)) if vb.is_some() => (h * a / b, h),
-        (w, h) => (w.unwrap_or(a), h.unwrap_or(b)),
+    let (width, height) = (side("width"), side("height"));
+    let ratio = match (width, height) {
+        (Some(w), Some(h)) => NaturalSize::of(w, h).ratio,
+        _ => viewbox(root)
+            .map(|(_, _, w, h)| w / h)
+            .filter(|r| r.is_finite() && *r > 0.),
     };
-    if w <= 0. || h <= 0. {
-        return None;
+    NaturalSize {
+        width,
+        height,
+        ratio,
+        stretches: stretches(root),
     }
-    Some((w.ceil() as u32, h.ceil() as u32))
 }
+/// Whether the content fills the viewport in both directions, whatever its proportions.
+fn stretches(n: N<'_>) -> bool {
+    let words = n.attribute("preserveAspectRatio").unwrap_or("");
+    words.split_ascii_whitespace().next() == Some("none")
+}
+/// The default size of an image (CSS Images 3 §4.3).
+const DEFAULT_SIZE: (f32, f32) = (300., 150.);
 
 #[derive(Clone, Copy)]
 struct Space {
@@ -116,6 +130,19 @@ struct Space {
     depth: usize,
 }
 impl Space {
+    /// The viewport of an image whose root is `root`, `size` px large. Without a `viewBox` a
+    /// natural width or height stretches the content that way, as if it were one.
+    fn image(mut self, root: N<'_>, size: (f32, f32), natural: NaturalSize) -> Self {
+        if viewbox(root).is_some() || (natural.width, natural.height) == (None, None) {
+            return self.view(root, size);
+        }
+        self.size = (
+            natural.width.unwrap_or(size.0),
+            natural.height.unwrap_or(size.1),
+        );
+        self.t = self.t.pre_scale(size.0 / self.size.0, size.1 / self.size.1);
+        self
+    }
     fn view(mut self, n: N<'_>, (w, h): (f32, f32)) -> Self {
         self.size = (w, h);
         let Some((x, y, a, b)) = viewbox(n) else {
@@ -329,6 +356,29 @@ impl<'a> Scene<'a> {
         }
         Some(())
     }
+    /// What a `<mask>` lets through. Its region (`x`, `y`, `width`, `height`) is not applied,
+    /// and `maskContentUnits` is `userSpaceOnUse`.
+    fn mask(&mut self, root: N<'a>, sp: Space, (w, h): (u32, u32)) -> Option<Mask> {
+        self.visit(root)?;
+        if sp.depth > MAX_DEPTH {
+            return None;
+        }
+        let st = Style::default().cascade(root, &self.rules, &mut self.bytes_left)?;
+        let mut layer = Pixmap::new(w, h)?;
+        let here = Space {
+            depth: sp.depth + 1,
+            ..sp
+        };
+        for n in root.children().filter(N::is_element) {
+            self.node(&mut layer, n, &st, here, false)?;
+        }
+        let kind = if st.get("mask-type") == "alpha" {
+            sk::MaskType::Alpha
+        } else {
+            sk::MaskType::Luminance
+        };
+        Some(Mask::from_pixmap(layer.as_ref(), kind))
+    }
     fn text(
         &mut self,
         pix: &mut Pixmap,
@@ -389,13 +439,7 @@ impl<'a> Scene<'a> {
         if !svg(n) {
             return Some(());
         }
-        // SVG 2 `8.6: a zero viewBox dimension disables rendering of
-        // this viewport, even if the outer CSS box has positive area.
-        if matches!(n.tag_name().name(), "svg" | "symbol")
-            && let Some(v) = n.attribute("viewBox").and_then(|s| path::numbers(s, 4))
-            && v.len() == 4
-            && (v[2] == 0. || v[3] == 0.)
-        {
+        if matches!(n.tag_name().name(), "svg" | "symbol") && empty_view(n) {
             return Some(());
         }
         let s = parent.cascade(n, &self.rules, &mut self.bytes_left)?;
@@ -463,7 +507,11 @@ impl<'a> Scene<'a> {
             .and_then(|id| self.ids.get(id))
             .copied()
             .filter(|n| n.has_tag_name("clipPath"));
-        if opacity == 1. && clip.is_none() {
+        let luminance = fragment(s.get("mask"))
+            .and_then(|id| self.ids.get(id))
+            .copied()
+            .filter(|n| n.has_tag_name("mask"));
+        if opacity == 1. && clip.is_none() && luminance.is_none() {
             return self.content(pix, n, &s, sp, instance);
         }
         let (w, h) = (pix.width(), pix.height());
@@ -479,6 +527,19 @@ impl<'a> Scene<'a> {
             let mut m = Mask::new(w, h)?;
             self.clip(&mut m, root, sp)?;
             mask = Some(m);
+        }
+        if let Some(root) = luminance {
+            self.layers = self.layers.checked_sub(area * 5)?;
+            self.work = self.work.checked_sub(area)?;
+            let m = self.mask(root, sp, (w, h))?;
+            match &mut mask {
+                Some(clip) => {
+                    for (a, b) in clip.data_mut().iter_mut().zip(m.data()) {
+                        *a = (u16::from(*a) * u16::from(*b) / 255) as u8;
+                    }
+                }
+                None => mask = Some(m),
+            }
         }
         pix.draw_pixmap(
             0,
@@ -538,6 +599,13 @@ impl<'a> Scene<'a> {
         Some(())
     }
 }
+/// SVG 2 §8.6: a zero viewBox dimension disables rendering of this viewport, even if the outer
+/// CSS box has positive area.
+fn empty_view(n: N<'_>) -> bool {
+    n.attribute("viewBox")
+        .and_then(|s| path::numbers(s, 4))
+        .is_some_and(|v| v.len() == 4 && (v[2] == 0. || v[3] == 0.))
+}
 fn rule(s: &str) -> FillRule {
     if s == "evenodd" {
         FillRule::EvenOdd
@@ -552,15 +620,83 @@ fn svg(n: N<'_>) -> bool {
     )
 }
 
-/// Rasterize an independent SVG image to premultiplied RGBA8 at its intrinsic size.
+/// An independent SVG image, rasterized to premultiplied RGBA8 at its natural size. It is
+/// drawn again for other sizes ([`DecodedImage::drawn_at`]).
 pub fn decode(bytes: &[u8], limits: &ImageLimits) -> Result<DecodedImage, ImageError> {
+    let (image, natural) = render(bytes, View::Natural, limits, &mut (64 << 20))?;
+    let file = File {
+        bytes: bytes.into(),
+        limits: *limits,
+    };
+    Ok(image.with_drawing(Arc::new(file), natural))
+}
+
+/// The source of an image that could be drawn.
+struct File {
+    bytes: Box<[u8]>,
+    limits: ImageLimits,
+}
+impl Drawing for File {
+    fn draw(&self, size: (f32, f32), pixels: (u32, u32), work: &mut u64) -> Option<DecodedImage> {
+        let view = View::Image(size, pixels);
+        Some(render(&self.bytes, view, &self.limits, work).ok()?.0)
+    }
+
+    fn source(&self) -> Option<&[u8]> {
+        Some(&self.bytes)
+    }
+}
+
+/// Rasterize the snapshot of an inline `<svg>` (see [`inline::painted_source`]) whose box is
+/// `size` px, with `scale` pixels to the px. The opacity, transform and visibility of the root
+/// are those of the box. A large box gets fewer pixels, within the limits. `work` is the number
+/// of pixels that may be touched for this image and the next ones.
+pub fn draw(
+    source: &str,
+    size: (f32, f32),
+    scale: f32,
+    limits: &ImageLimits,
+    work: &mut u64,
+) -> Result<DecodedImage, ImageError> {
+    let (w, h) = size;
+    if !(w > 0. && h > 0. && w.is_finite() && h.is_finite() && scale > 0. && scale.is_finite()) {
+        return Err(ImageError::Empty);
+    }
+    let side = limits.max_side.min(MAX_SIDE) as f32;
+    let area = limits.max_pixels.min(MAX_PIXELS).min(limits.max_alloc / 4) as f32;
+    let scale = scale
+        .min(side / w.max(h))
+        .min((area / (w * h)).sqrt() * 0.99);
+    let px = |v: f32| ((v * scale).ceil() as u32).clamp(1, side as u32);
+    let view = View::Inline(size, (px(w), px(h)));
+    Ok(render(source.as_bytes(), view, limits, work)?.0)
+}
+
+/// What is drawn: for the last two the size of the box in px and of the raster in pixels.
+#[derive(Clone, Copy)]
+enum View {
+    /// An image file in its natural size.
+    Natural,
+    /// An image file in a box.
+    Image((f32, f32), (u32, u32)),
+    /// The snapshot of an inline element, whose root has its effects from the box.
+    Inline((f32, f32), (u32, u32)),
+}
+
+fn render(
+    bytes: &[u8],
+    view: View,
+    limits: &ImageLimits,
+    work: &mut u64,
+) -> Result<(DecodedImage, NaturalSize), ImageError> {
     let limit = limits.max_encoded_bytes.min(MAX_INPUT);
     if bytes.len() as u64 > limit {
         return Err(ImageError::EncodedTooLarge { limit });
     }
     let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
+    let text = without_doctype(text);
     let doc = Document::parse_with_options(
-        text,
+        &text,
         ParsingOptions {
             allow_dtd: false,
             nodes_limit: 8192,
@@ -577,7 +713,16 @@ pub fn decode(bytes: &[u8], limits: &ImageLimits) -> Result<DecodedImage, ImageE
     let outer = Style::default()
         .cascade(root, &rules, &mut budget)
         .ok_or_else(invalid)?;
-    let (width, height) = size(root, &outer).ok_or(ImageError::Empty)?;
+    let natural = natural(root);
+    let (size, (width, height)) = match view {
+        View::Image(size, px) | View::Inline(size, px) => (size, px),
+        View::Natural => {
+            // An image without an area is an empty one, not a broken one.
+            let (w, h) = natural.concrete(None, None, DEFAULT_SIZE);
+            let px = |v: f32| (v.round() as u32).max(1);
+            ((w.max(1e-3), h.max(1e-3)), (px(w), px(h)))
+        }
+    };
     let pixels = u64::from(width) * u64::from(height);
     if width > limits.max_side.min(MAX_SIDE)
         || height > limits.max_side.min(MAX_SIDE)
@@ -606,21 +751,78 @@ pub fn decode(bytes: &[u8], limits: &ImageLimits) -> Result<DecodedImage, ImageE
         segments: 65536,
         expansions: 512,
         text_bytes: 16384,
-        work: 64 * 1024 * 1024,
+        work: (*work).min(64 << 20),
         layers: (limits.max_alloc - pixels * 4).min(32 * 1024 * 1024),
     };
     let mut pix = Pixmap::new(width, height).ok_or_else(invalid)?;
-    let size = (width as f32, height as f32);
     let sp = Space {
-        t: Transform::identity(),
+        t: Transform::from_scale(width as f32 / size.0, height as f32 / size.1),
         size,
         depth: 0,
+    };
+    let before = scene.work;
+    let done = match view {
+        _ if empty_view(root) => Some(()),
+        View::Inline(..) => {
+            let sp = Space {
+                depth: 1,
+                ..sp.view(root, size)
+            };
+            scene.content(&mut pix, root, &outer, sp, false)
+        }
+        _ => {
+            let sp = sp.image(root, size, natural);
+            scene.node(&mut pix, root, &Style::default(), sp, false)
+        }
+    };
+    // A drawing that was stopped has used what it had.
+    *work -= if done.is_some() {
+        before - scene.work
+    } else {
+        before
+    };
+    done.ok_or_else(invalid)?;
+    let image = DecodedImage::from_premultiplied(width, height, pix.take()).ok_or_else(invalid)?;
+    Ok((image, natural))
+}
+
+/// `text` without a document type declaration that declares nothing itself (as many drawing
+/// programs write). It names a DTD, which is never loaded, and the parser takes none. One with
+/// declarations of its own stays, and is an error.
+fn without_doctype(text: &str) -> Cow<'_, str> {
+    // The declaration comes after the XML declaration, comments and processing instructions.
+    let mut rest = text.trim_start_matches('\u{feff}').trim_start();
+    loop {
+        let end = if rest.starts_with("<?") {
+            "?>"
+        } else if rest.starts_with("<!--") {
+            "-->"
+        } else {
+            break;
+        };
+        let Some(at) = rest.find(end) else {
+            return Cow::Borrowed(text);
+        };
+        rest = rest[at + end.len()..].trim_start();
     }
-    .view(root, size);
-    scene
-        .node(&mut pix, root, &Style::default(), sp, false)
-        .ok_or_else(invalid)?;
-    DecodedImage::from_premultiplied(width, height, pix.take()).ok_or_else(invalid)
+    if !rest.starts_with("<!DOCTYPE") {
+        return Cow::Borrowed(text);
+    }
+    let mut quote = None;
+    for (i, c) in rest.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if q == c => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '[') => break,
+            (None, '>') => {
+                let start = text.len() - rest.len();
+                return Cow::Owned([&text[..start], &rest[i + 1..]].concat());
+            }
+            _ => {}
+        }
+    }
+    Cow::Borrowed(text)
 }
 
 #[cfg(test)]

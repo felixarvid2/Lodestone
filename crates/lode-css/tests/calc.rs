@@ -42,7 +42,7 @@ fn px(v: f32) -> LengthPercentageAuto {
 
 fn calc_of(v: LengthPercentageAuto) -> Calc {
     match v {
-        LengthPercentageAuto::Calc(c) => *c,
+        LengthPercentageAuto::Calc(c) => (*c).clone(),
         other => panic!("expected a Calc, got {other:?}"),
     }
 }
@@ -170,7 +170,7 @@ fn ch_and_ex_in_font_size_use_the_parents_font() {
         "div",
         vec![Attribute::new(
             "style",
-            "font-family: monospace; font-size: 10ex",
+            "font-family: monospace, monospace; font-size: 10ex",
         )],
     );
     d.append_child(body, div).unwrap();
@@ -394,8 +394,6 @@ fn invalid_expressions_drop_the_declaration() {
         "clamp(1px, 2px)",
         "clamp(1px, 2px, 3px, 4px)",
         "clamp(1px, 2, 3px)",
-        "calc(min(1%, 2px) + min(3%, 4px))",
-        "min(1%, 2%+1px, 3%+2px, 4%+3px)",
         "calc(1px + [2px])",
         "calc(1px + {2px})",
         "calc(inf * 1px)",
@@ -705,12 +703,9 @@ fn invalid_round_family_expressions() {
         "sign(1px, 2px)",
         "sign(10% - 3px)",
         "sign(-5px)", // a number, not a length
-        // Nested non-linear terms and bounds inside the arguments, two terms in one sum.
+        // Nested non-linear terms and bounds inside the arguments.
         "round(up, abs(5% - 1px), 1px)",
         "round(up, min(5%, 1px), 1px)",
-        "calc(round(up, 5%, 1px) + abs(5% - 1px))",
-        "min(round(up, 5%, 1px), 10px)",
-        "calc(round(up, 5%, 1px) + min(5%, 1px))",
         "calc(e)",
         "calc(foo + 1px)",
     ] {
@@ -756,8 +751,14 @@ fn calc_values_compare_by_value() {
         },
         ..Default::default()
     };
-    assert_eq!(LengthPercentage::calc(c), LengthPercentage::calc(c));
-    assert_eq!(LengthPercentageAuto::calc(c), LengthPercentageAuto::calc(c));
+    assert_eq!(
+        LengthPercentage::calc(c.clone()),
+        LengthPercentage::calc(c.clone())
+    );
+    assert_eq!(
+        LengthPercentageAuto::calc(c.clone()),
+        LengthPercentageAuto::calc(c.clone())
+    );
     let other = Calc {
         value: Linear {
             px: 11.0,
@@ -766,4 +767,153 @@ fn calc_values_compare_by_value() {
         ..Default::default()
     };
     assert_ne!(LengthPercentage::calc(c), LengthPercentage::calc(other));
+}
+
+/// Values Chromium accepts whose parts do not fit in one bounded sum.
+#[test]
+fn functions_nest_and_add() {
+    let at = |v: &str, base: f32| match w(v) {
+        LengthPercentageAuto::Px(p) => p,
+        LengthPercentageAuto::Percent(p) => p / 100.0 * base,
+        LengthPercentageAuto::Calc(c) => c.resolve(base),
+        other => panic!("{v}: {other:?}"),
+    };
+    for (v, base, want) in [
+        ("max(160px, min(50%, 420px))", 600.0, 300.0),
+        ("max(160px, min(50%, 420px))", 100.0, 160.0),
+        ("max(160px, min(50%, 420px))", 2000.0, 420.0),
+        ("min(50%, max(100px, 25%))", 1000.0, 250.0),
+        ("min(50%, max(100px, 25%))", 100.0, 50.0),
+        ("clamp(10px, max(5%, 20px), min(90%, 300px))", 1000.0, 50.0),
+        (
+            "clamp(400px, max(5%, 20px), min(90%, 300px))",
+            1000.0,
+            400.0,
+        ),
+        ("calc(min(1%, 2px) + min(3%, 4px))", 100.0, 4.0),
+        ("calc(min(1%, 2px) + min(3%, 4px))", 1000.0, 6.0),
+        ("calc(100% - max(20px, 5%) - min(10px, 2%))", 1000.0, 940.0),
+        (
+            "calc((max(20px, 5%) + min(10px, 2%)) * -2 + 1px)",
+            1000.0,
+            -119.0,
+        ),
+        ("min(1%, 2% + 1px, 3% + 2px, 4% + 3px)", 1000.0, 10.0),
+        ("max(1%, 5px, 3% - 20px, 2% - 9px)", 1000.0, 11.0),
+        ("calc(round(up, 5%, 1px) + abs(5% - 1px))", 50.0, 4.5),
+        ("min(round(up, 5%, 1px), 10px)", 50.0, 3.0),
+        ("calc(hypot(3px, 4%) + hypot(3%, 4px))", 100.0, 10.0),
+    ] {
+        assert!(
+            (at(v, base) - want).abs() < 1e-3,
+            "{v} of {base}: {}",
+            at(v, base)
+        );
+    }
+    // Without a percentage the value is known at once; `vw` is 1 % of the viewport.
+    let vw = at("100vw", 0.0);
+    assert_eq!(w("max(1px, min(50vw, 9999px))"), px(vw / 2.0));
+    // Many parts are invalid rather than slow.
+    let many = vec!["min(1%, 2px)"; 140].join(" + ");
+    assert_eq!(w(&format!("calc({many})")), LengthPercentageAuto::Auto);
+}
+
+#[test]
+fn nested_functions_serialize_in_order() {
+    for (v, want) in [
+        ("max(1em, min(50%, 420px))", "max(16px, min(50%, 420px))"),
+        ("clamp(1em, 5%, 30px)", "clamp(16px, 5%, 30px)"),
+        (
+            "calc(min(1%, 2px) + max(3%, 4px))",
+            "calc((min(1%, 2px) + max(3%, 4px)))",
+        ),
+        (
+            "calc(2px - 2 * min(1%, max(3%, 4px)))",
+            "calc(2px - 2 * min(1%, max(3%, 4px)))",
+        ),
+        ("calc(10% + 1em)", "calc(10% + 16px)"),
+        ("round(up, 5%, 3px)", "round(up, 5%, 3px)"),
+    ] {
+        let s = one(&format!("text-indent: {v}"));
+        let got = lode_css::computed_property_value(&s, "text-indent", None).unwrap();
+        assert_eq!(got, want, "{v}");
+    }
+}
+
+/// `flex`, grid tracks, background sizes and positions take the same functions.
+#[test]
+fn functions_in_other_properties() {
+    let get =
+        |decl: &str, name: &str| lode_css::computed_property_value(&one(decl), name, None).unwrap();
+    let nested = "max(1em, min(50%, 420px))";
+    for (decl, name, want) in [
+        (
+            "flex: 0 9999 NESTED",
+            "flex-basis",
+            "max(16px, min(50%, 420px))",
+        ),
+        (
+            "background-size: NESTED 2px",
+            "background-size",
+            "max(16px, min(50%, 420px)) 2px",
+        ),
+        (
+            "background-size: min(100px, 2em) auto",
+            "background-size",
+            "32px",
+        ),
+        (
+            "background-position: max(3px, 1em, 1rem) 4px",
+            "background-position",
+            "16px 4px",
+        ),
+        (
+            "background-position: right max(3px, 1em) top 1px",
+            "background-position",
+            "calc(100% - 16px) 1px",
+        ),
+        ("gap: NESTED", "row-gap", "max(16px, min(50%, 420px))"),
+    ] {
+        assert_eq!(get(&decl.replace("NESTED", nested), name), want, "{decl}");
+    }
+    for v in [
+        "min(100px, 50%)",
+        "minmax(min(100%, 20em), 1fr)",
+        "repeat(auto-fill, minmax(min(100%, 9em), 1fr))",
+    ] {
+        let s = one(&format!("grid-template-columns: {v}"));
+        assert_ne!(s, one(""), "{v}");
+    }
+}
+
+#[test]
+fn clip_takes_a_rectangle() {
+    let clip = |v: &str| one(&format!("font-size: 10px; clip: {v}")).clip;
+    assert_eq!(clip("auto"), None);
+    let sides = Some([Some(1.0), Some(20.0), None, Some(-3.0)]);
+    assert_eq!(clip("rect(1px, 2em, auto, -3px)"), sides);
+    assert_eq!(clip("rect(1px 2em auto -3px)"), sides);
+    for bad in [
+        "none",
+        "rect(1px, 2px, 3px)",
+        "rect(1px, 2px, 3px, 4px, 5px)",
+        "rect(1px, 2px, 3px, 4%)",
+        "rect(1px 2px, 3px 4px)",
+        "inset(1px)",
+    ] {
+        assert_eq!(clip(bad), None, "{bad}");
+    }
+}
+
+/// An element without a box decorates nothing, and what its ancestors draw goes through it.
+#[test]
+fn display_contents_draws_no_text_decoration() {
+    let s = one("text-decoration: underline; display: contents");
+    assert!(s.text_decoration_line.underline, "the computed value stays");
+    assert!(s.text_decorations.is_empty());
+    assert!(
+        !one("text-decoration: underline")
+            .text_decorations
+            .is_empty()
+    );
 }

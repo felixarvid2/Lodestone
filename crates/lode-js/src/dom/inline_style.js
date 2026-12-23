@@ -17,7 +17,7 @@
     function cssName(k) {
         if (k==="cssFloat") return "float";
         if (k.length>1024 || k[0]==="-" && k[1]==="-") return k;
-        let s="";
+        let s=k[0]==="w"&&k[1]==="e"&&k[2]==="b"&&k[3]==="k"&&k[4]==="i"&&k[5]==="t"&&k[6]>="A"&&k[6]<="Z"?"-":"";
         for(let i=0;i<k.length;++i){
             const ch=k[i];
             s += ch>="A" && ch<="Z" ? "-"+lower(ch) : ch;

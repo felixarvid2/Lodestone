@@ -152,6 +152,7 @@ impl BoxNode {
                 canvas_size: None,
                 control: Some(*m),
                 density: 1.0,
+                svg: None,
             }),
             _ => None,
         }
@@ -293,7 +294,7 @@ pub(crate) fn build_root(
         styles,
         images,
         counters: RefCell::new(Counters::with_styles(styles.counter_styles().clone())),
-        orders: tree_order_keys(doc, root),
+        orders: tree_order_keys(doc, styles, root),
         blocks,
         kept,
         spare: RefCell::new(Vec::new()),
@@ -349,8 +350,14 @@ pub(crate) fn build_root(
 /// ::after]`. A walk numbers an element when it is entered, then its `::before`, then (after all
 /// its descendants) its `::after`, so comparing keys compares positions in the document's tree
 /// order, which is the order CSS 2.1 Appendix E paints positioned boxes in. Keys start at 1 (0
-/// means no key). Iterative; one pass over the tree. Slots that are not reached have no keys.
-fn tree_order_keys(doc: &Document, root: NodeId) -> Vec<[u32; 3]> {
+/// means no key). Iterative; one pass over the tree. Slots that are not reached have no keys, and
+/// neither have elements with `display: none` and what is in them: boxes keep their keys when a
+/// `<script>` comes or goes.
+pub(crate) fn tree_order_keys(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    root: NodeId,
+) -> Vec<[u32; 3]> {
     let mut keys = vec![[0u32; 3]; doc.len()];
     let mut next = 1u32;
     // (element, its children not yet visited)
@@ -363,7 +370,8 @@ fn tree_order_keys(doc: &Document, root: NodeId) -> Vec<[u32; 3]> {
         let el = *el;
         match children.next() {
             Some(c) => {
-                if doc.element(c).is_some() {
+                let hidden = || styles.get(c).is_some_and(|s| s.display == Display::None);
+                if doc.element(c).is_some() && !hidden() {
                     if let Some(k) = keys.get_mut(c.index()) {
                         *k = [next, next + 1, 0];
                         next = next.saturating_add(2);
@@ -561,6 +569,133 @@ impl Builder<'_> {
     }
 
     fn container(&self, kind: BoxKind, el: NodeId, style: &SharedStyle, depth: usize) -> BoxNode {
+        match self.rendered_legend(el, style) {
+            Some(legend) => self.fieldset(kind, el, legend, style, depth),
+            // It contains its floats, like any formatting context.
+            None if style.display == Display::Block
+                && self.doc.is_html_element(el)
+                && self.doc.is_element(el, "fieldset") =>
+            {
+                self.principal(kind, el, &fieldset_frame(style), depth)
+            }
+            None => self.principal(kind, el, style, depth),
+        }
+    }
+
+    /// The rendered legend of the `fieldset` `el` (HTML §15.3.13): its first `legend` child, when
+    /// that is in flow and does not float.
+    fn rendered_legend(&self, el: NodeId, style: &SharedStyle) -> Option<NodeId> {
+        let html = |n: NodeId, name: &str| {
+            self.doc
+                .element(n)
+                .is_some_and(|e| e.namespace == lode_dom::Namespace::Html && e.name == name)
+        };
+        if !html(el, "fieldset") {
+            return None;
+        }
+        self.doc.flat_children(el).find(|&c| {
+            html(c, "legend")
+                && crate::zoom::shared(self.styles, c).is_some_and(|s| {
+                    !matches!(s.display, Display::None | Display::Contents)
+                        && !is_out_of_flow(&s)
+                        && s.float == lode_css::Float::None
+                        // A border as thick as that would have the legend in its middle.
+                        && style.border_width.top <= s.font_size
+                })
+        })
+    }
+
+    /// The box of the `fieldset` `el` with the rendered legend `legend`: the legend, over the top
+    /// border, and an anonymous box with the rest, whose top padding is that of the fieldset.
+    #[inline(never)]
+    fn fieldset(
+        &self,
+        kind: BoxKind,
+        el: NodeId,
+        legend: NodeId,
+        style: &SharedStyle,
+        depth: usize,
+    ) -> BoxNode {
+        let mut b = self.principal(kind, el, style, depth);
+        let BoxContent::Blocks(children) = &mut b.content else {
+            return b;
+        };
+        let Some(at) = children.iter().position(|c| c.node == Some(legend)) else {
+            return b;
+        };
+        let mut top = children.remove(at);
+        for a in &mut b.abs {
+            if a.anchor > at {
+                a.anchor -= 1;
+            }
+        }
+        let padding = match style.padding.top {
+            lode_css::LengthPercentage::Px(v) => v,
+            _ => 0.0,
+        };
+        let up = padding + style.border_width.top;
+        top.style =
+            SharedStyle::derived(&top.style, derive::LEGEND | u64::from(up.to_bits()), |s| {
+                let mut s = s.clone();
+                s.margin.top = LengthPercentageAuto::Px(-up);
+                if matches!(s.width, LengthPercentageAuto::Auto) {
+                    s.size_keywords.width = lode_css::SizeKeyword::FitContent;
+                }
+                s
+            });
+        let frame = fieldset_frame(style);
+        b.style = SharedStyle::derived(style, derive::FIELDSET_CONTENT, |s| {
+            let mut inner = anonymous_style(s);
+            let zero = lode_css::LengthPercentage::Px(0.0);
+            inner.padding = lode_css::Edges {
+                top: s.padding.top.clone(),
+                right: zero.clone(),
+                bottom: zero.clone(),
+                left: zero,
+            };
+            inner.display = match s.display {
+                Display::Flex | Display::InlineFlex => Display::Flex,
+                Display::Grid | Display::InlineGrid => Display::Grid,
+                _ => Display::FlowRoot,
+            };
+            if inner.display != Display::FlowRoot {
+                inner.flex_direction = s.flex_direction;
+                inner.flex_wrap = s.flex_wrap;
+                inner.align_items = s.align_items;
+                inner.align_content = s.align_content;
+                inner.justify_content = s.justify_content;
+                inner.justify_items = s.justify_items;
+                inner.row_gap = s.row_gap.clone();
+                inner.column_gap = s.column_gap.clone();
+                inner.grid_template_columns = s.grid_template_columns.clone();
+                inner.grid_template_rows = s.grid_template_rows.clone();
+                inner.grid_columns_extra = s.grid_columns_extra.clone();
+                inner.grid_rows_extra = s.grid_rows_extra.clone();
+                inner.grid_template_areas = s.grid_template_areas.clone();
+                inner.grid_auto_columns = s.grid_auto_columns.clone();
+                inner.grid_auto_rows = s.grid_auto_rows.clone();
+                inner.grid_auto_flow = s.grid_auto_flow;
+            }
+            inner
+        });
+        b.kind = BoxKind::AnonymousBlock;
+        b.node = None;
+        let order = std::mem::take(&mut b.order);
+        BoxNode {
+            kind,
+            node: Some(el),
+            order,
+            style: frame,
+            content: BoxContent::Blocks(vec![top, b]),
+            extra: Some(Box::new(BoxExtra::Decor(ControlMark::Fieldset))),
+            abs: Vec::new(),
+            first_line: None,
+            inline_relative: None,
+        }
+    }
+
+    /// The box of `el` for [`Self::container`] without a rendered legend.
+    fn principal(&self, kind: BoxKind, el: NodeId, style: &SharedStyle, depth: usize) -> BoxNode {
         // Keep the principal box. Stop before generated content, replaced content,
         // table fixup or the collection of out-of-flow descendants.
         if style.content_visibility == lode_css::ContentVisibility::Hidden {
@@ -573,7 +708,9 @@ impl Builder<'_> {
         let mark = self.check_mark(el);
         if mark.is_some()
             || self.doc.element(el).is_some_and(|e| {
-                matches!(e.name.as_str(), "img" | "canvas" | "video") || self.replaced_svg(el, e)
+                matches!(e.name.as_str(), "canvas" | "video")
+                    || lode_dom::forms::is_image(e)
+                    || self.replaced_svg(el, e)
             })
         {
             let entry = self.images.get(&el);
@@ -598,6 +735,11 @@ impl Builder<'_> {
                     .then(|| self.doc.canvas_size(el)),
                     control: mark,
                     density: entry.map_or(1.0, |e| crate::replaced::sane_density(e.density)),
+                    svg: self
+                        .doc
+                        .element(el)
+                        .filter(|e| e.namespace == lode_dom::Namespace::Svg)
+                        .map(|e| crate::replaced::SvgSize::of(e, style)),
                 }))),
                 abs: Vec::new(),
                 first_line: None,
@@ -661,7 +803,12 @@ impl Builder<'_> {
     /// The `alt` text of a broken `<img>` `el` that shows it: non-empty after trimming ASCII
     /// white space, cut to [`crate::replaced::MAX_ALT_CHARS`] characters.
     fn alt_text(&self, el: NodeId) -> Option<Arc<str>> {
-        let alt = self.doc.element(el)?.attr("alt")?;
+        let e = self.doc.element(el)?;
+        let alt = match e.attr("alt") {
+            Some(alt) => alt,
+            None if e.name == "input" => "Submit",
+            None => return None,
+        };
         let alt = alt.trim_matches(|c: char| c.is_ascii_whitespace());
         if alt.is_empty() {
             return None;
@@ -695,6 +842,7 @@ impl Builder<'_> {
                 canvas_size: None,
                 control: None,
                 density: 1.0,
+                svg: None,
             }))),
             abs: Vec::new(),
             first_line: None,
@@ -707,7 +855,7 @@ impl Builder<'_> {
     fn alt_box(&self, kind: BoxKind, el: NodeId, style: &SharedStyle, alt: Arc<str>) -> BoxNode {
         let text = Child::Inline(InlineItem::Text {
             node: el,
-            style: boxed_text_style(style, 1.0),
+            style: shared_text_style(style, 1.0),
             generated: Some(alt),
             first_line: None,
             option_selected: false,
@@ -796,13 +944,19 @@ impl Builder<'_> {
         }
     }
 
+    /// Whether `el` is a `select` that is a drop-down.
+    fn is_menu(&self, el: NodeId) -> bool {
+        self.doc.element(el).is_some_and(|d| {
+            d.namespace == lode_dom::Namespace::Html
+                && d.name == "select"
+                && !lode_dom::forms::select_is_list_box(d)
+        })
+    }
+
     /// The arrow of a `select` drop-down (a list box has none).
     fn select_arrow(&self, el: NodeId) -> Option<ControlMark> {
-        let d = self.doc.element(el)?;
-        (d.namespace == lode_dom::Namespace::Html
-            && d.name == "select"
-            && !lode_dom::forms::select_is_list_box(d))
-        .then(|| ControlMark::SelectArrow {
+        self.is_menu(el).then(|| ControlMark::SelectArrow {
+            labels: crate::block::menu_labels(self.doc, el),
             disabled: lode_dom::forms::is_disabled(self.doc, el),
         })
     }
@@ -818,6 +972,54 @@ impl Builder<'_> {
     /// out their children.
     #[inline(never)]
     fn control_children(&self, el: NodeId, style: &SharedStyle, out: &mut Vec<Child>) -> bool {
+        if style.appearance.draws_native() && self.is_menu(el) {
+            // The label is in a box of its own, with room for the arrow after it.
+            let label = SharedStyle::derived(style, derive::MENU_LABEL, menu_label_style);
+            let mut inner = Vec::new();
+            self.control_text_items(el, &label, &mut inner);
+            let mut items = Vec::with_capacity(inner.len());
+            items.extend(inner.into_iter().filter_map(|c| match c {
+                Child::Inline(i) => Some(i),
+                _ => None,
+            }));
+            let mut b = anonymous_block(&label, items);
+            b.style = label;
+            out.push(Child::Block(b));
+            return true;
+        }
+        if let Some(e) = self.doc.element(el)
+            && lode_dom::forms::input_type(e) == Some(lode_dom::forms::InputType::File)
+        {
+            let [one, more] = lode_dom::forms::FILE_BUTTON_TEXT;
+            let text = if e.attr("multiple").is_some() {
+                more
+            } else {
+                one
+            };
+            let disabled = lode_dom::forms::is_disabled(self.doc, el);
+            let key = derive::FILE_BUTTON | u64::from(disabled);
+            let button = SharedStyle::derived(style, key, |s| file_button_style(s, disabled));
+            let label = InlineItem::Text {
+                node: el,
+                style: shared_text_style(&button, 1.0),
+                generated: Some(Arc::from(text)),
+                first_line: None,
+                option_selected: false,
+            };
+            let mut node = anonymous_block(&button, vec![label]);
+            node.style = button;
+            out.push(Child::Inline(InlineItem::Atomic(Box::new(AtomicItem {
+                node,
+                wrap: false,
+                intrinsic: Cell::new(None),
+            }))));
+        }
+        self.control_text_items(el, style, out)
+    }
+
+    /// The text of [`Self::control_children`].
+    #[inline(never)]
+    fn control_text_items(&self, el: NodeId, style: &SharedStyle, out: &mut Vec<Child>) -> bool {
         if self.doc.element(el).is_some_and(|d| {
             d.namespace == lode_dom::Namespace::Html
                 && d.name == "select"
@@ -827,7 +1029,7 @@ impl Builder<'_> {
                 .into_iter()
                 .filter(|row| self.option_shown(row.option))
                 .collect();
-            let text_style = boxed_text_style(style, 1.0);
+            let text_style = shared_text_style(style, 1.0);
             if rows.is_empty() {
                 out.push(Child::Inline(InlineItem::Text {
                     node: el,
@@ -892,7 +1094,7 @@ impl Builder<'_> {
                     boxed_text_style(ps, alpha)
                 }
                 None => {
-                    let mut ts = boxed_text_style(style, 1.0);
+                    let mut ts = shared_text_style(style, 1.0);
                     if ct.placeholder {
                         ts.color = lode_css::Color {
                             r: 117,
@@ -1038,8 +1240,8 @@ impl Builder<'_> {
     fn flex_children(
         &self,
         el: NodeId,
-        container: &ComputedStyle,
-        text: &ComputedStyle,
+        container: &SharedStyle,
+        text: &SharedStyle,
         depth: usize,
         run: &mut Vec<InlineItem>,
         items: &mut Vec<BoxNode>,
@@ -1056,7 +1258,7 @@ impl Builder<'_> {
             match self.doc.data(c) {
                 NodeData::Text(_) => run.push(InlineItem::Text {
                     node: c,
-                    style: boxed_text_style(text, 1.0),
+                    style: shared_text_style(text, 1.0),
                     generated: None,
                     first_line: None,
                     option_selected: false,
@@ -1132,17 +1334,22 @@ impl Builder<'_> {
         &self,
         el: NodeId,
         which: PseudoElement,
-        style: &ComputedStyle,
+        style: &SharedStyle,
         run: &mut Vec<InlineItem>,
         items: &mut Vec<BoxNode>,
         abs: &mut Vec<AbsChild>,
     ) {
         let mut out = Vec::new();
         self.generated(el, which, style, 1.0, &mut out);
-        if out.is_empty() {
+        let ps = crate::zoom::pseudo(self.styles, el, which);
+        let empty_inline = ps.as_ref().is_some_and(|ps| {
+            ps.display == Display::Inline
+                && ps.content.is_some()
+                && self.doc.element(el).is_none_or(|e| e.name != "br")
+        });
+        if out.is_empty() && !empty_inline {
             return;
         }
-        let ps = crate::zoom::pseudo(self.styles, el, which);
         // `display: contents`: its text joins the neighbouring text run (CSS Display 3 §2.5).
         if ps
             .as_ref()
@@ -1172,22 +1379,21 @@ impl Builder<'_> {
                 .into_iter()
                 .filter(|c| matches!(c, Child::Inline(InlineItem::Text { .. })))
                 .collect();
-            if !texts.is_empty() {
-                let (content, abs) = group(texts, ps, self.doc);
-                let mut style = boxed_clone(ps);
-                style.display = Display::Block;
-                items.push(BoxNode {
-                    first_line: None,
-                    kind: BoxKind::Block,
-                    node: None,
-                    order: self.pseudo_order(el, which),
-                    style,
-                    content,
-                    abs,
-                    extra: None,
-                    inline_relative: None,
-                });
-            }
+            // Also without text: `content: ""` with a size and a mask is how icons are made.
+            let (content, abs) = group(texts, ps, self.doc);
+            let mut style = boxed_clone(ps);
+            style.display = Display::Block;
+            items.push(BoxNode {
+                first_line: None,
+                kind: BoxKind::Block,
+                node: None,
+                order: self.pseudo_order(el, which),
+                style,
+                content,
+                abs,
+                extra: None,
+                inline_relative: None,
+            });
             return;
         }
         let ps_order = ps.as_ref().map_or(0, |ps| ps.order);
@@ -1234,8 +1440,7 @@ impl Builder<'_> {
     /// One element flex item: its `display` blockified (CSS Display 3 §2.7).
     #[inline(never)]
     fn flex_item(&self, c: NodeId, cs: &SharedStyle, ordinal: i32, depth: usize) -> BoxNode {
-        let mut item_style = boxed_clone(cs);
-        item_style.display = match cs.display {
+        let display = match cs.display {
             Display::Inline | Display::InlineBlock | Display::Ruby => Display::Block,
             Display::InlineFlex => Display::Flex,
             Display::InlineGrid => Display::Grid,
@@ -1252,12 +1457,24 @@ impl Builder<'_> {
             | Display::TableCaption => Display::Block,
             d => d,
         };
+        let item_style = if display == cs.display {
+            boxed_clone(cs)
+        } else {
+            SharedStyle::derived(cs, derive::DISPLAY | display as u64, |s| {
+                let mut s = s.clone();
+                s.display = display;
+                s
+            })
+        };
         let marker = cs
             .display
             .is_list_item()
             .then(|| self.marker_for(c, cs, ordinal))
             .flatten();
-        let mut b = self.container(BoxKind::Block, c, &item_style, depth);
+        let mut b = match self.reused(c, &item_style, depth) {
+            Some(b) => b,
+            None => self.block(c, &item_style, depth),
+        };
         if cs.display.is_list_item() {
             self.attach_marker(&mut b, c, cs, marker);
         }
@@ -1377,7 +1594,8 @@ impl Builder<'_> {
         };
         let item = InlineItem::Text {
             node: el,
-            style: boxed_text_style(ms.as_deref().unwrap_or(cs), 1.0),
+            // Not derived: this tells the marker from generated text (`box_reuse`).
+            style: boxed_text_style(ms.as_ref().unwrap_or(cs), 1.0),
             generated: Some(text),
             first_line: if ms.is_none() {
                 self.first_line_text(el, 1.0)
@@ -3083,6 +3301,7 @@ impl Builder<'_> {
                     | "meter"
                     | "iframe"
                     | "details"
+                    | "fieldset"
             )
             && (root
                 || (cs.counter_reset.is_empty()
@@ -3475,15 +3694,128 @@ fn boxed_copy(style: &ComputedStyle) -> SharedStyle {
     SharedStyle::new(style.clone())
 }
 
+/// The keys of the styles derived in this crate (see [`SharedStyle::derived`]). The low 32 bits
+/// are the argument, when there is one.
+pub(crate) mod derive {
+    pub(crate) const TEXT: u64 = 1 << 32;
+    pub(crate) const ANONYMOUS: u64 = 2 << 32;
+    pub(crate) const INHERIT: u64 = 3 << 32;
+    /// The argument is the display's number.
+    pub(crate) const DISPLAY: u64 = 4 << 32;
+    pub(crate) const ZOOM: u64 = 5 << 32;
+    /// The argument is the display's number.
+    pub(crate) const TABLE_PART: u64 = 6 << 32;
+    /// The box of the label in a drop-down.
+    pub(crate) const MENU_LABEL: u64 = 7 << 32;
+    /// The button of a file input.
+    pub(crate) const FILE_BUTTON: u64 = 8 << 32;
+    /// A legend over a border; the argument is how far up it moves, as the bits of an `f32`.
+    pub(crate) const LEGEND: u64 = 9 << 32;
+    /// The box of a `fieldset` with a legend, and that of its other content.
+    pub(crate) const FIELDSET: u64 = 10 << 32;
+    pub(crate) const FIELDSET_CONTENT: u64 = 11 << 32;
+}
+
+/// The room for the arrow of a drop-down after its label, and that before and around the label,
+/// in px: those of Chromium.
+pub(crate) const MENU_PADDING: lode_css::Edges<f32> = lode_css::Edges {
+    top: 1.0,
+    right: 16.0,
+    bottom: 1.0,
+    left: 4.0,
+};
+
+/// The style of the box around the label of the drop-down `s`. Its lines have the height of the
+/// font, whatever the `line-height` is.
+fn menu_label_style(s: &ComputedStyle) -> ComputedStyle {
+    let mut label = anonymous_style(s);
+    let px = |v: f32| lode_css::LengthPercentage::Px(v * s.effective_zoom);
+    let p = MENU_PADDING;
+    let (left, right) = if s.direction == lode_css::Direction::Rtl {
+        (p.right, p.left)
+    } else {
+        (p.left, p.right)
+    };
+    label.padding = lode_css::Edges {
+        top: px(p.top),
+        right: px(right),
+        bottom: px(p.bottom),
+        left: px(left),
+    };
+    label.line_height = lode_css::LineHeight::Normal;
+    label
+}
+
+/// The style of the principal box of a `fieldset`: a formatting context of its own.
+fn fieldset_frame(style: &SharedStyle) -> SharedStyle {
+    SharedStyle::derived(style, derive::FIELDSET, |s| {
+        let mut s = s.clone();
+        s.display = match s.display {
+            Display::InlineBlock | Display::InlineFlex | Display::InlineGrid => {
+                Display::InlineBlock
+            }
+            _ => Display::FlowRoot,
+        };
+        s
+    })
+}
+
+/// The style of the button of the file input `s`: that of a `<button>`, with a gap after it.
+fn file_button_style(s: &ComputedStyle, disabled: bool) -> ComputedStyle {
+    let mut b = anonymous_style(s);
+    let px = |v: f32| lode_css::LengthPercentage::Px(v * s.effective_zoom);
+    let gray = |v: u8, a: u8| lode_css::Color {
+        r: v,
+        g: v,
+        b: v,
+        a,
+    };
+    b.display = Display::InlineBlock;
+    b.appearance = s.appearance;
+    b.padding = lode_css::Edges {
+        top: px(1.0),
+        right: px(6.0),
+        bottom: px(1.0),
+        left: px(6.0),
+    };
+    b.border_width = lode_css::Edges::all(2.0 * s.effective_zoom);
+    b.border_style = lode_css::Edges::all(lode_css::BorderStyle::Outset);
+    // Those of the user agent style sheet.
+    let dark = s.color_scheme.uses_dark();
+    let (edge, face, text) = match (disabled, dark) {
+        (false, false) => (gray(0, 255), gray(239, 255), gray(0, 255)),
+        (false, true) => (gray(255, 255), gray(107, 255), gray(255, 255)),
+        (true, false) => (gray(118, 77), gray(239, 77), gray(16, 77)),
+        (true, true) => (
+            gray(195, 77),
+            lode_css::Color {
+                r: 19,
+                ..gray(1, 77)
+            },
+            gray(255, 77),
+        ),
+    };
+    b.border_color = lode_css::Edges::all(edge);
+    b.background_color = face;
+    b.color = text;
+    let gap = LengthPercentageAuto::Px(4.0 * s.effective_zoom);
+    if s.direction == lode_css::Direction::Rtl {
+        b.margin.left = gap;
+    } else {
+        b.margin.right = gap;
+    }
+    b
+}
+
 /// The style of an anonymous block inside `style`'s box: inherited properties only, plus the
 /// `text-overflow` of a block that clips (its lines are the anonymous block's lines).
 #[inline(never)]
-pub(crate) fn boxed_anonymous(style: &ComputedStyle) -> SharedStyle {
-    SharedStyle::new(anonymous_style(style))
+pub(crate) fn boxed_anonymous(style: &SharedStyle) -> SharedStyle {
+    SharedStyle::derived(style, derive::ANONYMOUS, anonymous_style)
 }
 
 /// An anonymous block around `items` in the block `style`'s box (see [`group_from`]).
-pub(crate) fn anonymous_block(style: &ComputedStyle, items: Vec<InlineItem>) -> BoxNode {
+pub(crate) fn anonymous_block(style: &SharedStyle, items: Vec<InlineItem>) -> BoxNode {
     BoxNode {
         first_line: None,
         kind: BoxKind::AnonymousBlock,
@@ -3519,7 +3851,7 @@ fn anonymous_style(style: &ComputedStyle) -> ComputedStyle {
 
 /// The marker `Open` item of the out-of-flow box number `abs` of a block with style `style`.
 #[inline(never)]
-fn marker_open(node: NodeId, style: &ComputedStyle, abs: usize) -> InlineItem {
+fn marker_open(node: NodeId, style: &SharedStyle, abs: usize) -> InlineItem {
     InlineItem::Open(Box::new(OpenItem {
         node,
         style: boxed_inherit(style),
@@ -3530,8 +3862,8 @@ fn marker_open(node: NodeId, style: &ComputedStyle, abs: usize) -> InlineItem {
 }
 
 #[inline(never)]
-fn boxed_inherit(style: &ComputedStyle) -> SharedStyle {
-    SharedStyle::new(ComputedStyle::inherit_from(style))
+fn boxed_inherit(style: &SharedStyle) -> SharedStyle {
+    SharedStyle::derived(style, derive::INHERIT, ComputedStyle::inherit_from)
 }
 
 /// The style and the first-line style of the text children of one element (see
@@ -3550,8 +3882,7 @@ pub(crate) fn boxed_text_style(style: &ComputedStyle, alpha: f32) -> SharedStyle
 #[inline(never)]
 fn shared_text_style(style: &SharedStyle, alpha: f32) -> SharedStyle {
     // The key: this function, and the opacity bits.
-    const TEXT_STYLE: u64 = 1 << 32;
-    SharedStyle::derived(style, TEXT_STYLE | u64::from(alpha.to_bits()), |s| {
+    SharedStyle::derived(style, derive::TEXT | u64::from(alpha.to_bits()), |s| {
         text_style(s, alpha)
     })
 }
@@ -3629,7 +3960,7 @@ fn insert_inside_marker(b: &mut BoxNode, item: InlineItem) {
 /// recursive frames small.
 fn group(
     mut children: Vec<Child>,
-    style: &ComputedStyle,
+    style: &SharedStyle,
     doc: &Document,
 ) -> (BoxContent, Vec<AbsChild>) {
     group_from(&mut children, style, doc)
@@ -3640,7 +3971,7 @@ fn group(
 #[inline(never)]
 fn group_from(
     children: &mut Vec<Child>,
-    style: &ComputedStyle,
+    style: &SharedStyle,
     doc: &Document,
 ) -> (BoxContent, Vec<AbsChild>) {
     let mut abs: Vec<AbsChild> = Vec::new();
@@ -3656,10 +3987,10 @@ fn group_from(
                 Child::Abs(node) => {
                     // A zero-width marker in the line records where the box would have been
                     // (the box's own static position, CSS 2.1 §10.6.4).
-                    if let Some(el) = node.node {
-                        items.push(marker_open(el, style, abs.len()));
-                        items.push(InlineItem::Close);
-                    }
+                    // A pseudo-element has no node of its own.
+                    let el = node.node.unwrap_or(doc.root());
+                    items.push(marker_open(el, style, abs.len()));
+                    items.push(InlineItem::Close);
                     abs.push(AbsChild { anchor: 0, node });
                 }
                 Child::Block(_) | Child::Table(..) => {}
@@ -3728,18 +4059,17 @@ fn group_from(
                 flush(&mut run, &mut blocks, &mut abs, &mut run_abs);
                 blocks.push(b);
             }
-            Child::Abs(node) => match node.node {
-                // Does not split the inline run.
-                Some(el) if !run.is_empty() => {
-                    run.push(marker_open(el, style, run_abs.len()));
-                    run.push(InlineItem::Close);
-                    run_abs.push(node);
-                }
-                _ => abs.push(AbsChild {
-                    anchor: blocks.len(),
-                    node,
-                }),
-            },
+            // Does not split the inline run.
+            Child::Abs(node) if !run.is_empty() => {
+                let el = node.node.unwrap_or(doc.root());
+                run.push(marker_open(el, style, run_abs.len()));
+                run.push(InlineItem::Close);
+                run_abs.push(node);
+            }
+            Child::Abs(node) => abs.push(AbsChild {
+                anchor: blocks.len(),
+                node,
+            }),
             // Wrapped before (see `wrap_in_tables`).
             Child::Table(..) => {}
         }
@@ -4071,14 +4401,15 @@ pub(crate) fn blank_item(i: &InlineItem, doc: &Document) -> bool {
 fn flush_anonymous(
     run: &mut Vec<InlineItem>,
     items: &mut Vec<BoxNode>,
-    style: &ComputedStyle,
+    style: &SharedStyle,
     doc: &Document,
 ) {
     if run.is_empty() {
         return;
     }
     let taken = std::mem::take(run);
-    if taken.iter().all(|i| is_collapsible_whitespace_item(i, doc)) {
+    // White space alone is no item, whatever its `white-space` (CSS Flexbox 1 §4).
+    if taken.iter().all(|i| is_table_blank_item(i, doc)) {
         return;
     }
     items.push(BoxNode {
@@ -4185,7 +4516,8 @@ fn is_collapsible_whitespace_item(item: &InlineItem, doc: &Document) -> bool {
 
 /// As [`is_collapsible_whitespace_item`] for the children of a table-internal box: text of white
 /// space only is treated as `display: none` there whatever its `white-space` (CSS 2.1 §17.2.1
-/// step 1, so also under `pre`, `pre-wrap` and `break-spaces`).
+/// step 1, so also under `pre`, `pre-wrap` and `break-spaces`). So it is in flex and grid
+/// containers.
 fn is_table_blank_item(item: &InlineItem, doc: &Document) -> bool {
     match item {
         InlineItem::Text {
@@ -4230,23 +4562,29 @@ fn is_proper(level: Level, display: Display) -> bool {
 /// An anonymous table-internal box with `display`, inheriting from `style`.
 fn anonymous_table_box(
     display: Display,
-    style: &ComputedStyle,
+    style: &SharedStyle,
     content: BoxContent,
     abs: Vec<AbsChild>,
 ) -> BoxNode {
-    let mut s = boxed_inherit(style);
-    s.display = display;
     BoxNode {
         first_line: None,
         kind: BoxKind::AnonymousBlock,
         node: None,
         order: 0,
-        style: s,
+        style: table_part_style(display, style),
         content,
         extra: None,
         abs,
         inline_relative: None,
     }
+}
+
+fn table_part_style(display: Display, style: &SharedStyle) -> SharedStyle {
+    SharedStyle::derived(style, derive::TABLE_PART | display as u64, |s| {
+        let mut s = ComputedStyle::inherit_from(s);
+        s.display = display;
+        s
+    })
 }
 
 /// CSS 2.1 §17.2.1 stage 2 ("missing child wrappers") for the children of a table, row group or
@@ -4258,7 +4596,7 @@ fn anonymous_table_box(
 fn fix_children(
     level: Level,
     children: Vec<Child>,
-    style: &ComputedStyle,
+    style: &SharedStyle,
     doc: &Document,
 ) -> (Vec<BoxNode>, Vec<AbsChild>) {
     let mut out: Vec<BoxNode> = Vec::new();
@@ -4290,7 +4628,7 @@ fn wrap_run(
     level: Level,
     run: &mut Vec<Child>,
     out: &mut Vec<BoxNode>,
-    style: &ComputedStyle,
+    style: &SharedStyle,
     doc: &Document,
 ) {
     let all_blank = run
@@ -4311,8 +4649,7 @@ fn wrap_run(
             anonymous_table_box(Display::TableRow, style, BoxContent::Blocks(cells), abs)
         }
         Level::Row => {
-            let mut cell_style = ComputedStyle::inherit_from(style);
-            cell_style.display = Display::TableCell;
+            let cell_style = table_part_style(Display::TableCell, style);
             let (content, abs) = group(taken, &cell_style, doc);
             anonymous_table_box(Display::TableCell, style, content, abs)
         }
@@ -4326,7 +4663,7 @@ fn wrap_run(
 /// (its parent is an inline box) the table is an `inline-table`, an atomic inline in the line,
 /// instead of a block that would split the line.
 #[inline(never)]
-fn wrap_in_tables(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -> Vec<Child> {
+fn wrap_in_tables(children: Vec<Child>, style: &SharedStyle, doc: &Document) -> Vec<Child> {
     let mut out: Vec<Child> = Vec::with_capacity(children.len());
     let mut run: Vec<Child> = Vec::new();
     let mut seen_internal = false;

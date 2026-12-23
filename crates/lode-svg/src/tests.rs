@@ -29,10 +29,144 @@ fn intrinsic_viewbox_meet_and_stretch() {
     );
     assert_eq!(px(&i, 4, 5), RED);
 }
+/// The natural sizes are those of `<img>` in Chromium.
+#[test]
+fn an_image_says_what_it_knows_of_its_size() {
+    let view = r#"viewBox="0 0 20 10""#;
+    for (attrs, pixels, expected) in [
+        ("", (300, 150), (None, None, None)),
+        (view, (300, 150), (None, None, Some(2.0))),
+        (r#"viewBox="0 0 10 20""#, (75, 150), (None, None, Some(0.5))),
+        (
+            r#"width="40" height="30""#,
+            (40, 30),
+            (Some(40.0), Some(30.0), Some(4.0 / 3.0)),
+        ),
+        (r#"width="40""#, (40, 150), (Some(40.0), None, None)),
+        (
+            &format!(r#"height="30" {view}"#),
+            (60, 30),
+            (None, Some(30.0), Some(2.0)),
+        ),
+        (
+            &format!(r#"width="100%" height="100%" {view}"#),
+            (300, 150),
+            (None, None, Some(2.0)),
+        ),
+        (
+            r#"width="0" height="30""#,
+            (1, 30),
+            (Some(0.0), Some(30.0), None),
+        ),
+        (r#"viewBox="0 0 0 10""#, (300, 150), (None, None, None)),
+        (
+            r#"width="4em" height="8" viewBox="0 0 20px 10""#,
+            (64, 8),
+            (Some(64.0), Some(8.0), Some(8.0)),
+        ),
+        (
+            &format!(r#"style="width:50px;height:20px" {view}"#),
+            (300, 150),
+            (None, None, Some(2.0)),
+        ),
+        (
+            &format!(r#"{view} preserveAspectRatio="none""#),
+            (300, 150),
+            (None, None, Some(2.0)),
+        ),
+        (
+            r#"width="20.6" height="10.3""#,
+            (21, 10),
+            (Some(20.6), Some(10.3), Some(2.0)),
+        ),
+    ] {
+        let i = image(&format!("<svg {attrs}><rect width='9' height='9'/></svg>"));
+        let n = i.natural_size();
+        assert_eq!((i.width(), i.height()), pixels, "{attrs}");
+        assert_eq!((n.width, n.height), (expected.0, expected.1), "{attrs}");
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        assert!(
+            n.ratio
+                .zip(expected.2)
+                .map_or(n.ratio == expected.2, |(a, b)| near(a, b)),
+            "{attrs}"
+        );
+    }
+}
+
+#[test]
+fn an_image_is_drawn_again_for_each_size() {
+    let content = "<rect x='10' width='10' height='10' fill='red'/>";
+    let at = |attrs: &str, size: (f32, f32), scale: f32| {
+        let i = image(&format!("<svg {attrs}>{content}</svg>"));
+        assert!(i.is_drawing());
+        i.drawn_at(size, (size.0 * scale, size.1 * scale)).unwrap()
+    };
+    // A sharp edge at half the width, at one and at three pixels to the px.
+    let i = at("viewBox='0 0 20 10'", (200.0, 100.0), 1.0);
+    assert_eq!((i.width(), i.height()), (200, 100));
+    assert_eq!((px(&i, 99, 50), px(&i, 100, 50)), ([0; 4], RED));
+    let i = at("viewBox='0 0 20 10'", (20.0, 10.0), 3.0);
+    assert_eq!((px(&i, 29, 15), px(&i, 30, 15)), ([0; 4], RED));
+    // In other proportions the viewBox keeps its own, also in an image with a size.
+    for attrs in [
+        "viewBox='0 0 20 10'",
+        "width='40' height='90' viewBox='0 0 20 10'",
+    ] {
+        let i = at(attrs, (40.0, 40.0), 1.0);
+        assert_eq!(
+            [px(&i, 30, 9), px(&i, 30, 10), px(&i, 30, 30)],
+            [[0; 4], RED, [0; 4]]
+        );
+    }
+    // Without one the content of the natural size is stretched.
+    let i = at("width='20' height='10'", (40.0, 40.0), 1.0);
+    assert_eq!(
+        [px(&i, 19, 20), px(&i, 20, 1), px(&i, 20, 39)],
+        [[0; 4], RED, RED]
+    );
+    // Without any size nothing is.
+    let i = at("", (40.0, 40.0), 1.0);
+    assert_eq!(
+        [px(&i, 19, 9), px(&i, 20, 9), px(&i, 19, 10)],
+        [RED, [0; 4], [0; 4]]
+    );
+    assert_eq!(
+        px(&at("viewBox='0 0 0 9'", (40.0, 40.0), 1.0), 15, 5),
+        [0; 4]
+    );
+}
+
+#[test]
+fn a_doctype_that_declares_nothing_is_skipped() {
+    let svg = "<svg width='4' height='4'><rect width='4' height='4' fill='red'/></svg>";
+    for before in [
+        "<!DOCTYPE svg>",
+        "<?xml version='1.0'?>\n<!-- <!DOCTYPE x> > -->\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n",
+        "<!DOCTYPE svg SYSTEM 'a>b'>",
+    ] {
+        assert_eq!(px(&image(&format!("{before}{svg}")), 2, 2), RED, "{before}");
+    }
+    for before in [
+        "<!DOCTYPE svg []>",
+        "<!DOCTYPE svg [<!ENTITY a 'b'>]>",
+        "<!DOCTYPE svg SYSTEM 'a>",
+        "<!DOCTYPE svg",
+        "<!-- <!DOCTYPE svg>",
+        "<!DOCTYPE svg><!DOCTYPE svg>",
+    ] {
+        let s = format!("{before}{svg}");
+        assert!(
+            decode(s.as_bytes(), &ImageLimits::DEFAULT).is_err(),
+            "{before}"
+        );
+    }
+}
+
 #[test]
 fn style_symbol_transform_and_clip() {
     let i = image(
-        r##"<svg viewBox="0 0 32 32"><style>rect{fill:green}.a{fill:red}#b{fill:blue}</style>
+        r##"<svg width="32" height="32" viewBox="0 0 32 32"><style>rect{fill:green}.a{fill:red}#b{fill:blue}</style>
     <defs><symbol id="sym" viewBox="0 0 4 4"><rect width="4" height="4" class="a"/></symbol>
     <clipPath id="hole"><circle cx="8" cy="8" r="6"/></clipPath></defs>
     <g transform="translate(2 2)" clip-path="url(#hole)"><use width="16" height="16" href="#sym"/></g>
@@ -47,7 +181,7 @@ fn style_symbol_transform_and_clip() {
 #[test]
 fn paths_arcs_holes_and_dashed_strokes() {
     let i = image(
-        r#"<svg viewBox="0 0 50 32">
+        r#"<svg width="50" height="32" viewBox="0 0 50 32">
         <path d="M2 14a12 12 0 1 1 24 0A12 12 0 1 1 2 14zM10 10h8v8H10V10z" fill="red" fill-rule="evenodd"/>
         <line x1="30" x2="50" y1="8" y2="8" stroke="blue" stroke-width="4" stroke-dasharray="5 5"/>
         <path d="M30 20Q30 16 34 20T38 20C40 20 40 22 42 20S44 16 46 20V28H30Z" fill="blue"/>
@@ -62,7 +196,7 @@ fn paths_arcs_holes_and_dashed_strokes() {
 #[test]
 fn gradients_and_group_opacity() {
     let i = image(
-        r##"<svg viewBox="0 0 60 20"><defs>
+        r##"<svg width="60" height="20" viewBox="0 0 60 20"><defs>
     <linearGradient id="l"><stop offset="0" stop-color="red"/><stop offset="100%" style="stop-color:blue"/></linearGradient>
     <radialGradient id="r" href="#l"/></defs>
     <rect width="20" height="20" fill="url(#l)"/>
@@ -139,5 +273,88 @@ fn inherited_paint_order_applies_before_fill() {
         ));
         assert_eq!(px(&i, 6, 12), expected, "{order}");
         assert_eq!(px(&i, 3, 12), BLUE);
+    }
+}
+
+mod snapshot {
+    //! `inline::painted_source` and `draw`: an `<svg>` of a document with its computed styles.
+    use super::super::inline::{painted_source, uncovered_rules};
+    use super::{BLUE, RED, px};
+    use lode_css::{Origin, StyledDocument, compute_styles, parse_stylesheet};
+    use lode_dom::{Document, NodeId};
+    use lode_image::ImageLimits;
+
+    fn page(body: &str, css: &str) -> (Document, StyledDocument) {
+        let doc = lode_html::parse(&format!("<!DOCTYPE html>{body}"));
+        let sheet = parse_stylesheet(css, Origin::Author);
+        let styled = compute_styles(&doc, &[&sheet]);
+        (doc, styled)
+    }
+
+    fn find(doc: &Document, id: &str) -> Option<NodeId> {
+        let has = |n: &NodeId| doc.element(*n).is_some_and(|e| e.attr("id") == Some(id));
+        doc.descendants(doc.root()).find(has)
+    }
+
+    fn source(body: &str, css: &str, budget: &mut usize) -> Option<String> {
+        let (doc, styled) = page(body, css);
+        let id = find(&doc, "x").unwrap();
+        painted_source(&doc, &styled, id, budget, "", |i| find(&doc, i), &|_| None)
+    }
+
+    #[test]
+    fn a_reference_comes_along_once_and_a_missing_one_does_not() {
+        let body = "<svg><g id=a><use href='#b'/></g><path id=b /></svg>
+            <svg id=x><use href='#a'/><use href='#a'/><use href='#none'/><path id=own /><use href='#own'/></svg>";
+        let s = source(body, "", &mut 100_000).unwrap();
+        for id in ["a", "b", "own"] {
+            assert_eq!(s.matches(&format!(" id=\"{id}\"")).count(), 1, "{id}: {s}");
+        }
+        assert!(s.ends_with("</defs></svg>"), "{s}");
+        // Two that refer to each other end.
+        let body = "<svg id=y><use id=z href='#x'/></svg><svg id=x><use href='#y'/></svg>";
+        assert!(source(body, "", &mut 100_000).is_some());
+    }
+
+    #[test]
+    fn the_budget_is_spent_and_kept() {
+        let mut budget = 100_000;
+        let s = source("<svg id=x><path/></svg>", "", &mut budget).unwrap();
+        assert_eq!(budget, 100_000 - s.len());
+        let mut budget = 20;
+        assert!(source("<svg id=x><path/></svg>", "", &mut budget).is_none());
+    }
+
+    #[test]
+    fn the_document_cannot_write_computed_values() {
+        let body = "<svg id=x lode-computed='fill:red'><path lode-computed='fill:red'/></svg>";
+        let s = source(body, "", &mut 100_000).unwrap();
+        assert!(!s.contains("red"), "{s}");
+        let css = "path { fill: url('#a;stroke:red') blue; font-family: 'x;stroke:red' }";
+        let s = source("<svg id=x><path/></svg>", css, &mut 100_000).unwrap();
+        assert!(!s.contains("red"), "{s}");
+    }
+
+    #[test]
+    fn it_is_drawn_at_the_size_and_scale_asked_for() {
+        let body = "<svg id=x viewBox='0 0 2 1'><path d='M0 0h1v1h-1z'/><path class=b d='M1 0h1v1h-1z'/></svg>";
+        let s = source(body, "svg { fill: red } .b { fill: blue }", &mut 100_000).unwrap();
+        let mut work = u64::MAX;
+        let i =
+            super::super::draw(&s, (20.0, 10.0), 2.0, &ImageLimits::DEFAULT, &mut work).unwrap();
+        assert_eq!((i.width(), i.height()), (40, 20));
+        assert_eq!((px(&i, 19, 10), px(&i, 20, 10)), (RED, BLUE));
+        assert!(work < u64::MAX);
+        let none = super::super::draw(&s, (20.0, 10.0), 2.0, &ImageLimits::DEFAULT, &mut 0);
+        assert!(none.is_err());
+    }
+
+    #[test]
+    fn only_rules_without_a_computed_value_reach_the_drawing() {
+        let css = ".a{fill:red}.b{clip-path:url(#c)}.d{mask:url(#m);fill:red}.e{color:red}";
+        assert_eq!(
+            uncovered_rules(css),
+            ".b{clip-path:url(#c)}.d{mask:url(#m);fill:red}"
+        );
     }
 }

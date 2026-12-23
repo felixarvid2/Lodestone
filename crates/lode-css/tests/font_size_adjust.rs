@@ -209,7 +209,8 @@ fn metric_ratios_compute_before_inheritance() {
     );
     let inner = el(&mut d, outer, "span", &[("style", "font-family:monospace")]);
     let st = compute_styles(&d, &[]);
-    assert!(st.uses_font_units());
+    // A font that arrives recomputes `outer`, and `inner` with it when the ratio changed.
+    assert!(st.font_unit_elements().eq([outer]));
     let expected = FontSizeAdjust::Metric(
         FontAspect::ChWidth,
         font_unit_ratios(GenericFamily::Serif, 400).ch,

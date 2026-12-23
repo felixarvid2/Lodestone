@@ -84,11 +84,19 @@ fn double_border_under_three_px_is_solid() {
 }
 
 #[test]
-fn groove_ridge_inset_outset_paint_solid() {
-    for style in ["groove", "ridge", "inset", "outset"] {
+fn groove_ridge_inset_outset_paint_two_tones() {
+    // Black is drawn in the grays 84 and 168: outer top, inner top.
+    for (style, outer, inner) in [
+        ("groove", 84, 168),
+        ("ridge", 168, 84),
+        ("inset", 84, 84),
+        ("outset", 168, 168),
+    ] {
         let f = render(&page(&format!("border:4px {style} #000")), 200, 120);
-        assert_eq!(px(&f, 70, 21), BLACK, "{style}");
-        assert_eq!(px(&f, 21, 40), BLACK, "{style}");
+        let gray = |v: u8| [v, v, v, 255];
+        assert_eq!(px(&f, 70, 21), gray(outer), "{style}");
+        assert_eq!(px(&f, 70, 22), gray(inner), "{style}");
+        assert_eq!(px(&f, 21, 40), gray(outer), "{style}");
     }
 }
 

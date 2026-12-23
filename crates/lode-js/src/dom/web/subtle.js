@@ -15,6 +15,8 @@
         if(!includes(["SHA-1","SHA-256","SHA-384","SHA-512"],h))unsupported();
         return h;
     }
+    // The keys that only derive others.
+    const kdf=n=>n==="PBKDF2"||n==="HKDF";
     const jwkName=h=>h==="SHA-1"?"HS1":h==="SHA-256"?"HS256":h==="SHA-384"?"HS384":"HS512";
     class CryptoKey{
         constructor(t){if(t!==token)throw new P.TypeError("Illegal constructor")}
@@ -32,7 +34,7 @@
     function meta(a,ext,list,importing){
         const kind=name(a);
         let allowed,algorithm={__proto__:null,name:kind};
-        if(kind==="PBKDF2"&&importing){
+        if(kdf(kind)&&importing){
             if(ext)fail("SyntaxError");
             allowed=["deriveBits","deriveKey"];
         }else if(kind==="HMAC"){
@@ -47,7 +49,7 @@
             algorithm.length=importing?0:a.length;
             if(!importing&&algorithm.length!==128&&algorithm.length!==256)bad();
         }else unsupported();
-        if(kind!=="PBKDF2"&&(!integer(algorithm.length)||algorithm.length<0||algorithm.length>32768||
+        if(!kdf(kind)&&(!integer(algorithm.length)||algorithm.length<0||algorithm.length>32768||
             algorithm.length%8||(!algorithm.length&&!importing)))bad();
         const usages=bare([],null);
         for(const v of list){
@@ -61,7 +63,7 @@
         const a=meta.algorithm,bits=op("size","",handle)*8;
         if(a.name==="AES-GCM"&&bits!==128&&bits!==256)invalid();
         if(a.name==="HMAC"&&(!bits||(a.length&&a.length!==bits)))invalid();
-        if(a.name!=="PBKDF2")a.length=bits;
+        if(!kdf(a.name))a.length=bits;
         freeze(bare(a,P.ObjectPrototype));
         const key=new CryptoKey(token);
         set(slots,key,{__proto__:null,algorithm:meta.algorithm,extractable:meta.extractable,usages:meta.usages,handle});
@@ -79,12 +81,16 @@
         return op(usage,"",k.handle,data,a.iv,a.additionalData);
     }
     function derive(a,key,len,meta){
-        if(name(a)!=="PBKDF2")unsupported();
-        const usage=meta?"deriveKey":"deriveBits",k=info(key,"PBKDF2",usage),n=a.iterations;
-        if(!integer(len)||len%8||len<=0||!integer(n)||n<=0)bad();
-        const salt=a.salt;
-        if(salt===undefined)bad();
-        const result=op(usage,hash(a.hash),k.handle,salt,n,len/8,!!meta?.extractable);
+        const kind=name(a);
+        if(!kdf(kind))unsupported();
+        const usage=meta?"deriveKey":"deriveBits",k=info(key,kind,usage);
+        // PBKDF2 has a number here, HKDF the bytes that say what the key is for.
+        const h=hash(a.hash),extra=kind==="HKDF"?a.info:a.iterations,salt=a.salt;
+        if(kind==="HKDF"){
+            if(salt===undefined||extra===undefined)throw new P.TypeError("HKDF needs salt and info");
+        }else if(!integer(extra)||extra<=0||salt===undefined)bad();
+        if(!integer(len)||len%8||len<=0)bad();
+        const result=op(kind,h,k.handle,salt,extra,len/8,!!meta?.extractable,!!meta);
         return meta?wrap(meta,result):result;
     }
     // Read each supplied dictionary member once. Never iterate our usage

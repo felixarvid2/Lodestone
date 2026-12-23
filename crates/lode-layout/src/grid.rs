@@ -1368,6 +1368,9 @@ enum Distribute {
     Start,
     End,
     Center,
+    /// `safe center` and `safe end`.
+    SafeCenter,
+    SafeEnd,
     Between,
     Around,
     Evenly,
@@ -1385,6 +1388,8 @@ fn distribute_of_justify(cs: &ComputedStyle) -> Distribute {
         | JustifyContent::Start => Distribute::Start,
         JustifyContent::FlexEnd | JustifyContent::End => Distribute::End,
         JustifyContent::Center => Distribute::Center,
+        JustifyContent::SafeCenter => Distribute::SafeCenter,
+        JustifyContent::SafeEnd | JustifyContent::SafeFlexEnd => Distribute::SafeEnd,
         JustifyContent::SpaceBetween => Distribute::Between,
         JustifyContent::SpaceAround => Distribute::Around,
         JustifyContent::SpaceEvenly => Distribute::Evenly,
@@ -1396,6 +1401,8 @@ fn distribute_of_align(a: AlignContent) -> Distribute {
         AlignContent::Stretch | AlignContent::FlexStart | AlignContent::Start => Distribute::Start,
         AlignContent::FlexEnd | AlignContent::End => Distribute::End,
         AlignContent::Center => Distribute::Center,
+        AlignContent::SafeCenter => Distribute::SafeCenter,
+        AlignContent::SafeEnd | AlignContent::SafeFlexEnd => Distribute::SafeEnd,
         AlignContent::SpaceBetween => Distribute::Between,
         AlignContent::SpaceAround => Distribute::Around,
         AlignContent::SpaceEvenly => Distribute::Evenly,
@@ -1414,6 +1421,8 @@ fn distribute_free(d: Distribute, free: f32, n: usize) -> (f32, f32) {
         Distribute::Start => (0.0, 0.0),
         Distribute::End => (free, 0.0),
         Distribute::Center => (free / 2.0, 0.0),
+        Distribute::SafeCenter if free > 0.0 => (free / 2.0, 0.0),
+        Distribute::SafeEnd if free > 0.0 => (free, 0.0),
         Distribute::Between if free > 0.0 && n > 1 => (0.0, free / (nf - 1.0)),
         Distribute::Around if free > 0.0 => (free / nf / 2.0, free / nf),
         Distribute::Evenly if free > 0.0 => (free / (nf + 1.0), free / (nf + 1.0)),
@@ -2040,15 +2049,20 @@ fn extent(sizes: &[f32], pos: &[f32], start: usize, span: usize) -> (f32, f32) {
 
 /// The contributions of a box to the column sizing, from its content widths (`edges` and the
 /// margins are added).
-fn column_contribution(st: &ComputedStyle, intr: Intrinsic, ph: f32, margins: f32) -> Contrib {
+fn column_contribution(
+    scrolls: bool,
+    st: &ComputedStyle,
+    intr: Intrinsic,
+    ph: f32,
+    margins: f32,
+) -> Contrib {
     let edges = ph + margins;
     let definite = content_size(&st.width, None, ph, st.box_sizing);
     let (lo, hi) = size_limits(st, st.min_width.clone(), st.max_width.clone(), None, ph);
     let clamp = |v: f32| clamp_size(v, (lo, hi));
     let min_auto = matches!(st.min_width, LengthPercentageAuto::Auto);
-    let clips = st.overflow_x.clips() || st.overflow_y.clips();
     let minimum_other = finite(if min_auto { 0.0 } else { lo } + edges);
-    let auto_min = min_auto && !clips;
+    let auto_min = min_auto && !scrolls;
     // The content-based minimum size of a grid item is its specified size suggestion when it
     // has one (Grid 1 §6.6), not the smaller of it and the min-content size as for flex items.
     let automatic = definite.unwrap_or(intr.min).min(hi);
@@ -2066,14 +2080,19 @@ fn column_contribution(st: &ComputedStyle, intr: Intrinsic, ph: f32, margins: f3
 }
 
 /// The contributions of a laid-out box to the row sizing: its natural content height.
-fn row_contribution(st: &ComputedStyle, natural: f32, pv: f32, margins: f32) -> Contrib {
+fn row_contribution(
+    scrolls: bool,
+    st: &ComputedStyle,
+    natural: f32,
+    pv: f32,
+    margins: f32,
+) -> Contrib {
     let edges = pv + margins;
     let outer = finite(non_negative(natural) + edges);
     let (lo, _) = size_limits(st, st.min_height.clone(), st.max_height.clone(), None, pv);
     let min_auto = matches!(st.min_height, LengthPercentageAuto::Auto);
-    let clips = st.overflow_x.clips() || st.overflow_y.clips();
     let minimum_other = finite(if min_auto { 0.0 } else { lo } + edges);
-    let auto_min = min_auto && !clips;
+    let auto_min = min_auto && !scrolls;
     Contrib {
         min_content: outer,
         max_content: outer,
@@ -2271,9 +2290,9 @@ fn lanes_dense_path(
 /// The space is measured from the fill start, so `start` and `end` swap with
 /// `fill-reverse`.
 fn lanes_align_shift(align: AlignItems, free: f32, fill_reverse: bool) -> f32 {
-    match align {
+    match align.with_room(free) {
         AlignItems::FlowEnd => free,
-        AlignItems::Center => free / 2.0,
+        AlignItems::Center | AlignItems::SafeCenter => free / 2.0,
         AlignItems::Start | AlignItems::FlexStart => {
             if fill_reverse {
                 free
@@ -2281,7 +2300,7 @@ fn lanes_align_shift(align: AlignItems, free: f32, fill_reverse: bool) -> f32 {
                 0.0
             }
         }
-        AlignItems::End | AlignItems::FlexEnd => {
+        AlignItems::End | AlignItems::FlexEnd | AlignItems::SafeEnd | AlignItems::SafeFlexEnd => {
             if fill_reverse {
                 0.0
             } else {
@@ -2582,7 +2601,7 @@ fn align_axis(a: AlignItems, free: f32, start: Option<f32>, end: Option<f32>) ->
         let share = if free > 0.0 { free / autos as f32 } else { 0.0 };
         (0.0, start.unwrap_or(share), end.unwrap_or(share))
     } else {
-        let offset = match a {
+        let offset = match a.with_room(free) {
             AlignItems::Center => free / 2.0,
             AlignItems::End | AlignItems::FlexEnd | AlignItems::FlowEnd => free,
             _ => 0.0,
@@ -2596,8 +2615,15 @@ fn align_axis(a: AlignItems, free: f32, start: Option<f32>, end: Option<f32>) ->
 /// the item's content measure (§6.2); `width: auto` is `stretch` or, aligned by another
 /// value, the smaller of its max-content width and the area (§6.2 with the area as the
 /// available space, as a grid item with an auto width).
+///
+/// An image and the like is not stretched by the initial `normal` (see [`own_size`]).
 fn used_width(it: &GItem, area_w: f32) -> f32 {
     let st = &it.node.style;
+    if st.justify_self != Some(AlignItems::Stretch)
+        && let Some(natural) = own_size(it.node)
+    {
+        return crate::replaced::used_size(st, natural, Some(area_w), None).0;
+    }
     let avail = non_negative(area_w - it.ph - it.margin_sum(1, 3));
     let keywords = st.size_keywords.any().then_some(it.intr);
     let sizes = width_sizes(st, Some(area_w), it.ph, Some(avail), keywords);
@@ -2616,6 +2642,20 @@ fn used_width(it: &GItem, area_w: f32) -> f32 {
     clamp_size(w, limits)
 }
 
+/// The natural size of a replaced item: with `normal` alignment it keeps the size it would have
+/// elsewhere (CSS Grid 2 §6.2). `normal` on the container is `stretch` in the computed style, so
+/// `justify-items` and `align-items: stretch` do not stretch it either; `justify-self` and
+/// `align-self` do. `None` for form controls, which are stretched like other boxes, and for an
+/// image that is not there.
+fn own_size(node: &BoxNode) -> Option<Option<crate::replaced::Natural>> {
+    let r = node.replaced()?;
+    let own = match r.control {
+        None => r.image.is_some() || r.svg.is_some() || r.canvas_size.is_some(),
+        Some(mark) => mark == crate::ControlMark::Frame,
+    };
+    own.then(|| r.natural(&node.style))
+}
+
 /// The forced content height of a stretched item in an area `area_h` tall, if it is stretched.
 /// An intrinsic block-axis keyword (`height: min-content`, `max-content`, `fit-content(...)`)
 /// makes the height its content's block size (see [`crate::block::Geometry`]'s block-axis
@@ -2623,6 +2663,7 @@ fn used_width(it: &GItem, area_w: f32) -> f32 {
 fn stretched_height(it: &GItem, area_h: f32) -> Option<f32> {
     let st = &it.node.style;
     let stretched = it.align == AlignItems::Stretch
+        && (st.align_self == Some(AlignItems::Stretch) || own_size(it.node).is_none())
         && matches!(st.height, LengthPercentageAuto::Auto)
         && !st.size_keywords.height.is_intrinsic()
         && it.margins[0].is_some()
@@ -3162,7 +3203,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             it.width = used_width(it, cbw);
             let (size, m) = self.measure_auto(it.node, it.width, cbw, None);
             it.natural = non_negative(size.height);
-            it.row = row_contribution(&it.node.style, it.natural, it.pv, it.margin_sum(0, 2));
+            it.row = row_contribution(
+                self.scrolls_content(it.node),
+                &it.node.style,
+                it.natural,
+                it.pv,
+                it.margin_sum(0, 2),
+            );
             it.measured = m;
             if it.margins[0].is_some() && it.margins[2].is_some() {
                 let offset = |b: Option<f32>| finite(b.unwrap_or(size.border_bottom));
@@ -3663,8 +3710,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 let st = &b.style;
                 let m = resolve_margin(&st.margin.right, cbw).unwrap_or(0.0)
                     + resolve_margin(&st.margin.left, cbw).unwrap_or(0.0);
-                column_contribution(st, self.content_intrinsic(b), horizontal_edges(st, cbw), m)
-                    .max_content
+                column_contribution(
+                    self.scrolls_content(b),
+                    st,
+                    self.content_intrinsic(b),
+                    horizontal_edges(st, cbw),
+                    m,
+                )
+                .max_content
             })
         });
         let (mut col_t, mut row_t) = grid_templates(
@@ -3946,7 +3999,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             pv_t,
             pv_b,
             intr,
-            col: column_contribution(st, intr, ph, m),
+            col: column_contribution(self.scrolls_content(node), st, intr, ph, m),
             row: Contrib::default(),
             justify: flow_relative(st.justify_self.unwrap_or(cs.justify_items), false),
             align: flow_relative(st.align_self.unwrap_or(cs.align_items), false),
@@ -4489,7 +4542,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     self.measure_auto(item.node, item.width, item_w, None)
                 });
                 let natural = non_negative(size.height);
-                let c = row_contribution(&item.node.style, natural, item.pv, item.margin_sum(0, 2));
+                let c = row_contribution(
+                    self.scrolls_content(item.node),
+                    &item.node.style,
+                    natural,
+                    item.pv,
+                    item.margin_sum(0, 2),
+                );
                 vec![(item.area.row, item.area.rows.max(1), c)]
             };
             inner.extend(c);
@@ -4556,7 +4615,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             self.with_subgrid(ctx, || self.measure_auto(it.node, it.width, area_w, None));
         let natural = non_negative(size.height);
         it.natural = natural;
-        it.row = row_contribution(&it.node.style, natural, it.pv, it.margin_sum(0, 2));
+        it.row = row_contribution(
+            self.scrolls_content(it.node),
+            &it.node.style,
+            natural,
+            it.pv,
+            it.margin_sum(0, 2),
+        );
         // Baseline sharing (Box Alignment 3 §9.3): an item with `align-self: baseline` or
         // `last baseline` and no auto block margins joins the group of its start row. Without
         // a baseline of its own it uses the bottom of its border box (as flex items do).
@@ -4805,7 +4870,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     let m = resolve_margin(&st.margin.left, 0.0).unwrap_or(0.0)
                         + resolve_margin(&st.margin.right, 0.0).unwrap_or(0.0);
                     let intr = self.content_intrinsic(node);
-                    let c = column_contribution(st, intr, ph, m);
+                    let c = column_contribution(self.scrolls_content(b), st, intr, ph, m);
                     min = min.max(c.min_content);
                     max = max.max(c.max_content);
                 }
@@ -4823,7 +4888,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 let m = resolve_margin(&st.margin.left, 0.0).unwrap_or(0.0)
                     + resolve_margin(&st.margin.right, 0.0).unwrap_or(0.0);
                 let intr = self.content_intrinsic(node);
-                let outer = column_contribution(st, intr, ph, m).max_content;
+                let outer =
+                    column_contribution(self.scrolls_content(b), st, intr, ph, m).max_content;
                 let (span, definite) = match resolve_axis(&st.grid_row, &row_t.lines) {
                     Axis::Definite { start, span } => (span, Some(start.max(0) as usize)),
                     Axis::Auto { span } => (span, None),
@@ -4864,7 +4930,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 SItem {
                     start: a.col,
                     span: a.cols.max(1),
-                    c: column_contribution(st, intr, ph, m),
+                    c: column_contribution(self.scrolls_content(b), st, intr, ph, m),
                 }
             })
             .collect();

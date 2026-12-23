@@ -226,8 +226,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `place-items: auto` is invalid; `place-self` takes `auto`).
 - Selectors: type, universal, id, class, attribute selectors (`[attr]`, `=`, `~=`, `|=`, `^=`, `$=`,
   `*=`, identifier or string values, `i`/`s` flags; empty values never match `^=`, `$=`, `*=`;
-  names match ASCII case-insensitively on every element, no namespaces), with descendant, child,
-  `+` and `~` combinators. **Implemented**.
+  names match ASCII case-insensitively except inert XML elements, which are case-sensitive;
+  attribute selectors take namespace prefixes: `[ns|attr]`, `[*|attr]` and `[|attr]`), with
+  descendant, child, `+` and `~` combinators.
+  **Implemented**.
+  - `@namespace` (CSS Namespaces 3) at the top of a sheet (after `@import`, before every
+    other rule): prefix and default namespace declarations, last declaration wins, string
+    or `url()` URLs not resolved against the base URL. `ns|E`, `*|E`, `|E`, `ns|*`, `*|*`
+    and `|*` resolve at parse time for HTML, SVG, MathML and inert XML elements (inert XML
+    namespace URIs resolve from `xmlns` declarations under the matcher budget). Attribute
+    selectors resolve `ns|a`, `*|a` and `|a` with the same declarations; the default
+    namespace never applies to attributes, `xlink` on HTML, SVG and MathML elements is the
+    XLink namespace, `xml` and `xmlns` are fixed, and other attribute prefixes resolve from
+    `xmlns` declarations under the matcher budget. The default
+    namespace applies to unprefixed type and universal selectors and to implied universal
+    selectors, except the subject compound of a selector inside `:not()`/`:is()`/`:where()`.
+    Unknown prefixes and malformed declarations drop the rule. `@supports selector()`,
+    queries, `@scope`, `:has()` and `:nth-child(of S)` use the declarations. Caps: 256
+    declarations per sheet, 256-byte prefixes, 4096-byte URIs. **Implemented**.
   - `:empty` counts element children and non-empty text, including whitespace, as in Chromium.
     Comments and zero-length text do not count. The sibling index records emptiness during
     its existing tree walk for both stylesheet matching and DOM queries.
@@ -430,8 +446,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   **Implemented**.
 - `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
   min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
-  **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Not supported: adding
-  two min/max results, nested bounded functions as arguments, and calc in non-length properties.
+  **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Not supported:
+  calc in some non-length properties.
 - `progress()` (CSS Values 5): **Implemented** (partial). `progress(<value>, <start>, <end>)` in
   `calc()` and the other math contexts returns a number clamped to 0..1; a zero range returns 0
   and NaN returns 0. Number arguments are folded at parse time. Length and percentage arguments
@@ -1598,12 +1614,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `<table cellpadding>` is the padding of the `td` / `th` of that table (the nearest `table`
     ancestor; author CSS wins), `width` / `height` on `table`, `td`, `th` and `width` on `col` are
     dimensions as on `<img>`; `cellspacing` / `cellpadding` are non-negative integers capped at
-    10 000 px. Not mapped: `border`, `align`, `valign`, `bgcolor`, `rules`, `frame`.
+    10 000 px. `border`, `align`, `valign`, `bgcolor` and `nowrap` are mapped too, as are `<font>`,
+    `<hr>`, `<body bgcolor text>` and `align` of blocks and images (`lode-css/src/legacy_html.rs`).
+    Not mapped: `rules`, `frame`, `bordercolor`, `<br clear>`.
   - Anonymous tables: the table wrapped around table parts whose parent is an inline element is an
     `inline-table` (an atomic inline in the line, CSS 2.1 §17.2.1), not a block that splits it. A
     table in a block formatting context next to floats goes below them when its minimum content
     width does not fit beside them. In `table-layout: fixed` a percentage `width` on a first-row
-    cell is the content width: the cell's padding and border add to the column. A cell whose padding and
+    cell is the content width: the cell's padding and border add to the column (not with
+    `box-sizing: border-box`). Percentage columns that do not fit beside the fixed ones shrink
+    together, and fixed columns share what is left when there is no `auto` column. A cell whose padding and
     border exceed its column (a fixed column given less than the cells need) keeps its border box at the
     column's width: the content box is 0, the borders shrink only when they alone exceed it, the padding
     takes what is left (proportionally).
@@ -1746,8 +1766,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - `<img crossorigin>` (`anonymous`, empty or invalid, `use-credentials`) fetches in CORS mode; a failed CORS check
     is a failed load (see the CORS entry). The same URL with and without the attribute is two loads. There is
     no canvas, so there is no tainting to observe beyond the failure.
-  - Every `<img src>` loads, also under `display: none` and with `loading="lazy"` (loading is
-    synchronous, there is nothing to defer to).
+  - Every `<img src>` loads, also under `display: none`, except `http(s)` ones with `loading="lazy"`
+    in a document with scripting: they are requested when a box of theirs comes near the viewport,
+    and do not hold back `load`.
   - Not supported: `usemap` and the size keywords (`min-content`, ...) on an image.
   - `<iframe>` (`lodestone::frames`, parts 1 to 3i, **Implemented, partial**): a replaced box
     (`ControlMark::Frame`, `display: inline` is atomic inline) with the natural size 300 x 150
@@ -2095,8 +2116,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the context accumulates the 4x4 matrices and `perspective` matrices of the context root
   through its ancestors, and each plane is projected once through its accumulated matrix
   (painted in paint order, no depth sorting). With `flat` (or a flattened box) children are
-  flattened into the box's plane as before. The individual `translate`/`rotate`/`scale` properties
-  are unsupported (invalid or ignored).
+  flattened into the box's plane as before. For `translate`, `rotate` and `scale` see
+  part 26.
   `backface-visibility: visible | hidden` (not inherited): a `hidden` box whose projected normal has
   a negative z component (`rotateY(180deg)`, `rotateX(180deg)`, `scaleX(-1)`, also through a
   perspective row or the accumulated transform of a 3D rendering context; the inverse-transpose
@@ -2695,8 +2716,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   returned point is in the element's local coordinates). Inline elements are targets through the
   text and the background/border fragments they have on each line, so a link wrapping across lines
   or nested spans hit per line fragment (M3.8; the design's `InlineFragment` table was not needed:
-  the paint-order hit map already has per-line fragments). `pointer-events: auto | none` (inherited;
-  the other SVG keywords are invalid); `HitTestResult` also carries `text` and the nearest `<a href>`
+  the paint-order hit map already has per-line fragments). `pointer-events` (inherited; the
+  SVG keywords count as `auto`); `HitTestResult` also carries `text` and the nearest `<a href>`
   as a resolved URL (`link`). Transparent subtrees and transformed boxes without ink keep their
   hit regions. A zero-opacity layer contributes no pixels.
 - Pointer input (M3.9): **Implemented** (partial). `InputEvent::PointerMove | PointerLeave |
@@ -2849,11 +2870,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the URL and every hop, `ResourceBlocked` events with destination `Image`) and decoded on the
   worker. Until `View::pump` applies the result the image is broken (specified size only); an
   arrival relayouts the page and invalidates the frame. One fetch per URL, at most 6 in flight per
-  view (the pool has 4 threads), the rest queued; the page caps and the 16 MiB per image limit
+  view, the rest queued; the page caps and the 16 MiB per image limit
   apply. A new document or `View::stop` cancels the page's fetches; late results are ignored by a
   per-page generation. `LoadFinished` waits until the page's images arrived, failed or were
   blocked; `View::pending_subresources()` tells how many are pending. No fetcher: they stay
-  broken. Not done: no retry, no per-host connection limit, no lazy loading, no
+  broken. Not done: no retry, no per-host connection limit, no
   `Content-Type` check (the type is sniffed); `<link>` sheets are fetched asynchronously too (see the stylesheet entry).
   Part 2a, `background-image: url()`: **Implemented**. `url()` (unquoted, quoted, with escapes; at
   most 8192 bytes, no modifiers) is a `background-image` layer value next to gradients and `none`,
@@ -3164,6 +3185,131 @@ Next, in order (the milestone each item serves in brackets):
    external services and accessibility with users.
 5. The remaining phase 6 gaps: clipboard and download handling in the shell.
 6. Ferrite integration (phase 8, D14) as an opt-in engine, once approved (M6).
+
+### Web platform part 28
+
+- Form controls have the size, baseline and look of Chromium's. A field is as wide as its `size` in
+  average characters and one of the widest, a `textarea` keeps room for a scroll bar, a drop-down
+  is as wide as its widest option (also when a script changes one), and a row of a list box is
+  1.2em and 1px. Their computed padding is what the style sheet says; the room in a drop-down
+  around its label is in a box of its own.
+- The thin rounded line and the face of a button, field or drop-down (`lode-paint/src/controls.rs`)
+  are painted while the page sets neither border nor background. The computed values are those of
+  the user agent style sheet, so a page that sets one of the two gets the plain other one. The
+  arrow of a drop-down has the color of its text, at the left in a right-to-left one. Bars,
+  sliders, checks and dots are drawn as in Chromium, in both color schemes.
+- `inset`, `outset`, `groove` and `ridge` borders have two tones (`lode-paint/src/shade.rs`).
+- `<legend>` is in the top border of its `<fieldset>`, which has a gap behind it, and as wide as its
+  content. The rest of the fieldset is a box of its own, which `display: flex` and `grid` apply to.
+  A legend stays below a border thicker than its font size, where browsers center it on the border.
+- `<input type=image>` shows its image, or its `alt` text, and submits its form with `name.x` and
+  `name.y`, which are 0. It was a text field before.
+- `<input type=file>` has a button and a text after it; `::file-selector-button` is not supported.
+  Date and time fields are still text fields for the value as it is submitted.
+- An inline element without a box of its own shows `url()` images, `border-radius`, `box-shadow`,
+  `background-clip: text`, `mask-image` and `clip-path` (`InlineLook`): cut over several lines it
+  is one box in parts, or a whole one on each with `box-decoration-break: clone`. Its text is not
+  masked or clipped, and `border-image` is not drawn.
+- An image, a video, a frame or another replaced element with a percentage `width` or `max-width`
+  adds nothing to the min-content width of its container (CSS Box Sizing 3 §5.2.2), so a flex item
+  with a wide banner can shrink. As a flex item itself it keeps its size as its automatic minimum.
+- `element.style` works under a Content Security Policy without `'unsafe-inline'`, which blocks
+  `style` attributes only. Scripted menus and hidden texts of such sites were shown before.
+
+### Web platform part 27
+
+- The user agent style sheet has what HTML §15 asks for: `sub` and `sup`, `mark`, `address`,
+  `figure`, `menu` and `dir`, `nobr`, `marquee`, `search`, `listing`, `xmp`, `plaintext`,
+  `fieldset` and `legend`, and a hidden `datalist` and `audio` without controls.
+- `font-family: monospace` on its own makes text without a font size of its own 13px where other
+  families give 16px, as in browsers, also through percentages, `em` and keywords.
+- An absolutely placed box inside a static inline-block belongs to the nearest positioned ancestor
+  outside it. An inline-block was a containing block before.
+- Between two offsets `justify-self` and `align-self` place an out-of-flow box
+  (CSS Position 3 §4.1), a table there is as wide as its content, and what does not fit is
+  cut at the end side of the direction.
+- `safe` and `unsafe` in every alignment property and shorthand, in flex, grid and block
+  containers. `safe end` and `safe center` start at the start when the content does not fit.
+- Bullets have the size and place of Chromium's: a disc or square of about a third of the ascent,
+  7px before the text.
+- The leading above a line of text is whole pixels, so text sits on the pixels browsers put it on.
+- Computed values: lengths and percentages in six significant digits, and `font-family` as a list
+  with the quotes it needs.
+- A page loaded in one go (`--png`) fetches its style sheets before the time limit of the script
+  that waits for them starts.
+
+### Web platform part 26
+
+- Icons from a file of their own: `<use href="icons.svg#menu">` in an inline `<svg>` shows the
+  element with that id, or the whole file. As in browsers the file has to be of the document's own
+  origin, also after redirects, and is loaded under the policies for images; its own sheets apply to
+  it and those of the document do not. A URL of the document itself is the same as `#id`.
+- `translate`, `rotate` and `scale` (`lode-css/src/individual.rs`), in 2D and 3D: they come before
+  the functions of `transform`, animate and transition each on its own, and any value but `none`
+  makes a stacking context and places fixed boxes. An animation of them runs on the main thread.
+- `offsetLeft` and `offsetTop` against a static `<body>` are those from the document's corner.
+- A page may measure as often as it wants while it parses, up to 4 000 000 nodes in all, where 64
+  measurements after changes were the limit.
+- Computed `calc()` values have the percentage first, as in browsers.
+- `display: -webkit-box` and `-webkit-inline-box` are flex containers with `-webkit-box-align`,
+  `-webkit-box-pack`, `-webkit-box-orient`, `-webkit-box-direction` and, on their items,
+  `-webkit-box-flex`. One that clamps its lines is a block container as before.
+  `-webkit-box-ordinal-group` is not supported, and an inline child is an item of its own.
+- Web fonts (`lode-text/src/stack.rs`): a variable face gets `font-weight`, `font-stretch` and
+  `font-style` on its `wght`, `wdth` and `slnt` axes, clamped to the ranges of its `@font-face`
+  rule or, without the descriptor, to those of the font; `font-variation-settings` override them.
+  A face below 600 is emboldened for a bold request, and one that is italic already is not leaned
+  once more. `font-stretch` takes part in the matching. `format("woff2-variations")` and
+  `font-feature-settings` in the rule work.
+- Each character takes the first face of the whole `font-family` list that has it, while the line
+  height comes from the first face whose `unicode-range` has the space. Text outside the first
+  family fell back to the bundled sans-serif before, and a space on its own was as wide as in the
+  subset declared last.
+- Math functions nest and add in every length and percentage (`max(160px, min(50%, 420px))`,
+  `min(1%, 2px) + min(3%, 4px)`), at most 128 parts in one value, also in `flex`, grid tracks,
+  background sizes and positions. Computed values print them as browsers do.
+- `clip: rect()` on absolutely positioned boxes, in painting and hit testing. It does not cut fixed
+  boxes inside.
+- An empty `::before` or `::after` of a flex or grid container is an item with its own size, as
+  icons are made. The computed `display` of an item is the blockified one.
+- An item with a percentage height is placed again when its container gets its final height.
+  An `<svg>` or image with one gets its width from its ratio. Not done in grids.
+- White space between flex or grid items is no item under any `white-space`, and an element with
+  `display: contents` draws no text decoration.
+
+### Web platform part 25
+
+- SVG files used as images are sharp at every size: `<img>`, backgrounds, masks, border images and
+  generated content draw the file for the device pixels it covers. A file without a width and
+  height is sized by its box (CSS Images 3 §4.3), and one with a DOCTYPE is read.
+- `width` and `height` of an `<img>` are the size it is shown at.
+- The `-webkit-` names of properties are other spellings of the standard ones
+  (`lode-css/src/alias.rs`), also for scripts, and so are the prefixed gradients and keywords.
+- `stretch` (and `-webkit-fill-available`) works on widths.
+- Computed styles answer to logical names (`marginInlineStart`), and can be iterated.
+- Form controls have the sizes of browsers: `size`, `cols` and `rows` are the natural size of the
+  content, so `width: auto` keeps it, flex and grid containers stretch it, and a block-level
+  button is as wide as its content. A button's content is in the middle of its height.
+- An out-of-flow `::before` or `::after` is placed by the positioned inline element around it.
+
+### Web platform part 24
+
+- Inline `<svg>` is painted with the computed styles of its elements: 16 SVG properties (`fill`,
+  `stroke`, `stroke-width`, `stop-color` and so on) are real ones in the cascade, with their
+  presentation attributes below every author rule (`lode-css/src/svg.rs`). It is drawn after layout,
+  at the size of its box and the pixels of the screen, and takes gradients, symbols and masks from
+  the rest of the document. Without a size of its own it is as wide as a block (CSS 2.2 §10.3.2).
+  Not done: `<image>`, `<foreignObject>`, drawing outside the box, a gradient in a `display: none`
+  `<svg>`.
+- An absolutely placed or fixed box is painted in the stacking context of its ancestor in
+  the document, not that of its containing block (`lode-paint/src/adopt.rs`), and `clip-path`
+  clips it too.
+- `align-content` works in block containers (CSS Box Alignment 3 §5.1.1), without the `safe` and
+  `unsafe` keywords. Buttons, text fields and drop-down lists centre their content with it.
+- Automatic table columns share the width as in CSS Tables 3 §3.9.3: the minimum, percentage,
+  fixed and maximum guesses, then what is left by kind of column.
+- `:dir()` reads the nearest `dir`, `dir=auto` from the text and the direction of fields.
+- `scrollIntoView()` and Tab leave the page still for what is in a fixed box.
 
 ### Web platform part 23
 

@@ -32,7 +32,7 @@ fn lbox(rect: Rect, bg: Color) -> LayoutBox {
             content: rect,
             ..Default::default()
         },
-        children: vec![],
+        children: Default::default(),
         lines: Default::default(),
         marker: None,
         replaced: None,
@@ -55,13 +55,13 @@ fn faded(mut b: LayoutBox, o: f32) -> LayoutBox {
 }
 
 fn with_children(mut b: LayoutBox, children: Vec<LayoutBox>) -> LayoutBox {
-    b.children = children;
+    b.children = children.into();
     b
 }
 
 fn tree(children: Vec<LayoutBox>, w: f32, h: f32) -> LayoutTree {
     let mut root = lbox(r(0.0, 0.0, w, h), Color::TRANSPARENT);
-    root.children = children;
+    root.children = children.into();
     LayoutTree {
         root: Some(root),
         viewport: Size {
@@ -362,7 +362,7 @@ fn a_blended_box_in_a_clip_is_clipped() {
     let mut clipper = lbox(r(0.0, 0.0, 30.0, 60.0), Color::TRANSPARENT);
     clipper.style.overflow_x = lode_css::Overflow::Hidden;
     clipper.style.overflow_y = lode_css::Overflow::Hidden;
-    clipper.children = vec![blended(lbox(r(10.0, 10.0, 40.0, 40.0), SRC), M::Multiply)];
+    clipper.children = vec![blended(lbox(r(10.0, 10.0, 40.0, 40.0), SRC), M::Multiply)].into();
     let l = list_of(vec![lbox(r(0.0, 0.0, 60.0, 60.0), BACK), clipper]);
     let img = render(&l);
     assert!(close(img.pixel(20, 30), [78, 78, 29]));

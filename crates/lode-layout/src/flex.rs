@@ -126,9 +126,12 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
     // `space-between` and the like place one item at the start. `flex-*` follow the reversal
     // of the main axis; `start` / `end` follow the container's inline axis for a row, which
     // `direction` flips, and its block axis for a column, which it does not.
-    let main = match container.justify_content.logical(row, rtl) {
-        JustifyContent::Center | JustifyContent::SpaceAround | JustifyContent::SpaceEvenly => 0.5,
-        JustifyContent::FlexEnd => {
+    let main = match container.justify_content.with_room(0.0).logical(row, rtl) {
+        JustifyContent::Center
+        | JustifyContent::SafeCenter
+        | JustifyContent::SpaceAround
+        | JustifyContent::SpaceEvenly => 0.5,
+        JustifyContent::FlexEnd | JustifyContent::SafeFlexEnd => {
             if main_reverse {
                 0.0
             } else {
@@ -142,7 +145,7 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
                 0.0
             }
         }
-        JustifyContent::End => {
+        JustifyContent::End | JustifyContent::SafeEnd => {
             if row && rtl {
                 0.0
             } else {
@@ -168,8 +171,11 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
     // Whether the cross-start of a column is its left side (the vertical cross axis always
     // starts at the top).
     let start_left = if wrap_reverse { rtl } else { !rtl };
-    let cross = match child.align_self.unwrap_or(container.align_items) {
-        AlignItems::Center => 0.5,
+    let cross = match own_align(child, container)
+        .unwrap_or(container.align_items)
+        .with_room(0.0)
+    {
+        AlignItems::Center | AlignItems::SafeCenter => 0.5,
         AlignItems::FlexEnd => {
             if row {
                 if wrap_reverse { 0.0 } else { 1.0 }
@@ -208,7 +214,7 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
                 0.0
             }
         }
-        AlignItems::FlowEnd => {
+        AlignItems::FlowEnd | AlignItems::SafeEnd | AlignItems::SafeFlexEnd => {
             if row {
                 1.0
             } else if rtl {
@@ -340,6 +346,11 @@ pub(crate) struct ItemSize {
     pub border_bottom: f32,
 }
 
+/// The item's own alignment. The items of a `-webkit-box` have none.
+fn own_align(item: &ComputedStyle, container: &ComputedStyle) -> Option<AlignItems> {
+    item.align_self.filter(|_| !container.webkit_box)
+}
+
 /// An item's box address, content width, containing block width and containing block height
 /// (bit patterns): the inputs of an auto-height [`BlockLayout::measure_item`].
 pub(crate) type ItemSizeKey = (usize, u32, u32, Option<u32>);
@@ -365,6 +376,8 @@ struct Item<'a> {
     target: f32,
     frozen: bool,
     align: AlignItems,
+    /// The container is a `-webkit-box`: `-webkit-box-flex` holds.
+    webkit: bool,
     /// A stretched item of a wrapping column: its width is the line's cross size, known only
     /// once the lines are.
     stretch_pending: bool,
@@ -402,7 +415,9 @@ impl Item<'_> {
         self.margins.cs.is_none() || self.margins.ce.is_none()
     }
     fn flex_factor(&self, grow: bool) -> f32 {
-        if grow {
+        if self.webkit {
+            self.node.style.webkit_flex.flex
+        } else if grow {
             self.node.style.flex_grow
         } else {
             self.node.style.flex_shrink
@@ -456,6 +471,7 @@ fn physical(axis: Axis, ms: f32, me: f32, cs: f32, ce: f32) -> (f32, f32, f32, f
 fn justify(j: JustifyContent, axis: Axis, free: f32, n: usize) -> (f32, f32) {
     // A row's start side is the right one in `rtl`; a column's is always the top.
     let start_far = axis.row && axis.rtl;
+    let j = j.with_room(free);
     let j = match (j.logical(axis.row, axis.rtl), axis.reverse == start_far) {
         (JustifyContent::Start, true) | (JustifyContent::End, false) => JustifyContent::FlexStart,
         (JustifyContent::End, true) | (JustifyContent::Start, false) => JustifyContent::FlexEnd,
@@ -469,8 +485,10 @@ fn justify(j: JustifyContent, axis: Axis, free: f32, n: usize) -> (f32, f32) {
         | JustifyContent::FlexStart
         | JustifyContent::Start
         | JustifyContent::End => (0.0, 0.0),
-        JustifyContent::FlexEnd => (free, 0.0),
-        JustifyContent::Center => (free / 2.0, 0.0),
+        JustifyContent::FlexEnd | JustifyContent::SafeFlexEnd | JustifyContent::SafeEnd => {
+            (free, 0.0)
+        }
+        JustifyContent::Center | JustifyContent::SafeCenter => (free / 2.0, 0.0),
         JustifyContent::SpaceBetween => {
             if free > 0.0 && n > 1.0 {
                 (0.0, free / (n - 1.0))
@@ -763,7 +781,7 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
             }
         }
     } else {
-        match it.align {
+        match it.align.with_room(free_cross) {
             AlignItems::Stretch if axis.row => {
                 let pv = it.cross_pb;
                 let h = f.area.height;
@@ -820,7 +838,8 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
             // `flow-end` act as `start` / `end`.
             AlignItems::FlowStart => {}
             AlignItems::FlowEnd => cross_offset = free_cross,
-            AlignItems::Center => cross_offset = free_cross / 2.0,
+            AlignItems::Center | AlignItems::SafeCenter => cross_offset = free_cross / 2.0,
+            AlignItems::SafeEnd | AlignItems::SafeFlexEnd => cross_offset = free_cross,
             AlignItems::Baseline | AlignItems::LastBaseline
                 if baseline_kind(it, axis).is_none() =>
             {
@@ -972,7 +991,9 @@ fn item_key(node: &BoxNode, width: f32, cbw: f32, cb_height: Option<f32>) -> Ite
             LengthPercentageAuto::Percent(_) | LengthPercentageAuto::Calc(_)
         )
     };
-    let uses_cb_height = pct(st.min_height.clone()) || pct(st.max_height.clone());
+    let uses_cb_height = [&st.height, &st.min_height, &st.max_height]
+        .into_iter()
+        .any(|v| pct(v.clone()));
     (
         std::ptr::from_ref(node) as usize,
         width.to_bits(),
@@ -1042,9 +1063,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         cb_height: Option<f32>,
     ) -> (ItemSize, Option<Box<Measured<'b>>>) {
         // With an auto height, the containing block's height reaches the layout only through a
-        // percentage `min-height` / `max-height` of the item itself (see `geometry`: its own
-        // percentage `height` is not used, and its children's percentages resolve against its
-        // indefinite height), so it is left out of the key otherwise. A container laid out
+        // percentage `height`, `min-height` or `max-height` of the item itself (its children's
+        // percentages resolve against its own height), so it is left out of the key otherwise. A container laid out
         // again at a definite height then still finds its items' measures.
         let key = item_key(node, width, cbw, cb_height);
         if let Some(s) = self.item_sizes.borrow().get(&key) {
@@ -1417,7 +1437,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             Margins { ms, me, cs, ce }
         };
         let (main_pb, cross_pb) = if axis.row { (ph, pv) } else { (pv, ph) };
-        let align = st.align_self.unwrap_or(container.align_items);
+        let align = own_align(st, container).unwrap_or(container.align_items);
 
         // Column: the cross size (width) needs no layout.
         let mut cross = 0.0;
@@ -1449,6 +1469,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     cross_definite = true;
                     avail
                 }
+                None if fills_line(node) => avail,
+                None if let Some(w) = width_from_percent_height(node, area) => w,
                 None => {
                     let i = self.content_intrinsic(node);
                     intrinsic = Some(i);
@@ -1469,6 +1491,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             target: 0.0,
             frozen: false,
             align,
+            webkit: container.webkit_box,
             stretch_pending,
             cross,
             cross_definite,
@@ -1534,6 +1557,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
             // Block-axis min/max content coincide at the measured cross width.
             FlexBasis::Intrinsic(_) => it.natural,
+            // An item of a `-webkit-box` is no wider than the box where its words allow it.
+            _ if it.webkit && axis.row => main_size.or_else(|| {
+                let c = *it
+                    .intrinsic
+                    .get_or_insert_with(|| self.content_intrinsic(it.node));
+                let avail = area.width
+                    - it.main_pb
+                    - it.margins.ms.unwrap_or(0.0)
+                    - it.margins.me.unwrap_or(0.0);
+                Some(non_negative(avail).max(c.min).min(c.max))
+            }),
             FlexBasis::Auto => main_size,
             FlexBasis::Size(lp) => size(&lp_to_lpa(lp)),
         };
@@ -1570,17 +1604,34 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         );
         let min_auto = matches!(min_prop, LengthPercentageAuto::Auto)
             && (!axis.row || st.size_keywords.min_width == SizeKeyword::None);
-        let wants_content = basis.is_none()
-            || (min_auto && !st.overflow_x.is_scrollable() && !st.overflow_y.is_scrollable());
+        let scrolls = self.scrolls_content(it.node);
+        let wants_content = basis.is_none() || (min_auto && !scrolls);
         if it.natural.is_none() && it.intrinsic.is_none() && wants_content {
             it.intrinsic = Some(self.content_intrinsic(it.node));
         }
+        // An `<svg>` clips what is in it (`overflow: hidden` in the UA sheet of browsers), so it
+        // has no automatic minimum. One without a width of its own is as wide as there is room.
+        let svg = it.node.replaced().is_some_and(|r| r.svg.is_some());
+        if axis.row && it.natural.is_none() && fills_line(it.node) {
+            it.natural = Some(non_negative(
+                area.width
+                    - it.main_pb
+                    - it.margins.ms.unwrap_or(0.0)
+                    - it.margins.me.unwrap_or(0.0),
+            ));
+        }
+        if axis.row && it.natural.is_none() {
+            it.natural = width_from_percent_height(it.node, area);
+        }
         // The content size (max-content width in a row, height in a column) and its minimum.
         let content_max = it.natural.or(it.intrinsic.map(|i| i.max)).unwrap_or(0.0);
-        let content_min = it.natural.or(it.intrinsic.map(|i| i.min)).unwrap_or(0.0);
+        // The automatic minimum of a replaced item is its size, also with a percentage `width`.
+        let replaced = it.node.replaced().is_some();
+        let least = |i: Intrinsic| if replaced { i.max } else { i.min };
+        let content_min = it.natural.or(it.intrinsic.map(least)).unwrap_or(0.0);
         let base = non_negative(finite(basis.or(ratio_base).unwrap_or(content_max)));
         let min = if min_auto {
-            if !st.overflow_x.is_scrollable() && !st.overflow_y.is_scrollable() {
+            if !svg && !scrolls {
                 // Content-based minimum (§4.5).
                 let suggestion = main_size.map_or(content_min, |s| s.min(content_min));
                 suggestion.min(max)
@@ -1599,6 +1650,33 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         it.hyp = clamp_size(base, (min, max));
         it.target = it.hyp;
     }
+}
+
+/// Whether the item is an `<svg>` with a ratio, but no size, of its own.
+fn fills_line(node: &BoxNode) -> bool {
+    let st = &node.style;
+    matches!(st.width, LengthPercentageAuto::Auto)
+        && matches!(st.height, LengthPercentageAuto::Auto)
+        && node
+            .replaced()
+            .and_then(|r| r.natural(st))
+            .is_some_and(|n| n.fills)
+}
+
+/// The width a replaced item without one gets from its percentage height and its ratio, when the
+/// container's height is definite: the content measure has no height to resolve it against.
+fn width_from_percent_height(node: &BoxNode, area: FlexArea) -> Option<f32> {
+    let r = node.replaced()?;
+    let st = &node.style;
+    let percent = !matches!(
+        st.height,
+        LengthPercentageAuto::Auto | LengthPercentageAuto::Px(_)
+    );
+    if !percent || st.size_keywords.any() || !matches!(st.width, LengthPercentageAuto::Auto) {
+        return None;
+    }
+    area.height?;
+    Some(crate::replaced::used_size(st, r.natural(st), Some(area.width), area.height).0)
 }
 
 /// The main-axis free space and its distribution (§9.5) for the items of one line.

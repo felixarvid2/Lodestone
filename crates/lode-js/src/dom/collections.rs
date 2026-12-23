@@ -16,6 +16,7 @@
 pub(super) mod controls;
 mod cursor;
 mod indexed;
+pub(super) use indexed::reflect_describe;
 pub(super) mod members;
 mod names;
 
@@ -90,14 +91,34 @@ fn unwrap_data(ctx: &Context) -> JsResult<Rc<Unwrap>> {
 
 /// What a collection contains.
 pub(super) enum Source {
-    Tag { lower: String, exact: String },
-    Namespace { uri: String, local: String },
-    Class { classes: Vec<String> },
-    Children { elements: bool },
-    Named { name: String },
+    Tag {
+        lower: String,
+        exact: String,
+    },
+    Namespace {
+        uri: String,
+        local: String,
+    },
+    Class {
+        classes: Vec<String>,
+    },
+    Children {
+        elements: bool,
+    },
+    Named {
+        name: String,
+    },
+    /// The elements with this name on the global object (see `named_window`).
+    Window {
+        name: String,
+    },
     Links,
-    Controls { group: Option<String> },
-    Html { kind: HtmlList },
+    Controls {
+        group: Option<String>,
+    },
+    Html {
+        kind: HtmlList,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -195,6 +216,9 @@ impl Source {
             Source::Named { name } => {
                 e.namespace == Namespace::Html && e.attr("name") == Some(name.as_str())
             }
+            Source::Window { name } => super::named_window::names_of(e)
+                .into_iter()
+                .any(|n| n == Some(name.as_str())),
             Source::Links => {
                 e.namespace == Namespace::Html
                     && matches!(e.name.as_str(), "a" | "area")
@@ -213,6 +237,7 @@ impl Source {
                 | Source::Namespace { .. }
                 | Source::Class { .. }
                 | Source::Named { .. }
+                | Source::Window { .. }
                 | Source::Links
                 | Source::Children { .. }
         )
@@ -261,6 +286,7 @@ impl Source {
             | Source::Namespace { .. }
             | Source::Class { .. }
             | Source::Named { .. }
+            | Source::Window { .. }
             | Source::Links => {
                 let mut walk = ElementsBelow::new(doc, root);
                 if let Some(prev) = after {
@@ -508,12 +534,13 @@ fn trap_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     // The receiver is the proxy, the platform object, not the target: a page accessor on the
     // prototype chain must not get the collection behind it.
     let receiver = args.get(2).cloned().unwrap_or_default();
+    reflect_get(&[target.clone().into(), raw, receiver], ctx)
+}
+
+/// `Reflect.get(...args)` as it was before any page script.
+pub(super) fn reflect_get(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let data = unwrap_data(ctx)?;
-    data.reflect_get.call(
-        &JsValue::undefined(),
-        &[target.clone().into(), raw, receiver],
-        ctx,
-    )
+    data.reflect_get.call(&JsValue::undefined(), args, ctx)
 }
 
 fn trap_has(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {

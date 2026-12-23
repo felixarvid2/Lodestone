@@ -5,7 +5,7 @@
 use super::super::network::{FOREIGN_TIMEOUT, OWN_TIMEOUT};
 use super::process;
 use lode_ipc::{MAX_WAITING, Message, Method, Socket, receive, send};
-use lode_net::{CookieJar, websocket::MESSAGE_COST};
+use lode_net::{AddressSpace, CookieJar, websocket::MESSAGE_COST};
 use lodestone::Url;
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
@@ -112,6 +112,8 @@ impl Drop for Service {
 
 struct Server {
     args: Vec<String>,
+    /// One more from the second start on.
+    again: Option<String>,
     /// Without an answer for this long, while something waits, it hangs.
     patience: Duration,
     service: Option<Service>,
@@ -123,6 +125,7 @@ impl Server {
     fn new(args: Vec<String>, timeout: Duration) -> Self {
         Self {
             args,
+            again: None,
             patience: timeout + SLACK,
             service: None,
             starts: 0,
@@ -227,9 +230,15 @@ impl Requests {
         let origin = root.origin().ascii_serialization();
         let foreign = ["--foreign-service", "--allow-network", &origin].map(str::to_owned);
         let (sender, replies) = mpsc::sync_channel(1);
+        let mut own = Server::new(own, OWN_TIMEOUT);
+        if AddressSpace::of_page(root) == AddressSpace::Public
+            && !own.args.iter().any(|a| a == "--public")
+        {
+            own.again = Some("--public".into());
+        }
         Self {
             executable,
-            own: Server::new(own, OWN_TIMEOUT),
+            own,
             foreign: Server::new(foreign.into(), FOREIGN_TIMEOUT),
             replies,
             sender,
@@ -430,6 +439,11 @@ impl Requests {
             return false;
         }
         server.starts += 1;
+        if server.starts > 1 {
+            // The one before it knew where the host was found. A name could be anywhere by now,
+            // so it counts as public.
+            server.args.extend(server.again.take());
+        }
         let start = (lane, server.starts);
         server.service = Service::spawn(&executable, &server.args, replies, start).ok();
         server.service.is_some()
@@ -612,6 +626,7 @@ fn a_service_that_dies_refuses_its_own_requests_and_is_started_a_few_times_only(
         method: Method::Get,
         headers: vec![],
         content_type: None,
+        referrer: None,
         credentials: true,
         cookie: None,
     };
@@ -662,6 +677,11 @@ fn sockets_have_bounds_and_end_with_their_service() {
     };
     let queued = (Message::Queued, vec![]);
     assert_eq!(requests.open(7, open(), Some(root.clone())), queued);
+    // The harness that plays the service ends at once. Until the end has been read, no write may
+    // find that out: the messages go to a queue that nobody writes to it.
+    let (commands, _queue) = mpsc::channel();
+    let server = requests.server(Lane::Own);
+    server.service.as_mut().unwrap().commands = commands;
     // The same number twice, or something that is no opening.
     assert_eq!(requests.open(7, open(), Some(root.clone())), ended(7));
     assert_eq!(requests.open(8, Socket::Drop, None), ended(8));
@@ -705,7 +725,7 @@ fn sockets_have_bounds_and_end_with_their_service() {
     };
     end(7);
 
-    // The harness that plays the service has ended by now, or does so soon.
+    // Now the end of the service is read, sooner or later.
     for id in 0..=MAX_SOCKETS as u32 {
         let own = Some(root.clone());
         let answer = requests.open(id, open(), own);

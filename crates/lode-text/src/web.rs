@@ -9,15 +9,15 @@
 //! the load as failed. Font collections (`ttcf`), also as WOFF2, are not supported.
 //!
 //! Matching: among the faces registered under a family name (ASCII case-insensitive), faces are
-//! ordered by style (for an italic or oblique request: italic, oblique, normal; for a normal
+//! ordered by width, then by style (for an italic or oblique request: italic, oblique, normal; for a normal
 //! request: normal, oblique, italic), then by weight following CSS Fonts 4 §5.2 (a range that
 //! contains the weight first; for a weight in 400..=500 the weights up to 500 above it, then
 //! those below, then those above 500; below 400 the lighter ones then the heavier ones; above 500
 //! the heavier ones then the lighter ones), and among equal faces the one declared last wins.
-//! `font-stretch` is not matched. Variable axes are applied through the variation-instance
-//! registry shared by the contexts of one page: each distinct normalized location gets its own
-//! id and `skrifa::Font` instance, at most [`MAX_VARIATION_INSTANCES`] per page (past the cap
-//! the default instance is used). The metric overrides (`ascent-override`, `descent-override`,
+//! Variable axes are applied through the variation-instance
+//! registry shared by the contexts of one page (see [`crate::stack`]): each distinct normalized
+//! location gets its own id and `skrifa::Font` instance, at most [`MAX_VARIATION_INSTANCES`] per
+//! page (past the cap the default instance is used). The metric overrides (`ascent-override`, `descent-override`,
 //! `line-gap-override`) replace the face's vertical metrics in [`FontContext::metrics`].
 
 use std::collections::HashMap;
@@ -54,19 +54,27 @@ pub(crate) struct Linked {
     pub(crate) variations: std::sync::Mutex<VariationRegistry>,
 }
 
-/// One varied instance of a face: the base face id (for web metadata and metric overrides) and
-/// the `skrifa::Font` at its normalized variation location.
+/// One varied instance of a face, or a stack of faces: the base face id (for web metadata and
+/// metric overrides) and the `skrifa::Font` at its normalized variation location.
 pub(crate) struct VariationEntry {
     pub(crate) base: FontId,
-    pub(crate) face: Arc<Face>,
+    /// `None`: the base face as it is.
+    pub(crate) face: Option<Arc<Face>>,
+    /// The face id its glyphs carry, for a stack (see [`crate::stack`]).
+    pub(crate) glyphs: Option<FontId>,
+    /// Its outlines are emboldened.
+    pub(crate) bold: bool,
+    /// The `slnt` axis leans its outlines.
+    pub(crate) slanted: bool,
+    /// What a stack was made for.
+    pub(crate) request: Option<Arc<crate::stack::Request>>,
 }
 
-/// Variation instances shared by the contexts of one page, keyed by base face and normalized
-/// coordinates.
+/// Variation instances and stacks shared by the contexts of one page.
 #[derive(Default)]
 pub(crate) struct VariationRegistry {
     pub(crate) entries: Vec<VariationEntry>,
-    pub(crate) map: HashMap<(u16, Vec<i16>), u16>,
+    pub(crate) map: HashMap<crate::stack::Key, u16>,
 }
 
 impl std::fmt::Debug for Linked {
@@ -259,6 +267,14 @@ pub struct WebFaceDesc {
     /// Inclusive weight range, `1..=1000`.
     pub weight: (u16, u16),
     pub style: WebStyle,
+    /// The rule has no `font-weight`: a variable font answers for the whole range of its axis.
+    pub auto_weight: bool,
+    /// Inclusive `font-stretch` range in percent; `None` without the descriptor.
+    pub width: Option<(f32, f32)>,
+    /// Inclusive range of slants in degrees (`font-style`); `None` without the descriptor.
+    pub slant: Option<(f32, f32)>,
+    /// `font-feature-settings` of the rule.
+    pub features: Vec<([u8; 4], u32)>,
     /// Inclusive code point ranges the face is used for; empty means all characters.
     pub unicode_ranges: Vec<(u32, u32)>,
     /// Declaration order (the index of the `@font-face` rule): among faces that match equally,
@@ -276,8 +292,12 @@ pub struct WebFaceDesc {
 pub(crate) struct WebFace {
     pub(crate) enabled: bool,
     pub(crate) family: String,
-    weight: (u16, u16),
-    style: WebStyle,
+    pub(crate) weight: (u16, u16),
+    pub(crate) style: WebStyle,
+    pub(crate) auto_weight: bool,
+    pub(crate) width: Option<(f32, f32)>,
+    pub(crate) slant: Option<(f32, f32)>,
+    pub(crate) features: Vec<([u8; 4], u32)>,
     ranges: Vec<(u32, u32)>,
     pub(crate) order: u32,
     pub(crate) ascent_override: Option<f32>,
@@ -339,6 +359,10 @@ impl WebFonts {
             family: desc.family.to_ascii_lowercase(),
             weight: (desc.weight.0.clamp(1, 1000), desc.weight.1.clamp(1, 1000)),
             style: desc.style,
+            auto_weight: desc.auto_weight,
+            width: desc.width,
+            slant: desc.slant,
+            features: desc.features,
             ranges: desc.unicode_ranges,
             order: desc.order,
             ascent_override: desc.ascent_override,
@@ -359,10 +383,20 @@ impl WebFonts {
             .any(|f| f.enabled && f.family.eq_ignore_ascii_case(name))
     }
 
-    /// The faces of `family` (lowercase) best first for a request of `weight` and `italic`.
-    /// Indices into [`WebFonts::faces`].
-    pub(crate) fn ordered(&self, family: &str, weight: u16, italic: bool) -> Vec<usize> {
-        type Key = ((u8, u8, u32), std::cmp::Reverse<(u32, usize)>, usize);
+    /// The faces of `family` (lowercase) best first for a request of `width` (percent), `weight`
+    /// and `italic`. Indices into [`WebFonts::faces`].
+    pub(crate) fn ordered(
+        &self,
+        family: &str,
+        weight: u16,
+        italic: bool,
+        width: f32,
+    ) -> Vec<usize> {
+        type Key = (
+            (u8, u32, u8, u8, u32),
+            std::cmp::Reverse<(u32, usize)>,
+            usize,
+        );
         let mut keyed: Vec<Key> = self
             .faces
             .iter()
@@ -375,8 +409,9 @@ impl WebFonts {
                     _ => 2,
                 };
                 let (group, dist) = weight_rank(weight, f.weight);
+                let (side, off) = width_rank(width, f.width.unwrap_or((100.0, 100.0)));
                 (
-                    (style_rank, group, dist),
+                    (side, off, style_rank, group, dist),
                     std::cmp::Reverse((f.order, i)),
                     i,
                 )
@@ -387,10 +422,29 @@ impl WebFonts {
     }
 
     /// The style a face of a registered id was declared with, as a query: the lowest weight of
-    /// its range and whether it is not normal.
-    pub(crate) fn query_of(&self, id: u16) -> Option<(String, u16, bool)> {
+    /// its range, whether it is not normal, and its lowest width.
+    pub(crate) fn query_of(&self, id: u16) -> Option<(String, u16, bool, f32)> {
         let f = self.get(id)?;
-        Some((f.family.clone(), f.weight.0, f.style != WebStyle::Normal))
+        Some((
+            f.family.clone(),
+            f.weight.0,
+            f.style != WebStyle::Normal,
+            f.width.map_or(100.0, |w| w.0),
+        ))
+    }
+}
+
+/// CSS Fonts 4 §5.2 width preference of a face with the width range `range`: `(group, distance)`,
+/// smaller is better. Up to 100 % the narrower faces come first, above it the wider ones.
+fn width_rank(desired: f32, range: (f32, f32)) -> (u8, u32) {
+    let d = if desired.is_finite() { desired } else { 100.0 };
+    let off = |v: f32| (v * 100.0) as u32;
+    if d < range.0 {
+        (if d <= 100.0 { 2 } else { 1 }, off(range.0 - d))
+    } else if d > range.1 {
+        (if d <= 100.0 { 1 } else { 2 }, off(d - range.1))
+    } else {
+        (0, 0)
     }
 }
 

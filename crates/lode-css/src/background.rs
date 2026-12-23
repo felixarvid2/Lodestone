@@ -4,28 +4,32 @@
 //! Tokens are whitespace-free. Every property is a comma-separated list with one entry per
 //! layer, at most [`MAX_BACKGROUND_LAYERS`]. Sizes and positions share the bounded linear math parser.
 
+use std::sync::Arc;
+
+use crate::calc::SCalc;
+use crate::cascade::{Resolved, resolve_calc};
 use crate::gradient::{
     Side, SpecAxis, SpecGradient, SpecPoint, SpecPos, is_gradient_function, parse_gradient_call,
     parse_pos, parse_position, position_keyword, split_commas,
 };
 use crate::tokenizer::Token;
-use crate::values::{ColorValue, Ctx, Length, finite, parse_color};
+use crate::values::{ColorValue, Ctx, Length, Lp, finite, parse_color, parse_lp};
 use crate::{
     BackgroundAttachment, BackgroundBox, BackgroundRepeat, BackgroundRepeatStyle, BackgroundSize,
     BackgroundSizeDim, BlendMode, MAX_BACKGROUND_LAYERS,
 };
 
 /// One dimension of a specified `background-size`.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SpecDim {
     Auto,
     Len(Length),
     Percent(f32),
-    Calc(SpecAxis),
+    Math(Arc<SCalc>),
 }
 
 /// A specified `background-size` layer.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SpecBgSize {
     Cover,
     Contain,
@@ -33,21 +37,19 @@ pub(crate) enum SpecBgSize {
 }
 
 impl SpecBgSize {
-    pub(crate) fn compute(self, ctx: &Ctx) -> BackgroundSize {
-        let dim = |d: SpecDim| match d {
+    pub(crate) fn compute(&self, ctx: &Ctx) -> BackgroundSize {
+        let dim = |d: &SpecDim| match d {
             SpecDim::Auto => BackgroundSizeDim::Auto,
             SpecDim::Len(l) => BackgroundSizeDim::Px(finite(l.resolve(ctx)).max(0.0)),
-            SpecDim::Percent(p) => BackgroundSizeDim::Percent(p),
-            SpecDim::Calc(axis) => {
-                let (p, x) = axis.compute(ctx);
-                if p == 0.0 {
-                    BackgroundSizeDim::Px(x.max(0.0))
-                } else if x == 0.0 {
-                    BackgroundSizeDim::Percent(p.max(0.0))
-                } else {
-                    BackgroundSizeDim::Calc(p, x)
+            SpecDim::Percent(p) => BackgroundSizeDim::Percent(*p),
+            SpecDim::Math(c) => match resolve_calc(c, ctx) {
+                Resolved::Px(x) => BackgroundSizeDim::Px(x.max(0.0)),
+                Resolved::Percent(p) => BackgroundSizeDim::Percent(p.max(0.0)),
+                Resolved::Calc(c) if c.is_linear() => {
+                    BackgroundSizeDim::Calc(c.value.percent, c.value.px)
                 }
-            }
+                Resolved::Calc(c) => BackgroundSizeDim::Math(Arc::new(c)),
+            },
         };
         match self {
             SpecBgSize::Cover => BackgroundSize::Cover,
@@ -87,7 +89,11 @@ pub(crate) fn parse_dim(t: &Token) -> Option<SpecDim> {
 pub(crate) fn parse_size_layer(toks: &[Token]) -> Option<SpecBgSize> {
     let dim = |part: &[Token]| match part {
         [t] => parse_dim(t),
-        [Token::Function(_), ..] => Some(SpecDim::Calc(parse_position(part)?.x)),
+        [Token::Function(_), ..] => match parse_lp(part, false)? {
+            Lp::Calc(c) => Some(SpecDim::Math(c)),
+            Lp::Len(l) => Some(SpecDim::Len(l)),
+            Lp::Percent(p) => Some(SpecDim::Percent(p)),
+        },
         _ => None,
     };
     match crate::values::components(toks)?.as_slice() {
@@ -484,11 +490,15 @@ fn parse_layer(toks: &[Token], want_color: bool) -> Option<(Layer, Option<ColorV
         percent: 0.0,
         len: None,
         lin: None,
+        math: None,
     };
     Some((
         Layer {
             image: image.flatten(),
-            position: position.unwrap_or(SpecPoint { x: zero, y: zero }),
+            position: position.unwrap_or(SpecPoint {
+                x: zero.clone(),
+                y: zero,
+            }),
             size: size.unwrap_or(SpecBgSize::Dims(SpecDim::Auto, SpecDim::Auto)),
             repeat: repeat.unwrap_or(BackgroundRepeat {
                 x: BackgroundRepeatStyle::Repeat,

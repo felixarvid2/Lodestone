@@ -215,7 +215,7 @@ pub(crate) fn button_kind(doc: &Document, node: NodeId) -> Option<ButtonKind> {
             })
         }
         "input" => match f::input_type(d)? {
-            f::InputType::Submit => Some(ButtonKind::Submit),
+            f::InputType::Submit | f::InputType::Image => Some(ButtonKind::Submit),
             f::InputType::Reset => Some(ButtonKind::Reset),
             f::InputType::Button => Some(ButtonKind::Plain),
             _ => None,

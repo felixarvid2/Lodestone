@@ -25,7 +25,10 @@ pub(crate) fn layout_shared(style: &SharedStyle) -> SharedStyle {
     if z == 1.0 || !z.is_finite() {
         style.clone()
     } else {
-        SharedStyle::new(style.scaled_for_zoom(z))
+        // The factor is part of the style.
+        SharedStyle::derived(style, crate::box_gen::derive::ZOOM, |s| {
+            s.scaled_for_zoom(z)
+        })
     }
 }
 
