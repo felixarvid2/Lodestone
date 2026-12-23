@@ -1787,6 +1787,56 @@ fn an_element_is_computed_again_when_what_it_is_computed_from_changed() {
     }
 }
 
+/// A `style()` query asks an ancestor for its custom properties, also when what is between them
+/// has the same styles as before.
+#[test]
+fn style_queries_see_a_changed_ancestor_past_what_is_between() {
+    for (css, value) in [
+        (
+            "@property --t { syntax: '<number>'; inherits: false; initial-value: 0 }\
+             #p { container-name: s } .q { --t: 1 }\
+             @container s style(--t: 1) { i { color: red } }",
+            "q",
+        ),
+        (
+            "#p { container-name: s; --t: 0 } .q { --t: 1 !important } b { --t: 2 }\
+             @container s style(--t: 1) { i { color: red } }",
+            "q",
+        ),
+        (
+            "#p { container-name: s } b { font-size: 10px; --t: 0 } .q { --t: 1 }\
+             @container s style(--t: 1) and (width >= 0px) { i { color: red } }\
+             #p { container-type: inline-size }",
+            "q",
+        ),
+    ] {
+        let mut doc =
+            lode_html::parse_document("<body><div id=p><b><u><i>x</i></u></b></div>").document;
+        doc.enable_mutation_log();
+        let sheet = parse_stylesheet(css, Origin::Author);
+        let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+        let find = |name: &str| {
+            elements(&doc)
+                .into_iter()
+                .find(|&n| doc.element(n).unwrap().name == name)
+                .unwrap()
+        };
+        let (container, i) = (find("div"), find("i"));
+        let mut sizes = ContainerSizes::new();
+        sizes.insert(container, 50.0, 50.0);
+        let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &sizes);
+        for (class, red) in [(value, true), ("", false), (value, true)] {
+            doc.set_attribute(container, "class", class);
+            let roots = [DirtyRoot::new(container)];
+            restyle(&doc, &sheets, VP, &mut styled, &roots).unwrap();
+            let full = compute_styles_with_containers(&doc, &sheets, VP, &sizes);
+            assert_eq!(styled.first_difference(&full, &doc), None, "{css}");
+            let color = styled.get(i).unwrap().color;
+            assert_eq!((color.r, color.g, color.b) == (255, 0, 0), red, "{css}");
+        }
+    }
+}
+
 /// `:empty` beside a sibling combinator: a child that comes to an element that has others, or
 /// goes from it, changes nothing around that element.
 #[test]

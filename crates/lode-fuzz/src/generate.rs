@@ -2066,8 +2066,10 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
 
 /// Rules for the restyle target that look at more than an element and its ancestors: `:has()`
 /// around the classes and ids its edits use, and the states of form controls.
-pub const RESTYLE_DEPENDENT_RULES: [&str; 24] = [
+pub const RESTYLE_DEPENDENT_RULES: [&str; 26] = [
     ":has(.a) { color: red }",
+    ".a { --s: on } .b { --s: off } @container style(--s: on) { div { top: 7px } .c::before { content: 'c' } }",
+    "@property --t { syntax: '<number>'; inherits: false; initial-value: 0 } .b { --t: 1; container-name: s } #a { container-name: s } @container s style(--t: 1) { div, .c { left: 9px } }",
     "body:has(.b) .a { width: 3px }",
     ".a:has(+ .b, ~ #a) > * { margin: 1px }",
     "div:has(> .c:first-child) + * { padding: 2px }",
@@ -2095,12 +2097,14 @@ pub const RESTYLE_DEPENDENT_RULES: [&str; 24] = [
 
 /// Rules whose effect on one element depends on others far from it or on the layout: query
 /// containers and their units, `:has()` in every position and form states.
-const RELAYOUT_DEPENDENT_RULES: [&str; 18] = [
+const RELAYOUT_DEPENDENT_RULES: [&str; 20] = [
     "section, .pad { container-type: inline-size } @container (width > 60px) { p { margin-left: 2px } }",
     "div { container-type: inline-size; container-name: a } @container a (width < 40px) { li { height: 6px } }",
     ".w { container: b / size; height: 30px } @container b (height > 20px) { em { font-size: 20px } }",
     ".bfc { container-type: inline-size } p { padding-left: 3cqw } @container (width > 2em) { b { display: block } }",
     "article { container-type: inline-size; font-size: 9px } @container (width > 8em) { span { letter-spacing: 1px } }",
+    ".up { --s: on } .pad { --s: off } @container style(--s: on) { p { margin-left: 3px } b { color: red } }",
+    "@property --t { syntax: '<number>'; inherits: false; initial-value: 0 } .big, .op { --t: 1 } section { container-name: s } @container s style(--t: 1) { p { height: 9px } }",
     ":has(> .big) { padding-top: 1px }",
     "div:has(.up) p { text-indent: 3px }",
     ".pad:has(li) + * { margin-top: 5px }",

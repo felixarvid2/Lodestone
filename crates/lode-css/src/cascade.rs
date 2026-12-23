@@ -8016,7 +8016,12 @@ impl<'a, 'o> Pass<'a, 'o> {
             Some(prev) if **prev == *style => (true, Some(prev.clone())),
             _ => (false, out.replace(el, style)),
         };
-        let container = cq.enabled && !same && crate::container::changed(old.as_deref(), &computed);
+        let container = cq.enabled && !same && crate::container::changed(old.as_deref(), &computed)
+            || cq.styles
+                && old.as_ref().is_some_and(|old| {
+                    old.font_size != computed.font_size
+                        || old_vars.as_ref().is_none_or(|v| !v.ptr_eq(&vars))
+                });
         // For what is below it.
         let alike = same
             || old

@@ -6765,6 +6765,12 @@ impl Stylesheet {
             .iter()
             .any(|b| matches!(b.cond, parser::BlockCond::Container(_)))
     }
+    /// Whether an `@container` rule of the sheet has a `style()` query.
+    pub(crate) fn has_style_queries(&self) -> bool {
+        self.media
+            .iter()
+            .any(|b| matches!(&b.cond, parser::BlockCond::Container(q) if q.has_style))
+    }
     /// Whether a style can depend on the size of a container because of the sheet.
     pub(crate) fn asks_containers(&self) -> bool {
         self.cq_units || self.has_container_queries()

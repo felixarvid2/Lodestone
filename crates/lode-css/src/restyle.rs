@@ -45,9 +45,10 @@
 //! the host; what is in no slot any more loses its style.
 //!
 //! `@container` conditions and container query units use the container sizes the styles were
-//! computed with ([`StyledDocument::container_sizes`]). The caller lays out and restyles
-//! everything if a container came out with another size. A changed `container-type`,
-//! `container-name` or `font-size` of a container recomputes everything below it.
+//! computed with ([`StyledDocument::container_sizes`]). The caller lays out and restyles what is
+//! below a container that came out with another size ([`restyle_for_container_sizes`]). A changed
+//! `container-type`, `container-name` or `font-size` of a container recomputes everything below
+//! it, and so do changed custom properties of any element where a `style()` query is.
 //!
 //! # What falls back to a full restyle (`None`)
 //!
