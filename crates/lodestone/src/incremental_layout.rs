@@ -3119,7 +3119,7 @@ fn a_running_width_transition_stays_exact_and_ends_at_the_after_change_style() {
         &lode_css::Overrides::default(),
         &v.environment,
     );
-    if let Some((node, what)) = page.styles.first_difference(&plain, &page.document) {
+    if let Some((node, what, _)) = page.styles.first_difference(&plain, &page.document) {
         panic!(
             "the {what} of node {} differ from the after-change style",
             node.index()

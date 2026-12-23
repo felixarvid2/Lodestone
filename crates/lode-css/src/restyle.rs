@@ -1031,9 +1031,14 @@ fn restyle_from(
     }
 
     if doc.has_shadow_roots() {
-        // What moved to where no slot shows it is not rendered any more.
-        for (&n, &scope) in &scopes {
-            if scope == Scope::Subtree && !doc.is_flat_inclusive_ancestor(doc.root(), n) {
+        // What moved to where no slot shows it is not rendered any more. What moved below
+        // something that moved too is in no scope of its own.
+        let dirty = scopes
+            .iter()
+            .filter(|&(_, &scope)| scope == Scope::Subtree)
+            .map(|(&n, _)| n);
+        for n in dirty.chain(came.iter().copied()) {
+            if !doc.is_flat_inclusive_ancestor(doc.root(), n) {
                 styled.forget_tree(doc, n);
             }
         }

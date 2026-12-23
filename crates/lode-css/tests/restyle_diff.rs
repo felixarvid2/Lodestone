@@ -470,7 +470,7 @@ fn run(seed: u64, css: &str, size: usize, steps: usize) -> Stats {
                         );
                     }
                 }
-                if let Some((n, what)) = styled.first_difference(&full, &doc) {
+                if let Some((n, what, _)) = styled.first_difference(&full, &doc) {
                     let (a, b) = (
                         format!("{:#?}", styled.get(n)),
                         format!("{:#?}", full.get(n)),

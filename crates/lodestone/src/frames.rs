@@ -4819,7 +4819,7 @@ impl FrameDoc {
                 self.transitions.overrides(),
                 &self.environment,
             );
-            if let Some((node, what)) = self.styles.first_difference(&full, &self.document) {
+            if let Some((node, what, _)) = self.styles.first_difference(&full, &self.document) {
                 let name = self.document.element(node).map_or("?", |e| e.name.as_str());
                 return Err(format!(
                     "the kept {what} of <{name}> (node {}) differ from a full cascade",

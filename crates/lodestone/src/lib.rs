@@ -1667,7 +1667,11 @@ impl DomEditor<'_> {
 /// Where the pretty `Debug` forms of `kept` and `expected` first differ: the line, the path of
 /// enclosing lines that open a block, and both versions of the line.
 fn first_debug_difference(kept: &impl fmt::Debug, expected: &impl fmt::Debug) -> String {
-    let (a, b) = (format!("{kept:#?}"), format!("{expected:#?}"));
+    first_line_difference(&format!("{kept:#?}"), &format!("{expected:#?}"))
+}
+
+/// [`first_debug_difference`] of two values that are written out already.
+fn first_line_difference(a: &str, b: &str) -> String {
     let mut path: Vec<&str> = Vec::new();
     let mut lines = b.lines();
     for (i, la) in a.lines().enumerate() {
@@ -2713,11 +2717,14 @@ impl View {
                 &fonts::FontUnits::new(&page.fonts.ctx),
                 page.transitions.overrides(),
             );
-            if let Some((node, what)) = page.styles.first_difference(&full, &page.document) {
+            if let Some((node, what, [kept, expected])) =
+                page.styles.first_difference(&full, &page.document)
+            {
                 let name = page.document.element(node).map_or("?", |e| e.name.as_str());
                 return Err(format!(
-                    "the kept {what} of <{name}> (node {}) differ from a full cascade",
-                    node.index()
+                    "the kept {what} of <{name}> (node {}) differ from a full cascade {}",
+                    node.index(),
+                    first_line_difference(&kept, &expected)
                 ));
             }
         }

@@ -469,3 +469,17 @@ fn sheets_of_trees_that_come_and_go_restyle_their_trees() {
     }
     assert!(managed > 90, "{managed}");
 }
+
+#[test]
+fn what_moves_out_of_sight_below_something_that_moves_loses_its_style() {
+    restyled(
+        "<main id=to></main><section id=moves><div><template shadowrootmode=open>
+         <slot name=a></slot></template><p id=hidden></p><b slot=a id=shown></b></div></section>",
+        |doc| {
+            let [to, moves, hidden, shown] =
+                ["to", "moves", "hidden", "shown"].map(|id| by_id(doc, id));
+            doc.append_child(hidden, shown).unwrap();
+            doc.append_child(to, moves).unwrap();
+        },
+    );
+}

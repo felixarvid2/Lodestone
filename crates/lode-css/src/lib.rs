@@ -6244,16 +6244,18 @@ impl StyledDocument {
         &self,
         other: &StyledDocument,
         doc: &Document,
-    ) -> Option<(NodeId, &'static str)> {
+    ) -> Option<(NodeId, &'static str, [String; 2])> {
         for el in doc.descendants(doc.root()) {
             if doc.element(el).is_none() {
                 continue;
             }
             if self.get(el) != other.get(el) {
-                return Some((el, "style"));
+                let shown = [self, other].map(|s| format!("{:#?}", s.get(el)));
+                return Some((el, "style", shown));
             }
             if self.pseudos(el) != other.pseudos(el) {
-                return Some((el, "pseudo-element styles"));
+                let shown = [self, other].map(|s| format!("{:#?}", s.pseudos(el)));
+                return Some((el, "pseudo-element styles", shown));
             }
         }
         None
