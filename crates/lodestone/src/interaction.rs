@@ -4,7 +4,7 @@ use crate::{
     script::Lease,
     selection::{self, Selection, TextPos},
 };
-use lode_dom::{Document, NodeData, NodeId};
+use lode_dom::{Document, FocusBy, NodeData, NodeId};
 use lode_js::{Value, dom::interaction::Action};
 use lode_net::Url;
 use lode_paint::DisplayItem;
@@ -415,7 +415,7 @@ impl View {
             return false;
         };
         if crate::keyboard::focusable(d, n) {
-            self.set_focus(Some(n), true);
+            self.set_focus(Some(n), FocusBy::Keyboard);
         }
         self.activate_access_key(n, modifiers);
         true

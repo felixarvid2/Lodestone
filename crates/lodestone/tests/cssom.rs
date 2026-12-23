@@ -1580,12 +1580,14 @@ fn a_button_with_a_percentage_max_width_is_as_wide_as_its_text() {
              <i><button style='display:inline-flex'><b><i></i></b></button></i>\
              <div><button style='display:inline-flex'><b><i></i></b></button></div>\
              <div style='display:flex'><button style='display:flex'><b><i></i></b></button></div>\
-             <div><button><b><i></i></b></button></div>",
+             <div><button><b><i></i></b></button></div>\
+             <div style='display:flex;width:50px'><button style='width:100%'><b><i></i></b></button>\
+             </div>",
         );
         let m = run(
             &mut v,
             "for(const b of document.querySelectorAll('button'))console.log(b.offsetWidth)",
         );
-        assert_eq!(m, ["80", "80", "80", "80"]);
+        assert_eq!(m, ["80", "80", "80", "80", "50"]);
     });
 }

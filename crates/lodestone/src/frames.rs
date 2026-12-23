@@ -234,7 +234,7 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use lode_css::{Edges, OverscrollBehavior, Stylesheet};
-use lode_dom::{Document, NodeId};
+use lode_dom::{Document, FocusBy, NodeId};
 use lode_layout::{ControlMark, LayoutTree, Point, Rect, ScrollContainer, ScrollFrame, Size};
 use lode_net::policy::{self, Initiator, Verdict};
 use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects};
@@ -2393,12 +2393,23 @@ impl FrameSet {
         changed
     }
 
+    /// A key goes to the frame at `path` (see [`Document::focus_key`]). Returns whether its
+    /// document changed.
+    pub(crate) fn focus_key(&mut self, path: &[NodeId]) -> bool {
+        let Some(frame) = self.frame_mut(path) else {
+            return false;
+        };
+        let changed = frame.document.focus_key();
+        frame.restyle |= changed;
+        changed
+    }
+
     /// Clears the focus of every frame's document. Returns whether any had focus.
     pub(crate) fn clear_focus(&mut self) -> bool {
         let mut changed = false;
         for slot in self.slots.values_mut() {
             if let Some(frame) = slot.doc.as_mut() {
-                changed |= frame.set_focus(None, false);
+                changed |= frame.set_focus(None, FocusBy::Script(None));
                 changed |= frame.frames.clear_focus();
             }
         }
@@ -2407,9 +2418,9 @@ impl FrameSet {
 
     /// Focuses the nearest focusable element from `node` up in the frame at `path` (clearing
     /// its focus when there is none), after clearing the focus of every other frame. `visible`
-    /// is `:focus-visible` (`false` for a pointer press, `true` for Tab). Returns whether a
+    /// is what moves the focus (a pointer press or Tab). Returns whether a
     /// frame's document changed.
-    pub(crate) fn focus_in(&mut self, path: &[NodeId], node: NodeId, visible: bool) -> bool {
+    pub(crate) fn focus_in(&mut self, path: &[NodeId], node: NodeId, by: FocusBy) -> bool {
         let mut changed = false;
         for (iframe, slot) in self.slots.iter_mut() {
             let Some(frame) = slot.doc.as_mut() else {
@@ -2422,15 +2433,15 @@ impl FrameSet {
                     } else {
                         crate::keyboard::focus_target(&frame.document, node)
                     };
-                    changed |= frame.set_focus(target, visible);
+                    changed |= frame.set_focus(target, by);
                     changed |= frame.frames.clear_focus();
                 }
                 Some((first, rest)) if first == iframe => {
-                    changed |= frame.set_focus(None, false);
-                    changed |= frame.frames.focus_in(rest, node, visible);
+                    changed |= frame.set_focus(None, FocusBy::Script(None));
+                    changed |= frame.frames.focus_in(rest, node, by);
                 }
                 _ => {
-                    changed |= frame.set_focus(None, false);
+                    changed |= frame.set_focus(None, FocusBy::Script(None));
                     changed |= frame.frames.clear_focus();
                 }
             }
@@ -4494,7 +4505,7 @@ impl FrameDoc {
 
     /// The iframe lost its box: nothing in the document has focus, a selection or a find match.
     fn leave(&mut self) {
-        self.set_focus(None, false);
+        self.set_focus(None, FocusBy::Script(None));
         self.set_selection(None);
         self.set_find(None);
         self.frames.clear_focus();
@@ -4502,10 +4513,10 @@ impl FrameDoc {
         self.frames.set_finds(&[]);
     }
 
-    /// Sets the focused element (see [`Document::set_focus`]). Returns whether the document
+    /// Sets the focused element (see [`Document::focus_by`]). Returns whether the document
     /// changed (it must then be restyled).
-    fn set_focus(&mut self, node: Option<NodeId>, visible: bool) -> bool {
-        if self.document.set_focus(node, visible) {
+    fn set_focus(&mut self, node: Option<NodeId>, by: FocusBy) -> bool {
+        if self.document.focus_by(node, by) {
             self.restyle = true;
             true
         } else {

@@ -354,7 +354,7 @@ fn a_press_snaps_to_the_step() {
 
 #[test]
 fn arrow_page_home_and_end_keys() {
-    let mut v = view("<input type=range id=r min=0 max=100 step=5 value=50>");
+    let mut v = view("<input type=range id=r style='outline:0' min=0 max=100 step=5 value=50>");
     let r = node(&mut v, "r");
     let (x, y) = centre(&v, r);
     // Focus it with a click that lands on the current value.

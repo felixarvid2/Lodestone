@@ -403,7 +403,7 @@ fn cut_copies_and_deletes_and_paste_is_text_input() {
 fn a_long_value_scrolls_so_the_caret_stays_visible() {
     let long = "0123456789".repeat(5);
     let mut v = view(&format!(
-        "<input id=a style='width:100px;box-sizing:border-box' value={long}>"
+        "<input id=a style='outline:0;width:100px;box-sizing:border-box' value={long}>"
     ));
     let a = node(&mut v, "a");
     assert_eq!(v.scroll_offset_of(a), Some((0.0, 0.0)));
@@ -482,7 +482,7 @@ fn a_textarea_keeps_the_caret_line_visible() {
 
 #[test]
 fn the_field_selection_is_painted_with_the_document_highlight() {
-    let mut v = view("<input id=a style='width:200px;color:#000' value='hello world'>");
+    let mut v = view("<input id=a style='width:200px;color:#000;outline:0' value='hello world'>");
     click(&mut v, 190.0, 15.0);
     assert_eq!(blue(&v.render()), 0);
     ctrl(&mut v, 'a');

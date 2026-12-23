@@ -253,8 +253,8 @@
 
     const reveal=C.reveal;
     method(C.event,"getTargetRanges",function(){return []});
-    function move(node,focus,preventScroll) {
-        const result = changeFocus(node,focus);
+    function move(node,focus,preventScroll,visible) {
+        const result = changeFocus(node,focus,visible);
         if (!result) return;
         const old = result[0], next = result[2];
         if (old) {
@@ -269,7 +269,10 @@
                 dispatch(next,new F("focus",{__proto__:null,relatedTarget:old}));
         }
     }
-    method(html,"focus",function (options) { move(this,true,!!options?.preventScroll); });
+    method(html,"focus",function (options) {
+        const visible=options?.focusVisible;
+        move(this,true,!!options?.preventScroll,visible===undefined?visible:!!visible);
+    });
     method(html,"blur",function () { move(this,false); });
     prop(form,"autocomplete",function(){
         return lower(get(this,"autocomplete")??"")==="off"?"off":"on";

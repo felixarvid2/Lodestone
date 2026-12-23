@@ -1,5 +1,5 @@
 //! Cross-process frame slots. A proxy never holds a child document or pixels.
-use super::{NodeId, Owner, SyncCx, Url, next_id};
+use super::{FocusBy, NodeId, Owner, SyncCx, Url, next_id};
 use crate::{
     Frame, View,
     windows::{WindowHandle, WindowTree},
@@ -270,7 +270,7 @@ impl View {
                 rect: Default::default(),
             });
         } else {
-            self.set_focus(None, false);
+            self.set_focus(None, FocusBy::Script(None));
         }
         Some(())
     }
