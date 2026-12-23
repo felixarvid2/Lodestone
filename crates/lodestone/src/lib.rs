@@ -1225,7 +1225,9 @@ struct Page {
     frame_boxes: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollFrame>,
     /// The scroll containers in tree order.
     scroll_order: Vec<lode_dom::NodeId>,
-    /// The declarative refresh the page asked for at build time, until it fires or is cancelled.
+    /// Only the first valid directive of a committed document can schedule a refresh.
+    accepts_refresh: bool,
+    /// The scheduled refresh, until it fires or is cancelled.
     refresh: Option<refresh::Scheduled>,
     /// The icon last reported (see the `favicon` module).
     favicon: Option<Url>,
@@ -2369,6 +2371,15 @@ impl View {
         self.anim_now = None;
         if let Some(page) = self.page.as_mut() {
             page.anim_now = None;
+            // Rendering can discover a new directive after refresh_tick.
+            // Arm it now without re-entering navigation in the same pump.
+            if let Some(r) = page.refresh.as_mut()
+                && r.deadline.is_none()
+            {
+                let deadline = now + r.delay;
+                r.deadline = Some(deadline);
+                next_wakeup = Some(next_wakeup.map_or(deadline, |w| w.min(deadline)));
+            }
         }
         PumpStatus {
             next_wakeup,
@@ -2629,6 +2640,7 @@ impl View {
     /// Drops the waiting refresh, if any.
     fn cancel_refresh(&mut self) {
         if let Some(page) = &mut self.page {
+            page.accepts_refresh = false;
             page.refresh = None;
         }
     }
@@ -4490,6 +4502,7 @@ impl View {
             &page.base,
             self.header_refresh.take().as_deref(),
         );
+        page.accepts_refresh = page.refresh.is_none();
         let icon = pick_favicon(&page);
         page.favicon = icon.clone();
         let blocked = std::mem::take(&mut page.blocked_at_build);
@@ -4788,14 +4801,15 @@ impl View {
             .as_ref()
             .map(|s| s.reports.clone())
             .unwrap_or_default();
-        if script.is_some() && !csp.is_empty() {
+        if script.is_some() && (!csp.is_empty() || csp.monitors_resources()) {
             for n in document.descendants(document.root()) {
                 reports.style(&csp, &document, n, false);
                 reports.style(&csp, &document, n, true);
             }
         }
         let style_reports = (script.is_some()
-            && (!csp.allows_inline(lode_net::InlineStyle::Attribute)
+            && (csp.monitors_resources()
+                || !csp.allows_inline(lode_net::InlineStyle::Attribute)
                 || !csp.allows_inline(lode_net::InlineStyle::Element { nonce: None })))
         .then(|| reports.clone());
         // With scripts a `<meta>` can come later: the CSP the policy checks is then swapped.
@@ -5081,6 +5095,7 @@ impl View {
             frames: Default::default(),
             frame_boxes: Default::default(),
             scroll_order: Vec::new(),
+            accepts_refresh: false,
             refresh: None,
             favicon: None,
             in_force: csp::InForce::new(Arc::clone(&csp), live_csp),
@@ -5422,6 +5437,10 @@ fn take_in_changes(page: &mut Page, env: &mut FlushEnv) {
         if title != page.title {
             page.title = title.clone();
             env.events.push_back(ViewEvent::TitleChanged { title });
+        }
+        if page.accepts_refresh && refresh::affects(&batch) {
+            page.refresh = refresh::discover(&page.document, &page.url, &page.base, None);
+            page.accepts_refresh = page.refresh.is_none();
         }
         if favicon::affects(&batch) {
             let icon = pick_favicon(page);

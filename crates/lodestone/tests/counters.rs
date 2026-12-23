@@ -386,3 +386,12 @@ fn sibling_positions_feed_generated_counter_content() {
     );
     assert_eq!(labels, ["1/3 A", "2/3 B", "3/3 C"]);
 }
+
+#[test]
+fn generated_content_reads_typed_attributes_and_fallbacks() {
+    let t = texts(
+        "p::before{content:attr(title raw-string, 'none') '/' attr(missing, 'fallback') ':' counter(list-item)}",
+        "<p title='abc'>x</p><p title=''>y</p><p>z</p>",
+    );
+    assert_eq!(t, ["abc/fallback:0x", "/fallback:0y", "none/fallback:0z"]);
+}

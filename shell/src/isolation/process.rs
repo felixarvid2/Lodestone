@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 type Packet = (Message, Vec<u8>);
 pub(super) struct Process {
     child: Child,
-    commands: SyncSender<Packet>,
+    commands: Option<SyncSender<Packet>>,
     replies: Receiver<io::Result<Packet>>,
     pub landlock: bool,
 }
@@ -37,7 +37,7 @@ impl Process {
         let (tx, replies) = mpsc::sync_channel(1);
         let mut proc = Self {
             child,
-            commands,
+            commands: Some(commands),
             replies,
             landlock: false,
         };
@@ -63,20 +63,28 @@ impl Process {
         Ok(proc)
     }
     fn read(&mut self, deadline: Instant) -> io::Result<Packet> {
-        match self
+        let reply = match self
             .replies
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         {
             Ok(v) => v,
             Err(RecvTimeoutError::Disconnected) => Err(ErrorKind::BrokenPipe.into()),
-            Err(RecvTimeoutError::Timeout) => {
-                let _ = self.child.kill();
-                Err(ErrorKind::TimedOut.into())
-            }
+            Err(RecvTimeoutError::Timeout) => Err(ErrorKind::TimedOut.into()),
+        };
+        if reply.is_err() {
+            // No request IDs on this pipe. Once a reply is lost the next
+            // exchange must never consume a late reply from the old session.
+            self.commands = None;
+            let _ = self.child.kill();
         }
+        reply
     }
     pub fn exchange(&mut self, packet: Packet, deadline: Instant) -> io::Result<Packet> {
-        self.commands
+        let sender = self.commands.as_ref().ok_or(ErrorKind::BrokenPipe)?;
+        if Instant::now() >= deadline {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        sender
             .try_send(packet)
             .map_err(|_| io::Error::from(ErrorKind::BrokenPipe))?;
         self.read(deadline)
@@ -86,5 +94,51 @@ impl Drop for Process {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_retires_the_channel_and_discards_late_replies() {
+        let (commands, requests) = mpsc::sync_channel(1);
+        let (tx, replies) = mpsc::sync_channel(1);
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--list"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut process = Process {
+            child,
+            commands: Some(commands),
+            replies,
+            landlock: false,
+        };
+        let packet = || (Message::Ready { landlock: false }, Vec::new());
+        assert_eq!(
+            process
+                .exchange(packet(), Instant::now())
+                .err()
+                .unwrap()
+                .kind(),
+            ErrorKind::TimedOut
+        );
+        assert!(requests.try_recv().is_err());
+        assert_eq!(
+            process.read(Instant::now()).err().unwrap().kind(),
+            ErrorKind::TimedOut
+        );
+        tx.send(Ok(packet())).unwrap();
+        assert_eq!(
+            process
+                .exchange(packet(), Instant::now() + Duration::from_secs(5))
+                .err()
+                .unwrap()
+                .kind(),
+            ErrorKind::BrokenPipe
+        );
+        assert!(requests.try_recv().is_err());
     }
 }

@@ -91,7 +91,7 @@
 //!
 //! # Not supported
 //!
-//! - `attr()` in `content` with a type or a fallback, and other substitution functions.
+//! - Other substitution functions.
 //!
 //! `var()` and `env()` work anywhere in a value, including inside `calc()`, `min()`, `max()`
 //! and `clamp()`: substitution happens on tokens first, then the property parser (with its math
@@ -1530,7 +1530,7 @@ fn expand_pieces(
             Piece::Attr { name, ty, fallback } => {
                 let toks = match (src.attr(name), ty) {
                     // No type and no attribute: an empty string (CSS Values 5 §8.7.1).
-                    (None, crate::attr::AttrType::Omitted) => {
+                    (None, crate::attr::AttrType::Omitted) if fallback.is_none() => {
                         Some(vec![Token::String(String::new())])
                     }
                     (None, _) => None,

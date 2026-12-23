@@ -165,10 +165,13 @@ impl Client {
             Some(WorkerScript::Main) => refused().is_none(),
             _ => csp.allows_url(destination, url, source, redirected),
         };
-        valid_url(url)
-            && self
-                .reports
-                .observe(destination, url, source, redirected, allowed, refused)
+        if !valid_url(url) {
+            return false;
+        }
+        self.reports
+            .monitor(csp, destination, url, source, redirected);
+        self.reports
+            .observe(destination, url, source, redirected, allowed, refused)
             && self.policy.as_ref().is_none_or(|policy| {
                 policy.resource_request(&ResourceRequest {
                     destination,

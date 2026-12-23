@@ -3314,3 +3314,30 @@ fn fetching_a_buffered_request_locks_the_saved_stream_too() {
         assert_eq!(mock.calls().len(), 2);
     });
 }
+
+#[test]
+fn monitoring_styles_and_fetch_is_passive_and_local() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(PAGE,200,&[("Content-Type","text/html"),("Content-Security-Policy-Report-Only","style-src 'none'; connect-src 'none'; report-uri /never")],br#"<!doctype html>
+        <script>
+        document.addEventListener("securitypolicyviolation", e => console.log(e.disposition + " " + e.effectiveDirective));
+        fetch('/ok').then(r=>console.log(r.status));
+        </script>
+        <style>body{color:red}</style><div style="width:10px">x</div>"#);
+        mock.respond("https://a.test/ok", 200, &[], b"ok");
+        let mut v = view(mock.clone(), None);
+        let mut lines = wait(&mut v, 4);
+        lines.sort();
+        assert_eq!(
+            lines,
+            [
+                "200",
+                "report connect-src",
+                "report style-src-attr",
+                "report style-src-elem"
+            ]
+        );
+        assert!(!mock.calls().iter().any(|r| r.url.path() == "/never"));
+    });
+}
