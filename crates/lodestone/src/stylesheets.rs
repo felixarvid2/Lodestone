@@ -159,6 +159,8 @@ pub(crate) enum FetchMode {
 /// A sheet that arrived, with the result of its fetch (see [`SheetCache::link_sheet`]).
 #[derive(Debug)]
 pub(crate) struct LoadedSheet {
+    /// Response policy for outgoing imports, retained across cache hits.
+    import_policy: ReferrerPolicy,
     /// The response bytes, before decoding: the text depends on the environment encoding of
     /// each use (see [`LoadedSheet::text`]).
     bytes: Arc<[u8]>,
@@ -1058,11 +1060,13 @@ impl LoadedSheet {
         mut final_url: Url,
         clean: bool,
         transport: Option<Encoding>,
+        import_policy: ReferrerPolicy,
     ) -> LoadedSheet {
         final_url.set_fragment(None);
         LoadedSheet {
             bytes: Arc::from(bytes),
             transport,
+            import_policy,
             final_url,
             clean,
             first: OnceLock::new(),
@@ -1519,10 +1523,11 @@ impl Loader<'_, '_> {
             }
             let mut nested = gates.to_vec();
             nested.push(import.media.clone());
-            // The referrer of an import is the importing sheet, under the document policy.
+            // A response can narrow the import's referrer but never broaden
+            // the document's policy. Keep the requested sheet URL as source.
             let from_sheet = NavReferrer {
                 source: url.clone(),
-                policy: self.services.referrer_policy,
+                policy: import_policy(self.services.referrer_policy, loaded.import_policy),
             };
             // An import of a CORS-enabled sheet is fetched in the same mode. The environment
             // encoding of an imported sheet is the encoding of the importing sheet.
@@ -1614,7 +1619,7 @@ impl Loader<'_, '_> {
         if !policy_allows(policy, (doc, &initiator), &fetch_url, false, cors) {
             return Fetched::Blocked;
         }
-        let (bytes, final_url, clean, transport, timing) = match fetch_url.scheme() {
+        let (bytes, final_url, clean, transport, policy_header, timing) = match fetch_url.scheme() {
             // Fetch: a `data:` response is basic (same-origin), so the sheet is clean.
             // The `charset` parameter of its MIME type is the transport encoding.
             "data" => {
@@ -1622,7 +1627,14 @@ impl Loader<'_, '_> {
                 {
                     Ok(d) => {
                         let transport = d.mime.parameter("charset").and_then(Encoding::from_label);
-                        (d.body, fetch_url.clone(), true, transport, None)
+                        (
+                            d.body,
+                            fetch_url.clone(),
+                            true,
+                            transport,
+                            ReferrerPolicy::Default,
+                            None,
+                        )
                     }
                     Err(_) => return Fetched::Failed,
                 }
@@ -1632,7 +1644,14 @@ impl Loader<'_, '_> {
             // so no transport encoding either.
             "file" if self.services.allow_file && !cors.is_cors() => {
                 match lode_net::file::read_file(&fetch_url, limits::MAX_STYLESHEET_BYTES) {
-                    Ok(b) => (b, fetch_url.clone(), false, None, None),
+                    Ok(b) => (
+                        b,
+                        fetch_url.clone(),
+                        false,
+                        None,
+                        ReferrerPolicy::Default,
+                        None,
+                    ),
                     Err(_) => return Fetched::Failed,
                 }
             }
@@ -1649,8 +1668,8 @@ impl Loader<'_, '_> {
                     Some(remaining),
                     (CancelToken::new(), referrer, cors),
                 ) {
-                    Ok((b, final_url, clean, transport, timing)) => {
-                        (b, final_url, clean, transport, Some(timing))
+                    Ok((b, final_url, clean, transport, policy_header, timing)) => {
+                        (b, final_url, clean, transport, policy_header, Some(timing))
                     }
                     Err(true) => return Fetched::Blocked,
                     Err(false) => return Fetched::Failed,
@@ -1669,7 +1688,7 @@ impl Loader<'_, '_> {
                 .timings
                 .push(crate::net::timing_record(url, "link", &timing));
         }
-        loaded(&bytes, final_url, clean, transport)
+        loaded(&bytes, final_url, clean, transport, policy_header)
     }
 }
 
@@ -1700,14 +1719,50 @@ impl Loader<'_, '_> {
             return Fetched::Failed;
         }
         let transport = content_type.and_then(crate::net::charset_from_content_type);
-        loaded(&entry.bytes, url.clone(), true, transport)
+        loaded(
+            &entry.bytes,
+            url.clone(),
+            true,
+            transport,
+            ReferrerPolicy::Default,
+        )
+    }
+}
+
+/// Intersection of the document and sheet policies, including on redirects.
+/// Same-origin-only plus origin-only has no single keyword, so omit the header.
+fn import_policy(document: ReferrerPolicy, sheet: ReferrerPolicy) -> ReferrerPolicy {
+    use ReferrerPolicy::*;
+    if sheet == Default {
+        return document;
+    }
+    match (document.effective(), sheet) {
+        (NoReferrer, _) | (_, NoReferrer) => NoReferrer,
+        (UnsafeUrl, p) | (p, UnsafeUrl) => p,
+        (SameOrigin, Origin | StrictOrigin) | (Origin | StrictOrigin, SameOrigin) => NoReferrer,
+        (SameOrigin, _) | (_, SameOrigin) => SameOrigin,
+        (StrictOrigin, _) | (_, StrictOrigin) => StrictOrigin,
+        (Origin, Origin | OriginWhenCrossOrigin) | (OriginWhenCrossOrigin, Origin) => Origin,
+        (Origin, _) | (_, Origin) => StrictOrigin,
+        (a, b) if a == b => a,
+        _ => StrictOriginWhenCrossOrigin,
     }
 }
 
 /// A [`Fetched::Text`] from the response bytes, with the encoding its transport names.
-fn loaded(bytes: &[u8], final_url: Url, clean: bool, transport: Option<Encoding>) -> Fetched {
+fn loaded(
+    bytes: &[u8],
+    final_url: Url,
+    clean: bool,
+    transport: Option<Encoding>,
+    policy_header: ReferrerPolicy,
+) -> Fetched {
     Fetched::Text(Arc::new(LoadedSheet::new(
-        bytes, final_url, clean, transport,
+        bytes,
+        final_url,
+        clean,
+        transport,
+        policy_header,
     )))
 }
 
@@ -1769,10 +1824,11 @@ fn sheet_job(
                 None,
                 (cancel.clone(), &referrer, cors),
             ) {
-                Ok((bytes, final_url, clean, transport, timing)) => {
+                Ok((bytes, final_url, clean, transport, policy_header, timing)) => {
                     let wanted = !cancel.is_cancelled();
                     let sheet = crate::net::compute(move || {
-                        let sheet = LoadedSheet::new(&bytes, final_url, clean, transport);
+                        let sheet =
+                            LoadedSheet::new(&bytes, final_url, clean, transport, policy_header);
                         if wanted {
                             sheet.prepare(expected);
                         }
@@ -1866,9 +1922,18 @@ fn fetch_network_body(
     let transport = response
         .content_type()
         .and_then(crate::net::charset_from_content_type);
+    let policy_header = response
+        .response
+        .headers
+        .iter()
+        .rev()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("referrer-policy"))
+        .map(|(_, v)| ReferrerPolicy::parse_header(v))
+        .find(|p| *p != ReferrerPolicy::Default)
+        .unwrap_or_default();
     let body = response.read_body().map_err(|_| false)?;
     let timing = Box::new(response.timing().clone());
-    Ok((body, response.url, clean, transport, timing))
+    Ok((body, response.url, clean, transport, policy_header, timing))
 }
 
 /// The body, final URL, origin-clean flag, transport encoding and Resource Timing of a
@@ -1878,6 +1943,7 @@ type NetworkSheet = (
     Url,
     bool,
     Option<Encoding>,
+    ReferrerPolicy,
     Box<lode_net::timing::ResourceTiming>,
 );
 

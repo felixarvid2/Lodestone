@@ -239,7 +239,7 @@ fn the_first_valid_meta_wins_and_mutations_are_ignored() {
 }
 
 #[test]
-fn a_meta_added_later_does_not_schedule() {
+fn a_meta_added_later_arms_once_and_stop_cannot_be_undone_by_mutation() {
     let mut s = setup();
     page(&s.mock, "http://a.test/", &[], "<p>plain");
     s.view.load_url("http://a.test/");
@@ -250,7 +250,49 @@ fn a_meta_added_later_does_not_schedule() {
         let head = d.elements_by_tag("head")[0];
         d.append_child(head, m);
     });
-    assert_eq!(s.view.pump(Instant::now()).next_wakeup, None);
+    let now = Instant::now();
+    assert_eq!(s.view.pump(now).next_wakeup, Some(now + secs(1)));
+    s.view.stop();
+    s.view.mutate(|d| {
+        let m = d.elements_by_tag("meta")[0];
+        d.set_attribute(m, "content", "0;url=/replaced");
+    });
+    assert_eq!(s.view.pump(now + secs(2)).next_wakeup, None);
+    assert_eq!(causes(&s.log).len(), 1);
+}
+
+#[test]
+fn changed_meta_must_pass_the_same_navigation_checks() {
+    for (url, allowed) in [
+        ("/ok", true),
+        ("javascript:alert(1)", false),
+        ("file:///private", false),
+    ] {
+        let mut s = setup();
+        page(
+            &s.mock,
+            "http://a.test/",
+            &[],
+            "<meta http-equiv=refresh content=invalid>",
+        );
+        page(&s.mock, "http://a.test/ok", &[], "ok");
+        s.view.load_url("http://a.test/");
+        s.view.mutate(|d| {
+            let m = d.elements_by_tag("meta")[0];
+            d.set_attribute(m, "content", &format!("1;url={url}"));
+        });
+        let now = Instant::now();
+        s.view.pump(now);
+        s.view.pump(now + secs(2));
+        let nav = causes(&s.log);
+        assert_eq!(nav.len(), if allowed { 2 } else { 1 }, "{url}");
+        if allowed {
+            assert_eq!(
+                nav[1],
+                ("http://a.test/ok".into(), NavigationCause::Refresh)
+            );
+        }
+    }
 }
 
 #[test]
@@ -491,4 +533,12 @@ fn favicon_is_reported_again_when_the_links_change() {
     });
     s.view.pump(Instant::now());
     assert!(icon_of(&s.view.drain_events()).is_empty());
+}
+
+#[test]
+fn favicon_prefers_the_closest_suitable_square_and_skips_empty_links() {
+    let (_, events) = load(
+        "<link rel=icon href='' sizes=any><link rel=icon href=a sizes=16x16><link rel=icon href=b sizes=128x128><link rel=icon href=c sizes='32x24 48X48'><link rel=icon href=d sizes=064x064>",
+    );
+    assert_eq!(icon_of(&events), vec![Some(u("http://a.test/dir/c"))]);
 }

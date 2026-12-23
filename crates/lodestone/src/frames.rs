@@ -3332,7 +3332,7 @@ fn run_fetch(
             .filter(|(n, _)| n.eq_ignore_ascii_case("content-security-policy"))
             .map(|(_, v)| v.as_str()),
     );
-    // Report-only policies: only their Trusted Types directives are read, and never refuse.
+    // Report-only policies observe violations without denying requests.
     csp.add_report_only_headers(
         response
             .response

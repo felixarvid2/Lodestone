@@ -6,7 +6,7 @@
 //! with an `href` that resolves against the document base URL. A candidate whose URL the policy
 //! blocks as an image (`check_request` for `Destination::Image`, an upgrade is followed, and the
 //! embedder's resource policy) is dropped before choosing. The pick: the first candidate whose
-//! `sizes` has the token `any` or `32x32`, else the first candidate. No `<link>` gives `None`;
+//! `sizes` has the token `any` or `32x32`, else the nearest square size at least 32px, then the largest smaller square, then the first candidate. No `<link>` gives `None`;
 //! the embedder may then try `/favicon.ico` itself, the engine does not.
 //!
 //! Reported when a page is committed and the pick differs from the one last reported by the view
@@ -34,7 +34,7 @@ pub(crate) fn pick(
     base: &Url,
     allow: &dyn Fn(&Url) -> bool,
 ) -> Option<Url> {
-    let mut first: Option<Url> = None;
+    let mut best: Option<(u32, Url)> = None;
     for n in doc.tree_descendants(doc.root()) {
         if !doc.is_element(n, "link") || doc.in_template_contents(n) {
             continue;
@@ -48,6 +48,9 @@ pub(crate) fn pick(
             continue;
         };
         let href = href.trim_matches(|c: char| c.is_ascii_whitespace());
+        if href.is_empty() {
+            continue;
+        }
         let Some(mut url) = lode_net::join_url(base, href) else {
             continue;
         };
@@ -60,15 +63,33 @@ pub(crate) fn pick(
         if !allow(&url) {
             continue;
         }
-        let sized = el
+        let rank = el
             .attr("sizes")
-            .is_some_and(|s| has_token(s, "any") || has_token(s, "32x32"));
-        if sized {
+            .unwrap_or("")
+            .split_ascii_whitespace()
+            .filter_map(icon_rank)
+            .min()
+            .unwrap_or(u32::MAX);
+        if rank == 0 {
             return Some(url);
         }
-        first.get_or_insert(url);
+        if best.as_ref().is_none_or(|(old, _)| rank < *old) {
+            best = Some((rank, url));
+        }
     }
-    first
+    best.map(|(_, url)| url)
+}
+
+fn icon_rank(token: &str) -> Option<u32> {
+    if token.eq_ignore_ascii_case("any") {
+        return Some(0);
+    }
+    let (a, b) = token.split_once(['x', 'X'])?;
+    if a != b || a.starts_with('0') || !a.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let n = u32::from(a.parse::<u16>().ok()?);
+    Some(if n >= 32 { n - 32 } else { 65536 - n })
 }
 
 /// Whether the mutations in `batch` can change the pick.

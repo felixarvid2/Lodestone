@@ -372,6 +372,9 @@ syscall filter applies even when the kernel lacks Landlock.
 - An update carries at most 256 title characters. The renderer stops adding
   diagnostics after reaching 4096 bytes, with up to 1024 characters per line.
   The parent strips control characters from displayed strings.
+- An expired request is never written to the child. After a read timeout or
+  broken IPC channel the broker retires the sender and kills the child.
+  A late response cannot be mistaken for an answer to a later command.
 - Only headless captures automatically retry EOF, broken pipe or timeout,
   at most once until navigation. They reopen the last accepted GET URL or
   immutable local document and never replay interrupted input. Interactive
