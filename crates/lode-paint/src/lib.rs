@@ -4605,6 +4605,7 @@ fn push_inline_look(
         lines: lines.into(),
         marker: None,
         replaced: None,
+        tracks: None,
     };
     // What places the text of `b` where the line has it.
     let frame = Point {
@@ -10765,6 +10766,7 @@ mod tests {
             lines: Default::default(),
             marker: None,
             replaced: None,
+            tracks: None,
         }
     }
 

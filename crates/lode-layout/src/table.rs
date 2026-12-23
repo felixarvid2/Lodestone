@@ -1682,6 +1682,7 @@ fn background_box(style: &ComputedStyle, rect: Rect) -> LayoutBox {
         lines: Default::default(),
         marker: None,
         replaced: None,
+        tracks: None,
     }
 }
 
@@ -1950,6 +1951,7 @@ fn line_box(vertical: bool, line: Line, pos: f32, start: f32, len: f32) -> Layou
         lines: Default::default(),
         marker: None,
         replaced: None,
+        tracks: None,
     }
 }
 
@@ -1975,6 +1977,7 @@ fn internal_box<'b, T: TextSystem>(
         lines: Default::default(),
         marker: None,
         replaced: None,
+        tracks: None,
     };
     // A positioned row group or row is a containing block for its out-of-flow descendants
     // (CSS 2.1 §10.1). The padding box is taken before the relative offset is applied, so

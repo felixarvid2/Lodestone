@@ -175,9 +175,7 @@
 //!   no line has resolves to the first implicit line after the explicit grid (§8.3). The tracks
 //!   that `grid-template-areas` adds beyond the template are sized by `grid-auto-*`.
 //! - Spanning items distribute their extra space as §11.5.1 does (equally up to growth limits,
-//!   then beyond), but the "infinitely growable" refinement of growth-limit increases is not
-//!   modelled (growth limits are raised on every affected track), and §11.5's "limited
-//!   min-content contribution" is not used.
+//!   then beyond), but §11.5's "limited min-content contribution" is not used.
 //! - The minimum contribution of an item with `min-width: auto` / `min-height: auto` is its
 //!   automatic minimum size (§6.6: in the columns the definite `width` when there is one, else
 //!   the min-content width; in the rows the height of the item's layout at an auto height; 0
@@ -482,6 +480,7 @@ fn subgrid_template(
         tracks,
         lines,
         fit: None,
+        repeats: 0,
     }
 }
 
@@ -1134,6 +1133,8 @@ pub(crate) struct AxisTemplate {
     pub lines: AxisLines,
     /// Track indices (in the explicit grid) of the `auto-fit` repetitions.
     pub fit: Option<Range<usize>>,
+    /// The number of repetitions of the auto repeat, if there is one.
+    pub repeats: usize,
 }
 
 /// The size an auto repeat counts for (§7.2.3.2): the maximum if it is definite, else the
@@ -1245,6 +1246,7 @@ pub(crate) fn axis_template(
     hypothetical: Option<&[f64]>,
 ) -> AxisTemplate {
     let mut names: Vec<(usize, Arc<str>)> = Vec::new();
+    let mut repeats = 0;
     let (tracks, fit) = match extra {
         Some(extra) => {
             let k = repeat_count(template, extra, avail, gap, hypothetical);
@@ -1253,6 +1255,7 @@ pub(crate) fn axis_template(
                 .as_ref()
                 .map_or((0, 0), |r| (r.at, r.tracks.len()));
             let added = len * k;
+            repeats = k;
             for (line, name, after) in &extra.names {
                 if names.len() >= MAX_EXPANDED_LINE_NAMES {
                     break;
@@ -1297,11 +1300,16 @@ pub(crate) fn axis_template(
             lines.add(Arc::from(format!("{}-end", area.name)), e);
         }
     }
-    AxisTemplate { tracks, lines, fit }
+    AxisTemplate {
+        tracks,
+        lines,
+        fit,
+        repeats,
+    }
 }
 
 /// §7.2.3.2: removes the tracks of `fit` (explicit indices) that no item occupies, and moves
-/// the items behind them up. Their gutters go with them.
+/// the items behind them up. Their gutters go with them. Returns their indices.
 #[inline(never)]
 fn collapse_tracks(
     areas: &mut [Area],
@@ -1310,10 +1318,10 @@ fn collapse_tracks(
     lead: usize,
     fit: &Range<usize>,
     columns: bool,
-) {
+) -> Vec<usize> {
     let (start, end) = ((lead + fit.start).min(*total), (lead + fit.end).min(*total));
     if start >= end {
-        return;
+        return Vec::new();
     }
     // Difference array of the occupied tracks of the range.
     let mut diff = vec![0i32; end - start + 1];
@@ -1337,7 +1345,7 @@ fn collapse_tracks(
     }
     let removed = collapsed_before[end - start];
     if removed == 0 {
-        return;
+        return Vec::new();
     }
     let shift = |i: usize| -> usize {
         if i <= start {
@@ -1351,15 +1359,19 @@ fn collapse_tracks(
         *field -= shift(*field);
     }
     let mut keep = Vec::with_capacity(defs.len() - removed);
+    let mut out = Vec::with_capacity(removed);
     for (i, d) in defs.iter().enumerate() {
         let gone =
             i >= start && i < end && collapsed_before[i - start + 1] > collapsed_before[i - start];
-        if !gone {
+        if gone {
+            out.push(i);
+        } else {
             keep.push(d.clone());
         }
     }
     *defs = keep;
     *total -= removed;
+    out
 }
 
 /// Box Alignment 3 §5.2: how free space is distributed between the tracks.
@@ -1469,6 +1481,9 @@ struct Trk {
     max: Fun,
     base: f32,
     limit: f32,
+    /// The growth limit was infinite before the min-content step of the current items: it takes
+    /// space in their max-content step as if it still were ("infinitely growable", §11.5).
+    growable: bool,
 }
 
 impl Trk {
@@ -1560,6 +1575,7 @@ fn init_tracks(defs: &[TrackSize], avail: Option<f32>) -> (Vec<Trk>, bool) {
                 max,
                 base,
                 limit,
+                growable: false,
             }
         })
         .collect();
@@ -1567,14 +1583,22 @@ fn init_tracks(defs: &[TrackSize], avail: Option<f32>) -> (Vec<Trk>, bool) {
 }
 
 /// The minimum contribution of `it` (§6.6): the automatic minimum size only for an item that
-/// spans an `auto`-minimum track and, when it spans several tracks, no flexible one.
-fn minimum(tracks: &[Trk], it: &SItem) -> f32 {
+/// spans an `auto`-minimum track and, when it spans several tracks, no flexible one. In tracks
+/// that all have a fixed maximum, that size is at most what they can hold.
+fn minimum(tracks: &[Trk], it: &SItem, gap: f32) -> f32 {
     let sp = &tracks[it.start..it.start + it.span];
     let applies = it.c.auto_min
         && sp.iter().any(|t| t.min == Fun::Auto)
         && (it.span == 1 || !sp.iter().any(|t| t.flexible().is_some()));
     if applies {
-        it.c.minimum_auto
+        let mut room = gap * (it.span - 1) as f32;
+        for t in sp {
+            match t.max {
+                Fun::Fixed(v) => room += v,
+                _ => return it.c.minimum_auto,
+            }
+        }
+        it.c.minimum_auto.min(room.max(it.c.minimum_other))
     } else {
         it.c.minimum_other
     }
@@ -1654,7 +1678,7 @@ fn run_phase(
         let range = it.start..it.start + it.span;
         let sp = &tracks[range.clone()];
         let contribution = match ph.which {
-            Which::Minimum => minimum(tracks, it),
+            Which::Minimum => minimum(tracks, it, gap),
             Which::MinContent => it.c.min_content,
             Which::MaxContent => it.c.max_content,
         };
@@ -1693,12 +1717,24 @@ fn run_phase(
                 .iter()
                 .map(|t| match ph.target {
                     Target::Base => (t.limit - t.base).max(0.0),
+                    // Only the unlimited tracks, unless there are none.
+                    Target::Limit if t.limit.is_finite() && !t.growable => 0.0,
                     Target::Limit => (t.fit_cap - size_of(t)).max(0.0),
                 })
                 .collect();
             let mut inc = distribute_equal(&caps, &eligible, extra);
             let rest = extra - inc.iter().sum::<f32>();
-            if rest > 1e-4 {
+            if rest > 1e-4 && ph.target == Target::Limit {
+                // To every affected track, up to its `fit-content()` argument.
+                let caps: Vec<f32> = sp
+                    .iter()
+                    .zip(&inc)
+                    .map(|(t, v)| (t.fit_cap - size_of(t) - v).max(0.0))
+                    .collect();
+                for (v, more) in inc.iter_mut().zip(distribute_equal(&caps, &eligible, rest)) {
+                    *v += more;
+                }
+            } else if rest > 1e-4 {
                 // Space beyond the limits: to the tracks with a matching intrinsic maximum, or
                 // else to every affected track.
                 let pick: Vec<bool> = sp
@@ -1729,14 +1765,17 @@ fn run_phase(
         let it = &items[i];
         for t in it.start..it.start + it.span {
             let p = std::mem::take(&mut planned[t]);
-            if p > 0.0 {
-                let tr = &mut tracks[t];
+            let tr = &mut tracks[t];
+            // An affected infinite growth limit becomes finite even when nothing is added.
+            let decided = ph.target == Target::Limit && !tr.limit.is_finite() && (ph.affected)(tr);
+            if p > 0.0 || decided {
                 match ph.target {
                     Target::Base => tr.base = finite(tr.base + p),
                     Target::Limit => {
                         let from = if tr.limit.is_finite() {
                             tr.limit
                         } else {
+                            tr.growable = true;
                             tr.base
                         };
                         tr.limit = finite(from + p).min(tr.fit_cap).max(tr.base);
@@ -1749,21 +1788,16 @@ fn run_phase(
 
 /// §11.5: base sizes and growth limits from the items.
 #[inline(never)]
-fn resolve_intrinsic(
-    tracks: &mut [Trk],
-    items: &[SItem],
-    gap: f32,
-    space: Space,
-    work: &mut usize,
-) {
+fn resolve_intrinsic(tracks: &mut [Trk], items: &[SItem], gap: f32, work: &mut usize) {
     let n = tracks.len();
-    // Step 2: items that span one track.
+    // Step 2: items that span one track. A track without any keeps its infinite growth limit, so
+    // that the items spanning it grow it rather than a track that has items of its own.
     let mut min_acc = vec![0.0f32; n];
-    let mut max_acc = vec![0.0f32; n];
+    let mut max_acc = vec![f32::NEG_INFINITY; n];
     for it in items.iter().filter(|i| i.span == 1) {
         let t = &tracks[it.start];
         let m = match t.min {
-            Fun::Auto => minimum(tracks, it),
+            Fun::Auto => minimum(tracks, it, gap),
             Fun::MinContent => it.c.min_content,
             Fun::MaxContent => it.c.max_content,
             _ => 0.0,
@@ -1780,7 +1814,9 @@ fn resolve_intrinsic(
         if t.min.intrinsic() {
             t.base = finite(t.base.max(min_acc[i]));
         }
-        if matches!(t.max, Fun::Auto | Fun::MinContent | Fun::MaxContent) {
+        if matches!(t.max, Fun::Auto | Fun::MinContent | Fun::MaxContent)
+            && max_acc[i] > f32::NEG_INFINITY
+        {
             t.limit = finite(max_acc[i]).min(t.fit_cap);
         }
         t.limit = t.limit.max(t.base);
@@ -1797,7 +1833,6 @@ fn resolve_intrinsic(
     };
     let (flex_items, plain): (Vec<usize>, Vec<usize>) =
         order.iter().partition(|&&i| crosses_flex(&items[i]));
-    let max_content = space == Space::MaxContent;
     let mut at = 0;
     while at < plain.len() {
         let span = items[plain[at]].span;
@@ -1824,7 +1859,9 @@ fn resolve_intrinsic(
             Phase {
                 target: Target::Base,
                 which: Which::MaxContent,
-                affected: |t| matches!(t.min, Fun::Auto | Fun::MaxContent),
+                // Tracks with an `auto` minimum too under a max-content constraint (§11.5), but
+                // there the maximizing step grows them to the same sizes.
+                affected: |t| t.min == Fun::MaxContent,
                 weighted: false,
             },
             Phase {
@@ -1841,13 +1878,11 @@ fn resolve_intrinsic(
             },
         ];
         for (k, ph) in phases.iter().enumerate() {
-            if k == 2 && !max_content {
-                continue;
-            }
             if k == 3 {
                 // A growth limit below its base size follows the base size.
                 for t in tracks.iter_mut() {
                     t.limit = t.limit.max(t.base);
+                    t.growable = false;
                 }
             }
             run_phase(tracks, items, group, gap, *ph, &mut planned, work);
@@ -1867,6 +1902,12 @@ fn resolve_intrinsic(
             affected: |t| {
                 t.flexible().is_some() && matches!(t.min, Fun::MinContent | Fun::MaxContent)
             },
+            weighted: true,
+        },
+        Phase {
+            target: Target::Base,
+            which: Which::MaxContent,
+            affected: |t| t.flexible().is_some() && t.min == Fun::MaxContent,
             weighted: true,
         },
     ] {
@@ -2013,7 +2054,7 @@ pub(crate) fn size_tracks(
         _ => None,
     };
     let (mut tracks, percent_auto) = init_tracks(defs, avail);
-    resolve_intrinsic(&mut tracks, items, gap, space, work);
+    resolve_intrinsic(&mut tracks, items, gap, work);
     finish_tracks(&mut tracks, items, gap, space, stretch, work);
     (
         tracks.iter().map(|t| non_negative(t.base)).collect(),
@@ -2736,6 +2777,12 @@ struct GridSetup<'b> {
     row_lines: AxisLines,
     /// Leading implicit tracks of the columns and rows.
     lead: (usize, usize),
+    /// The empty `auto-fit` tracks that were taken out, by their index, and the repetitions of the
+    /// auto repeat; both of the columns and of the rows.
+    collapsed: [Vec<usize>; 2],
+    repeats: [usize; 2],
+    /// Whether the columns and the rows are the parent's.
+    subgrid: [bool; 2],
     /// The parent's rows when this grid is a row subgrid.
     row_axis: Option<SubgridAxis>,
     /// The lines (indices into the tracks) of the container's out-of-flow children, as (column
@@ -2750,6 +2797,28 @@ struct GridRows {
     sizes: Vec<f32>,
     pos: Vec<f32>,
     height: f32,
+}
+
+/// The used tracks of `setup` as scripts see them: with the collapsed ones, of size 0.
+#[inline(never)]
+fn used_tracks(setup: &GridSetup<'_>, rows: &GridRows) -> crate::GridTracks {
+    let axis = |i: usize, sizes: &[f32], lead: usize| {
+        (!setup.subgrid[i]).then(|| {
+            let mut sizes = sizes.to_vec();
+            for &at in &setup.collapsed[i] {
+                sizes.insert(at.min(sizes.len()), 0.0);
+            }
+            crate::AxisTracks {
+                sizes,
+                lead,
+                repeats: setup.repeats[i],
+            }
+        })
+    };
+    crate::GridTracks {
+        columns: axis(0, &setup.col_sizes, setup.lead.0),
+        rows: axis(1, &rows.sizes, setup.lead.1),
+    }
 }
 
 impl<T: TextSystem> BlockLayout<'_, T> {
@@ -2827,6 +2896,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 area,
                 rtl,
             ),
+            tracks: Some(std::sync::Arc::new(used_tracks(setup, rows))),
         };
         let env = SubgridEnv {
             col_lines: &setup.col_lines,
@@ -3120,6 +3190,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             last_baseline: None,
             abs: Vec::new(),
             abs_areas: vec![[None; 4]; container.abs.len()],
+            tracks: None,
         };
         self.grid_place_pass(
             &mut setup.items,
@@ -3430,6 +3501,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             last_baseline: None,
             abs: Vec::new(),
             abs_areas: vec![[None; 4]; container.abs.len()],
+            tracks: None,
         };
         for (i, it) in items.iter_mut().enumerate() {
             if lanes == 0 {
@@ -3762,7 +3834,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 areas.map(|a| (a, false)),
             );
         }
-        let (plan, col_defs, row_defs) = {
+        let (plan, [col_defs, row_defs], collapsed) = {
             let styles: Vec<&ComputedStyle> = ordered.iter().map(|b| &*b.style).collect();
             self.grid_plan(cs, &styles, &col_t, &row_t)
         };
@@ -3826,6 +3898,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             col_lines: col_t.lines,
             row_lines: row_t.lines,
             lead: (plan.lead_columns, plan.lead_rows),
+            collapsed,
+            repeats: [col_t.repeats, row_t.repeats],
+            subgrid: [sub_columns, sub.as_ref().is_some_and(|s| s.rows.is_some())],
             row_axis: sub.and_then(|s| s.rows),
             abs_lines,
             work,
@@ -3926,7 +4001,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         styles: &[&ComputedStyle],
         col_t: &AxisTemplate,
         row_t: &AxisTemplate,
-    ) -> (Placement, Vec<TrackSize>, Vec<TrackSize>) {
+    ) -> (Placement, [Vec<TrackSize>; 2], [Vec<usize>; 2]) {
         let budget = self.grid_track_budget.get();
         let cap = if budget == 0 {
             FALLBACK_TRACKS
@@ -3944,8 +4019,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             plan.columns,
         );
         let mut row_defs = track_list(&row_t.tracks, &cs.grid_auto_rows, plan.lead_rows, plan.rows);
+        let mut collapsed = [Vec::new(), Vec::new()];
         if let Some(f) = &col_t.fit {
-            collapse_tracks(
+            collapsed[0] = collapse_tracks(
                 &mut plan.areas,
                 &mut col_defs,
                 &mut plan.columns,
@@ -3955,7 +4031,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             );
         }
         if let Some(f) = &row_t.fit {
-            collapse_tracks(
+            collapsed[1] = collapse_tracks(
                 &mut plan.areas,
                 &mut row_defs,
                 &mut plan.rows,
@@ -3964,7 +4040,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 false,
             );
         }
-        (plan, col_defs, row_defs)
+        (plan, [col_defs, row_defs], collapsed)
     }
 
     /// Resolves every item's margins, edges and column contributions. No layout.
@@ -4936,7 +5012,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
             return Intrinsic::new(max, max);
         }
-        let (plan, defs, _) = self.grid_plan(cs, &styles, &col_t, &row_t);
+        let (plan, [defs, _], _) = self.grid_plan(cs, &styles, &col_t, &row_t);
         let items: Vec<SItem> = ordered
             .iter()
             .zip(&plan.areas)

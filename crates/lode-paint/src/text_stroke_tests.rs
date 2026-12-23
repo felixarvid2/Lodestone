@@ -233,6 +233,7 @@ fn box_with_fragment(
         lines: Default::default(),
         marker: None,
         replaced: None,
+        tracks: None,
     };
     *b.lines = vec![lode_layout::LineBox {
         rect: Rect {
