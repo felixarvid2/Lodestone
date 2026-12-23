@@ -3278,12 +3278,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         state: Box<BlockState<'b>>,
         y: f32,
     ) -> Box<BlockResult<'b>> {
-        let BlockState {
-            g,
-            st,
-            top_set,
-            outer,
-        } = *state;
+        let BlockState { g, st, outer, .. } = *state;
         let mut floats_bottom = None;
         if let Some(outer) = outer {
             // The floats of this formatting context: captured before the surrounding ones return.
