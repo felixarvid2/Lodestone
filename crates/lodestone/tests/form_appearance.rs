@@ -186,8 +186,10 @@ fn appearance_none_removes_the_select_arrow() {
             assert!(red(px(&f, x, y)), "({x}, {y}) {:?}", px(&f, x, y));
         }
     }
-    // With `auto` (and the UA default) the dark arrow shows over the red box.
-    let auto = style.replace("appearance:none", "appearance:auto");
+    // With `auto` (and the UA default) the arrow shows over the red box, in the text's color.
+    let auto = style
+        .replace("appearance:none", "appearance:auto")
+        .replace("transparent", "#00f");
     let body = format!("<select style='{auto}'><option>One</option></select>");
     let (_v, f) = render(&body, 120, 40);
     assert!(count_pixels(&f, |p| !red(p) && !is_white(p)) > 0);

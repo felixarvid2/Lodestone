@@ -952,7 +952,7 @@ impl ScriptHost {
 
     /// The page's policy as far as the document goes now (never weaker than what was observed),
     /// pushed to the context: eval, compilation reports, Trusted Types and inline handlers.
-    fn refresh_policy(&mut self, doc: &Document) -> Csp {
+    fn refresh_policy(&mut self, doc: &mut Document) -> Csp {
         let mut policy = crate::csp::csp_so_far(doc, &self.header_csp);
         policy.retain_constraints(&self.observed_csp);
         if policy != self.observed_csp {
@@ -960,6 +960,11 @@ impl ScriptHost {
             self.observed_version += 1;
         }
         self.inline_ok = policy.allows_inline_handler();
+        // Script must not see, or build on, the declarations of a blocked `style` attribute. A
+        // policy added once the page is built leaves the attributes it was built with.
+        if !self.parse_finished && !doc.inline_styles_blocked() {
+            crate::csp::apply_to_document(&policy, doc);
+        }
         if let Some(el) = self.el.as_mut() {
             el.js_mut().set_eval_allowed(policy.allows_eval());
             crate::csp::compilation_reports(el.js_mut(), &policy);
@@ -1592,6 +1597,7 @@ impl ScriptHost {
     /// such attributes gets its context here if no script made one; and `DOMContentLoaded` is
     /// dispatched at the document (it bubbles to `window`).
     pub(crate) fn finish(&mut self, doc: &mut Document) {
+        self.refresh_policy(doc);
         self.parse_finished = true;
         self.refresh_policy(doc);
         self.set_ready(doc, lode_js::dom::ReadyState::Interactive);

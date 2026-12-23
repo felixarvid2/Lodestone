@@ -728,6 +728,10 @@ impl Mapper {
         for ib in &mut line.inline_boxes {
             ib.rect = self.map_rect(ib.rect);
             ib.border = to_physical(ib.border, self.mode);
+            if let Some(look) = &mut ib.look {
+                look.padding = to_physical(look.padding, self.mode);
+                look.slice = None;
+            }
         }
         true
     }
@@ -1081,7 +1085,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 claims: true,
             },
         );
-        let placed = place_atomic(&synthetic.style, placeholder);
+        let placed = place_atomic(&synthetic.style, placeholder, None);
         let key = std::ptr::from_ref(&a.node) as usize;
         let mut stack = self.vertical_orthogonal.borrow_mut();
         let top = stack.last_mut()?;

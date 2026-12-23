@@ -3186,12 +3186,38 @@ Next, in order (the milestone each item serves in brackets):
 5. The remaining phase 6 gaps: clipboard and download handling in the shell.
 6. Ferrite integration (phase 8, D14) as an opt-in engine, once approved (M6).
 
+### Web platform part 28
+
+- Form controls have the size, baseline and look of Chromium's. A field is as wide as its `size` in
+  average characters and one of the widest, a `textarea` keeps room for a scroll bar, a drop-down
+  is as wide as its widest option (also when a script changes one), and a row of a list box is
+  1.2em and 1px. Their computed padding is what the style sheet says; the room in a drop-down
+  around its label is in a box of its own.
+- The thin rounded line and the face of a button, field or drop-down (`lode-paint/src/controls.rs`)
+  are painted while the page sets neither border nor background. The computed values are those of
+  the user agent style sheet, so a page that sets one of the two gets the plain other one. The
+  arrow of a drop-down has the color of its text, at the left in a right-to-left one. Bars,
+  sliders, checks and dots are drawn as in Chromium, in both color schemes.
+- `inset`, `outset`, `groove` and `ridge` borders have two tones (`lode-paint/src/shade.rs`).
+- `<legend>` is in the top border of its `<fieldset>`, which has a gap behind it, and as wide as its
+  content. The rest of the fieldset is a box of its own, which `display: flex` and `grid` apply to.
+  A legend stays below a border thicker than its font size, where browsers center it on the border.
+- `<input type=image>` shows its image, or its `alt` text, and submits its form with `name.x` and
+  `name.y`, which are 0. It was a text field before.
+- `<input type=file>` has a button and a text after it; `::file-selector-button` is not supported.
+  Date and time fields are still text fields for the value as it is submitted.
+- An inline element without a box of its own shows `url()` images, `border-radius`, `box-shadow`,
+  `background-clip: text`, `mask-image` and `clip-path` (`InlineLook`): cut over several lines it
+  is one box in parts, or a whole one on each with `box-decoration-break: clone`. Its text is not
+  masked or clipped, and `border-image` is not drawn.
+- `element.style` works under a Content Security Policy without `'unsafe-inline'`, which blocks
+  `style` attributes only. Scripted menus and hidden texts of such sites were shown before.
+
 ### Web platform part 27
 
 - The user agent style sheet has what HTML §15 asks for: `sub` and `sup`, `mark`, `address`,
   `figure`, `menu` and `dir`, `nobr`, `marquee`, `search`, `listing`, `xmp`, `plaintext`,
-  `fieldset` and `legend`, and a hidden `datalist` and `audio` without controls. The legend is not
-  placed in the border of its fieldset yet.
+  `fieldset` and `legend`, and a hidden `datalist` and `audio` without controls.
 - `font-family: monospace` on its own makes text without a font size of its own 13px where other
   families give 16px, as in browsers, also through percentages, `em` and keywords.
 - An absolutely placed box inside a static inline-block belongs to the nearest positioned ancestor

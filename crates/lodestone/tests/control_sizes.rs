@@ -4,7 +4,7 @@
 use lodestone::{AllowAll, Engine, EngineConfig, Url, ViewConfig, ViewEvent};
 
 /// `"width height"` of the elements of `body` with the class `q`, rounded; the
-/// controls have 20px lines, and `field` stands for 20 columns.
+/// controls have 20px lines, and `field` stands for 20 columns and a bit for a wide character.
 fn sizes(body: &str) -> Vec<String> {
     let html = format!(
         "<!DOCTYPE html><style>body{{margin:0;font:16px/20px monospace}}
@@ -15,7 +15,7 @@ fn sizes(body: &str) -> Vec<String> {
         const field = Math.round(ch.getBoundingClientRect().width);
         for (const e of document.querySelectorAll('.q')) {{
           const r = e.getBoundingClientRect(), w = Math.round(r.width);
-          console.log((w === field ? 'field' : w) + ' ' + Math.round(r.height));
+          console.log((w >= field && w < field + 30 ? 'field' : w) + ' ' + Math.round(r.height));
         }}</script>"
     );
     // Page scripts need the stack of the shell's main thread.

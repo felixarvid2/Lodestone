@@ -287,10 +287,13 @@ fn select_shows_the_selected_option_or_the_first() {
     let b = layout_control("select", &[], |_| {}, opts(Some(2)));
     assert_eq!(line_texts(&b), ["Three"]);
     assert_eq!(b.dimensions.content.width, 40.0);
-    assert_eq!(
+    assert!(matches!(
         b.replaced.and_then(|r| r.control),
-        Some(ControlMark::SelectArrow { disabled: false })
-    );
+        Some(ControlMark::SelectArrow {
+            disabled: false,
+            ..
+        })
+    ));
     // A list box has no implicit selection and no arrow: every option is a line of its own
     // (white space preserved, as the UA sheet sets `white-space: pre`).
     let list_style = |s: &mut ComputedStyle| {
@@ -499,6 +502,8 @@ fn range_and_color_are_replaced_boxes_with_their_state() {
 fn file_input_shows_its_label_and_no_file_chosen() {
     let b = layout_control("input", &[("type", "file")], |_| {}, |_, _| {});
     // (The fake text system keeps white space as the style says; the UA sheet makes it `pre`.)
-    assert_eq!(line_texts(&b), ["Choose file No file chosen"]);
+    assert_eq!(line_texts(&b), ["No file chosen"]);
+    let button = &b.lines[0].atomics[0];
+    assert_eq!(line_texts(&button.layout), ["Choose File"]);
     assert!(b.replaced.is_none());
 }

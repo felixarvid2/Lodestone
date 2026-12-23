@@ -107,6 +107,9 @@ pub struct Attribute {
     /// the element implies it. The engine's own lookups ([`ElementData::attr`]) never see such
     /// an attribute under its bare name.
     pub namespace: Option<Box<str>>,
+    /// Script wrote this `style` attribute through the element's `style` object, which a
+    /// Content Security Policy does not restrict (see [`Document::style_attribute`]).
+    pub from_cssom: bool,
 }
 
 impl Attribute {
@@ -117,6 +120,7 @@ impl Attribute {
             name: name.into().to_ascii_lowercase(),
             value: value.into(),
             namespace: None,
+            from_cssom: false,
         }
     }
 
@@ -127,6 +131,7 @@ impl Attribute {
             name: name.to_string(),
             value: value.into(),
             namespace: None,
+            from_cssom: false,
         }
     }
 
@@ -709,8 +714,21 @@ impl Document {
         self.quirks_mode = quirks
     }
 
-    /// Whether `style` attributes are ignored by styling (a Content Security Policy without
-    /// `'unsafe-inline'`). Not a DOM mutation: the attributes stay readable.
+    /// The `style` attribute of `e` as far as it counts for styling: `None` if
+    /// [`Document::inline_styles_blocked`] is set and it did not come from the CSSOM.
+    pub fn style_attribute<'a>(&self, e: &'a ElementData) -> Option<&'a str> {
+        let a = e.attrs.iter().find(|a| a.matches("style"))?;
+        (!self.inline_styles_blocked || a.from_cssom).then_some(a.value.as_str())
+    }
+
+    /// Sets the `style` attribute as the element's `style` object does.
+    pub fn set_cssom_style(&mut self, id: NodeId, css: impl Into<String>) -> bool {
+        self.write_attribute(id, "style", css.into(), Lookup::Plain, true)
+    }
+
+    /// Whether `style` attributes are ignored by styling, other than those the CSSOM wrote (a
+    /// Content Security Policy without `'unsafe-inline'`). Not a DOM mutation: the attributes
+    /// stay readable.
     pub fn inline_styles_blocked(&self) -> bool {
         self.inline_styles_blocked
     }
@@ -1243,7 +1261,7 @@ impl Document {
     /// (ASCII lower-cased, like [`ElementData::set_attr`]). Returns false and
     /// changes nothing if `id` is not an element.
     pub fn set_attribute(&mut self, id: NodeId, name: &str, value: impl Into<String>) -> bool {
-        self.write_attribute(id, name, value.into(), Lookup::Folded)
+        self.write_attribute(id, name, value.into(), Lookup::Folded, false)
     }
 
     /// Element.setAttribute matches an existing qualified name, preserving
@@ -1254,7 +1272,7 @@ impl Document {
         name: &str,
         value: impl Into<String>,
     ) -> bool {
-        self.write_attribute(id, name, value.into(), Lookup::Qualified)
+        self.write_attribute(id, name, value.into(), Lookup::Qualified, false)
     }
 
     /// `setAttributeNS` without a namespace: like [`Document::set_qualified_attribute`], but
@@ -1265,10 +1283,18 @@ impl Document {
         name: &str,
         value: impl Into<String>,
     ) -> bool {
-        self.write_attribute(id, name, value.into(), Lookup::Plain)
+        self.write_attribute(id, name, value.into(), Lookup::Plain, false)
     }
 
-    fn write_attribute(&mut self, id: NodeId, name: &str, value: String, by: Lookup) -> bool {
+    fn write_attribute(
+        &mut self,
+        id: NodeId,
+        name: &str,
+        value: String,
+        by: Lookup,
+        from_cssom: bool,
+    ) -> bool {
+        let blocked = self.inline_styles_blocked;
         let lowered = name.to_ascii_lowercase();
         // Attribute writes clear an explicit reference, including same-value writes.
         self.clear_invoker_attribute(id, &lowered);
@@ -1287,7 +1313,8 @@ impl Document {
             Lookup::Plain => a.is_plain() && a.matches_dom(ns, name),
             Lookup::Folded => a.is_plain() && a.name.eq_ignore_ascii_case(name),
         }) {
-            if a.value == value {
+            let counts = std::mem::replace(&mut a.from_cssom, from_cssom);
+            if a.value == value && (counts == from_cssom || !blocked) {
                 // A same-value write is observable but needs no restyle.
                 if let Mutation::Attribute { name, .. } = &change {
                     self.reset_canvas(id, name)
@@ -1302,6 +1329,9 @@ impl Document {
                 e.attrs.push(Attribute::adjusted(None, name, value));
             } else {
                 e.set_attr(name, value);
+            }
+            if from_cssom && let Some(a) = e.attrs.iter_mut().find(|a| a.matches("style")) {
+                a.from_cssom = true;
             }
             None
         };
@@ -1354,7 +1384,10 @@ impl Document {
             a.prefix == new.prefix && a.name == new.name && a.namespace == new.namespace
         };
         let old = match e.attrs.iter_mut().find(same) {
-            Some(a) => Some(std::mem::replace(&mut a.value, new.value)),
+            Some(a) => {
+                a.from_cssom = false;
+                Some(std::mem::replace(&mut a.value, new.value))
+            }
             None => {
                 e.attrs.push(new);
                 None

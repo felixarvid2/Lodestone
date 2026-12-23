@@ -590,9 +590,14 @@ fn calculated_tile_size_matches_fixed_size_on_wrapped_links_and_blocks() {
         let reference = draw("32px");
         let tile = draw("calc(40px - 8px)");
         assert!(reference.rgba == tile.rgba, "{tag}");
-        for y in [12, 42] {
-            let c = px(&tile, 4, y);
-            assert!(c[0] > c[2] && c[1] < 20, "{tag} {y} {c:?}");
+        // Chromium's colours: the tiles of the wrapped link go on from line to line
+        // (`box-decoration-break: slice`), those of the block start at its edge.
+        let lines = match tag {
+            "div" => [[219, 0, 35], [219, 0, 36], [219, 0, 35]],
+            _ => [[219, 0, 35], [123, 0, 131], [203, 0, 52]],
+        };
+        for (y, [r, g, b]) in [12, 42, 72].into_iter().zip(lines) {
+            assert_near(&tile, 4, y, [r, g, b, 255], 3);
         }
     }
 }

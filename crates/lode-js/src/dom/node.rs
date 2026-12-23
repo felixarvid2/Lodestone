@@ -388,7 +388,26 @@ pub(super) fn set_named_attribute(
     name: &str,
     value: &str,
 ) -> JsResult<()> {
-    write_named_attribute(shared, id, name, value, true)
+    write_named_attribute(shared, id, name, value, Write::Plain)
+}
+
+/// The `style` attribute, written by the element's `style` object.
+pub(super) fn set_cssom_style(
+    shared: &std::rc::Rc<super::Shared>,
+    id: NodeId,
+    css: &str,
+) -> JsResult<()> {
+    write_named_attribute(shared, id, "style", css, Write::Cssom)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Write {
+    /// An existing attribute in a namespace is left alone.
+    Plain,
+    /// As `setAttribute`.
+    Qualified,
+    /// As [`set_cssom_style`].
+    Cssom,
 }
 
 /// As `setAttribute`: replaces the first attribute with the qualified name.
@@ -398,16 +417,15 @@ pub(super) fn set_qualified_attribute(
     name: &str,
     value: &str,
 ) -> JsResult<()> {
-    write_named_attribute(shared, id, name, value, false)
+    write_named_attribute(shared, id, name, value, Write::Qualified)
 }
 
-/// `plain`: an existing attribute in a namespace is left alone.
 fn write_named_attribute(
     shared: &std::rc::Rc<super::Shared>,
     id: NodeId,
     name: &str,
     value: &str,
-    plain: bool,
+    write: Write,
 ) -> JsResult<()> {
     check_attribute_size(value)?;
     let mut doc = shared.doc_mut()?;
@@ -419,7 +437,9 @@ fn write_named_attribute(
             .with_message("the element has too many attributes")
             .into());
     }
-    if plain {
+    if write == Write::Cssom {
+        doc.set_cssom_style(id, value);
+    } else if write == Write::Plain {
         doc.set_plain_attribute(id, name, value);
     } else {
         doc.set_qualified_attribute(id, name, value);

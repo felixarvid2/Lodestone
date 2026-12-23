@@ -5160,15 +5160,14 @@ fn is_block_container(d: Display) -> bool {
 /// The declarations an element's presentational attributes stand for. `<img>` and `<iframe>` `width` and
 /// `height` are mapped (an HTML dimension: digits with an optional fraction, then an optional
 /// `%`; anything else is ignored, as are a zero or negative value and a number too large to be
-/// a length), and the size of form controls: a text field's `size` (default 20) is
-/// `width: <size>ch` and a `textarea`'s `cols` (default 20) / `rows` (default 2) are
-/// `width: <cols>ch` and `height: <rows * 1.2>em` (the UA `line-height` of a textarea is 1.2).
-/// A list box `select` (`multiple`, or `size` above 1; HTML §4.10.7) gets `line-height: 1.2`,
-/// `height: calc(<rows * 1.2>em + 2px)` (the `1px` border on each side, with the UA
-/// `border-box`) and `padding: 0 4px` (no arrow room), where its rows are
+/// a length), and the size of form controls: a text field's `size` (default 20)
+/// and a `textarea`'s `cols` (default 20) and `rows` (default 2) are `contain-intrinsic-size`, in
+/// characters and lines instead of px; layout multiplies them with the measures of the font.
+/// A list box `select` (`multiple`, or `size` above 1; HTML §4.10.7) gets `line-height: 1.275`
+/// (an option of the default font is 17px high), the height of its rows and the borders, and
+/// `padding: 0 2px`, where its rows are
 /// [`lode_dom::forms::select_display_size`] (N, or 4 with `multiple`, capped at 1000).
-/// Browsers use the font's average character width; `ch` (the advance of `0`) is the engine's
-/// approximation. Values are positive integers (zero and garbage fall back to the default) and
+/// Values are positive integers (zero and garbage fall back to the default) and
 /// are capped at [`MAX_CONTROL_COLS`] / [`MAX_CONTROL_ROWS`].
 ///
 /// Table attributes (HTML §15.3.8): `<table cellspacing>` is `border-spacing`, `<table cellpadding>`
@@ -5239,26 +5238,33 @@ fn presentational_hint_css(
                 css.push_str(&format!("padding:{n}px;"));
             }
         }
+        "input" if html && lode_dom::forms::is_image(data) => {
+            for name in ["width", "height"] {
+                if let Some(v) = data.attr(name).and_then(html_dimension) {
+                    css.push_str(&format!("{name}:{v};"));
+                }
+            }
+        }
         "input" if html => {
             if lode_dom::forms::input_type(data).is_some_and(|t| t.is_text_field()) {
                 let n = control_count(data.attr("size"), 20, MAX_CONTROL_COLS);
-                css.push_str(&format!("contain-intrinsic-width:{n}ch;"));
+                css.push_str(&format!("contain-intrinsic-width:{n}px;"));
             }
         }
         "textarea" if html => {
             let cols = control_count(data.attr("cols"), 20, MAX_CONTROL_COLS);
             let rows = control_count(data.attr("rows"), 2, MAX_CONTROL_ROWS);
             css.push_str(&format!(
-                "contain-intrinsic-width:{cols}ch;contain-intrinsic-height:{rows}em;"
+                "contain-intrinsic-width:{cols}px;contain-intrinsic-height:{rows}px;"
             ));
         }
         "select" if html && lode_dom::forms::select_is_list_box(data) => {
             let rows = lode_dom::forms::select_display_size(data);
-            let tenths = u64::from(rows) * 12;
             css.push_str(&format!(
-                "overflow:hidden;line-height:1.2;height:calc({}.{}em + 2px);padding:0 4px;",
-                tenths / 10,
-                tenths % 10
+                "overflow:hidden;line-height:calc(1.2em + 1px);\
+                 height:calc({rows} * (1.2em + 1px) + 2px);\
+                 padding:0 2px;vertical-align:text-bottom;\
+                 border-radius:2px;background-color:light-dark(#fff, #3b3b3b);"
             ));
         }
         "option" | "optgroup" if html => {
@@ -6522,11 +6528,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         // An element with animated values neither shares nor is shared (its result is not a
         // function of the cascade inputs alone).
         let animated = anim.and_then(|a| a.get(el));
-        let web = if doc.inline_styles_blocked() {
-            &[][..]
-        } else {
-            doc.web_animations(el)
-        };
+        let web = doc.web_animations(el);
         // The result id of the parent, when it was visited in this pass (it then is on top).
         let parent_result = id_path.last().copied();
         let shareable = *share
@@ -6544,10 +6546,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         let info = |parent_lang| ElementInfo::new(doc, el, data, sibling_index, parent_lang);
         stack.enter(el, info, list, &mut *budget);
         let views = stack.views(sets);
-        let inline_css = match data.attr("style") {
-            _ if doc.inline_styles_blocked() => None,
-            attr => attr,
-        };
+        let inline_css = doc.style_attribute(data);
         let mut hint_css = presentational_hint_css(doc, el, data);
         // Resolve once, before logical declarations are mapped to physical sides.
         // An author direction still wins over this HTML hint.

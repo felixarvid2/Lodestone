@@ -1369,7 +1369,11 @@ applies. Every policy must allow. Enforced: `default-src`, `style-src`, `style-s
 `style-src-attr`, `img-src`, `font-src`, `frame-src` and `child-src` for stylesheets, images (including CSS images and the
 favicon URLs offered to the embedder), fonts and `<iframe>` documents, and inline styles (`'unsafe-inline'`,
 `'nonce-...'` for `<style>`; a blocked `<style>` is not parsed, blocked `style` attributes are
-ignored by the cascade). Classic scripts, handler attributes and dynamic compilation follow
+ignored by the cascade). Declarations a script sets through `element.style` are not restricted
+(CSP 3 §8.3): the attribute they are written to is marked (`Attribute::from_cssom`). The text of a
+blocked attribute is not among the element's declarations, so a script that sets one property does
+not bring the others in, and `setAttribute` takes the mark away. Markup and clones of blocked
+elements never get it. Classic scripts, handler attributes and dynamic compilation follow
 `script-src-elem`, `script-src-attr` and `script-src` with `default-src` fallback. See “Scripting in
 `lodestone`” below. The check runs before the embedder's `ResourcePolicy` and
 before every request, for `data:` and `file:` loads too, and on every redirect hop (the final URL

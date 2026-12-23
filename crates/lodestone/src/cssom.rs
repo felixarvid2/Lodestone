@@ -214,7 +214,16 @@ impl Snapshot<'_> {
             width: inv(width),
             height: inv(height),
             border_box: (inv(bb.width), inv(bb.height)),
-            margin: edges(d.margin).map(inv),
+            margin: {
+                let mut margin = edges(d.margin).map(inv);
+                // A rendered legend is moved over the border with its margin.
+                if let (true, lode_css::LengthPercentageAuto::Px(own)) =
+                    (self.doc.is_element(node, "legend"), &style.margin.top)
+                {
+                    margin[0] = inv(*own);
+                }
+                margin
+            },
             padding: edges(d.padding).map(inv),
             inset,
         })
