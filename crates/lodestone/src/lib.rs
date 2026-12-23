@@ -1344,6 +1344,15 @@ impl Page {
         laid_out
     }
 
+    /// What a frame's document is brought up to date with when its script asks for layout.
+    fn layout_env(&self) -> std::rc::Rc<frames::LayoutEnv> {
+        std::rc::Rc::new(frames::LayoutEnv {
+            env: self.frame_env.clone(),
+            fonts: self.fonts.ctx.clone(),
+            now: self.anim_now,
+        })
+    }
+
     /// Rebuilds the display list, its index and the hit map for the viewport scrolled to
     /// `scroll_y`.
     fn rebuild_paint(&mut self, scroll_y: f32) {
@@ -2291,6 +2300,16 @@ impl View {
         {
             next_wakeup = Some(now);
         }
+        // A frame's observers look at it in its next run: at the next frame, not at once, or a
+        // running animation in the frame would keep the pump from ever resting.
+        if self
+            .page
+            .as_ref()
+            .is_some_and(|p| p.subframes.observers_due())
+        {
+            let wake = now + script_loop::FRAME_INTERVAL;
+            next_wakeup = Some(next_wakeup.map_or(wake, |w| w.min(wake)));
+        }
         self.collect_garbage();
         if !self.hidden && self.page.as_ref().is_some_and(|p| p.smooth.active()) {
             let wake = now + script_loop::FRAME_INTERVAL;
@@ -2386,7 +2405,8 @@ impl View {
             return None;
         }
         let oldest = page.subframes.oldest_script_turn().unwrap_or(0);
-        let mut run = frame_script::FrameRun::new(self.frame_turn, oldest);
+        let env = page.layout_env();
+        let mut run = frame_script::FrameRun::new(self.frame_turn, oldest, env);
         run.hidden = self.hidden;
         run.max_touch = self.max_touch;
         run.online = self.online;
@@ -2494,9 +2514,10 @@ impl View {
             let Some(page) = self.page.as_mut() else {
                 break;
             };
+            let env = page.layout_env();
             match page
                 .subframes
-                .deliver_to_window(&page.document, window, target, &event)
+                .deliver_to_window(&page.document, window, target, &event, &env)
             {
                 Some((
                     frame_script::Delivery::Done {

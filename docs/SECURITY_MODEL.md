@@ -2111,19 +2111,33 @@ host without the query, such as the parse-time host) throws `SecurityError` on
 taken earlier.
 
 Frame documents answer the same queries with the same rules, for their own sheets only
-(`lodestone::frame_script::FrameLayout`). Each frame document keeps its own sheet cache
+(`lodestone::frames::layout_host`). Each frame document keeps its own sheet cache
 (results, clean flags and replacement text), never shared with the page or another frame,
 even for the same URL. Clean is decided against the frame's document URL (the parent's for
 `srcdoc` and `about:blank`), and the reader must have the frame document's real origin, so a
 frame of `b.test` cannot read the page's `a.test` sheet through its own `<link>`, and a
 `sandbox` without `allow-same-origin` reads none. The host is in the frame context's layout
-slot only while that frame's own scripts run (a guard empties it, also on a panic). It holds
-only that frame's cache, base URL and origin, and reads the document the query passes in,
-which is the frame context's own. No handle reaches another document's sheets: other windows
+slot only while that frame's own scripts run (a guard empties it, also on a panic). For the
+sheets it holds only that frame's cache, base URL and origin, and reads the document the query
+passes in, which is the frame context's own. No handle reaches another document's sheets: other windows
 are stubs (`parent.document`, `top.document`, `frameElement`, `contentDocument` and
 `contentWindow.document` give nothing), and a `NodeId` is looked up only in the caller's
-document. Every other layout query of a frame (geometry, computed style, hit testing,
-scrolling, canvas images, font rules) still throws `InvalidStateError`. A frame link sheet is
+document.
+
+The same host answers the other layout queries of a frame script (geometry, computed style, hit
+testing, scrolling, canvas images, font rules) about the frame's own document. For a run the
+frame's document state (styles, layout, images, fonts, scroll offsets) moves out of the page
+into that lease, so nothing of the page or of another frame is reachable through it, and no
+object or `NodeId` crosses two contexts (decision D18 stands). Coordinates are relative to the
+frame's own viewport: a frame learns nothing of where the page shows it, and its
+`IntersectionObserver` with the implicit root reports it visible even where the page clips it or
+has scrolled it away. A frame draws its own images to its own canvas under the same origin-clean
+rule as the page, with the frame document's origin (a sandboxed frame's is opaque). A query
+brings only that document up to date, under its policy in force: it starts the loads the change
+needs as a synchronisation would, and leaves the frames inside to the next synchronisation,
+which alone counts them against the frame and script caps. An unchanged frame is answered
+without restyling or layout.
+A frame link sheet is
 readable only when its URL (and CORS mode) was fetched for the frame. A link a frame script
 inserts is loaded on the worker pool once the frame's next refresh collects the author sheets again after any
 `<style>`, `<link>` or `<base>` change, a CSSOM edit or adopted sheets, as the page does: inline

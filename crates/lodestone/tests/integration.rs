@@ -175,6 +175,8 @@ mod http_images;
 mod iframe_activation;
 #[path = "iframe_input.rs"]
 mod iframe_input;
+#[path = "iframe_layout.rs"]
+mod iframe_layout;
 #[path = "iframe_messages.rs"]
 mod iframe_messages;
 #[path = "iframe_scripts.rs"]

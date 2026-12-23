@@ -209,7 +209,9 @@ impl View {
         let Some(page) = self.page.as_mut() else {
             return Some(true);
         };
-        let (allowed, mutated, events, url) = match page.subframes.dispatch(path, target, event) {
+        let env = page.layout_env();
+        let dispatched = page.subframes.dispatch(path, target, event, &env);
+        let (allowed, mutated, events, url) = match dispatched {
             Some((
                 Delivery::Done {
                     allowed,

@@ -39,26 +39,23 @@
 //!
 //! # The frame's layout host
 //!
-//! While a frame's scripts run (the first run, later runs and delivered events) the frame
-//! context's layout slot holds a [`FrameLayout`]: it answers only the CSSOM reads and
-//! mutations of the frame document's own `<link>` sheets, from the frame's own sheet cache
-//! ([`FrameSheets`]), with the frame document's origin, under the rules of
-//! `SheetCache::readable_link_text` and `SheetCache::set_link_text` (the page's). It holds
-//! nothing of the page or of another frame, and the document it reads is the one the query
-//! passes in, the frame context's own. Every other query (geometry, computed style, hit
-//! testing, scrolling, canvas images, font rules) throws `InvalidStateError`, as without a
-//! host. Outside a run the slot is empty.
+//! While a frame's scripts run (the first run, later runs, `load` and delivered events) the
+//! frame context's layout slot holds a [`FrameLayout`], so that the frame's script can ask
+//! for the geometry, computed style and hit testing of its own document and scroll it, as the
+//! page's can (see the `frames::layout_host` module). It holds nothing of the page or of
+//! another frame. Outside a run the slot is empty and a query throws `InvalidStateError`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
 use lode_dom::{Document, NodeId};
+use lode_js::LayoutSlot;
 use lode_js::dom::{HostEvent, HostTarget};
-use lode_js::{LayoutError, LayoutHost, LayoutSlot, Pseudo};
 use lode_net::{Csp, Origin, ReferrerPolicy, Url};
 
 use crate::{
+    frames::{FrameLayout, LayoutEnv},
     net::ScriptNet,
     script::{ScriptEvent, ScriptHost},
     script_fetch::ScriptFetch,
@@ -80,7 +77,7 @@ pub(crate) struct FrameSheets {
     pub(crate) base: Url,
     origin: Origin,
     /// A CSSOM mutation gave a link sheet new text: the frame collects its author sheets again
-    /// (see `frames::FrameDoc::refresh`).
+    /// (see `frames::FrameDoc::update`).
     pub(crate) dirty: bool,
 }
 
@@ -93,111 +90,23 @@ impl FrameSheets {
             dirty: false,
         }))
     }
-}
 
-/// The layout host of a frame context while its scripts run; see the module documentation.
-struct FrameLayout(Rc<RefCell<FrameSheets>>);
+    /// The CSSOM's read of the `<link>` sheet of `node` in `doc`, the frame's own document.
+    pub(crate) fn link_text(&mut self, doc: &Document, node: NodeId) -> Option<String> {
+        self.cache.prune_overrides(doc, &self.base);
+        self.cache
+            .readable_link_text(doc, node, &self.base, &self.origin)
+            .map(|t| t.to_string())
+    }
 
-fn no_layout() -> LayoutError {
-    LayoutError::Unavailable("layout information is only available while a script runs".into())
-}
-
-impl LayoutHost for FrameLayout {
-    fn font_rules(&mut self, _: &mut Document) -> Result<Vec<lode_css::FontFaceRule>, LayoutError> {
-        Err(no_layout())
-    }
-    fn canvas_image(
-        &mut self,
-        _: &mut Document,
-        _: NodeId,
-    ) -> Result<Option<(std::sync::Arc<lode_image::DecodedImage>, bool)>, LayoutError> {
-        Err(no_layout())
-    }
-    fn link_sheet_text(
-        &mut self,
-        doc: &mut Document,
-        node: NodeId,
-    ) -> Result<Option<String>, LayoutError> {
-        let mut s = self.0.try_borrow_mut().map_err(|_| no_layout())?;
-        let FrameSheets {
-            cache,
-            base,
-            origin,
-            ..
-        } = &mut *s;
-        cache.prune_overrides(doc, base);
-        Ok(cache
-            .readable_link_text(doc, node, base, origin)
-            .map(|t| t.to_string()))
-    }
-    fn set_link_sheet_text(
-        &mut self,
-        doc: &mut Document,
-        node: NodeId,
-        text: &str,
-    ) -> Result<bool, LayoutError> {
-        let mut s = self.0.try_borrow_mut().map_err(|_| no_layout())?;
-        let FrameSheets {
-            cache,
-            base,
-            origin,
-            dirty,
-        } = &mut *s;
-        cache.prune_overrides(doc, base);
-        let taken = cache.set_link_text(doc, node, (base, origin), text);
-        *dirty |= taken;
-        Ok(taken)
-    }
-    fn bounding_rect(&mut self, _: &mut Document, _: NodeId) -> Result<[f64; 4], LayoutError> {
-        Err(no_layout())
-    }
-    fn geometry(
-        &mut self,
-        _: &mut Document,
-        _: Option<NodeId>,
-        _: bool,
-    ) -> Result<lode_js::Geometry, LayoutError> {
-        Err(no_layout())
-    }
-    fn visible_part(
-        &mut self,
-        _: &mut Document,
-        _: NodeId,
-        _: Option<NodeId>,
-    ) -> Result<lode_js::VisiblePart, LayoutError> {
-        Err(no_layout())
-    }
-    fn hits(&mut self, _: &mut Document, _: f32, _: f32) -> Result<Vec<NodeId>, LayoutError> {
-        Err(no_layout())
-    }
-    fn text_rects(
-        &mut self,
-        _: &mut Document,
-        _: NodeId,
-        _: [usize; 2],
-    ) -> Result<Vec<[f64; 4]>, LayoutError> {
-        Err(no_layout())
-    }
-    fn client_rects(&mut self, _: &mut Document, _: NodeId) -> Result<Vec<[f64; 4]>, LayoutError> {
-        Err(no_layout())
-    }
-    fn scroll_to(
-        &mut self,
-        _: &mut Document,
-        _: Option<NodeId>,
-        _: [f32; 2],
-        _: Option<bool>,
-    ) -> Result<(), LayoutError> {
-        Err(no_layout())
-    }
-    fn computed_value(
-        &mut self,
-        _: &mut Document,
-        _: NodeId,
-        _: Pseudo,
-        _: &str,
-    ) -> Result<Option<String>, LayoutError> {
-        Err(no_layout())
+    /// The CSSOM's replacement of that text; `false`: refused.
+    pub(crate) fn set_link_text(&mut self, doc: &Document, node: NodeId, text: &str) -> bool {
+        self.cache.prune_overrides(doc, &self.base);
+        let taken = self
+            .cache
+            .set_link_text(doc, node, (&self.base, &self.origin), text);
+        self.dirty |= taken;
+        taken
     }
 }
 
@@ -206,13 +115,13 @@ impl LayoutHost for FrameLayout {
 struct Lease(LayoutSlot);
 
 impl Lease {
-    fn new(slot: LayoutSlot, sheets: &Rc<RefCell<FrameSheets>>) -> Lease {
+    fn new(slot: LayoutSlot, layout: &FrameLayout) -> Lease {
         let lease = Lease(slot);
-        lease.fill(sheets);
+        lease.fill(layout);
         lease
     }
-    fn fill(&self, sheets: &Rc<RefCell<FrameSheets>>) {
-        *self.0.borrow_mut() = Some(Box::new(FrameLayout(sheets.clone())));
+    fn fill(&self, layout: &FrameLayout) {
+        *self.0.borrow_mut() = Some(Box::new(layout.clone()));
     }
 }
 
@@ -270,8 +179,9 @@ impl FrameRun {
     /// A run that starts now (the budget is counted from here, not from the pump's start: the
     /// page's own scripts ran before) as turn `turn`, where frames that last ran in turn
     /// `oldest` go first.
-    pub(crate) fn new(turn: u64, oldest: u64) -> Self {
+    pub(crate) fn new(turn: u64, oldest: u64, layout: Rc<LayoutEnv>) -> Self {
         FrameRun {
+            layout,
             hidden: false,
             max_touch: 0,
             online: true,
@@ -308,6 +218,7 @@ pub(crate) struct FrameScript {
 /// What one run of one frame's scripts came to.
 #[derive(Default)]
 pub(crate) struct OneRun {
+    /// The context panicked (what a script changed is told by `frames::FrameDoc::lend`).
     pub mutated: bool,
     pub next_wakeup: Option<Instant>,
     pub events: Vec<ScriptEvent>,
@@ -315,6 +226,8 @@ pub(crate) struct OneRun {
 
 /// What one run of the scripts of a page's frames came to.
 pub(crate) struct FrameRun {
+    /// What a frame's document is brought up to date with when its script asks for layout.
+    pub layout: Rc<LayoutEnv>,
     pub hidden: bool,
     pub max_touch: u8,
     pub online: bool,
@@ -387,6 +300,30 @@ impl FrameScript {
             .map_or_else(|_| Vec::new(), |mut s| s.cache.events.take())
     }
 
+    /// Gives the changes back that a run lent to the frame's document (see [`take_mutated`])
+    /// and takes in those of the run. Returns whether the run changed the document.
+    pub(crate) fn settle(
+        &mut self,
+        doc: &mut Document,
+        transitions: &mut lode_css::Transitions,
+        log: lode_dom::MutationBatch,
+    ) -> bool {
+        debug_assert!(self.log.records.is_empty() && !self.log.overflowed);
+        self.log = log;
+        take_mutated(doc, transitions, &mut self.log) || self.sheets_dirty()
+    }
+
+    /// Whether the frame's script waits for a rendering update to show it something: an
+    /// observer's target, a font or an image.
+    pub(crate) fn observes_layout(&self) -> bool {
+        !self.host.disabled
+            && self
+                .host
+                .el
+                .as_ref()
+                .is_some_and(|el| el.js().observes_layout())
+    }
+
     /// Whether a CSSOM mutation changed a link sheet since the frame last collected its sheets.
     fn sheets_dirty(&self) -> bool {
         self.sheets.try_borrow().is_ok_and(|s| s.dirty)
@@ -431,13 +368,20 @@ impl FrameScript {
         }
     }
 
-    pub(crate) fn update_visibility(&mut self, doc: &mut Document, run: &FrameRun) {
+    pub(crate) fn update_visibility(
+        &mut self,
+        doc: &mut Document,
+        layout: &FrameLayout,
+        run: &FrameRun,
+    ) {
         if self.started {
             // Runs the frame's `online`, `offline` and `visibilitychange` listeners: guarded as
             // `run` is.
             self.host.guarded(doc, |host, doc| {
+                let lease = Lease::new(host.layout_slot(), layout);
                 host.update_online(doc, run.online);
                 host.update_visibility(doc, run.hidden, run.max_touch);
+                drop(lease);
             });
         } else {
             self.host.online = run.online;
@@ -472,18 +416,17 @@ impl FrameScript {
     pub(crate) fn run(
         &mut self,
         doc: &mut Document,
-        transitions: &mut lode_css::Transitions,
+        layout: &FrameLayout,
         now: Instant,
         viewport: lode_css::Viewport,
     ) -> OneRun {
         // A panic inside the frame's context ends scripting for this frame only (see
         // `ScriptHost::guarded`); the lease is given back while it unwinds.
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.run_unguarded(doc, &mut *transitions, now, viewport)
+            self.run_unguarded(doc, layout, now, viewport)
         }));
         run.unwrap_or_else(|_| {
             self.host.poison_after_panic(doc);
-            take_mutated(doc, transitions, &mut self.log);
             OneRun {
                 mutated: true,
                 next_wakeup: None,
@@ -495,13 +438,13 @@ impl FrameScript {
     fn run_unguarded(
         &mut self,
         doc: &mut Document,
-        transitions: &mut lode_css::Transitions,
+        layout: &FrameLayout,
         now: Instant,
         viewport: lode_css::Viewport,
     ) -> OneRun {
         self.host.set_viewport(viewport);
         let sheet_events = self.take_sheet_events();
-        let lease = Lease::new(self.host.layout_slot(), &self.sheets);
+        let lease = Lease::new(self.host.layout_slot(), layout);
         if !self.started {
             self.started = true;
             // What the parser made of each script, before the first of them runs.
@@ -516,30 +459,27 @@ impl FrameScript {
             }
             self.host.finish(doc);
             // `finish` empties the slot (it ends the parse's host): fill it again.
-            lease.fill(&self.sheets);
+            lease.fill(layout);
         }
         let tick = self.host.tick(doc, now);
         self.host.dispatch_sheet_events(doc, sheet_events);
-        if self
-            .host
-            .el
-            .as_ref()
-            .is_some_and(|el| el.js().pending_fonts())
-        {
+        // The observers, and what else waits for a rendering update. What they are shown here
+        // is sampled: a later update makes another run due.
+        if self.observes_layout() {
+            layout.sampled();
             self.host.deliver_layout(doc);
         }
         // Scripts a timer, a listener or a promise job inserted: prepared as the page prepares
         // its own after each run (`View::run_in_page`), under the frame's own policy.
         self.host.schedule_inserted(doc);
         drop(lease);
-        let mutated = take_mutated(doc, transitions, &mut self.log) || self.sheets_dirty();
         // A load an inserted script started since the tick.
         let next_wakeup = match (tick.next_wakeup, self.host.load_deadline()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
         OneRun {
-            mutated,
+            mutated: false,
             next_wakeup: if self.host.disabled {
                 None
             } else {
@@ -564,7 +504,7 @@ impl FrameScript {
     pub(crate) fn fire_load(
         &mut self,
         doc: &mut Document,
-        transitions: &mut lode_css::Transitions,
+        layout: &FrameLayout,
         viewport: lode_css::Viewport,
         one: &mut OneRun,
     ) {
@@ -572,7 +512,7 @@ impl FrameScript {
         let fired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.host.set_viewport(viewport);
             let sheet_events = self.take_sheet_events();
-            let lease = Lease::new(self.host.layout_slot(), &self.sheets);
+            let lease = Lease::new(self.host.layout_slot(), layout);
             self.host.dispatch_sheet_events(doc, sheet_events);
             self.host.load_fired = true;
             self.host.set_ready(doc, lode_js::dom::ReadyState::Complete);
@@ -592,8 +532,7 @@ impl FrameScript {
         if fired.is_err() {
             self.host.poison_after_panic(doc);
         }
-        one.mutated |=
-            fired.is_err() || take_mutated(doc, transitions, &mut self.log) || self.sheets_dirty();
+        one.mutated |= fired.is_err();
         one.next_wakeup = if self.host.disabled {
             None
         } else {
@@ -610,7 +549,7 @@ impl FrameScript {
     pub(crate) fn deliver(
         &mut self,
         doc: &mut Document,
-        transitions: &mut lode_css::Transitions,
+        layout: &FrameLayout,
         target: HostTarget,
         event: &HostEvent,
     ) -> Delivery {
@@ -625,9 +564,8 @@ impl FrameScript {
         {
             return Delivery::Gone;
         }
-        let sheets = &self.sheets;
         let allowed = self.host.guarded(doc, |host, doc| {
-            let lease = Lease::new(host.layout_slot(), sheets);
+            let lease = Lease::new(host.layout_slot(), layout);
             let allowed = host.dispatch(doc, target, event);
             host.schedule_inserted(doc);
             drop(lease);
@@ -635,7 +573,7 @@ impl FrameScript {
         });
         Delivery::Done {
             allowed: allowed.unwrap_or(true),
-            mutated: take_mutated(doc, transitions, &mut self.log) || self.sheets_dirty(),
+            mutated: false,
             events: self.host.take_events(),
         }
     }

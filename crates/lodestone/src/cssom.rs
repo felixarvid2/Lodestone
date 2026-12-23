@@ -39,7 +39,7 @@
 //!   of the element and its ancestors, nested ones composed). A transform that is not invertible
 //!   (`scale(0)`) is ignored: the untransformed box is reported.
 //! - `getClientRects` visits the same fragments, capped at 16,384 per call.
-//! - Not supported: iframe layout queries, multicolumn fragmentation (the box is reported where it is
+//! - Not supported: multicolumn fragmentation (the box is reported where it is
 //!   laid out), `transform-box` other than the border box.
 //!
 //! # `getComputedStyle` rules
@@ -89,14 +89,16 @@ pub(crate) const MAX_PARSE_LAYOUT_NODES: usize = 4_000_000;
 // ---- Answers from styles and layout ----
 
 /// Up-to-date styles and layout of a document, and how the viewport is scrolled.
-struct Snapshot<'a> {
-    doc: &'a Document,
-    styles: &'a StyledDocument,
+pub(crate) struct Snapshot<'a> {
+    pub(crate) doc: &'a Document,
+    pub(crate) styles: &'a StyledDocument,
     /// The layout as painted: scroll containers scrolled, sticky boxes placed.
-    layout: &'a LayoutTree,
+    pub(crate) layout: &'a LayoutTree,
     /// Where the boxes of a node are in `layout`.
-    boxes: &'a Boxes,
-    scroll_y: f32,
+    pub(crate) boxes: &'a Boxes,
+    /// Only a frame's document scrolls sideways; a page's is 0.
+    pub(crate) scroll_x: f32,
+    pub(crate) scroll_y: f32,
 }
 
 /// `[x, y, width, height]` of the border box of `node` in viewport px, `None` when it has no
@@ -112,6 +114,8 @@ pub(crate) fn viewport_box(
         styles,
         layout,
         boxes,
+        // The caller subtracts its own.
+        scroll_x: 0.0,
         scroll_y,
     };
     snapshot.bounds(node, true)
@@ -223,7 +227,12 @@ impl Snapshot<'_> {
     /// The resolved value of `property` for `node` (or its pseudo-element); `None` when there is
     /// no style (an element outside the tree, a pseudo-element that generates no box, one the
     /// page does not expose).
-    fn computed_value(&self, node: NodeId, pseudo: Pseudo, property: &str) -> Option<String> {
+    pub(crate) fn computed_value(
+        &self,
+        node: NodeId,
+        pseudo: Pseudo,
+        property: &str,
+    ) -> Option<String> {
         let style = match pseudo {
             Pseudo::None => self.styles.get(node)?,
             Pseudo::Before => self.styles.pseudo(node, lode_css::PseudoElement::Before)?,
@@ -250,7 +259,7 @@ impl Snapshot<'_> {
 
     /// `[x, y, width, height]` of the border box of `node` in viewport CSS px (see the module
     /// documentation); zeros when it has no box.
-    fn bounding_rect(&self, node: NodeId) -> [f64; 4] {
+    pub(crate) fn bounding_rect(&self, node: NodeId) -> [f64; 4] {
         self.bounds(node, true).unwrap_or_default()
     }
 
@@ -267,7 +276,7 @@ impl Snapshot<'_> {
 
     /// The box of `node` in the viewport and what the padding boxes of the scrolling and
     /// clipping elements around it, up to `root`, leave of it.
-    fn visible_part(&self, node: NodeId, root: Option<NodeId>) -> VisiblePart {
+    pub(crate) fn visible_part(&self, node: NodeId, root: Option<NodeId>) -> VisiblePart {
         let mut part = VisiblePart::default();
         let Some(rect) = self.bounds(node, true) else {
             return part;
@@ -334,7 +343,7 @@ impl Snapshot<'_> {
         }
         runs
     }
-    fn caret(&self, request: CaretQuery) -> Option<(NodeId, usize)> {
+    pub(crate) fn caret(&self, request: CaretQuery) -> Option<(NodeId, usize)> {
         use crate::selection::{boundaries, nearest_boundary, nearest_run, word_range};
         let runs = self.dom_runs();
         let text = |n| match self.doc.data(n) {
@@ -364,7 +373,7 @@ impl Snapshot<'_> {
             if !(x >= 0. && y >= 0. && x < vp.width && y < vp.height) {
                 return None;
             }
-            let y = y + self.scroll_y;
+            let (x, y) = (x + self.scroll_x, y + self.scroll_y);
             let i = nearest_run(&runs, x, y)?;
             let r = &runs[i];
             if y < r.line.y || y > r.line.y + r.line.height {
@@ -443,11 +452,11 @@ impl Snapshot<'_> {
         }
     }
 
-    fn rendered_text(&self, node: NodeId) -> Option<String> {
+    pub(crate) fn rendered_text(&self, node: NodeId) -> Option<String> {
         crate::inner_text::inner_text(self.doc, self.styles, node)
     }
 
-    fn text_rects(&self, node: NodeId, [start, end]: [usize; 2]) -> Vec<[f64; 4]> {
+    pub(crate) fn text_rects(&self, node: NodeId, [start, end]: [usize; 2]) -> Vec<[f64; 4]> {
         let lode_dom::NodeData::Text(text) = self.doc.data(node) else {
             return Vec::new();
         };
@@ -474,7 +483,7 @@ impl Snapshot<'_> {
                 let (x, y) = (*edges.get(a)?, *edges.get(b)?);
                 Some(
                     [
-                        r.origin_x + x.min(y),
+                        r.origin_x + x.min(y) - self.scroll_x,
                         r.line.y - self.scroll_y,
                         (y - x).abs(),
                         r.line.height,
@@ -486,7 +495,7 @@ impl Snapshot<'_> {
             .collect()
     }
 
-    fn client_rects(&self, node: NodeId) -> Vec<[f64; 4]> {
+    pub(crate) fn client_rects(&self, node: NodeId) -> Vec<[f64; 4]> {
         let mut rects = Vec::new();
         self.visit_rects(node, true, |r| {
             if rects.len() < 16384 {
@@ -581,7 +590,7 @@ impl Snapshot<'_> {
     fn place(&self, at: u32, viewport: bool) -> Option<PlacedBox<'_>> {
         let mut frame = Point::default();
         let mut matrix = if viewport {
-            Matrix::translate(0.0, -f64::from(self.scroll_y))
+            Matrix::translate(-f64::from(self.scroll_x), -f64::from(self.scroll_y))
         } else {
             Matrix::IDENTITY
         };
@@ -606,13 +615,13 @@ impl Snapshot<'_> {
     }
 
     /// Offset metrics use the original layout, independent of scrolling and transforms.
-    fn auto_skipped(&self, id: NodeId) -> bool {
+    pub(crate) fn auto_skipped(&self, id: NodeId) -> bool {
         self.find_box(id).is_some_and(|f| {
             lode_layout::skips_auto_contents(
                 f.b,
                 f.frame,
                 Rect {
-                    x: 0.,
+                    x: self.scroll_x,
                     y: self.scroll_y,
                     width: self.layout.viewport.width,
                     height: self.layout.viewport.height,
@@ -621,7 +630,7 @@ impl Snapshot<'_> {
         })
     }
 
-    fn geometry(
+    pub(crate) fn geometry(
         &self,
         node: Option<NodeId>,
         container: Option<&lode_layout::ScrollContainer>,
@@ -649,7 +658,7 @@ impl Snapshot<'_> {
                 (vp.height - gt - gb).max(0.),
             ];
             g.scroll = [
-                0.,
+                self.scroll_x,
                 self.scroll_y,
                 self.layout.document_width,
                 self.layout.document_height,
@@ -759,7 +768,7 @@ impl Snapshot<'_> {
 }
 
 /// A finite positive effective zoom, else 1 (a zero zoom is treated as 1).
-fn zoom_factor(z: f32) -> f32 {
+pub(crate) fn zoom_factor(z: f32) -> f32 {
     if z.is_finite() && z > 0.0 { z } else { 1.0 }
 }
 
@@ -888,13 +897,14 @@ impl PageHost {
             styles: &self.page.styles,
             layout: self.tree.as_ref().map_or(&self.page.layout, |(_, t)| t),
             boxes: &self.page.boxes,
+            scroll_x: 0.0,
             scroll_y: self.env.scroll_y,
         }
     }
 }
 
 impl Snapshot<'_> {
-    fn hits(&self, map: &lode_paint::HitMap, x: f32, y: f32) -> Vec<NodeId> {
+    pub(crate) fn hits(&self, map: &lode_paint::HitMap, x: f32, y: f32) -> Vec<NodeId> {
         let vp = self.layout.viewport;
         if !(x >= 0. && y >= 0. && x < vp.width && y < vp.height) {
             return vec![];
@@ -902,11 +912,11 @@ impl Snapshot<'_> {
         let mut seen = std::collections::HashSet::new();
         let mut result = Vec::new();
         let scroll = Point {
-            x: 0.,
+            x: self.scroll_x,
             y: self.scroll_y,
         };
         for id in map
-            .hit_stack_scrolled(x, y + scroll.y, scroll)
+            .hit_stack_scrolled(x + scroll.x, y + scroll.y, scroll)
             .into_iter()
             .chain(self.doc.document_element())
         {
@@ -1515,6 +1525,7 @@ impl ParseHost {
             styles,
             layout: tree.as_ref().unwrap_or(layout),
             boxes,
+            scroll_x: 0.0,
             scroll_y: scroll.y,
         };
         Ok(f(&snap))
@@ -1658,6 +1669,7 @@ impl LayoutHost for ParseHost {
             styles,
             layout,
             boxes,
+            scroll_x: 0.0,
             scroll_y: scroll.y,
         };
         let c = node.filter(|_| scrollable).and_then(|id| {
