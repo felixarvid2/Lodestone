@@ -488,6 +488,7 @@ pub struct WebAnimation {
     pub easing: String,
     pub frames: Vec<(f32, String)>,
     pub default_op: u8,
+    pub iteration_accumulate: bool,
     pub composition: Vec<(f32, u8)>,
     pub end_delay: f64,
     pub edited: bool,

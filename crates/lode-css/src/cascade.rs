@@ -825,32 +825,43 @@ fn compute_mask(
     }
     let pm = &parent.mask;
     // Each layer's image: its gradient, or the URL of an image reference.
-    type MaskImage = (Option<Gradient>, Option<std::sync::Arc<str>>);
+    type MaskImage = (
+        Option<Gradient>,
+        Option<std::sync::Arc<str>>,
+        Option<std::sync::Arc<crate::ImageSet>>,
+    );
     let images: Vec<MaskImage> = mask_list(
         cascaded,
         Prop::MaskImage,
         || {
             pm.iter()
-                .map(|l| (l.image.clone(), l.url.clone()))
+                .map(|l| (l.image.clone(), l.url.clone(), l.source_set.clone()))
                 .collect()
         },
         |v| match v {
             Value::MaskImage(l) => l
                 .iter()
                 .map(|s| match s {
-                    None => (None, None),
+                    None => (None, None, None),
+                    Some(crate::border_image::SpecSource::Set(s)) => {
+                        let set = select_image_set(s, ctx.dpr);
+                        (None, set.chosen().map(|o| o.url.clone()), Some(set))
+                    }
                     Some(crate::border_image::SpecSource::Gradient(g)) => {
-                        (Some(g.compute(ctx, color, dark)), None)
+                        (Some(g.compute(ctx, color, dark)), None, None)
                     }
                     Some(crate::border_image::SpecSource::Url(u)) => {
-                        (None, Some(std::sync::Arc::from(u.as_str())))
+                        (None, Some(std::sync::Arc::from(u.as_str())), None)
                     }
                 })
                 .collect(),
             _ => Vec::new(),
         },
     );
-    if images.iter().all(|(g, u)| g.is_none() && u.is_none()) {
+    if images
+        .iter()
+        .all(|(g, u, set)| g.is_none() && u.is_none() && set.is_none())
+    {
         return Vec::new();
     }
     let modes = mask_list(
@@ -937,7 +948,8 @@ fn compute_mask(
     images
         .into_iter()
         .enumerate()
-        .map(|(i, (image, url))| MaskLayerStyle {
+        .map(|(i, (image, url, source_set))| MaskLayerStyle {
+            source_set,
             image,
             url,
             mode: at(&modes, i, MaskMode::MatchSource),
@@ -1249,11 +1261,9 @@ fn resolve_animations(
             let Some(underlying) = read(style, track.prop) else {
                 return false;
             };
-            if spec
-                .control
-                .as_ref()
-                .is_some_and(|c| c.default_op != 0 || !c.composition.is_empty())
-            {
+            if spec.control.as_ref().is_some_and(|c| {
+                c.iteration_accumulate || c.default_op != 0 || !c.composition.is_empty()
+            }) {
                 track.base = Some(Arc::new(underlying.clone()));
             }
             if track.points[0].0 != 0. {
@@ -1589,10 +1599,16 @@ fn compute_border_image(
         Act::Inherit => {
             b.source = parent.border_image.source.clone();
             b.source_url = parent.border_image.source_url.clone();
+            b.source_set = parent.border_image.source_set.clone();
         }
         Act::Value(Value::BorderImageSource(s)) => match s {
             Some(crate::border_image::SpecSource::Gradient(g)) => {
                 b.source = Some(g.compute(ctx, color, dark));
+            }
+            Some(crate::border_image::SpecSource::Set(s)) => {
+                let set = select_image_set(s, ctx.dpr);
+                b.source_url = set.chosen().map(|o| o.url.clone());
+                b.source_set = Some(set);
             }
             Some(crate::border_image::SpecSource::Url(u)) => b.source_url = Some(u.as_str().into()),
             None => {}
@@ -1666,10 +1682,16 @@ fn compute_mask_border(
         Act::Inherit => {
             b.source = parent.mask_border.source.clone();
             b.source_url = parent.mask_border.source_url.clone();
+            b.source_set = parent.mask_border.source_set.clone();
         }
         Act::Value(Value::BorderImageSource(s)) => match s {
             Some(crate::border_image::SpecSource::Gradient(g)) => {
                 b.source = Some(g.compute(ctx, color, dark));
+            }
+            Some(crate::border_image::SpecSource::Set(s)) => {
+                let set = select_image_set(s, ctx.dpr);
+                b.source_url = set.chosen().map(|o| o.url.clone());
+                b.source_set = Some(set);
             }
             Some(crate::border_image::SpecSource::Url(u)) => b.source_url = Some(u.as_str().into()),
             None => {}

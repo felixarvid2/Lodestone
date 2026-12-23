@@ -1904,6 +1904,10 @@ fn web_animations_control_css_transitions_and_edit_author_effects() {
             setTimeout(()=>{
                 let t=a.getAnimations()[0];
                 console.log([t instanceof CSSTransition,t.transitionProperty,t.effect.getKeyframes()[1].width].join("/"));
+                for (const [ctor,prop,obj] of [[CSSAnimation,"animationName",t],[CSSTransition,"transitionProperty",x]]) {
+                    try {Object.getOwnPropertyDescriptor(ctor.prototype,prop).get.call(obj);}
+                    catch(e){console.log(e.name);}
+                }
                 t.pause();t.currentTime=500;
                 console.log(getComputedStyle(a).width);
                 setTimeout(()=>{console.log(getComputedStyle(a).width);t.cancel();console.log(getComputedStyle(a).width);},200);
@@ -1924,6 +1928,8 @@ fn web_animations_control_css_transitions_and_edit_author_effects() {
                 "10px/30px",
                 "75px",
                 "true/width/120px",
+                "TypeError",
+                "TypeError",
                 "70px",
                 "70px",
                 "120px"
@@ -1957,6 +1963,45 @@ fn web_animations_compose_endpoints_and_typed_variables() {
         assert_eq!(
             console(&v.drain_events()),
             ["70px/10px", "20px", "45px", "45px"]
+        );
+    });
+}
+
+#[test]
+fn web_animations_accumulate_complete_iterations_before_interpolation() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<div id=a></div><script>
+        setTimeout(()=>{
+            const a=document.getElementById("a");
+            const x=a.animate({width:["10px","30px"]},{duration:1000,iterations:3,iterationComposite:"accumulate",fill:"both"});
+            x.pause();x.currentTime=1500;
+            console.log(getComputedStyle(a).width);
+            const copy=new KeyframeEffect(x.effect);
+            x.currentTime=3000;
+            console.log(getComputedStyle(a).width);
+            x.effect.iterationComposite="replace";
+            console.log([getComputedStyle(a).width,copy.iterationComposite].join("/"));
+            try { x.effect.iterationComposite="add"; } catch(e) {console.log(e.name);}
+            try { new KeyframeEffect(a,[],{iterationComposite:null}); } catch(e) {console.log(e.name);}
+            x.effect.iterationComposite="accumulate";x.currentTime=250;
+            console.log(getComputedStyle(a).width);
+        },0);</script>"#,
+            true,
+        );
+        let t = Instant::now();
+        v.pump(t);
+        v.pump(t + ms(20));
+        assert_eq!(
+            console(&v.drain_events()),
+            [
+                "50px",
+                "90px",
+                "30px/accumulate",
+                "TypeError",
+                "TypeError",
+                "15px"
+            ]
         );
     });
 }

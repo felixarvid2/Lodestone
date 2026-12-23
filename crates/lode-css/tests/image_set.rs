@@ -317,3 +317,31 @@ fn urls_resolve_against_the_sheet_base() {
         "image-set(url(\"http://x.test/css/img/a.png\") 1x type(\"image/png\"))"
     );
 }
+
+#[test]
+fn mask_and_border_layers_select_the_same_density_as_backgrounds() {
+    let set = "image-set('skip' 2x type('image/unknown'),url(low) 1x,'high' 2x)";
+    for (dpr, want) in [(1., "low"), (1.5, "high"), (3., "high")] {
+        let s = style(
+            &format!("mask:{set} no-repeat;mask-border:{set} 12 fill;border-image:{set} 5 round"),
+            dpr,
+        );
+        assert_eq!(s.mask[0].url.as_deref(), Some(want));
+        assert_eq!(s.mask_border.source_url.as_deref(), Some(want));
+        assert_eq!(s.border_image.source_url.as_deref(), Some(want));
+        for property in ["mask-image", "mask-border-source", "border-image-source"] {
+            let css = value(&s, property);
+            assert!(
+                css.contains("image-set(") && css.contains("low") && css.contains("high"),
+                "{css}"
+            );
+        }
+    }
+    let s = style(
+        "mask-image:image-set('skip' type('image/unknown'));border-image-source:-webkit-image-set('one' 1x)",
+        2.,
+    );
+    assert_eq!(s.mask.len(), 1);
+    assert!(s.mask[0].url.is_none());
+    assert_eq!(s.border_image.source_url.as_deref(), Some("one"));
+}
