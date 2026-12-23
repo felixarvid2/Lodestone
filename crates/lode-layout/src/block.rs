@@ -4451,7 +4451,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let select = b.node?;
         let font = crate::inline::vertical_metrics(self.text, &style);
         let mut widest = 0.0f32;
-        for label in menu_items(self.doc, select) {
+        let transforms = style.text_transform != lode_css::TextTransform::None
+            || style.text_transform_extra != lode_css::TextTransformExtra::default();
+        for mut label in menu_items(self.doc, select) {
+            if transforms {
+                let indent = label.len() - label.trim_start().len();
+                let item = crate::box_gen::InlineItem::Text {
+                    node: select,
+                    style: style.clone(),
+                    generated: Some(label[indent..].into()),
+                    first_line: None,
+                    option_selected: false,
+                };
+                label.truncate(indent);
+                for p in crate::whitespace::process(&[item], self.doc) {
+                    label.push_str(&p.text);
+                }
+            }
             widest = widest.max(self.label_width(&label, &font, &style));
         }
         let p = crate::box_gen::MENU_PADDING;

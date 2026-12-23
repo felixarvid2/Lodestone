@@ -244,3 +244,12 @@ fn an_image_input_shows_its_image_and_sends_its_form() {
         b.click();</script>";
     assert_eq!(answers(html), ["30 20", "true q,a i.x,0 i.y,0"]);
 }
+
+#[test]
+fn a_drop_down_has_room_for_its_transformed_label() {
+    let html = "<select id=a style='text-transform:uppercase'><option>this text</select>\
+        <select id=b><option>THIS TEXT</select><select id=c><option>this text</select>\
+        <script>const w = s => document.querySelector(s).offsetWidth;\
+        console.log(w('#a') === w('#b'), w('#a') > w('#c'));</script>";
+    assert_eq!(answers(html), ["true true"]);
+}
