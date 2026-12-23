@@ -537,9 +537,9 @@ lists the shared properties in definition order. Examples include
   `getContext`, `toDataURL`, `toBlob`; the `OffscreenCanvas`,
   `OffscreenCanvasRenderingContext2D`, `CanvasRenderingContext2D`, `ImageData`,
   `CanvasGradient`, `Path2D`, `CanvasPattern`, `ImageBitmap` and `createImageBitmap` globals.
-- `sheets.js`: the CSSOM sheet and rule classes (with the grouping, supports, layer, container
-  and page rules) and `MediaList`; `sheet` and `disabled` of `<style>` and `<link>`;
-  `document.styleSheets` and `adoptedStyleSheets`.
+- `sheets.js`: the CSSOM sheet and rule classes (with the grouping, supports, layer, container,
+  page, scope and starting-style rules) and `MediaList`; `sheet` and `disabled` of `<style>` and
+  `<link>`; `document.styleSheets` and `adoptedStyleSheets`.
 - `storage/indexed.js`: the eleven `IDB*` interfaces and `indexedDB`.
 - `web/streams.js` with `web/compression.js` (one binding): `Blob.prototype.stream` and the
   stream globals (`ReadableStream` and its readers and controllers, `WritableStream`,

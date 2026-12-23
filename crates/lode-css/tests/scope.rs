@@ -88,6 +88,42 @@ fn invalid_preludes_drop_the_whole_block() {
 }
 
 #[test]
+fn cssom_parts_split_and_validate_the_prelude() {
+    let pair =
+        |a: Option<&str>, b: Option<&str>| Some((a.map(str::to_owned), b.map(str::to_owned)));
+    assert_eq!(scope_parts("", false), pair(None, None));
+    assert_eq!(
+        scope_parts(" (.a, #b > .c) to (.slot) ", false),
+        pair(Some(".a, #b > .c"), Some(".slot"))
+    );
+    assert_eq!(
+        scope_parts("(.a) to(.b)", false),
+        pair(Some(".a"), Some(".b"))
+    );
+    assert_eq!(
+        scope_parts("(.a) TO (:scope > .b)", false),
+        pair(Some(".a"), Some(":scope > .b"))
+    );
+    assert_eq!(scope_parts("to (> .b)", false), pair(None, Some("> .b")));
+    assert_eq!(scope_parts("(> .a)", true), pair(Some("> .a"), None));
+    assert_eq!(scope_parts("(> .a)", false), None);
+    for bad in [
+        "()",
+        "(.a) to",
+        "(.a) to ()",
+        "(.a) (.b)",
+        "(.a) to (.b) x",
+        "(.a::before)",
+        "(.a:unknown-link-state)",
+        ".a",
+        "(.a",
+        "(.a;",
+    ] {
+        assert_eq!(scope_parts(bad, false), None, "{bad}");
+    }
+}
+
+#[test]
 fn invalid_inner_selector_drops_only_that_rule() {
     let css = "@scope (.a) { p:bogus { width: 1px } q { width: 2px } }";
     assert_eq!(rules(css), 1);

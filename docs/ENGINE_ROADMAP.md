@@ -637,11 +637,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   proximity (generations to the nearest root the selector matches through) sorts after layers
   and specificity and before order of appearance; unscoped rules have infinite proximity. Nests
   in `@media`, `@supports`, `@layer`, `@container` and itself (an inner `@scope` is rooted at
-  elements in the outer scope and its start is relative to the outer root). Not supported: `&`
-  (the engine has no CSS Nesting at this point), sibling hops in proximity, CSSOM
-  (`CSSScopeRule`). Caps: 64 `@scope` blocks per sheet (256 tracked per document), 8 nested
-  levels, 8 roots remembered per scope and element, and a match/evaluation budget (see
-  `SECURITY_MODEL.md`).
+  elements in the outer scope and its start is relative to the outer root). The CSSOM exposes
+  kept blocks as `CSSScopeRule` (§2.5.1) with `start`, `end`, `cssRules` and `cssText`;
+  malformed preludes are dropped when parsing and throw `SyntaxError` from `insertRule`.
+  Not supported: sibling hops in proximity. Caps: 64 `@scope` blocks per sheet (256 tracked per
+  document), 8 nested levels, 8 roots remembered per scope and element, and a
+  match/evaluation budget (see `SECURITY_MODEL.md`).
 - CSS Nesting Module 1: **Implemented** (lode-css parser, no cascade changes: nested rules are
   flattened into ordinary rules in source order). Style rules nest inside style rules
   (`.a { & .b {} }`, the relative forms `.a { .b {} }` and `> .b`, `+ .b`, `~ .b`, `&` in any
