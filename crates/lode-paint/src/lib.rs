@@ -509,9 +509,8 @@ pub enum DisplayItem {
         stops: Vec<ColorStop>,
     },
     /// A `border-image` with a `url()` image source (CSS Backgrounds 3 §6): `rect` is the
-    /// border image area, `slice` the slice offsets in image px and `widths` the used
-    /// border-image widths (px, already scaled to fit); `image` is the decoded image, whose
-    /// natural size is its pixel size. The nine parts are drawn as for
+    /// border image area, `slice` the slice offsets in the image as it is `natural` px large and
+    /// `widths` the used border-image widths (px, already scaled to fit). The nine parts are drawn as for
     /// [`DisplayItem::BorderImage`], with each slice of the image scaled onto its piece.
     /// Not clipped by `border-radius`.
     BorderImageUrl {
@@ -521,6 +520,7 @@ pub enum DisplayItem {
         fill: bool,
         repeat: [lode_css::BorderImageRepeat; 2],
         image: std::sync::Arc<lode_image::DecodedImage>,
+        natural: (f32, f32),
     },
     /// A replaced element's image (`<img>`), drawn at `dest` and clipped to `rect` (the
     /// element's content box, in document px); `dest` is the image's place inside the box from
@@ -3091,7 +3091,15 @@ fn paint_head<'a>(
             // by the effective zoom maps image pixels to the scaled layout px.
             let z = sane_zoom(b.style.effective_zoom);
             let d = if z > 0.0 { d / z } else { d };
-            let (nw, nh) = (image.width() as f32 / d, image.height() as f32 / d);
+            let natural = image.natural_size().scaled(1.0 / d);
+            let (nw, nh) = if b.style.object_view_box.is_some() {
+                (image.width() as f32 / d, image.height() as f32 / d)
+            } else if natural.ratio.is_some() {
+                natural.concrete(None, None, (content.width, content.height))
+            } else {
+                // An SVG image without proportions takes those of the box.
+                (content.width, content.height)
+            };
             // `object-view-box`: the view box in image pixels; it replaces the natural size
             // used for `object-fit` / `object-position`.
             let view = b.style.object_view_box.as_ref().map(|vb| {
@@ -3954,17 +3962,8 @@ fn image_layer_item(
     } else {
         1.0
     };
-    let intrinsic = (
-        image.width() as f32 / density * zoom,
-        image.height() as f32 / density * zoom,
-    );
-    let p = background::place_image(
-        layer.size,
-        layer.position,
-        layer.repeat,
-        origin,
-        Some(intrinsic),
-    )?;
+    let intrinsic = image.natural_size().scaled(zoom / density);
+    let p = background::place_image(layer.size, layer.position, layer.repeat, origin, intrinsic)?;
     Some(DisplayItem::BackgroundImage {
         rect: clip,
         tile: p.tile,
@@ -4049,14 +4048,9 @@ fn mask_layers(
                     }
                     any = true;
                     let img = images.get(url)?;
-                    let intrinsic = (img.width() as f32 * zoom, img.height() as f32 * zoom);
-                    let p = background::place_image(
-                        l.size,
-                        l.position,
-                        l.repeat,
-                        origin,
-                        Some(intrinsic),
-                    )?;
+                    let intrinsic = img.natural_size().scaled(zoom);
+                    let p =
+                        background::place_image(l.size, l.position, l.repeat, origin, intrinsic)?;
                     Some(MaskImage {
                         rect: clip,
                         radii: clip_radii,
@@ -4113,7 +4107,7 @@ fn mask_layers(
                     &bi,
                     rect,
                     d.border,
-                    (img.width() as f32 * zoom, img.height() as f32 * zoom),
+                    img.natural_size().scaled(zoom),
                 ) && bound(Some(geo.area))
                 {
                     any = true;
@@ -4124,7 +4118,7 @@ fn mask_layers(
                         fill: geo.fill,
                         repeat: geo.repeat,
                         gradient: None,
-                        image: Some(std::sync::Arc::clone(img)),
+                        image: Some((std::sync::Arc::clone(img), geo.image)),
                     });
                 }
             } else if bound(Some(rect)) {
@@ -4181,7 +4175,7 @@ fn border_image_item(
             style,
             rect,
             b.dimensions.border,
-            (image.width() as f32 * z, image.height() as f32 * z),
+            image.natural_size().scaled(z),
         )?;
         return Some(DisplayItem::BorderImageUrl {
             rect: g.area,
@@ -4190,6 +4184,7 @@ fn border_image_item(
             fill: g.fill,
             repeat: g.repeat,
             image: std::sync::Arc::clone(image),
+            natural: g.image,
         });
     }
     let source = style.source.as_ref()?;
@@ -10245,6 +10240,7 @@ fn rasterize_inner(
                 fill,
                 repeat,
                 image,
+                natural,
             } => {
                 if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
                     || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
@@ -10255,7 +10251,7 @@ fn rasterize_inner(
                     geometry: border_image::Geometry {
                         // As for the gradient arm: the area and the piece widths snap.
                         area: snap.rect(*rect),
-                        image: (image.width() as f32, image.height() as f32),
+                        image: *natural,
                         slice: *slice,
                         widths: snap.sides(*widths),
                         fill: *fill,

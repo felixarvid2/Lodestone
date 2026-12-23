@@ -54,7 +54,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use lode_css::{ComputedStyle, ImageOrientation};
+use lode_css::{ComputedStyle, ImageOrientation, SizeKeyword};
 use lode_dom::NodeId;
 use lode_image::DecodedImage;
 
@@ -209,6 +209,16 @@ impl SvgSize {
         }
     }
 
+    /// The size of an SVG image of `density`.
+    fn of_image(natural: lode_image::NaturalSize, density: f32) -> Self {
+        let n = natural.scaled(1.0 / density);
+        SvgSize {
+            width: n.width,
+            height: n.height,
+            view: n.ratio.filter(|_| !n.stretches).map(|r| (r, 1.0)),
+        }
+    }
+
     fn ratio(&self) -> Option<f32> {
         let (w, h) = match (self.width, self.height) {
             (Some(w), Some(h)) => (w, h),
@@ -332,7 +342,14 @@ impl ReplacedContent {
             1.0
         };
         let scaled = |v: f32| non_negative(finite(v * z));
-        if let Some(svg) = self.svg {
+        let d = sane_density(self.density);
+        // An SVG image without a viewBox rectangle on it is sized like an `<svg>`.
+        let drawing = self
+            .image
+            .as_ref()
+            .filter(|i| i.is_drawing() && style.object_view_box.is_none())
+            .map(|i| SvgSize::of_image(i.natural_size(), d));
+        if let Some(svg) = self.svg.or(drawing) {
             let ((w, h), fills) = svg.natural();
             return Some(Natural {
                 size: (scaled(w), scaled(h)),
@@ -354,7 +371,6 @@ impl ReplacedContent {
                 fills: false,
             });
         }
-        let d = sane_density(self.density);
         self.image.as_ref().map(|i| {
             let (w, h) = (scaled(i.width() as f32 / d), scaled(i.height() as f32 / d));
             match &style.object_view_box {
@@ -400,7 +416,14 @@ pub(crate) fn used_size(
     let pct_base = cbw.unwrap_or(0.0);
     let hedges = horizontal_edges(style, pct_base);
     let vedges = crate::aspect::vertical_edges(style, pct_base);
-    let w_spec = content_size(&style.width, cbw, hedges, style.box_sizing);
+    let k = &style.size_keywords;
+    // `stretch`: what the containing block has room for.
+    let stretch = |kw: &SizeKeyword| {
+        let room = cbw.filter(|_| *kw == SizeKeyword::Stretch)?;
+        Some(crate::block::stretch_width(style, room))
+    };
+    let w_spec =
+        stretch(&k.width).or_else(|| content_size(&style.width, cbw, hedges, style.box_sizing));
     let h_spec = content_size(&style.height, cbh, vedges, style.box_sizing);
     let wl = size_limits(
         style,
@@ -408,6 +431,10 @@ pub(crate) fn used_size(
         style.max_width.clone(),
         cbw,
         hedges,
+    );
+    let wl = (
+        stretch(&k.min_width).unwrap_or(wl.0),
+        stretch(&k.max_width).unwrap_or(wl.1),
     );
     let hl = size_limits(
         style,
@@ -452,7 +479,11 @@ pub(crate) fn used_size(
                     Some(r) if r.is_finite() && r > 0.0 => nw / r,
                     _ => nh,
                 };
-                constrain(nw, nh, wl, hl)
+                if ratio.is_none() {
+                    (clamp(nw, wl), clamp(nh, hl))
+                } else {
+                    constrain(nw, nh, wl, hl)
+                }
             }
             None => (clamp(0.0, wl), clamp(0.0, hl)),
         },

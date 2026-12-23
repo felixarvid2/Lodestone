@@ -41,10 +41,11 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use boa_engine::object::ConstructorBuilder;
+use boa_engine::object::{ConstructorBuilder, FunctionObjectBuilder, builtins::JsArray};
 use boa_engine::property::Attribute;
 use boa_engine::{
-    Context, JsData, JsError, JsObject, JsResult, JsString, JsValue, NativeFunction, js_string,
+    Context, JsData, JsError, JsObject, JsResult, JsString, JsSymbol, JsValue, NativeFunction,
+    js_string,
 };
 use boa_gc::{Finalize, Trace};
 use lode_dom::{Document, NodeId};
@@ -659,7 +660,7 @@ fn get_property_value(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
     let name = if name.starts_with("--") {
         name
     } else {
-        name.to_ascii_lowercase()
+        lode_css::standard_name(&name.to_ascii_lowercase()).to_owned()
     };
     Ok(js_str(
         &read_property(id, &shared, pseudo, &name)?.unwrap_or_default(),
@@ -679,6 +680,18 @@ fn length(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::from(
         lode_css::computed_property_names().count() as u32
     ))
+}
+
+/// `[Symbol.iterator]`: the names of the properties.
+fn names(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let n = length(this, &[], ctx)?.to_u32(ctx)?;
+    let names = (0..n)
+        .map(|i| item(this, &[i.into()], ctx))
+        .collect::<JsResult<Vec<_>>>()?;
+    let list = JsArray::from_iter(names, ctx);
+    let values = list.get(JsSymbol::iterator(), ctx)?;
+    let values = values.as_callable().ok_or_else(illegal)?;
+    values.call(&list.into(), &[], ctx)
 }
 
 fn item(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -740,8 +753,16 @@ fn style_members(b: &mut Builder<'_>) {
         Ok(JsValue::null())
     });
     super::accessor(b, "cssText", css_text_get, set_property);
+    let names = NativeFunction::from_fn_ptr(names);
+    let names = FunctionObjectBuilder::new(b.context().realm(), names)
+        .name(js_string!("values"))
+        .length(0)
+        .build();
+    let hidden = Attribute::WRITABLE | Attribute::CONFIGURABLE;
+    b.property(JsSymbol::iterator(), names, hidden);
     let realm = b.context().realm().clone();
     let setter: Native = set_property;
+    let prefixed: Vec<_> = lode_css::prefixed_names().collect();
     for name in lode_css::computed_property_names().chain(lode_css::computed_shorthand_names()) {
         let get = property_getter(name).to_js_function(&realm);
         let set = NativeFunction::from_fn_ptr(setter).to_js_function(&realm);
@@ -753,8 +774,26 @@ fn style_members(b: &mut Builder<'_>) {
             attr,
         );
         let camel = lode_css::camel_case(name);
+        let mut also = |key: &str| {
+            b.accessor(
+                JsString::from(key),
+                Some(get.clone()),
+                Some(set.clone()),
+                attr,
+            );
+        };
+        // `-webkit-x` is `WebkitX` and `webkitX`.
+        if let Some(rest) = camel.strip_prefix('W').filter(|_| name.starts_with('-')) {
+            also(&format!("w{rest}"));
+        }
         if camel != name {
-            b.accessor(JsString::from(camel.as_str()), Some(get), Some(set), attr);
+            also(&camel);
+        }
+        for (old, _) in prefixed.iter().filter(|(_, new)| *new == name) {
+            let camel = lode_css::camel_case(old);
+            also(old);
+            also(&camel);
+            also(&format!("w{}", &camel[1..]));
         }
     }
 }

@@ -31,12 +31,14 @@
 //! - The result is premultiplied (rounded), as tiny-skia expects.
 
 mod bmp;
+mod drawing;
 use std::fmt;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+pub use drawing::{Drawing, NaturalSize};
 use image::metadata::Orientation as ExifOrientation;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
@@ -206,6 +208,9 @@ pub struct DecodedImage {
     animation: Option<Arc<Animation>>,
     /// The index of the frame shown now (0 for a still image).
     frame: AtomicU32,
+    /// What draws the image at other sizes, for an SVG image; the pixels here are then those of
+    /// its natural size.
+    vector: Option<Arc<drawing::Vector>>,
 }
 
 /// Clones the image and its animation; the clone shows the same frame as `self`.
@@ -223,6 +228,7 @@ impl Clone for DecodedImage {
             stored,
             animation: self.animation.clone(),
             frame: AtomicU32::new(self.frame.load(Ordering::Relaxed)),
+            vector: self.vector.clone(),
         }
     }
 }
@@ -289,7 +295,35 @@ impl DecodedImage {
             stored: OnceLock::new(),
             animation: None,
             frame: AtomicU32::new(0),
+            vector: None,
         })
+    }
+
+    /// Makes this the image that `drawing` draws, in its natural size `natural`.
+    pub fn with_drawing(mut self, drawing: Arc<dyn Drawing>, natural: NaturalSize) -> Self {
+        self.vector = Some(Arc::new(drawing::Vector::new(drawing, natural)));
+        self
+    }
+
+    /// The natural size in CSS px, for one image pixel to the px.
+    pub fn natural_size(&self) -> NaturalSize {
+        match &self.vector {
+            Some(v) => v.natural,
+            None => NaturalSize::of(self.width as f32, self.height as f32),
+        }
+    }
+
+    /// Whether the image is a drawing (SVG), which [`Self::drawn_at`] draws at any size.
+    pub fn is_drawing(&self) -> bool {
+        self.vector.is_some()
+    }
+
+    /// The image for a box of `size` CSS px that is `pixels` device pixels: a drawing is
+    /// rasterized for it (or was before) and fills it, with `preserveAspectRatio` where the
+    /// proportions differ. The size of the raster is `pixels` rounded up, or less when that is
+    /// too much. `None` for any other image and for a size without an area.
+    pub fn drawn_at(&self, size: (f32, f32), pixels: (f32, f32)) -> Option<Arc<DecodedImage>> {
+        self.vector.as_ref()?.at(size, pixels)
     }
 
     pub fn width(&self) -> u32 {
@@ -545,6 +579,7 @@ pub fn decode(bytes: &[u8], limits: &ImageLimits) -> Result<DecodedImage, ImageE
         stored: OnceLock::new(),
         animation: None,
         frame: AtomicU32::new(0),
+        vector: None,
     })
 }
 

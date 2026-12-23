@@ -1,0 +1,137 @@
+//! How wide and tall form controls are without a size of their own, and where a button's content
+//! goes. The numbers are Chromium's.
+
+use lodestone::{AllowAll, Engine, EngineConfig, Url, ViewConfig, ViewEvent};
+
+/// `"width height"` of the elements of `body` with the class `q`, rounded; the
+/// controls have 20px lines, and `field` stands for 20 columns.
+fn sizes(body: &str) -> Vec<String> {
+    let html = format!(
+        "<!DOCTYPE html><style>body{{margin:0;font:16px/20px monospace}}
+        input,textarea,select,button{{font:inherit;padding:0;border:0}}i{{display:block;width:10px;height:10px}}
+        .w{{width:300px}}.f{{display:flex;width:100px}}</style>{body}<script>
+        const ch = document.createElement('p'); ch.style.cssText = 'width:20ch;position:absolute';
+        document.body.append(ch);
+        const field = Math.round(ch.getBoundingClientRect().width);
+        for (const e of document.querySelectorAll('.q')) {{
+          const r = e.getBoundingClientRect(), w = Math.round(r.width);
+          console.log((w === field ? 'field' : w) + ' ' + Math.round(r.height));
+        }}</script>"
+    );
+    // Page scripts need the stack of the shell's main thread.
+    let run = move || {
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            ..EngineConfig::default()
+        });
+        let mut v = engine.create_view(ViewConfig::default(), Box::new(AllowAll));
+        v.load_html(&html, Url::parse("https://a.test/").unwrap());
+        v.pump(std::time::Instant::now());
+        let events = v.drain_events().into_iter();
+        events
+            .filter_map(|e| match e {
+                ViewEvent::Console { message, .. } => Some(message),
+                _ => None,
+            })
+            .collect()
+    };
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e))
+}
+
+#[test]
+fn an_auto_width_of_a_text_field_is_its_size() {
+    let out = sizes(
+        "<div class=w><input class=q><input class=q style='width:auto'><input class=q style='display:block'>
+        <input class=q style='float:left'><textarea class=q style='width:auto;height:auto'></textarea>
+        <textarea class=q rows=3 style='display:block;width:50px'></textarea></div>
+        <div style='width:100px'><input class=q style='max-width:100%'></div>",
+    );
+    assert_eq!(
+        out,
+        [
+            "field 20", "field 20", "field 20", "field 20", "field 40", "50 60", "100 20"
+        ]
+    );
+}
+
+#[test]
+fn a_text_field_stretches_where_other_boxes_do() {
+    let out = sizes(
+        "<div class=w style='display:flex;flex-direction:column'><input class=q><input class=q style='align-self:start'></div>
+        <div class=w style='display:grid'><textarea class=q></textarea></div>
+        <div style='position:relative;width:300px'><input class=q style='position:absolute;left:0;right:0'></div>",
+    );
+    assert_eq!(out, ["300 20", "field 20", "300 40", "300 20"]);
+}
+
+#[test]
+fn a_text_field_keeps_its_size_in_a_narrow_line_unless_its_width_is_a_percentage() {
+    let out = sizes(
+        "<div class=f><input class=q><input class=q style='min-width:0'></div>
+        <div class=f><input class=q style='width:100%'><button class=q style='width:60px;flex:none'>a</button></div>
+        <div style='display:grid;width:100px;grid-template-columns:1fr'><input class=q></div>",
+    );
+    assert_eq!(out, ["field 20", "0 20", "40 20", "60 20", "field 20"]);
+}
+
+#[test]
+fn a_block_level_button_is_as_wide_as_its_content() {
+    let out = sizes(
+        "<div class=w><button class=q style='display:block'><i></i></button>
+        <button class=q style='display:flex'><i></i></button>
+        <button class=q style='display:block;width:100%'><i></i></button>
+        <button class=q style='display:block;min-width:50px'><i></i></button></div>
+        <div class=w style='display:grid'><button class=q><i></i></button></div>",
+    );
+    assert_eq!(out, ["10 10", "10 10", "300 10", "50 10", "300 10"]);
+}
+
+#[test]
+fn a_button_centres_its_content() {
+    let engine = Engine::new(EngineConfig::default());
+    for style in [
+        "height:50px",
+        "min-height:50px",
+        "display:block;height:50px",
+        "min-height:50px;float:left",
+    ] {
+        let mut v = engine.create_view(ViewConfig::default(), Box::new(AllowAll));
+        let html = format!(
+            "<!DOCTYPE html><body style='margin:0'><button style='border:0;padding:0;background:none;{style}'>
+             <i style='display:block;width:10px;height:10px;background:red'></i></button>"
+        );
+        v.load_html(&html, Url::parse("https://a.test/").unwrap());
+        let f = v.render();
+        let red: Vec<u32> = (0..f.height)
+            .filter(|y| {
+                let at = (y * f.width + 5) as usize * 4;
+                f.rgba[at..at + 3] == [255, 0, 0]
+            })
+            .collect();
+        assert_eq!((red.first(), red.len()), (Some(&20), 10), "{style}");
+    }
+}
+
+#[test]
+fn a_generated_box_is_placed_by_the_inline_element_around_it() {
+    let engine = Engine::new(EngineConfig::default());
+    let mut v = engine.create_view(ViewConfig::default(), Box::new(AllowAll));
+    v.load_html(
+        "<!DOCTYPE html><style>body{margin:0;font:16px/20px monospace}p{margin:0 0 0 40px}a{position:relative}
+         a::before{content:'';position:absolute;left:-30px;top:0;width:10px;height:10px;background:red}</style>
+         <div style='position:relative;padding-top:30px'><p><a>x</a></p></div>",
+        Url::parse("https://a.test/").unwrap(),
+    );
+    let f = v.render();
+    let red = |x: u32, y: u32| {
+        let at = (y * f.width + x) as usize * 4;
+        f.rgba[at..at + 3] == [255, 0, 0]
+    };
+    assert!(red(15, 36), "beside the link");
+    assert!(!red(5, 5), "not at the corner of the positioned block");
+}

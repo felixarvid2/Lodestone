@@ -1571,8 +1571,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         );
         let min_auto = matches!(min_prop, LengthPercentageAuto::Auto)
             && (!axis.row || st.size_keywords.min_width == SizeKeyword::None);
-        let wants_content = basis.is_none()
-            || (min_auto && !st.overflow_x.is_scrollable() && !st.overflow_y.is_scrollable());
+        let scrolls = self.scrolls_content(it.node);
+        let wants_content = basis.is_none() || (min_auto && !scrolls);
         if it.natural.is_none() && it.intrinsic.is_none() && wants_content {
             it.intrinsic = Some(self.content_intrinsic(it.node));
         }
@@ -1592,7 +1592,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let content_min = it.natural.or(it.intrinsic.map(|i| i.min)).unwrap_or(0.0);
         let base = non_negative(finite(basis.or(ratio_base).unwrap_or(content_max)));
         let min = if min_auto {
-            if !svg && !st.overflow_x.is_scrollable() && !st.overflow_y.is_scrollable() {
+            if !svg && !scrolls {
                 // Content-based minimum (§4.5).
                 let suggestion = main_size.map_or(content_min, |s| s.min(content_min));
                 suggestion.min(max)

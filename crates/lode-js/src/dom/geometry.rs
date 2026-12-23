@@ -65,7 +65,7 @@ fn visible(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
     Ok(JsArray::from_iter(values, ctx).into())
 }
 
-fn fragments(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+pub(super) fn fragments(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (id, shared) = this_element(args.first().ok_or_else(illegal)?)?;
     let rects = query(&shared, |host, doc| host.client_rects(doc, id))?;
     Ok(JsArray::from_iter(

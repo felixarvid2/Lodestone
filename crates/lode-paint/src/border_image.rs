@@ -17,6 +17,7 @@ use tiny_skia::{Paint, Pixmap, Transform};
 
 use crate::gradient::{self, GradientShape};
 use crate::{ColorStop, fade};
+use lode_image::NaturalSize;
 
 /// At most this many tiles paint per region of a border image (an edge or the middle) in the
 /// `repeat`, `round` and `space` modes; a region that would need more is stretched instead.
@@ -74,7 +75,7 @@ pub(crate) fn geometry_with_image(
     style: &BorderImage,
     border_box: Rect,
     border: EdgeSizes,
-    image: (f32, f32),
+    image: NaturalSize,
 ) -> Option<Geometry> {
     geometry_with_source(style, border_box, border, Some(image))
 }
@@ -85,7 +86,7 @@ pub(crate) fn geometry_with_source(
     style: &BorderImage,
     border_box: Rect,
     border: EdgeSizes,
-    image_size: Option<(f32, f32)>,
+    image_size: Option<NaturalSize>,
 ) -> Option<Geometry> {
     let bw = [border.top, border.right, border.bottom, border.left];
     let outset: [f32; 4] = std::array::from_fn(|i| match style.outset[i] {
@@ -104,13 +105,11 @@ pub(crate) fn geometry_with_source(
     if !finite || !(area.width > 0.0 && area.height > 0.0) {
         return None;
     }
-    // The source image's natural size: the area for a gradient (no intrinsic size), the
-    // decoded size for a `url()` image. Vertical offsets are of the image's height.
-    let (iw, ih) = match image_size {
-        Some((w, h)) if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 => (w, h),
-        Some(_) => return None,
-        None => (area.width, area.height),
-    };
+    // The source image's natural size, with the area for what it lacks (a gradient has none). Vertical offsets are of the image's height.
+    let (iw, ih) = (image_size.unwrap_or_default()).concrete(None, None, (area.width, area.height));
+    if !(iw.is_finite() && ih.is_finite() && iw > 0.0 && ih > 0.0) {
+        return None;
+    }
     let dim = |side: usize| {
         if side == TOP || side == BOTTOM {
             ih
@@ -138,8 +137,7 @@ pub(crate) fn geometry_with_source(
             BorderImageWidth::Length(LengthPercentage::Px(p)) => *p,
             BorderImageWidth::Length(LengthPercentage::Percent(p)) => p / 100.0 * area_dim(i),
             BorderImageWidth::Length(LengthPercentage::Calc(c)) => c.resolve(area_dim(i)),
-            // A gradient has no intrinsic size: `border-width`. An image uses the natural size
-            // of its slice.
+            // A gradient has no natural size: `border-width`. An image uses that of its slice.
             BorderImageWidth::Auto => match image_size {
                 Some(_) => slice[i],
                 None => bw[i],
@@ -585,14 +583,27 @@ impl BorderImageImageDraw<'_> {
         if !ok || self.flat <= 0.0 || self.image.width() == 0 || self.image.height() == 0 {
             return;
         }
-        let Some(src) = tiny_skia::PixmapRef::from_bytes(
-            self.image.rgba(),
-            self.image.width(),
-            self.image.height(),
-        ) else {
+        let pieces = pieces(g);
+        // A drawing is made for the piece that is enlarged most.
+        let drawn = self.image.is_drawing().then(|| {
+            let k = pieces.iter().fold((0.0f32, 0.0f32), |k, p| {
+                (
+                    k.0.max(p.dst.width / p.src.width),
+                    k.1.max(p.dst.height / p.src.height),
+                )
+            });
+            let (kx, ky) = crate::image::device_scale(ts);
+            let pixels = (g.image.0 * k.0 * kx, g.image.1 * k.1 * ky);
+            self.image.drawn_at(g.image, pixels)
+        });
+        let drawn = drawn.flatten();
+        let image = drawn.as_deref().unwrap_or(self.image);
+        let Some(src) =
+            tiny_skia::PixmapRef::from_bytes(image.rgba(), image.width(), image.height())
+        else {
             return;
         };
-        for piece in pieces(g) {
+        for piece in pieces {
             let (fx, fy) = (
                 piece.dst.width / piece.src.width,
                 piece.dst.height / piece.src.height,
@@ -607,6 +618,10 @@ impl BorderImageImageDraw<'_> {
                 fy,
                 piece.dst.x - fx * piece.src.x,
                 piece.dst.y - fy * piece.src.y,
+            )
+            .pre_scale(
+                g.image.0 / image.width() as f32,
+                g.image.1 / image.height() as f32,
             );
             let Some(area) = tiny_skia::Rect::from_xywh(
                 piece.clip.x,

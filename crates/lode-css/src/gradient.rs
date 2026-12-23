@@ -645,6 +645,73 @@ fn parse_conic_args(inner: &[Token], repeating: bool) -> Option<SpecGradient> {
     })
 }
 
+/// `-webkit-linear-gradient([<angle> | <side-or-corner>]?, <stops>)`: the side is where the
+/// gradient starts, and the angles go counterclockwise from the right.
+fn parse_prefixed_linear(inner: &[Token], repeating: bool) -> Option<SpecGradient> {
+    let args = split_commas(inner);
+    let first = *args.first()?;
+    let to = [&[Token::Ident("to".into())], first].concat();
+    let direction = match first {
+        [t] if parse_angle(t).is_some() => parse_angle(t).map(|a| 90.0 - a),
+        _ => None,
+    }
+    .map(GradientDirection::Angle)
+    .or_else(|| {
+        Some(match parse_direction(&to)? {
+            GradientDirection::Angle(a) => GradientDirection::Angle((a + 180.0) % 360.0),
+            GradientDirection::Corner { right, bottom } => GradientDirection::Corner {
+                right: !right,
+                bottom: !bottom,
+            },
+        })
+    });
+    let stops = if direction.is_some() {
+        &args[1..]
+    } else {
+        &args[..]
+    };
+    Some(SpecGradient {
+        interpolation: None,
+        kind: SpecKind::Linear(direction.unwrap_or(GradientDirection::Angle(180.0))),
+        repeating,
+        items: parse_stop_list(stops, linear_stop)?,
+    })
+}
+
+/// `-webkit-radial-gradient([<position>,]? [[<shape> || <size>],]? <stops>)`, with `contain`
+/// and `cover` as further sizes.
+fn parse_prefixed_radial(inner: &[Token], repeating: bool) -> Option<SpecGradient> {
+    let args = split_commas(inner);
+    let mut rest = &args[..];
+    let mut center = CENTER_POINT;
+    if let Some(p) = rest.first().and_then(|a| parse_position(a)) {
+        center = p;
+        rest = &rest[1..];
+    }
+    let config: Vec<Token> = (rest.first()?.iter())
+        .map(|t| match t {
+            Token::Ident(i) if i.eq_ignore_ascii_case("contain") => {
+                Token::Ident("closest-side".into())
+            }
+            Token::Ident(i) if i.eq_ignore_ascii_case("cover") => {
+                Token::Ident("farthest-corner".into())
+            }
+            t => t.clone(),
+        })
+        .collect();
+    let mut size = DEFAULT_SIZE;
+    if let Some(s) = parse_radial_size(&config) {
+        size = s;
+        rest = &rest[1..];
+    }
+    Some(SpecGradient {
+        interpolation: None,
+        kind: SpecKind::Radial { size, center },
+        repeating,
+        items: parse_stop_list(rest, linear_stop)?,
+    })
+}
+
 /// Whether `name` is a gradient function this engine implements.
 pub(crate) fn is_gradient_function(name: &str) -> bool {
     matches!(
@@ -655,6 +722,10 @@ pub(crate) fn is_gradient_function(name: &str) -> bool {
             | "repeating-linear-gradient"
             | "repeating-radial-gradient"
             | "repeating-conic-gradient"
+            | "-webkit-linear-gradient"
+            | "-webkit-radial-gradient"
+            | "-webkit-repeating-linear-gradient"
+            | "-webkit-repeating-radial-gradient"
     )
 }
 
@@ -665,14 +736,26 @@ pub(crate) fn parse_gradient_call(toks: &[Token], i: usize) -> Option<(SpecGradi
         return None;
     };
     let name = name.to_ascii_lowercase();
-    let (kind, repeating) = match name.strip_prefix("repeating-") {
+    let (standard, prefixed) = match name.strip_prefix("-webkit-") {
         Some(k) => (k, true),
         None => (name.as_str(), false),
+    };
+    let (kind, repeating) = match standard.strip_prefix("repeating-") {
+        Some(k) => (k, true),
+        None => (standard, false),
     };
     let (end, closed) = skip_block(toks, i);
     let inner = &toks[i + 1..if closed { end - 1 } else { end }];
     // A standalone interpolation clause consumes the prelude comma.
     // Alongside geometry the clause must precede or follow all of it.
+    if prefixed {
+        let g = match kind {
+            "linear-gradient" => parse_prefixed_linear(inner, repeating)?,
+            "radial-gradient" => parse_prefixed_radial(inner, repeating)?,
+            _ => return None,
+        };
+        return Some((g, end));
+    }
     let first = split_commas(inner).into_iter().next()?;
     let is_in = |t: &Token| matches!(t,Token::Ident(word) if word.eq_ignore_ascii_case("in"));
     let mut interpolation = None;

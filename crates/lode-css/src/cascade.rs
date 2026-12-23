@@ -5057,22 +5057,21 @@ fn presentational_hint_css(
         "input" if html => {
             if lode_dom::forms::input_type(data).is_some_and(|t| t.is_text_field()) {
                 let n = control_count(data.attr("size"), 20, MAX_CONTROL_COLS);
-                css.push_str(&format!("width:{n}ch;"));
+                css.push_str(&format!("contain-intrinsic-width:{n}ch;"));
             }
         }
         "textarea" if html => {
             let cols = control_count(data.attr("cols"), 20, MAX_CONTROL_COLS);
             let rows = control_count(data.attr("rows"), 2, MAX_CONTROL_ROWS);
             css.push_str(&format!(
-                "width:{cols}ch;height:{}em;",
-                f64::from(rows) * 1.2
+                "contain-intrinsic-width:{cols}ch;contain-intrinsic-height:{rows}em;"
             ));
         }
         "select" if html && lode_dom::forms::select_is_list_box(data) => {
             let rows = lode_dom::forms::select_display_size(data);
             let tenths = u64::from(rows) * 12;
             css.push_str(&format!(
-                "line-height:1.2;height:calc({}.{}em + 2px);padding:0 4px;",
+                "overflow:hidden;line-height:1.2;height:calc({}.{}em + 2px);padding:0 4px;",
                 tenths / 10,
                 tenths % 10
             ));
@@ -5628,7 +5627,12 @@ fn cascade_declarations(
             _ => false,
         };
         if content {
-            for p in [Prop::Width, Prop::Height] {
+            for p in [
+                Prop::Width,
+                Prop::Height,
+                Prop::ContainIntrinsicWidth,
+                Prop::ContainIntrinsicHeight,
+            ] {
                 if hint_winners[p as usize] {
                     cascaded[p as usize] = None;
                 }
