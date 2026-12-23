@@ -1147,7 +1147,8 @@ documents is not consulted, by design).
   requests without a top-level URL share one partition), `Vary`-aware, never written to disk, per wrapper (shared between views
   only if the embedder shares the `Arc<HttpCache>`). **Caps:** 8 MiB per stored body (a bigger
   response streams through unstored; only the prefix read so far plus one 16 KiB chunk is held
-  while deciding), 64 MiB for all entries together (bodies, headers, keys, 128 bytes overhead
+  while deciding; the body of a `progressive` request is stored when it has been read to its end),
+  64 MiB for all entries together (bodies, headers, keys, 128 bytes overhead
   each), 4096 entries, 8 `Vary` variants per URL, 64 KiB of response headers per entry; least
   recently used entries are evicted, and an entry bigger than the total is not stored.
   Buffering a body checks cancellation per chunk and a 120 s deadline. **Policy still applies:**
@@ -3616,3 +3617,11 @@ reporting / security advisories). There is no bug bounty.
   credentials, nonce, integrity and referrer policy are the same; a script's
   refusal is not reported before the element asks. A page can cause requests that its scripts
   would have prevented, as in other browsers.
+- The beginning of a document (`preload::Ahead`): an `http(s)` HTML document of a view with
+  scripting is read ahead in the same way while it arrives, from its first KiB and each time it
+  has doubled, so sheets are then requested under the policies seen so far: a `<meta>` one applies
+  from its place on. The type, the attachment check, the headers and every redirect hop are
+  settled before, and the delegate has been asked about the final URL (once). The requests belong
+  to the navigation: they end with it, and a page of another URL, encoding, header policy or
+  referrer policy does not get their answers. A document that fails after its beginning has
+  caused requests but shows nothing.

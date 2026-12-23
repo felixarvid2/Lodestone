@@ -333,6 +333,7 @@ impl Engine {
             next_navigation: 1,
             net: NetState::new(Arc::clone(&self.pool), fetcher, policy),
             inflight: None,
+            ahead: None,
             frame_wanted: false,
             load_finished_waiting: None,
             counters: DebugCounters::default(),
@@ -1883,6 +1884,16 @@ struct InFlight {
     cause: NavigationCause,
     target: NavTarget,
     cancel: CancelToken,
+    beginning: Beginning,
+}
+
+/// What the beginning of a document that is being fetched has led to.
+#[derive(Default)]
+struct Beginning {
+    /// Its requests, once some of the document has arrived.
+    ahead: Option<Box<preload::Ahead>>,
+    /// What the delegate said about the URL that redirects led to, when it was asked early.
+    redirect: Option<NavigationDecision>,
 }
 
 /// What `load_entry` did.
@@ -1986,6 +1997,8 @@ pub struct View {
     net: NetState,
     /// The navigation whose document is being fetched on a worker (at most one per view).
     inflight: Option<InFlight>,
+    /// What the beginning of the document that is being committed requested, for `build_page`.
+    ahead: Option<Box<preload::Ahead>>,
     /// The output changed since the last `render()`.
     frame_wanted: bool,
     /// `LoadFinished` of the committed page, held back while its `http(s)` images are pending
@@ -3721,32 +3734,131 @@ impl View {
     /// fails) it; any other is for a cancelled navigation, which was already reported, and is
     /// dropped.
     fn apply_net_results(&mut self) {
+        let mut begun = None;
         while let Some(result) = self.net.try_recv() {
             if self.inflight.as_ref().is_none_or(|f| f.id != result.nav) {
                 continue;
             }
+            if result.more {
+                // The last one has all that those before it have.
+                begun = result.outcome.ok();
+                continue;
+            }
+            begun = None;
             let Some(InFlight {
-                id, cause, target, ..
+                id,
+                cause,
+                target,
+                beginning,
+                ..
             }) = self.inflight.take()
             else {
                 continue;
             };
+            let Beginning { ahead, redirect } = beginning;
+            self.ahead = ahead;
             self.prepare_script_position(&target);
             let outcome = match &target {
                 NavTarget::Push(e)
                 | NavTarget::Replace(e)
                 | NavTarget::Traverse { entry: e, .. } => {
                     let hint = e.download.clone();
-                    self.finish_fetched(id, &e.url.clone(), cause, hint.as_deref(), result.outcome)
+                    let url = e.url.clone();
+                    self.finish_fetched(id, &url, cause, hint.as_deref(), redirect, result.outcome)
                 }
                 NavTarget::Invalid { .. } => continue,
             };
+            self.ahead = None;
             match outcome {
                 LoadOutcome::Committed(url) => self.record_history(target, Some(url), Some(cause)),
                 LoadOutcome::Failed(error) => self.fail_navigation(id, target, error),
                 LoadOutcome::InFlight(_) | LoadOutcome::Download => {}
             }
         }
+        if let Some(mut inflight) = self.inflight.take() {
+            if let Some(doc) = begun {
+                let requested = inflight.target.url();
+                self.look_ahead(&mut inflight.beginning, &requested, inflight.cause, &doc);
+            }
+            if let Some(ahead) = &mut inflight.beginning.ahead {
+                ahead.pump();
+            }
+            self.inflight = Some(inflight);
+        }
+    }
+
+    /// Requests what `doc`, the beginning of the document that was `requested`, asks for (see
+    /// [`preload::Ahead`]).
+    fn look_ahead(
+        &self,
+        beginning: &mut Beginning,
+        requested: &str,
+        cause: NavigationCause,
+        doc: &net::FetchedDocument,
+    ) {
+        // A document that redirects led to is the delegate's to allow, as at its end.
+        if doc.url.as_str() != requested {
+            let decision = *beginning.redirect.get_or_insert_with(|| {
+                self.delegate.navigation_request(&NavigationRequest {
+                    url: doc.url.clone(),
+                    cause,
+                })
+            });
+            if decision == NavigationDecision::Deny {
+                return;
+            }
+        }
+        let Ok((html, encoding)) = net::decode_document(doc) else {
+            return;
+        };
+        let Some(scan) = preload::Scan::new(&html, &doc.csp, true) else {
+            return;
+        };
+        let origin = Origin::of(&doc.url);
+        let mut ahead = beginning
+            .ahead
+            .take()
+            .filter(|a| a.is_for(&doc.url, encoding, &doc.csp, doc.referrer_policy))
+            .unwrap_or_else(|| {
+                let mut host = script::ScriptHost::new(doc.csp.clone());
+                self.set_loaders(&mut host, &origin, encoding, doc.referrer_policy);
+                Box::new(preload::Ahead {
+                    url: doc.url.clone(),
+                    encoding,
+                    csp: doc.csp.clone(),
+                    referrer: doc.referrer_policy,
+                    host,
+                    sheets: None,
+                })
+            });
+        let sheets = ahead.sheets.take();
+        ahead.sheets = Some(self.parse_sheets(
+            &mut ahead.host,
+            &doc.url,
+            encoding,
+            doc.referrer_policy,
+            &scan,
+            sheets,
+        ));
+        beginning.ahead = Some(ahead);
+    }
+
+    /// Gives `host` what loads the scripts of a document.
+    fn set_loaders(
+        &self,
+        host: &mut script::ScriptHost,
+        origin: &Origin,
+        encoding: Encoding,
+        referrer: lode_net::ReferrerPolicy,
+    ) {
+        let mut net = self.net.script_net();
+        net.reports = host.reports.clone();
+        net.limits = self.engine_config.script_limits;
+        host.loader = script_loader::Loader::new(&net, origin.clone(), referrer);
+        if let Some(loader) = &mut host.loader {
+            loader.set_encoding(encoding);
+        }
+        host.modules = Some(script_modules::Modules::new(&net, origin.clone(), referrer));
     }
 
     /// Applies the image results workers queued: a new image is shown, with a layout if that can
@@ -4122,6 +4234,7 @@ impl View {
                             cause,
                             target,
                             cancel,
+                            beginning: Beginning::default(),
                         });
                     }
                 }
@@ -4265,11 +4378,23 @@ impl View {
                         .filter(|_| cause == NavigationCause::FormSubmit)
                         .map(|p| (p.csp.clone(), p.url.clone())),
                 },
+                ahead: self.engine_config.scripting && self.subresource_mode == LoadMode::Deferred,
             };
             return match self.load_mode {
                 LoadMode::Immediate => {
-                    let outcome = net::fetch_document(&*fetcher, &fetch, options, limit, &cancel);
-                    self.finish_fetched(nav, &url, cause, entry.download.as_deref(), outcome)
+                    let mut beginning = Beginning::default();
+                    let mut begun = |doc| {
+                        self.look_ahead(&mut beginning, url.as_str(), cause, &doc);
+                    };
+                    let begun = options.ahead.then_some(&mut begun as &mut dyn FnMut(_));
+                    let outcome =
+                        net::fetch_document(&*fetcher, &fetch, options, limit, &cancel, begun);
+                    let Beginning { ahead, redirect } = beginning;
+                    self.ahead = ahead;
+                    let hint = entry.download.as_deref();
+                    let done = self.finish_fetched(nav, &url, cause, hint, redirect, outcome);
+                    self.ahead = None;
+                    done
                 }
                 LoadMode::Deferred => {
                     match self.net.spawn_document_fetch(
@@ -4309,7 +4434,8 @@ impl View {
     }
 
     /// The end of a network load: asks the delegate about the final URL if redirects led
-    /// elsewhere (the delegate cannot be asked per hop: the fetch ran on a worker), decodes the
+    /// elsewhere (the delegate cannot be asked per hop: the fetch ran on a worker; `redirect` is
+    /// its answer if it was asked before the end), decodes the
     /// body (HTML, plain text as a `<pre>` document, an image as an image document, else
     /// `NotRenderable`) and commits the page
     /// under the final URL.
@@ -4319,6 +4445,7 @@ impl View {
         requested: &Url,
         cause: NavigationCause,
         download_hint: Option<&str>,
+        redirect: Option<NavigationDecision>,
         outcome: Result<net::FetchedDocument, LoadError>,
     ) -> LoadOutcome {
         let doc = match outcome {
@@ -4326,11 +4453,13 @@ impl View {
             Err(e) => return LoadOutcome::Failed(e),
         };
         if doc.url != *requested {
-            let request = NavigationRequest {
-                url: doc.url.clone(),
-                cause,
-            };
-            if self.delegate.navigation_request(&request) == NavigationDecision::Deny {
+            let decision = redirect.unwrap_or_else(|| {
+                self.delegate.navigation_request(&NavigationRequest {
+                    url: doc.url.clone(),
+                    cause,
+                })
+            });
+            if decision == NavigationDecision::Deny {
                 return LoadOutcome::Failed(LoadError::Denied);
             }
         }
@@ -4594,14 +4723,39 @@ impl View {
 
     /// The sheets of the page at `url` while it parses. Starts the requests for
     /// the page's classic scripts, and for the rest when the view fetches sheets on the pool.
+    /// `old` are those of the beginning of the page, and stay if they are fetched under the same
+    /// policy.
     fn parse_sheets(
         &self,
         host: &mut script::ScriptHost,
         url: &Url,
-        origin: &Origin,
         encoding: Encoding,
+        header_referrer: lode_net::ReferrerPolicy,
         scan: &preload::Scan,
-    ) -> Rc<RefCell<preload::ParseSheets>> {
+        old: Option<preload::ParseSheets>,
+    ) -> preload::ParseSheets {
+        let mut sheets = old
+            .filter(|s| s.csp == scan.csp)
+            .unwrap_or_else(|| self.new_parse_sheets(host, url, encoding, header_referrer, scan));
+        if matches!(sheets.mode, stylesheets::FetchMode::Async) {
+            sheets.preload(scan);
+            host.preload_modules(&scan.document, url, &scan.modules);
+        }
+        // Scripts are fetched on the pool in every mode.
+        if let Some(loader) = &mut host.loader {
+            loader.preload(&scan.document, url, &scan.scripts);
+        }
+        sheets
+    }
+
+    fn new_parse_sheets(
+        &self,
+        host: &script::ScriptHost,
+        url: &Url,
+        encoding: Encoding,
+        header_referrer: lode_net::ReferrerPolicy,
+        scan: &preload::Scan,
+    ) -> preload::ParseSheets {
         let (policy, live_csp) = csp::wrap_reporting(
             &scan.csp,
             self.net.policy.clone(),
@@ -4614,14 +4768,13 @@ impl View {
         let pooled = matches!(mode, stylesheets::FetchMode::Async);
         let mut cache = stylesheets::SheetCache::new(url, None);
         cache.encoding = encoding;
-        cache.blobs = (host.fetch.as_ref()).map(|f| (f.blob_store(), origin.clone()));
         cache.events.enable();
         if pooled {
             cache.set_early_net(net);
         } else {
             cache.set_net(net);
         }
-        let mut sheets = preload::ParseSheets {
+        preload::ParseSheets {
             cache,
             images: None,
             url: url.clone(),
@@ -4630,35 +4783,36 @@ impl View {
             policy,
             live_csp,
             csp: Arc::clone(&scan.csp),
-            header_referrer: self.header_referrer_policy,
+            header_referrer,
             encoding,
             mode,
             left: stylesheets::BLOCKING_TIMEOUT,
             last: None,
-        };
-        if pooled {
-            sheets.preload(scan);
-            let mut net = self.net.image_net();
-            net.policy = sheets.policy.clone();
-            sheets.images = Some(images::load_with_policy(
-                &scan.document,
-                url,
-                &base_url::document_base(&scan.document, url),
-                self.engine_config.allow_file_urls,
-                (self.viewport.style_viewport(), self.environment),
-                (
-                    Some(net),
-                    referrer::document_policy(&scan.document, self.header_referrer_policy),
-                ),
-                None,
-            ));
-            host.preload_modules(&scan.document, url, &scan.modules);
         }
-        // Scripts are fetched on the pool in every mode.
-        if let Some(loader) = &mut host.loader {
-            loader.preload(&scan.document, url, &scan.scripts);
-        }
-        Rc::new(RefCell::new(sheets))
+    }
+
+    /// Requests the images that the scan of a page found, which are not needed before the page is
+    /// there.
+    fn preload_images(
+        &self,
+        url: &Url,
+        scan: &preload::Scan,
+        sheets: &preload::ParseSheets,
+    ) -> images::PageImages {
+        let mut net = self.net.image_net();
+        net.policy = sheets.policy.clone();
+        images::load_with_policy(
+            &scan.document,
+            url,
+            &base_url::document_base(&scan.document, url),
+            self.engine_config.allow_file_urls,
+            (self.viewport.style_viewport(), self.environment),
+            (
+                Some(net),
+                referrer::document_policy(&scan.document, sheets.header_referrer),
+            ),
+            None,
+        )
     }
 
     /// Builds the page; also returns the (HTML, CSS) diagnostic counts.
@@ -4674,8 +4828,12 @@ impl View {
         let header_csp = std::mem::take(&mut self.header_csp);
         let status = std::mem::take(&mut self.document_status);
         // Scripts run while the page is parsed (HTML only; an XHTML document runs none).
+        let (ahead, mut early_sheets) = (self.ahead.take())
+            .filter(|a| a.is_for(&url, encoding, &header_csp, self.header_referrer_policy))
+            .map(|a| (a.host, a.sheets))
+            .unzip();
         let mut script = (self.engine_config.scripting && !xml)
-            .then(|| script::ScriptHost::new(header_csp.clone()));
+            .then(|| ahead.unwrap_or_else(|| script::ScriptHost::new(header_csp.clone())));
         self.environment.scripting = script.is_some();
         let window = script.is_some().then(|| {
             windows::WindowTree::register(&self.windows, None, (origin.clone(), url.clone()))
@@ -4707,16 +4865,9 @@ impl View {
                 let mut script_net = self.net.script_net();
                 script_net.reports = host.reports.clone();
                 script_net.limits = self.engine_config.script_limits;
-                host.loader = script_loader::Loader::new(
-                    &script_net,
-                    origin.clone(),
-                    self.header_referrer_policy,
-                );
-                host.modules = Some(script_modules::Modules::new(
-                    &script_net,
-                    origin.clone(),
-                    self.header_referrer_policy,
-                ));
+                if host.modules.is_none() {
+                    self.set_loaders(host, &origin, encoding, self.header_referrer_policy);
+                }
                 host.storage = Some(Rc::new(storage::PageStorage::new(self, origin.clone())));
                 let fetch = Rc::new(script_fetch::ScriptFetch::new(
                     &script_net,
@@ -4726,7 +4877,6 @@ impl View {
                 // `blob:` scripts resolve in the document's own store.
                 if let Some(loader) = host.loader.as_mut() {
                     loader.set_blobs(fetch.blob_store());
-                    loader.set_encoding(encoding);
                 }
                 if let Some(modules) = host.modules.as_mut() {
                     modules.set_blobs(fetch.blob_store());
@@ -4739,8 +4889,22 @@ impl View {
                 ));
                 // The scripts and sheets that the source names are requested before the parser
                 // gets to them.
-                if let Some(scan) = preload::Scan::new(&html, &header_csp) {
-                    let sheets = self.parse_sheets(host, &url, &origin, encoding, &scan);
+                let early_sheets = early_sheets.take().flatten();
+                if let Some(scan) = preload::Scan::new(&html, &header_csp, early_sheets.is_some()) {
+                    let mut sheets = self.parse_sheets(
+                        host,
+                        &url,
+                        encoding,
+                        self.header_referrer_policy,
+                        &scan,
+                        early_sheets,
+                    );
+                    let blobs = host.fetch.as_ref().map(|f| f.blob_store());
+                    sheets.cache.blobs = blobs.map(|b| (b, origin.clone()));
+                    if matches!(sheets.mode, stylesheets::FetchMode::Async) {
+                        sheets.images = Some(self.preload_images(&url, &scan, &sheets));
+                    }
+                    let sheets = Rc::new(RefCell::new(sheets));
                     host.parse_sheets = Some(sheets.clone());
                     parse_sheets = Some(sheets);
                 }

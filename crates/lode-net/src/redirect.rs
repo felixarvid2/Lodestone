@@ -190,9 +190,28 @@ impl FinalResponse {
     /// Reads the body under the limits of the fetch (size, remaining time, cancel token), and
     /// records its end and sizes in [`FinalResponse::timing`].
     pub fn read_body(&mut self) -> Result<Vec<u8>, FetchError> {
-        let body = self
-            .response
-            .read_limited(self.max_body_bytes, self.deadline, &self.cancel)?;
+        self.read_body_watched(|_| ())
+    }
+
+    /// [`FinalResponse::read_body`], which shows `watch` all that is there each time more
+    /// arrives. The body can still fail after that.
+    pub fn read_body_watched(
+        &mut self,
+        mut watch: impl FnMut(&[u8]),
+    ) -> Result<Vec<u8>, FetchError> {
+        self.response.check_length(self.max_body_bytes)?;
+        let mut body = Vec::new();
+        crate::body::read_chunks(
+            &mut self.response.body,
+            self.max_body_bytes,
+            self.deadline,
+            &self.cancel,
+            |chunk| {
+                body.extend_from_slice(chunk);
+                watch(&body);
+                Ok(())
+            },
+        )?;
         self.timing.finish(
             body.len() as u64,
             self.response.transfer.encoded_bytes(),

@@ -356,6 +356,11 @@ impl Site {
         {
             match news {
                 News::Socket(packet) => return packet,
+                News::Begun(begun) => {
+                    if let Some(packet) = self.begin(begun) {
+                        return packet;
+                    }
+                }
                 News::Done(done) => {
                     if let Some(packet) = self.finish(root, done) {
                         return packet;
@@ -364,6 +369,20 @@ impl Site {
             }
         }
         (Message::Queued, vec![])
+    }
+    /// The beginning of the page, without its cookies, as [`Self::finish`] does it for the end.
+    /// `None` when the renderer no longer waits for it.
+    fn begin(&mut self, mut begun: Done) -> Option<Packet> {
+        begun.keep_cookies(self.cookies.as_ref());
+        let (status, headers) = begun.response?;
+        (begun.own?.document == Some(self.documents)).then_some(())?;
+        let id = begun.id?;
+        let beginning = Message::Beginning {
+            id,
+            status,
+            headers,
+        };
+        Some((beginning, begun.body))
     }
     /// Takes from an answer what the renderer must not see. `None` when it was refused before.
     fn finish(&mut self, root: &Url, mut done: Done) -> Option<Packet> {

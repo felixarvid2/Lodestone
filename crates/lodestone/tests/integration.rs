@@ -99,6 +99,8 @@ mod details;
 mod dom_events;
 #[path = "downloads.rs"]
 mod downloads;
+#[path = "early_document.rs"]
+mod early_document;
 #[path = "encoding.rs"]
 mod encoding;
 #[path = "engine_panic.rs"]

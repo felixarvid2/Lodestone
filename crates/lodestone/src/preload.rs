@@ -48,14 +48,14 @@ pub(crate) struct Scan {
 }
 
 impl Scan {
-    /// `None` for a page without scripts: its parser never waits.
-    pub(crate) fn new(html: &str, header: &Csp) -> Option<Self> {
-        let scripts = html.len() <= MAX_SCAN_BYTES
-            && html
-                .as_bytes()
+    /// `None` for a page without scripts, unless `always`: its parser never waits.
+    pub(crate) fn new(html: &str, header: &Csp, always: bool) -> Option<Self> {
+        let scripts = || {
+            html.as_bytes()
                 .windows(7)
-                .any(|w| w.eq_ignore_ascii_case(b"<script"));
-        if !scripts {
+                .any(|w| w.eq_ignore_ascii_case(b"<script"))
+        };
+        if html.len() > MAX_SCAN_BYTES || !(always || scripts()) {
             return None;
         }
         let document = read(html);
@@ -189,6 +189,48 @@ fn read(html: &str) -> Document {
         }
     }
     found
+}
+
+/// What the beginning of a document asks for while the rest of it arrives. The requests are those
+/// that the page makes for the whole source (see [`Scan`]), made earlier; it takes them over.
+/// Dropping this gives them up.
+pub(crate) struct Ahead {
+    pub(crate) url: Url,
+    pub(crate) encoding: Encoding,
+    pub(crate) csp: Csp,
+    pub(crate) referrer: ReferrerPolicy,
+    /// The host of the page's scripts, which has its loaders and nothing else yet.
+    pub(crate) host: script::ScriptHost,
+    pub(crate) sheets: Option<ParseSheets>,
+}
+
+impl Ahead {
+    /// Whether the requests are those of the document that this is the beginning of.
+    pub(crate) fn is_for(
+        &self,
+        url: &Url,
+        encoding: Encoding,
+        csp: &Csp,
+        referrer: ReferrerPolicy,
+    ) -> bool {
+        self.url == *url
+            && self.encoding == encoding
+            && self.csp == *csp
+            && self.referrer == referrer
+    }
+
+    /// Takes in what has arrived, which makes room for the next requests.
+    pub(crate) fn pump(&mut self) {
+        if let Some(sheets) = &mut self.sheets {
+            sheets.cache.receive_early();
+        }
+        if let Some(loader) = &mut self.host.loader {
+            loader.receive_early();
+        }
+        if let Some(modules) = &mut self.host.modules {
+            modules.receive();
+        }
+    }
 }
 
 /// The style sheets of a page that is being parsed.
@@ -363,7 +405,7 @@ mod tests {
         let html = "<script src=1.js></script>\
             <meta http-equiv=Content-Security-Policy content=\"script-src 'none'\">\
             <script src=2.js></script>";
-        let scan = Scan::new(html, &Csp::default()).unwrap();
+        let scan = Scan::new(html, &Csp::default(), false).unwrap();
         let policies: Vec<_> = scan.scripts.iter().map(|(_, csp)| &**csp).collect();
         assert_eq!(policies, [&Csp::default(), &*scan.csp]);
         assert_ne!(*scan.csp, Csp::default());

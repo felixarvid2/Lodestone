@@ -742,6 +742,53 @@ impl Read for Replay {
     }
 }
 
+/// A body that is stored once it has been read to its end.
+struct Storing {
+    body: Box<dyn Read + Send>,
+    read: Vec<u8>,
+    /// `None` once it is stored, or cannot be.
+    to: Option<Box<Store>>,
+}
+
+struct Store {
+    cache: Arc<HttpCache>,
+    key: String,
+    req: FetchRequest,
+    entry: Entry,
+    declared: Option<usize>,
+}
+
+impl Read for Storing {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let result = self.body.read(buf);
+        let Some(to) = &self.to else {
+            return result;
+        };
+        match &result {
+            Ok(0) if !buf.is_empty() => {
+                if let Some(mut to) = self.to.take() {
+                    to.entry.body = Arc::new(std::mem::take(&mut self.read));
+                    // Shorter than its `Content-Length`: a truncated transfer.
+                    if to.declared.is_none_or(|n| n == to.entry.body.len()) {
+                        to.cache.insert(&to.key, to.entry, false);
+                    }
+                }
+            }
+            Ok(n) if self.read.len() + n <= to.cache.limits.max_entry_bytes => {
+                // A reader that claims more than the buffer holds is its caller's to refuse.
+                self.read.extend_from_slice(buf.get(..*n).unwrap_or(&[]));
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            _ => {
+                to.cache.remove_matching(&to.key, &to.req);
+                self.to = None;
+                self.read = Vec::new();
+            }
+        }
+        result
+    }
+}
+
 enum Buffered {
     Complete(Vec<u8>),
     Unstored(Replay),
@@ -860,8 +907,8 @@ impl<F: Fetcher> CachingFetcher<F> {
         Ok(resp)
     }
 
-    /// Stores `resp` if storable (buffering its body under the entry cap) and returns the
-    /// response to hand out. A response that replaces a stored one but is not storable removes
+    /// Stores `resp` if storable (buffering its body under the entry cap, or as it is read for a
+    /// [progressive](FetchRequest::progressive) request) and returns the response to hand out. A response that replaces a stored one but is not storable removes
     /// the old entry.
     fn store(
         &self,
@@ -900,6 +947,20 @@ impl<F: Fetcher> CachingFetcher<F> {
             transfer,
             ..
         } = resp;
+        if req.progressive {
+            let body = Storing {
+                body,
+                read: Vec::new(),
+                to: Some(Box::new(Store {
+                    cache: Arc::clone(&self.cache),
+                    key: key.to_owned(),
+                    req: req.clone(),
+                    entry,
+                    declared,
+                })),
+            };
+            return Ok(FetchResponse::new(status, headers, Box::new(body)).with_transfer(transfer));
+        }
         match buffer_body(body, max, cancel)? {
             Buffered::Complete(bytes) => {
                 let body = Arc::new(bytes);
@@ -1676,6 +1737,58 @@ mod tests {
         );
         r.body(&req);
         assert!(r.fetcher.cache().is_empty());
+    }
+
+    #[test]
+    fn a_progressive_body_is_stored_once_it_was_read() {
+        /// Two parts, then the end or an error.
+        struct Parts(Vec<&'static [u8]>, bool);
+        impl Read for Parts {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                match self.0.pop() {
+                    Some(part) => {
+                        buf[..part.len()].copy_from_slice(part);
+                        Ok(part.len())
+                    }
+                    None if self.1 => Err(io::Error::other("cut")),
+                    None => Ok(0),
+                }
+            }
+        }
+        struct Server(Mutex<Vec<bool>>);
+        impl Fetcher for Server {
+            fn fetch(
+                &self,
+                _: &FetchRequest,
+                _: &CancelToken,
+            ) -> Result<FetchResponse, FetchError> {
+                let cut = self.0.lock().unwrap().remove(0);
+                Ok(FetchResponse::new(
+                    200,
+                    h(&[("Cache-Control", "max-age=60")]),
+                    Box::new(Parts(vec![b"end", b"begin"], cut)),
+                ))
+            }
+        }
+        // The first answer is cut off, so there is a second.
+        let fetcher = CachingFetcher::new(Server(Mutex::new(vec![true, false])));
+        let mut req = get("https://a.test/");
+        req.progressive = true;
+        let read = || {
+            let mut out = fetcher.fetch(&req, &CancelToken::new()).unwrap();
+            let mut buf = [0; 16];
+            assert!(out.body.read(&mut buf).unwrap() >= 5, "before the end");
+            assert_eq!(&buf[..5], b"begin");
+            out.body.read_to_end(&mut Vec::new())
+        };
+        assert!(read().is_err());
+        assert_eq!(fetcher.cache().len(), 0);
+        assert_eq!(read().unwrap(), 3);
+        assert_eq!(fetcher.cache().len(), 1);
+        let mut stored = fetcher.fetch(&req, &CancelToken::new()).unwrap();
+        let mut body = Vec::new();
+        stored.body.read_to_end(&mut body).unwrap();
+        assert_eq!(body, b"beginend");
     }
 
     #[test]

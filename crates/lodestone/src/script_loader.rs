@@ -588,6 +588,13 @@ impl Loader {
         self.fill();
     }
 
+    /// Takes in the early requests that have arrived, which starts the next.
+    pub(crate) fn receive_early(&mut self) {
+        while let Ok(done) = self.rx.try_recv() {
+            self.received(done);
+        }
+    }
+
     /// Submits the early requests that have a place. Returns at the first the pool refuses.
     fn fill_early(&mut self) {
         let mut running = self.waiting.len()
@@ -648,9 +655,7 @@ impl Loader {
         req: &FetchRequest,
         asynchronous: bool,
     ) -> bool {
-        while let Ok(done) = self.rx.try_recv() {
-            self.received(done);
-        }
+        self.receive_early();
         let Some(index) = self.early.iter().position(|e| {
             !matches!(e.state, EarlyState::Taken(_)) && e.req == *req && e.request.same(request)
         }) else {
