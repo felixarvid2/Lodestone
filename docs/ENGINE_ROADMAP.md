@@ -63,16 +63,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   processing instructions (`<?target data?>`, with the `xml`/`xml-stylesheet` targets turned into
   bogus comments) and `<![CDATA[` sections when the adjusted current node is not an HTML element
   (a bogus comment otherwise).
-- XHTML (`lode_html::parse_xhtml`, XML syntax via `roxmltree`): **Implemented**, partial. Documents served as
+- XHTML (`lode_html::parse_xhtml`, XML syntax via `roxmltree`): **Implemented**. Documents served as
   `application/xhtml+xml`, `.xht`/`.xhtml` files, and `application/xml` / `text/xml` with an XHTML root
   (other roots stay downloads) are parsed as XML into the same DOM shape as HTML: XHTML-namespace elements
   are HTML elements, SVG/MathML get their namespaces, other namespaces give unknown elements, CDATA
   sections are text, numeric and predefined references work, and the HTML named references (`&nbsp;`)
-  work under an XHTML DOCTYPE or none (no DTD is ever fetched). Encoding: BOM, XML declaration
+  work under an XHTML DOCTYPE or none (no DTD is ever fetched). Encoding: BOM or UTF-16 signature, transport label, leading XML declaration
   `encoding=`, else UTF-8. A well-formedness error shows an "XML Parsing Error" page (message, line,
   column), never a partial page. Caps: 1 000 000 nodes, 512 nesting levels, entity depth 10 and 255
-  references (`roxmltree`). **Not supported:** `<?xml-stylesheet?>` and other processing instructions
-  (ignored), external DTDs and entities, the tree corrections of the HTML builder (no implied
+  references (`roxmltree`). CSS stylesheet instructions before the root can apply. **Not supported:**
+  external DTDs and entities, the tree corrections of the HTML builder (no implied
   `head`/`body`/`tbody`, as in browsers), XML rendering of non-XHTML documents (they are downloads),
   and column numbers after a rewritten named reference on the same line can be off. Used by iframes too.
 - Tree builder: WHATWG tree construction. **Implemented**. Caps: 512 open elements (deeper elements are appended but not pushed), 512 attributes per tag, 1000 recorded errors,
@@ -97,12 +97,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   integration points (an `annotation-xml` with an `encoding` attribute) are implemented.
   `Namespace` in `lode-dom` keeps HTML names lower-cased and foreign names as adjusted; the
   document element, `head`, `body` and `title` only consider HTML elements. The serializer dumps
-  foreign elements as `<svg name>` / `<math name>`. **Not implemented:** SVG scripting (the end
-  tag just pops), SVG/MathML layout and rendering (they are laid out as ordinary boxes).
-- Scripting: not planned for M1
-- Encoding sniffing: **partial.** `lode_html::decode` handles a BOM (UTF-8, UTF-16LE/BE), the
+  foreign elements as `<svg name>` / `<math name>`. Event attributes retain their source locations.
+  SVG rendering and math layout are separate from parser support.
+- Template fragments in the live document share one inert owner charged to the live parsed-document
+  quota. The parser keeps nodes in their arena and wrappers follow the fragment on insertion.
+  Nodes detached from that fragment use the arena document.
+- Encoding sniffing: **Implemented**. `lode_html::decode` handles a BOM (UTF-8, UTF-16LE/BE), the
   `<meta charset>` / `<meta http-equiv content>` prescan of the first 1024 bytes (WHATWG HTML
-  13.2.3.2; a UTF-16 label means UTF-8) and decodes UTF-8, UTF-16 and the WHATWG single-byte encodings
+  13.2.3.2, including UTF-16 XML signatures and XML declaration fallback) and decodes UTF-8, UTF-16 and the WHATWG single-byte encodings
   (IBM866, ISO-8859-2..8/8-I/10/13..16, KOI8-R/U, macintosh, windows-874 and 1250..1258,
   x-mac-cyrillic, with all their Encoding-standard labels; index tables generated into
   `crates/lode-html/src/single_byte_tables.rs` by `crates/lode-html/tools/gen_single_byte.py` from

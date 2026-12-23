@@ -9,7 +9,7 @@
 #   unsupported - not implemented and not planned for the current milestone
 # `demo` names a page in .github/pages/demo/ that shows the feature, rendered by Lodestone in CI.
 
-updated = "2026-12-22"
+updated = "2026-12-23"
 
 [[category]]
 name = "HTML parsing"
@@ -26,8 +26,8 @@ note = "Quirks modes, adoption agency, tables and foster parenting, select, fram
 
 [[category.feature]]
 name = "`<template>`"
-status = "partial"
-note = "Parsed with the \"in template\" insertion mode; contents are a separate arena node, not a fragment with its own owner document. `shadowrootmode` makes a shadow root of the parent"
+status = "supported"
+note = "Template insertion modes, foster parenting, inert script and preload handling and declarative shadow roots. Page templates share an inert ownerDocument, charged to the DOMParser document quota. Content uses a separate fragment in the same parser arena. Node and attribute ownership follows insertion into the page or a template. A detached subtree outside its fragment uses its arena document."
 
 [[category.feature]]
 name = "Fragment parsing (`innerHTML`-style)"
@@ -36,18 +36,18 @@ note = "`parse_fragment(context, html)` for HTML and foreign context elements (a
 
 [[category.feature]]
 name = "XHTML documents (XML parsing)"
-status = "partial"
-note = "`application/xhtml+xml`, `.xht`/`.xhtml` files and iframes, and `application/xml`/`text/xml` with an XHTML root are parsed as XML (`roxmltree`) into the same DOM as HTML: XHTML elements are HTML elements, SVG/MathML namespaces, unknown namespaces give unknown elements, CDATA as text, numeric/predefined references, HTML named references (`&nbsp;`) under an XHTML DOCTYPE or none, BOM/HTTP charset/XML-declaration encoding. Comments and processing instructions are DOM nodes (target and data kept). An `xml-stylesheet` processing instruction before the root element loads a style sheet, in document order before `<style>`/`<link>` sheets, through the stylesheet loader and its limits and policy checks: `href` required; `type` absent, empty or `text/css` (else ignored); `media` gates the sheet like `<link media>`; `charset` is the environment encoding like `<link charset>`; `title` is accepted with no effect (no alternate style sheet selection); `alternate=\"yes\"` is not applied; malformed, unterminated or duplicate pseudo-attributes drop the instruction; no CORS mode; the `links` statistic counts `<link>` elements only. A malformed document shows an `XML Parsing Error` page with line and column. Caps: 1M nodes, 512 nesting levels, entity depth 10. Not supported: `xml-stylesheet` instructions after the root element or inside an element (kept as nodes, not applied), the old `xml:stylesheet` target, `ProcessingInstruction.sheet` / `document.styleSheets` for these sheets, XSLT, external DTDs/entities and other XML document types"
+status = "supported"
+note = "`application/xhtml+xml`, `.xht`/`.xhtml` files and iframes, and `application/xml`/`text/xml` with an XHTML root are parsed as XML (`roxmltree`) into the same DOM as HTML: XHTML elements are HTML elements, SVG/MathML namespaces, unknown namespaces give unknown elements, CDATA as text, numeric/predefined references, HTML named references (`&nbsp;`) under an XHTML DOCTYPE or none, BOM/HTTP charset/XML-declaration encoding. Comments and processing instructions are DOM nodes (target and data kept). An `xml-stylesheet` processing instruction before the root element loads a style sheet, in document order before `<style>`/`<link>` sheets, through the stylesheet loader and its limits and policy checks: `href` required; `type` absent, empty or `text/css` (else ignored); `media` gates the sheet like `<link media>`; `charset` is the environment encoding like `<link charset>`; `title` is accepted with no effect (no alternate style sheet selection); `alternate=\"yes\"` is not applied; malformed, unterminated or duplicate pseudo-attributes drop the instruction; no CORS mode; the `links` statistic counts `<link>` elements only. A malformed document shows an `XML Parsing Error` page with line and column. Caps: 1M nodes, 512 nesting levels, entity depth 10. Not supported: `xml-stylesheet` instructions after the root element or inside an element (kept as nodes, not applied), the old `xml:stylesheet` target, `ProcessingInstruction.sheet` / `document.styleSheets` for these sheets, XSLT, external DTDs/entities and other XML document types Encoding fallback reads complete pseudo-attributes within the first 1,024 bytes. A stylesheet instruction cannot select the document encoding."
 
 [[category.feature]]
 name = "SVG and MathML (foreign content)"
-status = "partial"
-note = "Parsed per WHATWG HTML 13.2.6.5: namespaces in the DOM, SVG/MathML name adjustments, breakout tags, integration points, `<![CDATA[` and NULL handling; laid out and painted as ordinary boxes (no SVG or MathML rendering)"
+status = "supported"
+note = "Parsed per WHATWG HTML 13.2.6.5: namespaces in the DOM, SVG/MathML name adjustments, breakout tags, integration points, `<![CDATA[` and NULL handling. Source positions for event attributes survive foreign name adjustment. Inline SVG painting and MathML layout support are tracked separately."
 
 [[category.feature]]
 name = "Encoding sniffing (`<meta charset>`, BOM)"
-status = "partial"
-note = "BOM, the HTTP `Content-Type` charset (top-level documents and frames; between the BOM and the `<meta>` prescan, unknown or malformed labels ignored) and the `<meta>` prescan of the first 1024 bytes (WHATWG 13.2.3.2) for UTF-8, UTF-16 and the 27 WHATWG single-byte encodings (ISO-8859-2..16, windows-874/1250..1258, KOI8-R/U, macintosh, x-mac-cyrillic, IBM866; all WHATWG labels; tables generated from indexes.json) with the standard decoders; the multi-byte decoders of the Encoding standard (gb18030, GBK, Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR, replacement, x-user-defined; tables and labels generated from indexes.json and encodings.json; decoders only, no encoders), no late meta re-decoding, default UTF-8. External classic scripts decode by BOM, HTTP charset, a valid `<script charset>`, then the document's (or frame's) encoding; module scripts are always UTF-8"
+status = "supported"
+note = "BOM, the HTTP `Content-Type` charset (top-level documents and frames; between the BOM and the `<meta>` prescan, unknown or malformed labels ignored) and the `<meta>` prescan of the first 1024 bytes (WHATWG 13.2.3.2) for UTF-8, UTF-16 and the 27 WHATWG single-byte encodings (ISO-8859-2..16, windows-874/1250..1258, KOI8-R/U, macintosh, x-mac-cyrillic, IBM866; all WHATWG labels; tables generated from indexes.json) with the standard decoders; the multi-byte decoders of the Encoding standard (gb18030, GBK, Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR, replacement, x-user-defined; tables and labels generated from indexes.json and encodings.json; decoders only, no encoders), no late meta re-decoding, default UTF-8. External classic scripts decode by BOM, HTTP charset, a valid `<script charset>`, then the document's (or frame's) encoding; module scripts are always UTF-8 The bounded 1,024 byte scan also handles BOM-less UTF-16 XML signatures and a leading XML encoding declaration as a fallback after HTML meta declarations."
 
 [[category]]
 name = "CSS selectors"

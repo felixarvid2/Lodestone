@@ -2,7 +2,6 @@
 //! exactly as for arena nodes. Only a live Attr owns its removal handle.
 use crate::dom::{
     MAX_ATTRS_PER_ELEMENT, NodeWrapper, Shared, WrapCell, illegal, string_or_null, this_element,
-    wrap,
 };
 use boa_engine::{Context, JsData, JsObject, JsResult, JsValue};
 use boa_gc::{Finalize, Gc, GcRefCell, Trace, WeakGc};
@@ -337,7 +336,7 @@ pub(super) fn attach(
     Ok(())
 }
 
-pub(super) fn status(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+pub(super) fn status(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let obj = args
         .first()
         .and_then(JsValue::as_object)
@@ -353,10 +352,7 @@ pub(super) fn status(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult
         Some(4.) => Ok(string_or_null(
             (attr.start > 0).then(|| attr.name[..attr.start - 1].to_owned()),
         )),
-        Some(2.) => {
-            let root = attr.owner.doc()?.root();
-            wrap(&attr.owner, root)
-        }
+        Some(2.) => crate::dom::node::owner_document(&attr.owner, attr.element(), ctx),
         _ => Ok(attr.handle.removed_value().is_some().into()),
     }
 }
