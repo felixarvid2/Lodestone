@@ -1223,6 +1223,8 @@ struct Flowed<'b> {
     /// The margins below this box that collapse with the ones above it when nothing in it keeps
     /// them apart (see [`BlockLayout::margins_after`]).
     following: Option<CollapsedMargin>,
+    /// The used tracks of a grid container.
+    tracks: Option<std::sync::Arc<crate::GridTracks>>,
 }
 
 impl<'b> Flowed<'b> {
@@ -1249,6 +1251,7 @@ impl<'b> Flowed<'b> {
             next_abs: 0,
             early_abs: Vec::new(),
             following: None,
+            tracks: None,
         }
     }
 
@@ -3489,6 +3492,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         first_abs: usize,
         out: crate::flex::FlexOutput<'b>,
     ) {
+        st.tracks = out.tracks;
         let content = Rect {
             x: g.h.content_x,
             y: start,
@@ -4977,6 +4981,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 lines: st.lines.into(),
                 marker,
                 replaced: b.paint_content(),
+                tracks: st.tracks,
             },
             baseline: st.baseline,
             margin_out,

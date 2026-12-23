@@ -1,6 +1,6 @@
-//! Grid exposes the computed track list. The engine does not store a CSSOM
-//! list of used pixel tracks, so flexible tracks retain their fr units.
-use super::{ident, lp, scalar, string};
+//! Grid exposes the computed track list, and for a grid container with a box the used sizes of its
+//! tracks ([`used`]).
+use super::{ident, lp, px, scalar, string};
 use crate::{
     ComputedStyle, FitTolerance, GridAutoFlow, GridLine, GridTemplateAreas, LanesAxis,
     TemplateExtra, TrackBreadth, TrackSize,
@@ -197,6 +197,73 @@ pub(super) fn template(tracks: &[TrackSize], extra: Option<&TemplateExtra>) -> S
         (r.at, format!("repeat({kind}, {pattern})"))
     });
     track_list(tracks, &names(e), repeat, &[])
+}
+
+/// The used sizes (CSS px) of the tracks of one axis of a grid container, with `lead` implicit ones
+/// before the explicit ones and the auto repeat repeated `repeats` times: `[a] 100px [b] 50px`.
+pub fn used(
+    style: &ComputedStyle,
+    columns: bool,
+    sizes: &[f32],
+    lead: usize,
+    repeats: usize,
+) -> String {
+    let (len, extra) = if columns {
+        (
+            style.grid_template_columns.len(),
+            style.grid_columns_extra.as_deref(),
+        )
+    } else {
+        (
+            style.grid_template_rows.len(),
+            style.grid_rows_extra.as_deref(),
+        )
+    };
+    let mut named: Vec<(usize, &str)> = Vec::new();
+    if let Some(e) = extra.filter(|e| names_fit(e)) {
+        let (at, each) = e
+            .repeat
+            .as_ref()
+            .map_or((len, 0), |r| (r.at, r.tracks.len()));
+        let after =
+            |line: usize, after: bool| e.repeat.is_some() && (line > at || (line == at && after));
+        named.extend(
+            e.names
+                .iter()
+                .filter(|n| !after(n.0, n.2))
+                .map(|n| (n.0, &*n.1)),
+        );
+        if let Some(r) = &e.repeat {
+            for k in 0..repeats {
+                named.extend(r.names.iter().map(|n| (at + k * each + n.0, &*n.1)));
+            }
+        }
+        named.extend(
+            e.names
+                .iter()
+                .filter(|n| after(n.0, n.2))
+                .map(|n| (n.0 + each * repeats, &*n.1)),
+        );
+        // Within a line the order of the template holds.
+        named.sort_by_key(|n| n.0);
+    }
+    let mut named = named.into_iter().peekable();
+    let mut tokens = Vec::with_capacity(sizes.len());
+    for i in 0..=sizes.len() {
+        let mut list = Vec::new();
+        while let Some(n) = named.next_if(|n| n.0 + lead <= i) {
+            list.push(ident(n.1));
+        }
+        if !list.is_empty() {
+            tokens.push(block(&list));
+        }
+        tokens.extend(sizes.get(i).map(|v| px(*v)));
+    }
+    if sizes.is_empty() {
+        "none".into()
+    } else {
+        tokens.join(" ")
+    }
 }
 pub(super) fn columns(s: &ComputedStyle) -> String {
     template(&s.grid_template_columns, s.grid_columns_extra.as_deref())

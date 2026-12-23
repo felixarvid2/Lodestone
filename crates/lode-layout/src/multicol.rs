@@ -594,6 +594,7 @@ fn split(b: LayoutBox, breaks: &[f32], depth: usize) -> Vec<(usize, LayoutBox)> 
         lines,
         mut marker,
         replaced,
+        tracks,
     } = b;
     type Group = (Vec<LineBox>, Vec<LayoutBox>);
     let mut groups: BTreeMap<usize, Group> = BTreeMap::new();
@@ -631,6 +632,7 @@ fn split(b: LayoutBox, breaks: &[f32], depth: usize) -> Vec<(usize, LayoutBox)> 
                 lines: Default::default(),
                 marker,
                 replaced,
+                tracks,
             },
         ));
         return out;
@@ -648,6 +650,7 @@ fn split(b: LayoutBox, breaks: &[f32], depth: usize) -> Vec<(usize, LayoutBox)> 
             lines: lines.into(),
             marker: if first { marker.take() } else { None },
             replaced: if first { replaced.clone() } else { None },
+            tracks: if first { tracks.clone() } else { None },
         };
         if total > 1 {
             let bottom = if last {
@@ -711,6 +714,7 @@ fn column_box(rect: Rect, children: Vec<LayoutBox>, lines: Vec<LineBox>) -> Layo
         lines: lines.into(),
         marker: None,
         replaced: None,
+        tracks: None,
     }
 }
 
@@ -744,6 +748,7 @@ fn rule_box(style: &ComputedStyle, x: f32, y: f32, height: f32) -> LayoutBox {
         lines: Default::default(),
         marker: None,
         replaced: None,
+        tracks: None,
     }
 }
 

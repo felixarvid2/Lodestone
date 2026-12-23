@@ -420,6 +420,7 @@ fn outline_box(style: ComputedStyle, rect: Rect) -> LayoutBox {
         lines: Default::default(),
         marker: None,
         replaced: None,
+        tracks: None,
     }
 }
 

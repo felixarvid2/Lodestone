@@ -39,6 +39,7 @@
 use std::fmt::Write as _;
 
 mod grid;
+pub use grid::used as used_grid_tracks;
 mod images;
 mod shorthand;
 #[cfg(test)]
@@ -2459,7 +2460,7 @@ pub fn computed_property_value(
 /// Whether the resolved value of `name` can be a used one, which takes a layout to know. True for
 /// some whose computed value is all there is, and never false for one that reads [`UsedValues`].
 pub fn resolves_with_layout(name: &str) -> bool {
-    const PARTS: [&str; 14] = [
+    const PARTS: [&str; 16] = [
         "width",
         "height",
         "block",
@@ -2474,6 +2475,8 @@ pub fn resolves_with_layout(name: &str) -> bool {
         "radius",
         "transform",
         "origin",
+        "template-columns",
+        "template-rows",
     ];
     PARTS.iter().any(|part| name.contains(part))
 }

@@ -31,6 +31,7 @@ fn node(id: u8, rect: Rect) -> LayoutBox {
         lines: Default::default(),
         marker: None,
         replaced: None,
+        tracks: None,
     }
 }
 

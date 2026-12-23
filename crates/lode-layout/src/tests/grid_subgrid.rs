@@ -820,7 +820,7 @@ fn a_row_subgrids_edge_sizes_an_empty_edge_row() {
 #[test]
 fn a_row_subgrid_item_spanning_rows_contributes_to_each() {
     // The subgrid's item spans both of the parent's `auto` rows: its second item needs 70px in
-    // the second row, and the spanning item's remaining 20px are shared by the two rows.
+    // the second row, and the spanning item's remaining 20px go to the row without an item.
     let mut d = Doc::new();
     let (_, body) = d.html_body();
     let c = d.el(
@@ -876,10 +876,10 @@ fn a_row_subgrid_item_spanning_rows_contributes_to_each() {
         }),
     );
     let t = d.layout();
-    // The 70px item sizes its own row first (§11.5); the spanning item's remaining 20px are
-    // shared equally by the two rows, so they are 10px and 80px tall.
+    // The 70px item sizes its own row first (§11.5), up to its growth limit; the first row has
+    // none, so it gets the spanning item's remaining 20px (as in Chromium).
     near(rect(&t, a), (0.0, 0.0, 100.0, 90.0));
-    near(rect(&t, b), (0.0, 10.0, 100.0, 70.0));
+    near(rect(&t, b), (0.0, 20.0, 100.0, 70.0));
 }
 
 #[test]

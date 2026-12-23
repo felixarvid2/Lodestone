@@ -308,6 +308,8 @@ pub(crate) struct FlexOutput<'b> {
     /// Grid containers only: the grid area edges of the container's own out-of-flow children, in
     /// the order of `BoxNode::abs` (see [`PendingAbs::set_area`]).
     pub abs_areas: Vec<[Option<f32>; 4]>,
+    /// Grid containers only: the used tracks.
+    pub tracks: Option<std::sync::Arc<crate::GridTracks>>,
 }
 
 #[derive(Copy, Clone)]
@@ -1290,6 +1292,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             last_baseline,
             abs,
             abs_areas: Vec::new(),
+            tracks: None,
         }
     }
 

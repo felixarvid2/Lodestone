@@ -1149,16 +1149,21 @@ fn size_tracks_distributes_a_spanning_item_over_the_spanned_tracks() {
         c: contrib(v),
     };
     let mut work = 0;
-    // Column 0 has a 50 item; a 200 item spans both.
-    let (s, _) = size_tracks(
-        &[auto(), auto()],
-        &[item(0, 1, 50.0), item(0, 2, 200.0)],
-        0.0,
-        Space::MinContent,
-        false,
-        &mut work,
-    );
-    assert!(approx(s[0], 125.0) && approx(s[1], 75.0), "{s:?}");
+    // Column 0 has a 50 item; a 200 item spans both. Column 1 has no item of its own, so its
+    // growth limit is infinite and it takes the rest; with an empty item they share it.
+    for (own, want) in [(false, (50.0, 150.0)), (true, (125.0, 75.0))] {
+        let mut items = vec![item(0, 1, 50.0), item(0, 2, 200.0)];
+        items.extend(own.then(|| item(1, 1, 0.0)));
+        let (s, _) = size_tracks(
+            &[auto(), auto()],
+            &items,
+            0.0,
+            Space::MinContent,
+            false,
+            &mut work,
+        );
+        assert!(approx(s[0], want.0) && approx(s[1], want.1), "{s:?}");
+    }
     // The gap between the tracks counts in the span.
     let (s, _) = size_tracks(
         &[auto(), auto()],

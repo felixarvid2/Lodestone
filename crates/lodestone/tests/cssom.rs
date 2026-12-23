@@ -2133,6 +2133,72 @@ fn cleared_floats_keep_their_top_margin() {
     });
 }
 
+/// The resolved value of the grid templates is the used size of every track, implicit and collapsed
+/// ones included, with the line names. Values from Chromium.
+#[test]
+fn grid_templates_resolve_to_the_used_tracks() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<!DOCTYPE html><style>div{display:grid;width:400px}i{height:12px}</style>\
+             <div style='grid-template-columns:repeat(auto-fill,minmax(90px,1fr));gap:5px'><i></i></div>\
+             <div style='grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:5px'><i></i><i></i></div>\
+             <div style='grid-template-columns:repeat(2,[p] 1fr [q])'><i style='grid-column:4'></i>\
+             <i style='grid-column:-5'></i></div>\
+             <div style='grid-template-columns:50% 25% auto;zoom:2'><i></i></div>\
+             <div style='grid-template-columns:1fr 2fr;display:flex'><i></i></div>\
+             <div style='grid-template:[r] \"a a\" 20px [s] \"b c\" auto / 1fr 1fr'><i></i></div>",
+        );
+        let m = run(
+            &mut v,
+            "for(const d of document.querySelectorAll('div')){const s=getComputedStyle(d);\
+             console.log(s.gridTemplateColumns+' | '+s.gridTemplateRows)}",
+        );
+        assert_eq!(
+            m,
+            [
+                "96.25px 96.25px 96.25px 96.25px | 12px",
+                "197.5px 197.5px 0px 0px | 12px",
+                "0px 0px [p] 200px [q p] 200px [q] 0px 0px | 12px 12px",
+                "200px 100px 100px | 12px",
+                "1fr 2fr | none",
+                "200px 200px | [r] 20px [s] 0px",
+            ]
+        );
+    });
+}
+
+/// A track with an item of its own keeps its size when items that span several tracks grow the
+/// others, `minmax(auto, 60px)` caps the automatic minimum, and `max-content` tracks take the
+/// max-content size of the items across them. Sizes from Chromium.
+#[test]
+fn spanning_items_grow_the_unlimited_grid_tracks() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<!DOCTYPE html><style>div{display:grid;justify-content:start}i{width:50px;height:5px}\
+             b{display:block;height:5px;width:min-content}u{display:inline-block;width:40px}</style>\
+             <div style='grid-template-columns:auto auto'><i></i><i style='grid-column:1/3;width:200px'></i></div>\
+             <div style='grid-template-columns:auto auto'><i></i><s></s><i style='grid-column:1/3;width:200px'></i></div>\
+             <div style='grid-template-columns:minmax(auto,60px) auto'><p style='margin:0'><i style='display:block;width:90px'></i></p></div>\
+             <div style='grid-template-columns:minmax(20px,auto) max-content'><p style='margin:0;grid-column:1/3'><u></u><u></u><u></u></p></div>\
+             <div style='grid-template-columns:fit-content(50px) fit-content(50px)'><s></s><i style='grid-column:1/3;width:auto;min-width:0'><u></u><u></u><u></u></i></div>",
+        );
+        let m = run(
+            &mut v,
+            "for(const d of document.querySelectorAll('div'))console.log(getComputedStyle(d).gridTemplateColumns)",
+        );
+        assert_eq!(
+            m,
+            [
+                "50px 150px",
+                "125px 75px",
+                "60px 0px",
+                "20px 100px",
+                "50px 50px"
+            ]
+        );
+    });
+}
+
 /// `contain` with each of its keywords: heights, clipping and containing blocks as in Chromium.
 #[test]
 fn contain_has_all_its_kinds() {
