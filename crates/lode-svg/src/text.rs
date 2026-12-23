@@ -196,6 +196,9 @@ impl<'a> Scene<'a> {
     }
 }
 
+/// The most names of a `font-family` that are looked at.
+const MAX_NAMES: usize = 16;
+
 /// Moves the pieces of a chunk that reaches from `start` to `end` as its `text-anchor` says.
 fn anchor(pieces: &mut [Piece<'_>], start: f32, end: f32) {
     let part = match pieces.first().map(|p| p.style.get("text-anchor")) {
@@ -212,20 +215,30 @@ impl<'a> Piece<'a> {
     fn new(element: usize, style: Rc<Style<'a>>, text: &str, x: f32, y: f32) -> Self {
         let fonts = fonts();
         let size = font_size(&style);
-        let family = style.get("font-family").trim_matches(['\'', '"']);
-        let query = FontQuery {
-            family: match family {
+        // The names before the first generic family. The initial font is a serif one.
+        let mut names = Vec::new();
+        let mut generic = Family::Serif;
+        for name in style.get("font-family").split(',').take(MAX_NAMES) {
+            generic = match name.trim() {
                 "serif" => Family::Serif,
+                "sans-serif" => Family::SansSerif,
                 "monospace" => Family::Monospace,
-                _ => Family::SansSerif,
-            },
+                name => {
+                    names.push(name.trim_matches(['\'', '"']));
+                    continue;
+                }
+            };
+            break;
+        }
+        let query = FontQuery {
+            family: generic,
             weight: match style.get("font-weight") {
                 "bold" | "700" => 700,
                 _ => 400,
             },
             italic: style.get("font-style") == "italic",
         };
-        let font = fonts.select_named(&query, &[family]);
+        let font = fonts.select_named(&query, &names);
         let m = fonts.metrics(font, size);
         let below = match style.get("dominant-baseline") {
             "middle" => fonts.x_height(font, size) / 2.,

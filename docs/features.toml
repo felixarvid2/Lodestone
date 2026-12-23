@@ -495,7 +495,7 @@ note = "`font-palette: normal | light | dark | <custom-ident>` computes and inhe
 [[category.feature]]
 name = "`font` shorthand, `font-size`, `font-weight`, `font-family`, `line-height`"
 status = "supported"
-note = "Families map to serif, sans-serif and monospace (bundled faces); `monospace` on its own has 13px as its `medium` size; named families are also matched against system fonts when the embedder opts in"
+note = "Families map to serif, sans-serif and monospace (bundled faces); the initial font is a serif one, as in browsers, and a name without a font counts only when nothing after it in the list has one (Consolas alone is monospace, `Consolas, sans-serif` is not); `monospace` on its own has 13px as its `medium` size; named families are also matched against system fonts when the embedder opts in"
 demo = "text"
 
 [[category.feature]]

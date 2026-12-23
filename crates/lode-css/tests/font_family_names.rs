@@ -38,15 +38,28 @@ fn named_families_before_the_first_generic_are_kept_in_order() {
 }
 
 #[test]
-fn the_generic_family_is_unchanged() {
+fn the_generic_family_is_that_of_the_first_font_there_is() {
     assert_eq!(
         style("", "font-family: Georgia, Foo").font_family,
         GenericFamily::Serif
     );
-    assert_eq!(
-        style("", "font-family: Foo, Bar").font_family,
-        GenericFamily::SansSerif
-    );
+    let cases = [
+        // The initial font is a serif one, as in browsers.
+        ("Foo, Bar", GenericFamily::Serif),
+        ("initial", GenericFamily::Serif),
+        // A font that is not here does not count when one that is follows.
+        ("Consolas, sans-serif", GenericFamily::SansSerif),
+        ("Georgia, Arial", GenericFamily::SansSerif),
+        ("Foo, 'Courier New', Arial", GenericFamily::Monospace),
+        ("'Segoe UI', serif", GenericFamily::Serif),
+        // With nothing else to go by, the font looks like the one that was meant.
+        ("Consolas", GenericFamily::Monospace),
+        ("-apple-system, 'Segoe UI'", GenericFamily::SansSerif),
+    ];
+    for (list, expected) in cases {
+        let decl = format!("font-family: {list}");
+        assert_eq!(style("", &decl).font_family, expected, "{list}");
+    }
 }
 
 #[test]

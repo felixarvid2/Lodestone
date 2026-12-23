@@ -7524,11 +7524,11 @@ mod vertical_align {
 
     #[test]
     fn middle_centres_on_baseline_plus_half_the_x_height() {
-        // Box midpoint (leading included) at baseline - half the 8.453px x-height: the box is 14.4 above and 4.8
-        // below its own baseline, so that baseline is -4.227 + 4.8 = 0.573px below the parent's.
+        // Box midpoint (leading included) at baseline - half the 7.344px x-height: the box is 14.4 above and 4.8
+        // below its own baseline, so that baseline is -3.672 + 4.8 = 1.128px below the parent's.
         let (h, _, off) = measure(span(VA::Middle));
-        assert!(approx(off, 0.5734375), "{off}");
-        assert!(approx(h, 14.4 + 4.8 + 0.5734375), "{h}");
+        assert!(approx(off, 1.128125), "{off}");
+        assert!(approx(h, 14.4 + 4.8 + 1.128125), "{h}");
     }
 
     #[test]
@@ -7736,15 +7736,12 @@ mod vertical_align {
 
     #[test]
     fn inline_block_middle_and_text_top() {
-        // 19.2 tall, 14.4 above its baseline: middle puts its midpoint half an x-height (16px sans:
-        // 8.453 / 2) above the baseline.
+        // 19.2 tall, 14.4 above its baseline: middle puts its midpoint half an x-height (16px serif:
+        // 7.344 / 2) above the baseline.
         let (t, p, b) = ibox(VA::Middle, |_| {});
         let l = &get(&t, p).lines[0];
         let c = get_any(&t, b).dimensions.content;
-        assert!(
-            approx(c.y + c.height / 2.0, l.baseline - 4.2265625),
-            "{c:?}"
-        );
+        assert!(approx(c.y + c.height / 2.0, l.baseline - 3.671875), "{c:?}");
         let (t, p, b) = ibox(VA::TextTop, |s| s.height = LPA::Px(30.0));
         let l = &get(&t, p).lines[0];
         let bx = get_any(&t, b);
@@ -7869,15 +7866,15 @@ mod baseline_alignment {
     #[test]
     fn alignment_baseline_aligns_the_same_baseline_of_the_parent() {
         // A 16px parent and an 8px child: ascent 12.8 / 6.4, descent 3.2 / 1.6,
-        // x-height 8.453 / 4.227, hanging fallback 0.6em.
+        // x-height 7.344 / 3.672, hanging fallback 0.6em.
         let want = [
             (AB::Baseline, 0.0),
             (AB::Alphabetic, 0.0),
             (AB::TextTop, -6.4),
             (AB::TextBottom, 1.6),
-            (AB::Middle, -2.1132813),
+            (AB::Middle, -1.8359375),
             (AB::Central, -2.4),
-            (AB::Mathematical, -2.1132813),
+            (AB::Mathematical, -1.8359375),
             (AB::Hanging, -4.8),
             (AB::Ideographic, 1.6),
         ];
@@ -7921,9 +7918,9 @@ mod baseline_alignment {
             (DB::Alphabetic, 0.0),
             (DB::TextTop, -6.4),
             (DB::TextBottom, 1.6),
-            (DB::Middle, -2.1132813),
+            (DB::Middle, -1.8359375),
             (DB::Central, -2.4),
-            (DB::Mathematical, -2.1132813),
+            (DB::Mathematical, -1.8359375),
             (DB::Hanging, -4.8),
             (DB::Ideographic, 1.6),
         ];
@@ -7947,9 +7944,9 @@ mod baseline_alignment {
         let l = &get(&t, pn).lines[0];
         // The outer span aligns its alphabetic baseline with the block's (parent dominant
         // `auto` is alphabetic): shift 0. The inner span aligns its x-middle with the
-        // outer span's x-middle: (4.227 - 8.453) / 2 = -2.1132813.
+        // outer span's x-middle: (3.672 - 7.344) / 2 = -1.8359375.
         assert!(approx(l.fragments[1].origin.y - l.baseline, 0.0));
-        assert!(approx(l.fragments[2].origin.y - l.baseline, -2.1132813));
+        assert!(approx(l.fragments[2].origin.y - l.baseline, -1.8359375));
     }
 
     #[test]
@@ -7989,9 +7986,9 @@ mod baseline_alignment {
         let (_, _, got) = measure(p.clone(), aligned(VA::TextBottom));
         assert!(approx(got, 1.6), "text-bottom: {got}");
         // middle: CSS 2.1 §10.8.1 midpoint of the parent's baseline plus half its x-height:
-        // -8.453 / 2 - (2.4 - 7.2) / 2 = -1.827 (not the x-middle alignment -2.1132813).
+        // -7.344 / 2 - (2.4 - 7.2) / 2 = -1.272 (not the x-middle alignment -1.8359375).
         let (_, _, got) = measure(p.clone(), aligned(VA::Middle));
-        assert!(approx(got, -1.8265625), "middle: {got}");
+        assert!(approx(got, -1.271875), "middle: {got}");
         // baseline: the box's dominant baseline, central, aligns with the parent's: -2.4.
         let (_, _, got) = measure(p.clone(), aligned(VA::Baseline));
         assert!(approx(got, -2.4), "baseline: {got}");
@@ -8069,9 +8066,9 @@ mod baseline_alignment {
             (AB::Alphabetic, 0.0),
             (AB::TextTop, 30.0 - 12.8),
             (AB::TextBottom, 3.2),
-            (AB::Middle, -8.453125 / 2.0 + 15.0),
+            (AB::Middle, -7.34375 / 2.0 + 15.0),
             (AB::Central, (3.2 - 12.8 + 30.0) / 2.0),
-            (AB::Mathematical, -8.453125 / 2.0 + 15.0),
+            (AB::Mathematical, -7.34375 / 2.0 + 15.0),
             (AB::Hanging, 30.0 - 0.6 * 16.0),
             (AB::Ideographic, 3.2),
         ];
@@ -12036,7 +12033,7 @@ mod text_box {
 
     #[test]
     fn trim_both_removes_the_space_above_the_edge_metric_and_below_the_baseline() {
-        // FakeText cap height (0.7 em) is 11.2, x-height (1082/2048 em) is 8.453125.
+        // FakeText cap height (0.7 em) is 11.2, x-height (940/2048 em) is 7.34375.
         let cases = [
             (TextBoxEdge::Auto, 16.0, 12.8),
             (
@@ -12052,8 +12049,8 @@ mod text_box {
                     over: TextBoxOver::Ex,
                     under: TextBoxUnder::Alphabetic,
                 },
-                8.453125,
-                8.453125,
+                7.34375,
+                7.34375,
             ),
             (
                 TextBoxEdge::Edges {

@@ -4691,7 +4691,7 @@ impl Default for ComputedStyle {
             display: Display::Inline,
             color: Color::BLACK,
             color_scheme: ColorScheme::Normal,
-            font_family: GenericFamily::SansSerif,
+            font_family: GenericFamily::Serif,
             font_family_names: Arc::from([]),
             font_family_list: None,
             font_size: 16.0,

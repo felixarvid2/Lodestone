@@ -38,7 +38,7 @@ const BLUE: [u8; 4] = [0, 0, 255, 255];
 fn page(break_value: &str) -> String {
     format!(
         "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
-         p{{width:200px;margin:0;line-height:40px;font-size:16px}}\
+         p{{width:200px;margin:0;font:16px/40px sans-serif}}\
          span{{padding:10px;border:4px solid #0000ff;background:#ff0000;\
          box-decoration-break:{break_value}}}</style>\
          <p><span>a<br>a</span></p>"
