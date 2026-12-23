@@ -287,6 +287,12 @@ pub trait LayoutHost {
         Ok(vec![self.bounding_rect(doc, node)?])
     }
 
+    /// The bounding box of an element in an inline `<svg>` in its own coordinates: `x`, `y`,
+    /// width and height. `None` when it is not rendered.
+    fn shape_box(&mut self, _: &mut Document, _: NodeId) -> Result<Option<[f32; 4]>, LayoutError> {
+        Ok(None)
+    }
+
     /// Scroll the viewport or a scrolling box to an absolute position in CSS pixels.
     fn scroll_to(
         &mut self,

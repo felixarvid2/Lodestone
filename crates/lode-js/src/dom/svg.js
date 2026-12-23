@@ -1,4 +1,4 @@
-(function(bounds,check,ownerSvg){
+(function(bounds,check,ownerSvg,outline){
     "use strict";
     const bind=fn=>Function.call.bind(fn),get=bind(WeakMap.prototype.get),save=bind(WeakMap.prototype.set);
     const attr=bind(Element.prototype.getAttribute),put=bind(Element.prototype.setAttribute);
@@ -30,6 +30,21 @@
         getBBox:{__proto__:null,configurable:true,writable:true,value:function getBBox(){
             const b=bounds(this);
             return new Rect(b[0],b[1],b[2],b[3]);
+        }}
+    });
+    const shape=SVGGeometryElement.prototype;
+    Object.defineProperties(shape,{__proto__:null,
+        getTotalLength:{__proto__:null,configurable:true,enumerable:true,writable:true,value:function getTotalLength(){
+            check(this,"svg-element");
+            return outline(this);
+        }},
+        getPointAtLength:{__proto__:null,configurable:true,enumerable:true,writable:true,value:function getPointAtLength(distance){
+            check(this,"svg-element");
+            if(!arguments.length)throw new Invalid("1 argument required");
+            distance=+distance;
+            if(!isFinite(distance))throw new Invalid("The distance is not finite");
+            const at=outline(this,distance);
+            return new DOMPoint(at[0],at[1]);
         }}
     });
 })

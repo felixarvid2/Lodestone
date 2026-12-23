@@ -62,7 +62,9 @@
 //!   the end of a line still moves to the next one (no empty fragment is made for it). Every
 //!   line gets one [`InlineBoxFragment`] per element with a background or border that is open on
 //!   it (outer first), spanning from the start edge (or the line start) to the end edge (or the
-//!   line end). Deviations for `clone`: `overflow-wrap` does not count the clone edges when it
+//!   line end). An inline element without any content has a fragment too, without a width: it
+//!   draws and catches nothing ([`InlineBoxFragment::silent`]) and only tells where the element
+//!   is. A line with nothing but such elements is no line and has no height. Deviations for `clone`: `overflow-wrap` does not count the clone edges when it
 //!   breaks a word, `text-overflow` cuts fragments like `slice`, and a bidi paragraph slices
 //!   the box instead (the edges would have to follow the visual order of the content).
 //!   Vertically it covers the element's own font ascent and descent around the baseline plus
@@ -343,6 +345,7 @@ fn layout_lines<T: TextSystem>(
             indent_hanging: block_style.text_indent_hanging,
             indent_each_line: block_style.text_indent_each_line,
             para_after_break: false,
+            forced_end: false,
             line_first_of_para: true,
             lines: Vec::new(),
             box_budget: &engine.inline_box_budget,
@@ -672,6 +675,14 @@ pub(crate) struct ItemFont {
     pub(crate) line_height: f32,
     /// The x-height of the font in px (`ex`), for `vertical-align: middle`.
     pub(crate) x_height: f32,
+}
+
+/// How far the content area of inline text styled `style` reaches above and below its baseline.
+pub fn content_area(text: &lode_text::FontContext, style: &ComputedStyle) -> (f32, f32) {
+    let f = vertical_metrics(text, style);
+    // As layout has them: in whole px.
+    let m = TextSystem::metrics(text, f.font, f.size);
+    (finite(m.ascent), finite(m.descent))
 }
 
 /// The used `line-height` of `style` in px (`normal`: the font's ascent + descent + line gap).
@@ -1269,6 +1280,8 @@ struct InlineContext<'a, T> {
     indent_each_line: bool,
     /// The paragraph being laid out starts after a forced break.
     para_after_break: bool,
+    /// The line [`Self::finish_line`] is called for ends at a forced break.
+    forced_end: bool,
     /// The line being built is the first line of its paragraph.
     line_first_of_para: bool,
     lines: Vec<LineBox>,
@@ -1964,6 +1977,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
             if mandatory {
                 // Nothing is carried past a forced break: `line` gets an empty buffer back.
+                self.forced_end = true;
                 line = self.finish_line(&p.text, std::mem::take(&mut line), false);
                 if self.probe_hit(end) {
                     return;
@@ -1984,6 +1998,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 let h = self.hyphen_piece(item);
                 insert_hyphen(&mut line, h);
             }
+            self.forced_end = p.forced_end && !p.soft_end;
             self.carry = self.finish_line(&p.text, line, p.soft_end);
             self.probe_hit(len);
         }
@@ -2373,20 +2388,6 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
     }
 
-    /// Whether the piece of `item` belongs to the marker of an out-of-flow box (its `Open` or
-    /// its `Close`, which follows it directly).
-    fn is_marker_item(&self, item: usize) -> bool {
-        let real = self.real(item);
-        match self.items.get(real) {
-            Some(InlineItem::Open(o)) => o.abs.is_some(),
-            Some(InlineItem::Close) => {
-                real > 0
-                    && matches!(self.items.get(real - 1), Some(InlineItem::Open(o)) if o.abs.is_some())
-            }
-            _ => false,
-        }
-    }
-
     /// The element opened by `item` when it is `position: relative`.
     fn relative_open(&self, item: usize) -> Option<lode_dom::NodeId> {
         let s = self.open_style(item)?;
@@ -2500,8 +2501,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         total
     }
 
-    /// The fragment of the element opened by item `open` on the line being finished, if it
-    /// paints. `x` is the left of its margin box when `first` (it starts on this line) and the
+    /// The fragment of the element opened by item `open` on the line being finished. `x` is the left of its margin box when `first` (it starts on this line) and the
     /// line's pen start otherwise.
     fn start_box(
         &self,
@@ -2515,6 +2515,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
             return None;
         }
         let o = self.open_item(open)?;
+        // The place of an out-of-flow box is no box.
+        if o.abs.is_some() {
+            return None;
+        }
         let s = if open >= self.items.len() {
             o.first_line.as_ref().unwrap_or(&o.style)
         } else {
@@ -2525,17 +2529,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
             .iter()
             .any(|w| *w > 0.0);
         let outline = inline_outline(s);
-        // A relatively positioned element is tracked for the out-of-flow boxes it contains.
-        let tracked = self.track && s.position == lode_css::Position::Relative;
-        if s.background_color.is_transparent()
+        let silent = s.background_color.is_transparent()
             && !has_look(s)
             && !has_border
             && outline.is_none()
-            && !tracked
-            && !hit_padding(s, self.width)
-        {
-            return None;
-        }
+            && !hit_padding(s, self.width);
         let f = vertical_metrics(self.text, s);
         let m = self.text.metrics(f.font, f.size);
         let (ascent, descent) = (finite(m.ascent), finite(m.descent));
@@ -2569,6 +2567,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     ascent + descent + padding.top + padding.bottom + border.top + border.bottom,
                 ),
             },
+            above: finite(baseline - top),
             border,
             background_color: s.background_color,
             look: has_look(s).then(|| crate::InlineLook {
@@ -2581,6 +2580,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             opacity: o.alpha.clamp(0.0, 1.0),
             visible: s.visibility == lode_css::Visibility::Visible,
             hittable: s.pointer_events.hits(),
+            silent,
             outline,
         })
     }
@@ -2773,10 +2773,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
 
     /// Adds the padding boxes of the line's fragments of the `position: relative` elements to
     /// their rectangles (the containing blocks of the out-of-flow boxes inside them, CSS 2.1
-    /// §10.1: the bounding box of the fragments) and drops the fragments that paint nothing.
-    fn track_containing(&mut self, boxes: &mut Vec<InlineBoxFragment>, spans: &[BoxSpan]) {
-        let mut silent = vec![false; boxes.len()];
-        for (i, (b, sp)) in boxes.iter().zip(spans).enumerate() {
+    /// §10.1: the bounding box of the fragments).
+    fn track_containing(&mut self, boxes: &[InlineBoxFragment], spans: &[BoxSpan]) {
+        for (b, sp) in boxes.iter().zip(spans) {
             let Some(s) = self.open_style(sp.item) else {
                 continue;
             };
@@ -2789,17 +2788,6 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 width: non_negative(b.rect.width - b.border.left - b.border.right),
                 height: non_negative(b.rect.height - b.border.top - b.border.bottom),
             };
-            let has_border = [b.border.top, b.border.right, b.border.bottom, b.border.left]
-                .iter()
-                .any(|w| *w > 0.0);
-            if b.background_color.is_transparent()
-                && b.look.is_none()
-                && !has_border
-                && b.outline.is_none()
-                && !hit_padding(s, self.width)
-            {
-                silent[i] = true;
-            }
             let rtl = s.direction == Direction::Rtl;
             match self
                 .cb_index
@@ -2818,11 +2806,20 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 }
             }
         }
-        let mut index = 0;
-        boxes.retain(|_| {
-            index += 1;
-            !silent.get(index - 1).copied().unwrap_or(false)
-        });
+    }
+
+    /// Whether `pieces` make no line: they are nothing but the edges of inline elements whose
+    /// own boxes take no space and show nothing (CSS 2.1 §9.4.2), and markers of out-of-flow
+    /// boxes.
+    fn makes_no_line(&self, pieces: &[Piece]) -> bool {
+        !pieces.is_empty()
+            && pieces.iter().all(|p| {
+                p.edge != Edge::None
+                    && match self.open_item(p.item) {
+                        Some(o) => o.abs.is_some() || !crate::box_gen::empty_inline_box(o),
+                        None => p.width == 0.0,
+                    }
+            })
     }
 
     /// `text-spacing-trim`: trims the leading blank half of a fullwidth opening punctuation at
@@ -2898,12 +2895,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     .filter_map(|p| self.relative_open(p.item)),
             );
         }
-        // A line of nothing but out-of-flow markers is no line (the boxes take no space).
-        let marker_only = !self.probe
-            && !pieces.is_empty()
-            && pieces
-                .iter()
-                .all(|p| p.edge != Edge::None && self.is_marker_item(p.item));
+        let forced = std::mem::take(&mut self.forced_end);
+        let no_line = !self.probe && !forced && self.makes_no_line(&pieces);
         // `box-decoration-break: clone`: elements continuing from an earlier line get their own
         // start and end edges on this one, which take part in alignment and justification.
         let clone_start = self.clone_start_edges();
@@ -3485,8 +3478,13 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
             self.floats.add_initial(cap_x, cap_top, cap_width, height);
         }
+        if no_line {
+            for (b, &(_, dy)) in boxes.iter_mut().zip(&box_offsets) {
+                (b.rect.y, b.rect.height) = (finite(self.y + dy), 0.0);
+            }
+        }
         if self.track && !self.probe {
-            self.track_containing(&mut boxes, &spans);
+            self.track_containing(&boxes, &spans);
             let own = rel.last().copied().unwrap_or((0.0, 0.0));
             for node in dangling {
                 if !self.cb_index.contains_key(&node) {
@@ -3526,6 +3524,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         width: finite(pen - first_pen),
                         height: finite(f.ascent + f.descent),
                     },
+                    above: finite(f.ascent),
                     border: EdgeSizes::default(),
                     background_color: fl.style.background_color,
                     look: (!fl.style.background_image.is_empty() || has_url(&fl.style)).then(
@@ -3540,6 +3539,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     opacity: 1.0,
                     visible: fl.style.visibility == lode_css::Visibility::Visible,
                     hittable: fl.style.pointer_events.hits(),
+                    silent: false,
                     outline: None,
                 },
             );
@@ -3563,8 +3563,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 &mut boxes,
             );
         }
-        boxes.retain(|b| b.rect.width > 0.0);
-        if marker_only {
+        // One without a width shows nothing, but scripts read where it is.
+        for b in boxes.iter_mut().filter(|b| b.rect.width <= 0.0) {
+            (b.rect.width, b.silent) = (0.0, true);
+        }
+        if no_line {
             return carried;
         }
         self.line_first_of_para = false;

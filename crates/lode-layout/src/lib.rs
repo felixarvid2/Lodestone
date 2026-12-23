@@ -116,6 +116,7 @@ use std::collections::HashMap;
 pub use box_gen::MAX_DEPTH;
 pub use coords::{content_origin, placed, placed_border_box};
 pub use emphasis::{EmphasisMarks, MAX_EMPHASIS_MARKS};
+pub use inline::content_area;
 pub use list::{BulletShape, ListMarker, MarkerImage};
 pub use repaint::{place_images, repaint_styles};
 pub use replaced::{
@@ -381,7 +382,9 @@ pub struct LineBox {
     /// Atomic inline-level boxes (`inline-block`) placed on this line, in tree
     /// order.
     pub atomics: Vec<AtomicInline>,
-    /// The line's share of every inline element that paints a background or border, outer
+    /// The line's share of every inline element that paints a background or border, has another
+    /// property that makes it a box of its own, or has no text or element in it (then
+    /// [`InlineBoxFragment::silent`] unless it paints), outer
     /// elements first (tree order); see [`InlineBoxFragment`].
     pub inline_boxes: Vec<InlineBoxFragment>,
 }
@@ -607,6 +610,8 @@ pub struct InlineBoxFragment {
     /// the line: from the font's ascent above to its descent
     /// below the baseline (the content area), grown by the padding and border.
     pub rect: Rect,
+    /// How far the baseline of its text is below the top of `rect`.
+    pub above: f32,
     /// Border widths on this fragment (left / right are 0 on a fragment without that edge).
     pub border: EdgeSizes,
     pub background_color: Color,
@@ -622,6 +627,8 @@ pub struct InlineBoxFragment {
     pub visible: bool,
     /// The element's `pointer-events` is not `none`: the fragment is a hit target.
     pub hittable: bool,
+    /// Nothing of it is drawn or hit: it only tells where the element is.
+    pub silent: bool,
     /// The element's outline, drawn as one ring around this fragment (CSS UI 4 §4.1 allows a
     /// ring per line fragment). Elements with an outline get a fragment even without a
     /// background or border.

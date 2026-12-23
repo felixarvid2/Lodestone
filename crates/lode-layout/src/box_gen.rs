@@ -1799,11 +1799,8 @@ impl Builder<'_> {
             Display::Inline => {
                 let a = alpha * cs.opacity.clamp(0.0, 1.0);
                 // An empty element with its own line height or font size still
-                // influences the line it is in (CSS 2.1 §10.8.1).
-                let boxed = has_inline_box(cs)
-                    || (self.doc.flat_children(c).next().is_none()
-                        && (cs.line_height != parent_style.line_height
-                            || cs.font_size != parent_style.font_size));
+                // influences the line it is in (CSS 2.1 §10.8.1), and scripts read where it is.
+                let boxed = has_inline_box(cs) || no_text_or_element(self.doc, c);
                 if boxed {
                     self.push_open(c, cs, a, out);
                 }
@@ -3030,10 +3027,7 @@ impl Builder<'_> {
                     let alpha = cur.2 * ccs.opacity.clamp(0.0, 1.0);
                     // As `collect_element` decides it for an inline element (the same terms, the
                     // DOM lookup last).
-                    let boxed = has_inline_box(ccs)
-                        || ((ccs.line_height != cur.1.line_height
-                            || ccs.font_size != cur.1.font_size)
-                            && self.doc.flat_children(ch).next().is_none());
+                    let boxed = has_inline_box(ccs) || no_text_or_element(self.doc, ch);
                     if boxed {
                         match items.next() {
                             Some(InlineItem::Open(o))
@@ -3726,6 +3720,17 @@ pub(crate) fn has_inline_box(s: &ComputedStyle) -> bool {
         || !zero_lp(&s.padding.bottom)
         || !zero_m(&s.margin.left)
         || !zero_m(&s.margin.right)
+}
+
+/// Whether nothing but white space and comments is in `el`, so that no text or box tells where
+/// it is. An element with more than four such children counts as having content.
+fn no_text_or_element(doc: &Document, el: NodeId) -> bool {
+    let mut children = doc.flat_children(el);
+    children.by_ref().take(4).all(|c| match doc.data(c) {
+        NodeData::Text(t) => t.chars().all(is_collapsible_ws),
+        NodeData::Element(_) => false,
+        _ => true,
+    }) && children.next().is_none()
 }
 
 /// The `Open` item of an inline element; out of line so the style copy stays off the
@@ -4509,7 +4514,7 @@ fn flush_anonymous(
 /// those, no text and no other content is zero height and treated as not existing). A run of
 /// only such elements generates no anonymous block, so a block hoisted out of them starts at
 /// its block container's content edge (WPT `position-relative-001`).
-fn empty_inline_box(o: &OpenItem) -> bool {
+pub(crate) fn empty_inline_box(o: &OpenItem) -> bool {
     let s = &o.style;
     let (start, end) = crate::inline::edge_widths(s, 0.0, false);
     let vertical = |v: &LengthPercentage| crate::block::resolve_lp(v, 0.0) != 0.0;

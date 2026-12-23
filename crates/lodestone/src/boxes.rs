@@ -6,8 +6,9 @@
 //! the tree (which child of which box), not positions, so it is also right for the copies of the
 //! tree with their containers scrolled and their sticky boxes placed.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use lode_dom::NodeId;
 use lode_layout::{LayoutBox, LayoutTree};
@@ -18,7 +19,12 @@ pub(crate) struct Boxes {
     boxes: OnceCell<Vec<Place>>,
     of_node: OnceCell<HashMap<NodeId, Span>>,
     lines: OnceCell<HashMap<NodeId, Vec<Line>>>,
+    /// Where the elements in an inline `<svg>` are, by the outermost one.
+    pub(crate) svgs: RefCell<HashMap<NodeId, Rc<Shapes>>>,
 }
+
+/// Where the rendered elements in an inline `<svg>` are.
+pub(crate) type Shapes = HashMap<NodeId, lode_svg::bounds::Place>;
 
 /// Which box of its parent a box is.
 #[derive(Clone, Copy)]
@@ -97,6 +103,23 @@ impl Boxes {
             let _ = self.of_node.set(of_node);
             places
         })
+    }
+
+    /// The first box after box `at` and those below it.
+    pub(crate) fn end(&self, tree: &LayoutTree, at: u32) -> u32 {
+        self.places(tree)
+            .get(at as usize)
+            .map_or(at + 1, |p| p.end.max(at + 1))
+    }
+
+    /// The line that box `at` is an atomic inline of.
+    pub(crate) fn atomic_line(&self, tree: &LayoutTree, at: u32) -> Option<Line> {
+        let place = self.places(tree).get(at as usize)?;
+        let Slot::Atomic(line, _) = place.slot else {
+            return None;
+        };
+        let holder = place.parent;
+        Some(Line { holder, line })
     }
 
     /// The first box of `node`, in the order of the walk.

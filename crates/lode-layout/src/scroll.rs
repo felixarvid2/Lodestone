@@ -221,7 +221,7 @@ pub(crate) fn content_extent(root: &LayoutBox, own: Point) -> Option<Extent> {
                     flow,
                 );
             }
-            for ib in &line.inline_boxes {
+            for ib in line.inline_boxes.iter().filter(|ib| !ib.silent) {
                 add(
                     Rect {
                         x: own.x + ib.rect.x,
