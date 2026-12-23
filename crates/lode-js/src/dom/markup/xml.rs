@@ -279,7 +279,13 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     };
     let action = text(0);
     if action == "new" {
-        return super::parser::create_document(ctx, Document::new(), Some("application/xml"));
+        // DOMImplementation.createDocument chooses the MIME type even without a root.
+        let mime = match text(1).as_str() {
+            "http://www.w3.org/1999/xhtml" => "application/xhtml+xml",
+            "http://www.w3.org/2000/svg" => "image/svg+xml",
+            _ => "application/xml",
+        };
+        return super::parser::create_document(ctx, Document::new(), Some(mime));
     }
     let item = a.get(1).ok_or_else(illegal)?;
     if action == "document" {

@@ -60,7 +60,7 @@
             owner(this);
             ns=string(ns??"");name=string(name??"");
             if(doctype!==null&&C.kind(doctype)!==10)throw new Invalid("Expected doctype");
-            const d=op("new"),root=name?op("create",d,ns,name):null;
+            const d=op("new",ns),root=name?op("create",d,ns,name):null;
             if(doctype)C.append(d,C.adopt(d,doctype));
             if(root)C.append(d,root);
             return d;
