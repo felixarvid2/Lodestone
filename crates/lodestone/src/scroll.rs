@@ -1002,10 +1002,12 @@ impl Page {
         })
     }
 
-    /// Whether the display list depends on the vertical scroll offset, so a scroll paints again:
-    /// sticky boxes the last paint placed for its offset, or `content-visibility: auto` boxes.
+    /// Whether the display list is not right for the current scroll offset or depends on the
+    /// vertical one, so a scroll paints again: sticky boxes the last paint placed for its offset (at
+    /// another horizontal offset, also those left to the rasterizer), or `content-visibility: auto`
+    /// boxes.
     pub(crate) fn paint_follows_scroll(&self) -> bool {
-        self.has_viewport_effects && !self.sticky_on_raster
+        self.has_viewport_effects && (!self.sticky_on_raster || self.painted_x != self.scroll_x)
     }
 
     /// The viewport's scrollbar is painted for the current offset and a compositor cannot move

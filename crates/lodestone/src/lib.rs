@@ -1168,6 +1168,9 @@ struct Page {
     /// ([`lode_layout::viewport_for_compositor`]): the display list, its index and the hit map
     /// are right at any vertical scroll offset, and a scroll does not paint again.
     sticky_on_raster: bool,
+    /// The horizontal scroll offset of the last paint: the `left` and `right` insets of the sticky
+    /// boxes are applied for it, also of those the rasterizer places.
+    painted_x: f32,
     /// The shifts of the sticky boxes the rasterizer places (empty unless
     /// `sticky_on_raster`), by element.
     sticky_shifts: std::collections::HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
@@ -1380,6 +1383,7 @@ impl Page {
     /// `scroll_y`.
     fn rebuild_paint(&mut self, scroll_y: f32) {
         self.paint_stale = false;
+        self.painted_x = self.scroll_x;
         let laid_out = self.sync_frames();
         // A frame whose text may have moved was laid out: the find searches the page and every
         // frame again (see the `find` module), and the frames that hold a match paint it again.
@@ -5320,6 +5324,7 @@ impl View {
             hit_map: lode_paint::HitMap::default(),
             has_viewport_effects,
             sticky_on_raster: false,
+            painted_x: 0.0,
             sticky_shifts: std::collections::HashMap::new(),
             region_spaces: std::collections::HashMap::new(),
             scroll_layers: std::collections::HashMap::new(),

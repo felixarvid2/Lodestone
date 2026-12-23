@@ -379,6 +379,8 @@ mod soft_hyphens;
 mod starting_style;
 #[path = "sticky.rs"]
 mod sticky;
+#[path = "sticky_horizontal.rs"]
+mod sticky_horizontal;
 #[path = "stylesheets.rs"]
 mod stylesheets;
 #[path = "svg_images.rs"]
