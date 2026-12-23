@@ -5162,7 +5162,7 @@ fn glyph_path(
     skew: f32,
 ) -> Option<Path> {
     let mut outline = fonts.glyph_outline(font, glyph, size)?;
-    if skew != 0.0 && !font.is_bundled_italic() {
+    if skew != 0.0 && !fonts.is_slanted(font) {
         outline = outline.skewed(skew);
     }
     let mut pb = PathBuilder::new();

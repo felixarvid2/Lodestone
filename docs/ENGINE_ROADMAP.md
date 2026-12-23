@@ -3187,6 +3187,16 @@ Next, in order (the milestone each item serves in brackets):
   `-webkit-box-pack`, `-webkit-box-orient`, `-webkit-box-direction` and, on their items,
   `-webkit-box-flex`. One that clamps its lines is a block container as before.
   `-webkit-box-ordinal-group` is not supported, and an inline child is an item of its own.
+- Web fonts (`lode-text/src/stack.rs`): a variable face gets `font-weight`, `font-stretch` and
+  `font-style` on its `wght`, `wdth` and `slnt` axes, clamped to the ranges of its `@font-face`
+  rule or, without the descriptor, to those of the font; `font-variation-settings` override them.
+  A face below 600 is emboldened for a bold request, and one that is italic already is not leaned
+  once more. `font-stretch` takes part in the matching. `format("woff2-variations")` and
+  `font-feature-settings` in the rule work.
+- Each character takes the first face of the whole `font-family` list that has it, while the line
+  height comes from the first face whose `unicode-range` has the space. Text outside the first
+  family fell back to the bundled sans-serif before, and a space on its own was as wide as in the
+  subset declared last.
 
 ### Web platform part 25
 

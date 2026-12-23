@@ -55,9 +55,8 @@ pub enum FontSource {
 
 impl FontSource {
     /// Whether the engine can use this entry: a `url()` whose `format()` is `truetype`,
-    /// `opentype`, `woff`, `woff2` or `truetype-variations` / `opentype-variations` (or absent: the
-    /// bytes are sniffed) and whose `tech()` only names `features-opentype` or `variations`
-    /// (variable axes are applied through `font-variation-settings` and `font-optical-sizing`).
+    /// `opentype`, `woff` or `woff2`, or one of those with `-variations` (or absent: the bytes are
+    /// sniffed) and whose `tech()` only names `features-opentype` or `variations`.
     /// Entries with any other format are skipped and a later fallback in the list is used. `local()`
     /// entries are usable (the loader decides whether the face exists).
     pub fn is_supported(&self) -> bool {
@@ -73,6 +72,8 @@ impl FontSource {
                             | "woff2"
                             | "truetype-variations"
                             | "opentype-variations"
+                            | "woff-variations"
+                            | "woff2-variations"
                     )
                 }) && tech
                     .iter()
@@ -101,6 +102,14 @@ pub enum FontDisplay {
     Optional,
 }
 
+/// Which of `font-weight`, `font-style` and `font-stretch` an `@font-face` rule leaves to the font.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct AutoDescriptors {
+    pub weight: bool,
+    pub style: bool,
+    pub stretch: bool,
+}
+
 /// A valid `@font-face` rule.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontFaceRule {
@@ -111,8 +120,12 @@ pub struct FontFaceRule {
     /// The weight range the face covers; `(400, 400)` when unspecified.
     pub weight: (u16, u16),
     pub style: FontFaceStyle,
-    /// `font-stretch` range in percent (`100..=100` when unspecified). Not used for matching.
+    /// `font-stretch` range in percent (`100..=100` when unspecified).
     pub stretch: (f32, f32),
+    /// The descriptors that are missing or `auto`: a variable font answers with its own ranges.
+    pub auto: AutoDescriptors,
+    /// `font-feature-settings`.
+    pub features: Vec<crate::FontFeatureSetting>,
     /// Inclusive code point ranges; empty means every character (the default
     /// `U+0-10FFFF`).
     pub unicode_range: Vec<(u32, u32)>,
@@ -319,6 +332,10 @@ fn parse_weight(v: &[Token]) -> Option<(u16, u16)> {
     }
 }
 
+fn is_auto(v: &[Token]) -> bool {
+    matches!(v, [Token::Ident(k)] if k.eq_ignore_ascii_case("auto"))
+}
+
 fn angle(t: &Token) -> Option<f32> {
     let Token::Dimension { value, unit, .. } = t else {
         return None;
@@ -463,6 +480,12 @@ pub(crate) fn parse_font_face_rule(
         weight: (400, 400),
         style: FontFaceStyle::Normal,
         stretch: (100.0, 100.0),
+        auto: AutoDescriptors {
+            weight: true,
+            style: true,
+            stretch: true,
+        },
+        features: Vec::new(),
         unicode_range: Vec::new(),
         display: FontDisplay::Auto,
         ascent_override: None,
@@ -499,9 +522,18 @@ pub(crate) fn parse_font_face_rule(
             "src" => parse_src(raw_value(), diags)
                 .map(|s| sources = Some(s))
                 .is_some(),
-            "font-weight" => parse_weight(v).map(|w| rule.weight = w).is_some(),
-            "font-style" => parse_style(v).map(|s| rule.style = s).is_some(),
-            "font-stretch" => parse_stretch(v).map(|s| rule.stretch = s).is_some(),
+            "font-weight" => parse_weight(v)
+                .map(|w| (rule.weight, rule.auto.weight) = (w, is_auto(v)))
+                .is_some(),
+            "font-style" => parse_style(v)
+                .map(|s| (rule.style, rule.auto.style) = (s, is_auto(v)))
+                .is_some(),
+            "font-stretch" | "font-width" => parse_stretch(v)
+                .map(|s| (rule.stretch, rule.auto.stretch) = (s, is_auto(v)))
+                .is_some(),
+            "font-feature-settings" => crate::font_features::parse_feature_settings(v)
+                .map(|f| rule.features = f)
+                .is_some(),
             "unicode-range" => parse_unicode_range(v)
                 .map(|r| rule.unicode_range = r)
                 .is_some(),
@@ -552,9 +584,17 @@ pub fn script_font_face(
         Some(src) => parse_src(&tokenize(src), &mut Vec::new())?,
         None => vec![],
     };
+    // The defaults of a script's face are `normal`, not `auto`.
+    let auto = |v: &str| v.trim().eq_ignore_ascii_case("auto");
     Some(FontFaceRule {
         family: family_name(&tokens(family))?.into(),
         sources,
+        auto: AutoDescriptors {
+            weight: auto(weight),
+            style: auto(style),
+            stretch: auto(stretch),
+        },
+        features: Vec::new(),
         weight: parse_weight(&tokens(weight))?,
         style: parse_style(&tokens(style))?,
         stretch: parse_stretch(&tokens(stretch))?,

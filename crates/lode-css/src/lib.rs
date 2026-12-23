@@ -130,7 +130,7 @@ pub use emphasis::{
 pub use env::Environment;
 pub use filter::MAX_FILTER_FUNCTIONS;
 pub use font_face::{
-    FontDisplay, FontFaceRule, FontFaceStyle, FontSource, MAX_FONT_FACE_RULES,
+    AutoDescriptors, FontDisplay, FontFaceRule, FontFaceStyle, FontSource, MAX_FONT_FACE_RULES,
     MAX_FONT_FACE_SOURCES, MAX_FONT_NAME_BYTES, MAX_METRIC_OVERRIDE, MAX_UNICODE_RANGES,
     script_font_face,
 };
@@ -1367,16 +1367,21 @@ impl FontStyle {
     /// because a near-horizontal skew only smears glyphs; this is Lodestone's own limit.
     pub const MAX_SYNTHETIC_OBLIQUE_DEG: f32 = 30.0;
 
+    /// The slant in degrees, clockwise: 0 for `normal`.
+    pub fn slant(self) -> f32 {
+        match self {
+            FontStyle::Normal => 0.0,
+            FontStyle::Italic => Self::DEFAULT_OBLIQUE_DEG,
+            FontStyle::Oblique(a) if a.is_finite() => a,
+            FontStyle::Oblique(_) => 0.0,
+        }
+    }
+
     /// Horizontal shear for synthesizing this style: how far outlines move right per unit
     /// above the baseline. 0 for `normal`; otherwise `tan` of the angle clamped to
     /// [`Self::MAX_SYNTHETIC_OBLIQUE_DEG`]. Always finite.
     pub fn skew(self) -> f32 {
-        let deg = match self {
-            FontStyle::Normal => return 0.0,
-            FontStyle::Italic => Self::DEFAULT_OBLIQUE_DEG,
-            FontStyle::Oblique(a) if a.is_finite() => a,
-            FontStyle::Oblique(_) => 0.0,
-        };
+        let deg = self.slant();
         let max = Self::MAX_SYNTHETIC_OBLIQUE_DEG;
         deg.clamp(-max, max).to_radians().tan()
     }
