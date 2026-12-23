@@ -7,6 +7,6 @@
         charset:desc(D,"characterSet").get,url:desc(D,"URL").get,
         root:bind(desc(D,"documentElement").get),kind:bind(desc(N,"nodeType").get),
         readDir:bind(dir.get),writeDir:bind(dir.set),title:bind(desc(D,"title").set),
-        append:bind(N.appendChild),adopt:bind(D.adoptNode)
+        append:bind(N.appendChild),create:bind(D.createElement),adopt:bind(D.adoptNode)
     });
 })()

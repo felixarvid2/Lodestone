@@ -157,12 +157,10 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         super::shadow::element_members(b);
         super::legacy::element_members(b);
     })?;
-    let svg_element = define(
-        ctx,
-        "SVGElement",
-        Some(&element),
-        event_handlers::handler_members,
-    )?;
+    let svg_element = define(ctx, "SVGElement", Some(&element), |b| {
+        event_handlers::handler_members(b);
+        super::reflection::svg_members(b);
+    })?;
     let mut svg = std::collections::HashMap::new();
     let mut extra_svg = std::collections::HashMap::new();
     for &(tag, name, parent) in idl::SVG {

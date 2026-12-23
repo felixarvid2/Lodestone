@@ -77,7 +77,9 @@
     method(doc,"createElementNS",function(ns,name){
         op("document",this);
         if(arguments.length<2)throw new Invalid("Expected namespace and name");
-        return op("create",this,string(ns??""),string(name));
+        ns=string(ns??"");name=string(name);
+        // An HTML element is one in every way, a custom element included.
+        return ns==="http://www.w3.org/1999/xhtml"&&op("isHtml",this,name)?C.create(this,name):op("create",this,ns,name);
     });
     share(E,"namespaceURI",{__proto__:null,get(){return op("uri",this)}});
     share(E,"prefix",{__proto__:null,get(){return op("prefix",this)}});

@@ -16,7 +16,8 @@
     P.mapSet(names,details,"details");P.mapSet(names,output,"output");
     function brand(p,obj){
         if(p===C.event)C.data(obj);
-        else control(obj,P.mapGet(names,p));
+        // The focus operation itself wants an element.
+        else if(p!==C.svg)control(obj,P.mapGet(names,p));
     }
     function prop(p,name,read,write) {
         share(p,name,{__proto__:null,configurable:true,enumerable:true,
@@ -269,11 +270,14 @@
                 dispatch(next,new F("focus",{__proto__:null,relatedTarget:old}));
         }
     }
-    method(html,"focus",function (options) {
-        const visible=options?.focusVisible;
-        move(this,true,!!options?.preventScroll,visible===undefined?visible:!!visible);
-    });
-    method(html,"blur",function () { move(this,false); });
+    for(let i=0;i<2;i++){
+        const target=i?C.svg:html;
+        method(target,"focus",function (options) {
+            const visible=options?.focusVisible;
+            move(this,true,!!options?.preventScroll,visible===undefined?visible:!!visible);
+        });
+        method(target,"blur",function () { move(this,false); });
+    }
     prop(form,"autocomplete",function(){
         return lower(get(this,"autocomplete")??"")==="off"?"off":"on";
     },function(v){set(this,"autocomplete",domString(v))});

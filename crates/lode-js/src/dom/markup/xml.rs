@@ -338,6 +338,17 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         }
         return Ok(item.clone());
     }
+    if action == "isHtml" {
+        // An XML document keeps its elements as they are written, and a name with capitals or
+        // a prefix is not one that the HTML parser makes.
+        let (_, shared) = this_document(item)?;
+        let name = text(2);
+        let html = shared.xml.get().is_none()
+            && name != "xmlns"
+            && name.starts_with(|c: char| c.is_ascii_lowercase())
+            && !name.contains(|c: char| c == ':' || c.is_ascii_uppercase());
+        return Ok(html.into());
+    }
     if action == "create" {
         let (_, shared) = this_document(item)?;
         let ns = text(2);
@@ -358,9 +369,16 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             return Err(shared.exc("NamespaceError", "Invalid XML namespace"));
         }
         return tree::create(&shared, |doc| {
-            if ns == "http://www.w3.org/2000/svg" && shared.xml.get().is_none() && prefix.is_none()
+            let known = match ns.as_str() {
+                "http://www.w3.org/2000/svg" => Some(Namespace::Svg),
+                "http://www.w3.org/1998/Math/MathML" => Some(Namespace::MathMl),
+                _ => None,
+            };
+            if let Some(known) = known
+                && shared.xml.get().is_none()
+                && prefix.is_none()
             {
-                return doc.create_element_in(&name, Namespace::Svg, vec![]);
+                return doc.create_element_in(&name, known, vec![]);
             }
             let attrs = if ns.is_empty() {
                 vec![]

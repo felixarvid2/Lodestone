@@ -715,6 +715,8 @@ pub(super) fn install(
         (&p.events.input, "getTargetRanges", METHOD),
         (&p.html_element, "focus", METHOD),
         (&p.html_element, "blur", METHOD),
+        (&p.svg_element, "focus", METHOD),
+        (&p.svg_element, "blur", METHOD),
         (form, "autocomplete", RW),
         (form, "acceptCharset", RW),
     ]);

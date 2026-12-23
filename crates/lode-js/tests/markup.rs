@@ -556,3 +556,46 @@ fn dropped_parsed_documents_do_not_count() {
         );
     });
 }
+
+#[test]
+fn an_element_created_in_the_html_namespace_is_an_html_element() {
+    page(|c, _, _| {
+        c.eval(
+            "const X = 'http://www.w3.org/1999/xhtml', S = 'http://www.w3.org/2000/svg'; \
+             customElements.define('x-y', class extends HTMLElement { get made() { return 'yes' } }); \
+             const e = document.createElementNS(X, 'div');",
+        )
+        .unwrap();
+        is(
+            c,
+            "e.dataset.a = 1; e.style.color = 'red'; m.replaceChildren(e); \
+             [e.tagName, e.prefix, e.namespaceURI === X, e instanceof HTMLDivElement, m.innerHTML].join()",
+            "DIV,,true,true,<div data-a=\"1\" style=\"color: red;\"></div>",
+        );
+        is(c, "document.createElementNS(X, 'x-y').made", "yes");
+        is(
+            c,
+            "document.createElementNS('http://www.w3.org/1998/Math/MathML', 'mi').cloneNode().namespaceURI",
+            "http://www.w3.org/1998/Math/MathML",
+        );
+        is(
+            c,
+            "document.createElementNS(X, 'h:div').prefix + document.createElementNS(X, 'DIV').localName",
+            "hDIV",
+        );
+        exception(
+            c,
+            "document.createElementNS(X, 'a b')",
+            "InvalidCharacterError",
+        );
+        exception(c, "document.createElementNS(X, 'xmlns')", "NamespaceError");
+        is(
+            c,
+            "const v = document.createElementNS(S, 'svg'); m.append(v); let log = v.tabIndex + ' '; \
+             v.onfocus = v.onblur = e => log += e.type + ' '; v.focus(); v.tabIndex = 0; v.focus({ preventScroll: true }); \
+             log += (document.activeElement === v) + ' '; v.blur(); v.nonce = 'n'; \
+             log + v.outerHTML",
+            "-1 focus true blur <svg tabindex=\"0\" nonce=\"n\"></svg>",
+        );
+    });
+}

@@ -146,6 +146,11 @@ pub(super) fn html_members(b: &mut Builder<'_>) {
     reflect_member!(b, "dir", "dir");
     reflect_member!(b, "tabIndex", "tabindex");
 }
+/// What `SVGElement` shares with `HTMLElement`, other than `dataset`, `focus` and `blur`.
+pub(super) fn svg_members(b: &mut Builder<'_>) {
+    reflect_member!(b, "nonce", "nonce");
+    reflect_member!(b, "tabIndex", "tabindex");
+}
 
 fn too_many() -> boa_engine::JsError {
     JsNativeError::range()
