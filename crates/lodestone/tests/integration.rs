@@ -209,6 +209,8 @@ mod iframes_scrollbars;
 mod iframes_selection;
 #[path = "image_documents.rs"]
 mod image_documents;
+#[path = "image_maps.rs"]
+mod image_maps;
 #[path = "image_orientation.rs"]
 mod image_orientation;
 #[path = "image_url_sources.rs"]

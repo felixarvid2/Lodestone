@@ -11,7 +11,7 @@
 
 pub(crate) const UA_CSS: &str = r#"
 @namespace m url(http://www.w3.org/1998/Math/MathML);
-head, script, style, title, meta, link, base, template, noscript, datalist, audio:not([controls]), [hidden]:not([hidden="until-found" i]) { display: none }
+head, script, style, title, meta, link, base, template, noscript, datalist, area, audio:not([controls]), [hidden]:not([hidden="until-found" i]) { display: none }
 [hidden="until-found" i] { content-visibility: hidden }
 /* With scripting on the content is raw text and never gets a box, whatever the page's styles
    say. */
@@ -80,6 +80,7 @@ mark { background-color: yellow; color: black }
 sub { vertical-align: sub; font-size: smaller }
 sup { vertical-align: super; font-size: smaller }
 a[href] { color: #0000EE; text-decoration: underline; cursor: pointer }
+area[href] { cursor: pointer }
 /* `auto` paints the focus ring: two pixels in the UA focus colour, whatever the width and
    colour; the width and colour here keep the run after an author rule that only replaces the
    style. */

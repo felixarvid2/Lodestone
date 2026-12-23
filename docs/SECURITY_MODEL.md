@@ -2007,6 +2007,20 @@ characters (inside the 2000-character `MAX_CONTROL_CHARS` budget). A slider drag
 per pointer move. File inputs have no filesystem access. Only the host can supply picker bytes.
 See "Host devices and pickers" for limits and multipart handling.
 
+### Image maps (`lodestone::image_map`)
+
+- A lookup for an `<img usemap>` point is bounded per stage: at most 16,384 nodes are scanned
+  to find the first `<map name>` and at most 16,384 more to find the first matching `<area>`
+  (`image_map::MAX_NODES`); the map name is at most 1,024 bytes; the total shape and coordinate
+  attribute data read is at most 65,536 bytes (`image_map::MAX_COORD_BYTES`); and one area
+  parses at most 2,048 numbers (`image_map::MAX_NUMBERS`), into a bounded vector.
+- Coordinates are parsed without recursion or panicking (non-numeric values and non-finite
+  floats make the area miss), budget exhaustion ends the lookup, and the shapes are closed-form
+  comparisons plus a single-pass polygon crossing test. Areas are resolved from the DOM; no
+  image decode or network request is involved.
+- Hit testing and activation reuse the page/frame link policy (URL checks, CSP, delegate,
+  downloads, referrer policy), and an inert area is never returned.
+
 ### Text selection (`lodestone`)
 
 - At most 250 000 text fragments of a document take part in selection (`selection::MAX_RUNS`); later

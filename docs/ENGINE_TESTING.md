@@ -185,7 +185,12 @@ inside frames. `crates/lodestone/tests/overscroll_behavior.rs` checks `overscrol
 scroll containers: wheel and key chaining past a box's end with `auto`, `contain` and `none`,
 axis independence, nested containers and boxes without overflow;
 `crates/lode-css/tests/overscroll_behavior.rs` covers its parsing, cascade, logical longhands,
-serialization and `@supports`.
+serialization and `@supports`. `crates/lodestone/tests/image_maps.rs` covers `usemap` and
+`<map name>` resolution, each `<area>` shape and its bounds, content-box coordinates, the first
+matching area and dead zones, `:hover` / `:active` / cursor, pointer and Enter activation (also
+Ctrl+Enter and a denying delegate) and the size caps; `iframe_input.rs` covers image maps and
+Enter on a focused area inside frames; the `image_map` unit tests cover malformed coordinates and
+the per-area number cap.
 
 ### CSS animations, transitions and time
 

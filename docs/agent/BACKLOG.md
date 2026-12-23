@@ -5577,10 +5577,20 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   and inline boxes covered, no effect without a principal box) and is excluded from box
   reuse and layout caches; tests in `lode-css/tests/contain.rs` and
   `lodestone/tests/containment.rs`.
-- [ ] `<map>` and `<area>` image maps: hit testing and activation
+- [x] `<map>` and `<area>` image maps: hit testing and activation
   `usemap` on `<img>` with a same-document `<map>`, `<area>` `shape` and `coords`, hit testing
   that drives `:hover`, the pointer cursor and link activation (Enter included) under the
   existing navigation rules; caps on area and coordinate counts, tests for each shape.
+  Done: `image_map::area_at` resolves the first same-tree `<map name>` and the first matching
+  `<area>` in tree order (rect/default shapes, circle/circ, poly/polygon; missing or invalid
+  coords match nothing, an area without `href` is a dead zone) in the image content box; hit
+  testing in the page and frame documents targets the area and drives `:hover`/`:active`, the
+  cursor (author style and UA `area[href]`), DOM click targets, pointer activation under the
+  link rules (delegate, downloads, new view) and Enter on a pointer- or script-focused
+  `area[href]` (Ctrl/Meta new view). Areas are `display: none` with no box and stay out of Tab
+  order. Caps: 16,384 nodes per stage, 1,024-byte map name, 65,536 bytes of shape and coordinate
+  data and 2,048 numbers per area. Tests in `lodestone/tests/image_maps.rs`, `iframe_input.rs`
+  and the `image_map` unit tests.
 - [ ] `shape-outside` image shapes and `shape-image-threshold`
   `shape-outside: <image>` for `url()` and gradients on floats, loaded through the resource map
   like `background-image`, with the alpha threshold deciding the wrap shape; bounded image sizes,

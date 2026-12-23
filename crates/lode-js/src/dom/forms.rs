@@ -427,6 +427,7 @@ fn focusable(d: &lode_dom::Document, id: NodeId) -> bool {
     ) || d.edit_host(id) == Some(id)
         || d.is_associated(id)
         || (e.name == "a" && e.attr("href").is_some())
+        || (e.name == "area" && d.is_html_element(id) && e.attr("href").is_some())
         || e.attr("tabindex").is_some();
     eligible
         && !d.delegates_focus(id)

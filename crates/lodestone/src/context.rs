@@ -5,11 +5,12 @@
 //! emits [`crate::ViewEvent::ContextMenuRequested`] (see the `pointer` module) and the embedder
 //! asks for the info at that point.
 //!
-//! - `link`: the nearest ancestor-or-self `<a href>`, resolved against the base URL and checked
-//!   like a click (`http`, `https` and `file` only; the nearest anchor decides, so a `javascript:`
-//!   or `data:` link gives `None` even inside an outer followable one). `<area>` is not reported:
-//!   image maps are not supported. `text` is the link's rendered text (visible text fragments in
-//!   layout order, white space collapsed) cut to [`MAX_LINK_TEXT`] chars.
+//! - `link`: the nearest ancestor-or-self `<a href>`, or the first matching `<area href>` of an
+//!   image map under the point, resolved against the base URL and checked like a click (`http`,
+//!   `https`, `file`, and same-origin or `data:` downloads; the nearest link decides, so a
+//!   `javascript:` or `data:` link gives `None` even inside an outer followable one). `text` is
+//!   the link's rendered text (visible text fragments in layout order, white space collapsed), or
+//!   the area's `alt`, cut to [`MAX_LINK_TEXT`] chars.
 //! - `image`: the `<img>` under the point with its current source (the `srcset` choice, see the
 //!   `responsive` module), fragment removed, and its `alt` (empty when absent). The resource
 //!   policy is not asked: the URL is the page's own, nothing is fetched for it. A link around an

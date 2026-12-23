@@ -58,7 +58,7 @@ fn interactive(doc: &Document, n: NodeId) -> bool {
         return false;
     }
     match e.name.as_str() {
-        "a" => e.attr("href").is_some(),
+        "a" | "area" => e.attr("href").is_some(),
         "button" | "select" | "textarea" | "label" | "iframe" | "embed" | "object" => true,
         "input" => !e
             .attr("type")
