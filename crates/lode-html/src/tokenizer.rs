@@ -254,10 +254,7 @@ impl Tokenizer {
     pub fn new(input: &str) -> Self {
         let (chars, offsets) = if input.bytes().all(|b| b.is_ascii() && b != b'\r') {
             // One byte, one character: most of what scripts write.
-            (
-                input.bytes().map(char::from).collect(),
-                None,
-            )
+            (input.bytes().map(char::from).collect(), None)
         } else {
             let (chars, offsets) = characters(input);
             (chars, Some(offsets))
