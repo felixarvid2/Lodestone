@@ -320,6 +320,27 @@ fn tab_visits_the_page_and_every_frames_focusables_in_tree_order() {
     assert!(v.has_focus());
 }
 
+/// The document of an iframe without a box stays, but takes no focus.
+#[test]
+fn a_hidden_frame_loses_the_focus_and_its_tab_stops() {
+    let doc = "<!DOCTYPE html><style>body{margin:0}a{display:block;height:20px}</style>\
+        <a id='f1' href='https://b.test/1'>f1</a>";
+    let mut v = plain(&framed(doc));
+    assert_eq!(tabs(&mut v, 2, false), ["p1", "f1"]);
+    let show = |v: &mut View, style: &str| {
+        v.mutate(|e| {
+            let frame = e.elements_by_tag("iframe")[0];
+            e.set_attribute(frame, "style", style);
+        });
+        v.render();
+    };
+    show(&mut v, "display:none");
+    assert_eq!((focused(&v).as_str(), v.has_focus()), ("", false));
+    assert_eq!(tabs(&mut v, 3, false), ["p1", "p2", "p1"]);
+    show(&mut v, "");
+    assert_eq!(tabs(&mut v, 2, false), ["f1", "p2"]);
+}
+
 #[test]
 fn shift_tab_wraps_across_frames() {
     let doc = "<!DOCTYPE html><style>body{margin:0}a{display:block;height:20px}</style>\

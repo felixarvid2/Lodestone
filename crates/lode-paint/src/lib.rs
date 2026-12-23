@@ -2853,14 +2853,18 @@ fn build_lists(
                     .as_ref()
                     .filter(|_| b.style.visibility == lode_css::Visibility::Visible)
                 {
-                    Some(ListMarker::Bullet { shape, rect, color }) => {
+                    Some(ListMarker::Bullet {
+                        shape,
+                        rect,
+                        color,
+                        image,
+                    }) => {
                         let rect = moved(*rect, at);
-                        if let Some(img) = b
-                            .style
-                            .list_style_image
-                            .as_ref()
-                            .and_then(|u| images.get(u))
+                        if let Some(place) = image
+                            && let Some(url) = b.style.list_style_image.as_ref()
+                            && let Some(img) = images.get(url)
                         {
+                            let rect = marker_image(place, img, at);
                             out.push(
                                 DisplayItem::Image {
                                     rect,
@@ -4026,6 +4030,33 @@ fn gradient_layer_item(
         stops: r.stops,
         fixed,
     })
+}
+
+/// Where the image of a list marker is painted: its natural size, with the bottom edge and the edge
+/// beside the content of its place, on whole pixels.
+#[inline(never)]
+fn marker_image(
+    place: &lode_layout::MarkerImage,
+    image: &lode_image::DecodedImage,
+    at: Point,
+) -> Rect {
+    let r = moved(place.rect, at);
+    let (width, height) =
+        image
+            .natural_size()
+            .scaled(1.0 / place.density)
+            .concrete(None, None, (r.width, r.height));
+    let x = if place.rtl {
+        r.x
+    } else {
+        r.x + r.width - width
+    };
+    Rect {
+        x: x.round(),
+        y: (r.y + r.height - height).round(),
+        width,
+        height,
+    }
 }
 
 /// The effective zoom of a box for image intrinsic sizes: finite and in `0..=MAX_ZOOM`, else 1.
@@ -11008,6 +11039,7 @@ mod tests {
             shape: BulletShape::Square,
             rect: rect(-8.0, 4.0, 4.0, 4.0),
             color: BLUE,
+            image: None,
         });
         outer.children = vec![mid].into();
         root.children = vec![outer].into();
@@ -13226,6 +13258,7 @@ mod tests {
             shape: BulletShape::Disc,
             rect: rect(-10.0, 6.0, 5.0, 5.0),
             color: GREEN,
+            image: None,
         });
         let l = build_display_list(&tree(item.clone()));
         assert_eq!(
@@ -14201,6 +14234,7 @@ mod tests {
             // Document (30, 20), relative to the item's content origin (40, 10).
             rect: rect(-10.0, 10.0, 6.0, 6.0),
             color: BLUE,
+            image: None,
         });
         root.children = vec![li].into();
         // The marker sits outside the item's padding box, so the clip hides it.

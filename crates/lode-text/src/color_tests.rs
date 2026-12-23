@@ -28,6 +28,7 @@ fn context_with(data: &[u8]) -> Option<(FontContext, FontId)> {
             ascent_override: None,
             descent_override: None,
             line_gap_override: None,
+            size_adjust: 1.0,
         },
         &face,
     )

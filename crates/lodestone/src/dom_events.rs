@@ -638,11 +638,7 @@ impl View {
         self.run_in_page(|host, doc| {
             for (id, ok) in events {
                 if doc.is_element(id, "img") {
-                    host.dispatch(
-                        doc,
-                        HostTarget::Node(id),
-                        &HostEvent::new(if ok { "load" } else { "error" }, false, false),
-                    );
+                    host.script_event(doc, id, if ok { "load" } else { "error" });
                 }
             }
         });

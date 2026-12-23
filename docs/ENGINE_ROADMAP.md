@@ -987,8 +987,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (`font_face.rs`; also inside `@media`, `@supports` and `@layer`, dropped in `@container`) with `font-family`,
   `src` (`url()` with `format()` and `tech()`, `local()`), `font-weight` and `font-style` ranges, `font-stretch`
   (parsed, not matched), `unicode-range` (a tokenizer special case inside that declaration), `font-display`
-  (parsed) and `ascent-override`, `descent-override` and `line-gap-override` (`normal | <percentage>`,
-  negative invalid, invalid descriptor dropped, clamped to `MAX_METRIC_OVERRIDE` 1000%); an invalid descriptor is dropped, an invalid rule dropped, entries that do not parse skipped.
+  (parsed), `size-adjust` (a non-negative percentage, invalid descriptor dropped, clamped to
+  `MAX_SIZE_ADJUST_DESCRIPTOR` 1000%) and `ascent-override`, `descent-override` and
+  `line-gap-override` (`normal | <percentage>`, negative invalid, invalid descriptor dropped,
+  clamped to `MAX_METRIC_OVERRIDE` 1000%); an invalid descriptor is dropped, an invalid rule dropped, entries that do not parse skipped.
   `lodestone` (`fonts.rs`, next to `images.rs`) loads a face only when some computed `font-family` names its
   family (also after a restyle or a resize that makes a `@media` rule apply): `data:` and `file:` synchronously
   before the first layout, `http(s)` on the worker pool with destination `Font` (mixed content blocked, the
@@ -1003,10 +1005,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `font-display` is always `swap`: no invisible text; on arrival the page is laid out again, the shaped-text
   cache dropped and a frame invalidated, and `LoadFinished` waits for pending fonts. Variable axes are
   applied through `lode_text::FontContext::vary_font` instances shared by the page
-  (`MAX_VARIATION_INSTANCES` 4096), and the metric overrides replace ascent, descent and line gap in
-  `FontContext::metrics` as ratios of the font size. Not done: font collections
+  (`MAX_VARIATION_INSTANCES` 4096); the metric overrides replace ascent, descent and line gap in
+  `FontContext::metrics` as ratios of the adjusted font size, and `size-adjust` scales the face's
+  outlines, advances and metrics (overrides included) in shaping, metrics, decorations, outlines and
+  `ex` / `ch` units. Not done: font collections
   (also as WOFF2),
-  `local()` sources, `font-stretch` matching, `size-adjust`,
+  `local()` sources, `font-stretch` matching,
   `font-feature-settings` / `font-variation-settings` descriptors, synthetic bold or
   oblique for web families, `@font-face` in `@container`, `FontFace` API, `font-display` timing. Caps: 256
   rules per sheet and per page, 16 `src` entries, 256 `unicode-range` ranges, 256 faces per page, 16 MiB per
@@ -1179,7 +1183,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the marker left of the content box; `inside` makes it the first inline of the first line (in the
   first line of the first plain block descendant; before a table, flex container, scroll container
   or atomic box it gets an anonymous line of its own), with bullets as the glyphs U+2022 / U+25E6 /
-  U+25AA instead of shapes. URL image markers use a one-em box; `list-style-image` takes a `url()`
+  U+25AA instead of shapes. An outside image marker has its natural size, 7 px beside the content with its bottom
+  edge on the baseline (a tall one does not make its line taller), an inside one a one-em box; `list-style-image` takes a `url()`
   or an `image-set()` chosen by the device pixel ratio. The markers are the value of the
   implicit `list-item` counter (next item), so `counter-reset: list-item`, `counter-increment:
   list-item`, `counter()` / `counters()` on `list-item` and `ol start` / `reversed` / `li value`
@@ -1358,7 +1363,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   its hypothetical position (where it would be with `clear: none`, after its top margin collapsed
   with the preceding margins); the clearance is above the top margin edge, so the collapsed margins
   stay below it and the top border edge ends at the float's bottom, and the parent's height includes
-  the clearance.
+  the clearance. A float or an empty box before the first content of its parent is placed at the top
+  the parent has once the margins after it have collapsed into the parent's (`margins_after`, which
+  looks at up to 64 boxes); a box that clears such a float always clears it, with a negative clearance
+  when its own margin is larger than the float (CSS 2.1 §9.5.2). Margins that collapse with the top
+  margin of a box with clearance stay inside the parent (§8.3.1).
   Part 1b: the floats of a block formatting context are shared (absolute coordinates, `BlockLayout::floats`)
   by the in-flow blocks nested in it that do not establish one (a box that does, such as
   `overflow` other than `visible`, `flow-root`, an inline-block, flex item, table cell, absolutely
@@ -1891,10 +1900,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     in a frame document, even with `EngineConfig::scripting`), `allow`, frame history, forms
     (submission and keys), `<area>` and downloads from a frame's link, a fragment on a
     navigated frame's URL (dropped), `loading`, `frame-ancestors` for `data:`, `file:` and
-    `srcdoc` frames (they have no response headers), a `display: none` iframe (no box, no
-    load), a frame's own `<link>` sheets on the worker pool (they load on the embedder
-    thread), and the frame's image counts in `View::image_stats` / `font_stats` (those report
-    the page).
+    `srcdoc` frames (they have no response headers), a frame's own `<link>` sheets on the
+    worker pool (they load on the embedder thread), and the frame's image counts in
+    `View::image_stats` / `font_stats` (those report the page). An iframe without a box
+    (`display: none`) has a document in a viewport of 0 x 0 and keeps it while the page hides
+    and shows it; with `loading=lazy` it waits for its box.
 
 ### Paint
 

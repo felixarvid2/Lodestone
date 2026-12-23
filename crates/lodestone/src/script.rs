@@ -922,8 +922,12 @@ impl ScriptHost {
         self.run(doc, source, muted, Some(id), url, start);
     }
 
-    fn script_event(&mut self, doc: &mut Document, id: NodeId, ty: &str) {
+    /// Dispatches `load` or `error` at an element that loads something. Without a script on the
+    /// page the context may not be there yet ([`Self::end_finish`]): an `on*` attribute of the
+    /// element creates it, or the event would be lost.
+    pub(crate) fn script_event(&mut self, doc: &mut Document, id: NodeId, ty: &str) {
         if self.el.is_none()
+            && !self.disabled
             && doc
                 .element(id)
                 .is_some_and(|e| e.attr(&format!("on{ty}")).is_some())
@@ -1325,11 +1329,7 @@ impl ScriptHost {
     ) {
         for (id, ok) in events {
             if doc.is_element(id, "link") || doc.is_element(id, "style") {
-                self.dispatch(
-                    doc,
-                    HostTarget::Node(id),
-                    &HostEvent::new(if ok { "load" } else { "error" }, false, false),
-                );
+                self.script_event(doc, id, if ok { "load" } else { "error" });
             }
         }
     }

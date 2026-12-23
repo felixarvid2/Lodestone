@@ -18,7 +18,9 @@
 //! registry shared by the contexts of one page (see [`crate::stack`]): each distinct normalized
 //! location gets its own id and `skrifa::Font` instance, at most [`MAX_VARIATION_INSTANCES`] per
 //! page (past the cap the default instance is used). The metric overrides (`ascent-override`, `descent-override`,
-//! `line-gap-override`) replace the face's vertical metrics in [`FontContext::metrics`].
+//! `line-gap-override`) replace the face's vertical metrics in [`FontContext::metrics`], and the
+//! `size-adjust` multiplier scales the face's outlines, advances and all its metrics (the
+//! overrides included) in every measurement and glyph outline.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -35,6 +37,9 @@ pub const MAX_WEB_FACES: usize = 256;
 /// Most variation instances one page (and its frames) can create; past it the default instance
 /// is used (documented in `docs/SECURITY_MODEL.md`).
 pub const MAX_VARIATION_INSTANCES: usize = 4096;
+/// Largest `size-adjust` multiplier (`1000%` of the font size); larger values are clamped
+/// (documented in `docs/SECURITY_MODEL.md`).
+pub const MAX_SIZE_ADJUST_DESCRIPTOR: f32 = 10.0;
 /// First [`FontId`](crate::FontId) of the variation instances (the free gap between system ids
 /// `14..` and [`WEB_FONT_ID_BASE`]).
 pub(crate) const VARIATION_ID_BASE: u16 = 0x1000;
@@ -287,6 +292,9 @@ pub struct WebFaceDesc {
     pub descent_override: Option<f32>,
     /// `line-gap-override` as a ratio of the font size.
     pub line_gap_override: Option<f32>,
+    /// `size-adjust` as a multiplier of the font size (`1.0` when unspecified): scales the
+    /// face's outlines, advances and all its metrics, including the overrides.
+    pub size_adjust: f32,
 }
 
 pub(crate) struct WebFace {
@@ -303,6 +311,7 @@ pub(crate) struct WebFace {
     pub(crate) ascent_override: Option<f32>,
     pub(crate) descent_override: Option<f32>,
     pub(crate) line_gap_override: Option<f32>,
+    pub(crate) size_adjust: f32,
     pub(crate) face: Arc<Face>,
 }
 
@@ -354,6 +363,11 @@ impl WebFonts {
             return Err(WebFontError::TooMany);
         }
         let id = self.id_of(self.faces.len()).ok_or(WebFontError::TooMany)?;
+        let size_adjust = if desc.size_adjust.is_finite() && desc.size_adjust >= 0.0 {
+            desc.size_adjust.min(MAX_SIZE_ADJUST_DESCRIPTOR)
+        } else {
+            1.0
+        };
         self.faces.push(WebFace {
             enabled: true,
             family: desc.family.to_ascii_lowercase(),
@@ -368,6 +382,7 @@ impl WebFonts {
             ascent_override: desc.ascent_override,
             descent_override: desc.descent_override,
             line_gap_override: desc.line_gap_override,
+            size_adjust,
             face: Arc::clone(&font.face),
         });
         Ok(id)

@@ -41,6 +41,19 @@ pub enum BulletShape {
     Square,
 }
 
+/// Where the image of a marker goes. Its size is not known before it is painted, and nothing else
+/// depends on it (a tall one does not make the line of its item taller, as it should).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct MarkerImage {
+    /// The place of an image without a size of its own. The others share its bottom edge and the
+    /// edge beside the content.
+    pub rect: Rect,
+    /// The content is on the left (a right-to-left item).
+    pub rtl: bool,
+    /// Image pixels per layout pixel.
+    pub density: f32,
+}
+
 /// The outside marker of a list item.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ListMarker {
@@ -49,6 +62,9 @@ pub enum ListMarker {
         shape: BulletShape,
         rect: Rect,
         color: Color,
+        /// Shown in place of the shape once its image is there (`list-style-image`, or a
+        /// `::marker` whose `content` is an image).
+        image: Option<Box<MarkerImage>>,
     },
     /// A number such as `"3. "`; its end touches the item's content box.
     // Every LayoutBox embeds an optional marker. Keep custom highlight
@@ -193,27 +209,38 @@ pub(crate) fn place_marker<T: TextSystem>(
             // The geometry other engines draw bullets with, in whole pixels: from the ascent of
             // the font, with 7 px between the space of the bullet and the content.
             let ascent = non_negative(text.metrics(font, size).ascent).round();
-            let (d, gap, top) = if style.list_style_image.is_some() {
-                (size, BULLET_GAP, baseline - size)
-            } else {
-                let space = (ascent * 2.0 / 3.0).floor();
-                let d = ((space + 1.0) / 2.0).floor();
-                let top = (3.0 * (ascent - space) / 2.0).floor();
-                (d, BULLET_GAP + space - d, baseline - ascent + top)
+            let square = |d: f32, gap: f32, top: f32| Rect {
+                x: finite(if rtl {
+                    content_x + gap
+                } else {
+                    content_x - gap - d
+                }),
+                y: finite(top),
+                width: d,
+                height: d,
             };
+            let space = (ascent * 2.0 / 3.0).floor();
+            let d = ((space + 1.0) / 2.0).floor();
+            let top = (3.0 * (ascent - space) / 2.0).floor();
             Some(ListMarker::Bullet {
                 shape: *shape,
-                rect: Rect {
-                    x: finite(if rtl {
-                        content_x + gap
-                    } else {
-                        content_x - gap - d
-                    }),
-                    y: finite(top),
-                    width: d,
-                    height: d,
-                },
+                rect: square(d, BULLET_GAP + space - d, baseline - ascent + top),
                 color: style.color,
+                image: style.list_style_image.is_some().then(|| {
+                    let d = (ascent / 2.0).floor();
+                    let density = match style.list_style_image_set.as_deref() {
+                        _ if style.content_image().is_some() => style.content_image_density(),
+                        Some(set) => set.chosen().map_or(1.0, |o| o.resolution),
+                        None => 1.0,
+                    };
+                    let zoom = style.effective_zoom;
+                    let zoom = if zoom > 0.0 { zoom } else { 1.0 };
+                    Box::new(MarkerImage {
+                        rect: square(d, BULLET_GAP, baseline - d),
+                        rtl,
+                        density: crate::replaced::sane_density(density / zoom),
+                    })
+                }),
             })
         }
         MarkerSpec::Text(s) => {

@@ -32,6 +32,7 @@
 //! super-linear, and recursion depth is bounded by the box tree depth (at most
 //! [`crate::MAX_DEPTH`]).
 
+use lode_dom::NodeId;
 use lode_text::FontId;
 
 use crate::block::{BlockLayout, clamp_size, horizontal_edges, resolve_margin, width_sizes};
@@ -45,7 +46,8 @@ use crate::text_system::{
 };
 use crate::whitespace::{Paragraph, Run, SMALL_CAPS_SCALE, Styling, process_with_trim};
 use lode_css::{
-    ComputedStyle, Display, FlexDirection, FlexWrap, Gap, LengthPercentage, LineBreak, OverflowWrap,
+    ComputedStyle, Display, FlexDirection, FlexWrap, Gap, LengthPercentage, LineBreak,
+    OverflowWrap, SharedStyle,
 };
 
 /// Min-content and max-content widths (px, `min <= max`).
@@ -107,6 +109,103 @@ pub(crate) fn outer(style: &ComputedStyle, content: impl Fn() -> Intrinsic) -> I
     Intrinsic::new(out(inner.min), out(inner.max))
 }
 
+/// How many boxes with an `auto` height are looked through for a flex container that stretches
+/// them.
+const MAX_STRETCHED: usize = 4;
+
+/// The height of the content box of a containing block.
+#[derive(Clone, Copy)]
+enum Height {
+    Px(f32),
+    Auto,
+    Percent,
+    /// It is not the box's own `height` that counts.
+    Unknown,
+}
+
+/// What the style of a box says about its height; `base` is what a percentage is of.
+fn own_height(style: &ComputedStyle, base: Option<f32>) -> Height {
+    use lode_css::LengthPercentageAuto::{Auto, Px};
+    // The rows of a grid and of a table have heights of their own.
+    if style.display.is_table()
+        || style.display.is_table_internal()
+        || (style.is_grid_layout() && !style.grid_template_rows.is_empty())
+        || style.size_keywords.any()
+    {
+        return Height::Unknown;
+    }
+    let edges = crate::aspect::vertical_edges(style, 0.0);
+    let size = |v: &lode_css::LengthPercentageAuto| {
+        crate::block::content_size(v, base, edges, style.box_sizing)
+    };
+    let low = size(&style.min_height).unwrap_or(0.0);
+    match style.height {
+        Auto if low > 0.0 => Height::Unknown,
+        Auto => Height::Auto,
+        Px(_) => size(&style.height).map_or(Height::Unknown, |h| {
+            Height::Px(h.min(size(&style.max_height).unwrap_or(MAX_COORD)).max(low))
+        }),
+        _ if matches!(
+            style.position,
+            lode_css::Position::Absolute | lode_css::Position::Fixed
+        ) =>
+        {
+            Height::Unknown
+        }
+        _ => size(&style.height).map_or(Height::Percent, |h| {
+            Height::Px(h.min(size(&style.max_height).unwrap_or(MAX_COORD)).max(low))
+        }),
+    }
+}
+
+/// The height of the content of `item`, whose `height` is `auto`, in `container`, whose content
+/// is `room` high: a row of flex items stretches them.
+fn stretched(item: &ComputedStyle, container: &ComputedStyle, room: f32) -> Height {
+    use lode_css::{AlignItems, Position};
+    if matches!(item.position, Position::Absolute | Position::Fixed) || container.is_grid_layout() {
+        return Height::Unknown;
+    }
+    if !matches!(container.display, Display::Flex | Display::InlineFlex) {
+        return Height::Auto;
+    }
+    let row = matches!(
+        container.flex_direction,
+        FlexDirection::Row | FlexDirection::RowReverse
+    );
+    if !row {
+        return if item.flex_grow > 0.0 {
+            Height::Unknown
+        } else {
+            Height::Auto
+        };
+    }
+    let align = item.align_self.unwrap_or(container.align_items);
+    let margins = (
+        resolve_margin(&item.margin.top, 0.0),
+        resolve_margin(&item.margin.bottom, 0.0),
+    );
+    match margins {
+        (Some(top), Some(bottom))
+            if align == AlignItems::Stretch && container.flex_wrap == FlexWrap::NoWrap =>
+        {
+            let edges = crate::aspect::vertical_edges(item, 0.0);
+            Height::Px(non_negative(finite(room - top - bottom - edges)))
+        }
+        _ if align == AlignItems::Stretch => Height::Unknown,
+        _ => Height::Auto,
+    }
+}
+
+/// Whether `b` is a replaced element with a percentage height or limit of its height.
+#[inline(never)]
+fn percent_height(b: &BoxNode) -> bool {
+    use lode_css::LengthPercentageAuto::{Calc, Percent};
+    b.replaced().is_some()
+        && [&b.style.height, &b.style.min_height, &b.style.max_height]
+            .iter()
+            .any(|v| matches!(v, Percent(_) | Calc(_)))
+}
+
 impl<T: TextSystem> BlockLayout<'_, T> {
     /// Min-/max-content widths of an `inline-block`'s content box (memoized).
     pub fn atomic_content(&self, a: &AtomicItem) -> Intrinsic {
@@ -151,7 +250,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             KeptWidths::No => self.content_intrinsic_uncached(b),
             KeptWidths::Open => {
                 let i = self.content_intrinsic_uncached(b);
-                self.keep_intrinsic(i);
+                if self.covers_heights(b) {
+                    self.keep_intrinsic(i);
+                } else {
+                    self.skip_intrinsic();
+                }
                 i
             }
         };
@@ -277,7 +380,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     fn content_intrinsic_single(&self, b: &BoxNode, transfer_ratio: bool) -> Intrinsic {
         // A replaced element's content width is its used width (percentages count as `auto`).
         if let Some(r) = b.replaced() {
-            return Self::replaced_intrinsic(&b.style, r);
+            return self.replaced_intrinsic(b, r);
         }
         // `aspect-ratio` with a definite height gives the width, whatever the content measures
         // (CSS Box Sizing 4 §5.1).
@@ -324,21 +427,108 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
     }
 
+    /// The width of a replaced element. A percentage `height` counts when the containing block
+    /// has a `height` in pixels, as for an icon that fills a box of 32px.
     #[inline(never)]
-    fn replaced_intrinsic(
-        style: &ComputedStyle,
-        r: &crate::replaced::ReplacedContent,
-    ) -> Intrinsic {
+    fn replaced_intrinsic(&self, b: &BoxNode, r: &crate::replaced::ReplacedContent) -> Intrinsic {
+        let style = &*b.style;
         let natural = r.natural(style);
+        let around = if percent_height(b) {
+            self.height_around(b)
+        } else {
+            Height::Unknown
+        };
+        let cbh = match around {
+            Height::Px(h) => Some(h),
+            _ => None,
+        };
         let auto =
             |v: &lode_css::LengthPercentageAuto| matches!(v, lode_css::LengthPercentageAuto::Auto);
         // It has no width of its own, and takes what there is.
-        if natural.is_some_and(|n| n.fills) && auto(&style.width) && auto(&style.height) {
-            let (w, _) = crate::replaced::used_size(style, natural, Some(0.0), None);
-            return Intrinsic::new(w, w);
-        }
-        let (w, _) = crate::replaced::used_size(style, natural, None, None);
+        let cbw = (natural.is_some_and(|n| n.fills)
+            && auto(&style.width)
+            && (auto(&style.height) || matches!(around, Height::Auto)))
+        .then_some(0.0);
+        let (w, _) = crate::replaced::used_size(style, natural, cbw, cbh);
         Intrinsic::new(w, w)
+    }
+
+    /// The height of the content box that contains the replaced element `b`, from the styles
+    /// around it.
+    #[inline(never)]
+    fn height_around(&self, b: &BoxNode) -> Height {
+        if matches!(
+            b.style.position,
+            lode_css::Position::Absolute | lode_css::Position::Fixed
+        ) {
+            return Height::Unknown;
+        }
+        // The containing blocks, up to the one that says how high it is.
+        let mut chain: Vec<SharedStyle> = Vec::new();
+        let mut at = b.node;
+        let mut height = Height::Unknown;
+        for _ in 0..crate::MAX_DEPTH {
+            let Some(up) = at.and_then(|n| self.doc.flat_parent(n)) else {
+                break;
+            };
+            let Some(style) = crate::zoom::shared(self.styles, up) else {
+                break;
+            };
+            at = Some(up);
+            if matches!(style.display, Display::Inline | Display::Contents) {
+                continue;
+            }
+            height = own_height(&style, None);
+            let next = matches!(height, Height::Percent)
+                || (matches!(height, Height::Auto) && chain.len() < MAX_STRETCHED);
+            chain.push(style);
+            if !next {
+                break;
+            }
+        }
+        // The outermost one counts.
+        let old = self.heights_from.get();
+        if old.is_none() || !self.is_around(old, at) {
+            self.heights_from.set(at);
+        }
+        while let Some(outer) = chain.pop()
+            && let Some(inner) = chain.last()
+        {
+            height = match (own_height(inner, None), height) {
+                (Height::Percent, Height::Px(h)) => own_height(inner, Some(h)),
+                (Height::Percent, h) => h,
+                (Height::Auto, Height::Px(h)) => stretched(inner, &outer, h),
+                (h, _) => h,
+            };
+        }
+        height
+    }
+
+    /// Whether the box `b` holds everything that the percentage heights in it were taken from.
+    /// If not, its widths are of use in this place only.
+    #[inline(never)]
+    fn covers_heights(&self, b: &BoxNode) -> bool {
+        let from = self.heights_from.get();
+        if from.is_none() {
+            return true;
+        }
+        let covers = self.is_around(b.node, from);
+        if covers {
+            self.heights_from.set(None);
+        }
+        covers
+    }
+
+    /// Whether `node` is `inner` or one of its ancestors.
+    fn is_around(&self, node: Option<NodeId>, inner: Option<NodeId>) -> bool {
+        let mut at = inner;
+        for _ in 0..crate::MAX_DEPTH {
+            if at.is_none() || at == node {
+                break;
+            }
+            at = at.and_then(|n| self.doc.flat_parent(n));
+        }
+        at.is_some() && at == node
     }
 
     #[inline(never)]

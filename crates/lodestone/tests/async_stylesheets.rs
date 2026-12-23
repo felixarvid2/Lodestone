@@ -778,3 +778,44 @@ fn starting_styles_of_a_sheet_that_arrives_after_the_first_paint() {
     assert_color(&v.render(), BLUE);
     assert_eq!(status.next_wakeup, None);
 }
+
+/// A page without a script gets its script context late. An image or a sheet that is there
+/// before says so all the same, to the handler in its attribute.
+#[test]
+fn handlers_of_a_page_without_scripts_hear_of_what_arrives_before_it_is_parsed() {
+    let gate = Gated::new();
+    let mut v = deferred_with(&gate, None, true);
+    gate.release("early", ".b{color:red}");
+    let image = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>";
+    let body = format!(
+        "<img src=\"{image}\" onload='console.log(`image`)'>\
+         <link rel=stylesheet href='{}' onload='console.log(`sheet`)'>{}<p>text</p>",
+        site("early"),
+        link("late")
+    );
+    load(&mut v, &format!("<!DOCTYPE html><body>{body}"));
+    let mut said = Vec::new();
+    let mut hear = |v: &mut View| {
+        said.extend(v.drain_events().into_iter().filter_map(|e| match e {
+            ViewEvent::Console { message, .. } => Some(message),
+            _ => None,
+        }));
+        said.sort();
+        said.clone()
+    };
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(200) {
+        v.pump(Instant::now());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    hear(&mut v);
+    gate.release("late", ".a{color:red}");
+    let mut end = false;
+    pump_until(&mut v, |v| {
+        end |= v.pending_subresources() == 0;
+        end
+    });
+    v.pump(Instant::now());
+    v.pump(Instant::now());
+    assert_eq!(hear(&mut v), ["image", "sheet"]);
+}
