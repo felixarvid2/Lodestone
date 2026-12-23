@@ -114,8 +114,8 @@ fn a_partial_drag_selects_a_growing_prefix() {
 fn dragging_backwards_selects_the_same_text() {
     let mut v = view(&format!("{BASE}<p>hello world</p>"));
     drag(&mut v, (199.0, 10.0), (1.0, 10.0));
-    // The press at x=199 is past the text's end: nothing exact under it, so use a press on text.
-    assert_eq!(v.selected_text(), "");
+    // The press is past the end of the text.
+    assert_eq!(v.selected_text(), "hello world");
     let mut v = view(&format!("{BASE}<p>hello world</p>"));
     let mut right = None;
     for x in (1..199).rev() {
@@ -794,4 +794,41 @@ fn selection_inherits_and_can_cancel_text_shadows() {
         v.select_all();
         assert_eq!(count(&mut v, red) > 8, visible);
     }
+}
+
+#[test]
+fn a_press_beside_the_text_starts_at_the_nearest_place_of_the_block() {
+    let html = format!(
+        "{BASE}<div style='padding:20px'><p style='width:120px'>one two<br>three</p>\
+         <p><a href=x style='display:block'>link</a></p><p><img style='width:9px;height:9px'></p>\
+         <p style='user-select:none'>none</p></div>"
+    );
+    let mut v = view(&html);
+    let mut from = |x: f32, y: f32, to: (f32, f32)| {
+        v.clear_selection();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        drag(&mut v, (x, y), to);
+        v.selected_text()
+    };
+    // Right of the first line, in the paragraph and in the box around it.
+    assert_eq!(from(110., 30., (199., 50.)), "three");
+    assert_eq!(from(170., 30., (199., 50.)), "three");
+    // Left of the second line, and above the first one.
+    assert_eq!(from(5., 50., (199., 50.)), "three");
+    assert_eq!(from(21., 5., (199., 30.)), "one two");
+    // Beside a link, on an image and beside text that cannot be selected: nothing.
+    assert_eq!(from(150., 70., (21., 30.)), "");
+    assert_eq!(from(24., 92., (21., 30.)), "");
+    assert_eq!(from(150., 110., (21., 30.)), "");
+}
+
+#[test]
+fn a_double_click_after_the_end_of_a_line_selects_no_word() {
+    let mut v = view(&format!("{BASE}<p>hello world</p>"));
+    for _ in 0..2 {
+        click(&mut v, 190., 10.);
+    }
+    assert_eq!(v.selected_text(), "");
+    click(&mut v, 190., 10.);
+    assert_eq!(v.selected_text(), "hello world");
 }

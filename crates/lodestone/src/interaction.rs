@@ -128,7 +128,7 @@ impl View {
         let Some(host) = self.editor() else { return };
         let p = self.page.as_ref().expect("editor");
         let hit = p
-            .pick_selection(self.scroll_y, x, y, false, 1)
+            .pick_selection(self.scroll_y, x, y, crate::selection::Aim::Nearest, 1)
             .filter(|s| p.document.edit_host(s.focus.node) == Some(host));
         let (node, at) = hit
             .and_then(|s| {

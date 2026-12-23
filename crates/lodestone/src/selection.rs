@@ -12,11 +12,12 @@
 //! none`) has no rendered text and cannot be selected.
 //!
 //! - **Pointer** (see the `pointer` module's hooks): a primary press on text puts a collapsed
-//!   selection at the char boundary nearest the pointer; moving with the button held moves the
+//!   selection at the char boundary nearest the pointer, and so does one beside the text of a
+//!   block (at the nearest line) that is on no link, control or image; moving with the button held moves the
 //!   focus (over a gap, to the nearest line and fragment); a double click selects the word under
 //!   the pointer (UAX #29 word boundaries), a triple click the text of the block. Clicks are
 //!   counted by the engine (same place within 4 CSS px, 500 ms apart at most), because the
-//!   embedder's event has no click count. A press elsewhere, or on `user-select: none` text,
+//!   embedder's event has no click count. A press on a link, a control or an image, or on `user-select: none` text,
 //!   clears the selection. Shift-click extends it within one document.
 //!   Double- and triple-press drags extend by complete words and blocks.
 //!   Top-document text drags near a viewport edge can scroll the page.
@@ -697,7 +698,7 @@ pub(crate) fn selection_contains(
     if sel.is_collapsed() {
         return false;
     }
-    let Some(at) = pick_selection(doc, styles, tree, region, (x, y), true, 1) else {
+    let Some(at) = pick_selection(doc, styles, tree, region, (x, y), Aim::Over, 1) else {
         return false;
     };
     let dom = DomOrder::build(doc);
@@ -711,8 +712,75 @@ pub(crate) fn selection_contains(
     }
 }
 
-/// What a pointer at the painted point `(x, y)` selects. `exact` needs the point
-/// to be over text; otherwise the nearest selectable fragment is used. `clicks` is
+/// Which text a pointer can select.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Aim {
+    /// The text under it.
+    Over,
+    /// The text under it, or beside the text of a block the nearest of that block: a press.
+    Press,
+    /// The nearest text of the document: a drag.
+    Nearest,
+}
+
+/// The text nearest to a press on `on`, which is no text: that of the element. `None` when a
+/// press there starts no selection (on a link, which is dragged, a control or an image).
+fn beside(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    runs: &[Run<'_>],
+    on: Option<NodeId>,
+    (x, y): (f32, f32),
+) -> Option<usize> {
+    let Some(on) = on else {
+        return nearest_run(runs, x, y, |_| true);
+    };
+    let element = std::iter::once(on)
+        .chain(doc.flat_ancestors(on))
+        .find(|&n| doc.element(n).is_some())?;
+    if styles
+        .get(element)
+        .is_some_and(|s| s.user_select == UserSelect::None)
+    {
+        return None;
+    }
+    for n in std::iter::once(element).chain(doc.flat_ancestors(element)) {
+        let Some(e) = doc.element(n) else { continue };
+        let taken = match e.name.as_str() {
+            "a" | "area" => e.attr("href").is_some(),
+            "button" | "select" | "input" | "textarea" | "img" | "svg" | "video" | "audio"
+            | "canvas" | "iframe" | "object" | "embed" | "meter" | "progress" => true,
+            _ => false,
+        };
+        if taken || e.attr("draggable") == Some("true") {
+            return None;
+        }
+    }
+    // On text that cannot be selected and lets the pointer through (`inert`).
+    let on_text = |r: &Run<'_>| {
+        (r.line.y..r.line.y + r.line.height).contains(&y)
+            && (r.origin_x..r.origin_x + r.frag.width).contains(&x)
+    };
+    if runs.iter().any(|r| !r.selectable && on_text(r)) {
+        return None;
+    }
+    // The runs of one text node, or of one parent, come in a row.
+    let mut last = None;
+    let inside = |r: &Run<'_>| {
+        let parent = doc.flat_parent(r.node);
+        match last {
+            Some((p, inside)) if p == parent => inside,
+            _ => {
+                let inside = doc.flat_ancestors(r.node).any(|n| n == element);
+                last = Some((parent, inside));
+                inside
+            }
+        }
+    };
+    nearest_run(runs, x, y, inside).or_else(|| nearest_run(runs, x, y, |_| true))
+}
+
+/// What a pointer at the painted point `(x, y)` selects (see [`Aim`]). `clicks` is
 /// 1 (a position), 2 (the word) or 3 (the block).
 pub(crate) fn pick_selection(
     doc: &Document,
@@ -720,12 +788,12 @@ pub(crate) fn pick_selection(
     tree: &LayoutTree,
     region: Option<HitRegion>,
     point: (f32, f32),
-    exact: bool,
+    aim: Aim,
     clicks: u32,
 ) -> Option<Selection> {
     let (x, y) = point;
     let runs = collect_runs(doc, styles, tree);
-    let hit = if exact {
+    let over = || {
         let region = region?;
         runs.iter().position(|r| {
             r.selectable
@@ -733,9 +801,15 @@ pub(crate) fn pick_selection(
                 && r.node == region.node
                 && (r.origin_x - region.rect.x).abs() < 0.01
                 && (r.line.y - region.rect.y).abs() < 0.01
-        })?
-    } else {
-        nearest_run(&runs, x, y)?
+        })
+    };
+    let hit = match aim {
+        Aim::Over => over()?,
+        Aim::Press => {
+            let on = region.map(|r| r.node);
+            over().or_else(|| beside(doc, styles, &runs, on, point))?
+        }
+        Aim::Nearest => nearest_run(&runs, x, y, |_| true)?,
     };
     let r = &runs[hit];
     if let Some(unit) = atomic_range(doc, styles, &runs, r.node) {
@@ -747,7 +821,13 @@ pub(crate) fn pick_selection(
         node: r.node,
         offset: r.start + nearest_boundary(&bx, local).min(r.len),
     };
+    // After the end of a line there is no word.
+    let past = !(0.0..=r.frag.width).contains(&local) && pos.offset == r.start + r.len;
     match clicks {
+        2 if past && aim == Aim::Press => Some(Selection {
+            anchor: pos,
+            focus: pos,
+        }),
         0 | 1 => Some(Selection {
             anchor: pos,
             focus: pos,
@@ -879,18 +959,17 @@ impl Page {
     }
 
     /// What a pointer at the viewport point `(x, y)` (document y = `y + scroll_y`) selects.
-    /// `exact` needs the point to be over text; otherwise the nearest selectable fragment is
-    /// used. `clicks` is 1 (a position), 2 (the word) or 3 (the block).
+    /// See [`Aim`] for which text counts. `clicks` is 1 (a position), 2 (the word) or 3 (the block).
     pub(crate) fn pick_selection(
         &self,
         scroll_y: f32,
         x: f32,
         y: f32,
-        exact: bool,
+        aim: Aim,
         clicks: u32,
     ) -> Option<Selection> {
         let (dx, dy) = (x + self.scroll_x, y + scroll_y);
-        let region = if exact {
+        let region = if aim != Aim::Nearest {
             self.hit_map.hit_scrolled(
                 dx,
                 dy,
@@ -909,7 +988,7 @@ impl Page {
                 tree,
                 region,
                 (dx, dy),
-                exact,
+                aim,
                 clicks,
             )
         })
@@ -988,9 +1067,14 @@ fn block_range(
     })
 }
 
-/// The selectable run closest to the document point: by vertical distance to its line, then by
+/// The selectable run that `counts` closest to the document point: by vertical distance to its line, then by
 /// horizontal distance to the fragment.
-pub(crate) fn nearest_run(runs: &[Run<'_>], x: f32, y: f32) -> Option<usize> {
+pub(crate) fn nearest_run<'a>(
+    runs: &[Run<'a>],
+    x: f32,
+    y: f32,
+    mut counts: impl FnMut(&Run<'a>) -> bool,
+) -> Option<usize> {
     let mut best: Option<(usize, f32, f32)> = None;
     for (i, r) in runs.iter().enumerate() {
         if !r.selectable || r.len == 0 {
@@ -1015,7 +1099,7 @@ pub(crate) fn nearest_run(runs: &[Run<'_>], x: f32, y: f32) -> Option<usize> {
         if !(dy.is_finite() && dx.is_finite()) {
             continue;
         }
-        if best.is_none_or(|(_, by, bx)| (dy, dx) < (by, bx)) {
+        if best.is_none_or(|(_, by, bx)| (dy, dx) < (by, bx)) && counts(r) {
             best = Some((i, dy, dx));
         }
     }
@@ -1180,10 +1264,10 @@ impl View {
             picked = match frame {
                 Some((iframe, local, _)) => page
                     .subframes
-                    .selection_pick(iframe, local, true, clicks)
+                    .selection_pick(iframe, local, Aim::Press, clicks)
                     .map(|(path, sel)| (Some(path), sel)),
                 None => page
-                    .pick_selection(scroll_y, x, y, true, clicks)
+                    .pick_selection(scroll_y, x, y, Aim::Press, clicks)
                     .map(|sel| (None, sel)),
             };
         }
@@ -1241,7 +1325,7 @@ impl View {
             };
             let Some(to) = page
                 .subframes
-                .pick_selection_at(&path, (px, py), false, clicks)
+                .pick_selection_at(&path, (px, py), Aim::Nearest, clicks)
             else {
                 return;
             };
@@ -1255,7 +1339,7 @@ impl View {
         let Some(current) = page.selection else {
             return;
         };
-        let Some(to) = page.pick_selection(self.scroll_y, x, y, false, clicks) else {
+        let Some(to) = page.pick_selection(self.scroll_y, x, y, Aim::Nearest, clicks) else {
             return;
         };
         let next = extend_drag(&page.document, current, unit, to);

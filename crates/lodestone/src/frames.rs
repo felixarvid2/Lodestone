@@ -1303,7 +1303,7 @@ impl FrameSet {
         &self,
         node: NodeId,
         local: (f32, f32),
-        exact: bool,
+        aim: selection::Aim,
         clicks: u32,
     ) -> Option<(Vec<NodeId>, Selection)> {
         if !self.inside(node, local) {
@@ -1315,17 +1315,14 @@ impl FrameSet {
         let (px, py) = (x + frame.scroll_x, y + frame.scroll_y);
         if let Some((under, under_local)) = frame.hit_node(px, py)
             && frame.frames.inside(under, under_local)
-            && let Some((path, sel)) =
-                frame
-                    .frames
-                    .selection_pick(under, under_local, exact, clicks)
+            && let Some((path, sel)) = frame.frames.selection_pick(under, under_local, aim, clicks)
         {
             let mut full = vec![node];
             full.extend(path);
             return Some((full, sel));
         }
         frame
-            .pick_selection(px, py, exact, clicks)
+            .pick_selection(px, py, aim, clicks)
             .map(|sel| (vec![node], sel))
     }
 
@@ -1335,11 +1332,11 @@ impl FrameSet {
         &self,
         path: &[NodeId],
         local: (f32, f32),
-        exact: bool,
+        aim: selection::Aim,
         clicks: u32,
     ) -> Option<Selection> {
         self.frame_at(path)
-            .and_then(|frame| frame.pick_selection(local.0, local.1, exact, clicks))
+            .and_then(|frame| frame.pick_selection(local.0, local.1, aim, clicks))
     }
 
     /// The point `local` of the innermost frame at `path` (relative to the border box of the
@@ -4026,8 +4023,17 @@ impl FrameDoc {
 
     /// What a pointer at the painted point `(x, y)` of this frame selects (see
     /// [`selection::pick_selection`]).
-    fn pick_selection(&self, x: f32, y: f32, exact: bool, clicks: u32) -> Option<Selection> {
-        let region = if exact { self.hit_region(x, y) } else { None };
+    fn pick_selection(
+        &self,
+        x: f32,
+        y: f32,
+        aim: selection::Aim,
+        clicks: u32,
+    ) -> Option<Selection> {
+        let region = match aim {
+            selection::Aim::Nearest => None,
+            _ => self.hit_region(x, y),
+        };
         self.with_paint_tree(|tree| {
             selection::pick_selection(
                 &self.document,
@@ -4035,7 +4041,7 @@ impl FrameDoc {
                 tree,
                 region,
                 (x, y),
-                exact,
+                aim,
                 clicks,
             )
         })
