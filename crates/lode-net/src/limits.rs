@@ -54,5 +54,7 @@ pub const CACHE_MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 pub const CACHE_MAX_ENTRIES: usize = 4096;
 /// `Vary` variants kept per URL (the least recently used one is dropped for a new one).
 pub const CACHE_MAX_VARIANTS: usize = 8;
+/// How long a request waits for another one that is fetching the same resource.
+pub const CACHE_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Response header bytes (names and values) of one stored response; more is not stored.
 pub const CACHE_MAX_HEADER_BYTES: usize = 64 * 1024;
