@@ -518,6 +518,39 @@ fn min_max(is_min: bool, args: Vec<CalcValue>) -> Option<CalcValue> {
     Some(CalcValue::Dim(c))
 }
 
+/// Scalar CSS values whose units can be compared without a layout context.
+/// Relative lengths compare only with the same unit.
+pub(crate) fn scalar(t: &Token) -> Option<(String, f64)> {
+    let (kind, n) = match t {
+        Token::Number { value, .. } => ("number".into(), *value),
+        Token::Percentage(value) => ("%".into(), *value),
+        Token::Dimension { value, unit, .. } => {
+            let u = unit.to_ascii_lowercase();
+            let v = *value;
+            match u.as_str() {
+                "deg" => ("deg".into(), v),
+                "grad" => ("deg".into(), v * 0.9),
+                "turn" => ("deg".into(), v * 360.0),
+                "rad" => ("deg".into(), v.to_degrees()),
+                "s" => ("s".into(), v),
+                "ms" => ("s".into(), v / 1000.0),
+                "hz" => ("hz".into(), v),
+                "khz" => ("hz".into(), v * 1000.0),
+                "dppx" | "x" => ("dppx".into(), v),
+                "dpi" => ("dppx".into(), v / 96.0),
+                "dpcm" => ("dppx".into(), v * 2.54 / 96.0),
+                "px" | "pt" | "pc" | "in" | "cm" | "mm" | "q" => ("px".into(), unit_lin(v, &u)?.px),
+                _ => {
+                    unit_lin(v, &u)?;
+                    (u, v)
+                }
+            }
+        }
+        _ => return None,
+    };
+    n.is_finite().then_some((kind, n))
+}
+
 /// `progress(<value>, <start>, <end>)` of CSS Values 5: a number in 0..1, or 0 when the
 /// range is empty. Number arguments are folded here; length-percentage arguments are folded
 /// when the value is a scalar multiple of the range in the unit space (all px, all `em`, ...).
@@ -533,7 +566,8 @@ fn progress_fn(args: Vec<CalcValue>) -> Option<CalcValue> {
         if k.is_nan() { 0.0 } else { k.clamp(0.0, 1.0) }
     };
     match (value, start, end) {
-        (CalcValue::Number(v), CalcValue::Number(s), CalcValue::Number(e)) => {
+        (CalcValue::Number(v), CalcValue::Number(s), CalcValue::Number(e))
+        | (CalcValue::Angle(v), CalcValue::Angle(s), CalcValue::Angle(e)) => {
             Some(CalcValue::Number(progress(v, s, e)))
         }
         (CalcValue::Dim(v), CalcValue::Dim(s), CalcValue::Dim(e)) => {
@@ -1225,6 +1259,27 @@ impl Parser<'_> {
             },
             Token::Function(name) => {
                 let name = name.to_ascii_lowercase();
+                // Keep time, frequency and resolution units local to progress().
+                // They must not be accepted as numbers elsewhere in calc().
+                if name == "progress"
+                    && let [v, Token::Comma, s, Token::Comma, e, Token::RParen, ..] =
+                        &self.toks[self.pos..]
+                    && let Some((kind, value)) = scalar(v)
+                    && matches!(kind.as_str(), "s" | "hz" | "dppx")
+                {
+                    let (a, start) = scalar(s)?;
+                    let (b, end) = scalar(e)?;
+                    self.terms += 3;
+                    if a != kind || b != kind || self.terms > MAX_TERMS || depth == MAX_DEPTH {
+                        return None;
+                    }
+                    self.pos += 6;
+                    return progress_fn(vec![
+                        CalcValue::Number(value),
+                        CalcValue::Number(start),
+                        CalcValue::Number(end),
+                    ]);
+                }
                 let mut strategy = None;
                 if name == "round"
                     && let Some(Token::Ident(id)) = self.peek()

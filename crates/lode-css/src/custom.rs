@@ -213,6 +213,10 @@ pub(crate) enum StyleQuery {
         name: Arc<str>,
         value: Option<Arc<[Token]>>,
     },
+    Range {
+        name: Arc<str>,
+        checks: Vec<(char, bool, String, f64)>,
+    },
     Not(Box<StyleQuery>),
     And(Vec<StyleQuery>),
     Or(Vec<StyleQuery>),
@@ -881,7 +885,9 @@ fn collect_if_refs(cond: &IfCond, refs: &mut Vec<Arc<str>>) {
 
 fn collect_style_refs(q: &StyleQuery, refs: &mut Vec<Arc<str>>) {
     match q {
-        StyleQuery::Feature { name, .. } => refs.push(name.clone()),
+        StyleQuery::Feature { name, .. } | StyleQuery::Range { name, .. } => {
+            refs.push(name.clone())
+        }
         StyleQuery::Not(x) => collect_style_refs(x, refs),
         StyleQuery::And(v) | StyleQuery::Or(v) => {
             for c in v {
@@ -1155,6 +1161,62 @@ fn parse_style_primary(
     }
 }
 
+/// Parse one or two ordered comparisons around a custom property. Store
+/// each with the computed property on the left, even for reversed syntax.
+fn style_range(t: &[Token]) -> Option<StyleQuery> {
+    let mut tokens = t
+        .iter()
+        .filter(|x| !matches!(x, Token::Whitespace))
+        .peekable();
+    let mut operands = vec![tokens.next()?];
+    let mut ops = Vec::new();
+    while let Some(tok) = tokens.next() {
+        let Token::Delim(op @ ('<' | '>' | '=')) = tok else {
+            return None;
+        };
+        if ops.len() == 2
+            || ops
+                .first()
+                .is_some_and(|(first, _)| first != op || *op == '=')
+        {
+            return None;
+        }
+        let equal = *op == '=' || tokens.next_if(|x| matches!(x, Token::Delim('='))).is_some();
+        ops.push((*op, equal));
+        operands.push(tokens.next()?);
+    }
+    let at = operands
+        .iter()
+        .position(|t| matches!(t,Token::Ident(name) if is_custom_property_name(name)))?;
+    if ops.is_empty() || (ops.len() == 2 && at != 1) {
+        return None;
+    }
+    let Token::Ident(name) = operands[at] else {
+        return None;
+    };
+    let mut checks = Vec::new();
+    for (i, (op, inclusive)) in ops.into_iter().enumerate() {
+        let (op, other) = if i == at {
+            (op, operands[i + 1])
+        } else {
+            (
+                match op {
+                    '<' => '>',
+                    '>' => '<',
+                    _ => '=',
+                },
+                operands[i],
+            )
+        };
+        let (unit, n) = crate::calc::scalar(other)?;
+        checks.push((op, inclusive, unit, n));
+    }
+    Some(StyleQuery::Range {
+        name: Arc::from(name.as_str()),
+        checks,
+    })
+}
+
 fn parse_style_feature(toks: &[Token]) -> Result<StyleQuery, String> {
     let t = trim_whitespace(toks);
     if t.is_empty() {
@@ -1174,6 +1236,11 @@ fn parse_style_feature(toks: &[Token]) -> Result<StyleQuery, String> {
             }
             _ => i += 1,
         }
+    }
+    if colon.is_none()
+        && let Some(range) = style_range(t)
+    {
+        return Ok(range);
     }
     let (name_toks, value) = match colon {
         Some(c) => (
@@ -1510,6 +1577,23 @@ fn if_cond_holds(cond: &IfCond, src: &impl Lookup) -> bool {
 
 fn style_query_holds(q: &StyleQuery, src: &impl Lookup) -> bool {
     match q {
+        StyleQuery::Range { name, checks } => {
+            let Some((value, _, _)) = src.lookup(name) else {
+                return false;
+            };
+            let [tok] = trim_whitespace(&value) else {
+                return false;
+            };
+            let Some((unit, n)) = crate::calc::scalar(tok) else {
+                return false;
+            };
+            checks.iter().all(|(op, eq, want, limit)| {
+                unit == *want
+                    && ((*eq && n == *limit)
+                        || (*op == '<' && n < *limit)
+                        || (*op == '>' && n > *limit))
+            })
+        }
         StyleQuery::Feature { name, value } => {
             let Some((tokens, _, _)) = src.lookup(name) else {
                 return false;
