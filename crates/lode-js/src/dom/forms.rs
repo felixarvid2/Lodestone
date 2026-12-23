@@ -468,7 +468,8 @@ fn focus(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         return Ok(JsValue::null());
     }
     let change = old.is_some_and(|n| d.commit_text_edit(n));
-    d.set_focus(next, false);
+    let visible = args.get(2).and_then(JsValue::as_boolean);
+    d.focus_by(next, lode_dom::FocusBy::Script(visible));
     drop(d);
     Ok(boa_engine::object::builtins::JsArray::from_iter(
         [

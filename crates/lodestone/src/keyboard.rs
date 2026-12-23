@@ -23,7 +23,8 @@
 //!   view with the least movement — through its frame's scroll containers and the frame, then
 //!   each enclosing frame's, then the page's around the outermost `<iframe>` and the page (a
 //!   documented simplification: the page aligns that iframe, not the exact element inside it) —
-//!   and makes it match `:focus-visible`; pointer focus does not.
+//!   and makes it match `:focus-visible`; pointer focus does so for what takes text only, and
+//!   any key without Ctrl, Alt or Meta makes the focused element match it.
 //! - The first `summary` of a `details` is focusable too; Enter and Space on it toggle it (see the
 //!   `details` module).
 //! - **Autofocus**: after a load, if no element of the page or of a frame's document has focus,
@@ -62,7 +63,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use lode_dom::{Document, NodeId};
+use lode_dom::{Document, FocusBy, NodeId};
 use lode_layout::{LayoutBox, Point, Rect};
 
 use crate::frames::TabStop;
@@ -302,6 +303,9 @@ impl View {
         let location = if location <= 3 { location } else { 0 };
         if self.page.is_none() {
             return;
+        }
+        if pressed && !(modifiers.ctrl || modifiers.alt || modifiers.meta) {
+            self.focus_key();
         }
         // Script sees the key first (`keydown`, `keyup`); a canceled `keydown` is the whole key.
         let allowed = self.dom_key(key, modifiers, pressed, location);
@@ -606,7 +610,7 @@ impl View {
         if self.outer_origins.is_some()
             && (len == 0 || at.is_some_and(|i| if forward { i + 1 == len } else { i == 0 }))
         {
-            self.set_focus(None, false);
+            self.set_focus(None, FocusBy::Keyboard);
             self.focus_exit = true;
             return;
         }
@@ -637,17 +641,17 @@ impl View {
     /// and every other frame's focus.
     pub(crate) fn focus_stop(&mut self, stop: &TabStop) {
         if stop.path.is_empty() {
-            self.set_focus(Some(stop.node), true);
+            self.set_focus(Some(stop.node), FocusBy::Keyboard);
             return;
         }
         let before = self.focused_position();
         let Some(page) = self.page.as_mut() else {
             return;
         };
-        let mut changed = page.document.set_focus(None, false);
+        let mut changed = page.document.focus_by(None, FocusBy::Keyboard);
         page.focused_frame = Some(stop.path.clone());
         let mut set = std::mem::take(&mut page.subframes);
-        changed |= set.focus_in(&stop.path, stop.node, true);
+        changed |= set.focus_in(&stop.path, stop.node, FocusBy::Keyboard);
         page.subframes = set;
         page.user_frame_focus = page.subframes.focused_position();
         if changed {
@@ -718,7 +722,7 @@ impl View {
     }
 
     /// A pointer press at the page element `target` or inside the frame at `frame`: focuses the
-    /// nearest focusable ancestor-or-self there (without `:focus-visible`) or clears focus, and
+    /// nearest focusable ancestor-or-self there or clears focus, and
     /// clears the focus of the page or the other frames (only one document has focus).
     pub(crate) fn focus_for_press(
         &mut self,
@@ -734,11 +738,11 @@ impl View {
             Some(_) => None,
             None => target.and_then(|t| focus_target(&page.document, t)),
         };
-        let page_changed = page.document.set_focus(node, false);
+        let page_changed = page.document.focus_by(node, FocusBy::Pointer);
         page.focused_frame = frame.map(|p| p.path.clone());
         let mut set = std::mem::take(&mut page.subframes);
         let frame_changed = match frame {
-            Some(p) => set.focus_in(&p.path, p.node, false),
+            Some(p) => set.focus_in(&p.path, p.node, FocusBy::Pointer),
             None => set.clear_focus(),
         };
         page.subframes = set;
@@ -753,12 +757,30 @@ impl View {
         self.dom_focus_changed(before, after);
     }
 
-    pub(crate) fn set_focus(&mut self, node: Option<NodeId>, visible: bool) {
+    /// A key was pressed: what has the focus shows it.
+    fn focus_key(&mut self) {
+        let frame = self.focused_position().map(|(path, _)| path);
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        let mut changed = page.document.focus_key();
+        if let Some(path) = frame.filter(|p| !p.is_empty())
+            && page.subframes.focus_key(&path)
+        {
+            page.paint_stale = true;
+            changed = true;
+        }
+        if changed {
+            self.invalidate_frame();
+        }
+    }
+
+    pub(crate) fn set_focus(&mut self, node: Option<NodeId>, by: FocusBy) {
         let before = self.focused_position();
         let Some(page) = self.page.as_mut() else {
             return;
         };
-        let mut changed = page.document.set_focus(node, visible);
+        let mut changed = page.document.focus_by(node, by);
         page.focused_frame = None;
         page.user_frame_focus = None;
         // Only one document has focus: focus on the page clears every frame's.

@@ -541,6 +541,15 @@ impl Document {
     }
 }
 
+/// What moves the focus (see [`Document::focus_by`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusBy {
+    Pointer,
+    Keyboard,
+    /// `focus()`, with its `focusVisible` option, or `autofocus`.
+    Script(Option<bool>),
+}
+
 /// A document: the arena of nodes plus its root (the document node).
 #[derive(Clone, Debug)]
 pub struct Document {
@@ -586,6 +595,9 @@ pub struct Document {
     focus: Option<NodeId>,
     /// Focus came from the keyboard, so the focused element matches `:focus-visible`.
     focus_visible: bool,
+    /// Whether the last element that got the focus otherwise than from a script got it from a
+    /// pointer, with no key since.
+    pointer_focus: bool,
     /// What the user (or the embedder) changed in form controls, shadowing the content
     /// attributes; see [`forms::FormState`].
     form: forms::FormState,
@@ -656,6 +668,7 @@ impl Document {
             target: None,
             focus: None,
             focus_visible: false,
+            pointer_focus: false,
             form: forms::FormState::default(),
             inline_styles_blocked: false,
             motion: NodeMap::default(),
@@ -897,9 +910,39 @@ impl Document {
         self.focus
     }
 
-    /// Whether the focused element matches `:focus-visible` (focus moved by the keyboard).
+    /// Whether the focused element matches `:focus-visible` (see [`Document::focus_by`]).
     pub fn focus_visible(&self) -> bool {
         self.focus_visible
+    }
+
+    /// Focuses `node` and decides whether it shows that (`:focus-visible`), as Chromium does: what
+    /// takes text always does, other elements unless a pointer focused them, and one that a script
+    /// focuses unless a pointer focused the one before. Returns as [`Document::set_focus`].
+    pub fn focus_by(&mut self, node: Option<NodeId>, by: FocusBy) -> bool {
+        if node.is_some_and(|id| self.inert(id)) {
+            return false;
+        }
+        match by {
+            FocusBy::Pointer => self.pointer_focus = node.is_some(),
+            FocusBy::Keyboard => self.pointer_focus = false,
+            FocusBy::Script(_) => {}
+        }
+        let visible = match (node, by) {
+            (None, _) => false,
+            (_, FocusBy::Keyboard) => true,
+            // Nothing changes for the one that has it.
+            (Some(_), _) if self.focus == node => self.focus_visible,
+            (_, FocusBy::Script(Some(visible))) => visible,
+            (Some(n), _) => !self.pointer_focus || forms::takes_text(self, n),
+        };
+        self.set_focus(node, visible)
+    }
+
+    /// A key was pressed: the focused element shows its focus from now on. Returns as
+    /// [`Document::set_focus`].
+    pub fn focus_key(&mut self) -> bool {
+        self.pointer_focus = false;
+        self.focus.is_some() && self.set_focus(self.focus, true)
     }
 
     /// Sets the focused element and whether it shows focus (`:focus-visible`). Returns whether

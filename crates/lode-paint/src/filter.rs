@@ -10,7 +10,8 @@
 use lode_css::{Color, FilterFunction};
 use tiny_skia::Pixmap;
 
-use super::{Rect, box_blur_h, box_blur_radii, box_blur_v};
+use super::Rect;
+use lode_image::blur::{box_blur_h, box_blur_radii, box_blur_v};
 
 /// Largest `blur()` / `drop-shadow()` standard deviation applied, in CSS px; larger values are
 /// treated as this.

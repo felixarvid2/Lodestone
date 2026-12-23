@@ -267,7 +267,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     #[inline(never)]
     fn content_intrinsic_uncached(&self, b: &BoxNode) -> Intrinsic {
         let mut i = self.measure_intrinsic(b, true);
-        if self.compressible(b) {
+        if self.shrinks(b) {
             i.min = 0.0;
         }
         i
@@ -287,6 +287,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
         (percent(&b.style.width) || percent(&b.style.max_width))
             && (b.replaced().is_some() || self.is_form_control(b))
+    }
+
+    /// Whether the content of the [`Self::compressible`] box `b` can be as narrow as nothing for
+    /// `b` itself too: not that of a button, nor of a field that only has a `max-width`.
+    #[inline(never)]
+    fn shrinks(&self, b: &BoxNode) -> bool {
+        let field = || {
+            matches!(
+                b.style.width,
+                lode_css::LengthPercentageAuto::Percent(_)
+                    | lode_css::LengthPercentageAuto::Calc(_)
+            ) && self.html_element(b).is_some_and(|e| e.name != "button")
+        };
+        self.compressible(b) && (b.replaced().is_some() || field())
     }
 
     /// The outer contributions of `b` to the widths of its container ([`outer`]).

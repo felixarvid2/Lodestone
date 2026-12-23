@@ -2740,7 +2740,7 @@ fn view_focus_filters_tab_stops_and_orders_related_events() {
  for(const n of ["focusin","focus","blur","focusout"])document.addEventListener(n,e=>console.log(n,e.target.id,e.relatedTarget?.id??"-",e.target.matches(":focus-visible")),true)
  </script>"#,
         );
-        assert_eq!(messages(&ev), ["focusin a - false", "focus a - false"]);
+        assert_eq!(messages(&ev), ["focusin a - true", "focus a - true"]);
         key(&mut v, Key::Tab);
         assert_eq!(
             messages(&settle(&mut v)),
@@ -2757,10 +2757,81 @@ fn view_focus_filters_tab_stops_and_orders_related_events() {
             [
                 "blur b a false",
                 "focusout b a false",
-                "focusin a b false",
-                "focus a b false"
+                "focusin a b true",
+                "focus a b true"
             ]
         );
+    });
+}
+
+/// When the element with the focus matches `:focus-visible`, as in Chromium.
+#[test]
+fn focus_is_visible_unless_a_pointer_gave_it() {
+    let page = |v: &mut View, script: &str| {
+        v.evaluate_script(script);
+        settle(v);
+        v.evaluate_script(
+            "{const a=document.activeElement;console.log(a.id,a.matches(':focus-visible'))}",
+        );
+        messages(&settle(v)).last().cloned().unwrap()
+    };
+    let start = || {
+        load(
+            true,
+            "<style>body{margin:0}body>*{display:block;box-sizing:border-box;width:200px;height:50px;\
+             margin:0}</style><button id=b></button><div></div><button id=t></button><input id=i>\
+             <select id=s></select><script>const $=i=>document.getElementById(i)</script>",
+        )
+        .0
+    };
+    let focus = "$('t').focus()";
+    big_stack(move || {
+        // From a script on its own, and with what it asks for.
+        let mut v = start();
+        assert_eq!(page(&mut v, focus), "t true");
+        assert_eq!(
+            page(&mut v, "$('b').focus({focusVisible:false})"),
+            "b false"
+        );
+        assert_eq!(
+            page(&mut v, "$('i').focus({focusVisible:false})"),
+            "i false"
+        );
+        // From a pointer: only what takes text.
+        for (row, id) in [(0, "b false"), (2, "t false"), (3, "i true"), (4, "s true")] {
+            let mut v = start();
+            click_row(&mut v, row);
+            assert_eq!(page(&mut v, ""), id);
+        }
+        // From a script after a pointer.
+        let mut v = start();
+        click_row(&mut v, 0);
+        assert_eq!(page(&mut v, "$('b').focus({focusVisible:true})"), "b false");
+        assert_eq!(page(&mut v, focus), "t false");
+        assert_eq!(page(&mut v, "$('i').focus()"), "i true");
+        assert_eq!(page(&mut v, "$('b').focus({focusVisible:true})"), "b true");
+        click_row(&mut v, 1);
+        assert_eq!(page(&mut v, focus), "t true");
+        // A key shows it, but not one for a shortcut.
+        let mut v = start();
+        click_row(&mut v, 0);
+        v.send_input(InputEvent::Key {
+            key: Key::Char('q'),
+            modifiers: Modifiers {
+                ctrl: true,
+                ..Modifiers::default()
+            },
+            pressed: true,
+        });
+        assert_eq!(page(&mut v, ""), "b false");
+        key(&mut v, Key::Char('x'));
+        assert_eq!(page(&mut v, ""), "b true");
+        assert_eq!(page(&mut v, focus), "t true");
+        // The button that a handler of a click focuses.
+        let mut v = start();
+        page(&mut v, "$('b').onclick=()=>$('t').focus()");
+        click_row(&mut v, 0);
+        assert_eq!(page(&mut v, ""), "t false");
     });
 }
 

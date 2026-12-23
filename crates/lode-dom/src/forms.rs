@@ -1714,6 +1714,14 @@ pub fn is_placeholder_shown(doc: &Document, node: NodeId) -> bool {
     }
 }
 
+/// Whether the keyboard types into `node` when it has the focus: a text field, a `textarea`, a
+/// drop-down list or an editing host. It shows its focus however it got it.
+pub fn takes_text(doc: &Document, node: NodeId) -> bool {
+    text_control(doc, node).is_some()
+        || (doc.element(node)).is_some_and(|d| html(d) && d.name == "select")
+        || is_read_write(doc, node)
+}
+
 /// `:read-write`: a text field or `textarea` that is neither `readonly` nor disabled, or an
 /// element in an editing host (the nearest `contenteditable` ancestor-or-self with a valid
 /// value: `""`, `true` or `plaintext-only` edit, `false` does not).

@@ -249,6 +249,181 @@ fn malformed_recursive_and_over_budget_documents_are_bounded() {
     }
 }
 
+/// What layers take is given back: only as much as is in use at a time counts.
+#[test]
+fn many_translucent_layers_are_no_more_than_one() {
+    let shape = "<g opacity='.5'><path d='M0 0h9v9H0z' fill='#f00'/></g>".repeat(40);
+    let both = "<path d='M20 0h9v9h-9z' fill='#f00' stroke='#f00' opacity='.5'/>".repeat(12);
+    let clip = "<clipPath id='c'><path d='M0 0h1000v1000H0z'/></clipPath>";
+    let i = image(&format!(
+        "<svg width='1000' height='1000'>{clip}<g clip-path='url(#c)'>{shape}{both}</g></svg>"
+    ));
+    assert!(px(&i, 4, 4)[3] >= 254);
+    assert!(px(&i, 24, 4)[3] >= 254);
+}
+
+/// The opacity of one shape is that of its paint, without a layer.
+#[test]
+fn opacity_of_a_shape_with_one_paint_counts_once() {
+    for (paint, x) in [
+        ("fill='red' fill-opacity='.5'", 15),
+        (
+            "fill='none' stroke='red' stroke-width='8' stroke-opacity='.5'",
+            5,
+        ),
+    ] {
+        let i = image(&format!(
+            "<svg width='30' height='30'><rect x='5' y='5' width='20' height='20' {paint} \
+             opacity='.5'/><rect width='2' height='2' fill='red'/></svg>"
+        ));
+        let a = px(&i, x, 15)[3];
+        assert!((63..=65).contains(&a), "{paint}: {a}");
+        assert_eq!(px(&i, 0, 0), RED);
+    }
+}
+
+mod filters {
+    use super::{image, px};
+    use lode_image::DecodedImage;
+
+    fn filtered(attrs: &str, filter: &str, shape: &str) -> DecodedImage {
+        image(&format!(
+            "<svg width='100' height='100' xmlns='http://www.w3.org/2000/svg'><filter id='f' \
+             {attrs}>{filter}</filter><g filter='url(#f)'>{shape}</g></svg>"
+        ))
+    }
+    const BOX: &str = "<rect x='30' y='30' width='40' height='40' fill='#f00'/>";
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const NONE: [u8; 4] = [0; 4];
+
+    #[test]
+    fn a_blur_spreads_within_the_region() {
+        let i = filtered("", "<feGaussianBlur stdDeviation='3'/>", BOX);
+        assert_eq!(px(&i, 50, 50), RED);
+        let edge = px(&i, 30, 50)[3];
+        assert!((120..=155).contains(&edge), "{edge}");
+        assert!(px(&i, 27, 50)[3] > 20);
+        // The region ends a tenth of the box beyond it.
+        assert_eq!(px(&i, 25, 50), NONE);
+        let i = filtered(
+            "x='-1' width='3'",
+            "<feGaussianBlur stdDeviation='3 0'/>",
+            BOX,
+        );
+        assert!(px(&i, 25, 50)[3] > 0);
+        assert_eq!(px(&i, 50, 29), NONE);
+    }
+
+    /// The chain that design programs write for a shadow.
+    #[test]
+    fn results_are_found_by_name() {
+        let i = filtered(
+            "x='0' y='0' width='100' height='100' filterUnits='userSpaceOnUse' \
+             color-interpolation-filters='sRGB'",
+            "<feFlood flood-opacity='0' result='B'/>\
+             <feColorMatrix in='SourceAlpha' values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0' \
+             result='hard'/><feOffset dx='10' dy='10'/>\
+             <feComposite in2='hard' operator='out'/>\
+             <feColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 1 0'/>\
+             <feBlend in2='B' result='e'/><feBlend in='SourceGraphic' in2='e'/>",
+            BOX,
+        );
+        assert_eq!(px(&i, 50, 50), RED);
+        assert_eq!(px(&i, 75, 75), [0, 0, 255, 255]);
+        assert_eq!(px(&i, 35, 75), NONE);
+    }
+
+    #[test]
+    fn primitives_give_what_they_should() {
+        let flood = "<feFlood flood-color='#0f0' x='10' y='10' width='10' height='10'/>";
+        for (filter, at, expected) in [
+            (flood, (15, 15), [0, 255, 0, 255]),
+            (flood, (25, 25), NONE),
+            ("<feOffset dx='5'/>", (32, 50), NONE),
+            ("<feOffset dx='5'/>", (72, 50), RED),
+            ("<feOffset in='SourceAlpha'/>", (50, 50), [0, 0, 0, 255]),
+            ("<feOffset in='BackgroundImage'/>", (50, 50), NONE),
+            (
+                "<feMorphology operator='dilate' radius='3'/>",
+                (28, 50),
+                RED,
+            ),
+            (
+                "<feMorphology operator='dilate' radius='3'/>",
+                (26, 50),
+                NONE,
+            ),
+            ("<feMorphology radius='3'/>", (32, 50), NONE),
+            ("<feMorphology radius='3'/>", (34, 50), RED),
+            ("<feColorMatrix type='saturate' values='1'/>", (50, 50), RED),
+            (
+                "<feColorMatrix type='luminanceToAlpha' color-interpolation-filters='sRGB'/>",
+                (50, 50),
+                [0, 0, 0, 54],
+            ),
+            (
+                "<feComponentTransfer><feFuncR type='table' tableValues='1 0'/>\
+                 <feFuncG type='linear' intercept='1'/></feComponentTransfer>",
+                (50, 50),
+                [0, 255, 0, 255],
+            ),
+            (
+                "<feOffset dx='20' result='o'/><feComposite in='SourceGraphic' in2='o' \
+                 operator='in'/>",
+                (40, 50),
+                NONE,
+            ),
+            (
+                "<feOffset dx='20' result='o'/><feMerge><feMergeNode in='o'/>\
+                 <feMergeNode in='SourceGraphic'/></feMerge>",
+                (85, 50),
+                RED,
+            ),
+            (
+                "<feOffset dx='20' result='o'/><feComposite in='SourceGraphic' in2='o' \
+                 operator='arithmetic' k2='1' k3='-1'/>",
+                (40, 50),
+                RED,
+            ),
+            (
+                "<feDropShadow dx='20' dy='0' stdDeviation='0' flood-color='#00f'/>",
+                (85, 50),
+                [0, 0, 255, 255],
+            ),
+        ] {
+            let i = filtered("x='-1' y='-1' width='3' height='3'", filter, BOX);
+            assert_eq!(px(&i, at.0, at.1), expected, "{filter} {at:?}");
+        }
+    }
+
+    #[test]
+    fn a_filter_that_cannot_be_applied_leaves_the_drawing() {
+        let long = "<feOffset dx='1'/>".repeat(40);
+        for filter in ["<feTurbulence baseFrequency='.1'/>", &long] {
+            assert_eq!(px(&filtered("", filter, BOX), 50, 50), RED, "{filter}");
+        }
+        // One without primitives shows nothing.
+        assert_eq!(px(&filtered("", "", BOX), 50, 50), NONE);
+        // Much more than there is to spend.
+        let s = "<svg width='2000' height='2000'><filter id='f' x='-9' width='99'>\
+                 <feMorphology radius='60'/><feGaussianBlur stdDeviation='90'/></filter>\
+                 <rect width='2000' height='2000' fill='#f00' filter='url(#f)'/></svg>";
+        assert_eq!(px(&image(s), 5, 5), RED);
+    }
+
+    /// What is beyond the edge of the image counts for a blur at it.
+    #[test]
+    fn a_blur_at_the_edge_is_not_paler() {
+        let i = filtered(
+            "x='-1' y='-1' width='3' height='3'",
+            "<feGaussianBlur stdDeviation='5'/>",
+            "<rect x='-50' y='-50' width='200' height='200' fill='#f00'/>",
+        );
+        assert_eq!(px(&i, 0, 0), RED);
+        assert_eq!(px(&i, 99, 99), RED);
+    }
+}
+
 #[test]
 fn zero_viewbox_does_not_paint_into_a_nonempty_viewport() {
     for size in ["8 0", "0 8"] {
