@@ -931,6 +931,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         s.text_overflow = TextOverflow::Clip;
         s.content_visibility = ContentVisibility::Visible;
         s.container_type = ContainerType::Normal;
+        s.contain = lode_css::Contain::NONE;
         let padding = sizes_to_logical(phys_layout.dimensions.padding, mode);
         s.padding = Edges {
             top: LengthPercentage::Px(padding.top),
@@ -1040,6 +1041,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         s.text_overflow = TextOverflow::Clip;
         s.content_visibility = ContentVisibility::Visible;
         s.container_type = ContainerType::Normal;
+        s.contain = lode_css::Contain::NONE;
         let pad = sizes_to_logical(pd.padding, mode);
         s.padding = Edges {
             top: LengthPercentage::Px(pad.top),

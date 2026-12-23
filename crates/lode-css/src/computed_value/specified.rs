@@ -37,7 +37,7 @@ fn backgrounds_keep_layer_order_and_url_quoting() {
                 "background-image",
                 r#"url("pic.png"), linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255) 75%), none"#,
             ),
-            ("background-size", "20px, contain, 20px"),
+            ("background-size", "20px auto, contain, 20px auto"),
             (
                 "background-position",
                 "10% 12px, calc(100% - 20px) calc(100% - 5px), 10% 12px",
@@ -216,7 +216,7 @@ fn edges_and_borders_use_css_quad_reduction() {
             ("border", "3px solid rgb(255, 0, 0)"),
             ("border-left", "3px solid rgb(255, 0, 0)"),
             ("border-radius", "4px 5px / 2px"),
-            ("outline", "1px dashed rgb(0, 0, 255)"),
+            ("outline", "rgb(0, 0, 255) dashed 1px"),
         ],
     );
     check(
@@ -575,10 +575,7 @@ fn layout_and_transition_shorthands() {
             ("accent-color", "rgb(0, 0, 255)"),
             ("caret-color", "rgb(255, 0, 0)"),
             ("white-space", "pre-wrap"),
-            (
-                "transition",
-                "opacity 1s linear 0.2s, color 0.5s ease-in 0s",
-            ),
+            ("transition", "opacity 1s linear 0.2s, color 0.5s ease-in"),
         ],
     );
     check(

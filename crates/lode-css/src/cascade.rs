@@ -3693,10 +3693,10 @@ fn compute_element_into(
         Act::Value(Value::CaptionSide(v)) => *v,
         Act::Value(_) => parent.caption_side,
     };
-    s.contain_layout = match act(cascaded, Prop::Contain) {
-        Act::Inherit => parent.contain_layout,
-        Act::Value(Value::ContainLayout(v)) => *v,
-        _ => false,
+    s.contain = match act(cascaded, Prop::Contain) {
+        Act::Inherit => parent.contain,
+        Act::Value(Value::Contain(v)) => *v,
+        _ => crate::Contain::NONE,
     };
     s.content_visibility = match act(cascaded, Prop::ContentVisibility) {
         Act::Inherit => parent.content_visibility,
@@ -4250,6 +4250,21 @@ fn compute_element_into(
         axis(Prop::OverflowX, parent.overflow_x),
         axis(Prop::OverflowY, parent.overflow_y),
     );
+    // Paint containment clips what is visible otherwise (CSS Containment 2 §3.4).
+    s.overflow_contained = (
+        s.overflow_x == Overflow::Visible,
+        s.overflow_y == Overflow::Visible,
+    );
+    if s.has_containment(crate::Contain::PAINT) {
+        if s.overflow_contained.0 {
+            s.overflow_x = Overflow::Clip;
+        }
+        if s.overflow_contained.1 {
+            s.overflow_y = Overflow::Clip;
+        }
+    } else {
+        s.overflow_contained = (false, false);
+    }
     s.overflow_anchor = match act(cascaded, Prop::OverflowAnchor) {
         Act::Inherit => parent.overflow_anchor,
         Act::Value(Value::OverflowAnchor(v)) => *v,

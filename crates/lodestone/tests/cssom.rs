@@ -1977,8 +1977,114 @@ fn values_that_older_sheets_use() {
                 "auto",
                 "matrix(1, 0, 0, 3, 0, 0)",
                 "matrix3d(1, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1)",
-                "5px auto rgb(16, 16, 16)",
-                "5px auto rgb(16, 16, 16)",
+                "rgb(16, 16, 16) auto 5px",
+                "rgb(16, 16, 16) auto 5px",
+            ]
+        );
+    });
+}
+
+/// What `getComputedStyle` gives for shorthands and short values, as in Chromium.
+#[test]
+fn computed_values_are_short() {
+    big_stack(|| {
+        let (mut v, _) = load("<body style=color:#010203><p id=d></p>");
+        let m = run(
+            &mut v,
+            "const d=document.getElementById('d'),s=getComputedStyle(d);\
+             for(const [p,...vs] of [\
+             ['transition','none','all 0s','opacity 1s ease','opacity 0s .5s','1s','none 1s',\
+             'opacity 1s linear .2s,color .3s','opacity 1s allow-discrete'],\
+             ['text-decoration','none','underline','underline 2px dotted red','none dotted'],\
+             ['scroll-snap-align','start','start end'],\
+             ['background-size','auto','10px','cover'],\
+             ['transform','translateZ(0) scale(2)','translate3d(1px,2px,0)','rotateX(0)'],\
+             ['outline','1px solid red'],['cursor','ne-resize','w-resize'],\
+             ['border-image','none']])for(const x of vs){\
+             d.style.cssText='';d.style.setProperty(p,x);console.log(s.getPropertyValue(p))}",
+        );
+        assert_eq!(
+            m,
+            [
+                "none",
+                "all",
+                "opacity 1s",
+                "opacity 0s 0.5s",
+                "1s",
+                "none 1s",
+                "opacity 1s linear 0.2s, color 0.3s",
+                "opacity 1s allow-discrete",
+                "none",
+                "underline",
+                "underline 2px dotted rgb(255, 0, 0)",
+                "dotted",
+                "start",
+                "start end",
+                "auto",
+                "10px auto",
+                "cover",
+                "matrix(2, 0, 0, 2, 0, 0)",
+                "matrix(1, 0, 0, 1, 1, 2)",
+                "matrix(1, 0, 0, 1, 0, 0)",
+                "rgb(255, 0, 0) solid 1px",
+                "ne-resize",
+                "w-resize",
+                "none",
+            ]
+        );
+    });
+}
+
+/// `contain` with each of its keywords: heights, clipping and containing blocks as in Chromium.
+#[test]
+fn contain_has_all_its_kinds() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>body{margin:0;font:16px/20px sans-serif}.b{width:100px}\
+             .b>i{display:block;width:150px;height:40px;margin:10px 0}</style><div id=o></div>",
+        );
+        let m = run(
+            &mut v,
+            "const o=document.getElementById('o');\
+             for(const c of ['none','size','inline-size','paint','style','content','strict',\
+             'paint layout','style size','size layout paint style','size inline-size',\
+             'strict paint','layout layout','PAINT']){\
+             o.innerHTML='<div class=b><i></i>t</div>';const d=o.firstChild,s=getComputedStyle(d);\
+             d.style.contain=c;const r=d.getBoundingClientRect();\
+             console.log(s.contain,s.overflow,r.height,\
+             document.elementFromPoint(120,r.top+20)===d.firstChild)}\
+             for(const [w,c] of [['float:left','size'],['float:left','inline-size'],\
+             ['float:left','content'],['display:inline-block','strict'],\
+             ['display:flex;contain-intrinsic-size:33px 22px','size'],\
+             ['display:table','size'],['display:inline','strict']]){\
+             o.innerHTML='<div style=\"'+w+';contain:'+c+'\"><div style=\"width:80px;height:50px\">\
+             </div></div>';const r=o.firstChild.getBoundingClientRect();\
+             console.log(w,c,r.height)}",
+        );
+        assert_eq!(
+            m,
+            [
+                "none visible 70 true",
+                "size visible 0 true",
+                "inline-size visible 70 true",
+                "paint visible 80 false",
+                "style visible 70 true",
+                "content visible 80 false",
+                "strict visible 0 false",
+                "layout paint visible 80 false",
+                "size style visible 0 true",
+                "strict visible 0 false",
+                "none visible 70 true",
+                "none visible 70 true",
+                "none visible 70 true",
+                "paint visible 80 false",
+                "float:left size 0",
+                "float:left inline-size 50",
+                "float:left content 50",
+                "display:inline-block strict 0",
+                "display:flex;contain-intrinsic-size:33px 22px size 22",
+                "display:table size 50",
+                "display:inline strict 50",
             ]
         );
     });

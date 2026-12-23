@@ -674,6 +674,16 @@ fn cursor(c: Cursor) -> &'static str {
         Cursor::RowResize => "row-resize",
         Cursor::EwResize => "ew-resize",
         Cursor::NsResize => "ns-resize",
+        Cursor::EResize => "e-resize",
+        Cursor::NResize => "n-resize",
+        Cursor::NeResize => "ne-resize",
+        Cursor::NwResize => "nw-resize",
+        Cursor::SResize => "s-resize",
+        Cursor::SeResize => "se-resize",
+        Cursor::SwResize => "sw-resize",
+        Cursor::WResize => "w-resize",
+        Cursor::NeswResize => "nesw-resize",
+        Cursor::NwseResize => "nwse-resize",
         Cursor::ZoomIn => "zoom-in",
         Cursor::ZoomOut => "zoom-out",
     }
@@ -760,13 +770,9 @@ fn transform(s: &ComputedStyle, used: Option<&UsedValues>) -> String {
         ]
     };
     let mut m = lift([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
-    let mut is_3d = false;
     for f in &s.transform {
         let g = match *f {
-            TransformFunction::Matrix3d(v) => {
-                is_3d = true;
-                v.map(f64::from)
-            }
+            TransformFunction::Matrix3d(v) => v.map(f64::from),
             TransformFunction::Matrix(v) => lift(v.map(f64::from)),
             TransformFunction::Translate(ref x, ref y) => {
                 lift([1.0, 0.0, 0.0, 1.0, resolve(x, w), resolve(y, h)])
@@ -789,7 +795,9 @@ fn transform(s: &ComputedStyle, used: Option<&UsedValues>) -> String {
         };
         m = mul(m, g);
     }
-    if is_3d {
+    // 3D functions that end up in the plane, such as `translateZ(0)`, make a 2D matrix.
+    let flat = lift([m[0], m[1], m[4], m[5], m[12], m[13]]);
+    if m.iter().zip(flat).any(|(a, b)| (a - b).abs() > 1e-12) {
         let parts: Vec<String> = m.iter().map(|v| number(*v)).collect();
         return format!("matrix3d({})", parts.join(", "));
     }
@@ -1395,13 +1403,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("column-width", |s, _| {
         s.column_width.map_or_else(|| "auto".into(), px)
     }),
-    ("contain", |s, _| {
-        if s.contain_layout {
-            "layout".into()
-        } else {
-            "none".into()
-        }
-    }),
+    ("contain", |s, _| s.contain.text()),
     ("contain-intrinsic-height", |s, _| {
         contain_intrinsic_text(s.contain_intrinsic_height)
     }),
@@ -1860,8 +1862,12 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
-    ("overflow-x", |s, _| overflow(s.overflow_x).into()),
-    ("overflow-y", |s, _| overflow(s.overflow_y).into()),
+    ("overflow-x", |s, _| {
+        overflow(s.specified_overflow().0).into()
+    }),
+    ("overflow-y", |s, _| {
+        overflow(s.specified_overflow().1).into()
+    }),
     ("overscroll-behavior-x", |s, _| {
         match s.overscroll_x {
             crate::OverscrollBehavior::Auto => "auto",
@@ -1968,6 +1974,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             crate::SnapAlign::End => "end",
             crate::SnapAlign::Center => "center",
         };
+        if a.block == a.inline {
+            return name(a.block).into();
+        }
         format!("{} {}", name(a.block), name(a.inline))
     }),
     ("scroll-snap-stop", |s, _| {
@@ -2802,7 +2811,7 @@ mod tests {
             ("scroll-padding-left", "auto"),
             ("scroll-padding-right", "auto"),
             ("scroll-padding-top", "auto"),
-            ("scroll-snap-align", "none none"),
+            ("scroll-snap-align", "none"),
             ("scroll-snap-stop", "normal"),
             ("scroll-snap-type", "none"),
             ("scrollbar-color", "auto"),

@@ -574,11 +574,16 @@ fn stop_never_restarts_running_or_queued_image_fetches_in_pages_or_frames() {
             img_page(&imgs)
         };
         v.load_html(&html, u("http://example.test/"));
-        for _ in 0..50 {
+        // Until no more fetches start: a worker that has its job but has not run yet (on a busy
+        // machine) would count after the stop.
+        let (mut before, mut still) = (0, 0);
+        while before == 0 || still < 50 {
             v.pump(Instant::now());
             std::thread::sleep(Duration::from_millis(4));
+            let n = gate.started.load(Ordering::SeqCst);
+            still = if n == before { still + 1 } else { 0 };
+            before = n;
         }
-        let before = gate.started.load(Ordering::SeqCst);
         v.stop();
         for i in 0..20 {
             v.pump(Instant::now());
@@ -598,7 +603,7 @@ fn stop_never_restarts_running_or_queued_image_fetches_in_pages_or_frames() {
             let _ = v.render();
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(before > 0 && before < 11, "{before}");
+        assert!(before < 11, "{before}");
         assert_eq!(
             gate.started.load(Ordering::SeqCst),
             before,

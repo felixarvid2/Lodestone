@@ -1386,6 +1386,72 @@ impl BlendMode {
     }
 }
 
+/// `contain` (CSS Containment 2 §2): a set of kinds of containment. Style containment is kept
+/// but has no effect: counters are not scoped.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Contain(u8);
+
+impl Contain {
+    pub const NONE: Contain = Contain(0);
+    pub const SIZE: Contain = Contain(1);
+    pub const INLINE_SIZE: Contain = Contain(2);
+    pub const LAYOUT: Contain = Contain(4);
+    pub const STYLE: Contain = Contain(8);
+    pub const PAINT: Contain = Contain(16);
+    const CONTENT: Contain = Contain(4 | 8 | 16);
+    const STRICT: Contain = Contain(1 | 4 | 8 | 16);
+    /// In the order of the serialization.
+    const KINDS: [(&'static str, Contain); 5] = [
+        ("size", Contain::SIZE),
+        ("inline-size", Contain::INLINE_SIZE),
+        ("layout", Contain::LAYOUT),
+        ("style", Contain::STYLE),
+        ("paint", Contain::PAINT),
+    ];
+
+    /// Whether the set has every kind of `kind`.
+    pub fn has(self, kind: Contain) -> bool {
+        self.0 & kind.0 == kind.0
+    }
+
+    /// `none | strict | content | [[size | inline-size] || layout || style || paint]`, the
+    /// keywords in lower case.
+    pub(crate) fn parse<'a>(words: impl Iterator<Item = &'a str>) -> Option<Contain> {
+        let (mut set, mut n) = (Contain::NONE, 0);
+        let mut alone = false;
+        for w in words {
+            n += 1;
+            let kind = match w {
+                "none" => Contain::NONE,
+                "strict" => Contain::STRICT,
+                "content" => Contain::CONTENT,
+                _ => Contain::KINDS.iter().find(|(name, _)| *name == w)?.1,
+            };
+            alone |= matches!(w, "none" | "strict" | "content");
+            if (alone && n > 1) || set.0 & kind.0 != 0 {
+                return None;
+            }
+            set.0 |= kind.0;
+        }
+        (n > 0 && !set.has(Contain(1 | 2))).then_some(set)
+    }
+
+    pub(crate) fn text(self) -> String {
+        match self {
+            Contain::NONE => "none".into(),
+            Contain::STRICT => "strict".into(),
+            Contain::CONTENT => "content".into(),
+            _ => {
+                let has: Vec<&str> = (Contain::KINDS.iter())
+                    .filter(|(_, k)| self.has(*k))
+                    .map(|(name, _)| *name)
+                    .collect();
+                has.join(" ")
+            }
+        }
+    }
+}
+
 /// CSS Containment 2. The principal box remains even when its contents are skipped.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum ContentVisibility {
@@ -2357,6 +2423,16 @@ pub enum Cursor {
     RowResize,
     EwResize,
     NsResize,
+    EResize,
+    NResize,
+    NeResize,
+    NwResize,
+    SResize,
+    SeResize,
+    SwResize,
+    WResize,
+    NeswResize,
+    NwseResize,
     ZoomIn,
     ZoomOut,
 }
@@ -2389,6 +2465,16 @@ impl Cursor {
             "row-resize" => Cursor::RowResize,
             "ew-resize" => Cursor::EwResize,
             "ns-resize" => Cursor::NsResize,
+            "e-resize" => Cursor::EResize,
+            "n-resize" => Cursor::NResize,
+            "ne-resize" => Cursor::NeResize,
+            "nw-resize" => Cursor::NwResize,
+            "s-resize" => Cursor::SResize,
+            "se-resize" => Cursor::SeResize,
+            "sw-resize" => Cursor::SwResize,
+            "w-resize" => Cursor::WResize,
+            "nesw-resize" => Cursor::NeswResize,
+            "nwse-resize" => Cursor::NwseResize,
             "zoom-in" | "-webkit-zoom-in" => Cursor::ZoomIn,
             "zoom-out" | "-webkit-zoom-out" => Cursor::ZoomOut,
             _ => return None,
@@ -4009,8 +4095,11 @@ pub struct ComputedStyle {
     /// Inherited; applies to table captions.
     pub caption_side: CaptionSide,
     pub table_layout: TableLayout,
-    /// `contain: none | layout`. Not inherited.
-    pub contain_layout: bool,
+    /// `contain`. Not inherited; see [`Self::has_containment`] for what applies to the box.
+    pub contain: Contain,
+    /// The axes whose `overflow: visible` paint containment made `clip`, see
+    /// [`Self::specified_overflow`].
+    pub overflow_contained: (bool, bool),
     /// Not inherited. Auto keeps geometry available for scrolling and search.
     pub content_visibility: ContentVisibility,
     /// `contain-intrinsic-width` (the width axis; `contain-intrinsic-inline-size` maps to it).
@@ -4669,7 +4758,8 @@ impl Default for ComputedStyle {
             border_collapse: BorderCollapse::Separate,
             caption_side: CaptionSide::Top,
             table_layout: TableLayout::Auto,
-            contain_layout: false,
+            contain: Contain::NONE,
+            overflow_contained: (false, false),
             content_visibility: ContentVisibility::Visible,
             contain_intrinsic_width: ContainIntrinsic::default(),
             contain_intrinsic_height: ContainIntrinsic::default(),
@@ -4982,10 +5072,33 @@ impl ComputedStyle {
             .any(|f| f.eq_ignore_ascii_case(property))
     }
 
-    /// Layout containment requires a principal box and excludes non-atomic
-    /// inlines, internal ruby boxes and internal table boxes other than cells.
+    /// `overflow` as the style sheets have it: paint containment clips, but does not show in
+    /// the computed value.
+    pub fn specified_overflow(&self) -> (Overflow, Overflow) {
+        let of = |o, contained| if contained { Overflow::Visible } else { o };
+        (
+            of(self.overflow_x, self.overflow_contained.0),
+            of(self.overflow_y, self.overflow_contained.1),
+        )
+    }
+
+    /// Layout or paint containment: the box is an independent formatting context, a stacking
+    /// context and the containing block of its absolute and fixed descendants.
     pub fn has_layout_containment(&self) -> bool {
-        self.contain_layout
+        self.has_containment(Contain::LAYOUT) || self.has_containment(Contain::PAINT)
+    }
+
+    /// Whether `contain` has `kind` and applies to the box. It requires a principal box and
+    /// excludes non-atomic inlines, internal ruby boxes and internal table boxes other than
+    /// cells; size containment excludes tables and cells too (CSS Containment 2 §3).
+    pub fn has_containment(&self, kind: Contain) -> bool {
+        let size = kind == Contain::SIZE || kind == Contain::INLINE_SIZE;
+        self.contain.has(kind)
+            && !(size
+                && matches!(
+                    self.display,
+                    Display::Table | Display::InlineTable | Display::TableCell
+                ))
             && !matches!(
                 self.display,
                 Display::None

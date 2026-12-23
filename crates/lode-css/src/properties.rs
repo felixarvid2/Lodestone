@@ -1232,7 +1232,7 @@ pub(crate) enum Value {
     WordBreak(WordBreak),
     BorderCollapse(BorderCollapse),
     CaptionSide(CaptionSide),
-    ContainLayout(bool),
+    Contain(crate::Contain),
     ContentVisibility(crate::ContentVisibility),
     TableLayout(TableLayout),
     EmptyCells(EmptyCells),
@@ -7254,12 +7254,12 @@ fn parse_specified(
             );
         }
         "contain" => {
-            let layout = match kw(one()?)?.as_str() {
-                "none" => false,
-                "layout" => true,
-                _ => return None,
-            };
-            spec(out, Prop::Contain, Value::ContainLayout(layout));
+            let mut words = Vec::with_capacity(toks.len().min(8));
+            for t in toks.iter().filter(|t| **t != Token::Whitespace) {
+                words.push(kw(t)?);
+            }
+            let v = crate::Contain::parse(words.iter().map(|w| w.as_str()))?;
+            spec(out, Prop::Contain, Value::Contain(v));
         }
         "content-visibility" => {
             let v = match kw(one()?)?.as_str() {

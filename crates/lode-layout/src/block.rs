@@ -858,18 +858,18 @@ pub(crate) fn menu_labels(doc: &Document, select: NodeId) -> u64 {
 }
 
 /// Which axes have size containment (CSS Containment 2 §3): `(inline, block)`. A box whose
-/// contents are skipped (`content-visibility: hidden`) and a `container-type: size` box have both;
-/// `container-type: inline-size` has the inline axis only (writing mode is horizontal-tb, so the
-/// inline axis is the width).
+/// contents are skipped (`content-visibility: hidden`) and a `container-type: size` or `contain:
+/// size` box have both; `container-type: inline-size` and `contain: inline-size` have the inline
+/// axis only (writing mode is horizontal-tb, so the inline axis is the width).
 pub(crate) fn size_containment(style: &ComputedStyle) -> (bool, bool) {
     if style.content_visibility == lode_css::ContentVisibility::Hidden {
         return (true, true);
     }
-    match style.container_type {
-        lode_css::ContainerType::Normal => (false, false),
-        lode_css::ContainerType::InlineSize => (true, false),
-        lode_css::ContainerType::Size => (true, true),
-    }
+    let both = style.container_type == lode_css::ContainerType::Size
+        || style.has_containment(lode_css::Contain::SIZE);
+    let inline = style.container_type == lode_css::ContainerType::InlineSize
+        || style.has_containment(lode_css::Contain::INLINE_SIZE);
+    (both || inline, both)
 }
 
 /// Whether the style alone makes a block box establish a new block formatting context (CSS 2.1
@@ -4531,9 +4531,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
         }
         let (cursor, pending) = (st.cursor, st.pending);
-        // Size containment (`container-type: size`, CSS Containment 2 §3): an `auto` height
+        // Size containment (`container-type: size`, `contain: size`): an `auto` height
         // ignores the contents, which overflow.
-        let contained = self.style_of(b).container_type == lode_css::ContainerType::Size;
+        let contained = size_containment(&self.style_of(b)).1;
         let (height, margin_out) = match g.specified_height {
             None if contained => (g.clamp_h(0.0), CollapsedMargin::new(g.mb)),
             Some(hgt) => (
