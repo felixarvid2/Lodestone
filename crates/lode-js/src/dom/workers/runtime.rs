@@ -210,14 +210,16 @@ fn run(pipe: &Arc<Pipe>, source: Source, setup: Setup) -> bool {
     if pipe.cancelled() {
         return true;
     }
-    let Ok(el) = realm(&link, &source, &setup) else {
+    let Ok(mut el) = realm(&link, &source, &setup) else {
         return false;
     };
+    let start = Instant::now();
+    el.follow_time(start);
     let mut worker = Worker {
         el,
         link,
         url: source.url.as_str().into(),
-        start: Instant::now(),
+        start,
     };
     if pipe.cancelled() {
         return true;

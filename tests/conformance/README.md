@@ -122,7 +122,8 @@ including redirects, to HTTP on the selected port and these logical host names
 always connects to 127.0.0.1, so server-side Host-dependent tests have limitations.
 The View keeps the logical URL. It can also open `about:blank`. HTTPS ports in
 server templates use WPT's test certificates. The View cannot connect to them.
-CSP, CORS and the engine's usual limits still apply. The test service does not
+CSP, CORS and the engine's usual limits still apply. One task may run for 5 s, as in the
+browser's renderer process, and not 1 s. The test service does not
 provide a sandbox and the normal browser never starts it.
 
 Limits are 1 MiB per command, 8 MiB per script completion, 12 MiB per host reply,

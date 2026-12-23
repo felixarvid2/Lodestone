@@ -438,7 +438,7 @@ pub(super) fn create_host_event(
         bubbles: h.bubbles,
         cancelable: h.cancelable,
         trusted: true,
-        time: shared.events.now_ms(),
+        time: shared.events.clock().stamp(),
         ..EvState::default()
     };
     if kind.is_ui() {
@@ -797,7 +797,7 @@ fn construct(
     let mut st = EvState {
         kind,
         ty,
-        time: shared.events.now_ms(),
+        time: shared.events.clock().stamp(),
         ..EvState::default()
     };
     event_init(&d, &mut st, ctx)?;
@@ -971,7 +971,8 @@ fn event_members(b: &mut ConstructorBuilder<'_>) {
     getter(b, "isTrusted", |this, _, _| {
         with_event(this, |e| JsValue::from(e.st.borrow().trusted))
     });
-    getter(b, "timeStamp", |this, _, _| {
+    getter(b, "timeStamp", |this, _, ctx| {
+        crate::event_loop::PageClock::of(ctx).note_read();
         with_event(this, |e| JsValue::from(e.st.borrow().time))
     });
     super::accessor(
@@ -1169,7 +1170,7 @@ pub(super) fn create_event(
     };
     let st = EvState {
         kind,
-        time: shared.events.now_ms(),
+        time: shared.events.clock().stamp(),
         uninitialized: true,
         ..EvState::default()
     };

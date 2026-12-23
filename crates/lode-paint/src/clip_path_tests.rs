@@ -44,7 +44,7 @@ fn lbox(rect: Rect, bg: Color) -> LayoutBox {
             content: rect,
             ..Default::default()
         },
-        children: vec![],
+        children: Default::default(),
         lines: Default::default(),
         marker: None,
         replaced: None,
@@ -104,7 +104,7 @@ fn round(v: f32) -> BorderRadius {
 
 fn tree(children: Vec<LayoutBox>) -> LayoutTree {
     let mut root = lbox(r(0.0, 0.0, 60.0, 60.0), Color::TRANSPARENT);
-    root.children = children;
+    root.children = children.into();
     LayoutTree {
         root: Some(root),
         viewport: Size {
@@ -207,7 +207,7 @@ fn clip_path_is_a_stacking_context_and_paints_in_tree_order_atomically() {
     child.style.position = lode_css::Position::Relative;
     child.style.z_index = Some(5);
     let mut parent = b;
-    parent.children = vec![child];
+    parent.children = vec![child].into();
     let img = render(vec![parent]);
     assert_eq!(img.pixel(2, 2), WHITE_PX);
     assert_eq!(img.pixel(30, 30), [0, 0, 255, 255]);
@@ -536,7 +536,8 @@ fn nested_clip_paths_intersect() {
         lbox(r(0.0, 0.0, 60.0, 60.0), RED),
         Some(circle(ShapeRadius::Length(px(25.0)), px(0.0), px(0.0))),
         GeometryBox::BorderBox,
-    )];
+    )]
+    .into();
     let img = render(vec![outer]);
     // Inside both: the circle around the corner (0, 0) clipped to the inset (10..50).
     assert_eq!(img.pixel(15, 15), RED_PX);
@@ -557,7 +558,7 @@ fn descendants_are_clipped_to_the_shape_even_when_they_overflow() {
         px(0.0),
         BorderRadius::ZERO,
     ));
-    parent.children = vec![lbox(r(0.0, 0.0, 60.0, 60.0), Color::rgb(0, 0, 255))];
+    parent.children = vec![lbox(r(0.0, 0.0, 60.0, 60.0), Color::rgb(0, 0, 255))].into();
     let img = render(vec![parent]);
     assert_eq!(img.pixel(20, 30), [0, 0, 255, 255]);
     assert_eq!(img.pixel(45, 30), WHITE_PX);
@@ -663,7 +664,7 @@ fn groups_past_the_layer_depth_paint_nothing_never_unclipped_content() {
             Some(shape.clone()),
             GeometryBox::BorderBox,
         );
-        outer.children = vec![b];
+        outer.children = vec![b].into();
         b = outer;
     }
     let img = render(vec![b]);
@@ -734,7 +735,7 @@ fn hit_testing_clips_descendants_and_leaves_siblings_alone() {
     parent.node = Some(parent_node);
     let mut child = lbox(r(0.0, 0.0, 60.0, 60.0), Color::rgb(0, 0, 255));
     child.node = Some(child_node);
-    parent.children = vec![child];
+    parent.children = vec![child].into();
     let mut sibling = lbox(r(0.0, 0.0, 8.0, 8.0), Color::rgb(0, 255, 0));
     sibling.node = Some(sibling_node);
     let (_, hits) = build_display_list_with_hits(&tree(vec![parent, sibling]));
@@ -896,7 +897,7 @@ fn deeply_nested_clip_paths_render() {
             Some(shape.clone()),
             GeometryBox::BorderBox,
         );
-        outer.children = vec![b];
+        outer.children = vec![b].into();
         b = outer;
     }
     let (l, hits) = build_display_list_with_hits(&tree(vec![b]));
@@ -918,7 +919,7 @@ fn deep_nesting_builds_and_renders_on_a_two_mib_stack() {
                     Some(shape.clone()),
                     GeometryBox::PaddingBox,
                 );
-                outer.children = vec![b];
+                outer.children = vec![b].into();
                 b = outer;
             }
             let (l, hits) = build_display_list_with_hits(&tree(vec![b]));

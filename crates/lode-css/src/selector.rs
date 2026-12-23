@@ -170,6 +170,7 @@
 //! invalidation to bound.
 
 use crate::PseudoElement;
+use crate::invalidation::{HashMap32, Places, Targets, folded};
 use crate::tokenizer::Token;
 use lode_dom::{Attribute, Document, ElementData, NodeId};
 use std::cell::Cell;
@@ -539,6 +540,37 @@ pub(crate) struct Compound {
     pub scope: u8,
     /// Structural and logical pseudo-classes, in source order.
     pub pseudos: Vec<Pseudo>,
+}
+
+impl Compound {
+    /// Whether a match can depend on the `xmlns` declarations on the element and its ancestors.
+    fn resolves_a_prefix(&self) -> bool {
+        self.namespace != NsConstraint::Any
+            || self
+                .attrs
+                .iter()
+                .any(|a| matches!(a.namespace, NsConstraint::Uri(_)))
+    }
+
+    /// Whether a match spends no budget, whatever the element.
+    fn spends_nothing(&self) -> bool {
+        !self.resolves_a_prefix() && self.pseudos.iter().all(spends_nothing)
+    }
+
+    /// Whether an element has the names the compound asks for: necessary for a match, and found
+    /// without preparing the element for one.
+    pub(crate) fn names_match(&self, data: &ElementData) -> bool {
+        self.tag
+            .as_ref()
+            .is_none_or(|t| element_local_name(data).eq_ignore_ascii_case(t))
+            && self.ids.iter().all(|id| data.id() == Some(id.as_str()))
+            && self.classes.iter().all(|c| data.has_class(c))
+            && self.attrs.iter().all(|a| {
+                data.attrs
+                    .iter()
+                    .any(|attr| attr.name.eq_ignore_ascii_case(&a.name))
+            })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1151,37 +1183,55 @@ fn complex_uses_target_state(parts: &[Part]) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Names {
     pub classes: bool,
-    /// The classes, in lower case (whether case matters is up to the document).
-    pub class_names: std::collections::HashSet<String>,
+    /// The classes ([`folded`]: whether case matters is up to the document), and which
+    /// elements each matters to.
+    class_names: HashMap32<Targets>,
     pub ids: bool,
-    /// Lower-case attribute names (attribute selectors and the attributes that state
-    /// pseudo-classes read).
-    pub attrs: std::collections::HashSet<String>,
+    to_ids: Targets,
+    /// Attribute names (attribute selectors and the attributes that state pseudo-classes read),
+    /// [`folded`].
+    attrs: HashMap32<Targets>,
     /// A state pseudo-class sits in this position: every state change matters, and every
     /// attribute that is not known to have nothing to do with one.
     pub all: bool,
+    pub to_all: Targets,
 }
 
 impl Names {
     fn add(&mut self, other: Names) {
         self.classes |= other.classes;
-        self.class_names.extend(other.class_names);
+        for (name, to) in other.class_names {
+            self.class_names.entry(name).or_default().add(&to);
+        }
         self.ids |= other.ids;
+        self.to_ids.add(&other.to_ids);
         self.all |= other.all;
-        self.attrs.extend(other.attrs);
+        self.to_all.add(&other.to_all);
+        for (name, to) in other.attrs {
+            self.attrs.entry(name).or_default().add(&to);
+        }
+    }
+
+    fn add_attr(&mut self, name: &str, to: &Targets) {
+        self.attrs.entry(attr_key(name)).or_default().add(to);
+    }
+
+    /// Records that a state matters in this position.
+    fn add_state(&mut self, to: &Targets) {
+        self.all = true;
+        self.to_all.add(to);
     }
 
     /// Records that the checkedness or validity of a form control matters in this position.
-    fn form_state(&mut self) {
-        self.attrs.insert(crate::restyle::FORM_STATE.into());
+    fn form_state(&mut self, to: &Targets) {
+        self.add_attr(crate::restyle::FORM_STATE, to);
     }
 
     /// Whether a change of the attribute `name` of an element can change what its descendants
     /// (or siblings) match.
     pub(crate) fn attr_matters(&self, name: &str) -> bool {
         (self.all && !is_stateless(name))
-            || self.attrs.contains(name)
-            || (self.attrs.contains("xmlns") && (name == "xmlns" || name.starts_with("xmlns:")))
+            || self.attrs.contains_key(&attr_key(name))
             || match name {
                 "class" => self.classes,
                 "id" => self.ids,
@@ -1194,11 +1244,40 @@ impl Names {
     pub(crate) fn classes_matter(&self, changed: Option<&[String]>) -> bool {
         match changed {
             Some(c) => {
-                self.attrs.contains("class") || c.iter().any(|c| self.class_names.contains(c))
+                self.attrs.contains_key(&folded("class"))
+                    || c.iter().any(|c| self.class_names.contains_key(&folded(c)))
             }
             None => self.attr_matters("class"),
         }
     }
+
+    /// Which elements a change of the attribute `name` matters to; for `class`, one that gained
+    /// and lost the classes `changed`.
+    pub(crate) fn targets(&self, name: &str, changed: Option<&[String]>) -> Targets {
+        let mut to = Targets::default();
+        to.add_all(self.attrs.get(&attr_key(name)));
+        if self.all && !is_stateless(name) {
+            to.add(&self.to_all);
+        }
+        match (name, changed) {
+            ("id", _) => to.add(&self.to_ids),
+            ("class", Some(c)) => {
+                to.add_all(c.iter().filter_map(|c| self.class_names.get(&folded(c))));
+            }
+            ("class", None) => to.add_all(self.class_names.values()),
+            _ => {}
+        }
+        to
+    }
+}
+
+/// The key of the attribute `name` in [`Names::attrs`]. All namespace declarations have one.
+fn attr_key(name: &str) -> u32 {
+    folded(if name.starts_with("xmlns:") {
+        "xmlns"
+    } else {
+        name
+    })
 }
 
 /// Whether no state pseudo-class depends on the attribute `name`.
@@ -1228,6 +1307,10 @@ pub(crate) struct Features {
     /// `:user-valid` or `:user-invalid`, which a state of a control changes.
     pub user_validity: bool,
     pub has: HasRules,
+    /// What the place of an element among its siblings can change.
+    pub places: Places,
+    /// Some declaration value contains a `sibling-index()` or `sibling-count()`.
+    pub counts_siblings: bool,
     /// `:empty`, `:placeholder-shown` or `:dir()` can change on a text-only edit.
     pub text: bool,
     /// `:dir()`, which the text in an element with `dir=auto` changes for all below it.
@@ -1286,6 +1369,8 @@ enum AnchorKey {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct HasRules {
     rules: Vec<HasRule>,
+    /// For each rule, the elements its answer matters to, other than the anchor.
+    to: Vec<Targets>,
     any: Vec<u32>,
     tags: std::collections::HashMap<String, Vec<u32>>,
     classes: std::collections::HashMap<String, Vec<u32>>,
@@ -1301,9 +1386,15 @@ impl HasRules {
         &self.rules
     }
 
-    /// Whether there was room for `rule`.
-    fn add(&mut self, rule: HasRule) -> bool {
-        if self.rules.contains(&rule) {
+    /// The elements that the answer of the rule `i` matters to, seen from the anchor.
+    pub(crate) fn targets(&self, i: u32) -> &Targets {
+        &self.to[i as usize]
+    }
+
+    /// Whether there was room for `rule`, whose answer matters to `to`.
+    fn add(&mut self, rule: HasRule, to: &Targets) -> bool {
+        if let Some(i) = self.rules.iter().position(|r| *r == rule) {
+            self.to[i].add(to);
             return true;
         }
         let i = self.rules.len();
@@ -1318,6 +1409,7 @@ impl HasRules {
         }
         .push(i as u32);
         self.rules.push(rule);
+        self.to.push(to.clone());
         true
     }
 
@@ -1366,7 +1458,7 @@ pub(crate) fn has_matches(
 
 /// What a compound is matched against, relative to the element whose style is computed.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Pos {
+pub(crate) enum Pos {
     Own,
     Anc,
     Sib,
@@ -1387,10 +1479,35 @@ fn mark(f: &mut Features, pos: Pos, g: impl Fn(&mut Names)) {
 }
 
 /// Scans a complex selector whose rightmost compound is matched at `last`; the others are
-/// matched against the relatives their combinator names.
-fn scan_complex(parts: &[Part], last: Pos, anchor: Option<&Anchor>, f: &mut Features) {
+/// matched against the relatives their combinator names. `to`: the subject of the whole selector,
+/// as seen from what the rightmost compound is matched against.
+fn scan_complex(
+    parts: &[Part],
+    last: Pos,
+    anchor: Option<&Anchor>,
+    to: &Targets,
+    f: &mut Features,
+) {
     let n = parts.len();
-    for (i, p) in parts.iter().enumerate() {
+    // Where the others are is not followed.
+    let elsewhere = (n > 1).then(|| to.clone().at_any_level());
+    for i in 0..n {
+        let to = elsewhere.as_ref().filter(|_| i + 1 < n).unwrap_or(to);
+        scan_part(parts, i, last, anchor, to, f);
+    }
+}
+
+/// Scans one part of a complex selector.
+fn scan_part(
+    parts: &[Part],
+    i: usize,
+    last: Pos,
+    anchor: Option<&Anchor>,
+    to: &Targets,
+    f: &mut Features,
+) {
+    let (n, p) = (parts.len(), &parts[i]);
+    {
         let pos = if i + 1 == n {
             last
         } else {
@@ -1404,9 +1521,16 @@ fn scan_complex(parts: &[Part], last: Pos, anchor: Option<&Anchor>, f: &mut Feat
         };
         if p.combinator == Combinator::Part {
             // A host says which parts of its tree the trees around it see.
-            f.anc.attrs.insert(String::from("exportparts"));
+            f.anc.add_attr("exportparts", &Targets::everything());
         }
-        scan_compound(&p.compound, pos, if i + 1 == n { anchor } else { None }, f);
+        let follows = i > 0
+            && matches!(
+                p.combinator,
+                Combinator::NextSibling | Combinator::SubsequentSibling
+            );
+        let anchor = if i + 1 == n { anchor } else { None };
+        f.places.scan(&p.compound, follows, pos, to);
+        scan_compound(&p.compound, pos, anchor, to, f);
     }
 }
 
@@ -1418,7 +1542,7 @@ struct Anchor {
 }
 
 /// `outer` describes the compound this one is an argument of (`details:not(:has(..))`).
-fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, f: &mut Features) {
+fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f: &mut Features) {
     let anchor = {
         let host = |p: &Pseudo| matches!(p, Pseudo::Host(_) | Pseudo::HostContext(_));
         let host = outer.is_some_and(|o| o.host) || c.pseudos.iter().any(host);
@@ -1438,58 +1562,68 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, f: &mut Feature
         Anchor { key, host }
     };
     mark(f, pos, |n| {
-        n.ids |= !c.ids.is_empty();
-        n.classes |= !c.classes.is_empty();
-        n.class_names
-            .extend(c.classes.iter().map(|c| c.to_ascii_lowercase()));
-        n.attrs
-            .extend(c.attrs.iter().map(|a| a.name.to_ascii_lowercase()));
-    });
-    if c.namespace != NsConstraint::Any
-        || c.attrs
-            .iter()
-            .any(|a| matches!(a.namespace, NsConstraint::Uri(_)))
-    {
-        // An inert XML element or a prefixed attribute resolves its namespace from
-        // `xmlns` declarations on itself and its ancestors. That holds also for the
-        // subject compound, so a declaration above it restyles the whole subtree.
-        f.anc.attrs.insert(String::from("xmlns"));
-        if matches!(pos, Pos::Sib | Pos::Both) {
-            f.sib.attrs.insert(String::from("xmlns"));
+        if !c.ids.is_empty() {
+            n.ids = true;
+            n.to_ids.add(to);
         }
+        n.classes |= !c.classes.is_empty();
+        for class in &c.classes {
+            n.class_names.entry(folded(class)).or_default().add(to);
+        }
+        for a in &c.attrs {
+            n.add_attr(&a.name, to);
+        }
+    });
+    if c.resolves_a_prefix() {
+        // An inert XML element or a prefixed attribute resolves its namespace from the `xmlns`
+        // declarations on itself and its ancestors, as `:lang()` does the language.
+        let to = to.clone().at_any_level();
+        f.anc.add_attr("xmlns", &to);
+        f.sib.add_attr("xmlns", &to);
+        mark(f, pos, |n| n.add_attr("xmlns", &to));
     }
     for p in &c.pseudos {
         match p {
             Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Nesting => {}
-            Pseudo::CustomState(_) => mark(f, pos, |n| n.all = true),
+            Pseudo::CustomState(_) => mark(f, pos, |n| n.add_state(to)),
             Pseudo::Lang(_) => {
                 // The nearest `lang` attribute at or above an element gives its language
                 // (HTML §3.2.6.2), so a change to it can change the element and
                 // everything below it, and the following siblings.
-                f.anc.attrs.insert(String::from("lang"));
-                f.anc.attrs.insert(String::from("xml:lang"));
-                f.sib.attrs.insert(String::from("lang"));
-                f.sib.attrs.insert(String::from("xml:lang"));
+                let to = to.clone().at_any_level();
+                for name in ["lang", "xml:lang"] {
+                    f.anc.add_attr(name, &to);
+                    f.sib.add_attr(name, &to);
+                }
             }
             Pseudo::Dir(_) => {
                 // As with `lang`; and the text below an element with `dir=auto` gives its.
-                f.anc.attrs.insert(String::from("dir"));
-                f.sib.attrs.insert(String::from("dir"));
+                let to = to.clone().at_any_level();
+                f.anc.add_attr("dir", &to);
+                f.sib.add_attr("dir", &to);
                 f.dir = true;
                 f.text = true;
             }
             Pseudo::NthOf { of, .. } => {
                 let inner = if pos == Pos::Own { Pos::Sib } else { Pos::Both };
-                of.iter().for_each(|a| scan_complex(a, inner, None, f));
+                of.iter().for_each(|a| scan_complex(a, inner, None, to, f));
             }
             Pseudo::Logical(_, args) => {
                 args.iter()
-                    .for_each(|a| scan_complex(a, pos, Some(&anchor), f));
+                    .for_each(|a| scan_complex(a, pos, Some(&anchor), to, f));
             }
-            // What the host is can change its whole tree; `:host-context()` reads above it.
+            // What the host is can change its whole tree, and itself; `:host-context()` reads
+            // above it.
             Pseudo::Host(args) | Pseudo::HostContext(args) => {
-                args.iter()
-                    .for_each(|a| scan_complex(a, Pos::Anc, Some(&anchor), f));
+                // `:host(.a)` as the subject: nothing but the host.
+                let to = match (p, pos) {
+                    (Pseudo::Host(_), Pos::Own) => Targets::default(),
+                    _ => to.clone().at_any_level(),
+                };
+                for a in args {
+                    scan_complex(a, Pos::Anc, Some(&anchor), &to, f);
+                    scan_complex(a, Pos::Own, Some(&anchor), &to, f);
+                }
             }
             Pseudo::State(State::Visited) => {}
             Pseudo::State(State::Empty) => {
@@ -1501,8 +1635,9 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, f: &mut Feature
                 // beyond the relatives that their combinators name.
                 let (mut all, mut beyond) = (Features::default(), Features::default());
                 for part in rels.iter().flat_map(|r| &r.parts) {
-                    scan_compound(&part.compound, Pos::Both, None, &mut all);
-                    scan_compound(&part.compound, Pos::Own, None, &mut beyond);
+                    let to = Targets::default();
+                    scan_compound(&part.compound, Pos::Both, None, &to, &mut all);
+                    scan_compound(&part.compound, Pos::Own, None, &to, &mut beyond);
                 }
                 let mut outer = beyond.anc;
                 outer.add(beyond.sib);
@@ -1514,7 +1649,7 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, f: &mut Feature
                 f.global |= all.dir;
                 f.form |= all.form;
                 f.user_validity |= all.user_validity;
-                f.global |= !f.has.add(HasRule {
+                let rule = HasRule {
                     key: anchor.key.clone(),
                     pos,
                     host: anchor.host,
@@ -1528,33 +1663,33 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, f: &mut Feature
                             Combinator::NextSibling | Combinator::SubsequentSibling
                         )
                     }),
-                });
+                };
+                f.global |= !f.has.add(rule, to);
             }
             Pseudo::State(State::Form(s)) => match s {
                 FormState::Checked | FormState::Default | FormState::Indeterminate => {
                     f.form = true;
-                    mark(f, pos, Names::form_state);
+                    mark(f, pos, |n| n.form_state(to));
                 }
                 FormState::Disabled
                 | FormState::Enabled
                 | FormState::ReadOnly
                 | FormState::ReadWrite => {
-                    f.anc.attrs.extend(
-                        ["disabled", "contenteditable", "readonly"]
-                            .into_iter()
-                            .map(String::from),
-                    );
-                    mark(f, pos, |n| n.all = true);
+                    let below = to.clone().at_any_level();
+                    for name in ["disabled", "contenteditable", "readonly"] {
+                        f.anc.add_attr(name, &below);
+                    }
+                    mark(f, pos, |n| n.add_state(to));
                 }
                 FormState::Validity(_, user) => {
                     f.form = true;
                     f.user_validity |= user;
-                    mark(f, pos, Names::form_state);
+                    mark(f, pos, |n| n.form_state(to));
                 }
                 FormState::Required | FormState::Optional => {}
                 FormState::PlaceholderShown => f.text = true,
             },
-            Pseudo::State(_) => mark(f, pos, |n| n.all = true),
+            Pseudo::State(_) => mark(f, pos, |n| n.add_state(to)),
         }
     }
 }
@@ -1562,7 +1697,17 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, f: &mut Feature
 impl Selector {
     /// Adds what this selector depends on to `f`.
     pub(crate) fn scan_features(&self, f: &mut Features) {
-        scan_complex(&self.parts, Pos::Own, None, f);
+        if let [only] = &self.parts[..]
+            && only.compound.pseudos.is_empty()
+            && !only.compound.resolves_a_prefix()
+        {
+            // Only about the element itself.
+            return;
+        }
+        let to = Targets::of(&self.parts);
+        for (i, to) in to.iter().enumerate() {
+            scan_part(&self.parts, i, Pos::Own, None, to, f);
+        }
     }
 }
 
@@ -2695,7 +2840,6 @@ fn name_bits(c: &Compound) -> u128 {
         .map(|t| (Feature::Tag, t))
         .chain(c.ids.iter().map(|i| (Feature::Id, i)))
         .chain(c.classes.iter().map(|cl| (Feature::Class, cl)))
-        // A qualified name matches a prefixed attribute, whose hash is of the local name.
         .chain(c.attrs.iter().map(|a| (Feature::Attr, &a.name)))
         .fold(0, |set, (kind, name)| {
             set | feature_bit(feature_hash(kind, name))
@@ -2708,7 +2852,7 @@ fn spends_nothing(p: &Pseudo) -> bool {
         Pseudo::State(_) | Pseudo::Nth(_) | Pseudo::Only { .. } => true,
         Pseudo::Logical(_, args) => args
             .iter()
-            .all(|a| a.len() == 1 && a[0].compound.pseudos.iter().all(spends_nothing)),
+            .all(|a| a.len() == 1 && a[0].compound.spends_nothing()),
         _ => false,
     }
 }
@@ -2730,6 +2874,9 @@ impl Need {
     /// Adds what `c` asks of its element; `false` when testing it may spend budget.
     fn add(&mut self, c: &Compound) -> bool {
         self.own |= name_bits(c);
+        if c.namespace != NsConstraint::Any {
+            return false;
+        }
         if c.root {
             self.flags |= ROOT;
         }
@@ -2795,6 +2942,8 @@ impl Need {
 pub(crate) struct SiblingIndex {
     /// The root of the indexed tree.
     top: NodeId,
+    /// The number of nodes in the document.
+    nodes: usize,
     entries: std::cell::RefCell<Vec<[u32; 4]>>,
     /// Whether a node has no element and no text in it (0: not asked yet, 1: no, 2: yes). Kept so
     /// repeated `:empty` tests never rescan a long sequence of comments or zero-length text nodes.
@@ -2821,22 +2970,33 @@ impl SiblingIndex {
     pub(crate) fn build_under(doc: &Document, top: NodeId) -> Self {
         SiblingIndex {
             top,
-            entries: vec![[0; 4]; doc.len()].into(),
-            empty: vec![0; doc.len()].into(),
-            inside: vec![0; doc.len()].into(),
+            nodes: doc.len(),
+            entries: Vec::new().into(),
+            empty: Vec::new().into(),
+            inside: Vec::new().into(),
             dirs: Vec::new().into(),
             dir_budget: crate::MAX_AUTO_DIR_VISITS.into(),
         }
+    }
+
+    /// One of the tables, which most queries never ask: as long as the document from its first
+    /// use on.
+    fn table<'t, T: Clone + Default>(
+        &self,
+        table: &'t std::cell::RefCell<Vec<T>>,
+    ) -> std::cell::RefMut<'t, Vec<T>> {
+        let mut table = table.borrow_mut();
+        if table.is_empty() {
+            table.resize(self.nodes, T::default());
+        }
+        table
     }
 
     /// The directionality of `node` (HTML §3.2.6.4): what the nearest `dir` attribute at or
     /// above it says, `ltr` without one. In a shadow tree it goes on at the host.
     fn directionality(&self, doc: &Document, node: NodeId) -> crate::Direction {
         use crate::Direction::{Ltr, Rtl};
-        let mut dirs = self.dirs.borrow_mut();
-        if dirs.is_empty() {
-            dirs.resize(doc.len(), 0);
-        }
+        let mut dirs = self.table(&self.dirs);
         let mut path = Vec::new();
         let mut cur = node;
         let dir = loop {
@@ -2873,7 +3033,7 @@ impl SiblingIndex {
 
     /// Fills in the children of `parent`.
     fn number(&self, doc: &Document, parent: NodeId) {
-        let mut entries = self.entries.borrow_mut();
+        let mut entries = self.table(&self.entries);
         let kids: Vec<(NodeId, &str)> = doc
             .children(parent)
             .filter_map(|c| Some((c, doc.element(c)?.name.as_str())))
@@ -2927,7 +3087,7 @@ impl SiblingIndex {
 
     /// Whether `node` is in the indexed tree.
     fn is_inside(&self, doc: &Document, node: NodeId) -> bool {
-        let mut known = self.inside.borrow_mut();
+        let mut known = self.table(&self.inside);
         let mut path = Vec::new();
         let mut cur = node;
         let inside = loop {
@@ -2961,7 +3121,7 @@ impl SiblingIndex {
                     doc.element(c).is_some()
                         || matches!(doc.data(c), lode_dom::NodeData::Text(t) if !t.is_empty())
                 });
-                if let Some(e) = self.empty.borrow_mut().get_mut(node.index()) {
+                if let Some(e) = self.table(&self.empty).get_mut(node.index()) {
                     *e = 1 + u8::from(empty);
                 }
                 empty
@@ -3792,19 +3952,6 @@ fn matches_compound(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
         return matches_host(c, el, m);
     }
     let data = el.data;
-    if c.namespace != NsConstraint::Any {
-        let Ok(uri) = el.namespace_uri(m) else {
-            return false;
-        };
-        let ok = match &c.namespace {
-            NsConstraint::Any => true,
-            NsConstraint::None => uri.is_none(),
-            NsConstraint::Uri(want) => uri == Some(want.as_ref()),
-        };
-        if !ok {
-            return false;
-        }
-    }
     if let Some(tag) = &c.tag {
         let local = element_local_name(data);
         let equal = if data.namespace == lode_dom::Namespace::Xml {
@@ -3828,13 +3975,19 @@ fn matches_compound(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
             if !attr.name.eq_ignore_ascii_case(&a.name) {
                 continue;
             }
-            let Ok(uri) = el.attribute_namespace_uri(attr, m) else {
-                return false;
-            };
+            // Only a namespace that is asked for is worth the budget of finding it.
             let in_ns = match &a.namespace {
                 NsConstraint::Any => true,
-                NsConstraint::None => attr.is_plain() && uri.is_none(),
-                NsConstraint::Uri(want) => uri == Some(want.as_ref()),
+                NsConstraint::None if !attr.is_plain() => false,
+                wanted => {
+                    let Ok(uri) = el.attribute_namespace_uri(attr, m) else {
+                        return false;
+                    };
+                    match wanted {
+                        NsConstraint::Uri(want) => uri == Some(want.as_ref()),
+                        _ => uri.is_none(),
+                    }
+                }
             };
             if in_ns {
                 value = Some(attr.value.as_str());
@@ -3887,6 +4040,20 @@ fn matches_compound(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
                         v.contains(x.as_str())
                     }
             }
+        };
+        if !ok {
+            return false;
+        }
+    }
+    // After the names, which cost nothing: this may walk the ancestors.
+    if c.namespace != NsConstraint::Any {
+        let Ok(uri) = el.namespace_uri(m) else {
+            return false;
+        };
+        let ok = match &c.namespace {
+            NsConstraint::Any => true,
+            NsConstraint::None => uri.is_none(),
+            NsConstraint::Uri(want) => uri == Some(want.as_ref()),
         };
         if !ok {
             return false;

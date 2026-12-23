@@ -9,7 +9,6 @@ use lode_dom::{
 };
 use std::{
     cell::RefCell,
-    collections::HashMap,
     rc::{Rc, Weak},
 };
 
@@ -33,7 +32,7 @@ struct Reservation {
 pub(in crate::dom) struct Transfer {
     pending: Vec<Reservation>,
     // At most two IDs per live iterator, regardless of subtree size.
-    indices: HashMap<NodeId, usize>,
+    indices: lode_dom::NodeMap<usize>,
 }
 
 impl Cursors {

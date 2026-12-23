@@ -1575,6 +1575,8 @@ fn idle_timer_skips_a_bitmap_until_a_script_changes_the_page() {
     )
     .unwrap();
     let red = tab.frame().unwrap();
+    // `DOMContentLoaded` and the end of the load follow the first frame.
+    tab.step(Message::Tick).unwrap();
     tab.step(Message::Tick).unwrap();
     assert!(tab.quiet);
     press(&mut tab, 8., 8.);

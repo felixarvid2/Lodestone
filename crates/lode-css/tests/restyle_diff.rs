@@ -3,7 +3,7 @@
 //! and bounded, so a failure reproduces.
 
 use lode_css::*;
-use lode_dom::{Attribute, Document, NodeId};
+use lode_dom::{Attribute, Document, Namespace, NodeId};
 
 struct Rng(u64);
 
@@ -132,6 +132,47 @@ const HAS_SHEET: &str = "
     :has(> .c:lang(fr)) { text-indent: 3px }
     ";
 
+/// Subjects without a name, near and far, and names that are only inside other selectors.
+const REACH_SHEET: &str = "
+    .a > * { color: #f00 }
+    .b > .c > * { margin: 3px }
+    .a ~ * > * { padding: 2px }
+    .d * { text-indent: 1px }
+    #i1 > * > * { width: 8px }
+    :is(.a, #i2) > :not(.b) { height: 5px }
+    :not(.a .b) > p { float: left }
+    .c :is(.a > .b, .d + li) { opacity: 0.5 }
+    :is(.e, [data-x] .a) :where(span, .b) { border-width: 1px; border-style: solid }
+    [data-y=on] > * + * { outline: 1px solid red }
+    div:hover > * { letter-spacing: 1px }
+    ul:hover ~ * { word-spacing: 1px }
+    section:has(.c) > * { clear: both }
+    .e:has(+ .a) ~ * b { top: 1px }
+    :lang(fr) > * { left: 2px }
+    :nth-child(1 of .a .b) { right: 3px }
+    :nth-child(2 of .c + .d) > * { bottom: 4px }
+    ";
+
+/// Places among siblings, one kind at a time.
+const PLACE_SHEETS: &[&str] = &[
+    ":first-child { color: red } li:first-child > * { margin: 1px }",
+    ":last-child { color: red } .a:last-child span { margin: 1px }",
+    ":first-of-type { color: red } span:last-of-type { margin: 1px }",
+    ":only-child { color: red } li:only-of-type { margin: 1px } .a:only-child * { top: 1px }",
+    ":nth-child(3n+1) { color: red } .b:nth-child(-n+2) p { margin: 1px }",
+    ":nth-last-child(2n) { color: red } li:nth-last-of-type(2) { margin: 1px }",
+    "li + li { color: red } .a + * { margin: 1px } .b ~ .c span { padding: 1px }",
+    ":nth-last-child(n+3) ~ li { color: red } :last-child ~ * { margin: 1px }",
+    ":first-child + * { color: red } :nth-last-child(2) + * { margin: 1px }",
+    ":nth-child(2 of .a:first-child, .b:last-child) { color: red }",
+    ":nth-child(1 of li + li) ~ span { color: red } :not(:nth-child(2n of .c)) { margin: 1px }",
+    ":is(li:first-child, .a > :last-child) b { color: red } :not(:first-child) { margin: 1px }",
+    ":where(:not(:only-child)) > * { color: red } :empty + * { margin: 1px }",
+    ":empty + * span { color: red } :not(:empty) ~ .b { margin: 1px } .a:empty ~ * { top: 1px }",
+    ":nth-child(2 of :empty) { color: red } :nth-child(1 of :not(:empty)) ~ .c b { margin: 1px }",
+    "* { width: calc(sibling-index() * 1px) }",
+];
+
 /// `:dir()` in every position; only with this sheet `run` also changes `dir` attributes.
 const DIR_SHEET: &str = "
     :dir(rtl) { color: #f00 }
@@ -139,6 +180,30 @@ const DIR_SHEET: &str = "
     :dir(rtl) + .c { padding: 2px }
     .d:dir(rtl) ~ * span { height: 4px }
     li:not(:dir(ltr)) li { width: 5px }
+    ";
+
+/// Namespaces in every position; only with this sheet `run` also adds XML elements and changes
+/// `xmlns` attributes.
+const NAMESPACE_SHEET: &str = "
+    @namespace x url(urn:x);
+    @namespace h url(http://www.w3.org/1999/xhtml);
+    x|* { color: #f00 }
+    x|node > .b { margin: 3px }
+    x|node + .c { padding: 2px }
+    |node ~ * span { height: 4px }
+    li:not(x|*) x|node { width: 5px }
+    h|div:has(x|node) { top: 6px }
+    .a:is(x|node, h|li) b { left: 7px }
+    *|node:first-of-type { right: 8px }
+    node.d { bottom: 9px }
+    :nth-child(2 of x|*) { opacity: 0.5 }
+    :lang(fr) { quotes: none }
+    [x|data-y] { bottom: 1px }
+    [x|data-y] > .b { top: 2px }
+    [*|data-y=on] + .a { left: 3px }
+    [data-y] ~ .c { right: 4px }
+    .d:has([x|data-y=on]) { top: 5px }
+    [*|x] span { opacity: 0.25 }
     ";
 
 fn build(rng: &mut Rng, doc: &mut Document, size: usize) {
@@ -394,6 +459,47 @@ fn run(seed: u64, css: &str, size: usize, steps: usize) -> Stats {
                     i => _ = doc.set_attribute(n, "dir", ["auto", "rtl", "ltr"][i - 1]),
                 }
             }
+            if css == NAMESPACE_SHEET {
+                let n = *rng.pick(&elements(&doc)[1..]);
+                let uri = *rng.pick(&["urn:x", "urn:y", ""]);
+                match rng.below(12) {
+                    0 | 1 => {
+                        let name = *rng.pick(&["node", "x:node", "y:node", "x:li"]);
+                        let class = Attribute::new("class", class_list(&mut rng));
+                        let e = doc.create_element_in(name, Namespace::Xml, vec![class]);
+                        let _ = doc.append_child(n, e);
+                    }
+                    2 => _ = doc.set_attribute(n, "xmlns", uri),
+                    3 => {
+                        let name = *rng.pick(&["x", "y"]);
+                        let new = Attribute::adjusted(Some("xmlns"), name, uri);
+                        doc.set_namespaced_attribute(n, new);
+                    }
+                    4 => {
+                        let name = *rng.pick(&["xmlns", "xmlns:x", "xmlns:y"]);
+                        doc.remove_qualified_attribute(n, name);
+                    }
+                    5 => {
+                        let lang = Attribute::adjusted(Some("xml"), "lang", *rng.pick(LANGS));
+                        doc.set_namespaced_attribute(n, lang);
+                    }
+                    6 => _ = doc.remove_qualified_attribute(n, "xml:lang"),
+                    7 | 8 => {
+                        let prefix = *rng.pick(&[Some("x"), Some("y"), None]);
+                        let new = Attribute::adjusted(prefix, "data-y", *rng.pick(&["on", "off"]));
+                        doc.set_namespaced_attribute(n, new);
+                    }
+                    9 => {
+                        let name = *rng.pick(&["x:data-y", "y:data-y", "data-y"]);
+                        doc.set_qualified_attribute(n, name, *rng.pick(&["on", "off"]));
+                    }
+                    10 => {
+                        let name = *rng.pick(&["x:data-y", "y:data-y", "data-y"]);
+                        doc.remove_qualified_attribute(n, name);
+                    }
+                    _ => {}
+                }
+            }
         }
         let batch = doc.take_mutations();
         let outcome = roots_from_mutations(&doc, &batch)
@@ -431,7 +537,7 @@ fn run(seed: u64, css: &str, size: usize, steps: usize) -> Stats {
                         );
                     }
                 }
-                if let Some((n, what)) = styled.first_difference(&full, &doc) {
+                if let Some((n, what, _)) = styled.first_difference(&full, &doc) {
                     let (a, b) = (
                         format!("{:#?}", styled.get(n)),
                         format!("{:#?}", full.get(n)),
@@ -541,10 +647,106 @@ fn incremental_equals_full_with_has_in_every_position() {
 }
 
 #[test]
+fn incremental_equals_full_with_every_way_to_reach_an_element() {
+    let mut stats = Stats::default();
+    for seed in 700..=725 {
+        stats.add(&run(seed, REACH_SHEET, 30, 40));
+    }
+    assert!(stats.incremental > stats.fallback, "{stats:?}");
+    assert_all_kept(&stats, &[]);
+}
+
+/// Places among siblings in every position, on their own so that few elements are recomputed
+/// for another reason.
+#[test]
+fn incremental_equals_full_with_every_place_among_siblings() {
+    for (i, css) in PLACE_SHEETS.iter().enumerate() {
+        for seed in 0..6 {
+            run(800 + 100 * i as u64 + seed, css, 20, 30);
+        }
+    }
+}
+
+/// Children that come and go recompute the others only if a selector asks for their place and
+/// that can have changed.
+#[test]
+fn new_children_restyle_only_the_others_that_they_moved() {
+    let mut doc = Document::new();
+    let html = doc.create_element("html", vec![]);
+    let body = doc.create_element("body", vec![]);
+    let ul = doc.create_element("ul", vec![]);
+    doc.append_child(doc.root(), html).unwrap();
+    doc.append_child(html, body).unwrap();
+    doc.append_child(body, ul).unwrap();
+    let mut items = Vec::new();
+    let mut item = |doc: &mut Document, before: Option<NodeId>| {
+        let li = doc.create_element("li", vec![]);
+        let b = doc.create_element("b", vec![]);
+        doc.append_child(li, b).unwrap();
+        doc.insert_before(ul, li, before).unwrap();
+        items.push(li);
+        items.clone()
+    };
+    for _ in 0..50 {
+        item(&mut doc, None);
+    }
+    doc.enable_mutation_log();
+    let recomputed = |doc: &mut Document, css: &str, change: &mut dyn FnMut(&mut Document)| {
+        let sheet = parse_stylesheet(css, Origin::Author);
+        let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+        let mut styled = compute_styles_with_containers(doc, &sheets, VP, &ContainerSizes::new());
+        change(doc);
+        let batch = doc.take_mutations();
+        let roots = roots_from_mutations(doc, &batch).unwrap();
+        let done = restyle(doc, &sheets, VP, &mut styled, &roots).unwrap();
+        let full = compute_styles_with_containers(doc, &sheets, VP, &ContainerSizes::new());
+        assert_eq!(styled.first_difference(&full, doc), None, "{css}");
+        done.recomputed
+    };
+    let mut append = |doc: &mut Document, css| {
+        recomputed(doc, css, &mut |doc| {
+            item(doc, None);
+        })
+    };
+    // The list, the new item and the `<b>` in it.
+    assert_eq!(append(&mut doc, "b { color: red }"), 3);
+    assert_eq!(append(&mut doc, "li:nth-child(2n) { color: red }"), 3);
+    assert_eq!(append(&mut doc, "li + li { color: red }"), 3);
+    assert_eq!(append(&mut doc, "li:first-child b { color: red }"), 3);
+    assert_eq!(append(&mut doc, "p:last-child { color: red }"), 3);
+    // The one that was last, with the `<b>` that could inherit from it.
+    assert_eq!(append(&mut doc, "li:last-child { top: 1px }"), 5);
+    assert_eq!(append(&mut doc, "li:last-child b { top: 1px }"), 4);
+    assert!(append(&mut doc, "li:nth-last-child(2n) { top: 1px }") > 50);
+    let mut prepend = |doc: &mut Document, css| {
+        recomputed(doc, css, &mut |doc| {
+            let first = doc.children(ul).next();
+            item(doc, first);
+        })
+    };
+    // The one that was first: rules for MathML ask any element whether it is.
+    assert_eq!(prepend(&mut doc, "li:last-child { top: 1px }"), 4);
+    assert_eq!(prepend(&mut doc, "li:first-child { top: 1px }"), 5);
+    assert!(prepend(&mut doc, "li:nth-child(2n) { top: 1px }") > 50);
+    assert!(prepend(&mut doc, "li + li { top: 1px }") > 50);
+}
+
+/// The direction of an element, which text far away can change.
+#[test]
 fn incremental_equals_full_with_directions() {
     let mut stats = Stats::default();
     for seed in 700..=760 {
         stats.add(&run(seed, DIR_SHEET, 30, 40));
+    }
+    assert!(stats.incremental > stats.fallback, "{stats:?}");
+}
+
+/// The namespace of an XML element, which its ancestors declare.
+#[test]
+fn incremental_equals_full_with_namespaces() {
+    let mut stats = Stats::default();
+    for seed in 800..=860 {
+        stats.add(&run(seed, NAMESPACE_SHEET, 30, 40));
     }
     assert!(stats.incremental > stats.fallback, "{stats:?}");
 }
@@ -578,6 +780,12 @@ fn what_nothing_below_takes_recomputes_nothing_below() {
     assert!(recomputed("li { opacity: inherit }", "opacity:0.5") > 1);
 }
 
+/// How many elements have this name.
+fn named(doc: &Document, name: &str) -> usize {
+    let els = elements(doc).into_iter();
+    els.filter(|&n| doc.is_element(n, name)).count()
+}
+
 /// The answer to a `:has()` far up is kept, so that a change that does not change it does not
 /// restyle everything below.
 #[test]
@@ -605,10 +813,13 @@ fn a_has_that_stays_true_restyles_nothing_else() {
     // Classes that `:has()` does not name do not even ask.
     assert!(recomputed(&mut doc, last, "x") < 30);
     assert!(recomputed(&mut doc, last, "y") < 30);
-    // The first change that can matter asks; after that the answer is known.
-    assert!(recomputed(&mut doc, last, "open") > 60);
-    assert!(recomputed(&mut doc, marked, "") < 30);
-    assert!(recomputed(&mut doc, last, "") > 60);
+    // The first change that can matter asks; after that the answer is known. What it matters to
+    // is the items, and what they hand down their colour to.
+    let items = named(&doc, "li");
+    let first = recomputed(&mut doc, last, "open");
+    assert!((items..60).contains(&first), "{first} of {items}");
+    assert!(recomputed(&mut doc, marked, "") < items);
+    assert!(recomputed(&mut doc, last, "") > items);
 }
 
 #[test]
@@ -1288,11 +1499,12 @@ fn a_change_recomputes_only_what_selectors_can_reach_from_it() {
     assert!(recomputed(&mut doc, body, "style", "top: 1px") < 20);
     assert_eq!(recomputed(&mut doc, body, "data-x", "1"), 1);
     assert_eq!(recomputed(&mut doc, body, "aria-hidden", "true"), 1);
-    // What a form control's state can reach: the other controls and what follows them.
-    assert!(recomputed(&mut doc, input, "checked", "") > 60);
+    // What a form control's state can reach: the other controls and the label.
+    assert_eq!(recomputed(&mut doc, input, "checked", ""), 3);
     assert_eq!(recomputed(&mut doc, button, "aria-label", "x"), 1);
-    // `[class^=big]` reads the whole attribute.
-    assert!(recomputed(&mut doc, body, "class", "small") > 60);
+    // `[class^=big]` reads the whole attribute, and is about the paragraphs.
+    let paragraphs = named(&doc, "p");
+    assert_eq!(recomputed(&mut doc, body, "class", "small"), 1 + paragraphs);
 }
 
 /// The classes that changed decide, and in a quirks document their case does not.
@@ -1316,7 +1528,9 @@ fn a_class_no_selector_names_restyles_nothing_below() {
         done.recomputed
     };
     assert_eq!(recomputed(&mut doc, "a"), 1);
-    assert!(recomputed(&mut doc, "a Open") > 60);
+    let items = named(&doc, "li");
+    let opened = recomputed(&mut doc, "a Open");
+    assert!((items..60).contains(&opened), "{opened} of {items}");
     assert_eq!(recomputed(&mut doc, "Open x a"), 1);
     // `.b` names the element itself; what it inherits to its children changes.
     assert!(recomputed(&mut doc, "Open b") > 1);
@@ -1369,8 +1583,14 @@ fn sheets_that_come_and_go_restyle_what_they_can_change() {
         ),
         (":root { --x: 7px }", true),
         ("html { font-size: 11px } .a { width: 2rem }", false),
-        ("@layer u { .a { color: tan } }", false),
-        ("li:has(b) { color: gold }", false),
+        ("@layer u { .a { color: tan } .b { margin: 7px } }", true),
+        ("@layer v { .a { color: teal } }", true),
+        ("@layer u.w { .a { color: tomato } .c { top: 3px } }", true),
+        ("@layer v, u;", false),
+        ("@container (min-width: 1px) { .a { color: plum } }", false),
+        (".b { width: 10cqw } .c { height: 1cqh }", false),
+        ("li:has(b) { color: gold }", true),
+        (".a:has(.b) li, p:has(+ .c) ~ .d { left: 5px }", true),
         ("@counter-style z { system: cyclic; symbols: x }", false),
         (
             "@property --x { syntax: '<length>'; inherits: true; initial-value: 1px }",
@@ -1436,4 +1656,47 @@ fn sheets_that_come_and_go_restyle_what_they_can_change() {
     }
     assert!(managed > 300, "{managed}");
     assert!(recomputed * 2 < all, "{recomputed} of {all}");
+}
+
+/// `:empty` beside a sibling combinator: a child that comes to an element that has others, or
+/// goes from it, changes nothing around that element.
+#[test]
+fn a_child_among_others_leaves_what_is_beside_its_parent() {
+    let mut doc = Document::new();
+    let mut rng = Rng(78);
+    build(&mut rng, &mut doc, 60);
+    let body = elements(&doc)[1];
+    let list = doc.create_element("ul", vec![]);
+    doc.append_child(body, list).unwrap();
+    let after = doc.create_element("p", vec![]);
+    doc.append_child(body, after).unwrap();
+    doc.enable_mutation_log();
+    let sheet = parse_stylesheet(":empty + * { margin: 1px }", Origin::Author);
+    let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+    let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+    let mut recomputed = |doc: &mut Document| {
+        let batch = doc.take_mutations();
+        let roots = roots_from_mutations(doc, &batch).unwrap();
+        let done = restyle(doc, &sheets, VP, &mut styled, &roots).unwrap();
+        let full = compute_styles_with_containers(doc, &sheets, VP, &ContainerSizes::new());
+        assert_eq!(styled.first_difference(&full, doc), None);
+        done.recomputed
+    };
+    let mut items = Vec::new();
+    for n in 0..3 {
+        let item = doc.create_element("li", vec![]);
+        doc.append_child(list, item).unwrap();
+        items.push(item);
+        let count = recomputed(&mut doc);
+        // The first one ends the list's being empty.
+        assert_eq!(count > 60, n == 0, "item {n}: {count}");
+    }
+    doc.append_text(list, "text");
+    assert!(recomputed(&mut doc) < 10);
+    for (n, item) in items.into_iter().enumerate() {
+        doc.detach(item);
+        let count = recomputed(&mut doc);
+        // Without an element, only the text says whether the list is empty.
+        assert_eq!(count > 60, n == 2, "item {n}: {count}");
+    }
 }

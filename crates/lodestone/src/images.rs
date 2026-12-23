@@ -107,7 +107,7 @@ use lode_net::{CancelToken, Destination, FetchRequest, Fetcher, Origin, Referrer
 use crate::crossorigin::CrossOrigin;
 use url::Url;
 
-use crate::net::{Job, PoolPoll, PoolWait, SubmitError, WakeHub, WorkerPool};
+use crate::net::{Job, Place, PoolPoll, PoolWait, SubmitError, WakeHub, WorkerPool};
 use crate::responsive;
 use crate::{ResourceDecision, ResourcePolicy, ResourceRequest};
 
@@ -540,6 +540,24 @@ pub(crate) fn load_with_policy(
 }
 
 impl PageImages {
+    /// Makes the images of a `preload::Scan` those of `document`, which was parsed since
+    /// from the same source: what they fetched is there, or on its way.
+    pub(crate) fn adopt(
+        &mut self,
+        document: &Document,
+        base: &Url,
+        net: ImageNet,
+        referrer_policy: ReferrerPolicy,
+    ) {
+        self.net = Some(net);
+        self.referrer_policy = referrer_policy;
+        self.set_base(base);
+        // The nodes were the other document's.
+        self.by_node.clear();
+        self.node_choice.clear();
+        self.sync(document);
+    }
+
     /// A pending source change can leave the old bitmap on screen. Require
     /// the selected resource and the displayed pixels to agree before readback.
     pub(crate) fn canvas_source(
@@ -653,7 +671,8 @@ impl PageImages {
     /// Finds what the `<use>` elements of the inline `<svg>` elements with a box in `tree` take
     /// from other files, and starts loading those. As in browsers only `http(s)` files of the
     /// document's own origin are used, also after redirects; the policies for images apply.
-    fn load_sprites(&mut self, document: &Document, tree: &lode_layout::LayoutTree) {
+    /// Returns whether a file that arrived gave some.
+    fn load_sprites(&mut self, document: &Document, tree: &lode_layout::LayoutTree) -> bool {
         let mut links = HashSet::new();
         let mut order = Vec::new();
         for (svg, _) in lode_layout::svg_boxes(tree, MAX_INLINE_SVGS) {
@@ -701,6 +720,7 @@ impl PageImages {
                 None => missing.push((url, vec![(link, id)])),
             }
         }
+        let mut any = false;
         for (url, uses) in missing {
             let key = (url, CrossOrigin::None);
             self.exclusive.remove(&key);
@@ -720,7 +740,10 @@ impl PageImages {
                 let found = SpriteUse::Part(part.map(Arc::new));
                 sprites.by_link.insert((*link).to_owned(), found);
             }
+            any = true;
         }
+        self.inline.stale |= any;
+        any
     }
 
     /// Draws the inline `<svg>` elements that have a box in `tree` for the next paint, those
@@ -1007,31 +1030,35 @@ impl PageImages {
         if self.reported.len() + self.put_off.len() == self.node_choice.len() + self.invalid.len() {
             return Vec::new();
         }
+        // Whether the image arrived (or failed), if there is something to say about it.
+        let news = |n: &NodeId| -> Option<bool> {
+            if self.reported.contains(n) {
+                return None;
+            }
+            if let Some(c) = self.node_choice.get(n) {
+                let key = (c.url.clone(), c.cors);
+                (!self.loading.contains(&key) && !self.put_off.contains_key(n))
+                    .then(|| self.by_node.get(n).is_some_and(|e| e.image.is_some()))
+            } else {
+                self.invalid.contains(n).then_some(false)
+            }
+        };
+        let mut images = self.node_choice.keys().chain(&self.invalid);
+        if !images.any(|n| news(n).is_some()) {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         for n in doc
             .descendants(doc.root())
             .chain(self.detached.iter().copied().filter(|&n| doc.is_pinned(n)))
         {
-            if self.reported.contains(&n) {
-                continue;
-            }
-            let loaded = if let Some(c) = self.node_choice.get(&n) {
-                let key = (c.url.clone(), c.cors);
-                if self.loading.contains(&key) || self.put_off.contains_key(&n) {
-                    continue;
-                }
-                self.by_node.get(&n).is_some_and(|e| e.image.is_some())
-            } else if self.invalid.contains(&n) {
-                false
-            } else {
-                continue;
-            };
-            self.reported.insert(n);
+            let Some(loaded) = news(&n) else { continue };
             out.push((n, loaded));
             if out.len() == 128 {
                 break;
             }
         }
+        self.reported.extend(out.iter().map(|(n, _)| *n));
         out
     }
 
@@ -1151,21 +1178,20 @@ impl PageImages {
         }
     }
 
-    /// Applies a worker's result. Returns whether an `<img>` is affected (the page must be laid out
-    /// again). A result of another page or of a URL no longer pending is ignored.
-    pub(crate) fn apply(&mut self, result: ImageResult) -> bool {
+    /// Applies a worker's result. Returns the `<img>` elements it is for, none for an image that
+    /// only the styles name, or `None` when nothing that is shown can change: a result of another
+    /// page or of a URL no longer pending is ignored.
+    pub(crate) fn apply(&mut self, result: ImageResult) -> Option<Vec<NodeId>> {
         let key = (result.url.clone(), result.cors);
         if result.generation != self.generation {
-            return false;
+            return None;
         }
-        let Some((_, token)) = self.active.remove(&result.request) else {
-            return false;
-        };
+        let (_, token) = self.active.remove(&result.request)?;
         self.encoded_total = self.encoded_total.saturating_add(result.encoded);
         if token.is_cancelled() || !self.loading.remove(&key) {
             self.dispatch();
             self.refresh_counts();
-            return false;
+            return None;
         }
         self.exclusive.remove(&key);
         let url = result.url;
@@ -1203,8 +1229,10 @@ impl PageImages {
         let choices = &self.node_choice;
         self.put_off
             .retain(|n, _| !choices.get(n).is_some_and(same));
+        let mut nodes = Vec::new();
         for (node, choice) in &self.node_choice {
             if same(choice) && !self.refused_nodes.contains(node) {
+                nodes.push(*node);
                 match &image {
                     Some(image) => {
                         self.by_node.insert(
@@ -1222,7 +1250,7 @@ impl PageImages {
         self.dispatch();
         self.refresh_counts();
         // A failure changes the layout too: a broken image may show its alt text.
-        image.is_some() || self.node_choice.values().any(same)
+        (image.is_some() || !nodes.is_empty()).then_some(nodes)
     }
 
     /// The image of `url`: from the resource map, or loaded now if the request cap allows (an
@@ -1453,7 +1481,7 @@ impl PageImages {
                 ),
                 decode_limits(self.stats.decoded_bytes),
             );
-            match net.pool.try_submit(job) {
+            match net.pool.try_submit(Place::later(&retry.fetch_url), job) {
                 Ok(()) => {
                     self.active.insert(request, ((next.url, next.cors), token));
                     self.wait.accepted();
@@ -1626,10 +1654,14 @@ fn fetch_image(
     };
     let encoded = body.len() as u64;
     // Under `nosniff` the declared type must be the image type the signature shows.
-    let decoded = match sniff_image(response.content_type(), response.nosniff(), &body) {
-        Some(ImageKind::Svg) => lode_svg::decode(&body, decode),
-        Some(_) => lode_image::decode(&body, decode),
-        None => return (encoded, ImageOutcome::Failed),
+    let kind = sniff_image(response.content_type(), response.nosniff(), &body);
+    let limits = *decode;
+    let decoded = crate::net::compute(move || match kind? {
+        ImageKind::Svg => Some(lode_svg::decode(&body, &limits)),
+        _ => Some(lode_image::decode(&body, &limits)),
+    });
+    let Some(decoded) = decoded else {
+        return (encoded, ImageOutcome::Failed);
     };
     match decoded {
         Ok(image) => {
@@ -1656,14 +1688,13 @@ fn fetch_image(
 /// Loads the images of the `background-image: url()` layers of `tree` (absolute, or resolved
 /// against the document base URL) into [`PageImages::backgrounds`]. Safe to call again after a
 /// restyle: URLs already looked up are not fetched again, and one that arrived since is picked up.
-/// The same for the files that `<use>` elements refer to.
+/// Returns whether one was. The same for the files that `<use>` elements refer to.
 pub(crate) fn load_backgrounds(
     images: &mut PageImages,
     document: &Document,
     tree: &lode_layout::LayoutTree,
-) {
-    images.touch_inline();
-    images.load_sprites(document, tree);
+) -> bool {
+    let mut any = images.load_sprites(document, tree);
     for style_url in lode_layout::background_urls(tree, limits::MAX_SUBRESOURCE_REQUESTS) {
         if images.backgrounds.contains_key(&style_url) {
             continue;
@@ -1676,28 +1707,70 @@ pub(crate) fn load_backgrounds(
         }
         if let Some(image) = images.image_of(&url, CrossOrigin::None, images.referrer_policy) {
             images.backgrounds.insert(style_url, image);
+            any = true;
         }
     }
+    any
+}
+
+/// What an `<svg>` that is drawn again needs.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SvgChange {
+    /// Only attributes for the styles changed, which tell themselves what else they change.
+    Paint,
+    Layout,
 }
 
 /// Whether the mutations in `batch` changed something in an `<svg>`, which is then drawn again.
-pub(crate) fn affects_svg(document: &Document, batch: &lode_dom::MutationBatch) -> bool {
-    batch.records.iter().any(|m| {
+pub(crate) fn affects_svg(
+    document: &Document,
+    batch: &lode_dom::MutationBatch,
+) -> Option<SvgChange> {
+    let changes = batch.records.iter().filter_map(|m| {
+        let mut change = SvgChange::Layout;
         let node = match m {
-            lode_dom::Mutation::Attribute { node, .. } => Some(*node),
+            lode_dom::Mutation::Attribute { node, name } => {
+                if matches!(name.as_str(), "class" | "style") {
+                    change = SvgChange::Paint;
+                }
+                Some(*node)
+            }
             lode_dom::Mutation::Text { node } => document.get(*node).and_then(|n| n.parent()),
             lode_dom::Mutation::Children { parent, .. } => Some(*parent),
             _ => None,
         };
-        node.and_then(|n| document.element(n))
-            .is_some_and(|e| e.namespace == lode_dom::Namespace::Svg)
-    })
+        let element = document.element(node?)?;
+        (element.namespace == lode_dom::Namespace::Svg).then_some(change)
+    });
+    changes.max()
 }
 
 /// Whether the mutations in `batch` can change the page's images: an overflowed log, a child
-/// list change, or an attribute change of `src`, `srcset`, `sizes`, `loading` (an `<img>`) or `media` and
-/// `type` (a `<source>`); the element is checked by the sync.
-pub(crate) fn affects(batch: &lode_dom::MutationBatch) -> bool {
+/// list change with an image in it or in an image, or an attribute change of `src`, `srcset`,
+/// `sizes`, `loading` (an `<img>`) or `media` and `type` (a `<source>`); the element is checked by
+/// the sync.
+pub(crate) fn affects(doc: &Document, batch: &lode_dom::MutationBatch) -> bool {
+    let of_image = |n: NodeId| {
+        doc.element(n).is_some_and(|e| {
+            e.namespace == lode_dom::Namespace::Svg
+                || matches!(&*e.name, "img" | "svg" | "picture" | "source" | "video")
+        })
+    };
+    // Each node is looked at once, however often a script moved it.
+    let mut seen = HashSet::new();
+    let mut holds_image = |n: NodeId| {
+        let mut stack = vec![n];
+        while let Some(n) = stack.pop() {
+            if doc.get(n).is_none() || !seen.insert(n) {
+                continue;
+            }
+            if of_image(n) {
+                return true;
+            }
+            stack.extend(doc.children(n));
+        }
+        false
+    };
     batch.overflowed
         || batch.records.iter().any(|m| match m {
             lode_dom::Mutation::Attribute { name, .. } => {
@@ -1707,7 +1780,12 @@ pub(crate) fn affects(batch: &lode_dom::MutationBatch) -> bool {
                 )
             }
             lode_dom::Mutation::Text { .. } => false,
-            // `Children` and any kind added later.
+            lode_dom::Mutation::Children {
+                parent,
+                added,
+                removed,
+            } => of_image(*parent) || added.iter().chain(removed).any(|&n| holds_image(n)),
+            // Any kind added later.
             _ => true,
         })
 }

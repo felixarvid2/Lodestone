@@ -15,8 +15,6 @@
 //! produced, so hostile markup (a select with a million options, a million radio buttons) costs
 //! bounded work per query.
 
-use std::collections::HashMap;
-
 use crate::{Document, ElementData, Mutation, Namespace, NodeData, NodeId};
 
 /// Nodes visited by one scan of a subtree (the options of a `select`, the members of a radio
@@ -49,27 +47,45 @@ struct SelectionAnchor {
 /// embedder changed; each value holds at most [`MAX_CONTROL_CHARS`] characters.
 #[derive(Clone, Debug, Default)]
 pub struct FormState {
-    values: HashMap<NodeId, String>,
-    checked: HashMap<NodeId, bool>,
+    values: crate::NodeMap<String>,
+    checked: crate::NodeMap<bool>,
     /// The checkboxes whose `indeterminate` a script set.
-    indeterminate: std::collections::HashSet<NodeId>,
+    indeterminate: crate::NodeSet,
     // An empty vector is an explicit empty selection, distinct from the HTML default.
-    selected: HashMap<NodeId, Vec<NodeId>>,
+    selected: crate::NodeMap<Vec<NodeId>>,
     // The anchor (where a Shift range starts) and cursor (the keyboard position) of a
     // list-box `select`; cleared by scripts and reset.
-    select_anchor: HashMap<NodeId, NodeId>,
-    select_cursor: HashMap<NodeId, NodeId>,
-    detached_options: HashMap<NodeId, bool>,
-    files: std::collections::HashSet<NodeId>,
+    select_anchor: crate::NodeMap<NodeId>,
+    select_cursor: crate::NodeMap<NodeId>,
+    detached_options: crate::NodeMap<bool>,
+    files: crate::NodeSet,
     edited: Option<(NodeId, String)>,
-    carets: HashMap<NodeId, usize>,
-    anchors: HashMap<NodeId, SelectionAnchor>,
+    carets: crate::NodeMap<usize>,
+    anchors: crate::NodeMap<SelectionAnchor>,
 }
 
 impl FormState {
+    /// Whether no control was edited.
+    fn is_empty(&self) -> bool {
+        self.values.is_empty()
+            && self.checked.is_empty()
+            && self.indeterminate.is_empty()
+            && self.selected.is_empty()
+            && self.select_anchor.is_empty()
+            && self.select_cursor.is_empty()
+            && self.detached_options.is_empty()
+            && self.files.is_empty()
+            && self.edited.is_none()
+            && self.carets.is_empty()
+            && self.anchors.is_empty()
+    }
+
     /// Drops the entries of freed nodes (see `Document::collect`).
     pub(crate) fn forget(&mut self, ids: &[NodeId]) {
-        let gone: std::collections::HashSet<NodeId> = ids.iter().copied().collect();
+        if self.is_empty() {
+            return;
+        }
+        let gone: crate::NodeSet = ids.iter().copied().collect();
         self.files.retain(|k| !gone.contains(k));
         self.values.retain(|k, _| !gone.contains(k));
         self.checked.retain(|k, _| !gone.contains(k));

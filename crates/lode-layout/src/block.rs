@@ -4592,7 +4592,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 order: b.order,
                 style: self.style_of(b),
                 dimensions: dims,
-                children: st.children,
+                children: st.children.into(),
                 lines: st.lines.into(),
                 marker,
                 replaced: b.paint_content(),
