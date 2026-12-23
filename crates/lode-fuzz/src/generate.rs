@@ -1919,6 +1919,28 @@ allow-discrete, opacity 25ms }
 @media (min-width: 1px) { @starting-style { section, article { width: 10px; text-indent: 4px } } }
 ";
 
+/// `@keyframes` rules, and the elements they animate: what the frames of an animation change
+/// without a cascade, among it what the styles of generated boxes and of descendants come from.
+/// Added to some [`relayout_doc`] documents only, a few at a time.
+pub const RELAYOUT_ANIMATIONS: [&str; 16] = [
+    "@keyframes a1 { from { display: inline } to { display: block } } span { animation: a1 60ms 20ms both }",
+    "@keyframes a2 { from { display: block } to { display: list-item } } li::marker { color: red } li, p { display: block; animation: a2 50ms infinite alternate }",
+    "@keyframes a3 { 30% { display: none } } div { animation: a3 90ms 10ms backwards }",
+    "@keyframes a4 { to { font-size: 21px } } p, li { animation: a4 80ms linear 2 } em { width: 2em; line-height: 1.5em }",
+    "@keyframes a5 { to { math-depth: 3 } } section, p { font-size: math; animation: a5 70ms both }",
+    "@keyframes a6 { to { color: red; direction: rtl } } div { animation: a6 60ms infinite } b { border: 1px solid; margin-left: inherit }",
+    "@keyframes a7 { to { --x: 9px } } p { animation: a7 60ms infinite } span { padding-left: var(--x, 1px) }",
+    "@property --n { syntax: '<length>'; inherits: true; initial-value: 0px } @keyframes a8 { to { --n: 9px } } div { animation: a8 90ms } em { margin-left: var(--n) }",
+    "@keyframes a9 { to { opacity: .2; transform: scale(2) } } span, li { animation: a9 80ms linear infinite } b { opacity: inherit }",
+    "@keyframes b1 { to { letter-spacing: 4px; color: blue } } .bef::before, li::marker { animation: b1 60ms infinite }",
+    "@keyframes b2 { to { float: left; position: relative; top: 3px } } em, b { animation: b2 60ms infinite alternate }",
+    "@keyframes b3 { to { width: 50%; margin-left: 4px } } p { width: 90% !important; animation: b3 60ms infinite }",
+    "@keyframes b4 { from { margin-top: 2px } } @keyframes b5 { to { margin-top: 5px; padding: 1px } } div { animation: b4 50ms infinite, b5 70ms 10ms both; animation-composition: add, accumulate }",
+    "@keyframes b6 { to { container-type: inline-size; writing-mode: vertical-rl } } section { animation: b6 60ms both }",
+    "div::first-letter, p::first-letter { font-size: 2em } p::first-line { color: green }",
+    "@keyframes b7 { to { list-style-type: upper-roman; list-style-position: inside; white-space: pre; visibility: hidden } } li { animation: b7 60ms infinite }",
+];
+
 /// `transition: all` on every element and generated box: added to some [`relayout_doc`]
 /// documents only (and to some documents of the restyle target).
 pub const TRANSITION_ALL_CSS: &str =
@@ -2048,6 +2070,11 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
         0..=2 => s.push_str(RELAYOUT_TRANSITION_CSS),
         3 => s.push_str(TRANSITION_ALL_CSS),
         _ => {}
+    }
+    if rng.chance(15) {
+        for _ in 0..1 + rng.below(3) {
+            s.push_str(rng.pick(&RELAYOUT_ANIMATIONS));
+        }
     }
     s.push_str("</style><body");
     if rng.chance(30) {
