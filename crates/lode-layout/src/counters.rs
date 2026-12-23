@@ -46,6 +46,16 @@ struct Counter {
     frame: usize,
 }
 
+/// One open style containment boundary (CSS Containment 2 §3.4): counters created in the
+/// element's subtree (its child frame `frame` and deeper) are the ones its scoped
+/// `counter-increment` and `counter-set` may change; the quote depth before it is restored
+/// after the subtree.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct StyleScope {
+    frame: usize,
+    quote_depth: usize,
+}
+
 /// What an element does to the counters, besides its own properties.
 #[derive(Default)]
 pub(crate) struct ListInfo {
@@ -67,6 +77,8 @@ pub(crate) struct Counters {
     /// `created.len()` at the start of each open frame (the document frame is implicit).
     frames: Vec<usize>,
     quote_depth: usize,
+    /// The open style containment boundaries, innermost last.
+    style_scopes: Vec<StyleScope>,
     dynamic_bytes: usize,
     /// The counter styles `counter()` and `counters()` format with.
     styles: Arc<CounterStyles>,
@@ -96,6 +108,7 @@ impl Counters {
             && self.created == other.created
             && self.frames == other.frames
             && self.quote_depth == other.quote_depth
+            && self.style_scopes == other.style_scopes
             && self.dynamic_bytes == other.dynamic_bytes
     }
 
@@ -115,6 +128,23 @@ impl Counters {
     /// Opens the frame of an element's children (and its pseudo-elements).
     pub fn enter_frame(&mut self) {
         self.frames.push(self.created.len());
+    }
+
+    /// Opens the style containment scope of an element (CSS Containment 2 §3.4): its
+    /// subtree's counters are created in the frame `enter_frame` is about to open (and deeper
+    /// frames), and its quote depth changes are undone at the end.
+    pub fn enter_style_scope(&mut self) {
+        self.style_scopes.push(StyleScope {
+            frame: self.frames.len() + 1,
+            quote_depth: self.quote_depth,
+        });
+    }
+
+    /// Closes the innermost style containment scope and restores its quote depth.
+    pub fn exit_style_scope(&mut self) {
+        if let Some(scope) = self.style_scopes.pop() {
+            self.quote_depth = scope.quote_depth;
+        }
     }
 
     /// Closes the innermost frame: its counters go out of scope.
@@ -215,34 +245,91 @@ impl Counters {
             self.instantiate(&op.name, op.value, 1);
         }
         for op in increment {
-            if let Some(c) = self.innermost(&op.name) {
-                c.value = c.value.saturating_add(op.value);
-            }
+            self.increment(&op.name, op.value);
         }
         if list.item && !named(increment) {
             let list_item = self.list_item();
-            if let Some(c) = self.innermost(&list_item) {
-                c.value = c.value.saturating_add(c.step);
-            }
+            self.increment_list_item(&list_item);
         }
         for op in set {
-            if let Some(c) = self.innermost(&op.name) {
-                c.value = op.value;
-            }
+            self.set(&op.name, op.value);
         }
         if let Some(v) = list.value
             && !named(set)
         {
             let list_item = self.list_item();
-            if let Some(c) = self.innermost(&list_item) {
-                c.value = v;
-            }
+            self.set_list_item(&list_item, v);
         }
         if list.item {
             let list_item = self.list_item();
             self.innermost(&list_item).map_or(0, |c| c.value)
         } else {
             0
+        }
+    }
+
+    /// The counter to change by a scoped `counter-increment` / `counter-set` in `name`: inside
+    /// a style containment scope, it must have been created inside that scope (a counter from
+    /// outside is invisible to them, which create a fresh one instead, CSS Containment 2 §3.4).
+    /// Returns `None` when the live counter cap prevents creating one.
+    fn scoped_target(&mut self, name: &Arc<str>) -> Option<&mut Counter> {
+        let scope = self.style_scopes.last().map(|s| s.frame)?;
+        let inside = self
+            .by_name
+            .get(name)
+            .and_then(|s| s.last())
+            .is_some_and(|c| c.frame >= scope);
+        if !inside {
+            if self.created.len() >= MAX_LIVE_COUNTERS {
+                return None;
+            }
+            self.instantiate(name, 0, 1);
+        }
+        self.by_name
+            .get_mut(name)
+            .and_then(|s| s.last_mut())
+            .filter(|c| c.frame >= scope)
+    }
+
+    fn increment(&mut self, name: &Arc<str>, by: i32) {
+        if self.style_scopes.is_empty() {
+            if let Some(c) = self.innermost(name) {
+                c.value = c.value.saturating_add(by);
+            }
+        } else if let Some(c) = self.scoped_target(name) {
+            c.value = c.value.saturating_add(by);
+        }
+    }
+
+    fn increment_list_item(&mut self, name: &Arc<str>) {
+        if self.style_scopes.is_empty() {
+            if let Some(c) = self.innermost(name) {
+                let step = c.step;
+                c.value = c.value.saturating_add(step);
+            }
+        } else if let Some(c) = self.scoped_target(name) {
+            let step = c.step;
+            c.value = c.value.saturating_add(step);
+        }
+    }
+
+    fn set(&mut self, name: &Arc<str>, value: i32) {
+        if self.style_scopes.is_empty() {
+            if let Some(c) = self.innermost(name) {
+                c.value = value;
+            }
+        } else if let Some(c) = self.scoped_target(name) {
+            c.value = value;
+        }
+    }
+
+    fn set_list_item(&mut self, name: &Arc<str>, value: i32) {
+        if self.style_scopes.is_empty() {
+            if let Some(c) = self.innermost(name) {
+                c.value = value;
+            }
+        } else if let Some(c) = self.scoped_target(name) {
+            c.value = value;
         }
     }
 

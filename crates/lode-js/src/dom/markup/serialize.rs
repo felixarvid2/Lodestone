@@ -216,7 +216,24 @@ pub(super) fn write_tree(
                 }
                 out.write_str("?>")?;
             }
-            NodeData::Doctype { name, .. } => write!(out, "<!DOCTYPE {name}>")?,
+            NodeData::Doctype {
+                name,
+                public_id,
+                system_id,
+            } => {
+                write!(out, "<!DOCTYPE {name}")?;
+                if xml {
+                    if !public_id.is_empty() {
+                        write!(out, r#" PUBLIC "{public_id}""#)?;
+                    } else if !system_id.is_empty() {
+                        out.write_str(" SYSTEM")?;
+                    }
+                    if !system_id.is_empty() {
+                        write!(out, r#" "{system_id}""#)?;
+                    }
+                }
+                out.write_char('>')?;
+            }
             NodeData::TemplateContents | NodeData::ShadowRoot(_) | NodeData::Document => {}
         }
     }

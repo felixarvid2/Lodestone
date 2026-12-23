@@ -704,6 +704,23 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `@container` rules takes one pass. **Deviations:** layer order declared inside `@container`
   counts whether or not the query holds; `@counter-style` inside `@container` is dropped; size
   containment is not applied to table cells' own sizing algorithms; `container-type: scroll-state` is not supported (invalid).
+  **`contain` property** (CSS Containment 2 §2): **Implemented**. `none | strict | content |
+  [ [size | inline-size] || layout || style || paint ]`, with `strict` = `size layout style
+  paint` and `content` = `layout style paint`, parsed, cascaded and serialized (the computed
+  keywords `strict` and `content` are kept; other combinations use canonical order `size` or
+  `inline-size`, `layout`, `style`, `paint`). `layout` and `paint` establish
+  an independent formatting context, a stacking context and a containing block for absolute
+  and fixed descendants; `paint` clips painting, hit testing and scrollable overflow to the
+  overflow clip edge (padding box, rounded corners and `overflow-clip-margin`), treating a
+  `visible` axis as `clip` at used-value time. `size` and `inline-size` reuse
+  `container-type`'s size containment (intrinsic size, `contain-intrinsic-*`, auto height
+  0); `size` contains both axes, `inline-size` the inline axis. `style` scopes
+  `counter-increment`, `counter-set` (including implicit `list-item` increments) and quote
+  depth to the subtree (the element itself is outside) and has no effect without a
+  principal box; blocks with `contain: style` are not reused by box reuse and styles with
+  containment are not cached by the layout caches. `layout`, `paint` and size containment
+  exclude non-atomic inline boxes and internal table and ruby boxes (size containment also
+  tables and cells); style containment applies to any element with a principal box.
   **Container query length units** (CSS Containment 3 §6): `cqw`, `cqh`, `cqi`, `cqb`, `cqmin`
   and `cqmax` are valid wherever lengths are (also in `calc()`, `min()`, `max()`, `clamp()`,
   `font-size`, custom properties and `style` attributes). Physical units (`cqw`, `cqh`) and logical units
@@ -1132,9 +1149,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   through. Floats themselves establish one (`float` other than `none` in
   `establishes_bfc` in `lode-layout`'s `block.rs`, and `Flow::Float`). A BFC box in flow
   avoids the floats beside it (see Floats below) and is as tall as the floats it establishes
-  (§10.6.7) unless its height is definite or size-contained. `contain: layout`
-  also establishes an independent formatting context, a stacking context and a containing
-  block for absolute and fixed descendants. Only `none` and `layout` are accepted.
+  (§10.6.7) unless its height is definite or size-contained. `contain: layout` and
+  `contain: paint` establish an independent formatting context, a stacking context and a
+  containing block for absolute and fixed descendants (see the `contain` property entry above).
   `transform` and `filter` do not establish one (they make a stacking
   context and a containing block), so margins collapse through them as in browsers.
 - Inline text, greedy line breaking, whitespace processing, `text-align`: **Implemented**
@@ -1515,7 +1532,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   block, CSS Transforms 1 §2) scrolls with that ancestor and is not grouped, as is a fixed box
   inside another fixed box (one group). Deviations: a fixed box inside an `<iframe>` document
   scrolls with that frame's document, not with the frame's viewport; `will-change` naming a
-  containing-block property makes a containing block, as does `contain: layout`;
+  containing-block property makes a containing block, as does `contain: layout` or `contain: paint`;
   pointer selection that is
   not over text (nearest-fragment mode) and scrolling a find match into view use document
   coordinates and are wrong for text in a fixed box.

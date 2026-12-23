@@ -120,7 +120,20 @@ fn validate(
     replace: bool,
 ) -> Result<(), Fail> {
     let pk = validate_position(doc, parent, Some(node), child)?;
-    let nk = kind(doc.data(node));
+    validate_kind(doc, parent, pk, kind(doc.data(node)), child, replace)?;
+    check_depth(doc, parent, node)
+}
+
+/// Uses only the destination tree. A node ID from another arena must never be
+/// looked up here, even when it happens to match a live destination ID.
+fn validate_kind(
+    doc: &Document,
+    parent: NodeId,
+    pk: Kind,
+    nk: Kind,
+    child: Option<NodeId>,
+    replace: bool,
+) -> Result<(), Fail> {
     match nk {
         Kind::Document => return Err(hierarchy("a document cannot be inserted")),
         Kind::Fragment => return Err(hierarchy("a fragment itself cannot be inserted")),
@@ -164,7 +177,7 @@ fn validate(
             _ => {}
         }
     }
-    check_depth(doc, parent, node)
+    Ok(())
 }
 
 /// Nodes on the longest path below `root`, `root` included; stops counting above `limit`.
@@ -370,8 +383,10 @@ fn adopt_child(
     let (Ok((parent, shared)), Some(value)) = (this_wrapper(this), args.first()) else {
         return Ok(false);
     };
-    let foreign = this_wrapper(value).is_ok_and(|(_, source)| !Rc::ptr_eq(&shared, &source));
-    if !foreign || op != Operation::Append && args.len() < 2 {
+    let Ok((node, source)) = this_wrapper(value) else {
+        return Ok(false);
+    };
+    if Rc::ptr_eq(&shared, &source) || op != Operation::Append && args.len() < 2 {
         return Ok(false);
     }
     let reference = match args.get(1) {
@@ -387,16 +402,51 @@ fn adopt_child(
     {
         let doc = shared.doc()?;
         live(&shared, &doc, &[Some(parent)])?;
-        if !matches!(
-            kind(doc.data(parent)),
-            Kind::Element | Kind::Document | Kind::Fragment
-        ) {
+        let pk = kind(doc.data(parent));
+        if !matches!(pk, Kind::Element | Kind::Document | Kind::Fragment) {
             return Err(shared.exc("HierarchyRequestError", "this node cannot have children"));
         }
         if reference.is_some_and(|(id, own)| {
             !own || doc.get(id).is_none() || super::node::parent(&doc, id) != Some(parent)
         }) {
             return Err(shared.exc("NotFoundError", "the reference is not a child of this node"));
+        }
+
+        // Validate the source *before* adoption can detach it, change ownerDocument,
+        // queue a mutation record or move a live wrapper. A fragment contributes
+        // its children to the destination, never the fragment itself.
+        let from = source.doc()?;
+        live(&source, &from, &[Some(node)])?;
+        let room = MAX_TREE_DEPTH.saturating_sub(level(&doc, parent));
+        let mut root = false;
+        let mut check = |n| {
+            let nk = kind(from.data(n));
+            validate_kind(
+                &doc,
+                parent,
+                pk,
+                nk,
+                reference.map(|(id, _)| id),
+                op == Operation::Replace,
+            )
+            .map_err(|e| fail(&shared, e))?;
+            if pk == Kind::Document && nk == Kind::Element && std::mem::replace(&mut root, true) {
+                return Err(shared.exc(
+                    "HierarchyRequestError",
+                    "a document cannot contain multiple roots",
+                ));
+            }
+            if subtree_height(&from, n, room) > room {
+                return Err(shared.exc("HierarchyRequestError", "the tree would become too deep"));
+            }
+            Ok(())
+        };
+        if is_kind(&from, node, Kind::Fragment) {
+            for n in super::node::visible_children(&from, node) {
+                check(n)?;
+            }
+        } else {
+            check(node)?;
         }
     }
     let Some(children) = copy::adopt_argument(&shared, value, ctx)? else {

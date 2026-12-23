@@ -5562,11 +5562,21 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   `insertRule`; tests cover parsing, nested and prelude-less forms, script readback, the
   1024-rule and 16-level insertion limits and malformed preludes in `lode-css`, `lode-js` and
   `lodestone`.
-- [ ] `contain` property
+- [x] `contain` property
   `none | strict | content | [ size || inline-size || layout || style || paint ]` (CSS
   Containment 2): parse, cascade and serialize; `layout` and `paint` make a formatting context and
   a containing block, `paint` clips and stacks, `size` and `inline-size` reuse the containment of
   `container-type`, `style` scopes counters and quotes. Split per value if it grows.
+  Done: `Contain` flags on `ComputedStyle` with parsing (duplicates and `size` with
+  `inline-size` invalid, `strict` and `content` kept as computed keywords) and canonical
+  serialization; `layout` and `paint` establish a BFC, stacking context and absolute/fixed
+  containing block, `paint` clips paint, hit testing and scrollable overflow to the overflow
+  clip edge with `overflow-clip-margin` and rounded corners; `size` and `inline-size` reuse
+  `container-type` containment; `style` scopes `counter-increment`/`counter-set` and quote
+  depth to the subtree (element outside, implicit list-item increments included, flex items
+  and inline boxes covered, no effect without a principal box) and is excluded from box
+  reuse and layout caches; tests in `lode-css/tests/contain.rs` and
+  `lodestone/tests/containment.rs`.
 - [ ] `<map>` and `<area>` image maps: hit testing and activation
   `usemap` on `<img>` with a same-document `<map>`, `<area>` `shape` and `coords`, hit testing
   that drives `:hover`, the pointer cursor and link activation (Enter included) under the

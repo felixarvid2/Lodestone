@@ -392,6 +392,18 @@ const PROBES: &[&str] = &[
         box.dispatchEvent(new Event(key));
         return calls===1;
     "#,
+    r#"
+        const impl=document.implementation, ns=(n&1)?"http://www.w3.org/2000/svg":null;
+        const dt=impl.createDocumentType("R","public"+n,"urn:"+m);
+        const src=impl.createDocument(ns,"R",dt), dst=src.cloneNode(true);
+        if(dst.contentType!==src.contentType||dst.doctype.ownerDocument!==dst)return false;
+        try{dst.insertBefore(dt,dst.documentElement);return false}
+        catch(e){if(e.name!=="HierarchyRequestError")throw e}
+        const copy=dst.importNode(dt,!!(m&1));
+        dst.replaceChild(copy,dst.doctype);
+        return copy!==dt&&copy.ownerDocument===dst&&dst.isEqualNode(src)&&src.doctype===dt
+            &&new XMLSerializer().serializeToString(copy)==='<!DOCTYPE R PUBLIC "public'+n+'" "urn:'+m+'">';
+    "#,
 ];
 
 fn check_binding(page: &mut EventLoop, op: u8, arg: u8) {

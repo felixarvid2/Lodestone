@@ -300,6 +300,7 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     };
     let action = text(0);
     if action == "new" {
+        // DOMImplementation.createDocument chooses the MIME type even without a root.
         let mime = match text(2).as_str() {
             XHTML => "application/xhtml+xml",
             SVG => "image/svg+xml",
