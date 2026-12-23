@@ -2673,7 +2673,10 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
 - URLPattern allows 4096 UTF-16 units across pattern components after canonicalization.
   Individual URL inputs, generated expressions and match components have a limit of
   8192 units. Each expression allows 32 captures, nesting 24 and a 64 KiB compiled
-  size limit in regex-lite.
+  size limit in regex-lite. Local named groups are validated and converted to
+  non-capturing groups (at most 32 per custom expression). ASCII set operations use
+  128-bit masks, at most 24 levels and the same 8192-unit expression limit after
+  expansion. Page-supplied expressions never run in the JavaScript regexp engine.
 - Script XML uses the 1 MiB markup input and 1 MiB serialization budgets. It accepts
   4096 XML nodes, depth 128, 128 attributes per element including new namespace declarations,
   1024-byte names and 4096-byte namespace URIs on creation. Up to 16 inert documents share

@@ -1,4 +1,6 @@
 //! Compile on demand so retaining URLPattern objects cannot pin native regex caches.
+mod sets;
+
 use super::{illegal, type_error};
 use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArray};
 pub(super) fn groups(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -7,8 +9,11 @@ pub(super) fn groups(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<
     if src.len() > 8192 {
         return Err(err());
     }
-    let re = regex_lite::RegexBuilder::new(&src.to_std_string_escaped())
-        .case_insensitive(a[1].to_boolean())
+    let source = src.to_std_string_escaped();
+    let ignore_case = a[1].to_boolean();
+    let expanded = sets::expand(&source, ignore_case).ok_or_else(err)?;
+    let re = regex_lite::RegexBuilder::new(&expanded)
+        .case_insensitive(ignore_case)
         .nest_limit(24)
         .size_limit(64 * 1024)
         .build()
@@ -37,8 +42,8 @@ pub(super) fn groups(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<
     .into())
 }
 
-/// Only fixed text goes through URL setters. A parameter name and its regex
-/// are pattern syntax, including any slashes or punctuation inside the regex.
+/// Canonicalize a literal run, never the parameter names, separators or
+/// regular expressions surrounding it. No URL is fetched or put into use.
 pub(super) fn canonical(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let key = args[0]
         .as_string()
@@ -48,100 +53,81 @@ pub(super) fn canonical(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsRes
         .as_string()
         .ok_or_else(illegal)?
         .to_std_string_escaped();
-    let pattern = args[2].to_boolean();
     let bad = || type_error("Invalid URLPattern component");
     if value.is_empty() {
         return Ok(JsString::default().into());
     }
     let mut url = url::Url::parse("https://a.test/").map_err(|_| bad())?;
-    let mut out = String::new();
-    let mut append = |out: &mut String, part: &str| -> JsResult<()> {
-        if part.is_empty() {
-            return Ok(());
+    let encoded = match key.as_str() {
+        "ipv6" => {
+            if !value
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || matches!(b, b'[' | b']' | b':'))
+            {
+                return Err(bad());
+            }
+            value.to_ascii_lowercase()
         }
-        let encoded = match key.as_str() {
-            "hostname" => url::Host::parse(part).map_err(|_| bad())?.to_string(),
-            "protocol" => part.to_ascii_lowercase(),
-            "port" if !pattern || part == value => {
-                if !part.bytes().all(|c| c.is_ascii_digit()) {
-                    return Err(bad());
-                }
-                part.parse::<u16>().map_err(|_| bad())?.to_string()
-            }
-            "pathname" => {
-                url.set_path(part);
-                let path = url.path();
-                if part.starts_with('/') {
-                    path.to_owned()
-                } else {
-                    path[1..].to_owned()
-                }
-            }
-            "search" => {
-                url.set_query(Some(part));
-                url.query().unwrap_or_default().to_owned()
-            }
-            "hash" => {
-                url.set_fragment(Some(part));
-                url.fragment().unwrap_or_default().to_owned()
-            }
-            "username" => {
-                url.set_username(part).map_err(|_| bad())?;
-                url.username().to_owned()
-            }
-            "password" => {
-                url.set_password(Some(part)).map_err(|_| bad())?;
-                url.password().unwrap_or_default().to_owned()
-            }
-            _ => part.to_owned(),
-        };
-        for ch in encoded.chars() {
-            if pattern && r"\:*+?{}()".contains(ch) {
-                out.push('\\')
-            }
-            out.push(ch);
+        "hostname" => {
+            url::quirks::set_hostname(&mut url, &value).map_err(|_| bad())?;
+            url::quirks::hostname(&url).to_owned()
         }
-        Ok(())
+        "protocol" => {
+            if !value.as_bytes()[0].is_ascii_alphabetic()
+                || !value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'+' | b'.'))
+            {
+                return Err(bad());
+            }
+            value.to_ascii_lowercase()
+        }
+        "port" => {
+            // URL port state ignores ASCII tabs and line breaks and stops
+            // at a non-digit. Default-port removal depends on the protocol.
+            let port: String = value
+                .chars()
+                .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
+                .take_while(char::is_ascii_digit)
+                .collect();
+            port.parse::<u16>().map_err(|_| bad())?.to_string()
+        }
+        "opaque" if !value.starts_with('/') => {
+            let mut opaque = url::Url::parse("data:x").map_err(|_| bad())?;
+            opaque.set_path(&value);
+            opaque.path().to_owned()
+        }
+        "pathname" | "opaque" => {
+            // The marker prevents a relative literal starting in "." or ".."
+            // from being resolved against an imaginary parent directory.
+            if value.starts_with('/') {
+                url.set_path(&value);
+                url.path().to_owned()
+            } else {
+                url.set_path(&format!("/-{value}"));
+                url.path()
+                    .strip_prefix("/-")
+                    .unwrap_or(url.path())
+                    .to_owned()
+            }
+        }
+        "search" => {
+            url.set_query(Some(&value));
+            url.query().unwrap_or_default().to_owned()
+        }
+        "hash" => {
+            url.set_fragment(Some(&value));
+            url.fragment().unwrap_or_default().to_owned()
+        }
+        "username" => {
+            url.set_username(&value).map_err(|_| bad())?;
+            url.username().to_owned()
+        }
+        "password" => {
+            url.set_password(Some(&value)).map_err(|_| bad())?;
+            url.password().unwrap_or_default().to_owned()
+        }
+        _ => return Err(illegal()),
     };
-    if !pattern {
-        append(&mut out, &value)?;
-    } else {
-        let mut chars = value.chars().peekable();
-        let mut fixed = String::new();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                fixed.push(chars.next().ok_or_else(bad)?);
-                continue;
-            }
-            if !":*+?{}()".contains(c) {
-                fixed.push(c);
-                continue;
-            }
-            append(&mut out, &fixed)?;
-            fixed.clear();
-            out.push(c);
-            if c == ':' {
-                while let Some(d) =
-                    chars.next_if(|d| d.is_ascii_alphanumeric() || matches!(d, '_' | '$'))
-                {
-                    out.push(d);
-                }
-            } else if c == '(' {
-                let mut class = false;
-                loop {
-                    let d = chars.next().ok_or_else(bad)?;
-                    out.push(d);
-                    match d {
-                        '\\' => out.push(chars.next().ok_or_else(bad)?),
-                        '[' => class = true,
-                        ']' => class = false,
-                        ')' if !class => break,
-                        _ => {}
-                    }
-                }
-            }
-        }
-        append(&mut out, &fixed)?;
-    }
-    Ok(JsString::from(out).into())
+    Ok(JsString::from(encoded).into())
 }

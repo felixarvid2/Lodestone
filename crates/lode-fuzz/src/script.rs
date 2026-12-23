@@ -5,6 +5,7 @@ use std::{cell::RefCell, collections::HashSet, fmt::Write, rc::Rc};
 
 mod batch;
 mod form;
+mod pattern;
 
 use lode_dom::Document;
 use lode_js::{EventLoop, Limits, LoopLimits, Value};
@@ -465,6 +466,9 @@ fn run(data: &[u8]) {
         && !rest.is_empty()
     {
         batch::check(&mut page, rest);
+    }
+    if data.first().is_some_and(|b| b & 31 == 18) {
+        pattern::check(&mut page, data);
     }
     // Exercise body parsing on a subset of pages, preserving pages
     // without a Fetch host and the full DOM sequence on both paths.
