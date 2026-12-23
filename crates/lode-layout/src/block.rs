@@ -4068,7 +4068,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             (g.h.content_x, start, g.h.width),
             g.specified_height,
         );
-        self.take_lines(b, g, st, start, flow);
+        self.take_lines(b, g, st, start, *flow);
     }
 
     /// The part of [`Self::flow_inline`] after the recursion.
@@ -4079,13 +4079,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         g: &Geometry,
         st: &mut Flowed<'b>,
         start: f32,
-        flow: Box<crate::inline::InlineFlow<'b>>,
+        flow: crate::inline::InlineFlow<'b>,
     ) {
         let crate::inline::InlineFlow {
             mut lines,
             mut statics,
             mut escaped,
-        } = *flow;
+        } = flow;
         let __s = self.style_of(b);
         let style = &*__s;
         trim_inline_lines(

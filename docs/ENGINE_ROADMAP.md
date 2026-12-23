@@ -3170,6 +3170,29 @@ Next, in order (the milestone each item serves in brackets):
 5. The remaining phase 6 gaps: clipboard and download handling in the shell.
 6. Ferrite integration (phase 8, D14) as an opt-in engine, once approved (M6).
 
+### Web platform part 27
+
+- The user agent style sheet has what HTML §15 asks for: `sub` and `sup`, `mark`, `address`,
+  `figure`, `menu` and `dir`, `nobr`, `marquee`, `search`, `listing`, `xmp`, `plaintext`,
+  `fieldset` and `legend`, and a hidden `datalist` and `audio` without controls. The legend is not
+  placed in the border of its fieldset yet.
+- `font-family: monospace` on its own makes text without a font size of its own 13px where other
+  families give 16px, as in browsers, also through percentages, `em` and keywords.
+- An absolutely placed box inside a static inline-block belongs to the nearest positioned ancestor
+  outside it. An inline-block was a containing block before.
+- Between two offsets `justify-self` and `align-self` place an out-of-flow box
+  (CSS Position 3 §4.1), a table there is as wide as its content, and what does not fit is
+  cut at the end side of the direction.
+- `safe` and `unsafe` in every alignment property and shorthand, in flex, grid and block
+  containers. `safe end` and `safe center` start at the start when the content does not fit.
+- Bullets have the size and place of Chromium's: a disc or square of about a third of the ascent,
+  7px before the text.
+- The leading above a line of text is whole pixels, so text sits on the pixels browsers put it on.
+- Computed values: lengths and percentages in six significant digits, and `font-family` as a list
+  with the quotes it needs.
+- A page loaded in one go (`--png`) fetches its style sheets before the time limit of the script
+  that waits for them starts.
+
 ### Web platform part 26
 
 - Icons from a file of their own: `<use href="icons.svg#menu">` in an inline `<svg>` shows the

@@ -4713,7 +4713,7 @@ fn flex_factor(tok: &Token) -> Option<f32> {
 /// Splits `safe` or `unsafe` from an alignment (CSS Box Alignment 3 §4.4): whether it is `safe`,
 /// and the position, which has to be one that can overflow. `unsafe` is how alignment works
 /// without either, so it is not kept.
-fn overflow_position<'t>(toks: &'t [Token]) -> Option<(bool, &'t [Token])> {
+fn overflow_position(toks: &[Token]) -> Option<(bool, &[Token])> {
     let [first, rest @ ..] = toks else {
         return Some((false, toks));
     };
