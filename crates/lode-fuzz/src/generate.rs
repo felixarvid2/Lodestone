@@ -3058,6 +3058,7 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
                 method: lode_ipc::Method::Post,
                 headers: vec![("x-a".into(), "b".repeat(rng.below(99) as usize))],
                 content_type: Some("text/plain".into()),
+                referrer: (rng.below(2) == 0).then(|| "https://site.test/a".into()),
                 credentials: rng.below(2) == 0,
                 cookie: (rng.below(2) == 0).then(|| "a=b".into()),
             },

@@ -336,7 +336,7 @@ impl Fetcher for Transport {
             url: r.url.to_string(),
             kind,
             method,
-            // The service has its own `User-Agent` and sends no `Referer`.
+            // The service has its own `User-Agent`.
             headers: r
                 .headers
                 .iter()
@@ -344,6 +344,12 @@ impl Fetcher for Transport {
                 .cloned()
                 .collect(),
             content_type: r.content_type.clone(),
+            // A navigation says nothing, and a document of another origin is not named.
+            referrer: (r.referrer.as_ref())
+                .filter(|u| {
+                    !matches!(kind, Kind::Document | Kind::Frame) && u.origin() == self.own.origin()
+                })
+                .map(|u| u.to_string()),
             credentials: r.include_credentials(),
             cookie: None,
         };

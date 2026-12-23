@@ -68,6 +68,8 @@ pub struct Request {
     pub body: Option<Vec<u8>>,
     pub mode: String,
     pub credentials: String,
+    /// The `referrerPolicy` option: a policy's name, or empty for the document's own.
+    pub referrer_policy: String,
     /// Fetch's "use-CORS-preflight flag", set from XMLHttpRequest's upload listener flag: the
     /// host sends a CORS preflight before a cross-origin request even when its method and
     /// headers are safelisted, so no byte of the body reaches a server that did not opt in.
@@ -358,6 +360,7 @@ fn parse(args: &[JsValue], ctx: &mut Context) -> JsResult<(Request, Option<JsObj
                 body: None,
                 mode: "cors".into(),
                 credentials: "same-origin".into(),
+                referrer_policy: String::new(),
                 use_cors_preflight: false,
                 progress: false,
                 script: None,
@@ -375,6 +378,7 @@ fn parse(args: &[JsValue], ctx: &mut Context) -> JsResult<(Request, Option<JsObj
             ("method", &mut req.method),
             ("mode", &mut req.mode),
             ("credentials", &mut req.credentials),
+            ("referrerPolicy", &mut req.referrer_policy),
         ] {
             let value = init.get(JsString::from(name), ctx)?;
             if !value.is_undefined() {
@@ -460,6 +464,10 @@ fn request_members(b: &mut Builder<'_>) {
     .into());
     field!("credentials", |r: &RequestObject| JsString::from(
         r.data.credentials.as_str()
+    )
+    .into());
+    field!("referrerPolicy", |r: &RequestObject| JsString::from(
+        r.data.referrer_policy.as_str()
     )
     .into());
     field!("headers", |r: &RequestObject| r.headers.clone().into());

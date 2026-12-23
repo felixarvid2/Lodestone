@@ -1106,8 +1106,8 @@ documents is not consulted, by design).
   `Access-Control-Allow-*` headers).
 - Referrer Policy (`lode_net::referrer`): the default stays `strict-origin-when-cross-origin`. All eight
   policies are supported, set by the `Referrer-Policy` header, `<meta name=referrer>` (last valid wins,
-  legacy keywords mapped), `referrerpolicy` on `<a>`, `<area>`, `<img>`, `<link rel=stylesheet>` and
-  `rel=noreferrer`. Whatever the policy: only `http(s)` documents send a referrer, only to `http(s)`
+  legacy keywords mapped), `referrerpolicy` on `<a>`, `<area>`, `<img>`, `<link rel=stylesheet>`,
+  the `referrerPolicy` option of `fetch()` and `rel=noreferrer`. Whatever the policy: only `http(s)` documents send a referrer, only to `http(s)`
   targets; credentials and fragments are removed; a value over 4096 bytes (`MAX_REFERRER_BYTES`) is reduced
   to the origin, also under `unsafe-url`. `unsafe-url` and `origin*` may leave an `https` page for an `http`
   target (a downgrade, as the specification allows); `strict-*` and `no-referrer-when-downgrade` do not.

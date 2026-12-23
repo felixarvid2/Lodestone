@@ -114,7 +114,7 @@ use crate::block::{
     clamp_size, content_size, horizontal_edges, resolve_lp, size_limits,
 };
 use crate::box_gen::{BoxContent, BoxExtra, BoxNode};
-use crate::intrinsic::{Intrinsic, outer};
+use crate::intrinsic::Intrinsic;
 use crate::table_grid::{
     CellRef, ColDef, CollapsedBorders, Grid, Line, RowRef, SizeSpec, grid_of, half_after,
     half_before,
@@ -995,7 +995,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     fn measure_captions(&self, g: &Grid<'_>) -> Intrinsic {
         let mut acc = Intrinsic::default();
         for cap in &g.captions {
-            let o = outer(&cap.style, || self.content_intrinsic(cap));
+            let o = self.outer_intrinsic(cap);
             acc = Intrinsic::new(acc.min.max(o.min), acc.max.max(o.max));
         }
         acc

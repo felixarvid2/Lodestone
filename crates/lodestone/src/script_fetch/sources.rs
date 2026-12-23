@@ -60,6 +60,7 @@ impl Source {
                 "same-origin"
             }
             .into(),
+            referrer_policy: String::new(),
             use_cors_preflight: false,
             progress: false,
             script: None,

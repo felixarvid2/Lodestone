@@ -121,13 +121,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// Outer min-/max-content contributions of an `inline-block`.
     fn atomic_outer(&self, a: &AtomicItem) -> Intrinsic {
         let style = &a.node.style;
-        outer(style, || {
-            // `aspect-ratio` with a definite height gives the width (CSS Box Sizing 4 §7).
-            match crate::aspect::atomic_width_from_height(style, 0.0, None) {
-                Some(w) => Intrinsic::new(w, w),
-                None => self.atomic_content(a),
-            }
-        })
+        // `aspect-ratio` with a definite height gives the width (CSS Box Sizing 4 §7).
+        match crate::aspect::atomic_width_from_height(style, 0.0, None) {
+            Some(w) if !self.compressible(&a.node) => outer(style, || Intrinsic::new(w, w)),
+            _ => self.outer_intrinsic(&a.node),
+        }
     }
 
     /// Min-/max-content widths of the content box of an out-of-flow box (shrink-to-fit, CSS 2.1
@@ -166,8 +164,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     #[inline(never)]
     fn content_intrinsic_uncached(&self, b: &BoxNode) -> Intrinsic {
         let mut i = self.measure_intrinsic(b, true);
-        // A form control with a percentage `width` or `max-width` is compressible: it asks for
-        // no width of its own (CSS Box Sizing 3 §5.2.2).
+        if self.compressible(b) {
+            i.min = 0.0;
+        }
+        i
+    }
+
+    /// Whether `b` is a replaced element or a form control with a percentage `width` or
+    /// `max-width`: it can be as narrow as its container, so it asks for no width of its own
+    /// (CSS Box Sizing 3 §5.2.2).
+    #[inline(never)]
+    fn compressible(&self, b: &BoxNode) -> bool {
         let percent = |v: &lode_css::LengthPercentageAuto| {
             matches!(
                 v,
@@ -175,10 +182,31 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     | lode_css::LengthPercentageAuto::Calc(_)
             )
         };
-        if (percent(&b.style.width) || percent(&b.style.max_width)) && self.is_form_control(b) {
-            i.min = 0.0;
+        (percent(&b.style.width) || percent(&b.style.max_width))
+            && (b.replaced().is_some() || self.is_form_control(b))
+    }
+
+    /// The outer contributions of `b` to the widths of its container ([`outer`]).
+    pub(crate) fn outer_intrinsic(&self, b: &BoxNode) -> Intrinsic {
+        let o = outer(&b.style, || self.content_intrinsic(b));
+        if self.compressible(b) {
+            return Intrinsic {
+                min: Self::compressed_min(b).min(o.max),
+                ..o
+            };
         }
-        i
+        o
+    }
+
+    /// The outer min-content contribution of a [`Self::compressible`] box. A `width` in pixels
+    /// counts for nothing either beside a percentage `max-width`. Out of line, as the style it
+    /// makes would be on the stack once per level of nested boxes.
+    #[inline(never)]
+    fn compressed_min(b: &BoxNode) -> f32 {
+        let mut style = (*b.style).clone();
+        style.width = lode_css::LengthPercentageAuto::Auto;
+        style.size_keywords.width = lode_css::SizeKeyword::None;
+        outer(&style, || Intrinsic::new(0.0, 0.0)).min
     }
 
     #[inline(never)]
@@ -319,7 +347,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let wrap = style.flex_wrap != FlexWrap::NoWrap;
         let mut acc = Intrinsic::default();
         for (i, c) in children.iter().enumerate() {
-            let o = outer(&c.style, || self.content_intrinsic(c));
+            let o = self.outer_intrinsic(c);
             let g = if i == 0 { 0.0 } else { gap };
             // A wrapping container is as narrow as its widest item.
             let min = if wrap {
@@ -377,7 +405,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 _ => return None,
             };
             let h = finite(main + edges(st));
-            let o = outer(st, || self.content_intrinsic(c));
+            let o = self.outer_intrinsic(c);
             min = min.max(o.min);
             let gap = if count == 0 { 0.0 } else { row_gap };
             if count > 0 && used + gap + h > avail {
@@ -404,7 +432,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut row = 0.0f32;
         for c in children {
             if c.style.float == lode_css::Float::None {
-                let mut contribution = outer(&c.style, || self.content_intrinsic(c));
+                let mut contribution = self.outer_intrinsic(c);
                 // Anonymous inline content can share a line with preceding
                 // floats. At min-content it can move below them instead.
                 if c.kind == crate::BoxKind::AnonymousBlock {
@@ -417,7 +445,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             if c.style.clear != lode_css::Clear::None {
                 row = 0.0;
             }
-            let o = outer(&c.style, || self.content_intrinsic(c));
+            let o = self.outer_intrinsic(c);
             row = finite(row + o.max);
             acc = acc.union(Intrinsic::new(o.min, row));
         }

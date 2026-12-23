@@ -3210,6 +3210,9 @@ Next, in order (the milestone each item serves in brackets):
   `background-clip: text`, `mask-image` and `clip-path` (`InlineLook`): cut over several lines it
   is one box in parts, or a whole one on each with `box-decoration-break: clone`. Its text is not
   masked or clipped, and `border-image` is not drawn.
+- An image, a video, a frame or another replaced element with a percentage `width` or `max-width`
+  adds nothing to the min-content width of its container (CSS Box Sizing 3 §5.2.2), so a flex item
+  with a wide banner can shrink. As a flex item itself it keeps its size as its automatic minimum.
 - `element.style` works under a Content Security Policy without `'unsafe-inline'`, which blocks
   `style` attributes only. Scripted menus and hidden texts of such sites were shown before.
 

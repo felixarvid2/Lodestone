@@ -562,6 +562,9 @@ fn normalize(request: &mut Request) -> Result<(), Failure> {
             request.credentials.as_str(),
             "include" | "same-origin" | "omit"
         )
+        || !(request.referrer_policy.is_empty()
+            || ReferrerPolicy::from_token(&request.referrer_policy)
+                .is_some_and(|p| p.as_str() == request.referrer_policy))
         || (matches!(method, Method::Get | Method::Head) && request.body.is_some())
         || oversized(request)
         || (request.mode == "no-cors" && !headers::safe_method(method))
@@ -752,6 +755,7 @@ mod tests {
             body: Some(body),
             mode: "cors".into(),
             credentials: "same-origin".into(),
+            referrer_policy: String::new(),
             use_cors_preflight: false,
             progress: false,
             script: None,
