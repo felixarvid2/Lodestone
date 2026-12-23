@@ -2101,6 +2101,38 @@ fn floats_among_text_in_columns() {
     });
 }
 
+/// A float with `clear` has its top margin edge, not its border edge, below the floats it clears; a
+/// block has its border edge there. Positions as in Chromium.
+#[test]
+fn cleared_floats_keep_their_top_margin() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<!DOCTYPE html><style>body{margin:0;font:16px/20px sans-serif;width:400px}p{margin:0 0 10px}\
+             .f{float:right;clear:right;margin:8px 0 20px 22px;width:100px;height:50px}\
+             .l{float:left;clear:left}.d{clear:both;margin-top:13px;height:5px}.n{margin-top:-9px}\
+             section{display:flow-root;margin-bottom:10px}</style>\
+             <section><b class=f></b><p>aaa bbb</p><b class=f></b><p>ccc</p><b class=f></b>\
+             <div class=d></div></section>\
+             <section>aaa <b class=f></b> bbb <b class=f></b> ccc <b class='f l'></b> ddd \
+             <b class='f l n'></b> eee</section>\
+             <section><b class=f></b><div class=d></div><b class=f></b>\
+             <div class='d n'><b class='f n'></b></div></section>",
+        );
+        let m = run(
+            &mut v,
+            "console.log([...document.querySelectorAll('section')].map(s=>[...s.querySelectorAll('b,div')]\
+             .map(e=>{const r=e.getBoundingClientRect();\
+             return r.x+' '+(r.y-s.getBoundingClientRect().y)}).join()).join(' / '))",
+        );
+        assert_eq!(
+            m,
+            [
+                "300 8,300 86,300 164,0 234 / 300 8,300 86,22 86,22 147 / 300 8,0 78,300 91,0 161,300 152"
+            ]
+        );
+    });
+}
+
 /// `contain` with each of its keywords: heights, clipping and containing blocks as in Chromium.
 #[test]
 fn contain_has_all_its_kinds() {

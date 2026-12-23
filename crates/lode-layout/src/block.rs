@@ -46,8 +46,8 @@
 //!
 //! `clear` (CSS 2.1 §9.5.2) moves a block-level box down so that its top border edge is
 //! below the bottom margin edge of the floats it clears; its own top margin still collapses
-//! with the preceding margins above the clearance. A cleared float starts below the floats it
-//! clears; the floats of the whole block formatting context are considered, the ancestors'
+//! with the preceding margins above the clearance. A cleared float has its top margin edge
+//! below the floats it clears; the floats of the whole block formatting context are considered, the ancestors'
 //! included.
 //!
 //! Boxes that establish a block formatting context (the root, `inline-block` boxes, flex
@@ -198,7 +198,6 @@ pub(crate) struct LineFloat {
     /// Its margin box.
     pub width: f32,
     pub height: f32,
-    pub margin_top: f32,
     pub shape: Option<crate::shape::FloatShape>,
 }
 
@@ -411,7 +410,7 @@ impl Floats {
     /// Places the float `f` of a line at `y` or below, in a containing block spanning `cb` (see
     /// [`Self::place`]), and returns what was recorded.
     pub(crate) fn place_in_line(&mut self, f: &LineFloat, y: f32, cb: (f32, f32)) -> FloatRect {
-        let y = finite(y + self.clearance(f.clear, finite(y + f.margin_top)));
+        let y = finite(y + self.clearance(f.clear, y));
         let size = (f.width, f.height);
         if self.rects.len() >= MAX_FLOATS {
             // Past the cap it takes its place and shortens nothing.
@@ -3822,9 +3821,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             above = above.join_set(st.margins_with(after));
         }
         let top = finite(st.cursor + above.resolve());
-        // A float's margins do not collapse with the preceding ones in flow.
-        let mt = resolve_margin(&child.style.margin.top, child_cb.width).unwrap_or(0.0);
-        let clearance = self.clearance_at(child, finite(top + mt));
+        // A float's margins do not collapse with the preceding ones in flow, and its margin edge
+        // is what goes below the floats it clears (CSS 2.1 §9.5.2, rule 10).
+        let clearance = self.clearance_at(child, top);
         let early = match ready.take() {
             Some((j, r)) if j == i => Some(r),
             _ => None,
@@ -4352,7 +4351,6 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             clear: child.style.clear,
             width: m.width,
             height: m.height,
-            margin_top: resolve_margin(&style.margin.top, cb.width).unwrap_or(0.0),
             shape,
         };
         (r, f)
