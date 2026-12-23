@@ -1081,7 +1081,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 claims: true,
             },
         );
-        let placed = place_atomic(&synthetic.style, placeholder);
+        let placed = place_atomic(&synthetic.style, placeholder, None);
         let key = std::ptr::from_ref(&a.node) as usize;
         let mut stack = self.vertical_orthogonal.borrow_mut();
         let top = stack.last_mut()?;

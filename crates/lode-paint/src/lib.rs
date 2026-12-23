@@ -109,6 +109,7 @@ mod gradient;
 mod image;
 mod mask;
 mod png_encode;
+mod shade;
 mod targets;
 pub mod transform;
 
@@ -3014,7 +3015,10 @@ fn paint_head<'a>(
     let paints = phase != Phase::Inline;
     let has_area = area && paints;
     let hittable = b.style.pointer_events.hits();
-    let radii = if has_area {
+    let native = has_area.then(|| controls::native_look(&b.style)).flatten();
+    let radii = if let Some(n) = &native {
+        controls::round(n.radius)
+    } else if has_area {
         CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height)
     } else {
         CornerRadii::ZERO
@@ -3031,7 +3035,16 @@ fn paint_head<'a>(
         // Outer shadows paint below the background, the last one first.
         push_shadows(out, b, rect, radii, false);
     }
-    if has_area {
+    if let Some(n) = &native {
+        out.push(
+            DisplayItem::RoundedRect {
+                rect,
+                color: n.face,
+                radii,
+            },
+            Extent::of_rect(rect),
+        );
+    } else if has_area {
         paint_backgrounds(out, b, frame, canvas, images, (&dims, rect, radii));
     }
     if shadows {
@@ -3062,27 +3075,20 @@ fn paint_head<'a>(
             || solid(w.bottom, styles.bottom)
             || solid(w.left, styles.left))
     {
-        let widths = dims.border;
-        let colors = b.style.border_color;
-        out.push(
-            if radii.is_zero() {
-                DisplayItem::Border {
-                    rect,
-                    widths,
-                    colors,
-                    styles,
-                }
-            } else {
-                DisplayItem::RoundedBorder {
-                    rect,
-                    widths,
-                    colors,
-                    styles,
-                    radii,
-                }
-            },
-            Extent::of_rect(rect),
-        );
+        let (widths, colors, styles) = match &native {
+            Some(n) => (
+                EdgeSizes {
+                    top: n.width,
+                    right: n.width,
+                    bottom: n.width,
+                    left: n.width,
+                },
+                Edges::all(n.border),
+                Edges::all(BorderStyle::Solid),
+            ),
+            None => (dims.border, b.style.border_color, styles),
+        };
+        shade::push_border(out, rect, widths, colors, styles, radii);
     }
     // A replaced element's image fills the content box, above the background and border.
     if visible
@@ -3192,8 +3198,19 @@ fn paint_head<'a>(
         && let Some(mark) = b.replaced.as_ref().and_then(|r| r.control)
         && (b.style.appearance.draws_native() || !controls::removed_by_appearance(mark))
     {
-        for (item, area) in controls::items(mark, rect, dims.content, b.style.accent_color) {
+        for (item, area) in controls::items(mark, dims.content, b.style.accent_color) {
             out.push(item, Extent::of_rect(area));
+        }
+        if let Some((points, color)) = controls::shape(mark, (rect, dims.content), &b.style) {
+            out.push_clip_path(ClipShape::Polygon {
+                points,
+                evenodd: false,
+            });
+            out.push(
+                DisplayItem::SolidRect { rect, color },
+                Extent::of_rect(rect),
+            );
+            out.pop_group();
         }
     }
     // The outline paints after everything else of the box (own content and descendants),
@@ -4518,15 +4535,8 @@ fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment, at
         || solid(w.left, styles.left)
     {
         let c = f.border_color;
-        out.push(
-            DisplayItem::Border {
-                rect,
-                widths: w,
-                colors: fade_edges(c, opacity),
-                styles,
-            },
-            Extent::of_rect(rect),
-        );
+        let colors = fade_edges(c, opacity);
+        shade::push_border(out, rect, w, colors, styles, CornerRadii::ZERO);
     }
 }
 

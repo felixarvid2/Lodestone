@@ -353,13 +353,13 @@ fn a_control_that_the_page_paints_has_no_round_corners() {
     let radius = |css: &str| {
         let mut d = Document::new();
         let root = d.root();
-        let button = el(&mut d, root, "button", &[]);
+        let color = el(&mut d, root, "input", &[("type", "color")]);
         let sheet = parse_stylesheet(css, Origin::Author);
         let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
-        computed_property_value(st.get(button).unwrap(), "border-radius", None).unwrap()
+        computed_property_value(st.get(color).unwrap(), "border-radius", None).unwrap()
     };
     for native in ["", "color: red; padding: 5px", "appearance: button"] {
-        assert_ne!(radius(&format!("button {{ {native} }}")), "0px", "{native}");
+        assert_ne!(radius(&format!("input {{ {native} }}")), "0px", "{native}");
     }
     for painted in [
         "border: 0",
@@ -369,12 +369,12 @@ fn a_control_that_the_page_paints_has_no_round_corners() {
         "appearance: none",
     ] {
         assert_eq!(
-            radius(&format!("button {{ {painted} }}")),
+            radius(&format!("input {{ {painted} }}")),
             "0px",
             "{painted}"
         );
     }
-    let own = "button { border: 0; border-radius: 9px }";
+    let own = "input { border: 0; border-radius: 9px }";
     assert_eq!(radius(own), "9px");
 }
 

@@ -75,7 +75,7 @@ pub(crate) fn hints(doc: &Document, el: NodeId, data: &ElementData, css: &mut St
             }
         }
         "div" => align_children(css, data),
-        "img" | "iframe" => {
+        "img" | "iframe" | "input" if name != "input" || lode_dom::forms::is_image(data) => {
             match keyword(data, "align").as_deref() {
                 Some("left") => css.push_str("float:left;"),
                 Some("right") => css.push_str("float:right;"),
@@ -87,7 +87,7 @@ pub(crate) fn hints(doc: &Document, el: NodeId, data: &ElementData, css: &mut St
                 Some("absbottom") => css.push_str("vertical-align:bottom;"),
                 _ => {}
             }
-            if name == "img" {
+            if name != "iframe" {
                 for (attr, a, b) in [("hspace", "left", "right"), ("vspace", "top", "bottom")] {
                     if let Some(n) = data.attr(attr).and_then(table_length) {
                         let _ = write!(css, "margin-{a}:{n}px;margin-{b}:{n}px;");

@@ -117,7 +117,7 @@ legend { padding-inline: 2px }
    presentational hints) and from their content. */
 input, textarea, select, button {
   display: inline-block; box-sizing: content-box; margin: 0em; appearance: auto;
-  font: 13.3333px sans-serif; color: light-dark(#000, #fff); text-align: start; text-indent: 0;
+  font: 13.3333px Arial; color: light-dark(#000, #fff); text-align: start; text-indent: 0;
   text-transform: none; letter-spacing: normal; word-spacing: normal; text-shadow: none;
   cursor: text
 }
@@ -126,11 +126,15 @@ input, textarea { background-color: light-dark(#fff, #252525); border: 2px inset
    field (layout gives it the automatic minimum size of a box that does not scroll). */
 input:not([type=image i], [type=range i], [type=checkbox i], [type=radio i]) { overflow: hidden !important }
 input::placeholder, textarea::placeholder { color: light-dark(#757575, #b4b4b4) }
-textarea { overflow: hidden; white-space: pre-wrap; overflow-wrap: break-word; line-height: 1.2; padding: 2px; vertical-align: text-bottom }
-select { box-sizing: border-box; background-color: light-dark(#fff, #252525); border: 1px solid #767676; border-radius: 4px;
-  padding: 0px 22px 0px 4px; white-space: pre; overflow: clip; cursor: default }
+textarea { overflow: hidden; white-space: pre-wrap; overflow-wrap: break-word;
+  font-family: monospace; border: 1px solid #767676; padding: 2px }
+input[type=search i] { box-sizing: border-box }
+/* The border and background of a control whose page sets neither are painted in its own look
+   (lode-paint `controls::native_look`), which goes by the ones here. */
+select { box-sizing: border-box; background-color: light-dark(#efefef, #444); border: 1px solid #767676;
+  padding: 0; white-space: pre; overflow: clip; cursor: default }
 button, input[type=submit i], input[type=reset i], input[type=button i] {
-  box-sizing: border-box; background-color: light-dark(#efefef, #444); border: 2px outset #767676; border-radius: 3px;
+  box-sizing: border-box; background-color: light-dark(#efefef, #444); border: 2px outset light-dark(#000, #fff);
   padding: 1px 6px; text-align: center; cursor: default
 }
 button { white-space: inherit; overflow: visible }
@@ -141,26 +145,28 @@ input[type=checkbox i], input[type=radio i] {
 input[type=hidden i] { display: none }
 /* `input type=range`, `color` and `file`, `progress` and `meter` (HTML §15.5). Range, colour,
    progress and meter are replaced boxes that paint themselves (lode-paint `controls`); the file
-   input is a button-like box with the generated text "Choose file  No file chosen" that looks
-   disabled (there is no file picker). */
+   input is a box with a generated button and text. */
 input[type=range i] {
   box-sizing: content-box; width: 129px; height: 16px; margin: 2px; padding: 0; border: 0 none;
   background: none; cursor: default; overflow: visible
 }
+input[type=image i] { box-sizing: border-box; padding: 0; border: 0 none; background: none; cursor: pointer;
+  overflow: visible }
 input[type=color i] {
   box-sizing: border-box; width: 50px; height: 27px; margin: 0; padding: 4px 2px;
   border: 1px solid #767676; border-radius: 3px; background-color: #efefef; cursor: default;
   overflow: visible
 }
 input[type=file i] {
-  box-sizing: border-box; background-color: #efefef; border: 2px outset #cfcfcf; border-radius: 3px;
-  padding: 1px 6px; color: #545454; cursor: default
+  box-sizing: content-box; background: none; border: 0 none; padding: 0; cursor: default;
+  text-overflow: ellipsis
 }
 progress, meter {
   display: inline-block; box-sizing: content-box; width: 10em; height: 1em; margin: 0;
   padding: 0; border: 0 none; background: none; appearance: auto; vertical-align: -0.2em;
   cursor: default
 }
+meter { width: 5em }
 /* `iframe` (HTML §15.4.1): a replaced box of 300 x 150 px (lode-layout `replaced`) with an inset
    border; the nested document is painted by lodestone `frames`. */
 iframe { border: 2px inset; }
@@ -177,9 +183,13 @@ dialog {
   border: solid; padding: 1em; background-color: #fff; color: #000
 }
 option, optgroup { display: none }
-input:disabled, textarea:disabled, select:disabled { color: light-dark(#545454, #bbb); background-color: light-dark(#ebebeb, #333); cursor: default }
+input:disabled, textarea:disabled { color: light-dark(#545454, #aaa); border-color: rgba(118,118,118,0.3);
+  background-color: light-dark(rgba(239,239,239,0.3), rgba(59,59,59,0.3)); cursor: default }
+input[type=file i]:disabled, input[type=image i]:disabled { background: none }
+select:disabled { opacity: 0.7; color: light-dark(#808080, #aaa); border-color: rgba(118,118,118,0.3); cursor: default }
 button:disabled, input[type=submit i]:disabled, input[type=reset i]:disabled, input[type=button i]:disabled {
-  color: light-dark(#545454, #bbb); background-color: light-dark(#efefef, #444); border-color: light-dark(#cfcfcf, #666); cursor: default
+  color: light-dark(rgba(16,16,16,0.3), rgba(255,255,255,0.3)); border-color: rgba(118,118,118,0.3);
+  background-color: light-dark(rgba(239,239,239,0.3), rgba(59,59,59,0.3)); cursor: default
 }
 
 /* MathML (MathML Core §4.3, §4.5, Appendix A). `math` comes after `math *` so a nested

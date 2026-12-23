@@ -574,7 +574,9 @@ impl Builder<'_> {
         let mark = self.check_mark(el);
         if mark.is_some()
             || self.doc.element(el).is_some_and(|e| {
-                matches!(e.name.as_str(), "img" | "canvas" | "video") || self.replaced_svg(el, e)
+                matches!(e.name.as_str(), "canvas" | "video")
+                    || lode_dom::forms::is_image(e)
+                    || self.replaced_svg(el, e)
             })
         {
             let entry = self.images.get(&el);
@@ -667,7 +669,12 @@ impl Builder<'_> {
     /// The `alt` text of a broken `<img>` `el` that shows it: non-empty after trimming ASCII
     /// white space, cut to [`crate::replaced::MAX_ALT_CHARS`] characters.
     fn alt_text(&self, el: NodeId) -> Option<Arc<str>> {
-        let alt = self.doc.element(el)?.attr("alt")?;
+        let e = self.doc.element(el)?;
+        let alt = match e.attr("alt") {
+            Some(alt) => alt,
+            None if e.name == "input" => "Submit",
+            None => return None,
+        };
         let alt = alt.trim_matches(|c: char| c.is_ascii_whitespace());
         if alt.is_empty() {
             return None;
@@ -825,6 +832,54 @@ impl Builder<'_> {
     /// out their children.
     #[inline(never)]
     fn control_children(&self, el: NodeId, style: &SharedStyle, out: &mut Vec<Child>) -> bool {
+        if style.appearance.draws_native() && self.select_arrow(el).is_some() {
+            // The label is in a box of its own, with room for the arrow after it.
+            let label = SharedStyle::derived(style, derive::MENU_LABEL, menu_label_style);
+            let mut inner = Vec::new();
+            self.control_text_items(el, &label, &mut inner);
+            let mut items = Vec::with_capacity(inner.len());
+            items.extend(inner.into_iter().filter_map(|c| match c {
+                Child::Inline(i) => Some(i),
+                _ => None,
+            }));
+            let mut b = anonymous_block(&label, items);
+            b.style = label;
+            out.push(Child::Block(b));
+            return true;
+        }
+        if let Some(e) = self.doc.element(el)
+            && lode_dom::forms::input_type(e) == Some(lode_dom::forms::InputType::File)
+        {
+            let [one, more] = lode_dom::forms::FILE_BUTTON_TEXT;
+            let text = if e.attr("multiple").is_some() {
+                more
+            } else {
+                one
+            };
+            let disabled = lode_dom::forms::is_disabled(self.doc, el);
+            let key = derive::FILE_BUTTON | u64::from(disabled);
+            let button = SharedStyle::derived(style, key, |s| file_button_style(s, disabled));
+            let label = InlineItem::Text {
+                node: el,
+                style: shared_text_style(&button, 1.0),
+                generated: Some(Arc::from(text)),
+                first_line: None,
+                option_selected: false,
+            };
+            let mut node = anonymous_block(&button, vec![label]);
+            node.style = button;
+            out.push(Child::Inline(InlineItem::Atomic(Box::new(AtomicItem {
+                node,
+                wrap: false,
+                intrinsic: Cell::new(None),
+            }))));
+        }
+        self.control_text_items(el, style, out)
+    }
+
+    /// The text of [`Self::control_children`].
+    #[inline(never)]
+    fn control_text_items(&self, el: NodeId, style: &SharedStyle, out: &mut Vec<Child>) -> bool {
         if self.doc.element(el).is_some_and(|d| {
             d.namespace == lode_dom::Namespace::Html
                 && d.name == "select"
@@ -3509,6 +3564,78 @@ pub(crate) mod derive {
     pub(crate) const ZOOM: u64 = 5 << 32;
     /// The argument is the display's number.
     pub(crate) const TABLE_PART: u64 = 6 << 32;
+    /// The box of the label in a drop-down.
+    pub(crate) const MENU_LABEL: u64 = 7 << 32;
+    /// The button of a file input.
+    pub(crate) const FILE_BUTTON: u64 = 8 << 32;
+}
+
+/// The room for the arrow of a drop-down after its label, and that before and around the label,
+/// in px: those of Chromium.
+pub(crate) const MENU_PADDING: lode_css::Edges<f32> = lode_css::Edges {
+    top: 1.0,
+    right: 16.0,
+    bottom: 1.0,
+    left: 4.0,
+};
+
+/// The style of the box around the label of the drop-down `s`. Its lines have the height of the
+/// font, whatever the `line-height` is.
+fn menu_label_style(s: &ComputedStyle) -> ComputedStyle {
+    let mut label = anonymous_style(s);
+    let px = |v: f32| lode_css::LengthPercentage::Px(v * s.effective_zoom);
+    let p = MENU_PADDING;
+    let (left, right) = if s.direction == lode_css::Direction::Rtl {
+        (p.right, p.left)
+    } else {
+        (p.left, p.right)
+    };
+    label.padding = lode_css::Edges {
+        top: px(p.top),
+        right: px(right),
+        bottom: px(p.bottom),
+        left: px(left),
+    };
+    label.line_height = lode_css::LineHeight::Normal;
+    label
+}
+
+/// The style of the button of the file input `s`: that of a `<button>`, with a gap after it.
+fn file_button_style(s: &ComputedStyle, disabled: bool) -> ComputedStyle {
+    let mut b = anonymous_style(s);
+    let px = |v: f32| lode_css::LengthPercentage::Px(v * s.effective_zoom);
+    let gray = |v: u8, a: u8| lode_css::Color {
+        r: v,
+        g: v,
+        b: v,
+        a,
+    };
+    b.display = Display::InlineBlock;
+    b.appearance = s.appearance;
+    b.padding = lode_css::Edges {
+        top: px(1.0),
+        right: px(6.0),
+        bottom: px(1.0),
+        left: px(6.0),
+    };
+    b.border_width = lode_css::Edges::all(2.0 * s.effective_zoom);
+    b.border_style = lode_css::Edges::all(lode_css::BorderStyle::Outset);
+    // Those of the user agent style sheet, at 0.3 of their alpha when disabled.
+    let (edge, face, text) = if disabled {
+        (gray(118, 77), gray(239, 77), gray(16, 77))
+    } else {
+        (gray(0, 255), gray(239, 255), gray(0, 255))
+    };
+    b.border_color = lode_css::Edges::all(edge);
+    b.background_color = face;
+    b.color = text;
+    let gap = LengthPercentageAuto::Px(4.0 * s.effective_zoom);
+    if s.direction == lode_css::Direction::Rtl {
+        b.margin.left = gap;
+    } else {
+        b.margin.right = gap;
+    }
+    b
 }
 
 /// The style of an anonymous block inside `style`'s box: inherited properties only, plus the

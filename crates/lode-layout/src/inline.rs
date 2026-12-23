@@ -652,8 +652,8 @@ pub(crate) fn resolve_indent(v: &LengthPercentage, base: f32) -> f32 {
 /// of one style.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct ItemFont {
-    font: FontId,
-    size: f32,
+    pub(crate) font: FontId,
+    pub(crate) size: f32,
     pub(crate) above: f32,
     below: f32,
     /// Font ascent and descent (the content area, no leading); for an atomic inline its
@@ -801,7 +801,8 @@ fn layout_atomic<'b, T: TextSystem>(
         },
     );
     keep_escaped(item, &mut r, escaped);
-    let mut placed = place_atomic(&a.node.style, r);
+    let baseline = engine.control_baseline(&a.node, &r);
+    let mut placed = place_atomic(&a.node.style, r, baseline);
     if let Some(crate::box_gen::BoxExtra::Ruby { annotation, align }) = a.node.extra.as_deref() {
         adjust_ruby_align(&mut placed.layout, *annotation, *align);
     }
@@ -916,9 +917,14 @@ pub(crate) fn atomic_width<T: TextSystem>(
     clamp_size(width, limits)
 }
 
-/// The placed atomic inline for the laid-out box `r`.
+/// The placed atomic inline for the laid-out box `r`. A form control can have a baseline of its
+/// own, `control`.
 #[inline(never)]
-pub(crate) fn place_atomic(style: &ComputedStyle, r: Box<BlockResult<'_>>) -> Box<PlacedAtomic> {
+pub(crate) fn place_atomic(
+    style: &ComputedStyle,
+    r: Box<BlockResult<'_>>,
+    control: Option<f32>,
+) -> Box<PlacedAtomic> {
     let r = *r;
     let m = r.layout.dimensions.margin_box();
     let height = finite(m.height);
@@ -933,7 +939,8 @@ pub(crate) fn place_atomic(style: &ComputedStyle, r: Box<BlockResult<'_>>) -> Bo
         lode_css::BaselineSource::First => r.first_baseline,
         lode_css::BaselineSource::Last => r.last_baseline,
     };
-    let above = match baseline {
+    let above = match control.or(baseline) {
+        Some(b) if control.is_some() => finite(b - m.y),
         Some(b) if !style.overflow_x.is_scrollable() && !style.overflow_y.is_scrollable() => {
             finite(b - m.y)
         }
