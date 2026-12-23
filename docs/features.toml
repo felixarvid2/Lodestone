@@ -246,8 +246,8 @@ note = "Element.animate, Element and Document getAnimations, DocumentTimeline, A
 
 [[category.feature]]
 name = "Compositor animations"
-status = "partial"
-note = "The wgpu thread animates eligible isolated transform and opacity layers over cached tiles. Other effects use the document frame loop. See design/GPU_COMPOSITOR.md."
+status = "supported"
+note = "The wgpu thread animates isolated transform, opacity and pointwise CSS filter layers over cached tiles. It samples keyframes and transitions and clamps up to two filter functions in order. Longer lists, blur, drop-shadow, masks, clips and changes affecting layout stay on the document renderer. See design/GPU_COMPOSITOR.md."
 
 [[category.feature]]
 name = "CSS Transitions"
