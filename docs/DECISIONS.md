@@ -443,7 +443,8 @@ document's script can reach another's objects synchronously, and cross-origin fr
 **Decision.** Every frame document that runs scripts gets **its own `ScriptHost`**: its own Boa
 context, event loop, module map and loaders, created for the frame's own origin. **No
 JavaScript object or value ever crosses two contexts.** `parent`, `top`, `contentWindow` and
-`event.source` are stubs made in the caller's own realm that carry only a window id, with
+`event.source` are stubs made in the caller's own realm that carry only a window id (one per frame,
+whatever document it shows), with
 message data copied as plain data and delivered as a queued task after an origin check against
 the host's origin values. Synchronous same-origin access (`contentDocument`,
 `parent.document`) is not offered. `javascript:` URLs stay blocked everywhere: as an iframe

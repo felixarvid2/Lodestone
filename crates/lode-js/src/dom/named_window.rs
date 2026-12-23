@@ -32,18 +32,34 @@ struct Named {
     many: bool,
 }
 
+/// The names of a document and its iframes, in tree order.
+#[derive(Default)]
+struct Index {
+    names: HashMap<String, Named>,
+    frames: Vec<NodeId>,
+}
+
 /// The names of the document at one tree revision.
 #[derive(Default)]
-pub(super) struct Names(RefCell<Option<(u64, HashMap<String, Named>)>>);
+pub(super) struct Names(RefCell<Option<(u64, Index)>>);
 
 impl Names {
-    fn get(&self, d: &Document, name: &str) -> Option<Named> {
+    fn with<R>(&self, d: &Document, f: impl FnOnce(&Index) -> R) -> R {
         let mut slot = self.0.borrow_mut();
-        let (revision, names) = slot.get_or_insert_with(|| (d.tree_revision(), index(d)));
+        let (revision, index) = slot.get_or_insert_with(|| (d.tree_revision(), Index::of(d)));
         if *revision != d.tree_revision() {
-            (*revision, *names) = (d.tree_revision(), index(d));
+            (*revision, *index) = (d.tree_revision(), Index::of(d));
         }
-        names.get(name).copied()
+        f(index)
+    }
+
+    fn get(&self, d: &Document, name: &str) -> Option<Named> {
+        self.with(d, |i| i.names.get(name).copied())
+    }
+
+    /// How many frames the document has.
+    pub(super) fn frames(&self, d: &Document) -> usize {
+        self.with(d, |i| i.frames.len())
     }
 }
 
@@ -55,53 +71,62 @@ pub(super) fn names_of(el: &lode_dom::ElementData) -> [Option<&str>; 2] {
     [el.id(), name.filter(|n| el.id() != Some(n))]
 }
 
-fn index(d: &Document) -> HashMap<String, Named> {
-    let mut names: HashMap<String, Named> = HashMap::new();
-    // Bounded like `getElementById`, and the copied text like any other text a script makes.
-    let mut left = MAX_TEXT_BYTES;
-    for n in collections::ElementsBelow::new(d, d.root()).take(MAX_ID_SCAN) {
-        let Some(el) = d.element(n) else { continue };
-        let frame = (el.namespace == Namespace::Html && &*el.name == "iframe")
-            .then(|| el.attr("name"))
-            .flatten();
-        let mut add = |name: &str, first: Option<NodeId>, frame: Option<NodeId>| {
-            if name.is_empty() || name.len() > left {
-                return;
+impl Index {
+    fn of(d: &Document) -> Index {
+        let mut frames = Vec::new();
+        let mut names: HashMap<String, Named> = HashMap::new();
+        // Bounded like `getElementById`, and the copied text like any other text a script makes.
+        let mut left = MAX_TEXT_BYTES;
+        for n in collections::ElementsBelow::new(d, d.root()).take(MAX_ID_SCAN) {
+            let Some(el) = d.element(n) else { continue };
+            let is_frame = el.namespace == Namespace::Html && &*el.name == "iframe";
+            if is_frame {
+                frames.push(n);
             }
-            match names.entry(name.to_owned()) {
-                Entry::Occupied(mut e) => {
-                    let e = e.get_mut();
-                    e.frame = e.frame.or(frame);
-                    e.many |= e.first.is_some() && first.is_some();
-                    e.first = e.first.or(first);
+            let frame = is_frame.then(|| el.attr("name")).flatten();
+            let mut add = |name: &str, first: Option<NodeId>, frame: Option<NodeId>| {
+                if name.is_empty() || name.len() > left {
+                    return;
                 }
-                Entry::Vacant(e) => {
-                    left -= name.len();
-                    e.insert(Named {
-                        first,
-                        frame,
-                        many: false,
-                    });
+                match names.entry(name.to_owned()) {
+                    Entry::Occupied(mut e) => {
+                        let e = e.get_mut();
+                        e.frame = e.frame.or(frame);
+                        e.many |= e.first.is_some() && first.is_some();
+                        e.first = e.first.or(first);
+                    }
+                    Entry::Vacant(e) => {
+                        left -= name.len();
+                        e.insert(Named {
+                            first,
+                            frame,
+                            many: false,
+                        });
+                    }
                 }
+            };
+            if let Some(name) = frame {
+                add(name, None, Some(n));
             }
-        };
-        if let Some(name) = frame {
-            add(name, None, Some(n));
+            for name in names_of(el).into_iter().flatten() {
+                add(name, Some(n), None);
+            }
         }
-        for name in names_of(el).into_iter().flatten() {
-            add(name, Some(n), None);
-        }
+        Index { names, frames }
     }
-    names
 }
 
 /// What `key` names in the document of the global object, unless an object further up the
-/// prototype chain has a property of that name.
+/// prototype chain has a property of that name. A number is that of a frame.
 fn named(args: &[JsValue], ctx: &mut Context) -> JsResult<Option<(Rc<Shared>, String, Named)>> {
     let (target, key) = split(args, ctx)?;
+    let mut number = None;
     let name = match &key {
         PropertyKey::String(name) => name.to_std_string_escaped(),
-        PropertyKey::Index(i) => i.get().to_string(),
+        PropertyKey::Index(i) => {
+            number = Some(i.get() as usize);
+            i.get().to_string()
+        }
         PropertyKey::Symbol(_) => return Ok(None),
     };
     if target.has_property(key, ctx)? {
@@ -109,11 +134,17 @@ fn named(args: &[JsValue], ctx: &mut Context) -> JsResult<Option<(Rc<Shared>, St
     }
     let shared = events::shared_of(ctx)?;
     // The host holds the document: it runs no page script now, and a missing name is no error.
-    let found = shared
-        .doc
-        .try_borrow()
-        .ok()
-        .and_then(|d| shared.names.get(&d, &name));
+    let found = shared.doc.try_borrow().ok().and_then(|d| {
+        let frame = number.and_then(|i| shared.names.with(&d, |x| x.frames.get(i).copied()));
+        match frame {
+            Some(frame) => Some(Named {
+                first: None,
+                frame: Some(frame),
+                many: false,
+            }),
+            None => shared.names.get(&d, &name),
+        }
+    });
     Ok(found.map(|n| (shared, name, n)))
 }
 
@@ -127,7 +158,7 @@ fn split(args: &[JsValue], ctx: &mut Context) -> JsResult<(JsObject, PropertyKey
 }
 
 /// The value of a name: the window of a frame, the element, or a live collection of several.
-/// `None` for a frame that has no window yet and no element of that name.
+/// `None` for a frame that has no window and no element of that name.
 fn value(
     shared: &Rc<Shared>,
     name: String,

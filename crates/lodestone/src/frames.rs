@@ -1442,6 +1442,10 @@ impl FrameSet {
         owner: &Owner<'_>,
         cx: &mut SyncCx<'_>,
     ) -> bool {
+        if let (Some(tree), Some(window)) = (&cx.env.windows, owner.window) {
+            tree.borrow_mut()
+                .keep_frames(window, |n| doc.contains(n) && connected(doc, n));
+        }
         // The size of the content box and its offset in the border box (`None` without a box).
         type Wanted = (NodeId, Size, Option<(f32, f32)>);
         let mut wanted: Vec<Wanted> = Vec::new();
