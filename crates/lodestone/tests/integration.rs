@@ -411,6 +411,8 @@ mod transforms;
 mod transitions;
 #[path = "trusted_types.rs"]
 mod trusted_types;
+#[path = "ua_styles.rs"]
+mod ua_styles;
 #[path = "vertical_align.rs"]
 mod vertical_align;
 #[path = "vertical_flow.rs"]

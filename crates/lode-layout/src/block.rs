@@ -19,8 +19,8 @@
 //! parent's flow. While the in-flow tree is laid out each one is recorded with its static
 //! position ([`PendingAbs`]); the nearest ancestor that is positioned (any `position` other than
 //! `static`) or has a `transform`, `filter` or `backdrop-filter` (for `fixed` boxes too,
-//! CSS Transforms 1 §3, Filter Effects 1 §2, Filter Effects 2 §3), or an
-//! `inline-block`, then lays them out against its padding box once its own size
+//! CSS Transforms 1 §3, Filter Effects 1 §2, Filter Effects 2 §3) then lays
+//! them out against its padding box once its own size
 //! is known (§10.1, §10.3.7, §10.6.4; a replaced box takes its width as an inline replaced
 //! box does, §10.3.8) and appends them to its `children` (so they paint after the
 //! in-flow content and are clipped by that box's `overflow`, as §11.1.1 requires). Boxes nothing
@@ -513,8 +513,8 @@ impl StaticAlign {
     pub(crate) fn fraction(align: lode_css::AlignItems) -> f32 {
         use lode_css::AlignItems as A;
         match align {
-            A::Center => 0.5,
-            A::End | A::FlexEnd | A::FlowEnd => 1.0,
+            A::Center | A::SafeCenter => 0.5,
+            A::SafeEnd | A::SafeFlexEnd | A::End | A::FlexEnd | A::FlowEnd => 1.0,
             A::Stretch | A::FlexStart | A::Start | A::Baseline | A::LastBaseline | A::FlowStart => {
                 0.0
             }
@@ -654,7 +654,9 @@ pub(crate) enum Flow {
     Root,
     /// An `inline-block` box with its used content width already decided; it
     /// establishes a block formatting context and its auto margins are 0.
-    Atomic { width: f32 },
+    /// `claims`: it is the containing block of every absolute box in it, positioned or not (its
+    /// caller has nowhere to pass them on to).
+    Atomic { width: f32, claims: bool },
     /// A flex item laid out by [`crate::flex`]: like `Atomic` (a formatting context root with
     /// auto margins 0, which the flex algorithm resolves itself), and `height`, when set, is the
     /// used content height (the main size or the stretched cross size decided by the flex
@@ -1063,10 +1065,11 @@ fn geometry(
         | Flow::Float { .. }
         | Flow::Flex { .. }
         | Flow::Table { .. }
-        | Flow::Cell { .. } => {
+        | Flow::Cell { .. }
+        | Flow::Atomic { claims: false, .. } => {
             matches!(style.position, Position::Relative | Position::Sticky) || transformed
         }
-        Flow::Atomic { .. } | Flow::Abs(_) => true,
+        Flow::Atomic { claims: true, .. } | Flow::Abs(_) => true,
     };
     g.takes_fixed = transformed && !matches!(flow, Flow::Root);
     g
@@ -1661,6 +1664,25 @@ impl AnchorIndex {
     }
 }
 
+/// The share of the free space before an out-of-flow box between two offsets with this
+/// `justify-self` or `align-self`; `None` for one that is stretched. A `table` fits its content
+/// also at `normal`.
+fn self_alignment(a: Option<AlignItems>, table: bool) -> Option<f32> {
+    match a {
+        None | Some(AlignItems::Stretch) => table.then_some(0.0),
+        Some(AlignItems::Center | AlignItems::SafeCenter) => Some(0.5),
+        Some(
+            AlignItems::End
+            | AlignItems::FlexEnd
+            | AlignItems::FlowEnd
+            | AlignItems::SafeEnd
+            | AlignItems::SafeFlexEnd
+            | AlignItems::LastBaseline,
+        ) => Some(1.0),
+        Some(_) => Some(0.0),
+    }
+}
+
 /// Moves an out-of-flow box placed with a `bottom` offset and an auto height once its
 /// height is known.
 fn adjust_abs_y(r: &mut BlockResult<'_>, known_y: Option<f32>, vertical: &AbsVertical) {
@@ -2006,15 +2028,17 @@ fn area_align_axis(
     if let Some(a) = user {
         return match a {
             AlignItems::Stretch => AreaAlign::Stretch,
-            AlignItems::Center => AreaAlign::Fraction(0.5),
+            AlignItems::Center | AlignItems::SafeCenter => AreaAlign::Fraction(0.5),
             AlignItems::Start
             | AlignItems::FlexStart
             | AlignItems::FlowStart
             | AlignItems::Baseline
             | AlignItems::LastBaseline => AreaAlign::Fraction(start_fraction),
-            AlignItems::End | AlignItems::FlexEnd | AlignItems::FlowEnd => {
-                AreaAlign::Fraction(1.0 - start_fraction)
-            }
+            AlignItems::End
+            | AlignItems::FlexEnd
+            | AlignItems::FlowEnd
+            | AlignItems::SafeEnd
+            | AlignItems::SafeFlexEnd => AreaAlign::Fraction(1.0 - start_fraction),
         };
     }
     match track {
@@ -2418,7 +2442,7 @@ fn horizontal(
     (intr, fits): (Option<Intrinsic>, bool),
 ) -> Horizontal {
     let cbw = cb.width;
-    if let Flow::Atomic { width } | Flow::Flex { width, .. } | Flow::Float { width } = flow {
+    if let Flow::Atomic { width, .. } | Flow::Flex { width, .. } | Flow::Float { width } = flow {
         let pl = resolve_lp(&style.padding.left, cbw);
         let bl = non_negative(style.border_width.left);
         let ml = resolve_margin(&style.margin.left, cbw).unwrap_or(0.0);
@@ -2583,6 +2607,7 @@ fn trim_inline_lines<T: TextSystem>(
     style: &ComputedStyle,
     lines: &mut [LineBox],
     statics: &mut crate::inline::InlineStatics,
+    escaped: &mut [crate::inline::Escaped<'_>],
     trim_start: bool,
     trim_end: bool,
 ) {
@@ -2634,6 +2659,9 @@ fn trim_inline_lines<T: TextSystem>(
     if shift != 0.0 {
         for (_, r) in &mut statics.containing {
             r.y = finite(r.y - shift);
+        }
+        for e in escaped {
+            e.abs.shift(0.0, -shift);
         }
     }
     // The static positions of out-of-flow boxes on the lines follow the trimmed lines
@@ -3166,7 +3194,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             } => return,
             Flow::Abs(a) if a.height.is_some() => return,
             // The width was decided by the algorithm of the flow (stretch, shrink-to-fit, ...).
-            Flow::Flex { width, .. } | Flow::Float { width } | Flow::Atomic { width } => {
+            Flow::Flex { width, .. } | Flow::Float { width } | Flow::Atomic { width, .. } => {
                 crate::replaced::height_for_width(style, natural, width, Some(cb.width), cb.height)
             }
             Flow::Abs(a) => crate::replaced::height_for_width(
@@ -4031,7 +4059,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let ellipsis = !style.text_overflow.is_clip()
             && (style.overflow_x != lode_css::Overflow::Visible
                 || b.kind == crate::BoxKind::AnonymousBlock);
-        let (mut lines, mut statics) = layout_inline(
+        let flow = layout_inline(
             items,
             style,
             b.first_line.as_deref(),
@@ -4040,11 +4068,32 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             (g.h.content_x, start, g.h.width),
             g.specified_height,
         );
+        self.take_lines(b, g, st, start, *flow);
+    }
+
+    /// The part of [`Self::flow_inline`] after the recursion.
+    #[inline(never)]
+    fn take_lines<'b>(
+        &self,
+        b: &'b BoxNode,
+        g: &Geometry,
+        st: &mut Flowed<'b>,
+        start: f32,
+        flow: crate::inline::InlineFlow<'b>,
+    ) {
+        let crate::inline::InlineFlow {
+            mut lines,
+            mut statics,
+            mut escaped,
+        } = flow;
+        let __s = self.style_of(b);
+        let style = &*__s;
         trim_inline_lines(
             self.text,
             style,
             &mut lines,
             &mut statics,
+            &mut escaped,
             g.trim_start,
             g.trim_end,
         );
@@ -4066,7 +4115,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             st.pending = CollapsedMargin::default();
             st.has_content = true;
         }
-        self.place_inline_abs(b, g, st, start, statics);
+        self.place_inline_abs(b, g, st, start, statics, escaped);
     }
 
     /// Records the out-of-flow boxes of the inline content of `b` (see [`crate::inline`]): a box
@@ -4083,6 +4132,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st: &mut Flowed<'b>,
         start: f32,
         statics: crate::inline::InlineStatics,
+        escaped: Vec<crate::inline::Escaped<'b>>,
     ) {
         // By box (the markers are recorded in line order; there is one per box).
         let mut recs: Vec<Option<&crate::inline::StaticPos>> = vec![None; b.abs.len()];
@@ -4093,6 +4143,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
         let containing: std::collections::HashMap<_, _> =
             statics.containing.iter().copied().collect();
+        let mut waiting = Vec::with_capacity(b.abs.len() + escaped.len());
         for (index, a) in b.abs.iter().enumerate() {
             let Some(rec) = recs[index] else {
                 if st.content_y.is_none() {
@@ -4108,8 +4159,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 let below = if rec.content_before { rec.height } else { 0.0 };
                 (g.h.content_x, finite(rec.y + below))
             };
-            let pending = PendingAbs::new(&a.node, x, y);
-            let owner = rec.containing;
+            waiting.push((PendingAbs::new(&a.node, x, y), rec.containing));
+        }
+        waiting.extend(escaped.into_iter().map(|e| (e.abs, e.containing)));
+        for (pending, owner) in waiting {
             let cb = owner.and_then(|n| containing.get(&n).copied());
             match cb {
                 Some(rect) => {
@@ -4368,8 +4421,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
         match style.align_content {
             A::Start | A::FlexStart | A::SpaceBetween => return ContentAlign::START,
-            A::Center | A::SpaceAround | A::SpaceEvenly => return safe(0.5),
-            A::End | A::FlexEnd => return safe(1.0),
+            A::Center | A::SafeCenter | A::SpaceAround | A::SpaceEvenly => return safe(0.5),
+            A::End | A::FlexEnd | A::SafeEnd | A::SafeFlexEnd => return safe(1.0),
             A::Stretch => {}
         }
         let Some(e) = self.html_element(b) else {
@@ -5150,6 +5203,18 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 ),
             )
         });
+        // Between two offsets `justify-self` and `align-self` place the box in the space they
+        // leave (CSS Position 3 §4.1), and then an `auto` size is not stretched. A table never is.
+        let cb_style = owner.and_then(|n| self.styles.get(n));
+        let rtl = cb_style.is_some_and(|s| s.direction == lode_css::Direction::Rtl);
+        let upright = pa.is_none() && !cb_style.is_some_and(|s| s.writing_mode.is_vertical());
+        let is_table = matches!(style.display, Display::Table | Display::InlineTable);
+        let own_h = (left.is_some() && right.is_some() && upright)
+            .then(|| self_alignment(style.justify_self, is_table))
+            .flatten();
+        let own_v = (top.is_some() && bottom.is_some() && upright)
+            .then(|| self_alignment(style.align_self, is_table))
+            .flatten();
         let stretch_h = matches!(align, Some((AreaAlign::Stretch, _)));
         let stretch_v = matches!(align, Some((_, AreaAlign::Stretch)));
         let (ins_l, ins_r) = (left.unwrap_or(0.0), right.unwrap_or(0.0));
@@ -5160,7 +5225,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let intrinsic: Option<Intrinsic> = (k.width.is_intrinsic()
             || k.min_width.is_intrinsic()
             || k.max_width.is_intrinsic()
-            || (wsz(&style.width).is_none() && !(left.is_some() && right.is_some()))
+            || (wsz(&style.width).is_none()
+                && (own_h.is_some() || !(left.is_some() && right.is_some())))
             || (pa.is_some() && !stretch_h && wsz(&style.width).is_none()))
         .then(|| self.box_intrinsic(node));
         // Static left edge, relative to the containing block.
@@ -5212,7 +5278,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 let free = cbw - l - r - w - hedges;
                 let (ml, mr) = match (ml, mr) {
                     (None, None) if free >= 0.0 => (free / 2.0, free / 2.0),
-                    // Negative: `direction: ltr` zeroes the left margin.
+                    // Negative: the margin on the start side is zero.
+                    (None, None) if rtl => (free, 0.0),
                     (None, None) => (0.0, free),
                     (None, Some(mr)) => (free - mr, mr),
                     (Some(ml), None) => (ml, free - ml),
@@ -5251,16 +5318,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // width is the natural width even when `left` and `right` are both set, and the
         // over-constrained offsets then resolve around it (steps 3 to 6).
         let replaced_width = node.replaced().and_then(|r| {
-            // Only a loaded image has a natural size of its own here. A form control (a
-            // "semi-replaced" element) and a frame keep the equation of §10.3.7 instead:
-            // their `auto` width stretches or shrinks between the offsets, and a control
-            // without an intrinsic width would otherwise collapse to nothing.
-            (r.image.is_some() || r.svg.is_some()).then(|| {
+            // A form control (a "semi-replaced" element) keeps the equation of §10.3.7: its
+            // `auto` width stretches or shrinks between the offsets, and one without an
+            // intrinsic width would otherwise collapse to nothing.
+            r.control.is_none().then(|| {
                 crate::replaced::used_size(style, r.natural(style), Some(cbw), Some(cbh)).0
             })
         });
-        let fit_width = (pa.is_some() && !stretch_h && width_value.is_none())
+        let fit_width = ((pa.is_some() && !stretch_h || own_h.is_some()) && width_value.is_none())
             .then(|| shrink(cbw - ins_l - ins_r - ml.unwrap_or(0.0) - mr.unwrap_or(0.0) - hedges));
+        let inset_both = left.is_some() && right.is_some();
+        let auto_margins = (ml.is_none() || mr.is_none(), mt.is_none() || mb.is_none());
         let mut solved = solve_h(replaced_width.or(ratio_width).or(width_value).or(fit_width));
         if let Some(max) = wsz(&style.max_width).or_else(|| keyword(&k.max_width))
             && solved.1 > max
@@ -5286,6 +5354,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     left = finite(cx - cb.x - mw / 2.0);
                 }
             }
+        }
+        // Both offsets are set: what is left over goes to the end side, or as `justify-self` has
+        // it.
+        if upright && inset_both && !auto_margins.0 {
+            let free = cbw - ins_l - ins_r - hedges - ml - mr - width;
+            let f = own_h.filter(|_| free > 0.0).unwrap_or(0.0);
+            left = finite(ins_l + if rtl { 1.0 - f } else { f } * free);
         }
         // The static position of a flex or grid container's child: aligned in the container's
         // content box (Flexbox §4.1, Grid §9.2).
@@ -5342,12 +5417,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
         if let (None, Some(t), Some(bt)) = (height, top, bottom)
             && !height_kw
+            && own_v.is_none()
             && (pa.is_none() || stretch_v)
         {
             // Auto height between two offsets stretches to fill the containing block
             // (or the position-area with `align-self: stretch`).
             height = Some(clamp_h(non_negative(cbh - t - bt - mt - mb - vedges)));
         }
+        let own_area = own_v.filter(|_| !auto_margins.1).map(AreaAlign::Fraction);
         let vertical = AbsVertical {
             top,
             bottom,
@@ -5356,11 +5433,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             margins: (mt, mb),
             vedges,
             align: p.align,
-            area: align.as_ref().map(|(_, v)| *v),
+            area: align.as_ref().map(|(_, v)| *v).or(own_area),
             static_y: p.y,
         };
         let needs_height = p.align.is_some_and(|a| a.y != 0.0) && top.is_none() && bottom.is_none();
-        let known = (pa.is_none() || height.is_some())
+        let known = (pa.is_none() && own_v.is_none() || height.is_some())
             && (top.is_some() || bottom.is_none() || height.is_some())
             && (height.is_some() || !needs_height);
         let known_y = known.then(|| finite(cb.y + vertical.margin_top(height.unwrap_or(0.0))));

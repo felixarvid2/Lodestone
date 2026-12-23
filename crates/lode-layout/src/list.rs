@@ -169,6 +169,9 @@ pub(crate) fn format_ordinal(styles: &CounterStyles, ty: &ListStyleType, n: i32)
     styles.marker_text(ty, n)
 }
 
+/// The space between an outside bullet or marker image and the content, in px.
+const BULLET_GAP: f32 = 7.0;
+
 /// Positions the marker of a list item whose principal box has `style`, with
 /// its content box starting at `content_x` and the first line on `baseline`. With `rtl` the
 /// marker is on the right: `content_x` is then the right edge of the content box and the marker
@@ -187,13 +190,17 @@ pub(crate) fn place_marker<T: TextSystem>(
     let size = used_font_size(text, font, style);
     match spec {
         MarkerSpec::Bullet(shape) => {
-            let d = if style.list_style_image.is_some() {
-                size
+            // The geometry other engines draw bullets with, in whole pixels: from the ascent of
+            // the font, with 7 px between the space of the bullet and the content.
+            let ascent = non_negative(text.metrics(font, size).ascent).round();
+            let (d, gap, top) = if style.list_style_image.is_some() {
+                (size, BULLET_GAP, baseline - size)
             } else {
-                size * 0.33
+                let space = (ascent * 2.0 / 3.0).floor();
+                let d = ((space + 1.0) / 2.0).floor();
+                let top = (3.0 * (ascent - space) / 2.0).floor();
+                (d, BULLET_GAP + space - d, baseline - ascent + top)
             };
-            let gap = size * 0.5;
-            let cy = finite(baseline - size * 0.3);
             Some(ListMarker::Bullet {
                 shape: *shape,
                 rect: Rect {
@@ -202,7 +209,7 @@ pub(crate) fn place_marker<T: TextSystem>(
                     } else {
                         content_x - gap - d
                     }),
-                    y: finite(cy - d / 2.0),
+                    y: finite(top),
                     width: d,
                     height: d,
                 },

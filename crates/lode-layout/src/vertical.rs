@@ -1005,7 +1005,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             phys_cb,
             0.0,
             CollapsedMargin::default(),
-            Flow::Atomic { width },
+            Flow::Atomic {
+                width,
+                claims: true,
+            },
         );
         self.vertical_mode.set(previous);
         let phys_layout = phys.layout;
@@ -1075,6 +1078,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             CollapsedMargin::default(),
             Flow::Atomic {
                 width: non_negative(pd.content.height),
+                claims: true,
             },
         );
         let placed = place_atomic(&synthetic.style, placeholder);

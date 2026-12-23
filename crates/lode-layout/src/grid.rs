@@ -1368,6 +1368,9 @@ enum Distribute {
     Start,
     End,
     Center,
+    /// `safe center` and `safe end`.
+    SafeCenter,
+    SafeEnd,
     Between,
     Around,
     Evenly,
@@ -1385,6 +1388,8 @@ fn distribute_of_justify(cs: &ComputedStyle) -> Distribute {
         | JustifyContent::Start => Distribute::Start,
         JustifyContent::FlexEnd | JustifyContent::End => Distribute::End,
         JustifyContent::Center => Distribute::Center,
+        JustifyContent::SafeCenter => Distribute::SafeCenter,
+        JustifyContent::SafeEnd | JustifyContent::SafeFlexEnd => Distribute::SafeEnd,
         JustifyContent::SpaceBetween => Distribute::Between,
         JustifyContent::SpaceAround => Distribute::Around,
         JustifyContent::SpaceEvenly => Distribute::Evenly,
@@ -1396,6 +1401,8 @@ fn distribute_of_align(a: AlignContent) -> Distribute {
         AlignContent::Stretch | AlignContent::FlexStart | AlignContent::Start => Distribute::Start,
         AlignContent::FlexEnd | AlignContent::End => Distribute::End,
         AlignContent::Center => Distribute::Center,
+        AlignContent::SafeCenter => Distribute::SafeCenter,
+        AlignContent::SafeEnd | AlignContent::SafeFlexEnd => Distribute::SafeEnd,
         AlignContent::SpaceBetween => Distribute::Between,
         AlignContent::SpaceAround => Distribute::Around,
         AlignContent::SpaceEvenly => Distribute::Evenly,
@@ -1414,6 +1421,8 @@ fn distribute_free(d: Distribute, free: f32, n: usize) -> (f32, f32) {
         Distribute::Start => (0.0, 0.0),
         Distribute::End => (free, 0.0),
         Distribute::Center => (free / 2.0, 0.0),
+        Distribute::SafeCenter if free > 0.0 => (free / 2.0, 0.0),
+        Distribute::SafeEnd if free > 0.0 => (free, 0.0),
         Distribute::Between if free > 0.0 && n > 1 => (0.0, free / (nf - 1.0)),
         Distribute::Around if free > 0.0 => (free / nf / 2.0, free / nf),
         Distribute::Evenly if free > 0.0 => (free / (nf + 1.0), free / (nf + 1.0)),
@@ -2281,9 +2290,9 @@ fn lanes_dense_path(
 /// The space is measured from the fill start, so `start` and `end` swap with
 /// `fill-reverse`.
 fn lanes_align_shift(align: AlignItems, free: f32, fill_reverse: bool) -> f32 {
-    match align {
+    match align.with_room(free) {
         AlignItems::FlowEnd => free,
-        AlignItems::Center => free / 2.0,
+        AlignItems::Center | AlignItems::SafeCenter => free / 2.0,
         AlignItems::Start | AlignItems::FlexStart => {
             if fill_reverse {
                 free
@@ -2291,7 +2300,7 @@ fn lanes_align_shift(align: AlignItems, free: f32, fill_reverse: bool) -> f32 {
                 0.0
             }
         }
-        AlignItems::End | AlignItems::FlexEnd => {
+        AlignItems::End | AlignItems::FlexEnd | AlignItems::SafeEnd | AlignItems::SafeFlexEnd => {
             if fill_reverse {
                 0.0
             } else {
@@ -2592,7 +2601,7 @@ fn align_axis(a: AlignItems, free: f32, start: Option<f32>, end: Option<f32>) ->
         let share = if free > 0.0 { free / autos as f32 } else { 0.0 };
         (0.0, start.unwrap_or(share), end.unwrap_or(share))
     } else {
-        let offset = match a {
+        let offset = match a.with_room(free) {
             AlignItems::Center => free / 2.0,
             AlignItems::End | AlignItems::FlexEnd | AlignItems::FlowEnd => free,
             _ => 0.0,
