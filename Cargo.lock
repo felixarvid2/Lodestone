@@ -1367,6 +1367,7 @@ version = "0.1.0"
 dependencies = [
  "lode-css",
  "lode-dom",
+ "lode-html",
  "lode-image",
  "lode-text",
  "roxmltree",

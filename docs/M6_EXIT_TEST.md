@@ -132,6 +132,14 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-23, night: gate 2, the tasks themselves. An agent did them over MCP in the sandbox, one
+  site at a time, and what stopped it was fixed when it was ours: SVG icons and masks in the wrong
+  size and colour, menus painted below the page, table columns, content that was not centred in
+  buttons, `pointer-events: all`, `:dir()`, and no word of why a form was not sent. Of the sites
+  that the proxy here lets through, 32 tasks are done, among them search, product and cart at Kjell
+  (027) and Webhallen (025). Three carts are not: IKEA (021) and Biltema (026) send theirs to another
+  origin with a preflight, and Steam's (022) button is a `javascript:` link; both are blocked on
+  purpose and are the owner's to decide. Not a counted run.
 - 2026-12-22, late night: gate 6, an independent review of the sandbox and the broker's IPC. Its
   three findings are fixed: DNS rebinding through the page's own origin, frames of local addresses,
   and a window that never named the page's host. The network services lost their right to programs,

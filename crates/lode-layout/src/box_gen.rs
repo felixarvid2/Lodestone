@@ -152,6 +152,7 @@ impl BoxNode {
                 canvas_size: None,
                 control: Some(*m),
                 density: 1.0,
+                svg: None,
             }),
             _ => None,
         }
@@ -598,6 +599,11 @@ impl Builder<'_> {
                     .then(|| self.doc.canvas_size(el)),
                     control: mark,
                     density: entry.map_or(1.0, |e| crate::replaced::sane_density(e.density)),
+                    svg: self
+                        .doc
+                        .element(el)
+                        .filter(|e| e.namespace == lode_dom::Namespace::Svg)
+                        .map(|e| crate::replaced::SvgSize::of(e, style)),
                 }))),
                 abs: Vec::new(),
                 first_line: None,
@@ -695,6 +701,7 @@ impl Builder<'_> {
                 canvas_size: None,
                 control: None,
                 density: 1.0,
+                svg: None,
             }))),
             abs: Vec::new(),
             first_line: None,

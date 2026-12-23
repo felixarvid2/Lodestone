@@ -346,3 +346,48 @@ fn ua_sheet_sets_appearance_auto_on_controls() {
         assert_eq!(st.get(n).unwrap().appearance, want, "{name}");
     }
 }
+
+/// The corners of the user agent sheet go with the native look, as in Chromium.
+#[test]
+fn a_control_that_the_page_paints_has_no_round_corners() {
+    let radius = |css: &str| {
+        let mut d = Document::new();
+        let root = d.root();
+        let button = el(&mut d, root, "button", &[]);
+        let sheet = parse_stylesheet(css, Origin::Author);
+        let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+        computed_property_value(st.get(button).unwrap(), "border-radius", None).unwrap()
+    };
+    for native in ["", "color: red; padding: 5px", "appearance: button"] {
+        assert_ne!(radius(&format!("button {{ {native} }}")), "0px", "{native}");
+    }
+    for painted in [
+        "border: 0",
+        "background: red",
+        "background-image: none",
+        "border-inline-color: red",
+        "appearance: none",
+    ] {
+        assert_eq!(
+            radius(&format!("button {{ {painted} }}")),
+            "0px",
+            "{painted}"
+        );
+    }
+    let own = "button { border: 0; border-radius: 9px }";
+    assert_eq!(radius(own), "9px");
+}
+
+/// A button takes `white-space` from what is around it, unlike the other text controls.
+#[test]
+fn a_button_inherits_white_space() {
+    let mut d = Document::new();
+    let root = d.root();
+    let div = el(&mut d, root, "div", &[]);
+    let button = el(&mut d, div, "button", &[]);
+    let input = el(&mut d, div, "input", &[("type", "submit")]);
+    let sheet = parse_stylesheet("div { white-space: nowrap }", Origin::Author);
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    let of = |n| computed_property_value(st.get(n).unwrap(), "white-space", None).unwrap();
+    assert_eq!((of(button), of(input)), ("nowrap".into(), "pre".into()));
+}

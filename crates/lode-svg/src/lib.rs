@@ -329,6 +329,29 @@ impl<'a> Scene<'a> {
         }
         Some(())
     }
+    /// What a `<mask>` lets through. Its region (`x`, `y`, `width`, `height`) is not applied,
+    /// and `maskContentUnits` is `userSpaceOnUse`.
+    fn mask(&mut self, root: N<'a>, sp: Space, (w, h): (u32, u32)) -> Option<Mask> {
+        self.visit(root)?;
+        if sp.depth > MAX_DEPTH {
+            return None;
+        }
+        let st = Style::default().cascade(root, &self.rules, &mut self.bytes_left)?;
+        let mut layer = Pixmap::new(w, h)?;
+        let here = Space {
+            depth: sp.depth + 1,
+            ..sp
+        };
+        for n in root.children().filter(N::is_element) {
+            self.node(&mut layer, n, &st, here, false)?;
+        }
+        let kind = if st.get("mask-type") == "alpha" {
+            sk::MaskType::Alpha
+        } else {
+            sk::MaskType::Luminance
+        };
+        Some(Mask::from_pixmap(layer.as_ref(), kind))
+    }
     fn text(
         &mut self,
         pix: &mut Pixmap,
@@ -389,13 +412,7 @@ impl<'a> Scene<'a> {
         if !svg(n) {
             return Some(());
         }
-        // SVG 2 `8.6: a zero viewBox dimension disables rendering of
-        // this viewport, even if the outer CSS box has positive area.
-        if matches!(n.tag_name().name(), "svg" | "symbol")
-            && let Some(v) = n.attribute("viewBox").and_then(|s| path::numbers(s, 4))
-            && v.len() == 4
-            && (v[2] == 0. || v[3] == 0.)
-        {
+        if matches!(n.tag_name().name(), "svg" | "symbol") && empty_view(n) {
             return Some(());
         }
         let s = parent.cascade(n, &self.rules, &mut self.bytes_left)?;
@@ -463,7 +480,11 @@ impl<'a> Scene<'a> {
             .and_then(|id| self.ids.get(id))
             .copied()
             .filter(|n| n.has_tag_name("clipPath"));
-        if opacity == 1. && clip.is_none() {
+        let luminance = fragment(s.get("mask"))
+            .and_then(|id| self.ids.get(id))
+            .copied()
+            .filter(|n| n.has_tag_name("mask"));
+        if opacity == 1. && clip.is_none() && luminance.is_none() {
             return self.content(pix, n, &s, sp, instance);
         }
         let (w, h) = (pix.width(), pix.height());
@@ -479,6 +500,19 @@ impl<'a> Scene<'a> {
             let mut m = Mask::new(w, h)?;
             self.clip(&mut m, root, sp)?;
             mask = Some(m);
+        }
+        if let Some(root) = luminance {
+            self.layers = self.layers.checked_sub(area * 5)?;
+            self.work = self.work.checked_sub(area)?;
+            let m = self.mask(root, sp, (w, h))?;
+            match &mut mask {
+                Some(clip) => {
+                    for (a, b) in clip.data_mut().iter_mut().zip(m.data()) {
+                        *a = (u16::from(*a) * u16::from(*b) / 255) as u8;
+                    }
+                }
+                None => mask = Some(m),
+            }
         }
         pix.draw_pixmap(
             0,
@@ -538,6 +572,13 @@ impl<'a> Scene<'a> {
         Some(())
     }
 }
+/// SVG 2 §8.6: a zero viewBox dimension disables rendering of this viewport, even if the outer
+/// CSS box has positive area.
+fn empty_view(n: N<'_>) -> bool {
+    n.attribute("viewBox")
+        .and_then(|s| path::numbers(s, 4))
+        .is_some_and(|v| v.len() == 4 && (v[2] == 0. || v[3] == 0.))
+}
 fn rule(s: &str) -> FillRule {
     if s == "evenodd" {
         FillRule::EvenOdd
@@ -554,6 +595,46 @@ fn svg(n: N<'_>) -> bool {
 
 /// Rasterize an independent SVG image to premultiplied RGBA8 at its intrinsic size.
 pub fn decode(bytes: &[u8], limits: &ImageLimits) -> Result<DecodedImage, ImageError> {
+    render(bytes, None, limits, &mut (64 << 20))
+}
+
+/// Rasterize the snapshot of an inline `<svg>` (see [`inline::painted_source`]) whose box is
+/// `size` px, with `scale` pixels to the px. The opacity, transform and visibility of the root
+/// are those of the box. A large box gets fewer pixels, within the limits. `work` is the number
+/// of pixels that may be touched for this image and the next ones.
+pub fn draw(
+    source: &str,
+    size: (f32, f32),
+    scale: f32,
+    limits: &ImageLimits,
+    work: &mut u64,
+) -> Result<DecodedImage, ImageError> {
+    let (w, h) = size;
+    if !(w > 0. && h > 0. && w.is_finite() && h.is_finite() && scale > 0. && scale.is_finite()) {
+        return Err(ImageError::Empty);
+    }
+    let side = limits.max_side.min(MAX_SIDE) as f32;
+    let area = limits.max_pixels.min(MAX_PIXELS).min(limits.max_alloc / 4) as f32;
+    let scale = scale
+        .min(side / w.max(h))
+        .min((area / (w * h)).sqrt() * 0.99);
+    let px = |v: f32| ((v * scale).ceil() as u32).clamp(1, side as u32);
+    render(
+        source.as_bytes(),
+        Some((size, (px(w), px(h)))),
+        limits,
+        work,
+    )
+}
+
+/// `at`: the size of the box in px and of the image in pixels.
+#[allow(clippy::type_complexity)]
+fn render(
+    bytes: &[u8],
+    at: Option<((f32, f32), (u32, u32))>,
+    limits: &ImageLimits,
+    work: &mut u64,
+) -> Result<DecodedImage, ImageError> {
     let limit = limits.max_encoded_bytes.min(MAX_INPUT);
     if bytes.len() as u64 > limit {
         return Err(ImageError::EncodedTooLarge { limit });
@@ -577,7 +658,10 @@ pub fn decode(bytes: &[u8], limits: &ImageLimits) -> Result<DecodedImage, ImageE
     let outer = Style::default()
         .cascade(root, &rules, &mut budget)
         .ok_or_else(invalid)?;
-    let (width, height) = size(root, &outer).ok_or(ImageError::Empty)?;
+    let (width, height) = match at {
+        Some((_, px)) => px,
+        None => size(root, &outer).ok_or(ImageError::Empty)?,
+    };
     let pixels = u64::from(width) * u64::from(height);
     if width > limits.max_side.min(MAX_SIDE)
         || height > limits.max_side.min(MAX_SIDE)
@@ -606,20 +690,34 @@ pub fn decode(bytes: &[u8], limits: &ImageLimits) -> Result<DecodedImage, ImageE
         segments: 65536,
         expansions: 512,
         text_bytes: 16384,
-        work: 64 * 1024 * 1024,
+        work: (*work).min(64 << 20),
         layers: (limits.max_alloc - pixels * 4).min(32 * 1024 * 1024),
     };
     let mut pix = Pixmap::new(width, height).ok_or_else(invalid)?;
-    let size = (width as f32, height as f32);
+    let whole = (width as f32, height as f32);
+    let size = at.map_or(whole, |(size, _)| size);
     let sp = Space {
-        t: Transform::identity(),
+        t: Transform::from_scale(whole.0 / size.0, whole.1 / size.1),
         size,
         depth: 0,
     }
     .view(root, size);
-    scene
-        .node(&mut pix, root, &Style::default(), sp, false)
-        .ok_or_else(invalid)?;
+    let before = scene.work;
+    let done = if at.is_none() {
+        scene.node(&mut pix, root, &Style::default(), sp, false)
+    } else if empty_view(root) {
+        Some(())
+    } else {
+        let sp = Space { depth: 1, ..sp };
+        scene.content(&mut pix, root, &outer, sp, false)
+    };
+    // A drawing that was stopped has used what it had.
+    *work -= if done.is_some() {
+        before - scene.work
+    } else {
+        before
+    };
+    done.ok_or_else(invalid)?;
     DecodedImage::from_premultiplied(width, height, pix.take()).ok_or_else(invalid)
 }
 

@@ -102,6 +102,7 @@ fn url(s: &str) -> String {
     format!("url({})", string(s))
 }
 
+use crate::properties::Prop;
 use crate::{
     AlignContent, AlignItems, BlendMode, BorderStyle, Clear, Color, ComputedStyle, Cursor,
     Direction, Display, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle, Gap, GenericFamily,
@@ -988,6 +989,15 @@ fn vertical_align(v: VerticalAlign) -> String {
     }
 }
 
+fn svg(s: &ComputedStyle, p: Prop) -> String {
+    let style = s.svg.as_deref().unwrap_or(crate::SvgStyle::initial());
+    let own = s
+        .svg_own
+        .as_deref()
+        .unwrap_or(crate::SvgOwnStyle::initial());
+    crate::svg::value(p, style, own, Some(s.color)).unwrap_or_default()
+}
+
 /// The serialized properties. One row per property: the name (a longhand, lower case) and the
 /// function that writes its resolved value. [`UsedValues`] is `Some` only for an element with a
 /// box of its own.
@@ -1241,6 +1251,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("clip-path", |s, _| images::clip(s)),
+    ("clip-rule", |s, _| svg(s, Prop::ClipRule)),
     ("color", |s, _| color(s.color)),
     ("color-scheme", |s, _| {
         match s.color_scheme {
@@ -1364,6 +1375,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("fill", |s, _| svg(s, Prop::Fill)),
+    ("fill-opacity", |s, _| svg(s, Prop::FillOpacity)),
+    ("fill-rule", |s, _| svg(s, Prop::FillRule)),
     ("filter", |s, _| images::filters(s)),
     ("fit-tolerance", |s, _| grid::tolerance(s)),
     ("flex-basis", |s, _| flex_basis(s.flex_basis.clone())),
@@ -1763,6 +1777,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         match s.pointer_events {
             PointerEvents::Auto => "auto",
             PointerEvents::None => "none",
+            PointerEvents::Svg(v) => v,
         }
         .into()
     }),
@@ -1887,6 +1902,16 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("shape-margin", |s, _| lp(s.shape_margin.clone())),
     ("shape-outside", |s, _| images::shape_outside(s)),
+    ("stop-color", |s, _| svg(s, Prop::StopColor)),
+    ("stop-opacity", |s, _| svg(s, Prop::StopOpacity)),
+    ("stroke", |s, _| svg(s, Prop::Stroke)),
+    ("stroke-dasharray", |s, _| svg(s, Prop::StrokeDasharray)),
+    ("stroke-dashoffset", |s, _| svg(s, Prop::StrokeDashoffset)),
+    ("stroke-linecap", |s, _| svg(s, Prop::StrokeLinecap)),
+    ("stroke-linejoin", |s, _| svg(s, Prop::StrokeLinejoin)),
+    ("stroke-miterlimit", |s, _| svg(s, Prop::StrokeMiterlimit)),
+    ("stroke-opacity", |s, _| svg(s, Prop::StrokeOpacity)),
+    ("stroke-width", |s, _| svg(s, Prop::StrokeWidth)),
     ("tab-size", |s, _| match s.tab_size {
         TabSize::Count(n) => number(f64::from(n)),
         TabSize::Length(l) => px(l),
@@ -1928,6 +1953,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("text-anchor", |s, _| svg(s, Prop::TextAnchor)),
     ("text-autospace", |s, _| {
         match s.text_autospace {
             TextAutospace::Normal => "normal",
@@ -2164,6 +2190,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("vector-effect", |s, _| svg(s, Prop::VectorEffect)),
     ("vertical-align", |s, _| {
         vertical_align(s.vertical_align.clone())
     }),

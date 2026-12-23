@@ -170,6 +170,76 @@ pub struct ReplacedContent {
     pub control: Option<ControlMark>,
     /// The density of the image (see [`ImageEntry::density`]); 1 without `srcset`.
     pub density: f32,
+    /// Set for an `<svg>` element, which takes its size from this and never from the image: that
+    /// may not be there yet.
+    pub svg: Option<SvgSize>,
+}
+
+/// What an `<svg>` element says of its size. The style can still give it another one.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct SvgSize {
+    /// The `width` and `height` attributes, when they are lengths.
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    /// The size of the `viewBox`.
+    pub view: Option<(f32, f32)>,
+}
+
+impl SvgSize {
+    pub(crate) fn of(e: &lode_dom::ElementData, style: &ComputedStyle) -> Self {
+        let length = |name| {
+            let v = e.attr(name)?.trim();
+            let (number, unit) = v.split_at(
+                v.find(|c: char| c.is_ascii_alphabetic() || c == '%')
+                    .unwrap_or(v.len()),
+            );
+            let n: f32 = number.trim_end().parse().ok()?;
+            let px = match unit {
+                "" => 1.0,
+                u if u.eq_ignore_ascii_case("px") => 1.0,
+                u if u.eq_ignore_ascii_case("em") => style.font_size,
+                _ => return None,
+            };
+            (n.is_finite() && n >= 0.0).then(|| finite(n * px))
+        };
+        SvgSize {
+            width: length("width"),
+            height: length("height"),
+            view: svg_view_box(e),
+        }
+    }
+
+    fn ratio(&self) -> Option<f32> {
+        let (w, h) = match (self.width, self.height) {
+            (Some(w), Some(h)) => (w, h),
+            _ => self.view?,
+        };
+        (w > 0.0 && h > 0.0).then(|| w / h)
+    }
+
+    /// The size, and whether it is only a ratio.
+    fn natural(&self) -> ((f32, f32), bool) {
+        let ratio = self.ratio();
+        let size = match (self.width, self.height, ratio) {
+            (Some(w), None, Some(r)) => (w, w / r),
+            (None, Some(h), Some(r)) => (h * r, h),
+            (None, None, Some(r)) => return ((FRAME_WIDTH, finite(FRAME_WIDTH / r)), true),
+            (w, h, _) => (w.unwrap_or(FRAME_WIDTH), h.unwrap_or(FRAME_HEIGHT)),
+        };
+        (size, false)
+    }
+}
+
+/// The size of the `viewBox` of an `<svg>` element, if it is valid and has an area.
+fn svg_view_box(e: &lode_dom::ElementData) -> Option<(f32, f32)> {
+    // The parser spells the attribute `viewBox`; `setAttribute` on an HTML-made element may not.
+    let v = e.attr("viewBox").or_else(|| e.attr("viewbox"))?;
+    let mut n = v
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<f32>().ok().filter(|v| v.is_finite()));
+    let (_, _, w, h) = (n.next()??, n.next()??, n.next()??, n.next()??);
+    (n.next().is_none() && w > 0.0 && h > 0.0).then_some((w, h))
 }
 
 /// What a form control paints that has no content to lay out: the box of a checkbox or radio
@@ -226,6 +296,9 @@ pub const FRAME_HEIGHT: f32 = 150.0;
 pub(crate) struct Natural {
     pub size: (f32, f32),
     pub has_ratio: bool,
+    /// There is a ratio but no natural size (an `<svg>` with only a `viewBox`): with an `auto`
+    /// width and height the box is as wide as a block would be (CSS 2.2 §10.3.2).
+    pub fills: bool,
 }
 
 impl PartialEq for ReplacedContent {
@@ -234,6 +307,7 @@ impl PartialEq for ReplacedContent {
         self.canvas_size == other.canvas_size
             && self.control == other.control
             && self.density == other.density
+            && self.svg == other.svg
             && match (&self.image, &other.image) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b) || (self.canvas_size.is_some() && a == b),
                 (None, None) => true,
@@ -258,16 +332,26 @@ impl ReplacedContent {
             1.0
         };
         let scaled = |v: f32| non_negative(finite(v * z));
+        if let Some(svg) = self.svg {
+            let ((w, h), fills) = svg.natural();
+            return Some(Natural {
+                size: (scaled(w), scaled(h)),
+                has_ratio: svg.ratio().is_some(),
+                fills,
+            });
+        }
         if let Some((w, h)) = self.canvas_size {
             return Some(Natural {
                 size: (scaled(w as f32), scaled(h as f32)),
                 has_ratio: w > 0 && h > 0,
+                fills: false,
             });
         }
         if self.control == Some(ControlMark::Frame) {
             return Some(Natural {
                 size: (scaled(FRAME_WIDTH), scaled(FRAME_HEIGHT)),
                 has_ratio: false,
+                fills: false,
             });
         }
         let d = sane_density(self.density);
@@ -279,11 +363,13 @@ impl ReplacedContent {
                     Natural {
                         size: (vw, vh),
                         has_ratio: vw > 0.0 && vh > 0.0,
+                        fills: false,
                     }
                 }
                 None => Natural {
                     size: (w, h),
                     has_ratio: true,
+                    fills: false,
                 },
             }
         })
@@ -351,6 +437,14 @@ pub(crate) fn used_size(
             (clamp(w, wl), h)
         }
         (None, None) => match natural {
+            Some((nw, nh)) if nat.is_some_and(|n| n.fills) => {
+                let r = ratio.unwrap_or(nw / nh);
+                let w = match cbw {
+                    Some(cbw) => non_negative(cbw - hedges - margins(style, cbw)),
+                    None => nw,
+                };
+                constrain(w, finite(w / r), wl, hl)
+            }
             Some((nw, nh)) => {
                 // An explicit `aspect-ratio` replaces the natural proportions: the natural width
                 // stays and the height follows from the ratio.
@@ -364,6 +458,14 @@ pub(crate) fn used_size(
         },
     };
     (non_negative(finite(w)), non_negative(finite(h)))
+}
+
+/// The horizontal margins, with `auto` as 0.
+fn margins(style: &ComputedStyle, cbw: f32) -> f32 {
+    [&style.margin.left, &style.margin.right]
+        .into_iter()
+        .filter_map(|m| crate::block::resolve_margin(m, cbw))
+        .sum()
 }
 
 /// CSS 2.2 §10.4: the constraint violation table for a replaced element whose width and height

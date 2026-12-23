@@ -6,6 +6,7 @@
 //! combinators, selector lists, and these pseudo-classes:
 //!
 //! - `:lang()` with a list of language ranges (Selectors 4 §3.3): see below.
+//! - `:dir()` (HTML §4.16.3) from the `dir` attributes and, for `auto`, the text.
 //! - structural: `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`,
 //!   `:last-of-type`, `:only-of-type`, `:nth-child()`, `:nth-last-child()`,
 //!   `:nth-of-type()`, `:nth-last-of-type()` with the CSS Syntax `an+b` microsyntax
@@ -333,6 +334,9 @@ pub(crate) enum Pseudo {
     /// matched against the element's content language with the extended filtering algorithm of
     /// RFC 4647 §3.3.2.
     Lang(Vec<String>),
+    /// `:dir(ltr)` / `:dir(rtl)` (HTML §4.16.3): the element's directionality. Another
+    /// identifier is valid and matches nothing (`None`).
+    Dir(Option<crate::Direction>),
     /// A state pseudo-class: `:hover`, `:active`, `:target`, `:target-within`, `:link` /
     /// `:any-link`, the focus ones.
     State(State),
@@ -625,6 +629,22 @@ fn parse_compound(
                             Pseudo::CustomState(name.clone())
                         }
                         "lang" => Pseudo::Lang(parse_lang_list(toks, pos, nodes)?),
+                        "dir" => {
+                            let i = skip_ws_at(toks, *pos);
+                            let Some(Token::Ident(name)) = toks.get(i) else {
+                                return Err("expected a direction".into());
+                            };
+                            let end = skip_ws_at(toks, i + 1);
+                            if !matches!(toks.get(end), Some(Token::RParen)) {
+                                return Err("expected one direction".into());
+                            }
+                            *pos = end + 1;
+                            Pseudo::Dir(match name {
+                                n if n.eq_ignore_ascii_case("ltr") => Some(crate::Direction::Ltr),
+                                n if n.eq_ignore_ascii_case("rtl") => Some(crate::Direction::Rtl),
+                                _ => None,
+                            })
+                        }
                         other => return Err(format!("unsupported pseudo-class `:{other}()`")),
                     };
                     c.pseudos.push(pseudo);
@@ -824,6 +844,7 @@ fn compound_contains_has(c: &Compound) -> bool {
         | Pseudo::State(_)
         | Pseudo::CustomState(_)
         | Pseudo::Lang(_)
+        | Pseudo::Dir(_)
         | Pseudo::Nesting => false,
     })
 }
@@ -846,7 +867,8 @@ fn compound_uses_pointer_state(c: &Compound) -> bool {
         | Pseudo::Only { .. }
         | Pseudo::Nesting
         | Pseudo::CustomState(_)
-        | Pseudo::Lang(_) => false,
+        | Pseudo::Lang(_)
+        | Pseudo::Dir(_) => false,
     })
 }
 
@@ -882,7 +904,8 @@ fn compound_uses_target_state(c: &Compound) -> bool {
         | Pseudo::Only { .. }
         | Pseudo::Nesting
         | Pseudo::CustomState(_)
-        | Pseudo::Lang(_) => false,
+        | Pseudo::Lang(_)
+        | Pseudo::Dir(_) => false,
     })
 }
 
@@ -972,8 +995,10 @@ pub(crate) struct Features {
     /// `:user-valid` or `:user-invalid`, which a state of a control changes.
     pub user_validity: bool,
     pub has: HasRules,
-    /// `:empty` or `:placeholder-shown` can change on a text-only edit.
+    /// `:empty`, `:placeholder-shown` or `:dir()` can change on a text-only edit.
     pub text: bool,
+    /// `:dir()`, which the text in an element with `dir=auto` changes for all below it.
+    pub dir: bool,
     /// `:empty` to the left of a sibling combinator or in the filter of an nth selector.
     pub empty_sibling: bool,
     /// Some declaration value contains an `attr()`: a change of any attribute can change the
@@ -1198,6 +1223,13 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, f: &mut Feature
                 f.sib.attrs.insert(String::from("lang"));
                 f.sib.attrs.insert(String::from("xml:lang"));
             }
+            Pseudo::Dir(_) => {
+                // As with `lang`; and the text below an element with `dir=auto` gives its.
+                f.anc.attrs.insert(String::from("dir"));
+                f.sib.attrs.insert(String::from("dir"));
+                f.dir = true;
+                f.text = true;
+            }
             Pseudo::NthOf { of, .. } => {
                 let inner = if pos == Pos::Own { Pos::Sib } else { Pos::Both };
                 of.iter().for_each(|a| scan_complex(a, inner, None, f));
@@ -1229,6 +1261,9 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, f: &mut Feature
                 let mut names = all.anc;
                 names.add(all.sib);
                 f.text |= all.text;
+                f.dir |= all.dir;
+                // The text next to an anchor can change what is in it (`dir=auto` above both).
+                f.global |= all.dir;
                 f.form |= all.form;
                 f.user_validity |= all.user_validity;
                 f.global |= !f.has.add(HasRule {
@@ -1651,7 +1686,8 @@ fn compound_specificity(c: &Compound) -> Specificity {
             | Pseudo::Only { .. }
             | Pseudo::State(_)
             | Pseudo::CustomState(_)
-            | Pseudo::Lang(_) => (0, 1, 0),
+            | Pseudo::Lang(_)
+            | Pseudo::Dir(_) => (0, 1, 0),
             // Replaced before the selector is used (see `Pseudo::Nesting`).
             Pseudo::Nesting => (0, 0, 0),
             // The pseudo-class itself plus the most specific selector of S (Selectors 4).
@@ -1933,7 +1969,8 @@ fn count_nesting(c: &Compound) -> usize {
             | Pseudo::Only { .. }
             | Pseudo::State(_)
             | Pseudo::CustomState(_)
-            | Pseudo::Lang(_) => 0,
+            | Pseudo::Lang(_)
+            | Pseudo::Dir(_) => 0,
         })
         .sum()
 }
@@ -1971,7 +2008,8 @@ fn resolve_compound(c: &mut Compound, repl: &Repl<'_>) {
             | Pseudo::Only { .. }
             | Pseudo::State(_)
             | Pseudo::CustomState(_)
-            | Pseudo::Lang(_) => {}
+            | Pseudo::Lang(_)
+            | Pseudo::Dir(_) => {}
         }
         c.pseudos.push(p);
     }
@@ -1999,6 +2037,7 @@ fn complex_depth(parts: &[Part]) -> usize {
             | Pseudo::State(_)
             | Pseudo::CustomState(_)
             | Pseudo::Lang(_)
+            | Pseudo::Dir(_)
             | Pseudo::Nesting => 0,
         })
         .max()
@@ -2022,7 +2061,11 @@ fn complex_nodes(parts: &[Part]) -> usize {
                     Pseudo::Has(rels) => rels.iter().map(|r| complex_nodes(&r.parts)).sum(),
                     Pseudo::Lang(ranges) => ranges.len(),
                     Pseudo::CustomState(_) => 1,
-                    Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) | Pseudo::Nesting => 0,
+                    Pseudo::Nth(_)
+                    | Pseudo::Only { .. }
+                    | Pseudo::State(_)
+                    | Pseudo::Dir(_)
+                    | Pseudo::Nesting => 0,
                 })
                 .sum::<usize>()
         })
@@ -2171,7 +2214,8 @@ fn compound_contains_scope(c: &Compound) -> bool {
             | Pseudo::State(_)
             | Pseudo::Nesting
             | Pseudo::CustomState(_)
-            | Pseudo::Lang(_) => false,
+            | Pseudo::Lang(_)
+            | Pseudo::Dir(_) => false,
         })
 }
 
@@ -2470,6 +2514,11 @@ pub(crate) struct SiblingIndex {
     empty: std::cell::RefCell<Vec<u8>>,
     /// Whether a node is in the indexed tree, as `empty`.
     inside: std::cell::RefCell<Vec<u8>>,
+    /// The directionality of elements for `:dir()` (0: not asked yet, 1: ltr, 2: rtl). Empty
+    /// until the first question.
+    dirs: std::cell::RefCell<Vec<u8>>,
+    /// Nodes that `dir=auto` elements may still visit for `dirs`.
+    dir_budget: std::cell::Cell<usize>,
 }
 
 impl SiblingIndex {
@@ -2488,7 +2537,51 @@ impl SiblingIndex {
             entries: vec![[0; 4]; doc.len()].into(),
             empty: vec![0; doc.len()].into(),
             inside: vec![0; doc.len()].into(),
+            dirs: Vec::new().into(),
+            dir_budget: crate::MAX_AUTO_DIR_VISITS.into(),
         }
+    }
+
+    /// The directionality of `node` (HTML §3.2.6.4): what the nearest `dir` attribute at or
+    /// above it says, `ltr` without one. In a shadow tree it goes on at the host.
+    fn directionality(&self, doc: &Document, node: NodeId) -> crate::Direction {
+        use crate::Direction::{Ltr, Rtl};
+        let mut dirs = self.dirs.borrow_mut();
+        if dirs.is_empty() {
+            dirs.resize(doc.len(), 0);
+        }
+        let mut path = Vec::new();
+        let mut cur = node;
+        let dir = loop {
+            match dirs.get(cur.index()) {
+                Some(1) => break Ltr,
+                Some(2) => break Rtl,
+                _ => path.push(cur),
+            }
+            if let Some(data) = doc.element(cur) {
+                if crate::bidi::is_auto(data) {
+                    let mut budget = self.dir_budget.get();
+                    let dir = crate::bidi::auto_direction(doc, cur, &mut budget);
+                    self.dir_budget.set(budget);
+                    break dir;
+                }
+                match data.attr("dir") {
+                    Some(v) if v.eq_ignore_ascii_case("ltr") => break Ltr,
+                    Some(v) if v.eq_ignore_ascii_case("rtl") => break Rtl,
+                    _ => {}
+                }
+            }
+            match doc.get(cur).and_then(|n| n.parent()) {
+                Some(p) => cur = p,
+                None => break Ltr,
+            }
+        };
+        for n in path {
+            if let Some(d) = dirs.get_mut(n.index()) {
+                *d = if dir == Ltr { 1 } else { 2 };
+            }
+        }
+        dir
     }
 
     /// Fills in the children of `parent`.
@@ -3019,6 +3112,9 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
         }
         Pseudo::CustomState(name) => el.doc.custom_state(el.node, name),
         Pseudo::Lang(ranges) => matches_lang(ranges, el, m),
+        Pseudo::Dir(dir) => {
+            dir.is_some_and(|d| el.sibling_index.directionality(el.doc, el.node) == d)
+        }
         Pseudo::Logical(Logical::Not, args) => !args.iter().any(|c| matches_complex(c, el, m)),
         Pseudo::Logical(_, args) => args.iter().any(|c| matches_complex(c, el, m)),
         Pseudo::Has(rels) => rels
@@ -4699,6 +4795,57 @@ mod tests {
             };
         }
         assert!(parse(&mixed).is_err());
+    }
+
+    // ---------- `:dir()` ----------
+
+    #[test]
+    fn dir_matches_the_directionality() {
+        let mut d = Document::new();
+        let root = d.root();
+        let mut el = |parent, name: &str, dir: Option<&str>, text: &str| {
+            let attrs = dir.map(|v| Attribute::new("dir", v)).into_iter().collect();
+            let e = d.create_element(name, attrs);
+            d.append_child(parent, e).unwrap();
+            let t = d.create_text(text);
+            d.append_child(e, t).unwrap();
+            e
+        };
+        let html = el(root, "html", None, "");
+        let rtl = el(html, "p", Some("RTL"), "a");
+        let inner = el(rtl, "b", Some("sideways"), "a");
+        let ltr = el(rtl, "i", Some("ltr"), "\u{5d0}");
+        let auto = el(html, "p", Some("auto"), "1 \u{5d0}");
+        let below = el(auto, "b", None, "abc");
+        let bdi = el(html, "bdi", None, "\u{5d0}");
+        let is = |ids: &[NodeId], s: &str| matches_in(&d, ids, ids.len() - 1, s);
+        for (ids, rtl) in [
+            (&[html][..], false),
+            (&[html, rtl], true),
+            (&[html, rtl, inner], true),
+            (&[html, rtl, ltr], false),
+            (&[html, auto], true),
+            (&[html, auto, below], true),
+            (&[html, bdi], true),
+        ] {
+            assert_eq!(is(ids, ":dir(rtl)"), rtl, "{ids:?}");
+            assert_eq!(is(ids, ":DIR( LTR )"), !rtl, "{ids:?}");
+            assert_eq!(is(ids, ":not(:dir(rtl))"), !rtl, "{ids:?}");
+            assert!(!is(ids, ":dir(up)"));
+        }
+        assert!(is(&[html, rtl, inner], ":dir(rtl) > b"));
+        assert!(is(&[html], ":has(p:dir(rtl))"));
+        for bad in [
+            ":dir()",
+            ":dir(1)",
+            ":dir(ltr, rtl)",
+            ":dir(ltr rtl)",
+            ":dir(\"ltr\")",
+            ":dir",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse("p:dir(rtl)").unwrap()[0].specificity, (0, 1, 1));
     }
 
     // ---------- `:lang()` ----------

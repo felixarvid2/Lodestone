@@ -349,9 +349,26 @@ pub(crate) enum Prop {
     MathDepth,
     /// `math-style` (MathML Core §4.3).
     MathStyle,
+    // SVG, see `svg.rs`.
+    Fill,
+    Stroke,
+    FillOpacity,
+    StrokeOpacity,
+    FillRule,
+    ClipRule,
+    StrokeWidth,
+    StrokeLinecap,
+    StrokeLinejoin,
+    StrokeMiterlimit,
+    StrokeDasharray,
+    StrokeDashoffset,
+    TextAnchor,
+    StopColor,
+    StopOpacity,
+    VectorEffect,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::MathStyle as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::VectorEffect as usize + 1;
 
 /// Every longhand, in declaration order (`ALL_PROPS[p as usize] == p`, checked by a test).
 pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
@@ -646,6 +663,22 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::ViewTimelineInset,
     Prop::MathDepth,
     Prop::MathStyle,
+    Prop::Fill,
+    Prop::Stroke,
+    Prop::FillOpacity,
+    Prop::StrokeOpacity,
+    Prop::FillRule,
+    Prop::ClipRule,
+    Prop::StrokeWidth,
+    Prop::StrokeLinecap,
+    Prop::StrokeLinejoin,
+    Prop::StrokeMiterlimit,
+    Prop::StrokeDasharray,
+    Prop::StrokeDashoffset,
+    Prop::TextAnchor,
+    Prop::StopColor,
+    Prop::StopOpacity,
+    Prop::VectorEffect,
 ];
 
 /// The `mask-border` longhands.
@@ -820,6 +853,19 @@ impl Prop {
                 | Prop::DominantBaseline
                 | Prop::MathDepth
                 | Prop::MathStyle
+                | Prop::Fill
+                | Prop::Stroke
+                | Prop::FillOpacity
+                | Prop::StrokeOpacity
+                | Prop::FillRule
+                | Prop::ClipRule
+                | Prop::StrokeWidth
+                | Prop::StrokeLinecap
+                | Prop::StrokeLinejoin
+                | Prop::StrokeMiterlimit
+                | Prop::StrokeDasharray
+                | Prop::StrokeDashoffset
+                | Prop::TextAnchor
         )
     }
 }
@@ -1046,6 +1092,8 @@ pub(crate) enum Value {
     Size(SpecSize),
     /// A `calc-size(<basis>, <calc>)` value (CSS Values 5 §10.5).
     CalcSize(Box<SpecCalcSize>),
+    /// A property that paints SVG (see `svg.rs`).
+    Svg(crate::svg::SvgValue),
     /// `interpolate-size`.
     InterpolateSize(crate::InterpolateSize),
     /// `zoom` (CSS Viewport 1 §4).
@@ -2686,6 +2734,22 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "image-orientation" => vec![Prop::ImageOrientation],
         "accent-color" => vec![Prop::AccentColor],
         "caret-color" => vec![Prop::CaretColor],
+        "fill" => vec![Prop::Fill],
+        "stroke" => vec![Prop::Stroke],
+        "fill-opacity" => vec![Prop::FillOpacity],
+        "stroke-opacity" => vec![Prop::StrokeOpacity],
+        "fill-rule" => vec![Prop::FillRule],
+        "clip-rule" => vec![Prop::ClipRule],
+        "stroke-width" => vec![Prop::StrokeWidth],
+        "stroke-linecap" => vec![Prop::StrokeLinecap],
+        "stroke-linejoin" => vec![Prop::StrokeLinejoin],
+        "stroke-miterlimit" => vec![Prop::StrokeMiterlimit],
+        "stroke-dasharray" => vec![Prop::StrokeDasharray],
+        "stroke-dashoffset" => vec![Prop::StrokeDashoffset],
+        "text-anchor" => vec![Prop::TextAnchor],
+        "stop-color" => vec![Prop::StopColor],
+        "stop-opacity" => vec![Prop::StopOpacity],
+        "vector-effect" => vec![Prop::VectorEffect],
         "appearance" => vec![Prop::Appearance],
         "color-scheme" => vec![Prop::ColorScheme],
         "animation-name" => vec![Prop::AnimationName],
@@ -4870,7 +4934,7 @@ fn parse_text_decoration(toks: &[Token]) -> Option<DecorationShorthand> {
 }
 
 /// `opacity`: a number or percentage, clamped to `0..=1`.
-fn parse_opacity(tok: &Token) -> Option<f32> {
+pub(crate) fn parse_opacity(tok: &Token) -> Option<f32> {
     let v = match tok {
         Token::Number { value, .. } => *value as f32,
         Token::Percentage(p) => *p as f32 / 100.0,
@@ -6806,7 +6870,11 @@ fn parse_specified(
             let v = match kw(one()?)?.as_str() {
                 "auto" => PointerEvents::Auto,
                 "none" => PointerEvents::None,
-                _ => return None,
+                k => PointerEvents::Svg(
+                    PointerEvents::SVG
+                        .into_iter()
+                        .find(|v| v.eq_ignore_ascii_case(k))?,
+                ),
             };
             spec(out, Prop::PointerEvents, Value::PointerEvents(v));
         }
@@ -7668,6 +7736,13 @@ fn parse_specified(
             for (p, v) in crate::transition::parse(name, toks)? {
                 spec(out, p, Value::Transition(v));
             }
+        }
+        "fill" | "stroke" | "fill-opacity" | "stroke-opacity" | "fill-rule" | "clip-rule"
+        | "stroke-width" | "stroke-linecap" | "stroke-linejoin" | "stroke-miterlimit"
+        | "stroke-dasharray" | "stroke-dashoffset" | "text-anchor" | "stop-color"
+        | "stop-opacity" | "vector-effect" => {
+            let p = crate::svg::prop(name)?;
+            spec(out, p, Value::Svg(crate::svg::parse(p, toks)?));
         }
         "accent-color" | "caret-color" => {
             // `auto` or one colour (`currentcolor` and a relative colour resolve against the

@@ -665,7 +665,10 @@ impl View {
     pub(crate) fn reveal_stop(&mut self, stop: &TabStop) {
         if stop.path.is_empty() {
             let rect = self.reveal_in_containers(stop.node, stop.rect, false);
-            self.scroll_into_view(rect);
+            // The page's scroll does not move a fixed box.
+            if !(self.page.as_ref()).is_some_and(|p| p.in_fixed(stop.node)) {
+                self.scroll_into_view(rect);
+            }
             return;
         }
         let outer = stop.path[0];
@@ -686,7 +689,9 @@ impl View {
         self.invalidate_frame();
         if let Some(rect) = rect {
             let rect = self.reveal_in_containers(outer, rect, false);
-            self.scroll_into_view(rect);
+            if !(self.page.as_ref()).is_some_and(|p| p.in_fixed(outer)) {
+                self.scroll_into_view(rect);
+            }
         }
     }
 

@@ -141,3 +141,86 @@ fn inherited_paint_order_applies_before_fill() {
         assert_eq!(px(&i, 3, 12), BLUE);
     }
 }
+
+mod snapshot {
+    //! `inline::painted_source` and `draw`: an `<svg>` of a document with its computed styles.
+    use super::super::inline::{painted_source, uncovered_rules};
+    use super::{BLUE, RED, px};
+    use lode_css::{Origin, StyledDocument, compute_styles, parse_stylesheet};
+    use lode_dom::{Document, NodeId};
+    use lode_image::ImageLimits;
+
+    fn page(body: &str, css: &str) -> (Document, StyledDocument) {
+        let doc = lode_html::parse(&format!("<!DOCTYPE html>{body}"));
+        let sheet = parse_stylesheet(css, Origin::Author);
+        let styled = compute_styles(&doc, &[&sheet]);
+        (doc, styled)
+    }
+
+    fn find(doc: &Document, id: &str) -> Option<NodeId> {
+        let has = |n: &NodeId| doc.element(*n).is_some_and(|e| e.attr("id") == Some(id));
+        doc.descendants(doc.root()).find(has)
+    }
+
+    fn source(body: &str, css: &str, budget: &mut usize) -> Option<String> {
+        let (doc, styled) = page(body, css);
+        let id = find(&doc, "x").unwrap();
+        painted_source(&doc, &styled, id, budget, "", |i| find(&doc, i))
+    }
+
+    #[test]
+    fn a_reference_comes_along_once_and_a_missing_one_does_not() {
+        let body = "<svg><g id=a><use href='#b'/></g><path id=b /></svg>
+            <svg id=x><use href='#a'/><use href='#a'/><use href='#none'/><path id=own /><use href='#own'/></svg>";
+        let s = source(body, "", &mut 100_000).unwrap();
+        for id in ["a", "b", "own"] {
+            assert_eq!(s.matches(&format!(" id=\"{id}\"")).count(), 1, "{id}: {s}");
+        }
+        assert!(s.ends_with("</defs></svg>"), "{s}");
+        // Two that refer to each other end.
+        let body = "<svg id=y><use id=z href='#x'/></svg><svg id=x><use href='#y'/></svg>";
+        assert!(source(body, "", &mut 100_000).is_some());
+    }
+
+    #[test]
+    fn the_budget_is_spent_and_kept() {
+        let mut budget = 100_000;
+        let s = source("<svg id=x><path/></svg>", "", &mut budget).unwrap();
+        assert_eq!(budget, 100_000 - s.len());
+        let mut budget = 20;
+        assert!(source("<svg id=x><path/></svg>", "", &mut budget).is_none());
+    }
+
+    #[test]
+    fn the_document_cannot_write_computed_values() {
+        let body = "<svg id=x lode-computed='fill:red'><path lode-computed='fill:red'/></svg>";
+        let s = source(body, "", &mut 100_000).unwrap();
+        assert!(!s.contains("red"), "{s}");
+        let css = "path { fill: url('#a;stroke:red') blue; font-family: 'x;stroke:red' }";
+        let s = source("<svg id=x><path/></svg>", css, &mut 100_000).unwrap();
+        assert!(!s.contains("red"), "{s}");
+    }
+
+    #[test]
+    fn it_is_drawn_at_the_size_and_scale_asked_for() {
+        let body = "<svg id=x viewBox='0 0 2 1'><path d='M0 0h1v1h-1z'/><path class=b d='M1 0h1v1h-1z'/></svg>";
+        let s = source(body, "svg { fill: red } .b { fill: blue }", &mut 100_000).unwrap();
+        let mut work = u64::MAX;
+        let i =
+            super::super::draw(&s, (20.0, 10.0), 2.0, &ImageLimits::DEFAULT, &mut work).unwrap();
+        assert_eq!((i.width(), i.height()), (40, 20));
+        assert_eq!((px(&i, 19, 10), px(&i, 20, 10)), (RED, BLUE));
+        assert!(work < u64::MAX);
+        let none = super::super::draw(&s, (20.0, 10.0), 2.0, &ImageLimits::DEFAULT, &mut 0);
+        assert!(none.is_err());
+    }
+
+    #[test]
+    fn only_rules_without_a_computed_value_reach_the_drawing() {
+        let css = ".a{fill:red}.b{clip-path:url(#c)}.d{mask:url(#m);fill:red}.e{color:red}";
+        assert_eq!(
+            uncovered_rules(css),
+            ".b{clip-path:url(#c)}.d{mask:url(#m);fill:red}"
+        );
+    }
+}

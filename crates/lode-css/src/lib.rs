@@ -89,6 +89,7 @@ pub use transition::{
     TransitionEventKind, TransitionStyle, TransitionTarget, Transitions, interpolate,
     interpolate_color,
 };
+mod svg;
 mod ua;
 mod values;
 #[cfg(test)]
@@ -154,6 +155,7 @@ pub use restyle::{
 };
 pub use sizes::{MAX_SIZES_ENTRIES, source_size, source_size_with_environment};
 pub use supports::css_supports;
+pub use svg::{SvgColor, SvgOwnStyle, SvgPaint, SvgStyle};
 pub use text_stroke::{MAX_TEXT_STROKE_WIDTH, PaintOrder, PaintOrderComponent};
 pub use transform::{MAX_TRANSFORM_FUNCTIONS, geometry_transforms};
 
@@ -750,8 +752,8 @@ pub enum FlexWrap {
     WrapReverse,
 }
 
-/// `align-content` (CSS Flexbox 1 §8.4; only used by multi-line flex containers). `normal`
-/// computes to `Stretch`; `left`, `right`, `baseline` and the `safe` / `unsafe` keywords are
+/// `align-content` (CSS Box Alignment 3 §5.1): the lines of a multi-line flex container, the
+/// tracks of a grid and the content of a block container. `normal` computes to `Stretch`; `left`, `right`, `baseline` and the `safe` / `unsafe` keywords are
 /// not supported (invalid). `Start` / `End` are physical sides of the cross axis, while
 /// `FlexStart` / `FlexEnd` swap in a `wrap-reverse` container.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -2141,13 +2143,34 @@ impl ColorScheme {
 
 /// `pointer-events` (CSS UI 4 / SVG 2, HTML boxes only): `none` makes the element and its
 /// painted fragments transparent to hit testing and pointer input; the pointer reaches whatever
-/// is painted below. Inherited, so a descendant can switch back to `auto`. The other SVG keywords
-/// (`visiblePainted`, `all`, ...) are not supported and make the declaration invalid.
+/// is painted below. Inherited, so a descendant can switch back to `auto`.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum PointerEvents {
     #[default]
     Auto,
     None,
+    /// A keyword for the parts of an SVG shape (one of [`PointerEvents::SVG`]). For the boxes of
+    /// HTML it is `auto`.
+    Svg(&'static str),
+}
+
+impl PointerEvents {
+    pub(crate) const SVG: [&'static str; 9] = [
+        "bounding-box",
+        "visiblePainted",
+        "visibleFill",
+        "visibleStroke",
+        "visible",
+        "painted",
+        "fill",
+        "stroke",
+        "all",
+    ];
+
+    /// Whether the pointer reaches a box.
+    pub fn hits(self) -> bool {
+        self != PointerEvents::None
+    }
 }
 
 /// `user-select` (CSS UI 4 §6.2). The used value of `auto` follows a
@@ -4216,6 +4239,10 @@ pub struct ComputedStyle {
     /// `auto`, the element's own `color`: nothing reads the property yet, so a field paints its
     /// caret in the text colour.
     pub caret_color: Option<Color>,
+    /// What paints SVG: `fill`, `stroke` and the like (inherited). `None` is all initial.
+    pub svg: Option<Arc<SvgStyle>>,
+    /// `stop-color`, `stop-opacity` and `vector-effect`. `None` is all initial.
+    pub svg_own: Option<Arc<SvgOwnStyle>>,
     /// `appearance` (not inherited): whether a form control keeps the user agent's own
     /// appearance (see [`Appearance::draws_native`]).
     pub appearance: Appearance,
@@ -4646,6 +4673,8 @@ impl Default for ComputedStyle {
             scrollbar_color: ScrollbarColor::Auto,
             accent_color: None,
             caret_color: None,
+            svg: None,
+            svg_own: None,
             appearance: Appearance::None,
             anchor_name: Vec::new(),
             position_anchor: None,
@@ -5001,6 +5030,7 @@ impl ComputedStyle {
             scrollbar_color: parent.scrollbar_color,
             accent_color: parent.accent_color,
             caret_color: parent.caret_color,
+            svg: parent.svg.clone(),
             border_spacing: parent.border_spacing,
             border_collapse: parent.border_collapse,
             caption_side: parent.caption_side,

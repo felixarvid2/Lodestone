@@ -77,6 +77,8 @@ pub fn classify(old: &ComputedStyle, new: &ComputedStyle) -> ChangeKind {
     same_but_paint.webkit_text_stroke_width = new.webkit_text_stroke_width;
     same_but_paint.paint_order = new.paint_order;
     same_but_paint.opacity = new.opacity;
+    same_but_paint.svg.clone_from(&new.svg);
+    same_but_paint.svg_own.clone_from(&new.svg_own);
     if !old.transform.is_empty() && !new.transform.is_empty() {
         same_but_paint.transform.clone_from(&new.transform);
     }

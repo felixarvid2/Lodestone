@@ -248,6 +248,10 @@ fn site(path: &str) -> Option<(&'static str, String)> {
              let keys='';addEventListener('keydown',e=>{keys+=e.isTrusted?e.key+' ':'';
              document.getElementById('log').textContent=keys})</script>",
         ),
+        "/need" => page(
+            "Need",
+            "<form action=/done><label>Mail <input name=m required></label><button>Send</button>",
+        ),
         "/done" => page("Done", &format!("<p>Got {}</p>", path.replace('&', " "))),
         "/long" => page(
             "Long",
@@ -354,6 +358,25 @@ fn an_agent_scrolls_finds_zooms_and_copies() {
     a.call("click", json!({"control": name}));
     a.call("press_key", json!({"key": "Control+V"}));
     assert!(a.read().1.contains("= \"Welcome"));
+    a.finish();
+}
+
+#[test]
+fn an_agent_sees_what_is_missing_in_a_form() {
+    let origin = serve(site);
+    let mut a = Agent::start(&["--allow-network", "--enable-javascript"]);
+    a.call("open_url", json!({"url": format!("{origin}/need")}));
+    let send = a.control("Send");
+    a.call("click", json!({"control": send}));
+    let (text, controls) = a.read();
+    assert!(text.contains("[message at the field] "), "{text}");
+    assert!(controls.contains("(focused, required"), "{controls}");
+    // It goes when the person answers.
+    let mail = a.control("textbox \"Mail\"");
+    a.call("type", json!({"control": mail, "text": "x"}));
+    assert!(!a.read().0.contains("[message"));
+    a.call("click", json!({"control": send}));
+    assert!(a.read().0.contains("Got"));
     a.finish();
 }
 
