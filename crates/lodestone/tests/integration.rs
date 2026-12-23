@@ -71,6 +71,8 @@ mod container_queries;
 mod container_units;
 #[path = "context_menu.rs"]
 mod context_menu;
+#[path = "control_look.rs"]
+mod control_look;
 #[path = "control_sizes.rs"]
 mod control_sizes;
 #[path = "cors.rs"]
@@ -213,6 +215,8 @@ mod incremental_relayout;
 mod incremental_restyle;
 #[path = "individual_transforms.rs"]
 mod individual_transforms;
+#[path = "inline_look.rs"]
+mod inline_look;
 #[path = "inline_relative.rs"]
 mod inline_relative;
 #[path = "inline_svg.rs"]

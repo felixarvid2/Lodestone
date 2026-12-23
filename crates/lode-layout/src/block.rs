@@ -822,6 +822,29 @@ impl Geometry {
     }
 }
 
+/// The labels a drop-down makes room for, those of a group being indented: of its first 2000
+/// options.
+fn menu_items(doc: &Document, select: NodeId) -> impl Iterator<Item = String> + '_ {
+    lode_dom::forms::options(doc, select)
+        .into_iter()
+        .take(2000)
+        .map(move |o| {
+            let mut label = lode_dom::forms::option_label(doc, o);
+            if doc.dom_parent(o) != Some(select) {
+                label.insert_str(0, "    ");
+            }
+            label
+        })
+}
+
+/// A number that stands for [`menu_items`].
+pub(crate) fn menu_labels(doc: &Document, select: NodeId) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    menu_items(doc, select).for_each(|label| label.hash(&mut h));
+    h.finish()
+}
+
 /// Which axes have size containment (CSS Containment 2 §3): `(inline, block)`. A box whose
 /// contents are skipped (`content-visibility: hidden`) and a `container-type: size` box have both;
 /// `container-type: inline-size` has the inline axis only (writing mode is horizontal-tb, so the
@@ -4348,30 +4371,136 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
     /// The content size that the `size` of a text field, or the `cols` and `rows` of a `textarea`,
     /// gives it instead of its text (HTML §15.5.4 and §15.5.18); a field has no height of its own.
-    /// The presentational hints carry it as `contain-intrinsic-size`, with the rows in `em`.
+    /// The presentational hints carry the characters and lines as the px of
+    /// `contain-intrinsic-size`.
     #[inline(never)]
     pub(crate) fn text_control_size(&self, b: &BoxNode) -> Option<(f32, Option<f32>)> {
         let e = self.html_element(b)?;
         let style = self.style_of(b);
         let rows = match e.name.as_str() {
             "textarea" => Some(2.0),
-            "input" if lode_dom::forms::input_type(e).is_some_and(|t| t.is_text_field()) => None,
+            "input" => match lode_dom::forms::input_type(e)? {
+                t if t.is_text_field() => None,
+                lode_dom::forms::InputType::File => {
+                    // Room for 34 digits (Chromium).
+                    let font = crate::inline::vertical_metrics(self.text, &style);
+                    let digit = self.label_width("0", &font, &style);
+                    return Some((finite((34.0 * digit).ceil()), None));
+                }
+                _ => return None,
+            },
             _ => return None,
         };
         if style.field_sizing == lode_css::FieldSizing::Content {
             return None;
         }
-        // Without the hint (`all: unset`) it has the default size, 20 columns of half an em.
-        let em = non_negative(style.font_size);
-        let width = (style.contain_intrinsic_width.length).map_or(em * 10.0, non_negative);
+        let font = crate::inline::vertical_metrics(self.text, &style);
+        let (average, widest) = self.text.field_chars(font.font, font.size);
+        // Without the hint (`all: unset`) it has the default size.
+        let hint =
+            |v: Option<f32>, default| v.map_or(default, |v| non_negative(v / style.effective_zoom));
+        let columns = hint(style.contain_intrinsic_width.length, 20.0);
         let height = rows.map(|rows| {
-            let rows = match style.contain_intrinsic_height.length {
-                Some(h) if em > 0.0 => non_negative(h) / em,
-                _ => rows,
-            };
-            finite(rows * crate::inline::used_line_height(self.text, &style))
+            let rows = hint(style.contain_intrinsic_height.length, rows);
+            finite(rows * font.line_height)
         });
+        /// The width of the scroll bar Chromium keeps room for.
+        const SCROLLBAR: f32 = 15.0;
+        // Chromium's sums: a field has room for its widest character once, a `textarea` for its
+        // scroll bar.
+        let width = if rows.is_none() {
+            (average * (columns - 1.0) + widest).ceil()
+        } else {
+            (average * columns).ceil() + SCROLLBAR
+        };
         Some((finite(width), height))
+    }
+
+    /// The width of `label` on one line in the control style `style`, whose font is `font`.
+    fn label_width(
+        &self,
+        label: &str,
+        font: &crate::inline::ItemFont,
+        style: &ComputedStyle,
+    ) -> f32 {
+        crate::inline::tabbed_width(
+            self.text,
+            self.cache,
+            (font.font, font.size),
+            (style.letter_spacing, style.word_spacing),
+            style.tab_size,
+            label,
+            0.0,
+            &style.font_features(),
+            crate::text_system::emoji_variant(style),
+        )
+    }
+
+    /// The content width of a drop-down: that of its widest option, those of a group being
+    /// indented, and the room around the label. At most [`MAX_OPTIONS`] options are measured.
+    #[inline(never)]
+    pub(crate) fn menu_width(&self, b: &BoxNode) -> Option<f32> {
+        let e = self.html_element(b)?;
+        let style = self.style_of(b);
+        if e.name != "select"
+            || lode_dom::forms::select_is_list_box(e)
+            || style.field_sizing == lode_css::FieldSizing::Content
+        {
+            return None;
+        }
+        let select = b.node?;
+        let font = crate::inline::vertical_metrics(self.text, &style);
+        let mut widest = 0.0f32;
+        let transforms = style.text_transform != lode_css::TextTransform::None
+            || style.text_transform_extra != lode_css::TextTransformExtra::default();
+        for mut label in menu_items(self.doc, select) {
+            if transforms {
+                let indent = label.len() - label.trim_start().len();
+                let item = crate::box_gen::InlineItem::Text {
+                    node: select,
+                    style: style.clone(),
+                    generated: Some(label[indent..].into()),
+                    first_line: None,
+                    option_selected: false,
+                };
+                label.truncate(indent);
+                for p in crate::whitespace::process(&[item], self.doc) {
+                    label.push_str(&p.text);
+                }
+            }
+            widest = widest.max(self.label_width(&label, &font, &style));
+        }
+        let p = crate::box_gen::MENU_PADDING;
+        let room = if style.appearance.draws_native() {
+            (p.left + p.right) * style.effective_zoom
+        } else {
+            0.0
+        };
+        Some(finite(widest.ceil() + room))
+    }
+
+    /// The baseline of a form control as an atomic inline where it is not that of its content
+    /// or its bottom margin edge: a field has that of its text although it clips, a checkbox,
+    /// radio button or slider its bottom border edge, and a button without text the bottom of
+    /// its content.
+    #[inline(never)]
+    pub(crate) fn control_baseline(&self, b: &BoxNode, r: &BlockResult<'_>) -> Option<f32> {
+        use lode_dom::forms::InputType as T;
+        let e = self.html_element(b)?;
+        let d = &r.layout.dimensions;
+        let content = finite(d.content.y + d.content.height);
+        match e.name.as_str() {
+            "button" => r.baseline.or(Some(content)),
+            "input" => match lode_dom::forms::input_type(e)? {
+                T::Checkbox | T::Radio | T::Range => {
+                    let b = d.border_box();
+                    Some(finite(b.y + b.height))
+                }
+                T::Color => Some(content),
+                _ => r.baseline,
+            },
+            _ => None,
+        }
     }
 
     /// The HTML element whose own box `b` is.

@@ -38,7 +38,12 @@ fn operation(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
         InlineStyle::parse(&value)
     } else {
         read(&s, id, |d| {
-            InlineStyle::parse(d.element(id).and_then(|e| e.attr("style")).unwrap_or(""))
+            // Text that the page's policy blocks is not in the element's declarations.
+            InlineStyle::parse(
+                d.element(id)
+                    .and_then(|e| d.style_attribute(e))
+                    .unwrap_or(""),
+            )
         })?
     }
     .ok_or_else(limit)?;
@@ -77,7 +82,7 @@ fn operation(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
         "replace" => {}
         _ => return Err(illegal()),
     }
-    node::set_named_attribute(&s, id, "style", &style.css_text())?;
+    node::set_cssom_style(&s, id, &style.css_text())?;
     Ok(result)
 }
 

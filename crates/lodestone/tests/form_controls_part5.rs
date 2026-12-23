@@ -162,9 +162,10 @@ fn the_progress_bar_is_10em_by_1em_with_a_grey_track() {
     let f = v.render();
     let (x0, y0, x1, y1) = bbox(&f, not_white).unwrap();
     assert!((x1 - x0).abs_diff(160) <= 1, "{}", x1 - x0);
-    assert!((y1 - y0).abs_diff(16) <= 1, "{}", y1 - y0);
+    // The bar is in the middle half of its box.
+    assert!((y1 - y0).abs_diff(8) <= 1, "{}", y1 - y0);
     // The middle of the track is light grey; the ends are rounded (the corner stays white).
-    assert!(near(px(&f, x0 + 80, y0 + 8), [224, 224, 224]));
+    assert!(near(px(&f, x0 + 80, y0 + 4), [239, 239, 239]));
     assert!(!not_white(px(&f, x0, y0)));
     // The size follows the font size.
     let mut v = view("<progress value=0 style='font-size:10px'></progress>");
@@ -199,9 +200,9 @@ fn meter_colour(body: &str) -> [u8; 4] {
 
 #[test]
 fn meter_colours_follow_the_regions() {
-    let good = [30, 160, 60];
-    let warn = [245, 190, 0];
-    let bad = [220, 50, 47];
+    let good = [16, 124, 16];
+    let warn = [255, 185, 0];
+    let bad = [216, 59, 1];
     // Optimum in the high region: a value there is good, the middle suboptimal, the low bad.
     let m =
         |value: &str| format!("<meter min=0 max=10 low=3 high=7 optimum=9 value={value}></meter>");
@@ -230,14 +231,14 @@ fn meter_fill_is_proportional_and_clamped() {
         let mut v = view(body);
         let f = v.render();
         let (x0, _, x1, _) = bbox(&f, |p| {
-            near(p, [30, 160, 60]) || near(p, [245, 190, 0]) || near(p, [220, 50, 47])
+            near(p, [16, 124, 16]) || near(p, [255, 185, 0]) || near(p, [216, 59, 1])
         })
         .map_or((0, 0, 0, 0), |b| b);
         x1 - x0
     };
-    assert!(w("<meter value=0.5></meter>").abs_diff(80) <= 2);
-    assert!(w("<meter min=10 max=20 value=15></meter>").abs_diff(80) <= 2);
-    assert!(w("<meter value=7></meter>").abs_diff(160) <= 2);
+    assert!(w("<meter value=0.5></meter>").abs_diff(40) <= 2);
+    assert!(w("<meter min=10 max=20 value=15></meter>").abs_diff(40) <= 2);
+    assert!(w("<meter value=7></meter>").abs_diff(76) <= 2);
     assert_eq!(w("<meter value=-1></meter>"), 0);
     // A meter without a value is empty.
     assert_eq!(w("<meter></meter>"), 0);
@@ -274,7 +275,7 @@ fn range_defaults_to_the_midpoint_and_draws_a_thumb() {
     let (_, y0, _, y1) = bbox(&f, is_blue).unwrap();
     let mid = (y0 + y1) / 2;
     assert!(is_blue(px(&f, a - 10, mid)));
-    assert!(near(px(&f, b + 10, mid), [201, 201, 201]));
+    assert!(near(px(&f, b + 10, mid), [239, 239, 239]));
     assert!(!not_white(px(&f, 140, mid)));
 }
 
@@ -520,26 +521,19 @@ fn clicking_a_colour_input_does_nothing() {
 // ---- file ----
 
 #[test]
-fn a_file_input_is_a_disabled_looking_button() {
-    let mut v = view(
-        "<input type=file id=f name=f>\
-         <br><input type=submit id=s value='Choose file  No file chosen'>",
-    );
+fn a_file_input_has_a_button_and_the_name_of_its_file() {
+    let mut v = view("<input type=file id=f name=f>");
     let f = v.render();
     let h = node(&mut v, "f");
     let (_, cy) = centre(&v, h);
-    // A grey button face, not the white of a text field.
+    // A grey button face, and no face behind the text after it.
     assert!(near(px(&f, 8, cy as u32 - 8), [239, 239, 239]));
-    // It is as wide as a push button that shows the same text with the same padding.
-    let s = node(&mut v, "s");
-    let width = |h: NodeHandle| {
-        let (_, cy) = centre(&v, h);
-        (0..400u32)
-            .filter(|&x| v.hit_test(x as f32, cy).is_some_and(|r| r.node == h))
-            .count()
-    };
-    let (wf, ws) = (width(h), width(s));
-    assert!(wf > 150 && wf.abs_diff(ws) <= 2, "{wf} {ws}");
+    assert!(near(px(&f, 200, cy as u32 - 8), [255, 255, 255]));
+    // It has room for 34 digits.
+    let width = (0..400u32)
+        .filter(|&x| v.hit_test(x as f32, cy).is_some_and(|r| r.node == h))
+        .count();
+    assert_eq!(width, 253);
     // It has no value, never takes focus and is never submitted.
     assert_eq!(v.form_value(h), None);
     let (x, y) = centre(&v, h);

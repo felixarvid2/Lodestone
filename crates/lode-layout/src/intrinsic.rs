@@ -203,7 +203,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         {
             return Intrinsic::new(1.0, 1.0);
         }
-        if let Some((w, _)) = self.text_control_size(b) {
+        if let Some(w) = (self.text_control_size(b).map(|(w, _)| w)).or_else(|| self.menu_width(b))
+        {
             return Intrinsic::new(w, w);
         }
         let single = self.content_intrinsic_single(b, transfer_ratio);

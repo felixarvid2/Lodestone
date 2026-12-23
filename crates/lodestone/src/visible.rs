@@ -349,6 +349,7 @@ impl Doc<'_> {
                 f::InputType::Range => "slider",
                 f::InputType::File => "file",
                 f::InputType::Color => "color",
+                f::InputType::Image => "button",
                 t if t.is_push_button() => "button",
                 _ => "textbox",
             },

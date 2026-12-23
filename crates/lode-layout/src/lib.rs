@@ -608,9 +608,9 @@ pub struct InlineBoxFragment {
     /// Border widths on this fragment (left / right are 0 on a fragment without that edge).
     pub border: EdgeSizes,
     pub background_color: Color,
-    /// Shared gradient layers and resolved padding when this inline paints gradients.
-    /// The stop lists are shared across wrapped fragments.
-    pub gradients: Option<(SharedStyle, EdgeSizes)>,
+    /// What painting needs besides a color and square borders: `Some` for an element with
+    /// images, rounded corners, shadows, a mask or a clip path.
+    pub look: Option<InlineLook>,
     pub border_color: lode_css::Edges<Color>,
     pub border_style: lode_css::Edges<lode_css::BorderStyle>,
     /// Product of the `opacity` of the element and the inline elements around it, applied to the
@@ -624,6 +624,18 @@ pub struct InlineBoxFragment {
     /// ring per line fragment). Elements with an outline get a fragment even without a
     /// background or border.
     pub outline: Option<InlineOutline>,
+}
+
+/// How an inline element with more than a color and square borders looks. The style is shared by
+/// its fragments.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineLook {
+    pub style: SharedStyle,
+    /// The resolved padding of the whole element (also on a fragment without that edge).
+    pub padding: EdgeSizes,
+    /// For one of several fragments of a box that `box-decoration-break: slice` cuts: the width
+    /// of what is to the left of this one when all are put on one line, and that of all of them.
+    pub slice: Option<(f32, f32)>,
 }
 
 /// The outline of an inline element, as painted around each of its line fragments. The style is
@@ -997,11 +1009,15 @@ pub fn container_sizes(tree: &LayoutTree) -> Vec<(NodeId, f32, f32)> {
 pub fn background_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>> {
     let mut out: Vec<std::sync::Arc<str>> = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let mut add = |url: &std::sync::Arc<str>| {
+        if out.len() < max && seen.insert(std::sync::Arc::clone(url)) {
+            out.push(std::sync::Arc::clone(url));
+        }
+    };
     let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
     while let Some(b) = stack.pop() {
         let marker = b.marker.as_ref().and(b.style.list_style_image.as_ref());
-        for url in b
-            .style
+        b.style
             .background_urls
             .iter()
             .flatten()
@@ -1011,12 +1027,16 @@ pub fn background_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>
             .chain(b.style.border_image.source_url.iter())
             .chain(b.style.mask_border.source_url.iter())
             .chain(b.style.mask.iter().filter_map(|l| l.url.as_ref()))
-        {
-            if out.len() < max && seen.insert(std::sync::Arc::clone(url)) {
-                out.push(std::sync::Arc::clone(url));
-            }
-        }
+            .for_each(&mut add);
         for line in &b.lines {
+            for look in line.inline_boxes.iter().filter_map(|i| i.look.as_ref()) {
+                let s = &look.style;
+                s.background_urls
+                    .iter()
+                    .flatten()
+                    .chain(s.mask.iter().filter_map(|l| l.url.as_ref()))
+                    .for_each(&mut add);
+            }
             stack.extend(line.atomics.iter().map(|a| &a.layout));
         }
         stack.extend(b.children.iter().rev());

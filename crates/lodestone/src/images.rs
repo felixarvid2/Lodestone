@@ -814,7 +814,7 @@ impl PageImages {
             let Some(el) = document.element(id) else {
                 continue;
             };
-            if el.name != "img" {
+            if !lode_dom::forms::is_image(el) {
                 continue;
             }
             let chosen =
