@@ -2144,7 +2144,9 @@ impl View {
     /// Sets how the style sheets and frames of a document are fetched, apart from when the
     /// document itself is: one after the other before the load returns
     /// ([`LoadMode::Immediate`]), or together on the worker pool, for [`View::pump`] to apply
-    /// ([`LoadMode::Deferred`]).
+    /// ([`LoadMode::Deferred`]). In the second mode the page can also be shown before its deferred
+    /// scripts: they and `DOMContentLoaded` run in the pumps after the first that wants a frame,
+    /// while in the first they run before the load returns.
     pub fn set_subresource_mode(&mut self, mode: LoadMode) {
         self.subresource_mode = mode;
     }

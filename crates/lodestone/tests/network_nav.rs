@@ -553,9 +553,9 @@ fn the_pool_and_its_queue_are_bounded() {
     for _ in 0..16 {
         h.entered.recv_timeout(WAIT).expect("a worker started");
     }
-    // The queue holds 16 more; the next ones fail at once instead of spawning threads.
+    // The queue holds 64 more; the next ones fail at once instead of spawning threads.
     let mut busy = 0;
-    for _ in 0..21 {
+    for _ in 0..69 {
         let mut v = view_with(&engine, Some(h.fetcher.clone()));
         v.load_url("http://slow.test/");
         v.pump(Instant::now());

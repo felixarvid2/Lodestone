@@ -796,15 +796,15 @@ impl Fetcher for Gated {
     }
 }
 
-/// Hanging sheet fetches that fill the engine's worker pool and its queue (6 frames insert 6
-/// links each: 36 jobs for 16 workers and 16 queue slots) delay a later frame's sheet instead
+/// Hanging sheet fetches that fill the engine's worker pool and its queue (14 frames insert 6
+/// links each: 84 jobs for 16 workers and 64 queue slots) delay a later frame's sheet instead
 /// of failing it for good: it is submitted again once the pool has room, and applies.
 #[test]
 fn a_frames_sheet_the_full_pool_refuses_loads_once_the_pool_has_room() {
     big_stack(|| {
         let mock = Arc::new(MockFetcher::new());
         let mut frames = Vec::new();
-        for f in 0..6 {
+        for f in 0..14 {
             let url = format!("https://a.test/hang{f}");
             let links: String = (0..6)
                 .map(|i| {

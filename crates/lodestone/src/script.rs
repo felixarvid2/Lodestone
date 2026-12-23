@@ -120,7 +120,9 @@ pub struct ScriptLimits {
     pub fetches: usize,
     /// How long the parser-blocking and deferred scripts of one page may keep it waiting for the
     /// network, all together; classic and module scripts each have their own. Once it is used
-    /// up, those that have not arrived fire `error`. Default 10 s.
+    /// up, those that have not arrived fire `error`. Default 10 s. The deferred scripts of a page
+    /// that is shown before them ([`View::set_subresource_mode`](crate::View::set_subresource_mode))
+    /// keep nothing waiting: each has only the time limit of its own fetch.
     pub fetch_wait: Duration,
 }
 

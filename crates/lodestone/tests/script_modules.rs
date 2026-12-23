@@ -1198,8 +1198,8 @@ fn modules_and_fetches_wait_for_a_busy_worker_pool() {
             v
         };
         let mut v = view(PAGE);
-        // Six images of each of six pages: sixteen workers and as many places in the queue.
-        let mut others: Vec<View> = (0..6).map(|_| view("https://a.test/images")).collect();
+        // Six images of each of fourteen pages: sixteen workers and 64 places in the queue.
+        let mut others: Vec<View> = (0..14).map(|_| view("https://a.test/images")).collect();
         v.drain_events();
         assert!(v.evaluate_script(
             "import('./m.js').then(m=>console.log(m.m),e=>console.log('no module '+e));

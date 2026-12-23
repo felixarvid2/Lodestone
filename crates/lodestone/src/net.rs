@@ -108,7 +108,7 @@ pub(crate) const NETWORK_THREADS: usize = 16;
 /// Jobs that may wait for a free worker. A full queue fails the navigation ("network busy")
 /// instead of growing: with at most one live navigation per view this only fills when many views
 /// start loads while every worker is stuck.
-pub(crate) const QUEUE_CAPACITY: usize = 16;
+pub(crate) const QUEUE_CAPACITY: usize = 64;
 
 /// Most workers that fetch from one host at a time, as in other browsers over HTTP/1.1.
 pub(crate) const FETCHES_PER_HOST: usize = 6;
@@ -120,8 +120,31 @@ pub(crate) type Job = Box<dyn FnOnce() + Send>;
 pub(crate) struct Place {
     /// The host it fetches from, for [`FETCHES_PER_HOST`].
     host: Option<Box<str>>,
-    /// The page can be shown without it: it waits for the jobs that are not.
-    later: bool,
+    need: Need,
+}
+
+/// How much the first frame of a page needs a job: one with less need waits for those with more,
+/// and leaves room at its host for what the page turns out to need first.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+enum Need {
+    /// The page is not shown without it.
+    #[default]
+    First,
+    /// Runs once the page is shown.
+    Soon,
+    /// An image.
+    Later,
+}
+
+impl Need {
+    /// The most fetches from one host at a time.
+    fn per_host(self) -> usize {
+        match self {
+            Need::First => FETCHES_PER_HOST,
+            Need::Soon => FETCHES_PER_HOST - 1,
+            Need::Later => FETCHES_PER_HOST - 2,
+        }
+    }
 }
 
 impl Place {
@@ -129,14 +152,22 @@ impl Place {
     pub(crate) fn at(url: &Url) -> Place {
         Place {
             host: url.host_str().map(Into::into),
-            later: false,
+            need: Need::First,
+        }
+    }
+
+    /// A fetch of `url`, a script that runs once the page is shown.
+    pub(crate) fn soon(url: &Url) -> Place {
+        Place {
+            need: Need::Soon,
+            ..Place::at(url)
         }
     }
 
     /// A fetch of `url` that waits for those the page needs before it can be shown.
     pub(crate) fn later(url: &Url) -> Place {
         Place {
-            later: true,
+            need: Need::Later,
             ..Place::at(url)
         }
     }
@@ -171,19 +202,19 @@ struct PoolState {
 impl PoolState {
     /// Takes the next job that may run now.
     fn next(&mut self) -> Option<(Option<Box<str>>, Job)> {
-        // What comes later leaves room for what the page turns out to need first.
         let free = |place: &Place| {
-            let most = FETCHES_PER_HOST - if place.later { 2 } else { 0 };
-            place
-                .host
-                .as_ref()
-                .is_none_or(|host| self.hosts.iter().filter(|h| *h == host).count() < most)
+            place.host.as_ref().is_none_or(|host| {
+                let running = self.hosts.iter().filter(|h| *h == host).count();
+                running < place.need.per_host()
+            })
         };
-        let first = |later| {
+        let first = |need| {
             let mut queue = self.queue.iter();
-            queue.position(|(place, _)| place.later == later && free(place))
+            queue.position(|(place, _)| place.need == need && free(place))
         };
-        let at = first(false).or_else(|| first(true))?;
+        let at = first(Need::First)
+            .or_else(|| first(Need::Soon))
+            .or_else(|| first(Need::Later))?;
         let (place, job) = self.queue.remove(at)?;
         self.hosts.extend(place.host.clone());
         Some((place.host, job))
@@ -389,6 +420,11 @@ fn worker_loop(shared: &PoolShared) {
             loop {
                 if let Some(job) = state.next() {
                     state.idle -= 1;
+                    // The job before this one may have made room at its host for one that waits,
+                    // and it woke nobody.
+                    if state.idle > 0 && !state.queue.is_empty() {
+                        shared.changed.notify_one();
+                    }
                     break job;
                 }
                 if state.closed {
@@ -1209,12 +1245,58 @@ mod pool_tests {
     }
 
     #[test]
+    fn a_host_gets_its_six_fetches_back_after_other_hosts_had_the_threads() {
+        // A thread that ends a fetch from one host and goes on with another leaves a place at
+        // the first: a thread that waits must take it.
+        let pool = WorkerPool::new();
+        let running = Arc::new((Mutex::new([0usize; 2]), Condvar::new()));
+        let gate = Arc::new(AtomicBool::new(false));
+        let job = |host: usize| -> Job {
+            let (running, gate) = (Arc::clone(&running), Arc::clone(&gate));
+            Box::new(move || {
+                running.0.lock().unwrap()[host] += 1;
+                running.1.notify_all();
+                while !gate.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                if host == 1 {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        };
+        let urls = [host("https://a.test/x"), host("https://b.test/x")];
+        let place = |host: usize| Place::at(&urls[host]);
+        for _ in 0..FETCHES_PER_HOST {
+            pool.try_submit(place(0), job(0)).unwrap();
+            pool.try_submit(place(1), job(1)).unwrap();
+        }
+        // More threads than those twelve jobs keep busy, and jobs that wait for a place.
+        for host in [None; 4] {
+            let place = host.map_or_else(Place::default, place);
+            pool.try_submit(place, Box::new(|| {})).unwrap();
+        }
+        for _ in 0..FETCHES_PER_HOST {
+            pool.try_submit(place(1), job(1)).unwrap();
+            pool.try_submit(place(0), job(0)).unwrap();
+        }
+        gate.store(true, Ordering::SeqCst);
+        let count = running.0.lock().unwrap();
+        let (count, _) = (running.1)
+            .wait_timeout_while(count, Duration::from_secs(10), |n| {
+                *n != [2 * FETCHES_PER_HOST; 2]
+            })
+            .unwrap();
+        assert_eq!(*count, [2 * FETCHES_PER_HOST; 2]);
+    }
+
+    #[test]
     fn what_the_page_needs_first_runs_first() {
         let mut state = PoolState::default();
         let (tx, rx) = mpsc::channel();
         let url = host("https://a.test/x");
         for (name, place) in [
             ("image", Place::later(&url)),
+            ("module", Place::soon(&url)),
             ("sheet", Place::at(&url)),
             ("script", Place::at(&url)),
         ] {
@@ -1226,7 +1308,8 @@ mod pool_tests {
             job();
         }
         drop(tx);
-        assert_eq!(rx.iter().collect::<Vec<_>>(), ["sheet", "script", "image"]);
+        let order: Vec<_> = rx.iter().collect();
+        assert_eq!(order, ["sheet", "script", "module", "image"]);
     }
 
     #[test]

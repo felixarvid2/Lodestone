@@ -108,9 +108,19 @@ pub(crate) struct Request {
     pub(crate) max_bytes: usize,
     /// How the worker compiles the script once it has it.
     pub(crate) preparation: Preparation,
+    /// The parser does not wait for it.
+    pub(crate) soon: bool,
 }
 
 impl Request {
+    /// Where the pool fetches `req`, the request for this script.
+    fn place(&self, req: &FetchRequest) -> Place {
+        match self.soon {
+            true => Place::soon(&req.url),
+            false => Place::at(&req.url),
+        }
+    }
+
     /// Whether the answer to `self` is the answer to `other` too.
     fn same(&self, other: &Request) -> bool {
         self.document == other.document
@@ -434,11 +444,12 @@ impl Loader {
             ));
             return Err(());
         }
-        let (request, req) = self.request(doc, document, id, csp).ok_or(())?;
+        let (mut request, req) = self.request(doc, document, id, csp).ok_or(())?;
         let el = doc.element(id).ok_or(())?;
         let asynchronous = inserted.is_some() || el.attr("async").is_some();
         let ordered = inserted == Some(false) && el.attr("async").is_none();
         let defer = el.attr("defer").is_some();
+        request.soon = asynchronous || defer;
         let blob = req.url.scheme() == "blob";
         self.started += 1;
         doc.pin(id);
@@ -531,6 +542,7 @@ impl Loader {
                 .and_then(Encoding::from_label)
                 .unwrap_or(self.encoding),
             max_bytes: self.limits.source_bytes,
+            soon: el.attr("async").is_some() || el.attr("defer").is_some(),
             preparation: Preparation::new(
                 None,
                 lode_js::Limits {
@@ -595,15 +607,17 @@ impl Loader {
         if held >= self.limits.script_bytes {
             return;
         }
-        for i in 0..self.early.len() {
+        // Those that the parser waits for come first.
+        let (mut order, soon): (Vec<usize>, Vec<usize>) = (0..self.early.len())
+            .filter(|&i| matches!(self.early[i].state, EarlyState::Queued))
+            .partition(|&i| !self.early[i].request.soon);
+        order.extend(soon);
+        for i in order {
             let early = &self.early[i];
-            if !matches!(early.state, EarlyState::Queued) {
-                continue;
-            }
             if running >= MAX_PENDING {
                 return;
             }
-            let place = Place::at(&early.req.url);
+            let place = early.request.place(&early.req);
             let job = self.job(
                 Ticket::Early(i),
                 early.request.clone(),
@@ -709,7 +723,7 @@ impl Loader {
             token.clone(),
             asynchronous || self.deferred.contains(&id),
         );
-        let submitted = (self.pool).try_submit(Place::at(&queued.req.url), job);
+        let submitted = (self.pool).try_submit(queued.request.place(&queued.req), job);
         let outcome = match submitted {
             Ok(()) => None,
             Err(SubmitError::Busy) => return Err(queued),

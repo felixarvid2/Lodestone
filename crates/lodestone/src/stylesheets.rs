@@ -32,7 +32,7 @@
 //!
 //! * [`FetchMode::Async`] ([`crate::LoadMode::Deferred`], the mode of an embedder with an event
 //!   loop): the sheet is fetched on the engine's worker pool (cancel token and generation as for
-//!   images, at most `limits::MAX_CONCURRENT_FETCHES_PER_VIEW` at a time) and the embedder thread
+//!   images, at most [`MAX_IN_FLIGHT`] on the pool at a time) and the embedder thread
 //!   never waits for it. A pending sheet contributes nothing to the cascade yet. When a result
 //!   arrives `View::pump` marks the sheets dirty and the page restyles: the author sheets are
 //!   collected again from the document in tree order, so a sheet that arrives late sits at its
@@ -109,6 +109,9 @@ type Key = (Url, CrossOrigin);
 pub const MAX_IMPORT_DEPTH: usize = 8;
 /// Most external sheets (links and imports, every use counted) applied to one page.
 pub const MAX_SHEETS_PER_PAGE: usize = 1024;
+/// Most of a document's sheet fetches that the worker pool has at a time: more than run, so that
+/// the next one starts while a script keeps the page's thread.
+const MAX_IN_FLIGHT: usize = 24;
 /// Time all inline network sheet fetches of one page build may take together
 /// ([`FetchMode::Inline`]), and how long the first paint of a page waits for the sheets that
 /// were pending at the build ([`FetchMode::Async`]), measured from the start of the build.
@@ -573,12 +576,12 @@ impl SheetCache {
         (self.pending.len() < before, self.wait.next(now))
     }
 
-    /// Submits queued fetches while fewer than `MAX_CONCURRENT_FETCHES_PER_VIEW` run. A full
+    /// Submits queued fetches while the pool has fewer than [`MAX_IN_FLIGHT`]. A full
     /// worker queue leaves the rest queued (and pending) for [`SheetCache::retry_refused`]:
     /// other documents' hanging fetches must not make this document's sheets fail for good.
     fn dispatch(&mut self) {
         let mut refused_last = None;
-        while self.in_flight < limits::MAX_CONCURRENT_FETCHES_PER_VIEW {
+        while self.in_flight < MAX_IN_FLIGHT {
             let Some(net) = &self.net else {
                 break;
             };

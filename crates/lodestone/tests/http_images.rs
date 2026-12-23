@@ -633,14 +633,14 @@ impl Fetcher for SlowPaths {
 
 const BLUE_PNG: &str = "http://example.test/blue.png";
 
-/// An engine whose worker pool and queue are full of hanging image fetches (6 views of 6 images
-/// each: 36 jobs for 16 workers and 16 queue slots; the views are returned, they must live as
+/// An engine whose worker pool and queue are full of hanging image fetches (14 views of 6 images
+/// each: 84 jobs for 16 workers and 64 queue slots; the views are returned, they must live as
 /// long as the test needs the pool full), a fetcher for more views of it (`blue.png` answers
 /// at once) and the gate of the hanging fetches.
 fn full_engine() -> (Engine, Arc<SlowPaths>, Arc<MockFetcher>, Vec<View>) {
     let mock = Arc::new(MockFetcher::new());
     let red = png(2, 2, RED);
-    for f in 0..6 {
+    for f in 0..14 {
         for i in 0..6 {
             let url = format!("http://example.test/slow{f}-{i}.png");
             mock.respond(&url, 200, &[("Content-Type", "image/png")], &red);
@@ -657,7 +657,7 @@ fn full_engine() -> (Engine, Arc<SlowPaths>, Arc<MockFetcher>, Vec<View>) {
         open: AtomicBool::new(false),
     });
     let engine = Engine::new(EngineConfig::default());
-    let mut fillers: Vec<View> = (0..6)
+    let mut fillers: Vec<View> = (0..14)
         .map(|f| {
             let mut v = view_on(&engine, slow.clone());
             let imgs: String = (0..6)
@@ -681,7 +681,7 @@ fn full_engine() -> (Engine, Arc<SlowPaths>, Arc<MockFetcher>, Vec<View>) {
             .iter()
             .map(View::pending_subresources)
             .sum::<usize>(),
-        36
+        84
     );
     (engine, slow, mock, fillers)
 }

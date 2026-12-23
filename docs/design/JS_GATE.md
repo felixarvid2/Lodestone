@@ -827,6 +827,10 @@ See `crates/lodestone/src/script.rs` and D16 in [../DECISIONS.md](../DECISIONS.m
 On HTTP(S) pages with a fetcher, `script_loader.rs` loads classic external scripts. The
 parser waits for blocking scripts and joins deferred scripts in document order before
 `DOMContentLoaded`. Async completions run at script boundaries and from `View::pump`.
+Where style sheets are fetched by the pump (`LoadMode::Deferred`, the browser), the page is built
+right after the parse and shown first: the deferred scripts and `DOMContentLoaded` then run in the
+following pumps (`ScriptHost::finish_ready`), as they arrive but in document order, for about 50 ms
+a pump, and `load` waits for them. A page whose sheets are not there yet waits for those first.
 Before the parse, `preload.rs` scans the source without running anything, and the scripts
 (at most 64) and style sheets that it names are requested together. A script that then asks for
 just the same takes that answer over; another makes its own request. A script also waits for the

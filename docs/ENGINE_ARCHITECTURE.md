@@ -75,8 +75,10 @@ Principles:
 - Threads (M3.2): the embedder thread owns `Engine`, `View`, the delegate, history and the page.
   An `http(s)` document is fetched on a worker of the engine's pool: up to 16 threads
   named `lode-net-0` and so on, each started when a job finds no idle one, fed by a bounded queue
-  (16 jobs more than idle threads), plain `std::thread`, no async runtime. At most 6 of them fetch
-  a page's files from one host, and images wait for sheets, scripts and fonts. A worker runs the
+  (64 jobs more than idle threads), plain `std::thread`, no async runtime. At most 6 of them fetch
+  a page's files from one host. What the first frame needs (sheets, the scripts that the parser
+  waits for, fonts) goes before the other scripts and the requests of scripts, and those before
+  images. A worker runs the
   `Fetcher` and the limited body read. What can be done with the body without the page, decoding an
   image, parsing a stylesheet or compiling a script, runs on at most 4 `lode-work-0` threads of
   the process (`net::compute`), fewer than the machine has processors. A worker

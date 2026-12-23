@@ -338,7 +338,7 @@ impl ScriptFetch {
         });
         let (client, req) = (item.client.clone(), item.req.clone());
         let (source, csp, preflight) = (item.source.clone(), item.csp.clone(), item.preflight);
-        let place = Place::at(&req.url);
+        let place = Place::soon(&req.url);
         let job = Box::new(move || {
             let result = catch_unwind(AssertUnwindSafe(|| {
                 client.fetch(req, &source, &csp, &cancel, preflight, notify)

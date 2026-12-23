@@ -646,6 +646,7 @@ impl Modules {
             module: Some(ModuleType::split(&key).0),
             encoding: lode_html::Encoding::Utf8,
             max_bytes: net.max_bytes,
+            soon: true,
             preparation: Preparation::new(
                 Some(ModuleType::split(&key).0),
                 lode_js::Limits {
@@ -676,7 +677,7 @@ impl Modules {
         let tx = net.tx.clone();
         let hub = net.hub.clone();
         let sent_key = key.clone();
-        let place = Place::at(&req.url);
+        let place = Place::soon(&req.url);
         let job = Box::new(move || {
             let outcome = catch_unwind(AssertUnwindSafe(|| request.fetch(req, &cancel)))
                 .unwrap_or(Outcome::Failed);

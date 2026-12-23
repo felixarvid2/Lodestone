@@ -1792,7 +1792,7 @@ Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
 ### Network workers and cancellation (`lodestone`, phase 6 M3.2)
 
 - A pool of at most 16 threads per `Engine` (`lode-net-0` and so on), each started when a job of a
-  deferred view finds no idle one. Jobs wait in a bounded queue (16 more than there are idle
+  deferred view finds no idle one. Jobs wait in a bounded queue (64 more than there are idle
   threads); when it is full the load fails at once with `LoadError::Network("network busy ...")`
   instead of spawning or queueing more. At most 6 threads fetch the files of pages from one host.
   At most one navigation per view is in flight, and starting another cancels
