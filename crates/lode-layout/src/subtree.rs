@@ -789,6 +789,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
     }
 
+    /// Forgets the box whose measuring began last: its widths depend on what is around it.
+    #[inline(never)]
+    pub(crate) fn skip_intrinsic(&self) {
+        if let Some(store) = self.cache.and_then(|c| c.subtrees.as_ref()) {
+            store.borrow_mut().measuring.pop();
+        }
+    }
+
     /// The mark of `b` and its key, when nothing around it is in the way.
     fn mark_of(&self, s: &Store, b: &BoxNode) -> Option<(Mark, u128)> {
         self.mark_beside_floats(s, b)
@@ -842,8 +850,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 h.word(if claims { 9 } else { 3 });
                 h.float(width);
             }
-            Flow::Flex { width, height } => {
-                h.word(4);
+            Flow::Flex {
+                width,
+                height,
+                content,
+            } => {
+                h.word(if content { 10 } else { 4 });
                 h.float(width);
                 h.option(height);
             }

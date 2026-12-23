@@ -114,3 +114,211 @@ fn zero_height_float_goes_below_floats_covering_its_top() {
     assert!(solid(&f, (0, 100), (0, 80), GREEN));
     assert!(solid(&f, (0, 100), (80, 88), [0, 0, 255, 255]));
 }
+
+/// The top edges of the boxes of each `.p`, from its own top edge, after its height: `h15 f0 m0`.
+fn tops(css: &str, body: &str) -> Vec<String> {
+    let doc = lode_html::parse(&format!("<!DOCTYPE html><body>{body}"));
+    let author = lode_css::parse_stylesheet(css, lode_css::Origin::Author);
+    let styles = lode_css::compute_styles(&doc, &[lode_css::user_agent_stylesheet(), &author]);
+    let fonts = lode_text::FontContext::with_bundled_fonts();
+    let size = lode_layout::Size {
+        width: 600.0,
+        height: 800.0,
+    };
+    let tree = lode_layout::layout(&doc, &styles, &fonts, size);
+    let mut out: Vec<String> = Vec::new();
+    // A box is placed in its parent's: the stack keeps where that is.
+    let (mut top, mut stack) = (0.0, vec![(tree.root.as_ref().unwrap(), 0.0)]);
+    while let Some((b, parent)) = stack.pop() {
+        let edge = b.dimensions.border_box();
+        let y = parent + edge.y;
+        match b.node.and_then(|n| doc.element(n)?.attr("class")) {
+            Some("p") => {
+                top = y;
+                out.push(format!("h{}", edge.height));
+            }
+            Some(c) => *out.last_mut().unwrap() += &format!(" {c}{}", y - top),
+            None => {}
+        }
+        let content = parent + b.dimensions.content.y;
+        stack.extend(b.children.iter().rev().map(|c| (c, content)));
+    }
+    out
+}
+
+#[test]
+fn floats_and_empty_boxes_before_the_content_move_with_the_margins_after_them() {
+    // `f`: a float, `m`: a box with a margin above it, `q`: a box of its own size, `g`: a box with a
+    // height. What Chromium gives for each.
+    let rows = [
+        (
+            "<div class=p><div class=f></div><div class=m></div></div>",
+            "h15 f0 m0",
+        ),
+        (
+            "<div class=p><div class=q><div class=f></div><div class=m></div></div></div>",
+            "h15 q0 f0 m0",
+        ),
+        (
+            "<div class=p><div class=q><div class=q><div class=f></div></div><div class=m></div></div></div>",
+            "h15 q0 q0 f0 m0",
+        ),
+        (
+            "<div class=p style='margin-top:8px'><div class=f></div><div class=q><div class=m></div></div></div>",
+            "h15 f0 q0 m0",
+        ),
+        (
+            "<div class=p><div class=g style='height:5px'></div><div class=f></div><div class=m></div></div>",
+            "h40 g0 f5 m25",
+        ),
+        (
+            "<div class=p><div class=q style='margin-bottom:7px'></div><div class=f></div><div class=m></div></div>",
+            "h15 q0 f0 m0",
+        ),
+        (
+            "<div class=p><div class=g style='height:5px;margin-bottom:12px'></div><div class=f></div><div class=m></div></div>",
+            "h40 g0 f17 m25",
+        ),
+        (
+            "<div class=p><div class=f></div><div class=f style='float:right'></div><div class=m style='margin-top:-6px'></div></div>",
+            "h15 f0 f0 m0",
+        ),
+        (
+            "<div class=p><div class=f></div><div class=m style='clear:left'></div></div>",
+            "h25 f0 m10",
+        ),
+        (
+            "<div class=p><div class=f></div><div class=m style='overflow:hidden'></div></div>",
+            "h15 f0 m0",
+        ),
+        (
+            "<div class=p style='margin:9px 0'><div class=f></div></div>",
+            "h0 f0",
+        ),
+        (
+            "<div class=p><div class=q style='margin:4px 0 11px'><div class=f></div></div><div class=m></div></div>",
+            "h15 q0 f0 m0",
+        ),
+        (
+            "<div class=p><div class=f></div><div class=m style='clear:both;margin-top:5px'></div></div>",
+            "h25 f0 m10",
+        ),
+        (
+            "<div class=p><div class=f></div><div class=m style='clear:right'></div></div>",
+            "h15 f0 m0",
+        ),
+        (
+            "<div class=p><div class=f></div><div class=q style='clear:both'></div><div class=m></div></div>",
+            "h45 f0 q10 m30",
+        ),
+        (
+            "<div class=p><div class=f></div><div class=q style='clear:both;margin:20px 0 6px'></div><div class=m></div></div>",
+            "h25 f0 q10 m10",
+        ),
+        (
+            "<div class=p><div class=q><div class=f></div></div><div class=m style='clear:both'></div></div>",
+            "h25 q0 f0 m10",
+        ),
+        (
+            "<div class=p><div class=f></div><div class=q><div class=m style='clear:both'></div></div></div>",
+            "h25 f0 q0 m10",
+        ),
+        (
+            "<div class=p><div class=f></div><div class=m style='clear:both;overflow:hidden'></div></div>",
+            "h25 f0 m10",
+        ),
+        (
+            "<div class=p style='margin-top:12px'><div class=f></div><div class=m style='clear:both;margin-top:-4px'></div></div>",
+            "h25 f0 m10",
+        ),
+        (
+            "<div class=p><div class=f></div><div class=m style='clear:left'><div class=m></div></div></div>",
+            "h25 f0 m10 m10",
+        ),
+        (
+            "<div class=p><div class=f></div><div class=f style='float:right;height:30px'></div><div class=m style='clear:left'></div><div class=m style='clear:right'></div></div>",
+            "h60 f0 f0 m10 m45",
+        ),
+        (
+            "<div class=p><div class=f></div><div class=q style='clear:both;margin:20px 0 6px'></div></div>",
+            "h10 f0 q10",
+        ),
+        (
+            "<div class=p><div class=f></div><div class=q style='clear:both;margin:3px 0 26px'></div></div>",
+            "h33 f0 q10",
+        ),
+        (
+            "<div class=p><div class=m></div><div class=f></div><div class=q style='clear:both;margin:4px 0 26px'></div><div class=m></div></div>",
+            "h62 m0 f15 q25 m47",
+        ),
+        (
+            "<div class=p><div class=m></div><div class=f style='height:60px'></div><div class=q style='clear:both;margin:4px 0 6px'></div><div class=m></div></div>",
+            "h106 m0 f15 q75 m91",
+        ),
+        (
+            "<div class=p style='border:1px solid'><div class=m></div><div class=f style='height:60px'></div><div class=q style='clear:both;margin:4px 0 6px'></div></div>",
+            "h99 m21 f36 q96",
+        ),
+        (
+            "<div class=p style='border:1px solid'><div class=f style='height:60px'></div><div class=q style='clear:both;margin:4px 0 6px'></div><div class=q style='margin:9px'></div></div>",
+            "h67 f1 q61 q66",
+        ),
+        (
+            "<div class=p><div class=f></div><div class=q style='clear:both;margin:3px 0 26px'></div><div class=q style='margin:30px 0'></div></div>",
+            "h37 f0 q10 q37",
+        ),
+        (
+            "<div class=p><div class=f></div><div class=q style='clear:both;margin:3px 0 26px'></div><div class=m></div></div>",
+            "h48 f0 q10 m33",
+        ),
+        (
+            "<div class=p style='margin-bottom:14px'><div class=f></div><div class=q style='clear:both'></div></div>",
+            "h10 f0 q10",
+        ),
+    ];
+    let css = "body{margin:0}.f{float:left;width:30px;height:10px}.m{margin-top:20px;height:15px}";
+    let body: String = rows.iter().map(|r| r.0).collect();
+    let got = tops(css, &body);
+    assert_eq!(got.len(), rows.len());
+    for ((html, want), got) in rows.iter().zip(&got) {
+        assert_eq!(got, want, "{html}");
+    }
+}
+
+#[test]
+fn a_float_before_a_list_goes_to_the_top_of_its_first_paragraph() {
+    let css = "body,ul{margin:0}.f{float:left;width:30px;height:10px}.m{margin:20px 0;height:15px}";
+    let list = "<div class=p><div class=f></div><ul style='margin:5px 0'><li><div class=m></div></ul></div>";
+    assert_eq!(tops(css, list), ["h15 f0 m0"]);
+    // An empty box that floats nothing moves too, and what is positioned in it.
+    let empty = "<div class=p><div class=q><div class=f style='float:none;position:absolute'></div>\
+                 </div><div class=m></div></div>";
+    assert_eq!(tops(css, empty), ["h15 q0 m0 f0"]);
+}
+
+#[test]
+fn floats_before_the_content_are_placed_the_same_with_a_cache() {
+    // Changing the margin after a float moves the float, though nothing in its own box changed.
+    let engine = Engine::new(EngineConfig::default());
+    let page = |margin: u32| {
+        format!(
+            "{BODY}<div style='height:9px'></div><div><div><div style='float:left;width:50px;\
+             height:20px;background:green'></div></div><p id=p style='margin:{margin}px 0'>a</p></div>"
+        )
+    };
+    let config = ViewConfig {
+        width: 300,
+        height: 300,
+        scale_factor: 1.0,
+    };
+    let mut view = engine.create_view(config, Box::new(AllowAll));
+    view.load_html(&page(10), Url::parse("https://example.test/").unwrap());
+    assert!(solid(&view.render(), (0, 50), (19, 39), GREEN));
+    view.mutate(|d| {
+        let p = d.element_by_id("p").unwrap();
+        assert!(d.set_attribute(p, "style", "margin:40px 0"));
+    });
+    let f = view.render();
+    assert!(solid(&f, (0, 50), (49, 69), GREEN));
+    assert!(solid(&f, (0, 50), (9, 49), WHITE));
+}

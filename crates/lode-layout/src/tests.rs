@@ -1821,7 +1821,10 @@ mod list_markers {
         let (_, lis) = list(&mut d, body, "ul", &[], ListStyleType::Disc, 1);
         let t = d.layout();
         let li = get(&t, lis[0]);
-        let Some(ListMarker::Bullet { shape, rect, color }) = &li.marker else {
+        let Some(ListMarker::Bullet {
+            shape, rect, color, ..
+        }) = &li.marker
+        else {
             panic!("bullet")
         };
         assert_eq!(*shape, BulletShape::Disc);
@@ -9398,8 +9401,8 @@ mod flex_tests {
 
     #[test]
     fn column_items_shrink_only_to_their_content_minimum() {
-        let mk = |min0: bool| {
-            let (d, _, n) = row_of(
+        let mk = |min0: bool, content: f32| {
+            let (mut d, _, n) = row_of(
                 fx(|s| {
                     s.flex_direction = FlexDirection::Column;
                     s.height = LPA::Px(100.0);
@@ -9417,11 +9420,16 @@ mod flex_tests {
                     }),
                 ],
             );
+            for &i in &n {
+                d.el(i, "div", item(10.0, content));
+            }
             let t = d.layout();
             n.iter().map(|&i| bb(&t, i).height).collect::<Vec<_>>()
         };
-        near_all(&mk(false), &[80.0, 80.0]);
-        near_all(&mk(true), &[50.0, 50.0]);
+        near_all(&mk(false, 70.0), &[70.0, 70.0]);
+        near_all(&mk(false, 90.0), &[80.0, 80.0]);
+        near_all(&mk(false, 0.0), &[50.0, 50.0]);
+        near_all(&mk(true, 70.0), &[50.0, 50.0]);
     }
 
     #[test]

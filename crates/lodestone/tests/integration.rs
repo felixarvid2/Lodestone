@@ -289,6 +289,8 @@ mod overscroll_behavior;
 mod page_screen;
 #[path = "paint_order.rs"]
 mod paint_order;
+#[path = "percentage_heights.rs"]
+mod percentage_heights;
 #[path = "pixel_snapping.rs"]
 mod pixel_snapping;
 #[path = "pointer.rs"]
