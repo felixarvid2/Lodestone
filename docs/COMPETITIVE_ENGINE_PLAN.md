@@ -109,7 +109,7 @@ first version of this table, from 2026-12-07, is in the git history).
 | DOM | Arena DOM with generation-checked ids, a mutation log, pins; script-visible through hand-written Boa bindings (D17) | `lode-dom`, 7 000 lines; `lode-js`, 49 000 lines |
 | CSS parsing and cascade | Broad: selectors level 4 with `:has()`, nesting, `@scope`, layers, custom properties, `@property`, media and container queries, colour 4 and 5, transitions | `lode-css`, 67 000 lines |
 | Layout | Block, inline, floats, positioning, flexbox, grid with subgrid, grid lanes, tables, multi-column, bidi, first steps of vertical writing modes; gaps in each (see the README limitations) | Vendored WPT CSS reftest subset: 871 of 1000 |
-| Text | harfrust shaping, bundled DejaVu, opt-in system fonts, `@font-face` with WOFF2, UAX #9 and #14, vertical text in block containers; no colour emoji, synthetic italics | `lode-text` |
+| Text | harfrust shaping, bundled Liberation, DejaVu and Open Sans, opt-in system fonts, `@font-face` with WOFF2, UAX #9 and #14, vertical text in block containers; no colour emoji | `lode-text` |
 | Paint | CPU only (tiny-skia): borders, radii, shadows, gradients, filters, masks, 2D transforms, clip paths, SVG images, canvas 2D | `lode-paint`, 23 000 lines; `lode-svg` |
 | Incremental updates | Restyle is incremental; layout reuses unchanged blocks of plain containers and text, everything else is a full relayout | INVALIDATION_AND_NODE_IDS step 7 (partial) |
 | Networking | HTTP/1.1 through ureq and rustls, redirects, sniffing, in-memory cache and cookies, CSP, CORS with preflight, SRI, referrer policy, `fetch` and XHR from script | `lode-net`, 12 000 lines |
@@ -248,7 +248,7 @@ quality, memory, and whether output can be made deterministic enough for reftest
 
 ### 5.5 Fonts (D5)
 
-Bundled DejaVu as the only default cannot stay: real pages are designed against system fonts.
+Bundled fonts as the only default cannot stay: real pages are designed against system fonts.
 System fonts become the default outside test mode, with per-platform fallback lists, colour emoji
 and variable fonts. The bundled faces stay for deterministic tests.
 

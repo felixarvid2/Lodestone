@@ -21,6 +21,7 @@ use lodestone::{
 const SERIF: &[u8] = include_bytes!("../../lode-text/fonts/DejaVuSerif.ttf");
 const MONO: &[u8] = include_bytes!("../../lode-text/fonts/DejaVuSansMono.ttf");
 const OPSZ: &[u8] = include_bytes!("../../lode-text/fonts/OpszTest.ttf");
+const SANS: &[u8] = include_bytes!("../../lode-text/fonts/DejaVuSans.ttf");
 
 fn base64(data: &[u8]) -> String {
     let t = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -111,12 +112,12 @@ fn a_data_url_face_changes_the_text_before_the_first_frame() {
     assert_eq!(v.font_stats().loaded, 1);
     assert_eq!(v.pending_subresources(), 0);
     let frame = v.render();
-    assert_eq!(frame.rgba, reference("serif", TEXT).rgba);
+    assert_eq!(frame.rgba, reference("DejaVu Serif", TEXT).rgba);
     assert_ne!(frame.rgba, reference("sans-serif", TEXT).rgba);
     // Family names match without regard to case, quoted or not.
     let mut v = plain_view();
     v.load_html(&page(&css, "'WEBBY'", TEXT), u("https://example.test/"));
-    assert_eq!(v.render().rgba, reference("serif", TEXT).rgba);
+    assert_eq!(v.render().rgba, reference("DejaVu Serif", TEXT).rgba);
 }
 
 #[test]
@@ -151,7 +152,7 @@ fn a_family_that_starts_being_used_later_is_loaded_then() {
     let after = v.render();
     assert_eq!(v.font_stats().loaded, 1);
     assert_ne!(before.rgba, after.rgba);
-    assert_eq!(after.rgba, reference("serif", TEXT).rgba);
+    assert_eq!(after.rgba, reference("DejaVu Serif", TEXT).rgba);
 }
 
 #[test]
@@ -166,7 +167,7 @@ fn src_entries_are_tried_in_order() {
     let mut v = plain_view();
     v.load_html(&page(&css, "Webby", TEXT), u("https://example.test/"));
     assert_eq!(v.font_stats().loaded, 1);
-    assert_eq!(v.render().rgba, reference("serif", TEXT).rgba);
+    assert_eq!(v.render().rgba, reference("DejaVu Serif", TEXT).rgba);
 }
 
 #[test]
@@ -212,7 +213,7 @@ fn unicode_range_uses_the_face_only_for_matching_characters() {
     let mixed = page(
         "",
         "sans-serif",
-        "ab<span style=\"font-family:serif\">12</span>",
+        "ab<span style=\"font-family:DejaVu Serif\">12</span>",
     );
     assert_eq!(
         v.render().rgba,
@@ -229,7 +230,7 @@ fn unicode_range_uses_the_face_only_for_matching_characters() {
     let want = page(
         "",
         "sans-serif",
-        "<span style=\"font-family:monospace\">ab</span><span style=\"font-family:serif\">12</span>",
+        "<span style=\"font-family:monospace\">ab</span><span style=\"font-family:DejaVu Serif\">12</span>",
     );
     assert_eq!(
         v.render().rgba,
@@ -253,7 +254,7 @@ fn weight_and_style_pick_the_face_of_the_family() {
     );
     let want = page(
         "",
-        "serif",
+        "DejaVu Serif",
         "<span style=\"font-family:monospace\"><b>Hamburg</b></span> Hamburg",
     );
     assert_eq!(v.font_stats().loaded, 2);
@@ -285,7 +286,7 @@ fn media_gated_faces_follow_the_viewport() {
     assert_eq!(v.font_stats().loaded, 1);
     let wide = v.render();
     let mut want = plain_view();
-    want.load_html(&page("", "serif", TEXT), u("https://example.test/"));
+    want.load_html(&page("", "DejaVu Serif", TEXT), u("https://example.test/"));
     want.resize(ViewConfig {
         width: 700,
         ..config()
@@ -312,7 +313,7 @@ fn a_file_font_loads_relative_to_the_sheet_and_only_when_files_are_allowed() {
     let mut v = view(&engine, None, None);
     v.load_html(&html, base.clone());
     assert_eq!(v.font_stats().loaded, 1);
-    assert_eq!(v.render().rgba, reference("serif", TEXT).rgba);
+    assert_eq!(v.render().rgba, reference("DejaVu Serif", TEXT).rgba);
     // Files off: the face is not read.
     let mut v = plain_view();
     v.load_html(&html, base.clone());
@@ -349,7 +350,7 @@ fn a_font_in_an_external_sheet_resolves_against_the_sheet_url() {
     let mut v = view(&engine, None, None);
     v.load_html(html, base);
     assert_eq!(v.font_stats().loaded, 1);
-    assert_eq!(v.render().rgba, reference("serif", TEXT).rgba);
+    assert_eq!(v.render().rgba, reference("DejaVu Serif", TEXT).rgba);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -473,7 +474,7 @@ fn an_http_font_arrives_after_the_first_layout() {
     );
     assert_eq!(v.font_stats().loaded, 1);
     // The page was laid out again with the face.
-    assert_eq!(v.render().rgba, reference("serif", TEXT).rgba);
+    assert_eq!(v.render().rgba, reference("DejaVu Serif", TEXT).rgba);
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
 
@@ -503,7 +504,7 @@ fn an_arriving_font_restyles_only_a_page_with_font_units() {
         assert_eq!(after.restyles, before.restyles, "{width}");
         let some = after.incremental_restyles - before.incremental_restyles;
         assert_eq!(some, restyles, "{width}");
-        let same = sized(width, "serif", "");
+        let same = sized(width, "DejaVu Serif", "");
         assert_eq!(shown, render_page(&same, "https://x.test/").rgba, "{width}");
     }
 }
@@ -524,7 +525,7 @@ fn http_failures_fall_through_to_the_next_src_entry() {
     pump_until(&mut v, |v| v.pending_subresources() == 0);
     assert_eq!(v.font_stats().loaded, 1);
     assert_eq!(v.font_stats().failed, 0);
-    assert_eq!(v.render().rgba, reference("serif", TEXT).rgba);
+    assert_eq!(v.render().rgba, reference("DejaVu Serif", TEXT).rgba);
     assert_eq!(fetcher.calls().len(), 2);
 }
 
@@ -769,7 +770,7 @@ fn a_page_font_the_full_pool_refuses_loads_once_the_pool_has_room() {
     assert_eq!(finished(&events), 1);
     assert_eq!(requests_for(&mock, W_TTF), 1);
     assert_eq!((v.font_stats().loaded, v.font_stats().failed), (1, 0));
-    assert_eq!(v.render().rgba, reference("serif", TEXT).rgba);
+    assert_eq!(v.render().rgba, reference("DejaVu Serif", TEXT).rgba);
 }
 
 /// A rule's sources that wait for the full pool count as failed loads together once the pump
@@ -800,7 +801,7 @@ fn a_page_font_moves_to_its_next_source_when_the_pool_stays_full_past_the_deadli
     assert_eq!(v.pending_subresources(), 0);
     assert_eq!((v.font_stats().loaded, v.font_stats().failed), (1, 0));
     assert_eq!(finished(&events), 1);
-    assert_eq!(v.render().rgba, reference("serif", TEXT).rgba);
+    assert_eq!(v.render().rgba, reference("DejaVu Serif", TEXT).rgba);
     // Later room in the pool does not bring the given-up source back.
     slow.open.store(true, Ordering::SeqCst);
     pump_for(&mut v, 200, &mut events);
@@ -850,7 +851,7 @@ fn a_frames_font_the_full_pool_refuses_loads_once_the_pool_has_room() {
         v.load_html(&frame_page("", family), base.clone());
         v.render()
     };
-    let (serif, sans) = (render("serif"), render("sans-serif"));
+    let (serif, sans) = (render("DejaVu Serif"), render("sans-serif"));
     assert_ne!(serif.rgba, sans.rgba);
     let (engine, slow, mock, _fillers) = full_engine();
     let mut v = view(&engine, Some(slow.clone()), None);
@@ -871,8 +872,13 @@ fn a_frames_font_the_full_pool_refuses_loads_once_the_pool_has_room() {
 
 /// A frame with a 100px `H` in the variable `OpszTest` face and `style` on the paragraph.
 fn render_opsz(style: &str) -> Vec<u8> {
+    render_opsz_face("", style)
+}
+
+/// As [`render_opsz`], with `descriptors` appended to the `@font-face` rule.
+fn render_opsz_face(descriptors: &str, style: &str) -> Vec<u8> {
     let css = format!(
-        "@font-face{{font-family:Opsz;src:url({})}}\
+        "@font-face{{font-family:Opsz;src:url({}){descriptors}}}\
          body{{margin:0;background:#fff}} p{{margin:0;font-family:Opsz;font-size:100px;{style}}}",
         data_url(OPSZ)
     );
@@ -901,6 +907,98 @@ fn optical_sizing_and_explicit_opsz_change_the_rendered_face() {
     );
     // Without an explicit setting, an `auto` size clamps to the axis range.
     assert_eq!(render_opsz("font-variation-settings:'opsz' 200"), auto);
+}
+
+#[test]
+fn font_face_variation_descriptor_sets_default_axes() {
+    let with_none = "font-optical-sizing:none";
+    let axis = |value: &str| format!("{with_none};font-variation-settings:'opsz' {value}");
+    let high = render_opsz(&axis("72"));
+    let low = render_opsz(&axis("8"));
+    assert_ne!(high, low);
+    // The descriptor sets the default axis value, unless the element sets it or optical
+    // sizing applies.
+    let desc = |value: &str| format!(";font-variation-settings:'opsz' {value}");
+    assert_eq!(render_opsz_face(&desc("72"), with_none), high);
+    assert_eq!(
+        render_opsz_face(
+            &desc("8"),
+            &format!("{with_none};font-variation-settings:'opsz' 72")
+        ),
+        high
+    );
+    // With `font-optical-sizing: auto`, the used size at 100px clamps to 72 and overrides the
+    // descriptor (CSS Fonts 4 §7.2), as does `font-optical-sizing: auto` alone.
+    let auto = render_opsz("font-optical-sizing:auto");
+    assert_eq!(
+        render_opsz_face(&desc("8"), "font-optical-sizing:auto"),
+        auto
+    );
+    assert_eq!(
+        render_opsz_face(
+            &desc("8"),
+            "font-optical-sizing:auto;font-variation-settings:'opsz' 72"
+        ),
+        auto
+    );
+    assert_eq!(
+        render_opsz_face(
+            &desc("8"),
+            "font-optical-sizing:auto;font-variation-settings:'opsz' 8"
+        ),
+        render_opsz("font-optical-sizing:auto;font-variation-settings:'opsz' 8")
+    );
+}
+
+#[test]
+fn font_face_feature_descriptor_sets_default_features() {
+    // DejaVu Sans ligates "fi" by default; the descriptor turns it off for the face.
+    let render = |face: &str, style: &str| {
+        let css = format!(
+            "@font-face{{font-family:Lig;src:url({}){face}}}\
+             body{{margin:0;background:#fff}} p{{margin:0;font-family:Lig;font-size:40px;{style}}}",
+            data_url(SANS)
+        );
+        let mut v = plain_view();
+        v.load_html(
+            &format!("<!DOCTYPE html><style>{css}</style><p>fi</p>"),
+            u("https://example.test/"),
+        );
+        assert_eq!(v.font_stats().loaded, 1);
+        v.render().rgba
+    };
+    let plain = render("", "");
+    let off = render(";font-feature-settings:'liga' 0", "");
+    assert_ne!(off, plain);
+    // The element's property overrides the descriptor.
+    assert_eq!(
+        render(
+            ";font-feature-settings:'liga' 0",
+            "font-feature-settings:'liga' 1"
+        ),
+        plain
+    );
+    assert_eq!(
+        render(
+            ";font-feature-settings:'liga' 1",
+            "font-feature-settings:'liga' 0"
+        ),
+        off
+    );
+    assert_eq!(
+        render(
+            ";font-feature-settings:'liga' 0",
+            "font-variant-ligatures:normal"
+        ),
+        off
+    );
+    assert_eq!(
+        render(
+            ";font-feature-settings:'liga' 0",
+            "font-variant-ligatures:common-ligatures"
+        ),
+        plain
+    );
 }
 
 #[test]
@@ -947,12 +1045,12 @@ fn font_face_size_adjust_scales_glyphs_advances_and_metrics() {
     };
     // 50% at 28px equals the bundled serif at 14px (outlines, advances and line box).
     let half = render(&face("size-adjust:50%"), "font:28px Webby");
-    assert_eq!(half, render("", "font:14px serif"));
-    assert_ne!(half, render("", "font:28px serif"));
+    assert_eq!(half, render("", "font:14px DejaVu Serif"));
+    assert_ne!(half, render("", "font:28px DejaVu Serif"));
     // 200% at 14px equals the bundled serif at 28px.
     let double = render(&face("size-adjust:200%"), "font:14px Webby");
-    assert_eq!(double, render("", "font:28px serif"));
-    assert_ne!(double, render("", "font:14px serif"));
+    assert_eq!(double, render("", "font:28px DejaVu Serif"));
+    assert_ne!(double, render("", "font:14px DejaVu Serif"));
     // Metric overrides multiply the adjusted size.
     let over = render(
         &face("size-adjust:50%;ascent-override:100%;descent-override:20%;line-gap-override:25%"),

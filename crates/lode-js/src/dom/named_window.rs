@@ -31,11 +31,33 @@ struct Named {
 /// The names that several elements of the document have and that were asked for at one tree
 /// revision: their order takes a walk through the document.
 #[derive(Default)]
-pub(super) struct Names(RefCell<(u64, HashMap<String, Named>)>);
+pub(super) struct Names {
+    several: RefCell<(u64, HashMap<String, Named>)>,
+    /// The iframes, in tree order, once they were asked for.
+    frames: RefCell<Option<(u64, Vec<NodeId>)>>,
+}
 
 impl Names {
+    fn with_frames<R>(&self, d: &Document, f: impl FnOnce(&[NodeId]) -> R) -> R {
+        let mut kept = self.frames.borrow_mut();
+        let now = d.tree_revision();
+        if kept.as_ref().is_none_or(|(at, _)| *at != now) {
+            let frames = collections::ElementsBelow::new(d, d.root()).filter(|&n| {
+                d.element(n)
+                    .is_some_and(|el| el.namespace == Namespace::Html && &*el.name == "iframe")
+            });
+            *kept = Some((now, frames.collect()));
+        }
+        f(kept.as_ref().map_or(&[], |(_, frames)| frames))
+    }
+
+    /// How many frames the document has.
+    pub(super) fn frames(&self, d: &Document) -> usize {
+        self.with_frames(d, <[_]>::len)
+    }
+
     fn get(&self, d: &Document, name: &str) -> Option<Named> {
-        let mut kept = self.0.borrow_mut();
+        let mut kept = self.several.borrow_mut();
         if kept.0 != d.tree_revision() {
             *kept = (d.tree_revision(), HashMap::new());
         }
@@ -77,12 +99,16 @@ pub(super) fn names_of(el: &lode_dom::ElementData) -> [Option<&str>; 2] {
 }
 
 /// What `key` names in the document of the global object, unless an object further up the
-/// prototype chain has a property of that name.
+/// prototype chain has a property of that name. A number is that of a frame.
 fn named(args: &[JsValue], ctx: &mut Context) -> JsResult<Option<(Rc<Shared>, String, Named)>> {
     let (target, key) = split(args, ctx)?;
+    let mut number = None;
     let name = match &key {
         PropertyKey::String(name) => name.to_std_string_escaped(),
-        PropertyKey::Index(i) => i.get().to_string(),
+        PropertyKey::Index(i) => {
+            number = Some(i.get() as usize);
+            i.get().to_string()
+        }
         PropertyKey::Symbol(_) => return Ok(None),
     };
     if target.has_property(key, ctx)? {
@@ -90,11 +116,17 @@ fn named(args: &[JsValue], ctx: &mut Context) -> JsResult<Option<(Rc<Shared>, St
     }
     let shared = events::shared_of(ctx)?;
     // The host holds the document: it runs no page script now, and a missing name is no error.
-    let found = shared
-        .doc
-        .try_borrow()
-        .ok()
-        .and_then(|d| shared.names.get(&d, &name));
+    let found = shared.doc.try_borrow().ok().and_then(|d| {
+        let frame = number.and_then(|i| shared.names.with_frames(&d, |x| x.get(i).copied()));
+        match frame {
+            Some(frame) => Some(Named {
+                first: None,
+                frame: Some(frame),
+                many: false,
+            }),
+            None => shared.names.get(&d, &name),
+        }
+    });
     Ok(found.map(|n| (shared, name, n)))
 }
 
@@ -108,7 +140,7 @@ fn split(args: &[JsValue], ctx: &mut Context) -> JsResult<(JsObject, PropertyKey
 }
 
 /// The value of a name: the window of a frame, the element, or a live collection of several.
-/// `None` for a frame that has no window yet and no element of that name.
+/// `None` for a frame that has no window and no element of that name.
 fn value(
     shared: &Rc<Shared>,
     name: String,

@@ -669,6 +669,9 @@ In place or being built:
 - `font-variation-settings` and variation instances: at most 32 settings per value
   (`lode_css::MAX_FONT_VARIATIONS`; a longer list makes the declaration invalid), tags exactly four
   printable ASCII characters, and finite values clamped to ±1 000 000 (`MAX_FONT_VARIATION_VALUE`).
+  The `@font-face` descriptor has the same caps (`MAX_WEB_VARIATION_SETTINGS`, 32, and
+  `lode_text::MAX_WEB_VARIATION_VALUE`, ±1 000 000; the registration API drops non-finite
+  values, non-printable tags and entries past the cap).
   A page shares at most 4096 varied `skrifa::Font` instances across its frames
   (`lode_text::MAX_VARIATION_INSTANCES`; past the cap the base face is used), each with its own
   shaping cache (web faces keep no shaping plans, bundled and system faces keep at most 32), so
@@ -678,9 +681,10 @@ In place or being built:
   1000% (`lode_css::MAX_SIZE_ADJUST_DESCRIPTOR`), keeping outlines, advances and line metrics
   finite and at most 10 times the font size.
 - `font-feature-settings`: at most 32 settings per value (`lode_css::MAX_FONT_FEATURES`; a longer
-  list makes the declaration invalid, so no partial list is kept); the shaper takes at most 64
-  features per call (`lode_text::MAX_SHAPE_FEATURES`, the variants and alternates add at most 31
-  to the 32).
+  list makes the declaration invalid, so no partial list is kept); the `@font-face` descriptor
+  shares that cap; the shaper takes at most 64 features per call (`lode_text::MAX_SHAPE_FEATURES`,
+  the variants and alternates add at most 31 to the 32, and descriptor features are dropped
+  first when the combined list would exceed it).
   Tags are exactly four printable ASCII characters and values saturate at `u32::MAX`; the feature
   list is cloned per style and per shaped run, so its cost is bounded by those caps. A bundled or
   system face keeps at most 32 shaping plans (one per direction, script, language and feature list
@@ -786,9 +790,9 @@ In place or being built:
   at most 256 gaps of one decoration line (`MAX_INK_GAPS`; later glyphs do not interrupt the
   line), so a fragment's decorations become at most 257 segments per decoration whatever the
   text length, each segment one display item per stroke. A gap is clamped to the fragment,
-  and the bounds of a glyph outline drop non-finite points, so gap geometry stays finite.
-  One inline layout caches at most 256 glyph bounds, including misses (`MAX_INK_ENTRIES`),
-  keyed by font, glyph and exact size. Later uncached glyphs are still measured. The cache
+  and the crossings of a glyph outline drop non-finite points, so gap geometry stays finite.
+  A curve of an outline is cut into 8 lines. One inline layout caches at most 256 crossings,
+  including misses (`MAX_INK_ENTRIES`), keyed by font, glyph, exact size and the line's place. Later uncached glyphs are still measured. The cache
   retains no outlines and is dropped at the end of the inline layout.
 - Generated content: `content` strings are cut at 64 KiB per `::before` / `::after`
   (`lode_css::MAX_CONTENT_BYTES`, at a character boundary), and a document generates at most 4 MiB
@@ -1537,7 +1541,7 @@ own script context, event loop, module map and script loaders; no JavaScript obj
 shared between two contexts, and no context has a handle on another's document. Another window
 (`parent`, `top`, `iframe.contentWindow`, `event.source`) is a frozen stub with a `null`
 prototype, made in the caller's own realm, that holds only the host's window id and has
-`postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length` and `closed`; anything else
+`postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length`, `closed` and `location`; anything else
 reads as `undefined`, for a same-origin window too (`contentDocument` does not exist).
 `postMessage` copies the message as plain data (no functions, DOM nodes or accessors;
 64 KiB and 2048 properties, else `DataCloneError` or `QuotaExceededError`), and the host
@@ -1546,8 +1550,9 @@ another script. The `targetOrigin` is checked at delivery against the target doc
 value as the host computed it (a URL's origin, `/` for the sender's own, `*` for any; an opaque
 target matches `*`, and `/` only from a sender with that very opaque origin: itself, or a
 `srcdoc` / `about:blank` document of an opaque page, which inherits it), and `event.origin` is the sender's origin value (`"null"` when opaque),
-never one derived from a document URL. Messages to a window that is gone (its frame removed or
-its document replaced), that runs no scripts, or that fail the check are dropped. Caps: 256
+never one derived from a document URL. A frame has its window from the moment its element is in the document, and
+keeps it while its documents come and go; what was on its way to one document never reaches the
+next. Messages to a window that is gone (its frame removed) or has no document, that runs no scripts, or that fail the check are dropped. Caps: 256
 queued messages and iframe `load` events per view (more are dropped), 64 delivered per pump and
 the 16 ms frame budget (at least one). The `<iframe>` element gets a `load` event when its
 document has loaded (once, after the frame document's own `load`). The frame waits for
@@ -3212,7 +3217,9 @@ these facts:
   and the new view has no opener. In a frame neither navigates.
 - **The location of another window.** Script reads the URL of a window of its own origin, as
   strings; for any other origin, and for every opaque one, reading throws `SecurityError`. The
-  host compares the `Origin` values it computed, never URLs. `iframe.contentWindow.location` can
+  host compares the `Origin` values it computed, never URLs. A frame that has not loaded anything
+  reads as `about:blank`; one whose load failed throws, as one of another origin does, so a page
+  does not learn from it that a load was refused. `iframe.contentWindow.location` can
   be set for every origin: a page may always navigate the frames it shows. The
   navigation takes the path of a link with that frame as `target`: URL policy, `frame-src`, the
   frame's sandbox flags and `X-Frame-Options` apply, `javascript:` is refused, and 64 can wait

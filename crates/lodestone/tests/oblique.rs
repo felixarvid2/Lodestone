@@ -1,5 +1,6 @@
 //! End to end: `font-style: italic | oblique` as a synthetic oblique (outlines sheared about
-//! the baseline, advances and layout unchanged), through parse, cascade, layout and paint.
+//! the baseline, advances and layout unchanged) of a face without an italic, through parse, cascade, layout and
+//! paint.
 
 use lodestone::{AllowAll, Engine, EngineConfig, Frame, Url, View, ViewConfig};
 
@@ -21,7 +22,7 @@ fn render(html: &str) -> (Frame, f32) {
 fn page(extra: &str) -> String {
     format!(
         "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
-         p{{margin:0;padding:10px;font:60px/80px sans-serif;{extra}}}</style><p>I</p>"
+         p{{margin:0;padding:10px;font:60px/80px DejaVu Sans;{extra}}}</style><p>I</p>"
     )
 }
 
@@ -85,7 +86,7 @@ fn layout_is_unchanged_by_the_oblique() {
     let html = |style: &str| {
         format!(
             "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
-             p{{margin:0;font:40px/60px sans-serif}}\
+             p{{margin:0;font:40px/60px DejaVu Sans}}\
              span{{border:2px solid #0f0;padding:0 12px;{style}}}</style>\
              <p>a<span>Hello</span>b</p>"
         )
@@ -153,7 +154,7 @@ fn oblique_angles() {
     // Bare `oblique` and `oblique 14deg` are the same synthesis as `italic`.
     assert!(same("font-style:oblique"));
     assert!(same("font-style:oblique 14deg"));
-    assert!(same("font:oblique 14deg 60px/80px sans-serif"));
+    assert!(same("font:oblique 14deg 60px/80px DejaVu Sans"));
     // `oblique 0deg` is upright; a bigger angle leans more; a negative one leans left.
     assert_eq!(
         render(&page("font-style:oblique 0deg")).0.rgba,
@@ -178,7 +179,7 @@ fn oblique_angles() {
     for bad in [
         "font-style:oblique 500deg",
         "font-style:oblique -91deg",
-        "font:oblique 91deg 60px/80px sans-serif",
+        "font:oblique 91deg 60px/80px DejaVu Sans",
         "font-style:oblique 10",
         "font-style:oblique foo",
         "font-style:oblique 10deg 20deg",
@@ -200,7 +201,7 @@ fn generated_content_inline_boxes_and_transforms() {
     let gen_ = |style: &str| {
         render(&format!(
             "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
-             p{{margin:0;padding:10px;font:60px/80px sans-serif;{style}}}\
+             p{{margin:0;padding:10px;font:60px/80px DejaVu Sans;{style}}}\
              p::after{{content:'I'}}</style><p></p>"
         ))
         .0
@@ -211,7 +212,7 @@ fn generated_content_inline_boxes_and_transforms() {
     let inline = |inner: &str| {
         render(&format!(
             "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
-             p{{margin:0;padding:10px;font:60px/80px sans-serif}}</style><p>{inner}</p>"
+             p{{margin:0;padding:10px;font:60px/80px DejaVu Sans}}</style><p>{inner}</p>"
         ))
         .0
     };

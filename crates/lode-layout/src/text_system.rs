@@ -9,16 +9,6 @@ use lode_text::{
     FontQuery, ShapedRun,
 };
 
-/// The ink box of one glyph at a size (see [`TextSystem::glyph_ink`]), in px relative to the
-/// glyph's pen position on the baseline (x right, y down).
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub(crate) struct InkBox {
-    pub left: f32,
-    pub top: f32,
-    pub right: f32,
-    pub bottom: f32,
-}
-
 pub(crate) trait TextSystem {
     /// Whether the primary face advertises this GSUB feature.
     fn has_substitution(&self, _font: FontId, _tag: [u8; 4]) -> bool {
@@ -97,12 +87,19 @@ pub(crate) trait TextSystem {
         size
     }
     fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics;
-    /// The ink box of `glyph_id` at `size_px` in px, relative to the glyph's pen position on
-    /// the baseline (x right, y down): the bounds of its outline, used to interrupt
-    /// decoration lines (`text-decoration-skip-ink`). The default is `None` (test text
-    /// systems have no outlines), so their decorations are never interrupted.
-    fn glyph_ink(&self, font: FontId, glyph_id: u16, size_px: f32) -> Option<InkBox> {
-        let _ = (font, glyph_id, size_px);
+    /// The first and last x where the outline of `glyph_id` at `size_px` crosses the band
+    /// between two heights, in px relative to the glyph's pen position on the baseline (x
+    /// right, y down), used to interrupt decoration lines (`text-decoration-skip-ink`). The
+    /// default is `None` (test text systems have no outlines), so their decorations are never
+    /// interrupted.
+    fn glyph_ink(
+        &self,
+        font: FontId,
+        glyph_id: u16,
+        size_px: f32,
+        band: (f32, f32),
+    ) -> Option<(f32, f32)> {
+        let _ = (font, glyph_id, size_px, band);
         None
     }
     fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun;
@@ -220,15 +217,14 @@ impl TextSystem for FontContext {
     fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics {
         FontContext::decoration_metrics(self, font, size_px)
     }
-    fn glyph_ink(&self, font: FontId, glyph_id: u16, size_px: f32) -> Option<InkBox> {
-        let (left, top, right, bottom) =
-            FontContext::glyph_outline(self, font, glyph_id, size_px)?.bounds()?;
-        Some(InkBox {
-            left,
-            top,
-            right,
-            bottom,
-        })
+    fn glyph_ink(
+        &self,
+        font: FontId,
+        glyph_id: u16,
+        size_px: f32,
+        band: (f32, f32),
+    ) -> Option<(f32, f32)> {
+        FontContext::glyph_outline(self, font, glyph_id, size_px)?.crossing(band)
     }
     fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun {
         FontContext::shape(self, font, size_px, text)

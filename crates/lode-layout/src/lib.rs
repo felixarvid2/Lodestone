@@ -213,8 +213,8 @@ pub enum DecorationKind {
 pub struct DecorationLine {
     pub kind: DecorationKind,
     pub color: Color,
-    /// `text-decoration-style`. `thickness` is the thickness of one stroke; a `Double` line
-    /// occupies three times it (two strokes and a gap), a `Wavy` one about three times it.
+    /// `text-decoration-style`. `thickness` is the thickness of one stroke; a `Wavy` line
+    /// occupies about three times it.
     pub style: lode_css::TextDecorationStyle,
     /// x of the segment's left edge, relative to the fragment's origin (its start on the
     /// line, `origin.x` of the fragment).
@@ -226,6 +226,8 @@ pub struct DecorationLine {
     pub y: f32,
     /// At least 1 px, whole px.
     pub thickness: f32,
+    /// How far below the first line of `Double` the second one begins, whole px.
+    pub second: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1043,6 +1045,22 @@ pub fn background_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>
             stack.extend(line.atomics.iter().map(|a| &a.layout));
         }
         stack.extend(b.children.iter().rev());
+    }
+    out
+}
+
+/// The URLs of the images in `content` that have a box in `tree`, at most `max`. The layout depends
+/// on the sizes of these images (see [`ImageMap::urls`]). Iterative.
+pub fn content_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>> {
+    let mut out = Vec::new();
+    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
+    while let Some(b) = stack.pop() {
+        if out.len() == max {
+            break;
+        }
+        out.extend(b.style.content_image().cloned());
+        stack.extend(b.lines.iter().flat_map(|l| &l.atomics).map(|a| &a.layout));
+        stack.extend(&b.children);
     }
     out
 }

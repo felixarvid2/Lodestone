@@ -1487,3 +1487,46 @@ fn items_have_a_blockified_display() {
         );
     });
 }
+
+#[test]
+fn an_automatic_minimum_is_zero_but_for_flex_and_grid_items() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<div id=a style='word-spacing:normal;border-spacing:3px 3px'></div>\
+             <div style='display:flex'><p id=b></p><p id=c style='display:none'></p></div>\
+             <div style='display:grid'><p id=d style='min-width:5px'></p></div>",
+        );
+        let got = one(
+            &mut v,
+            "console.log(['a','b','c','d'].map(i=>{const s=getComputedStyle(document.getElementById(i));\
+             return s.minWidth+' '+s.minHeight}).join('|'));",
+        );
+        assert_eq!(got, "0px 0px|auto auto|0px 0px|5px auto");
+        let got = one(
+            &mut v,
+            "const s=getComputedStyle(document.getElementById('a'));\
+             console.log(s.wordSpacing,s.letterSpacing,s.borderSpacing);",
+        );
+        assert_eq!(got, "0px normal 3px");
+    });
+}
+
+#[test]
+fn a_list_item_without_text_has_a_line_for_its_marker() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>ul{margin:0;line-height:20px}p{margin:10px 0}</style>\
+             <ul><li></li></ul><ul><li><p></p></li></ul><ul><li><ul><li></li></ul></li></ul>\
+             <ul><li><div style='height:5px'></div></li></ul>\
+             <ul><li><div style='height:50px'></div></li></ul><ul><li style='height:3px'></li></ul>\
+             <ul><li><div style='float:left;height:9px'>a</div></li></ul>\
+             <ul style='clear:both;list-style:none'><li></li></ul>",
+        );
+        let got = one(
+            &mut v,
+            "console.log([...document.querySelectorAll('body>ul')]\
+             .map(e=>e.getBoundingClientRect().height).join(' '));",
+        );
+        assert_eq!(got, "20 20 20 20 50 3 20 0");
+    });
+}

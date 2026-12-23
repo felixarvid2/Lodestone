@@ -113,16 +113,15 @@ fn near(v: LengthPercentageAuto, want: f32) {
 fn ch_and_ex_follow_the_font_family_and_weight() {
     // (decl, 1ch / 1em, 1ex / 1em) of the bundled face the declaration selects.
     let cases = [
-        ("", 1303.0 / 2048.0, 1120.0 / 2048.0),
-        ("font-family: sans-serif", 1303.0 / 2048.0, 1120.0 / 2048.0),
-        ("font-family: serif", 1303.0 / 2048.0, 1063.0 / 2048.0),
+        ("", 1139.0 / 2048.0, 1082.0 / 2048.0),
+        ("font-family: sans-serif", 1139.0 / 2048.0, 1082.0 / 2048.0),
+        ("font-family: serif", 1024.0 / 2048.0, 940.0 / 2048.0),
         ("font-family: monospace", 1233.0 / 2048.0, 1120.0 / 2048.0),
-        ("font-weight: bold", 1425.0 / 2048.0, 1120.0 / 2048.0),
-        // No bold serif face: the regular metrics.
+        ("font-weight: bold", 1139.0 / 2048.0, 1082.0 / 2048.0),
         (
             "font-family: serif; font-weight: 700",
-            1303.0 / 2048.0,
-            1063.0 / 2048.0,
+            1024.0 / 2048.0,
+            940.0 / 2048.0,
         ),
     ];
     for (decl, ch, ex) in cases {
@@ -184,7 +183,7 @@ fn ch_and_ex_in_font_size_use_the_parents_font() {
         },
     );
     let fs = st.get(div).unwrap().font_size;
-    let want = 10.0 * 16.0 * 1063.0 / 2048.0;
+    let want = 10.0 * 16.0 * 940.0 / 2048.0;
     assert!((fs - want).abs() < 0.01, "{fs} vs {want}");
 }
 

@@ -1874,16 +1874,16 @@ fn media_rule_applies_at_one_width_and_not_another() {
 
 #[test]
 fn media_ch_and_ex_use_the_initial_font() {
-    // The initial font is 16px sans-serif: 1ch = 16 * 1303 / 2048 = 10.18px, 1ex = 8.75px.
+    // The initial font is 16px sans-serif: 1ch = 16 * 1139 / 2048 = 8.9px, 1ex = 8.45px.
     let ch = "p { color: blue } @media (min-width: 40ch) { p { color: red } }";
-    assert_eq!(p_color(ch, vp(407.0, 600.0)), BLUE);
-    assert_eq!(p_color(ch, vp(408.0, 600.0)), RED);
+    assert_eq!(p_color(ch, vp(355.0, 600.0)), BLUE);
+    assert_eq!(p_color(ch, vp(356.0, 600.0)), RED);
     let ex = "p { color: blue } @media (min-width: 40ex) { p { color: red } }";
-    assert_eq!(p_color(ex, vp(349.0, 600.0)), BLUE);
-    assert_eq!(p_color(ex, vp(350.0, 600.0)), RED);
+    assert_eq!(p_color(ex, vp(338.0, 600.0)), BLUE);
+    assert_eq!(p_color(ex, vp(339.0, 600.0)), RED);
     // The font of the element being styled has no say.
     let s = "p { font-size: 40px; color: blue } @media (min-width: 40ch) { p { color: red } }";
-    assert_eq!(p_color(s, vp(407.0, 600.0)), BLUE);
+    assert_eq!(p_color(s, vp(355.0, 600.0)), BLUE);
 }
 
 #[test]

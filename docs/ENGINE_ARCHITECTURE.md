@@ -26,7 +26,7 @@ Full web compatibility, a sandbox and GPU rendering remain future work.
 | `lode-dom` | Arena DOM. `Document` owns nodes; `NodeId` is a slot index plus a generation. No `Rc`/`RefCell`. Detached nodes stay in the arena until `Document::collect` frees them (slots are reused, with a new generation). | **Implemented** |
 | `lode-html` | WHATWG-style tokenizer state machine and a simplified tree builder that writes into `lode-dom`. | **Implemented** (minimal scope) |
 | `lode-css` | CSS Syntax 3 tokenizer and parser, selector subset, cascade, inheritance, computed values. Includes the UA stylesheet. | **Implemented** (minimal scope) |
-| `lode-text` | Bundled DejaVu faces, font selection, shaping (harfrust), metrics and glyph outlines (skrifa), UAX #14 line-break opportunities (unicode-linebreak), right-to-left shaping. | **Implemented** (minimal scope) |
+| `lode-text` | Bundled Liberation, DejaVu, Open Sans and Noto Sans faces, font selection, shaping (harfrust), metrics and glyph outlines (skrifa), UAX #14 line-break opportunities (unicode-linebreak), right-to-left shaping. | **Implemented** (minimal scope) |
 | `lode-layout` | Box generation (anonymous blocks), CSS 2.1 block layout with margin collapsing, inline text with greedy line breaking, whitespace processing, `text-align`. | **Implemented** (minimal scope) |
 | `lode-image` | Bounded image decoding (PNG, JPEG, GIF first frame, WebP) to premultiplied RGBA8 with `image` 0.25 (no default features, D10); size limits checked from the header before allocating. | **Implemented** (phase 6 M3.7 part 1) |
 | `lode-js` | Bounded context on JavaScript-lodestone, event loop and DOM bindings (D16, D17, D21). See `docs/design/JS_GATE.md`. | **Partial**, off by default |

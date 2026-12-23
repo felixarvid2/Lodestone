@@ -126,7 +126,7 @@ fn a_drag_in_a_frame_selects_its_text() {
 #[test]
 fn dragging_backwards_in_a_frame_selects_the_same_text() {
     let mut v = view(&frame(&line("hello")));
-    drag(&mut v, (35.0, 10.0), (1.0, 10.0));
+    drag(&mut v, (30.0, 10.0), (1.0, 10.0));
     let t = v.selected_text();
     assert!(!t.is_empty() && "hello".starts_with(&t), "{t:?}");
 }

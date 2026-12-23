@@ -24,6 +24,7 @@ fn desc(family: &str, weight: (u16, u16), style: WebStyle, ranges: &[(u32, u32)]
         width: None,
         slant: None,
         features: Vec::new(),
+        variations: Vec::new(),
         unicode_ranges: ranges.to_vec(),
         order: 0,
         ascent_override: None,
@@ -128,12 +129,8 @@ fn a_web_face_wins_over_the_bundled_ones_for_its_family() {
         (web_width - sans_width).abs() > 1.0,
         "{web_width} vs {sans_width}"
     );
-    // The same text through the serif bundled face is the same width: the face is DejaVu Serif.
-    let serif = ctx.select(&FontQuery {
-        family: Family::Serif,
-        weight: 400,
-        italic: false,
-    });
+    // The same text through that bundled face is the same width: the face is DejaVu Serif.
+    let serif = ctx.select_named(&q(400, false), &["DejaVu Serif"]);
     assert!((ctx.shape(serif, 20.0, "Hamburgefonts").width - web_width).abs() < 0.01);
     // Metrics and outlines work for a web id.
     assert!(ctx.metrics(web, 20.0).ascent > 0.0);
@@ -245,11 +242,7 @@ fn woff1_is_unpacked() {
     )
     .unwrap();
     let id = ctx.select_named(&q(400, false), &["Packed"]);
-    let serif = ctx.select(&FontQuery {
-        family: Family::Serif,
-        weight: 400,
-        italic: false,
-    });
+    let serif = ctx.select_named(&q(400, false), &["DejaVu Serif"]);
     assert!(
         (ctx.shape(id, 16.0, "Hello").width - ctx.shape(serif, 16.0, "Hello").width).abs() < 0.01
     );
@@ -484,6 +477,7 @@ fn metric_overrides_replace_ascent_descent_and_line_gap() {
             width: None,
             slant: None,
             features: Vec::new(),
+            variations: Vec::new(),
             unicode_ranges: vec![],
             order: 0,
             ascent_override: Some(0.9),
@@ -509,6 +503,7 @@ fn metric_overrides_replace_ascent_descent_and_line_gap() {
             width: None,
             slant: None,
             features: Vec::new(),
+            variations: Vec::new(),
             unicode_ranges: vec![],
             order: 0,
             ascent_override: Some(0.5),
@@ -597,15 +592,7 @@ fn size_adjust_scales_outlines_advances_and_metrics() {
     assert_eq!(ctx.ideographic_advance(zero, 100.0, false), 0.0);
     assert_eq!(ctx.field_chars(zero, 100.0), (0.0, 0.0));
     let dm = ctx.decoration_metrics(zero, 100.0);
-    assert_eq!(
-        (
-            dm.underline_offset,
-            dm.underline_thickness,
-            dm.strikeout_offset,
-            dm.strikeout_thickness
-        ),
-        (0.0, 0.0, 0.0, 0.0)
-    );
+    assert_eq!((dm.underline_offset, dm.underline_thickness,), (0.0, 0.0));
     let _ = ctx.glyph_outline(zero, glyph, 100.0);
     // A variation instance keeps its base face's multiplier.
     let vplain = add("VarPlain", 1.0, OPSZ);
@@ -685,6 +672,58 @@ fn a_variable_web_face_takes_the_weight_of_the_style() {
     near(at(glyph), 0.25);
     // A size for `opsz` makes no new stack where the font has no such axis.
     assert_eq!(ctx.vary_font(base, &[(*b"opsz", 17.0)]), base);
+}
+
+#[test]
+fn variation_settings_of_the_rule_are_defaults() {
+    let ctx = FontContext::with_bundled_fonts();
+    let axis = with_axis(b"wght");
+    ctx.add_web_face(
+        WebFaceDesc {
+            variations: vec![(*b"wght", 40.0), (*b"opsz", 30.0)],
+            ..desc("Defaults", (400, 400), WebStyle::Normal, &[])
+        },
+        &axis,
+    )
+    .unwrap();
+    let at = |font: FontId| ctx.variation_coords(font).first().copied().unwrap_or(0.0);
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "{a} {b}");
+    // The descriptor (40) overrides the basic weight (24); the main axis is `wght`, and the
+    // `opsz` entry is ignored.
+    let base = styled(&ctx, &["Defaults"], 24, 100.0, 0.0);
+    near(at(base), 0.5);
+    // An explicit `font-variation-settings` overrides the descriptor.
+    let explicit = ctx.vary_font(base, &[(*b"wght", 72.0)]);
+    near(at(explicit), 1.0);
+    // Descriptor defaults apply even when the style sets no variation settings.
+    let ctx2 = FontContext::with_bundled_fonts();
+    ctx2.add_web_face(
+        WebFaceDesc {
+            variations: vec![(*b"slnt", 40.0)],
+            ..desc("Lean", (400, 400), WebStyle::Normal, &[])
+        },
+        &with_axis(b"slnt"),
+    )
+    .unwrap();
+    assert!(ctx2.is_slanted(styled(&ctx2, &["Lean"], 400, 100.0, 0.0)));
+    // Values from the API are sanitized: finite, clamped, printable tags and at most 32.
+    let ctx3 = FontContext::with_bundled_fonts();
+    let mut variations: Vec<([u8; 4], f32)> =
+        vec![(*b"wght", 1e30); MAX_WEB_VARIATION_SETTINGS + 4];
+    variations[0] = (*b"wght", f32::NAN);
+    variations[1] = (*b"wght", f32::INFINITY);
+    variations[2] = (*b"w\'g\t", 100.0);
+    ctx3.add_web_face(
+        WebFaceDesc {
+            variations,
+            ..desc("Sanitized", (400, 400), WebStyle::Normal, &[])
+        },
+        &axis,
+    )
+    .unwrap();
+    let base = styled(&ctx3, &["Sanitized"], 24, 100.0, 0.0);
+    let coord = ctx3.variation_coords(base).first().copied().unwrap_or(0.0);
+    near(coord, 1.0);
 }
 
 #[test]

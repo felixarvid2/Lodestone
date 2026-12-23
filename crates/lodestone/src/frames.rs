@@ -1442,6 +1442,10 @@ impl FrameSet {
         owner: &Owner<'_>,
         cx: &mut SyncCx<'_>,
     ) -> bool {
+        if let (Some(tree), Some(window)) = (&cx.env.windows, owner.window) {
+            tree.borrow_mut()
+                .keep_frames(window, |n| doc.contains(n) && connected(doc, n));
+        }
         // The size of the content box and its offset in the border box (`None` without a box).
         type Wanted = (NodeId, Size, Option<(f32, f32)>);
         let mut wanted: Vec<Wanted> = Vec::new();
@@ -4339,7 +4343,7 @@ impl FrameDoc {
                 .and_then(|f| crate::fragment::indicated_element(&document, f));
             document.set_target(target);
         }
-        let (styles, layout) = style_with_fonts(
+        let (styles, mut layout) = style_with_fonts(
             &document,
             &sheets,
             &mut fonts,
@@ -4350,6 +4354,17 @@ impl FrameDoc {
         cx.counts.full += 1;
         images.touch_inline();
         images::load_backgrounds(&mut images, &document, &layout);
+        if images::take_content(&mut images, &layout) {
+            layout = lode_layout::layout_with_images(
+                &document,
+                &styles,
+                &fonts.ctx,
+                size,
+                Some(&layout_cache),
+                &images.by_node,
+            )
+            .0;
+        }
         let pointer_rules = author.iter().any(|s| s.uses_pointer_state());
         let mut chain = owner.chain.to_vec();
         chain.push(without_fragment(&loaded.url));
@@ -4736,6 +4751,17 @@ impl FrameDoc {
     fn after_layout(&mut self) {
         self.images.place_inline();
         images::load_backgrounds(&mut self.images, &self.document, &self.layout);
+        if images::take_content(&mut self.images, &self.layout) {
+            self.layout = lode_layout::layout_with_images(
+                &self.document,
+                &self.styles,
+                &self.fonts.ctx,
+                self.size,
+                Some(&self.layout_cache),
+                &self.images.by_node,
+            )
+            .0;
+        }
         self.refresh_scroll();
         self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll());

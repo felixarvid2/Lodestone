@@ -175,10 +175,12 @@ pub(crate) fn draw(
     if !area(&rect) || !area(&full_dest) || !flat.is_finite() || flat <= 0.0 {
         return;
     }
-    let (rect, dest, view, drawn) = if image.is_drawing() {
+    // On whole device pixels, as the boxes around it: between them each of its pixels would mix
+    // with the next one and its edges with what is beneath.
+    let dest = on_pixels(full_dest, ts);
+    let rect = on_pixels(rect, ts);
+    let (view, drawn) = if image.is_drawing() {
         // A drawing is made for the device pixels it covers.
-        let dest = on_pixels(full_dest, ts);
-        let rect = if rect == full_dest { dest } else { rect };
         let (w, h) = (image.width() as f32, image.height() as f32);
         let whole = view.map_or((dest.width, dest.height), |v| {
             (dest.width * w / v.width, dest.height * h / v.height)
@@ -196,9 +198,9 @@ pub(crate) fn draw(
                 height: v.height * dh / h,
             }
         });
-        (rect, dest, view, drawn)
+        (view, drawn)
     } else {
-        (rect, full_dest, view, None)
+        (view, None)
     };
     let image = drawn.as_deref().unwrap_or(image);
     let (img_w, img_h) = (image.width(), image.height());

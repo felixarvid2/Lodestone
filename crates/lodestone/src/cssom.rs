@@ -264,6 +264,19 @@ impl Snapshot<'_> {
             item.display = lode_css::blockified(style.display);
             return lode_css::computed_property_value(&item, property, None);
         }
+        // The automatic minimum size is that of flex and grid items alone.
+        let automatic = match property {
+            "min-width" => Some(&style.min_width),
+            "min-height" => Some(&style.min_height),
+            _ => None,
+        };
+        let value = lode_css::computed_property_value(style, property, None);
+        if automatic == Some(&lode_css::LengthPercentageAuto::Auto)
+            && value.as_deref() == Some("auto")
+            && (style.display == Display::None || !self.is_item(node, pseudo))
+        {
+            return Some("0px".into());
+        }
         let used =
             (pseudo == Pseudo::None && reads_layout(property) && !lode_css::has_no_box(style))
                 .then(|| self.used_values(node, style))

@@ -627,6 +627,7 @@ impl PageImages {
         if self.base != *base {
             self.base = base.clone();
             self.backgrounds.clear();
+            self.by_node.urls.clear();
             self.inline.sprites = Sprites::default();
             self.inline.touch();
         }
@@ -1729,6 +1730,21 @@ pub(crate) fn load_backgrounds(
         }
         if let Some(image) = images.image_of(&url, CrossOrigin::None, images.referrer_policy) {
             images.backgrounds.insert(style_url, image);
+            any = true;
+        }
+    }
+    any
+}
+
+/// Gives the layout the images that `content` shows in `tree` and that [`load_backgrounds`] found.
+/// Returns whether there is a new one: then `tree`, laid out without its size, is out of date.
+pub(crate) fn take_content(images: &mut PageImages, tree: &lode_layout::LayoutTree) -> bool {
+    let mut any = false;
+    for url in lode_layout::content_urls(tree, limits::MAX_SUBRESOURCE_REQUESTS) {
+        if !images.by_node.urls.contains_key(&url)
+            && let Some(image) = images.backgrounds.get(&url)
+        {
+            images.by_node.urls.insert(url, image.clone());
             any = true;
         }
     }

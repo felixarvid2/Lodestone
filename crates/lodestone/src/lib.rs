@@ -5240,6 +5240,17 @@ impl View {
         }
         images.touch_inline();
         images::load_backgrounds(&mut images, &document, &layout);
+        if images::take_content(&mut images, &layout) {
+            layout = lode_layout::layout_with_images(
+                &document,
+                &styles,
+                &fonts.ctx,
+                self.viewport.css_size(),
+                Some(&layout_cache),
+                &images.by_node,
+            )
+            .0;
+        }
         let css_errors = author.iter().map(|s| s.diagnostics().len()).sum();
         let has_viewport_effects = lode_layout::has_viewport_effects(&layout);
         let pointer_rules = author.iter().any(|s| s.uses_pointer_state());
@@ -5946,7 +5957,8 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 )
                 .map(|shown| {
                     images::load_backgrounds(&mut page.images, &page.document, &page.layout) | shown
-                }),
+                })
+                .filter(|_| !images::take_content(&mut page.images, &page.layout)),
                 None => Some(false),
             })
             .flatten()
@@ -6063,6 +6075,13 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
         page.images.place_inline();
     }
     images::load_backgrounds(&mut page.images, &page.document, &page.layout);
+    if images::take_content(&mut page.images, &page.layout) {
+        page.layout = layout_kept_styles(
+            (&page.document, &page.styles, &page.fonts.ctx),
+            (&page.layout_cache, &page.images.by_node),
+            env,
+        );
+    }
     scroll_anchor::restore(page, &mut env.scroll_y, anchors);
     page.refresh_scroll();
     env.clamp_scroll(page);

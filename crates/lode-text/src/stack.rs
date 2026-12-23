@@ -9,8 +9,10 @@
 //!
 //! A variable web face gets the requested weight, width and slant on its `wght`, `wdth` and `slnt`
 //! axes, clamped to the ranges its `@font-face` rule declares, or to those of the font where the
-//! rule declares none (§2.5). `font-variation-settings` override them. A face that stays below a
-//! weight of 600 is emboldened for a request of 600 or more; its advances stay the same.
+//! rule declares none (§2.5). A `font-variation-settings` descriptor in the rule overrides those
+//! values, and `font-optical-sizing` and the element's `font-variation-settings` override the
+//! descriptor (§7.2). A face that stays below a weight of 600 is emboldened for a request of 600
+//! or more; its advances stay the same.
 //!
 //! Stacks and instances share the ids and the cap of [`MAX_VARIATION_INSTANCES`].
 
@@ -83,7 +85,7 @@ fn within(v: f32, range: Option<(f32, f32)>) -> f32 {
 
 impl FontContext {
     /// `read` on the web face `id` of this context or of a linked one of the same page.
-    pub(crate) fn with_web<T>(&self, id: u16, read: impl Fn(&WebFace) -> T) -> Option<T> {
+    pub(crate) fn with_web<T>(&self, id: u16, mut read: impl FnMut(&WebFace) -> T) -> Option<T> {
         if let Ok(web) = self.web.read()
             && let Some(f) = web.get(id)
         {
@@ -93,7 +95,7 @@ impl FontContext {
         children.iter().find_map(|w| {
             let child = w.upgrade()?;
             let web = child.web.read().ok()?;
-            web.get(id).map(&read)
+            web.get(id).map(&mut read)
         })
     }
 
@@ -322,6 +324,14 @@ impl FontContext {
             if !has(b"slnt") && has(b"ital") {
                 settings.push((*b"ital", if lean == 0. { 0. } else { 1. }));
             }
+            // The `font-variation-settings` descriptor defaults override the basic properties
+            // and are overridden by optical sizing and the element's settings (CSS Fonts 4 §7.2).
+            self.with_web(base.0, |f| {
+                for &(tag, value) in &f.variations {
+                    settings.retain(|(t, _)| *t != tag);
+                    settings.push((tag, value));
+                }
+            });
             for (tag, value) in explicit() {
                 settings.retain(|(t, _)| *t != tag);
                 settings.push((tag, value));
