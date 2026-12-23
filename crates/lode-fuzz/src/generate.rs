@@ -2100,7 +2100,7 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
 
 /// Rules for the restyle target that look at more than an element and its ancestors: `:has()`
 /// around the classes and ids its edits use, and the states of form controls.
-pub const RESTYLE_DEPENDENT_RULES: [&str; 26] = [
+pub const RESTYLE_DEPENDENT_RULES: [&str; 31] = [
     ":has(.a) { color: red }",
     ".a { --s: on } .b { --s: off } @container style(--s: on) { div { top: 7px } .c::before { content: 'c' } }",
     "@property --t { syntax: '<number>'; inherits: false; initial-value: 0 } .b { --t: 1; container-name: s } #a { container-name: s } @container s style(--t: 1) { div, .c { left: 9px } }",
@@ -2122,6 +2122,11 @@ pub const RESTYLE_DEPENDENT_RULES: [&str; 26] = [
     "form:invalid, fieldset:valid { padding: 7px }",
     ":user-invalid { color: pink }",
     "div:has(input:required:invalid) ~ * { height: 5px }",
+    ":placeholder-shown + * { right: 1px } :placeholder-shown ~ * div { right: 2px }",
+    ":has(:placeholder-shown) > * { bottom: 3px }",
+    ":required + * { right: 3px } :optional ~ * div { bottom: 4px }",
+    "div:has(> :required) > * { right: 5px } div:has(:optional) { bottom: 6px }",
+    ".a:has(:is(div:first-child p, .b + div .c)) { right: 7px } p:has(:not(:last-child > *)) { bottom: 8px }",
     ":has(:disabled) > .a { width: 4px }",
     ".b { opacity: inherit; background-color: inherit } .a { opacity: .5 }",
     "div > div { transform: inherit } .b { transform: scale(2) }",

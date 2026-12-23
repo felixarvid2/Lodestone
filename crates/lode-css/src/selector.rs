@@ -1122,6 +1122,35 @@ fn complex_contains_has(parts: &[Part]) -> bool {
     parts.iter().any(|p| compound_contains_has(&p.compound))
 }
 
+/// Whether an argument of `:is()` and the like in `c` asks for the place among its siblings of
+/// something other than its subject.
+fn asks_for_places_above(c: &Compound) -> bool {
+    fn by_place(c: &Compound) -> bool {
+        c.pseudos.iter().any(|p| match p {
+            Pseudo::Nth(_) | Pseudo::NthOf { .. } | Pseudo::Only { .. } => true,
+            Pseudo::Logical(_, args) => args.iter().flatten().any(|p| by_place(&p.compound)),
+            _ => false,
+        })
+    }
+    c.pseudos.iter().any(|p| match p {
+        Pseudo::Logical(_, args) => args.iter().any(|parts| {
+            let Some((last, above)) = parts.split_last() else {
+                return false;
+            };
+            asks_for_places_above(&last.compound)
+                || above.iter().enumerate().any(|(i, p)| {
+                    by_place(&p.compound)
+                        || (i > 0
+                            && matches!(
+                                p.combinator,
+                                Combinator::NextSibling | Combinator::SubsequentSibling
+                            ))
+                })
+        }),
+        _ => false,
+    })
+}
+
 /// Whether the compound mentions `:hover` or `:active` anywhere, also inside arguments.
 fn compound_uses_pointer_state(c: &Compound) -> bool {
     c.pseudos.iter().any(|p| match p {
@@ -1343,6 +1372,9 @@ pub(crate) struct HasRule {
     /// The part of `names` that can also be matched outside what is below the anchor
     /// (`:has(:is(.outer .inner))`, `:has(:disabled)`).
     pub outer: Names,
+    /// Where an element outside that has its place among others matters too
+    /// (`:has(:is(.outer:first-child .inner))`).
+    pub outer_places: bool,
     /// The arguments can depend on text (`:empty`).
     pub text: bool,
     /// An argument starts with `+` or `~`.
@@ -1661,6 +1693,10 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                     args: rels.clone(),
                     names,
                     outer,
+                    outer_places: rels
+                        .iter()
+                        .flat_map(|r| &r.parts)
+                        .any(|p| asks_for_places_above(&p.compound)),
                     text: all.text,
                     sibling: rels.iter().any(|r| {
                         matches!(
@@ -1691,8 +1727,19 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                     f.user_validity |= user;
                     mark(f, pos, |n| n.form_state(to));
                 }
-                FormState::Required | FormState::Optional => {}
-                FormState::PlaceholderShown => f.text = true,
+                FormState::Required | FormState::Optional => mark(f, pos, |n| {
+                    n.add_attr("required", to);
+                    n.add_attr("type", to);
+                }),
+                // The text in a `<textarea>` counts as its `value` (see `restyle`).
+                FormState::PlaceholderShown => {
+                    f.text = true;
+                    mark(f, pos, |n| {
+                        for name in ["value", "placeholder", "type"] {
+                            n.add_attr(name, to);
+                        }
+                    });
+                }
             },
             Pseudo::State(_) => mark(f, pos, |n| n.add_state(to)),
         }

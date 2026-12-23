@@ -629,7 +629,13 @@ pub fn restyle_run(data: &[u8]) -> u64 {
                     let _ = doc.append_child(n, e);
                 }
                 8 => {
-                    let attrs = [("type", "radio"), ("type", "checkbox"), ("type", "submit")];
+                    let attrs = [
+                        ("type", "radio"),
+                        ("type", "checkbox"),
+                        ("type", "submit"),
+                        ("placeholder", "p"),
+                        ("placeholder", "p"),
+                    ];
                     let (name, value) = *rng.pick(&attrs);
                     let e =
                         doc.create_element("input", vec![lode_dom::Attribute::new(name, value)]);
@@ -653,7 +659,14 @@ pub fn restyle_run(data: &[u8]) -> u64 {
                             1 => doc.mark_interaction(n, rng.chance(70)),
                             2 => drop(doc.set_control_value(n, rng.pick(&["", "x"]))),
                             _ => {
-                                let name = *rng.pick(&["name", "required", "disabled", "checked"]);
+                                let name = *rng.pick(&[
+                                    "name",
+                                    "required",
+                                    "disabled",
+                                    "checked",
+                                    "placeholder",
+                                    "type",
+                                ]);
                                 if rng.chance(70) {
                                     doc.set_attribute(n, name, "g");
                                 } else {

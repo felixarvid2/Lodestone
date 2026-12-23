@@ -1006,6 +1006,21 @@ fn restyle_from(
         roots
     };
 
+    // The text in a `<textarea>` is its value until it gets one.
+    let texts = |r: &DirtyRoot| {
+        (r.text || r.children()) && doc.element(r.node).is_some_and(|e| e.name == "textarea")
+    };
+    let mut with_values = Vec::new();
+    let roots = if features.text && roots.iter().any(texts) {
+        with_values.extend_from_slice(roots);
+        for r in with_values.iter_mut().filter(|r| texts(r)) {
+            r.add_attr("value");
+        }
+        &with_values[..]
+    } else {
+        roots
+    };
+
     // ---- plan ----
     let mut plan = Plan {
         doc,

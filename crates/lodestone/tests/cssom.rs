@@ -1427,6 +1427,77 @@ fn a_style_is_fresh_after_a_change_of_text_while_a_layout_waits() {
     });
 }
 
+/// What a form control shows and asks for reaches the elements beside it and around it, and
+/// `:is()` in `:has()` can look at what is beside and around the anchor.
+#[test]
+fn states_that_reach_other_elements_restyle_them() {
+    big_stack(|| {
+        for (selector, body, changes, want) in [
+            (
+                "#i:placeholder-shown + #m",
+                "<input id=i placeholder=p><p id=m>m</p>",
+                "i.value = 'a'; i.value = ''; i.placeholder = ''",
+                "1010",
+            ),
+            (
+                "#s:has(:placeholder-shown) #m",
+                "<div id=s><input id=i placeholder=p><p id=m>m</p></div>",
+                "i.value = 'a'; i.value = ''; i.placeholder = ''",
+                "1010",
+            ),
+            (
+                "#i:placeholder-shown ~ #m",
+                "<textarea id=i placeholder=p></textarea><b></b><p id=m>m</p>",
+                "i.append('x'); i.firstChild.data = ''; i.textContent = 'y'; i.value = ''",
+                "10101",
+            ),
+            (
+                "#s:has(> :placeholder-shown) #m",
+                "<div id=s><textarea id=i placeholder=p></textarea><p id=m>m</p></div>",
+                "i.append('x'); i.firstChild.data = ''; i.value = 'z'",
+                "1010",
+            ),
+            (
+                "#i:required + #m",
+                "<input id=i><p id=m>m</p>",
+                "i.required = true; i.type = 'hidden'; i.type = 'text'; i.required = false",
+                "01010",
+            ),
+            (
+                "#s:has(:optional) #m",
+                "<div id=s><select id=i></select><p id=m>m</p></div>",
+                "i.required = true; i.required = false",
+                "101",
+            ),
+            (
+                "#m:has(:is(div:first-child b))",
+                "<div id=i><p id=m><b>m</b></p></div>",
+                "i.before(document.createElement('hr')); i.previousSibling.remove()",
+                "101",
+            ),
+            (
+                "#m:has(:is(hr + div b))",
+                "<div id=i><p id=m><b>m</b></p></div>",
+                "i.before(document.createElement('hr')); i.previousSibling.remove()",
+                "010",
+            ),
+        ] {
+            let (mut v, _) = load(&format!("<style>{selector} {{ color: red }}</style>{body}"));
+            let changes: Vec<&str> = changes.split("; ").collect();
+            let seen = run(
+                &mut v,
+                &format!(
+                    "const [i, m] = ['i', 'm'].map(i => document.getElementById(i));
+                     const on = () => getComputedStyle(m).color === 'rgb(255, 0, 0)' ? 1 : 0;
+                     let seen = '' + on(); {}; console.log(seen)",
+                    changes.join("; seen += on(); ") + "; seen += on()"
+                ),
+            );
+            assert_eq!(seen, [want], "{selector}");
+        }
+    });
+}
+
 #[test]
 fn design_mode_changes_what_can_be_written() {
     big_stack(|| {
