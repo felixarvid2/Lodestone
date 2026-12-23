@@ -65,7 +65,7 @@ use lode_css::{
     LengthPercentage, LengthPercentageAuto, Overflow, Position, PositionArea, PositionAreaAxis,
     SharedStyle, SizeKeyword, StyledDocument, WritingMode,
 };
-use lode_dom::{Document, NodeId};
+use lode_dom::{Document, NodeId, NodeMap};
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -1478,7 +1478,7 @@ struct AnchorEntry {
 pub(crate) struct AnchorIndex {
     ancestors: Vec<Anc>,
     entries: Vec<AnchorEntry>,
-    by_node: HashMap<NodeId, usize>,
+    by_node: NodeMap<usize>,
     /// The ancestor entry of the containing block's own box (the parent of boxes
     /// appended to it).
     root_anc: Option<usize>,

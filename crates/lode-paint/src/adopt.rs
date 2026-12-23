@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 
 use lode_css::Position;
-use lode_dom::{Document, NodeId};
+use lode_dom::{Document, NodeId, NodeMap};
 use lode_layout::{LayoutBox, Point};
 
 use super::{ScrollLayer, content_boxes, is_item_context, is_stacking_context, z_layer};
@@ -75,7 +75,7 @@ fn walk<'a>(root: &'a LayoutBox, mut f: impl FnMut(&'a LayoutBox, &'a LayoutBox,
 pub(super) fn find<'a>(
     root: &'a LayoutBox,
     doc: &Document,
-    scrollers: &HashMap<NodeId, ScrollLayer>,
+    scrollers: &NodeMap<ScrollLayer>,
 ) -> Adopted<'a> {
     let mut found: Vec<Candidate<'a>> = Vec::new();
     walk(root, |b, parent, frame| {
@@ -99,7 +99,7 @@ pub(super) fn find<'a>(
         return out;
     }
     // The boxes of the elements between those and their containing blocks.
-    let mut steps: lode_dom::NodeMap<Option<Step<'a>>> = Default::default();
+    let mut steps: NodeMap<Option<Step<'a>>> = Default::default();
     let mut left = MAX_STEPS;
     for c in &found {
         let mut at = Some(c.node);

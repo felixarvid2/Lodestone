@@ -55,7 +55,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use lode_css::{ComputedStyle, ImageOrientation, SizeKeyword};
-use lode_dom::NodeId;
 use lode_image::DecodedImage;
 
 use crate::block::{content_size, horizontal_edges, size_limits};
@@ -152,7 +151,7 @@ impl From<Arc<DecodedImage>> for ImageEntry {
 /// `<img>` element that has any (as the map this dereferences to), and `urls`.
 #[derive(Clone, Debug, Default)]
 pub struct ImageMap {
-    nodes: HashMap<NodeId, ImageEntry>,
+    nodes: lode_dom::NodeMap<ImageEntry>,
     /// The loaded images of `content`, by the URL in the style (see [`crate::content_urls`]).
     pub urls: HashMap<Arc<str>, Arc<DecodedImage>>,
 }
@@ -164,7 +163,7 @@ impl ImageMap {
 }
 
 impl std::ops::Deref for ImageMap {
-    type Target = HashMap<NodeId, ImageEntry>;
+    type Target = lode_dom::NodeMap<ImageEntry>;
     fn deref(&self) -> &Self::Target {
         &self.nodes
     }

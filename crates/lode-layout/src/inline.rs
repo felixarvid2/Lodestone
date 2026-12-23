@@ -373,7 +373,7 @@ fn layout_lines<T: TextSystem>(
             statics: Vec::new(),
             moved: Vec::new(),
             cbs: Vec::new(),
-            cb_index: std::collections::HashMap::new(),
+            cb_index: Default::default(),
             track,
             next_edges: Vec::new(),
             vertical: engine.vertical_mode.get(),
@@ -1343,7 +1343,7 @@ struct InlineContext<'a, T> {
     /// elements (only kept when the content has out-of-flow boxes, `track`).
     cbs: Vec<CbTrack>,
     /// Index into `cbs` by element.
-    cb_index: std::collections::HashMap<lode_dom::NodeId, usize>,
+    cb_index: lode_dom::NodeMap<usize>,
     track: bool,
     /// `position: relative` elements whose start edge opens the line after the one being
     /// finished (see [`Self::layout_paragraph`]).
@@ -3775,7 +3775,7 @@ fn join_slices(lines: &mut [LineBox]) {
             .as_ref()
             .is_some_and(|l| l.style.box_decoration_break == lode_css::BoxDecorationBreak::Slice)
     };
-    let mut widths: HashMap<lode_dom::NodeId, (usize, f32)> = HashMap::new();
+    let mut widths: lode_dom::NodeMap<(usize, f32)> = Default::default();
     for b in lines.iter().flat_map(|l| &l.inline_boxes) {
         if sliced(b) {
             let (n, w) = widths.entry(b.node).or_default();
@@ -3787,7 +3787,7 @@ fn join_slices(lines: &mut [LineBox]) {
     if widths.is_empty() {
         return;
     }
-    let mut before: HashMap<lode_dom::NodeId, f32> = HashMap::new();
+    let mut before: lode_dom::NodeMap<f32> = Default::default();
     for b in lines.iter_mut().flat_map(|l| &mut l.inline_boxes) {
         if sliced(b)
             && let Some(&(_, all)) = widths.get(&b.node)

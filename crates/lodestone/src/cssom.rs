@@ -72,7 +72,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use lode_css::{ComputedStyle, Display, Position, StyledDocument, UsedValues};
-use lode_dom::{Document, NodeId};
+use lode_dom::{Document, NodeId, NodeMap};
 use lode_js::dom::cssom::{CaretQuery, CaretUnit};
 use lode_js::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo, VisiblePart};
 use lode_layout::{LayoutBox, LayoutTree, Point, Rect};
@@ -2010,7 +2010,7 @@ pub(crate) struct ScrollState {
     pub(crate) smooth: crate::smooth::Scrolls,
     pub(crate) x: f32,
     pub(crate) y: f32,
-    pub(crate) offsets: std::collections::HashMap<NodeId, (f32, f32)>,
+    pub(crate) offsets: NodeMap<(f32, f32)>,
 }
 
 impl ScrollState {

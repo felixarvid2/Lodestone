@@ -7,7 +7,7 @@
 //! that request over, instead of making its own only once the scripts before it have run.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lode_dom::{Document, NodeId};
+use lode_dom::{Document, NodeId, NodeMap};
 use lode_html::Encoding;
 use lode_js::prepare::{CodePartition, Preparation, PreparedScript};
 use lode_net::blob::SharedBlobStore;
@@ -346,7 +346,7 @@ pub(crate) struct Loader {
     rx: Receiver<(Ticket, Outcome)>,
     /// See [`Loader::preload`].
     early: Vec<Early>,
-    waiting: HashMap<NodeId, Pending>,
+    waiting: NodeMap<Pending>,
     /// Asynchronous scripts started while `MAX_PENDING` others were waiting: their fetch is
     /// submitted when one of those is taken. They count toward `ScriptLimits::fetches`.
     queued: VecDeque<Box<Queued>>,
@@ -399,7 +399,7 @@ impl Loader {
             tx,
             rx,
             early: Vec::new(),
-            waiting: HashMap::new(),
+            waiting: Default::default(),
             queued: VecDeque::new(),
             refusal: None,
             retry_at: None,

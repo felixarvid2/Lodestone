@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use lode_css::{ComputedStyle, Display, PseudoElement, SharedStyle};
-use lode_dom::{Document, NodeId};
+use lode_dom::{Document, NodeId, NodeMap, NodeSet};
 
 use crate::{LayoutBox, LayoutTree};
 
@@ -139,7 +139,7 @@ pub fn place_images(
     if nodes.is_empty() {
         return Some(false);
     }
-    let nodes: std::collections::HashSet<NodeId> = nodes.iter().copied().collect();
+    let nodes: NodeSet = nodes.iter().copied().collect();
     let mut ok = true;
     let mut any = false;
     // A tree with nothing to change is not touched: boxes that others share would be copied.
@@ -172,11 +172,7 @@ pub fn place_images(
 /// Shows what is drawn on the `<canvas>` elements `nodes` in a finished layout, so that it equals
 /// a fresh [`crate::layout_with_images`] without laying out. Returns whether a box shows another
 /// image, or `None` when one has another size than the canvas has now.
-pub fn place_canvases(
-    tree: &mut LayoutTree,
-    doc: &Document,
-    nodes: &lode_dom::NodeSet,
-) -> Option<bool> {
+pub fn place_canvases(tree: &mut LayoutTree, doc: &Document, nodes: &NodeSet) -> Option<bool> {
     let mut any = false;
     // As above, only a tree with something to change is touched.
     let mut stack: Vec<&LayoutBox> = match nodes.is_empty() {
@@ -196,7 +192,7 @@ pub fn place_canvases(
         stack.extend(b.lines.iter().flat_map(|l| &l.atomics).map(|a| &a.layout));
     }
     if any {
-        let mut images: lode_dom::NodeMap<_> = lode_dom::NodeMap::default();
+        let mut images: NodeMap<_> = NodeMap::default();
         visit(tree, &mut |b| {
             if let Some(n) = b.node.filter(|n| nodes.contains(n))
                 && let Some(r) = &mut b.replaced

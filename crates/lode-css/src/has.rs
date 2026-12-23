@@ -27,7 +27,7 @@ const MAX_ANSWERS: usize = 8192;
 
 /// Whether an element had what the `:has()` rule with this index asks for, at the last restyle.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Answers(HashMap<(NodeId, u32), bool>);
+pub(crate) struct Answers(HashMap<(NodeId, u32), bool, lode_dom::NodeHashing>);
 
 /// What must be recomputed for an anchor.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

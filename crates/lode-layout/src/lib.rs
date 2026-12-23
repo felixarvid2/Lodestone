@@ -109,9 +109,8 @@ mod zoom;
 mod tests;
 
 use lode_css::{Color, ComputedStyle, Overflow, SharedStyle};
-use lode_dom::NodeId;
+use lode_dom::{NodeId, NodeMap};
 use lode_text::{FontId, ShapedGlyph};
-use std::collections::HashMap;
 
 pub use box_gen::MAX_DEPTH;
 pub use coords::{content_origin, placed, placed_border_box};
@@ -757,7 +756,7 @@ pub struct LayoutTree {
     /// The scroll offsets [`apply_scroll`] moved the content of containers by (clamped, non-zero
     /// ones only; empty for an unscrolled layout). Painting needs them to place
     /// `background-attachment: local` layers (see [`scrollable_area`]).
-    pub scroll_offsets: HashMap<NodeId, (f32, f32)>,
+    pub scroll_offsets: NodeMap<(f32, f32)>,
 }
 
 /// Lays out the document for a viewport. Never panics on any DOM/style input.
@@ -1003,7 +1002,7 @@ pub(crate) fn layout_images<T: TextSystem>(
         document_height,
         document_width,
         canvas_background,
-        scroll_offsets: HashMap::new(),
+        scroll_offsets: Default::default(),
     }
 }
 

@@ -22,10 +22,8 @@
 //! transforms (the untransformed box counts), and out-of-flow boxes count where layout put
 //! them. Everything is iterative and linear in the size of the tree.
 
-use std::collections::HashMap;
-
 use lode_css::{ComputedStyle, Overflow, ScrollbarGutter, ScrollbarWidth};
-use lode_dom::NodeId;
+use lode_dom::{NodeId, NodeMap, NodeSet};
 
 use crate::coords::{shift_children, shift_own_content};
 use crate::edits::{Edits, Slot, inside};
@@ -290,7 +288,7 @@ fn intersect(a: Option<Rect>, b: Rect) -> Rect {
 /// them. Ancestor clips are the padding boxes of the ancestors that clip (`overflow` other than
 /// `visible`) on the respective axis; `overflow-clip-margin`, `border-radius` and `clip-path` of
 /// the ancestors are not taken into account.
-pub fn scroll_frames(tree: &LayoutTree) -> HashMap<NodeId, ScrollFrame> {
+pub fn scroll_frames(tree: &LayoutTree) -> NodeMap<ScrollFrame> {
     frames_where(tree, |b, frame| {
         container_of(b, frame).map(|c| (c.node, placed(b, frame).padding_box()))
     })
@@ -298,10 +296,7 @@ pub fn scroll_frames(tree: &LayoutTree) -> HashMap<NodeId, ScrollFrame> {
 
 /// Where the boxes of the elements `nodes` are in `tree`, as for [`scroll_frames`] but with the
 /// border box as the `port` (for an element with several boxes, the last in tree order).
-pub fn box_frames(
-    tree: &LayoutTree,
-    nodes: &std::collections::HashSet<NodeId>,
-) -> HashMap<NodeId, ScrollFrame> {
+pub fn box_frames(tree: &LayoutTree, nodes: &NodeSet) -> NodeMap<ScrollFrame> {
     frames_where(tree, |b, frame| {
         b.node
             .filter(|n| nodes.contains(n))
@@ -314,9 +309,9 @@ pub fn box_frames(
 fn frames_where(
     tree: &LayoutTree,
     pick: impl Fn(&LayoutBox, Point) -> Option<(NodeId, Rect)>,
-) -> HashMap<NodeId, ScrollFrame> {
+) -> NodeMap<ScrollFrame> {
     const BIG: f32 = 1.0e9;
-    let mut out = HashMap::new();
+    let mut out = NodeMap::default();
     // (box, clip, transformed, document position of its parent's content-box origin)
     let mut stack: Vec<(&LayoutBox, Option<Rect>, bool, Point)> = tree
         .root
@@ -467,7 +462,7 @@ fn shifted_area(b: &LayoutBox, frame: Point, offset: (f32, f32)) -> Rect {
 /// offset (CSS px, used as given after clamping to `0..=max` of the container; unknown nodes
 /// are ignored). The container's own box, border, background and clip stay where they are.
 /// The document height and width are unchanged.
-pub fn apply_scroll(tree: &LayoutTree, offsets: &HashMap<NodeId, (f32, f32)>) -> LayoutTree {
+pub fn apply_scroll(tree: &LayoutTree, offsets: &NodeMap<(f32, f32)>) -> LayoutTree {
     let mut out = tree.clone();
     let Some(root) = tree.root.as_ref().filter(|_| !offsets.is_empty()) else {
         return out;

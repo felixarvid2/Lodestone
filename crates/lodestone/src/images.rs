@@ -96,7 +96,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-use lode_dom::{Document, NodeId};
+use lode_dom::{Document, NodeId, NodeMap, NodeSet};
 use lode_image::{DecodedImage, ImageLimits};
 use lode_net::limits;
 use lode_net::policy::{self, Initiator, Verdict};
@@ -230,7 +230,7 @@ struct InlineSvgs {
     stale: bool,
     /// More than the layout may have: what is drawn is worked out again.
     changed: bool,
-    drawn: HashMap<NodeId, DrawnSvg>,
+    drawn: NodeMap<DrawnSvg>,
     sprites: Sprites,
 }
 
@@ -310,7 +310,7 @@ impl InlineSvgs {
             .map(|d| (d.of.clone(), d.image.clone()))
             .collect();
         let mut kept = 0;
-        let mut drawn = HashMap::with_capacity(boxes.len());
+        let mut drawn = NodeMap::with_capacity_and_hasher(boxes.len(), Default::default());
         let sprites = &self.sprites;
         let outside = |link: &str| sprites.find(link);
         for (node, (w, h)) in boxes {
@@ -398,13 +398,13 @@ pub(crate) struct PageImages {
     /// The source each `<img>` node was last synced to (also for one that failed to load), to see
     /// which nodes changed. Node ids are never reused inside a document today; the sync
     /// compares against the live document anyway, so a stale entry cannot attach to a new node.
-    node_choice: HashMap<NodeId, Choice>,
-    reported: HashSet<NodeId>,
+    node_choice: NodeMap<Choice>,
+    reported: NodeSet,
     /// Non-owning ids. The wrapper, not the loader, keeps the node alive.
     detached: Vec<NodeId>,
-    invalid: HashSet<NodeId>,
+    invalid: NodeSet,
     /// Lazy images that are not requested yet, with the Referrer Policy for when they are.
-    put_off: HashMap<NodeId, ReferrerPolicy>,
+    put_off: NodeMap<ReferrerPolicy>,
     /// The resources only lazy images have asked for so far.
     lazy: HashSet<Key>,
     /// What responsive source selection looks at: the viewport in CSS px and the device pixel
@@ -434,13 +434,13 @@ pub(crate) struct PageImages {
     refused: HashSet<Key>,
     /// `<img>` elements that chose a URL while its fetch was in flight and that the policy in
     /// force then refused: the image that arrives is not theirs.
-    refused_nodes: HashSet<NodeId>,
+    refused_nodes: NodeSet,
     /// The redirect hops each decoded network image followed (the URLs after the first),
     /// checked again for a new use (see [`PageImages::reuse_allowed`]).
     hops: HashMap<Key, Vec<Url>>,
     /// The `<video poster>` images shown, by video: a poster keeps its image without a new
     /// check while its URL stays.
-    posters: HashMap<NodeId, Key>,
+    posters: NodeMap<Key>,
     /// Whether the page was started with a seeded image (an image document).
     pub(crate) seeded: bool,
 }
@@ -519,11 +519,11 @@ pub(crate) fn load_with_policy(
         resources: HashMap::new(),
         clean: HashSet::new(),
         encoded_total: 0,
-        node_choice: HashMap::new(),
-        reported: HashSet::new(),
+        node_choice: Default::default(),
+        reported: Default::default(),
         detached: Vec::new(),
-        invalid: HashSet::new(),
-        put_off: HashMap::new(),
+        invalid: Default::default(),
+        put_off: Default::default(),
         lazy: HashSet::new(),
         viewport,
         environment,
@@ -539,9 +539,9 @@ pub(crate) fn load_with_policy(
         timings: Vec::new(),
         blocked: Vec::new(),
         refused: HashSet::new(),
-        refused_nodes: HashSet::new(),
+        refused_nodes: Default::default(),
         hops: HashMap::new(),
-        posters: HashMap::new(),
+        posters: Default::default(),
         seeded: false,
     };
     if let Some((url, image)) = seed {
@@ -801,7 +801,7 @@ impl PageImages {
             css: self.inline.css.clone(),
             stale: true,
             changed: true,
-            drawn: HashMap::new(),
+            drawn: Default::default(),
             sprites: self.inline.sprites.clone(),
         };
         let scale = self.viewport.device_pixel_ratio;
@@ -828,8 +828,8 @@ impl PageImages {
     /// The walk is linear in the document; a flush restyles the whole document anyway.
     pub(crate) fn sync(&mut self, document: &Document) {
         self.inline.touch();
-        let mut invalid = HashSet::new();
-        let mut live: HashMap<NodeId, Choice> = HashMap::new();
+        let mut invalid = NodeSet::default();
+        let mut live: NodeMap<Choice> = Default::default();
         let mut elements = 0;
         let detached: Vec<_> = document.detached_image_candidates().collect();
         // Give connected images priority within the existing resource limits.
@@ -933,7 +933,7 @@ impl PageImages {
         // Posters never cause a request. Only reuse a decoded resource under the same
         // URL and CORS mode, without adding the video to script-visible image choices. A new
         // poster is a new use (see `reuse_allowed`); one already shown keeps its image.
-        let mut posters = HashMap::new();
+        let mut posters = NodeMap::default();
         for n in document.descendants(document.root()) {
             let Some(e) = document
                 .element(n)
@@ -1811,7 +1811,7 @@ pub(crate) fn restyles_svg(
 pub(crate) fn affects(doc: &Document, batch: &lode_dom::MutationBatch) -> bool {
     let of_image = |n: NodeId| doc.element(n).is_some_and(lode_dom::shows_images);
     // Each node is looked at once, however often a script moved it.
-    let mut seen = lode_dom::NodeSet::default();
+    let mut seen = NodeSet::default();
     let mut stack = Vec::new();
     let mut holds_image = |n: NodeId| {
         stack.push(n);

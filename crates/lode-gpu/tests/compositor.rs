@@ -1565,7 +1565,7 @@ fn a_box_with_a_bar_in_a_scrollable_box_scrolls_with_it_on_the_compositor() {
         );
     };
     // Over the inner box, its bar's layer above takes the wheel only where it paints.
-    let boxes: std::collections::HashMap<_, _> = [(pane, (0, 40))].into_iter().collect();
+    let boxes: lode_dom::NodeMap<_> = [(pane, (0, 40))].into_iter().collect();
     let at = scene.scroll_layer_at(100, 60, (0, 0), &boxes);
     let at = at.map(|i| {
         scene

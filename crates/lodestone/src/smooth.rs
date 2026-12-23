@@ -1,7 +1,6 @@
 //! Coalesced, interruptible animation, driven only by the view's pump clock.
 use crate::View;
-use lode_dom::NodeId;
-use std::collections::HashMap;
+use lode_dom::{NodeId, NodeMap};
 use std::time::Instant;
 
 type Point = (f32, f32);
@@ -35,7 +34,7 @@ pub(crate) struct Scrolls {
     /// The scroll containers whose smooth scrolls go to a compositor: their scroll layer's
     /// node and its greatest offsets (CSS px), from the last paint while the page may scroll
     /// there.
-    pub(crate) handoff_boxes: HashMap<NodeId, (NodeId, f32, f32)>,
+    pub(crate) handoff_boxes: NodeMap<(NodeId, f32, f32)>,
     /// The last box glide handed to the compositor: a count from 1, the scroll layer's node
     /// and the target offset (CSS px).
     pub(crate) box_glide: Option<(u64, NodeId, Point)>,

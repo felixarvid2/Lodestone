@@ -5438,7 +5438,8 @@ pub struct StyledDocument {
     anim_base: lode_dom::NodeMap<Vec<(properties::Prop, AnimValue)>>,
     /// The same for the generated boxes (`::before`, `::after`, `::marker`) with running
     /// transitions.
-    pseudo_anim_base: HashMap<(NodeId, PseudoElement), Vec<(properties::Prop, AnimValue)>>,
+    pseudo_anim_base:
+        HashMap<(NodeId, PseudoElement), Vec<(properties::Prop, AnimValue)>, lode_dom::NodeHashing>,
     /// Some element or generated box got a non-initial `transition-*` style.
     has_transitions: bool,
     /// The styles elements with a `transition-*` style had before they were restyled, until
@@ -5666,7 +5667,7 @@ impl StyledDocument {
             try_styles: Vec::new(),
             inc: None,
             anim_base: Default::default(),
-            pseudo_anim_base: HashMap::new(),
+            pseudo_anim_base: Default::default(),
             has_transitions: false,
             before_change: Default::default(),
             first_styles: Default::default(),

@@ -55,7 +55,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use lode_css::{Color, UserSelect, WhiteSpaceCollapse};
-use lode_dom::{Document, NodeData, NodeId};
+use lode_dom::{Document, NodeData, NodeId, NodeMap};
 use lode_layout::{LayoutBox, LayoutTree, Rect, TextFragment, TextSelection};
 use lode_paint::HitRegion;
 use unicode_segmentation::UnicodeSegmentation;
@@ -214,7 +214,7 @@ struct Collector<'a> {
     styles: &'a lode_css::StyledDocument,
     runs: Vec<Run<'a>>,
     // Count rendered characters and check inert ancestors once per text node.
-    counts: HashMap<NodeId, (usize, bool)>,
+    counts: NodeMap<(usize, bool)>,
     blocks: usize,
 }
 
@@ -288,7 +288,7 @@ pub(crate) fn collect_runs<'a>(
         doc,
         styles,
         runs: Vec::new(),
-        counts: HashMap::new(),
+        counts: Default::default(),
         blocks: 0,
     };
     if let Some(root) = &tree.root {
@@ -299,14 +299,14 @@ pub(crate) fn collect_runs<'a>(
 
 /// Document order of the text nodes, and the `<br>` elements before each.
 struct DomOrder {
-    order: HashMap<NodeId, usize>,
-    br_before: HashMap<NodeId, usize>,
+    order: NodeMap<usize>,
+    br_before: NodeMap<usize>,
 }
 
 impl DomOrder {
     fn build(doc: &Document) -> DomOrder {
-        let mut order = HashMap::new();
-        let mut br_before = HashMap::new();
+        let mut order = NodeMap::default();
+        let mut br_before = NodeMap::default();
         let mut pending = 0usize;
         for n in doc.flat_descendants(doc.root()) {
             match doc.data(n) {
@@ -553,7 +553,7 @@ pub(crate) fn compute_marks(
         return Vec::new();
     };
     let mut marks = vec![None; runs.len()];
-    let mut colors: HashMap<NodeId, lode_css::SelectionStyle> = HashMap::new();
+    let mut colors: NodeMap<lode_css::SelectionStyle> = Default::default();
     for s in spans(&runs, &dom, range) {
         let r = &runs[s.run];
         let (start, end) = if s.a == 0 && s.b == r.len {

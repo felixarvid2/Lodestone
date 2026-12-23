@@ -12,9 +12,7 @@
 //! Only `as=style` is preloaded: any other `<link rel=preload>` loads nothing and gets no event.
 //! Its `media` attribute is ignored.
 
-use std::collections::HashMap;
-
-use lode_dom::NodeId;
+use lode_dom::{NodeId, NodeMap};
 use url::Url;
 
 use crate::crossorigin::CrossOrigin;
@@ -42,7 +40,7 @@ pub(crate) struct SheetEvents {
     /// Whether the document runs scripts: without them nothing is recorded.
     enabled: bool,
     /// The elements of the last collection, with whether the event of their load was queued.
-    seen: HashMap<NodeId, (Source, bool)>,
+    seen: NodeMap<(Source, bool)>,
     /// Events not dispatched yet: the element, and `load` or `error`.
     ready: Vec<(NodeId, bool)>,
 }

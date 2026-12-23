@@ -417,6 +417,10 @@ impl States {
         self.0 == 0
     }
 
+    pub fn contains(self, other: States) -> bool {
+        self.0 & other.0 == other.0
+    }
+
     pub fn intersects(self, other: States) -> bool {
         self.0 & other.0 != 0
     }
@@ -1443,9 +1447,11 @@ impl Document {
     /// is then, so what is left does not have to keep their order. A batch that still holds more
     /// than four times [`Document::mutation_log_cap`] overflows.
     pub fn compact_mutations(&self, batch: &mut MutationBatch) {
-        type Seen = std::collections::HashSet<(NodeId, std::mem::Discriminant<Mutation>)>;
+        type Seen =
+            std::collections::HashSet<(NodeId, std::mem::Discriminant<Mutation>), NodeHashing>;
         let mut seen = Seen::default();
         let mut attributes: NodeMap<Vec<String>> = Default::default();
+        let mut states: NodeMap<States> = Default::default();
         // Where the children of a node are in `kept`, and how many records that was.
         let mut parents: NodeMap<(usize, usize)> = Default::default();
         let mut kept: Vec<Mutation> = Vec::new();
@@ -1478,10 +1484,15 @@ impl Document {
                     }
                     true
                 }
+                Mutation::State { node, what } => {
+                    let known = states.entry(*node).or_default();
+                    let new = !known.contains(*what);
+                    *known |= *what;
+                    new
+                }
                 // Without nodes: that the children are shown elsewhere.
                 Mutation::Children { parent: node, .. }
                 | Mutation::Text { node }
-                | Mutation::State { node, .. }
                 | Mutation::Editing { node }
                 | Mutation::DesignMode { node }
                 | Mutation::Fonts { node }
@@ -2876,6 +2887,15 @@ mod tests {
         let same = b.clone();
         d.compact_mutations(&mut b);
         assert_eq!(b, same);
+        // Nor does one state say what another does.
+        let state = |what| Mutation::State { node: p, what };
+        let (hover, focus) = (state(States::HOVER), state(States::FOCUS));
+        let mut b = MutationBatch {
+            records: vec![hover.clone(), focus.clone(), hover.clone(), focus.clone()],
+            overflowed: false,
+        };
+        d.compact_mutations(&mut b);
+        assert_eq!(b.records, [hover, focus]);
     }
 
     #[test]

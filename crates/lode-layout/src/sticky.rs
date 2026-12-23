@@ -13,10 +13,8 @@
 //! an `inline-block` or an inline element does not). The containing block is the content box
 //! of the parent box.
 
-use std::collections::HashMap;
-
 use lode_css::{LengthPercentageAuto, Position};
-use lode_dom::NodeId;
+use lode_dom::{NodeId, NodeMap};
 
 use crate::block::resolve_inset;
 use crate::edits::{Edits, Slot, inside};
@@ -371,7 +369,7 @@ pub fn viewport_for_compositor(
     tree: &LayoutTree,
     scroll: Point,
     placed_outside: &dyn Fn(NodeId) -> bool,
-) -> Option<(LayoutTree, HashMap<NodeId, StickyShift>)> {
+) -> Option<(LayoutTree, NodeMap<StickyShift>)> {
     if !compositor_sticky(tree, placed_outside) {
         return None;
     }
@@ -389,11 +387,11 @@ pub fn viewport_for_compositor_in(
     scroll: Point,
     placed_outside: &dyn Fn(NodeId) -> bool,
     layered: &dyn Fn(NodeId) -> bool,
-) -> Option<(LayoutTree, HashMap<NodeId, StickyShift>)> {
+) -> Option<(LayoutTree, NodeMap<StickyShift>)> {
     if !compositor_sticky(tree, placed_outside) {
         return None;
     }
-    let mut shifts = HashMap::new();
+    let mut shifts = NodeMap::default();
     let out = project(tree, scroll, false, Some(&mut shifts), layered);
     Some((out, shifts))
 }
@@ -554,7 +552,7 @@ fn project(
     tree: &LayoutTree,
     scroll: Point,
     paint: bool,
-    mut defer: Option<&mut HashMap<NodeId, StickyShift>>,
+    mut defer: Option<&mut NodeMap<StickyShift>>,
     layered: &dyn Fn(NodeId) -> bool,
 ) -> LayoutTree {
     let mut out = tree.clone();

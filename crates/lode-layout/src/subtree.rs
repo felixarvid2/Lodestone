@@ -132,7 +132,7 @@ struct Mark {
 struct Styles {
     by_address: HashMap<usize, Known, Folded>,
     /// The last style of each place: its element, and which style there it was.
-    by_place: HashMap<(NodeId, u32), usize>,
+    by_place: HashMap<(NodeId, u32), usize, lode_dom::NodeHashing>,
     next: u64,
 }
 

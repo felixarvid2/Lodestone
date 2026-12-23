@@ -930,7 +930,7 @@ struct ListBuilder {
     /// The viewport at the origin, the positioning area of `background-attachment: fixed`.
     viewport: Rect,
     /// The scroll offsets of the scrolled containers ([`lode_layout::LayoutTree::scroll_offsets`]).
-    scrolled: HashMap<lode_dom::NodeId, (f32, f32)>,
+    scrolled: lode_dom::NodeMap<(f32, f32)>,
     /// Open stacking contexts with a `transform` or `filter` (the box and its descendants are
     /// inside): a `fixed` background layer is a `scroll` one there.
     no_fixed: usize,
@@ -943,9 +943,9 @@ struct ListBuilder {
     /// ancestor reaches it.)
     fixed_blocked: usize,
     /// The vertical shifts of the sticky boxes the rasterizer places, by node.
-    sticky: HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
+    sticky: lode_dom::NodeMap<lode_layout::StickyShift>,
     /// The scroll containers whose content the rasterizer moves, by node.
-    scrollers: HashMap<lode_dom::NodeId, ScrollLayer>,
+    scrollers: lode_dom::NodeMap<ScrollLayer>,
 }
 
 /// Most outline rings painted for inline element fragments (one per line fragment of an inline
@@ -2265,9 +2265,9 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
         false,
         None,
         &BackgroundImages::new(),
-        &FrameMap::new(),
-        &HashMap::new(),
-        &HashMap::new(),
+        &FrameMap::default(),
+        &Default::default(),
+        &Default::default(),
     )
     .0
 }
@@ -2312,14 +2312,14 @@ pub struct FrameContent {
 }
 
 /// The nested documents to paint into `<iframe>` boxes, by the iframe element.
-pub type FrameMap = HashMap<lode_dom::NodeId, FrameContent>;
+pub type FrameMap = lode_dom::NodeMap<FrameContent>;
 
 /// [`build_display_list_with_hits`] with the images of `url()` background layers.
 pub fn build_display_list_with_images(
     tree: &lode_layout::LayoutTree,
     images: &BackgroundImages,
 ) -> (DisplayList, HitMap) {
-    build_display_list_with_frames(tree, None, images, &FrameMap::new())
+    build_display_list_with_frames(tree, None, images, &FrameMap::default())
 }
 
 /// [`build_display_list_with_images`] that also paints nested documents into the content boxes
@@ -2339,7 +2339,7 @@ pub fn build_display_list_with_frames(
     images: &BackgroundImages,
     frames: &FrameMap,
 ) -> (DisplayList, HitMap) {
-    build_display_list_with_sticky(tree, doc, images, frames, &HashMap::new())
+    build_display_list_with_sticky(tree, doc, images, frames, &Default::default())
 }
 
 /// [`build_display_list_with_frames`] for a tree from [`lode_layout::viewport_for_compositor`]:
@@ -2351,9 +2351,16 @@ pub fn build_display_list_with_sticky(
     doc: Option<&lode_dom::Document>,
     images: &BackgroundImages,
     frames: &FrameMap,
-    sticky: &HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
+    sticky: &lode_dom::NodeMap<lode_layout::StickyShift>,
 ) -> (DisplayList, HitMap) {
-    build_display_list_with_layers(tree, doc, images, frames, sticky, &HashMap::new())
+    build_display_list_with_layers(
+        tree,
+        doc,
+        images,
+        frames,
+        sticky,
+        &lode_dom::NodeMap::default(),
+    )
 }
 
 /// [`build_display_list_with_sticky`] that also paints the content of each container in
@@ -2365,8 +2372,8 @@ pub fn build_display_list_with_layers(
     doc: Option<&lode_dom::Document>,
     images: &BackgroundImages,
     frames: &FrameMap,
-    sticky: &HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
-    scrollers: &HashMap<lode_dom::NodeId, ScrollLayer>,
+    sticky: &lode_dom::NodeMap<lode_layout::StickyShift>,
+    scrollers: &lode_dom::NodeMap<ScrollLayer>,
 ) -> (DisplayList, HitMap) {
     let (list, hits) = build_lists(tree, true, doc, images, frames, sticky, scrollers);
     (list, hits.unwrap_or_default())
@@ -2378,8 +2385,8 @@ fn build_lists(
     doc: Option<&lode_dom::Document>,
     images: &BackgroundImages,
     frames: &FrameMap,
-    sticky: &HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
-    scrollers: &HashMap<lode_dom::NodeId, ScrollLayer>,
+    sticky: &lode_dom::NodeMap<lode_layout::StickyShift>,
+    scrollers: &lode_dom::NodeMap<ScrollLayer>,
 ) -> (DisplayList, Option<HitMap>) {
     let mut motion = Vec::new();
     let mut out = ListBuilder {

@@ -66,7 +66,7 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use lode_dom::{Document, NodeData, NodeId};
+use lode_dom::{Document, NodeData, NodeId, NodeMap};
 use lode_html::ScriptStart;
 use lode_js::console::{MAX_MESSAGE_BYTES, truncate_message};
 use lode_js::dom::{HostEvent, HostTarget};
@@ -324,7 +324,7 @@ pub(crate) struct ScriptHost {
     /// spec's script text slot), until it is prepared: a script that changed since needs a
     /// trusted source under Trusted Types (`ScriptHost::trusted_parsed`).
     /// With it, where the parser saw the script's text start in the document's source.
-    parsed_sources: std::collections::HashMap<NodeId, (ScriptSource, Option<ScriptStart>)>,
+    parsed_sources: NodeMap<(ScriptSource, Option<ScriptStart>)>,
     /// See [`ScriptHost::take_written`].
     written: Option<String>,
     /// The parser waits for the script it finished.

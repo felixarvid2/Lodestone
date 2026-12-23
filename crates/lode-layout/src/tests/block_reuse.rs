@@ -1596,7 +1596,7 @@ fn clipping_containers_are_reused_whole() {
         // `scroll` ones (their content overflows them below, until they stop clipping), clamped
         // to the scrollable area as the embedder clamps them, are applied to the laid-out tree:
         // the scrolled trees and their scroll frames are equal too.
-        let offsets: std::collections::HashMap<_, _> = scrolled
+        let offsets: lode_dom::NodeMap<_> = scrolled
             .iter()
             .filter(|c| roots.contains(&c.node))
             .map(|c| {

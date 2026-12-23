@@ -87,7 +87,7 @@ use std::time::{Duration, Instant};
 
 use crate::referrer::NavReferrer;
 use lode_css::{ImportLayer, KnownSheets, MediaCondition, ParsedSheet, SheetContext, Stylesheet};
-use lode_dom::{Document, NodeData, NodeId};
+use lode_dom::{Document, NodeData, NodeId, NodeMap, NodeSet};
 use lode_net::limits;
 use lode_net::policy::{self, Initiator, Verdict};
 use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects};
@@ -289,7 +289,7 @@ pub(crate) struct SheetCache {
     /// of the sheet it replaces: used only while the element still names that key and the
     /// fetched sheet is clean. Pruned to the links of the last collection (a removed link loses
     /// its text) and capped by [`MAX_SHEETS_PER_PAGE`] and [`MAX_LINK_OVERRIDE_TOTAL_BYTES`].
-    overrides: HashMap<NodeId, (Key, Arc<str>)>,
+    overrides: NodeMap<(Key, Arc<str>)>,
     /// The document's `blob:` URL store and its real origin, the requester of every lookup
     /// (see `lode_net::blob`); `None`: `blob:` sheets fail.
     pub(crate) blobs: Option<(lode_net::blob::SharedBlobStore, lode_net::Origin)>,
@@ -298,7 +298,7 @@ pub(crate) struct SheetCache {
     pub(crate) encoding: Encoding,
     /// The `blob:` sheets each `<link>` used at the last collection: a link keeps the sheet of
     /// a URL revoked since, any other new use of a revoked URL fails.
-    blob_uses: HashMap<NodeId, HashSet<Key>>,
+    blob_uses: NodeMap<HashSet<Key>>,
     /// The `load` and `error` events of the document's `<link>` and `<style>` elements.
     pub(crate) events: SheetEvents,
     /// The part of `pending` that only a `<link rel=preload>`, or the scan of the page's source,
@@ -349,10 +349,10 @@ impl SheetCache {
             queue: VecDeque::new(),
             in_flight: 0,
             wait: PoolWait::default(),
-            overrides: HashMap::new(),
+            overrides: Default::default(),
             blobs: None,
             encoding: Encoding::Utf8,
-            blob_uses: HashMap::new(),
+            blob_uses: Default::default(),
             events: SheetEvents::default(),
             preload_only: HashSet::new(),
             early: None,
@@ -800,11 +800,11 @@ struct Loader<'a, 'b> {
     /// [`SheetCache::set_link_text`].
     link_text: Option<Arc<str>>,
     /// The `<link>` elements this collection looked at.
-    visited: HashSet<NodeId>,
+    visited: NodeSet,
     /// The `<link>` whose sheets (and imports) are being loaded.
     holder: Option<NodeId>,
     /// The `blob:` sheets each link used in this collection (see `SheetCache::blob_uses`).
-    blob_seen: HashMap<NodeId, HashSet<Key>>,
+    blob_seen: NodeMap<HashSet<Key>>,
     /// What the elements seen so far load (see [`SheetEvents`]).
     seen: Vec<Seen>,
     /// The `<link rel=preload as=style>` elements, fetched after the sheets the page applies:
@@ -1235,9 +1235,9 @@ impl<'a, 'b> Loader<'a, 'b> {
             stats: StylesheetStats::default(),
             pending_uses: 0,
             link_text: None,
-            visited: HashSet::new(),
+            visited: Default::default(),
             holder: None,
-            blob_seen: HashMap::new(),
+            blob_seen: Default::default(),
             seen: Vec::new(),
             preloads: Vec::new(),
         }

@@ -2583,7 +2583,7 @@ fn interpolate_shadows(a: &[BoxShadow], b: &[BoxShadow], p: f32) -> Option<Vec<B
 pub struct Overrides {
     pub(crate) variables: HashMap<Target, VariableSamples>,
     map: lode_dom::NodeMap<Vec<(Prop, AnimValue)>>,
-    pseudo: HashMap<(NodeId, PseudoElement), Vec<(Prop, AnimValue)>>,
+    pseudo: HashMap<(NodeId, PseudoElement), Vec<(Prop, AnimValue)>, lode_dom::NodeHashing>,
 }
 
 impl Overrides {
