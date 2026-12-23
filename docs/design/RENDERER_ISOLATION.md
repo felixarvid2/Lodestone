@@ -545,16 +545,27 @@ document has answered, redirects included, and again when that same address is r
 ## Subresources and redirects of other origins
 
 Images, styles, fonts, scripts and `fetch()` may come from other origins, for the page and for a
-frame of another origin, with GET or HEAD only. The parent starts one more service process for
+frame of another origin. The page itself may also send a body, another method and headers of its
+own with `fetch()`, once the server has allowed it. The parent starts one more service process for
 them when the first is asked for (`--foreign-service`, up to three times per renderer after a
 crash). So the answers of strangers are never parsed in the process that handles the page's
 cookies.
 
-- The `Foreign` message has no room for a body, a cookie or another method. The parent and the
+- The `Foreign` message has no room for a cookie. The parent and the
   service each check that the target is a web URL of another origin, that the destination is a
-  subresource and that the URL policy allows it, mixed content included. The parent refuses HEAD
-  from a frame of another origin. Only `Accept` and
-  `Accept-Language` pass, with values that need no CORS preflight.
+  subresource and that the URL policy allows it, mixed content included. Files are fetched with
+  GET or HEAD, and only `Accept` and `Accept-Language` pass, with values that need no CORS
+  preflight.
+- **Script requests with a body, another method or other headers.** The service makes the CORS
+  preflight itself (`lode_net::preflight`, the code that `fetch()` uses outside the sandbox). It
+  sends an `OPTIONS` request with the origin, the method and the names of the headers, and nothing
+  else before that server has agreed. So a compromised renderer cannot skip it, as it could if it
+  made the preflight and only reported the result. The rule is stricter than the web's: a simple
+  POST and one in `no-cors` mode are asked about too, so a server that does not know CORS never
+  gets one. Each redirect hop is asked about again. The body is at most 1 MiB. A request that needs cookies is allowed only by
+  an answer that allows cookies, though none are sent. There is no preflight cache. An upload
+  listener of `XMLHttpRequest` forces no preflight for a GET or HEAD here. The parent refuses all
+  of this, and HEAD, from a frame of another origin.
 - No cookie is sent and none is stored, also when the other origin belongs to the same site. The
   service removes `Set-Cookie`. Requests carry no `Referer` (those to the page's own origin do, see
   below). The renderer can ask for no `Origin`,
@@ -576,7 +587,7 @@ cookies.
   public answer. Without cookies and private addresses this is what anyone can fetch, except for
   servers that trust the user's IP address.
 - Eight requests run at a time, apart from the eight to the page's own origin, and at most 1024 in
-  total. Each gets 10 s with its body. An origin that let one time
+  total. Each gets 10 s with its body, and a preflight 10 s of its own. An origin that let one time
   out is left alone for 30 s, except by `fetch()`. So silent hosts cannot end the page. One
   finished answer (at most 16 MiB) waits in the parent and one more per service is being read. The
   rest wait in the services.
@@ -613,8 +624,8 @@ renderer that breaks one of these rules is ended. When it ends, so do its socket
 
 ## Remaining work
 
-A form that posts to another origin is refused, like every request to one with a body, another
-method than GET or HEAD, or a header that needs a CORS preflight.
+A form that posts to another origin is refused, and so is every `fetch()` from a frame of another
+origin that does more than GET.
 
 Changing the locked origin during frame navigation, delegating an owner's
 CSP, perspective transforms, partial coverage and blending, touch capture,

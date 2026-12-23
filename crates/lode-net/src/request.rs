@@ -449,6 +449,14 @@ pub trait Fetcher: Send + Sync {
             .map(|jar| Arc::new(jar.clone()) as Arc<dyn crate::cookies::DocumentCookies>)
     }
 
+    /// Whether this transport itself makes the CORS preflight of a request that needs one, and
+    /// sends nothing else before the server has agreed: one whose network is in another process,
+    /// which must not take this one's word for it. [`crate::preflight::Preflight`] then makes
+    /// none.
+    fn asks_first(&self) -> bool {
+        false
+    }
+
     /// Opens the WebSocket connection that `req` asks for: a `GET` with the `http(s)` form of
     /// its URL ([`crate::websocket::request_url`]), which has passed URL policy. Everything it
     /// does and how it ends goes to `sink`. `None` when the transport has no WebSockets (the

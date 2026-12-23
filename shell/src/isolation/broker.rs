@@ -437,12 +437,13 @@ impl Site {
                 {
                     return Err(ErrorKind::TimedOut.into());
                 }
-                Message::Foreign { id, head, .. } => {
+                Message::Foreign { id, .. } => {
                     // A frame of another origin keeps GET only.
-                    let allowed = (self.top || !head) && network::foreign(root, &msg).is_some();
+                    let allowed = (self.top || network::only_gets(&msg))
+                        && network::foreign(root, &msg).is_some();
                     packet = match &mut self.requests {
                         Some(requests) if allowed && limit > Instant::now() => {
-                            requests.ask(msg, vec![], None)
+                            requests.ask(msg, bytes, None)
                         }
                         _ => refusal(id),
                     };

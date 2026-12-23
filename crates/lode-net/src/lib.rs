@@ -55,6 +55,7 @@ mod mock;
 mod names;
 mod origin;
 pub mod policy;
+pub mod preflight;
 #[cfg(feature = "http-client")]
 mod reach;
 pub mod redirect;

@@ -1,5 +1,5 @@
 //! Shared policy, applied independently by the broker and network service.
-use lode_ipc::{Kind, MAX_URL, Message, Method};
+use lode_ipc::{Kind, MAX_URL, Message, Method, Sender};
 use lode_net::websocket::request_url;
 use lode_net::{AddressSpace, Destination, Initiator, Url, Verdict, policy::check_request};
 use std::time::Duration;
@@ -72,7 +72,7 @@ pub(super) fn authorize(root: &Url, url: &str, kind: Kind) -> Option<Url> {
     .then_some(target)
 }
 
-/// The headers a request to another origin may have: those Fetch sends without a preflight.
+/// The headers that every request to another origin may have. They need no preflight.
 pub(super) fn simple_header(name: &str, value: &str) -> bool {
     ["accept", "accept-language"]
         .iter()
@@ -83,21 +83,46 @@ pub(super) fn simple_header(name: &str, value: &str) -> bool {
             .all(|b| (b' '..0x7f).contains(&b) && !b"\"():<>?@[\\]{}".contains(&b))
 }
 
+/// Whether a request to another origin asks for nothing but a file, with GET.
+pub(super) fn only_gets(message: &Message) -> bool {
+    matches!(message, Message::Foreign { method: Method::Get, headers, content_type: None, .. }
+        if headers.iter().all(|(n, v)| simple_header(n, v)))
+}
+
 /// A subresource that a page of `root`'s origin takes from another origin: its URL. The message
-/// has no room for a body, a cookie or a method other than GET and HEAD. The page itself and
-/// its frames never come this way.
+/// has no room for a cookie. The page itself and its frames never come this way. A script
+/// request that names its origin may be of any kind: the service asks the server before it sends one with
+/// a body, another method or a header that needs its leave.
 pub(super) fn foreign(root: &Url, message: &Message) -> Option<Url> {
     let Message::Foreign {
-        url, kind, headers, ..
+        url,
+        kind,
+        method,
+        headers,
+        content_type,
+        sender,
+        ..
     } = message
     else {
         return None;
     };
     let target = Url::parse(url).ok()?;
-    (!matches!(kind, Kind::Document | Kind::Frame)
-        && can_borrow(root, &target, destination(*kind))
-        && headers.iter().all(|(n, v)| simple_header(n, v)))
+    let fits = if *kind == Kind::Connect && *sender != Sender::Unnamed {
+        headers.iter().all(|(n, v)| header(n, v)) && content_type.as_deref().is_none_or(printable)
+    } else {
+        matches!(method, Method::Get | Method::Head)
+            && headers.iter().all(|(n, v)| simple_header(n, v))
+            && content_type.is_none()
+    };
+    (fits
+        && !matches!(kind, Kind::Document | Kind::Frame)
+        && can_borrow(root, &target, destination(*kind)))
     .then_some(target)
+}
+
+/// Whether `content_type` can be a header value.
+fn printable(content_type: &str) -> bool {
+    content_type.bytes().all(|b| (b' '..0x7f).contains(&b))
 }
 
 /// Whether the URL policy lets a page of `root`'s origin use `target` from another origin.
@@ -225,9 +250,7 @@ pub(super) fn request(root: &Url, message: &Message) -> Option<Url> {
     (method
         && referrer.as_ref().is_none_or(|r| sent_from(root, *kind, r))
         && headers.iter().all(|(n, v)| header(n, v))
-        && content_type
-            .as_ref()
-            .is_none_or(|t| t.bytes().all(|b| (b' '..0x7f).contains(&b))))
+        && content_type.as_deref().is_none_or(printable))
     .then(|| authorize(root, url, *kind))
     .flatten()
 }
@@ -325,6 +348,53 @@ mod tests {
         assert!(to("data:,x", "wss://b.example/").is_none());
     }
     #[test]
+    fn only_named_script_requests_to_other_origins_do_more_than_get() {
+        let root = Url::parse("https://a.example/").unwrap();
+        let ask =
+            |kind, method, sender, header: Option<(&str, &str)>, content_type: Option<&str>| {
+                let message = Message::Foreign {
+                    id: 1,
+                    url: "https://b.example/x".into(),
+                    kind,
+                    method,
+                    headers: (header.map(|(n, v)| (n.into(), v.into())))
+                        .into_iter()
+                        .collect(),
+                    content_type: content_type.map(str::to_owned),
+                    credentials: false,
+                    sender,
+                };
+                (foreign(&root, &message).is_some(), only_gets(&message))
+            };
+        let (connect, own) = (Kind::Connect, Sender::Own);
+        let json = Some("application/json");
+        assert_eq!(ask(connect, Method::Get, own, None, None), (true, true));
+        for (method, header, content_type) in [
+            (Method::Head, None, None),
+            (Method::Post, None, None),
+            (Method::Delete, None, None),
+            (Method::Get, Some(("x-a", "1")), None),
+            (Method::Get, None, json),
+        ] {
+            let ask = |kind, sender| ask(kind, method, sender, header, content_type);
+            assert_eq!(ask(connect, own), (true, false));
+            assert_eq!(ask(connect, Sender::Null), (true, false));
+            // The server cannot agree to what does not say who asks.
+            let get = method == Method::Head;
+            assert_eq!(ask(connect, Sender::Unnamed), (get, false));
+            assert_eq!(ask(Kind::Image, own), (get, false));
+            assert_eq!(ask(Kind::Script, Sender::Unnamed), (get, false));
+        }
+        for header in [
+            ("cookie", "a=b"),
+            ("origin", "https://c.example"),
+            ("x-a", "1\r\nb: c"),
+        ] {
+            assert!(!ask(connect, Method::Post, own, Some(header), None).0);
+        }
+        assert!(!ask(connect, Method::Post, own, None, Some("a\r\nb: c")).0);
+    }
+    #[test]
     fn other_origins_give_subresources_but_no_page_frame_or_mixed_content() {
         let root = Url::parse("https://a.example/").unwrap();
         let ask = |url: &str, kind, header: Option<(&str, &str)>| {
@@ -334,12 +404,14 @@ mod tests {
                     id: 1,
                     url: url.into(),
                     kind,
-                    head: false,
+                    method: Method::Get,
                     headers: header
                         .map(|(n, v)| (n.into(), v.into()))
                         .into_iter()
                         .collect(),
-                    sender: lode_ipc::Sender::Own,
+                    content_type: None,
+                    credentials: false,
+                    sender: Sender::Own,
                 },
             )
             .is_some()
