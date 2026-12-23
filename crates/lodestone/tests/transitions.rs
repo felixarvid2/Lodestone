@@ -2005,3 +2005,49 @@ fn web_animations_accumulate_complete_iterations_before_interpolation() {
         );
     });
 }
+
+/// What an animated `display` generates comes and goes with it, and a `font-size: math` follows
+/// an animated `math-depth`, though the frames of an animation write nothing but its values.
+#[test]
+fn animation_of_what_other_styles_come_from() {
+    let mut v = load(
+        "<style>@keyframes k{from{display:inline}to{display:block}}
+         div{animation:k 1s linear both;font:30px sans-serif}
+         div::first-letter{background:rgb(0,255,0);color:rgb(0,255,0)}</style>
+         <body style='margin:0'><div id=a>MM</div>",
+        false,
+    );
+    let mut green = |t0: Instant, t: u64| {
+        v.pump(t0 + ms(t));
+        let f = v.render();
+        f.rgba.chunks(4).filter(|p| *p == [0, 255, 0, 255]).count() > 100
+    };
+    let t0 = Instant::now();
+    let seen = [0, 100, 400, 600, 900, 1100].map(|t| green(t0, t));
+    assert_eq!(seen, [false, false, false, true, true, true]);
+
+    let mut v = load(
+        "<style>@keyframes d{from{math-depth:0}to{math-depth:4}}
+         mrow{font-size:math;animation:d 4s linear both}</style>
+         <body style='font-size:20px'><math><mrow id=r><mi id=i>x</mi></mrow></math>",
+        true,
+    );
+    let t0 = Instant::now();
+    let sizes = [0, 100, 2000, 2100, 5000].map(|t| {
+        v.pump(t0 + ms(t));
+        ["r", "i"].map(|id| {
+            v.evaluate_script_string(&format!(
+                "getComputedStyle(document.getElementById('{id}')).fontSize"
+            ))
+            .unwrap()
+        })
+    });
+    for [r, i] in &sizes {
+        assert_eq!(r, i);
+    }
+    assert_eq!(sizes[0][0], "20px");
+    assert_eq!(sizes[1], sizes[0]);
+    assert_eq!(sizes[3], sizes[2]);
+    assert_ne!(sizes[2], sizes[1], "{sizes:?}");
+    assert_ne!(sizes[4], sizes[3], "{sizes:?}");
+}

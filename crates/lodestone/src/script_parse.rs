@@ -102,6 +102,8 @@ impl ScriptHost {
         let mut document = Document::new();
         let begun = Instant::now();
         while let Step::Script(node, start) = parser.run(&mut document) {
+            // What the parser made, before other scripts can change it.
+            self.note_parsed(&document, node, start);
             if begun.elapsed() >= LONG_PARSE && self.may_pause(&document) {
                 let errors = self.pause(parser, At::Script(node, start));
                 return lode_html::ParseOutput { document, errors };
@@ -177,7 +179,8 @@ impl ScriptHost {
         }
     }
 
-    /// Goes on with the parse for about `budget`. `None` when it is over, or was never paused.
+    /// Goes on with the parse for about `budget`. `None` when it is over, or was never paused,
+    /// and the deferred scripts can run.
     pub(crate) fn parse_on(&mut self, doc: &mut Document, budget: Duration) -> Option<Turn> {
         let mut paused = self.paused.take()?;
         let start = Instant::now();
@@ -215,6 +218,7 @@ impl ScriptHost {
             }
             match paused.parser.run(doc) {
                 Step::Script(node, at) => {
+                    self.note_parsed(doc, node, at);
                     paused.at = At::Script(node, at);
                     let links = paused.parser.links();
                     if std::mem::replace(&mut paused.links, links) != links {
@@ -222,8 +226,10 @@ impl ScriptHost {
                     }
                 }
                 Step::End => {
+                    let new_links = paused.parser.links() != paused.links;
                     self.parse_ended(doc, paused.parser);
-                    return None;
+                    // The deferred scripts wait for their sheets too.
+                    return new_links.then_some(Turn::Links);
                 }
             }
         };

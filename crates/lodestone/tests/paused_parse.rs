@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use lode_net::ReferrerPolicy;
 use lodestone::View;
 
 use crate::deferred_scripts::{
@@ -193,6 +194,92 @@ fn a_late_style_and_base_count() {
     pump_until(&mut view, "- dcl:interactive load");
     assert_eq!(color(&mut view), RED);
     assert_eq!(string(&mut view, "a.href"), "http://example.test/other/x");
+}
+
+/// Trusted Types take a script for the parser's own as it was when the parser made it, also when
+/// the parser does not run it at once.
+#[test]
+fn a_script_changed_while_the_parser_waits_is_not_the_parsers() {
+    let policy = "<meta http-equiv=Content-Security-Policy
+                   content=\"require-trusted-types-for 'script'\">";
+    for change in ["g.append(\"note('bad')\")", "g.src = 'x.js'", ""] {
+        let (mut view, net) = load_page(
+            policy,
+            &format!(
+                "{BOX}<script>
+                   const change = setInterval(() => {{
+                     const g = document.getElementById('g');
+                     if (g) {{ clearInterval(change); note('found'); try {{ {change} }} catch {{}} }}
+                   }}, 1)
+                 </script><script src=a.js></script><link rel=stylesheet href=s.css>
+                 <script id=g>note('parsed');</script>"
+            ),
+        );
+        pump_for(&mut view, Duration::from_millis(20));
+        net.answer("a.js", Some(""));
+        net.answer("x.js", Some("note('bad')"));
+        pump_until(&mut view, "- found");
+        net.answer("s.css", Some(""));
+        // `src` is a sink itself: that change does not come about.
+        let ran = if change.contains("append") {
+            ""
+        } else {
+            "parsed "
+        };
+        pump_until(&mut view, &format!("- found {ran}dcl:interactive load"));
+    }
+}
+
+#[test]
+fn a_stopped_load_does_not_navigate_for_a_refresh() {
+    let (mut view, net) = load_page(
+        "<meta http-equiv=refresh content='1;url=/next'>",
+        &format!("{BOX}<script src=a.js></script>"),
+    );
+    net.answer("next", Some("next"));
+    pump_for(&mut view, Duration::from_millis(20));
+    view.stop();
+    for s in 0..3 {
+        view.pump(Instant::now() + Duration::from_secs(s));
+    }
+    pump_for(&mut view, Duration::from_millis(20));
+    assert_eq!(string(&mut view, "location.pathname"), "/");
+}
+
+#[test]
+fn deferred_scripts_wait_for_a_sheet_at_the_end() {
+    let (mut view, net) = load_page(
+        "<script defer src=d.js></script>",
+        &format!("{BOX}<script src=a.js></script><link rel=stylesheet href=s.css>"),
+    );
+    net.answer("d.js", Some("note(getComputedStyle(box).width)"));
+    pump_for(&mut view, Duration::from_millis(20));
+    net.answer("a.js", Some("note('a')"));
+    pump_for(&mut view, Duration::from_millis(60));
+    assert_eq!(title(&view), "- a");
+    net.answer("s.css", Some("#box { width: 7px }"));
+    pump_until(&mut view, "- a 7px dcl:interactive load");
+}
+
+#[test]
+fn a_late_referrer_policy_counts() {
+    let (mut view, net) = load_page(
+        "",
+        &format!(
+            "{BOX}<script src=a.js></script><meta name=referrer content=no-referrer>
+             <link rel=stylesheet href=s.css><img src=i.svg>
+             <style>@font-face {{ font-family: f; src: url(f.woff) }} body {{ font: 9px f }}</style>"
+        ),
+    );
+    for name in ["s.css", "i.svg", "f.woff"] {
+        net.answer(name, None);
+    }
+    pump_for(&mut view, Duration::from_millis(20));
+    net.answer("a.js", Some(""));
+    pump_until(&mut view, "- dcl:interactive load");
+    for name in ["s.css", "i.svg", "f.woff"] {
+        assert_eq!(net.policy(name), Some(ReferrerPolicy::NoReferrer), "{name}");
+    }
 }
 
 /// Every order in which the files of a page can come gives the same document.

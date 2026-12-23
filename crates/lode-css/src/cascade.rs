@@ -6738,6 +6738,11 @@ impl<'a, 'o> Pass<'a, 'o> {
         for (p, v) in values {
             crate::transition::write(&mut style, *p, v);
         }
+        // Which boxes are generated for it, and whether what is below it is shown for the first
+        // time, comes from `display`, and `font-size: math` from `math-depth`.
+        if style.display != prev.display || style.math_depth != prev.math_depth {
+            return None;
+        }
         if !self.walk_by(el) {
             return None;
         }

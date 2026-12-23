@@ -3289,7 +3289,7 @@ impl Transitions {
             let (connected, fresh, rendered) = if doc.element(el).is_some() {
                 placement(doc, (styles, &previous), el, &inserted)
             } else {
-                (false, false, false)
+                (false, (false, false), false)
             };
             // The element, then its generated boxes with a transition style or a record.
             let mut targets = [Some((el, None)), None, None, None];
@@ -3335,14 +3335,15 @@ impl Transitions {
     }
 
     /// [`Transitions::after_style`] for one element or generated box `key`. `connected`: the
-    /// element is in the tree; `fresh`: it was inserted since the last style change;
+    /// element is in the tree; `inserted`: it was inserted since the last style change;
+    /// `fresh`: that, or it was shown from `display: none`;
     /// `all_inserted`: the mutation log overflowed; `rendered`: no ancestor has
     /// `display: none`.
     fn decide(
         &mut self,
         key: Target,
         (doc, styles, previous): (&Document, &StyledDocument, &BeforeChange),
-        (connected, fresh, all_inserted, rendered): (bool, bool, bool, bool),
+        (connected, (inserted, fresh), all_inserted, rendered): (bool, (bool, bool), bool, bool),
         now: Option<Instant>,
         tracked: &mut Vec<Prop>,
         (gone, changed): (&mut Vec<Target>, &mut Vec<Target>),
@@ -3394,7 +3395,8 @@ impl Transitions {
         if self.animations.update(
             key,
             visible.filter(|_| rendered),
-            fresh,
+            // One that has animations and was hidden was hidden by them: they go on.
+            inserted,
             now,
             self.last_frame,
             &mut self.events,
@@ -3706,21 +3708,21 @@ impl Transitions {
     }
 }
 
-/// Whether `el` is in the document tree, whether it has no before-change style (it or an
-/// ancestor is in `inserted`, or was `display: none` in the before-change styles and is shown
-/// now), and whether no ancestor has `display: none` in `styles` (one walk up the tree).
+/// Whether `el` is in the document tree, whether it or an ancestor is in `inserted`, whether it
+/// has no before-change style (that, or one of them was `display: none` in the before-change
+/// styles and is shown now), and whether no ancestor has `display: none` in `styles` (one walk up the tree).
 fn placement(
     doc: &Document,
     (styles, previous): (&StyledDocument, &BeforeChange),
     el: NodeId,
     inserted: &lode_dom::NodeSet,
-) -> (bool, bool, bool) {
+) -> (bool, (bool, bool), bool) {
     let root = doc.root();
-    let mut fresh = false;
+    let (mut moved, mut fresh) = (false, false);
     let mut rendered = true;
     let mut cur = Some(el);
     while let Some(n) = cur {
-        fresh = fresh || (!inserted.is_empty() && inserted.contains(&n));
+        moved = moved || (!inserted.is_empty() && inserted.contains(&n));
         let style = styles.get(n);
         if n != el && style.is_some_and(|s| s.display == Display::None) {
             rendered = false;
@@ -3735,11 +3737,11 @@ fn placement(
         };
         fresh = fresh || (!after_none && !previous.is_empty() && previous.was_hidden(n));
         if n == root {
-            return (true, fresh, rendered);
+            return (true, (moved, moved || fresh), rendered);
         }
         cur = doc.flat_parent(n);
     }
-    (false, fresh, rendered)
+    (false, (moved, moved || fresh), rendered)
 }
 
 fn new_run(

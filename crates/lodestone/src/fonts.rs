@@ -373,6 +373,10 @@ impl std::fmt::Debug for PageFonts {
 }
 
 impl PageFonts {
+    pub(crate) fn set_referrer_policy(&mut self, policy: ReferrerPolicy) {
+        self.referrer_policy = policy;
+    }
+
     /// The page is about to be replaced: stops its fetches.
     pub(crate) fn leave(&self) {
         self.cancel.cancel();

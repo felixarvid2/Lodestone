@@ -552,6 +552,10 @@ pub(crate) fn load_with_policy(
 }
 
 impl PageImages {
+    pub(crate) fn set_referrer_policy(&mut self, policy: ReferrerPolicy) {
+        self.referrer_policy = policy;
+    }
+
     /// Makes the images of a `preload::Scan` those of `document`, which was parsed since
     /// from the same source: what they fetched is there, or on its way.
     pub(crate) fn adopt(

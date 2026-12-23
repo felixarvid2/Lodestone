@@ -400,6 +400,8 @@ impl HttpCache {
 
     /// Removes every variant of `key` (RFC 9111 4.4).
     fn invalidate(&self, key: &str) {
+        // What is on its way was asked for before the change: nothing joins it from here on.
+        self.flights().retain(|f| f.key != key);
         let mut s = self.lock();
         let before = s.count;
         remove_where(&mut s, key, |_| true);
@@ -2074,6 +2076,23 @@ mod tests {
         assert!(fetcher.cache().flights().is_empty());
         let calls = gated.calls.load(Ordering::SeqCst);
         (bodies, calls, fetcher.cache().stats())
+    }
+
+    #[test]
+    fn what_was_asked_before_a_change_does_not_answer_what_is_asked_after() {
+        let cache = HttpCache::new();
+        let (x, never) = (get("https://a.test/x"), CancelToken::new());
+        let key = cache_key(&x, &x.url);
+        let before = cache.depart(&key, &x, &never).unwrap();
+        assert!(before.is_some());
+        cache.invalidate(&key);
+        let after = cache.depart(&key, &x, &never).unwrap();
+        assert!(after.is_some());
+        drop(before);
+        assert_eq!(cache.flights().len(), 1);
+        drop(after);
+        assert!(cache.flights().is_empty());
+        assert_eq!(cache.stats().joins, 0);
     }
 
     #[test]

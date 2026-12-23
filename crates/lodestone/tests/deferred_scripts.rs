@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use lode_net::ReferrerPolicy;
 use lodestone::{
     AllowAll, CancelToken, Engine, EngineConfig, FetchError, FetchRequest, FetchResponse, Fetcher,
     LoadMode, View, ViewConfig, ViewEvent, ViewServices,
@@ -19,6 +20,7 @@ pub(crate) const RED: [u8; 4] = [255, 0, 0, 255];
 pub(crate) struct Gated {
     state: Mutex<HashMap<String, Option<String>>>,
     changed: Condvar,
+    policies: Mutex<HashMap<String, ReferrerPolicy>>,
 }
 
 impl Gated {
@@ -28,11 +30,18 @@ impl Gated {
         state.insert(url, body.map(str::to_owned));
         self.changed.notify_all();
     }
+
+    /// The referrer policy of the last request for the file `name`.
+    pub(crate) fn policy(&self, name: &str) -> Option<ReferrerPolicy> {
+        let url = format!("http://example.test/{name}");
+        self.policies.lock().unwrap().get(&url).copied()
+    }
 }
 
 impl Fetcher for Gated {
     fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
         let end = Instant::now() + Duration::from_secs(10);
+        (self.policies.lock().unwrap()).insert(req.url.to_string(), req.referrer_policy);
         let mut state = self.state.lock().unwrap();
         while Instant::now() < end && !cancel.is_cancelled() {
             match state.get(req.url.as_str()) {

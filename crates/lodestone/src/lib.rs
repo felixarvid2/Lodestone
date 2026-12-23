@@ -1095,8 +1095,11 @@ struct Page {
     image_doc: Option<lode_dom::NodeId>,
     url: Url,
     /// The document's Referrer Policy: the `Referrer-Policy` header, then `<meta name=referrer>`
-    /// (see the `referrer` module); read when the page is built.
+    /// (see the `referrer` module); read when the page is built, and again while its parser
+    /// goes on.
     referrer_policy: lode_net::ReferrerPolicy,
+    /// The parser stopped before the end, and `late_parse` was not called yet.
+    parsing: bool,
     /// The document base URL (see [`base_url`]): what relative links, images and sheets resolve
     /// against.
     base: Url,
@@ -2663,8 +2666,11 @@ impl View {
     /// whole document and does not follow, with the number of the parse errors since.
     fn late_parse(&mut self, html_errors: usize) {
         let Some(page) = &mut self.page else { return };
-        if page.refresh.is_none() {
+        page.read_referrer_policy();
+        page.parsing = false;
+        if page.accepts_refresh {
             page.refresh = refresh::discover(&page.document, &page.url, &page.base, None);
+            page.accepts_refresh = page.refresh.is_none();
         }
         if html_errors > 0 {
             self.events.push_back(ViewEvent::Diagnostics {
@@ -5280,6 +5286,7 @@ impl View {
         let mut page = Page {
             url,
             referrer_policy,
+            parsing: script.as_ref().is_some_and(|s| s.parse_paused()),
             base,
             html,
             encoding,
@@ -5675,6 +5682,7 @@ fn take_in_changes(page: &mut Page, env: &mut FlushEnv) {
     }
     if page.document.has_pending_mutations() {
         let batch = page.document.take_mutations();
+        page.read_referrer_policy();
         if let Some(reports) = &page.style_reports {
             reports.changed_styles(&page.csp, &page.document, &batch);
         }
@@ -6092,6 +6100,18 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
 }
 
 impl Page {
+    /// Reads the document's Referrer Policy again, for a `<meta>` that the parser came to after
+    /// the page was built.
+    fn read_referrer_policy(&mut self) {
+        if !self.parsing {
+            return;
+        }
+        let policy = referrer::document_policy(&self.document, self.referrer_policy);
+        self.referrer_policy = policy;
+        self.images.set_referrer_policy(policy);
+        self.fonts.set_referrer_policy(policy);
+    }
+
     /// Whether the styles are those of the document as it is, and at most a layout is missing.
     fn styles_hold(&self) -> bool {
         self.layout_waits && self.dirty.styles_hold() && !self.new_sheets
