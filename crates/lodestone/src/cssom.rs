@@ -839,7 +839,7 @@ impl PageHost {
     /// of `pump`), runs `f` on it, and swaps the document out again, also when `f` panics.
     fn with_fresh_page<R>(&mut self, doc: &mut Document, f: impl FnOnce(&mut PageHost) -> R) -> R {
         let guard = Swap::new(self, doc);
-        crate::flush_page(&mut guard.0.page, &mut guard.0.env, true);
+        crate::flush_page(&mut guard.0.page, &mut guard.0.env, false);
         guard.0.refresh_tree();
         f(guard.0)
     }
@@ -867,7 +867,7 @@ impl PageHost {
         let c = &self.env.counters;
         let key = (
             c.relayouts,
-            c.display_list_builds,
+            c.paint_only_updates,
             c.restyles,
             self.env.scroll_y.to_bits(),
         );
@@ -889,6 +889,15 @@ impl PageHost {
             tree.clone()
         };
         self.tree = Some((key, tree));
+    }
+
+    /// Makes the display list and the hit map that the flush left stale.
+    fn fresh_paint(&mut self) {
+        if self.page.paint_stale {
+            self.page.rebuild_paint(self.env.scroll_y);
+            self.env.counters.display_list_builds += 1;
+            self.env.invalidate_frame(&self.page);
+        }
     }
 
     fn snapshot(&self) -> Snapshot<'_> {
@@ -1014,10 +1023,10 @@ impl LayoutHost for PageLease {
     }
     fn hits(&mut self, doc: &mut Document, x: f32, y: f32) -> Result<Vec<NodeId>, LayoutError> {
         let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
-        Ok(slot
-            .as_mut()
-            .ok_or_else(gone)?
-            .with_fresh_page(doc, |h| h.snapshot().hits(&h.page.hit_map, x, y)))
+        Ok(slot.as_mut().ok_or_else(gone)?.with_fresh_page(doc, |h| {
+            h.fresh_paint();
+            h.snapshot().hits(&h.page.hit_map, x, y)
+        }))
     }
     fn caret(
         &mut self,
@@ -1159,8 +1168,8 @@ impl LayoutHost for PageLease {
                 }
             }
             if !viewport || p.paint_follows_scroll() {
-                p.rebuild_paint(env.scroll_y);
-                env.counters.display_list_builds += 1;
+                p.paint_stale = true;
+                h.tree = None;
             } else {
                 p.scrolled_bars(env.scroll_y);
             }
@@ -1216,7 +1225,8 @@ impl View {
         };
         let slot = host.layout_slot();
         let doc = std::mem::replace(&mut page.document, Document::new());
-        let env = self.take_flush_env();
+        let mut env = self.take_flush_env();
+        env.for_script = true;
         let lease = Rc::new(RefCell::new(Some(PageHost {
             page,
             env,
@@ -1241,6 +1251,18 @@ impl View {
             result
         });
         drop(run);
+        // A pump paints what the script made stale. Without one the page is whole again now, but
+        // for what has changed since.
+        if self.anim_now.is_none()
+            && let Some(page) = &mut self.page
+            && page.paint_stale
+            && page.dirty.is_clean()
+            && !page.document.has_pending_mutations()
+        {
+            page.rebuild_paint(self.scroll_y);
+            self.counters.display_list_builds += 1;
+            self.invalidate_frame();
+        }
         self.apply_script_history();
         result
     }

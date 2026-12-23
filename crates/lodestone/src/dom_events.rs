@@ -223,7 +223,7 @@ impl View {
             Some((Delivery::NotReady, _)) => return None,
             _ => return Some(true),
         };
-        page.frames_stale |= mutated;
+        page.paint_stale |= mutated;
         self.frame_events(events.into_iter().map(|e| (url.clone(), e)).collect());
         // A listener may have set a timer or posted a message: the next pump handles them.
         self.wake();

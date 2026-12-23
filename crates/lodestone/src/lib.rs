@@ -1180,9 +1180,10 @@ struct Page {
     /// An author sheet has a rule that mentions `:target` or `:target-within`: only then is the
     /// document's target stored (and a fragment change restyles the page).
     target_rules: bool,
-    /// The pointer or focus state of a frame's document changed: the next rendering update
-    /// restyles and lays out that frame (see the `frames` module).
-    frames_stale: bool,
+    /// The display list and the hit map are to be made again by the next rendering update: the
+    /// styles or the layout changed, or a frame's document did, which that brings up to date (see
+    /// the `frames` module).
+    paint_stale: bool,
     /// Sheet results of a frame whose sheet cache was in use when they arrived: applied at the
     /// next pump (`View::apply_sheet_results`).
     held_sheets: Vec<stylesheets::SheetResult>,
@@ -1356,6 +1357,7 @@ impl Page {
     /// Rebuilds the display list, its index and the hit map for the viewport scrolled to
     /// `scroll_y`.
     fn rebuild_paint(&mut self, scroll_y: f32) {
+        self.paint_stale = false;
         let laid_out = self.sync_frames();
         // A frame whose text may have moved was laid out: the find searches the page and every
         // frame again (see the `find` module), and the frames that hold a match paint it again.
@@ -2115,7 +2117,7 @@ impl View {
             page.fonts.cancel_pending();
             if page.subframes.cancel_pending() {
                 // Frames' images and faces that were pending stay broken: restyle them.
-                page.frames_stale = true;
+                page.paint_stale = true;
                 released = true;
             }
             // Pending stylesheets are given up too: they count as failed and the page paints
@@ -2414,7 +2416,7 @@ impl View {
         if run.skipped {
             run.next_wakeup = Some(now);
         }
-        page.frames_stale |= run.mutated;
+        page.paint_stale |= run.mutated;
         self.frame_events(run.events);
         // Form submissions the frames' scripts asked for (never inside a script).
         let mut forms = Vec::new();
@@ -2526,7 +2528,7 @@ impl View {
                     url,
                 )) => {
                     delivered = true;
-                    page.frames_stale |= mutated;
+                    page.paint_stale |= mutated;
                     self.frame_events(events.into_iter().map(|e| (url.clone(), e)).collect());
                 }
                 Some((frame_script::Delivery::NotReady, _)) => held.push(item),
@@ -3728,7 +3730,7 @@ impl View {
                     }
                 } else {
                     // An image of a frame's document, or of a page that is gone.
-                    page.frames_stale |= page.subframes.apply_image(result);
+                    page.paint_stale |= page.subframes.apply_image(result);
                 }
             }
         }
@@ -3758,7 +3760,7 @@ impl View {
             } else {
                 // A sheet of a frame's document, or of a page that is gone.
                 match page.subframes.apply_sheet(result) {
-                    Ok(changed) => page.frames_stale |= changed,
+                    Ok(changed) => page.paint_stale |= changed,
                     Err(held) => page.held_sheets.push(*held),
                 }
             }
@@ -3779,7 +3781,7 @@ impl View {
             page.dirty.sheets_changed();
         }
         let (settled, frames_at) = page.subframes.retry_refused_sheets(now);
-        page.frames_stale |= settled;
+        page.paint_stale |= settled;
         match (page_at, frames_at) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -3797,7 +3799,7 @@ impl View {
             page.dirty.relayout(&page.document);
         }
         let (failed, frames_at) = page.subframes.retry_refused_images(now);
-        page.frames_stale |= failed;
+        page.paint_stale |= failed;
         match (page_at, frames_at) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -3818,7 +3820,7 @@ impl View {
             page.dirty.font_arrived(&page.document, &page.styles);
         }
         let (changed, frames_at) = page.subframes.retry_refused_fonts(now);
-        page.frames_stale |= changed;
+        page.paint_stale |= changed;
         match (page_at, frames_at) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -3853,7 +3855,7 @@ impl View {
                     arrived |= page.fonts.apply(result);
                 } else {
                     // A face of a frame's document, or of a page that is gone.
-                    page.frames_stale |= page.subframes.apply_font(result);
+                    page.paint_stale |= page.subframes.apply_font(result);
                 }
             }
         }
@@ -5016,7 +5018,7 @@ impl View {
             offsets: Default::default(),
             pointer_rules,
             target_rules,
-            frames_stale: false,
+            paint_stale: false,
             held_sheets: Vec::new(),
             dirty: DirtySet::default(),
             title,
@@ -5221,6 +5223,7 @@ impl View {
             frame_wanted: false,
             anim_now: self.anim_now,
             updating: self.updating,
+            for_script: false,
         }
     }
 
@@ -5258,6 +5261,9 @@ pub(crate) struct FlushEnv {
     /// See [`View::anim_now`].
     anim_now: Option<Instant>,
     updating: Option<Update>,
+    /// A script that asks for layout: it needs no display list, which is made when the page is
+    /// painted, once for all that the scripts asked.
+    pub(crate) for_script: bool,
 }
 
 /// The rendering update of a [`View::pump`], while it runs.
@@ -5275,7 +5281,7 @@ const MAX_UPDATE_REST: Duration = Duration::from_millis(50);
 
 impl FlushEnv {
     /// [`View::invalidate_frame`] for the page being updated.
-    fn invalidate_frame(&mut self, page: &Page) {
+    pub(crate) fn invalidate_frame(&mut self, page: &Page) {
         // The first paint waits for the stylesheets pending at the build: nothing to show yet.
         if page.render_block.is_some() {
             return;
@@ -5312,10 +5318,22 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     // Scroll-driven animations can change the styles, which can change layout and with it the
     // scroll ranges: run a few style/layout passes until the animated values settle.
     for _ in 0..4 {
-        flush_page_once(page, env, notify);
+        flush_page_once(page, env);
         if (page.dirty.is_clean() && !page.new_sheets) || env.updating == Some(Update::Deferred) {
             break;
         }
+    }
+    if !page.paint_stale || env.for_script {
+        return;
+    }
+    if env.updating.is_some_and(|u| u != Update::Now) {
+        env.updating = Some(Update::Deferred);
+        return;
+    }
+    page.rebuild_paint(env.scroll_y);
+    env.counters.display_list_builds += 1;
+    if notify {
+        env.invalidate_frame(page);
     }
 }
 
@@ -5381,20 +5399,10 @@ fn take_in_changes(page: &mut Page, env: &mut FlushEnv) {
     }
 }
 
-fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
-    // A frame's `:hover`, `:active` or focus changed: restyle and lay out that frame and
-    // rebuild the page's display list around it, even when the page's own tree is clean.
+/// One pass of [`flush_page`]: brings styles and layout up to date and marks the paint stale if
+/// that changed what is shown.
+fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
     let waits = matches!(env.updating, Some(Update::Collect | Update::Deferred));
-    if page.frames_stale && waits {
-        env.updating = Some(Update::Deferred);
-    } else if page.frames_stale {
-        page.frames_stale = false;
-        page.rebuild_paint(env.scroll_y);
-        env.counters.display_list_builds += 1;
-        if notify {
-            env.invalidate_frame(page);
-        }
-    }
     take_in_changes(page, env);
     if page.dirty.is_clean() && !page.new_sheets {
         return;
@@ -5621,11 +5629,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
                 if repaint {
                     page.images.touch_inline();
                 }
-                page.rebuild_paint(env.scroll_y);
-                env.counters.display_list_builds += 1;
-                if notify {
-                    env.invalidate_frame(page);
-                }
+                page.paint_stale = true;
                 return;
             }
         }
@@ -5716,11 +5720,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     let size = env.viewport.css_size();
     // What this changes is restyled by the next pass, which need not come to paint anything.
     page.refresh_scroll_animations(env.scroll_y, size);
-    page.rebuild_paint(env.scroll_y);
-    env.counters.display_list_builds += 1;
-    if notify {
-        env.invalidate_frame(page);
-    }
+    page.paint_stale = true;
 }
 
 /// Lays a page out with the styles it has.

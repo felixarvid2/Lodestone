@@ -1297,3 +1297,50 @@ let h='<div class=t><div class=r>'+ws.map(w=>`<div class=c style="width:${w}"></
         assert_eq!(border_box, ["360"]);
     });
 }
+
+/// A script that asks for layout again and again gets it each time, and the display list is made
+/// once, when the page is painted. A hit test in the script sees its changes.
+#[test]
+fn a_script_that_asks_for_layout_leaves_the_paint_to_the_update() {
+    big_stack(|| {
+        let mut v = view(true);
+        v.load_html(
+            "<body style='margin:0'><div id=a style='height:10px;background:red'></div>",
+            Url::parse("https://a.test/").unwrap(),
+        );
+        let mut now = std::time::Instant::now();
+        v.pump(now);
+        v.drain_events();
+        let before = v.debug_counters();
+        assert!(v.evaluate_script(
+            "setTimeout(() => {
+                const a = document.getElementById('a'), seen = [];
+                for (let h = 20; h < 120; h += 10) {
+                    a.style.height = h + 'px';
+                    seen.push(a.offsetHeight);
+                }
+                console.log(seen.join());
+            })"
+        ));
+        now += std::time::Duration::from_millis(5);
+        v.pump(now);
+        let events = v.drain_events();
+        assert_eq!(messages(&events), ["20,30,40,50,60,70,80,90,100,110"]);
+        let frames = events
+            .iter()
+            .filter(|e| matches!(e, ViewEvent::FrameInvalidated));
+        assert_eq!(frames.count(), 1);
+        let after = v.debug_counters();
+        assert_eq!(after.relayouts - before.relayouts, 10);
+        assert_eq!(after.display_list_builds - before.display_list_builds, 1);
+        let frame = v.render();
+        assert_eq!(&frame.rgba[(105 * 400 + 5) * 4..][..4], [255, 0, 0, 255]);
+
+        // Outside a pump the page is whole again when the script ends.
+        let hit = "a.style.height = '200px'; console.log(document.elementFromPoint(5, 190).id);
+            a.style.background = 'blue'; console.log(a.offsetHeight)";
+        assert_eq!(run(&mut v, hit), ["a", "200"]);
+        let frame = v.render();
+        assert_eq!(&frame.rgba[(190 * 400 + 5) * 4..][..4], [0, 0, 255, 255]);
+    });
+}

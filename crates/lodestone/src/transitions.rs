@@ -167,7 +167,7 @@ impl View {
                 &mut reported,
                 &env,
             ) {
-                page.frames_stale = true;
+                page.paint_stale = true;
             }
             self.frame_events(reported);
         }
