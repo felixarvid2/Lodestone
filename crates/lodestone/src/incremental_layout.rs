@@ -3395,12 +3395,10 @@ fn a_sheet_before_the_first_paint_restyles_what_it_matches() {
 /// transitions keep them, the others start none in that update.
 #[test]
 fn an_overflowed_mutation_log_keeps_running_transitions() {
-    let html = format!(
-        "<style>a {{ color: rgb(0, 0, 200); transition: color 1s linear }}</style>\
-         <a href=#x id=a>a</a><a href=#y id=b>b</a><div id=many>{}</div>",
-        "<i></i>".repeat(100)
+    let mut v = loaded(
+        "<style>a { color: rgb(0, 0, 200); transition: color 1s linear }</style>\
+         <a href=#x id=a>a</a><a href=#y id=b>b</a>",
     );
-    let mut v = loaded(&html);
     let t0 = Instant::now();
     v.pump(t0);
     v.mutate(|d| {
@@ -3410,9 +3408,10 @@ fn an_overflowed_mutation_log_keeps_running_transitions() {
     v.pump(t0 + Duration::from_millis(10));
     assert_eq!(v.page.as_ref().unwrap().transitions.running(), 1);
     v.mutate(|d| {
-        let many = d.element_by_id("many").unwrap();
-        for i in 0..(lode_dom::MIN_MUTATION_LOG_CAP + 10) {
-            d.set_attribute(many, "title", &i.to_string());
+        // More than the log keeps, and no two at the same place.
+        let nodes: Vec<_> = (0..400).map(|_| d.create_element("i")).collect();
+        for i in 0..=2 * lode_dom::MAX_LOG_CAPS * lode_dom::MIN_MUTATION_LOG_CAP {
+            d.set_attribute(nodes[i % 400], &format!("data-{}", i / 400), "");
         }
         let b = d.element_by_id("b").unwrap();
         d.set_attribute(b, "style", "color: rgb(0, 200, 0)");

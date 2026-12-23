@@ -3284,3 +3284,58 @@ fn a_page_names_itself_to_its_own_server_and_to_no_other() {
     );
     assert_eq!(sorted(&other), ["GET /away.png | -"]);
 }
+
+/// The page's script is asked for, with the cookie of the page, before the page has ended.
+#[test]
+fn the_beginning_of_a_page_is_enough_to_ask_for_its_script() {
+    use std::sync::{Arc, Condvar, Mutex};
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", server.local_addr().unwrap());
+    // The requests for the script, with whether each had the cookie.
+    let asked = Arc::new((Mutex::new(Vec::<bool>::new()), Condvar::new()));
+    let log = asked.clone();
+    std::thread::spawn(move || {
+        for stream in server.incoming() {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut first, mut line, mut cookie) = (String::new(), String::new(), false);
+                reader.read_line(&mut first).unwrap();
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    cookie |= line.to_ascii_lowercase().trim_end() == "cookie: sid=1";
+                    line.clear();
+                }
+                let (requests, changed) = &*log;
+                if first.starts_with("GET /a.js ") {
+                    requests.lock().unwrap().push(cookie);
+                    changed.notify_all();
+                    let script = page("", "document.title += ' script'");
+                    let script = script.replacen("text/html", "text/javascript", 1);
+                    let _ = stream.write_all(script.as_bytes());
+                } else if first.starts_with("GET / ") {
+                    let start = format!(
+                        "<title>page</title><script src=/a.js></script><!--{}-->",
+                        " ".repeat(2000)
+                    );
+                    let end = "<script>document.title += ' end'</script>";
+                    let whole = page("Set-Cookie: sid=1; HttpOnly\r\n", &(start + end));
+                    let (start, end) = whole.split_at(whole.len() - end.len());
+                    stream.write_all(start.as_bytes()).unwrap();
+                    let time = Duration::from_secs(5);
+                    let wait = changed
+                        .wait_timeout_while(requests.lock().unwrap(), time, |r| r.is_empty());
+                    // Without the request the page is cut off.
+                    if !wait.unwrap().1.timed_out() {
+                        let _ = stream.write_all(end.as_bytes());
+                    }
+                }
+            });
+        }
+    });
+    let jar = lode_net::CookieJar::new();
+    let source = broker::Source::remote(url.parse().unwrap(), true).unwrap();
+    let mut s = broker::Session::new(source, cookie_settings(&jar)).unwrap();
+    until(&mut s, "page script end");
+    assert_eq!(*asked.0.lock().unwrap(), [true], "asked once");
+}

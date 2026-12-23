@@ -73,7 +73,6 @@ pub fn fuzz_html(data: &[u8]) {
 /// free detached nodes), and parsing must go on without a panic. The seed is a hash of the
 /// input, so a failing input reproduces.
 fn fuzz_html_script_hook(data: &[u8]) {
-    use lode_dom::NodeId;
     let text = String::from_utf8_lossy(data);
     // Scripts are needed for the hook to run at all: make sure the input has some.
     let text = if text.contains("</script") {
@@ -84,90 +83,117 @@ fn fuzz_html_script_hook(data: &[u8]) {
     let seed = data.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     });
-    let mut rng = rng::Rng::new(seed);
-    let mut calls = 0u32;
-    let mut hook = |doc: &mut lode_dom::Document, _script: NodeId| {
-        calls += 1;
-        // The input is hostile too: bound the number of hook calls that mutate.
-        if calls > 200 {
-            return;
+    let options = lode_html::ParserOptions {
+        scripting: true,
+        ..Default::default()
+    };
+    // The input is hostile too: bound the number of scripts that change something or write.
+    let script = |doc: &mut lode_dom::Document, rng: &mut rng::Rng, calls: &mut u32| {
+        *calls += 1;
+        if *calls > 200 {
+            return None;
         }
-        let pick = |doc: &lode_dom::Document, rng: &mut rng::Rng| -> Option<NodeId> {
-            let n = doc.len() as u32;
-            (0..4).find_map(|_| doc.id_at(rng.below(n) as usize))
-        };
-        for _ in 0..rng.below(8) {
-            match rng.below(11) {
-                0 => {
-                    if let Some(n) = pick(doc, &mut rng).filter(|n| *n != doc.root()) {
+        change_tree(doc, rng);
+        let written = [
+            "<p>w",
+            "</b><td>",
+            "<script>2</script>",
+            "<link rel=modulepreload>",
+            "<!--",
+        ];
+        rng.chance(20).then(|| rng.pick(&written).to_string())
+    };
+    let (mut rng, mut calls) = (rng::Rng::new(seed), 0);
+    let whole =
+        lode_html::parse_document_with_script_and_preload_hook(&text, options, &mut |doc, _, _| {
+            script(doc, &mut rng, &mut calls)
+        });
+    // The parser that stops at each script makes the same tree of the same changes.
+    let (mut rng, mut calls) = (rng::Rng::new(seed), 0);
+    let mut doc = lode_dom::Document::new();
+    let mut parser = lode_html::Parser::new(&text, options);
+    while let lode_html::Step::Script(..) = parser.run(&mut doc) {
+        if let Some(written) = script(&mut doc, &mut rng, &mut calls) {
+            parser.insert(&written);
+        }
+    }
+    let errors = parser.take_errors();
+    let tree = lode_html::serialize_html5lib;
+    assert!(
+        tree(&doc) == tree(&whole.document) && errors.len() == whole.errors.len(),
+        "a parse in steps differs, seed {seed:#x}: {text}"
+    );
+}
+
+/// Changes `doc` as a script may (see [`fuzz_html_script_hook`]).
+fn change_tree(doc: &mut lode_dom::Document, rng: &mut rng::Rng) {
+    use lode_dom::NodeId;
+    let pick = |doc: &lode_dom::Document, rng: &mut rng::Rng| -> Option<NodeId> {
+        let n = doc.len() as u32;
+        (0..4).find_map(|_| doc.id_at(rng.below(n) as usize))
+    };
+    for _ in 0..rng.below(8) {
+        match rng.below(11) {
+            0 => {
+                if let Some(n) = pick(doc, rng).filter(|n| *n != doc.root()) {
+                    doc.detach(n);
+                }
+            }
+            1 | 2 => {
+                if let (Some(a), Some(b)) = (pick(doc, rng), pick(doc, rng)) {
+                    let _ = doc.append_child(a, b);
+                }
+            }
+            3 => {
+                let e = doc.create_element(rng.pick(&["p", "b", "table", "td", "x-y"]), Vec::new());
+                if let Some(p) = pick(doc, rng) {
+                    let _ = doc.append_child(p, e);
+                }
+            }
+            4 => {
+                let t = doc.create_text("t");
+                if let Some(p) = pick(doc, rng) {
+                    let _ = doc.append_child(p, t);
+                }
+            }
+            5 => {
+                if let Some(n) = pick(doc, rng) {
+                    doc.set_attribute(n, "class", "c");
+                }
+            }
+            6 => {
+                if let Some(n) = pick(doc, rng) {
+                    doc.set_text(n, "changed");
+                }
+            }
+            7 => {
+                for n in [doc.head(), doc.body(), doc.document_element()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if rng.chance(40) {
                         doc.detach(n);
                     }
                 }
-                1 | 2 => {
-                    if let (Some(a), Some(b)) = (pick(doc, &mut rng), pick(doc, &mut rng)) {
-                        let _ = doc.append_child(a, b);
-                    }
-                }
-                3 => {
-                    let e =
-                        doc.create_element(rng.pick(&["p", "b", "table", "td", "x-y"]), Vec::new());
-                    if let Some(p) = pick(doc, &mut rng) {
-                        let _ = doc.append_child(p, e);
-                    }
-                }
-                4 => {
-                    let t = doc.create_text("t");
-                    if let Some(p) = pick(doc, &mut rng) {
-                        let _ = doc.append_child(p, t);
-                    }
-                }
-                5 => {
-                    if let Some(n) = pick(doc, &mut rng) {
-                        doc.set_attribute(n, "class", "c");
-                    }
-                }
-                6 => {
-                    if let Some(n) = pick(doc, &mut rng) {
-                        doc.set_text(n, "changed");
-                    }
-                }
-                7 => {
-                    for n in [doc.head(), doc.body(), doc.document_element()]
-                        .into_iter()
-                        .flatten()
-                    {
-                        if rng.chance(40) {
-                            doc.detach(n);
-                        }
-                    }
-                }
-                8 => {
-                    let all: Vec<NodeId> = doc.descendants(doc.root()).take(256).collect();
-                    for n in all {
-                        if n != doc.root() && doc.element(n).is_some() && rng.chance(30) {
-                            doc.detach(n);
-                        }
-                    }
-                }
-                9 => {
-                    doc.collect();
-                }
-                _ => {
-                    if let Some(n) = pick(doc, &mut rng) {
-                        doc.remove_attribute(n, "id");
+            }
+            8 => {
+                let all: Vec<NodeId> = doc.descendants(doc.root()).take(256).collect();
+                for n in all {
+                    if n != doc.root() && doc.element(n).is_some() && rng.chance(30) {
+                        doc.detach(n);
                     }
                 }
             }
+            9 => {
+                doc.collect();
+            }
+            _ => {
+                if let Some(n) = pick(doc, rng) {
+                    doc.remove_attribute(n, "id");
+                }
+            }
         }
-    };
-    let _ = lode_html::parse_document_with_script_hook(
-        &text,
-        lode_html::ParserOptions {
-            scripting: true,
-            ..Default::default()
-        },
-        &mut hook,
-    );
+    }
 }
 
 /// The XML path: the encoding of an XML document, the parse (raw, and inside an XHTML skeleton
@@ -534,7 +560,7 @@ pub fn restyle_run(data: &[u8]) -> u64 {
     };
     let roots = first
         .iter()
-        .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Own))
+        .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Animated))
         .collect();
     restyle(
         &doc,
@@ -603,7 +629,13 @@ pub fn restyle_run(data: &[u8]) -> u64 {
                     let _ = doc.append_child(n, e);
                 }
                 8 => {
-                    let attrs = [("type", "radio"), ("type", "checkbox"), ("type", "submit")];
+                    let attrs = [
+                        ("type", "radio"),
+                        ("type", "checkbox"),
+                        ("type", "submit"),
+                        ("placeholder", "p"),
+                        ("placeholder", "p"),
+                    ];
                     let (name, value) = *rng.pick(&attrs);
                     let e =
                         doc.create_element("input", vec![lode_dom::Attribute::new(name, value)]);
@@ -627,7 +659,14 @@ pub fn restyle_run(data: &[u8]) -> u64 {
                             1 => doc.mark_interaction(n, rng.chance(70)),
                             2 => drop(doc.set_control_value(n, rng.pick(&["", "x"]))),
                             _ => {
-                                let name = *rng.pick(&["name", "required", "disabled", "checked"]);
+                                let name = *rng.pick(&[
+                                    "name",
+                                    "required",
+                                    "disabled",
+                                    "checked",
+                                    "placeholder",
+                                    "type",
+                                ]);
                                 if rng.chance(70) {
                                     doc.set_attribute(n, name, "g");
                                 } else {
@@ -677,7 +716,7 @@ pub fn restyle_run(data: &[u8]) -> u64 {
         let changed = transitions.after_style(&doc, &mut styled, Some(t0 + t));
         let roots = changed
             .iter()
-            .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Own))
+            .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Animated))
             .collect();
         restyle(
             &doc,
@@ -695,7 +734,7 @@ pub fn restyle_run(data: &[u8]) -> u64 {
             let changed = transitions.tick(t0 + t);
             let roots = changed
                 .iter()
-                .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Own))
+                .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Animated))
                 .collect();
             restyle(
                 &doc,
@@ -707,7 +746,7 @@ pub fn restyle_run(data: &[u8]) -> u64 {
             let changed = transitions.after_style(&doc, &mut styled, Some(t0 + t));
             let roots = changed
                 .iter()
-                .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Own))
+                .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Animated))
                 .collect();
             restyle(
                 &doc,
@@ -755,7 +794,8 @@ li.c::marker { display: none; transition: display 30ms allow-discrete, color 25m
 /// running CSS transitions ([`lodestone::View::debug_check_incremental_layout`]); a mismatch
 /// panics with the seed, the document and the edits so far. Some documents and `style` values
 /// declare transitions of a few frames: time advances by a seeded few milliseconds per pump,
-/// and up to two frames without edits are pumped and checked after each step. Bounded: 8 steps
+/// and up to two frames without edits are pumped and checked after each step. At times the styles
+/// are read, and checked, before the layout is made. Bounded: 8 steps
 /// of at most 3 edits on about 60 elements.
 pub fn fuzz_relayout(data: &[u8]) {
     let _ = relayout_run(data);
@@ -802,9 +842,9 @@ const RELAYOUT_TAGS: [&str; 17] = [
 ];
 
 /// [`fuzz_relayout`]; returns the number of text blocks and of containers the cache reused and
-/// the number of frames checked while transitions ran, so that a test can check that the target
-/// exercises the cache and the transitions at all.
-pub fn relayout_run(data: &[u8]) -> (u64, u64, u64) {
+/// the number of frames checked while transitions ran and of styles read before their layout was
+/// made, so that a test can check that the target exercises all of them.
+pub fn relayout_run(data: &[u8]) -> [u64; 4] {
     use lodestone::NodeHandle;
     let seed = data.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
@@ -828,15 +868,21 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64, u64) {
     view.load_html(&html, Url::parse("https://fuzz.test/").expect("static url"));
     let _ = view.drain_events();
     let mut log: Vec<String> = Vec::new();
+    let fail = |log: &[String], step: &str, e: &str| -> ! {
+        panic!(
+            "relayout mismatch {step}: {e}\nseed {seed:#x}\ndocument: {}\nedits:\n  {}",
+            html.replace(generate::RELAYOUT_CSS, "<RELAYOUT_CSS>"),
+            log.join("\n  ")
+        );
+    };
     let check = |view: &lodestone::View, log: &[String], step: &str| {
         if let Err(e) = view.debug_check_incremental_layout() {
-            panic!(
-                "relayout mismatch {step}: {e}\nseed {seed:#x}\ndocument: {}\nedits:\n  {}",
-                html.replace(generate::RELAYOUT_CSS, "<RELAYOUT_CSS>"),
-                log.join("\n  ")
-            );
+            fail(log, step, &e);
         }
     };
+    // Of its own, so that the edits of a seed do not depend on it.
+    let mut reads = rng::Rng::new(seed ^ 0x5eed);
+    let mut style_reads = 0;
     // The oracle must hold for the document as loaded, or the edits below prove nothing.
     check(&view, &log, "after the load");
     // Transitions are timed by the `now` of each pump alone: a fixed origin and seeded steps.
@@ -929,7 +975,11 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64, u64) {
                         ops.push(format!("{name}: remove lang"));
                     }
                     6 | 7 => {
-                        let text = generate::relayout_text(&mut rng, greek_text);
+                        // At times none: `:empty` starts to match, and `dir=auto` looks further.
+                        let text = match reads.chance(15) {
+                            true => String::new(),
+                            false => generate::relayout_text(&mut rng, greek_text),
+                        };
                         let kids = d.children(el);
                         if let Some(k) = kids.iter().position(|&k| d.set_text(k, &text)) {
                             ops.push(format!("{name}.child[{k}].text = {text:?}"));
@@ -1078,6 +1128,34 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64, u64) {
             }
         });
         log.extend(ops.into_iter().map(|o| format!("{step}: {o}")));
+        // A script reads a style: the layout is left for later. Then at times more edits come
+        // before it is made.
+        if reads.chance(30) {
+            let mut read = |view: &mut lodestone::View, log: &mut Vec<String>| {
+                log.push(format!("{step}: read the styles"));
+                match view.debug_read_styles() {
+                    Ok(waits) => style_reads += u64::from(waits),
+                    Err(e) => fail(log, &format!("reading a style in step {step}"), &e),
+                }
+            };
+            read(&mut view, &mut log);
+            // A text alone changes, which asks for a layout and at times for styles too.
+            if reads.chance(50) {
+                let text = *reads.pick(&["", "", "abc", "\u{5e9}\u{5dc}"]);
+                let tag = *reads.pick(&["p", "div", "span", "b", "li", "td"]);
+                let set = view.mutate(|d| {
+                    let all = d.elements_by_tag(tag);
+                    let el = *all.get(reads.below(all.len().max(1) as u32) as usize)?;
+                    let i = d.children(el).iter().position(|&k| d.set_text(k, text))?;
+                    Some(format!("a {tag}.child[{i}].text = {text:?}"))
+                });
+                log.extend(set.flatten().map(|op| format!("{step}: {op}")));
+                read(&mut view, &mut log);
+            }
+            if reads.chance(40) {
+                continue;
+            }
+        }
         t += std::time::Duration::from_millis(u64::from(rng.below(20)));
         log.push(format!("{step}: pump at {} ms", t.as_millis()));
         // A document without script wants a next frame only while transitions run.
@@ -1093,12 +1171,16 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64, u64) {
             check(&view, &log, &format!("after frame {frame} of step {step}"));
         }
     }
+    // Edits after the last frame are still to be shown.
+    view.pump(t0 + t);
+    check(&view, &log, "at the end");
     let counters = view.debug_counters();
-    (
+    [
         counters.reused_text_blocks,
         counters.reused_containers,
         animated_frames,
-    )
+        style_reads,
+    ]
 }
 
 /// Incremental restyle and layout of frame documents against full ones: a page of
@@ -1506,17 +1588,19 @@ mod tests {
         // The differential check proves nothing unless cached blocks are reused. 80 documents:
         // in the first 40, the few containers the layout cache reuses whole vary with the shapes
         // the generator draws.
-        let runs: Vec<(u64, u64, u64)> = (0..80u8).map(|i| relayout_run(&[i, 7])).collect();
-        let reused: u64 = runs.iter().map(|r| r.0).sum();
+        let runs: Vec<[u64; 4]> = (0..80u8).map(|i| relayout_run(&[i, 7])).collect();
+        let reused: u64 = runs.iter().map(|r| r[0]).sum();
         assert!(reused > 100, "only {reused} reused text blocks");
-        let containers: u64 = runs.iter().map(|r| r.1).sum();
+        let containers: u64 = runs.iter().map(|r| r[1]).sum();
         assert!(containers > 5, "only {containers} reused containers");
         // Nor the transitions unless frames are checked while they run.
-        let animated: u64 = runs.iter().map(|r| r.2).sum();
+        let animated: u64 = runs.iter().map(|r| r[2]).sum();
         assert!(
             animated > 20,
             "only {animated} frames with running transitions"
         );
+        let read: u64 = runs.iter().map(|r| r[3]).sum();
+        assert!(read > 20, "only {read} styles read before their layout");
     }
 
     #[test]

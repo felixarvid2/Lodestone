@@ -77,7 +77,7 @@ pub(crate) fn first_styles(page: &mut Page) -> bool {
         .transitions
         .after_style(&page.document, &mut page.styles, None);
     for &n in &changed {
-        page.dirty.restyle_element(&page.document, n);
+        page.dirty.animate_element(&page.document, n);
     }
     !changed.is_empty()
 }
@@ -124,7 +124,7 @@ pub(crate) fn settle(
     let roots: Vec<lode_css::DirtyRoot> = changed
         .iter()
         .filter(|&&n| inputs.doc.contains(n))
-        .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Own))
+        .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Animated))
         .collect();
     match lode_css::restyle_animated_with_environment(
         inputs.doc,
@@ -179,7 +179,7 @@ impl View {
         }
         let changed = page.transitions.tick(now);
         for n in changed {
-            page.dirty.restyle_element(&page.document, n);
+            page.dirty.animate_element(&page.document, n);
         }
         let events = page.transitions.take_events();
         if events.is_empty() || page.script.is_none() {

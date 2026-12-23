@@ -559,6 +559,26 @@ Second run: total min 152.05 ms, median 167.16 ms (layout 114.98 / 122.77, style
 Layout dominates (about three quarters of the total); raster is cheap because only the viewport
 is drawn.
 
+### A build with a profile
+
+`python3 tools/pgo.py` (after `rustup component add llvm-tools`) builds `lode-shell` twice: the first
+binary counts what it executes while it loads the 100 saved pages of `tests/sites` and
+`tools/pgo/app.html`, the second is compiled with these counts. The result is
+`target/pgo/lode-shell`. The source and what the program does are the same as in an ordinary
+release build. A profile fits only the compiler and the source it was made with, so none is stored.
+
+Measured 2026-12-23 on the same kind of container, one run each, against an ordinary release build:
+
+| | ordinary | with a profile |
+|---|---:|---:|
+| Speedometer 3.1, geometric mean of 31 suites | 206 ms | 187 ms |
+| 50 recorded live sites, processor time | 67.3 s | 64.4 s |
+| 50 recorded live sites, main thread | 55.2 s | 52.2 s |
+| 50 recorded live sites, load | 82.3 s | 79.9 s |
+
+The time to the first content did not change (38.1 and 38.3 s). A profile made from the measured
+sites themselves gave twice as much on them, which says more about the measurement than the build.
+
 ### Script context startup
 
 `cargo test --release -p lodestone --test integration script_startup:: -- --ignored --nocapture` loads a page with

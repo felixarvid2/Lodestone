@@ -162,8 +162,9 @@ fn is_ws(c: char) -> bool {
 #[derive(Debug)]
 pub struct Tokenizer {
     chars: Vec<char>,
-    /// Byte offset in the original input of each entry of `chars`, plus the total length.
-    offsets: Vec<usize>,
+    /// Byte offset in the original input of each entry of `chars`, plus the total length. `None`
+    /// while each is its own index.
+    offsets: Option<Vec<usize>>,
     pos: usize,
     state: St,
     queue: VecDeque<Token>,
@@ -236,17 +237,27 @@ fn characters(input: &str) -> (Vec<char>, Vec<usize>) {
     (chars, offsets)
 }
 
+/// Puts `c` in `out`, and the characters of `rest` up to the first that `stop` picks: how many
+/// those are.
+fn push_run(out: &mut String, c: char, rest: &[char], stop: impl Fn(char) -> bool) -> usize {
+    let run = rest.iter().position(|&c| stop(c)).unwrap_or(rest.len());
+    out.reserve(run + c.len_utf8());
+    out.push(c);
+    for &c in &rest[..run] {
+        out.push(c);
+    }
+    run
+}
+
 impl Tokenizer {
     /// Preprocesses `input` (CR LF and lone CR become LF) and starts in the data state.
     pub fn new(input: &str) -> Self {
         let (chars, offsets) = if input.bytes().all(|b| b.is_ascii() && b != b'\r') {
             // One byte, one character: most of what scripts write.
-            (
-                input.bytes().map(char::from).collect(),
-                (0..=input.len()).collect(),
-            )
+            (input.bytes().map(char::from).collect(), None)
         } else {
-            characters(input)
+            let (chars, offsets) = characters(input);
+            (chars, Some(offsets))
         };
         Tokenizer {
             chars,
@@ -291,7 +302,9 @@ impl Tokenizer {
         for (i, &c) in self.chars[self.counted..end].iter().enumerate() {
             // Text a script wrote has no place in the source: see `insert`.
             let at = self.counted + i;
-            if self.offsets[at] == self.offsets[at + 1] {
+            if let Some(offsets) = &self.offsets
+                && offsets[at] == offsets[at + 1]
+            {
                 continue;
             }
             if c == '\n' {
@@ -313,13 +326,15 @@ impl Tokenizer {
             return;
         }
         let at = self.pos.min(self.chars.len());
-        let offset = self.offsets[at];
+        let offset = self.offset();
         let text: Vec<char> = text
             .replace("\r\n", "\n")
             .replace('\r', "\n")
             .chars()
             .collect();
+        let len = self.chars.len();
         self.offsets
+            .get_or_insert_with(|| (0..=len).collect())
             .splice(at..at, std::iter::repeat_n(offset, text.len()));
         self.chars.splice(at..at, text);
     }
@@ -356,7 +371,8 @@ impl Tokenizer {
 
     /// Byte offset in the input of the next unread character.
     pub fn offset(&self) -> usize {
-        self.offsets[self.pos.min(self.offsets.len() - 1)]
+        let at = self.pos.min(self.chars.len());
+        self.offsets.as_ref().map_or(at, |offsets| offsets[at])
     }
 
     /// Parse errors recorded so far (capped).
@@ -429,11 +445,7 @@ impl Tokenizer {
 
     /// Emits `c` and the characters after it up to the first that `stop` picks.
     fn emit_run(&mut self, c: char, stop: impl Fn(char) -> bool) {
-        self.emit_char(c);
-        let rest = &self.chars[self.pos..];
-        let run = rest.iter().position(|&c| stop(c)).unwrap_or(rest.len());
-        self.text.extend(&rest[..run]);
-        self.pos += run;
+        self.pos += push_run(&mut self.text, c, &self.chars[self.pos..], stop);
     }
 
     fn emit_token(&mut self, t: Token) {
@@ -922,7 +934,14 @@ impl Tokenizer {
                 Some('/') => self.state = St::SelfClosing,
                 Some('>') => self.emit_tag(),
                 Some('\0') => self.tag.name.push('\u{fffd}'),
-                Some(c) => self.tag.name.push(c.to_ascii_lowercase()),
+                Some(c) => {
+                    let name = &mut self.tag.name;
+                    let start = name.len();
+                    self.pos += push_run(name, c, &self.chars[self.pos..], |c| {
+                        is_ws(c) || matches!(c, '/' | '>' | '\0')
+                    });
+                    name[start..].make_ascii_lowercase();
+                }
                 None => {
                     self.err("eof-in-tag");
                     self.eof();
@@ -962,7 +981,14 @@ impl Tokenizer {
                     }
                     Some('=') => self.state = St::BeforeAttrValue,
                     Some('\0') => self.attr_name.push('\u{fffd}'),
-                    Some(ch) => self.attr_name.push(ch.to_ascii_lowercase()),
+                    Some(ch) => {
+                        let name = &mut self.attr_name;
+                        let start = name.len();
+                        self.pos += push_run(name, ch, &self.chars[self.pos..], |c| {
+                            is_ws(c) || matches!(c, '/' | '>' | '=' | '\0')
+                        });
+                        name[start..].make_ascii_lowercase();
+                    }
                 }
             }
             St::AfterAttrName => {
@@ -1019,7 +1045,12 @@ impl Tokenizer {
                         self.attr_value.push_str(&s);
                     }
                     Some('\0') => self.attr_value.push('\u{fffd}'),
-                    Some(c) => self.attr_value.push(c),
+                    Some(c) => {
+                        self.pos +=
+                            push_run(&mut self.attr_value, c, &self.chars[self.pos..], |c| {
+                                c == quote || matches!(c, '&' | '\0')
+                            });
+                    }
                     None => {
                         self.err("eof-in-tag");
                         self.eof();

@@ -256,6 +256,14 @@ pub(crate) fn is_out_of_flow(s: &ComputedStyle) -> bool {
     matches!(s.position, Position::Absolute | Position::Fixed)
 }
 
+/// What `canvas` shows now.
+pub(crate) fn canvas_image(
+    canvas: &lode_dom::canvas::Canvas,
+) -> Option<Arc<lode_image::DecodedImage>> {
+    lode_image::DecodedImage::from_premultiplied(canvas.width, canvas.height, canvas.pixels.clone())
+        .map(Arc::new)
+}
+
 /// Builds the box of the root element, or `None` when it generates no box.
 ///
 /// `blocks` is the block cache of the previous pass, if any: the text items of the blocks it holds
@@ -277,15 +285,11 @@ pub(crate) fn build_root(
     let mut with_canvases = None;
     for (id, canvas) in doc.canvases() {
         if doc.is_flat_inclusive_ancestor(root, id)
-            && let Some(image) = lode_image::DecodedImage::from_premultiplied(
-                canvas.width,
-                canvas.height,
-                canvas.pixels.clone(),
-            )
+            && let Some(image) = canvas_image(canvas)
         {
             with_canvases
                 .get_or_insert_with(|| images.clone())
-                .insert(id, Arc::new(image).into());
+                .insert(id, image.into());
         }
     }
     let images = with_canvases.as_ref().unwrap_or(images);

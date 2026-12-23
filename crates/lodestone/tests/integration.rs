@@ -101,6 +101,8 @@ mod details;
 mod dom_events;
 #[path = "downloads.rs"]
 mod downloads;
+#[path = "early_document.rs"]
+mod early_document;
 #[path = "encoding.rs"]
 mod encoding;
 #[path = "engine_panic.rs"]
@@ -291,6 +293,8 @@ mod overscroll_behavior;
 mod page_screen;
 #[path = "paint_order.rs"]
 mod paint_order;
+#[path = "paused_parse.rs"]
+mod paused_parse;
 #[path = "percentage_heights.rs"]
 mod percentage_heights;
 #[path = "pixel_snapping.rs"]

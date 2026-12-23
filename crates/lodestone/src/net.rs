@@ -552,6 +552,10 @@ impl WakeHub {
     }
 }
 
+/// The least of a document that is looked at while the rest arrives: enough for the search for
+/// its encoding.
+const FIRST_LOOK: usize = 1024;
+
 /// A fetched document body, before decoding.
 #[derive(Debug)]
 pub(crate) struct FetchedDocument {
@@ -592,6 +596,8 @@ pub(crate) struct DownloadMeta {
 pub(crate) struct NetResult {
     pub nav: NavigationId,
     pub outcome: Result<FetchedDocument, LoadError>,
+    /// Whether this is only the beginning of the document: the answer itself follows.
+    pub more: bool,
 }
 
 /// A transport that sends no `Referer`: what the loaders of a document without a referrer
@@ -802,7 +808,8 @@ impl NetState {
     }
 
     /// Runs the document fetch for `nav` on a pool worker; the result arrives through
-    /// [`NetState::try_recv`] and the waker is called after it was queued.
+    /// [`NetState::try_recv`] and the waker is called after it was queued. With `options.ahead`, so
+    /// does the beginning of an HTML document while the rest is on its way.
     pub(crate) fn spawn_document_fetch(
         &self,
         nav: NavigationId,
@@ -816,14 +823,19 @@ impl NetState {
         let hub = Arc::clone(&self.hub);
         let job: Job = Box::new(move || {
             // A panicking fetcher must not kill the worker or leave the navigation waiting.
+            // The view may be gone; a failed send is fine.
+            let send = |outcome, more| {
+                if !cancel.is_cancelled() && tx.send(NetResult { nav, outcome, more }).is_ok() {
+                    hub.wake();
+                }
+            };
             let outcome = catch_unwind(AssertUnwindSafe(|| {
-                fetch_document(&*fetcher, &request, options, limit, &cancel)
+                let mut beginning = |doc| send(Ok(doc), true);
+                let beginning = options.ahead.then_some(&mut beginning as &mut dyn FnMut(_));
+                fetch_document(&*fetcher, &request, options, limit, &cancel, beginning)
             }))
             .unwrap_or_else(|_| Err(LoadError::Network("the fetcher panicked".into())));
-            // The view may be gone; a failed send is fine.
-            if !cancel.is_cancelled() && tx.send(NetResult { nav, outcome }).is_ok() {
-                hub.wake();
-            }
+            send(outcome, false);
         });
         self.pool
             .submit(Place::default(), job)
@@ -836,6 +848,8 @@ pub(crate) struct DocumentOptions {
     pub referrer: Option<NavReferrer>,
     pub force_download: bool,
     pub form_policy: Option<(Arc<lode_net::Csp>, Url)>,
+    /// The page's requests begin while it arrives (see [`crate::preload::Ahead`]).
+    pub ahead: bool,
 }
 
 /// Fetches a document through the redirect driver ([`fetch_with_redirects`]) and reads its body
@@ -846,17 +860,22 @@ pub(crate) struct DocumentOptions {
 /// destination `Document`, 20 hops at most. The delegate is `!Send`, so it cannot be asked per
 /// hop on a worker: it decides the first URL before the fetch and the final URL after it (see
 /// `View::finish_fetched`). The type is sniffed ([`sniff_document`]) from the final response.
+///
+/// `beginning` gets what has arrived of an HTML document: first [`FIRST_LOOK`] bytes or more, then
+/// whenever that has doubled, so that reading it each time stays linear in the whole.
 pub(crate) fn fetch_document(
     fetcher: &dyn Fetcher,
     request: &FetchRequest,
     options: DocumentOptions,
     limit: u64,
     cancel: &CancelToken,
+    beginning: Option<&mut dyn FnMut(FetchedDocument)>,
 ) -> Result<FetchedDocument, LoadError> {
     let limits = FetchLimits::new(limit, cancel.clone());
     // A page-caused navigation (link, form, refresh) carries the page as referrer source and
     // its policy; the embedder's own requests send none.
     let mut request = request.clone();
+    request.progressive = beginning.is_some();
     let mut ctx = PolicyContext::new(Initiator::Embedder);
     if let Some(r) = &options.referrer {
         request.referrer_policy = r.policy;
@@ -936,7 +955,37 @@ pub(crate) fn fetch_document(
         });
     }
     let encoding_hint = response.content_type().and_then(charset_from_content_type);
-    let body = response.read_body().map_err(load_error_of_fetch)?;
+    let html = matches!(
+        sniff_document(response.content_type(), response.nosniff(), &[]),
+        DocumentType::Html
+    );
+    let body = match beginning.filter(|_| html) {
+        Some(tell) => {
+            let (status, url) = (response.response.status, response.url.clone());
+            let mut next = FIRST_LOOK;
+            response.read_body_watched(|body| {
+                if body.len() < next {
+                    return;
+                }
+                next = body.len() * 2;
+                tell(FetchedDocument {
+                    status,
+                    url: url.clone(),
+                    kind: DocumentType::Html,
+                    encoding_hint,
+                    body: body.to_vec(),
+                    refresh: None,
+                    modified: None,
+                    document_referrer: None,
+                    referrer_policy,
+                    csp: csp.clone(),
+                    download: None,
+                });
+            })
+        }
+        None => response.read_body(),
+    }
+    .map_err(load_error_of_fetch)?;
     let kind = sniff_document(response.content_type(), response.nosniff(), &body);
     let refresh = response.response.header("refresh").map(str::to_string);
     // A type only the body sniff found (no usable declared type) that cannot be rendered.

@@ -301,7 +301,8 @@ pub(crate) struct SheetCache {
     blob_uses: HashMap<NodeId, HashSet<Key>>,
     /// The `load` and `error` events of the document's `<link>` and `<style>` elements.
     pub(crate) events: SheetEvents,
-    /// The part of `pending` that only a `<link rel=preload>` asked for so far.
+    /// The part of `pending` that only a `<link rel=preload>`, or the scan of the page's source,
+    /// asked for so far.
     preload_only: HashSet<Key>,
     /// Where the results of the fetches arrive that began before the page was built (see the
     /// `preload` module); `None` once they all have.
@@ -398,7 +399,7 @@ impl SheetCache {
         most: Duration,
     ) -> Duration {
         self.receive_early();
-        if self.pending_applied() == 0 || self.early.is_none() {
+        if self.pending.is_empty() || self.early.is_none() {
             return Duration::ZERO;
         }
         let links: Vec<Key> = document
@@ -751,8 +752,9 @@ pub(crate) fn preload_links(
         }
     }
     loader.preload();
-    // The elements of the document itself are other ones.
+    // The elements of the document itself are other ones, and may be long in coming.
     cache.overrides.clear();
+    cache.preload_only.clone_from(&cache.pending);
 }
 
 /// The place of a shadow root's first adopted sheet, after every `<style>` and `<link>`.

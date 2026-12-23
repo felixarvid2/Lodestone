@@ -1919,6 +1919,28 @@ allow-discrete, opacity 25ms }
 @media (min-width: 1px) { @starting-style { section, article { width: 10px; text-indent: 4px } } }
 ";
 
+/// `@keyframes` rules, and the elements they animate: what the frames of an animation change
+/// without a cascade, among it what the styles of generated boxes and of descendants come from.
+/// Added to some [`relayout_doc`] documents only, a few at a time.
+pub const RELAYOUT_ANIMATIONS: [&str; 16] = [
+    "@keyframes a1 { from { display: inline } to { display: block } } span { animation: a1 60ms 20ms both }",
+    "@keyframes a2 { from { display: block } to { display: list-item } } li::marker { color: red } li, p { display: block; animation: a2 50ms infinite alternate }",
+    "@keyframes a3 { 30% { display: none } } div { animation: a3 90ms 10ms backwards }",
+    "@keyframes a4 { to { font-size: 21px } } p, li { animation: a4 80ms linear 2 } em { width: 2em; line-height: 1.5em }",
+    "@keyframes a5 { to { math-depth: 3 } } section, p { font-size: math; animation: a5 70ms both }",
+    "@keyframes a6 { to { color: red; direction: rtl } } div { animation: a6 60ms infinite } b { border: 1px solid; margin-left: inherit }",
+    "@keyframes a7 { to { --x: 9px } } p { animation: a7 60ms infinite } span { padding-left: var(--x, 1px) }",
+    "@property --n { syntax: '<length>'; inherits: true; initial-value: 0px } @keyframes a8 { to { --n: 9px } } div { animation: a8 90ms } em { margin-left: var(--n) }",
+    "@keyframes a9 { to { opacity: .2; transform: scale(2) } } span, li { animation: a9 80ms linear infinite } b { opacity: inherit }",
+    "@keyframes b1 { to { letter-spacing: 4px; color: blue } } .bef::before, li::marker { animation: b1 60ms infinite }",
+    "@keyframes b2 { to { float: left; position: relative; top: 3px } } em, b { animation: b2 60ms infinite alternate }",
+    "@keyframes b3 { to { width: 50%; margin-left: 4px } } p { width: 90% !important; animation: b3 60ms infinite }",
+    "@keyframes b4 { from { margin-top: 2px } } @keyframes b5 { to { margin-top: 5px; padding: 1px } } div { animation: b4 50ms infinite, b5 70ms 10ms both; animation-composition: add, accumulate }",
+    "@keyframes b6 { to { container-type: inline-size; writing-mode: vertical-rl } } section { animation: b6 60ms both }",
+    "div::first-letter, p::first-letter { font-size: 2em } p::first-line { color: green }",
+    "@keyframes b7 { to { list-style-type: upper-roman; list-style-position: inside; white-space: pre; visibility: hidden } } li { animation: b7 60ms infinite }",
+];
+
 /// `transition: all` on every element and generated box: added to some [`relayout_doc`]
 /// documents only (and to some documents of the restyle target).
 pub const TRANSITION_ALL_CSS: &str =
@@ -2036,6 +2058,9 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
     if rng.chance(25) {
         s.push_str(RELAYOUT_HAS_CSS);
     }
+    if rng.chance(20) {
+        s.push_str("p:empty, li:empty { padding-top: 3px } div:has(> :empty) { color: teal }");
+    }
     if rng.chance(50) {
         s.push_str(RELAYOUT_COMBINATOR_CSS);
     }
@@ -2045,6 +2070,11 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
         0..=2 => s.push_str(RELAYOUT_TRANSITION_CSS),
         3 => s.push_str(TRANSITION_ALL_CSS),
         _ => {}
+    }
+    if rng.chance(15) {
+        for _ in 0..1 + rng.below(3) {
+            s.push_str(rng.pick(&RELAYOUT_ANIMATIONS));
+        }
     }
     s.push_str("</style><body");
     if rng.chance(30) {
@@ -2070,8 +2100,10 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
 
 /// Rules for the restyle target that look at more than an element and its ancestors: `:has()`
 /// around the classes and ids its edits use, and the states of form controls.
-pub const RESTYLE_DEPENDENT_RULES: [&str; 24] = [
+pub const RESTYLE_DEPENDENT_RULES: [&str; 31] = [
     ":has(.a) { color: red }",
+    ".a { --s: on } .b { --s: off } @container style(--s: on) { div { top: 7px } .c::before { content: 'c' } }",
+    "@property --t { syntax: '<number>'; inherits: false; initial-value: 0 } .b { --t: 1; container-name: s } #a { container-name: s } @container s style(--t: 1) { div, .c { left: 9px } }",
     "body:has(.b) .a { width: 3px }",
     ".a:has(+ .b, ~ #a) > * { margin: 1px }",
     "div:has(> .c:first-child) + * { padding: 2px }",
@@ -2090,6 +2122,11 @@ pub const RESTYLE_DEPENDENT_RULES: [&str; 24] = [
     "form:invalid, fieldset:valid { padding: 7px }",
     ":user-invalid { color: pink }",
     "div:has(input:required:invalid) ~ * { height: 5px }",
+    ":placeholder-shown + * { right: 1px } :placeholder-shown ~ * div { right: 2px }",
+    ":has(:placeholder-shown) > * { bottom: 3px }",
+    ":required + * { right: 3px } :optional ~ * div { bottom: 4px }",
+    "div:has(> :required) > * { right: 5px } div:has(:optional) { bottom: 6px }",
+    ".a:has(:is(div:first-child p, .b + div .c)) { right: 7px } p:has(:not(:last-child > *)) { bottom: 8px }",
     ":has(:disabled) > .a { width: 4px }",
     ".b { opacity: inherit; background-color: inherit } .a { opacity: .5 }",
     "div > div { transform: inherit } .b { transform: scale(2) }",
@@ -2099,12 +2136,14 @@ pub const RESTYLE_DEPENDENT_RULES: [&str; 24] = [
 
 /// Rules whose effect on one element depends on others far from it or on the layout: query
 /// containers and their units, `:has()` in every position and form states.
-const RELAYOUT_DEPENDENT_RULES: [&str; 18] = [
+const RELAYOUT_DEPENDENT_RULES: [&str; 20] = [
     "section, .pad { container-type: inline-size } @container (width > 60px) { p { margin-left: 2px } }",
     "div { container-type: inline-size; container-name: a } @container a (width < 40px) { li { height: 6px } }",
     ".w { container: b / size; height: 30px } @container b (height > 20px) { em { font-size: 20px } }",
     ".bfc { container-type: inline-size } p { padding-left: 3cqw } @container (width > 2em) { b { display: block } }",
     "article { container-type: inline-size; font-size: 9px } @container (width > 8em) { span { letter-spacing: 1px } }",
+    ".up { --s: on } .pad { --s: off } @container style(--s: on) { p { margin-left: 3px } b { color: red } }",
+    "@property --t { syntax: '<number>'; inherits: false; initial-value: 0 } .big, .op { --t: 1 } section { container-name: s } @container s style(--t: 1) { p { height: 9px } }",
     ":has(> .big) { padding-top: 1px }",
     "div:has(.up) p { text-indent: 3px }",
     ".pad:has(li) + * { margin-top: 5px }",

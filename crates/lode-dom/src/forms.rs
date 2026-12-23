@@ -82,7 +82,7 @@ impl FormState {
 
     /// Drops the entries of freed nodes (see `Document::collect`).
     pub(crate) fn forget(&mut self, ids: &[NodeId]) {
-        if self.is_empty() {
+        if ids.is_empty() || self.is_empty() {
             return;
         }
         let gone: crate::NodeSet = ids.iter().copied().collect();
@@ -847,15 +847,16 @@ fn is_form_associated(d: &ElementData) -> bool {
         )
 }
 
-/// Most nodes searched for the element a `form` attribute names.
+/// Most nodes searched for the labels of a control and the controls of a form.
 pub const MAX_FORM_ID_SCAN: usize = 200_000;
 
-/// The first element in tree order with `id`, in the tree of `near` (at most
-/// [`MAX_FORM_ID_SCAN`] nodes are searched).
+/// The first element in tree order with `id`, in the tree of `near`.
 pub fn find_by_id(doc: &Document, near: NodeId, id: &str) -> Option<NodeId> {
-    doc.tree_descendants(doc.tree_root(near))
-        .take(MAX_FORM_ID_SCAN)
-        .find(|&n| doc.element(n).is_some_and(|e| e.id() == Some(id)))
+    let root = doc.tree_root(near);
+    if doc.element(root).is_some_and(|e| e.id() == Some(id)) {
+        return Some(root);
+    }
+    doc.element_by_id(root, id)
 }
 
 /// The form owner of `node` (HTML §4.10.18.3): for a form-associated element (`button`,

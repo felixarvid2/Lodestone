@@ -29,6 +29,11 @@
 //! supported. Request `no-cache`, `no-store`, `max-age` and `min-fresh` are honoured.
 //! With `only-if-cached` a miss, bypass or required revalidation gives a local 504.
 //!
+//! # Requests at the same time
+//! A request for what another one with the same key and headers is already fetching waits for it
+//! (at most [`CACHE_JOIN_TIMEOUT`]) and is then served from the cache. When the answer could not
+//! be stored, or matches another request only, it goes to the network after all.
+//!
 //! # Validation, invalidation, redirects
 //! A stale entry with a validator is revalidated with `If-None-Match` / `If-Modified-Since`: a
 //! 304 refreshes the stored headers and serves the stored body; any other response replaces (or
@@ -50,15 +55,15 @@
 
 use std::collections::HashMap;
 use std::io::{self, Cursor, ErrorKind, Read};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use url::Url;
 
 use crate::cookies::parse_cookie_date;
 use crate::limits::{
-    BODY_CHUNK_BYTES, CACHE_MAX_ENTRIES, CACHE_MAX_ENTRY_BYTES, CACHE_MAX_HEADER_BYTES,
-    CACHE_MAX_TOTAL_BYTES, CACHE_MAX_VARIANTS, TOTAL_TIMEOUT,
+    BODY_CHUNK_BYTES, CACHE_JOIN_TIMEOUT, CACHE_MAX_ENTRIES, CACHE_MAX_ENTRY_BYTES,
+    CACHE_MAX_HEADER_BYTES, CACHE_MAX_TOTAL_BYTES, CACHE_MAX_VARIANTS, TOTAL_TIMEOUT,
 };
 use crate::request::{
     CacheMode, CancelToken, FetchError, FetchRequest, FetchResponse, Fetcher, Method,
@@ -72,6 +77,8 @@ const MAX_DELTA_SECONDS: u64 = 2_147_483_648;
 const MAX_HEURISTIC_SECONDS: i64 = 86_400;
 /// Per-entry bookkeeping added to its size, bytes.
 const ENTRY_OVERHEAD: usize = 128;
+/// How often a request that waits for another one looks whether it was cancelled.
+const JOIN_POLL: Duration = Duration::from_millis(50);
 /// Headers never kept in an entry nor copied from a 304.
 const NOT_STORED: &[&str] = &[
     "set-cookie",
@@ -124,6 +131,8 @@ pub struct CacheStats {
     pub revalidated: u64,
     /// Requests that skipped the cache (reload, request `no-store`, `Range`, conditional).
     pub bypasses: u64,
+    /// Requests that waited for another one of the same resource.
+    pub joins: u64,
     /// Responses stored.
     pub stores: u64,
     /// Entries removed by an unsafe method's response.
@@ -166,6 +175,32 @@ pub struct HttpCache {
     limits: CacheLimits,
     clock: Box<dyn Fn() -> i64 + Send + Sync>,
     state: Mutex<State>,
+    /// The requests that are being fetched to be stored.
+    flights: Mutex<Vec<Arc<Flight>>>,
+}
+
+/// A request on its way, which others for the same wait for.
+struct Flight {
+    key: String,
+    headers: Vec<(String, String)>,
+    landed: Mutex<bool>,
+    changed: Condvar,
+}
+
+/// Ends its flight when it is dropped, whatever became of the request.
+struct Landing<'a> {
+    cache: &'a HttpCache,
+    flight: Arc<Flight>,
+}
+
+impl Drop for Landing<'_> {
+    fn drop(&mut self) {
+        self.cache
+            .flights()
+            .retain(|f| !Arc::ptr_eq(f, &self.flight));
+        *self.flight.landed.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.flight.changed.notify_all();
+    }
 }
 
 impl std::fmt::Debug for HttpCache {
@@ -208,7 +243,59 @@ impl HttpCache {
             limits,
             clock: Box::new(clock),
             state: Mutex::new(State::default()),
+            flights: Mutex::default(),
         }
+    }
+
+    fn flights(&self) -> MutexGuard<'_, Vec<Arc<Flight>>> {
+        self.flights.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Announces the request `req`, or when the same one is on its way, waits until that has its
+    /// answer and returns `None`.
+    fn depart(
+        &self,
+        key: &str,
+        req: &FetchRequest,
+        cancel: &CancelToken,
+    ) -> Result<Option<Landing<'_>>, FetchError> {
+        let ahead = {
+            let mut flights = self.flights();
+            let same = flights
+                .iter()
+                .find(|f| f.key == key && f.headers == req.headers);
+            match same {
+                Some(ahead) => Arc::clone(ahead),
+                None => {
+                    let flight = Arc::new(Flight {
+                        key: key.to_owned(),
+                        headers: req.headers.clone(),
+                        landed: Mutex::new(false),
+                        changed: Condvar::new(),
+                    });
+                    flights.push(Arc::clone(&flight));
+                    return Ok(Some(Landing {
+                        cache: self,
+                        flight,
+                    }));
+                }
+            }
+        };
+        self.count(|s| s.joins += 1);
+        let start = Instant::now();
+        let mut landed = ahead.landed.lock().unwrap_or_else(|e| e.into_inner());
+        while !*landed && start.elapsed() < CACHE_JOIN_TIMEOUT {
+            if cancel.is_cancelled() {
+                return Err(FetchError::Cancelled);
+            }
+            // A cancelled token wakes nobody.
+            landed = ahead
+                .changed
+                .wait_timeout(landed, JOIN_POLL)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        Ok(None)
     }
 
     /// The counters so far.
@@ -313,6 +400,8 @@ impl HttpCache {
 
     /// Removes every variant of `key` (RFC 9111 4.4).
     fn invalidate(&self, key: &str) {
+        // What is on its way was asked for before the change: nothing joins it from here on.
+        self.flights().retain(|f| f.key != key);
         let mut s = self.lock();
         let before = s.count;
         remove_where(&mut s, key, |_| true);
@@ -669,6 +758,53 @@ impl Read for Replay {
     }
 }
 
+/// A body that is stored once it has been read to its end.
+struct Storing {
+    body: Box<dyn Read + Send>,
+    read: Vec<u8>,
+    /// `None` once it is stored, or cannot be.
+    to: Option<Box<Store>>,
+}
+
+struct Store {
+    cache: Arc<HttpCache>,
+    key: String,
+    req: FetchRequest,
+    entry: Entry,
+    declared: Option<usize>,
+}
+
+impl Read for Storing {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let result = self.body.read(buf);
+        let Some(to) = &self.to else {
+            return result;
+        };
+        match &result {
+            Ok(0) if !buf.is_empty() => {
+                if let Some(mut to) = self.to.take() {
+                    to.entry.body = Arc::new(std::mem::take(&mut self.read));
+                    // Shorter than its `Content-Length`: a truncated transfer.
+                    if to.declared.is_none_or(|n| n == to.entry.body.len()) {
+                        to.cache.insert(&to.key, to.entry, false);
+                    }
+                }
+            }
+            Ok(n) if self.read.len() + n <= to.cache.limits.max_entry_bytes => {
+                // A reader that claims more than the buffer holds is its caller's to refuse.
+                self.read.extend_from_slice(buf.get(..*n).unwrap_or(&[]));
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            _ => {
+                to.cache.remove_matching(&to.key, &to.req);
+                self.to = None;
+                self.read = Vec::new();
+            }
+        }
+        result
+    }
+}
+
 enum Buffered {
     Complete(Vec<u8>),
     Unstored(Replay),
@@ -787,8 +923,8 @@ impl<F: Fetcher> CachingFetcher<F> {
         Ok(resp)
     }
 
-    /// Stores `resp` if storable (buffering its body under the entry cap) and returns the
-    /// response to hand out. A response that replaces a stored one but is not storable removes
+    /// Stores `resp` if storable (buffering its body under the entry cap, or as it is read for a
+    /// [progressive](FetchRequest::progressive) request) and returns the response to hand out. A response that replaces a stored one but is not storable removes
     /// the old entry.
     fn store(
         &self,
@@ -827,6 +963,20 @@ impl<F: Fetcher> CachingFetcher<F> {
             transfer,
             ..
         } = resp;
+        if req.progressive {
+            let body = Storing {
+                body,
+                read: Vec::new(),
+                to: Some(Box::new(Store {
+                    cache: Arc::clone(&self.cache),
+                    key: key.to_owned(),
+                    req: req.clone(),
+                    entry,
+                    declared,
+                })),
+            };
+            return Ok(FetchResponse::new(status, headers, Box::new(body)).with_transfer(transfer));
+        }
         match buffer_body(body, max, cancel)? {
             Buffered::Complete(bytes) => {
                 let body = Arc::new(bytes);
@@ -987,18 +1137,34 @@ impl<F: Fetcher> Fetcher for CachingFetcher<F> {
         }
         let validate_always =
             req.cache_mode == CacheMode::NoCache || req_cc.no_cache || pragma_no_cache;
-        if let Some(entry) = self.cache.lookup(&key, req) {
+        let mut entry = self.cache.lookup(&key, req);
+        let served = |entry: &Entry| {
             let now = self.cache.now();
-            if !validate_always && entry.is_fresh(now, req_cc.max_age, req_cc.min_fresh) {
-                self.cache.count(|s| s.hits += 1);
-                return Ok(entry.to_response(now).with_transfer(crate::Transfer {
-                    cache: crate::CacheState::Local,
-                    ..Default::default()
-                }));
+            if validate_always || !entry.is_fresh(now, req_cc.max_age, req_cc.min_fresh) {
+                return None;
             }
-            if !req_cc.only_if_cached && entry.validatable() {
-                return self.revalidate(&key, req, entry, cancel);
+            self.cache.count(|s| s.hits += 1);
+            Some(entry.to_response(now).with_transfer(crate::Transfer {
+                cache: crate::CacheState::Local,
+                ..Default::default()
+            }))
+        };
+        if let Some(response) = entry.as_ref().and_then(served) {
+            return Ok(response);
+        }
+        let mut _landing = None;
+        if !validate_always && !req_cc.only_if_cached {
+            _landing = self.cache.depart(&key, req, cancel)?;
+            // Another request may have stored it since.
+            entry = self.cache.lookup(&key, req);
+            if let Some(response) = entry.as_ref().and_then(served) {
+                return Ok(response);
             }
+        }
+        if !req_cc.only_if_cached
+            && let Some(entry) = entry.filter(Entry::validatable)
+        {
+            return self.revalidate(&key, req, entry, cancel);
         }
         self.cache.count(|s| s.misses += 1);
         if req_cc.only_if_cached {
@@ -1608,6 +1774,58 @@ mod tests {
     }
 
     #[test]
+    fn a_progressive_body_is_stored_once_it_was_read() {
+        /// Two parts, then the end or an error.
+        struct Parts(Vec<&'static [u8]>, bool);
+        impl Read for Parts {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                match self.0.pop() {
+                    Some(part) => {
+                        buf[..part.len()].copy_from_slice(part);
+                        Ok(part.len())
+                    }
+                    None if self.1 => Err(io::Error::other("cut")),
+                    None => Ok(0),
+                }
+            }
+        }
+        struct Server(Mutex<Vec<bool>>);
+        impl Fetcher for Server {
+            fn fetch(
+                &self,
+                _: &FetchRequest,
+                _: &CancelToken,
+            ) -> Result<FetchResponse, FetchError> {
+                let cut = self.0.lock().unwrap().remove(0);
+                Ok(FetchResponse::new(
+                    200,
+                    h(&[("Cache-Control", "max-age=60")]),
+                    Box::new(Parts(vec![b"end", b"begin"], cut)),
+                ))
+            }
+        }
+        // The first answer is cut off, so there is a second.
+        let fetcher = CachingFetcher::new(Server(Mutex::new(vec![true, false])));
+        let mut req = get("https://a.test/");
+        req.progressive = true;
+        let read = || {
+            let mut out = fetcher.fetch(&req, &CancelToken::new()).unwrap();
+            let mut buf = [0; 16];
+            assert!(out.body.read(&mut buf).unwrap() >= 5, "before the end");
+            assert_eq!(&buf[..5], b"begin");
+            out.body.read_to_end(&mut Vec::new())
+        };
+        assert!(read().is_err());
+        assert_eq!(fetcher.cache().len(), 0);
+        assert_eq!(read().unwrap(), 3);
+        assert_eq!(fetcher.cache().len(), 1);
+        let mut stored = fetcher.fetch(&req, &CancelToken::new()).unwrap();
+        let mut body = Vec::new();
+        stored.body.read_to_end(&mut body).unwrap();
+        assert_eq!(body, b"beginend");
+    }
+
+    #[test]
     fn oversize_bodies_pass_through_unstored_and_unbuffered() {
         let limits = CacheLimits {
             max_entry_bytes: 100,
@@ -1791,5 +2009,132 @@ mod tests {
         );
         assert_eq!(r.body(&req), (200, "fresh".into()));
         assert_eq!(r.script.calls().len(), 3);
+    }
+
+    /// Holds every request until `open`, then answers it with `headers` and its number.
+    #[derive(Default)]
+    struct Gated {
+        open: Mutex<bool>,
+        opened: Condvar,
+        calls: AtomicI64,
+        headers: Vec<(String, String)>,
+    }
+
+    impl Fetcher for Arc<Gated> {
+        fn fetch(&self, _: &FetchRequest, _: &CancelToken) -> Result<FetchResponse, FetchError> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            let open = self.open.lock().unwrap();
+            drop(self.opened.wait_while(open, |open| !*open).unwrap());
+            let body = Box::new(Cursor::new(n.to_string().into_bytes()));
+            Ok(FetchResponse::new(200, self.headers.clone(), body))
+        }
+    }
+
+    impl Gated {
+        /// Waits until `requests` have reached the transport or wait for one that has.
+        fn wait_for(&self, cache: &HttpCache, requests: u64) {
+            while cache.stats().joins + (self.calls.load(Ordering::SeqCst) as u64) < requests {
+                std::thread::yield_now();
+            }
+        }
+
+        fn open(&self) {
+            *self.open.lock().unwrap() = true;
+            self.opened.notify_all();
+        }
+    }
+
+    fn text(response: Result<FetchResponse, FetchError>) -> String {
+        let mut body = String::new();
+        response.unwrap().body.read_to_string(&mut body).unwrap();
+        body
+    }
+
+    /// The bodies of `requests`, each made while those before it are on their way, how many
+    /// reached the transport, and how many waited for another one.
+    fn together(
+        headers: &[(&str, &str)],
+        requests: &[FetchRequest],
+    ) -> (Vec<String>, i64, CacheStats) {
+        let gated = Arc::new(Gated {
+            headers: h(headers),
+            ..Gated::default()
+        });
+        let fetcher = &CachingFetcher::new(Arc::clone(&gated));
+        let bodies = std::thread::scope(|scope| {
+            let threads: Vec<_> = (1..)
+                .zip(requests)
+                .map(|(n, req)| {
+                    let thread = scope.spawn(|| text(fetcher.fetch(req, &CancelToken::new())));
+                    gated.wait_for(fetcher.cache(), n);
+                    thread
+                })
+                .collect();
+            gated.open();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert!(fetcher.cache().flights().is_empty());
+        let calls = gated.calls.load(Ordering::SeqCst);
+        (bodies, calls, fetcher.cache().stats())
+    }
+
+    #[test]
+    fn what_was_asked_before_a_change_does_not_answer_what_is_asked_after() {
+        let cache = HttpCache::new();
+        let (x, never) = (get("https://a.test/x"), CancelToken::new());
+        let key = cache_key(&x, &x.url);
+        let before = cache.depart(&key, &x, &never).unwrap();
+        assert!(before.is_some());
+        cache.invalidate(&key);
+        let after = cache.depart(&key, &x, &never).unwrap();
+        assert!(after.is_some());
+        drop(before);
+        assert_eq!(cache.flights().len(), 1);
+        drop(after);
+        assert!(cache.flights().is_empty());
+        assert_eq!(cache.stats().joins, 0);
+    }
+
+    #[test]
+    fn the_same_request_at_the_same_time_is_sent_once() {
+        let (x, y) = (get("https://a.test/x"), get("https://a.test/y"));
+        let fresh = [("Cache-Control", "max-age=60")];
+        let (bodies, calls, stats) = together(&fresh, &[x.clone(), x.clone(), y, x.clone()]);
+        assert_eq!(bodies, ["0", "0", "1", "0"]);
+        assert_eq!((calls, stats.joins, stats.hits), (2, 2, 2));
+        // What is not stored is of use to nobody else.
+        let (bodies, calls, stats) =
+            together(&[("Cache-Control", "no-store")], &[x.clone(), x.clone()]);
+        assert_eq!(bodies, ["0", "1"]);
+        assert_eq!((calls, stats.joins), (2, 1));
+        // Neither is it for another top-level site or with other headers.
+        let mut site = x.clone();
+        site.top_level_url = Some(url("https://b.test/"));
+        let mut accept = x.clone();
+        accept.headers.push(("Accept".into(), "image/png".into()));
+        let mut reload = x.clone();
+        reload.cache_mode = CacheMode::Reload;
+        let (_, calls, stats) = together(&fresh, &[x, site, accept, reload]);
+        assert_eq!((calls, stats.joins), (4, 0));
+    }
+
+    #[test]
+    fn a_request_that_waits_for_another_can_be_cancelled() {
+        let gated = Arc::new(Gated::default());
+        let fetcher = &CachingFetcher::new(Arc::clone(&gated));
+        let x = &get("https://a.test/x");
+        std::thread::scope(|scope| {
+            scope.spawn(|| text(fetcher.fetch(x, &CancelToken::new())));
+            gated.wait_for(fetcher.cache(), 1);
+            let cancel = CancelToken::new();
+            let waits = scope.spawn({
+                let cancel = cancel.clone();
+                move || fetcher.fetch(x, &cancel)
+            });
+            gated.wait_for(fetcher.cache(), 2);
+            cancel.cancel();
+            assert!(matches!(waits.join().unwrap(), Err(FetchError::Cancelled)));
+            gated.open();
+        });
     }
 }

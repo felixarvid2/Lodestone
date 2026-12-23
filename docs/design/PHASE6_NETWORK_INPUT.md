@@ -87,7 +87,9 @@ shell gets `--allow-network`, off by default.
   Dropping a `View` sets all its cancel tokens; dropping the `Engine` sets a shutdown flag and does
   not join (a worker blocked in a read would hang the embedder).
 - The document is fetched whole (up to `max_document_bytes`) before parsing; the tokenizer is not
-  resumable, so streaming parsing is deferred.
+  resumable, so streaming parsing is deferred. (Since then: what a document names is requested while
+  it arrives, and `lode_html::Parser` stops at scripts, see
+  [JS_GATE.md](JS_GATE.md); the text still has to be whole.)
 
 **Ids and cancellation.** `load_*`, `go_back`, `go_forward`, `reload` return `NavigationId(u64)`.
 `NavigationStarted`, `Redirected { from, to }`, `UrlChanged` (commit), `LoadFinished` and

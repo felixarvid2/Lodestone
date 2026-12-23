@@ -162,14 +162,14 @@ fn converse(tls: bool) {
         assert!(head.contains("\r\nCookie: a=1\r\n"), "{head}");
         // The first frames come with the head.
         let mut out = accept(&head, "Sec-WebSocket-Protocol: v2\r\nSet-Cookie: b=2\r\n");
-        out.extend(frame(1, "hej å".as_bytes()));
+        // The page answers the message, so the client has read the ping before it closes.
         out.extend(frame(9, b"ping"));
+        out.extend(frame(1, "hej å".as_bytes()));
         peer.write_all(&out).unwrap();
         peer.flush().unwrap();
         let mut got = vec![];
         let mut pongs = 0;
         while let Some((opcode, data)) = receive(&mut peer) {
-            // The page may answer the message before the client has read the ping after it.
             if opcode == 10 {
                 assert_eq!(data, b"ping");
                 pongs += 1;

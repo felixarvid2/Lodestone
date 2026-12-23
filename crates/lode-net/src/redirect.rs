@@ -190,9 +190,28 @@ impl FinalResponse {
     /// Reads the body under the limits of the fetch (size, remaining time, cancel token), and
     /// records its end and sizes in [`FinalResponse::timing`].
     pub fn read_body(&mut self) -> Result<Vec<u8>, FetchError> {
-        let body = self
-            .response
-            .read_limited(self.max_body_bytes, self.deadline, &self.cancel)?;
+        self.read_body_watched(|_| ())
+    }
+
+    /// [`FinalResponse::read_body`], which shows `watch` all that is there each time more
+    /// arrives. The body can still fail after that.
+    pub fn read_body_watched(
+        &mut self,
+        mut watch: impl FnMut(&[u8]),
+    ) -> Result<Vec<u8>, FetchError> {
+        self.response.check_length(self.max_body_bytes)?;
+        let mut body = Vec::new();
+        crate::body::read_chunks(
+            &mut self.response.body,
+            self.max_body_bytes,
+            self.deadline,
+            &self.cancel,
+            |chunk| {
+                body.extend_from_slice(chunk);
+                watch(&body);
+                Ok(())
+            },
+        )?;
         self.timing.finish(
             body.len() as u64,
             self.response.transfer.encoded_bytes(),
@@ -205,6 +224,20 @@ impl FinalResponse {
     /// [`crate::timing`]). The end and sizes are known after [`FinalResponse::read_body`].
     pub fn timing(&self) -> &ResourceTiming {
         &self.timing
+    }
+}
+
+/// Reads the short body of a redirect to its end: its connection can then take the next request,
+/// often the very one that it leads to. A body without a length may go on for as long as the
+/// server works on something, so its connection is given up.
+fn finish(mut response: FetchResponse, deadline: Instant, cancel: &CancelToken) {
+    let short = response
+        .header("content-length")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .is_some_and(|n| n <= limits::MAX_REDIRECT_BODY_BYTES);
+    if short {
+        // How it ends does not matter.
+        let _ = response.read_limited(limits::MAX_REDIRECT_BODY_BYTES, deadline, cancel);
     }
 }
 
@@ -320,7 +353,7 @@ pub fn fetch_with_redirects(
             .header("location")
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
-        drop(response);
+        finish(response, deadline, &limits.cancel);
         let Some(location) = location else {
             return Err(FetchError::BadRedirect(format!(
                 "status {status} without a Location header"

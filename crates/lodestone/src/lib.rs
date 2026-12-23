@@ -102,6 +102,7 @@ mod script_loader;
 mod script_loop;
 mod script_modules;
 mod script_navigation;
+mod script_parse;
 mod scroll;
 mod scroll_anchor;
 mod scrollbar;
@@ -333,6 +334,7 @@ impl Engine {
             next_navigation: 1,
             net: NetState::new(Arc::clone(&self.pool), fetcher, policy),
             inflight: None,
+            ahead: None,
             frame_wanted: false,
             load_finished_waiting: None,
             counters: DebugCounters::default(),
@@ -343,6 +345,7 @@ impl Engine {
             header_csp: lode_net::Csp::default(),
             document_status: 0,
             next_is_xml: false,
+            may_pause: false,
             image_seed: None,
             refresh_streak: 0,
             shown_favicon: None,
@@ -1092,8 +1095,11 @@ struct Page {
     image_doc: Option<lode_dom::NodeId>,
     url: Url,
     /// The document's Referrer Policy: the `Referrer-Policy` header, then `<meta name=referrer>`
-    /// (see the `referrer` module); read when the page is built.
+    /// (see the `referrer` module); read when the page is built, and again while its parser
+    /// goes on.
     referrer_policy: lode_net::ReferrerPolicy,
+    /// The parser stopped before the end, and `late_parse` was not called yet.
+    parsing: bool,
     /// The document base URL (see [`base_url`]): what relative links, images and sheets resolve
     /// against.
     base: Url,
@@ -1123,10 +1129,14 @@ struct Page {
     /// The first paint waits for the sheets that were pending at the build until this time (see
     /// [`View::pump`]); `None` once released or if nothing was pending.
     render_block: Option<Instant>,
+    /// The parser of the shown page made a `<link>` and waits for its sheet.
+    new_links: bool,
     /// The deferred scripts wait for the first frame, which a pump has offered since.
     presented: bool,
     /// `author` is not what the styles were computed with.
     new_sheets: bool,
+    /// The styles are up to date and the layout they ask for is not made ([`FlushEnv::styles_only`]).
+    layout_waits: bool,
     /// The navigation that created the page, for `ResourceBlocked` events of later rebuilds.
     nav: Option<NavigationId>,
     /// Sheets the resource policy blocked while the page was built, reported by the commit.
@@ -1277,6 +1287,13 @@ struct Page {
     /// Console and error events of the scripts that ran while the page was built, reported by
     /// the commit.
     script_events: Vec<script::ScriptEvent>,
+}
+
+impl Page {
+    /// The first paint waits for style sheets.
+    fn unpainted(&self) -> bool {
+        self.render_block.is_some() && !self.presented
+    }
 }
 
 /// The favicon of `page` (see the `favicon` module), under the embedder's resource policy.
@@ -1885,6 +1902,16 @@ struct InFlight {
     cause: NavigationCause,
     target: NavTarget,
     cancel: CancelToken,
+    beginning: Beginning,
+}
+
+/// What the beginning of a document that is being fetched has led to.
+#[derive(Default)]
+struct Beginning {
+    /// Its requests, once some of the document has arrived.
+    ahead: Option<Box<preload::Ahead>>,
+    /// What the delegate said about the URL that redirects led to, when it was asked early.
+    redirect: Option<NavigationDecision>,
 }
 
 /// What `load_entry` did.
@@ -1988,6 +2015,8 @@ pub struct View {
     net: NetState,
     /// The navigation whose document is being fetched on a worker (at most one per view).
     inflight: Option<InFlight>,
+    /// What the beginning of the document that is being committed requested, for `build_page`.
+    ahead: Option<Box<preload::Ahead>>,
     /// The output changed since the last `render()`.
     frame_wanted: bool,
     /// `LoadFinished` of the committed page, held back while its `http(s)` images are pending
@@ -2004,6 +2033,9 @@ pub struct View {
     /// `build_page` (see the `csp` module).
     header_csp: lode_net::Csp,
     document_status: u16,
+    /// The document being committed can be shown before all of it is parsed (see the
+    /// `script_parse` module), taken by `build_page`.
+    may_pause: bool,
     /// The document being committed is XHTML, parsed as XML, taken by `build_page`.
     next_is_xml: bool,
     /// The image of the image document being committed, taken by `build_page` (see the
@@ -2326,12 +2358,24 @@ impl View {
             let wake = now + script_loop::FRAME_INTERVAL;
             next_wakeup = Some(next_wakeup.map_or(wake, |w| w.min(wake)));
         }
+        // What the parser adds to a page that is shown waits for the sheets before it.
+        if let Some(page) = &mut self.page
+            && std::mem::take(&mut page.new_links)
+            && page.sheet_cache.pending_applied() > 0
+        {
+            page.render_block
+                .get_or_insert(now + stylesheets::BLOCKING_TIMEOUT);
+        }
         // The first paint of a page waits for its pending sheets, but not past the deadline.
         if let Some(page) = &mut self.page
             && let Some(deadline) = page.render_block
         {
             if page.sheet_cache.pending_applied() == 0 || now >= deadline {
                 page.render_block = None;
+                if page.presented {
+                    // The parser goes on.
+                    next_wakeup = Some(now);
+                }
                 self.invalidate_frame();
             } else {
                 next_wakeup = Some(next_wakeup.map_or(deadline, |w: Instant| w.min(deadline)));
@@ -2596,16 +2640,44 @@ impl View {
         }
         // Through the page lease (see `cssom`), so that timer and frame callbacks can read
         // geometry and computed style; the lease delivers the script's events when it ends.
-        let presented = self.page.as_ref().is_some_and(|p| p.presented);
+        let shown = (self.page.as_ref()).is_some_and(|p| p.presented && p.render_block.is_none());
         let tick = self.run_in_page(|host, doc| {
-            let more = presented && host.finish_ready(doc, script_loop::FINISH_BUDGET);
+            let turn = match shown {
+                true => host.finish_ready(doc, script_loop::FINISH_BUDGET),
+                false => script_parse::Turn::Rest,
+            };
             let mut tick = host.tick(doc, now);
-            if more {
+            if turn != script_parse::Turn::Rest {
                 tick.next_wakeup = Some(now);
             }
-            tick
-        })?;
+            (tick, turn, host.late_errors.take())
+        });
+        let (tick, turn, late_errors) = tick?;
+        if let Some(errors) = late_errors {
+            self.late_parse(errors);
+        }
+        if let Some(page) = &mut self.page {
+            page.new_links = turn == script_parse::Turn::Links;
+        }
         tick.next_wakeup
+    }
+
+    /// The parse of a page that was shown before its end is over: what the page takes from its
+    /// whole document and does not follow, with the number of the parse errors since.
+    fn late_parse(&mut self, html_errors: usize) {
+        let Some(page) = &mut self.page else { return };
+        page.read_referrer_policy();
+        page.parsing = false;
+        if page.accepts_refresh {
+            page.refresh = refresh::discover(&page.document, &page.url, &page.base, None);
+            page.accepts_refresh = page.refresh.is_none();
+        }
+        if html_errors > 0 {
+            self.events.push_back(ViewEvent::Diagnostics {
+                html_errors,
+                css_errors: 0,
+            });
+        }
     }
 
     /// Whether a pump at `now` can show the page for the first time, and the page has deferred
@@ -2711,6 +2783,49 @@ impl View {
             .map_or(Ok(()), |page| page.subframes.debug_check())
     }
 
+    /// The kept styles against a full cascade.
+    fn debug_check_styles(&self, page: &Page) -> Result<(), String> {
+        let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+        sheets.extend(page.author.iter());
+        let none = lode_css::ContainerSizes::new();
+        let full = lode_css::compute_styles_animated(
+            &page.document,
+            &sheets,
+            self.viewport.style_viewport(),
+            page.styles.container_sizes().unwrap_or(&none),
+            &fonts::FontUnits::new(&page.fonts.ctx),
+            page.transitions.overrides(),
+        );
+        let Some((node, what, [kept, expected])) =
+            page.styles.first_difference(&full, &page.document)
+        else {
+            return Ok(());
+        };
+        let name = page.document.element(node).map_or("?", |e| e.name.as_str());
+        Err(format!(
+            "the kept {what} of <{name}> (node {}) differ from a full cascade {}",
+            node.index(),
+            first_line_difference(&kept, &expected)
+        ))
+    }
+
+    /// Brings the styles up to date as a script that reads one does, which leaves the layout to
+    /// the next update, and checks them. For tests and fuzzing; returns whether a layout waits.
+    #[doc(hidden)]
+    pub fn debug_read_styles(&mut self) -> Result<bool, String> {
+        let Some(mut page) = self.page.take() else {
+            return Ok(false);
+        };
+        let mut env = self.take_flush_env();
+        (env.for_script, env.styles_only) = (true, true);
+        flush_page(&mut page, &mut env, false);
+        self.put_flush_env(env);
+        let checked = self.debug_check_styles(&page);
+        let waits = page.layout_waits;
+        self.page = Some(page);
+        checked.map(|()| waits)
+    }
+
     /// The differential check of incremental updates, for tests and fuzzing: the kept styles
     /// must equal a full cascade (with the same sizes of the query containers), and the kept layout and display list must equal those
     /// of a layout from scratch of the same document and styles, bit for bit. Call it after a
@@ -2728,29 +2843,7 @@ impl View {
         if page.document.has_pending_mutations() || !page.dirty.is_clean() || page.new_sheets {
             return Err("edits are waiting for a rendering update".into());
         }
-        let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
-        sheets.extend(page.author.iter());
-        {
-            let none = lode_css::ContainerSizes::new();
-            let full = lode_css::compute_styles_animated(
-                &page.document,
-                &sheets,
-                self.viewport.style_viewport(),
-                page.styles.container_sizes().unwrap_or(&none),
-                &fonts::FontUnits::new(&page.fonts.ctx),
-                page.transitions.overrides(),
-            );
-            if let Some((node, what, [kept, expected])) =
-                page.styles.first_difference(&full, &page.document)
-            {
-                let name = page.document.element(node).map_or("?", |e| e.name.as_str());
-                return Err(format!(
-                    "the kept {what} of <{name}> (node {}) differ from a full cascade {}",
-                    node.index(),
-                    first_line_difference(&kept, &expected)
-                ));
-            }
-        }
+        self.debug_check_styles(page)?;
         let expected = lode_layout::layout_with_images(
             &page.document,
             &page.styles,
@@ -2814,7 +2907,7 @@ impl View {
         };
         let none = std::collections::HashMap::new();
         let at = lode_layout::Point {
-            x: 0.0,
+            x: page.scroll_x,
             y: self.scroll_y,
         };
         let deferred = page
@@ -3450,7 +3543,7 @@ impl View {
     /// as [`View::pump`], without its event), so the frame shows the latest state even when
     /// the embedder did not pump; it does not run queued navigations.
     pub fn render(&mut self) -> Frame {
-        self.flush_rendering(false);
+        self.flush_for_frame();
         self.collect_garbage();
         self.frame_wanted = false;
         let (w, h, scale) = (
@@ -3459,7 +3552,7 @@ impl View {
             self.viewport.scale_factor,
         );
         let image = match &self.page {
-            Some(page) if page.render_block.is_none() => {
+            Some(page) if !page.unpainted() => {
                 let (image, visited) = lode_paint::rasterize_viewport_counted(
                     &page.display_list,
                     Some(&page.display_index),
@@ -3501,7 +3594,7 @@ impl View {
     pub fn frame_has_content(&self) -> bool {
         self.page
             .as_ref()
-            .is_some_and(|p| p.render_block.is_none() && Self::contentful(&p.display_list))
+            .is_some_and(|p| !p.unpainted() && Self::contentful(&p.display_list))
     }
 
     fn contentful(list: &lode_paint::DisplayList) -> bool {
@@ -3518,7 +3611,7 @@ impl View {
     /// The first paint and first contentful paint timings of the page's script host, noted
     /// by each frame the embedder takes ([`View::render`] or [`View::paint_snapshot`]).
     fn record_paint_timings(&mut self) {
-        if let Some(p) = self.page.as_mut().filter(|p| p.render_block.is_none())
+        if let Some(p) = self.page.as_mut().filter(|p| !p.unpainted())
             && let Some(h) = p.script.as_mut()
             && let Some(el) = h.el.as_mut()
         {
@@ -3538,7 +3631,7 @@ impl View {
     /// at. Runs the same rendering update as [`View::render`] and counts as a frame. `None`
     /// without a document or while its first paint waits for stylesheets: show a white frame.
     pub fn paint_snapshot(&mut self) -> Option<PaintSnapshot> {
-        self.flush_rendering(false);
+        self.flush_for_frame();
         self.collect_garbage();
         self.frame_wanted = false;
         // Smooth scrolls of the page script asks for from now on go to the compositor, while
@@ -3563,7 +3656,7 @@ impl View {
         let snapshot = self
             .page
             .as_ref()
-            .filter(|p| p.render_block.is_none())
+            .filter(|p| !p.unpainted())
             .map(|page| (page, page.wheel_regions().unwrap_or_default()))
             .map(|(page, regions)| PaintSnapshot {
                 motion: page.hit_map.motion_layers(&page.transitions, &page.styles),
@@ -3693,7 +3786,7 @@ impl View {
     fn tick_image_animations(&mut self, now: Instant) -> Option<Instant> {
         let page = self.page.as_mut()?;
         // While the first paint waits for stylesheets, nothing is painted yet.
-        if page.render_block.is_some() {
+        if page.unpainted() {
             return None;
         }
         let (changed, wake) = page.animations.tick(&page.display_list.items, now);
@@ -3705,7 +3798,7 @@ impl View {
 
     fn invalidate_frame(&mut self) {
         // The first paint waits for the stylesheets pending at the build: nothing to show yet.
-        if self.page.as_ref().is_some_and(|p| p.render_block.is_some()) {
+        if self.page.as_ref().is_some_and(Page::unpainted) {
             return;
         }
         self.frame_wanted = true;
@@ -3733,32 +3826,131 @@ impl View {
     /// fails) it; any other is for a cancelled navigation, which was already reported, and is
     /// dropped.
     fn apply_net_results(&mut self) {
+        let mut begun = None;
         while let Some(result) = self.net.try_recv() {
             if self.inflight.as_ref().is_none_or(|f| f.id != result.nav) {
                 continue;
             }
+            if result.more {
+                // The last one has all that those before it have.
+                begun = result.outcome.ok();
+                continue;
+            }
+            begun = None;
             let Some(InFlight {
-                id, cause, target, ..
+                id,
+                cause,
+                target,
+                beginning,
+                ..
             }) = self.inflight.take()
             else {
                 continue;
             };
+            let Beginning { ahead, redirect } = beginning;
+            self.ahead = ahead;
             self.prepare_script_position(&target);
             let outcome = match &target {
                 NavTarget::Push(e)
                 | NavTarget::Replace(e)
                 | NavTarget::Traverse { entry: e, .. } => {
                     let hint = e.download.clone();
-                    self.finish_fetched(id, &e.url.clone(), cause, hint.as_deref(), result.outcome)
+                    let url = e.url.clone();
+                    self.finish_fetched(id, &url, cause, hint.as_deref(), redirect, result.outcome)
                 }
                 NavTarget::Invalid { .. } => continue,
             };
+            self.ahead = None;
             match outcome {
                 LoadOutcome::Committed(url) => self.record_history(target, Some(url), Some(cause)),
                 LoadOutcome::Failed(error) => self.fail_navigation(id, target, error),
                 LoadOutcome::InFlight(_) | LoadOutcome::Download => {}
             }
         }
+        if let Some(mut inflight) = self.inflight.take() {
+            if let Some(doc) = begun {
+                let requested = inflight.target.url();
+                self.look_ahead(&mut inflight.beginning, &requested, inflight.cause, &doc);
+            }
+            if let Some(ahead) = &mut inflight.beginning.ahead {
+                ahead.pump();
+            }
+            self.inflight = Some(inflight);
+        }
+    }
+
+    /// Requests what `doc`, the beginning of the document that was `requested`, asks for (see
+    /// [`preload::Ahead`]).
+    fn look_ahead(
+        &self,
+        beginning: &mut Beginning,
+        requested: &str,
+        cause: NavigationCause,
+        doc: &net::FetchedDocument,
+    ) {
+        // A document that redirects led to is the delegate's to allow, as at its end.
+        if doc.url.as_str() != requested {
+            let decision = *beginning.redirect.get_or_insert_with(|| {
+                self.delegate.navigation_request(&NavigationRequest {
+                    url: doc.url.clone(),
+                    cause,
+                })
+            });
+            if decision == NavigationDecision::Deny {
+                return;
+            }
+        }
+        let Ok((html, encoding)) = net::decode_document(doc) else {
+            return;
+        };
+        let Some(scan) = preload::Scan::new(&html, &doc.csp, true) else {
+            return;
+        };
+        let origin = Origin::of(&doc.url);
+        let mut ahead = beginning
+            .ahead
+            .take()
+            .filter(|a| a.is_for(&doc.url, encoding, &doc.csp, doc.referrer_policy))
+            .unwrap_or_else(|| {
+                let mut host = script::ScriptHost::new(doc.csp.clone());
+                self.set_loaders(&mut host, &origin, encoding, doc.referrer_policy);
+                Box::new(preload::Ahead {
+                    url: doc.url.clone(),
+                    encoding,
+                    csp: doc.csp.clone(),
+                    referrer: doc.referrer_policy,
+                    host,
+                    sheets: None,
+                })
+            });
+        let sheets = ahead.sheets.take();
+        ahead.sheets = Some(self.parse_sheets(
+            &mut ahead.host,
+            &doc.url,
+            encoding,
+            doc.referrer_policy,
+            &scan,
+            sheets,
+        ));
+        beginning.ahead = Some(ahead);
+    }
+
+    /// Gives `host` what loads the scripts of a document.
+    fn set_loaders(
+        &self,
+        host: &mut script::ScriptHost,
+        origin: &Origin,
+        encoding: Encoding,
+        referrer: lode_net::ReferrerPolicy,
+    ) {
+        let mut net = self.net.script_net();
+        net.reports = host.reports.clone();
+        net.limits = self.engine_config.script_limits;
+        host.loader = script_loader::Loader::new(&net, origin.clone(), referrer);
+        if let Some(loader) = &mut host.loader {
+            loader.set_encoding(encoding);
+        }
+        host.modules = Some(script_modules::Modules::new(&net, origin.clone(), referrer));
     }
 
     /// Applies the image results workers queued: a new image is shown, with a layout if that can
@@ -4134,6 +4326,7 @@ impl View {
                             cause,
                             target,
                             cancel,
+                            beginning: Beginning::default(),
                         });
                     }
                 }
@@ -4277,11 +4470,23 @@ impl View {
                         .filter(|_| cause == NavigationCause::FormSubmit)
                         .map(|p| (p.csp.clone(), p.url.clone())),
                 },
+                ahead: self.engine_config.scripting && self.subresource_mode == LoadMode::Deferred,
             };
             return match self.load_mode {
                 LoadMode::Immediate => {
-                    let outcome = net::fetch_document(&*fetcher, &fetch, options, limit, &cancel);
-                    self.finish_fetched(nav, &url, cause, entry.download.as_deref(), outcome)
+                    let mut beginning = Beginning::default();
+                    let mut begun = |doc| {
+                        self.look_ahead(&mut beginning, url.as_str(), cause, &doc);
+                    };
+                    let begun = options.ahead.then_some(&mut begun as &mut dyn FnMut(_));
+                    let outcome =
+                        net::fetch_document(&*fetcher, &fetch, options, limit, &cancel, begun);
+                    let Beginning { ahead, redirect } = beginning;
+                    self.ahead = ahead;
+                    let hint = entry.download.as_deref();
+                    let done = self.finish_fetched(nav, &url, cause, hint, redirect, outcome);
+                    self.ahead = None;
+                    done
                 }
                 LoadMode::Deferred => {
                     match self.net.spawn_document_fetch(
@@ -4321,7 +4526,8 @@ impl View {
     }
 
     /// The end of a network load: asks the delegate about the final URL if redirects led
-    /// elsewhere (the delegate cannot be asked per hop: the fetch ran on a worker), decodes the
+    /// elsewhere (the delegate cannot be asked per hop: the fetch ran on a worker; `redirect` is
+    /// its answer if it was asked before the end), decodes the
     /// body (HTML, plain text as a `<pre>` document, an image as an image document, else
     /// `NotRenderable`) and commits the page
     /// under the final URL.
@@ -4331,6 +4537,7 @@ impl View {
         requested: &Url,
         cause: NavigationCause,
         download_hint: Option<&str>,
+        redirect: Option<NavigationDecision>,
         outcome: Result<net::FetchedDocument, LoadError>,
     ) -> LoadOutcome {
         let doc = match outcome {
@@ -4338,11 +4545,13 @@ impl View {
             Err(e) => return LoadOutcome::Failed(e),
         };
         if doc.url != *requested {
-            let request = NavigationRequest {
-                url: doc.url.clone(),
-                cause,
-            };
-            if self.delegate.navigation_request(&request) == NavigationDecision::Deny {
+            let decision = redirect.unwrap_or_else(|| {
+                self.delegate.navigation_request(&NavigationRequest {
+                    url: doc.url.clone(),
+                    cause,
+                })
+            });
+            if decision == NavigationDecision::Deny {
                 return LoadOutcome::Failed(LoadError::Denied);
             }
         }
@@ -4372,6 +4581,10 @@ impl View {
                 self.header_csp = doc.csp.clone();
                 self.document_status = doc.status;
                 self.next_is_xml = net::is_xml_kind(&doc.kind);
+                // A place to scroll to can be past what is there first.
+                self.may_pause = self.subresource_mode == LoadMode::Deferred
+                    && cause != NavigationCause::BackForward
+                    && doc.url.fragment().is_none();
                 self.commit_load(nav, doc.url.clone(), Rc::from(text), encoding);
                 LoadOutcome::Committed(doc.url)
             }
@@ -4607,14 +4820,39 @@ impl View {
 
     /// The sheets of the page at `url` while it parses. Starts the requests for
     /// the page's classic scripts, and for the rest when the view fetches sheets on the pool.
+    /// `old` are those of the beginning of the page, and stay if they are fetched under the same
+    /// policy.
     fn parse_sheets(
         &self,
         host: &mut script::ScriptHost,
         url: &Url,
-        origin: &Origin,
         encoding: Encoding,
+        header_referrer: lode_net::ReferrerPolicy,
         scan: &preload::Scan,
-    ) -> Rc<RefCell<preload::ParseSheets>> {
+        old: Option<preload::ParseSheets>,
+    ) -> preload::ParseSheets {
+        let mut sheets = old
+            .filter(|s| s.csp == scan.csp)
+            .unwrap_or_else(|| self.new_parse_sheets(host, url, encoding, header_referrer, scan));
+        if matches!(sheets.mode, stylesheets::FetchMode::Async) {
+            sheets.preload(scan);
+            host.preload_modules(&scan.document, url, &scan.modules);
+        }
+        // Scripts are fetched on the pool in every mode.
+        if let Some(loader) = &mut host.loader {
+            loader.preload(&scan.document, url, &scan.scripts);
+        }
+        sheets
+    }
+
+    fn new_parse_sheets(
+        &self,
+        host: &script::ScriptHost,
+        url: &Url,
+        encoding: Encoding,
+        header_referrer: lode_net::ReferrerPolicy,
+        scan: &preload::Scan,
+    ) -> preload::ParseSheets {
         let (policy, live_csp) = csp::wrap_reporting(
             &scan.csp,
             self.net.policy.clone(),
@@ -4627,14 +4865,13 @@ impl View {
         let pooled = matches!(mode, stylesheets::FetchMode::Async);
         let mut cache = stylesheets::SheetCache::new(url, None);
         cache.encoding = encoding;
-        cache.blobs = (host.fetch.as_ref()).map(|f| (f.blob_store(), origin.clone()));
         cache.events.enable();
         if pooled {
             cache.set_early_net(net);
         } else {
             cache.set_net(net);
         }
-        let mut sheets = preload::ParseSheets {
+        preload::ParseSheets {
             cache,
             images: None,
             url: url.clone(),
@@ -4643,35 +4880,36 @@ impl View {
             policy,
             live_csp,
             csp: Arc::clone(&scan.csp),
-            header_referrer: self.header_referrer_policy,
+            header_referrer,
             encoding,
             mode,
             left: stylesheets::BLOCKING_TIMEOUT,
             last: None,
-        };
-        if pooled {
-            sheets.preload(scan);
-            let mut net = self.net.image_net();
-            net.policy = sheets.policy.clone();
-            sheets.images = Some(images::load_with_policy(
-                &scan.document,
-                url,
-                &base_url::document_base(&scan.document, url),
-                self.engine_config.allow_file_urls,
-                (self.viewport.style_viewport(), self.environment),
-                (
-                    Some(net),
-                    referrer::document_policy(&scan.document, self.header_referrer_policy),
-                ),
-                None,
-            ));
-            host.preload_modules(&scan.document, url, &scan.modules);
         }
-        // Scripts are fetched on the pool in every mode.
-        if let Some(loader) = &mut host.loader {
-            loader.preload(&scan.document, url, &scan.scripts);
-        }
-        Rc::new(RefCell::new(sheets))
+    }
+
+    /// Requests the images that the scan of a page found, which are not needed before the page is
+    /// there.
+    fn preload_images(
+        &self,
+        url: &Url,
+        scan: &preload::Scan,
+        sheets: &preload::ParseSheets,
+    ) -> images::PageImages {
+        let mut net = self.net.image_net();
+        net.policy = sheets.policy.clone();
+        images::load_with_policy(
+            &scan.document,
+            url,
+            &base_url::document_base(&scan.document, url),
+            self.engine_config.allow_file_urls,
+            (self.viewport.style_viewport(), self.environment),
+            (
+                Some(net),
+                referrer::document_policy(&scan.document, sheets.header_referrer),
+            ),
+            None,
+        )
     }
 
     /// Builds the page; also returns the (HTML, CSS) diagnostic counts.
@@ -4683,12 +4921,17 @@ impl View {
         origin: Origin,
     ) -> (Page, usize, usize) {
         let xml = std::mem::take(&mut self.next_is_xml);
+        let may_pause = std::mem::take(&mut self.may_pause);
         let referrer = self.document_referrer.take();
         let header_csp = std::mem::take(&mut self.header_csp);
         let status = std::mem::take(&mut self.document_status);
         // Scripts run while the page is parsed (HTML only; an XHTML document runs none).
+        let (ahead, mut early_sheets) = (self.ahead.take())
+            .filter(|a| a.is_for(&url, encoding, &header_csp, self.header_referrer_policy))
+            .map(|a| (a.host, a.sheets))
+            .unzip();
         let mut script = (self.engine_config.scripting && !xml)
-            .then(|| script::ScriptHost::new(header_csp.clone()));
+            .then(|| ahead.unwrap_or_else(|| script::ScriptHost::new(header_csp.clone())));
         self.environment.scripting = script.is_some();
         let window = script.is_some().then(|| {
             windows::WindowTree::register(&self.windows, None, (origin.clone(), url.clone()))
@@ -4720,16 +4963,9 @@ impl View {
                 let mut script_net = self.net.script_net();
                 script_net.reports = host.reports.clone();
                 script_net.limits = self.engine_config.script_limits;
-                host.loader = script_loader::Loader::new(
-                    &script_net,
-                    origin.clone(),
-                    self.header_referrer_policy,
-                );
-                host.modules = Some(script_modules::Modules::new(
-                    &script_net,
-                    origin.clone(),
-                    self.header_referrer_policy,
-                ));
+                if host.modules.is_none() {
+                    self.set_loaders(host, &origin, encoding, self.header_referrer_policy);
+                }
                 host.storage = Some(Rc::new(storage::PageStorage::new(self, origin.clone())));
                 let fetch = Rc::new(script_fetch::ScriptFetch::new(
                     &script_net,
@@ -4739,7 +4975,6 @@ impl View {
                 // `blob:` scripts resolve in the document's own store.
                 if let Some(loader) = host.loader.as_mut() {
                     loader.set_blobs(fetch.blob_store());
-                    loader.set_encoding(encoding);
                 }
                 if let Some(modules) = host.modules.as_mut() {
                     modules.set_blobs(fetch.blob_store());
@@ -4752,8 +4987,22 @@ impl View {
                 ));
                 // The scripts and sheets that the source names are requested before the parser
                 // gets to them.
-                if let Some(scan) = preload::Scan::new(&html, &header_csp) {
-                    let sheets = self.parse_sheets(host, &url, &origin, encoding, &scan);
+                let early_sheets = early_sheets.take().flatten();
+                if let Some(scan) = preload::Scan::new(&html, &header_csp, early_sheets.is_some()) {
+                    let mut sheets = self.parse_sheets(
+                        host,
+                        &url,
+                        encoding,
+                        self.header_referrer_policy,
+                        &scan,
+                        early_sheets,
+                    );
+                    let blobs = host.fetch.as_ref().map(|f| f.blob_store());
+                    sheets.cache.blobs = blobs.map(|b| (b, origin.clone()));
+                    if matches!(sheets.mode, stylesheets::FetchMode::Async) {
+                        sheets.images = Some(self.preload_images(&url, &scan, &sheets));
+                    }
+                    let sheets = Rc::new(RefCell::new(sheets));
                     host.parse_sheets = Some(sheets.clone());
                     parse_sheets = Some(sheets);
                 }
@@ -4767,19 +5016,17 @@ impl View {
                     parse_sheets.clone(),
                     parse_styles.clone(),
                 )));
-                let mut parsed = lode_html::parse_document_with_script_and_preload_hook(
-                    &html,
-                    lode_html::ParserOptions {
-                        scripting: true,
-                        ..Default::default()
-                    },
-                    &mut |doc, node, start| {
-                        host.guarded(doc, |host, doc| host.script_ended(doc, node, start));
-                        host.take_written()
-                    },
-                );
+                if may_pause {
+                    host.pausing = script_parse::Pausing::Content;
+                    if let Some(loader) = &mut host.loader {
+                        loader.wakes = true;
+                    }
+                }
+                let mut parsed = host.parse(&html);
                 let later = self.subresource_mode == LoadMode::Deferred;
+                let paused = host.parse_paused();
                 host.guarded(&mut parsed.document, |host, doc| match later {
+                    true if paused => host.end_parse_layout(),
                     true => host.finish_later(doc),
                     false => host.finish(doc),
                 });
@@ -5039,6 +5286,7 @@ impl View {
         let mut page = Page {
             url,
             referrer_policy,
+            parsing: script.as_ref().is_some_and(|s| s.parse_paused()),
             base,
             html,
             encoding,
@@ -5054,7 +5302,9 @@ impl View {
             sheet_stats: loaded.stats,
             render_block: None,
             presented: false,
+            new_links: false,
             new_sheets: false,
+            layout_waits: false,
             nav: None,
             blocked_at_build: Vec::new(),
             started_at_build: false,
@@ -5232,6 +5482,14 @@ impl View {
         self.queue_blocked_images();
     }
 
+    /// The rendering update before a frame is taken. Style sheets that the parser of a shown page
+    /// waits for hold back what came with them.
+    fn flush_for_frame(&mut self) {
+        if !(self.page.as_ref()).is_some_and(|p| p.presented && p.render_block.is_some()) {
+            self.flush_rendering(false);
+        }
+    }
+
     fn flush_rendering_inner(&mut self, notify: bool) {
         if self.page.is_none() {
             return;
@@ -5248,6 +5506,10 @@ impl View {
     /// [`EngineConfig::frame_pacing`]).
     fn update_waits(&self, now: Instant) -> Option<Instant> {
         let page = self.page.as_ref()?;
+        if page.new_links {
+            // Their sheets are requested first.
+            return Some(now);
+        }
         if let Some(deadline) = page.render_block {
             return (page.sheet_cache.pending_applied() > 0 && now < deadline).then_some(deadline);
         }
@@ -5288,6 +5550,7 @@ impl View {
             anim_now: self.anim_now,
             updating: self.updating,
             for_script: false,
+            styles_only: false,
         }
     }
 
@@ -5328,6 +5591,9 @@ pub(crate) struct FlushEnv {
     /// A script that asks for layout: it needs no display list, which is made when the page is
     /// painted, once for all that the scripts asked.
     pub(crate) for_script: bool,
+    /// Only the styles have to be up to date: a layout that they ask for waits, as a dirty bit,
+    /// for what needs it.
+    pub(crate) styles_only: bool,
 }
 
 /// The rendering update of a [`View::pump`], while it runs.
@@ -5347,7 +5613,7 @@ impl FlushEnv {
     /// [`View::invalidate_frame`] for the page being updated.
     pub(crate) fn invalidate_frame(&mut self, page: &Page) {
         // The first paint waits for the stylesheets pending at the build: nothing to show yet.
-        if page.render_block.is_some() {
+        if page.unpainted() {
             return;
         }
         self.frame_wanted = true;
@@ -5383,7 +5649,10 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     // scroll ranges: run a few style/layout passes until the animated values settle.
     for _ in 0..4 {
         flush_page_once(page, env);
-        if (page.dirty.is_clean() && !page.new_sheets) || env.updating == Some(Update::Deferred) {
+        if (page.dirty.is_clean() && !page.new_sheets)
+            || env.updating == Some(Update::Deferred)
+            || (env.styles_only && page.styles_hold())
+        {
             break;
         }
     }
@@ -5413,6 +5682,7 @@ fn take_in_changes(page: &mut Page, env: &mut FlushEnv) {
     }
     if page.document.has_pending_mutations() {
         let batch = page.document.take_mutations();
+        page.read_referrer_policy();
         if let Some(reports) = &page.style_reports {
             reports.changed_styles(&page.csp, &page.document, &batch);
         }
@@ -5475,6 +5745,10 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
     if page.dirty.is_clean() && !page.new_sheets {
         return;
     }
+    if env.styles_only && page.styles_hold() {
+        return;
+    }
+    page.layout_waits = false;
     page.boxes = boxes::Boxes::default();
     page.layout_cache.forget_nodes(&page.dirty.take_text());
     let mut blocked = Vec::new();
@@ -5559,7 +5833,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
     // build is part of the document's first styles (CSS Transitions 2 §3.3): no element has
     // a before-change style, so the transition records of the build are dropped and its
     // styles are not kept as the before-change styles of the new ones.
-    let first_style = new_sheets && page.render_block.is_some();
+    let first_style = new_sheets && page.unpainted();
     let restyle = page.dirty.needs_restyle() || new_sheets;
     // The styles that are there can be kept where the sheet changes nothing: they only have to
     // count as the first, without what was animated. Starting styles are worked out for elements
@@ -5577,6 +5851,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
     let layout_needed = page.dirty.needs_layout() || new_sheets;
     let roots = page.dirty.take_roots();
     let arrived = page.dirty.take_images();
+    let drawn = page.dirty.take_canvases();
     let redraw = page.dirty.needs_redraw();
     page.dirty.clear();
     let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
@@ -5603,21 +5878,35 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
         )
     };
     // With container queries the styles are only final when their layout gives the containers
-    // the sizes they were computed with. If not, everything is restyled below, as often as it
-    // takes. The transitions are decided on the final styles.
+    // the sizes they were computed with. If not, what reads the sizes is restyled, and everything
+    // is below when they do not come to rest. The transitions are decided on the final styles.
     let anchors = scroll_anchor::capture(page, env.scroll_y);
     let mut laid_out = false;
-    if let Some(o) = &outcome
+    if let Some(o) = &mut outcome
         && page.styles.container_sizes().is_some()
         && (layout_needed || o.kind >= lode_css::ChangeKind::Layout)
     {
-        page.layout = layout_kept_styles(
-            (&page.document, &page.styles, &page.fonts.ctx),
-            (&page.layout_cache, &page.images.by_node),
-            env,
-        );
         laid_out = true;
-        if !container_sizes_hold(&page.styles, &page.layout) {
+        let inputs = transitions::RestyleInputs {
+            doc: &page.document,
+            sheets: &sheets,
+            viewport: env.viewport.style_viewport(),
+            fonts: &fonts::FontUnits::new(&page.fonts.ctx),
+            environment: env.environment,
+        };
+        let holds = settle_container_sizes(
+            &inputs,
+            page.transitions.overrides(),
+            (&mut page.styles, &mut page.layout, o),
+            |styles| {
+                layout_kept_styles(
+                    (&page.document, styles, &page.fonts.ctx),
+                    (&page.layout_cache, &page.images.by_node),
+                    env,
+                )
+            },
+        );
+        if !holds {
             outcome = None;
         }
     }
@@ -5643,11 +5932,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
             transitions::Settled::Unchanged => {}
             transitions::Settled::Restyled(t) => {
                 laid_out &= t.kind == lode_css::ChangeKind::None;
-                o.kind = o.kind.max(t.kind);
-                o.changes.extend(t.changes);
-                // The boxes show the styles from before the first of the two.
-                o.painted.extend(t.painted);
-                o.recomputed += t.recomputed;
+                o.add(t);
             }
             // The full restyle below applies the new animated values.
             transitions::Settled::RestyleAll => outcome = None,
@@ -5665,6 +5950,9 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
     };
     if let Some(o) = &outcome {
         env.counters.incremental_restyles += 1;
+        if images::restyles_svg(&page.document, &o.changes) {
+            page.images.touch_inline();
+        }
         // The images that arrived, where the layout does not depend on them.
         let shown = (!layout_needed && o.kind < lode_css::ChangeKind::Layout)
             .then(|| match &arrived {
@@ -5681,7 +5969,11 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 .filter(|_| !images::take_content(&mut page.images, &page.layout)),
                 None => Some(false),
             })
-            .flatten();
+            .flatten()
+            .and_then(|shown| {
+                let drawn = lode_layout::place_canvases(&mut page.layout, &page.document, &drawn)?;
+                Some(shown | drawn)
+            });
         if let Some(shown) = shown {
             let repaint = o.kind != lode_css::ChangeKind::None;
             if !repaint && !shown && !redraw {
@@ -5697,9 +5989,6 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 )
             {
                 env.counters.paint_only_updates += 1;
-                if repaint {
-                    page.images.touch_inline();
-                }
                 page.paint_stale = true;
                 return;
             }
@@ -5717,6 +6006,11 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
             page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
             full = true;
         }
+    }
+    if env.styles_only && !full && !laid_out && !page.styles_need_layout() {
+        page.dirty.relayout(&page.document);
+        page.layout_waits = true;
+        return;
     }
     if !full && !laid_out {
         page.layout = layout_kept_styles(
@@ -5783,7 +6077,11 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
         env.counters.restyles += 1;
     }
     env.counters.relayouts += 1;
-    page.images.touch_inline();
+    if full {
+        page.images.touch_inline();
+    } else {
+        page.images.place_inline();
+    }
     images::load_backgrounds(&mut page.images, &page.document, &page.layout);
     if images::take_content(&mut page.images, &page.layout) {
         page.layout = layout_kept_styles(
@@ -5799,6 +6097,32 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
     // What this changes is restyled by the next pass, which need not come to paint anything.
     page.refresh_scroll_animations(env.scroll_y, size);
     page.paint_stale = true;
+}
+
+impl Page {
+    /// Reads the document's Referrer Policy again, for a `<meta>` that the parser came to after
+    /// the page was built.
+    fn read_referrer_policy(&mut self) {
+        if !self.parsing {
+            return;
+        }
+        let policy = referrer::document_policy(&self.document, self.referrer_policy);
+        self.referrer_policy = policy;
+        self.images.set_referrer_policy(policy);
+        self.fonts.set_referrer_policy(policy);
+    }
+
+    /// Whether the styles are those of the document as it is, and at most a layout is missing.
+    fn styles_hold(&self) -> bool {
+        self.layout_waits && self.dirty.styles_hold() && !self.new_sheets
+    }
+
+    /// Whether a layout can change the styles: container queries and scroll-driven animations.
+    fn styles_need_layout(&self) -> bool {
+        self.styles.container_sizes().is_some()
+            || self.styles.has_scroll_timelines(&self.document)
+            || !self.transitions.scroll_overrides().is_empty()
+    }
 }
 
 /// Lays a page out with the styles it has.
@@ -5825,6 +6149,47 @@ fn container_sizes(layout: &lode_layout::LayoutTree) -> lode_css::ContainerSizes
         sizes.insert(node, w, h);
     }
     sizes
+}
+
+/// Lays out `styles`, which an incremental restyle made (`outcome`), and restyles what the sizes
+/// of the query containers in that layout change, until they are those that the styles were
+/// computed with. `false` when that takes too long or the restyle gives up.
+fn settle_container_sizes(
+    inputs: &transitions::RestyleInputs<'_>,
+    overrides: &lode_css::Overrides,
+    (styles, layout, outcome): (
+        &mut lode_css::StyledDocument,
+        &mut lode_layout::LayoutTree,
+        &mut lode_css::RestyleOutcome,
+    ),
+    mut lay_out: impl FnMut(&lode_css::StyledDocument) -> lode_layout::LayoutTree,
+) -> bool {
+    for _ in 0..MAX_STYLE_LAYOUT_PASSES {
+        *layout = lay_out(styles);
+        let sizes = container_sizes(layout);
+        if styles.container_sizes().is_none_or(|old| *old == sizes) {
+            return true;
+        }
+        let Some(more) = lode_css::restyle_for_container_sizes(
+            inputs.doc,
+            inputs.sheets,
+            inputs.viewport,
+            styles,
+            sizes,
+            inputs.fonts,
+            overrides,
+            &inputs.environment,
+        ) else {
+            return false;
+        };
+        // A layout of the same styles is the same.
+        let settled = more.kind == lode_css::ChangeKind::None;
+        outcome.add(more);
+        if settled {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether the containers have the sizes in `layout`, a layout of `styles`, that the styles were
