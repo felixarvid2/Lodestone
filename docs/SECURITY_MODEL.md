@@ -2234,7 +2234,7 @@ passes. After a full restyle the replaced styles are kept until the
 transitions are decided, as the before-change styles (one vector of shared
 pointers, no copies). The after-change values of animated inherited properties
 that the cascade passes down are at most one per inherited animatable property
-(five) per element. Elements taken out of the tree are noted (at most
+(six) per element. Elements taken out of the tree are noted (at most
 65 536 waiting at once) so that they come back without a before-change style.
 Interpolated lengths and
 numbers are clamped to the property's range (non-negative widths, paddings and

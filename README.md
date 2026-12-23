@@ -340,9 +340,10 @@ and highlighting does not change it.
   `from-font` are not supported) and `math-style` / `math-depth` with `font-size: math`
   (`math-style: normal | compact`, inherited; `math-depth` inherited, initial `0`, `auto-add`
   adding one in compact style; `font-size: math` scales the parent's font size by 0.71 per depth
-  level, bounded; the UA sheet sets `math-style: compact` on `math` and the script-depth rules
-  on script and fraction children; MathML layout, `math-shift`, `math-auto` and the OpenType
-  MATH table constants are not supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow` with `clip`, `ellipsis`, `<string>` and two values included). `writing-mode: vertical-rl | vertical-lr` lays out block-level boxes with block-level children or inline content in vertical columns, lays out a horizontal box inside a vertical one in its own axes (nested orthogonal boxes up to 8 deep), and paints text rotated 90° clockwise or upright per character (`text-orientation`), with a small Unicode Vertical_Orientation table; logical properties resolve their axes through the writing mode and direction; inline-block, floats, tables, flex and grid in vertical modes, text decorations, emphasis, shadows, ellipsis and bidi in vertical text are not supported.
+  level, bounded, and `math-depth` transitions and animates as an integer; the UA sheet sets
+  `math-style: compact` on `math` and the script-depth rules on script and fraction children;
+  MathML layout, `math-shift`, `math-auto` and the OpenType MATH table constants are not
+  supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow` with `clip`, `ellipsis`, `<string>` and two values included). `writing-mode: vertical-rl | vertical-lr` lays out block-level boxes with block-level children or inline content in vertical columns, lays out a horizontal box inside a vertical one in its own axes (nested orthogonal boxes up to 8 deep), and paints text rotated 90° clockwise or upright per character (`text-orientation`), with a small Unicode Vertical_Orientation table; logical properties resolve their axes through the writing mode and direction; inline-block, floats, tables, flex and grid in vertical modes, text decorations, emphasis, shadows, ellipsis and bidi in vertical text are not supported.
 - Floats accept `shape-outside` (`inset()` with round, `circle()`, `ellipse()`, `polygon()`
   with nonzero or evenodd fill and at most 1024 points, and a reference box
   `margin-box | border-box | padding-box | content-box`) and `shape-margin` (a non-negative

@@ -57,7 +57,7 @@
 //! and `calc()` of a length and a percentage (`width`, `height`, `min-*`, `max-*`, margins,
 //! paddings, insets, `text-indent`), px values (border and outline widths, `outline-offset`,
 //! `letter-spacing`, `word-spacing`), numbers (`flex-grow`, `flex-shrink`), integers (`order`,
-//! `z-index` other than `auto`), `visibility`, `transform` (matching function lists, or a 2D
+//! `math-depth`, `z-index` other than `auto`), `visibility`, `transform` (matching function lists, or a 2D
 //! matrix decomposition when both lists are free of percentages) and `box-shadow` (lists are
 //! padded with transparent zero shadows; matching `inset`). Any other property, and a pair of
 //! values of a listed property that cannot be interpolated (`auto` and a length, a `calc()` with
@@ -856,7 +856,7 @@ pub(crate) fn parse(name: &str, toks: &[Token]) -> Option<Vec<(Prop, TransitionV
 // ---- values ----
 
 /// The properties that interpolate (see the module documentation).
-pub const ANIMATABLE_COUNT: usize = 45;
+pub const ANIMATABLE_COUNT: usize = 46;
 pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Color,
     Prop::BackgroundColor,
@@ -897,6 +897,7 @@ pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::FlexGrow,
     Prop::FlexShrink,
     Prop::Order,
+    Prop::MathDepth,
     Prop::ZIndex,
     Prop::Visibility,
     Prop::ClipPath,
@@ -961,6 +962,7 @@ fn prop_name(p: Prop) -> &'static str {
         Prop::FlexGrow => "flex-grow",
         Prop::FlexShrink => "flex-shrink",
         Prop::Order => "order",
+        Prop::MathDepth => "math-depth",
         Prop::ZIndex => "z-index",
         Prop::Visibility => "visibility",
         Prop::Display => "display",
@@ -1109,6 +1111,7 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
         Prop::FlexGrow => V::Number(s.flex_grow),
         Prop::FlexShrink => V::Number(s.flex_shrink),
         Prop::Order => V::Integer(s.order),
+        Prop::MathDepth => V::Integer(s.math_depth),
         Prop::ZIndex => V::ZIndex(s.z_index),
         Prop::Visibility => V::Visibility(s.visibility),
         Prop::Display => V::Display(s.display),
@@ -1357,6 +1360,7 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
         (Prop::FlexGrow, V::Number(n)) => s.flex_grow = non_negative(*n),
         (Prop::FlexShrink, V::Number(n)) => s.flex_shrink = non_negative(*n),
         (Prop::Order, V::Integer(n)) => s.order = *n,
+        (Prop::MathDepth, V::Integer(n)) => s.math_depth = *n,
         (Prop::ZIndex, V::ZIndex(z)) => s.z_index = *z,
         (Prop::Visibility, V::Visibility(v)) => s.visibility = *v,
         (Prop::Display, V::Display(d)) => s.display = *d,
@@ -1383,6 +1387,16 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
 
 fn lerp(a: f32, b: f32, p: f32) -> f32 {
     a + (b - a) * p
+}
+
+/// An integer interpolated in `f64` so that the whole `i32` range stays exact. The result is
+/// rounded to the nearest integer with ties towards +∞ (CSS Values 4 §5.2.1) and saturated to
+/// the `i32` range.
+fn lerp_integer(a: i32, b: i32, p: f32) -> i32 {
+    let v = f64::from(a) + (f64::from(b) - f64::from(a)) * f64::from(p);
+    (v + 0.5)
+        .floor()
+        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
 }
 
 /// `clip-path`: interpolates two `shape()` shapes when their command lists match; anything else
@@ -1879,10 +1893,8 @@ fn interpolate_with(
     Some(match (a, b) {
         (V::Color(x), V::Color(y)) => V::Color(interpolate_color(*x, *y, p)),
         (V::Number(x), V::Number(y)) => V::Number(lerp(*x, *y, p)),
-        (V::Integer(x), V::Integer(y)) => V::Integer(lerp(*x as f32, *y as f32, p).round() as i32),
-        (V::ZIndex(Some(x)), V::ZIndex(Some(y))) => {
-            V::ZIndex(Some(lerp(*x as f32, *y as f32, p).round() as i32))
-        }
+        (V::Integer(x), V::Integer(y)) => V::Integer(lerp_integer(*x, *y, p)),
+        (V::ZIndex(Some(x)), V::ZIndex(Some(y))) => V::ZIndex(Some(lerp_integer(*x, *y, p))),
         (V::Lpa(x), V::Lpa(y)) => {
             let (v, kind) = lerp_linear(linear_of_lpa(x)?, linear_of_lpa(y)?, p);
             V::Lpa(match kind {
@@ -4108,6 +4120,202 @@ mod tests {
             Some(AnimValue::Integer(3))
         );
         assert!(interpolate(&AnimValue::ZIndex(None), &AnimValue::ZIndex(Some(3)), 0.5).is_none());
+    }
+
+    #[test]
+    fn math_depth_is_an_animatable_integer() {
+        let mut s = ComputedStyle {
+            math_depth: 2,
+            ..ComputedStyle::default()
+        };
+        assert_eq!(read(&s, Prop::MathDepth), Some(AnimValue::Integer(2)));
+        write(&mut s, Prop::MathDepth, &AnimValue::Integer(-3));
+        assert_eq!(s.math_depth, -3);
+        // A mismatched value leaves the property alone and does not interpolate.
+        write(&mut s, Prop::MathDepth, &AnimValue::Number(1.0));
+        assert_eq!(s.math_depth, -3);
+        assert!(interpolate(&AnimValue::Integer(1), &AnimValue::Number(2.0), 0.5).is_none());
+        assert!(interpolate(&AnimValue::Integer(1), &AnimValue::ZIndex(Some(2)), 0.5).is_none());
+        // Midpoints, values beyond the exact range of `f32`, and saturation at the bounds.
+        assert_eq!(
+            interpolate(&AnimValue::Integer(1), &AnimValue::Integer(4), 0.5),
+            Some(AnimValue::Integer(3))
+        );
+        assert_eq!(
+            interpolate(
+                &AnimValue::Integer(16_777_217),
+                &AnimValue::Integer(16_777_218),
+                0.25
+            ),
+            Some(AnimValue::Integer(16_777_217))
+        );
+        assert_eq!(
+            interpolate(
+                &AnimValue::Integer(i32::MAX),
+                &AnimValue::Integer(i32::MIN),
+                0.5
+            ),
+            Some(AnimValue::Integer(0))
+        );
+        // Ties round towards +∞: -0.5 -> 0 and -2.5 -> -2.
+        assert_eq!(
+            interpolate(&AnimValue::Integer(-1), &AnimValue::Integer(0), 0.5),
+            Some(AnimValue::Integer(0))
+        );
+        assert_eq!(
+            interpolate(&AnimValue::Integer(-3), &AnimValue::Integer(-2), 0.5),
+            Some(AnimValue::Integer(-2))
+        );
+        assert_eq!(
+            interpolate(
+                &AnimValue::Integer(i32::MAX),
+                &AnimValue::Integer(i32::MIN),
+                -2.0
+            ),
+            Some(AnimValue::Integer(i32::MAX))
+        );
+        assert_eq!(
+            interpolate(
+                &AnimValue::Integer(i32::MAX),
+                &AnimValue::Integer(i32::MIN),
+                2.0
+            ),
+            Some(AnimValue::Integer(i32::MIN))
+        );
+    }
+
+    #[test]
+    fn math_depth_transitions_from_every_specified_form() {
+        let sheet = crate::parse_stylesheet(
+            ".t { transition: math-depth 1s linear } .z { math-depth: 0 }              .add { math-depth: add(4) } .auto { math-depth: auto-add }              .lo { math-depth: 2147483645 } .hi { math-depth: 2147483647 }              body { math-style: compact; math-depth: 3 }",
+            crate::Origin::Author,
+        );
+        let (mut doc, els) = divs(3);
+        for (el, class) in [(els[0], "t z"), (els[1], "t z"), (els[2], "t lo")] {
+            doc.set_attribute(el, "class", class);
+        }
+        let vp = crate::Viewport {
+            width: 800.0,
+            height: 600.0,
+            device_pixel_ratio: 1.0,
+        };
+        let style = |doc: &Document, tr: &Transitions, old: Option<&mut StyledDocument>| {
+            let mut s = crate::compute_styles_animated(
+                doc,
+                &[crate::user_agent_stylesheet(), &sheet],
+                vp,
+                &crate::ContainerSizes::default(),
+                &crate::NoFontMetrics,
+                tr.overrides(),
+            );
+            if let Some(old) = old {
+                s.keep_before_change(old);
+            }
+            s
+        };
+        let mut tr = Transitions::new();
+        let t0 = Instant::now();
+        let mut styles = style(&doc, &tr, None);
+        tr.after_style(&doc, &mut styles, Some(t0));
+        for (el, class) in [
+            (els[0], "t z add"),
+            (els[1], "t z auto"),
+            (els[2], "t lo hi"),
+        ] {
+            doc.set_attribute(el, "class", class);
+        }
+        let mut next = style(&doc, &tr, Some(&mut styles));
+        let changed = tr.after_style(&doc, &mut next, Some(t0));
+        assert_eq!(changed, els);
+        assert_eq!(tr.running(), 3);
+        styles = next;
+        let at = t0 + std::time::Duration::from_millis(500);
+        tr.tick(at);
+        let mut next = style(&doc, &tr, Some(&mut styles));
+        let _ = tr.after_style(&doc, &mut next, Some(at));
+        styles = next;
+        assert_eq!(
+            tr.overrides().value(els[0], "math-depth"),
+            Some(&AnimValue::Integer(4))
+        );
+        assert_eq!(
+            tr.overrides().value(els[1], "math-depth"),
+            Some(&AnimValue::Integer(2))
+        );
+        assert_eq!(
+            tr.overrides().value(els[2], "math-depth"),
+            Some(&AnimValue::Integer(2147483646))
+        );
+        for (el, want) in [(els[0], 4), (els[1], 2), (els[2], 2147483646)] {
+            assert_eq!(styles.get(el).unwrap().math_depth, want);
+        }
+        let at = t0 + std::time::Duration::from_millis(1000);
+        tr.tick(at);
+        let mut next = style(&doc, &tr, Some(&mut styles));
+        let _ = tr.after_style(&doc, &mut next, Some(at));
+        styles = next;
+        assert_eq!(tr.running(), 0);
+        for (el, want) in [(els[0], 7), (els[1], 4), (els[2], 2147483647)] {
+            assert_eq!(styles.get(el).unwrap().math_depth, want);
+        }
+    }
+
+    #[test]
+    fn a_math_depth_transition_rescales_font_size_math() {
+        let sheet = crate::parse_stylesheet(
+            "body { font-size: 16px }              .a { font-size: math; math-depth: 0; transition: math-depth 1s linear }              .b { math-depth: 2 }",
+            crate::Origin::Author,
+        );
+        let (mut doc, els) = divs(1);
+        doc.set_attribute(els[0], "class", "a");
+        let vp = crate::Viewport {
+            width: 800.0,
+            height: 600.0,
+            device_pixel_ratio: 1.0,
+        };
+        let style = |doc: &Document, tr: &Transitions, old: Option<&mut StyledDocument>| {
+            let mut s = crate::compute_styles_animated(
+                doc,
+                &[crate::user_agent_stylesheet(), &sheet],
+                vp,
+                &crate::ContainerSizes::default(),
+                &crate::NoFontMetrics,
+                tr.overrides(),
+            );
+            if let Some(old) = old {
+                s.keep_before_change(old);
+            }
+            s
+        };
+        let mut tr = Transitions::new();
+        let t0 = Instant::now();
+        let mut styles = style(&doc, &tr, None);
+        assert!(close(styles.get(els[0]).unwrap().font_size, 16.0));
+        tr.after_style(&doc, &mut styles, Some(t0));
+        doc.set_attribute(els[0], "class", "a b");
+        let mut next = style(&doc, &tr, Some(&mut styles));
+        assert_eq!(tr.after_style(&doc, &mut next, Some(t0)), els);
+        styles = next;
+        let at = t0 + std::time::Duration::from_millis(500);
+        tr.tick(at);
+        let mut next = style(&doc, &tr, Some(&mut styles));
+        let _ = tr.after_style(&doc, &mut next, Some(at));
+        styles = next;
+        assert!(
+            close(styles.get(els[0]).unwrap().font_size, 16.0 * 0.71),
+            "{}",
+            styles.get(els[0]).unwrap().font_size
+        );
+        let at = t0 + std::time::Duration::from_millis(1000);
+        tr.tick(at);
+        let mut next = style(&doc, &tr, Some(&mut styles));
+        let _ = tr.after_style(&doc, &mut next, Some(at));
+        styles = next;
+        assert!(
+            close(styles.get(els[0]).unwrap().font_size, 16.0 * 0.71 * 0.71),
+            "{}",
+            styles.get(els[0]).unwrap().font_size
+        );
     }
 
     #[test]
