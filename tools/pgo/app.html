@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Training page for tools/pgo.py</title>
+<style>
+:root { --line: #ddd; --accent: #1565c0; }
+body { font: 15px/1.5 sans-serif; margin: 0; }
+header, .bar { display: flex; gap: 8px; align-items: center; padding: 8px; border-bottom: 1px solid var(--line); }
+.list { list-style: none; margin: 0; padding: 0; }
+.row { display: flex; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.row .name { flex: 1; min-width: 0; }
+.row:nth-child(even) { background: #fafafa; }
+.row.done .name { text-decoration: line-through; color: #888; }
+.row > input:checked + .name { opacity: .7; }
+.row:not(.done):hover, .row button:focus { color: var(--accent); }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; padding: 8px; }
+.card { border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+.card h3::before { content: "# "; color: var(--accent); }
+.hidden { display: none; }
+</style>
+<header><h1>Tasks</h1><input id="new" placeholder="New"><span id="count"></span></header>
+<ul class="list" id="list"></ul>
+<div class="cards" id="cards"></div>
+<div id="out"></div>
+<script>
+"use strict";
+// What a page's own code and its libraries do most: closures, classes, small objects, arrays,
+// strings, events, and reading and writing the document. Written for this purpose.
+const $ = s => document.querySelector(s);
+class Emitter {
+  #listeners = new Map();
+  on(type, f) { (this.#listeners.get(type) ?? this.#listeners.set(type, []).get(type)).push(f); return this; }
+  emit(type, ...args) { for (const f of this.#listeners.get(type) ?? []) f.apply(this, args); }
+}
+class Store extends Emitter {
+  items = [];
+  #next = 1;
+  add(name) { this.items = [...this.items, { id: this.#next++, name, done: false }]; this.emit("change", "add"); }
+  toggle(id) { this.items = this.items.map(x => x.id === id ? { ...x, done: !x.done } : x); this.emit("change", "toggle"); }
+  remove(id) { this.items = this.items.filter(x => x.id !== id); this.emit("change", "remove"); }
+  get left() { return this.items.reduce((n, x) => n + (x.done ? 0 : 1), 0); }
+}
+// A small virtual document, compared and written like the libraries do it.
+const h = (tag, props, ...children) => ({ tag, props: props || {}, children: children.flat(), key: props && props.key });
+function make(v) {
+  if (typeof v !== "object") return document.createTextNode(String(v));
+  const el = v.el = document.createElement(v.tag);
+  for (const k in v.props) set(el, k, v.props[k]);
+  for (const c of v.children) el.appendChild(make(c));
+  return el;
+}
+function set(el, k, value) {
+  if (k === "key") return;
+  if (k.startsWith("on")) el[k] = value;
+  else if (k === "className") el.className = value;
+  else if (k in el && typeof value === "boolean") el[k] = value;
+  else if (value == null) el.removeAttribute(k);
+  else el.setAttribute(k, value);
+}
+function patch(el, a, b) {
+  if (typeof a !== "object" || typeof b !== "object") {
+    if (a !== b) el.nodeValue = String(b);
+    return;
+  }
+  b.el = el;
+  for (const k of Object.keys({ ...a.props, ...b.props }))
+    if (a.props[k] !== b.props[k]) set(el, k, b.props[k]);
+  const old = new Map(a.children.map((c, i) => [c.key ?? i, c]));
+  const nodes = [...el.childNodes], at = new Map(a.children.map((c, i) => [c, nodes[i]]));
+  b.children.forEach((c, i) => {
+    const was = old.get(c.key ?? i);
+    let node = was === undefined ? undefined : at.get(was);
+    if (node && was.tag === c.tag) { patch(node, was, c); old.delete(c.key ?? i); }
+    else node = make(c);
+    if (el.childNodes[i] !== node) el.insertBefore(node, el.childNodes[i] || null);
+  });
+  for (const c of old.values()) at.get(c)?.remove();
+}
+const store = new Store();
+let tree = h("ul", {});
+const row = x => h("li", { key: x.id, className: "row" + (x.done ? " done" : ""), "data-id": x.id },
+  h("input", { type: "checkbox", checked: x.done }), h("span", { className: "name" }, x.name),
+  h("button", { title: `Remove ${x.name}` }, "x"));
+store.on("change", () => {
+  const next = h("ul", {}, store.items.map(row));
+  patch($("#list"), tree, next);
+  tree = next;
+  $("#count").textContent = `${store.left} left`;
+});
+$("#list").addEventListener("click", e => {
+  const li = e.target.closest(".row");
+  if (!li) return;
+  const id = Number(li.dataset.id);
+  if (e.target.matches("button")) store.remove(id); else store.toggle(id);
+});
+function lists(round) {
+  for (let i = 0; i < 40; i++) store.add(`Item ${round}.${i} ${"lorem ipsum dolor sit amet".slice(0, 5 + i % 20)}`);
+  for (const box of document.querySelectorAll(".row > input")) box.click();
+  $("#list").getBoundingClientRect();
+  for (const b of [...document.querySelectorAll(".row button")].reverse()) b.click();
+}
+function markup(round) {
+  const data = JSON.parse(JSON.stringify(Array.from({ length: 60 }, (_, i) =>
+    ({ id: i, title: `Card "${i}"`, tags: ["a", "b", i % 3 ? "c" : "d"], price: i * 1.25 + round }))));
+  data.sort((a, b) => b.price % 7 - a.price % 7 || a.title.localeCompare(b.title));
+  $("#cards").innerHTML = data.map(({ id, title, tags, price }) =>
+    `<div class="card c${id % 5}" id="card-${id}"><h3>${title.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`)}</h3>` +
+    `<p>${tags.join(", ")}</p><b>${price.toFixed(2)}</b></div>`).join("");
+  for (const el of $("#cards").children) {
+    const { width, height } = el.getBoundingClientRect();
+    el.style.minHeight = `${Math.round(height + width / 100)}px`;
+    if (/c[13]\b/.test(el.className)) el.classList.toggle("hidden", round % 2 === 0);
+  }
+  return document.getElementById("card-7").offsetTop + document.querySelectorAll(".card:not(.hidden) > h3").length;
+}
+function compute(round) {
+  const words = {}, points = [];
+  for (let i = 0; i < 4000; i++) {
+    const w = "w" + (i * 7919 + round) % 311;
+    words[w] = (words[w] || 0) + 1;
+    points.push({ x: Math.sin(i / 50) * 100, y: i % 97, name: w });
+  }
+  const sum = points.filter(p => p.y > 10).map(p => p.x * p.y).reduce((a, b) => a + b, 0);
+  let s = "";
+  for (const [k, n] of Object.entries(words)) s += `${k}=${n};`;
+  const parts = s.split(";").map(p => p.split("=")).filter(p => p.length === 2);
+  return Object.fromEntries(parts).w1 + sum + s.indexOf("w300");
+}
+async function run() {
+  let total = 0;
+  for (let round = 0; round < 12; round++) {
+    lists(round);
+    total += markup(round) + compute(round);
+    await new Promise(r => setTimeout(r));
+    await Promise.resolve(round).then(x => x + 1);
+  }
+  $("#out").textContent = `Done: ${Math.round(total)}`;
+  console.log("trained");
+}
+run();
+</script>

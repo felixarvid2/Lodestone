@@ -136,6 +136,7 @@ impl Server {
 }
 
 /// What the broker must know of a request to the page's own origin when its answer comes.
+#[derive(Clone)]
 pub(super) struct Own {
     pub(super) target: Url,
     pub(super) method: Method,
@@ -194,6 +195,8 @@ struct Line {
 
 /// What came in from a service.
 pub(super) enum News {
+    /// The beginning of the page, whose end is still to come.
+    Begun(Done),
     Done(Done),
     /// For the renderer as it is.
     Socket(Packet),
@@ -489,6 +492,25 @@ impl Requests {
                     server.until = Instant::now() + server.patience;
                     let (id, response, body) = match packet {
                         Some((Message::Fetched { id, response }, body)) => (id, response, body),
+                        Some((
+                            Message::Beginning {
+                                id,
+                                status,
+                                headers,
+                            },
+                            body,
+                        )) if (self.waiting.get(&id)).is_some_and(|w| {
+                            w.lane == lane && w.own.as_ref().is_some_and(|o| o.document.is_some())
+                        }) =>
+                        {
+                            let waiting = &self.waiting[&id];
+                            return Some(News::Begun(Done {
+                                id: waiting.id,
+                                response: Some((status, headers)),
+                                body,
+                                own: waiting.own.clone(),
+                            }));
+                        }
                         Some((Message::Socket { id, act }, body))
                             if self.lines.get(&id).is_none_or(|l| l.lane == lane) =>
                         {
@@ -585,7 +607,7 @@ impl Requests {
             while self.waiting.values().any(counts)
                 && let Some(news) = self.poll(end.saturating_duration_since(Instant::now()), None)
             {
-                if let News::Done(mut done) = news {
+                if let News::Begun(mut done) | News::Done(mut done) = news {
                     done.keep_cookies(Some(&jar));
                 }
             }
@@ -642,6 +664,7 @@ fn a_service_that_dies_refuses_its_own_requests_and_is_started_a_few_times_only(
     };
     let answer = |requests: &mut Requests| match requests.poll(Duration::from_secs(10), None)? {
         News::Done(done) => Some(done),
+        News::Begun(begun) => panic!("{:?}", begun.id),
         News::Socket(packet) => panic!("{packet:?}"),
     };
     for start in 1..=MAX_STARTS as u32 {

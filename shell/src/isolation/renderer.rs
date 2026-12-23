@@ -18,7 +18,7 @@ use std::io::{self, Cursor, Read, Write};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU32, Ordering},
-    mpsc::{self, RecvTimeoutError, SyncSender},
+    mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
 };
 use std::time::{Duration, Instant};
 
@@ -30,7 +30,7 @@ enum Out {
     Ask(Message, SyncSender<Packet>),
     /// A [`Message::Fetch`] or [`Message::Foreign`], numbered by the pipe's owner. Its answer
     /// comes when it comes.
-    Request(Message, Vec<u8>, SyncSender<Packet>, CancelToken),
+    Request(Message, Vec<u8>, mpsc::Sender<Packet>, CancelToken),
     /// A WebSocket to open, by its number, and where its events go.
     Open(u32, Socket, SocketSink),
     /// What the page says about an open one.
@@ -93,6 +93,59 @@ fn body(r: &FetchRequest) -> Result<Vec<u8>, FetchError> {
     }
     Ok(body)
 }
+/// The answer to a request, and its body for who reads it as it comes.
+struct Arriving {
+    packets: Receiver<Packet>,
+    cancel: CancelToken,
+    body: Vec<u8>,
+    read: usize,
+    /// Whether the last packet had all of the body.
+    whole: bool,
+}
+impl Arriving {
+    fn next(&mut self) -> Result<Answer, FetchError> {
+        let packet = loop {
+            match self.packets.recv_timeout(CANCEL) {
+                // The page is gone. Its long polls must not keep the engine's few threads.
+                Err(RecvTimeoutError::Timeout) if self.cancel.is_cancelled() => {
+                    return Err(FetchError::Cancelled);
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                packet => break packet,
+            }
+        };
+        match packet {
+            Ok((
+                Message::Beginning {
+                    status, headers, ..
+                },
+                body,
+            )) => Ok((status, headers, body)),
+            Ok((
+                Message::Fetched {
+                    response: Some((status, headers)),
+                    ..
+                },
+                body,
+            )) => {
+                self.whole = true;
+                Ok((status, headers, body))
+            }
+            _ => Err(denied()),
+        }
+    }
+}
+impl Read for Arriving {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        while self.read >= self.body.len() && !self.whole {
+            // Each has what those before it had.
+            (_, _, self.body) = self.next().map_err(|e| io::Error::other(e.to_string()))?;
+        }
+        let n = (self.body.get(self.read..).unwrap_or(&[])).read(buffer)?;
+        self.read += n;
+        Ok(n)
+    }
+}
 struct Transport {
     out: SyncSender<Out>,
     container: Mutex<Option<(Url, String)>>,
@@ -109,32 +162,34 @@ impl Transport {
         body: Vec<u8>,
         cancel: &CancelToken,
     ) -> Result<Answer, FetchError> {
+        let mut arriving = self.start(message, body, cancel)?;
+        loop {
+            let answer = arriving.next()?;
+            if arriving.whole {
+                return Ok(answer);
+            }
+        }
+    }
+    /// Sends a request. More than one packet comes for the page itself: see `Beginning`.
+    fn start(
+        &self,
+        message: Message,
+        body: Vec<u8>,
+        cancel: &CancelToken,
+    ) -> Result<Arriving, FetchError> {
         // A packet over the limits would end this process.
         message.check(body.len()).map_err(|_| denied())?;
-        let (tx, rx) = mpsc::sync_channel(1);
+        let (tx, packets) = mpsc::channel();
         self.out
             .send(Out::Request(message, body, tx, cancel.clone()))
             .map_err(|_| denied())?;
-        let reply = loop {
-            match rx.recv_timeout(CANCEL) {
-                // The page is gone. Its long polls must not keep the engine's few threads.
-                Err(RecvTimeoutError::Timeout) if cancel.is_cancelled() => {
-                    return Err(FetchError::Cancelled);
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                reply => break reply,
-            }
-        };
-        match reply {
-            Ok((
-                Message::Fetched {
-                    response: Some((status, headers)),
-                    ..
-                },
-                body,
-            )) => Ok((status, headers, body)),
-            _ => Err(denied()),
-        }
+        Ok(Arriving {
+            packets,
+            cancel: cancel.clone(),
+            body: vec![],
+            read: 0,
+            whole: false,
+        })
     }
     /// A subresource of another origin, without cookies. A script request with a body, another
     /// method than GET and HEAD, or a header of its own goes as it is: the service makes its
@@ -368,6 +423,14 @@ impl Fetcher for Transport {
             credentials: r.include_credentials(),
             cookie: None,
         };
+        if r.progressive {
+            let mut arriving = self.start(message, body(r)?, cancel)?;
+            let first = arriving.next();
+            self.cookies.forget();
+            let (status, headers, body) = first?;
+            arriving.body = body;
+            return Ok(FetchResponse::new(status, headers, Box::new(arriving)));
+        }
         let reply = self.request(message, body(r)?, cancel);
         self.cookies.forget();
         answer(reply?)
@@ -1025,7 +1088,7 @@ const LEAVING: Duration = Duration::from_millis(20);
 #[derive(Default)]
 struct Pending {
     last: u32,
-    waiting: BTreeMap<u32, (SyncSender<Packet>, CancelToken)>,
+    waiting: BTreeMap<u32, (mpsc::Sender<Packet>, CancelToken)>,
     /// Open WebSockets, which may have news at any time.
     sockets: BTreeMap<u32, SocketSink>,
 }
@@ -1034,7 +1097,7 @@ impl Pending {
         &mut self,
         mut message: Message,
         body: &[u8],
-        waiting: (SyncSender<Packet>, CancelToken),
+        waiting: (mpsc::Sender<Packet>, CancelToken),
         input: &mut impl Read,
         output: &mut impl Write,
     ) -> io::Result<()> {
@@ -1087,6 +1150,12 @@ impl Pending {
     fn settle(&mut self, packet: Packet) -> io::Result<bool> {
         match packet.0 {
             Message::Queued => Ok(false),
+            Message::Beginning { id, .. } => {
+                if let Some((tx, _)) = self.waiting.get(&id) {
+                    let _ = tx.send(packet);
+                }
+                Ok(true)
+            }
             Message::Fetched { id, .. } => {
                 if let Some((tx, _)) = self.waiting.remove(&id) {
                     let _ = tx.send(packet);

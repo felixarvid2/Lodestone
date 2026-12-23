@@ -19,6 +19,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use lode_dom::{Document, NodeId};
 
@@ -145,6 +146,9 @@ pub(crate) struct KeptSets {
     pub(crate) has_selection: bool,
     /// What the selectors of the sheets depend on.
     pub(crate) features: Arc<crate::selector::Features>,
+    /// Numbers for the sheets that later indexes in the same document give to them too: a rule
+    /// is the same one, with the same effect, when its sheet has the same number.
+    pub(crate) sheet_ids: Vec<u64>,
 }
 
 impl std::fmt::Debug for KeptSets {
@@ -161,8 +165,34 @@ impl KeptSets {
         list: &SheetList<'_>,
         viewport: Viewport,
         env: Environment,
+        before: Option<&KeptSets>,
     ) -> Arc<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let sheets = &list.sheets[..];
+        // The sheets of the document stay in their order, and what comes or goes among them only
+        // has rules (see `sheet_roots`). Those of the shadow trees can come in another order.
+        let same_trees = |b: &KeptSets| {
+            let (old, new) = (&b.sheets[b.lists.0..], &sheets[list.document..]);
+            old.len() == new.len()
+                && old.iter().zip(new).all(|(a, b)| a.is(b))
+                && b.lists.1.len() == list.lists.len()
+                && b.lists.1.iter().zip(&list.lists).all(|(a, l)| {
+                    a.start - b.lists.0 == l.start - list.document && a.len() == l.len()
+                })
+        };
+        let mut from = 0;
+        let mut old_id = |i: usize| {
+            let b = before?;
+            if i >= list.document {
+                return same_trees(b).then(|| b.sheet_ids[b.lists.0 + i - list.document]);
+            }
+            let left = &b.sheets[from..b.lists.0];
+            from += left.iter().position(|o| o.is(sheets[i]))? + 1;
+            Some(b.sheet_ids[from - 1])
+        };
+        let sheet_ids = (0..sheets.len())
+            .map(|i| old_id(i).unwrap_or_else(|| NEXT.fetch_add(1, Ordering::Relaxed)))
+            .collect();
         let mut keys: LayerKeys = sheets.iter().map(|s| vec![None; s.layers.len()]).collect();
         let mut highlights = Vec::new();
         let mut indexed = 0;
@@ -204,6 +234,7 @@ impl KeptSets {
             shadow_rules: shadow,
             layer_keys: keys,
             highlights,
+            sheet_ids,
         })
     }
 

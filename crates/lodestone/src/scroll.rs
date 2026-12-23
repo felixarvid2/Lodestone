@@ -1204,7 +1204,7 @@ impl Page {
         );
         let changed = self.transitions.set_scroll_overrides(overrides);
         for &node in &changed {
-            self.dirty.restyle_element(&self.document, node);
+            self.dirty.animate_element(&self.document, node);
         }
         !changed.is_empty()
     }

@@ -12,8 +12,8 @@ use lode_css::SelectorList;
 use lode_dom::Document;
 
 use super::{
-    Builder, MAX_ID_SCAN, MAX_SELECTOR_BYTES, Shared, arg_string, arg_string_required, collections,
-    method, read, this_element, this_parent_node, wrap_opt,
+    Builder, MAX_SELECTOR_BYTES, Shared, arg_string, arg_string_required, collections, method,
+    read, this_element, this_parent_node, wrap_opt,
 };
 use std::rc::Rc;
 
@@ -26,14 +26,7 @@ fn get_element_by_id(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsR
     if wanted.is_empty() {
         return Ok(JsValue::null());
     }
-    let found = read(&shared, id, |d| {
-        collections::ElementsBelow::new(d, id)
-            .take(MAX_ID_SCAN)
-            .find(|&n| {
-                d.element(n)
-                    .is_some_and(|e| e.id() == Some(wanted.as_str()))
-            })
-    })?;
+    let found = read(&shared, id, |d| d.element_by_id(id, &wanted))?;
     wrap_opt(&shared, found)
 }
 

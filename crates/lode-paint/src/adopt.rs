@@ -99,7 +99,7 @@ pub(super) fn find<'a>(
         return out;
     }
     // The boxes of the elements between those and their containing blocks.
-    let mut steps: HashMap<NodeId, Option<Step<'a>>> = HashMap::new();
+    let mut steps: lode_dom::NodeMap<Option<Step<'a>>> = Default::default();
     let mut left = MAX_STEPS;
     for c in &found {
         let mut at = Some(c.node);

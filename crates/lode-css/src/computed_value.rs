@@ -2447,6 +2447,28 @@ pub fn computed_property_value(
     })
 }
 
+/// Whether the resolved value of `name` can be a used one, which takes a layout to know. True for
+/// some whose computed value is all there is, and never false for one that reads [`UsedValues`].
+pub fn resolves_with_layout(name: &str) -> bool {
+    const PARTS: [&str; 14] = [
+        "width",
+        "height",
+        "block",
+        "inline",
+        "margin",
+        "padding",
+        "inset",
+        "top",
+        "right",
+        "bottom",
+        "left",
+        "radius",
+        "transform",
+        "origin",
+    ];
+    PARTS.iter().any(|part| name.contains(part))
+}
+
 /// A property of the first flexbox draft.
 fn webkit_box_value(style: &ComputedStyle, name: &str) -> Option<String> {
     let own = style.webkit_flex;
@@ -2962,6 +2984,62 @@ mod tests {
         // Without the used values the computed ones show.
         assert_eq!(get(&s, "width"), "50%");
         assert_eq!(get(&s, "margin-top"), "auto");
+    }
+
+    #[test]
+    fn what_reads_used_values_is_known() {
+        let half = || LengthPercentage::Percent(50.0);
+        let corner = || crate::CornerRadius {
+            horizontal: half(),
+            vertical: half(),
+        };
+        let s = ComputedStyle {
+            position: Position::Absolute,
+            transform: vec![TransformFunction::Translate(half(), half())],
+            transform_origin: TransformOrigin {
+                x: half(),
+                y: half(),
+            },
+            perspective_origin: TransformOrigin {
+                x: half(),
+                y: half(),
+            },
+            border_radius: crate::BorderRadius {
+                top_left: corner(),
+                top_right: corner(),
+                bottom_right: corner(),
+                bottom_left: corner(),
+            },
+            ..ComputedStyle::default()
+        };
+        let used = UsedValues {
+            width: 401.0,
+            height: 23.0,
+            border_box: (411.0, 37.0),
+            margin: [1.0, 2.0, 3.0, 4.0],
+            padding: [5.0, 6.0, 7.0, 8.0],
+            inset: Some([10.0, 20.0, 30.0, 40.0]),
+        };
+        let mut read = 0;
+        let names = PROPERTIES.iter().map(|(n, _)| *n);
+        let names = names.chain(shorthand::SHORTHANDS.iter().map(|(n, _)| *n));
+        for name in names.chain(RENAMED.iter().map(|(n, _)| *n)) {
+            let differs = computed_property_value(&s, name, None)
+                != computed_property_value(&s, name, Some(&used));
+            assert!(!differs || resolves_with_layout(name), "{name}");
+            read += usize::from(differs);
+        }
+        assert_eq!(read, 25);
+        for name in [
+            "display",
+            "visibility",
+            "opacity",
+            "position",
+            "color",
+            "font-size",
+        ] {
+            assert!(!resolves_with_layout(name), "{name}");
+        }
     }
 
     #[test]

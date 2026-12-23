@@ -91,7 +91,7 @@ pub(crate) fn invalidate(
     let concerned: Vec<bool> = rules.all().iter().map(|r| changed.concerns(r)).collect();
     let mut sibling_rules = false;
     for (rule, _) in rules.all().iter().zip(&concerned).filter(|(_, c)| **c) {
-        if changed.matters(&rule.outer) {
+        if changed.matters(&rule.outer) || (changed.tree && rule.outer_places) {
             return None;
         }
         sibling_rules |= rule.sibling;

@@ -533,6 +533,13 @@ request comes, and `Set-Cookie`, redirects to other origins and downloads when t
 Of several requests for the page itself only the answer to the last one can redirect the tab or
 become a download.
 
+The page itself (a GET that answers 200) also comes in parts, as `Beginning`: its headers and what
+there is of the body, from the first KiB and each time that has doubled. The parent accepts it for
+no other request, treats its cookies like those of an answer, and gives the renderer only that of
+the last request for the page. The renderer then asks for what the page names while the rest is
+on its way. `Fetched` still ends the request, with the whole body or none, and redirects and
+downloads are decided there.
+
 The parent owns one cookie jar per window (`CookieJar`, RFC 6265bis), shared by its tabs. It is in
 memory unless `--cookie-file` keeps the persistent cookies. For each request the parent
 picks the `Cookie` header and hands it to the service for that request alone. A header

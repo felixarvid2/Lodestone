@@ -148,8 +148,8 @@ pub(crate) enum Delivery {
 /// Whether script changed `doc`. The changes are kept in `log` (see [`FrameScript::take_log`])
 /// for the frame's next refresh, which restyles what they can have changed (see
 /// `frames::FrameDoc::refresh`); the inserted subtrees are noted now (see
-/// `lode_css::Transitions::note_mutations`). `log` holds at most the document's mutation log cap
-/// of records; past it, it overflows like the document's own log (a full restyle).
+/// `lode_css::Transitions::note_mutations`). `log` is compacted and overflows (a full restyle)
+/// like the document's own log, see `Document::compact_mutations`.
 fn take_mutated(
     doc: &mut Document,
     transitions: &mut lode_css::Transitions,
@@ -159,11 +159,14 @@ fn take_mutated(
     if mutated {
         let batch = doc.take_mutations();
         transitions.note_mutations(&batch);
-        if batch.overflowed || log.records.len() + batch.records.len() > doc.mutation_log_cap() {
+        if batch.overflowed {
             log.overflowed = true;
             log.records.clear();
         } else if !log.overflowed {
             log.records.extend(batch.records);
+            if log.records.len() > doc.mutation_log_cap() {
+                doc.compact_mutations(log);
+            }
         }
     }
     mutated

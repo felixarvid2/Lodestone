@@ -251,8 +251,13 @@ Targets, to confirm after step 0: resize of the 540 KB page under 100 ms; of the
   `SmallList`; the log is bounded). `set_attribute`, `remove_attribute`, `set_text`,
   `append_child`, `insert_before` and `detach` record; moving a node records the old and the new
   parent separately. Setting an attribute or text to the value it already has, removing an absent
-  attribute and a failed insertion record nothing. Past the cap the records are freed and the batch
-  says `overflowed`: the consumer marks everything dirty. The mutation methods and `detach` no
+  attribute and a failed insertion record nothing. Past the cap the log is compacted
+  (`compact_mutations`: one record for each node and what changed at it, in no order, as the
+  consumers read them against the tree as it is at the update); a list that a script writes again
+  for each new row changes the same few nodes tens of thousands of times. What still holds more
+  than four times the cap is freed and the batch says `overflowed`: the consumer marks everything
+  dirty. The pixels of a canvas (`Canvas`), and the edited range and the highlights (`Editing`), are
+  records of their own that ask for no style and no layout. The mutation methods and `detach` no
   longer panic on an id outside the arena; `Document::get` and `Document::id_at(index)` are the
   checked accessors. Generations came with step 4 (below); an id of another document that
   has a node of the same generation in that slot is still not detected.

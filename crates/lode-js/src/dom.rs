@@ -72,7 +72,7 @@
 //!
 //! # Caps
 //!
-//! [`MAX_ID_SCAN`], [`MAX_ATTR_NAME_BYTES`], [`MAX_ATTR_VALUE_BYTES`], [`MAX_ATTRS_PER_ELEMENT`]
+//! [`MAX_ATTR_NAME_BYTES`], [`MAX_ATTR_VALUE_BYTES`], [`MAX_ATTRS_PER_ELEMENT`]
 //! (attributes), [`MAX_DOC_NODES`] (live nodes a script can grow the document to),
 //! [`MAX_TEXT_BYTES`] (one text or comment node), [`MAX_TREE_DEPTH`] (nesting a script can
 //! build) and [`MAX_SELECTOR_BYTES`]. All mutations go through [`Document`]'s mutation API, so
@@ -171,8 +171,6 @@ pub use events::{
     MAX_LISTENERS_TOTAL, MAX_PENDING_REPORTS,
 };
 
-/// Most nodes `getElementById` looks at.
-pub const MAX_ID_SCAN: usize = 1_000_000;
 /// Longest attribute name `setAttribute` accepts, in bytes.
 pub const MAX_ATTR_NAME_BYTES: usize = 1024;
 /// Longest attribute value `setAttribute` accepts, in bytes.

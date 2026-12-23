@@ -1333,6 +1333,186 @@ let h='<div class=t><div class=r>'+ws.map(w=>`<div class=c style="width:${w}"></
 /// A script that asks for layout again and again gets it each time, and the display list is made
 /// once, when the page is painted. A hit test in the script sees its changes.
 #[test]
+fn a_script_that_reads_a_style_needs_no_layout() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>#a{height:10px;width:50%} #a.big{height:70px;color:red;--x:1}
+              .off{display:none}</style>
+             <body style='margin:0'><div id=a></div><div id=b style='height:5px'></div>",
+        );
+        let before = v.debug_counters();
+        let read = "var a = document.getElementById('a'), b = document.getElementById('b'),
+              s = getComputedStyle(a);";
+        let m = run(
+            &mut v,
+            &format!(
+                "{read} const seen = [];
+                 for (let i = 0; i < 10; i++) {{
+                     a.className = i % 2 ? '' : 'big';
+                     b.className = i % 2 ? 'off' : '';
+                     seen.push(s.color === 'rgb(255, 0, 0)', s.getPropertyValue('--x').trim(),
+                         getComputedStyle(b).display);
+                 }}
+                 a.className = 'big'; b.className = '';
+                 console.log(seen.slice(0, 6).join() + ' ' + s.display)"
+            ),
+        );
+        assert_eq!(m, ["true,1,block,false,,none block"]);
+        // The layout that waits is made for the end of the script, once.
+        assert!(v.debug_counters().relayouts - before.relayouts <= 1);
+
+        // What a layout decides is fresh after a read that made none, whatever comes first.
+        for (last, want) in [
+            ("s.height + ' ' + s.width", "70px 200px"),
+            (
+                "a.offsetHeight + ' ' + b.getBoundingClientRect().top",
+                "70 70",
+            ),
+            ("s.height + ' ' + s.display", "70px block"),
+            ("s.transformOrigin", "100px 35px"),
+            ("document.elementFromPoint(5, 60).id", "a"),
+        ] {
+            let src = format!(
+                "{read} a.className = ''; s.color; a.className = 'big'; s.color; s.display;
+                 console.log({last})"
+            );
+            assert_eq!(one(&mut v, &src), want, "{last}");
+        }
+        // And what is shown.
+        run(
+            &mut v,
+            &format!(
+                "{read} a.style.background = 'lime'; s.display; a.style.height = '90px'; s.display"
+            ),
+        );
+        let frame = v.render();
+        assert_eq!(&frame.rgba[(85 * 400 + 5) * 4..][..4], [0, 255, 0, 255]);
+    });
+}
+
+#[test]
+fn a_style_that_depends_on_the_layout_is_read_with_it() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>#c{container-type:inline-size;width:300px}
+              @container (max-width: 200px) { #a { color: red } }</style>
+             <div id=c><div id=a>x</div></div>",
+        );
+        let m = run(
+            &mut v,
+            "var c = document.getElementById('c'), s = getComputedStyle(document.getElementById('a'));
+             const seen = [s.color]; c.style.width = '100px'; seen.push(s.color);
+             c.style.width = '250px'; seen.push(s.color); console.log(seen.join(' '))",
+        );
+        assert_eq!(m, ["rgb(0, 0, 0) rgb(255, 0, 0) rgb(0, 0, 0)"]);
+    });
+}
+
+#[test]
+fn a_style_is_fresh_after_a_change_of_text_while_a_layout_waits() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>#a:empty, #c:has(:empty) { color: red }</style>
+             <div id=c><div id=a>x</div></div><p id=b>b</p><p id=d dir=auto>d</p>",
+        );
+        let m = run(
+            &mut v,
+            "const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(i => document.getElementById(i));
+             b.style.margin = '5px'; getComputedStyle(b).color;
+             a.firstChild.data = ''; d.firstChild.data = 'ש';
+             console.log(getComputedStyle(a).color, getComputedStyle(c).color,
+                 getComputedStyle(d).direction)",
+        );
+        assert_eq!(m, ["rgb(255, 0, 0) rgb(255, 0, 0) rtl"]);
+    });
+}
+
+/// What a form control shows and asks for reaches the elements beside it and around it, and
+/// `:is()` in `:has()` can look at what is beside and around the anchor.
+#[test]
+fn states_that_reach_other_elements_restyle_them() {
+    big_stack(|| {
+        for (selector, body, changes, want) in [
+            (
+                "#i:placeholder-shown + #m",
+                "<input id=i placeholder=p><p id=m>m</p>",
+                "i.value = 'a'; i.value = ''; i.placeholder = ''",
+                "1010",
+            ),
+            (
+                "#s:has(:placeholder-shown) #m",
+                "<div id=s><input id=i placeholder=p><p id=m>m</p></div>",
+                "i.value = 'a'; i.value = ''; i.placeholder = ''",
+                "1010",
+            ),
+            (
+                "#i:placeholder-shown ~ #m",
+                "<textarea id=i placeholder=p></textarea><b></b><p id=m>m</p>",
+                "i.append('x'); i.firstChild.data = ''; i.textContent = 'y'; i.value = ''",
+                "10101",
+            ),
+            (
+                "#s:has(> :placeholder-shown) #m",
+                "<div id=s><textarea id=i placeholder=p></textarea><p id=m>m</p></div>",
+                "i.append('x'); i.firstChild.data = ''; i.value = 'z'",
+                "1010",
+            ),
+            (
+                "#i:required + #m",
+                "<input id=i><p id=m>m</p>",
+                "i.required = true; i.type = 'hidden'; i.type = 'text'; i.required = false",
+                "01010",
+            ),
+            (
+                "#s:has(:optional) #m",
+                "<div id=s><select id=i></select><p id=m>m</p></div>",
+                "i.required = true; i.required = false",
+                "101",
+            ),
+            (
+                "#m:has(:is(div:first-child b))",
+                "<div id=i><p id=m><b>m</b></p></div>",
+                "i.before(document.createElement('hr')); i.previousSibling.remove()",
+                "101",
+            ),
+            (
+                "#m:has(:is(hr + div b))",
+                "<div id=i><p id=m><b>m</b></p></div>",
+                "i.before(document.createElement('hr')); i.previousSibling.remove()",
+                "010",
+            ),
+        ] {
+            let (mut v, _) = load(&format!("<style>{selector} {{ color: red }}</style>{body}"));
+            let changes: Vec<&str> = changes.split("; ").collect();
+            let seen = run(
+                &mut v,
+                &format!(
+                    "const [i, m] = ['i', 'm'].map(i => document.getElementById(i));
+                     const on = () => getComputedStyle(m).color === 'rgb(255, 0, 0)' ? 1 : 0;
+                     let seen = '' + on(); {}; console.log(seen)",
+                    changes.join("; seen += on(); ") + "; seen += on()"
+                ),
+            );
+            assert_eq!(seen, [want], "{selector}");
+        }
+    });
+}
+
+#[test]
+fn design_mode_changes_what_can_be_written() {
+    big_stack(|| {
+        let (mut v, _) = load("<style>p:read-write { color: red }</style><p id=p>t</p>");
+        let m = run(
+            &mut v,
+            "const s = getComputedStyle(document.getElementById('p')), seen = [s.color];
+             document.designMode = 'on'; seen.push(s.color);
+             document.designMode = 'off'; seen.push(s.color); console.log(seen.join(' '))",
+        );
+        assert_eq!(m, ["rgb(0, 0, 0) rgb(255, 0, 0) rgb(0, 0, 0)"]);
+    });
+}
+
+#[test]
 fn a_script_that_asks_for_layout_leaves_the_paint_to_the_update() {
     big_stack(|| {
         let mut v = view(true);

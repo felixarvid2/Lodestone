@@ -76,6 +76,7 @@ use lode_js::{
 };
 use lode_net::Csp;
 
+use crate::script_parse::{Paused, Pausing, Turn};
 use crate::{
     ViewEvent,
     script_loader::{Completion, Loader, Outcome},
@@ -265,7 +266,14 @@ pub(crate) struct ScriptHost {
     parse_finished: bool,
     /// The page is shown before its deferred scripts ran: they and `DOMContentLoaded` are for
     /// [`ScriptHost::finish_ready`].
-    finishing: bool,
+    pub(crate) finishing: bool,
+    /// See the `script_parse` module.
+    pub(crate) pausing: Pausing,
+    pub(crate) paused: Option<Box<Paused>>,
+    /// The script that the parser stops at.
+    pub(crate) awaited: Option<NodeId>,
+    /// The parse errors after a pause, once the parse is over.
+    pub(crate) late_errors: Option<usize>,
     pub(crate) reports: crate::csp::Reports,
     pub(crate) document_status: u16,
     pub(crate) hidden: bool,
@@ -497,6 +505,10 @@ impl ScriptHost {
             fetch: None,
             parse_finished: false,
             finishing: false,
+            pausing: Pausing::Never,
+            paused: None,
+            awaited: None,
+            late_errors: None,
             cell: Rc::new(RefCell::new(Document::new())),
             out: Rc::new(Out::default()),
             modals: true,
@@ -590,12 +602,26 @@ impl ScriptHost {
         // Before any other script can run (an async one, below): what the parser made.
         self.note_parsed(doc, script, start);
         self.run_async(doc, Duration::from_millis(4));
-        // Only the parser's own script has an insertion point to write at.
+        self.at_insertion_point(doc, |host, doc| host.prepare(doc, script, None));
+    }
+
+    /// The script that the parser stopped at is there.
+    pub(crate) fn script_arrived(&mut self, doc: &mut Document, done: Completion) {
+        self.at_insertion_point(doc, |host, doc| host.completed(doc, done));
+    }
+
+    /// Runs what the parser waits for. Only the parser's own script has an insertion point to
+    /// write at.
+    fn at_insertion_point(
+        &mut self,
+        doc: &mut Document,
+        run: impl FnOnce(&mut Self, &mut Document),
+    ) {
         self.parser_waits = true;
         if let Some(el) = self.el.as_mut() {
             el.js_mut().open_insertion_point();
         }
-        self.prepare(doc, script, None);
+        run(self, doc);
         self.parser_waits = false;
         self.written = self
             .el
@@ -675,9 +701,9 @@ impl ScriptHost {
                 let result = loader.start(doc, &url, script, &policy, inserted);
                 self.log_refusal();
                 match result {
-                    Ok(Some(done)) => self.completed(doc, done),
-                    Ok(None) if deferred => self.deferred.push_back((script, false)),
-                    Ok(None) => {}
+                    Ok(true) => self.parser_needs(doc, script),
+                    Ok(false) if deferred => self.deferred.push_back((script, false)),
+                    Ok(false) => {}
                     Err(()) => self.script_event(doc, script, "error"),
                 }
                 return;
@@ -690,7 +716,7 @@ impl ScriptHost {
     }
 
     /// Says in the console why the loader did not load a script, if a bound was the reason.
-    fn log_refusal(&mut self) {
+    pub(crate) fn log_refusal(&mut self) {
         if let Some(message) = self.loader.as_mut().and_then(Loader::take_refusal) {
             self.out.console(ConsoleLevel::Warn, message);
         }
@@ -937,7 +963,7 @@ impl ScriptHost {
         self.dispatch(doc, HostTarget::Node(id), &HostEvent::new(ty, false, false));
     }
 
-    fn completed(&mut self, doc: &mut Document, (id, outcome): Completion) {
+    pub(crate) fn completed(&mut self, doc: &mut Document, (id, outcome): Completion) {
         let event = match outcome {
             Outcome::Loaded {
                 source,
@@ -1511,7 +1537,7 @@ impl ScriptHost {
     }
 
     /// While the page parses: the sheets before the parser's place come first.
-    fn wait_for_sheets(&self, doc: &Document) {
+    pub(crate) fn wait_for_sheets(&self, doc: &Document) {
         if let Some(sheets) = &self.parse_sheets {
             sheets.borrow_mut().wait(doc);
         }
@@ -1677,7 +1703,7 @@ impl ScriptHost {
         self.end_finish(doc);
     }
 
-    fn begin_finish(&mut self, doc: &mut Document) {
+    pub(crate) fn begin_finish(&mut self, doc: &mut Document) {
         // Once before the end: what it blocks is taken from the document only till then.
         self.refresh_policy(doc);
         self.parse_finished = true;
@@ -1698,24 +1724,31 @@ impl ScriptHost {
         }
     }
 
-    /// Whether [`ScriptHost::finish_ready`] still has something to do.
-    pub(crate) fn finishing(&self) -> bool {
-        self.finishing && !self.disabled
+    /// The page that is about to be built has the layout from now on.
+    pub(crate) fn end_parse_layout(&mut self) {
+        *self.layout.borrow_mut() = None;
     }
 
-    /// Runs the deferred scripts that are there, in document order and for about `budget`, and
-    /// dispatches `DOMContentLoaded` after the last. Returns whether there is more to do now;
-    /// when a script is missing, its arrival wakes the embedder.
-    pub(crate) fn finish_ready(&mut self, doc: &mut Document, budget: Duration) -> bool {
-        if !self.finishing {
-            return false;
-        }
+    /// Whether [`ScriptHost::finish_ready`] still has something to do.
+    pub(crate) fn finishing(&self) -> bool {
+        self.paused.is_some() || (self.finishing && !self.disabled)
+    }
+
+    /// Goes on with a parse that was paused. Then runs the deferred scripts that are there, in
+    /// document order, and dispatches `DOMContentLoaded` after the last. All for about `budget`.
+    pub(crate) fn finish_ready(&mut self, doc: &mut Document, budget: Duration) -> Turn {
         let start = Instant::now();
+        if let Some(turn) = self.parse_on(doc, budget) {
+            return turn;
+        }
+        if !self.finishing {
+            return Turn::Rest;
+        }
         while !self.disabled
             && let Some(&(id, module)) = self.deferred.front()
         {
             if start.elapsed() >= budget {
-                return true;
+                return Turn::Again;
             }
             if module {
                 let Some(done) = self.modules.as_mut().map(|m| m.poll(id)) else {
@@ -1723,7 +1756,7 @@ impl ScriptHost {
                     continue;
                 };
                 let Poll::Ready(done) = done else {
-                    return false;
+                    return Turn::Rest;
                 };
                 self.deferred.pop_front();
                 self.refresh_policy(doc);
@@ -1736,7 +1769,7 @@ impl ScriptHost {
                     continue;
                 };
                 let Poll::Ready(done) = done else {
-                    return false;
+                    return Turn::Rest;
                 };
                 self.deferred.pop_front();
                 self.refresh_policy(doc);
@@ -1749,14 +1782,15 @@ impl ScriptHost {
             self.schedule_inserted(doc);
         }
         if !self.disabled && start.elapsed() >= budget {
-            return true;
+            return Turn::Again;
         }
         self.end_finish(doc);
-        false
+        Turn::Rest
     }
 
     /// `DOMContentLoaded` and what follows it, for a page whose load was stopped.
     pub(crate) fn finish_stopped(&mut self, doc: &mut Document) {
+        self.abandon_parse(doc);
         if self.finishing {
             self.end_finish(doc);
         }

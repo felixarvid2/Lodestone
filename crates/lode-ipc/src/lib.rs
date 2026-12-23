@@ -389,6 +389,13 @@ pub enum Message {
         id: u32,
         response: Option<(u16, Vec<(String, String)>)>,
     },
+    /// The page itself as far as it has come: its status, its headers and all of the body that is
+    /// there. `Fetched` follows, with the whole body or none.
+    Beginning {
+        id: u32,
+        status: u16,
+        headers: Vec<(String, String)>,
+    },
     /// A WebSocket connection, by the renderer's number for it (the broker's, to the service).
     /// The broker answers what the renderer says with `Queued`, or with `Closed` when it refuses
     /// the connection. What the service says is an answer to `Poll`.
@@ -493,6 +500,13 @@ impl Message {
                 None if len == 0 => {}
                 _ => return Err(bad()),
             },
+            Self::Beginning {
+                status, headers, ..
+            } => {
+                if *status != 200 || headers.len() > 256 || len > MAX_BODY {
+                    return Err(bad());
+                }
+            }
             Self::Socket { act, .. } if !act.fits(len) => return Err(bad()),
             Self::Content if len > MAX_CONTENT => return Err(bad()),
             Self::Fetch { .. } | Self::Foreign { .. } if len > MAX_REQUEST => return Err(bad()),
@@ -748,6 +762,15 @@ fn only_script_requests_to_other_origins_carry_a_body_and_many_headers() {
             .is_err()
     );
     assert!(done(None).check(0).is_ok() && done(None).check(1).is_err());
+    let begun = |status, headers| Message::Beginning {
+        id: 1,
+        status,
+        headers: vec![Default::default(); headers],
+    };
+    assert!(begun(200, 256).check(MAX_BODY).is_ok());
+    assert!(begun(200, 257).check(0).is_err());
+    assert!(begun(200, 0).check(MAX_BODY + 1).is_err());
+    assert!(begun(302, 0).check(0).is_err());
 }
 
 #[test]

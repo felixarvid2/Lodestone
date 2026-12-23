@@ -86,6 +86,9 @@ pub(crate) struct CqState<'a> {
     sizes: &'a ContainerSizes,
     /// Whether any sheet has an `@container` rule; if not, nothing here does any work.
     pub(crate) enabled: bool,
+    /// Whether any of those rules has a `style()` query. It can be of any ancestor, whose custom
+    /// properties those in between need not inherit.
+    pub(crate) styles: bool,
     stack: Vec<Container>,
     /// `(sheet, block)` -> result for the current element.
     cache: HashMap<(usize, usize), bool>,
@@ -104,6 +107,7 @@ impl<'a> CqState<'a> {
             environment,
             sizes,
             enabled: crate::needs_container_pass(doc, sheets),
+            styles: sheets.iter().any(|s| s.has_style_queries()),
             stack: Vec::new(),
             cache: HashMap::new(),
             budget: EVAL_BUDGET_BASE.saturating_add(EVAL_BUDGET_PER_NODE * nodes as u64),

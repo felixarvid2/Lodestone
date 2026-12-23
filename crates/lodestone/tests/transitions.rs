@@ -643,6 +643,49 @@ fn a_container_query_that_flips_during_a_transition_starts_the_childs() {
 }
 
 #[test]
+fn a_style_that_the_container_takes_back_starts_no_transition() {
+    // The class makes the child blue, and what it does to the container's width makes it red
+    // again in the same update: it never was blue. The other way round it goes from red to blue
+    // once, from the start.
+    let page = |on: &str, narrow: &str| {
+        format!(
+            "<style>body{{margin:0}}#c{{container-type:inline-size;width:200px}}\
+             #k{{height:50px;background:rgb(255,0,0);transition:background-color 1s linear}}\
+             .on{{width:100px!important}}.on #k{{background:{on}}}\
+             @container (max-width:150px){{.on #k{{background:{narrow}}}}}</style>\
+             <div id=c><div id=k></div></div>"
+        )
+    };
+    for (on, narrow, runs) in [
+        ("rgb(0,0,255)", "rgb(255,0,0)", false),
+        ("rgb(255,0,0)", "rgb(0,0,255)", true),
+        ("rgb(0,255,0)", "rgb(0,0,255)", true),
+    ] {
+        let mut v = load(&page(on, narrow), false);
+        let t0 = Instant::now();
+        v.pump(t0);
+        v.mutate(|d| {
+            let el = d.element_by_id("c").unwrap();
+            assert!(d.set_attribute(el, "class", "on"));
+        });
+        assert_eq!(v.pump(t0).next_wakeup.is_some(), runs, "{on} {narrow}");
+        assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+        v.pump(t0 + ms(500));
+        let half = if runs {
+            [128, 0, 128, 255]
+        } else {
+            [255, 0, 0, 255]
+        };
+        assert!(
+            near(px(&v.render(), 10, 10), half),
+            "{on} {narrow} {:?}",
+            px(&v.render(), 10, 10)
+        );
+        v.debug_check_incremental_layout().unwrap();
+    }
+}
+
+#[test]
 fn display_none_with_allow_discrete_waits_for_the_fade_out() {
     for allow in [true, false] {
         let behaviour = if allow { " allow-discrete" } else { "" };
@@ -1961,4 +2004,50 @@ fn web_animations_accumulate_complete_iterations_before_interpolation() {
             ]
         );
     });
+}
+
+/// What an animated `display` generates comes and goes with it, and a `font-size: math` follows
+/// an animated `math-depth`, though the frames of an animation write nothing but its values.
+#[test]
+fn animation_of_what_other_styles_come_from() {
+    let mut v = load(
+        "<style>@keyframes k{from{display:inline}to{display:block}}
+         div{animation:k 1s linear both;font:30px sans-serif}
+         div::first-letter{background:rgb(0,255,0);color:rgb(0,255,0)}</style>
+         <body style='margin:0'><div id=a>MM</div>",
+        false,
+    );
+    let mut green = |t0: Instant, t: u64| {
+        v.pump(t0 + ms(t));
+        let f = v.render();
+        f.rgba.chunks(4).filter(|p| *p == [0, 255, 0, 255]).count() > 100
+    };
+    let t0 = Instant::now();
+    let seen = [0, 100, 400, 600, 900, 1100].map(|t| green(t0, t));
+    assert_eq!(seen, [false, false, false, true, true, true]);
+
+    let mut v = load(
+        "<style>@keyframes d{from{math-depth:0}to{math-depth:4}}
+         mrow{font-size:math;animation:d 4s linear both}</style>
+         <body style='font-size:20px'><math><mrow id=r><mi id=i>x</mi></mrow></math>",
+        true,
+    );
+    let t0 = Instant::now();
+    let sizes = [0, 100, 2000, 2100, 5000].map(|t| {
+        v.pump(t0 + ms(t));
+        ["r", "i"].map(|id| {
+            v.evaluate_script_string(&format!(
+                "getComputedStyle(document.getElementById('{id}')).fontSize"
+            ))
+            .unwrap()
+        })
+    });
+    for [r, i] in &sizes {
+        assert_eq!(r, i);
+    }
+    assert_eq!(sizes[0][0], "20px");
+    assert_eq!(sizes[1], sizes[0]);
+    assert_eq!(sizes[3], sizes[2]);
+    assert_ne!(sizes[2], sizes[1], "{sizes:?}");
+    assert_ne!(sizes[4], sizes[3], "{sizes:?}");
 }

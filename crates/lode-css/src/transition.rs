@@ -2620,6 +2620,25 @@ impl Overrides {
         }
         self.pseudo.get(&(el, which)).map(|v| v.as_slice())
     }
+    /// Whether anything of the generated box `which` of `el` is animated.
+    pub(crate) fn has_pseudo(&self, el: NodeId, which: PseudoElement) -> bool {
+        self.pseudo.contains_key(&(el, which))
+    }
+    /// Whether anything of a generated box of `el` is animated.
+    pub(crate) fn has_pseudos(&self, el: NodeId) -> bool {
+        !self.pseudo.is_empty()
+            && TRANSITION_PSEUDOS
+                .into_iter()
+                .any(|which| self.has_pseudo(el, which))
+    }
+    /// Whether a custom property is animated on `el` or one of its generated boxes.
+    pub(crate) fn has_variables(&self, el: NodeId) -> bool {
+        !self.variables.is_empty()
+            && (self.variables.contains_key(&(el, None))
+                || TRANSITION_PSEUDOS
+                    .into_iter()
+                    .any(|w| self.variables.contains_key(&(el, Some(w)))))
+    }
     /// Whether the generated box `which` of `el` is hiding with a `display` transition: its
     /// animated `display` is not `none` (it stays generated with that value).
     pub(crate) fn shows_pseudo(&self, el: NodeId, which: PseudoElement) -> bool {
@@ -3165,6 +3184,7 @@ impl Transitions {
             || styles.has_shown()
     }
 
+    /// Brings the values of `t` up to date. [`Transitions::rebuild_merged`] comes after the last.
     fn refresh_override(&mut self, t: Target) {
         let animations = self
             .animations
@@ -3204,7 +3224,6 @@ impl Transitions {
         }
         self.transition_values
             .set(t, (!values.is_empty()).then_some(values));
-        self.rebuild_merged();
     }
 
     /// Compares the after-change styles in `styles` with the last ones and starts, reverses or
@@ -3270,7 +3289,7 @@ impl Transitions {
             let (connected, fresh, rendered) = if doc.element(el).is_some() {
                 placement(doc, (styles, &previous), el, &inserted)
             } else {
-                (false, false, false)
+                (false, (false, false), false)
             };
             // The element, then its generated boxes with a transition style or a record.
             let mut targets = [Some((el, None)), None, None, None];
@@ -3306,6 +3325,9 @@ impl Transitions {
             }
             self.refresh_override(t);
         }
+        if !changed.is_empty() {
+            self.rebuild_merged();
+        }
         self.events.truncate(MAX_QUEUED_EVENTS);
         let mut out: Vec<NodeId> = changed.into_iter().map(|t| t.0).collect();
         out.dedup();
@@ -3313,14 +3335,15 @@ impl Transitions {
     }
 
     /// [`Transitions::after_style`] for one element or generated box `key`. `connected`: the
-    /// element is in the tree; `fresh`: it was inserted since the last style change;
+    /// element is in the tree; `inserted`: it was inserted since the last style change;
+    /// `fresh`: that, or it was shown from `display: none`;
     /// `all_inserted`: the mutation log overflowed; `rendered`: no ancestor has
     /// `display: none`.
     fn decide(
         &mut self,
         key: Target,
         (doc, styles, previous): (&Document, &StyledDocument, &BeforeChange),
-        (connected, fresh, all_inserted, rendered): (bool, bool, bool, bool),
+        (connected, (inserted, fresh), all_inserted, rendered): (bool, (bool, bool), bool, bool),
         now: Option<Instant>,
         tracked: &mut Vec<Prop>,
         (gone, changed): (&mut Vec<Target>, &mut Vec<Target>),
@@ -3372,7 +3395,8 @@ impl Transitions {
         if self.animations.update(
             key,
             visible.filter(|_| rendered),
-            fresh,
+            // One that has animations and was hidden was hidden by them: they go on.
+            inserted,
             now,
             self.last_frame,
             &mut self.events,
@@ -3669,6 +3693,9 @@ impl Transitions {
         for &t in &changed {
             self.refresh_override(t);
         }
+        if !changed.is_empty() {
+            self.rebuild_merged();
+        }
         // Elements in a deterministic order (events within an element keep their order).
         let mut out: Vec<NodeId> = changed.into_iter().map(|t| t.0).collect();
         out.dedup();
@@ -3681,21 +3708,21 @@ impl Transitions {
     }
 }
 
-/// Whether `el` is in the document tree, whether it has no before-change style (it or an
-/// ancestor is in `inserted`, or was `display: none` in the before-change styles and is shown
-/// now), and whether no ancestor has `display: none` in `styles` (one walk up the tree).
+/// Whether `el` is in the document tree, whether it or an ancestor is in `inserted`, whether it
+/// has no before-change style (that, or one of them was `display: none` in the before-change
+/// styles and is shown now), and whether no ancestor has `display: none` in `styles` (one walk up the tree).
 fn placement(
     doc: &Document,
     (styles, previous): (&StyledDocument, &BeforeChange),
     el: NodeId,
     inserted: &lode_dom::NodeSet,
-) -> (bool, bool, bool) {
+) -> (bool, (bool, bool), bool) {
     let root = doc.root();
-    let mut fresh = false;
+    let (mut moved, mut fresh) = (false, false);
     let mut rendered = true;
     let mut cur = Some(el);
     while let Some(n) = cur {
-        fresh = fresh || (!inserted.is_empty() && inserted.contains(&n));
+        moved = moved || (!inserted.is_empty() && inserted.contains(&n));
         let style = styles.get(n);
         if n != el && style.is_some_and(|s| s.display == Display::None) {
             rendered = false;
@@ -3710,11 +3737,11 @@ fn placement(
         };
         fresh = fresh || (!after_none && !previous.is_empty() && previous.was_hidden(n));
         if n == root {
-            return (true, fresh, rendered);
+            return (true, (moved, moved || fresh), rendered);
         }
         cur = doc.flat_parent(n);
     }
-    (false, fresh, rendered)
+    (false, (moved, moved || fresh), rendered)
 }
 
 fn new_run(
@@ -4449,6 +4476,217 @@ mod tests {
                 Some(&AnimValue::Color(Color::BLACK))
             );
         }
+    }
+
+    /// A frame in which only animated values changed gives what a full restyle gives, and an
+    /// element is matched and cascaded again only where something else is computed from them.
+    #[test]
+    fn a_frame_writes_the_animated_values_and_cascades_nothing() {
+        use lode_dom::Attribute;
+        let vp = crate::Viewport {
+            width: 800.0,
+            height: 600.0,
+            device_pixel_ratio: 1.0,
+        };
+        // What is declared for the animated element and around it, and how many of the elements a
+        // frame recomputes only get another animated value.
+        for (css, recomputed, animated) in [
+            (".m { opacity: .1 } .m.to { opacity: .9 }", 1, 1),
+            (".m { width: 10px } .m.to { width: 90px }", 2, 1),
+            // `span` reads it, and `em` is asked since something reads it.
+            (
+                ".m { opacity: .1 } .m.to { opacity: .9 } span { opacity: inherit }",
+                3,
+                1,
+            ),
+            // A child inherits the colour.
+            (
+                ".m { color: rgb(0, 0, 0) } .m.to { color: rgb(200, 100, 0) }",
+                3,
+                1,
+            ),
+            // The box is not animated, and takes nothing from the element.
+            (
+                ".m { opacity: .1 } .m.to { opacity: .9 } .m::before { content: 'x' }",
+                1,
+                1,
+            ),
+            (
+                ".m { background: #000 } .m.to { background: #888 } \
+                 .m::before { content: 'x'; background: inherit }",
+                1,
+                0,
+            ),
+            (
+                ".m { width: 10px } .m.to { width: 90px } .m::after { content: 'x'; width: inherit }",
+                2,
+                0,
+            ),
+            (
+                ".m { opacity: .1 } .m.to { opacity: .9 } .m::before { content: 'x'; opacity: 0; \
+                 transition: opacity 1s linear } .m.to::before { opacity: 1 }",
+                1,
+                0,
+            ),
+            // A custom property that `width` is computed from.
+            (
+                "@property --w { syntax: '<length>'; inherits: false; initial-value: 1px } \
+                 .m { transition-property: --w, opacity; --w: 10px; \
+                 width: var(--w); opacity: .1 } .m.to { --w: 90px; opacity: .9 }",
+                2,
+                0,
+            ),
+        ] {
+            let mut doc = Document::new();
+            let mut parent = doc.root();
+            let mut m = parent;
+            for (name, class) in [("html", ""), ("body", ""), ("div", "m"), ("span", "")] {
+                let n = doc.create_element(name, vec![Attribute::new("class", class)]);
+                doc.append_child(parent, n).unwrap();
+                parent = n;
+                if class == "m" {
+                    m = n;
+                }
+            }
+            let em = doc.create_element("em", Vec::new());
+            doc.append_child(parent, em).unwrap();
+            let css = format!(".m {{ transition: all 1s linear }} {css}");
+            let sheet = crate::parse_stylesheet(&css, crate::Origin::Author);
+            let sheets = [crate::user_agent_stylesheet(), &sheet];
+            let full = |doc: &Document, tr: &Transitions| {
+                crate::compute_styles_animated(
+                    doc,
+                    &sheets,
+                    vp,
+                    &crate::ContainerSizes::default(),
+                    &crate::NoFontMetrics,
+                    tr.overrides(),
+                )
+            };
+            let mut tr = Transitions::new();
+            let t0 = Instant::now();
+            let mut styles = full(&doc, &tr);
+            tr.after_style(&doc, &mut styles, Some(t0));
+            doc.set_attribute(m, "class", "m to");
+            let mut next = full(&doc, &tr);
+            next.keep_before_change(&mut styles);
+            styles = next;
+            let mut roots = tr.after_style(&doc, &mut styles, Some(t0));
+            assert_eq!(roots, [m], "{css}");
+            for (i, ms) in [0u64, 100, 250, 250, 900, 1000].into_iter().enumerate() {
+                let at = t0 + std::time::Duration::from_millis(ms);
+                if i > 0 {
+                    roots = tr.tick(at);
+                }
+                let dirty: Vec<_> = roots
+                    .iter()
+                    .map(|&n| crate::DirtyRoot::new(n).with(crate::DirtyKind::Animated))
+                    .collect();
+                let out = crate::restyle_animated_with_environment(
+                    &doc,
+                    &sheets,
+                    vp,
+                    &mut styles,
+                    &dirty,
+                    &crate::NoFontMetrics,
+                    tr.overrides(),
+                    &crate::Environment::default(),
+                )
+                .unwrap();
+                let want = full(&doc, &tr);
+                if let Some((n, what, [got, want])) = styles.first_difference(&want, &doc) {
+                    panic!("{css}: {what} of {n:?} at {ms} ms: {got} for {want}");
+                }
+                for n in [m, parent, em] {
+                    for p in [Prop::Opacity, Prop::Width, Prop::Color] {
+                        assert_eq!(styles.anim_base(n, p), want.anim_base(n, p), "{css} {ms}");
+                    }
+                }
+                let at_all = |n| if roots.is_empty() { 0 } else { n };
+                match ms {
+                    // The first and the last frame change what is animated.
+                    0 | 1000 => assert_eq!(out.animated, 0, "{css}"),
+                    _ => assert_eq!(
+                        (out.recomputed, out.animated),
+                        (at_all(recomputed), at_all(animated)),
+                        "{css} at {ms} ms"
+                    ),
+                }
+                let again = tr.after_style(&doc, &mut styles, Some(at));
+                assert!(again.is_empty(), "{css} at {ms} ms");
+            }
+            assert_eq!(tr.running(), 0, "{css}");
+        }
+    }
+
+    /// A generated box that loses its transition while that runs: the values of the last frame are
+    /// in the style that the change computes, and must not stay as those of unchanged rules.
+    #[test]
+    fn a_box_whose_transition_is_cancelled_gets_its_own_values() {
+        let vp = crate::Viewport {
+            width: 800.0,
+            height: 600.0,
+            device_pixel_ratio: 1.0,
+        };
+        let sheet = crate::parse_stylesheet(
+            "div::before { content: 'x'; color: rgb(0, 0, 0) }\
+             .on::before { transition: color 1s linear } .on.to::before { color: rgb(200, 0, 0) }",
+            crate::Origin::Author,
+        );
+        let sheets = [crate::user_agent_stylesheet(), &sheet];
+        let (mut doc, els) = divs(1);
+        let el = els[0];
+        let mut tr = Transitions::new();
+        let t0 = Instant::now();
+        let mut styles = StyledDocument::default();
+        for (ms, class, color) in [
+            (0, "on", 0),
+            (0, "on to", 0),
+            (500, "on to", 100),
+            (500, "", 0),
+        ] {
+            let at = t0 + std::time::Duration::from_millis(ms);
+            let mut roots: Vec<_> = tr
+                .tick(at)
+                .into_iter()
+                .map(|n| crate::DirtyRoot::new(n).with(crate::DirtyKind::Animated))
+                .collect();
+            if doc.element(el).unwrap().attr("class") != Some(class) {
+                doc.set_attribute(el, "class", class);
+                roots.push(crate::DirtyRoot::new(el));
+            }
+            // The second round is for what the transitions say after the first.
+            for _ in 0..2 {
+                if ms == 0 && class == "on" {
+                    styles = crate::compute_styles_animated(
+                        &doc,
+                        &sheets,
+                        vp,
+                        &crate::ContainerSizes::default(),
+                        &crate::NoFontMetrics,
+                        tr.overrides(),
+                    );
+                } else if !roots.is_empty() {
+                    crate::restyle_animated_with_environment(
+                        &doc,
+                        &sheets,
+                        vp,
+                        &mut styles,
+                        &roots,
+                        &crate::NoFontMetrics,
+                        tr.overrides(),
+                        &crate::Environment::default(),
+                    )
+                    .unwrap();
+                }
+                roots = (tr.after_style(&doc, &mut styles, Some(at)).into_iter())
+                    .map(|n| crate::DirtyRoot::new(n).with(crate::DirtyKind::Animated))
+                    .collect();
+            }
+            let before = styles.pseudo(el, PseudoElement::Before).unwrap();
+            assert_eq!(before.color.r, color, "{class:?} at {ms} ms");
+        }
+        assert_eq!(tr.running(), 0);
     }
 
     /// A child transitioning `color`, which it inherits through an element without a

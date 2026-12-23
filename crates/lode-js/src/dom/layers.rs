@@ -130,7 +130,7 @@ fn invoker(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
         super::observer::after_mutation(ctx)?;
         return Ok(JsValue::undefined());
     }
-    let target = s.doc()?.invoker_target(id, kind, super::MAX_ID_SCAN);
+    let target = s.doc()?.invoker_target(id, kind);
     super::wrap_opt(&s, target)
 }
 

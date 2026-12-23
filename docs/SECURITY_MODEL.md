@@ -998,10 +998,11 @@ Known limits of these controls:
 
 ### Mutation log and rendering updates (`lode-dom`, `lodestone`)
 
-- The mutation log holds at most `max(8192, nodes / 2)` records
-  (`Document::mutation_log_cap`). The next record frees them all and sets `overflowed`, which
-  `lodestone` treats as "everything dirty", so a script that edits the tree in a loop cannot grow
-  the log, and the cost of a flush after any number of edits is at most one full restyle and
+- The mutation log is compacted when it has `max(8192, nodes / 2)` records
+  (`Document::mutation_log_cap`), and again when it has twice what that left, so the work stays in
+  proportion to the edits. When more than four times the cap is left (records and the nodes they
+  list) they are all freed and `overflowed` is set, which `lodestone` treats as "everything dirty",
+  so a script that edits the tree in a loop cannot grow the log, and the cost of a flush after any number of edits is at most one full restyle and
   relayout. The log is off while the parser builds the tree, so a document costs nothing until it
   is edited. A record is two ids and, for an attribute, a name; a `Children` record holds the ids
   of the nodes inserted or removed by that one call.
@@ -1139,6 +1140,8 @@ documents is not consulted, by design).
   is denied for every initiator), re-runs the full URL policy (bad ports, mixed content upgrade or
   block), asks the embedder hook (which can veto), and recomputes `Referer`. At most 20 hops
   (`TooManyRedirects`, which also ends loops). A missing, empty or unparsable `Location` is an error.
+  The body of a redirect is read, so that its connection can be used again, only when its
+  `Content-Length` is at most 16 KiB.
 - MIME sniffing (`sniff`, WHATWG subset): `X-Content-Type-Options: nosniff` disables sniffing and
   requires `text/css` for stylesheets and a matching `image/*` type for images (both enforced by the loaders since M3.12); `text/plain` is
   never sniffed as HTML; only the first 1445 bytes are examined; only a missing or unknown type
@@ -1156,7 +1159,8 @@ documents is not consulted, by design).
   requests without a top-level URL share one partition), `Vary`-aware, never written to disk, per wrapper (shared between views
   only if the embedder shares the `Arc<HttpCache>`). **Caps:** 8 MiB per stored body (a bigger
   response streams through unstored; only the prefix read so far plus one 16 KiB chunk is held
-  while deciding), 64 MiB for all entries together (bodies, headers, keys, 128 bytes overhead
+  while deciding; the body of a `progressive` request is stored when it has been read to its end),
+  64 MiB for all entries together (bodies, headers, keys, 128 bytes overhead
   each), 4096 entries, 8 `Vary` variants per URL, 64 KiB of response headers per entry; least
   recently used entries are evicted, and an entry bigger than the total is not stored.
   Buffering a body checks cancellation per chunk and a 120 s deadline. **Policy still applies:**
@@ -1991,8 +1995,7 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   or `Content-Type` through request headers.
 - The POST body is never stored in history, so reload and back / forward cannot
   re-submit a form (they re-request the final URL with `GET`).
-- Scans: the `form` attribute lookup and the control list scan at most 200 000 nodes
-  (`MAX_FORM_ID_SCAN`); a label's control search at most 512 nodes; click activation walks at most 64
+- Scans: the control list scans at most 200 000 nodes (`MAX_FORM_ID_SCAN`); a label's control search at most 512 nodes; click activation walks at most 64
   ancestors.
 
 Part 5 (`progress`, `meter`, `range`, `color`, `file`; `lode_dom::forms`): no new caps are needed.
@@ -3065,8 +3068,9 @@ receives bytes only after the read completes and the abort state is checked agai
 - Every task (script or timer callback) runs under the gate's `Limits`, including the deadline;
   a task that exceeds it, or a microtask overflow, poisons the context and the loop stops.
   Timer callbacks are entered through a bytecode trampoline so that the deadline reaches them.
-- DOM wrappers: `getElementById` scans at most 1 000 000 nodes (`MAX_ID_SCAN`); attribute names at
-  most 1024 bytes, values 1 MiB, 1024 attributes per element; `setAttribute` rejects names with
+- DOM wrappers: `getElementById` looks at the elements that have the id (an index the document
+  keeps, of at most twice as many entries as there are ids), and walks the document at most once
+  when several have it; attribute names at most 1024 bytes, values 1 MiB, 1024 attributes per element; `setAttribute` rejects names with
   whitespace, control characters or any of `/ > < = " '`. A wrapper holds one pin on its node, so a
   script can keep at most as many nodes alive as the document has. A wrapper of a freed node throws
   (`InvalidStateError`); a document borrowed by the host makes wrapper calls throw instead of
@@ -3636,3 +3640,11 @@ reporting / security advisories). There is no bug bounty.
   credentials, nonce, integrity and referrer policy are the same; a script's
   refusal is not reported before the element asks. A page can cause requests that its scripts
   would have prevented, as in other browsers.
+- The beginning of a document (`preload::Ahead`): an `http(s)` HTML document of a view with
+  scripting is read ahead in the same way while it arrives, from its first KiB and each time it
+  has doubled, so sheets are then requested under the policies seen so far: a `<meta>` one applies
+  from its place on. The type, the attachment check, the headers and every redirect hop are
+  settled before, and the delegate has been asked about the final URL (once). The requests belong
+  to the navigation: they end with it, and a page of another URL, encoding, header policy or
+  referrer policy does not get their answers. A document that fails after its beginning has
+  caused requests but shows nothing.
