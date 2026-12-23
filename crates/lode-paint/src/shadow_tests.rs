@@ -401,6 +401,7 @@ fn styled_box(rect: Rect, shadows: Vec<BoxShadow>) -> LayoutBox {
         lines: Default::default(),
         marker: None,
         replaced: None,
+        tracks: None,
     }
 }
 

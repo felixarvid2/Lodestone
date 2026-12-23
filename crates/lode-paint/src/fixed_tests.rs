@@ -327,6 +327,7 @@ fn boxed(color: u8, rect: Rect) -> lode_layout::LayoutBox {
         lines: Default::default(),
         marker: None,
         replaced: None,
+        tracks: None,
     }
 }
 

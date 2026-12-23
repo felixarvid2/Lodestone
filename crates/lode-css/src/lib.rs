@@ -115,6 +115,7 @@ pub use clip_path::{MAX_CLIP_PATH_POINTS, MAX_SHAPE_COMMANDS};
 pub use computed_value::{
     PROPERTIES as COMPUTED_PROPERTIES, UsedValues, camel_case, computed_property_names,
     computed_property_value, computed_shorthand_names, has_no_box, resolves_with_layout,
+    used_grid_tracks,
 };
 pub use content::{
     ContentItem, CounterOp, MAX_CONTENT_ITEMS, MAX_COUNTER_ENTRIES, MAX_QUOTE_BYTES,

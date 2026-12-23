@@ -48,6 +48,7 @@ fn lbox(rect: Rect, bg: Color) -> LayoutBox {
         lines: Default::default(),
         marker: None,
         replaced: None,
+        tracks: None,
     }
 }
 

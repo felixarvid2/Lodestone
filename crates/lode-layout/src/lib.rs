@@ -707,6 +707,27 @@ pub struct LayoutBox {
     /// The content of a replaced element (`<img>`): its content box ([`Dimensions::content`])
     /// shows this instead of children or lines. `None` for every other box.
     pub replaced: Option<ReplacedContent>,
+    /// The used tracks of a grid container (`None` for every other box), for scripts that ask.
+    pub tracks: Option<std::sync::Arc<GridTracks>>,
+}
+
+/// The used track sizes of a grid container, implicit tracks included.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GridTracks {
+    /// `None` when the grid is a subgrid in the axis.
+    pub columns: Option<AxisTracks>,
+    pub rows: Option<AxisTracks>,
+}
+
+/// The tracks of one axis of a grid container.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AxisTracks {
+    /// 0 for a collapsed track of `repeat(auto-fit)`.
+    pub sizes: Vec<f32>,
+    /// How many implicit tracks are before the explicit ones.
+    pub lead: usize,
+    /// How often `repeat(auto-fill)` or `repeat(auto-fit)` repeats its tracks.
+    pub repeats: usize,
 }
 
 /// The result of laying out a document.

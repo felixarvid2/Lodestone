@@ -238,6 +238,34 @@ impl Snapshot<'_> {
         })
     }
 
+    /// `grid-template-columns` or `grid-template-rows` of a grid container with a box: the used
+    /// sizes of its tracks (CSS Grid 1 §7.2.6), unless they are the parent grid's.
+    fn used_tracks(&self, node: NodeId, style: &ComputedStyle, property: &str) -> Option<String> {
+        let columns = match property {
+            "grid-template-columns" => true,
+            "grid-template-rows" => false,
+            _ => return None,
+        };
+        if !matches!(style.display, Display::Grid | Display::InlineGrid) {
+            return None;
+        }
+        let tracks = self.find_box(node)?.b.tracks.as_deref()?;
+        let axis = if columns {
+            tracks.columns.as_ref()
+        } else {
+            tracks.rows.as_ref()
+        }?;
+        let z = zoom_factor(style.effective_zoom);
+        let sizes: Vec<f32> = axis.sizes.iter().map(|v| v / z).collect();
+        Some(lode_css::used_grid_tracks(
+            style,
+            columns,
+            &sizes,
+            axis.lead,
+            axis.repeats,
+        ))
+    }
+
     /// The resolved value of `property` for `node` (or its pseudo-element); `None` when there is
     /// no style (an element outside the tree, a pseudo-element the page does not expose).
     pub(crate) fn computed_value(
@@ -299,6 +327,11 @@ impl Snapshot<'_> {
             && (style.display == Display::None || !self.is_item(node, pseudo))
         {
             return Some("0px".into());
+        }
+        if pseudo == Pseudo::None
+            && let Some(tracks) = self.used_tracks(node, style, property)
+        {
+            return Some(tracks);
         }
         let used =
             (pseudo == Pseudo::None && reads_layout(property) && !lode_css::has_no_box(style))
