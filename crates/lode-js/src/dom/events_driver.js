@@ -1,7 +1,7 @@
 (function (begin, step, end, report, reported, takeHost, settle, evaluate) {
-  var callBind = Function.prototype.call.bind(Function.prototype.bind);
+  var call = Function.prototype.call.bind(Function.prototype.call);
   function run(target, event) {
-    begin(target, event);
+    if (!begin(target, event)) return end(event);
     var s, r;
     for (;;) {
       s = step(r);
@@ -19,9 +19,9 @@
         }
         if (s[2] === 2) {
           // Window.onerror is the one handler where returning true cancels.
-          r = callBind(f, s[1])(event.message,event.filename,event.lineno,event.colno,event.error) !== true;
+          r = call(f,s[1],event.message,event.filename,event.lineno,event.colno,event.error) !== true;
         } else {
-          r = callBind(f, s[1])(event);
+          r = call(f, s[1], event);
         }
       } catch (e) {
         // The ErrorEvent of the exception, dispatched here so its listeners run in bytecode.

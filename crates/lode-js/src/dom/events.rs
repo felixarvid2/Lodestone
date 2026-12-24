@@ -903,9 +903,9 @@ pub(super) fn standalone(shared: &Shared, proto: JsObject) -> JsObject {
 // ---- the driver ----
 
 /// The JS side of dispatch. `begin`, `step`, `end`, `report` and `takeHost` are native; the
-/// returned array holds `dispatchEvent` and the entry the host runs. `callBind` is the original
-/// `Function.prototype.bind` applied with `call`, captured here so that page script cannot
-/// replace it.
+/// returned array holds `dispatchEvent` and the entry the host runs. `begin` says whether anything
+/// listens, so that an event nobody waits for takes no steps. `call(f, this, ...)` is the original
+/// `Function.prototype.call`, captured here so that page script cannot replace it.
 const DRIVER: &str = include_str!("events_driver.js");
 
 /// Global name of the function the host runs for a prepared trusted event. Page script can call
@@ -1180,6 +1180,7 @@ fn native_begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
         *ev.target.borrow_mut() = Some(target);
         *ev.current.borrow_mut() = None;
     }
+    let listened = any_listener(&shared, &path, &ty);
     shared.events.frames.borrow_mut().push(Frame {
         event,
         path,
@@ -1193,7 +1194,7 @@ fn native_begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
         registered: Origin::default(),
         outer: shared.events.current_location(),
     });
-    Ok(JsValue::undefined())
+    Ok(JsValue::from(listened))
 }
 
 /// `dispatchEvent` last step: closes the frame and returns "not canceled".
