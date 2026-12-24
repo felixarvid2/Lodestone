@@ -10,7 +10,7 @@
     return Object.freeze({__proto__:null,H,D,F,button,input,MouseEvent,construct:Reflect.construct,
         rect:bind(element.getBoundingClientRect),find:bind(element.querySelector),
         remove:bind(element.removeAttribute),closest:bind(element.closest),
-        contains:bind(node.contains),root:bind(node.getRootNode),parent:field(node,"parentElement"),
+        root:bind(node.getRootNode),parent:field(node,"parentElement"),
         nodeType:field(node,"nodeType"),local:field(element,"localName"),
         active:field(Document.prototype,"activeElement"),focus:bind(H.focus),
         ends:bind(String.prototype.endsWith),starts:bind(String.prototype.startsWith),

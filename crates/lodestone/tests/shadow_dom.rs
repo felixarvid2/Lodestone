@@ -412,3 +412,43 @@ fn a_host_can_delegate_its_focus() {
         assert_eq!(seen, ["a", "in", "b"]);
     });
 }
+
+#[test]
+fn dialogs_and_popovers_open_in_shadow_trees() {
+    big_stack(|| {
+        let mut v = view(
+            r#"<!doctype html><style>body{margin:0;height:400px}</style><div id=h></div><div id=k></div><script>
+            const s=h.attachShadow({mode:'open'});
+            s.innerHTML='<style>dialog{margin:0;padding:0;border:0;width:200px;height:100px;'+
+              'position:fixed;left:100px;top:100px}button{margin:0;border:0;width:50px;height:50px}</style>'+
+              '<dialog><form method=dialog><button value=v>ok</button></form></dialog>';
+            const d=s.querySelector('dialog');
+            d.showModal();
+            console.log(d.open,d.matches(':modal'),document.activeElement===h,s.activeElement.localName);
+            const t=k.attachShadow({mode:'closed'});
+            t.innerHTML='<style>[popover]{margin:0;padding:0;border:0;position:fixed;left:0;top:0;'+
+              'width:50px;height:50px}</style><div popover><i style="display:block;height:50px">in</i></div>';
+            const p=t.querySelector('div');
+            const state=()=>console.log(d.open,p.matches(':popover-open'));
+            </script>"#,
+        );
+        assert_eq!(log(&mut v), ["true true true button"]);
+        // The user's click on the button submits the form of the dialog, which closes it.
+        click(&mut v, 125.0, 125.0);
+        v.evaluate_script("console.log(d.open,d.returnValue);p.showPopover();state()");
+        assert_eq!(log(&mut v), ["false v", "false true"]);
+        // A click in the popover leaves it, a scripted one elsewhere too, the user's own does not.
+        click(&mut v, 25.0, 25.0);
+        v.evaluate_script("state();document.body.click();state()");
+        assert_eq!(log(&mut v), ["false true", "false true"]);
+        click(&mut v, 80.0, 60.0);
+        v.evaluate_script("state()");
+        assert_eq!(log(&mut v), ["false false"]);
+        // A dialog that lost its `open` attribute opens again.
+        v.evaluate_script(
+            "d.showModal();d.removeAttribute('open');d.showModal();state();\
+             d.remove();try{d.close();d.showModal()}catch(e){console.log(e.name)}",
+        );
+        assert_eq!(log(&mut v), ["true false", "InvalidStateError"]);
+    });
+}
