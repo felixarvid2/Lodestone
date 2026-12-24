@@ -10,7 +10,8 @@ use boa_engine::{
     property::Attribute,
 };
 use boa_gc::{Finalize, Trace};
-use url::{Url, form_urlencoded, quirks};
+use record::Record;
+use url::{form_urlencoded, quirks};
 
 use super::limit;
 use crate::dom::{accessor, getter, illegal, method, navigation::MAX_URL_BYTES, type_error};
@@ -32,7 +33,7 @@ struct Params {
 }
 
 struct Data {
-    url: Option<Url>,
+    url: Option<Record>,
     pairs: Pairs,
     // None after a URL write. Its query can still use raw URL syntax
     // (e.g. %20 and ~), so the first parameter edit must reserialize it.
@@ -93,11 +94,11 @@ fn serialize(pairs: &Pairs) -> JsResult<String> {
 }
 
 impl Data {
-    fn with_url(url: Url) -> JsResult<Self> {
-        if url.as_str().len() > MAX_URL_BYTES {
+    fn with_url(url: Record) -> JsResult<Self> {
+        if url.len() > MAX_URL_BYTES {
             return Err(limit());
         }
-        let pairs = pairs(url.query().unwrap_or_default())?;
+        let pairs = pairs(url.inner.query().unwrap_or_default())?;
         Ok(Self {
             url: Some(url),
             pairs,
@@ -126,10 +127,10 @@ impl Data {
             return Err(limit());
         }
         if let Some(url) = &mut self.url {
-            if url.as_str().len() + 1 + pair > MAX_URL_BYTES {
+            if url.len() + 1 + pair > MAX_URL_BYTES {
                 return Err(limit());
             }
-            url.query_pairs_mut().append_pair(&key, &value);
+            url.inner.query_pairs_mut().append_pair(&key, &value);
         }
         self.pairs.push((key, value));
         self.encoded_len = Some(next);
@@ -146,8 +147,9 @@ impl Data {
         let encoded = serialize(&next)?;
         if let Some(url) = &self.url {
             let mut url = url.clone();
-            url.set_query((!encoded.is_empty()).then_some(&encoded));
-            if url.as_str().len() > MAX_URL_BYTES {
+            url.inner
+                .set_query((!encoded.is_empty()).then_some(&encoded));
+            if url.len() > MAX_URL_BYTES {
                 return Err(limit());
             }
             self.url = Some(url);
@@ -178,7 +180,7 @@ fn params_of(this: &JsValue) -> JsResult<JsValue> {
     Ok(u.params.clone().into())
 }
 
-fn parse(args: &[JsValue], ctx: &mut Context) -> JsResult<Option<Url>> {
+fn parse(args: &[JsValue], ctx: &mut Context) -> JsResult<Option<Record>> {
     let value = argument(args, 0, ctx)?;
     let parsed = if let Some(b) = args.get(1).filter(|b| !b.is_undefined()) {
         record::absolute(&string(b, ctx)?).and_then(|base| record::relative(&base, &value))
@@ -195,20 +197,21 @@ pub(super) fn pattern_parts(_: &JsValue, args: &[JsValue], ctx: &mut Context) ->
     let parsed = parse(args, ctx)?.ok_or_else(|| type_error("Invalid URL"))?;
     let data = Data::with_url(parsed)?;
     let url = data.url.as_ref().ok_or_else(illegal)?;
+    let path = url.pathname();
     let components = [
-        url.scheme(),
-        quirks::username(url),
-        quirks::password(url),
-        quirks::hostname(url),
-        quirks::port(url),
-        quirks::pathname(url),
-        url.query().unwrap_or_default(),
-        url.fragment().unwrap_or_default(),
+        url.inner.scheme(),
+        quirks::username(&url.inner),
+        quirks::password(&url.inner),
+        url.hostname(),
+        quirks::port(&url.inner),
+        path.as_ref(),
+        url.inner.query().unwrap_or_default(),
+        url.inner.fragment().unwrap_or_default(),
     ];
     Ok(JsArray::from_iter(components.map(text), ctx).into())
 }
 
-fn make_url(url: Url, proto: JsObject, ctx: &Context) -> JsResult<JsValue> {
+fn make_url(url: Record, proto: JsObject, ctx: &Context) -> JsResult<JsValue> {
     let p = ctx
         .get_data::<Classes>()
         .ok_or_else(illegal)?
@@ -227,19 +230,20 @@ fn construct(target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
 fn get(this: &JsValue, part: &str) -> JsResult<JsValue> {
     with_params(&params_of(this)?, |data| {
         let url = data.url.as_ref().ok_or_else(illegal)?;
-        Ok(text(match part {
-            "origin" => return Ok(text(quirks::origin(url))),
-            "protocol" => quirks::protocol(url),
-            "username" => quirks::username(url),
-            "password" => quirks::password(url),
-            "hostname" => quirks::hostname(url),
-            "host" => quirks::host(url),
-            "port" => quirks::port(url),
-            "pathname" => quirks::pathname(url),
-            "search" => quirks::search(url),
-            "hash" => quirks::hash(url),
-            _ => quirks::href(url),
-        }))
+        let inner = &url.inner;
+        Ok(match part {
+            "origin" => text(url.origin()),
+            "protocol" => text(quirks::protocol(inner)),
+            "username" => text(quirks::username(inner)),
+            "password" => text(quirks::password(inner)),
+            "hostname" => text(url.hostname()),
+            "host" => text(url.host()),
+            "port" => text(quirks::port(inner)),
+            "pathname" => text(url.pathname()),
+            "search" => text(quirks::search(inner)),
+            "hash" => text(quirks::hash(inner)),
+            _ => text(url.href()),
+        })
     })
 }
 
@@ -252,13 +256,13 @@ fn set(this: &JsValue, part: &str, args: &[JsValue], ctx: &mut Context) -> JsRes
         match part {
             "href" => url = record::absolute(value).map_err(|_| type_error("Invalid URL"))?,
             "protocol" => {
-                let _ = quirks::set_protocol(&mut url, value);
+                let _ = quirks::set_protocol(&mut url.inner, value);
             }
             "username" => {
-                let _ = quirks::set_username(&mut url, value);
+                let _ = quirks::set_username(&mut url.inner, value);
             }
             "password" => {
-                let _ = quirks::set_password(&mut url, value);
+                let _ = quirks::set_password(&mut url.inner, value);
             }
             "hostname" => record::host(&mut url, value, false),
             "host" => record::host(&mut url, value, true),
@@ -266,12 +270,12 @@ fn set(this: &JsValue, part: &str, args: &[JsValue], ctx: &mut Context) -> JsRes
                 // A nonempty setter argument with no digits after removing
                 // ASCII tabs and newlines must not clear the current port.
                 if value.is_empty() || value.contains(|c| !matches!(c, '\t' | '\r' | '\n')) {
-                    let _ = quirks::set_port(&mut url, value);
+                    let _ = quirks::set_port(&mut url.inner, value);
                 }
             }
             "pathname" => record::pathname(&mut url, value),
-            "search" => quirks::set_search(&mut url, value),
-            "hash" => quirks::set_hash(&mut url, value),
+            "search" => quirks::set_search(&mut url.inner, value),
+            "hash" => quirks::set_hash(&mut url.inner, value),
             _ => return Err(illegal()),
         }
         *data = Data::with_url(url)?;
@@ -507,7 +511,7 @@ mod tests {
             "", " ", "~", "a+b %25", "='\"&?#/", "%", "å", "あ", "🙂", "\0\r\n\t",
         ];
         for source in cases {
-            let url = Url::parse(source).unwrap();
+            let url = record::absolute(source).unwrap();
             let mut fast = Data::with_url(url.clone()).unwrap();
             let mut slow = Data::with_url(url).unwrap();
             for i in 0..=strings.len() * strings.len() {
