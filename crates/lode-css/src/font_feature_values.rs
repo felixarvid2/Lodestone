@@ -77,6 +77,62 @@ const GENERIC_FAMILIES: [&str; 16] = [
     "unset",
 ];
 
+impl FontFeatureValues {
+    /// CSSOM uses the stylesheet grammar for the initial maps. Reading
+    /// a specified rule does not resolve feature aliases against a font.
+    pub fn from_rule_text(head: &str, body: &str) -> Option<Self> {
+        if head.len().saturating_add(body.len()) > crate::MAX_RULE_LIST_BYTES {
+            return None;
+        }
+        let head = crate::tokenizer::tokenize(head);
+        let [Token::AtKeyword(at), prelude @ ..] = head.as_slice() else {
+            return None;
+        };
+        if !at.eq_ignore_ascii_case("font-feature-values") {
+            return None;
+        }
+        parse_font_feature_values_rule(
+            prelude,
+            &crate::tokenizer::tokenize(body),
+            None,
+            &mut Vec::new(),
+        )
+    }
+
+    /// The fontFamily setter is a comma-separated DOM string. Give
+    /// each name its own CSS token, even if it contains braces or quotes.
+    pub fn family_text(names: &[String]) -> Option<String> {
+        if names.len() > MAX_FEATURE_FAMILIES {
+            return None;
+        }
+        let mut out = String::new();
+        for name in names {
+            if name.len() > crate::MAX_FONT_NAME_BYTES {
+                return None;
+            }
+            if !out.is_empty() {
+                out.push_str(", ");
+            }
+            let lower = name.to_ascii_lowercase();
+            if !GENERIC_FAMILIES.contains(&lower.as_str())
+                && !matches!(lower.as_str(), "default" | "revert" | "revert-layer")
+                && matches!(crate::tokenizer::tokenize(name).as_slice(),[Token::Ident(s)] if s==name)
+            {
+                out.push_str(name);
+            } else {
+                out.push_str(&crate::computed_value::string(name));
+            }
+        }
+        Some(out)
+    }
+
+    /// The escaped spelling of a map key. It is always one identifier.
+    pub fn key_text(key: &str) -> Option<String> {
+        (!key.is_empty() && key.len() <= MAX_FEATURE_NAME_BYTES)
+            .then(|| crate::computed_value::ident(key))
+    }
+}
+
 /// The six feature value blocks of `@font-feature-values`, and the matching function of
 /// `font-variant-alternates`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]

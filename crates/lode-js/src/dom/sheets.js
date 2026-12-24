@@ -10,7 +10,7 @@
 // arrays, the adoptedStyleSheets target, a rule's inner style declaration)
 // reach only built-ins from `P`: state records and internal arrays have no
 // prototype, and no method is called on them (see JS_BINDINGS.md).
-(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts,cssomText,mediaList,counterFields,pageStyle) {
+installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts,cssomText,mediaList,counterFields,pageStyle,featureFields) {
     "use strict";
     const sheetsByObject=new P.WeakMap(),rulesByObject=new P.WeakMap();
     const mediaByObject=new P.WeakMap(),ruleLists=new P.WeakMap(),sheetLists=new P.WeakMap();
@@ -292,6 +292,7 @@
         return s.body;
     }
     function presentation(s){
+        if(s.type===14)return features.text(s);
         if(s.type===10)return s.fields[2];
         if(s.type===11)return cap(s.fields[0]+" { "+(s.fields[1]?s.fields[1]+" ":"")+"}");
         const head=prelude(s);
@@ -385,6 +386,8 @@
         get style(){return declaration(this,CSSStyleRule);}
         set style(value){declaration(this,CSSStyleRule).cssText=value;}
     }
+    const features=installFeatures(P,CSSRule,state,edit,featureFields,cap,fail);
+    const CSSFontFeatureValuesRule=features.CSSFontFeatureValuesRule;
     class CSSCounterStyleRule extends CSSRule {}
     const counterKeys=["name","system","symbols","additive-symbols","negative","prefix","suffix","pad","range","fallback","speak-as"];
     for(let i=0;i<counterKeys.length;i++){
@@ -522,6 +525,7 @@
     P.mapSet(classes,"supports",[CSSSupportsRule,12]);P.mapSet(classes,"container",[CSSContainerRule,0]);
     P.mapSet(classes,"layer",[CSSLayerBlockRule,0]);P.mapSet(classes,"page",[CSSPageRule,6]);
     P.mapSet(classes,"media",[CSSMediaRule,4]);
+    P.mapSet(classes,"font-feature-values",[CSSFontFeatureValuesRule,14]);
     P.mapSet(classes,"counter-style",[CSSCounterStyleRule,11]);
     P.mapSet(classes,"namespace",[CSSNamespaceRule,10]);
     P.mapSet(classes,"import",[CSSImportRule,3]);P.mapSet(classes,"font-face",[CSSFontFaceRule,5]);
@@ -581,6 +585,7 @@
                 if(!info.scope){if(strict)fail("SyntaxError");continue}
             }
             const rule=make(Class,info);
+            if(type===14&&!features.init(rule,info)){if(strict)fail("SyntaxError");continue;}
             // Not `instanceof`: a page may give the exposed classes a `Symbol.hasInstance`.
             if(grouping(Class)||type===7){
                 if(body===null){if(strict)fail("SyntaxError");continue;}
@@ -711,7 +716,7 @@
     }
     const exposed=[CSSGroupingRule,CSSSupportsRule,CSSLayerBlockRule,CSSLayerStatementRule,CSSContainerRule,CSSPageRule,CSSMarginRule,CSSPropertyRule,CSSStartingStyleRule,CSSScopeRule,
                     CSSRule,CSSRuleList,StyleSheetList,CSSStyleSheet,CSSStyleRule,CSSMediaRule,
-                    CSSImportRule,CSSNamespaceRule,CSSCounterStyleRule,CSSFontFaceRule,CSSKeyframesRule,CSSKeyframeRule,MediaList];
+                    CSSImportRule,CSSNamespaceRule,CSSCounterStyleRule,CSSFontFeatureValuesRule,CSSFontFaceRule,CSSKeyframesRule,CSSKeyframeRule,MediaList];
     for(let i=0;i<exposed.length;i++)expose(exposed[i].name,exposed[i]);
     share(P.css,"registerProperty",{__proto__:null,configurable:true,writable:true,value:function registerProperty(definition){
         const {name,syntax="*",inherits,initialValue}=definition;

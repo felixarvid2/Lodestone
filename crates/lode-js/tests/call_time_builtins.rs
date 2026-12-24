@@ -1946,3 +1946,29 @@ fn trusted_type_sink_checks_and_the_default_policy_use_captured_intrinsics() {
         assert_eq!(got, want);
     });
 }
+
+#[test]
+fn feature_maps_never_pass_a_private_list_to_patched_builtins() {
+    on_big_stack(|| {
+        let (mut el, _) = context();
+        let c = el.js_mut();
+        let result = text(
+            c,
+            r###"(()=>{
+            const s=new CSSStyleSheet();
+            s.replaceSync("@font-feature-values A{@styleset{a:1 2}}");
+            const m=s.cssRules[0].styleset;
+            const trap=()=>{throw new Error("private operation reached a hook")};
+            WeakMap.prototype.get=WeakMap.prototype.set=Map.prototype.get=Map.prototype.set=trap;
+            Array.prototype[Symbol.iterator]=Array.prototype.push=Array.prototype.map=trap;
+            Object.defineProperty(Array.prototype,"0",{get:trap,set:trap,configurable:true});
+            const copy=m.get("a");
+            m.set("b",3);
+            let sum=0;
+            m.forEach(values=>{sum+=values[0]});
+            return copy[1]+":"+sum+":"+m.size;
+        })()"###,
+        );
+        assert_eq!(result, "2:4:2");
+    });
+}

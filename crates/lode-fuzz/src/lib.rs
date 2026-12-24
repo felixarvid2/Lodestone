@@ -386,6 +386,13 @@ pub fn fuzz_css(data: &[u8]) {
                         style.remove("padding");
                     }
                 }
+                if rule.kind == "font-feature-values"
+                    && let Some(values) =
+                        lode_css::FontFeatureValues::from_rule_text(&rule.prelude, &body)
+                {
+                    assert!(values.name_count() <= lode_css::MAX_FEATURE_NAMES);
+                    assert!(lode_css::FontFeatureValues::family_text(&values.families).is_some());
+                }
                 if rule.kind == "counter-style" {
                     let _ = lode_css::CounterRuleText::parse(&rule.prelude, &body, None);
                 }
