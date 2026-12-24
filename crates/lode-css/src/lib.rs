@@ -2135,6 +2135,9 @@ pub enum OverflowClipBox {
     #[default]
     PaddingBox,
     BorderBox,
+    /// Not a value: a one-line text field, whose text is cut at the content edge in the inline
+    /// direction and at the padding edge in the other, whatever `overflow` says.
+    TextField,
 }
 
 /// One axis of `overflow` (`overflow-x` / `overflow-y`, CSS Overflow 3 §3.1). `scroll` and

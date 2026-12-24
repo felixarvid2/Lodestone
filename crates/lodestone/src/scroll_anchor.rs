@@ -37,25 +37,30 @@ fn visit(tree: &LayoutTree, mut accept: impl FnMut(Owner, NodeId, Rect, f32)) {
         if !s.overflow_anchor
             || s.has_transform()
             || s.perspective.is_some()
-            || matches!(
-                s.position,
-                Position::Absolute | Position::Fixed | Position::Sticky
-            )
             || (std::ptr::eq(b, root) && s.scroll_snap_type != ScrollSnapType::None)
         {
+            continue;
+        }
+        let port =
+            b.node.is_some() && (s.overflow_x.is_scrollable() || s.overflow_y.is_scrollable());
+        // Such a box does not anchor what scrolls it, but its own content can.
+        let out_of_flow = matches!(
+            s.position,
+            Position::Absolute | Position::Fixed | Position::Sticky
+        );
+        if out_of_flow && !port {
             continue;
         }
         let mut r = placed_border_box(b, frame);
         r.y -= origin;
         if let Some(node) = b.node
+            && !out_of_flow
             && r.width > 0.
             && r.height > 0.
             && r.y.is_finite()
         {
             accept(owner, node, r, height);
         }
-        let port =
-            b.node.is_some() && (s.overflow_x.is_scrollable() || s.overflow_y.is_scrollable());
         let next = if port {
             if s.scroll_snap_type != ScrollSnapType::None {
                 continue;

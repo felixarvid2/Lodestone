@@ -7292,6 +7292,9 @@ impl<'a, 'o> Pass<'a, 'o> {
         }))
         .then(|| parent.clone());
         style.display = own_display(doc, el, style.display);
+        if lode_dom::forms::text_control(doc, el) == Some(false) {
+            style.overflow_clip_box = OverflowClipBox::TextField;
+        }
         if Some(el) == *root_el {
             style.display = root_display(style.display);
             if previous_rem != style.font_size {

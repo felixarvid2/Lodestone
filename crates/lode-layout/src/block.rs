@@ -1415,7 +1415,8 @@ impl<'b> Flowed<'b> {
         let r = *r;
         self.abs.extend(r.abs);
         let mut child_box = r.layout;
-        if r.baseline.is_some() {
+        // The baseline of an inline-block is that of its last line, and a table has none.
+        if r.baseline.is_some() && child_box.style.display != Display::Table {
             self.baseline = r.baseline;
         }
         if r.last_baseline.is_some() {
