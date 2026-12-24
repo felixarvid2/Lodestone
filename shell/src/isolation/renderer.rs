@@ -6,7 +6,7 @@ use lode_net::cookies::DocumentCookies;
 use lode_net::websocket::{self, SocketEvent, SocketMessage, SocketSink};
 use lode_net::{
     CancelToken, Cookie, Destination, FetchError, FetchRequest, FetchResponse, Fetcher, Method,
-    RequestMode, SameSite, Url,
+    ReferrerPolicy, RequestMode, SameSite, Url,
 };
 use lodestone::{
     EmbedderDelegate, Engine, EngineConfig, InputEvent, Key, Modifiers, NavigationCause,
@@ -148,7 +148,8 @@ impl Read for Arriving {
 }
 struct Transport {
     out: SyncSender<Out>,
-    container: Mutex<Option<(Url, String)>>,
+    /// The URL of the document around a frame of another origin, its source and Referrer Policy.
+    container: Mutex<Option<(Url, String, &'static str)>>,
     cookies: Arc<Cookies>,
     /// The page's own origin: the URL of the frame in a renderer for one.
     own: Url,
@@ -226,6 +227,10 @@ impl Transport {
             content_type: r.content_type.clone(),
             credentials: r.include_credentials(),
             sender,
+            // A style sheet of another origin that asks for more is not named.
+            referrer: (r.referrer.as_ref())
+                .filter(|u| u.origin() == self.own.origin())
+                .and_then(|u| network::introduce(u, &r.url)),
         };
         if network::foreign(&self.own, &message).is_none() {
             return Err(denied());
@@ -317,6 +322,14 @@ fn container_html(surface: &lode_ipc::Surface) -> String {
         escape(&surface.url)
     )
 }
+/// What the frame's `document.referrer` says. The broker writes the `Referer` itself.
+fn container_policy(surface: &lode_ipc::Surface) -> &'static str {
+    if surface.names_owner {
+        "strict-origin"
+    } else {
+        "no-referrer"
+    }
+}
 impl Fetcher for Transport {
     fn asks_first(&self) -> bool {
         true
@@ -364,7 +377,7 @@ impl Fetcher for Transport {
             return Err(FetchError::Cancelled);
         }
         if r.destination == Destination::Document
-            && let Some((parent, html)) = self.container.lock().unwrap().take()
+            && let Some((parent, html, policy)) = self.container.lock().unwrap().take()
         {
             if r.url != parent || r.method != Method::Get {
                 return Err(denied());
@@ -373,7 +386,7 @@ impl Fetcher for Transport {
                 200,
                 vec![
                     ("content-type".into(), "text/html; charset=utf-8".into()),
-                    ("referrer-policy".into(), "no-referrer".into()),
+                    ("referrer-policy".into(), policy.into()),
                 ],
                 Box::new(Cursor::new(html.into_bytes())),
             ));
@@ -414,14 +427,17 @@ impl Fetcher for Transport {
                 .cloned()
                 .collect(),
             content_type: r.content_type.clone(),
-            // A navigation says nothing, and a document of another origin is not named.
+            // Who led here from another origin is for the broker to say.
             referrer: (r.referrer.as_ref())
-                .filter(|u| {
-                    !matches!(kind, Kind::Document | Kind::Frame) && u.origin() == self.own.origin()
-                })
+                .filter(|u| u.origin() == self.own.origin())
                 .map(|u| u.to_string()),
+            discreet: matches!(
+                r.referrer_policy,
+                ReferrerPolicy::NoReferrer | ReferrerPolicy::SameOrigin
+            ),
             credentials: r.include_credentials(),
             cookie: None,
+            from: None,
         };
         if r.progressive {
             let mut arriving = self.start(message, body(r)?, cancel)?;
@@ -443,7 +459,8 @@ struct Lock {
     remote: bool,
     child: Option<Url>,
     allow_navigation: bool,
-    link: Arc<Mutex<Option<String>>>,
+    /// Where a clicked link leads, and whether the page may be named there.
+    link: Arc<Mutex<Option<(String, bool)>>>,
 }
 impl EmbedderDelegate for Lock {
     fn navigation_request(&self, r: &NavigationRequest) -> NavigationDecision {
@@ -457,7 +474,7 @@ impl EmbedderDelegate for Lock {
             return NavigationDecision::Allow;
         }
         if r.cause == NavigationCause::LinkClick && network::allowed(&r.url) {
-            *self.link.lock().unwrap() = Some(r.url.to_string());
+            *self.link.lock().unwrap() = Some((r.url.to_string(), r.referrer.is_some()));
         }
         NavigationDecision::Deny
     }
@@ -653,6 +670,7 @@ impl Page {
             Message::Open {
                 zoom,
                 url,
+                referrer,
                 size,
                 local,
                 remote,
@@ -702,7 +720,7 @@ impl Page {
                 container: Mutex::new(
                     container
                         .as_ref()
-                        .map(|s| (initial.clone(), container_html(s))),
+                        .map(|s| (initial.clone(), container_html(s), container_policy(s))),
                 ),
                 cookies: cookies.clone(),
                 own: lock.child.as_ref().unwrap_or(&initial).clone(),
@@ -749,7 +767,11 @@ impl Page {
                 String::from_utf8(bytes).map_err(|_| "isolated local page requires UTF-8")?;
             view.load_html(&html, initial);
         } else {
-            view.load_url(&url);
+            match referrer.map(|r| Url::parse(&r)).transpose() {
+                Ok(Some(from)) => view.load_url_from(initial, from),
+                Ok(None) => view.load_url(&url),
+                Err(_) => return Err("invalid referrer".into()),
+            };
         }
         let embedded = lock
             .child
@@ -858,6 +880,7 @@ impl Page {
                         pointer: f.pointer,
                         inert: f.inert,
                         url: f.url.to_string(),
+                        names_owner: f.names_owner,
                         sandbox: f.sandbox,
                         x: (f.rect.x * scale).round() as i32,
                         y: (f.rect.y * scale).round() as i32,

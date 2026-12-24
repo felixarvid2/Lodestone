@@ -23,6 +23,8 @@ pub(super) struct Source {
     pub(super) foreign: bool,
     /// Another origin's redirect or frame led here: the addresses the page may be loaded from.
     pub(super) within: Option<AddressSpace>,
+    /// The page of another origin that led here, as the first request names it.
+    pub(super) referrer: Option<String>,
 }
 impl Source {
     fn reach(&self) -> AddressSpace {
@@ -42,6 +44,7 @@ impl Source {
             local: None,
             foreign: false,
             within: None,
+            referrer: None,
         })
     }
 }
@@ -154,7 +157,7 @@ struct Site {
     ready: Option<Packet>,
     /// The page's own request was redirected here, to another origin. The renderer is refused
     /// the answer; the session opens the address in a new one.
-    redirect: Option<Url>,
+    redirect: Option<(Url, Option<String>)>,
     /// How many requests came, and how many of them for the document. Only the answer to the
     /// last of those counts.
     asked: usize,
@@ -165,6 +168,8 @@ struct Site {
     cookies: Option<CookieJar>,
     /// The first document was reached from another site and has not answered yet.
     entered: bool,
+    /// Who led to it from another origin or embeds it, until it has answered.
+    from: Option<String>,
 }
 /// The script-visible cookies of a page of `root`'s origin, never the HttpOnly ones.
 fn visible(jar: &CookieJar, root: &Url, url: &str) -> Vec<lode_ipc::Cookie> {
@@ -251,6 +256,7 @@ impl Site {
             top,
             cookies: settings.cookies.clone().filter(|_| top),
             entered: source.foreign,
+            from: source.referrer.clone(),
             redirect: None,
             document_status: None,
         })
@@ -272,6 +278,9 @@ impl Site {
             method,
             credentials,
             cookie,
+            from,
+            referrer,
+            discreet,
             ..
         } = message
         else {
@@ -295,6 +304,11 @@ impl Site {
             return Ok(None);
         };
         let entry = self.entered && document;
+        let first = document || (!self.top && *kind == lode_ipc::Kind::Frame);
+        if first && method == lode_ipc::Method::Get {
+            from.clone_from(&self.from);
+        }
+        let named = (from.clone().or(referrer.clone())).filter(|_| !*discreet);
         // Everything here is of the page's own origin, except what led to it.
         let context = match (entry, method) {
             (false, _) => SiteContext::SameSite,
@@ -310,6 +324,7 @@ impl Site {
             credentials,
             entry,
             document: document.then_some(self.documents),
+            from: named,
         }))
     }
     /// Opens a WebSocket for the page itself. A frame of another origin gets none: it keeps GET
@@ -400,6 +415,9 @@ impl Site {
             if own.entry && !(300..400).contains(status) {
                 self.entered = false;
             }
+            if !(300..400).contains(status) && (own.document.is_some() || !self.top) {
+                self.from = None;
+            }
             let last = id.is_some() && own.document == Some(self.documents);
             if last {
                 self.document_status = Some(*status);
@@ -409,7 +427,9 @@ impl Site {
                 && let Some(next) = network::leaves(root, &own.target, own.method, *status, headers)
             {
                 // Its address can hold a secret for the other origin.
-                self.redirect = last.then_some(next).or(self.redirect.take());
+                let from =
+                    (own.from.as_deref()).and_then(|from| network::pass_on(from, &next, headers));
+                self.redirect = last.then_some((next, from)).or(self.redirect.take());
                 (response, body) = (None, vec![]);
             } else if last
                 && *status == 200
@@ -468,10 +488,11 @@ impl Site {
                         _ => refusal(id),
                     };
                 }
-                // Only the broker chooses the cookies of a request.
+                // Only the broker chooses the cookies of a request and says who led to it.
                 Message::Fetch {
                     cookie: Some(_), ..
-                } => return Err(invalid()),
+                }
+                | Message::Fetch { from: Some(_), .. } => return Err(invalid()),
                 Message::Fetch { id, .. } => {
                     let own = self.own(root, &mut msg)?;
                     let page = own.as_ref().is_some_and(|o| o.document.is_some());
@@ -663,7 +684,12 @@ impl Session {
     }
     /// Continues at the address another origin's redirect led to, with a new renderer. It
     /// `replaces` the current entry unless a page was already open there.
-    fn follow(&mut self, url: Url, replaces: bool, candidate: Option<Candidate>) -> io::Result<()> {
+    fn follow(
+        &mut self,
+        (url, from): (Url, Option<String>),
+        replaces: bool,
+        candidate: Option<Candidate>,
+    ) -> io::Result<()> {
         self.hops += 1;
         if self.hops > MAX_HOPS {
             self.stop();
@@ -673,6 +699,7 @@ impl Session {
         target.foreign = (replaces && self.source.foreign)
             || lode_net::Site::of(&self.source.url) != lode_net::Site::of(&target.url);
         target.within = Some(self.source.reach());
+        target.referrer = from;
         if replaces {
             self.source = target;
         } else {
@@ -693,6 +720,8 @@ impl Session {
         self.children.within = self.source.within;
         let mut site = Site::start(&self.source, &self.settings, true)?;
         site.candidate = candidate;
+        // Not again for a reload or on the way back.
+        let referrer = self.source.referrer.take();
         let Settings {
             size,
             scripts,
@@ -707,6 +736,7 @@ impl Session {
             container: None,
             ancestors: vec![],
             url: self.source.url.to_string(),
+            referrer,
             size,
             scripts,
             full,
@@ -718,10 +748,10 @@ impl Session {
             &self.source.url,
             (msg, self.source.local.clone().unwrap_or_default()),
         );
-        if let Some(url) = site.redirect.take() {
+        if let Some(next) = site.redirect.take() {
             let candidate = site.candidate.take();
             drop(site);
-            return self.follow(url, true, candidate);
+            return self.follow(next, true, candidate);
         }
         let (reply, _) = reply?;
         self.site = Some(site);
@@ -809,11 +839,14 @@ impl Session {
         }
         self.history.observe(history, &self.source);
         if user_click
-            && let Some(link) = link
+            && let Some((link, named)) = link
             && let Ok(url) = Url::parse(&link)
             && network::can_navigate(&self.source.url, &url)
             && let Ok(mut target) = Source::remote(url, self.settings.network)
         {
+            target.referrer = named
+                .then(|| network::introduce(&self.source.url, &target.url))
+                .flatten();
             target.foreign = self.source.local.is_some()
                 || lode_net::Site::of(&self.source.url) != lode_net::Site::of(&target.url);
             self.history.visit(&mut self.source, target);

@@ -158,6 +158,35 @@ fn a_frame_runs_in_its_own_context_and_sees_only_its_own_document() {
 }
 
 #[test]
+fn a_frame_s_referrer_is_what_its_request_said() {
+    big_stack(|| {
+        let mock = page(
+            "<iframe src='https://a.test/own'></iframe>
+             <iframe src='https://b.test/other'></iframe>
+             <iframe src='https://b.test/quiet' referrerpolicy=no-referrer></iframe>",
+        );
+        for url in [
+            "https://a.test/own",
+            "https://b.test/other",
+            "https://b.test/quiet",
+        ] {
+            mock.respond(
+                url,
+                200,
+                &[("Content-Type", "text/html")],
+                b"<script>console.log(location.pathname, document.referrer)</script>",
+            );
+        }
+        let (_v, events) = run(mock);
+        assert_eq!(errors(&events), [""; 0]);
+        assert_eq!(
+            sorted(&events),
+            ["/other https://a.test/", &format!("/own {PAGE}"), "/quiet ",]
+        );
+    });
+}
+
+#[test]
 fn a_frame_script_change_is_rendered_and_noscript_is_not() {
     big_stack(|| {
         let frame = r#"<noscript>hidden fallback</noscript><div id=d></div><script>

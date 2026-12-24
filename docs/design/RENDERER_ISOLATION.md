@@ -402,8 +402,8 @@ ancestor list. It receives no parent page, path, query or cookie data.
 The ordinary frame loader applies X-Frame-Options,
 frame-ancestors and iframe sandbox restrictions. When the embedding document
 has no CSP, the broker can delegate redirects, links and GET forms within
-the child's locked HTTP(S) origin. The service constructs each GET itself
-without forwarding the referrer. The child loader checks form-action, sandbox
+the child's locked HTTP(S) origin. The service constructs each GET itself.
+The child loader checks form-action, sandbox
 and ancestor constraints. A replacement must commit in the wrapper's sole
 current slot and gets a new mailbox. A parent with CSP retains exact-URL
 binding because the wrapper does not own its policy. A later parent CSP
@@ -580,12 +580,22 @@ cookies.
   listener of `XMLHttpRequest` forces no preflight for a GET or HEAD here. The parent refuses all
   of this, and HEAD, from a frame of another origin.
 - No cookie is sent and none is stored, also when the other origin belongs to the same site. The
-  service removes `Set-Cookie`. Requests carry no `Referer` (those to the page's own origin do, see
-  below). The renderer can ask for no `Origin`,
+  service removes `Set-Cookie`. The renderer can ask for no `Origin`,
   `null` or its own, which the service writes. It cannot name another.
-- **`Referer`.** The page's files and script requests at its own origin name the document, as its
+- **`Referer`.** Requests to the page's own origin, navigations within it too, name the document as its
   Referrer Policy says. The parent and the service each check that the address belongs to that
-  origin and has no credentials and no fragment. Navigations and other origins get none.
+  origin and has no credentials and no fragment. Another origin gets the page's origin at most,
+  whatever the policy says (`unsafe-url` as well), and nothing over `http` from an `https` page:
+  the services take nothing else. What a style sheet of another origin asks for names nobody.
+- **Who led to a page.** The page that a clicked link of another origin leads to, or that a redirect
+  leads to from there, and a frame of another origin get the origin of the page before them or
+  around them, in `Referer` and in `document.referrer`. The old renderer says only whether its
+  Referrer Policy (or `rel=noreferrer`) allows that. The parent writes the origin, from the address
+  it knows, and a renderer that sends one ends. It goes with the first document and its redirects,
+  not with a reload. A redirect's own `Referrer-Policy` can stop it, and so does a request whose policy
+  is `same-origin`.
+- **`Sec-Fetch-Dest`.** The transport says `iframe` for the document of a frame, to `https` and
+  loopback servers. Nothing else of Fetch Metadata is sent, and a page cannot set it.
 - **Address spaces.** The service connects only to addresses the page may reach: a public page
   to public ones, a page at a private IP address also to private ones, and a page at `localhost`
   or a loopback address to all. The check is on the resolved address that the connection uses, so

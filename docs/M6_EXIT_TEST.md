@@ -132,6 +132,10 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-24, afternoon: gate 2, `Referer` in the sandbox, as the owner decided: another origin gets
+  the page's origin, never its address, also when a link or a frame leads there, and a frame's
+  document is asked for with `Sec-Fetch-Dest: iframe`
+  ([the rules](design/RENDERER_ISOLATION.md#subresources-and-redirects-of-other-origins)).
 - 2026-12-24, midday: gate 2, four things that sites need, as the owner decided. A page's script
   may send `Authorization` (IKEA's cart, 021), a frame that is same-origin with everything above it
   has the page's storage and cookies, `data:` modules load where CSP names `data:`, and the

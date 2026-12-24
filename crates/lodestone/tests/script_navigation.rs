@@ -878,6 +878,61 @@ fn document_metadata_uses_final_request_referrer_and_never_relaxes_domain() {
     });
 }
 
+/// What an embedder needs to continue a navigation in another view: the request tells it whether the
+/// page may be named, and the other view names no more than the origin.
+#[test]
+fn a_page_opened_for_another_view_knows_the_origin_that_led_to_it() {
+    #[derive(Clone, Default)]
+    struct Stay(Arc<std::sync::Mutex<Vec<Option<String>>>>);
+    impl EmbedderDelegate for Stay {
+        fn navigation_request(&self, r: &NavigationRequest) -> NavigationDecision {
+            if r.url.as_str().starts_with("https://a.test") {
+                return NavigationDecision::Allow;
+            }
+            let referrer = r.referrer.as_ref().map(ToString::to_string);
+            self.0.lock().unwrap().push(referrer);
+            NavigationDecision::Deny
+        }
+    }
+    big_stack(|| {
+        let stay = Stay::default();
+        let (mut v, mock) = view(stay.clone());
+        for (url, policy) in [(PAGE, "origin"), ("https://a.test/quiet", "no-referrer")] {
+            respond(
+                &mock,
+                url,
+                &format!("<meta name=referrer content={policy}>"),
+            );
+            v.load_url(url);
+            pump(&mut v);
+            run(&mut v, "location.href='https://b.test/'");
+            pump(&mut v);
+        }
+        let seen = stay.0.lock().unwrap().clone();
+        assert_eq!(seen, [Some("https://a.test/".to_owned()), None]);
+
+        let (mut v, mock) = view(AllowAll);
+        v.set_load_mode(LoadMode::Immediate);
+        let say = "<script>console.log(document.referrer)</script>";
+        respond(&mock, "https://b.test/x", say);
+        let target = Url::parse("https://b.test/x").unwrap();
+        v.load_url_from(
+            target,
+            Url::parse("https://a.test/dir/page?a=1#start").unwrap(),
+        );
+        pump(&mut v);
+        assert_eq!(messages(&mut v), ["https://a.test/"]);
+        // Nobody leads to a reload.
+        v.reload().unwrap();
+        pump(&mut v);
+        assert_eq!(messages(&mut v), [""]);
+        let sent: Vec<_> = (mock.calls().iter())
+            .map(|c| c.referrer.as_ref().map(ToString::to_string))
+            .collect();
+        assert_eq!(sent, [Some("https://a.test/".to_owned()), None]);
+    });
+}
+
 #[test]
 fn first_submission_fires_formdata_after_the_page_removes_fetch_globals() {
     big_stack(|| {

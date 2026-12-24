@@ -160,6 +160,14 @@ pub struct FetchRequest {
     pub progressive: bool,
 }
 
+/// The `Sec-Fetch-Dest` of `req`: that a document is for a frame, which some servers give only to
+/// one. Nothing else says what it is for. As Fetch Metadata has it, only a potentially trustworthy
+/// URL is told.
+pub(crate) fn fetch_dest(req: &FetchRequest) -> Option<&'static str> {
+    (req.destination == Destination::Frame && crate::policy::is_potentially_trustworthy(&req.url))
+        .then_some("iframe")
+}
+
 impl FetchRequest {
     /// A `GET` for `url` with no initiator, referrer or headers.
     pub fn new(url: Url, destination: Destination) -> FetchRequest {

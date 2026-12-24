@@ -52,6 +52,7 @@ const MAX_ENCODING_LAYERS: usize = 4;
 /// Brotli decoder input buffer, bytes.
 const BROTLI_BUFFER: usize = 8 * 1024;
 use crate::DEFAULT_USER_AGENT;
+use crate::request::fetch_dest;
 
 /// Request headers the caller may not set: framing, connection management, content coding
 /// (set here) and what the engine decides itself (cookies, `Referer`, `Origin`). `Authorization` is
@@ -69,6 +70,7 @@ const IGNORED_HEADERS: &[&str] = &[
     "accept-encoding",
     "cookie",
     "proxy-authorization",
+    "sec-fetch-dest",
     "referer",
     "origin",
     "content-type",
@@ -185,6 +187,9 @@ fn with_headers<B>(mut builder: RequestBuilder<B>, req: &FetchRequest) -> Reques
     builder = builder.header("Accept-Encoding", ACCEPT_ENCODING);
     if let Some(referrer) = &req.referrer {
         builder = builder.header("Referer", referrer.as_str());
+    }
+    if let Some(dest) = fetch_dest(req) {
+        builder = builder.header("Sec-Fetch-Dest", dest);
     }
     builder
 }

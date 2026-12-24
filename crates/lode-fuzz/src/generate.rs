@@ -2961,6 +2961,7 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         y: 1,
         size,
         url: "https://child.example/".into(),
+        names_owner: rng.below(2) == 0,
         sandbox: Some("allow-scripts".into()),
     };
     let page = "https://site.test/a?b".to_string();
@@ -3056,6 +3057,7 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
             Message::Open {
                 zoom: 1.,
                 url: "https://owner.example/".into(),
+                referrer: None,
                 size,
                 local: false,
                 remote: false,
@@ -3103,7 +3105,9 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
                 content_type: Some("text/plain".into()),
                 referrer: (rng.below(2) == 0).then(|| "https://site.test/a".into()),
                 credentials: rng.below(2) == 0,
+                discreet: rng.below(2) == 0,
                 cookie: (rng.below(2) == 0).then(|| "a=b".into()),
+                from: (rng.below(2) == 0).then(|| "https://other.test/".into()),
             },
             vec![7; rng.below(64) as usize],
         ),

@@ -84,6 +84,7 @@ impl History {
                         local: None,
                         foreign: false,
                         within: self.within,
+                        referrer: None,
                     },
                 );
             }
@@ -95,6 +96,7 @@ impl History {
                         local: None,
                         foreign: false,
                         within: self.within,
+                        referrer: None,
                     },
                 );
             }

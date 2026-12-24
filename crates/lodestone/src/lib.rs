@@ -631,6 +631,9 @@ pub enum NavigationCause {
 pub struct NavigationRequest {
     pub url: Url,
     pub cause: NavigationCause,
+    /// The `Referer` that goes with it, as the page's Referrer Policy says. `None` as well for a
+    /// question about where a redirect led.
+    pub referrer: Option<Url>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -2092,6 +2095,17 @@ impl View {
             },
         };
         self.request(NavigationCause::Embedder, target)
+    }
+
+    /// [`Self::load_url`] for a page that a document of `referrer`'s origin led to, in another
+    /// view: the request and `document.referrer` name that origin, and nothing more of the URL.
+    pub fn load_url_from(&mut self, url: Url, referrer: Url) -> NavigationId {
+        let mut entry = HistoryEntry::new(url, Source::Url);
+        entry.referrer = Some(Box::new(referrer::NavReferrer {
+            source: referrer,
+            policy: lode_net::ReferrerPolicy::StrictOrigin,
+        }));
+        self.request(NavigationCause::Embedder, NavTarget::Push(entry))
     }
 
     /// Loads `html` as a document whose URL is `base_url`. Returns the request's id; see
@@ -3914,6 +3928,7 @@ impl View {
                 self.delegate.navigation_request(&NavigationRequest {
                     url: doc.url.clone(),
                     cause,
+                    referrer: None,
                 })
             });
             if decision == NavigationDecision::Deny {
@@ -4439,6 +4454,8 @@ impl View {
         let request = NavigationRequest {
             url: url.clone(),
             cause,
+            referrer: (entry.referrer.as_ref())
+                .and_then(|r| lode_net::referrer::referrer_for_policy(&r.source, &url, r.policy)),
         };
         if self.delegate.navigation_request(&request) == NavigationDecision::Deny {
             return LoadOutcome::Failed(LoadError::Denied);
@@ -4569,6 +4586,7 @@ impl View {
                 self.delegate.navigation_request(&NavigationRequest {
                     url: doc.url.clone(),
                     cause,
+                    referrer: None,
                 })
             });
             if decision == NavigationDecision::Deny {
@@ -4643,6 +4661,7 @@ impl View {
         let request = NavigationRequest {
             url: url.clone(),
             cause,
+            referrer: None,
         };
         if self.delegate.navigation_request(&request) == NavigationDecision::Deny {
             return LoadOutcome::Failed(LoadError::Denied);

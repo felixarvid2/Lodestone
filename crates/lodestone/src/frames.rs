@@ -544,6 +544,8 @@ struct Loaded {
     /// The `Content-Security-Policy` headers of the response.
     csp: Csp,
     referrer_policy: ReferrerPolicy,
+    /// The `Referer` of the request: `document.referrer`.
+    referrer: Option<Url>,
 }
 
 /// Subresource URLs the resource policy blocked in frame documents, by destination (see
@@ -2940,6 +2942,7 @@ fn load(
             encoding: Encoding::Utf8,
             csp: Csp::default(),
             referrer_policy: owner.referrer_policy,
+            referrer: None,
         })))
     };
     match source {
@@ -3055,6 +3058,7 @@ fn load_url(
                 encoding,
                 csp: Csp::default(),
                 referrer_policy: ReferrerPolicy::Default,
+                referrer: None,
             }
         }
         "file" if env.allow_file => {
@@ -3074,6 +3078,7 @@ fn load_url(
                 encoding,
                 csp: Csp::default(),
                 referrer_policy: ReferrerPolicy::Default,
+                referrer: None,
             }
         }
         "http" | "https" => {
@@ -3180,6 +3185,7 @@ fn load_blob(
         encoding,
         csp: Csp::default(),
         referrer_policy,
+        referrer: None,
     }))
 }
 
@@ -3405,6 +3411,7 @@ fn run_fetch(
         .response
         .header("referrer-policy")
         .map_or(ReferrerPolicy::Default, ReferrerPolicy::parse_header);
+    let referrer = response.referrer.take();
     let Ok(body) = response.read_body() else {
         return Outcome::Failed;
     };
@@ -3422,6 +3429,7 @@ fn run_fetch(
         encoding,
         csp,
         referrer_policy,
+        referrer,
     }))
 }
 
@@ -4285,6 +4293,7 @@ impl FrameDoc {
             )
             .with_encoding(loaded.encoding)
             .with_storage(storage)
+            .with_referrer(loaded.referrer.clone())
             .with_modals(!sandbox.active || sandbox.modals)
             .with_fullscreen(!sandbox.fullscreen_blocked)
         });

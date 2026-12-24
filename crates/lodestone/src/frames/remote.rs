@@ -8,6 +8,7 @@ use crate::{
 pub(super) struct Proxy {
     id: u64,
     url: Url,
+    names: bool,
     window: Option<WindowHandle>,
     pub(super) sandbox: Option<String>,
     pub(super) black: bool,
@@ -37,9 +38,13 @@ impl Proxy {
                 tree.borrow_mut().proxy(handle.id(), parent);
                 handle
             });
+        let policy = crate::referrer::element_policy(el, owner.referrer_policy);
+        let names =
+            lode_net::referrer::referrer_for_policy(owner.referrer_url, &url, policy).is_some();
         Self {
             id: next_id(),
             url,
+            names,
             window,
             sandbox: el.attr("sandbox").map(str::to_owned),
             black: false,
@@ -54,6 +59,8 @@ impl Proxy {
 pub struct RemoteFrame {
     pub id: u64,
     pub url: Url,
+    /// The Referrer Policy lets the frame's request name its owner.
+    pub names_owner: bool,
     pub sandbox: Option<String>,
     pub rect: crate::Rect,
     pub linear: [f32; 4],
@@ -121,6 +128,7 @@ impl super::FrameSet {
             frames.push(RemoteFrame {
                 id: proxy.id,
                 url: proxy.url.clone(),
+                names_owner: proxy.names,
                 sandbox: proxy.sandbox.clone(),
                 rect,
                 pointer: b.style.pointer_events.hits(),

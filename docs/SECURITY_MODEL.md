@@ -1128,7 +1128,8 @@ documents is not consulted, by design).
   response never passes a CORS-enabled request. Fuzzed by `fuzz_redirects` (mode, credentials and random
   `Access-Control-Allow-*` headers).
 - Referrer Policy (`lode_net::referrer`): the default stays `strict-origin-when-cross-origin`. All eight
-  policies are supported, set by the `Referrer-Policy` header, `<meta name=referrer>` (last valid wins,
+  policies are supported (the sandbox gives another origin the page's origin at most, whatever the
+  policy: [renderer isolation](design/RENDERER_ISOLATION.md#subresources-and-redirects-of-other-origins)), set by the `Referrer-Policy` header, `<meta name=referrer>` (last valid wins,
   legacy keywords mapped), `referrerpolicy` on `<a>`, `<area>`, `<img>`, `<link rel=stylesheet>`,
   the `referrerPolicy` option of `fetch()` and `rel=noreferrer`. Whatever the policy: only `http(s)` documents send a referrer, only to `http(s)`
   targets; credentials and fragments are removed; a value over 4096 bytes (`MAX_REFERRER_BYTES`) is reduced

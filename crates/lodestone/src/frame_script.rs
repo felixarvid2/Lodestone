@@ -419,6 +419,11 @@ impl FrameScript {
         self
     }
 
+    pub(crate) fn with_referrer(mut self, referrer: Option<Url>) -> Self {
+        self.host.document_referrer = referrer;
+        self
+    }
+
     pub(crate) fn with_modals(mut self, allowed: bool) -> Self {
         self.host.modals = allowed;
         self
