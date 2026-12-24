@@ -856,7 +856,7 @@ pub(crate) fn parse(name: &str, toks: &[Token]) -> Option<Vec<(Prop, TransitionV
 // ---- values ----
 
 /// The properties that interpolate (see the module documentation).
-pub const ANIMATABLE_COUNT: usize = 47;
+pub const ANIMATABLE_COUNT: usize = 74;
 pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Color,
     Prop::BackgroundColor,
@@ -903,19 +903,48 @@ pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::ClipPath,
     Prop::ShapeOutside,
     Prop::Clip,
+    Prop::BorderTopLeftRadius,
+    Prop::BorderTopRightRadius,
+    Prop::BorderBottomRightRadius,
+    Prop::BorderBottomLeftRadius,
+    Prop::FontSize,
+    Prop::FontWeight,
+    Prop::LineHeight,
+    Prop::RowGap,
+    Prop::ColumnGap,
+    Prop::BackgroundPositionX,
+    Prop::BackgroundPositionY,
+    Prop::TransformOrigin,
+    Prop::PerspectiveOrigin,
+    Prop::CaretColor,
+    Prop::ColumnRuleColor,
+    Prop::Fill,
+    Prop::Stroke,
+    Prop::FillOpacity,
+    Prop::StrokeOpacity,
+    Prop::StrokeWidth,
+    Prop::StrokeDasharray,
+    Prop::StrokeDashoffset,
+    Prop::FlexBasis,
+    Prop::VerticalAlign,
     // Discrete: only with `allow-discrete` (see `Run::value`).
     Prop::Display,
     Prop::ContentVisibility,
+    Prop::PointerEvents,
+    Prop::OverflowX,
+    Prop::OverflowY,
 ];
 // Transforms, filters and shadows are animatable too; kept out of the array above so the array's
 // length stays a simple constant to check.
-const ANIMATABLE_LISTS: [Prop; 6] = [
+const ANIMATABLE_LISTS: [Prop; 8] = [
     Prop::Transform,
     Prop::Translate,
     Prop::Rotate,
     Prop::Scale,
     Prop::Filter,
     Prop::BoxShadow,
+    Prop::TextShadow,
+    Prop::BackdropFilter,
 ];
 
 pub(crate) fn is_animatable(p: Prop) -> bool {
@@ -977,6 +1006,35 @@ fn prop_name(p: Prop) -> &'static str {
         Prop::ClipPath => "clip-path",
         Prop::ShapeOutside => "shape-outside",
         Prop::Clip => "clip",
+        Prop::BorderTopLeftRadius => "border-top-left-radius",
+        Prop::BorderTopRightRadius => "border-top-right-radius",
+        Prop::BorderBottomRightRadius => "border-bottom-right-radius",
+        Prop::BorderBottomLeftRadius => "border-bottom-left-radius",
+        Prop::FontSize => "font-size",
+        Prop::FontWeight => "font-weight",
+        Prop::LineHeight => "line-height",
+        Prop::RowGap => "row-gap",
+        Prop::ColumnGap => "column-gap",
+        Prop::BackgroundPositionX => "background-position-x",
+        Prop::BackgroundPositionY => "background-position-y",
+        Prop::TransformOrigin => "transform-origin",
+        Prop::PerspectiveOrigin => "perspective-origin",
+        Prop::CaretColor => "caret-color",
+        Prop::ColumnRuleColor => "column-rule-color",
+        Prop::Fill => "fill",
+        Prop::Stroke => "stroke",
+        Prop::FillOpacity => "fill-opacity",
+        Prop::StrokeOpacity => "stroke-opacity",
+        Prop::StrokeWidth => "stroke-width",
+        Prop::StrokeDasharray => "stroke-dasharray",
+        Prop::StrokeDashoffset => "stroke-dashoffset",
+        Prop::FlexBasis => "flex-basis",
+        Prop::VerticalAlign => "vertical-align",
+        Prop::PointerEvents => "pointer-events",
+        Prop::OverflowX => "overflow-x",
+        Prop::OverflowY => "overflow-y",
+        Prop::TextShadow => "text-shadow",
+        Prop::BackdropFilter => "backdrop-filter",
         _ => "",
     }
 }
@@ -1008,6 +1066,63 @@ pub enum AnimValue {
     ClipPath(Option<Arc<crate::ClipPath>>),
     ShapeOutside(Option<Arc<crate::ShapeOutside>>),
     Clip(Option<[Option<f32>; 4]>),
+    /// One corner of `border-radius`.
+    Radius(LengthPercentage, LengthPercentage),
+    LineHeight(crate::LineHeight),
+    Gap(crate::Gap),
+    /// `transform-origin`, `perspective-origin`.
+    Origin(crate::TransformOrigin),
+    /// One axis of `background-position`: percentage and px of each layer.
+    Positions(Vec<(f32, f32)>),
+    /// `fill`, `stroke`.
+    Paint(crate::svg::SvgPaint),
+    Dashes(Arc<[LengthPercentage]>),
+    PointerEvents(crate::PointerEvents),
+    Overflow(crate::Overflow),
+    /// `caret-color`; `None` is `auto`.
+    CaretColor(Option<Color>),
+    FlexBasis(crate::FlexBasis),
+    VerticalAlign(crate::VerticalAlign),
+}
+
+/// `filter` / `backdrop-filter` with `currentcolor` shadows resolved against `color`.
+fn read_filters(list: &[crate::FilterFunction], color: Color) -> Vec<crate::FilterFunction> {
+    list.iter()
+        .map(|f| match *f {
+            crate::FilterFunction::DropShadow {
+                offset_x,
+                offset_y,
+                blur,
+                color: None,
+            } => crate::FilterFunction::DropShadow {
+                offset_x,
+                offset_y,
+                blur,
+                color: Some(color),
+            },
+            other => other,
+        })
+        .collect()
+}
+
+fn svg_style(s: &ComputedStyle) -> &crate::svg::SvgStyle {
+    s.svg.as_deref().unwrap_or(crate::svg::SvgStyle::initial())
+}
+
+fn set_svg(s: &mut ComputedStyle, set: impl FnOnce(&mut crate::svg::SvgStyle)) {
+    let mut style = svg_style(s).clone();
+    set(&mut style);
+    s.svg = Some(Arc::new(style));
+}
+
+/// The corner of `border-radius` that `p` names.
+fn corner(r: &mut crate::BorderRadius, p: Prop) -> &mut crate::CornerRadius {
+    match p {
+        Prop::BorderTopLeftRadius => &mut r.top_left,
+        Prop::BorderTopRightRadius => &mut r.top_right,
+        Prop::BorderBottomRightRadius => &mut r.bottom_right,
+        _ => &mut r.bottom_left,
+    }
 }
 
 /// A computed sizing value (see [`AnimValue::Size`]).
@@ -1120,22 +1235,60 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
         Prop::Display => V::Display(s.display),
         Prop::ContentVisibility => V::ContentVisibility(s.content_visibility),
         Prop::Transform => V::Transform(s.transform.clone()),
-        Prop::Filter => V::Filters(
-            s.filter
+        Prop::Filter => V::Filters(read_filters(&s.filter, s.color)),
+        Prop::BackdropFilter => V::Filters(read_filters(&s.backdrop_filter, s.color)),
+        Prop::BorderTopLeftRadius
+        | Prop::BorderTopRightRadius
+        | Prop::BorderBottomRightRadius
+        | Prop::BorderBottomLeftRadius => {
+            let c = corner(&mut s.border_radius.clone(), p).clone();
+            V::Radius(c.horizontal, c.vertical)
+        }
+        Prop::FontSize => V::Number(s.font_size),
+        Prop::FontWeight => V::Number(f32::from(s.font_weight)),
+        Prop::LineHeight => V::LineHeight(s.line_height),
+        Prop::RowGap => V::Gap(s.row_gap.clone()),
+        Prop::ColumnGap => V::Gap(s.column_gap.clone()),
+        Prop::BackgroundPositionX => V::Positions(
+            s.background_layers
                 .iter()
-                .map(|f| match *f {
-                    crate::FilterFunction::DropShadow {
-                        offset_x,
-                        offset_y,
-                        blur,
-                        color: None,
-                    } => crate::FilterFunction::DropShadow {
-                        offset_x,
-                        offset_y,
-                        blur,
-                        color: Some(s.color),
-                    },
-                    other => other,
+                .map(|l| (l.position.x_percent, l.position.x_px))
+                .collect(),
+        ),
+        Prop::BackgroundPositionY => V::Positions(
+            s.background_layers
+                .iter()
+                .map(|l| (l.position.y_percent, l.position.y_px))
+                .collect(),
+        ),
+        Prop::TransformOrigin => V::Origin(s.transform_origin.clone()),
+        Prop::PerspectiveOrigin => V::Origin(s.perspective_origin.clone()),
+        Prop::CaretColor => V::CaretColor(s.caret_color),
+        Prop::ColumnRuleColor => V::Color(s.column_rule_color),
+        // `currentcolor` stays: a change of `color` is not a change of these.
+        Prop::Fill => V::Paint(svg_style(s).fill.clone()),
+        Prop::Stroke => V::Paint(svg_style(s).stroke.clone()),
+        Prop::FillOpacity => V::Number(svg_style(s).fill_opacity),
+        Prop::StrokeOpacity => V::Number(svg_style(s).stroke_opacity),
+        Prop::StrokeWidth => V::Lp(svg_style(s).stroke_width.clone()),
+        Prop::StrokeDasharray => V::Dashes(svg_style(s).stroke_dasharray.clone()),
+        Prop::StrokeDashoffset => V::Lp(svg_style(s).stroke_dashoffset.clone()),
+        Prop::PointerEvents => V::PointerEvents(s.pointer_events),
+        Prop::FlexBasis => V::FlexBasis(s.flex_basis.clone()),
+        Prop::VerticalAlign => V::VerticalAlign(s.vertical_align.clone()),
+        Prop::OverflowX => V::Overflow(s.overflow_x),
+        Prop::OverflowY => V::Overflow(s.overflow_y),
+        // A text shadow is a box shadow without spread.
+        Prop::TextShadow => V::Shadows(
+            s.text_shadow
+                .iter()
+                .map(|t| BoxShadow {
+                    offset_x: t.offset_x,
+                    offset_y: t.offset_y,
+                    blur: t.blur,
+                    spread: 0.,
+                    color: Some(t.color.unwrap_or(s.color)),
+                    inset: false,
                 })
                 .collect(),
         ),
@@ -1282,6 +1435,19 @@ fn sanitize(v: &AnimValue) -> AnimValue {
             })
         })),
         V::Clip(c) => V::Clip(c.map(|c| c.map(|v| v.map(fin)))),
+        V::Radius(x, y) => V::Radius(fin_lp(x), fin_lp(y)),
+        V::LineHeight(crate::LineHeight::Px(v)) => V::LineHeight(crate::LineHeight::Px(fin(*v))),
+        V::Gap(crate::Gap::Size(v)) => V::Gap(crate::Gap::Size(fin_lp(v))),
+        V::Origin(o) => V::Origin(crate::TransformOrigin {
+            x: fin_lp(&o.x),
+            y: fin_lp(&o.y),
+        }),
+        V::Positions(list) => V::Positions(list.iter().map(|&(a, b)| (fin(a), fin(b))).collect()),
+        V::Dashes(list) => V::Dashes(list.iter().map(fin_lp).collect()),
+        V::FlexBasis(crate::FlexBasis::Size(v)) => V::FlexBasis(crate::FlexBasis::Size(fin_lp(v))),
+        V::VerticalAlign(crate::VerticalAlign::Length(v)) => {
+            V::VerticalAlign(crate::VerticalAlign::Length(fin_lp(v)))
+        }
         o => o.clone(),
     }
 }
@@ -1404,6 +1570,64 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
         (Prop::ClipPath, V::ClipPath(c)) => s.clip_path = c.clone(),
         (Prop::ShapeOutside, V::ShapeOutside(o)) => s.shape_outside = o.clone(),
         (Prop::Clip, V::Clip(c)) => s.clip = *c,
+        (
+            Prop::BorderTopLeftRadius
+            | Prop::BorderTopRightRadius
+            | Prop::BorderBottomRightRadius
+            | Prop::BorderBottomLeftRadius,
+            V::Radius(x, y),
+        ) => {
+            *corner(&mut s.border_radius, p) = crate::CornerRadius {
+                horizontal: x.clone(),
+                vertical: y.clone(),
+            }
+        }
+        (Prop::FontSize, V::Number(n)) => s.font_size = n.max(0.),
+        (Prop::FontWeight, V::Number(n)) => s.font_weight = n.clamp(1., 1000.).round() as u16,
+        (Prop::LineHeight, V::LineHeight(h)) => s.line_height = *h,
+        (Prop::RowGap, V::Gap(g)) => s.row_gap = g.clone(),
+        (Prop::ColumnGap, V::Gap(g)) => s.column_gap = g.clone(),
+        (Prop::BackgroundPositionX | Prop::BackgroundPositionY, V::Positions(list))
+            if !list.is_empty() =>
+        {
+            for (layer, &(percent, px)) in s.background_layers.iter_mut().zip(list.iter().cycle()) {
+                if p == Prop::BackgroundPositionX {
+                    (layer.position.x_percent, layer.position.x_px) = (percent, px);
+                } else {
+                    (layer.position.y_percent, layer.position.y_px) = (percent, px);
+                }
+            }
+        }
+        (Prop::TransformOrigin, V::Origin(o)) => s.transform_origin = o.clone(),
+        (Prop::PerspectiveOrigin, V::Origin(o)) => s.perspective_origin = o.clone(),
+        (Prop::CaretColor, V::CaretColor(c)) => s.caret_color = *c,
+        (Prop::ColumnRuleColor, V::Color(c)) => s.column_rule_color = *c,
+        (Prop::Fill, V::Paint(v)) => set_svg(s, |svg| svg.fill = v.clone()),
+        (Prop::Stroke, V::Paint(v)) => set_svg(s, |svg| svg.stroke = v.clone()),
+        (Prop::FillOpacity, V::Number(n)) => set_svg(s, |svg| svg.fill_opacity = n.clamp(0., 1.)),
+        (Prop::StrokeOpacity, V::Number(n)) => {
+            set_svg(s, |svg| svg.stroke_opacity = n.clamp(0., 1.))
+        }
+        (Prop::StrokeWidth, V::Lp(v)) => set_svg(s, |svg| svg.stroke_width = v.clone()),
+        (Prop::StrokeDasharray, V::Dashes(v)) => set_svg(s, |svg| svg.stroke_dasharray = v.clone()),
+        (Prop::StrokeDashoffset, V::Lp(v)) => set_svg(s, |svg| svg.stroke_dashoffset = v.clone()),
+        (Prop::PointerEvents, V::PointerEvents(v)) => s.pointer_events = *v,
+        (Prop::FlexBasis, V::FlexBasis(v)) => s.flex_basis = v.clone(),
+        (Prop::VerticalAlign, V::VerticalAlign(v)) => s.vertical_align = v.clone(),
+        (Prop::OverflowX, V::Overflow(v)) => s.overflow_x = *v,
+        (Prop::OverflowY, V::Overflow(v)) => s.overflow_y = *v,
+        (Prop::BackdropFilter, V::Filters(f)) => *s.backdrop_filter = f.clone(),
+        (Prop::TextShadow, V::Shadows(list)) => {
+            s.text_shadow = list
+                .iter()
+                .map(|b| crate::TextShadow {
+                    offset_x: b.offset_x,
+                    offset_y: b.offset_y,
+                    blur: b.blur.max(0.),
+                    color: b.color,
+                })
+                .collect()
+        }
         _ => {}
     }
 }
@@ -1539,6 +1763,16 @@ fn interpolate_round_or_polygon(
         },
         _ => return None,
     })
+}
+
+/// The length two repeatable lists interpolate at: their least common multiple, bounded.
+fn repeated_len(a: usize, b: usize) -> Option<usize> {
+    let (mut x, mut y) = (a, b);
+    while y != 0 {
+        (x, y) = (y, x % y);
+    }
+    let n = a.checked_div(x)?.checked_mul(b)?;
+    (1..=256).contains(&n).then_some(n)
 }
 
 /// A radius cannot go below zero when the easing overshoots.
@@ -2162,6 +2396,58 @@ fn interpolate_with(
         (V::ShapeOutside(x), V::ShapeOutside(y)) => {
             V::ShapeOutside(interpolate_shape_outside(x, y, p)?)
         }
+        (V::CaretColor(Some(x)), V::CaretColor(Some(y))) => {
+            V::CaretColor(Some(interpolate_color(*x, *y, p)))
+        }
+        (V::Radius(xa, ya), V::Radius(xb, yb)) => {
+            V::Radius(lerp_non_negative(xa, xb, p)?, lerp_non_negative(ya, yb, p)?)
+        }
+        (V::LineHeight(crate::LineHeight::Px(x)), V::LineHeight(crate::LineHeight::Px(y))) => {
+            V::LineHeight(crate::LineHeight::Px(lerp(*x, *y, p).max(0.)))
+        }
+        (V::Gap(crate::Gap::Size(x)), V::Gap(crate::Gap::Size(y))) => {
+            V::Gap(crate::Gap::Size(lerp_non_negative(x, y, p)?))
+        }
+        (V::Origin(x), V::Origin(y)) => V::Origin(crate::TransformOrigin {
+            x: lerp_lp(&x.x, &y.x, p)?,
+            y: lerp_lp(&x.y, &y.y, p)?,
+        }),
+        (V::Positions(x), V::Positions(y)) => {
+            let n = repeated_len(x.len(), y.len())?;
+            V::Positions(
+                (0..n)
+                    .map(|i| {
+                        let (a, b) = (x[i % x.len()], y[i % y.len()]);
+                        (lerp(a.0, b.0, p), lerp(a.1, b.1, p))
+                    })
+                    .collect(),
+            )
+        }
+        (V::Paint(crate::svg::SvgPaint::Color(x)), V::Paint(crate::svg::SvgPaint::Color(y))) => {
+            use crate::svg::SvgColor;
+            // Mixing with `currentcolor` needs the element's colour: discrete.
+            let (SvgColor::Color(x), SvgColor::Color(y)) = (x, y) else {
+                return None;
+            };
+            V::Paint(crate::svg::SvgPaint::Color(SvgColor::Color(
+                interpolate_color(*x, *y, p),
+            )))
+        }
+        (V::Dashes(x), V::Dashes(y)) => {
+            let n = repeated_len(x.len(), y.len())?;
+            V::Dashes(
+                (0..n)
+                    .map(|i| lerp_non_negative(&x[i % x.len()], &y[i % y.len()], p))
+                    .collect::<Option<_>>()?,
+            )
+        }
+        (V::FlexBasis(crate::FlexBasis::Size(x)), V::FlexBasis(crate::FlexBasis::Size(y))) => {
+            V::FlexBasis(crate::FlexBasis::Size(lerp_non_negative(x, y, p)?))
+        }
+        (
+            V::VerticalAlign(crate::VerticalAlign::Length(x)),
+            V::VerticalAlign(crate::VerticalAlign::Length(y)),
+        ) => V::VerticalAlign(crate::VerticalAlign::Length(lerp_lp(x, y, p)?)),
         (V::Clip(Some(x)), V::Clip(Some(y))) => {
             let mut out = [None; 4];
             for (o, sides) in out.iter_mut().zip(x.iter().zip(y)) {

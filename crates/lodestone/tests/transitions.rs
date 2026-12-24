@@ -2232,3 +2232,65 @@ fn animation_composition_combines_keyframes_with_the_underlying_value() {
         );
     });
 }
+
+#[test]
+fn radii_fonts_gaps_backgrounds_and_svg_paint_interpolate() {
+    big_stack(|| {
+        let log = animated_values(
+            "between('borderTopLeftRadius', '0px', '20px');\
+             between('fontSize', '10px', '30px');\
+             between('fontWeight', '100', '900');\
+             between('lineHeight', '10px', '30px');\
+             between('rowGap', '0px', '40px');\
+             between('flexBasis', '0px', '100px');\
+             between('backgroundPositionX', '0%', '100%');\
+             between('transformOrigin', '0px 0px', '40px 100%');\
+             between('fill', 'red', 'blue');\
+             between('strokeDasharray', '0px 10px', '40px 30px');\
+             between('strokeDashoffset', '0px', '40px');\
+             between('textShadow', 'none', '4px 4px 8px red');\
+             between('backdropFilter', 'none', 'blur(8px)');\
+             between('pointerEvents', 'none', 'auto');\
+             between('overflowX', 'visible', 'hidden');",
+        );
+        assert_eq!(
+            log,
+            [
+                "5px | 10px",
+                "15px | 20px",
+                "300 | 500",
+                "15px | 20px",
+                "10px | 20px",
+                "25px | 50px",
+                "25% | 50%",
+                "10px 25px | 20px 50px",
+                "rgb(191, 0, 64) | rgb(128, 0, 128)",
+                "10px, 15px | 20px, 20px",
+                "10px | 20px",
+                "rgba(255, 0, 0, 0.25) 1px 1px 2px | rgba(255, 0, 0, 0.5) 2px 2px 4px",
+                "blur(2px) | blur(4px)",
+                "none | auto",
+                "visible | hidden",
+            ]
+        );
+    });
+}
+
+#[test]
+fn an_animated_gap_and_font_size_move_the_layout() {
+    big_stack(|| {
+        let mut v = load(
+            "<style>body{margin:0}\
+             @keyframes g{from{column-gap:0px;font-size:10px}to{column-gap:100px;font-size:30px}}\
+             #f{display:flex;font-size:10px;animation:g 1s linear -0.5s paused}\
+             #f div{width:10px}</style><div id=f><div></div><div id=b>x</div></div>\
+             <script>setTimeout(()=>{const r=document.getElementById('b').getBoundingClientRect();\
+             console.log(r.left + ' ' + getComputedStyle(document.getElementById('b')).fontSize)},0)</script>",
+            true,
+        );
+        let t = Instant::now();
+        v.pump(t);
+        v.pump(t + ms(20));
+        assert_eq!(console(&v.drain_events()), ["60 20px"]);
+    });
+}
