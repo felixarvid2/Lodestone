@@ -548,6 +548,9 @@ fn request_value(req: &FetchRequest, name: &str) -> Option<String> {
     if name == "origin" {
         return req.origin_header();
     }
+    if name == "sec-fetch-dest" {
+        return crate::request::fetch_dest(req).map(str::to_owned);
+    }
     joined(&req.headers, name)
 }
 
@@ -1447,6 +1450,15 @@ mod tests {
         assert!(vary_snapshot(&req, &h(&[("Vary", "*")])).is_none());
         assert!(vary_snapshot(&req, &h(&[("Vary", "Accept, Cookie")])).is_none());
         assert_eq!(vary_snapshot(&req, &[]).unwrap(), vec![]);
+        // What a frame got is not for the page itself, if the server says so. A server that is not
+        // told of the difference has none.
+        for (page, differ) in [("https://a.test/", true), ("http://a.test/", false)] {
+            let page = get(page);
+            let frame = FetchRequest::new(page.url.clone(), Destination::Frame);
+            let vary = vary_snapshot(&frame, &h(&[("Vary", "Sec-Fetch-Dest")])).unwrap();
+            assert!(vary_matches(&vary, &frame));
+            assert_eq!(!vary_matches(&vary, &page), differ);
+        }
         // What a request with `Authorization` got is for the same `Authorization` only.
         let mut signed = get("http://a.test/");
         signed

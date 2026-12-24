@@ -2369,9 +2369,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   are invalid there; for a block in normal flow `auto` is already the stretch-fit inline size).
   `stretch()` in a vertical writing mode is not supported (a vertical box with a size keyword is
   laid out horizontally).
-- `visibility: visible | hidden | collapse`: **Implemented** (flex items: not supported). Inherited;
-  `collapse` computes to `collapse`, paints like `hidden` and, on table rows, row groups, columns
-  and column groups, removes the track (CSS 2.1 §17.5.5): it is sized like the others, then takes
+- `visibility: visible | hidden | collapse`: **Implemented**. Inherited;
+  `collapse` computes to `collapse`, paints like `hidden`, and on flex items (CSS Flexbox 1 §4.4)
+  removes the item from the main axis and from rendering (including descendants with
+  `visibility: visible`) while leaving a strut equal to its first-round line cross size: the
+  first round runs uncollapsed, the second collects collapsed items with zero main size and no
+  gap, ignores them in flex distribution, alignment and baselines, and floors each line's cross
+  size by its struts before `align-content: stretch`. The second round is bounded by the flex
+  re-layout budgets; when they are spent the first round is kept (collapsed items keep their
+  space, painting like `hidden`). On table rows, row groups, columns
+  and column groups, it removes the track (CSS 2.1 §17.5.5): it is sized like the others, then takes
   no height / width and no `border-spacing`, so the table shrinks; its cells are not shown (even
   `visibility: visible` ones), cells that span into it start at their first track and are clipped
   to the tracks that remain; a collapsed row group / column group collapses all its rows / columns.

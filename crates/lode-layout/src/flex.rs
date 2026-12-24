@@ -36,6 +36,18 @@
 //!    negative), then cross-axis alignment. The reverse directions place the items from the
 //!    other end of the main axis; `start` / `end` stay on the same physical side.
 //!
+//! `visibility: collapse` on flex items (§4.4): a first round lays every item out uncollapsed
+//! and notes the cross size of the line each collapsed item is in as its strut size; a second
+//! round re-runs the algorithm with the collapsed items collected into lines with zero main
+//! size and then ignored as if `display: none`, except that each line's cross size is at least
+//! the largest strut of the collapsed items in it. Collapsed items are laid out in the first
+//! round only: they leave no box in the layout tree and paint nothing, including descendants
+//! with `visibility: visible` (the spec removes them from rendering entirely). Line wrapping,
+//! flex distribution and spacing ignore the collapsed items, so they take no gaps either. The
+//! second round is bounded by the existing flex re-layout budgets: when either is spent, the
+//! container keeps its first-round layout (collapsed items keep their space, painting like
+//! `hidden`), and the item measurements of a second round are charged to both budgets.
+//!
 //! Deviations (each is deliberate and bounded):
 //! - Out-of-flow children (`position: absolute | fixed`) are not items: box generation keeps them
 //!   in the container's `abs` list (anchor 0), so their static position is the start of the
@@ -94,7 +106,7 @@
 
 use lode_css::{
     AlignContent, AlignItems, ComputedStyle, FlexBasis, FlexDirection, FlexWrap, Gap,
-    JustifyContent, LengthPercentageAuto, SizeKeyword,
+    JustifyContent, LengthPercentageAuto, SizeKeyword, Visibility,
 };
 
 use crate::LayoutBox;
@@ -354,6 +366,11 @@ struct Item<'a> {
     /// A stretched item of a wrapping column: its width is the line's cross size, known only
     /// once the lines are.
     stretch_pending: bool,
+    /// The second round of `visibility: collapse` (§4.4): the item is ignored from the main
+    /// axis and from rendering, and only its strut contributes to its line's cross size.
+    collapsed: bool,
+    /// The cross size of the line the collapsed item was in during the first round (§4.4).
+    strut: f32,
     /// Content-box cross size (a row learns it from the layout).
     cross: f32,
     /// Whether `cross` is definite (a column's width from a definite `width` or a single-line
@@ -591,6 +608,8 @@ struct Line {
     end: usize,
     /// The line's cross size.
     cross: f32,
+    /// The largest strut of the collapsed items in the line (0 without collapse, §4.4).
+    strut: f32,
     /// The first-baseline group's extent above and below the baseline.
     before: f32,
     after: f32,
@@ -611,6 +630,8 @@ pub(crate) fn gap_px(g: &Gap, basis: Option<f32>) -> f32 {
 
 /// §9.3: the item ranges of the lines. A `nowrap` container has one line; a wrapping one breaks
 /// before the item that no longer fits in `avail` (the first item of a line always stays).
+/// In the second round of `visibility: collapse` (§4.4) collapsed items have zero main size,
+/// take no gap and never start a line; they stay on the line at their place in the order.
 #[inline(never)]
 fn collect_lines(items: &[Item], wrap: bool, avail: f32, gap: f32) -> Vec<std::ops::Range<usize>> {
     if items.is_empty() {
@@ -620,17 +641,21 @@ fn collect_lines(items: &[Item], wrap: bool, avail: f32, gap: f32) -> Vec<std::o
         return std::iter::once(0..items.len()).collect();
     }
     let mut lines = Vec::new();
-    let (mut start, mut used) = (0, 0.0f32);
+    let (mut start, mut used, mut active) = (0, 0.0f32, false);
     for (i, it) in items.iter().enumerate() {
+        if it.collapsed {
+            continue;
+        }
         let outer = it.outer_main(it.hyp);
-        if i > start && finite(used + gap + outer) > avail {
+        if active && finite(used + gap + outer) > avail {
             lines.push(start..i);
             start = i;
             used = outer;
-        } else if i == start {
-            used = outer;
-        } else {
+        } else if active {
             used = finite(used + gap + outer);
+        } else {
+            used = outer;
+            active = true;
         }
     }
     lines.push(start..items.len());
@@ -639,8 +664,16 @@ fn collect_lines(items: &[Item], wrap: bool, avail: f32, gap: f32) -> Vec<std::o
 
 /// The sum of the items' outer hypothetical main sizes and the gaps between them.
 fn hypothetical_line_size(items: &[Item], gap: f32) -> f32 {
-    let sum: f32 = items.iter().map(|i| i.outer_main(i.hyp)).sum();
-    finite(sum + gap * items.len().saturating_sub(1) as f32)
+    let mut sum = 0.0f32;
+    let mut n = 0usize;
+    for i in items {
+        if i.collapsed {
+            continue;
+        }
+        sum += i.outer_main(i.hyp);
+        n += 1;
+    }
+    finite(sum + gap * n.saturating_sub(1) as f32)
 }
 
 /// A line's content cross size and the extents of its two baseline groups above and below
@@ -650,6 +683,9 @@ fn line_geometry(items: &[Item], axis: Axis) -> Line {
     let (mut before, mut after, mut last_before, mut last_after, mut other) =
         (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
     for it in items {
+        if it.collapsed {
+            continue;
+        }
         match baseline_kind(it, axis) {
             Some(BaselineKind::First) => {
                 let off = baseline_offset(it, axis, BaselineKind::First);
@@ -668,6 +704,7 @@ fn line_geometry(items: &[Item], axis: Axis) -> Line {
         start: 0,
         end: 0,
         cross: finite(other.max(before + after).max(last_before + last_after)),
+        strut: 0.0,
         before,
         after,
         last_before,
@@ -688,6 +725,12 @@ fn arrange_lines(
 ) -> f32 {
     let n = lines.len();
     let gaps = gap * n.saturating_sub(1) as f32;
+    // §4.4: after the lines' cross sizes are calculated, a line is at least as tall (or wide)
+    // as the largest strut of the collapsed items in it; the lines then stretch and align as
+    // usual.
+    for l in lines.iter_mut() {
+        l.cross = l.cross.max(l.strut);
+    }
     let content = finite(lines.iter().map(|l| l.cross).sum::<f32>() + gaps);
     let container = non_negative(if axis.row {
         area.height.unwrap_or_else(|| clamp_height(content))
@@ -1063,15 +1106,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     #[inline(never)]
     fn flex_contents(&self, fl: &mut FlexState<'_>, area: FlexArea) {
         let room = area.height.or(area.max_height);
-        let used: f32 = fl
-            .items
-            .iter()
-            .map(|i| i.outer_main(i.natural.unwrap_or(0.0)))
-            .sum();
-        let gaps = fl.main_gap * fl.items.len().saturating_sub(1) as f32;
+        let mut used = 0.0f32;
+        let mut count = 0usize;
+        for i in fl.items.iter().filter(|i| !i.collapsed) {
+            used += i.outer_main(i.natural.unwrap_or(0.0));
+            count += 1;
+        }
+        let gaps = fl.main_gap * count.saturating_sub(1) as f32;
         let full = room.is_some_and(|r| used + gaps > r);
         for it in &mut fl.items {
-            if it.unmeasured
+            if it.collapsed
+                || it.unmeasured
                 || !wants_content_height(it, area, full)
                 || (matches!(it.node.style.flex_basis, FlexBasis::Auto)
                     && self.scrolls_content(it.node))
@@ -1218,6 +1263,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
     /// Lays out the flex items `boxes` of `container` in `area`.
     ///
+    /// A container with a `visibility: collapse` item runs the algorithm twice (§4.4): first
+    /// uncollapsed to note each collapsed item's strut, then with the collapsed items replaced
+    /// by struts. Both budgets bound the second round; when either is spent the single
+    /// uncollapsed round is kept (collapsed items then paint as `hidden`).
+    ///
     /// Kept small on purpose: only this frame, [`Self::measure_item`] and the block layout stay
     /// on the stack while an item is laid out (the work between layouts is done by leaf
     /// functions), so deeply nested flex containers cost little stack.
@@ -1230,16 +1280,67 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     ) -> FlexOutput<'b> {
         let own = self.style_of(container);
         let cs = &*own;
-        let cbw = area.width;
-        let mut fl = self.flex_prepare(cs, boxes, area);
+        let has_collapsed = boxes
+            .iter()
+            .any(|b| b.style.visibility == Visibility::Collapse);
+        if !has_collapsed || self.flex_budget.get() == 0 || self.flex_relayout_work.get() == 0 {
+            return self.flex_layout_round(cs, boxes, area, false, None);
+        }
+        // First round: everything uncollapsed, through the line arrangement, to learn the cross
+        // size of each collapsed item's line (its strut).
+        let mut fl = self.flex_prepare(cs, boxes, area, false);
         if !fl.axis.row {
-            // The content height of a column item is the layout of it at its cross size.
-            self.flex_measure(&mut fl.items, false, fl.wrap, area);
+            self.flex_measure(&mut fl.items, false, fl.wrap, area, false);
             self.flex_contents(&mut fl, area);
         }
         self.flex_resolve(&mut fl, area);
         if fl.axis.row {
-            self.flex_measure(&mut fl.items, true, fl.wrap, area);
+            self.flex_measure(&mut fl.items, true, fl.wrap, area, false);
+        }
+        self.flex_arrange(&mut fl, cs, area);
+        let mut struts = vec![0.0f32; fl.items.len()];
+        for line in &fl.lines {
+            for (off, it) in fl.items[line.start..line.end].iter().enumerate() {
+                if it.node.style.visibility == Visibility::Collapse {
+                    struts[line.start + off] = line.cross;
+                }
+            }
+        }
+        self.flex_layout_round(cs, boxes, area, true, Some(&struts))
+    }
+
+    /// One round of flex layout: `collapse_round` is the second round of §4.4, where the
+    /// collapsed items carry their `struts` and are ignored except for those.
+    #[inline(never)]
+    fn flex_layout_round<'b>(
+        &self,
+        cs: &ComputedStyle,
+        boxes: &'b [BoxNode],
+        area: FlexArea,
+        collapse_round: bool,
+        struts: Option<&[f32]>,
+    ) -> FlexOutput<'b> {
+        let cbw = area.width;
+        if collapse_round {
+            let budget = self.flex_budget.get();
+            self.flex_budget.set(budget.saturating_sub(1));
+        }
+        let mut fl = self.flex_prepare(cs, boxes, area, collapse_round);
+        if let Some(struts) = struts {
+            for (i, it) in fl.items.iter_mut().enumerate() {
+                if it.collapsed {
+                    it.strut = struts.get(i).copied().unwrap_or(0.0);
+                }
+            }
+        }
+        if !fl.axis.row {
+            // The content height of a column item is the layout of it at its cross size.
+            self.flex_measure(&mut fl.items, false, fl.wrap, area, collapse_round);
+            self.flex_contents(&mut fl, area);
+        }
+        self.flex_resolve(&mut fl, area);
+        if fl.axis.row {
+            self.flex_measure(&mut fl.items, true, fl.wrap, area, collapse_round);
         }
         self.flex_arrange(&mut fl, cs, area);
 
@@ -1260,15 +1361,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let last_line = fl.lines.len().saturating_sub(1);
         for line_idx in 0..fl.lines.len() {
             let (start, end) = (fl.lines[line_idx].start, fl.lines[line_idx].end);
+            let first_active = (start..end).find(|&i| !fl.items[i].collapsed);
+            let last_active = (start..end).rev().find(|&i| !fl.items[i].collapsed);
             let frame = Self::flex_frame(&fl, line_idx, cs, area);
             let mut offset = frame.lead;
-            for idx in 0..end - start {
-                let f = self.flex_final(&mut fl.items[start + idx], &frame, offset, area);
+            for idx in start..end {
+                if fl.items[idx].collapsed {
+                    continue;
+                }
+                let f = self.flex_final(&mut fl.items[idx], &frame, offset, area);
                 if line_idx == 0 {
                     if f.baseline_aligned && !baseline_found {
                         first_baseline = Some(f.baseline);
                         baseline_found = true;
-                    } else if idx == 0 && !baseline_found {
+                    } else if Some(idx) == first_active && !baseline_found {
                         first_baseline = Some(f.baseline);
                     }
                 }
@@ -1276,7 +1382,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     if f.last_aligned && !last_found {
                         last_baseline = Some(f.last_baseline);
                         last_found = true;
-                    } else if idx == end - start - 1 && !last_found {
+                    } else if Some(idx) == last_active && !last_found {
                         last_baseline = Some(f.last_baseline);
                     }
                 }
@@ -1352,6 +1458,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         cs: &ComputedStyle,
         boxes: &'b [BoxNode],
         area: FlexArea,
+        collapse_round: bool,
     ) -> Box<FlexState<'b>> {
         let row = matches!(
             cs.flex_direction,
@@ -1375,7 +1482,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         ordered.sort_by_key(|b| b.style.order);
         let items: Vec<Item<'b>> = ordered
             .into_iter()
-            .map(|b| self.prepare_item(b, cs, axis, area, wrap))
+            .map(|b| self.prepare_item(b, cs, axis, area, wrap, collapse_round))
             .collect();
         let column_gap = gap_px(&cs.column_gap, Some(cbw));
         let row_gap = gap_px(&cs.row_gap, area.height);
@@ -1397,11 +1504,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     }
 
     /// Lays out every item once at its cross size (`row == false`: a column, to learn its content
-    /// height) or its target main size (`row`: the cross size of the line).
+    /// height) or its target main size (`row`: the cross size of the line). Collapsed items of
+    /// the second round are skipped; a new layout there is charged to the flex budgets.
     #[inline(never)]
-    fn flex_measure(&self, items: &mut [Item<'_>], row: bool, wrap: bool, area: FlexArea) {
+    fn flex_measure(
+        &self,
+        items: &mut [Item<'_>],
+        row: bool,
+        wrap: bool,
+        area: FlexArea,
+        charge: bool,
+    ) {
         let cbw = area.width;
         for it in items {
+            if it.collapsed {
+                continue;
+            }
+            let before = self.block_layouts.get();
             let known = height_without_content(it, row, wrap, area, self.scrolls_content(it.node));
             it.unmeasured = known.is_some();
             if let Some(h) = known.filter(|_| !thorough()) {
@@ -1410,12 +1529,18 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
             } else if row {
                 let (size, m) = self.measure_auto(it.node, it.target, cbw, area.height);
+                if charge {
+                    self.charge_collapse_round(before, m.is_some());
+                }
                 it.cross = non_negative(size.height);
                 it.measured_width = it.target;
                 it.size = Some(size);
                 it.measured = m;
             } else {
                 let (size, m) = self.measure_auto(it.node, it.cross, cbw, area.height);
+                if charge {
+                    self.charge_collapse_round(before, m.is_some());
+                }
                 it.natural = Some(non_negative(size.height));
                 it.measured_width = it.cross;
                 it.size = Some(size);
@@ -1424,11 +1549,28 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
     }
 
+    /// Charges an item measure of the second `visibility: collapse` round (§4.4) to the flex
+    /// re-layout count and work budgets.
+    #[inline(never)]
+    fn charge_collapse_round(&self, before: usize, laid_out: bool) {
+        if laid_out {
+            let budget = self.flex_budget.get();
+            self.flex_budget.set(budget.saturating_sub(1));
+        }
+        let spent = self.block_layouts.get().saturating_sub(before);
+        let work = self.flex_relayout_work.get();
+        self.flex_relayout_work.set(work.saturating_sub(spent));
+    }
+
     /// The flex base sizes, the lines and the resolved flexible lengths. No layout.
     #[inline(never)]
     fn flex_resolve(&self, fl: &mut FlexState<'_>, area: FlexArea) {
         let (axis, cbw) = (fl.axis, area.width);
         for it in &mut fl.items {
+            if it.collapsed {
+                it.target = 0.0;
+                continue;
+            }
             self.size_item(it, axis, area);
         }
 
@@ -1453,7 +1595,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             })
         };
         for r in &ranges {
-            let gaps = fl.main_gap * (r.len() - 1) as f32;
+            let active = fl.items[r.clone()].iter().filter(|i| !i.collapsed).count();
+            let gaps = fl.main_gap * active.saturating_sub(1) as f32;
             resolve_flexible_lengths(&mut fl.items[r.clone()], finite(fl.main_size - gaps));
         }
         fl.lines = ranges
@@ -1462,6 +1605,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 start: r.start,
                 end: r.end,
                 cross: 0.0,
+                strut: 0.0,
                 before: 0.0,
                 after: 0.0,
                 last_before: 0.0,
@@ -1476,9 +1620,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     fn flex_arrange(&self, fl: &mut FlexState<'_>, cs: &ComputedStyle, area: FlexArea) {
         let axis = fl.axis;
         for line in &mut fl.lines {
+            let strut = fl.items[line.start..line.end]
+                .iter()
+                .filter(|it| it.collapsed)
+                .map(|it| it.strut)
+                .fold(0.0f32, f32::max);
             *line = Line {
                 start: line.start,
                 end: line.end,
+                strut,
                 ..line_geometry(&fl.items[line.start..line.end], axis)
             };
         }
@@ -1496,6 +1646,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         axis: Axis,
         area: FlexArea,
         wrap: bool,
+        collapse_round: bool,
     ) -> Item<'a> {
         let st = &node.style;
         let cbw = area.width;
@@ -1580,6 +1731,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             align,
             webkit: container.webkit_box,
             stretch_pending,
+            collapsed: collapse_round && st.visibility == Visibility::Collapse,
+            strut: 0.0,
             cross,
             cross_definite,
             natural: None,
@@ -1915,16 +2068,39 @@ fn main_axis_frame(
     line: &Line,
     gap: f32,
 ) -> Frame {
-    let auto_main: usize = items
-        .iter()
-        .map(|i| usize::from(i.margins.ms.is_none()) + usize::from(i.margins.me.is_none()))
-        .sum();
-    let used: f32 = items.iter().map(|i| i.outer_main(i.target)).sum();
-    let free = finite(main_size - used - gap * items.len().saturating_sub(1) as f32);
+    let mut auto_main = 0usize;
+    let mut used = 0.0f32;
+    let mut n = 0usize;
+    for i in items {
+        if i.collapsed {
+            continue;
+        }
+        n += 1;
+        auto_main += usize::from(i.margins.ms.is_none()) + usize::from(i.margins.me.is_none());
+        used += i.outer_main(i.target);
+    }
+    if n == 0 {
+        return Frame {
+            axis,
+            area,
+            main_size,
+            line_cross: line.cross,
+            line_pos: line.pos,
+            flip: cs.flex_wrap == FlexWrap::WrapReverse,
+            baseline_before: line.before,
+            baseline_after: line.after,
+            last_baseline_before: line.last_before,
+            last_baseline_after: line.last_after,
+            auto_share: 0.0,
+            lead: 0.0,
+            between: 0.0,
+        };
+    }
+    let free = finite(main_size - used - gap * n.saturating_sub(1) as f32);
     let (lead, between, auto_share) = if auto_main > 0 && free > 0.0 {
         (0.0, 0.0, free / auto_main as f32)
     } else {
-        let (lead, between) = justify(cs.justify_content, axis, free, items.len());
+        let (lead, between) = justify(cs.justify_content, axis, free, n);
         (lead, between, 0.0)
     };
     Frame {
@@ -1944,11 +2120,24 @@ fn main_axis_frame(
     }
 }
 
-/// §9.7: sizes the items' main sizes (`target`) to fill `main_size`.
+/// §9.7: sizes the items' main sizes (`target`) to fill `main_size`. Collapsed items of the
+/// second round are frozen and ignored.
 fn resolve_flexible_lengths(items: &mut [Item], main_size: f32) {
-    let hyp_sum: f32 = items.iter().map(|i| i.outer_main(i.hyp)).sum();
+    if !items.iter().any(|i| !i.collapsed) {
+        return;
+    }
+    let hyp_sum: f32 = items
+        .iter()
+        .filter(|i| !i.collapsed)
+        .map(|i| i.outer_main(i.hyp))
+        .sum();
     let grow = hyp_sum < main_size;
     for it in items.iter_mut() {
+        if it.collapsed {
+            it.frozen = true;
+            it.target = 0.0;
+            continue;
+        }
         let factor = it.flex_factor(grow);
         it.frozen = factor <= 0.0 || (grow && it.base > it.hyp) || (!grow && it.base < it.hyp);
         it.target = if it.frozen { it.hyp } else { it.base };
@@ -1956,6 +2145,7 @@ fn resolve_flexible_lengths(items: &mut [Item], main_size: f32) {
     let sum_outer = |items: &[Item]| -> f32 {
         items
             .iter()
+            .filter(|i| !i.collapsed)
             .map(|i| i.outer_main(if i.frozen { i.target } else { i.base }))
             .sum()
     };
@@ -1998,7 +2188,7 @@ fn resolve_flexible_lengths(items: &mut [Item], main_size: f32) {
         let mut total = 0.0f32;
         let mut violations = vec![0.0f32; items.len()];
         for (it, v) in items.iter_mut().zip(violations.iter_mut()) {
-            if it.frozen {
+            if it.frozen || it.collapsed {
                 continue;
             }
             let clamped = clamp_size(it.target, (it.min, it.max));
@@ -2008,7 +2198,7 @@ fn resolve_flexible_lengths(items: &mut [Item], main_size: f32) {
         }
         let mut froze_any = false;
         for (it, v) in items.iter_mut().zip(&violations) {
-            if it.frozen {
+            if it.frozen || it.collapsed {
                 continue;
             }
             let freeze = if total == 0.0 {

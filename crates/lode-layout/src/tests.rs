@@ -10741,6 +10741,315 @@ mod flex_tests {
             self
         }
     }
+
+    // ---------- visibility: collapse on flex items (Flexbox 1 §4.4) ----------
+
+    fn collapsed(style: ComputedStyle) -> ComputedStyle {
+        style.tap(|s| s.visibility = lode_css::Visibility::Collapse)
+    }
+
+    #[test]
+    fn collapsed_row_item_takes_no_main_space_and_leaves_its_strut() {
+        let (d, c, n) = row_of(
+            fx(|s| s.width = LPA::Px(200.0)),
+            vec![
+                item(50.0, 10.0),
+                collapsed(item(50.0, 40.0)),
+                item(50.0, 20.0),
+            ],
+        );
+        let t = d.layout();
+        assert!(find(t.root.as_ref().expect("root"), n[1]).is_none());
+        near_all(&xs(&t, &[n[0], n[2]]), &[0.0, 50.0]);
+        // The visible items keep their own heights; the line keeps the collapsed item's.
+        assert_eq!(bb(&t, n[0]).height, 10.0);
+        assert_eq!(bb(&t, n[2]).height, 20.0);
+        assert_eq!(bb(&t, c).height, 40.0);
+    }
+
+    #[test]
+    fn collapsed_item_is_ignored_by_justify_content_and_flex_grow() {
+        let (d, c, n) = row_of(
+            fx(|s| {
+                s.width = LPA::Px(300.0);
+                s.justify_content = JustifyContent::Center;
+            }),
+            vec![
+                item(50.0, 10.0),
+                collapsed(item(100.0, 30.0)),
+                item(50.0, 10.0),
+            ],
+        );
+        let t = d.layout();
+        // The remaining 100px are centred; the collapsed item's 100px is gone.
+        near_all(&xs(&t, &[n[0], n[2]]), &[100.0, 150.0]);
+        assert_eq!(bb(&t, c).height, 30.0);
+
+        // A collapsed flexible item takes no share of the free space.
+        let (d, c, n) = row_of(
+            fx(|s| s.width = LPA::Px(300.0)),
+            vec![
+                item(50.0, 10.0).tap(|s| s.flex_grow = 1.0),
+                collapsed(item(50.0, 30.0).tap(|s| s.flex_grow = 1.0)),
+            ],
+        );
+        let t = d.layout();
+        assert_eq!(bb(&t, n[0]).width, 300.0);
+        assert!(find(t.root.as_ref().expect("root"), n[1]).is_none());
+        assert_eq!(bb(&t, c).width, 300.0);
+
+        // `row-reverse` places the remaining items from the far end too.
+        let (d, _, n) = row_of(
+            fx(|s| {
+                s.width = LPA::Px(200.0);
+                s.flex_direction = FlexDirection::RowReverse;
+            }),
+            vec![
+                item(50.0, 10.0),
+                collapsed(item(50.0, 40.0)),
+                item(50.0, 20.0),
+            ],
+        );
+        let t = d.layout();
+        near_all(&xs(&t, &[n[0], n[2]]), &[150.0, 100.0]);
+    }
+
+    #[test]
+    fn collapsed_items_are_ignored_by_wrapping_and_gaps() {
+        // The gap around the collapsed item is gone: 40 + 10 + 50 = 100 fits one line.
+        let (d, c, n) = row_of(
+            wrapping(100.0, |s| {
+                s.column_gap = gap_px(10.0);
+                s.align_items = AlignItems::FlexStart;
+            }),
+            vec![
+                item(40.0, 10.0),
+                collapsed(item(40.0, 50.0)),
+                item(50.0, 20.0),
+            ],
+        );
+        let t = d.layout();
+        near_all(&xs(&t, &[n[0], n[2]]), &[0.0, 50.0]);
+        assert_eq!(bb(&t, n[2]).y, 0.0);
+        // The strut is the first round's line cross size (the collapsed item's 50px).
+        assert_eq!(bb(&t, c).height, 50.0);
+
+        // A collapsed item initially alone on a line merges into the previous line after
+        // collapsing, carrying the first round's strut size to it.
+        let (d, c, n) = row_of(
+            wrapping(70.0, |s| s.align_items = AlignItems::FlexStart),
+            vec![
+                item(60.0, 10.0),
+                collapsed(item(60.0, 50.0)),
+                item(60.0, 20.0),
+            ],
+        );
+        let t = d.layout();
+        // First round: each item on its own line, so the collapsed item's strut is 50.
+        // Second round: the collapsed item joins line 1; the last item wraps below it.
+        assert_eq!(bb(&t, n[0]).y, 0.0);
+        assert_eq!(bb(&t, n[2]).y, 50.0);
+        assert_eq!(bb(&t, c).height, 70.0);
+        near_all(&xs(&t, &[n[0], n[2]]), &[0.0, 0.0]);
+    }
+
+    #[test]
+    fn collapsed_item_margins_padding_and_borders_take_no_main_space() {
+        let (d, c, n) = row_of(
+            fx(|s| s.width = LPA::Px(200.0)),
+            vec![
+                item(20.0, 10.0),
+                collapsed(item(50.0, 40.0).tap(|s| {
+                    s.margin = Edges::all(LPA::Px(10.0));
+                    s.padding = Edges::all(LP::Px(5.0));
+                })),
+                item(20.0, 10.0),
+            ],
+        );
+        let t = d.layout();
+        near_all(&xs(&t, &[n[0], n[2]]), &[0.0, 20.0]);
+        // The strut is the line's outer cross size (40 + 10 padding + 20 margins = 70).
+        assert_eq!(bb(&t, c).height, 70.0);
+    }
+
+    #[test]
+    fn collapsed_item_removes_its_subtree_from_the_layout_tree() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", fx(|s| s.width = LPA::Px(200.0)));
+        let gone = d.el(c, "div", collapsed(item(50.0, 40.0)));
+        let child = d.el(
+            gone,
+            "div",
+            item(30.0, 10.0).tap(|s| s.visibility = lode_css::Visibility::Visible),
+        );
+        let sibling = d.el(c, "div", item(50.0, 10.0));
+        let t = d.layout();
+        let root = t.root.clone().expect("root");
+        assert!(find(&root, gone).is_none());
+        assert!(find(&root, child).is_none());
+        assert!(find(&root, sibling).is_some());
+        assert_eq!(bb(&t, sibling).height, 10.0);
+        // One line of the strut's height.
+        assert_eq!(bb(&t, c).height, 40.0);
+    }
+
+    #[test]
+    fn a_strut_floor_comes_before_align_content_stretch_in_the_second_round() {
+        // The first round's second line is stretched to 40px; the collapsed item takes that as
+        // its strut and moves to the first line, whose own items are only 10px tall.
+        let (d, c, n) = row_of(
+            wrapping(25.0, |s| {
+                s.height = LPA::Px(60.0);
+                s.align_content = AlignContent::Stretch;
+                s.align_items = AlignItems::FlexStart;
+            }),
+            vec![
+                item(25.0, 10.0),
+                collapsed(item(10.0, 0.0)),
+                item(10.0, 30.0),
+            ],
+        );
+        let t = d.layout();
+        assert_eq!(bb(&t, c).height, 60.0);
+        assert_eq!(bb(&t, n[0]).y, 0.0);
+        assert_eq!(bb(&t, n[2]).y, 40.0);
+    }
+
+    #[test]
+    fn nested_flex_containers_keep_their_collapsed_struts() {
+        // A nested flex container with a collapsed item is as tall as its strut.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let outer = d.el(body, "div", fx(|s| s.width = LPA::Px(200.0)));
+        let inner = d.el(outer, "div", fx(|s| s.width = LPA::Px(100.0)));
+        let gone = d.el(inner, "div", collapsed(item(50.0, 30.0)));
+        let inner_visible = d.el(inner, "div", item(50.0, 10.0));
+        let other = d.el(outer, "div", item(50.0, 20.0));
+        let t = d.layout();
+        assert_eq!(bb(&t, inner).height, 30.0);
+        assert_eq!(bb(&t, inner).y, 0.0);
+        near_all(&xs(&t, &[inner_visible, other]), &[0.0, 100.0]);
+        assert!(find(t.root.as_ref().expect("root"), gone).is_none());
+        assert_eq!(bb(&t, outer).height, 30.0);
+    }
+
+    #[test]
+    fn a_collapsed_container_is_removed_and_keeps_the_outer_strut() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let outer = d.el(body, "div", fx(|s| s.width = LPA::Px(200.0)));
+        let nested = d.el(
+            outer,
+            "div",
+            collapsed(fx(|s| {
+                s.width = LPA::Px(100.0);
+                s.visibility = lode_css::Visibility::Collapse;
+            })),
+        );
+        let tall = d.el(nested, "div", item(20.0, 30.0));
+        let visible = d.el(outer, "div", item(50.0, 10.0));
+        let t = d.layout();
+        let root = t.root.clone().expect("root");
+        assert!(find(&root, nested).is_none());
+        assert!(find(&root, tall).is_none());
+        near_all(&xs(&t, &[visible]), &[0.0]);
+        assert_eq!(bb(&t, outer).height, 30.0);
+    }
+
+    #[test]
+    fn collapsed_column_items_take_no_height() {
+        let (d, c, n) = row_of(
+            fx(|s| {
+                s.width = LPA::Px(200.0);
+                s.flex_direction = FlexDirection::Column;
+            }),
+            vec![
+                item(100.0, 10.0),
+                collapsed(item(100.0, 50.0)),
+                item(100.0, 20.0),
+            ],
+        );
+        let t = d.layout();
+        near_all(&ys(&t, &[n[0], n[2]]), &[0.0, 10.0]);
+        assert!(find(t.root.as_ref().expect("root"), n[1]).is_none());
+        assert_eq!(bb(&t, c).height, 30.0);
+    }
+
+    #[test]
+    fn an_auto_height_item_stretches_to_the_collapsed_strut() {
+        let auto = it(|s| s.width = LPA::Px(50.0));
+        let (d, c, n) = row_of(
+            fx(|s| s.width = LPA::Px(200.0)),
+            vec![collapsed(item(50.0, 40.0)), auto],
+        );
+        let t = d.layout();
+        assert_eq!(bb(&t, n[1]).height, 40.0);
+        assert_eq!(bb(&t, n[1]).x, 0.0);
+        assert_eq!(bb(&t, c).height, 40.0);
+    }
+
+    #[test]
+    fn a_container_of_only_collapsed_items_keeps_its_strut_size() {
+        let (d, c, n) = row_of(
+            fx(|s| s.width = LPA::Px(200.0)),
+            vec![collapsed(item(50.0, 40.0)), collapsed(item(50.0, 15.0))],
+        );
+        let t = d.layout();
+        let root = t.root.as_ref().expect("root");
+        assert!(find(root, n[0]).is_none());
+        assert!(find(root, n[1]).is_none());
+        assert_eq!(bb(&t, c).height, 40.0);
+        // The container has no flex items left to place.
+        assert!(get(&t, c).children.is_empty());
+    }
+
+    #[test]
+    fn many_and_deeply_nested_collapsed_items_stay_bounded() {
+        let handle = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let mut d = Doc::new();
+                let (_, body) = d.html_body();
+                // A wide row of many collapsed items.
+                let wide = d.el(body, "div", fx(|s| s.width = LPA::Px(500.0)));
+                for k in 0..2000 {
+                    d.el(
+                        wide,
+                        "div",
+                        collapsed(item(10.0, if k % 2 == 0 { 5.0 } else { 40.0 })),
+                    );
+                }
+                // A deep chain where each flex container has a collapsed sibling, so every
+                // level can run a second round at two widths.
+                let mut parent = body;
+                for k in 0..80 {
+                    parent = d.el(
+                        parent,
+                        "div",
+                        fx(|s| {
+                            s.flex_direction = if k % 2 == 0 {
+                                FlexDirection::Row
+                            } else {
+                                FlexDirection::Column
+                            };
+                        }),
+                    );
+                    d.el(parent, "div", collapsed(item(10.0, 10.0 + k as f32)));
+                    d.el(parent, "div", item(5.0, 5.0));
+                }
+                let start = std::time::Instant::now();
+                let t = d.layout();
+                assert_finite_box(t.root.as_ref().unwrap());
+                start.elapsed()
+            })
+            .expect("spawn");
+        let elapsed = handle.join().expect("no stack overflow");
+        assert!(
+            elapsed < std::time::Duration::from_secs(20),
+            "took {elapsed:?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------- text-overflow

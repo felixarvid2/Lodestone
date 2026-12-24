@@ -544,6 +544,10 @@ struct Loaded {
     /// The `Content-Security-Policy` headers of the response.
     csp: Csp,
     referrer_policy: ReferrerPolicy,
+    /// The `Referer` of the request: `document.referrer`.
+    referrer: Option<Url>,
+    /// `window.name`, set when the document takes the frame.
+    name: String,
 }
 
 /// Subresource URLs the resource policy blocked in frame documents, by destination (see
@@ -1627,7 +1631,17 @@ impl FrameSet {
                         slot.remote = Some(remote::Proxy::new(url, owner, node, el, cx));
                         None
                     }
-                    Outcome::Doc(loaded) => {
+                    Outcome::Doc(mut loaded) => {
+                        // `window.name` stays through navigations within one origin.
+                        loaded.name = (slot.doc.as_ref())
+                            .filter(|old| {
+                                !old.origin.is_opaque()
+                                    && old.origin.same_origin(&lode_net::Origin::of(&loaded.url))
+                            })
+                            .and_then(|old| Some(old.script.as_ref()?.window_name()))
+                            .filter(|name| !name.is_empty())
+                            .or_else(|| el.attr("name").map(str::to_owned))
+                            .unwrap_or_default();
                         let sandbox = owner.sandbox.for_frame(el);
                         // A `blob:` document a link or form navigated to inherits from the
                         // document that started the navigation; the rest is the owner's.
@@ -1790,17 +1804,39 @@ impl FrameSet {
         false
     }
 
-    /// Takes the form submissions the frames' scripts queued (nested frames included): the
-    /// iframes down to the frame, and the plan.
-    pub(crate) fn take_form_requests(&self, out: &mut Vec<(Vec<NodeId>, crate::submit::Plan)>) {
+    /// Scrolls the frame at `path` if its own script went to a fragment `url` of what its
+    /// `location` says, `pushState()` included. Returns the old and the new location.
+    pub(crate) fn scroll_frame(&mut self, path: &[NodeId], url: &Url) -> Option<(Url, Url)> {
+        let frame = self.slot_mut(path)?.doc.as_mut()?;
+        let script = frame.script.as_ref()?;
+        let fragment = url.fragment()?;
+        if without_fragment(&script.location()?) != without_fragment(url) {
+            return None;
+        }
+        let old = script.moved(url)?;
+        frame.scroll_to_fragment(fragment);
+        if let Some(window) = &frame.window {
+            let mut shown = frame.url.clone();
+            shown.set_fragment(Some(fragment));
+            window.set_url(&shown);
+        }
+        Some((old, url.clone()))
+    }
+
+    /// Takes the navigations the frames' scripts asked for (nested frames included): the
+    /// iframes down to the frame, and what it asked.
+    pub(crate) fn take_actions(
+        &self,
+        out: &mut Vec<(Vec<NodeId>, crate::script_navigation::FrameAction)>,
+    ) {
         for slot in self.slots.values() {
             let Some(d) = slot.doc.as_deref() else {
                 continue;
             };
-            if let Some(plan) = d.script.as_ref().and_then(|s| s.take_submit()) {
-                out.push((d.path.clone(), plan));
+            if let Some(action) = d.script.as_ref().and_then(|s| s.take_action()) {
+                out.push((d.path.clone(), action));
             }
-            d.frames.take_form_requests(out);
+            d.frames.take_actions(out);
         }
     }
 
@@ -2953,6 +2989,8 @@ fn load(
             encoding: Encoding::Utf8,
             csp: Csp::default(),
             referrer_policy: owner.referrer_policy,
+            referrer: None,
+            name: String::new(),
         })))
     };
     match source {
@@ -3068,6 +3106,8 @@ fn load_url(
                 encoding,
                 csp: Csp::default(),
                 referrer_policy: ReferrerPolicy::Default,
+                referrer: None,
+                name: String::new(),
             }
         }
         "file" if env.allow_file => {
@@ -3087,6 +3127,8 @@ fn load_url(
                 encoding,
                 csp: Csp::default(),
                 referrer_policy: ReferrerPolicy::Default,
+                referrer: None,
+                name: String::new(),
             }
         }
         "http" | "https" => {
@@ -3193,6 +3235,8 @@ fn load_blob(
         encoding,
         csp: Csp::default(),
         referrer_policy,
+        referrer: None,
+        name: String::new(),
     }))
 }
 
@@ -3418,6 +3462,7 @@ fn run_fetch(
         .response
         .header("referrer-policy")
         .map_or(ReferrerPolicy::Default, ReferrerPolicy::parse_header);
+    let referrer = response.referrer.take();
     let Ok(body) = response.read_body() else {
         return Outcome::Failed;
     };
@@ -3435,6 +3480,8 @@ fn run_fetch(
         encoding,
         csp,
         referrer_policy,
+        referrer,
+        name: String::new(),
     }))
 }
 
@@ -4054,6 +4101,11 @@ impl FrameDoc {
         (&self.hits, (self.scroll_x, self.scroll_y))
     }
 
+    /// The document's URL as its scripts know it, `pushState()` included.
+    pub(crate) fn location(&self) -> Option<Url> {
+        self.script.as_ref()?.location()
+    }
+
     /// The document's URL and its base URL.
     pub(crate) fn urls(&self) -> (&Url, &Url) {
         (&self.url, &self.base)
@@ -4181,7 +4233,7 @@ impl FrameDoc {
     /// by the first [`FrameDoc::refresh`].
     fn build(
         source: &Source,
-        loaded: Loaded,
+        mut loaded: Loaded,
         owner: &Owner<'_>,
         (path, sandbox): (Vec<NodeId>, Sandbox),
         size: Size,
@@ -4316,6 +4368,8 @@ impl FrameDoc {
             )
             .with_encoding(loaded.encoding)
             .with_storage(storage)
+            .with_referrer(loaded.referrer.clone())
+            .with_name(std::mem::take(&mut loaded.name))
             .with_modals(!sandbox.active || sandbox.modals)
             .with_fullscreen(!sandbox.fullscreen_blocked)
         });

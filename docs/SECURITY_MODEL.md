@@ -182,6 +182,11 @@ In place or being built:
     `inline-flex` boxes and inline-blocks measure each subtree once. The test whether a stretched
     item needs a re-layout for a percentage height below it looks at no more than 64 descendant
     boxes (`PCT_WALK_BUDGET`, `lode_layout::flex`) per item and layout.
+    `visibility: collapse` on flex items (Flexbox 1 §4.4) restarts a container once for its
+    second round; each second round and the item layout work it does are charged to both
+    `MAX_FLEX_RELAYOUTS` and `MAX_FLEX_RELAYOUT_WORK`, and a container that starts with either
+    spent keeps its first-round layout (collapsed items then keep their space like `hidden`), so
+    nested collapsed flex containers stay bounded.
     Table cells with percentage heights in them are laid out again for the final height of their
     rows (only when the cell or the table has a height), and count against both budgets.
   - Grid (`lode_css`, `lode_layout::grid`): at most 1000 tracks in `grid-template-columns/rows`
@@ -1136,7 +1141,8 @@ documents is not consulted, by design).
   response never passes a CORS-enabled request. Fuzzed by `fuzz_redirects` (mode, credentials and random
   `Access-Control-Allow-*` headers).
 - Referrer Policy (`lode_net::referrer`): the default stays `strict-origin-when-cross-origin`. All eight
-  policies are supported, set by the `Referrer-Policy` header, `<meta name=referrer>` (last valid wins,
+  policies are supported (the sandbox gives another origin the page's origin at most, whatever the
+  policy: [renderer isolation](design/RENDERER_ISOLATION.md#subresources-and-redirects-of-other-origins)), set by the `Referrer-Policy` header, `<meta name=referrer>` (last valid wins,
   legacy keywords mapped), `referrerpolicy` on `<a>`, `<area>`, `<img>`, `<link rel=stylesheet>`,
   the `referrerPolicy` option of `fetch()` and `rel=noreferrer`. Whatever the policy: only `http(s)` documents send a referrer, only to `http(s)`
   targets; credentials and fragments are removed; a value over 4096 bytes (`MAX_REFERRER_BYTES`) is reduced
@@ -1667,11 +1673,12 @@ the page's own origin), one without a tuple origin and one sandboxed without `al
 No `storage` event tells one document of another's changes. A frame's requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
 carry the top-level page's URL, so the third-party cookie rule applies to them: a frame of another
 site sends and stores no cookies, even towards its own site. The navigations a frame script asks
-for are dropped (`javascript:` URLs throw), except form submissions (`form.submit()`,
-`requestSubmit()`), which the view carries out at the next pump under the frame's own rules, as a
-navigation without user activation: the view only from a sandboxed frame with plain
-`allow-top-navigation` or from an unsandboxed frame that is same-origin with the page (a
-cross-origin frame's script cannot navigate the view this way).
+for (`location`, `link.click()`, `form.submit()`, `requestSubmit()`; the last one counts) are
+carried out by the view at the next pump, under the rules of the frame's links and forms and
+through every check of a frame navigation, as without user activation: the view only from a
+sandboxed frame with plain `allow-top-navigation` or from an unsandboxed frame that is same-origin
+with the page (a cross-origin frame's script cannot navigate the view this way), never a new view,
+and no download. `javascript:` URLs throw, and a frame has no history to go back in.
 Frame scripts never run inside a page script: a frame built during a forced layout runs its
 scripts at the next `View::pump`. A script a frame inserts later (from a timer, a listener or a
 promise job) is prepared after that run or event in the frame, with the page's checks (CSP and
@@ -2502,8 +2509,8 @@ document. Rules:
   Policy, policy URL, base), as `<iframe src=blob:>` does from its owner. A `GET` form goes
   to its action URL as it is (no query is added, as for `data:`); a `POST` is refused. The
   view itself never goes to `blob:`: a link without a frame target, `_blank`, Ctrl or a
-  middle click does nothing, and such a form is refused (`UnsupportedScheme`). Script
-  navigation of a frame (`location`) is not supported at all.
+  middle click does nothing, and such a form is refused (`UnsupportedScheme`). A frame's own
+  script goes to a `blob:` URL under the same rules.
 - Navigation: links and forms follow `blob:` only into a frame (previous item). A frame
   navigation records the document that started it, so the URL resolves in that document's
   own store, never the embedding document's (a child's link cannot reach its parent's URLs).

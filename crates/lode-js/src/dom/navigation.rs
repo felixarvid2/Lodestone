@@ -131,6 +131,10 @@ impl Navigation {
     pub fn take_edits(&mut self) -> Vec<Edit> {
         std::mem::take(&mut self.edits)
     }
+    pub fn set_url(&mut self, url: Url) {
+        self.url = url;
+        self.revision += 1;
+    }
     pub fn restore(&mut self, url: Url, position: Position) {
         self.url = url;
         self.position = position;

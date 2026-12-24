@@ -233,6 +233,9 @@ fn gen_nested(rng: &mut Rng, out: &mut String) {
         "display:flex;flex-wrap:wrap;gap:1e30px 5%;align-content:space-evenly;height:1e7px",
         "display:inline-flex;flex-flow:column wrap-reverse;row-gap:3px;column-gap:1e9px;max-height:50px",
         "display:flex;flex-wrap:wrap;order:-2147483648;flex:1 0 1e9px;align-content:center",
+        "visibility:collapse;display:flex;flex-grow:1e9;height:1e30px",
+        "visibility:collapse;display:flex;flex-wrap:wrap;order:-5;margin:1e9px;width:50%",
+        "visibility:visible;display:inline-flex;flex:1 1 0%;min-height:1e7px",
         "display:grid;grid-template-columns:repeat(2147483647,1fr);gap:1e30px;width:1e30px",
         "display:inline-grid;grid-template-columns:minmax(1e30px,1fr) auto min-content;grid-template-rows:repeat(99999999999,1px 2px)",
         "display:grid;grid-template-columns:50% 1fr;justify-items:center;align-items:end;height:1e7px",
@@ -2962,6 +2965,8 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         y: 1,
         size,
         url: "https://child.example/".into(),
+        names_owner: rng.below(2) == 0,
+        name: (rng.below(2) == 0).then(|| "\"".repeat(rng.below(2049) as usize)),
         sandbox: Some("allow-scripts".into()),
     };
     let page = "https://site.test/a?b".to_string();
@@ -3057,6 +3062,7 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
             Message::Open {
                 zoom: 1.,
                 url: "https://owner.example/".into(),
+                referrer: None,
                 size,
                 local: false,
                 remote: false,
@@ -3104,7 +3110,9 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
                 content_type: Some("text/plain".into()),
                 referrer: (rng.below(2) == 0).then(|| "https://site.test/a".into()),
                 credentials: rng.below(2) == 0,
+                discreet: rng.below(2) == 0,
                 cookie: (rng.below(2) == 0).then(|| "a=b".into()),
+                from: (rng.below(2) == 0).then(|| "https://other.test/".into()),
             },
             vec![7; rng.below(64) as usize],
         ),

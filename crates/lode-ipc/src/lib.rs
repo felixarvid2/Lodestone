@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, ErrorKind::InvalidData, Read, Write};
 
-pub const MAGIC: [u8; 4] = *b"LD\0\x0d";
+pub const MAGIC: [u8; 4] = *b"LD\0\x0f";
 pub const MAX_META: usize = 64 * 1024;
 /// Raw UTF-8 bytes for a single physical copy or paste gesture.
 pub const MAX_CLIPBOARD: usize = 512 * 1024;
@@ -75,6 +75,10 @@ pub enum Input {
 pub struct Surface {
     pub id: u64,
     pub url: String,
+    /// The embedding page's Referrer Policy lets the request for the frame name its origin.
+    pub names_owner: bool,
+    /// The frame's `window.name`.
+    pub name: Option<String>,
     pub sandbox: Option<String>,
     /// CSS matrix linear terms. Translation is in parent device pixels.
     pub linear: [f32; 4],
@@ -100,11 +104,17 @@ impl Surface {
             && (a * d - b * c).abs() >= 1.0e-10
             && self.id != 0
             && self.url.len() <= MAX_URL
+            && self.name.as_ref().is_none_or(|n| fits(n))
             && self.sandbox.as_ref().is_none_or(|s| s.len() <= 512)
             && self.size.bytes().is_ok_and(|bytes| bytes <= 4 << 20)
             && self.x.unsigned_abs() <= 1_000_000
             && self.y.unsigned_abs() <= 1_000_000
     }
+}
+/// Whether a frame's name fits in a message together with those of all others: 4096 bytes as JSON,
+/// the limit of `window.name` itself where nothing is escaped.
+pub fn fits(name: &str) -> bool {
+    name.len() <= 4096 && serde_json::to_string(name).is_ok_and(|s| s.len() <= 4096 + 2)
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -319,6 +329,8 @@ pub enum Message {
     Open {
         zoom: f32,
         url: String,
+        /// The origin of the page that led here, for `document.referrer`.
+        referrer: Option<String>,
         size: Size,
         local: bool,
         remote: bool,
@@ -355,10 +367,16 @@ pub enum Message {
         content_type: Option<String>,
         /// The `Referer`: an address of the page's own origin, or none.
         referrer: Option<String>,
+        /// The request's Referrer Policy keeps the page from other origins: a redirect to one
+        /// does not name it.
+        discreet: bool,
         /// Whether cookies may go with it and be stored from the answer.
         credentials: bool,
         /// The `Cookie` header, from the broker to the service only.
         cookie: Option<String>,
+        /// The origin of a page of another origin that led to this one or embeds it: the
+        /// `Referer` then. From the broker to the service only.
+        from: Option<String>,
     },
     /// A subresource of another origin, without cookies. Answered like `Fetch`. Only a script
     /// request may have a body (the payload), another method than GET and HEAD, or more headers
@@ -374,6 +392,8 @@ pub enum Message {
         /// be for a request that has them.
         credentials: bool,
         sender: Sender,
+        /// The `Referer`: the page's own origin, or none.
+        referrer: Option<String>,
     },
     Queued,
     /// Asks for one finished request, answered by `Fetched` or `Queued`. With `wait`
@@ -432,7 +452,9 @@ pub enum Message {
         /// Untrusted (URL, suggested basename). No paths or file bytes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         download: Option<(String, String)>,
-        link: Option<String>,
+        /// A link to another origin that was clicked, and whether the page's Referrer Policy lets
+        /// the request for it name the page's origin.
+        link: Option<(String, bool)>,
         url: String,
     },
     Frame(Size),
@@ -472,6 +494,7 @@ impl Message {
                 remote,
                 container,
                 ancestors,
+                referrer,
                 ..
             } => {
                 size.bytes()?;
@@ -480,7 +503,8 @@ impl Message {
                     || (*remote && *local)
                     || (!ancestors.is_empty() && container.is_none())
                     || ancestors.len() >= MAX_SURFACES
-                    || ancestors.iter().any(|a| a.len() > MAX_URL)
+                    || (referrer.is_some() && (*local || container.is_some()))
+                    || ancestors.iter().chain(referrer).any(|a| a.len() > MAX_URL)
                     || container
                         .as_ref()
                         .is_some_and(|s| *local || *remote || !s.valid() || s.size != *size)
@@ -599,9 +623,10 @@ impl Message {
                 content_type,
                 referrer,
                 cookie,
+                from,
                 ..
             } if url.len() > MAX_URL
-                || referrer.as_ref().is_some_and(|r| r.len() > MAX_REFERRER)
+                || (referrer.iter().chain(from)).any(|r| r.len() > MAX_REFERRER)
                 || (len != 0 && matches!(method, Method::Get | Method::Head))
                 || !few(headers)
                 || content_type.as_ref().is_some_and(|t| t.len() > 1024)
@@ -614,8 +639,10 @@ impl Message {
                 method,
                 headers,
                 content_type,
+                referrer,
                 ..
             } if url.len() > MAX_URL
+                || referrer.as_ref().is_some_and(|r| r.len() > MAX_REFERRER)
                 || (len != 0 && matches!(method, Method::Get | Method::Head))
                 || !few(headers)
                 || content_type.as_ref().is_some_and(|t| t.len() > 1024) =>
@@ -653,7 +680,7 @@ impl Message {
                 return Err(bad());
             }
             Self::Update { url, link, .. }
-                if url.len() > MAX_URL || link.as_ref().is_some_and(|s| s.len() > MAX_URL) =>
+                if url.len() > MAX_URL || link.as_ref().is_some_and(|(s, _)| s.len() > MAX_URL) =>
             {
                 return Err(bad());
             }
@@ -693,7 +720,9 @@ fn requests_are_bounded() {
         content_type: None,
         referrer: None,
         credentials: true,
+        discreet: false,
         cookie: None,
+        from: None,
     };
     let mut pipe = vec![];
     send(&mut pipe, &fetch(Method::Post, vec![]), b"a=1").unwrap();
@@ -728,6 +757,7 @@ fn only_script_requests_to_other_origins_carry_a_body_and_many_headers() {
         content_type: None,
         credentials: false,
         sender: Sender::Own,
+        referrer: None,
     };
     let ask = |headers| message(Kind::Image, Method::Get, headers);
     assert!(message(Kind::Image, Method::Post, vec![]).check(0).is_err());
@@ -935,6 +965,8 @@ mod tests {
             x: 0,
             y: 0,
             url: "https://child.example".into(),
+            names_owner: true,
+            name: Some("a \"b\"".into()),
             size: Size {
                 width: 1024,
                 height: 1024,
@@ -966,6 +998,7 @@ mod tests {
         let open = |n| Message::Open {
             zoom: 1.,
             url: "https://owner.example/".into(),
+            referrer: None,
             size: s.size,
             local: false,
             remote: false,

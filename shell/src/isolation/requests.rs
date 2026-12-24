@@ -146,6 +146,8 @@ pub(super) struct Own {
     pub(super) entry: bool,
     /// The number of a request for the page itself.
     pub(super) document: Option<usize>,
+    /// The page it named as the one that led here, if a redirect may name it to another origin.
+    pub(super) from: Option<String>,
 }
 struct Waiting {
     /// The renderer's number for it, `None` once the renderer was refused an answer.
@@ -657,6 +659,7 @@ fn a_service_that_dies_refuses_its_own_requests_and_is_started_a_few_times_only(
         content_type: None,
         credentials: false,
         sender: lode_ipc::Sender::Unnamed,
+        referrer: None,
     };
     let own = |id| Message::Fetch {
         id,
@@ -667,7 +670,9 @@ fn a_service_that_dies_refuses_its_own_requests_and_is_started_a_few_times_only(
         content_type: None,
         referrer: None,
         credentials: true,
+        discreet: false,
         cookie: None,
+        from: None,
     };
     let note = || Own {
         target: root.clone(),
@@ -675,6 +680,7 @@ fn a_service_that_dies_refuses_its_own_requests_and_is_started_a_few_times_only(
         credentials: true,
         entry: false,
         document: None,
+        from: None,
     };
     let answer = |requests: &mut Requests| match requests.poll(Duration::from_secs(10), None)? {
         News::Done(done) => Some(done),

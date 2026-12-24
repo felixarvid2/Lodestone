@@ -14,7 +14,7 @@ Progress page: <https://felixarvid2.github.io/Lodestone/> (backlog, tests, agent
 
 ## Status
 
-Last updated: 2026-12-22
+Last updated: 2026-12-24
 
 - Milestones: **M1 (minimal pipeline)** is functionally complete; most of **M2 (static web)** and
   **M3 (interactive static web)** is implemented; **M4 (scripted basics)** passes both
@@ -43,6 +43,10 @@ Last updated: 2026-12-22
   border-image natural sizes by the effective zoom; computed values stay unscaled, script CSSOM
   reports unscaled values (`getBoundingClientRect` uses the zoomed boxes and `currentCSSZoom`
   the effective zoom), hit testing uses the zoomed boxes, and zoom resets to 1 inside SVG.
+- `visibility: collapse` on flex items (CSS Flexbox 1 §4.4): a collapsed item is removed from
+  the main axis and from rendering (visible descendants too) while a strut keeps its
+  first-round flex line cross size, using the spec's two-pass layout bounded by the flex
+  re-layout budgets.
 - Test results (2026-12-17, Linux x86_64, Rust 1.97, `cargo test --workspace` on `main` at `9eb3c29`): 6280 passed, 0 failed, 13 ignored. `cargo fmt --all --check` and
   `cargo clippy --workspace --all-targets -- -D warnings` pass; `cargo deny check bans licenses
   sources` passes in CI.

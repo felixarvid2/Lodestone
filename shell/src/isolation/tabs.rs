@@ -20,6 +20,7 @@ pub(in crate::isolation) fn blank() -> Source {
         local: Some(include_bytes!("new_tab.html").to_vec()),
         foreign: false,
         within: None,
+        referrer: None,
     }
 }
 
