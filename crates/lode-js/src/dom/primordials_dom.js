@@ -3,7 +3,7 @@
 // read here is the one the bindings would read if they were installed eagerly at that point. The
 // first record's values are copied from it, not read again. Frozen, without prototype, and only
 // ever passed to trusted code as an argument.
-(function (base, matrix) {
+(function (base, matrix, ruleStyle) {
     "use strict";
     const record = { __proto__: null }, names = base.keys(base);
     for (let i = 0; i < names.length; i++) record[names[i]] = base[names[i]];
@@ -65,6 +65,7 @@
     record.computedGet = base.uncurry(declaration.getPropertyValue);
     record.computedItem = base.uncurry(declaration.item);
     record.computedSize = base.uncurry(base.getOwnPropertyDescriptor(declaration, "length").get);
+    record.ruleStyle = ruleStyle;
     record.styleOf = base.uncurry(base.getOwnPropertyDescriptor(Element.prototype, "style").get);
     // What structured clones need of the lazy bindings: how to install them, and their classes
     // once they are.

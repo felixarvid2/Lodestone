@@ -1,5 +1,7 @@
 // The members and the rare traps of `element.style`; `inline_style.rs` answers the reads and
-// writes on a style object itself. Returns the members, over what any object has.
+// writes on a style object itself. Returns the members, over what any object has, and what makes
+// the declarations of a CSS rule: these have no element, and `operation(op, name, value, priority)`
+// reads and writes them.
 (function (hosted, methods, operation, getStyle, setStyle) {
     "use strict";
     const bind = fn => Function.call.bind(fn);
@@ -8,7 +10,14 @@
     const define=Object.defineProperty;
     const stringify=String, iterator=Symbol.iterator;
     const index=k=>typeof k==="string" && k!=="4294967295" && stringify(k>>>0)===k;
-    const run=(style,op,name="",value="")=>apply(operation,style,[op,name,value]);
+    const get=bind(WeakMap.prototype.get), put=bind(WeakMap.prototype.set);
+    const create=Object.create, ProxyCtor=Proxy, ErrorCtor=TypeError;
+    const rules=new WeakMap(), proto=CSSStyleDeclaration.prototype;
+    function run(style,op,name="",value="",priority="") {
+        const rule=get(rules,style);
+        if(!rule)return apply(operation,style,[op,name,value]);
+        return op==="replace"?rule.operation(op,"",name,""):rule.operation(op,name,value,priority);
+    }
     function cssName(k) {
         if (k==="cssFloat") return "float";
         if (k.length>1024 || k[0]==="-" && k[1]==="-") return k;
@@ -23,13 +32,23 @@
         ...methods,
         get length(){return run(this,"length");},
         get cssText(){return run(this,"text");},
-        get parentRule(){return null;},
+        get parentRule(){return get(rules,this)?.parent??null;},
         item(i){if(!arguments.length)throw new TypeError("Expected an index");return run(this,"item",i>>>0);},
         [iterator](){return iter(run(this,"keys"));},
     };
+    const property=n=>{if(!n)throw new ErrorCtor("Expected a property");};
+    const ruleApi={__proto__:api,
+        getPropertyValue(name){property(arguments.length);return run(this,"get",name);},
+        getPropertyPriority(name){property(arguments.length);return run(this,"priority",name);},
+        setProperty(name,value,priority=""){
+            if(arguments.length<2)throw new ErrorCtor("Expected a property and a value");
+            return run(this,"set",name,value===null?"":value,priority??"");
+        },
+        removeProperty(name){property(arguments.length);return run(this,"remove",name);},
+    };
     const ownKeys=Reflect.ownKeys,descriptor=Reflect.getOwnPropertyDescriptor;
     const setProto=Object.setPrototypeOf,defineKey=Reflect.defineProperty,removeKey=Reflect.deleteProperty;
-    const handler={__proto__:null,
+    const traps=api=>({__proto__:null,
         has(t,k){return index(k)?+k<run(t,"length"):has(t,k)},
         ownKeys(t){
             const keys=setProto([],null),other=ownKeys(t),n=run(t,"length");
@@ -64,8 +83,15 @@
             run(r,"set",cssName(k),v===null?"":v);
             return true;
         }
-    };
+    });
+    const handler=traps(api), ruleHandler=traps(ruleApi);
     for(const trap of ownKeys(handler))hosted[trap]=handler[trap];
     define(Element.prototype,"style",{__proto__:null,enumerable:true,configurable:true,get:getStyle,set:setStyle});
-    return api;
+    return {__proto__:null,members:api,rule(parent,operation){
+        const target=create(proto),style=new ProxyCtor(target,ruleHandler);
+        const binding={__proto__:null,parent,operation};
+        put(rules,target,binding);
+        put(rules,style,binding);
+        return style;
+    }};
 })

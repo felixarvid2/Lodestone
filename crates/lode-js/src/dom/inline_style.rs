@@ -458,7 +458,8 @@ fn valid(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
         .is_some_and(|mut s| s.set(&name, &value, ""))
         .into())
 }
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+/// Gives what makes the declarations of a CSS rule (see `inline_style.js`).
+pub(super) fn install(ctx: &mut Context) -> JsResult<JsValue> {
     let factory = Script::parse(
         Source::from_bytes(include_str!("inline_style.js")),
         None,
@@ -488,11 +489,13 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     ] {
         arguments.push(function.to_js_function(ctx.realm()).into());
     }
-    let members =
-        factory
-            .as_callable()
-            .ok_or_else(illegal)?
-            .call(&JsValue::undefined(), &arguments, ctx)?;
+    let made = factory
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(&JsValue::undefined(), &arguments, ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    let members = made.get(js_string!("members"), ctx)?;
     let _ = fast.members.set(members.as_object().ok_or_else(illegal)?);
     let prototype = ctx
         .global_object()
@@ -503,5 +506,5 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
         .as_object()
         .ok_or_else(illegal)?;
     ctx.insert_data(Rc::new(Maker { prototype, handler }));
-    Ok(())
+    made.get(js_string!("rule"), ctx)
 }

@@ -10,7 +10,7 @@
 // arrays, the adoptedStyleSheets target, a rule's inner style declaration)
 // reach only built-ins from `P`: state records and internal arrays have no
 // prototype, and no method is called on them (see JS_BINDINGS.md).
-(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts,cssomText,mediaList) {
+(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts,cssomText,mediaList,counterFields,pageStyle) {
     "use strict";
     const sheetsByObject=new P.WeakMap(),rulesByObject=new P.WeakMap();
     const mediaByObject=new P.WeakMap(),ruleLists=new P.WeakMap(),sheetLists=new P.WeakMap();
@@ -248,13 +248,14 @@
     function declarations(s){
         if(s.type===5)return cssomText("font",s.body);
         if(s.kind===CSSPropertyRule)return cssomText("property",s.body);
-        if(s.type===6)return cssomText("page",s.body);
+        if(s.type===6||s.type===9)return s.page?pageStyle("text","","","",s.body,s.page)[1]:cssomText("page",s.body);
         if(s.type===8)return cssomText("frame",s.body);
-        if(s.type===1 || s.parent && state(s.parent).type===6)return cssomText("style",s.body);
+        if(s.type===1)return cssomText("style",s.body);
         return s.body;
     }
     function presentation(s){
         if(s.type===10)return s.fields[2];
+        if(s.type===11)return cap(s.fields[0]+" { "+(s.fields[1]?s.fields[1]+" ":"")+"}");
         const head=prelude(s);
         if(s.body===null)return cap(head+";");
         if(s.rules){
@@ -295,6 +296,20 @@
     function declaration(rule,kind){
         const s=state(rule,kind);
         if(s.style)return s.style;
+        if(s.type===6||s.type===9){
+            s.style=P.ruleStyle(rule,(op,name,value,priority)=>{
+                // Read the body after conversion: it may edit this same rule.
+                const key=cap(str(name)),v=cap(str(value)),p=cap(str(priority)),old=s.body;
+                const prior=s.page,change=pageStyle(op,key,v,p,old,prior);
+                s.page=change[2];
+                if(change[0]!==null && change[0]!==old){
+                    s.body=change[0];
+                    edit(rule,()=>{s.body=old;s.page=prior;});
+                }
+                return change[1];
+            });
+            return s.style;
+        }
         // Reuse the engine's CSSStyleDeclaration parser and property mapping.
         const holder=P.createElement(s.sheet.doc,"span"), style=P.styleOf(holder);
         style.cssText=s.body;
@@ -331,6 +346,23 @@
         }
         get style(){return declaration(this,CSSStyleRule);}
         set style(value){declaration(this,CSSStyleRule).cssText=value;}
+    }
+    class CSSCounterStyleRule extends CSSRule {}
+    const counterKeys=["name","system","symbols","additive-symbols","negative","prefix","suffix","pad","range","fallback","speak-as"];
+    for(let i=0;i<counterKeys.length;i++){
+        const key=counterKeys[i];
+        const attr=key==="additive-symbols"?"additiveSymbols":key==="speak-as"?"speakAs":key;
+        define(CSSCounterStyleRule.prototype,attr,{__proto__:null,enumerable:true,configurable:true,
+            get(){return state(this,CSSCounterStyleRule).fields[i+2];},
+            set(value){
+                const s=state(this,CSSCounterStyleRule),v=cap(str(value));
+                const old=s.fields,head=s.head,body=s.body;
+                const proposal=counterFields(head,body,key,v);
+                if(!proposal || proposal[i+2]===old[i+2])return;
+                s.fields=proposal;s.head=proposal[0];s.body=proposal[1];
+                edit(this,()=>{s.fields=old;s.head=head;s.body=body;});
+            }
+        });
     }
     class CSSNamespaceRule extends CSSRule {
         get prefix(){return state(this,CSSNamespaceRule).fields[0];}
@@ -427,11 +459,18 @@
     class CSSPageRule extends CSSGroupingRule{
         get selectorText(){return P.trim(P.cut(prelude(state(this,CSSPageRule)),5))}
         set selectorText(v){
-            v=P.trim(cap(str(v)));
-            if(P.regexpExec(/[{};@]/,v))return;
-            replaceHead(this,state(this,CSSPageRule),"@page "+v);
+            const s=state(this,CSSPageRule),head="@page "+P.trim(cap(str(v)));
+            const parts=split(cap(head+" {}"),false,false)[0];
+            if(parts.length===4 && parts[0]==="page" && parts[3] && parts[1]===P.trim(head))
+                replaceHead(this,s,parts[1]);
         }
         get style(){return declaration(this,CSSPageRule)}
+        set style(value){declaration(this,CSSPageRule).cssText=value;}
+    }
+    class CSSMarginRule extends CSSRule{
+        get name(){return state(this,CSSMarginRule).name}
+        get style(){return declaration(this,CSSMarginRule)}
+        set style(value){declaration(this,CSSMarginRule).cssText=value;}
     }
     class CSSPropertyRule extends CSSRule{
         get name(){return state(this,CSSPropertyRule).descriptors[0]}
@@ -445,13 +484,15 @@
     P.mapSet(classes,"supports",[CSSSupportsRule,12]);P.mapSet(classes,"container",[CSSContainerRule,0]);
     P.mapSet(classes,"layer",[CSSLayerBlockRule,0]);P.mapSet(classes,"page",[CSSPageRule,6]);
     P.mapSet(classes,"media",[CSSMediaRule,4]);
+    P.mapSet(classes,"counter-style",[CSSCounterStyleRule,11]);
     P.mapSet(classes,"namespace",[CSSNamespaceRule,10]);
     P.mapSet(classes,"import",[CSSImportRule,3]);P.mapSet(classes,"font-face",[CSSFontFaceRule,5]);
     P.mapSet(classes,"property",[CSSPropertyRule,0]);P.mapSet(classes,"starting-style",[CSSStartingStyleRule,0]);P.mapSet(classes,"scope",[CSSScopeRule,0]);P.mapSet(classes,"keyframes",[CSSKeyframesRule,7]);
     function parse(css,s,parent,depth,strict,ns=strict?s.rules.ns:null){
         if(depth>16)fail("QuotaExceededError");
         const keyframe=parent!==null && state(parent).type===7;
-        const parsed=split(cap(css),strict,!strict&&!keyframe,ns,parent!==null),parts=parsed[0],out=array();
+        const margin=parent!==null && state(parent).type===6;
+        const parsed=split(cap(css),strict,!strict&&!keyframe,ns,parent!==null,margin),parts=parsed[0],out=array();
         out.ns=parsed[1];
         for(let i=0;i<parts.length;i+=4){
             const name=parts[i],head=parts[i+1],body=parts[i+2];
@@ -472,11 +513,16 @@
                 if(strict)fail("SyntaxError");
                 continue;
             }
-            const spec=keyframe?[CSSKeyframeRule,8]:name==="layer"&&body===null?
+            const spec=margin?[CSSMarginRule,9]:keyframe?[CSSKeyframeRule,8]:name==="layer"&&body===null?
                 [CSSLayerStatementRule,0]:P.mapGet(classes,name)??[CSSRule,0];
             const Class=spec[0],type=spec[1];
             const info={__proto__:null,sheet:s,parent,type,head,body,depth,kind:Class,text:null,ns:out.ns};
+            if(margin){info.name=name;info.head="@"+name;}
             if(Class===CSSNamespaceRule)info.fields=parts[i+3];
+            if(Class===CSSCounterStyleRule){
+                info.fields=body===null?null:counterFields(head,body);
+                if(!info.fields){if(strict)fail("SyntaxError");continue;}
+            }
             if(Class===CSSImportRule){
                 info.fields=body===null?importFields(head):null;
                 if(!info.fields){if(strict)fail("SyntaxError");continue;}
@@ -533,6 +579,7 @@
         const source=cap(str(css)),i=index>>>0;
         const rules=parent?state(parent).rules:refresh(s);
         if(i>rules.length)fail("IndexSizeError");
+        if(parent && state(parent).type===6 && rules.length>=64)fail("QuotaExceededError");
         if(rules.length>=32768)fail("QuotaExceededError");
         const entries=parse(source,s,parent,parent?state(parent).depth+1:0,true);
         if(entries.length!==1)fail("SyntaxError");
@@ -586,6 +633,7 @@
             });
         }
         get cssRules(){const s=sheetState(this);refresh(s);return s.list;}
+        get rules(){const s=sheetState(this);refresh(s);return s.list;}
         get ownerNode(){const s=sheetState(this);return s.stamp===null||current(s)?s.owner:null;}
         get type(){return "text/css";}
         get href(){const s=sheetState(this);if(!s.external)return s.moduleURL??null;
@@ -610,9 +658,9 @@
             try{change(s);}catch(e){s.rules=old;throw e;}
         }
     }
-    const exposed=[CSSGroupingRule,CSSSupportsRule,CSSLayerBlockRule,CSSLayerStatementRule,CSSContainerRule,CSSPageRule,CSSPropertyRule,CSSStartingStyleRule,CSSScopeRule,
+    const exposed=[CSSGroupingRule,CSSSupportsRule,CSSLayerBlockRule,CSSLayerStatementRule,CSSContainerRule,CSSPageRule,CSSMarginRule,CSSPropertyRule,CSSStartingStyleRule,CSSScopeRule,
                     CSSRule,CSSRuleList,StyleSheetList,CSSStyleSheet,CSSStyleRule,CSSMediaRule,
-                    CSSImportRule,CSSNamespaceRule,CSSFontFaceRule,CSSKeyframesRule,CSSKeyframeRule,MediaList];
+                    CSSImportRule,CSSNamespaceRule,CSSCounterStyleRule,CSSFontFaceRule,CSSKeyframesRule,CSSKeyframeRule,MediaList];
     for(let i=0;i<exposed.length;i++)expose(exposed[i].name,exposed[i]);
     share(P.css,"registerProperty",{__proto__:null,configurable:true,writable:true,value:function registerProperty(definition){
         const {name,syntax="*",inherits,initialValue}=definition;

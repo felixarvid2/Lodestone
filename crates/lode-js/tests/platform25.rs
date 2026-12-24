@@ -975,3 +975,89 @@ s.disabled=false;
 "#,
     );
 }
+
+#[test]
+fn cssom_counter_descriptors_remain_live_and_reject_invalid_edits() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync("@counter-style Ab {system:fixed 3; symbols:'X' Y; prefix:'('; suffix:'A; B'; range:infinite 20,30 infinite;pad:'0' 3; fallback:DECIMAL} @counter-style decimal {symbols:A}");
+const r=s.cssRules[0];
+ok(s.rules===s.cssRules && s.cssRules.length===1 && r instanceof CSSCounterStyleRule && r.type===CSSRule.COUNTER_STYLE_RULE,"type");
+ok(r.cssText==='@counter-style Ab { system: fixed 3; symbols: "X" Y; prefix: "("; suffix: "A; B"; pad: 3 "0"; range: infinite 20, 30 infinite; fallback: decimal; }',r.cssText);
+const before=r.cssText;
+r.system="cyclic";r.name="decimal";r.range="1 0";r.prefix="bad value";r.symbols="A; suffix:'x'";r.pad="65 'x'";
+ok(r.cssText===before,"validation");
+r.name="NewName";r.system="fixed 7";r.negative="'(' ')'";r.speakAs="words";r.additiveSymbols="'X' 10, V 5, I 1";
+ok(r.name==="NewName" && r.cssText.startsWith("@counter-style NewName { system: fixed 7;"),r.cssText);
+ok(r.negative==='"(" ")"' && r.additiveSymbols==='10 "X", 5 V, 1 I' && r.speakAs==="words","descriptors");
+r.name={toString(){r.suffix="'!'";return "Retained"}};
+ok(r.suffix==='"!"' && r.name==="Retained","reentrant");
+throws("SyntaxError",()=>s.insertRule("@counter-style none { symbols:A }"));
+s.replaceSync("@media screen { @counter-style foo { system: numeric; symbols: A B } @counter-style bar { system: extends decimal } }");
+const group=s.cssRules[0],[numeric,extension]=group.cssRules;
+numeric.symbols="A";extension.system="extends upper-roman";extension.symbols="X";
+ok(numeric.symbols==="A B" && extension.symbols==="" && extension.system==="extends upper-roman","system constraints");
+ok(group.cssText.includes("system: extends upper-roman;"),group.cssText);
+"##,
+    );
+}
+
+#[test]
+fn cssom_page_and_margin_rules_share_a_live_declaration_without_an_element() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync("@page :left { size: landscape A4; margin:0 10px; @TOP-RIGHT{content:'Hi';font-size:2em} @herring{} @left-bottom{margin:inherit} column-count:7; }");
+const p=s.rules[0], margins=p.cssRules,r=margins[0],style=r.style;
+ok(p.selectorText===":left" && p.style.length===6 && p.style.size==="a4 landscape",p.cssText);
+ok(margins.length===2 && r instanceof CSSMarginRule && r.name==="top-right" && r.type===CSSRule.MARGIN_RULE,"type");
+ok(r.parentRule===p && r.parentStyleSheet===s && style.parentRule===r && style===r.style && style instanceof CSSStyleDeclaration,"identity");
+ok(style.length===2 && style.content==='"Hi"' && style.fontSize==="2em",style.cssText);
+ok(margins[1].style.length===4 && margins[1].style.marginLeft==="inherit","inherited shorthand");
+p.style.marginLeft="3mm";
+ok(p.style.margin==="0px 10px 0px 3mm" && p.style.size==="a4 landscape",p.cssText);
+style.setProperty("margin","auto","important");
+ok(style.getPropertyPriority("margin-left")==="important" && style.length===6,style.cssText);
+style.marginLeft="5px";
+ok(style.margin==="" && style.marginRight==="auto","mixed priority");
+ok(style.removeProperty("margin")==="" && style.length===2,"remove all sides");
+style.setProperty("widows","7");
+ok(style.widows==="7" && style.item(2)==="widows" && Array.from(style).join()==="content,font-size,widows",style.cssText);
+r.style="color:red; content:'x;@left-top{}';";
+ok(style.length===2 && style.color==="red" && p.cssText.includes('content: "x;@left-top{}";'),p.cssText);
+p.style.setProperty("size","bad; color:black");
+ok(p.style.size==="a4 landscape" && !p.style.color,"invalid size");
+p.style.marginRight={toString(){p.style.size="letter";return "1in"}};
+ok(p.style.size==="letter" && p.style.marginRight==="1in","reentry");
+p.selectorText="broken:unknown";
+ok(p.selectorText===":left","invalid selector");
+p.selectorText="report:RIGHT";
+ok(p.selectorText==="report:right",p.selectorText);
+"##,
+    );
+}
+
+#[test]
+fn only_margin_boxes_can_be_inserted_in_a_page_rule() {
+    check(
+        r#"
+const s=new CSSStyleSheet();s.replaceSync("@page{} @right-middle{} @page :unknown{}");
+const p=s.cssRules[0];
+ok(s.cssRules.length===1 && !p.cssRules.length,"outside page");
+for(const text of ["@unknown{}","@top-left x{}","@left-top;","@page{}","@media print{}","div{}"])
+    throws("SyntaxError",()=>p.insertRule(text));
+throws("SyntaxError",()=>s.insertRule("@bottom-right{}"));
+const names=["top-left-corner","top-left","top-center","top-right","top-right-corner","right-top","right-middle","right-bottom","bottom-right-corner","bottom-right","bottom-center","bottom-left","bottom-left-corner","left-bottom","left-middle","left-top"];
+for(let i=0;i<64;i++){
+    const name=names[i%16];
+    ok(p.insertRule("@"+name+"{}",i)===i && p.cssRules[i].name===name,name);
+}
+throws("QuotaExceededError",()=>p.insertRule("@top-right{}"));
+p.deleteRule(3);
+ok(p.cssRules.length===63 && p.cssRules[3].name==="top-right-corner","delete");
+p.insertRule("@top-left{color:green}",3);
+ok(p.cssRules[3].style.color==="green","recover");
+"#,
+    );
+}
