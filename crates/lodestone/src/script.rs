@@ -805,7 +805,7 @@ impl ScriptHost {
     }
 
     /// The document URL (the navigation model's).
-    fn url(&self) -> Option<lode_net::Url> {
+    pub(crate) fn url(&self) -> Option<lode_net::Url> {
         Some(self.navigation.as_ref()?.model.borrow().url().clone())
     }
 

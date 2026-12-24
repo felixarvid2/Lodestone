@@ -157,6 +157,156 @@ fn a_frame_runs_in_its_own_context_and_sees_only_its_own_document() {
     });
 }
 
+/// Runs `mock`'s page until `count` lines are in the console, and a little longer.
+fn run_lines(mock: Arc<MockFetcher>, count: usize) -> (View, Vec<ViewEvent>) {
+    let (mut v, mut events) = run(mock);
+    let end = Instant::now() + Duration::from_secs(8);
+    while console(&events).len() < count && Instant::now() < end {
+        v.pump(Instant::now());
+        events.extend(v.drain_events());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for _ in 0..20 {
+        v.pump(Instant::now());
+        events.extend(v.drain_events());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    (v, events)
+}
+
+fn answers(mock: &MockFetcher, scripts: &[(&str, &str)]) {
+    for (url, script) in scripts {
+        let html = format!("<a id=a href='/linked'>a</a><script>{script}</script>");
+        mock.respond(url, 200, &[("Content-Type", "text/html")], html.as_bytes());
+    }
+}
+
+#[test]
+fn a_frame_s_script_navigates_its_own_frame() {
+    big_stack(|| {
+        let mock = page(
+            "<iframe src='https://a.test/href'></iframe><iframe src='https://a.test/click'></iframe>
+             <iframe src='https://a.test/twice'></iframe>
+             <iframe sandbox=allow-scripts src='https://a.test/boxed'></iframe>
+             <iframe srcdoc='<script>location=\"https://b.test/doc\"</script>'></iframe>",
+        );
+        let say = "console.log(location.pathname, document.referrer)";
+        answers(
+            &mock,
+            &[
+                ("https://a.test/href", "location.href='/one'"),
+                (
+                    "https://a.test/click",
+                    "document.getElementById('a').click()",
+                ),
+                (
+                    "https://a.test/twice",
+                    "location='/lost';location.replace('/last')",
+                ),
+                (
+                    "https://a.test/boxed",
+                    "location.assign('https://b.test/box')",
+                ),
+                ("https://a.test/one", say),
+                ("https://a.test/linked", say),
+                ("https://a.test/last", say),
+                ("https://b.test/box", say),
+                ("https://b.test/doc", say),
+            ],
+        );
+        let (v, events) = run_lines(mock.clone(), 5);
+        assert_eq!(errors(&events), [""; 0]);
+        assert_eq!(
+            sorted(&events),
+            [
+                "/box https://a.test/",
+                "/doc https://a.test/",
+                "/last https://a.test/twice",
+                "/linked https://a.test/click",
+                "/one https://a.test/href",
+            ]
+        );
+        assert_eq!(v.url().unwrap().as_str(), PAGE);
+        assert!(mock.calls().iter().all(|c| c.url.path() != "/lost"));
+    });
+}
+
+/// A script in a frame is no click: it opens no view, and moves the page only from a frame of the
+/// page's own origin.
+#[test]
+fn a_frame_s_script_leaves_the_page_where_it_is() {
+    big_stack(|| {
+        let mock = page(
+            "<iframe src='https://b.test/top'></iframe><iframe src='https://b.test/open'></iframe>
+             <iframe src='https://b.test/name'></iframe>
+             <iframe sandbox=allow-scripts src='https://a.test/boxed'></iframe>",
+        );
+        let go = |target: &str| {
+            format!("a.target='{target}';a.href='https://b.test/taken';a.click();console.log(1)")
+        };
+        answers(
+            &mock,
+            &[
+                ("https://b.test/top", &go("_top")),
+                ("https://b.test/open", &go("_blank")),
+                (
+                    "https://b.test/name",
+                    "open('https://b.test/taken','new');console.log(1)",
+                ),
+                ("https://a.test/boxed", &go("_parent")),
+            ],
+        );
+        let (v, events) = run_lines(mock.clone(), 4);
+        assert_eq!(console(&events).len(), 4);
+        assert_eq!(v.url().unwrap().as_str(), PAGE);
+        assert!(mock.calls().iter().all(|c| c.url.path() != "/taken"));
+        assert!(!(events.iter()).any(|e| matches!(e, ViewEvent::OpenInNewViewRequested { .. })));
+
+        let mock = page("<iframe src='https://a.test/own'></iframe>");
+        answers(
+            &mock,
+            &[
+                ("https://a.test/own", "a.target='_top';a.click()"),
+                ("https://a.test/linked", "console.log(top===window)"),
+            ],
+        );
+        let (v, events) = run_lines(mock, 1);
+        assert_eq!(console(&events), ["true"]);
+        assert_eq!(v.url().unwrap().as_str(), "https://a.test/linked");
+    });
+}
+
+#[test]
+fn a_fragment_and_a_reload_in_a_frame() {
+    big_stack(|| {
+        let mock = page("<iframe src='https://a.test/spa'></iframe>");
+        let script = "onhashchange=e=>{console.log(e.oldURL,e.newURL,location.hash);
+               if(location.hash==='#1')location.hash='2';else location.reload()};
+             console.log('run',location.pathname+location.hash);
+             if(!sessionStorage.n){sessionStorage.n=1;
+               history.pushState(0,'','/deep');location.hash='1'}";
+        answers(
+            &mock,
+            &[
+                ("https://a.test/spa", script),
+                ("https://a.test/deep", script),
+            ],
+        );
+        let (_v, events) = run_lines(mock.clone(), 4);
+        assert_eq!(errors(&events), [""; 0]);
+        assert_eq!(
+            console(&events),
+            [
+                "run /spa",
+                "https://a.test/deep https://a.test/deep#1 #1",
+                "https://a.test/deep#1 https://a.test/deep#2 #2",
+                "run /deep",
+            ]
+        );
+        assert_eq!(mock.calls().len(), 3);
+    });
+}
+
 /// The `name` of an iframe is its window's, until a script there sets another. That one stays through
 /// a navigation within the origin and is not given to another.
 #[test]

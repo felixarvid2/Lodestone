@@ -14,6 +14,7 @@ use lode_js::dom::{
 use crate::{
     HistoryEntry, NavTarget, NavigationCause, NavigationId, Source, Url, View, ViewEvent,
     base_url::document_base,
+    frames::{FrameDoc, without_fragment},
     pointer::{self, Link},
     referrer::NavReferrer,
     submit,
@@ -52,6 +53,20 @@ enum Action {
         /// The page may open a new view (transient user activation).
         activated: bool,
         /// `window.open()`: a name no frame has is a new view, not this one.
+        open: bool,
+    },
+}
+
+/// What a script of a frame document asks the view for.
+pub(crate) enum FrameAction {
+    Submit(submit::Plan),
+    Reload,
+    /// To follow a link, or to go somewhere itself (no `target`).
+    Go {
+        url: Url,
+        target: Option<String>,
+        referrer: Option<Box<NavReferrer>>,
+        /// `window.open()`: a name no frame has is a new view, not this frame.
         open: bool,
     },
 }
@@ -220,11 +235,11 @@ impl ScriptNavigation {
 }
 
 impl ScriptNavigation {
-    /// The model of a frame document at `url`: as [`ScriptNavigation::inert`], except that a
-    /// form submission a frame script asks for (`form.submit()`, `requestSubmit()`) is queued
-    /// as a plan for the view (see `View::apply_frame_form_plan`); loads and traversals are
-    /// still dropped. `referrer_source` replaces the document URL as the submission's referrer
-    /// source (a `blob:` document's `blob:` URL, which sends none).
+    /// The model of a frame document at `url`: what its scripts ask for (`location`,
+    /// `link.click()`, `form.submit()`) is queued for the view (see [`FrameAction`]), the last
+    /// only. A frame has no history: traversals are dropped, but for a reload. `referrer_source`
+    /// replaces the document URL as the referrer source (a `blob:` document's `blob:` URL, which
+    /// sends none).
     pub(crate) fn frame(
         url: Url,
         referrer_source: Option<Url>,
@@ -244,21 +259,35 @@ impl ScriptNavigation {
             document_base,
             can_rewrite,
             move |doc, source, request| {
-                if let Request::Submit {
-                    form,
-                    submitter,
-                    entries,
-                    files,
-                } = request
-                {
-                    let policy = crate::referrer::document_policy(doc, header_policy);
-                    // A frame has one: the last.
-                    *queue.borrow_mut() = vec![Action::Submit {
+                let policy = crate::referrer::document_policy(doc, header_policy);
+                let from = referrer_source.as_ref().unwrap_or(source);
+                let action = match request {
+                    Request::Load { url, replace } => {
+                        let mut entry = HistoryEntry::new(url, Source::Url);
+                        entry.referrer = Some(Box::new(NavReferrer {
+                            source: from.clone(),
+                            policy,
+                        }));
+                        Action::Load { entry, replace }
+                    }
+                    Request::Traverse(0) => Action::Traverse(0),
+                    Request::Traverse(_) | Request::Frame { .. } => return,
+                    Request::Follow(follow) => Action::Follow {
+                        activated: follow.activated,
+                        open: follow.node.is_none(),
+                        link: link(doc, from, follow, policy),
+                    },
+                    Request::Submit {
+                        form,
+                        submitter,
+                        entries,
+                        files,
+                    } => Action::Submit {
                         form,
                         plan: submit::plan(
                             doc,
                             source,
-                            referrer_source.as_ref().unwrap_or(source),
+                            from,
                             &document_base(doc, source),
                             form,
                             submitter,
@@ -266,8 +295,9 @@ impl ScriptNavigation {
                             files,
                             policy,
                         ),
-                    }];
-                }
+                    },
+                };
+                *queue.borrow_mut() = vec![action];
             },
         );
         Self {
@@ -278,12 +308,34 @@ impl ScriptNavigation {
         }
     }
 
-    /// The form submission a frame script queued, if any (see [`ScriptNavigation::frame`]).
-    pub(crate) fn take_submit(&self) -> Option<submit::Plan> {
-        match self.pending.borrow_mut().pop() {
-            Some(Action::Submit { plan, .. }) => Some(plan),
-            _ => None,
-        }
+    /// What a frame script asked for last, if anything (see [`ScriptNavigation::frame`]).
+    pub(crate) fn take_action(&self) -> Option<FrameAction> {
+        Some(match self.pending.borrow_mut().pop()? {
+            Action::Submit { plan, .. } => FrameAction::Submit(plan),
+            Action::Load { entry, .. } => FrameAction::Go {
+                url: entry.url,
+                target: None,
+                referrer: entry.referrer,
+                open: false,
+            },
+            // A frame downloads nothing.
+            Action::Follow { link, open, .. } if link.download.is_none() => FrameAction::Go {
+                url: link.url,
+                target: link.target,
+                referrer: link.referrer,
+                open,
+            },
+            Action::Traverse(_) => FrameAction::Reload,
+            Action::Follow { .. } => return None,
+        })
+    }
+
+    /// The document is at `url` now, by a fragment navigation. Returns where it was.
+    pub(crate) fn moved(&self, url: &Url) -> Url {
+        let mut model = self.model.borrow_mut();
+        let old = model.url().clone();
+        model.set_url(url.clone());
+        old
     }
 }
 
@@ -438,6 +490,68 @@ impl View {
     pub(crate) fn has_script_request(&self) -> bool {
         self.script_navigation()
             .is_some_and(|nav| !nav.pending.borrow().is_empty() || !nav.frames.borrow().is_empty())
+    }
+
+    /// Carries out what a script of the frame at `path` asked for. It is no click: a new view does
+    /// not open, and the view navigates only where a form that the script submits could do it.
+    pub(crate) fn apply_frame_action(&mut self, path: &[NodeId], action: FrameAction) {
+        let (url, target, referrer, open) = match action {
+            FrameAction::Submit(plan) => return self.apply_frame_form_plan(path, plan, false),
+            FrameAction::Reload => {
+                // What `srcdoc` or a script wrote has no address to load it from.
+                let url = (self.page.as_ref())
+                    .and_then(|p| p.subframes.frame_at(path))
+                    .filter(|frame| matches!(frame.urls().0.scheme(), "http" | "https"))
+                    .and_then(FrameDoc::location);
+                if let Some(url) = url {
+                    let url = without_fragment(&url);
+                    self.navigate_frame((path, path), url, None, false, None);
+                }
+                return;
+            }
+            FrameAction::Go {
+                url,
+                target,
+                referrer,
+                open,
+            } => (url, target, referrer, open),
+        };
+        if open && self.opens_view(target.as_deref().unwrap_or("")) {
+            return;
+        }
+        match self.frame_destination(path, target.as_deref(), false) {
+            Some(pointer::FrameDest::Frame(dest)) => {
+                if dest != path || !self.scroll_frame(path, &url) {
+                    self.navigate_frame((path, &dest), url, referrer.map(|r| *r), false, None);
+                }
+            }
+            Some(pointer::FrameDest::View)
+                if url.scheme() != "blob" && self.frame_script_reaches_view(path) =>
+            {
+                let mut entry = HistoryEntry::new(url, Source::Url);
+                entry.referrer = referrer;
+                self.request(NavigationCause::Script, NavTarget::Push(entry));
+            }
+            _ => {}
+        }
+    }
+
+    /// Goes to a fragment of the document in the frame at `path`, as its scripts know its URL
+    /// (`pushState()` included). `false`: `url` is another document.
+    pub(crate) fn scroll_frame(&mut self, path: &[NodeId], url: &Url) -> bool {
+        let moved = (self.page.as_mut()).and_then(|p| p.subframes.scroll_frame(path, url));
+        let Some((old, new)) = moved else {
+            return false;
+        };
+        self.invalidate_frame();
+        if old.fragment() != new.fragment() {
+            let event = HostEvent {
+                hash_urls: Some((old.into(), new.into())),
+                ..HostEvent::new("hashchange", false, false)
+            };
+            self.frame_dispatch(path, HostTarget::Window, &event);
+        }
+        true
     }
 
     /// Whether `window.open(url, target)` is a new view: `_blank`, or a name no frame has.

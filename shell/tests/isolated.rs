@@ -3522,3 +3522,39 @@ fn the_beginning_of_a_page_is_enough_to_ask_for_its_script() {
     until(&mut s, "page script end");
     assert_eq!(*asked.0.lock().unwrap(), [true], "asked once");
 }
+
+/// A frame in a renderer of its own goes where its script says within its origin, and nowhere else.
+#[test]
+fn the_script_of_a_frame_of_another_origin_navigates_it_within_its_origin() {
+    static AWAY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let third = Accounts::new("127.0.0.1", |_, _| page("", ""));
+    AWAY.set(third.url.join("/away").unwrap().to_string())
+        .unwrap();
+    let other = Accounts::new("localhost", |request, _| match request {
+        "GET /one" => page("", "<script>location.href='/two?a=1'</script>"),
+        "GET /two?a=1" => page(
+            "",
+            &format!(
+                "<script>parent.postMessage('at '+location.search,'*');
+                 setTimeout(()=>location.href='{}',50)</script>",
+                AWAY.get().unwrap()
+            ),
+        ),
+        _ => page("", ""),
+    });
+    static HTML: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let frame = embed(&other.url.join("/one").unwrap(), "");
+    HTML.set(format!(
+        "{frame}<script>onmessage=e=>document.title=e.data</script>"
+    ))
+    .unwrap();
+    let site = Accounts::new("127.0.0.1", |_, _| page("", HTML.get().unwrap()));
+    let mut s = remote(site.url.clone());
+    until(&mut s, "at ?a=1");
+    for _ in 0..30 {
+        advance(&mut s);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(s.title, "at ?a=1");
+    assert!(third.referrers.lock().unwrap().is_empty());
+}

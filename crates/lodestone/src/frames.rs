@@ -1788,17 +1788,39 @@ impl FrameSet {
         false
     }
 
-    /// Takes the form submissions the frames' scripts queued (nested frames included): the
-    /// iframes down to the frame, and the plan.
-    pub(crate) fn take_form_requests(&self, out: &mut Vec<(Vec<NodeId>, crate::submit::Plan)>) {
+    /// Scrolls the frame at `path` if its own script went to a fragment `url` of what its
+    /// `location` says, `pushState()` included. Returns the old and the new location.
+    pub(crate) fn scroll_frame(&mut self, path: &[NodeId], url: &Url) -> Option<(Url, Url)> {
+        let frame = self.slot_mut(path)?.doc.as_mut()?;
+        let script = frame.script.as_ref()?;
+        let fragment = url.fragment()?;
+        if without_fragment(&script.location()?) != without_fragment(url) {
+            return None;
+        }
+        let old = script.moved(url)?;
+        frame.scroll_to_fragment(fragment);
+        if let Some(window) = &frame.window {
+            let mut shown = frame.url.clone();
+            shown.set_fragment(Some(fragment));
+            window.set_url(&shown);
+        }
+        Some((old, url.clone()))
+    }
+
+    /// Takes the navigations the frames' scripts asked for (nested frames included): the
+    /// iframes down to the frame, and what it asked.
+    pub(crate) fn take_actions(
+        &self,
+        out: &mut Vec<(Vec<NodeId>, crate::script_navigation::FrameAction)>,
+    ) {
         for slot in self.slots.values() {
             let Some(d) = slot.doc.as_deref() else {
                 continue;
             };
-            if let Some(plan) = d.script.as_ref().and_then(|s| s.take_submit()) {
-                out.push((d.path.clone(), plan));
+            if let Some(action) = d.script.as_ref().and_then(|s| s.take_action()) {
+                out.push((d.path.clone(), action));
             }
-            d.frames.take_form_requests(out);
+            d.frames.take_actions(out);
         }
     }
 
@@ -4051,6 +4073,11 @@ impl FrameDoc {
     /// The frame's hit targets and scroll offsets, for the `visible` module.
     pub(crate) fn hits_and_scroll(&self) -> (&lode_paint::HitMap, (f32, f32)) {
         (&self.hits, (self.scroll_x, self.scroll_y))
+    }
+
+    /// The document's URL as its scripts know it, `pushState()` included.
+    pub(crate) fn location(&self) -> Option<Url> {
+        self.script.as_ref()?.location()
     }
 
     /// The document's URL and its base URL.

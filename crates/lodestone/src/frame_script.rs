@@ -29,7 +29,9 @@
 //! own frame only. A frame context has `console`, the DOM, events, timers, `fetch()` (for a
 //! tuple origin), classic and module scripts, and a `location` and `history` that read the
 //! frame's URL (the parent's for `srcdoc`, `about:blank` and `blob:`). A navigation a frame script asks
-//! for (`location.href = ...`, `history.back()`) is dropped; a `javascript:` URL throws. A form
+//! for (`location.href = ...`, `link.click()`) is carried out at the next pump under the rules of
+//! the frame's links, as without user activation; `history.back()` does nothing and a
+//! `javascript:` URL throws. A form
 //! submission (`form.submit()`, `requestSubmit()`) is planned in the frame and carried out by
 //! the view at the next pump under the frame's `allow-forms`, CSP `form-action` and target
 //! rules, as without user activation (the view only with plain `allow-top-navigation`, or from
@@ -267,9 +269,18 @@ impl FrameScript {
         self.host.el.as_ref()?.js().pointer_override(1)
     }
 
-    /// The form submission the frame's scripts queued, if any.
-    pub(crate) fn take_submit(&self) -> Option<crate::submit::Plan> {
-        self.host.navigation.as_ref()?.take_submit()
+    /// What the frame's scripts asked the view for last, if anything.
+    pub(crate) fn take_action(&self) -> Option<crate::script_navigation::FrameAction> {
+        self.host.navigation.as_ref()?.take_action()
+    }
+
+    /// The URL its `location` says, and the change of that by a fragment navigation.
+    pub(crate) fn location(&self) -> Option<Url> {
+        self.host.url()
+    }
+
+    pub(crate) fn moved(&self, url: &Url) -> Option<Url> {
+        Some(self.host.navigation.as_ref()?.moved(url))
     }
 
     pub(crate) fn font_registry(&self) -> lode_js::dom::fonts::Registry {

@@ -2515,13 +2515,13 @@ impl View {
         }
         page.paint_stale |= run.mutated;
         self.frame_events(run.events);
-        // Form submissions the frames' scripts asked for (never inside a script).
-        let mut forms = Vec::new();
+        // Navigations the frames' scripts asked for (never inside a script).
+        let mut actions = Vec::new();
         if let Some(page) = &self.page {
-            page.subframes.take_form_requests(&mut forms);
+            page.subframes.take_actions(&mut actions);
         }
-        for (path, plan) in forms {
-            self.apply_frame_form_plan(&path, plan, false);
+        for (path, action) in actions {
+            self.apply_frame_action(&path, action);
         }
         run.next_wakeup
     }
