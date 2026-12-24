@@ -1462,16 +1462,19 @@ impl LayoutHost for PageLease {
         text: &str,
     ) -> Result<bool, LayoutError> {
         let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
-        Ok(slot.as_mut().ok_or_else(gone)?.with_fresh_page(doc, |h| {
-            let p = &mut h.page;
-            let taken = p
-                .sheet_cache
-                .set_link_text(&p.document, node, (&p.base, &p.origin), text);
-            if taken {
-                p.dirty.sheets_changed();
-            }
-            taken
-        }))
+        Ok(slot
+            .as_mut()
+            .ok_or_else(gone)?
+            .with_current_document(doc, |h| {
+                let p = &mut h.page;
+                let taken =
+                    p.sheet_cache
+                        .set_link_text(&p.document, node, (&p.base, &p.origin), text);
+                if taken {
+                    p.dirty.sheets_changed();
+                }
+                taken
+            }))
     }
     fn hits(&mut self, doc: &mut Document, x: f32, y: f32) -> Result<Vec<NodeId>, LayoutError> {
         let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
