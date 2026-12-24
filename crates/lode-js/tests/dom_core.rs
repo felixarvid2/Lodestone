@@ -338,8 +338,6 @@ fn document_requires_new_and_abstract_constructors_are_illegal() {
             "CharacterData",
             "Element",
             "HTMLElement",
-            "Text",
-            "Comment",
             "DocumentType",
             "HTMLCollection",
             "NodeList",
@@ -1365,7 +1363,8 @@ fn mutations_are_logged() {
             vec![Mutation::Children {
                 parent: f.body,
                 added: vec![n],
-                removed: vec![]
+                removed: vec![],
+                gaps: vec![],
             }]
         );
         // Moving: one record for the old parent, one for the new.
@@ -1376,12 +1375,14 @@ fn mutations_are_logged() {
                 Mutation::Children {
                     parent: f.a,
                     added: vec![],
-                    removed: vec![f.b]
+                    removed: vec![f.b],
+                    gaps: vec![None],
                 },
                 Mutation::Children {
                     parent: f.app,
                     added: vec![f.b],
-                    removed: vec![]
+                    removed: vec![],
+                    gaps: vec![],
                 },
             ]
         );
@@ -1393,7 +1394,8 @@ fn mutations_are_logged() {
             vec![Mutation::Children {
                 parent: f.app,
                 added: vec![t],
-                removed: vec![]
+                removed: vec![],
+                gaps: vec![],
             }]
         );
         // removeChild and remove().
@@ -1404,12 +1406,14 @@ fn mutations_are_logged() {
                 Mutation::Children {
                     parent: f.app,
                     added: vec![],
-                    removed: vec![t]
+                    removed: vec![t],
+                    gaps: vec![],
                 },
                 Mutation::Children {
                     parent: f.body,
                     added: vec![],
-                    removed: vec![n]
+                    removed: vec![n],
+                    gaps: vec![None],
                 },
             ]
         );
@@ -1421,12 +1425,14 @@ fn mutations_are_logged() {
                 Mutation::Children {
                     parent: f.app,
                     added: vec![],
-                    removed: vec![f.b]
+                    removed: vec![f.b],
+                    gaps: vec![None],
                 },
                 Mutation::Children {
                     parent: f.app,
                     added: vec![n],
-                    removed: vec![]
+                    removed: vec![],
+                    gaps: vec![],
                 },
             ]
         );
@@ -1441,7 +1447,8 @@ fn mutations_are_logged() {
             vec![Mutation::Children {
                 parent: f.c,
                 added: vec![t1],
-                removed: vec![]
+                removed: vec![],
+                gaps: vec![],
             }]
         );
         c.eval("document.getElementById('c').textContent = 'two';")
@@ -1453,12 +1460,14 @@ fn mutations_are_logged() {
                 Mutation::Children {
                     parent: f.c,
                     added: vec![],
-                    removed: vec![t1]
+                    removed: vec![t1],
+                    gaps: vec![],
                 },
                 Mutation::Children {
                     parent: f.c,
                     added: vec![t2],
-                    removed: vec![]
+                    removed: vec![],
+                    gaps: vec![],
                 },
             ]
         );
@@ -1476,7 +1485,8 @@ fn mutations_are_logged() {
             vec![Mutation::Children {
                 parent: f.c,
                 added: vec![],
-                removed: vec![t2]
+                removed: vec![t2],
+                gaps: vec![],
             }]
         );
         // Failed calls log nothing.

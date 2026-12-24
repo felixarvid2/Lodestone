@@ -84,6 +84,7 @@ impl<P, V> Run<P, V> {
             revision: 0,
             css: Some((name.into(), self.serial as usize)),
             transition: true,
+            scroll: false,
             time: at.map_or(0., |n| f64::from(self.elapsed(n) + self.delay)),
             rate: self.control.as_ref().map_or(1., |c| f64::from(c.rate)),
             paused: self.paused(),

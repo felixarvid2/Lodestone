@@ -36,6 +36,13 @@ three palettes (untagged, light, dark). It is used by the COLR v0 and
 `font-palette` tests (`crates/lode-text/src/color_tests.rs` and
 `crates/lodestone/tests/color_fonts.rs`).
 
+`CbdtTest.ttf` and `SbixTest.ttf` are small colour bitmap test fonts made for
+this repository (no third-party data) by `make_bitmap_test_fonts.py`: 1000 units
+per em, strikes at 8 ppem (solid blue) and 32 ppem (solid red, green for the
+`ccmp` ligatures: a skin tone, a ZWJ pair and a flag), one glyph with a 600 px
+image and one with data that is not a PNG. They are used by the bitmap glyph
+tests of `lode-text` and `lode-paint`.
+
 ## License
 
 Noto Sans is distributed under the SIL Open Font License 1.1.

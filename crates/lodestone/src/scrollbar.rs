@@ -42,10 +42,8 @@
 //! bars from the outermost inward. A bar is identified by the [`BarHit`] (the iframe path and
 //! the scroll container).
 
-use std::collections::HashMap;
-
 use lode_css::{Color, ScrollbarColor, ScrollbarWidth};
-use lode_dom::NodeId;
+use lode_dom::{NodeId, NodeMap};
 use lode_layout::{Rect, ScrollFrame};
 use lode_paint::{CornerRadii, DisplayItem, Radius};
 
@@ -516,7 +514,7 @@ impl Page {
         if !self.bar_env.on {
             return bars;
         }
-        let frames: &HashMap<NodeId, ScrollFrame> = &self.frames;
+        let frames: &NodeMap<ScrollFrame> = &self.frames;
         for node in self.scroll_order.iter().take(MAX_SCROLLBAR_BOXES) {
             let (Some(c), Some(f), Some(style)) = (
                 self.scrollers.get(node),

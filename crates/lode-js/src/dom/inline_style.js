@@ -1,23 +1,24 @@
-// A retained style declaration stays live across direct attribute writes.
-(function (operation) {
+// The members and the rare traps of `element.style`; `inline_style.rs` answers the reads and
+// writes on a style object itself. Returns the members, over what any object has, and what makes
+// the declarations of a CSS rule: these have no element, and `operation(op, name, value, priority)`
+// reads and writes them.
+(function (hosted, methods, operation, getStyle, setStyle) {
     "use strict";
     const bind = fn => Function.call.bind(fn);
-    const get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
     const lower=bind(String.prototype.toLowerCase), iter=bind(Array.prototype.values);
     const apply=Reflect.apply, fallback=Reflect.get, has=Reflect.has;
-    const create=Object.create, define=Object.defineProperty, ProxyCtor=Proxy;
-    const stringify=String, iterator=Symbol.iterator, ErrorCtor=TypeError;
-    const rules=new WeakMap();
-    const owners=new WeakMap(), styles=new WeakMap(), proto=CSSStyleDeclaration.prototype;
+    const define=Object.defineProperty;
+    const stringify=String, iterator=Symbol.iterator;
     const index=k=>typeof k==="string" && k!=="4294967295" && stringify(k>>>0)===k;
+    const get=bind(WeakMap.prototype.get), put=bind(WeakMap.prototype.set);
+    const create=Object.create, ProxyCtor=Proxy, ErrorCtor=TypeError;
+    const rules=new WeakMap(), proto=CSSStyleDeclaration.prototype;
+    // `undefined` is a text like any other, and seldom a value: it changes nothing.
+    const written=v=>v===null?"":v===undefined?"undefined":v;
     function run(style,op,name="",value="",priority="") {
-        const node=get(owners,style);
-        if (!node) {
-            const rule=get(rules,style);
-            if(!rule)throw new ErrorCtor("Illegal invocation");
-            return rule.operation(op,name,value,priority);
-        }
-        return apply(operation,node,[op,name,value,priority]);
+        const rule=get(rules,style);
+        if(!rule)return apply(operation,style,[op,name,value]);
+        return op==="replace"?rule.operation(op,"",name,""):rule.operation(op,name,value,priority);
     }
     function cssName(k) {
         if (k==="cssFloat") return "float";
@@ -30,22 +31,26 @@
         return s;
     }
     const api={
+        ...methods,
         get length(){return run(this,"length");},
         get cssText(){return run(this,"text");},
         get parentRule(){return get(rules,this)?.parent??null;},
-        getPropertyValue(name){if(!arguments.length)throw new ErrorCtor("Expected a property");return run(this,"get",name);},
-        getPropertyPriority(name){if(!arguments.length)throw new ErrorCtor("Expected a property");return run(this,"priority",name);},
+        item(i){if(!arguments.length)throw new TypeError("Expected an index");return run(this,"item",i>>>0);},
+        [iterator](){return iter(run(this,"keys"));},
+    };
+    const property=n=>{if(!n)throw new ErrorCtor("Expected a property");};
+    const ruleApi={__proto__:api,
+        getPropertyValue(name){property(arguments.length);return run(this,"get",name);},
+        getPropertyPriority(name){property(arguments.length);return run(this,"priority",name);},
         setProperty(name,value,priority=""){
             if(arguments.length<2)throw new ErrorCtor("Expected a property and a value");
-            return run(this,"set",name,value===null?"":value,priority??"");
+            return run(this,"set",name,written(value),priority??"");
         },
-        removeProperty(name){if(!arguments.length)throw new ErrorCtor("Expected a property");return run(this,"remove",name);},
-        item(i){if(!arguments.length)throw new ErrorCtor("Expected an index");return run(this,"item",i>>>0);},
-        [iterator](){return iter(run(this,"keys"));},
+        removeProperty(name){property(arguments.length);return run(this,"remove",name);},
     };
     const ownKeys=Reflect.ownKeys,descriptor=Reflect.getOwnPropertyDescriptor;
     const setProto=Object.setPrototypeOf,defineKey=Reflect.defineProperty,removeKey=Reflect.deleteProperty;
-    const handler={__proto__:null,
+    const traps=api=>({__proto__:null,
         has(t,k){return index(k)?+k<run(t,"length"):has(t,k)},
         ownKeys(t){
             const keys=setProto([],null),other=ownKeys(t),n=run(t,"length");
@@ -75,33 +80,20 @@
             return run(r,"get",cssName(k));
         },
         set(t,k,v,r){
-            if(k==="cssText"){run(r,"replace","",v);return true;}
+            if(k==="cssText"){run(r,"replace",v);return true;}
             if(typeof k!=="string"||index(k)||has(api,k))return false;
-            run(r,"set",cssName(k),v===null?"":v);
+            run(r,"set",cssName(k),written(v));
             return true;
         }
-    };
-    define(Element.prototype,"style",{__proto__:null,enumerable:true,configurable:true,
-        get(){
-            let style=get(styles,this);
-            if(!style){
-                apply(operation,this,["length",""]);
-                const target=create(proto);
-                set(owners,target,this);
-                style=new ProxyCtor(target,handler);
-                set(owners,style,this);set(styles,this,style);
-            }
-            return style;
-        },
-        set(v){apply(operation,this,["replace","",v]);}
     });
-    // Captured privately by the DOM primordials. Rule declarations
-    // share the reflection and indexing of element.style but have no node.
-    return function(parent,operation){
-        const target=create(proto),style=new ProxyCtor(target,handler);
+    const handler=traps(api), ruleHandler=traps(ruleApi);
+    for(const trap of ownKeys(handler))hosted[trap]=handler[trap];
+    define(Element.prototype,"style",{__proto__:null,enumerable:true,configurable:true,get:getStyle,set:setStyle});
+    return {__proto__:null,members:api,rule(parent,operation){
+        const target=create(proto),style=new ProxyCtor(target,ruleHandler);
         const binding={__proto__:null,parent,operation};
-        set(rules,target,binding);
-        set(rules,style,binding);
+        put(rules,target,binding);
+        put(rules,style,binding);
         return style;
-    };
+    }};
 })

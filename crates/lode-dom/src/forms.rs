@@ -15,6 +15,7 @@
 //! produced, so hostile markup (a select with a million options, a million radio buttons) costs
 //! bounded work per query.
 
+use crate::date_fields::date_fields;
 use crate::{Document, ElementData, Mutation, Namespace, NodeData, NodeId};
 
 /// Nodes visited by one scan of a subtree (the options of a `select`, the members of a radio
@@ -49,7 +50,7 @@ struct SelectionAnchor {
 /// embedder changed; each value holds at most [`MAX_CONTROL_CHARS`] characters.
 #[derive(Clone, Debug, Default)]
 pub struct FormState {
-    values: crate::NodeMap<String>,
+    pub(crate) values: crate::NodeMap<String>,
     checked: crate::NodeMap<bool>,
     /// The checkboxes whose `indeterminate` a script set.
     indeterminate: crate::NodeSet,
@@ -64,6 +65,8 @@ pub struct FormState {
     edited: Option<(NodeId, String)>,
     carets: crate::NodeMap<usize>,
     anchors: crate::NodeMap<SelectionAnchor>,
+    /// What the user entered in date and time inputs.
+    pub(crate) fields: crate::NodeMap<Box<crate::date_fields::DateFields>>,
 }
 
 impl FormState {
@@ -80,6 +83,7 @@ impl FormState {
             && self.edited.is_none()
             && self.carets.is_empty()
             && self.anchors.is_empty()
+            && self.fields.is_empty()
     }
 
     /// Drops the entries of freed nodes (see `Document::collect`).
@@ -105,6 +109,7 @@ impl FormState {
         self.edited = self.edited.take().filter(|(n, _)| !gone.contains(n));
         self.carets.retain(|k, _| !gone.contains(k));
         self.anchors.retain(|k, _| !gone.contains(k));
+        self.fields.retain(|k, _| !gone.contains(k));
     }
 }
 
@@ -136,6 +141,9 @@ impl Document {
         if let Some(anchor) = self.form.anchors.remove(&old) {
             dest.form.anchors.insert(new, anchor);
         }
+        if let Some(fields) = self.form.fields.remove(&old) {
+            dest.form.fields.insert(new, fields);
+        }
         self.form.edited.take_if(|(node, _)| *node == old);
     }
 
@@ -153,7 +161,10 @@ impl Document {
         if changed {
             // Required inputs, their forms and fieldsets can change validity.
             // There is no content attribute change to report to observers.
-            self.record(Mutation::State { node: n });
+            self.record(Mutation::State {
+                node: n,
+                what: crate::States::OTHER,
+            });
         }
     }
 
@@ -184,7 +195,8 @@ impl Document {
         .take(MAX_CONTROL_CHARS)
         .collect();
         let end = v.chars().count();
-        let changed = current_text(self, node) != v;
+        let changed = current_text(self, node) != v || self.form.fields.contains_key(&node);
+        self.form.fields.remove(&node);
         self.form.values.insert(node, v);
         self.form.carets.insert(node, end);
         self.form.anchors.remove(&node);
@@ -559,7 +571,10 @@ impl Document {
         self.set_control_caret(node, caret);
         self.set_control_anchor(node, Some(anchor));
         if self.focus() == Some(node) {
-            self.record(Mutation::State { node });
+            self.record(Mutation::State {
+                node,
+                what: crate::States::CARET,
+            });
         }
     }
 
@@ -598,7 +613,12 @@ impl Document {
 
     /// The caret of the text field or textarea `node` as a character index into its value
     /// (the end of the value if it was never placed).
+    ///
+    /// The active field of a date or time input is its selection.
     pub fn control_caret(&self, node: NodeId) -> usize {
+        if let Some(f) = date_fields(self, node) {
+            return f.active_range().1;
+        }
         let len = current_text(self, node).chars().count();
         self.form.carets.get(&node).map_or(len, |&c| c.min(len))
     }
@@ -618,6 +638,9 @@ impl Document {
     /// The selection anchor of the text field or textarea `node` (a character index; the caret
     /// is the other end), equal to the caret when nothing is selected.
     pub fn control_anchor(&self, node: NodeId) -> usize {
+        if let Some(f) = date_fields(self, node) {
+            return f.active_range().0;
+        }
         let len = current_text(self, node).chars().count();
         self.form
             .anchors
@@ -828,6 +851,11 @@ fn html(d: &ElementData) -> bool {
 /// The type of `d` when it is an HTML `<input>`.
 pub fn input_type(d: &ElementData) -> Option<InputType> {
     (html(d) && d.name == "input").then(|| InputType::parse(d.attr("type")))
+}
+
+/// Whether `d` is a check box or a radio button.
+pub fn is_check(d: &ElementData) -> bool {
+    matches!(input_type(d), Some(InputType::Checkbox | InputType::Radio))
 }
 
 /// Whether `d` shows the image its `src` names: an `<img>` or an `<input type=image>`.
@@ -1594,6 +1622,7 @@ pub struct ControlText {
 /// The text a control shows, or `None` for an element that shows no generated text (a
 /// `button` lays out its children; checkbox, radio and hidden inputs draw no text).
 /// - Text fields: the value (a password as U+2022 bullets), else the `placeholder`.
+/// - Date and time inputs: their fields, filled or not.
 /// - `input type=submit|reset|button`: the `value`, else "Submit" / "Reset" / "".
 /// - `textarea`: its text, else the `placeholder`.
 /// - `select`: the label of the first selected option (empty for a list box without a
@@ -1620,6 +1649,9 @@ pub fn control_text(doc: &Document, node: NodeId) -> Option<ControlText> {
     match d.name.as_str() {
         "input" => {
             let ty = input_type(d)?;
+            if let Some(f) = date_fields(doc, node) {
+                return Some(shown(f.pieces().into_iter().map(|p| p.text).collect()));
+            }
             if ty.is_text_field() {
                 let v = current_text(doc, node);
                 if v.is_empty() {
@@ -1856,7 +1888,8 @@ impl Document {
         self.reset_reaction(node);
         self.form.carets.remove(&node);
         self.form.anchors.remove(&node);
-        if self.form.values.remove(&node).is_some() {
+        let fields = self.form.fields.remove(&node).is_some();
+        if self.form.values.remove(&node).is_some() || fields {
             self.record(Mutation::Attribute {
                 node,
                 name: "value".to_owned(),

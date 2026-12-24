@@ -29,11 +29,10 @@ use lode_net::Origin;
 use url::Url;
 
 /// Messages (and iframe `load` events) that can wait for delivery; more are dropped.
-pub(crate) const MAX_QUEUED: usize = 256;
+pub(crate) const MAX_QUEUED: usize = 4096;
 
-/// The most that the queued messages may charge together. Those between windows reach it only
-/// all at once; the ones to and from workers can be larger.
-const MAX_QUEUED_BYTES: usize = 16 << 20;
+/// The most that the queued messages may charge together.
+const MAX_QUEUED_BYTES: usize = 64 << 20;
 
 /// Messages delivered in one pump; the rest wait for the next.
 pub(crate) const MAX_DELIVERED_PER_PUMP: usize = 64;
@@ -588,9 +587,6 @@ impl WindowsHost for ContextWindows {
             }
         }
         true
-    }
-    fn peer(&self, id: u64) -> Option<u64> {
-        self.tree.borrow().ports.get(&id)?.peer
     }
     fn send_port(&self, id: u64, data: Message) {
         let mut t = self.tree.borrow_mut();

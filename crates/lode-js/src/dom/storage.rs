@@ -17,7 +17,7 @@ use super::{
 };
 
 /// An upper bound before copying a JS string out of the VM.
-pub const MAX_STORAGE_BYTES: usize = 5 * 1024 * 1024;
+pub const MAX_STORAGE_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Area {

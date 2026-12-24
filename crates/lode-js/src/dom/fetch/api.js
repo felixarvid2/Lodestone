@@ -46,6 +46,8 @@
         if (!s) throw new Type("Illegal invocation");
         return s;
     };
+    // Most bytes of a request body and of a form data set (`MAX_BODY_BYTES` in fetch.rs).
+    const MAX_BODY=16777216;
     function bounded(text, n) {
         if (text.length > n || byteCount(encode(text)) > n) throw new Type("Fetch size limit");
         return text;
@@ -197,22 +199,22 @@
     const customEntries=C.customEntries, fileName=C.fileName, blobSize=C.blobSize;
     function field(v,filename,mustBeBlob){
         if(blobBytes(v,"isBlob")){
-            const name=filename===undefined?undefined:bounded(scalar(filename),16777216);
+            const name=filename===undefined?undefined:bounded(scalar(filename),MAX_BODY);
             return blobBytes(v,"asFile",undefined,name);
         }
         if(mustBeBlob)throw new Type("Filename requires a Blob");
-        return bounded(scalar(v),16777216);
+        return bounded(scalar(v),MAX_BODY);
     }
     function appendPair(list,size,pair){
         const v=pair[1];
         size+=pair[0].length+(typeof v==="string"?v.length:blobSize(v)+fileName(v).length+blobType(v).length);
-        if(list.length>=1024||size>16777216)throw new Type("FormData limit");
+        if(list.length>=1024||size>MAX_BODY)throw new Type("FormData limit");
         add(list,pair);
         return size;
     }
     function formEdit(form, name, value, mode, filename, mustBeBlob=false) {
         const data = required(formData,form);
-        name = bounded(scalar(name),16777216);
+        name = bounded(scalar(name),MAX_BODY);
         const pair=mode==="delete"?null:tuple(name,field(value,filename,mustBeBlob));
         // Conversions may have edited the form. Read the current size only
         // after them, and publish edits only after all quota checks pass.
@@ -330,7 +332,7 @@
             type="text/plain;charset=UTF-8";
         }
         if (find(headers,"content-type")===null) edit(headers,"content-type",type,"set");
-        return typeof value==="string"?bounded(value,16777216):value;
+        return typeof value==="string"?bounded(value,MAX_BODY):value;
     }
 
     // Headers holding a copy of a list another Headers already checked.
@@ -575,15 +577,24 @@
         if(s.stream)return s.stream;
         if(s.body===null&&!s.used)return null;
         const api=streamApi();
+        let rest=null,at=0;
         // Only already filtered, complete responses reach this point.
         s.stream=new api.ReadableStream({__proto__:null,type:"bytes",
             start(c){s.controller=c},
             pull(c){
-                const bytes=new Bytes(snapshot(consume(s,true)));
-                if(byteCount(bytes))api.enqueueByte(c,bytes);
-                api.finishByte(c);
+                // In parts, as a stream's queue is bounded. None holds the body's own buffer.
+                if(rest===null){
+                    const data=consume(s,true);
+                    rest=blobBytes(data,"isBlob")?blobBytes(data,true)[1]:data;
+                }
+                const left=bufferLength(rest)-at,size=left<1048576?left:1048576;
+                if(size){
+                    api.enqueueByte(c,new Bytes(new Bytes(rest,at,size)));
+                    at+=size;
+                }
+                if(at===bufferLength(rest)){rest=null;api.finishByte(c)}
             },
-            cancel(){s.used=true;s.body=null}
+            cancel(){s.used=true;s.body=rest=null}
         },{__proto__:null,highWaterMark:0});
         // A consumed body still has a stream even if this is its first
         // access. Only a null body should return null.

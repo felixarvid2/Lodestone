@@ -85,13 +85,23 @@
         }
         return c;
     }
-    class VTTCue extends P.EventTarget{
+    const only={__proto__:null};
+    class TextTrackCue extends P.EventTarget{
+        constructor(k){if(k!==only)illegal();super()}
+        get track(){return ownerOf(cue(this))}
+        get id(){return cue(this).id}
+        set id(v){setString(this,"id",v)}
+        get startTime(){return cue(this).start}
+        set startTime(v){setTime(this,"start",v)}
+        get endTime(){return cue(this).end}
+        set endTime(v){setTime(this,"end",v)}
+    }
+    class VTTCue extends TextTrackCue{
         constructor(start,end,text){
-            super();
+            super(only);
             if(arguments.length<3)illegal();
             resetCue(this,finite(start),finite(end),bounded(text),"");
         }
-        get track(){return ownerOf(cue(this))}
         get align(){return cue(this).align}
         set align(v){keyword(this,"align",v)}
         get vertical(){return cue(this).vertical}
@@ -119,12 +129,6 @@
             if(v<0||v>100)throw new P.DOMException("Invalid cue size","IndexSizeError");
             s.size=v;
         }
-        get id(){return cue(this).id}
-        set id(v){setString(this,"id",v)}
-        get startTime(){return cue(this).start}
-        set startTime(v){setTime(this,"start",v)}
-        get endTime(){return cue(this).end}
-        set endTime(v){setTime(this,"end",v)}
         get text(){return cue(this).text}
         set text(v){setString(this,"text",v)}
     }
@@ -319,7 +323,7 @@
     const expose=(o,k,v)=>share(o,k,{__proto__:null,value:v,writable:true,configurable:true});
     const prop=(o,k,get)=>share(o,k,{__proto__:null,get,enumerable:true,configurable:true});
     expose(P.global,"TextTrack",TextTrack);expose(P.global,"TextTrackList",TextTrackList);
-    expose(P.global,"VTTCue",VTTCue);expose(P.global,"TextTrackCueList",TextTrackCueList);
+    expose(P.global,"TextTrackCue",TextTrackCue);expose(P.global,"VTTCue",VTTCue);expose(P.global,"TextTrackCueList",TextTrackCueList);
     prop(P.track,"track",function(){return record(this).track});
     prop(P.track,"readyState",function(){return record(this).status});
     prop(P.media,"textTracks",function(){const s=media(this);tracks(s.list);return s.list});

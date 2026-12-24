@@ -661,17 +661,17 @@ fn hostile_list_box_stays_bounded() {
 #[test]
 fn selectors_style_controls_from_their_attributes() {
     let (_v, f) = render(
-        "<style>input{display:block;width:20px;height:20px;border:0;padding:4px;background:#00f;margin:0}\
+        "<style>input{display:block;width:20px;height:20px;border:0;padding:4px;background:#00f;margin:0;appearance:none}\
          input:checked{background:#f00}input:disabled{background:#0f0}</style>\
          <input type=checkbox checked><input type=checkbox disabled><input type=checkbox>",
         60,
         120,
     );
-    // The mark is drawn in the content box: the padding shows the box's own background (the
-    // boxes are 28px high with the content-box sizing of the rule above).
+    // Without a mark of the browser the boxes show their own background. (With one they do not,
+    // and have no padding, in Chromium.)
     assert_eq!(px(&f, 1, 1), [255, 0, 0, 255]);
-    assert_eq!(px(&f, 1, 29), [0, 255, 0, 255]);
-    assert_eq!(px(&f, 1, 57), [0, 0, 255, 255]);
+    assert_eq!(px(&f, 1, 21), [0, 255, 0, 255]);
+    assert_eq!(px(&f, 1, 41), [0, 0, 255, 255]);
 }
 
 #[test]
@@ -708,4 +708,37 @@ fn placeholder_background_and_spacing_only_affect_the_hint() {
     assert!(hint("", 0) > 30);
     assert!(hint("", 8) > hint("", 0));
     assert_eq!(hint("Name", 8), 0);
+}
+
+/// The text of a control is inside it whatever `display` says about its children: only the
+/// outer half of the value counts.
+#[test]
+fn a_control_with_a_flex_grid_or_table_display_keeps_its_text() {
+    for (control, attrs) in [
+        ("input", "placeholder=Search"),
+        ("input", "value=text"),
+        ("input", "type=submit value=Go"),
+        ("select", ""),
+        ("textarea", ""),
+    ] {
+        let page = |display: &str| {
+            let html = format!(
+                "<{control} {attrs} style='display:{display}'><option>one</option></{control}>"
+            );
+            render(&html, 240, 80).1
+        };
+        let (block, inline) = (page("block"), page("inline-block"));
+        assert!(count_pixels(&block, dark) > 0 || attrs.contains("placeholder"));
+        for display in ["flex", "grid", "table"] {
+            assert!(
+                page(display).rgba == block.rgba,
+                "{control} {attrs} {display}"
+            );
+            let display = format!("inline-{display}");
+            assert!(
+                page(&display).rgba == inline.rgba,
+                "{control} {attrs} {display}"
+            );
+        }
+    }
 }

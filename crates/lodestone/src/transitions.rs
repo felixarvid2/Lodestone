@@ -55,7 +55,15 @@
 //! In frame documents every animation out of its delay wants every frame.
 //!
 //! `getComputedStyle` reads the styles of the last rendering update, so it returns the animated
-//! value. `Element.getAnimations()` and the Web Animations API are not implemented.
+//! value.
+//!
+//! # Scroll-driven animations
+//!
+//! An animation on a `scroll()` or `view()` timeline is one of these animations with the
+//! timeline's progress in place of the clock: the same keyframes, fill and events. After a
+//! layout or a scroll, `Page::refresh_scroll_animations` tells `Transitions::set_timelines`
+//! where the scrollers and subjects are. Frame documents do not do that yet, so theirs are
+//! inactive.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -86,7 +94,7 @@ pub(crate) struct Unseen {
 
 /// What decides where boxes are: a number that every layout and transform changes, the scroll
 /// offsets of the page (their bits) and of its scroll containers.
-pub(crate) type Place = (u64, [u32; 2], HashMap<NodeId, (f32, f32)>);
+pub(crate) type Place = (u64, [u32; 2], lode_dom::NodeMap<(f32, f32)>);
 
 /// Whether `style` paints further outside its box than [`UNSEEN_MARGIN`] allows, or where only
 /// painting tells.
@@ -99,6 +107,18 @@ fn paints_far(style: &lode_css::ComputedStyle) -> bool {
         || style.outline_width + style.outline_offset > limit
         || (style.box_shadow.iter()).any(|s| shadow(s.offset_x, s.offset_y, s.blur, s.spread))
         || (style.text_shadow.iter()).any(|s| shadow(s.offset_x, s.offset_y, s.blur, 0.0))
+}
+
+/// Whether a change that is only painted moves what the element shows, or lets it reach from out of
+/// view into it: what decides a [`Place`] without a layout.
+pub(crate) fn moves(old: &lode_css::ComputedStyle, new: &lode_css::ComputedStyle) -> bool {
+    old.transform != new.transform
+        || old.individual_transforms != new.individual_transforms
+        || old.transform_origin != new.transform_origin
+        || old.clip_path != new.clip_path
+        || old.svg != new.svg
+        || old.svg_own != new.svg_own
+        || paints_far(old) != paints_far(new)
 }
 
 impl Page {

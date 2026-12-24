@@ -56,10 +56,10 @@
 //!
 //! Not supported: regular expressions, form field values or matches across blocks.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use lode_css::Color;
-use lode_dom::{Document, NodeId};
+use lode_dom::{Document, NodeId, NodeMap, NodeSet};
 use lode_layout::{LayoutTree, Rect, TextSelection};
 
 use crate::frames::FrameSet;
@@ -581,7 +581,7 @@ impl DocSearch<'_> {
             return;
         }
         // The position of every node in the document, to order the matches against the frames.
-        let order: HashMap<NodeId, usize> = doc
+        let order: NodeMap<usize> = doc
             .descendants(doc.root())
             .enumerate()
             .map(|(i, n)| (n, i))
@@ -803,7 +803,7 @@ impl Page {
             return 0;
         }
         // The border box of the outermost `<iframe>` of each frame (see `FrameSet::page_y`).
-        let outer: HashSet<NodeId> = docs
+        let outer: NodeSet = docs
             .iter()
             .filter_map(|d| d.path.first().copied())
             .collect();
@@ -894,7 +894,7 @@ pub(crate) fn line_ys(
     stops: &[(usize, NodeId, usize)],
 ) -> Vec<Option<f32>> {
     let runs = collect_runs(doc, styles, tree);
-    let mut by_node: HashMap<NodeId, Vec<usize>> = HashMap::new();
+    let mut by_node: NodeMap<Vec<usize>> = Default::default();
     for (i, r) in runs.iter().enumerate() {
         if r.len > 0 {
             by_node.entry(r.node).or_default().push(i);
@@ -956,7 +956,7 @@ pub(crate) fn compute_marks(
     if local.matches.is_empty() {
         return Vec::new();
     }
-    let mut per_node: HashMap<NodeId, Vec<(usize, usize, bool)>> = HashMap::new();
+    let mut per_node: NodeMap<Vec<(usize, usize, bool)>> = Default::default();
     for (i, m) in local.matches.iter().enumerate() {
         for p in m {
             per_node
@@ -1138,7 +1138,7 @@ impl View {
             if !page.subframes.reveal(path, node, rect) {
                 return None;
             }
-            page.element_rects(&HashSet::from([outer]))
+            page.element_rects(&FromIterator::from_iter([outer]))
                 .get(&outer)
                 .copied()
                 .map(|rect| page.subframes.content_rect(outer, rect))

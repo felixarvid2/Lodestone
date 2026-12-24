@@ -748,7 +748,13 @@ pub fn restyle_run(data: &[u8]) -> u64 {
                     }
                 }
                 10 => {
-                    doc.set_hover((!rng.chance(25)).then_some(n));
+                    let target = (!rng.chance(25)).then_some(n);
+                    match rng.below(8) {
+                        0 => doc.set_active(target),
+                        1 | 2 => doc.set_focus(target, rng.chance(50)),
+                        3 => doc.set_target(target),
+                        _ => doc.set_hover(target),
+                    };
                 }
                 11 => {
                     if let Some(t) = doc.children(n).find(|&c| doc.element(c).is_none()) {
@@ -873,7 +879,7 @@ pub fn fuzz_relayout(data: &[u8]) {
 }
 
 /// The texts, `style` attributes and widths the edits of [`fuzz_relayout`] choose from.
-const RELAYOUT_STYLES: [&str; 32] = [
+const RELAYOUT_STYLES: [&str; 40] = [
     "",
     "width:31px;transition:all 35ms",
     "width:52px;margin-top:2px;transition:width 25ms -5ms ease-out,margin-top 20ms",
@@ -906,6 +912,14 @@ const RELAYOUT_STYLES: [&str; 32] = [
     "line-height:0",
     "width:23px;height:7px;vertical-align:middle",
     "display:inline-block;padding:2px;border:1px solid",
+    "background:linear-gradient(red,blue);transition:background-position 30ms,box-shadow 30ms",
+    "background:linear-gradient(90deg,red,lime) 3px 5px/20px 20px;box-shadow:0 0 3px red",
+    "box-shadow:1px 1px red;border-radius:4px;filter:blur(1px);transition:all 30ms",
+    "filter:blur(3px);border-radius:0 9px;outline:2px dotted blue",
+    "translate:3px;transition:translate 30ms,border-color 20ms;border:1px solid red",
+    "translate:9px 4px;rotate:4deg;border:1px solid lime;clip-path:inset(1px)",
+    "mask-image:linear-gradient(red,transparent);mask-position:4px;border-color:red",
+    "backdrop-filter:blur(1px);transform-origin:0 0;scale:2;outline:1px solid",
 ];
 const RELAYOUT_TAGS: [&str; 17] = [
     "p", "div", "span", "section", "article", "b", "em", "li", "ul", "body", "ol", "table", "td",

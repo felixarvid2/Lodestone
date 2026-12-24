@@ -4,8 +4,8 @@
 pub(super) mod form;
 pub(super) mod state;
 pub(super) use form::{form_members, install_request_submit};
-pub(super) use state::install_copier;
 pub use state::{HistoryState, MAX_STATE_BYTES};
+pub(super) use state::{clone_images, install_copier};
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -760,7 +760,7 @@ fn defer_api(ctx: &mut Context) -> JsResult<()> {
             (&global, "Navigation", lazy::HIDDEN),
             (&global, "NavigationHistoryEntry", lazy::HIDDEN),
             (&global, "NavigateEvent", lazy::HIDDEN),
-            (&global, "navigation", lazy::READ_ONLY | lazy::ENUMERABLE),
+            (&global, "navigation", lazy::REPLACEABLE),
         ],
         Some(ops),
     )?;

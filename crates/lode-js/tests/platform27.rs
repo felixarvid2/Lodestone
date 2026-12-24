@@ -1,9 +1,10 @@
 use lode_js::{JsContext, Limits, Value};
 use std::{cell::RefCell, rc::Rc};
-fn check(src: &'static str) {
+fn check(src: &str) {
     check_within(src, Limits::default());
 }
-fn check_within(src: &'static str, limits: Limits) {
+fn check_within(src: &str, limits: Limits) {
+    let src = src.to_owned();
     std::thread::Builder::new().stack_size(128<<20).spawn(move||{
         let d=lode_html::parse_document("<!doctype html><body><main><p id=a>one</p><p id=b>two</p></main>").document;
         let mut c=JsContext::new(limits);
@@ -586,6 +587,19 @@ ok(px(2,2)[1]===255&&px(2,2)[0]===0,"invert");
 g.filter="none";const gr=g.createConicGradient(0,16,16);
 gr.addColorStop(0,"red");gr.addColorStop(.5,"red");gr.addColorStop(.5,"blue");gr.addColorStop(1,"blue");
 g.fillStyle=gr;g.fillRect(0,0,32,32);ok(px(16,26)[0]===255&&px(16,5)[2]===255,"conic");
+const colour=v=>{g.fillStyle="#123456";g.fillStyle=v;return g.fillStyle};
+ok(colour("rgba(255, 99, 132, 0.5)")==="rgba(255, 99, 132, 0.5)"&&colour(" rgb( 1 2 3 ) ")==="#010203","spaces");
+ok(colour("rgb(255 0 0 / 50%)")==="rgba(255, 0, 0, 0.5)"&&colour("hsl(120, 100%, 50%)")==="#00ff00","forms");
+ok(colour("Red")==="#ff0000"&&colour({toString:()=>"blue"})==="#0000ff","strings");
+ok(colour("rgb(1, 2")==="#010200"||colour("rgb(1, 2")==="#123456","open");
+ok(colour("1px red")==="#123456"&&colour("")==="#123456","bad");
+g.clearRect(0,0,32,32);g.fillStyle="rgba(0, 0, 255, 1)";g.fillRect(0,0,4,4);ok(px(1,1)[2]===255&&px(1,1)[3]===255,"drawn");
+g.strokeStyle="rgb(0, 128, 0)";g.shadowColor="rgba(0, 0, 0, 0.2)";
+ok(g.strokeStyle==="#008000"&&g.shadowColor==="rgba(0, 0, 0, 0.2)","others");
+const spaced=g.createLinearGradient(0,0,32,0);spaced.addColorStop(0,"rgb(255, 0, 0)");spaced.addColorStop(1,"rgb(255, 0, 0)");
+g.reset();g.fillStyle=spaced;g.fillRect(0,0,4,4);ok(px(1,1)[0]===255&&g.fillStyle===spaced,"stop");
+g.reset();g.filter="drop-shadow(10px 0 0 rgb(0, 0, 255))";g.fillStyle="red";g.fillRect(1,1,6,6);ok(px(12,2)[2]===255,"filter");
+g.reset();
 const metrics=g.measureText("A B");g.letterSpacing="2px";g.wordSpacing="3px";
 ok(metrics instanceof TextMetrics&&metrics.actualBoundingBoxAscent>0&&metrics.fontBoundingBoxDescent>0&&g.measureText("A B").width>metrics.width+8,"spacing");"###,
     );
@@ -662,7 +676,7 @@ for(const html of ["<script>ignored</script><img onerror=ignored>","<a href='Jav
 m.setHTML("<u title='x' id='a'>ok</u><b>no</b>",{sanitizer:{elements:["u"],attributes:["title"]}});
 ok(m.innerHTML==='<u title="x">ok</u>',m.innerHTML);
 throws("QuotaExceededError",()=>new Sanitizer({elements:Array(257).fill("a")}));
-throws("QuotaExceededError",()=>m.setHTML("a".repeat(1024).repeat(1024)+"a"));"###,
+throws("QuotaExceededError",()=>m.setHTML("a".repeat(1024).repeat(4096)+"a"));"###,
     );
 }
 #[test]
@@ -1809,6 +1823,31 @@ ok(dest.replaceChild(root,second)===second&&dest.documentElement===root&&!source
 "###,
     );
 }
+
+/// Web IDL `[Replaceable]`: a page's own global of the same name takes the place of the
+/// attribute, before and after its binding is in use, also in strict code.
+#[test]
+fn a_page_may_have_globals_named_as_attributes_of_the_window() {
+    check(REPLACEABLE);
+    check(&format!(
+        "for(const k of names())try{{void window[k]}}catch{{}}{REPLACEABLE}"
+    ));
+}
+const REPLACEABLE: &str = r###"
+function names(){return ["screen","navigation","innerWidth","innerHeight","devicePixelRatio","scrollX","scrollY",
+    "pageXOffset","pageYOffset","visualViewport","outerWidth","screenX","clientInformation"]}
+const old=Object.getOwnPropertyDescriptor(window,"screen");
+(function(){"use strict";for(const k of names()){
+    window[k]="mine "+k;
+    const d=Object.getOwnPropertyDescriptor(window,k);
+    ok(window[k]==="mine "+k&&d.writable&&d.enumerable&&d.configurable,k);
+}})();
+ok(typeof matchMedia("print").matches==="boolean"&&typeof Screen==="function","binding");
+ok(screen==="mine screen"&&navigation==="mine navigation","kept after the install");
+ok(old.get.call(window).colorDepth===24,"saved getter");
+(0,eval)("var screen=5");
+ok(window.screen===5,"var");
+"###;
 
 #[test]
 fn token_lists_of_frames_forms_and_icon_links() {

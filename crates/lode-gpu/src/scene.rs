@@ -26,7 +26,7 @@ pub type DeviceRect = (i64, i64, i64, i64);
 
 /// Vertical offsets (device px) that a compositor scrolled scroll layers to, by container
 /// element, in place of the offsets the list was painted with.
-pub type BoxScroll = std::collections::HashMap<lode_dom::NodeId, (i32, i32)>;
+pub type BoxScroll = lode_dom::NodeMap<(i32, i32)>;
 
 /// A tile of one layer. For a [`LayerKind::Document`] layer `col` and `row` count
 /// [`TILE_SIZE`] steps from the document origin in device pixels; for a
@@ -594,7 +594,7 @@ impl Scene {
     /// with the boxes at the offsets the list was painted with
     /// ([`scroll_clip_at`](Self::scroll_clip_at)). `None` for another layer.
     pub fn scroll_clip(&self, layer: usize) -> Option<DeviceRect> {
-        self.scroll_clip_at(layer, &BoxScroll::new())
+        self.scroll_clip_at(layer, &BoxScroll::default())
     }
 
     /// The document device-pixel rectangle `(x0, y0, x1, y1)` scroll layer `layer` is cut to
@@ -1189,7 +1189,7 @@ impl Scene {
     /// The tiles of every layer that the viewport shows, grown by `margin` device pixels on
     /// each side for document layers (what scrolling a little will show), bottom layer first.
     pub fn tiles_for(&self, viewport: Viewport, margin: u32) -> Vec<TileKey> {
-        self.tiles_for_boxes(viewport, margin, &BoxScroll::new())
+        self.tiles_for_boxes(viewport, margin, &BoxScroll::default())
     }
 
     /// [`tiles_for`](Self::tiles_for) with scroll layers at `boxes`. A scroll layer's tiles

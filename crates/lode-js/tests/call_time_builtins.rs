@@ -1650,7 +1650,8 @@ fn navigation_preserves_the_initial_entry_on_a_first_history_write() {
         assert_eq!(text(c, probe), "function,function,function,function");
         c.eval("delete window.Navigation;history.pushState({n:4},'','?two');true")
             .unwrap();
-        assert_eq!(text(c, probe), "undefined,undefined,undefined,undefined");
+        // `navigation` is a [Replaceable] accessor of the window, installed or not.
+        assert_eq!(text(c, probe), "undefined,undefined,undefined,function");
         assert_eq!(
             text(
                 c,

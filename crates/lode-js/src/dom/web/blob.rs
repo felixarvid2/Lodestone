@@ -24,9 +24,10 @@ impl Finalize for Data {
             .set(self.used.get().saturating_sub(self.bytes.borrow().len()));
     }
 }
+/// Most bytes in all the blobs of a realm.
+const MAX_TOTAL: usize = 64 << 20;
+
 struct Usage(Rc<Cell<usize>>);
-/// All the blobs of one realm together.
-const MAX_TOTAL_BYTES: usize = 128 << 20;
 
 fn allocate(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let used = ctx.get_data::<Usage>().ok_or_else(illegal)?.0.clone();
@@ -72,7 +73,7 @@ fn append(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
     let d = target.downcast_ref::<Data>().ok_or_else(illegal)?;
     let mut b = d.bytes.borrow_mut();
     let used = d.used.get() + part.len();
-    if b.len() + part.len() > MAX_BYTES || used > MAX_TOTAL_BYTES {
+    if b.len() + part.len() > MAX_BYTES || used > MAX_TOTAL {
         return Err(errors::exception(
             &exception_proto(ctx)?,
             "QuotaExceededError",

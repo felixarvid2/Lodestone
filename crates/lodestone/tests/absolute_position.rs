@@ -142,3 +142,22 @@ fn many_out_of_flow_boxes_do_not_hang() {
     let f = view(&html, 50, 50).render();
     assert_eq!(f.width, 50);
 }
+
+/// The dialog, its backdrop and the clipping box around them all have the viewport as their
+/// containing block; the dialog is painted with the backdrop it is inside of.
+#[test]
+fn a_fixed_dialog_on_a_fixed_backdrop_in_a_fixed_clipping_box() {
+    let mut v = view(
+        "<!DOCTYPE html><style>body{margin:0}\
+         #o{position:fixed;overflow:hidden;width:30px;height:30px}\
+         #b{position:fixed;inset:0;background:green;z-index:9}\
+         #d{position:fixed;left:50px;top:50px;width:20px;height:20px;background:blue}</style>\
+         <div id=o><div id=b><div id=d></div></div></div>",
+        100,
+        100,
+    );
+    let f = v.render();
+    assert_eq!(px(&f, 5, 5), GREEN);
+    assert_eq!(px(&f, 90, 90), GREEN);
+    assert_eq!(px(&f, 60, 60), BLUE);
+}

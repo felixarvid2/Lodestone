@@ -115,10 +115,6 @@ pub trait WindowsHost {
     }
     fn start_port(&self, _id: u64) {}
     fn close_port(&self, _id: u64) {}
-    /// The other end of a port. `None`: it is not in this thread, or a broadcast has none.
-    fn peer(&self, id: u64) -> Option<u64> {
-        Some(id)
-    }
     fn send_port(&self, _id: u64, _message: Message) {}
     fn receive_ports(&self, _ports: &[u64]) -> bool {
         false

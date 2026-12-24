@@ -567,3 +567,33 @@ fn generated_documents_style_the_same_with_and_without_sharing() {
     }
     assert!(total_hits > 800, "{total_hits}");
 }
+
+#[test]
+fn rows_that_repeat_with_a_period_share() {
+    let (mut d, body) = skeleton();
+    for _ in 0..100 {
+        let row = el(&mut d, body, "div", &[]);
+        for class in ["a", "b", "c", "d", "e"] {
+            el(&mut d, row, "span", &[("class", class)]);
+        }
+    }
+    let (_, hits) = check(
+        &d,
+        "div:nth-child(5n) { color: red } div:nth-child(5n + 1) { color: green }
+         div:nth-child(5n + 2) { color: blue } div:nth-child(5n + 3) { color: teal }
+         .a { margin: 1px } .b { margin: 2px } .c { margin: 3px } .d { margin: 4px }",
+    );
+    assert_eq!(hits, 95 * 6);
+}
+
+#[test]
+fn more_styles_than_the_cache_holds_share_what_is_used() {
+    let (mut d, body) = skeleton();
+    let most = crate::cascade::SHARE_CACHE_SIZE * 2;
+    for i in 0..most {
+        el(&mut d, body, "p", &[("style", &format!("width: {i}px"))]);
+        el(&mut d, body, "i", &[]);
+    }
+    let (_, hits) = check(&d, "i { color: red }");
+    assert_eq!(hits as usize, most - 1);
+}

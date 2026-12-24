@@ -109,9 +109,8 @@ mod zoom;
 mod tests;
 
 use lode_css::{Color, ComputedStyle, Overflow, SharedStyle};
-use lode_dom::NodeId;
+use lode_dom::{NodeId, NodeMap};
 use lode_text::{FontId, ShapedGlyph};
-use std::collections::HashMap;
 
 pub use box_gen::MAX_DEPTH;
 pub use coords::{content_origin, placed, placed_border_box};
@@ -757,7 +756,7 @@ pub struct LayoutTree {
     /// content overflow it.
     pub document_width: f32,
     /// Canvas background, propagated from the root element or `<body>` per CSS
-    /// Backgrounds 3 §2.11.2 (white when neither sets one, or when the root
+    /// Backgrounds 3 §2.11.2 (transparent when neither sets one, or when the root
     /// generates no box). The box whose background was propagated (the root box,
     /// or the `<body>` box when the root is a transparent `html`) has its
     /// `style.background_color` set to transparent in this tree when it has no
@@ -769,7 +768,7 @@ pub struct LayoutTree {
     /// The scroll offsets [`apply_scroll`] moved the content of containers by (clamped, non-zero
     /// ones only; empty for an unscrolled layout). Painting needs them to place
     /// `background-attachment: local` layers (see [`scrollable_area`]).
-    pub scroll_offsets: HashMap<NodeId, (f32, f32)>,
+    pub scroll_offsets: NodeMap<(f32, f32)>,
 }
 
 /// Lays out the document for a viewport. Never panics on any DOM/style input.
@@ -997,8 +996,7 @@ pub(crate) fn layout_images<T: TextSystem>(
             .document_element()
             .and_then(|r| styles.get(r))
             .map(|s| s.background_color)
-            .filter(|c| !c.is_transparent())
-            .unwrap_or(Color::WHITE),
+            .unwrap_or(Color::TRANSPARENT),
     };
     // A definite root height (often 100%) can be shorter than its contents.
     // Preserve the root margin box as well as visible overflow from normal flow.
@@ -1018,7 +1016,7 @@ pub(crate) fn layout_images<T: TextSystem>(
         document_height,
         document_width,
         canvas_background,
-        scroll_offsets: HashMap::new(),
+        scroll_offsets: Default::default(),
     }
 }
 
@@ -1245,7 +1243,7 @@ fn propagate_background(
         !s.background_color.is_transparent() || lode_css::paints_background_image(s)
     };
     let Some(root) = doc.document_element() else {
-        return Color::WHITE;
+        return Color::TRANSPARENT;
     };
     if visible(root).is_some_and(has_background) {
         let c = root_box.style.background_color;
@@ -1256,7 +1254,7 @@ fn propagate_background(
         if !lode_css::paints_background_image(&root_box.style) {
             root_box.style.background_color = Color::TRANSPARENT;
         }
-        return if c.is_transparent() { Color::WHITE } else { c };
+        return c;
     }
     if doc.is_element(root, "html")
         && let Some(body) = doc.body()
@@ -1274,7 +1272,7 @@ fn propagate_background(
         if lode_css::paints_background_image(&root_box.style) {
             root_box.style.background_color = c;
         }
-        return if c.is_transparent() { Color::WHITE } else { c };
+        return c;
     }
-    Color::WHITE
+    Color::TRANSPARENT
 }

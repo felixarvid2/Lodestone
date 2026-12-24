@@ -453,11 +453,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
         .iter()
         .flat_map(|(flags, names)| names.iter().map(|n| (&global, *n, *flags)))
         .collect();
-    let captured = lazy::capture(
-        ctx,
-        "(function(){return Object.freeze({__proto__:null,URL,MutationObserver,\
-         cancel:globalThis.cancelAnimationFrame})})()",
-    )?;
+    let captured = lazy::capture(ctx, include_str!("legacy_capture.js"))?;
     lazy.defer_with(ctx, &BINDING, &surface, Some(captured))?;
     Ok(())
 }

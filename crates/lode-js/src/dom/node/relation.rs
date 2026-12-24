@@ -259,7 +259,7 @@ fn same_data(left: &Document, a: NodeId, right: &Document, b: NodeId) -> bool {
             second.sort_unstable();
             first == second
         }
-        (x, y) => x == y,
+        (x, y) => x == y && left.is_cdata_section(a) == right.is_cdata_section(b),
     }
 }
 

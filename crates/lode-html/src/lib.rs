@@ -63,6 +63,7 @@
 pub mod encoding;
 mod entities;
 mod entities_table;
+mod input;
 mod multi_byte;
 mod multi_byte_tables;
 mod selectedcontent;
@@ -78,8 +79,8 @@ pub use serialize::{serialize_html5lib, serialize_html5lib_fragment};
 pub use tokenizer::{AttributeStart, TextState, Token, Tokenizer};
 pub use tree_builder::{MAX_ACTIVE_FORMATTING, MAX_OPEN_ELEMENTS, Parser, Step};
 pub use xhtml::{
-    MAX_XML_DEPTH, MAX_XML_NODES, XmlError, decode_xml, decode_xml_with_encoding_hint,
-    is_xhtml_document, parse_xhtml,
+    MAX_XML_DEPTH, MAX_XML_NODES, MarkedCdata, XmlError, decode_xml, decode_xml_with_encoding_hint,
+    is_xhtml_document, mark_cdata, parse_xhtml,
 };
 
 use std::fmt;
@@ -119,6 +120,9 @@ pub struct ParserOptions {
     /// `<template shadowrootmode>` stays an ordinary template instead of giving its parent a
     /// shadow root: for markup that scripts parse with `innerHTML`, `DOMParser` and the like.
     pub keep_shadow_templates: bool,
+    /// The document is that of an `<iframe srcdoc>`: without a doctype it is not in quirks mode,
+    /// and whatever doctype it has does not put it there.
+    pub srcdoc: bool,
 }
 
 /// The result of [`parse_document`].

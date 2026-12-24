@@ -28,7 +28,8 @@ Full web compatibility, a sandbox and GPU rendering remain future work.
 | `lode-css` | CSS Syntax 3 tokenizer and parser, selector subset, cascade, inheritance, computed values. Includes the UA stylesheet. | **Implemented** (minimal scope) |
 | `lode-text` | Bundled Liberation, DejaVu, Open Sans and Noto Sans faces, font selection, shaping (harfrust), metrics and glyph outlines (skrifa), UAX #14 line-break opportunities (unicode-linebreak), right-to-left shaping. | **Implemented** (minimal scope) |
 | `lode-layout` | Box generation (anonymous blocks), CSS 2.1 block layout with margin collapsing, inline text with greedy line breaking, whitespace processing, `text-align`. | **Implemented** (minimal scope) |
-| `lode-image` | Bounded image decoding (PNG, JPEG, GIF first frame, WebP) to premultiplied RGBA8 with `image` 0.25 (no default features, D10); size limits checked from the header before allocating. | **Implemented** (phase 6 M3.7 part 1) |
+| `lode-av1` | AV1 still pictures (intra frames) to YUV planes, no dependencies, written from the specification; hostile input, sizes checked against the caller's limits. | **Implemented** |
+| `lode-image` | Bounded image decoding (PNG, JPEG, GIF first frame, WebP with `image` 0.25, no default features, D10; BMP; AVIF with `lode-av1`) to premultiplied RGBA8; size limits checked from the header before allocating. | **Implemented** (phase 6 M3.7 part 1) |
 | `lode-js` | Bounded context on JavaScript-lodestone, event loop and DOM bindings (D16, D17, D21). See `docs/design/JS_GATE.md`. | **Partial**, off by default |
 | `lode-paint` | Display list (solid rectangles, borders, text runs), CPU rasterization with tiny-skia to RGBA, PNG encode/decode, image diff for reftests. | **Implemented** (minimal scope) |
 | `lode-net` | Network policy without transport (phase 6, M3.1): `Origin`/`Site`, URL policy (schemes per destination, bad ports, mixed content, `file:` and `data:` gating), `FetchRequest`/`FetchResponse`/`Fetcher`, `CancelToken`, `MockFetcher`, bounded body reading, `data:` decoding, the `file:` loader, referrer policy, limits. Plus the redirect driver, MIME sniffing and `HttpFetcher` (feature `http-client`, ureq + rustls). `lodestone` uses its `Fetcher` for async navigation (M3.2); the redirect driver and `HttpFetcher` are not wired in yet. | **Implemented** (M3.1–M3.4) |
@@ -56,7 +57,7 @@ HTML text
 - `lode-dom` <- `lode-css`
 - `lode-dom`, `lode-css`, `lode-html` <- `lode-js` (DOM mutations, selector matching and inert HTML parsing)
 - `lode-text` (standalone)
-- `image` <- `lode-image`
+- `image`, `lode-av1` <- `lode-image`
 - `lode-dom`, `lode-css`, `lode-text`, `lode-image` <- `lode-layout`
 - `lode-layout`, `lode-css`, `lode-text`, `lode-image` <- `lode-paint`
 - `lode-net` (depends on `url` only; standalone)
@@ -94,7 +95,7 @@ Principles:
 - The source of a page with scripts is first run through the tokenizer alone (`preload`), and the
   scripts that its tags ask for are fetched at once, under the same URL, policy, referrer and
   limits as later. When subresources are fetched on the pool (`LoadMode::Deferred`) so are its
-  modules, module preloads, sheets and first images. The parser finds these fetches under way
+  modules, module preloads, sheets, first images and `<link rel=preload>` files. The parser finds these fetches under way
   instead of starting each after the script before it has run. Frames are not scanned. This begins
   while the document still arrives (`preload::Ahead`): the page then takes the requests over.
 - Events are queued. The embedder drains them with `view.drain_events()`.

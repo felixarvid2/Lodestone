@@ -87,11 +87,12 @@ fn progress_rejects_invalid_types_and_arguments() {
         width("calc(progress(10px, 0, 100px) * 100px)"),
         LengthPercentageAuto::Auto
     );
-    // Wrong argument counts and non-plain / non-collinear expressions are invalid.
+    // A wrong argument count is invalid.
     assert_eq!(
         width("calc(progress(10px, 100px) * 1px)"),
         LengthPercentageAuto::Auto
     );
+    // So is a percentage next to a length.
     assert_eq!(
         width("calc(progress(calc(10px + 5%), 0px, 100px) * 1px)"),
         LengthPercentageAuto::Auto

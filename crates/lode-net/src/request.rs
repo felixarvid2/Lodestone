@@ -469,6 +469,12 @@ pub trait Fetcher: Send + Sync {
         false
     }
 
+    /// Whether a response that may be stored is kept, for the next request of the same resource:
+    /// fetching one ahead then saves time and not doubles it.
+    fn keeps_responses(&self) -> bool {
+        false
+    }
+
     /// Opens the WebSocket connection that `req` asks for: a `GET` with the `http(s)` form of
     /// its URL ([`crate::websocket::request_url`]), which has passed URL policy. Everything it
     /// does and how it ends goes to `sink`. `None` when the transport has no WebSockets (the

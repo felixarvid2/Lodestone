@@ -11,7 +11,7 @@ use lode_css::{Color, FilterFunction};
 use tiny_skia::Pixmap;
 
 use super::Rect;
-use lode_image::blur::{box_blur_h, box_blur_radii, box_blur_v};
+use lode_image::blur::{BoxMean, box_blur_h, box_blur_radii, box_blur_v};
 
 /// Largest `blur()` / `drop-shadow()` standard deviation applied, in CSS px; larger values are
 /// treated as this.
@@ -136,22 +136,14 @@ pub(crate) fn apply_backdrop(
     scale: f32,
     mirror: [(i64, i64); 2],
 ) {
-    apply_with(
-        pm,
-        filters,
-        scale,
-        Some([
-            (i128::from(mirror[0].0), i128::from(mirror[0].1)),
-            (i128::from(mirror[1].0), i128::from(mirror[1].1)),
-        ]),
-    );
+    apply_with(pm, filters, scale, Some(mirror));
 }
 
 fn apply_with(
     pm: &mut Pixmap,
     filters: &[FilterFunction],
     scale: f32,
-    mirror: Option<[(i128, i128); 2]>,
+    mirror: Option<[(i64, i64); 2]>,
 ) {
     let mut blurs = 0;
     for f in filters {
@@ -161,7 +153,10 @@ fn apply_with(
                     blurs += 1;
                     let sigma = blur_sd(sd) * scale;
                     match mirror {
-                        Some(m) => blur_mirror(pm, sigma, m),
+                        Some(m) => {
+                            let size = (pm.width() as usize, pm.height() as usize);
+                            blur_pixels_mirror::<4>(pm.data_mut(), size, sigma, m);
+                        }
                         None => blur(pm, sigma),
                     }
                 }
@@ -398,7 +393,9 @@ fn composite_shadow(pm: &mut Pixmap, shadow: &[u8], color: Color) {
 /// Mirrors coordinate `i` about the border box `[lo, hi)` of an axis of `len` pixels and
 /// clamps it into the image `0..len` (whole-sample mirror: `-1` samples `lo`). `lo <= 0` and
 /// `hi >= len`; the missing part of the border box falls back to the image's edge pixel.
-fn mirror_index(i: i128, lo: i128, hi: i128, len: usize) -> usize {
+fn mirror_index(i: i64, (lo, hi): (i64, i64), len: usize) -> usize {
+    // In 128 bits: the box can be anywhere.
+    let (i, lo, hi) = (i128::from(i), i128::from(lo), i128::from(hi));
     let n = hi - lo;
     if n <= 0 || len == 0 {
         return 0;
@@ -409,128 +406,83 @@ fn mirror_index(i: i128, lo: i128, hi: i128, len: usize) -> usize {
     m.clamp(0, len as i128 - 1) as usize
 }
 
-/// Prefix sum of the mirrored, clamped sequence starting at `lo`: the sum of the first `t`
-/// positions of the period, where `t` can be negative (the sequence extends both ways with
-/// period `2 * (hi - lo)`). `prefix[k]` is the sum of the image's first `k` pixels.
-fn mirror_g(t: i128, prefix: &[u32], len: usize, lo: i128, hi: i128) -> i128 {
-    let w = len as i128;
-    let n = hi - lo;
-    if n <= 0 || w <= 0 {
-        return 0;
+/// Which pixels of an axis a box that moves along it takes in, the same for every line.
+struct Mirrored {
+    /// The pixels in the box around pixel 0. One may be there several times.
+    first: Vec<usize>,
+    /// For each pixel, the one that leaves and the one that enters as the box moves on from it.
+    steps: Vec<(usize, usize)>,
+    mean: BoxMean,
+}
+
+impl Mirrored {
+    fn new(r: usize, bounds: (i64, i64), len: usize) -> Mirrored {
+        let reach = r as i64;
+        let at = |i| mirror_index(i, bounds, len);
+        Mirrored {
+            first: (-reach..=reach).map(at).collect(),
+            steps: (0..len as i64)
+                .map(|i| (at(i - reach), at(i + reach + 1)))
+                .collect(),
+            mean: BoxMean::new(r),
+        }
     }
-    let p = 2 * n;
-    let q = t.div_euclid(p);
-    let rem = t.rem_euclid(p);
-    let slack_l = (-lo).max(0);
-    let slack_r = (hi - w).max(0);
-    let first = i128::from(prefix[1] - prefix[0]);
-    let last = i128::from(prefix[len] - prefix[len - 1]);
-    let total = i128::from(prefix[len]);
-    let pref_a = |t: i128| -> i128 {
-        if t <= 0 {
-            0
-        } else if t <= slack_l {
-            t * first
-        } else if t <= slack_l + w {
-            slack_l * first + i128::from(prefix[(t - slack_l) as usize])
-        } else {
-            slack_l * first + total + (t - slack_l - w) * last
-        }
-    };
-    let f = if rem <= n {
-        pref_a(rem)
-    } else {
-        2 * pref_a(n) - pref_a(p - rem)
-    };
-    let period_sum = 2 * (total + slack_l * first + slack_r * last);
-    q * period_sum + f
 }
 
-/// Sum of the mirrored, clamped sequence over `[a, b]` (inclusive image pixel coordinates).
-fn mirror_range_sum(prefix: &[u32], len: usize, lo: i128, hi: i128, a: i128, b: i128) -> i128 {
-    mirror_g(b + 1 - lo, prefix, len, lo, hi) - mirror_g(a - lo, prefix, len, lo, hi)
-}
-
-fn box_blur_h_mirror(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize, lo: i128, hi: i128) {
-    let n = 2 * r as i128 + 1;
-    let r = r as i128;
-    let mut prefix = vec![0u32; w + 1];
-    for y in 0..h {
-        let row = &src[y * w..(y + 1) * w];
-        let mut acc = 0u32;
-        for (p, &v) in prefix.iter_mut().skip(1).zip(row) {
-            acc += u32::from(v);
-            *p = acc;
+/// One horizontal box blur of rows of `w` pixels of `N` bytes.
+fn box_blur_h_mirror<const N: usize>(src: &[u8], dst: &mut [u8], w: usize, axis: &Mirrored) {
+    for (row, out) in src.chunks_exact(w * N).zip(dst.chunks_exact_mut(w * N)) {
+        let (row, _) = row.as_chunks::<N>();
+        let (out, _) = out.as_chunks_mut::<N>();
+        let mut sums = [0u32; N];
+        for &i in &axis.first {
+            for (s, &v) in sums.iter_mut().zip(&row[i]) {
+                *s += u32::from(v);
+            }
         }
-        let out = &mut dst[y * w..(y + 1) * w];
-        let mut sum = mirror_range_sum(&prefix, w, lo, hi, -r, r);
-        for (x, slot) in out.iter_mut().enumerate() {
-            *slot = ((sum + n / 2) / n).clamp(0, 255) as u8;
-            if x + 1 < w {
-                let xi = x as i128;
-                sum -= i128::from(row[mirror_index(xi - r, lo, hi, w)]);
-                sum += i128::from(row[mirror_index(xi + r + 1, lo, hi, w)]);
+        for (px, &(leaves, enters)) in out.iter_mut().zip(&axis.steps) {
+            *px = sums.map(|s| axis.mean.of(s));
+            for ((s, &old), &new) in sums.iter_mut().zip(&row[leaves]).zip(&row[enters]) {
+                *s = *s + u32::from(new) - u32::from(old);
             }
         }
     }
 }
 
-fn box_blur_v_mirror(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize, lo: i128, hi: i128) {
-    let n = 2 * r as i128 + 1;
-    let r = r as i128;
-    let mut prefix = vec![0u32; h + 1];
-    for x in 0..w {
-        let mut acc = 0u32;
-        for y in 0..h {
-            acc += u32::from(src[y * w + x]);
-            prefix[y + 1] = acc;
+/// One vertical box blur of rows of `stride` bytes, all columns at once.
+fn box_blur_v_mirror(src: &[u8], dst: &mut [u8], stride: usize, axis: &Mirrored) {
+    let row = |y: usize| &src[y * stride..(y + 1) * stride];
+    let mut sums = vec![0u32; stride];
+    for &y in &axis.first {
+        for (s, &v) in sums.iter_mut().zip(row(y)) {
+            *s += u32::from(v);
         }
-        let mut sum = mirror_range_sum(&prefix, h, lo, hi, -r, r);
-        for y in 0..h {
-            dst[y * w + x] = ((sum + n / 2) / n).clamp(0, 255) as u8;
-            if y + 1 < h {
-                let yi = y as i128;
-                sum -= i128::from(src[mirror_index(yi - r, lo, hi, h) * w + x]);
-                sum += i128::from(src[mirror_index(yi + r + 1, lo, hi, h) * w + x]);
-            }
+    }
+    for (out, &(leaves, enters)) in dst.chunks_exact_mut(stride).zip(&axis.steps) {
+        axis.mean.row(&sums, out);
+        for ((s, &old), &new) in sums.iter_mut().zip(row(leaves)).zip(row(enters)) {
+            *s = *s + u32::from(new) - u32::from(old);
         }
     }
 }
 
-/// Blurs one 8-bit plane by a Gaussian of standard deviation `sigma` (device px), sampling
-/// with the mirror edge mode at the border box `x` / `y` bounds.
-fn blur_plane_mirror(
-    plane: &mut [u8],
-    tmp: &mut [u8],
-    w: usize,
-    h: usize,
+/// Blurs `w` x `h` pixels of `N` bytes by a Gaussian of standard deviation `sigma` (device px),
+/// each byte of a pixel by itself, sampling with the mirror edge mode at the border box
+/// `mirror` (its bounds on the x and y axes).
+fn blur_pixels_mirror<const N: usize>(
+    pixels: &mut [u8],
+    (w, h): (usize, usize),
     sigma: f32,
-    x: (i128, i128),
-    y: (i128, i128),
+    mirror: [(i64, i64); 2],
 ) {
-    for r in box_blur_radii(sigma).into_iter().filter(|&r| r > 0) {
-        box_blur_h_mirror(plane, tmp, w, h, r, x.0, x.1);
-        box_blur_v_mirror(tmp, plane, w, h, r, y.0, y.1);
-    }
-}
-
-/// `blur()` on a backdrop image: blurs the four premultiplied channels alike, mirroring at
-/// the border box `mirror`.
-fn blur_mirror(pm: &mut Pixmap, sigma: f32, mirror: [(i128, i128); 2]) {
-    if box_blur_radii(sigma).iter().all(|&r| r == 0) {
+    let radii = box_blur_radii(sigma);
+    if w == 0 || h == 0 || radii.iter().all(|&r| r == 0) {
         return;
     }
-    let (w, h) = (pm.width() as usize, pm.height() as usize);
-    let mut plane = vec![0u8; w * h];
-    let mut tmp = vec![0u8; w * h];
-    for ch in 0..4 {
-        for (p, px) in plane.iter_mut().zip(pm.data().chunks_exact(4)) {
-            *p = px[ch];
-        }
-        blur_plane_mirror(&mut plane, &mut tmp, w, h, sigma, mirror[0], mirror[1]);
-        for (p, px) in plane.iter().zip(pm.data_mut().chunks_exact_mut(4)) {
-            px[ch] = *p;
-        }
+    let mut tmp = vec![0u8; pixels.len()];
+    for r in radii.into_iter().filter(|&r| r > 0) {
+        box_blur_h_mirror::<N>(pixels, &mut tmp, w, &Mirrored::new(r, mirror[0], w));
+        box_blur_v_mirror(&tmp, pixels, w * N, &Mirrored::new(r, mirror[1], h));
     }
 }
 
@@ -562,17 +514,14 @@ fn drop_shadow_mirror(
     dy: i32,
     sigma: f32,
     color: Color,
-    mirror: [(i128, i128); 2],
+    mirror: [(i64, i64); 2],
 ) {
     let (w, h) = (pm.width() as usize, pm.height() as usize);
     let mut alpha = vec![0u8; w * h];
     for (a, px) in alpha.iter_mut().zip(pm.data().chunks_exact(4)) {
         *a = px[3];
     }
-    if box_blur_radii(sigma).iter().any(|&r| r > 0) {
-        let mut tmp = vec![0u8; w * h];
-        blur_plane_mirror(&mut alpha, &mut tmp, w, h, sigma, mirror[0], mirror[1]);
-    }
+    blur_pixels_mirror::<1>(&mut alpha, (w, h), sigma, mirror);
     let mut shadow = vec![0u8; w * h];
     let (xs, ys) = (shifted_span(dx, w), shifted_span(dy, h));
     for y in ys {

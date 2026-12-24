@@ -18,7 +18,8 @@ struct Contact {
     start: (f32, f32),
     primary: bool,
     moved: bool,
-    pan: bool,
+    /// Whether a drag may scroll along the x and the y axis.
+    pan: (bool, bool),
     tap: bool,
 }
 
@@ -62,11 +63,11 @@ impl View {
                 return;
             };
             let mut cursor = Some(node);
-            let mut pan = true;
+            let mut pan = (true, true);
             while let Some(n) = cursor {
-                if page.styles.get(n).is_some_and(|s| s.touch_none) {
-                    pan = false;
-                    break;
+                if let Some(s) = page.styles.get(n) {
+                    let (x, y) = s.touch_action.pans();
+                    pan = (pan.0 && x, pan.1 && y);
                 }
                 cursor = page.document.flat_parent(n);
             }
@@ -150,14 +151,16 @@ impl View {
             c.point.clone(),
         ));
         if !self.dom_event_at(&[], target, &event) {
-            c.pan = false;
+            c.pan = (false, false);
             c.tap = false
         }
         if !done {
             self.touches.0[index] = c.clone();
         }
-        if c.primary && phase == Move && c.pan && c.moved {
-            self.wheel_at(x, y, delta.0, delta.1);
+        if c.primary && phase == Move && c.moved && c.pan != (false, false) {
+            let dx = if c.pan.0 { delta.0 } else { 0.0 };
+            let dy = if c.pan.1 { delta.1 } else { 0.0 };
+            self.wheel_at(x, y, dx, dy);
         }
         if phase == End
             && c.tap

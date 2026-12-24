@@ -250,6 +250,30 @@ fn scroll_timeline_properties_parse_and_serialize() {
     }
 }
 
+/// What a view does: start the animations of the styles, then place them on their timelines.
+fn scroll_animation_overrides_with_views(
+    d: &Document,
+    _: &StyledDocument,
+    sheets: &[&Stylesheet],
+    timelines: &[ScrollTimelineState],
+    views: &[ViewTimelineState],
+) -> Overrides {
+    let mut styles = compute_styles(d, sheets);
+    let mut running = Transitions::new();
+    running.after_style(d, &mut styles, None);
+    running.set_timelines(d, &styles, timelines, views);
+    running.overrides().clone()
+}
+
+fn scroll_animation_overrides(
+    d: &Document,
+    styles: &StyledDocument,
+    sheets: &[&Stylesheet],
+    timelines: &[ScrollTimelineState],
+) -> Overrides {
+    scroll_animation_overrides_with_views(d, styles, sheets, timelines, &[])
+}
+
 fn animation_doc() -> (Document, NodeId, NodeId, NodeId) {
     let mut d = Document::new();
     let root = d.root();
@@ -407,14 +431,14 @@ fn view_timeline_and_range_parse_compute_and_serialize() {
         a.range_start,
         [AnimationRange::Named {
             name: AnimationRangeName::Entry,
-            percent: Some(10.0)
+            offset: Some(LengthPercentage::Percent(10.0))
         }]
     );
     assert_eq!(
         a.range_end,
         [AnimationRange::Named {
             name: AnimationRangeName::Exit,
-            percent: Some(90.0)
+            offset: Some(LengthPercentage::Percent(90.0))
         }]
     );
     assert_eq!(
@@ -510,7 +534,7 @@ fn view_timeline_and_range_parse_compute_and_serialize() {
             a.range_start,
             [AnimationRange::Named {
                 name: AnimationRangeName::Entry,
-                percent: None
+                offset: None
             }],
             "{bad}"
         );
@@ -518,7 +542,7 @@ fn view_timeline_and_range_parse_compute_and_serialize() {
             a.range_end,
             [AnimationRange::Named {
                 name: AnimationRangeName::Exit,
-                percent: None
+                offset: None
             }],
             "{bad}"
         );
@@ -645,4 +669,158 @@ fn inactive_view_timeline_adds_no_overrides() {
     let vs = [view_state(target, 150.0, 0.0)];
     let ov = scroll_animation_overrides_with_views(&d, &styles, &[&sheet], &[], &vs);
     assert!(ov.is_empty(), "zero scroll range is inactive");
+}
+
+#[test]
+fn animation_range_takes_lengths_and_calc() {
+    for (css, want) in [
+        ("0 64px", "0px 64px"),
+        ("2em 10rem", "32px 160px"),
+        ("cover 20px", "cover 20px"),
+        ("entry calc(10% + 5px)", "entry calc(10% + 5px)"),
+        (
+            "entry calc(10% + 5px) exit -20px",
+            "entry calc(10% + 5px) exit -20px",
+        ),
+        ("contain 0 contain", "contain 0px"),
+        ("10px, entry exit 1em", "10px, entry exit 16px"),
+        ("normal 64px", "normal 64px"),
+    ] {
+        let s = one(&format!("animation-range: {css}"));
+        assert_eq!(
+            computed_property_value(&s, "animation-range", None).as_deref(),
+            Some(want),
+            "{css}"
+        );
+    }
+    let s = one("--h: 64px; animation-range: 0 var(--h)");
+    assert_eq!(
+        computed_property_value(&s, "animation-range", None).as_deref(),
+        Some("0px 64px")
+    );
+    let s = one("--r: cover calc(2 * 4px); animation-range-start: var(--r)");
+    assert_eq!(
+        computed_property_value(&s, "animation-range-start", None).as_deref(),
+        Some("cover 8px")
+    );
+    for bad in ["1px 2px 3px", "20s", "entry exit 1px 2px", "calc(1s) 2px"] {
+        assert!(!css_supports("animation-range", Some(bad)), "{bad}");
+    }
+}
+
+/// The values of `#t` under `rules` and a root scroller that can scroll 100px, at `offset`.
+fn at_offset(rules: &str, offset: f32) -> (Overrides, NodeId) {
+    let (d, _, _, target) = animation_doc();
+    let sheet = parse_stylesheet(rules, Origin::Author);
+    let styles = compute_styles(&d, &[&sheet]);
+    let timelines = [ScrollTimelineState {
+        node: None,
+        offset_x: 0.0,
+        offset_y: offset,
+        range_x: 0.0,
+        range_y: 100.0,
+    }];
+    let ov = scroll_animation_overrides(&d, &styles, &[&sheet], &timelines);
+    (ov, target)
+}
+
+fn opacity_at(animation: &str, range: &str, offset: f32) -> Option<f32> {
+    let rules = format!(
+        "@keyframes fade {{ from {{ opacity: 0 }} to {{ opacity: 1 }} }} \
+         #t {{ animation: fade linear {animation}; animation-timeline: scroll(root); \
+         animation-range: {range}; }}"
+    );
+    let (ov, target) = at_offset(&rules, offset);
+    match ov.value(target, "opacity") {
+        Some(AnimValue::Number(v)) => Some((v * 1000.0).round() / 1000.0),
+        _ => None,
+    }
+}
+
+#[test]
+fn outside_the_range_only_the_fill_mode_holds() {
+    for (fill, before, after) in [
+        ("none", None, None),
+        ("backwards", Some(0.0), None),
+        ("forwards", None, Some(1.0)),
+        ("both", Some(0.0), Some(1.0)),
+    ] {
+        assert_eq!(opacity_at(fill, "20px 60px", 0.0), before, "{fill}");
+        assert_eq!(opacity_at(fill, "20px 60px", 40.0), Some(0.5), "{fill}");
+        assert_eq!(opacity_at(fill, "20px 60px", 80.0), after, "{fill}");
+    }
+    // Both ends belong to the range, with or without a fill.
+    assert_eq!(opacity_at("", "20px 60px", 20.0), Some(0.0));
+    assert_eq!(opacity_at("", "20px 60px", 60.0), Some(1.0));
+}
+
+#[test]
+fn iterations_direction_and_times_divide_the_range() {
+    assert_eq!(opacity_at("2", "normal", 25.0), Some(0.5));
+    assert_eq!(opacity_at("2", "normal", 75.0), Some(0.5));
+    assert_eq!(opacity_at("2", "normal", 100.0), Some(1.0));
+    assert_eq!(opacity_at("2 alternate", "normal", 75.0), Some(0.5));
+    assert_eq!(opacity_at("2 alternate", "normal", 100.0), Some(0.0));
+    assert_eq!(opacity_at("3 reverse", "normal", 0.0), Some(1.0));
+    // Times are shares of the range: one second of delay, three of duration.
+    assert_eq!(opacity_at("3s 1s", "normal", 20.0), None);
+    assert_eq!(opacity_at("3s 1s", "normal", 62.5), Some(0.5));
+    // A delay means nothing without a duration.
+    assert_eq!(opacity_at("", "normal", 50.0), Some(0.5));
+}
+
+#[test]
+fn keyframes_with_var_easing_and_custom_properties() {
+    let (ov, target) = at_offset(
+        "@property --n { syntax: '<number>'; inherits: false; initial-value: 0 } \
+         @keyframes k { from { margin-left: var(--from); --n: 0; animation-timing-function: steps(2) } \
+         to { margin-left: var(--to); --n: 10 } } \
+         #t { --from: 10px; --to: 30px; animation: k linear; animation-timeline: scroll(root) }",
+        60.0,
+    );
+    assert_eq!(
+        ov.value(target, "margin-left"),
+        Some(&AnimValue::Lpa(LengthPercentageAuto::Px(20.0)))
+    );
+}
+
+#[test]
+fn a_paused_or_inactive_animation() {
+    assert_eq!(opacity_at("paused", "normal", 30.0), Some(0.3));
+    // An empty or inverted range has no progress.
+    assert_eq!(opacity_at("both", "60px 20px", 40.0), None);
+}
+
+#[test]
+fn crossing_the_range_fires_the_animation_events() {
+    let (d, _, _, _) = animation_doc();
+    let sheet = parse_stylesheet(
+        "@keyframes fade { from { opacity: 0 } to { opacity: 1 } } \
+         #t { animation: fade linear; animation-timeline: scroll(root); \
+         animation-range: 20px 60px }",
+        Origin::Author,
+    );
+    let mut styles = compute_styles(&d, &[&sheet]);
+    let mut running = Transitions::new();
+    running.after_style(&d, &mut styles, None);
+    assert!(running.has_scroll_timelines() && running.scroll_timelines_stale());
+    let mut events = |offset_y| {
+        let root = ScrollTimelineState {
+            node: None,
+            offset_x: 0.0,
+            offset_y,
+            range_x: 0.0,
+            range_y: 100.0,
+        };
+        running.set_timelines(&d, &styles, &[root], &[]);
+        assert_eq!(running.running(), 0, "a scroll asks for no frames");
+        running
+            .take_events()
+            .into_iter()
+            .map(|e| e.kind.event_type())
+            .collect::<Vec<_>>()
+    };
+    assert!(events(0.0).is_empty());
+    assert_eq!(events(40.0), ["animationstart"]);
+    assert_eq!(events(80.0), ["animationend"]);
 }

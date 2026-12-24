@@ -185,18 +185,7 @@ pub(super) static VIEW: lazy::Binding = lazy::Binding {
 pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsResult<()> {
     ctx.insert_data(Delivery::default());
     let global = ctx.global_object();
-    let captured = lazy::capture(
-        ctx,
-        r#"(function(){
-        const bind=f=>Function.call.bind(f);
-        const getter=(p,k)=>bind(Object.getOwnPropertyDescriptor(p,k).get);
-        return Object.freeze({__proto__:null, Number, rect:bind(Element.prototype.getBoundingClientRect),
-            rectData:bind(DOMRectReadOnly.prototype.toJSON),
-            parent:getter(Node.prototype,"parentElement"),root:getter(Document.prototype,"documentElement"),
-            mode:getter(Document.prototype,"compatMode")
-        });
-    })()"#,
-    )?;
+    let captured = lazy::capture(ctx, include_str!("geometry_capture.js"))?;
     let method = lazy::METHOD | lazy::ENUMERABLE;
     let read = lazy::READ_ONLY | lazy::ENUMERABLE;
     // Scroll methods are data properties: forms and navigation bind them
@@ -220,12 +209,12 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsR
             (element, "offsetParent", read),
             (element, "currentCSSZoom", read),
             (element, "checkVisibility", method),
-            (&global, "scrollX", read),
-            (&global, "scrollY", read),
-            (&global, "pageXOffset", read),
-            (&global, "pageYOffset", read),
+            (&global, "scrollX", lazy::REPLACEABLE),
+            (&global, "scrollY", lazy::REPLACEABLE),
+            (&global, "pageXOffset", lazy::REPLACEABLE),
+            (&global, "pageYOffset", lazy::REPLACEABLE),
             (&global, "VisualViewport", lazy::HIDDEN),
-            (&global, "visualViewport", lazy::READ_ONLY),
+            (&global, "visualViewport", lazy::REPLACEABLE),
             (element, "getClientRects", method),
             (element, "scroll", method),
             (element, "scrollTo", method),
@@ -264,23 +253,4 @@ pub(super) static LAYOUT_OBSERVERS: lazy::Binding = lazy::Binding {
 };
 
 /// The built-ins `layout_observers.js` reads while it installs.
-const LAYOUT_CAPTURE: &str = r#"(function () {
-    "use strict";
-    const F = Function.prototype, bind = F.bind.call(F.bind, F.call), M = Map.prototype, O = Object;
-    return O.freeze({
-        __proto__: null, global: globalThis, Map, WeakMap,
-        weakMapGet: bind(WeakMap.prototype.get), weakMapSet: bind(WeakMap.prototype.set),
-        mapForEach: bind(M.forEach), mapSet: bind(M.set), mapDelete: bind(M.delete),
-        mapClear: bind(M.clear), mapHas: bind(M.has),
-        mapSize: bind(O.getOwnPropertyDescriptor(M, "size").get), call: bind(F.call),
-        defineProperty: O.defineProperty, rect: bind(Element.prototype.getBoundingClientRect),
-        parent: bind(O.getOwnPropertyDescriptor(Node.prototype, "parentElement").get),
-        contains: bind(Node.prototype.contains), DOMRectReadOnly, DOMException, TypeError,
-        RangeError, freeze: O.freeze, isArray: Array.isArray, Number, isFinite: Number.isFinite,
-        sort: bind(Array.prototype.sort), join: bind(Array.prototype.join), min: Math.min,
-        max: Math.max, round: Math.round, trim: bind(String.prototype.trim),
-        rectData: bind(DOMRectReadOnly.prototype.toJSON), String,
-        now: globalThis.performance?.now?.bind(globalThis.performance) ?? (() => 0),
-        ratio: O.getOwnPropertyDescriptor(globalThis, "devicePixelRatio").get,
-    });
-})()"#;
+const LAYOUT_CAPTURE: &str = include_str!("observer_capture.js");

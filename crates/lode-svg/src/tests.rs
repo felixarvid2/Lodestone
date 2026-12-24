@@ -29,6 +29,27 @@ fn intrinsic_viewbox_meet_and_stretch() {
     );
     assert_eq!(px(&i, 4, 5), RED);
 }
+/// Without the variables of a page a `var()` in an image is its fallback, or what the image says.
+#[test]
+fn variables_of_an_image() {
+    for (attributes, inside, expected) in [
+        ("", r#"fill="var(--a, blue)""#, BLUE),
+        ("", r#"fill="var(--a, var(--b,rgb(0, 0, 255)))""#, BLUE),
+        ("", r#"fill="var( --a )""#, RED),
+        (
+            r#"style="--a:var(--b);--b:blue""#,
+            r#"style="fill:var(--a,red)""#,
+            BLUE,
+        ),
+        (r#"style="--a:var(--a)""#, r#"fill="var(--a, blue)""#, BLUE),
+        ("", r#"fill="blue" opacity="var(--a)""#, BLUE),
+    ] {
+        let i = image(&format!(
+            r#"<svg width="4" height="4" fill="red" {attributes}><path d="M0 0h4v4h-4z" {inside}/></svg>"#
+        ));
+        assert_eq!(px(&i, 1, 1), expected, "{attributes} {inside}");
+    }
+}
 /// The natural sizes are those of `<img>` in Chromium.
 #[test]
 fn an_image_says_what_it_knows_of_its_size() {
@@ -178,6 +199,50 @@ fn style_symbol_transform_and_clip() {
     assert_eq!(px(&i, 28, 21), BLUE);
     assert_eq!(px(&i, 28, 3), RED);
 }
+/// A group, what a `<use>` shows and a picture turn about the middle of what is in them.
+#[test]
+fn the_box_of_a_group_is_that_of_its_content() {
+    const TURN: &str = "transform-box:fill-box;transform-origin:center;transform:rotate(90deg)";
+    // 40x20 at (50, 30) becomes 20x40 at (60, 20).
+    let bar = "<rect x='50' y='30' width='40' height='20' fill='red'/>";
+    for content in [
+        format!("<g style='{TURN}'>{bar}</g>"),
+        format!(
+            "<g style='{TURN}'><g transform='translate(5 0)'><g transform='translate(-5 0)'>{bar}</g></g></g>"
+        ),
+        format!(
+            "<g style='{TURN}'><rect x='50' y='30' width='20' height='20' fill='red'/><rect x='70' y='30' width='20' height='20' fill='red'/></g>"
+        ),
+        format!(
+            "<defs><rect id='r' x='50' y='30' width='40' height='20' fill='red'/></defs><use href='#r' style='{TURN}'/>"
+        ),
+    ] {
+        let i = image(&format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='80'>{content}</svg>"
+        ));
+        for (x, y, red) in [
+            (62, 22, true),
+            (78, 58, true),
+            (52, 40, false),
+            (88, 40, false),
+        ] {
+            let got = px(&i, x, y);
+            assert_eq!(
+                got[3] == 255 && got[0] == 255,
+                red,
+                "{x} {y} {got:?} {content}"
+            );
+        }
+    }
+    // Each level asks for its box, which asks for those within: the budget ends it.
+    let deep = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='80'>{}{bar}{}</svg>",
+        format!("<g style='{TURN}'>").repeat(40),
+        "</g>".repeat(40)
+    );
+    assert!(decode(deep.as_bytes(), &ImageLimits::DEFAULT).is_err());
+}
+
 #[test]
 fn paths_arcs_holes_and_dashed_strokes() {
     let i = image(
@@ -532,6 +597,30 @@ mod snapshot {
         assert!(none.is_err());
     }
 
+    /// A symbol has the custom properties of the `<use>` that shows it.
+    #[test]
+    fn a_symbol_is_drawn_with_the_variables_of_its_use() {
+        let body = "<svg style='--a:yellow'><symbol id=s viewBox='0 0 1 1'>
+                <path d='M0 0h1v1h-1z' fill='var(--a,rgb(0,0,255))'/></symbol></svg>
+            <svg id=x viewBox='0 0 3 1'>
+                <use href='#s' width=1 height=1 style='--a:red'/>
+                <use href='#s' width=1 height=1 x=1 />
+                <use href='#s' width=1 height=1 x=2 class=b /></svg>";
+        let css = ".b { --a: var(--c); --c: #f00 }";
+        let s = source(body, css, &mut 100_000).unwrap();
+        let mut work = u64::MAX;
+        let limits = ImageLimits::DEFAULT;
+        let i = super::super::draw(&s, (3.0, 1.0), 1.0, &limits, &mut work, &|_| None).unwrap();
+        assert_eq!([0, 1, 2].map(|x| px(&i, x, 0)), [RED, BLUE, RED], "{s}");
+        // Elsewhere the computed values hold, and no custom property goes along.
+        let s = source(
+            "<svg id=x style='--a:red'><path fill='var(--a)'/></svg>",
+            "",
+            &mut 100_000,
+        );
+        assert!(s.unwrap().contains("fill:#ff0000"));
+    }
+
     #[test]
     fn only_rules_without_a_computed_value_reach_the_drawing() {
         let css = ".a{fill:red}.b{clip-path:url(#c)}.d{mask:url(#m);fill:red}.e{color:red}";
@@ -540,6 +629,18 @@ mod snapshot {
             ".b{clip-path:url(#c)}.d{mask:url(#m);fill:red}"
         );
     }
+}
+
+#[test]
+fn important_declarations_win_over_the_others() {
+    let i = image(
+        "<svg width='4' height='1' fill='none'>
+        <style>*{fill:red!important;} .b{fill:blue !IMPORTANT} .c{fill:blue}</style>
+        <path d='M0 0h1v1h-1z' fill='black'/><path class='b' d='M1 0h1v1h-1z' style='fill:red'/>
+        <path class='c' d='M2 0h1v1h-1z' style='fill:blue'/>
+        <path d='M3 0h1v1h-1z' style='fill:blue! important'/></svg>",
+    );
+    assert_eq!([0, 1, 2, 3].map(|x| px(&i, x, 0)), [RED, BLUE, RED, BLUE]);
 }
 
 /// The columns with ink in the rows `y`, from the first to the last one.

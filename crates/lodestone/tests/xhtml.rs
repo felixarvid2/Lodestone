@@ -593,3 +593,29 @@ fn xml_stylesheet_pi_charset_is_the_sheet_encoding() {
     let without = page.replace(" charset=\"windows-1252\"", "");
     assert_eq!(pixel(&load(without), 10, 10), WHITE);
 }
+
+/// A CDATA section is a node of its own, and still text to layout, style and script.
+#[test]
+fn cdata_sections_are_rendered_and_read_as_text() {
+    let page = format!(
+        "<html {NS}><head><style>body{{margin:0}}div{{width:100px;background:green}}\
+         </style><style><![CDATA[ div {{ height: 50px }} ]]></style></head>\
+         <body><div></div><p id=\"w\" style=\"margin:0\">a<![CDATA[<b>]]>c</p>\
+         <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"40\" display=\"block\">\
+         <style><![CDATA[ rect {{ fill: green }} ]]></style><rect width=\"100\" height=\"40\"/></svg>\
+         </body></html>"
+    );
+    let plain = page.replace("a<![CDATA[<b>]]>c", "a&lt;b&gt;c");
+    let (mut v, _) = load_http("application/xhtml+xml", page.as_bytes());
+    let (mut p, _) = load_http("application/xhtml+xml", plain.as_bytes());
+    assert_eq!(text_of(&mut v, "w").as_deref(), Some("a<b>c"));
+    let frame = v.render();
+    // The second style sheet and the one inside the drawing are CDATA sections.
+    assert_eq!(pixel(&frame, 50, 25), GREEN);
+    assert_eq!(pixel(&frame, 50, 88), GREEN, "the drawing");
+    assert_eq!(
+        frame.rgba,
+        p.render().rgba,
+        "the section paints as text does"
+    );
+}

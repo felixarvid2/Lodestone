@@ -422,7 +422,7 @@ impl CompositorThread {
                     sticky_regions: Vec::new(),
                     viewport_regions: Vec::new(),
                     scrolls: 0,
-                    boxes: BoxScroll::new(),
+                    boxes: BoxScroll::default(),
                     fonts: None,
                     requested: HashSet::new(),
                     raster: queue,
@@ -836,7 +836,7 @@ impl State {
                 }
             }
         } else if !self.boxes.is_empty() {
-            let mut kept = BoxScroll::new();
+            let mut kept = BoxScroll::default();
             for i in 0..scene.plan().layers.len() {
                 if let Some(node) = scene.scroll_layer(i).map(|s| s.node)
                     && let Some(&(x, y)) = self.boxes.get(&node)

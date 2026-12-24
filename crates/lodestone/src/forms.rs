@@ -217,6 +217,21 @@ pub(crate) fn is_text_control(doc: &Document, node: NodeId) -> bool {
     matches!(classify(doc, node), Some(Control::Text { .. }))
 }
 
+/// Whether `node` is a date or time input.
+fn is_date(doc: &Document, node: NodeId) -> bool {
+    doc.element(node)
+        .is_some_and(|d| lode_dom::date_fields::Kind::of(d).is_some())
+}
+
+/// The text whose characters the selection of the text control `node` counts: what a date or
+/// time input shows, else the value.
+pub(crate) fn selectable_text(doc: &Document, node: NodeId) -> String {
+    if is_date(doc, node) {
+        return f::control_text(doc, node).map_or_else(String::new, |t| t.text);
+    }
+    f::current_text(doc, node)
+}
+
 fn max_length(doc: &Document, node: NodeId) -> Option<usize> {
     doc.element(node)?.attr("maxlength")?.trim().parse().ok()
 }
@@ -377,7 +392,46 @@ enum Edited {
     Unchanged,
 }
 
+/// [`edit_field`] for a date or time input: the keys and characters go to its active field.
+fn edit_date(doc: &mut Document, node: NodeId, edit: &Edit) -> Edited {
+    use lode_dom::date_fields::{FieldChange, FieldEdit as F};
+    let step = |up| {
+        // An empty year starts at this one.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let year = 1970.0 + now.map_or(0.0, |d| d.as_secs_f64()) / (365.2425 * 86_400.0);
+        F::Step {
+            up,
+            year: year as u32,
+        }
+    };
+    let edit = match edit {
+        Edit::Insert(s) => F::Insert(s),
+        Edit::Backspace | Edit::Delete => F::Clear,
+        Edit::Left => F::Previous,
+        Edit::Right => F::Next,
+        Edit::Home => F::First,
+        Edit::End => F::Last,
+        Edit::Up => step(true),
+        Edit::Down => step(false),
+    };
+    let value = f::current_text(doc, node);
+    match doc.edit_date_field(node, edit) {
+        FieldChange::None => Edited::Unchanged,
+        FieldChange::Shown => Edited::Selection,
+        FieldChange::Value => {
+            // A step tells the page by itself; the end of typing is told on leaving.
+            if !matches!(edit, F::Step { .. }) {
+                doc.mark_text_edit(node, value);
+            }
+            Edited::Value
+        }
+    }
+}
+
 fn edit_field(doc: &mut Document, node: NodeId, edit: &Edit, extend: bool) -> Edited {
+    if is_date(doc, node) {
+        return edit_date(doc, node, edit);
+    }
     let value = f::current_text(doc, node);
     let caret = doc.control_caret(node);
     let anchor = doc.control_anchor(node);
@@ -827,7 +881,7 @@ impl View {
             return false;
         };
         let doc = &mut page.document;
-        let value = f::current_text(doc, node);
+        let value = selectable_text(doc, node);
         let sel = doc.control_selection(node);
         let password = doc
             .element(node)
@@ -883,7 +937,7 @@ impl View {
             return Some(String::new());
         }
         Some(
-            f::current_text(doc, node)
+            selectable_text(doc, node)
                 .chars()
                 .skip(s)
                 .take(e - s)
@@ -1015,6 +1069,7 @@ impl View {
         };
         page.document.set_control_anchor(t, Some(anchor));
         page.document.set_control_caret(t, caret);
+        page.document.activate_date_field(t, boundary);
         page.reveal = Some(t);
         self.clear_selection();
         self.caret_moved();
@@ -1244,7 +1299,7 @@ fn find_box_mut(b: &mut LayoutBox, node: NodeId) -> Option<&mut LayoutBox> {
 
 /// What a control shows for its value: a password's bullets.
 fn shown_text(doc: &Document, node: NodeId) -> String {
-    let value = f::current_text(doc, node);
+    let value = selectable_text(doc, node);
     let password = doc
         .element(node)
         .is_some_and(|d| f::input_type(d) == Some(f::InputType::Password));

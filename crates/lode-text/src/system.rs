@@ -9,7 +9,7 @@
 use crate::{FIRST_DYNAMIC_FONT_ID, Face, FontId, FontQuery};
 use fontique::{
     Attributes, Blob, Collection, CollectionOptions, FallbackKey, FamilyId, FontInfo, FontStyle,
-    FontWeight, FontWidth, QueryStatus, Script, SourceCache, SourceKind,
+    FontWeight, FontWidth, GenericFamily, QueryStatus, Script, SourceCache, SourceKind,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -24,6 +24,14 @@ pub const MAX_FONT_FILE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Bound on the lookup caches (distinct names, distinct fallback characters).
 const MAX_CACHE_ENTRIES: usize = 1024;
+
+/// Emoji families looked up by name where the platform names no emoji family.
+const EMOJI_FAMILIES: [&str; 4] = [
+    "Noto Color Emoji",
+    "Apple Color Emoji",
+    "Segoe UI Emoji",
+    "Twemoji Mozilla",
+];
 
 struct Loaded {
     face: Arc<Face>,
@@ -40,6 +48,7 @@ struct Inner {
     by_source: HashMap<(u64, u32), Option<u16>>,
     names: HashMap<(String, u16, bool, u32), Option<u16>>,
     fallback: HashMap<char, Option<u16>>,
+    emoji: HashMap<char, Option<u16>>,
 }
 
 pub(crate) struct SystemFonts {
@@ -128,6 +137,7 @@ impl SystemFonts {
                 by_source: HashMap::new(),
                 names: HashMap::new(),
                 fallback: HashMap::new(),
+                emoji: HashMap::new(),
             }),
             loaded: RwLock::new(Vec::new()),
             max_faces: max_faces.min(usize::from(u16::MAX - FIRST_DYNAMIC_FONT_ID)),
@@ -289,6 +299,72 @@ impl SystemFonts {
         slot.map(|s| FontId(FIRST_DYNAMIC_FONT_ID + s))
     }
 
+    /// A system face with colour glyphs that has `c`: the platform's emoji family, the usual
+    /// emoji families by name, then the supplied fonts.
+    pub(crate) fn emoji_fallback(&self, c: char) -> Option<FontId> {
+        let mut inner = self.inner.lock().ok()?;
+        let slot = match inner.emoji.get(&c) {
+            Some(&hit) => hit,
+            None => {
+                let found = self.find_emoji(&mut inner, c);
+                if inner.emoji.len() < MAX_CACHE_ENTRIES {
+                    inner.emoji.insert(c, found);
+                }
+                found
+            }
+        };
+        slot.map(|s| FontId(FIRST_DYNAMIC_FONT_ID + s))
+    }
+
+    fn find_emoji(&self, inner: &mut Inner, c: char) -> Option<u16> {
+        let mut families: Vec<FamilyId> = inner
+            .collection
+            .generic_families(GenericFamily::Emoji)
+            .collect();
+        for name in EMOJI_FAMILIES {
+            families.extend(inner.collection.family_id(name));
+        }
+        families.extend(inner.supplied.iter().copied());
+        let mut best: Option<(Blob<u8>, u32)> = None;
+        {
+            let Inner {
+                collection, cache, ..
+            } = &mut *inner;
+            let mut q = collection.query(cache);
+            q.set_families(families);
+            q.set_attributes(Attributes::default());
+            q.matches_with(|font| {
+                let has = font
+                    .charmap()
+                    .is_some_and(|m| m.map(u32::from(c)).is_some_and(|g| g != 0))
+                    && skrifa::Font::new(font.blob.clone().into_raw_parts().0, font.index)
+                        .is_some_and(|f| crate::bitmap::has_color_glyphs(&f));
+                if has {
+                    best = Some((font.blob.clone(), font.index));
+                    QueryStatus::Stop
+                } else {
+                    QueryStatus::Continue
+                }
+            });
+        }
+        let (blob, index) = best?;
+        self.add_fallback(inner, blob, index)
+    }
+
+    /// Loads a fallback face once per file and face index.
+    fn add_fallback(&self, inner: &mut Inner, blob: Blob<u8>, index: u32) -> Option<u16> {
+        // The same file can serve many characters: reuse its slot.
+        let key = (blob.id() | (1 << 63), index);
+        if let Some(&hit) = inner.by_source.get(&key) {
+            return hit;
+        }
+        let slot = self.add(blob, index, false);
+        if inner.by_source.len() < MAX_CACHE_ENTRIES.max(self.max_faces * 4) {
+            inner.by_source.insert(key, slot);
+        }
+        slot
+    }
+
     fn find_fallback(&self, inner: &mut Inner, c: char, query: &FontQuery) -> Option<u16> {
         if self.len() >= self.max_faces {
             return None;
@@ -326,17 +402,11 @@ impl SystemFonts {
                 }
             });
         }
-        let (blob, index) = best?;
-        // The same file can serve many characters: reuse its slot.
-        let key = (blob.id() | (1 << 63), index);
-        if let Some(&hit) = inner.by_source.get(&key) {
-            return hit;
+        match best {
+            Some((blob, index)) => self.add_fallback(inner, blob, index),
+            // A symbol only an emoji face has: better in colour than missing.
+            None => self.find_emoji(inner, c),
         }
-        let slot = self.add(blob, index, false);
-        if inner.by_source.len() < MAX_CACHE_ENTRIES.max(self.max_faces * 4) {
-            inner.by_source.insert(key, slot);
-        }
-        slot
     }
 }
 

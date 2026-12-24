@@ -65,7 +65,7 @@ impl Value {
 
 impl AttrNode {
     pub fn from_value(value: &JsValue) -> Option<Self> {
-        Some(value.as_object()?.downcast_ref::<Attr>()?.node.clone())
+        Some(value.object()?.downcast_ref::<Attr>()?.node.clone())
     }
 
     pub fn element(&self) -> Option<NodeId> {

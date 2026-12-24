@@ -5,7 +5,7 @@
 use super::super::network::{FOREIGN_TIMEOUT, OWN_TIMEOUT};
 use super::process;
 use lode_ipc::{MAX_WAITING, Message, Method, Socket, receive, send};
-use lode_net::{AddressSpace, CookieJar, websocket::MESSAGE_COST};
+use lode_net::{AddressSpace, CookieJar, limits::MAX_PENDING_BODY_BYTES, websocket::MESSAGE_COST};
 use lodestone::Url;
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
@@ -163,6 +163,8 @@ struct Waiting {
     id: Option<u32>,
     lane: Lane,
     own: Option<Own>,
+    /// Bytes of its body, which this process or a service holds until it ends.
+    body: usize,
 }
 pub(super) struct Done {
     pub(super) id: Option<u32>,
@@ -291,7 +293,13 @@ impl Requests {
         } else {
             self.waiting.len() - aside + self.refused.len() >= MAX_WAITING || aside >= MAX_ASIDE
         };
-        if full || self.server(lane).requests == MAX_REQUESTS {
+        // A renderer may not fill this process and the services with bodies.
+        let bytes = body.len();
+        let held: usize = self.waiting.values().map(|w| w.body).sum();
+        if full
+            || held + bytes > MAX_PENDING_BODY_BYTES
+            || self.server(lane).requests == MAX_REQUESTS
+        {
             return refusal(id);
         }
         if self.server(lane).service.is_none() && !self.start(lane) {
@@ -311,7 +319,13 @@ impl Requests {
             return refusal(id);
         }
         let id = Some(id);
-        self.waiting.insert(number, Waiting { id, lane, own });
+        let waiting = Waiting {
+            id,
+            lane,
+            own,
+            body: bytes,
+        };
+        self.waiting.insert(number, waiting);
         (Message::Queued, vec![])
     }
     /// Opens a WebSocket that the broker has checked. `own` is the URL of its handshake when

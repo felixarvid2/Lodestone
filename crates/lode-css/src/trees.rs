@@ -331,6 +331,16 @@ impl<'a> TreeStack<'a> {
         }
     }
 
+    /// Counts `tests` scope tests of earlier passes as spent in this one.
+    pub(crate) fn spend_scope_tests(&mut self, tests: u64) {
+        self.evals = self.evals.saturating_sub(tests);
+    }
+
+    /// The scope tests spent, or `None` when none was left.
+    pub(crate) fn scope_tests(&self) -> Option<u64> {
+        (self.evals > 0).then(|| crate::scope::eval_budget(self.doc.len()) - self.evals)
+    }
+
     /// The number of flat ancestors.
     pub(crate) fn depth(&self) -> usize {
         self.chain.len()
@@ -560,10 +570,11 @@ impl<'a> Views<'_, 'a> {
         pseudo: Option<PseudoElement>,
         starting: bool,
     ) -> Vec<Hit> {
-        let mut hits = Vec::new();
         let Some(el) = self.own.path.last() else {
-            return hits;
+            return Vec::new();
         };
+        // An element is matched by some 10 to 20 rules, a generated box mostly by none.
+        let mut hits = Vec::with_capacity(if pseudo.is_none() && !starting { 24 } else { 0 });
         let mut add = |v: &View<'_, 'a>, r: &RuleIndex<'a>| {
             r.matching(el, v, budget, pseudo, starting, &mut hits);
         };

@@ -137,8 +137,14 @@ const NAMES: &str = r#"(() => {
         "IntersectionObserverEntry", "ResizeObserverEntry", "ResizeObserverSize", "TreeWalker",
         "NodeIterator", "NodeFilter", "matchMedia", "MediaQueryList", "MediaQueryListEvent",
         "Screen", "ScreenOrientation", "NamedNodeMap", "Attr", "FileReader", "ProgressEvent", "XMLHttpRequest", "XMLHttpRequestEventTarget", "XMLHttpRequestUpload", "EventSource", "WebSocket", "MessageEvent", "Range", "Selection", "CaretPosition", "getSelection",
-        "PermissionStatus", "ClipboardItem", "CryptoKey", "SubtleCrypto", "TaskController", "TaskSignal", "scheduler", "Lock", "LockManager",
-        "StaticRange", "Highlight", "HighlightRegistry", "XPathExpression", "XPathEvaluator", "XPathResult"];
+        "PermissionStatus", "ClipboardItem", "CryptoKey", "SubtleCrypto", "TaskController", "TaskSignal", "scheduler", "Lock", "LockManager", "WebKitCSSMatrix", "AbstractRange", "Scheduler", "StyleSheet", "Permissions", "UserActivation", "Clipboard", "TextTrackCue",
+        "StaticRange", "Highlight", "HighlightRegistry", "XPathExpression", "XPathEvaluator", "XPathResult",
+        "SVGNumberList", "SVGLengthList", "SVGPointList", "SVGStringList", "SVGTransformList",
+        "SVGAnimatedLength", "SVGAnimatedAngle", "SVGAnimatedRect", "SVGAnimatedPreserveAspectRatio",
+        "SVGAnimatedLengthList", "SVGAnimatedNumberList", "SVGAnimatedTransformList",
+        "SVGAnimatedNumber", "SVGAnimatedInteger", "SVGAnimatedEnumeration", "SVGAnimatedBoolean",
+        "SVGAnimatedString", "SVGNumber", "SVGLength", "SVGAngle", "SVGPoint", "SVGRect",
+        "SVGMatrix", "SVGTransform", "SVGPreserveAspectRatio", "SVGUnitTypes"];
     const flags = o => k => k + (Object.getOwnPropertyDescriptor(o, k).enumerable ? "+" : "-");
     const out = [], g = Object.getOwnPropertyNames(globalThis);
     out.push("global:" + g.map(flags(globalThis)).join(","));
@@ -264,6 +270,7 @@ fn touch(c: &mut Page) {
         "typeof scheduler",
         "typeof crypto.subtle",
         "typeof navigator.permissions",
+        "typeof SVGLength",
     ] {
         text(c, src);
     }
@@ -300,13 +307,12 @@ fn a_lazy_install_gives_the_surface_of_an_eager_install() {
         touch(&mut eager);
         assert_eq!(shapes(&mut lazy), shapes(&mut eager));
 
-        // The properties on the object the first use was on become data properties at the
-        // microtask checkpoint after it (the others at once); they serve the binding until then.
+        // The first use puts the definitions of all of the binding's properties in place.
         let mut lazy = context(false, Limits::default());
         let src = "const kind = k => typeof Object.getOwnPropertyDescriptor(window, k).value; \
                    const r = typeof ImageData + kind('ImageData') + kind('CanvasGradient'); \
                    ImageData = 1; r + ImageData";
-        assert_eq!(text(&mut lazy, src), "functionundefinedundefined1");
+        assert_eq!(text(&mut lazy, src), "functionfunctionfunction1");
         assert_eq!(
             text(
                 &mut lazy,
@@ -336,7 +342,7 @@ fn a_lazy_install_gives_the_surface_of_an_eager_install() {
                           before.call(c, '2d') === c.getContext('2d')); r.join()";
         assert_eq!(
             text(&mut lazy, src),
-            "function,true,true,true,undefined,function,false,undefined,true"
+            "function,true,true,true,undefined,function,false,function,true"
         );
         assert_eq!(
             text(&mut eager, src),
@@ -1364,8 +1370,8 @@ fn unused_timings_stay_native_and_a_late_observer_gets_only_requested_history() 
         c.eval(
             r#"
             const saved=performance.getEntriesByName;
-            delete performance.getEntriesByName;
-            Object.freeze(performance);
+            delete Performance.prototype.getEntriesByName;
+            Object.freeze(Performance.prototype);
             let got=[];
             const obs=new PerformanceObserver(list=>{
                 list.list=[];
@@ -2166,7 +2172,7 @@ fn resource_timing_handler_quota_is_atomic_and_removal_frees_the_slot() {
                 r#"
           const p=performance, first=()=>{};
           p.addEventListener("type",first);
-          for(let i=1;i<1024;i++)p.addEventListener("type",()=>{});
+          for(let i=1;i<4096;i++)p.addEventListener("type",()=>{});
           let failure;
           try{p.onresourcetimingbufferfull=first}catch(e){failure=e.name}
           const empty=p.onresourcetimingbufferfull===null;
@@ -2348,7 +2354,7 @@ fn progress_handlers_do_not_keep_a_value_on_quota_failure() {
                 r#"
               const r=new FileReader(), log=[], fn=()=>{};
               r.addEventListener("a",fn);
-              for(let i=1;i<1024;++i)r.addEventListener("a",()=>{});
+              for(let i=1;i<4096;++i)r.addEventListener("a",()=>{});
               try{r.onloadend=fn}catch(e){log.push(e.name)}
               log.push(r.onloadend===null);
               r.removeEventListener("a",fn);

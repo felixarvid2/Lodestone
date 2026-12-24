@@ -27,8 +27,9 @@ pub enum ChangeKind {
     BoxTree,
 }
 
-/// The properties [`classify`] treats as paint-only, for documentation and tests. Colours that
-/// are only used as paint: `color`, `background-color`, the border colours, `outline-color`,
+/// The properties [`classify`] treats as paint-only, for documentation and tests: those of
+/// [`copy_surface`] (with the limits of [`surface_is_paint`]) and colours that are only used as
+/// paint: `color`,
 /// `text-decoration-color`, `text-emphasis-color`, `-webkit-text-fill-color` and the text
 /// stroke properties (`-webkit-text-stroke-*`), which only change painted glyphs, plus
 /// `paint-order`, which only changes the order of the fill and stroke paint. `opacity` and
@@ -52,6 +53,52 @@ pub const PAINT_ONLY_PROPERTIES: &[&str] = &[
     "opacity",
 ];
 
+/// Whether the change from `old` to `new` in the properties of [`copy_surface`] is only painted: no
+/// image is another one to load, and the element does not start or stop to contain what is
+/// positioned in it.
+pub fn surface_is_paint(old: &ComputedStyle, new: &ComputedStyle) -> bool {
+    let urls =
+        |s: &ComputedStyle| -> Vec<_> { s.background_urls.iter().flatten().cloned().collect() };
+    let sets =
+        |s: &ComputedStyle| -> Vec<_> { s.background_sets.iter().flatten().cloned().collect() };
+    let alike = |a: &crate::MaskLayerStyle, b: &crate::MaskLayerStyle| {
+        a.url == b.url && a.source_set == b.source_set
+    };
+    urls(old) == urls(new)
+        && sets(old) == sets(new)
+        && old.mask.len() == new.mask.len()
+        && old
+            .mask
+            .iter()
+            .zip(new.mask.iter())
+            .all(|(a, b)| alike(a, b))
+        && old.filter.is_empty() == new.filter.is_empty()
+        && old.backdrop_filter.is_empty() == new.backdrop_filter.is_empty()
+}
+
+/// Copies what the surface of a box is painted with: its background, border colours, corners,
+/// outline, shadows, filters, masks and clip.
+pub fn copy_surface(to: &mut ComputedStyle, from: &ComputedStyle) {
+    to.background_color = from.background_color;
+    to.background_color_clip = from.background_color_clip;
+    to.background_image.clone_from(&from.background_image);
+    to.background_urls.clone_from(&from.background_urls);
+    to.background_sets.clone_from(&from.background_sets);
+    to.background_layers.clone_from(&from.background_layers);
+    to.border_color = from.border_color;
+    to.border_radius = from.border_radius.clone();
+    to.outline_color = from.outline_color;
+    to.outline_offset = from.outline_offset;
+    to.outline_style = from.outline_style;
+    to.outline_width = from.outline_width;
+    to.box_shadow.clone_from(&from.box_shadow);
+    to.filter.clone_from(&from.filter);
+    to.backdrop_filter.clone_from(&from.backdrop_filter);
+    to.mask.clone_from(&from.mask);
+    to.clip_path.clone_from(&from.clip_path);
+    to.transform_origin.clone_from(&from.transform_origin);
+}
+
 /// Whether `style` has a gradient or an image URL among its background layers.
 pub fn paints_background_image(style: &ComputedStyle) -> bool {
     !style.background_image.is_empty() || style.background_urls.iter().any(Option::is_some)
@@ -67,9 +114,6 @@ pub fn classify(old: &ComputedStyle, new: &ComputedStyle) -> ChangeKind {
     }
     let mut same_but_paint = old.clone();
     same_but_paint.color = new.color;
-    same_but_paint.background_color = new.background_color;
-    same_but_paint.border_color = new.border_color;
-    same_but_paint.outline_color = new.outline_color;
     same_but_paint.text_decoration_color = new.text_decoration_color;
     same_but_paint.text_emphasis_color = new.text_emphasis_color;
     same_but_paint.webkit_text_fill_color = new.webkit_text_fill_color;
@@ -79,18 +123,14 @@ pub fn classify(old: &ComputedStyle, new: &ComputedStyle) -> ChangeKind {
     same_but_paint.opacity = new.opacity;
     same_but_paint.svg.clone_from(&new.svg);
     same_but_paint.svg_own.clone_from(&new.svg_own);
-    if !old.transform.is_empty() && !new.transform.is_empty() {
+    if old.has_transform() && new.has_transform() {
         same_but_paint.transform.clone_from(&new.transform);
+        (same_but_paint.individual_transforms).clone_from(&new.individual_transforms);
     }
     // The `transition-*` properties change nothing that is drawn.
     same_but_paint.transition = new.transition.clone();
-    // The `background` shorthand also writes the layer list (one layer without an image where
-    // there was none): that is bookkeeping while neither style paints a background image.
-    if !paints_background_image(old) && !paints_background_image(new) {
-        same_but_paint.background_image = new.background_image.clone();
-        same_but_paint.background_urls = new.background_urls.clone();
-        same_but_paint.background_sets = new.background_sets.clone();
-        same_but_paint.background_layers = new.background_layers.clone();
+    if surface_is_paint(old, new) {
+        copy_surface(&mut same_but_paint, new);
     }
     if same_but_paint == *new {
         ChangeKind::Paint
@@ -177,6 +217,12 @@ mod tests {
         // With an image the layers matter (loading, sizing): layout.
         s.background_urls = vec![Some("a.png".into())];
         assert_eq!(classify(&base(), &s), ChangeKind::Layout);
+        // Another place or gradient beside the same image is paint again.
+        let (mut a, mut b) = (s.clone(), s.clone());
+        a.border_radius.top_left.horizontal = crate::LengthPercentage::Px(3.0);
+        assert_eq!(classify(&a, &b), ChangeKind::Paint);
+        b.background_urls = vec![Some("b.png".into())];
+        assert_eq!(classify(&a, &b), ChangeKind::Layout);
     }
 
     #[test]

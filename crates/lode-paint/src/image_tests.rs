@@ -400,7 +400,8 @@ fn object_view_box_emits_an_image_view_at_the_changed_natural_size() {
         right: LP::Px(2.0),
         bottom: LP::Px(0.0),
         left: LP::Px(0.0),
-    });
+    })
+    .into();
     let list = build_display_list(&tree(b));
     let Some(DisplayItem::ImageView { view, .. }) = list.items.last() else {
         panic!("{:?}", list.items);
@@ -415,7 +416,8 @@ fn object_view_box_emits_an_image_view_at_the_changed_natural_size() {
         right: LP::Px(1.0),
         bottom: LP::Px(0.0),
         left: LP::Px(0.0),
-    });
+    })
+    .into();
     let list = build_display_list(&tree(b));
     let Some(DisplayItem::ImageView { view, .. }) = list.items.last() else {
         panic!("{:?}", list.items);
@@ -428,6 +430,7 @@ fn object_view_box_emits_an_image_view_at_the_changed_natural_size() {
         right: LP::Px(3.0),
         bottom: LP::Px(0.0),
         left: LP::Px(3.0),
-    });
+    })
+    .into();
     assert!(build_display_list(&tree(b)).items.is_empty());
 }

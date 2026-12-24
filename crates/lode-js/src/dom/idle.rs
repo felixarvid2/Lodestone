@@ -83,13 +83,7 @@ pub(super) fn install(
 ) -> JsResult<()> {
     ctx.insert_data(Idle::default());
     let global = ctx.global_object();
-    let captured = lazy::capture(
-        ctx,
-        r#"Object.freeze({__proto__:null,
-        now:globalThis.performance?.now??(()=>0), log:globalThis.console?.error,
-        size:Function.call.bind(Object.getOwnPropertyDescriptor(Map.prototype,"size").get),
-        each:Function.call.bind(Map.prototype.forEach)})"#,
-    )?;
+    let captured = lazy::capture(ctx, include_str!("idle_capture.js"))?;
     let ensure = lazy.defer_with(
         ctx,
         &BINDING,

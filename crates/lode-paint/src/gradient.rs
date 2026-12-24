@@ -58,6 +58,13 @@ pub(crate) fn line(dir: GradientDirection, w: f32, h: f32) -> Line {
             let n = x.hypot(y);
             (x / n, y / n)
         }
+        GradientDirection::Diagonal { right, bottom } => {
+            let sx = if right { 1.0 } else { -1.0 };
+            let sy = if bottom { 1.0 } else { -1.0 };
+            let (x, y) = (sx * w, sy * h);
+            let n = x.hypot(y);
+            (x / n, y / n)
+        }
     };
     let length = (w * dx).abs() + (h * dy).abs();
     let (cx, cy) = (w / 2.0, h / 2.0);

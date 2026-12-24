@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 type Point = (usize, usize);
 struct Order {
-    before: HashMap<NodeId, usize>,
+    before: lode_dom::NodeMap<usize>,
     count: usize,
 }
 impl Order {
     fn new(d: &Document) -> Self {
-        let mut before = HashMap::new();
+        let mut before = lode_dom::NodeMap::default();
         let mut count = 0;
         for n in d.descendants(d.root()) {
             before.insert(n, count);

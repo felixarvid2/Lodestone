@@ -11,7 +11,8 @@ use lode_css::{MediaCondition, Viewport};
 use std::cell::{Cell, RefCell};
 
 const MAX_QUERY: usize = 4096;
-const MAX_LISTS: usize = 256;
+/// Lists with change listeners at once. An application may have one for every component.
+const MAX_LISTS: usize = 16_384;
 
 pub(super) struct Query {
     condition: MediaCondition,
@@ -23,7 +24,10 @@ pub(super) struct Query {
 struct State {
     current: Cell<Viewport>,
     reported: Cell<Viewport>,
+    /// In the order of creation.
     active: RefCell<Vec<JsObject>>,
+    /// The length of `active` at which those without listeners are looked for.
+    sweep: Cell<usize>,
     order: Cell<u64>,
     dispatching: Cell<bool>,
     watching_orientation: Cell<bool>,
@@ -77,7 +81,9 @@ fn init(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             last,
         })
         .map_err(|_| illegal())?;
-    Ok(JsString::from(text.trim()).into())
+    // Serialized as a list of queries, with `not all` for a malformed one.
+    let shown = MediaCondition::cssom_queries(&text).map(|q| q.join(", "));
+    Ok(JsString::from(shown.as_deref().unwrap_or(text.trim())).into())
 }
 
 fn matches(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -117,20 +123,27 @@ pub(super) fn listen(ctx: &Context, shared: &super::Shared, recv: &Recv) -> JsRe
     };
     let state = state(ctx)?;
     let mut active = state.active.borrow_mut();
-    if active.contains(object) && listening(shared, object) {
-        return Ok(());
+    if active.len() >= state.sweep.get() {
+        active.retain(|o| listening(shared, o));
+        state.sweep.set((active.len() * 2).clamp(64, MAX_LISTS));
     }
-    active.retain(|o| listening(shared, o));
-    if active.len() >= MAX_LISTS {
-        return Err(shared.exc("QuotaExceededError", "Too many active media queries"));
-    }
-    query.last.set(state.matches(&query.condition));
     // CSSOM reports changes in creation order, even if listeners were added later.
     let index = active.partition_point(|o| {
         o.downcast_ref::<EventTargetData>()
             .and_then(|d| d.media.get().map(|q| q.order < query.order))
             .unwrap_or(false)
     });
+    let known = active.get(index) == Some(object);
+    if known && listening(shared, object) {
+        return Ok(());
+    }
+    query.last.set(state.matches(&query.condition));
+    if known {
+        return Ok(());
+    }
+    if active.len() >= MAX_LISTS {
+        return Err(shared.exc("QuotaExceededError", "Too many active media queries"));
+    }
     active.insert(index, object.clone());
     Ok(())
 }
@@ -188,21 +201,14 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
         current: Cell::default(),
         reported: Cell::default(),
         active: RefCell::default(),
+        sweep: Cell::new(64),
         order: Cell::new(0),
         dispatching: Cell::new(false),
         watching_orientation: Cell::new(false),
     });
     // Layout observers capture the original pixel ratio getter at startup.
     // A script that only reads the viewport need not install the media API.
-    super::platform::factory(
-        ctx,
-        r#"(function(size){
-            const names=["innerWidth","innerHeight","devicePixelRatio"];
-            for(let i=0;i<names.length;i++)Object.defineProperty(globalThis,names[i],
-                {__proto__:null,get:()=>size(i),enumerable:true,configurable:true});
-        })"#,
-        &[size],
-    )?;
+    super::platform::factory(ctx, include_str!("media_window.js"), &[size])?;
     let g = ctx.global_object();
     let ensure = lazy.defer(
         ctx,
@@ -211,7 +217,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
             (&g, "matchMedia", lazy::HIDDEN),
             (&g, "MediaQueryList", lazy::HIDDEN),
             (&g, "MediaQueryListEvent", lazy::HIDDEN),
-            (&g, "screen", lazy::READ_ONLY),
+            (&g, "screen", lazy::REPLACEABLE),
             (&g, "Screen", lazy::HIDDEN),
             (&g, "ScreenOrientation", lazy::HIDDEN),
         ],

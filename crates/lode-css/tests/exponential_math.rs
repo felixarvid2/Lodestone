@@ -321,9 +321,9 @@ fn invalid_exponential_expressions() {
     for bad in ["pow(2, 3)", "sqrt(4)", "log(1)", "exp(0)", "hypot(3, 4)"] {
         assert_eq!(w(bad), LengthPercentageAuto::Auto, "{bad}");
     }
-    // hypot() cannot be an argument of these.
-    for bad in ["round(up, hypot(1px, 2%), 1px)", "abs(hypot(1px, 2%))"] {
-        assert_eq!(w(bad), LengthPercentageAuto::Auto, "{bad}");
+    // hypot() can be an argument of these.
+    for good in ["round(up, hypot(1px, 2%), 1px)", "abs(hypot(1px, 2%))"] {
+        assert_ne!(w(good), LengthPercentageAuto::Auto, "{good}");
     }
 }
 

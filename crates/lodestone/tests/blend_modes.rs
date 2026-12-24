@@ -61,9 +61,20 @@ fn screen_and_difference() {
     assert!(near(px(&f, 50, 50), [100, 100, 100]));
 }
 
+/// Values from Chromium.
+#[test]
+fn plus_lighter_adds_the_colours() {
+    let f = render(&page("", "mix-blend-mode:plus-lighter"));
+    assert!(
+        near(px(&f, 50, 50), [255, 255, 200]),
+        "{:?}",
+        px(&f, 50, 50)
+    );
+}
+
 #[test]
 fn normal_and_invalid_values_paint_normally() {
-    for v in ["normal", "plus-lighter", "bogus", "multiply screen"] {
+    for v in ["normal", "plus-darker", "bogus", "multiply screen"] {
         let f = render(&page("", &format!("mix-blend-mode:{v}")));
         assert!(near(px(&f, 50, 50), [100, 200, 150]), "{v}");
     }

@@ -12,7 +12,10 @@
         constructor(){throw new Type("Illegal constructor")}
     }
     global("PermissionStatus",PermissionStatus);
-    const permissions={
+    const only={__proto__:null};
+    const lock=k=>{if(k!==only)throw new Type("Illegal constructor")};
+    class Permissions {
+        constructor(k){lock(k)}
         async query(descriptor) {
             const name=str(descriptor.name);
             if(name!=="clipboard-read" && name!=="clipboard-write" && name!=="geolocation" && name!=="notifications")
@@ -24,10 +27,16 @@
             def(status,"onchange",{__proto__:null,value:null,writable:true,configurable:true,enumerable:true});
             return status;
         }
-    };
-    expose(nav,"permissions",{__proto__:null,value:permissions});
-    const activation=P.freeze({get isActive(){return ask("active")},get hasBeenActive(){return ask("ever")}});
-    expose(nav,"userActivation",{__proto__:null,value:activation});
+    }
+    global("Permissions",Permissions);
+    expose(nav,"permissions",{__proto__:null,value:new Permissions(only)});
+    class UserActivation {
+        constructor(k){lock(k)}
+        get isActive(){return ask("active")}
+        get hasBeenActive(){return ask("ever")}
+    }
+    global("UserActivation",UserActivation);
+    expose(nav,"userActivation",{__proto__:null,value:P.freeze(new UserActivation(only))});
 
     const slots=new P.WeakMap(), get=P.weakMapGet;
     function write(text){text=str(text);if(text.length>65536||!ask("write",text))deny()}
@@ -65,15 +74,16 @@
         getType(type){return readType(this,str(type))}
     }
     global("ClipboardItem",ClipboardItem);
-    const clipboard={
-        async writeText(text){write(text)},
-        async readText(){const v=ask("read");return v===null?deny():v},
+    class Clipboard extends P.EventTarget {
+        constructor(k){lock(k);super()}
+        async writeText(text){write(text)}
+        async readText(){const v=ask("read");return v===null?deny():v}
         async read(){
             const v=ask("item");
             if(v===null)deny();
             const type=typeof v==="string"?"text/plain":"image/png";
             return [new ClipboardItem({__proto__:null,[type]:blob(v,"fromBytes",type)})];
-        },
+        }
         async write(items){
             if(items.length!==1||!ask("active"))deny();
             const item=items[0],entry=get(slots,item);
@@ -83,8 +93,9 @@
                 if(!snapshot||snapshot[2]!=="image/png"||!ask("png",snapshot[1]))deny();
             }else write(await C.text(await readType(item,"text/plain")));
         }
-    };
-    expose(nav,"clipboard",{__proto__:null,value:clipboard});
+    }
+    global("Clipboard",Clipboard);
+    expose(nav,"clipboard",{__proto__:null,value:new Clipboard(only)});
     method(doc,"execCommand",function(command,ui,value){
         ask("deprecatedExecCommand");
         const name=P.toLower(str(command));

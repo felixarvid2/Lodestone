@@ -49,22 +49,14 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, p: &Protos) -> JsResult<()
     let m = p.extra_html["video"]
         .get_prototype_of(ctx)?
         .ok_or_else(illegal)?;
-    let captured = super::lazy::capture(
-        ctx,
-        r#"(function(){
-        const get=(p,k)=>Function.call.bind(Object.getOwnPropertyDescriptor(p,k).get);
-        const E=Element.prototype;
-        return Object.freeze({__proto__:null,local:get(E,"localName"),
-            first:get(E,"firstElementChild"),next:get(E,"nextElementSibling"),
-            text:get(Node.prototype,"textContent"),kind:get(HTMLTrackElement.prototype,"kind")});
-    })()"#,
-    )?;
+    let captured = super::lazy::capture(ctx, include_str!("extras_capture.js"))?;
     lazy.defer_with(
         ctx,
         &TRACKS,
         &[
             (&g, "TextTrack", HIDDEN),
             (&g, "TextTrackList", HIDDEN),
+            (&g, "TextTrackCue", HIDDEN),
             (&g, "VTTCue", HIDDEN),
             (&g, "TextTrackCueList", HIDDEN),
             (t, "track", ENUMERABLE),
@@ -153,13 +145,10 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, p: &Protos) -> JsResult<()
     let ensure = lazy.defer_with(ctx, &PERIPHERALS, &surface, Some(target))?;
     // Host notifications must not invoke a page's replacement of either
     // public polling method. The driver uses the same permission checks.
-    let run = super::lazy::capture(
-        ctx,
-        "(function(ensure){return function(voices){ensure()(!!voices)}})",
-    )?
-    .as_callable()
-    .ok_or_else(illegal)?
-    .call(&boa_engine::JsValue::undefined(), &[ensure.into()], ctx)?;
+    let run = super::lazy::capture(ctx, include_str!("extras_voices.js"))?
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(&boa_engine::JsValue::undefined(), &[ensure.into()], ctx)?;
     ctx.register_global_property(
         boa_engine::js_string!("__lodeDeviceChange"),
         run,

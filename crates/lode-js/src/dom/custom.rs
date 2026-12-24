@@ -36,12 +36,7 @@ pub(super) fn name(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<J
     let e = doc.element(id).ok_or_else(illegal)?;
     Ok(
         if e.namespace == Namespace::Html || args.get(1).is_some_and(JsValue::to_boolean) {
-            JsString::from(if e.namespace == Namespace::Xml {
-                e.name.rsplit(':').next().unwrap_or_default()
-            } else {
-                e.name.as_str()
-            })
-            .into()
+            JsString::from(super::node::local_name(e)).into()
         } else {
             JsValue::null()
         },
@@ -187,16 +182,7 @@ fn constraints(
         }
     }
     surface.push((&global, "ValidityState", HIDDEN));
-    let capture = lazy::capture(
-        ctx,
-        r#"(function(targets,flags){
-        const bind=fn=>Function.call.bind(fn);
-        return Object.freeze({__proto__:null,targets:Object.freeze(targets),flags,
-            focus:bind(HTMLElement.prototype.focus),request:bind(HTMLFormElement.prototype.requestSubmit),
-            toggle:bind(Element.prototype.toggleAttribute)
-        });
-    })"#,
-    )?;
+    let capture = lazy::capture(ctx, include_str!("custom_capture.js"))?;
     let args = [prototypes.into(), controls.get(js_string!("flags"), ctx)?];
     let ops = capture
         .as_callable()
@@ -222,12 +208,7 @@ pub(super) fn install(
         ctx,
         // validation.js and custom_core.js as one script (build.rs).
         include_str!(concat!(env!("OUT_DIR"), "/custom.js")),
-        &[
-            name,
-            validity,
-            super::forms::owner,
-            super::forms::collection,
-        ],
+        &[validity, super::forms::owner, super::forms::collection],
     )?;
     let controls = core
         .as_object()
@@ -270,7 +251,7 @@ fn validity(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue>
             .get(2)
             .and_then(JsValue::as_string)
             .ok_or_else(illegal)?;
-        if text.len() > 1 << 20 {
+        if text.len() > 16 << 20 {
             return Err(s.exc("QuotaExceededError", "Control data limit"));
         }
         Ok(text.to_std_string_lossy())

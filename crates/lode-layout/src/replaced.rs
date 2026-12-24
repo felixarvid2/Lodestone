@@ -55,7 +55,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use lode_css::{ComputedStyle, ImageOrientation, SizeKeyword};
-use lode_dom::NodeId;
 use lode_image::DecodedImage;
 
 use crate::block::{content_size, horizontal_edges, size_limits};
@@ -152,7 +151,7 @@ impl From<Arc<DecodedImage>> for ImageEntry {
 /// `<img>` element that has any (as the map this dereferences to), and `urls`.
 #[derive(Clone, Debug, Default)]
 pub struct ImageMap {
-    nodes: HashMap<NodeId, ImageEntry>,
+    nodes: lode_dom::NodeMap<ImageEntry>,
     /// The loaded images of `content`, by the URL in the style (see [`crate::content_urls`]).
     pub urls: HashMap<Arc<str>, Arc<DecodedImage>>,
     /// The loaded images of `shape-outside: url()` on floats, by the URL in the style (see
@@ -167,7 +166,7 @@ impl ImageMap {
 }
 
 impl std::ops::Deref for ImageMap {
-    type Target = HashMap<NodeId, ImageEntry>;
+    type Target = lode_dom::NodeMap<ImageEntry>;
     fn deref(&self) -> &Self::Target {
         &self.nodes
     }
@@ -316,6 +315,10 @@ pub enum ControlMark {
         permille: u16,
         disabled: bool,
     },
+    /// The sign at the end of a date or time input: a calendar or a clock.
+    Picker {
+        clock: bool,
+    },
     /// The swatch of an `input type=color` (the sanitized value's red, green and blue).
     Color {
         rgb: [u8; 3],
@@ -366,7 +369,33 @@ impl ReplacedContent {
     /// the view box's width and height instead (resolved against the natural size), and its
     /// natural ratio is the view box's ratio (none when the view box has no area). Canvas,
     /// frames and form controls are not affected: the property applies to content images.
+    ///
+    /// With size containment it is the `contain-intrinsic-size`, or nothing (CSS Containment 2
+    /// §3.3.1), and there is no natural ratio.
     pub(crate) fn natural(&self, style: &ComputedStyle) -> Option<Natural> {
+        // Replaced elements are atomic: `display: inline` does not keep containment off.
+        let both = style.contain.has(lode_css::Contain::SIZE);
+        let inline = both || style.contain.has(lode_css::Contain::INLINE_SIZE);
+        let contained = (inline, both);
+        let natural = self.own_natural(style);
+        if !contained.0 || self.control.is_some_and(|c| c != ControlMark::Frame) {
+            return natural;
+        }
+        let own = natural.map_or(0.0, |n| n.size.1);
+        let set = |v: lode_css::ContainIntrinsic| non_negative(v.length.unwrap_or(0.0));
+        let height = if contained.1 {
+            set(style.contain_intrinsic_height)
+        } else {
+            own
+        };
+        Some(Natural {
+            size: (set(style.contain_intrinsic_width), height),
+            has_ratio: false,
+            fills: false,
+        })
+    }
+
+    fn own_natural(&self, style: &ComputedStyle) -> Option<Natural> {
         // `zoom` multiplies the natural size of replaced elements (CSS Viewport 1 §4).
         let z = if style.effective_zoom.is_finite() && style.effective_zoom >= 0.0 {
             style.effective_zoom
@@ -405,7 +434,7 @@ impl ReplacedContent {
         }
         self.image.as_ref().map(|i| {
             let (w, h) = (scaled(i.width() as f32 / d), scaled(i.height() as f32 / d));
-            match &style.object_view_box {
+            match &*style.object_view_box {
                 Some(view) => {
                     let (_, _, vw, vh) = view.view_rect((w, h));
                     Natural {
@@ -424,15 +453,20 @@ impl ReplacedContent {
     }
 }
 
-/// The ratio (width / height) used for sizing: `aspect-ratio` if set, else the natural one.
-fn ratio_of(style: &ComputedStyle, natural: Option<Natural>) -> Option<f32> {
-    let ok = |r: f32| (r.is_finite() && r > 0.0).then_some(r);
-    style.aspect_ratio.and_then(ok).or_else(|| {
-        natural
-            .filter(|n| n.has_ratio)
-            .and_then(|n| (n.size.1 > 0.0).then(|| n.size.0 / n.size.1))
-            .and_then(ok)
-    })
+/// The ratio (width / height) used for sizing: `aspect-ratio` if set, else the natural one. With
+/// `auto` beside a ratio the natural one goes first.
+pub(crate) fn ratio_of(style: &ComputedStyle, natural: Option<Natural>) -> Option<f32> {
+    let ok = |r: &f32| r.is_finite() && *r > 0.0;
+    let own = natural
+        .filter(|n| n.has_ratio && n.size.1 > 0.0)
+        .map(|n| n.size.0 / n.size.1)
+        .filter(ok);
+    let set = style.aspect_ratio.filter(ok);
+    if style.aspect_ratio_auto {
+        own.or(set)
+    } else {
+        set.or(own)
+    }
 }
 
 /// The used content-box size `(width, height)` of a replaced element (see the module docs).
@@ -443,6 +477,18 @@ pub(crate) fn used_size(
     nat: Option<Natural>,
     cbw: Option<f32>,
     cbh: Option<f32>,
+) -> (f32, f32) {
+    used_size_in(style, nat, cbw, cbh, None)
+}
+
+/// [`used_size`] with the width `room` for the content of a drawing that fills what is there;
+/// `None`: that of the containing block.
+pub(crate) fn used_size_in(
+    style: &ComputedStyle,
+    nat: Option<Natural>,
+    cbw: Option<f32>,
+    cbh: Option<f32>,
+    room: Option<f32>,
 ) -> (f32, f32) {
     let natural = nat.map(|n| n.size);
     let pct_base = cbw.unwrap_or(0.0);
@@ -498,17 +544,19 @@ pub(crate) fn used_size(
         (None, None) => match natural {
             Some((nw, nh)) if nat.is_some_and(|n| n.fills) => {
                 let r = ratio.unwrap_or(nw / nh);
-                let w = match cbw {
-                    Some(cbw) => non_negative(cbw - hedges - margins(style, cbw)),
-                    None => nw,
-                };
+                let own = || cbw.map(|cbw| non_negative(cbw - hedges - margins(style, cbw)));
+                let mut w = room.or_else(own).unwrap_or(nw);
+                // Without room it is as wide as its least height makes it.
+                if w <= 0.0 {
+                    w = hl.0 * r;
+                }
                 constrain(w, finite(w / r), wl, hl)
             }
             Some((nw, nh)) => {
                 // An explicit `aspect-ratio` replaces the natural proportions: the natural width
                 // stays and the height follows from the ratio.
-                let nh = match style.aspect_ratio {
-                    Some(r) if r.is_finite() && r > 0.0 => nw / r,
+                let nh = match ratio {
+                    Some(r) if style.aspect_ratio.is_some() => nw / r,
                     _ => nh,
                 };
                 if ratio.is_none() {

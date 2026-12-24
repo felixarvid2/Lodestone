@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 
 use lode_css::Position;
-use lode_dom::{Document, NodeId};
+use lode_dom::{Document, NodeId, NodeMap};
 use lode_layout::{LayoutBox, Point};
 
 use super::{ScrollLayer, content_boxes, is_item_context, is_stacking_context, z_layer};
@@ -48,6 +48,7 @@ pub(super) struct Adopted<'a> {
 #[derive(Copy, Clone)]
 struct Step<'a> {
     b: &'a LayoutBox,
+    parent: &'a LayoutBox,
     /// Its layer, when it is a stacking context.
     context: Option<Layer>,
 }
@@ -75,7 +76,7 @@ fn walk<'a>(root: &'a LayoutBox, mut f: impl FnMut(&'a LayoutBox, &'a LayoutBox,
 pub(super) fn find<'a>(
     root: &'a LayoutBox,
     doc: &Document,
-    scrollers: &HashMap<NodeId, ScrollLayer>,
+    scrollers: &NodeMap<ScrollLayer>,
 ) -> Adopted<'a> {
     let mut found: Vec<Candidate<'a>> = Vec::new();
     walk(root, |b, parent, frame| {
@@ -99,7 +100,7 @@ pub(super) fn find<'a>(
         return out;
     }
     // The boxes of the elements between those and their containing blocks.
-    let mut steps: lode_dom::NodeMap<Option<Step<'a>>> = Default::default();
+    let mut steps: NodeMap<Option<Step<'a>>> = Default::default();
     let mut left = MAX_STEPS;
     for c in &found {
         let mut at = Some(c.node);
@@ -125,7 +126,7 @@ pub(super) fn find<'a>(
         } else {
             is_stacking_context(b).then(|| (z_layer(b), b.order))
         };
-        *entry = Some(Step { b, context });
+        *entry = Some(Step { b, parent, context });
     });
     let mut path: Vec<Step<'a>> = Vec::new();
     for c in found {
@@ -155,6 +156,11 @@ pub(super) fn find<'a>(
                 || (clips && (!to_viewport || style.position == Position::Fixed))
             {
                 trap = Some(i);
+            }
+            // A context with the same containing block is out of what is around it just as the
+            // box is, and takes the box along (a fixed dialog on its own fixed backdrop).
+            if trap.is_none() && s.context.is_some() && std::ptr::eq(s.parent, c.parent) {
+                break;
             }
         }
         let context_in = |steps: &[Step<'a>]| {

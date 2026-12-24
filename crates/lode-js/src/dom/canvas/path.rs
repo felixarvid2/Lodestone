@@ -14,8 +14,8 @@ use tiny_skia::{FillRule, Path, PathBuilder, PathSegment};
 use super::{Kit, illegal, kit};
 use crate::dom::events;
 
-/// Commands in one path.
-pub(super) const COMMANDS: usize = 8192;
+/// Commands in one path. An arc is up to nine of them, and a grid of dots is thousands of arcs.
+const COMMANDS: usize = 262_144;
 /// Clips of one drawing state.
 const CLIPS: u32 = 32;
 /// What all paths and clips of a context may hold together: one unit is a command or a point, of

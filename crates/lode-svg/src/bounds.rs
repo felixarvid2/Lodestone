@@ -72,7 +72,7 @@ pub fn places(source: &str, size: (f32, f32)) -> Option<Vec<(usize, Place)>> {
             ids.entry(id).or_insert(n);
         }
     }
-    let mut scene = Scene::new(ids, style::rules(root)?, 0, 0);
+    let mut scene = Scene::new(ids, style::rules(root, None)?, 0, 0);
     let outer = Style::default().cascade(root, &scene.rules, &mut scene.bytes_left)?;
     let sp = Space {
         depth: 1,
@@ -108,6 +108,24 @@ impl<'a> Scene<'a> {
             return into(sp, shown, own);
         }
         self.children(n, s, sp, &mut None)?
+    }
+
+    /// The box of `n`, which is not a shape, in the coordinates `around` it, as if it had no
+    /// transform of its own.
+    pub(crate) fn untransformed_box(
+        &mut self,
+        n: N<'a>,
+        s: &Style<'a>,
+        around: Space,
+    ) -> Option<Edges> {
+        if n.has_tag_name("image") {
+            return Some(image_box(n, around));
+        }
+        let sp = Space {
+            depth: around.depth + 1,
+            ..around
+        };
+        self.content_box(n, s, sp)
     }
 
     /// The box of the children of `n` in the coordinates `sp`.
@@ -174,17 +192,7 @@ impl<'a> Scene<'a> {
                 None => None,
             },
             "text" => self.text_box(n, &s, sp, out)?,
-            "image" | "rect" => {
-                let (x, y) = (attr(n, "x", sp.size.0), attr(n, "y", sp.size.1));
-                let side = |k, base| {
-                    n.attribute(k)
-                        .and_then(|v| length(v, base))
-                        .unwrap_or(0.)
-                        .max(0.)
-                };
-                let (w, h) = (side("width", sp.size.0), side("height", sp.size.1));
-                Some([x, y, x + w, y + h])
-            }
+            "image" | "rect" => Some(image_box(n, sp)),
             "path" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => {
                 shapes::shape(n, sp.size, &mut self.segments)
                     .and_then(|p| p.compute_tight_bounds())
@@ -224,6 +232,19 @@ impl<'a> Scene<'a> {
         }
         boxes.first().copied()
     }
+}
+
+/// The box that the attributes of an `<image>` or a `<rect>` give.
+fn image_box(n: N<'_>, sp: Space) -> Edges {
+    let (x, y) = (attr(n, "x", sp.size.0), attr(n, "y", sp.size.1));
+    let side = |k, base| {
+        n.attribute(k)
+            .and_then(|v| length(v, base))
+            .unwrap_or(0.)
+            .max(0.)
+    };
+    let (w, h) = (side("width", sp.size.0), side("height", sp.size.1));
+    [x, y, x + w, y + h]
 }
 
 /// `b`, in the coordinates `from`, in the coordinates `to`.

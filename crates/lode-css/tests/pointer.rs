@@ -142,7 +142,7 @@ fn state_changes_are_logged_for_the_elements_whose_state_changed() {
         .records
         .iter()
         .map(|m| match m {
-            Mutation::State { node } => *node,
+            Mutation::State { node, .. } => *node,
             other => panic!("{other:?}"),
         })
         .collect();

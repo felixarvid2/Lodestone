@@ -39,7 +39,7 @@
         if(t.duration<0||t.iterations<0||t.iterationStart<0||
            !P.regexpExec(/^(normal|reverse|alternate|alternate-reverse)$/,t.direction)||
            !P.regexpExec(/^(none|auto|both|forwards|backwards)$/,t.fill)||
-           t.easing.length>1024||ease(t.easing,0)===null)invalid();
+           t.easing.length>65536||ease(t.easing,0)===null)invalid();
         return t;
     }
     function duration(t){return t.duration==="auto"?0:t.duration;}
@@ -70,7 +70,7 @@
         if(k==="offset")f.offset=v==null?null:finite(v);
         else if(k==="easing"){
             f.easing=str(v);
-            if(f.easing.length>1024||ease(f.easing,0)===null)invalid();
+            if(f.easing.length>65536||ease(f.easing,0)===null)invalid();
         }else if(k==="composite"){
             f.composite=v==="auto"?v:operation(str(v));
         }else if(k!=="computedOffset"&&k.length<=1024){
@@ -141,9 +141,9 @@
             for(let j=0;j<keys.length;j++){
                 const k=keys[j];
                 if(k!=="offset"&&k!=="computedOffset"&&k!=="easing"&&k!=="composite")block+=css(k)+":"+f[k]+";";
-                if(block.length>65536)quota();
+                if(block.length>1048576)quota();
             }
-            total+=block.length;if(total>65536)quota();
+            total+=block.length;if(total>1048576)quota();
             blocks[i*2+1]=block;
         }
         for(let i=0;i<n;i++)blocks[i*2]=frames[i].computedOffset;
@@ -223,15 +223,17 @@
         const max=end(params(s));
         return s.rate<0?(t<0?0:t):(t>max?max:t);
     }
-    function finished(s){const t=current(s);return !s.paused&&t!==null&&(s.rate<0?t<=0:s.rate>0&&t>=end(params(s)));}
+    // A scroll-driven animation runs on no clock here, so it never ends by itself.
+    function finished(s){const t=current(s);return !s.scroll&&!s.paused&&t!==null&&(s.rate<0?t<=0:s.rate>0&&t>=end(params(s)));}
     let next=0,pending=false;
     function remember(s){
         if(s.tracked)return;
-        if(live.length>=256)quota();
+        if(live.length>=4096)quota();
         live[live.length]=s;s.tracked=true;
     }
     function drop(s){
-        for(let i=0;i<live.length;i++)if(live[i]===s){
+        // The frame loop goes from the end: what it drops is near there.
+        for(let i=live.length-1;i>=0;i--)if(live[i]===s){
             for(let j=i+1;j<live.length;j++)live[j-1]=live[j];
             live.length--;break;
         }
@@ -244,7 +246,7 @@
         const e=s.effect?effect(s.effect):null,node=e?e.target:null,t=params(s),time=current(s);
         if(s.last&&(s.last!==node||time===null)){send(s.last,s.id);s.last=null;}
         if(time===null)return;
-        if(!s.tracked&&live.length>=256)quota();
+        if(!s.tracked&&live.length>=4096)quota();
         if(node){
             let ops="";
             for(let i=0;i<e.keys.blocks.length/2;i++){
@@ -256,7 +258,7 @@
             s.last=node;
         }
         remember(s);
-        if(!s.paused&&s.rate&&s.timeline)wake();
+        if(!s.scroll&&!s.paused&&s.rate&&s.timeline)wake();
     }
     function seek(s,time){
         s.hold=time;
@@ -291,7 +293,7 @@
     function tick(){
         pending=false;
         for(let i=live.length-1;i>=0;i--){
-            const s=live[i];if(!s||s.paused||!s.rate||!s.timeline)continue;
+            const s=live[i];if(!s||s.scroll||s.paused||!s.rate||!s.timeline)continue;
             if(finished(s))complete(s);else wake();
         }
     }
@@ -325,7 +327,7 @@
         constructor(e=null,tl=timeline){
             super();
             if(tl!==null&&get(origins,tl)===undefined)invalid();
-            const s={__proto__:null,obj:this,id:++next,revision:0,css:null,transition:false,slot:0,effect:null,timeline:tl,last:null,
+            const s={__proto__:null,obj:this,id:++next,revision:0,css:null,transition:false,scroll:false,slot:0,effect:null,timeline:tl,last:null,
                 waiting:false,accept:null,refuse:null,rate:1,paused:false,hold:null,start:null,tracked:false,done:false,promise:null,ready:null,resolve:null,reject:null,
                 onfinish:null,oncancel:null,onremove:null,replaceState:"active"};
             set(state,this,s);prop(this,"id","");attach(s,e);
@@ -453,7 +455,8 @@
     }
     function animations(root,subtree){
         const rows=list(root,subtree),result=[];
-        for(let i=0;i<rows.length;i+=14){
+        const ops=["replace","add","accumulate"];
+        for(let i=0;i<rows.length;i+=17){
             let found=null;
             for(let j=0;j<live.length;j++){
                 const s=live[j];
@@ -461,16 +464,21 @@
             }
             if(!found){
                 const e=new KeyframeEffect(rows[i],null,{__proto__:null,delay:rows[i+6],duration:rows[i+7],iterations:rows[i+8],
-                    direction:rows[i+9],fill:rows[i+10],easing:rows[i+11]});
+                    direction:rows[i+9],fill:rows[i+10],easing:rows[i+11],composite:ops[rows[i+15]]});
                 const a=P.setPrototypeOf(new Animation(e),rows[i+12]?CSSTransition.prototype:CSSAnimation.prototype);
                 found=anim(a);found.transition=rows[i+12];found.css=rows[i+1];found.slot=rows[i+2];found.last=rows[i];
-                found.hold=rows[i+3];found.rate=rows[i+4];found.paused=rows[i+5];
-                if(!found.paused&&found.rate)found.start=now(found)-found.hold/found.rate;
-                remember(found);if(!found.paused)wake();
+                found.hold=rows[i+3];found.rate=rows[i+4];found.paused=rows[i+5];found.scroll=rows[i+14];
+                if(!found.scroll&&!found.paused&&found.rate)found.start=now(found)-found.hold/found.rate;
+                remember(found);if(!found.scroll&&!found.paused)wake();
             }
             if(found.effect){
                 const e=effect(found.effect);
-                if(!e.edited)computed(e.keys,rows[i+13]);
+                if(!e.edited){
+                    computed(e.keys,rows[i+13]);
+                    const own=rows[i+16],frames=e.keys.frames;
+                    for(let j=0;j<own.length;j+=2)for(let k=0;k<frames.length;k++)
+                        if(frames[k].computedOffset===own[j])frames[k].composite=ops[own[j+1]];
+                }
             }
             prop(result,result.length,found.obj);
         }
@@ -490,6 +498,7 @@
     method(P.ElementPrototype,"getAnimations",function getAnimations(options){valid(this);return animations(this,!!options?.subtree);});
     share(P.DocumentPrototype,"timeline",{__proto__:null,enumerable:true,configurable:true,get(){if(this!==page)invalid();return timeline;}});
     method(P.DocumentPrototype,"getAnimations",function getAnimations(){if(this!==page)invalid();return animations(this,true);});
+    method(P.ShadowRootPrototype,"getAnimations",function getAnimations(){P.shadowHost(this);return animations(this,true);});
     const classes=[Animation,AnimationEffect,KeyframeEffect,AnimationTimeline,DocumentTimeline,CSSAnimation,CSSTransition,AnimationPlaybackEvent];
     for(let i=0;i<classes.length;i++)share(P.global,classes[i].name,{__proto__:null,value:classes[i],writable:true,configurable:true});
 })

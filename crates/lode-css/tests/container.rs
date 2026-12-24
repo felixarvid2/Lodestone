@@ -300,7 +300,7 @@ fn container_name_values() {
 fn container_shorthand() {
     let s = style_of("#c{container:card / inline-size}");
     assert_eq!(s.container_type, ContainerType::InlineSize);
-    assert_eq!(s.container_name, [Arc::<str>::from("card")]);
+    assert_eq!(*s.container_name, [Arc::<str>::from("card")]);
     let s = style_of("#c{container:a b/size}");
     assert_eq!(s.container_type, ContainerType::Size);
     assert_eq!(s.container_name.len(), 2);

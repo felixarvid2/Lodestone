@@ -298,6 +298,27 @@ fn floats_beyond_the_cap_are_laid_out_in_flow() {
 }
 
 #[test]
+fn a_list_of_hundreds_of_floats_fills_its_rows() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let mut all = Vec::new();
+    for i in 0..1000 {
+        // The first of them is as tall as three rows.
+        let h = if i == 0 { 30.0 } else { 10.0 };
+        all.push(d.el(body, "div", sized_float(Float::Left, 100.0, h)));
+    }
+    let after = d.el(body, "div", sized_clear(Clear::Both, 5.0));
+    let t = d.layout();
+    // Eight in the first row, seven beside the tall one, eight again.
+    assert_eq!(rect(get(&t, all[7])), (700.0, 0.0, 100.0, 10.0));
+    assert_eq!(rect(get(&t, all[8])), (100.0, 10.0, 100.0, 10.0));
+    assert_eq!(rect(get(&t, all[21])), (700.0, 20.0, 100.0, 10.0));
+    assert_eq!(rect(get(&t, all[22])), (0.0, 30.0, 100.0, 10.0));
+    assert_eq!(rect(get(&t, all[999])), (100.0, 1250.0, 100.0, 10.0));
+    assert_eq!(rect(get(&t, after)), (0.0, 1260.0, 800.0, 5.0));
+}
+
+#[test]
 fn float_has_no_effect_on_a_flex_item() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();

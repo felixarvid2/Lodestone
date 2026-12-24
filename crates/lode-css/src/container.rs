@@ -159,7 +159,7 @@ impl<'a> CqState<'a> {
             vertical: style.writing_mode.is_vertical(),
             wm: style.writing_mode,
             rtl: style.direction == Direction::Rtl,
-            names: style.container_name.clone(),
+            names: style.container_name.to_vec(),
             font_size: style.font_size,
             vars: vars.clone(),
             scroll: self.sizes.scroll_state(node).unwrap_or_default(),

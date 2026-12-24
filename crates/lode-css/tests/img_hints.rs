@@ -48,3 +48,26 @@ fn invalid_values_and_other_elements_are_ignored() {
     let s = img_style(&[("width", "40")], "", "div");
     assert_eq!(s.width, LengthPercentageAuto::Auto);
 }
+
+/// As in Chromium.
+#[test]
+fn both_attributes_give_an_aspect_ratio() {
+    let ratio = |attrs: &[(&str, &str)], css: &str, tag: &str| {
+        let s = img_style(attrs, css, tag);
+        (s.aspect_ratio, s.aspect_ratio_auto)
+    };
+    let both = [("width", "500"), ("height", "250px")];
+    for tag in ["img", "canvas", "video"] {
+        assert_eq!(ratio(&both, "", tag), (Some(2.0), true), "{tag}");
+    }
+    let input = [("type", "image"), ("width", "30"), ("height", "20")];
+    assert_eq!(ratio(&input, "", "input"), (Some(1.5), true));
+    assert_eq!(ratio(&both, "", "iframe"), (None, false));
+    assert_eq!(
+        ratio(&both, "* { aspect-ratio: 3 }", "img"),
+        (Some(3.0), false)
+    );
+    let percent = [("width", "50%"), ("height", "300")];
+    assert_eq!(ratio(&percent, "", "img"), (None, false));
+    assert_eq!(ratio(&[("width", "500")], "", "img"), (None, false));
+}

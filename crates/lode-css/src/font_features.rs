@@ -694,13 +694,7 @@ fn petite_caps_selects_a_complete_native_pair_before_synthesis() {
         fn has_substitution(&self, _: &ComputedStyle, tag: [u8; 4]) -> bool {
             self.0.contains(&tag)
         }
-        fn unit_ratios(
-            &self,
-            _: crate::GenericFamily,
-            _: &[String],
-            _: u16,
-            _: bool,
-        ) -> Option<crate::FontUnitRatios> {
+        fn unit_ratios(&self, _: &ComputedStyle) -> Option<crate::FontUnitRatios> {
             None
         }
     }

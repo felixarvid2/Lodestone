@@ -39,7 +39,8 @@ pub trait StorageBackend: fmt::Debug {
 /// Web storage options for an engine. The default keeps everything in memory.
 #[derive(Clone, Debug)]
 pub struct StorageConfig {
-    /// Maximum bytes of UTF-16 keys and values per origin and area. Capped at 5 MiB.
+    /// Maximum bytes of UTF-16 keys and values per origin and area. Capped at 10 MiB,
+    /// the default: 5,242,880 code units, as in other browsers.
     pub quota_bytes: usize,
     /// When true the backend is never read, written or retained.
     pub private: bool,
@@ -282,8 +283,9 @@ impl StorageHost for PageStorage {
             .map_or(0, |db| db.usage());
         Ok((
             local + session + indexed,
-            // Local storage and IndexedDB have the same quota.
-            self.local.limit * 4 + self.session.limit * 2,
+            self.local.limit * 2
+                + self.session.limit * 2
+                + lode_js::dom::storage::DatabaseArea::new(self.local.limit * 2).limit(),
         ))
     }
     fn databases(&self) -> Result<Rc<lode_js::dom::storage::DatabaseArea>, StorageError> {

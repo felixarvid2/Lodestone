@@ -66,7 +66,8 @@ fn gradient(g: &Gradient) -> String {
             match dir {
                 GradientDirection::Angle(180.0) => String::new(),
                 GradientDirection::Angle(a) => format!("{}deg", scalar(a)),
-                GradientDirection::Corner { right, bottom } => format!(
+                GradientDirection::Corner { right, bottom }
+                | GradientDirection::Diagonal { right, bottom } => format!(
                     "to {} {}",
                     if right { "right" } else { "left" },
                     if bottom { "bottom" } else { "top" }
@@ -451,7 +452,7 @@ pub(super) fn radii(r: &crate::BorderRadius, u: Option<&super::UsedValues>) -> S
 /// A computed `object-view-box` (CSS Images 5 §5.1): `none`, or the shape function with
 /// computed lengths and the percentages still in it (`rect()`'s `auto` is `0%` or `100%`).
 pub(super) fn view_box(s: &ComputedStyle) -> String {
-    let Some(vb) = &s.object_view_box else {
+    let Some(vb) = &*s.object_view_box else {
         return "none".into();
     };
     match vb {

@@ -1,9 +1,10 @@
-//! Lodestone image decoding: BMP, PNG, JPEG, GIF and WebP bytes to a premultiplied RGBA8 bitmap.
+//! Lodestone image decoding: BMP, PNG, JPEG, GIF, WebP and AVIF bytes to a premultiplied RGBA8 bitmap.
 //!
 //! A crate of its own (not a module of `lode-paint`) because `lode-layout` needs the decoded
 //! size and `lode-paint` the pixels, and neither should depend on the other for it; `lodestone`
 //! owns loading and the per-page resource map. BMP uses a bounded scanline decoder.
-//! The other formats use `image` 0.25 with only the four decoders of decision D10.
+//! AVIF uses `lode-av1`, our own AV1 decoder ((`avif.rs`)). The other formats use `image` 0.25
+//! with only the four decoders of decision D10.
 //!
 //! Hostile input is the normal case here, so:
 //! - The header is read first and the dimensions are checked against [`ImageLimits`] before any
@@ -30,6 +31,7 @@
 //!   16-bit and float samples are reduced to 8 bits.
 //! - The result is premultiplied (rounded), as tiny-skia expects.
 
+mod avif;
 pub mod blur;
 mod bmp;
 mod drawing;
@@ -372,7 +374,7 @@ impl DecodedImage {
     }
 
     /// The file of a drawing, which other drawings can take parts of (`<use>`).
-    pub fn drawing_source(&self) -> Option<&[u8]> {
+    pub fn drawing_source(&self) -> Option<&Arc<[u8]>> {
         self.vector.as_ref()?.source()
     }
 
@@ -574,7 +576,7 @@ pub enum ImageError {
     TooLarge { width: u32, height: u32 },
     /// The header names an image without pixels.
     Empty,
-    /// Not BMP, PNG, JPEG, GIF or WebP.
+    /// Not BMP, PNG, JPEG, GIF, WebP or AVIF.
     UnsupportedFormat,
     /// The data is corrupt or truncated (the decoder's message).
     Corrupt(String),
@@ -612,6 +614,9 @@ pub fn probe(bytes: &[u8], limits: &ImageLimits) -> Result<(u32, u32), ImageErro
     if bytes.starts_with(b"BM") {
         return bmp::Bitmap::parse(bytes, limits).map(|b| b.size);
     }
+    if avif::is_avif(bytes) {
+        return avif::probe(bytes, limits);
+    }
     open(bytes, limits).map(|o| o.size)
 }
 
@@ -627,13 +632,16 @@ fn premultiply(rgba: &mut [u8]) {
     }
 }
 
-/// Decodes `bytes` (BMP, PNG, JPEG, GIF or WebP) to a premultiplied RGBA8 image, within
+/// Decodes `bytes` (BMP, PNG, JPEG, GIF, WebP or AVIF) to a premultiplied RGBA8 image, within
 /// `limits`. An animated GIF gives every frame within the budget: at most [`MAX_ANIMATION_FRAMES`]
 /// frames and at most [`ImageLimits::max_pixels`] pixels over all frames together; a GIF over
 /// that budget is its first frame only. Never panics.
 pub fn decode(bytes: &[u8], limits: &ImageLimits) -> Result<DecodedImage, ImageError> {
     if bytes.starts_with(b"BM") {
         return bmp::Bitmap::parse(bytes, limits)?.decode();
+    }
+    if avif::is_avif(bytes) {
+        return avif::decode(bytes, limits);
     }
     if matches!(image::guess_format(bytes), Ok(ImageFormat::Gif)) {
         return decode_gif(bytes, limits);

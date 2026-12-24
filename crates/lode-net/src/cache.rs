@@ -1095,6 +1095,10 @@ impl<F: Fetcher> Fetcher for CachingFetcher<F> {
         self.inner.asks_first()
     }
 
+    fn keeps_responses(&self) -> bool {
+        true
+    }
+
     fn open_socket(
         &self,
         req: &FetchRequest,

@@ -32,12 +32,14 @@
         }
     }
     share(P.global,"CompositionEvent",{__proto__:null,value:CompositionEvent,writable:true,configurable:true});
+    // Text, or a CDATA section (which is one).
+    function isText(n,K){const t=K.type(n);return t===3||t===4;}
     function textNodes(root,K){
         const nodes=bare([],null),stack=bare([root],null);let seen=0;
         while(stack.length){
             const n=pop(stack);
             if(++seen>8192)throw new E("Editor subtree limit","QuotaExceededError");
-            if(K.type(n)===3){push(nodes,n);continue}
+            if(isText(n,K)){push(nodes,n);continue}
             if(K.type(n)!==1||host(n)!==root||exec(/^(script|style|template|select|textarea)$/,C.local(n)))continue;
             for(let c=K.last(n);c;c=K.previous(c)){
                 if(stack.length>=8192)throw new E("Editor subtree limit","QuotaExceededError");
@@ -81,7 +83,7 @@
         return true;
     }
     function paragraph(el,n,x,r,K){
-        const parent=K.type(n)===3?K.parentElement(n):n;
+        const parent=isText(n,K)?K.parentElement(n):n;
         const block=K.closest(parent,"p,div,li");
         const split=block&&block!==el&&K.contains(el,block)?block:el;
         const contents=r.extract(n,x,split);
@@ -103,7 +105,7 @@
         if(!input[cmd])return move(el,cmd,extend);
         const kind=input[cmd], data=cmd==="insertText"||cmd==="insertFromComposition"||cmd==="paste"?value:null;
         const event=type=>new Input(type,{__proto__:null,bubbles:true,cancelable:type==="beforeinput",inputType:kind,data});
-        const inside=n=>K.contains(el,n)&&host(K.type(n)===3?K.parentElement(n):n)===el;
+        const inside=n=>K.contains(el,n)&&host(isText(n,K)?K.parentElement(n):n)===el;
         editing=true;
         try{
             if(!dispatch(el,event("beforeinput"))||host(el)!==el)return false;
@@ -126,7 +128,7 @@
             else{
                 if(data!==null||cmd==="insertParagraph"){
                     const text=data??"\n";
-                    if(K.type(n)===3){K.insertData(n,x,text);x+=text.length}
+                    if(isText(n,K)){K.insertData(n,x,text);x+=text.length}
                     else{
                         const first=K.first(n),list=K.children(n);
                         if(first&&K.type(first)===1&&C.local(first)==="br"&&K.count(list)===1)K.remove(n,first);

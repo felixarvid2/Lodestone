@@ -150,9 +150,9 @@ fn rejected_urls_and_data_do_not_change_history_or_start_requests() {
             }
             try { location.href="   JavaScRipt:alert(1)"; } catch(e) { console.log(e.name); }
             for (const data of [()=>{}, document, Symbol(), {get a(){throw 1}}, new Proxy({}, {})]) {
-                try { history.replaceState(data,""); } catch(e) { console.log(e.name); }
+                try { history.replaceState(data,""); } catch(e) { console.log(e.name ?? e); }
             }
-            for (const data of ["a".repeat(1<<19), Array(2000000), Array(66000).fill(1)]) {
+            for (const data of ["a".repeat(600000), Array(300000), Array(200000).fill(1)]) {
                 try { history.pushState(data,""); } catch(e) { console.log(e.name); }
             }
             console.log(history.length, history.state);
@@ -162,7 +162,9 @@ fn rejected_urls_and_data_do_not_change_history_or_start_requests() {
         );
         pump(&mut v);
         let mut expected = vec!["SecurityError"; 7];
-        expected.extend(["DataCloneError"; 5]);
+        expected.extend(["DataCloneError"; 3]);
+        // What an accessor throws reaches the caller (HTML 2.7.3).
+        expected.extend(["1", "DataCloneError"]);
         expected.extend(["QuotaExceededError"; 3]);
         expected.extend(["1 null", "400000 9000"]);
         assert_eq!(messages(&mut v), expected);

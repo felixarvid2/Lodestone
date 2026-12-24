@@ -1825,6 +1825,85 @@ fn animation_api_seeks_controls_and_cancels_without_inline_mutations() {
 }
 
 #[test]
+fn an_animation_restyles_its_element_only() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>#a{width:5px} b{animation:none}</style><div id=a><p id=p style="width:50%"></p></div><i id=out></i>
+ <script>
+ const a=document.getElementById("a"),p=document.getElementById("p");let x,y;
+ const w=e=>getComputedStyle(e).width;
+ const late=document.createElement("div");
+ const steps=[
+  ()=>{x=a.animate({width:["20px","100px"]},{duration:1000,fill:"both"});x.pause();x.currentTime=250},
+  ()=>{x.currentTime=500},
+  ()=>{x.effect.setKeyframes([{width:"40px"},{width:"120px"}])},
+  ()=>{y=late.animate({width:["7px","7px"]},{duration:1000,fill:"both"});y.pause()},
+  ()=>{document.body.append(late)},
+  ()=>{late.remove();y.cancel()},
+  ()=>{document.body.append(late)},
+  ()=>{x.cancel()},
+ ];
+ function next(){const s=steps.shift();if(!s)return;s();
+  setTimeout(()=>{console.log([w(a),w(p),late.isConnected?w(late)!=="7px":""].join("/"));next()},20)}
+ setTimeout(next,20);
+ </script>"#,
+            true,
+        );
+        let t = Instant::now();
+        v.pump(t);
+        let before = v.debug_counters();
+        let mut log = Vec::new();
+        for i in 1..60 {
+            v.pump(t + ms(i * 10));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(
+            log,
+            [
+                "40px/20px/",
+                "60px/30px/",
+                "80px/40px/",
+                "80px/40px/",
+                "80px/40px/false",
+                "80px/40px/",
+                "80px/40px/true",
+                "5px/2.5px/true",
+            ]
+        );
+        let after = v.debug_counters();
+        assert!(after.incremental_restyles > before.incremental_restyles);
+        assert_eq!(after.restyles, before.restyles, "the whole page again");
+    });
+}
+
+#[test]
+fn a_shadow_root_gives_the_animations_of_its_own_tree() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>@keyframes g{to{width:9px}}#o{animation:g 1s}</style><div id=o></div><div id=h></div><script>
+ const root=h.attachShadow({mode:"open"});
+ root.innerHTML="<style>@keyframes k{to{width:9px}}b{animation:k 1s}</style><b></b><i></i><span></span>";
+ setTimeout(function(){
+ const inner=root.querySelector("span").attachShadow({mode:"open"});inner.innerHTML="<p></p>";
+ const a=root.querySelector("i").animate({width:["1px","2px"]},1000),b=inner.firstChild.animate({width:["1px","2px"]},1000);
+ const all=root.getAnimations();
+ console.log([all.length,all.includes(a),all.includes(b),inner.getAnimations()[0]===b,inner.getAnimations().length].join("/"));
+ try{ShadowRoot.prototype.getAnimations.call(document)}catch(e){console.log(e.name)}
+ try{ShadowRoot.prototype.getAnimations.call({})}catch(e){console.log(e.name)}
+ },0);</script>"#,
+            true,
+        );
+        let t = Instant::now();
+        let mut log = Vec::new();
+        for time in [0, 20] {
+            v.pump(t + ms(time));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(log, ["2/true/false/true/1", "TypeError", "TypeError"]);
+    });
+}
+
+#[test]
 fn animation_api_controls_css_and_runs_on_the_pump() {
     big_stack(|| {
         let mut v = load(
@@ -2050,4 +2129,168 @@ fn animation_of_what_other_styles_come_from() {
     assert_eq!(sizes[3], sizes[2]);
     assert_ne!(sizes[2], sizes[1], "{sizes:?}");
     assert_ne!(sizes[4], sizes[3], "{sizes:?}");
+}
+
+/// What `getComputedStyle` shows of `property` a quarter and half way from `from` to `to`.
+const BETWEEN: &str = "function between(property, from, to) {\
+    const a = document.getElementById('a');\
+    const x = a.animate([{[property]: from}, {[property]: to}], {duration: 1000, fill: 'both'});\
+    x.pause();\
+    console.log([250, 500].map(t => { x.currentTime = t; return getComputedStyle(a)[property]; })\
+        .join(' | '));\
+    x.cancel();\
+}";
+
+fn animated_values(calls: &str) -> Vec<String> {
+    let mut v = load(
+        &format!(
+            "<div id=a style='width:200px;height:100px'></div>\
+             <script>{BETWEEN} setTimeout(()=>{{ {calls} }}, 0);</script>"
+        ),
+        true,
+    );
+    let t = Instant::now();
+    v.pump(t);
+    v.pump(t + ms(20));
+    console(&v.drain_events())
+}
+
+#[test]
+fn basic_shapes_of_one_kind_interpolate() {
+    big_stack(|| {
+        let log = animated_values(
+            "between('clipPath', 'circle(10px at 0 0)', 'circle(50% at 50% 100px)');\
+             between('clipPath', 'ellipse(10px 20px)', 'ellipse(30px 40% at 10px 10px)');\
+             between('clipPath', 'polygon(0 0, 100% 0)', 'polygon(10px 10px, 50% 20%)');\
+             between('shapeOutside', 'circle(10px)', 'circle(30px)');\
+             between('clipPath', 'circle(closest-side)', 'circle(farthest-side)');\
+             between('clipPath', 'polygon(0 0, 100% 0)', 'polygon(evenodd, 10px 10px, 50% 20%)');\
+             between('shapeOutside', 'circle(10px) border-box', 'circle(30px)');",
+        );
+        assert_eq!(
+            log,
+            [
+                "circle(calc(12.5% + 7.5px) at 12.5% 25px) | circle(calc(25% + 5px) at 25% 50px)",
+                "ellipse(15px calc(10% + 15px) at calc(37.5% + 2.5px) calc(37.5% + 2.5px)) \
+                 | ellipse(20px calc(20% + 10px) at calc(25% + 5px) calc(25% + 5px))",
+                "polygon(2.5px 2.5px, 87.5% 5%) | polygon(5px 5px, 75% 10%)",
+                "circle(15px at 50% 50%) | circle(20px at 50% 50%)",
+                // A keyword, another fill rule or another box: one or the other.
+                "circle(closest-side at 50% 50%) | circle(farthest-side at 50% 50%)",
+                "polygon(0px 0px, 100% 0px) | polygon(evenodd, 10px 10px, 50% 20%)",
+                "circle(10px at 50% 50%) border-box | circle(30px at 50% 50%)",
+            ]
+        );
+    });
+}
+
+#[test]
+fn animation_composition_combines_keyframes_with_the_underlying_value() {
+    big_stack(|| {
+        let mut v = load(
+            "<style>\
+             @keyframes k{from{width:10px;transform:translateX(10px)}\
+                 to{width:30px;transform:translateX(30px)}}\
+             @keyframes own{from{width:10px;animation-composition:add} 50%{width:20px}\
+                 to{width:30px;animation-composition:accumulate}}\
+             div{width:100px;transform:scale(2);animation:k 1s linear -0.5s paused}\
+             #b{animation-composition:add} #c{animation-composition:accumulate}\
+             #d{animation:own 1s linear -0.25s paused}\
+             #e{animation:own 1s linear -0.25s paused;animation-composition:add}\
+             </style><div id=a></div><div id=b></div><div id=c></div><div id=d></div>\
+             <div id=e></div><script>setTimeout(()=>{\
+             for (const id of 'abcde') {\
+                 const s = getComputedStyle(document.getElementById(id));\
+                 console.log(s.width + ' ' + s.transform + ' ' + s.animationComposition);\
+             }\
+             const e = document.getElementById('e'), x = e.getAnimations()[0];\
+             console.log(x.effect.composite + ' ' +\
+                 x.effect.getKeyframes().map(k => k.composite).join());\
+             x.pause(); console.log(getComputedStyle(e).width);\
+             const style = document.createElement('div').style;\
+             style.animationComposition = 'add'; style.animation = 'k 1s';\
+             console.log(style.animationComposition);\
+             }, 0);</script>",
+            true,
+        );
+        let t = Instant::now();
+        v.pump(t);
+        v.pump(t + ms(20));
+        assert_eq!(
+            console(&v.drain_events()),
+            [
+                "20px matrix(1, 0, 0, 1, 20, 0) replace",
+                "120px matrix(2, 0, 0, 2, 40, 0) add",
+                "120px matrix(2, 0, 0, 2, 20, 0) accumulate",
+                "65px matrix(2, 0, 0, 2, 0, 0) replace",
+                "115px matrix(2, 0, 0, 2, 0, 0) add",
+                "add add,auto,accumulate",
+                "115px",
+                // The shorthand leaves it alone.
+                "add",
+            ]
+        );
+    });
+}
+
+#[test]
+fn radii_fonts_gaps_backgrounds_and_svg_paint_interpolate() {
+    big_stack(|| {
+        let log = animated_values(
+            "between('borderTopLeftRadius', '0px', '20px');\
+             between('fontSize', '10px', '30px');\
+             between('fontWeight', '100', '900');\
+             between('lineHeight', '10px', '30px');\
+             between('rowGap', '0px', '40px');\
+             between('flexBasis', '0px', '100px');\
+             between('backgroundPositionX', '0%', '100%');\
+             between('transformOrigin', '0px 0px', '40px 100%');\
+             between('fill', 'red', 'blue');\
+             between('strokeDasharray', '0px 10px', '40px 30px');\
+             between('strokeDashoffset', '0px', '40px');\
+             between('textShadow', 'none', '4px 4px 8px red');\
+             between('backdropFilter', 'none', 'blur(8px)');\
+             between('pointerEvents', 'none', 'auto');\
+             between('overflowX', 'visible', 'hidden');",
+        );
+        assert_eq!(
+            log,
+            [
+                "5px | 10px",
+                "15px | 20px",
+                "300 | 500",
+                "15px | 20px",
+                "10px | 20px",
+                "25px | 50px",
+                "25% | 50%",
+                "10px 25px | 20px 50px",
+                "rgb(191, 0, 64) | rgb(128, 0, 128)",
+                "10px, 15px | 20px, 20px",
+                "10px | 20px",
+                "rgba(255, 0, 0, 0.25) 1px 1px 2px | rgba(255, 0, 0, 0.5) 2px 2px 4px",
+                "blur(2px) | blur(4px)",
+                "none | auto",
+                "visible | hidden",
+            ]
+        );
+    });
+}
+
+#[test]
+fn an_animated_gap_and_font_size_move_the_layout() {
+    big_stack(|| {
+        let mut v = load(
+            "<style>body{margin:0}\
+             @keyframes g{from{column-gap:0px;font-size:10px}to{column-gap:100px;font-size:30px}}\
+             #f{display:flex;font-size:10px;animation:g 1s linear -0.5s paused}\
+             #f div{width:10px}</style><div id=f><div></div><div id=b>x</div></div>\
+             <script>setTimeout(()=>{const r=document.getElementById('b').getBoundingClientRect();\
+             console.log(r.left + ' ' + getComputedStyle(document.getElementById('b')).fontSize)},0)</script>",
+            true,
+        );
+        let t = Instant::now();
+        v.pump(t);
+        v.pump(t + ms(20));
+        assert_eq!(console(&v.drain_events()), ["60 20px"]);
+    });
 }

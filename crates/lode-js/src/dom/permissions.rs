@@ -369,9 +369,12 @@ pub(super) fn install(
         &BINDING,
         &[
             (&global, "PermissionStatus", HIDDEN),
+            (&global, "Permissions", HIDDEN),
             (&nav, "permissions", PERMANENT),
+            (&global, "UserActivation", HIDDEN),
             (&nav, "userActivation", PERMANENT),
             (&global, "ClipboardItem", HIDDEN),
+            (&global, "Clipboard", HIDDEN),
             (&nav, "clipboard", PERMANENT),
             (&doc, "execCommand", METHOD),
             (&doc, "fullscreenEnabled", PERMANENT),

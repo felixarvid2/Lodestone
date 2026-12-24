@@ -1063,7 +1063,7 @@ mod cssom_tests {
         assert!(cssom_queries("/**/ ").unwrap().is_empty());
         assert!(cssom_queries(&"a,".repeat(MAX_QUERIES_PER_LIST)).is_none());
         assert!(cssom_queries(&"a ".repeat(MAX_PRELUDE_TOKENS)).is_none());
-        assert_eq!(cssom_queries("foo(x)/*").unwrap(), ["not all"]);
+        assert_eq!(cssom_queries("foo(x").unwrap(), ["foo(x)"]);
     }
 }
 
@@ -2085,7 +2085,7 @@ mod tests {
         assert!(!m("not screen and", d()));
         assert!(!m("screen (width > 1px)", d()));
         assert!(!m("(width > 1px) (width > 2px)", d()));
-        assert!(!m("(width > 1px", d()));
+        assert!(m("(width > 1px", d()));
     }
 
     #[test]

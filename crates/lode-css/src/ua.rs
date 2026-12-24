@@ -1,7 +1,5 @@
 //! The built-in user-agent stylesheet, modelled on the HTML standard's "Rendering" section.
 //!
-//! `dialog` is the non-modal one: `showModal`, the top layer and `::backdrop` need script and are not modelled.
-//!
 //! Limitations: `details` / `summary` rendering uses a `::details-content` pseudo-element box in layout; links use `a[href]` rather than `:any-link` (same match, no `:visited`);
 //! presentational attributes are mapped in `cascade.rs` and `legacy_html.rs`; `big`/`small` use `larger`/`smaller` (x1.2).
 //!
@@ -87,7 +85,7 @@ i, em, cite, var, dfn, address { font-style: italic }
 mark { background-color: yellow; color: black }
 sub { vertical-align: sub; font-size: smaller }
 sup { vertical-align: super; font-size: smaller }
-a[href] { color: #0000EE; text-decoration: underline; cursor: pointer }
+a[href] { color: light-dark(#0000EE, #9E9EFF); text-decoration: underline; cursor: pointer }
 /* `auto` paints the focus ring: two pixels in the UA focus colour, whatever the width and
    colour; the width and colour here keep the run after an author rule that only replaces the
    style. */
@@ -134,6 +132,9 @@ input::placeholder, textarea::placeholder { color: light-dark(#757575, #b4b4b4) 
 textarea { overflow: hidden; white-space: pre-wrap; overflow-wrap: break-word;
   font-family: monospace; border: 1px solid light-dark(#767676, #858585); padding: 2px }
 input[type=search i] { box-sizing: border-box }
+input:is([type=date i], [type=time i], [type=datetime-local i], [type=month i], [type=week i]) {
+  font-family: monospace; padding: 0; padding-inline-start: 1px
+}
 /* The border and background of a control whose page sets neither are painted in its own look
    (lode-paint `controls::native_look`), which goes by the ones here. */
 select { box-sizing: border-box; background-color: light-dark(#efefef, #6b6b6b); border: 1px solid light-dark(#767676, #858585);
@@ -144,9 +145,10 @@ button, input[type=submit i], input[type=reset i], input[type=button i] {
 }
 button { white-space: inherit; overflow: visible }
 input[type=checkbox i], input[type=radio i] {
-  box-sizing: border-box; width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0;
+  box-sizing: border-box; margin: 3px 3px 3px 4px; padding: 0;
   border: 0 none; background: none; cursor: default; overflow: visible
 }
+input[type=radio i] { margin: 3px 3px 0 5px }
 input[type=hidden i] { display: none }
 /* `input type=range`, `color` and `file`, `progress` and `meter` (HTML §15.5). Range, colour,
    progress and meter are replaced boxes that paint themselves (lode-paint `controls`); the file
@@ -175,17 +177,24 @@ meter { width: 5em }
 /* `iframe` (HTML §15.4.1): a replaced box of 300 x 150 px (lode-layout `replaced`) with an inset
    border; the nested document is painted by lodestone `frames`. */
 iframe { border: 2px inset; }
+/* The source follows from the size of the box, and so must not give it. */
+img:is([sizes=auto i], [sizes^="auto," i]) {
+  contain: size !important; contain-intrinsic-size: 300px 150px !important
+}
 dialog:not([open]), [popover]:not(:popover-open) { display: none }
-dialog:modal { position: fixed; inset: 0 }
+dialog:modal {
+  position: fixed; inset: 0; overflow: auto;
+  max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em)
+}
 :fullscreen { position: fixed !important; inset: 0 !important; margin: 0 !important;
               width: 100% !important; height: 100% !important; box-sizing: border-box !important }
 :fullscreen::backdrop { background: black }
-dialog::backdrop { display: block; position: fixed; inset: 0; background-color: rgba(0,0,0,0.3) }
+dialog::backdrop { display: block; position: fixed; inset: 0; background-color: rgba(0,0,0,0.1) }
 [popover] { position: fixed; inset: 0; margin: auto; width: fit-content; height: fit-content;
- border: solid; padding: 0.25em; background-color: white; color: black }
+ overflow: auto; border: solid; padding: 0.25em; background-color: canvas; color: canvastext }
 dialog {
   position: absolute; inset-inline: 0; width: fit-content; height: fit-content; margin: auto;
-  border: solid; padding: 1em; background-color: #fff; color: #000
+  border: solid; padding: 1em; background-color: canvas; color: canvastext
 }
 option, optgroup { display: none }
 option:disabled { color: light-dark(#808080, #aaa) }

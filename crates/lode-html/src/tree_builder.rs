@@ -718,6 +718,7 @@ pub(crate) struct TreeBuilder {
     context: Option<Context>,
     /// The scripting flag: when set, `noscript` contents are raw text.
     scripting: bool,
+    srcdoc: bool,
     keep_shadow_templates: bool,
     /// The open `<template shadowrootmode>` elements that made a shadow root, with it. They are
     /// only on the stack, not in the tree.
@@ -843,6 +844,7 @@ impl TreeBuilder {
             context: None,
             scripting: options.scripting,
             keep_shadow_templates: options.keep_shadow_templates,
+            srcdoc: options.srcdoc,
             shadow_templates: Vec::new(),
             script_node: None,
             script_start: None,
@@ -2044,8 +2046,16 @@ impl TreeBuilder {
 
     // ---- before the body ----
 
+    fn missing_doctype(&mut self) {
+        if !self.srcdoc {
+            self.err("missing-doctype");
+            self.quirks = QuirksMode::Quirks;
+            self.doc.set_quirks_mode(true);
+        }
+    }
+
     /// "initial" insertion mode. A missing DOCTYPE is a parse error and puts
-    /// the document in quirks mode, as the spec requires.
+    /// the document in quirks mode, as the spec requires, unless it is a `srcdoc` one.
     fn initial(&mut self, tok: Token) -> Option<Token> {
         match tok {
             Token::Character(s) => {
@@ -2054,9 +2064,7 @@ impl TreeBuilder {
                     return None;
                 }
                 let rest = rest.to_string();
-                self.err("missing-doctype");
-                self.quirks = QuirksMode::Quirks;
-                self.doc.set_quirks_mode(true);
+                self.missing_doctype();
                 self.mode = Mode::BeforeHtml;
                 Some(Token::Character(rest))
             }
@@ -2077,12 +2085,14 @@ impl TreeBuilder {
                 force_quirks,
             } => {
                 let name = name.unwrap_or_default();
-                self.quirks = doctype_quirks(
-                    &name,
-                    public_id.as_deref(),
-                    system_id.as_deref(),
-                    force_quirks,
-                );
+                if !self.srcdoc {
+                    self.quirks = doctype_quirks(
+                        &name,
+                        public_id.as_deref(),
+                        system_id.as_deref(),
+                        force_quirks,
+                    );
+                }
                 self.doc.set_quirks_mode(self.quirks == QuirksMode::Quirks);
                 (self.doc).set_limited_quirks(self.quirks == QuirksMode::LimitedQuirks);
                 let d = self.doc.create_doctype(
@@ -2096,9 +2106,7 @@ impl TreeBuilder {
                 None
             }
             t => {
-                self.err("missing-doctype");
-                self.quirks = QuirksMode::Quirks;
-                self.doc.set_quirks_mode(true);
+                self.missing_doctype();
                 self.mode = Mode::BeforeHtml;
                 Some(t)
             }

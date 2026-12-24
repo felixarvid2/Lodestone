@@ -5,7 +5,7 @@ use std::collections::HashSet;
 mod adoption;
 
 const MAX_REGISTRY_NODES: usize = 4096;
-const MAX_ENTRY_BYTES: usize = 1 << 20;
+const MAX_ENTRY_BYTES: usize = 16 << 20;
 
 fn entry_bytes(entries: &[(String, String)]) -> usize {
     entries.iter().map(|(n, v)| n.len() + v.len() + 16).sum()
@@ -76,7 +76,10 @@ impl Document {
             self.validation.association_revision =
                 self.validation.association_revision.wrapping_add(1);
         }
-        self.record(Mutation::State { node: id });
+        self.record(Mutation::State {
+            node: id,
+            what: crate::States::OTHER,
+        });
         true
     }
     /// Custom control membership can change on upgrade without a tree edit.
@@ -128,7 +131,10 @@ impl Document {
             set.remove(&name)
         };
         if changed {
-            self.record(Mutation::State { node: id })
+            self.record(Mutation::State {
+                node: id,
+                what: crate::States::OTHER,
+            })
         }
         true
     }
@@ -144,7 +150,10 @@ impl Document {
             }
             self.validation.errors.insert(id, (flags, message));
         }
-        self.record(Mutation::State { node: id });
+        self.record(Mutation::State {
+            node: id,
+            what: crate::States::OTHER,
+        });
         true
     }
     pub fn mark_interaction(&mut self, id: NodeId, on: bool) {
@@ -154,7 +163,10 @@ impl Document {
             self.validation.touched.remove(&id)
         };
         if changed {
-            self.record(Mutation::State { node: id })
+            self.record(Mutation::State {
+                node: id,
+                what: crate::States::OTHER,
+            })
         }
     }
     pub fn will_validate(&self, id: NodeId) -> bool {
@@ -244,6 +256,8 @@ impl Document {
         let v = f::current_text(self, id);
         flag(MISSING, required && v.is_empty());
         if v.is_empty() {
+            let fields = crate::date_fields::date_fields(self, id);
+            flag(BAD, fields.is_some_and(|f| f.is_unfinished()));
             return flags;
         }
         let attr = |k: &str| e.attr(k);
@@ -299,6 +313,21 @@ impl Document {
             }
         }
         flags
+    }
+    /// Whether the value of a control lies between its limits; `None` for one without limits or
+    /// that is not validated (HTML §4.16.3, `:in-range` and `:out-of-range`).
+    pub fn in_range(&self, id: NodeId) -> Option<bool> {
+        let e = self.element(id).filter(|e| e.name == "input")?;
+        let typ = e.attr("type")?.to_ascii_lowercase();
+        let limited = match typ.as_str() {
+            "range" => true,
+            t if t == "number" || crate::numeric::temporal(t) => ["min", "max"].iter().any(|k| {
+                e.attr(k)
+                    .is_some_and(|v| crate::numeric::parse(&typ, v).is_some())
+            }),
+            _ => false,
+        };
+        (limited && self.will_validate(id)).then(|| self.validity_flags(id) & (UNDER | OVER) == 0)
     }
     pub fn matches_validity(&self, id: NodeId, valid: bool, user: bool) -> bool {
         if user && !self.validation.touched.contains(&id) {

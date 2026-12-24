@@ -56,8 +56,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use boa_engine::object::ConstructorBuilder;
 use boa_engine::object::builtins::JsArray;
-use boa_engine::object::{ConstructorBuilder, ObjectInitializer};
 use boa_engine::property::Attribute;
 use boa_engine::{
     Context, JsData, JsError as BoaError, JsNativeError, JsObject, JsResult, JsString, JsValue,
@@ -75,13 +75,13 @@ use crate::event_loop::ScriptLocation;
 
 /// Most listeners one target holds; `addEventListener` and a first `on*` assignment past it throw
 /// `QuotaExceededError`.
-pub const MAX_LISTENERS_PER_TARGET: usize = 1024;
+pub const MAX_LISTENERS_PER_TARGET: usize = 4096;
 /// Most listeners all targets of a context hold together (a standalone `EventTarget` gives its
 /// share back when it is collected).
 pub const MAX_LISTENERS_TOTAL: usize = 100_000;
 /// Deepest nesting of dispatches (a listener that dispatches an event whose listener dispatches
 /// ...); `dispatchEvent` past it throws `QuotaExceededError`.
-pub const MAX_DISPATCH_DEPTH: usize = 16;
+pub const MAX_DISPATCH_DEPTH: usize = 100;
 /// Longest event type a listener can be registered for, in bytes.
 pub const MAX_EVENT_TYPE_BYTES: usize = 256;
 /// Most listener errors and similar reports queued for the host between two
@@ -907,10 +907,10 @@ impl EventTargetData {
 // same listener budget when the document attaches, preserving object identity.
 struct ListenerTotal(Rc<Cell<usize>>);
 
-pub(crate) fn performance_object<'c>(ctx: &'c mut Context<'_>) -> ObjectInitializer<'c> {
+pub(crate) fn performance_object(ctx: &mut Context, proto: JsObject) -> JsObject {
     let total = Rc::new(Cell::new(0));
     ctx.insert_data(ListenerTotal(total.clone()));
-    ObjectInitializer::with_native_data(EventTargetData::new(total), ctx)
+    JsObject::from_proto_and_data(proto, EventTargetData::new(total))
 }
 
 pub(super) fn standalone(shared: &Shared, proto: JsObject) -> JsObject {
@@ -920,79 +920,10 @@ pub(super) fn standalone(shared: &Shared, proto: JsObject) -> JsObject {
 // ---- the driver ----
 
 /// The JS side of dispatch. `begin`, `step`, `end`, `report` and `takeHost` are native; the
-/// returned array holds `dispatchEvent` and the entry the host runs. `callBind` is the original
-/// `Function.prototype.bind` applied with `call`, captured here so that page script cannot
-/// replace it.
-const DRIVER: &str = r"(function (begin, step, end, report, reported, takeHost, settle, evaluate) {
-  var callBind = Function.prototype.call.bind(Function.prototype.bind);
-  function run(target, event) {
-    begin(target, event);
-    var s, r;
-    for (;;) {
-      s = step(r);
-      if (s === undefined) break;
-      r = undefined;
-      try {
-        var f = s[0];
-        if (s[2] === 3) throw f;
-        if (s[2] === 1) {
-          f = f.handleEvent;
-          if (typeof f !== 'function') {
-            throw new TypeError('the event listener object has no callable handleEvent');
-          }
-          settle(f, event);
-        }
-        if (s[2] === 2) {
-          // Window.onerror is the one handler where returning true cancels.
-          r = callBind(f, s[1])(event.message,event.filename,event.lineno,event.colno,event.error) !== true;
-        } else {
-          r = callBind(f, s[1])(event);
-        }
-      } catch (e) {
-        // The ErrorEvent of the exception, dispatched here so its listeners run in bytecode.
-        var p = report(e, event);
-        if (p !== undefined) {
-          var ok = true;
-          try { ok = run(p[0], p[1]); } catch (_) {}
-          reported(ok);
-        }
-      }
-    }
-    return end(event);
-  }
-  Object.defineProperty(globalThis,'reportError',{__proto__:null,configurable:true,writable:true,value:function reportError(e) {
-    if (!arguments.length) throw new TypeError('Expected an error');
-    var p=report(e);
-    if(p!==undefined){
-        var ok=true;
-        try { ok=run(p[0],p[1]); } finally { reported(ok); }
-    }
-  }});
-  // A script that script inserted. Its exception is reported, and the insertion goes on.
-  function inserted() {
-    try { evaluate(); } catch (e) {
-      var p = report(e);
-      if (p !== undefined) {
-        var ok = true;
-        try { ok = run(p[0], p[1]); } catch (_) {}
-        reported(ok);
-      }
-    }
-  }
-  return [
-    function dispatchEvent(event) { return run(this, event); },
-    function () {
-        var p = takeHost();
-        if (p === undefined) return;
-        if(p[1].type==='submit')__lodeSubmitEvent(p[1]);
-        if (run(p[0],p[1])) {
-            return __lodeLayerDefault(p[0],p[1]);
-        }
-        return false;
-    },
-    inserted
-  ];
-})";
+/// returned array holds `dispatchEvent` and the entry the host runs. `begin` says whether anything
+/// listens, so that an event nobody waits for takes no steps. `call(f, this, ...)` is the original
+/// `Function.prototype.call`, captured here so that page script cannot replace it.
+const DRIVER: &str = include_str!("events_driver.js");
 
 /// Global name of the function the host runs for a prepared trusted event. Page script can call
 /// it; it does nothing unless the host just prepared an event.
@@ -1264,6 +1195,7 @@ fn native_begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
         *ev.target.borrow_mut() = Some(target);
         *ev.current.borrow_mut() = None;
     }
+    let listened = any_listener(&shared, &path, &ty);
     shared.events.frames.borrow_mut().push(Frame {
         event,
         path,
@@ -1277,7 +1209,7 @@ fn native_begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
         registered: Origin::default(),
         outer: shared.events.current_location(),
     });
-    Ok(JsValue::undefined())
+    Ok(JsValue::from(listened))
 }
 
 /// `dispatchEvent` last step: closes the frame and returns "not canceled".

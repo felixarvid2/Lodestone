@@ -168,7 +168,7 @@ fn inert_parsing_and_xml_serialization_of_html() {
  ok(xml.includes('<html xmlns="http://www.w3.org/1999/xhtml">')&&xml.includes("<br />")&&xml.includes("&#160;"),xml);
  const table=d.createElement("table");table.setHTMLUnsafe("<tr><td>cell</td></tr>");
  ok(table.getHTML()==="<tbody><tr><td>cell</td></tr></tbody>",table.getHTML());
- throws("QuotaExceededError",()=>table.setHTMLUnsafe("x".repeat(1024).repeat(1024)+"x"));
+ throws("QuotaExceededError",()=>table.setHTMLUnsafe("x".repeat(1024).repeat(4096)+"x"));
  const svg=new DOMParser().parseFromString('<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>',"image/svg+xml");
  svg.title="Logo";ok(svg.title==="Logo"&&svg.documentElement.firstChild.localName==="title","svg title "+svg.title);
  svg.title="next";ok(svg.title==="next","replace title");
@@ -354,7 +354,7 @@ fn custom_control_budgets_use_internal_file_metadata() {
    Array.prototype[Symbol.iterator]=function(){throw Error("private array")};
    customElements.define("test-box",Box);
  } finally {Array.prototype[Symbol.iterator]=iter}
- const file=new File([new Uint8Array(1048576)],"document");
+ const file=new File([new Uint8Array(8388608)],"document");
  Object.defineProperty(file,"size",{value:0});
  for(let i=0;i<3;i++)new Box().internals.setFormValue(file);
  throws("QuotaExceededError",()=>new Box().internals.setFormValue(file));

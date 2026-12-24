@@ -225,6 +225,7 @@ fn replace(
     let options = ParserOptions {
         scripting: shared.scripting(),
         keep_shadow_templates: !shadow_roots,
+        ..Default::default()
     };
     // Inside a shadow root, markup is parsed as in its host.
     let shadow_host = matches!(change, Change::Inner)
@@ -343,6 +344,7 @@ pub(super) fn contextual_fragment(
         let options = ParserOptions {
             scripting: shared.scripting(),
             keep_shadow_templates: true,
+            ..Default::default()
         };
         let mut source = match context {
             Some(n) => lode_html::parse_fragment_in(&doc, n, &input, options)

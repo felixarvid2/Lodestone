@@ -20,10 +20,10 @@
 //!
 //! Nothing here changes the page or runs scripts, and it tells nothing about markup.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use lode_css::{Cursor, StyledDocument};
-use lode_dom::{Document, NodeData, NodeId, forms as f};
+use lode_dom::{Document, NodeData, NodeId, NodeMap, NodeSet, forms as f};
 use lode_layout::{LayoutTree, Point, Rect};
 
 use crate::frames::{FrameSet, TabStop};
@@ -223,7 +223,7 @@ impl Doc<'_> {
         squeeze(&out, MAX_LABEL_CHARS)
     }
 
-    fn name(&self, node: NodeId, labels: &HashMap<NodeId, Vec<NodeId>>) -> String {
+    fn name(&self, node: NodeId, labels: &NodeMap<Vec<NodeId>>) -> String {
         let Some(el) = self.doc.element(node) else {
             return String::new();
         };
@@ -275,9 +275,9 @@ impl Doc<'_> {
 
     /// The labels of each control, and each label's control.
     #[allow(clippy::type_complexity)]
-    fn labels(&self, tree: &[NodeId]) -> (HashMap<NodeId, Vec<NodeId>>, HashMap<NodeId, NodeId>) {
-        let mut by_control: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
-        let mut targets = HashMap::new();
+    fn labels(&self, tree: &[NodeId]) -> (NodeMap<Vec<NodeId>>, NodeMap<NodeId>) {
+        let mut by_control: NodeMap<Vec<NodeId>> = Default::default();
+        let mut targets = NodeMap::default();
         for &n in tree {
             let Some(el) = self.doc.element(n).filter(|e| e.name == "label") else {
                 continue;
@@ -448,9 +448,9 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    fn text(&mut self, d: &Doc<'_>, targets: &HashMap<NodeId, Vec<lode_paint::PaintedTarget>>) {
+    fn text(&mut self, d: &Doc<'_>, targets: &NodeMap<Vec<lode_paint::PaintedTarget>>) {
         let runs = crate::selection::collect_runs(d.doc, d.styles, d.layout);
-        let mut nth: HashMap<NodeId, usize> = HashMap::new();
+        let mut nth: NodeMap<usize> = Default::default();
         // The block and line of the last fragment, and where the line is.
         let mut last: Option<(usize, usize, Rect)> = None;
         for r in &runs {
@@ -496,15 +496,15 @@ impl Reader<'_> {
         let tree: Vec<NodeId> = d.doc.descendants(d.doc.root()).collect();
         let (labels, label_targets) = d.labels(&tree);
         let hand = |n: NodeId| d.styles.get(n).is_some_and(|s| s.cursor == Cursor::Pointer);
-        let mut roles: HashMap<NodeId, String> = HashMap::new();
+        let mut roles: NodeMap<String> = Default::default();
         for &n in &tree {
             if let Some(role) = d.role(n) {
                 roles.insert(n, role);
             }
         }
         // Where each control is painted, itself or through what is inside it.
-        let mut rects: HashMap<NodeId, Vec<Rect>> = HashMap::new();
-        let mut hands: HashSet<NodeId> = HashSet::new();
+        let mut rects: NodeMap<Vec<Rect>> = Default::default();
+        let mut hands: NodeSet = Default::default();
         for t in targets {
             let Some(r) = t.visible.and_then(|r| d.place(r)) else {
                 continue;
@@ -587,10 +587,10 @@ impl Reader<'_> {
     fn document(&mut self, d: &Doc<'_>) {
         let mut targets = d.hits.painted_targets(d.scroll);
         if d.path.is_empty() {
-            let mut away = HashMap::new();
+            let mut away = NodeMap::default();
             targets.retain(|t| !self.view.is_put_away(t.node, &mut away));
         }
-        let mut by_text: HashMap<NodeId, Vec<lode_paint::PaintedTarget>> = HashMap::new();
+        let mut by_text: NodeMap<Vec<lode_paint::PaintedTarget>> = Default::default();
         for t in &targets {
             if matches!(d.doc.data(t.node), NodeData::Text(_)) {
                 by_text.entry(t.node).or_default().push(*t);
@@ -692,7 +692,7 @@ impl View {
 
     /// Whether `node` is in a fixed box that is outside the viewport (a closed menu at the side):
     /// no scroll brings it in. `known` has the answers for the fixed boxes seen so far.
-    fn is_put_away(&self, node: NodeId, known: &mut HashMap<NodeId, bool>) -> bool {
+    fn is_put_away(&self, node: NodeId, known: &mut NodeMap<bool>) -> bool {
         let Some(page) = self.page.as_ref() else {
             return false;
         };
@@ -787,7 +787,7 @@ impl View {
         if self.control_point(index).is_some() {
             return true;
         }
-        let wanted = HashSet::from([node]);
+        let wanted = NodeSet::from_iter([node]);
         let Some(page) = self.page.as_ref() else {
             return false;
         };
@@ -806,7 +806,8 @@ impl View {
         self.reveal_stop(&TabStop { path, node, rect });
         self.flush_rendering(false);
         if self.control_point(index).is_none() {
-            let rects = (self.page.as_ref()).map(|p| p.element_rects(&HashSet::from([outer])));
+            let rects =
+                (self.page.as_ref()).map(|p| p.element_rects(&FromIterator::from_iter([outer])));
             if let Some(rect) = rects.and_then(|r| r.get(&outer).copied()) {
                 let spare = self.viewport.css_size().height - rect.height;
                 self.scroll_page_to(rect.y - (spare / 2.0).max(0.0));

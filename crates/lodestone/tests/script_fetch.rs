@@ -525,6 +525,30 @@ fn oversized_responses_reject_without_leaking_bytes_and_empty_statuses_have_no_b
 }
 
 #[test]
+fn a_response_of_several_megabytes_is_read_whole_and_in_parts() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond("https://a.test/data", 200, &[], &vec![b'7'; 5 << 20]);
+        let out = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const r=await fetch("/data"), copy=r.clone(), reader=r.body.getReader();
+                let size=0,parts=0;
+                for(;;){
+                    const part=await reader.read();
+                    if(part.done)break;
+                    size+=part.value.length;++parts;
+                }
+                console.log(size,parts>1,(await copy.text())==="7".repeat(5<<20));
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(out, ["5242880 true true"]);
+    });
+}
+
+#[test]
 fn an_opaque_html_page_cannot_read_the_site_named_in_its_base_url() {
     big_stack(|| {
         let (mut v, mock) = setup("");
@@ -579,15 +603,16 @@ fn inflight_cap_and_stop_cancel_pending_fetches_and_reject_exactly_once() {
     big_stack(|| {
         let fetcher = Arc::new(Blocked::default());
         let mut v = view(fetcher.clone(), None);
-        // Eight run and 128 wait; one more is refused.
+        // Eight run and 4096 wait; one more is refused.
         assert!(v.evaluate_script(
-            "for(let i=0;i<137;i++) fetch('/blocked').catch(e=>console.log(e.name))"
+            "let n=0;for(let i=0;i<4105;i++) fetch('/blocked').catch(e=>{
+               if(e.name!=='AbortError'||++n===4104)console.log(e.name,n)})"
         ));
-        assert_eq!(messages(&mut v), ["TypeError"]);
+        assert_eq!(messages(&mut v), ["TypeError 0"]);
         wait_flag(&fetcher.entered);
         v.stop();
         wait_flag(&fetcher.cancelled);
-        assert_eq!(wait(&mut v, 136), ["AbortError"; 136]);
+        assert_eq!(wait(&mut v, 1), ["AbortError 4104"]);
         v.pump(Instant::now());
         assert!(messages(&mut v).is_empty());
     });
@@ -1861,7 +1886,7 @@ fn bounded_half_duplex_uploads_and_following_signals() {
             ]
         );
         assert!(v.evaluate_script(r#"
-        for(const val of ["bad",new Uint8Array(16777217)])fetch('/deny',{method:'POST',duplex:"half",body:new ReadableStream({start(c){c.enqueue(val);c.close()}})}).catch(e=>console.log(e.name));
+        for(const val of ["bad",new Uint8Array(16777217)])fetch('/deny',{method:'POST',duplex:"half",body:new ReadableStream({pull(c){c.enqueue(val);c.close()}},{highWaterMark:0})}).catch(e=>console.log(e.name));
         fetch('/deny',{method:'POST',duplex:"half",signal:AbortSignal.timeout(5),body:new ReadableStream()}).catch(e=>console.log(e.name));
         "#));
         let out = wait(&mut v, 3);
@@ -2010,8 +2035,11 @@ fn blob_bodies_keep_the_size_type_default_and_preflight_rules_for_fetch_and_xhr(
               try{x.send(body)}catch(e){res(e.name)}
             });
             const out=[];
-            // A blob itself holds at most 16 MiB: no blob body can pass the request body cap.
-            try{new Blob([new Uint8Array(16777216),"x"]);out.push("made")}catch(e){out.push(e.name)}
+            // A blob that fits holds more than a request may carry once framed.
+            const big=new FormData();
+            big.append("f",new Blob([new Uint8Array(16777152)]));
+            await fetch("/bin",{method:"POST",body:big}).catch(e=>out.push(e.name));
+            out.push(await xhr("/bin",big));
             const untyped=new Blob(["u"]);
             await fetch("/bin",{method:"POST",body:untyped});
             out.push(await xhr("/bin",untyped));
@@ -2022,7 +2050,7 @@ fn blob_bodies_keep_the_size_type_default_and_preflight_rules_for_fetch_and_xhr(
         "#,
         );
         // The JSON blob forces a preflight the server does not answer: the request fails.
-        assert_eq!(result, ["QuotaExceededError load error load"]);
+        assert_eq!(result, ["TypeError error load error load"]);
         let calls = mock.calls();
         let bin: Vec<_> = calls.iter().filter(|c| c.url.path() == "/bin").collect();
         assert_eq!(
@@ -2774,7 +2802,7 @@ fn formdata_appends_are_live_and_atomic_at_the_size_and_count_limits() {
           f.append("a","second");
           const second=it.next().value;
           // Stay below the VM repetition counter while testing FormData's separate quota.
-          f.set("a","x".repeat(4096).repeat(4096).slice(1));
+          f.set("a","x".repeat(1024).repeat(16384).slice(1));
           const over=rejects(()=>f.append("x",""))&&rejects(()=>f.set("b","x"));
           const same=f.get("a").length;
           f.delete("a");
@@ -2973,14 +3001,14 @@ fn read_form_data_uses_the_request_stream_reader_and_abort_signal() {
 }
 
 #[test]
-fn read_form_data_rejects_too_many_fields_of_a_network_response_after_consumption() {
+fn read_form_data_rejects_an_oversized_network_response_after_consumption() {
     big_stack(|| {
         let (mut v, mock) = setup("");
         mock.respond(
             "https://a.test/big",
             200,
             &[("Content-Type", "application/x-www-form-urlencoded")],
-            &b"x=1&".repeat(2000),
+            &"x=1&".repeat(1025).into_bytes(),
         );
         let lines = run(
             &mut v,
@@ -3179,7 +3207,7 @@ fn local_response_stream_rejects_locked_used_and_invalid_chunks() {
                 await reader.read();reader.releaseLock();
                 attempt(()=>new Response(source));attempt(()=>r.clone());
                 const cancelled=[];
-                for(const value of ["not bytes",new Uint16Array([1]),new Uint8Array(16777217)]){
+                for(const value of ["not bytes",new Uint16Array([1])]){
                     const body=new ReadableStream({start(c){c.enqueue(value)},cancel(e){cancelled.push(e.name)}});
                     const res=new Response(body);
                     try{await res.bytes()}catch(e){errors.push(e.name)}
@@ -3190,7 +3218,7 @@ fn local_response_stream_rejects_locked_used_and_invalid_chunks() {
             })().catch(e=>console.log(e.name,e.message));
         "#,
         );
-        assert_eq!(out, ["false true 8 true TypeError,TypeError,TypeError"]);
+        assert_eq!(out, ["false true 7 true TypeError,TypeError"]);
         assert_eq!(mock.calls().len(), 1);
     });
 }
@@ -3259,13 +3287,13 @@ fn local_response_stream_respects_the_combined_byte_limit_and_null_body_statuses
             &mut v,
             r#"
             (async()=>{
-                const body=n=>new ReadableStream({start(c){
-                    c.enqueue(new Uint8Array(8388608));
+                const body=(n,parts=15)=>new ReadableStream({pull(c){
+                    if(parts--)return c.enqueue(new Uint8Array(1048576));
                     c.enqueue(new Uint8Array(n));
                     c.close();
                 }});
-                const good=await new Response(body(8388608)).bytes();
-                const tooBig=new Response(body(8388609));
+                const good=await new Response(body(1048576)).bytes();
+                const tooBig=new Response(body(1048577));
                 let error;
                 try{await tooBig.blob()}catch(e){error=e.name}
                 const unused=body(1),errors=[];
@@ -3349,7 +3377,7 @@ fn signal_handler_replacement_during_dispatch_and_quota_failure_are_atomic() {
             &mut v,
             r#"
             const c=new AbortController(),s=c.signal,out=[];
-            for(let i=0;i<1024;i++)s.addEventListener("other",()=>{});
+            for(let i=0;i<4096;i++)s.addEventListener("other",()=>{});
             try{s.onabort=()=>{}}catch(e){out.push(e.name)}
             out.push(s.onabort===null);
             const d=new AbortController(), t=d.signal;
@@ -3452,30 +3480,36 @@ fn monitoring_styles_and_fetch_is_passive_and_local() {
 }
 
 #[test]
-fn a_page_keeps_asking_and_reads_answers_of_many_mebibytes() {
+fn a_script_uploads_a_photo_and_a_large_json_body() {
     big_stack(|| {
         let (mut v, mock) = setup("");
-        mock.respond("https://a.test/n", 200, &[], b"ok").respond(
-            "https://a.test/large",
-            200,
-            &[],
-            &vec![b'a'; 5 << 20],
-        );
-        let result = run(
-            &mut v,
+        mock.respond("https://a.test/bin", 200, &[], b"ok");
+        assert!(v.evaluate_script(
             r#"
           (async()=>{
-            let n=0;
-            for(let i=0;i<300;i++)n+=(await (await fetch("/n")).text()).length;
-            const text=(await (await fetch("/large")).text()).length;
-            const reader=(await fetch("/large")).body.getReader();
-            let read=0;
-            for(let r;!(r=await reader.read()).done;)read+=r.value.length;
-            const blob=await (await fetch("/large")).blob();
-            console.log(n,text,read,blob.size);
+            const photo=new File([new Uint8Array(10<<20).fill(7)],"p.jpg",{type:"image/jpeg"});
+            const form=new FormData();
+            form.append("photo",photo);
+            await fetch("/bin",{method:"POST",body:form});
+            await new Promise((done,fail)=>{
+              const x=new XMLHttpRequest();x.open("POST","/bin");
+              x.onload=done;x.onerror=fail;x.send(form);
+            });
+            await fetch("/bin",{method:"POST",body:JSON.stringify("j".repeat(10<<20))});
+            console.log("sent");
           })().catch(e=>console.log(e.name,e.message))
         "#,
-        );
-        assert_eq!(result, ["600 5242880 5242880 5242880"]);
+        ));
+        assert_eq!(wait(&mut v, 1), ["sent"]);
+        let calls = mock.calls();
+        let sent: Vec<_> = calls.iter().filter(|c| c.url.path() == "/bin").collect();
+        assert_eq!(sent.len(), 3);
+        for call in &sent[..2] {
+            let body = call.body.as_deref().unwrap();
+            assert!((10 << 20..(10 << 20) + 512).contains(&body.len()));
+            assert!(body.windows(12).any(|w| w == b"image/jpeg\r\n"));
+            assert_eq!(body.iter().filter(|&&b| b == 7).count(), 10 << 20);
+        }
+        assert_eq!(sent[2].body.as_ref().unwrap().len(), (10 << 20) + 2);
     });
 }

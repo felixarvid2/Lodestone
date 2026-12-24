@@ -14,8 +14,9 @@
     return Object.freeze({__proto__:null,URL,keys:Object.freeze(keys),
         read:Object.freeze(read),write:Object.freeze(write),href:bind(desc(URL.prototype,"href").get),
         a,area,anchorUrl:bind(desc(a,"href").get),areaUrl:bind(desc(area,"href").get),
-        html:HTMLElement.prototype,svg:SVGElement.prototype,output:HTMLOutputElement.prototype,
-        form:HTMLFormElement.prototype,iframe:HTMLIFrameElement.prototype,
+        html:HTMLElement.prototype,svg:SVGElement.prototype,math:MathMLElement.prototype,output:HTMLOutputElement.prototype,
+        iframe:HTMLIFrameElement.prototype,script:HTMLScriptElement.prototype,
+        form:HTMLFormElement.prototype,svgLink:SVGAElement.prototype,
         getText:bind(text.get),putText:bind(text.set),remove:bind(Element.prototype.removeAttribute),
         has:Reflect.has,descriptor:Reflect.getOwnPropertyDescriptor,ownKeys:Reflect.ownKeys,
         setProto:Reflect.setPrototypeOf

@@ -7,9 +7,7 @@
 //! the compositor everywhere else. A listener of `window`, the document, its root element or its
 //! body sees them all.
 
-use std::collections::{HashMap, HashSet};
-
-use lode_dom::NodeId;
+use lode_dom::{NodeId, NodeMap, NodeSet};
 use lode_layout::{Rect, ScrollFrame};
 
 use crate::Page;
@@ -24,7 +22,7 @@ const MAX_NODES: usize = 8192;
 pub(crate) struct WheelBlockers {
     nodes: Vec<NodeId>,
     /// The boxes of the elements, of what is in them and of what is around them.
-    boxes: HashMap<NodeId, ScrollFrame>,
+    boxes: NodeMap<ScrollFrame>,
 }
 
 impl WheelBlockers {
@@ -32,11 +30,11 @@ impl WheelBlockers {
         &self.nodes
     }
 
-    pub(crate) fn boxes(&self) -> &HashMap<NodeId, ScrollFrame> {
+    pub(crate) fn boxes(&self) -> &NodeMap<ScrollFrame> {
         &self.boxes
     }
 
-    pub(crate) fn place(&mut self, boxes: HashMap<NodeId, ScrollFrame>) {
+    pub(crate) fn place(&mut self, boxes: NodeMap<ScrollFrame>) {
         self.boxes = boxes;
     }
 }
@@ -58,20 +56,20 @@ impl Page {
     }
 
     /// Notes these elements for the paint that begins, and gives the nodes whose boxes it needs.
-    pub(crate) fn note_wheel_listeners(&mut self) -> HashSet<NodeId> {
+    pub(crate) fn note_wheel_listeners(&mut self) -> NodeSet {
         let nodes = self.wheel_listeners().unwrap_or_default();
-        let mut parts = HashSet::new();
+        let mut parts = NodeSet::default();
         for &n in &nodes {
             parts.extend(self.document.flat_descendants(n).take(MAX_NODES));
             parts.extend(self.document.flat_ancestors(n));
             if parts.len() >= MAX_NODES {
                 self.wheel_blockers = WheelBlockers::default();
-                return HashSet::new();
+                return NodeSet::default();
             }
         }
         self.wheel_blockers = WheelBlockers {
             nodes,
-            boxes: HashMap::new(),
+            boxes: NodeMap::default(),
         };
         parts
     }

@@ -2,8 +2,8 @@
 //! A document pays for the side table only once a definition is registered.
 use super::{Document, HashSet, Mutation, Namespace, NodeId};
 
-const MAX_PENDING: usize = 4096;
-const MAX_BYTES: usize = 2 << 20;
+const MAX_PENDING: usize = 65_536;
+const MAX_BYTES: usize = 16 << 20;
 
 #[derive(Clone, Debug)]
 pub enum Reaction {
@@ -51,7 +51,10 @@ impl Document {
                 .upgraded
                 .insert(id)
         {
-            self.record(Mutation::State { node: id });
+            self.record(Mutation::State {
+                node: id,
+                what: crate::States::OTHER,
+            });
         }
     }
 
@@ -120,6 +123,7 @@ impl Registry {
                 parent,
                 added,
                 removed,
+                ..
             } if doc.in_chain_of(doc.root(), Some(*parent)) => {
                 for (roots, connecting) in [(removed, false), (added, true)] {
                     for &root in roots {

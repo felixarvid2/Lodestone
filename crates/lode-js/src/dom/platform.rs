@@ -24,6 +24,14 @@ impl crate::JsContext {
     }
 }
 
+/// Whether the view has touch hardware. Pages take the `ontouch…` attributes and
+/// `createEvent("TouchEvent")` for a touch screen, so Touch Events has them only there ("expose
+/// legacy touch event APIs"); the interfaces are always there. Settled when the document is
+/// attached.
+pub(super) fn exposes_touch(ctx: &Context) -> bool {
+    ctx.get_data::<ViewInfo>().is_some_and(|v| v.touches > 0)
+}
+
 /// The identity that the host set.
 pub(super) fn user_agent(ctx: &Context) -> Option<&'static str> {
     ctx.get_data::<Agent>().map(|a| a.0)
@@ -64,12 +72,7 @@ pub(super) static READER: lazy::Binding = lazy::Binding {
     ],
 };
 
-const READER_CAPTURE: &str = r#"(function(){
-    "use strict";
-    const bind=f=>Function.call.bind(f),getter=k=>bind(Object.getOwnPropertyDescriptor(Blob.prototype,k).get);
-    return Object.freeze({__proto__:null,size:getter("size"),mime:getter("type"),
-        Decoder:TextDecoder,decode:bind(TextDecoder.prototype.decode),construct:Reflect.construct});
-})()"#;
+const READER_CAPTURE: &str = include_str!("reader_capture.js");
 
 fn install_reader(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
     let captured = lazy::capture(ctx, READER_CAPTURE)?;
@@ -84,15 +87,10 @@ fn install_reader(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
         Some(captured),
     )?;
     // Preserve the non-writable driver that XHR binds before page scripts.
-    let progress = lazy::capture(
-        ctx,
-        r#"(function(ensure){
-        return function progressEvent(type,loaded=0,total=0){return ensure()(type,loaded,total)};
-    })"#,
-    )?
-    .as_callable()
-    .ok_or_else(illegal)?
-    .call(&JsValue::undefined(), &[ensure.into()], ctx)?;
+    let progress = lazy::capture(ctx, include_str!("progress_event.js"))?
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(&JsValue::undefined(), &[ensure.into()], ctx)?;
     ctx.register_global_property(
         boa_engine::js_string!("__lodeProgressEvent"),
         progress,
@@ -114,33 +112,7 @@ pub(super) static RANGES: lazy::Binding = lazy::Binding {
 };
 
 // Ranges, traversal, ARIA and XPath share these original operations in one realm.
-const RANGE_CAPTURE: &str = r#"(function(){
-    "use strict";
-    const desc=Object.getOwnPropertyDescriptor, bind=f=>Function.call.bind(f);
-    const getter=(p,k)=>bind(desc(p,k).get);
-    const N=Node.prototype, D=Document.prototype, C=CharacterData.prototype, E=Element.prototype;
-    const M=Map.prototype, S=Set.prototype, L=NodeList.prototype;
-    return Object.freeze({
-        __proto__:null,call:bind(Function.prototype.call),name:getter(N,"nodeName"),
-        cmp:bind(N.compareDocumentPosition),root:bind(N.getRootNode),
-        type:getter(N,"nodeType"),parent:getter(N,"parentNode"),next:getter(N,"nextSibling"),
-        previous:getter(N,"previousSibling"),owner:getter(N,"ownerDocument"),
-        first:getter(N,"firstChild"),last:getter(N,"lastChild"),parentElement:getter(N,"parentElement"),
-        closest:bind(E.closest),insertData:bind(C.insertData),
-        textNode:bind(D.createTextNode),codePoint:bind(String.prototype.codePointAt),
-        lastIndex:bind(String.prototype.lastIndexOf),
-        contains:bind(N.contains),children:getter(N,"childNodes"),count:getter(L,"length"),item:bind(L.item),
-        data:getter(C,"data"),setData:bind(desc(C,"data").set),text:getter(N,"textContent"),
-        deleteData:bind(C.deleteData),split:bind(Text.prototype.splitText),clone:bind(N.cloneNode),
-        fragment:bind(D.createDocumentFragment),append:bind(N.appendChild),insert:bind(N.insertBefore),
-        remove:bind(N.removeChild),replace:bind(E.replaceChildren),rects:bind(E.getClientRects),
-        Rect:DOMRect,rectData:bind(DOMRectReadOnly.prototype.toJSON),min:Math.min,max:Math.max,
-        construct:Reflect.construct,Set,eachMap:bind(M.forEach),eachSet:bind(S.forEach),setHas:bind(S.has),setAdd:bind(S.add),
-        setDelete:bind(S.delete),setClear:bind(S.clear),setSize:getter(S,"size"),
-        setValues:bind(S.values),setEntries:bind(S.entries),mapSize:getter(M,"size"),
-        mapEntries:bind(M.entries),mapValues:bind(M.values),mapKeys:bind(M.keys)
-    });
-})()"#;
+const RANGE_CAPTURE: &str = include_str!("range_capture.js");
 
 pub(super) fn install(
     ctx: &mut Context,
@@ -193,6 +165,7 @@ pub(super) fn install(
             (&p.document, "createRange", lazy::METHOD),
             (&p.document, "getSelection", lazy::METHOD),
             (&global, "getSelection", lazy::HIDDEN),
+            (&global, "AbstractRange", lazy::HIDDEN),
             (&global, "StaticRange", lazy::HIDDEN),
             (&global, "Highlight", lazy::HIDDEN),
             (&global, "HighlightRegistry", lazy::HIDDEN),

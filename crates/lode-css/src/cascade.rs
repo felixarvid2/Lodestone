@@ -1094,7 +1094,7 @@ fn resolve_animations(
     web: &[lode_dom::WebAnimation],
 ) -> u8 {
     let mut inherits = 0;
-    use crate::animation::{Part, Track, variables};
+    use crate::animation::{Composite, Part, Track, variables};
     let vars = important.base.as_ref().unwrap_or(v.vars);
     use crate::transition::{is_animatable, read};
     let default = crate::AnimationStyle::default();
@@ -1153,6 +1153,7 @@ fn resolve_animations(
         let mut tracks: Vec<Track> = Vec::new();
         let mut var_tracks: Vec<variables::VariableTrack> = Vec::new();
         let mut initial_timing = None;
+        let mut composition = Vec::new();
         for group in rule.frames.chunk_by(|x, y| x.0 == y.0) {
             let offset = group[0].0;
             let mut declared = Vec::new();
@@ -1186,6 +1187,17 @@ fn resolve_animations(
                     ),
                     _ => continue,
                 };
+                if p == Prop::AnimationComposition {
+                    if let DeclValue::Specified(Value::ScrollAnimation(
+                        crate::AnimationValue::Composition(list),
+                    )) = &val
+                        && let Some(&op) = list.first()
+                    {
+                        composition.retain(|&(at, _)| at != offset);
+                        composition.push((offset, op));
+                    }
+                    continue;
+                }
                 if p == Prop::AnimationTimingFunction {
                     if let DeclValue::Specified(Value::Animation(list)) = &val
                         && let Some(Part::Timing(t)) = list.first()
@@ -1266,9 +1278,14 @@ fn resolve_animations(
             let Some(underlying) = read(style, track.prop) else {
                 return false;
             };
-            if spec.control.as_ref().is_some_and(|c| {
-                c.iteration_accumulate || c.default_op != 0 || !c.composition.is_empty()
-            }) {
+            if spec.composite != Composite::Replace
+                || !spec.composition.is_empty()
+                || !composition.is_empty()
+                || spec
+                    .control
+                    .as_ref()
+                    .is_some_and(|c| c.iteration_accumulate)
+            {
                 track.base = Some(Arc::new(underlying.clone()));
             }
             if track.points[0].0 != 0. {
@@ -1296,6 +1313,10 @@ fn resolve_animations(
                 track.points.push((1., value, None));
             }
         }
+        // Script's own keyframes brought theirs.
+        if spec.composition.is_empty() {
+            spec.composition = composition.into();
+        }
         spec.variables = var_tracks.into();
         spec.tracks = tracks.into();
         effects.push(spec);
@@ -1309,6 +1330,7 @@ fn resolve_animations(
 fn compute_animation(
     cascaded: &[Option<DeclValue>; PROP_COUNT],
     parent: &ComputedStyle,
+    ctx: &Ctx,
 ) -> Option<Arc<crate::AnimationStyle>> {
     let mut out: Option<crate::AnimationStyle> = None;
     for (i, p) in crate::animation::PROPS.into_iter().enumerate() {
@@ -1321,6 +1343,17 @@ fn compute_animation(
             _ => continue,
         };
         out.get_or_insert_with(Default::default).lists[i] = Some(v);
+    }
+    match act(cascaded, Prop::AnimationComposition) {
+        Act::Value(Value::ScrollAnimation(crate::AnimationValue::Composition(v))) => {
+            out.get_or_insert_with(Default::default).composition = v.clone();
+        }
+        Act::Inherit => {
+            if let Some(a) = &parent.animation {
+                out.get_or_insert_with(Default::default).composition = a.composition.clone();
+            }
+        }
+        _ => {}
     }
     match act(cascaded, Prop::AnimationTimeline) {
         Act::Value(Value::ScrollAnimation(crate::AnimationValue::Timeline(v))) => {
@@ -1335,7 +1368,8 @@ fn compute_animation(
     }
     match act(cascaded, Prop::AnimationRangeStart) {
         Act::Value(Value::ScrollAnimation(crate::AnimationValue::RangeStart(v))) => {
-            out.get_or_insert_with(Default::default).range_start = v.clone();
+            out.get_or_insert_with(Default::default).range_start =
+                v.iter().map(|r| r.map(|v| resolve_lp(v, ctx))).collect();
         }
         Act::Inherit => {
             if let Some(a) = &parent.animation {
@@ -1346,7 +1380,8 @@ fn compute_animation(
     }
     match act(cascaded, Prop::AnimationRangeEnd) {
         Act::Value(Value::ScrollAnimation(crate::AnimationValue::RangeEnd(v))) => {
-            out.get_or_insert_with(Default::default).range_end = v.clone();
+            out.get_or_insert_with(Default::default).range_end =
+                v.iter().map(|r| r.map(|v| resolve_lp(v, ctx))).collect();
         }
         Act::Inherit => {
             if let Some(a) = &parent.animation {
@@ -1390,7 +1425,7 @@ fn compute_scroll_timeline(
         .map(Arc::new)
 }
 
-/// The `view-timeline-*` longhands; `None` when all are initial.
+/// The `view-timeline-*` longhands and `timeline-scope`; `None` when all are initial.
 fn compute_view_timeline(
     cascaded: &[Option<DeclValue>; PROP_COUNT],
     parent: &ComputedStyle,
@@ -1404,6 +1439,17 @@ fn compute_view_timeline(
         }
         Act::Value(Value::ScrollAnimation(crate::AnimationValue::ViewNames(n))) => {
             out.get_or_insert_with(Default::default).names = n.clone();
+        }
+        _ => {}
+    }
+    match act(cascaded, Prop::TimelineScope) {
+        Act::Inherit => {
+            if let Some(t) = &parent.view_timeline {
+                out.get_or_insert_with(Default::default).scope = t.scope.clone();
+            }
+        }
+        Act::Value(Value::ScrollAnimation(crate::AnimationValue::Scope(v))) => {
+            out.get_or_insert_with(Default::default).scope = v.clone();
         }
         _ => {}
     }
@@ -2643,12 +2689,7 @@ fn unit_ratios(
     style: &ComputedStyle,
 ) -> crate::FontUnitRatios {
     fonts
-        .unit_ratios(
-            style.font_family,
-            &style.font_family_names,
-            style.font_weight,
-            style.font_style != crate::FontStyle::Normal,
-        )
+        .unit_ratios(style)
         .unwrap_or_else(|| crate::font_unit_ratios(style.font_family, style.font_weight))
 }
 
@@ -2832,6 +2873,10 @@ fn apply_try_tactic(s: &mut ComputedStyle, t: PositionTryTactic) {
                 AlignItems::FlexEnd => AlignItems::FlexStart,
                 AlignItems::FlowStart => AlignItems::FlowEnd,
                 AlignItems::FlowEnd => AlignItems::FlowStart,
+                AlignItems::SelfStart => AlignItems::SelfEnd,
+                AlignItems::SelfEnd => AlignItems::SelfStart,
+                AlignItems::Left => AlignItems::Right,
+                AlignItems::Right => AlignItems::Left,
                 other => other,
             };
         }
@@ -3155,6 +3200,7 @@ fn compute_element_into(
     let dark = s.color_scheme.uses_dark();
     s.color = match act(cascaded, Prop::Color) {
         Act::Inherit | Act::Value(Value::Color(ColorValue::CurrentColor)) => parent.color,
+        Act::Initial if dark => Color::WHITE,
         Act::Initial => Color::BLACK,
         Act::Value(Value::Color(c)) => c.resolve(parent.color, dark),
         Act::Value(_) => parent.color,
@@ -3217,11 +3263,12 @@ fn compute_element_into(
         Act::Value(_) => parent.font_variant_ligatures,
     };
     s.font_variant_alternates = match act(cascaded, Prop::FontVariantAlternates) {
-        Act::Inherit => parent.font_variant_alternates.clone(),
+        Act::Inherit => (*parent.font_variant_alternates).clone(),
         Act::Initial => FontVariantAlternates::default(),
         Act::Value(Value::FontVariantAlternates(v)) => v.clone(),
-        Act::Value(_) => parent.font_variant_alternates.clone(),
-    };
+        Act::Value(_) => (*parent.font_variant_alternates).clone(),
+    }
+    .into();
     s.font_kerning = match act(cascaded, Prop::FontKerning) {
         Act::Inherit => parent.font_kerning,
         Act::Initial => FontKerning::Auto,
@@ -3444,10 +3491,10 @@ fn compute_element_into(
         Act::Value(Value::Appearance(v)) => *v,
         Act::Value(_) => crate::Appearance::None,
     };
-    s.touch_none = match act(cascaded, Prop::TouchAction) {
-        Act::Inherit => parent.touch_none,
-        Act::Value(Value::TouchNone(v)) => *v,
-        _ => false,
+    s.touch_action = match act(cascaded, Prop::TouchAction) {
+        Act::Inherit => parent.touch_action,
+        Act::Value(Value::TouchAction(v)) => *v,
+        _ => crate::TouchAction::AUTO,
     };
     s.smooth_scroll = match act(cascaded, Prop::ScrollBehavior) {
         Act::Inherit => parent.smooth_scroll,
@@ -3485,10 +3532,11 @@ fn compute_element_into(
         Act::Value(_) => OverscrollBehavior::Auto,
     };
     s.anchor_name = match act(cascaded, Prop::AnchorName) {
-        Act::Inherit => parent.anchor_name.clone(),
+        Act::Inherit => (*parent.anchor_name).clone(),
         Act::Value(Value::AnchorName(n)) => n.clone(),
         Act::Initial | Act::Value(_) => Vec::new(),
-    };
+    }
+    .into();
     s.position_anchor = match act(cascaded, Prop::PositionAnchor) {
         Act::Inherit => parent.position_anchor.clone(),
         Act::Value(Value::PositionAnchor(n)) => n.clone(),
@@ -3505,10 +3553,11 @@ fn compute_element_into(
         Act::Initial | Act::Value(_) => crate::PositionArea::None,
     };
     s.position_try_fallbacks = match act(cascaded, Prop::PositionTryFallbacks) {
-        Act::Inherit => parent.position_try_fallbacks.clone(),
+        Act::Inherit => (*parent.position_try_fallbacks).clone(),
         Act::Value(Value::PositionTryFallbacks(v)) => v.clone(),
         Act::Initial | Act::Value(_) => Vec::new(),
-    };
+    }
+    .into();
     s.position_try_order = match act(cascaded, Prop::PositionTryOrder) {
         Act::Inherit => parent.position_try_order,
         Act::Value(Value::PositionTryOrder(v)) => *v,
@@ -3667,14 +3716,16 @@ fn compute_element_into(
         Act::Inherit => parent.letter_spacing,
         Act::Initial => 0.0,
         Act::Value(Value::Lp(Lp::Len(l))) => clamp_length(l.resolve(&ctx)),
-        Act::Value(Value::Lp(Lp::Calc(c))) => clamp_length(calc_px(c, &ctx, 0.0)),
+        Act::Value(Value::Lp(Lp::Percent(p))) => clamp_length(p / 100.0 * s.font_size),
+        Act::Value(Value::Lp(Lp::Calc(c))) => clamp_length(calc_px(c, &ctx, s.font_size)),
         Act::Value(_) => parent.letter_spacing,
     };
     s.word_spacing = match act(cascaded, Prop::WordSpacing) {
         Act::Inherit => parent.word_spacing,
         Act::Initial => 0.0,
         Act::Value(Value::Lp(Lp::Len(l))) => clamp_length(l.resolve(&ctx)),
-        Act::Value(Value::Lp(Lp::Calc(c))) => clamp_length(calc_px(c, &ctx, 0.0)),
+        Act::Value(Value::Lp(Lp::Percent(p))) => clamp_length(p / 100.0 * s.font_size),
+        Act::Value(Value::Lp(Lp::Calc(c))) => clamp_length(calc_px(c, &ctx, s.font_size)),
         Act::Value(_) => parent.word_spacing,
     };
     s.tab_size = match act(cascaded, Prop::TabSize) {
@@ -3926,7 +3977,7 @@ fn compute_element_into(
         crate::InitialLetter::Normal
     };
     s.transition = compute_transition(cascaded, parent);
-    s.animation = compute_animation(cascaded, parent);
+    s.animation = compute_animation(cascaded, parent, &ctx);
     s.scroll_timeline = compute_scroll_timeline(cascaded, parent);
     s.view_timeline = compute_view_timeline(cascaded, parent);
     s.opacity = match act(cascaded, Prop::Opacity) {
@@ -4539,7 +4590,8 @@ fn compute_element_into(
         })
         .collect();
 
-    (s.width, s.size_keywords.width) = match act(cascaded, Prop::Width) {
+    let mut keywords = crate::SizeKeywords::default();
+    (s.width, keywords.width) = match act(cascaded, Prop::Width) {
         Act::Inherit => (parent.width.clone(), parent.size_keywords.width.clone()),
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
         Act::Value(Value::AnchorSize(a)) => (resolve_anchor_size(a, &ctx), SizeKeyword::None),
@@ -4547,7 +4599,7 @@ fn compute_element_into(
         Act::Value(Value::CalcSize(k)) => resolve_calc_size(k, &ctx),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
-    (s.height, s.size_keywords.height) = match act(cascaded, Prop::Height) {
+    (s.height, keywords.height) = match act(cascaded, Prop::Height) {
         Act::Inherit => (parent.height.clone(), parent.size_keywords.height.clone()),
         Act::Initial => (LengthPercentageAuto::Auto, SizeKeyword::None),
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
@@ -4559,7 +4611,7 @@ fn compute_element_into(
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
 
-    (s.min_width, s.size_keywords.min_width) = match act(cascaded, Prop::MinWidth) {
+    (s.min_width, keywords.min_width) = match act(cascaded, Prop::MinWidth) {
         Act::Inherit => (
             parent.min_width.clone(),
             parent.size_keywords.min_width.clone(),
@@ -4570,7 +4622,7 @@ fn compute_element_into(
         Act::Value(Value::CalcSize(k)) => resolve_calc_size(k, &ctx),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
-    (s.max_width, s.size_keywords.max_width) = match act(cascaded, Prop::MaxWidth) {
+    (s.max_width, keywords.max_width) = match act(cascaded, Prop::MaxWidth) {
         Act::Inherit => (
             parent.max_width.clone(),
             parent.size_keywords.max_width.clone(),
@@ -4581,7 +4633,7 @@ fn compute_element_into(
         Act::Value(Value::CalcSize(k)) => resolve_calc_size(k, &ctx),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
-    (s.min_height, s.size_keywords.min_height) = match act(cascaded, Prop::MinHeight) {
+    (s.min_height, keywords.min_height) = match act(cascaded, Prop::MinHeight) {
         Act::Inherit => (
             parent.min_height.clone(),
             parent.size_keywords.min_height.clone(),
@@ -4593,7 +4645,7 @@ fn compute_element_into(
         Act::Value(Value::CalcSize(k)) => resolve_calc_size(k, &ctx),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
-    (s.max_height, s.size_keywords.max_height) = match act(cascaded, Prop::MaxHeight) {
+    (s.max_height, keywords.max_height) = match act(cascaded, Prop::MaxHeight) {
         Act::Inherit => (
             parent.max_height.clone(),
             parent.size_keywords.max_height.clone(),
@@ -4605,6 +4657,7 @@ fn compute_element_into(
         Act::Value(Value::CalcSize(k)) => resolve_calc_size(k, &ctx),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
+    s.size_keywords = keywords.into();
     s.box_sizing = match act(cascaded, Prop::BoxSizing) {
         Act::Inherit => parent.box_sizing,
         Act::Initial => BoxSizing::ContentBox,
@@ -4864,10 +4917,11 @@ fn compute_element_into(
         Act::Initial | Act::Value(_) => GradientPoint::CENTER,
     };
     s.object_view_box = match act(cascaded, Prop::ObjectViewBox) {
-        Act::Inherit => parent.object_view_box.clone(),
+        Act::Inherit => (*parent.object_view_box).clone(),
         Act::Value(Value::ObjectViewBox(Some(v))) => Some(resolve_view_box(v, &ctx)),
         Act::Initial | Act::Value(_) => None,
-    };
+    }
+    .into();
     s.image_rendering = match act(cascaded, Prop::ImageRendering) {
         Act::Inherit => parent.image_rendering,
         Act::Value(Value::ImageRendering(v)) => *v,
@@ -4894,20 +4948,22 @@ fn compute_element_into(
         Act::Initial | Act::Value(_) => crate::TransformStyle::Flat,
     };
     s.will_change = match act(cascaded, Prop::WillChange) {
-        Act::Inherit => parent.will_change.clone(),
+        Act::Inherit => (*parent.will_change).clone(),
         Act::Value(Value::WillChange(v)) => v.clone(),
         Act::Initial | Act::Value(_) => Vec::new(),
-    };
+    }
+    .into();
     s.container_type = match act(cascaded, Prop::ContainerType) {
         Act::Inherit => parent.container_type,
         Act::Value(Value::ContainerType(t)) => *t,
         Act::Initial | Act::Value(_) => crate::ContainerType::Normal,
     };
     s.container_name = match act(cascaded, Prop::ContainerName) {
-        Act::Inherit => parent.container_name.clone(),
+        Act::Inherit => (*parent.container_name).clone(),
         Act::Value(Value::ContainerName(n)) => n.clone(),
         Act::Initial | Act::Value(_) => Vec::new(),
-    };
+    }
+    .into();
     (s.aspect_ratio, s.aspect_ratio_auto, s.aspect_ratio_terms) =
         match act(cascaded, Prop::AspectRatio) {
             Act::Inherit => (
@@ -4943,17 +4999,19 @@ fn compute_element_into(
             .collect()
     };
     s.filter = match act(cascaded, Prop::Filter) {
-        Act::Inherit => parent.filter.clone(),
+        Act::Inherit => (*parent.filter).clone(),
         Act::Value(Value::Filter(list)) => resolve_filters(list),
         Act::Initial | Act::Value(_) => Vec::new(),
-    };
+    }
+    .into();
     s.backdrop_filter = match act(cascaded, Prop::BackdropFilter) {
-        Act::Inherit => parent.backdrop_filter.clone(),
+        Act::Inherit => (*parent.backdrop_filter).clone(),
         Act::Value(Value::Filter(list)) => resolve_filters(list),
         Act::Initial | Act::Value(_) => Vec::new(),
-    };
-    s.mask = compute_mask(cascaded, parent, &ctx, s.color, dark);
-    s.mask_border = compute_mask_border(cascaded, parent, &ctx, s.color, dark);
+    }
+    .into();
+    s.mask = compute_mask(cascaded, parent, &ctx, s.color, dark).into();
+    s.mask_border = compute_mask_border(cascaded, parent, &ctx, s.color, dark).into();
     s.clip = match act(cascaded, Prop::Clip) {
         Act::Inherit => parent.clip,
         Act::Value(Value::Clip(Some(sides))) => Some(std::array::from_fn(|i| {
@@ -5013,10 +5071,11 @@ fn compute_element_into(
         };
     }
     s.text_overflow = match act(cascaded, Prop::TextOverflow) {
-        Act::Inherit => parent.text_overflow.clone(),
+        Act::Inherit => (*parent.text_overflow).clone(),
         Act::Value(Value::TextOverflow(v)) => v.clone(),
         Act::Initial | Act::Value(_) => TextOverflow::Clip,
-    };
+    }
+    .into();
     s.scrollbar_width = match act(cascaded, Prop::ScrollbarWidth) {
         Act::Inherit => parent.scrollbar_width,
         Act::Value(Value::ScrollbarWidth(v)) => *v,
@@ -5063,9 +5122,9 @@ fn compute_element_into(
         Act::Value(Value::CounterOps(v)) => v.clone(),
         Act::Initial | Act::Value(_) => Vec::new(),
     };
-    s.counter_reset = counter_ops(Prop::CounterReset, &parent.counter_reset);
-    s.counter_increment = counter_ops(Prop::CounterIncrement, &parent.counter_increment);
-    s.counter_set = counter_ops(Prop::CounterSet, &parent.counter_set);
+    s.counter_reset = counter_ops(Prop::CounterReset, &parent.counter_reset).into();
+    s.counter_increment = counter_ops(Prop::CounterIncrement, &parent.counter_increment).into();
+    s.counter_set = counter_ops(Prop::CounterSet, &parent.counter_set).into();
     s.quotes = match act(cascaded, Prop::Quotes) {
         Act::Inherit => parent.quotes.clone(),
         Act::Value(Value::Quotes(q)) => q.clone(),
@@ -5350,6 +5409,32 @@ fn is_block_container(d: Display) -> bool {
 ///
 /// Returned as the CSS text of the declarations (parsed by [`presentational_hints`]): style
 /// sharing compares it byte for byte.
+/// The root element has the text colour of its colour scheme, and the scheme that the first
+/// `<meta name="color-scheme">` with a valid one names (CSS Color Adjust 1 §2.1).
+fn root_hints(doc: &lode_dom::Document, root: lode_dom::NodeId, css: &mut String) {
+    css.push_str("color:initial;");
+    let head = doc.children(root).find(|&n| doc.is_element(n, "head"));
+    let schemes = head.into_iter().flat_map(|h| doc.children(h));
+    let scheme = schemes.filter_map(|n| color_scheme_meta(doc, n)).find(|v| {
+        // Nothing but the names of schemes comes into the declarations.
+        v.len() <= 256
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b" \t\n\r\x0c-_".contains(&b))
+            && !presentational_hints(&format!("color-scheme:{v}")).is_empty()
+    });
+    if let Some(scheme) = scheme {
+        css.push_str(&format!("color-scheme:{scheme};"));
+    }
+}
+
+/// The `content` of `node` if it is a `<meta name="color-scheme">`.
+pub fn color_scheme_meta(doc: &lode_dom::Document, node: lode_dom::NodeId) -> Option<&str> {
+    let e = doc.element(node).filter(|e| e.name == "meta")?;
+    let name = e.attr("name")?;
+    (doc.is_element(node, "meta") && name.trim_ascii().eq_ignore_ascii_case("color-scheme"))
+        .then(|| e.attr("content").unwrap_or_default())
+}
+
 fn presentational_hint_css(
     doc: &lode_dom::Document,
     el: lode_dom::NodeId,
@@ -5390,7 +5475,11 @@ fn presentational_hint_css(
                     css.push_str(&format!("{name}:{v};"));
                 }
             }
+            if html && data.name != "iframe" {
+                css.push_str(&ratio_hint(data));
+            }
         }
+        "video" if html => css.push_str(&ratio_hint(data)),
         "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if html => {
             // HTML rendering hints have lower priority than author declarations.
             // Only emit fixed CSS strings, never the attribute itself.
@@ -5434,6 +5523,7 @@ fn presentational_hint_css(
                     css.push_str(&format!("{name}:{v};"));
                 }
             }
+            css.push_str(&ratio_hint(data));
         }
         "input" if html => {
             if lode_dom::forms::input_type(data).is_some_and(|t| t.is_text_field()) {
@@ -5554,6 +5644,19 @@ pub(crate) fn html_dimension(value: &str) -> Option<String> {
     } else {
         format!("{n}px")
     })
+}
+
+/// The `width` and `height` of an image also give its `aspect-ratio` (HTML §15.4.3), so that it
+/// keeps its place while it loads: the ratio of a loaded image is its own.
+fn ratio_hint(data: &lode_dom::ElementData) -> String {
+    let side = |name| data.attr(name).and_then(html_dimension);
+    match (side("width"), side("height")) {
+        (Some(w), Some(h)) => match (w.strip_suffix("px"), h.strip_suffix("px")) {
+            (Some(w), Some(h)) => format!("aspect-ratio:auto {w}/{h};"),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
 }
 
 /// The `width` or `height` of an `<svg>`. They are presentation attributes, so the value is CSS
@@ -5741,6 +5844,7 @@ fn cascade_declarations(
         ));
     }
     applicable.sort_by_key(|a| a.0);
+    let parent_size = DeclKind::Longhand(Prop::FontSize, DeclValue::Unset);
     let mut winners: [Option<&DeclKind>; PROP_COUNT] = [None; PROP_COUNT];
     let mut custom: Vec<(&Arc<str>, &CustomValue)> = Vec::new();
     // When logical properties occur, resolve their axes before mapping any
@@ -5860,8 +5964,8 @@ fn cascade_declarations(
                 Ctx::with_ratios(p.font_size, env.rem, env.vp, unit_ratios(env.fonts, p))
                     .with_cq(env.cq)
                     .with_lh(line_height_px(env.fonts, p));
-            // A `font-size` or `math-depth` set with `var()` is not known yet: its em is
-            // the parent's and `font-size: math` uses the parent's depth.
+            // A `math-depth` set with `var()` is not known yet: `font-size: math` uses the
+            // parent's depth.
             let depth = match winners[Prop::MathDepth as usize] {
                 Some(DeclKind::Longhand(_, DeclValue::Specified(Value::MathDepth(d)))) => {
                     math_depth_value(d, p.math_depth, p.math_style)
@@ -5869,18 +5973,52 @@ fn cascade_declarations(
                 Some(DeclKind::Longhand(_, DeclValue::Initial)) => 0,
                 _ => p.math_depth,
             };
-            let fs = match winners[Prop::FontSize as usize] {
-                Some(DeclKind::Longhand(_, DeclValue::Specified(Value::FontSize(v)))) => {
+            let size = |v: &DeclValue| match v {
+                DeclValue::Specified(Value::FontSize(v)) => {
                     clamp_font_size(font_size_value(v, p, &parent_ctx, env.fonts, depth))
                 }
-                Some(DeclKind::Longhand(_, DeclValue::Initial)) => MEDIUM_FONT_SIZE,
+                DeclValue::Initial => MEDIUM_FONT_SIZE,
                 _ => p.font_size,
             };
-            rc.ctx = Some(
-                Ctx::with_ratios(fs, env.rem, env.vp, unit_ratios(env.fonts, p))
-                    .with_cq(env.cq)
-                    .with_lh(line_height_px(env.fonts, p)),
-            );
+            let lengths = |fs: f32| {
+                Some(
+                    Ctx::with_ratios(fs, env.rem, env.vp, unit_ratios(env.fonts, p))
+                        .with_cq(env.cq)
+                        .with_lh(line_height_px(env.fonts, p)),
+                )
+            };
+            match winners[Prop::FontSize as usize] {
+                Some(DeclKind::Longhand(_, v)) => rc.ctx = lengths(size(v)),
+                // A font size set with `var()` is only known with the custom properties: they are
+                // computed for the parent's size, and again below for the one that gives.
+                Some(DeclKind::Pending(prop, pending))
+                    if custom.iter().any(|(name, _)| env.reg.get(name).is_some()) =>
+                {
+                    let mut size_for = |fs: f32| {
+                        rc.ctx = lengths(fs);
+                        let vars = compute_element_vars(
+                            parent_vars,
+                            &base,
+                            &custom,
+                            &rc,
+                            hasher,
+                            var_budget,
+                        );
+                        let mut cache = Vec::new();
+                        size(&resolve_pending(
+                            *prop, pending, &vars, &rc, hasher, var_budget, &mut cache,
+                        ))
+                    };
+                    let fs = size_for(p.font_size);
+                    // Another size with its own `em`: the two depend on each other, and a font
+                    // size in a cycle is invalid at computed-value time.
+                    if fs != p.font_size && size_for(fs) != fs {
+                        rc.ctx = lengths(p.font_size);
+                        winners[Prop::FontSize as usize] = Some(&parent_size);
+                    }
+                }
+                _ => rc.ctx = lengths(p.font_size),
+            }
         }
         if let Some((samples, transitions)) = env.samples {
             important.base = Some(if custom.is_empty() {
@@ -6463,6 +6601,13 @@ impl HitHasher {
     fn finish(&self) -> u64 {
         self.hasher.finish()
     }
+
+    /// The hash of what was added, for an element whose parent has the result `parent`.
+    fn below(&self, parent: u64) -> u64 {
+        let mut hasher = self.hasher;
+        hasher.write_u64(parent);
+        hasher.finish()
+    }
 }
 
 /// Whether a `::first-letter` applies to a box with this `display` (CSS Pseudo-Elements 4 §2.2).
@@ -6505,6 +6650,8 @@ pub(crate) struct IncState {
     pub env: Environment,
     /// Upper bound of the bytes of generated content charged so far.
     pub generated_bytes: usize,
+    /// The scope root and limit tests since the last full restyle, with those of it.
+    pub scope_tests: u64,
     pub features: std::sync::Arc<crate::selector::Features>,
     /// The sheets the styles were computed with.
     pub sheets: Vec<Stylesheet>,
@@ -6515,13 +6662,15 @@ pub(crate) struct IncState {
     /// The container sizes the styles were computed with, when they can depend on them (see
     /// [`crate::needs_container_pass`]).
     pub sizes: Option<std::sync::Arc<crate::ContainerSizes>>,
-    /// An incremental restyle is possible: no budget or cap was hit, no `::first-line` rules,
-    /// and all scope boundaries can be tracked within budget.
+    /// An incremental restyle is possible: no budget or cap was hit, no element has a
+    /// `::first-line`, and the elements themselves tell all scope boundaries.
     pub ok: bool,
 }
 
 /// Most entries of a [`Pass`]'s style sharing cache. A constant: page content cannot grow it.
-pub(crate) const SHARE_CACHE_SIZE: usize = 16;
+/// Lists repeat with a period, `:nth-child(5n)` or a class in turn, and an item has several
+/// elements: what repeats must still be there when its turn comes again.
+pub(crate) const SHARE_CACHE_SIZE: usize = 256;
 
 /// Style sharing. The cascade of an element (`cascade_declarations`, then
 /// `compute_element_into`) is a pure function of the rules it matched (after `@container`
@@ -6558,6 +6707,50 @@ struct ShareEntry {
     id: u64,
     /// The computation converted a `ch` or `ex`.
     font_units: bool,
+    /// The hash it is found by.
+    key: u64,
+    /// Another element took its result since the last look for a place.
+    used: bool,
+}
+
+/// The last results of a pass, by the hash of their inputs.
+#[derive(Default)]
+struct ShareCache {
+    entries: Vec<ShareEntry>,
+    index: std::collections::HashMap<u64, usize, lode_dom::NodeHashing>,
+    /// Where the search for the next place starts.
+    hand: usize,
+}
+
+impl ShareCache {
+    fn find(&self, key: u64, same: impl FnOnce(&ShareEntry) -> bool) -> Option<usize> {
+        let &at = self.index.get(&key)?;
+        same(&self.entries[at]).then_some(at)
+    }
+
+    /// Adds `entry`, in the place of one that nobody took lately when it is full.
+    fn insert(&mut self, entry: ShareEntry) {
+        let at = match self.entries.len() < SHARE_CACHE_SIZE {
+            true => self.entries.len(),
+            false => {
+                while std::mem::take(&mut self.entries[self.hand].used) {
+                    self.hand = (self.hand + 1) % SHARE_CACHE_SIZE;
+                }
+                self.hand
+            }
+        };
+        if let Some(old) = self.entries.get(at) {
+            if self.index.get(&old.key) == Some(&at) {
+                self.index.remove(&old.key);
+            }
+            self.hand = (at + 1) % SHARE_CACHE_SIZE;
+        }
+        self.index.insert(entry.key, at);
+        match self.entries.get_mut(at) {
+            Some(place) => *place = entry,
+            None => self.entries.push(entry),
+        }
+    }
 }
 
 /// One walk over (part of) a document's elements: the state of the cascade that is shared by
@@ -6605,11 +6798,11 @@ pub(crate) struct Pass<'a, 'o> {
     capped: bool,
     /// The root element's `font-size` changed (`rem` units everywhere).
     pub(crate) rem_changed: bool,
-    /// Style sharing (see [`ShareEntry`]): whether it is on, the most recently used results
-    /// first (at most [`SHARE_CACHE_SIZE`]), the result id of each entry of
+    /// Style sharing (see [`ShareEntry`]): whether it is on, the last results (at most
+    /// [`SHARE_CACHE_SIZE`]), the result id of each entry of
     /// `var_path`, the next fresh id, and the elements that could share and those that did.
     share: bool,
-    share_cache: Vec<ShareEntry>,
+    share_cache: ShareCache,
     id_path: Vec<u64>,
     next_id: u64,
     /// [`Inputs::result`] of each entry of `var_path`.
@@ -6741,7 +6934,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             capped: false,
             rem_changed: false,
             share: true,
-            share_cache: Vec::with_capacity(SHARE_CACHE_SIZE),
+            share_cache: ShareCache::default(),
             id_path: Vec::new(),
             input_path: Vec::new(),
             next_id: 0,
@@ -6749,7 +6942,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             share_hits: 0,
             anim: None,
             starting_left: MAX_STARTING_STYLES_PER_PASS,
-            animation_left: 8192,
+            animation_left: 65_536,
             try_left: MAX_POSITION_TRY_STYLES_PER_PASS,
         }
     }
@@ -6783,6 +6976,18 @@ impl<'a, 'o> Pass<'a, 'o> {
             || self.var_budget.document_exhausted()
             || self.auto_dir_budget == 0
             || self.cq.exhausted()
+            || self.stack.scope_tests().is_none()
+    }
+
+    /// The `@scope` tests spent (see [`TreeStack::scope_tests`]).
+    pub(crate) fn scope_tests(&self) -> u64 {
+        self.stack.scope_tests().unwrap_or(0)
+    }
+
+    /// Counts the `@scope` tests of earlier passes as spent in this one.
+    pub(crate) fn with_scope_tests(mut self, tests: u64) -> Self {
+        self.stack.spend_scope_tests(tests);
+        self
     }
 
     /// Finishes the walk: the data an incremental restyle needs, and the custom property budget.
@@ -7026,6 +7231,9 @@ impl<'a, 'o> Pass<'a, 'o> {
         let views = stack.views(sets);
         let inline_css = doc.style_attribute(data);
         let mut hint_css = presentational_hint_css(doc, el, data);
+        if Some(el) == *root_el {
+            root_hints(doc, el, &mut hint_css);
+        }
         // Resolve once, before logical declarations are mapped to physical sides.
         // An author direction still wins over this HTML hint.
         if crate::bidi::is_auto(data) {
@@ -7067,15 +7275,13 @@ impl<'a, 'o> Pass<'a, 'o> {
                 && !crate::bidi::is_auto(data)
                 && doc.layer(el).is_none()
         });
-        let own_key = own_inputs.map(|&parent| {
-            let mut h = HitHasher {
-                hasher: *input_hasher,
-            };
-            h.add(PART_SELF, &matched, &sets.sheet_ids);
-            (parent, &hint_css, inline_css, rem_bits).hash(&mut h.hasher);
-            h.add_units(cq_units);
-            h.finish()
-        });
+        let mut inputs = HitHasher {
+            hasher: *input_hasher,
+        };
+        inputs.add(PART_SELF, &matched, &sets.sheet_ids);
+        (&hint_css, inline_css, rem_bits).hash(&mut inputs.hasher);
+        inputs.add_units(cq_units);
+        let own_key = own_inputs.map(|&parent| inputs.below(parent));
         if let (
             Some(own_key),
             Some(Inputs {
@@ -7120,10 +7326,16 @@ impl<'a, 'o> Pass<'a, 'o> {
             }
             if h.finish() == before.1 {
                 let hidden = style.display == Display::None;
-                if style.has_motion() {
+                let mut moves = style.has_motion();
+                if moves {
+                    out.set_before_change(el, style);
+                }
+                for which in [PseudoElement::Before, PseudoElement::After] {
+                    moves |= out.keeps_moving_pseudo(el, which);
+                }
+                if moves {
                     out.note_restyled(el);
                     out.note_transitions();
-                    out.set_before_change(el, style);
                 }
                 out.set_class(el, data.attr("class"));
                 *next_id += 1;
@@ -7182,10 +7394,11 @@ impl<'a, 'o> Pass<'a, 'o> {
             .and_then(|p| doc.element(p))
             .is_some_and(|e| e.namespace == lode_dom::Namespace::Svg);
         // Style sharing: an earlier element with the same inputs (see `ShareEntry`).
-        let shared = match parent_result {
-            Some(pid) if shareable => {
+        let share_key = parent_result.map(|parent| inputs.below(parent));
+        let shared = match (parent_result, share_key) {
+            (Some(pid), Some(key)) if shareable => {
                 *share_tried += 1;
-                share_cache.iter().position(|e| {
+                share_cache.find(key, |e| {
                     e.parent == pid
                         && e.rem == rem_bits
                         && e.cq == cq_bits
@@ -7201,14 +7414,13 @@ impl<'a, 'o> Pass<'a, 'o> {
             _ => None,
         };
         let parent_anim = pextra.anim_inherit.clone();
-        let shared_units = shared.is_some_and(|i| share_cache[i].font_units);
+        let shared_units = shared.is_some_and(|i| share_cache.entries[i].font_units);
         let mut out_inherits = 0;
-        let (cascaded, mut style, mut extra, vars, result_id, mut share_source) = match shared {
+        let (cascaded, mut style, mut extra, vars, mut result_id, mut share_source) = match shared {
             Some(i) => {
                 *share_hits += 1;
-                // Most recently used first.
-                share_cache[..=i].rotate_right(1);
-                let e = &share_cache[0];
+                let e = &mut share_cache.entries[i];
+                e.used = true;
                 let replayed = var_budget.replay(e.var_used);
                 debug_assert!(replayed);
                 (
@@ -7333,9 +7545,30 @@ impl<'a, 'o> Pass<'a, 'o> {
             )
         }))
         .then(|| parent.clone());
-        style.display = own_display(doc, el, style.display);
+        // Most have the one that was computed. Writing it would copy a shared style.
+        let display = own_display(doc, el, style.display);
+        if display != style.display {
+            style.display = display;
+            // It follows from the name of the element, which others with its rules need not have.
+            share_source = None;
+            *next_id += 1;
+            result_id = *next_id;
+        }
+        // A native check box or radio button has no room for a frame of its own.
+        let no_padding = || Edges::all(LengthPercentage::Px(0.0));
+        if data.name == "input"
+            && (style.border_width != Edges::default() || style.padding != no_padding())
+            && style.appearance.draws_native()
+            && lode_dom::forms::is_check(data)
+        {
+            style.border_width = Edges::default();
+            style.border_style = Edges::all(BorderStyle::None);
+            style.padding = no_padding();
+            share_source = None;
+        }
         if lode_dom::forms::text_control(doc, el) == Some(false) {
             style.overflow_clip_box = OverflowClipBox::TextField;
+            share_source = None;
         }
         if Some(el) == *root_el {
             style.display = root_display(style.display);
@@ -7364,7 +7597,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 vp,
             };
             let flow = crate::logical::flow_index(style.writing_mode, style.direction);
-            for f in &fallbacks {
+            for f in fallbacks.iter() {
                 if *try_left == 0 {
                     *capped = true;
                     break;
@@ -7613,7 +7846,10 @@ impl<'a, 'o> Pass<'a, 'o> {
                 out.set_anim_base(el, base);
             }
         }
-        if let (Some(cascaded), Some(parent)) = (cascaded.as_ref(), math_parent.as_ref()) {
+        // An animated size is the one that was written.
+        if let (Some(cascaded), Some(parent)) = (cascaded.as_ref(), math_parent.as_ref())
+            && !(animated.into_iter().flatten()).any(|(p, _)| *p == Prop::FontSize)
+        {
             recompute_math_font_size(
                 &mut style, &extra, cascaded, parent, rem, vp, cq_units, fonts,
             );
@@ -7627,12 +7863,11 @@ impl<'a, 'o> Pass<'a, 'o> {
         // (their own declarations win over what the first line gives them).
         let mut own_first_line = None;
         if !first_line.is_empty() && is_block_container(style.display) {
-            let mut matched = first_line;
-            cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
-            if !matched.is_empty() {
+            cq.filter(sheets, &mut first_line, vp, rem, &*registry, &*hasher);
+            if !first_line.is_empty() {
                 let (mut pc, _, _) = cascade_declarations(
                     sheets,
-                    &matched,
+                    &first_line,
                     &sets.layer_keys,
                     (&[], &[]),
                     false,
@@ -7798,7 +8033,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                 palette_rules,
             );
             ps.transition_variables(important.base.as_ref().unwrap_or(&pvars), registry, hasher);
-            plain &= !ps.has_motion() && ps.animation.is_none();
+            // As for the element itself (see below); its transitions are noted without a visit.
+            plain &= ps.animation.is_none() && !(sets.has_starting && ps.transition.is_some());
             out.pseudo_inherits |= inherited_loners(&pc);
             if ps.animation.is_some() {
                 out.pseudo_inherits |= resolve_animations(
@@ -7874,6 +8110,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     );
                     out.set_pseudo_hidden(el, which, crate::SharedStyle::new(ps));
                     pseudo_noted = true;
+                    plain = false;
                 } else {
                     out.set_boxless(el, which, ps);
                 }
@@ -8456,29 +8693,26 @@ impl<'a, 'o> Pass<'a, 'o> {
         } else {
             result_id
         };
-        if let (Some(var_used), Some(parent), false) = (share_source, parent_result, same)
+        if let (Some(var_used), Some(parent), Some(key), false) =
+            (share_source, parent_result, share_key, same)
             && computed.position_try_fallbacks.is_empty()
         {
-            if share_cache.len() == SHARE_CACHE_SIZE {
-                share_cache.pop();
-            }
-            share_cache.insert(
-                0,
-                ShareEntry {
-                    parent,
-                    matched,
-                    hints: hint_css,
-                    inline: inline_css.map(Box::from),
-                    rem: rem_bits,
-                    cq: cq_bits,
-                    var_used,
-                    style: computed,
-                    extra: extra.clone(),
-                    vars: vars.clone(),
-                    id: result_id,
-                    font_units,
-                },
-            );
+            share_cache.insert(ShareEntry {
+                parent,
+                matched,
+                hints: hint_css,
+                inline: inline_css.map(Box::from),
+                rem: rem_bits,
+                cq: cq_bits,
+                var_used,
+                style: computed,
+                extra: extra.clone(),
+                vars: vars.clone(),
+                id: result_id,
+                font_units,
+                key,
+                used: false,
+            });
         }
         id_path.push(result_id);
         let influence = !alike
@@ -8589,6 +8823,7 @@ fn run_with_budget(
     let (tried, hits) = (pass.share_tried, pass.share_hits);
     let has_first_line = pass.met_first_line();
     let registry = std::mem::take(&mut pass.registry);
+    let scope_tests = pass.scope_tests();
     let (var_budget, capped, rem, generated_bytes, hasher) = pass.finish();
     let ok = !capped && !has_first_line && crate::scope::incremental(sheets);
     out.set_inc(IncState {
@@ -8598,6 +8833,7 @@ fn run_with_budget(
         vp,
         env,
         generated_bytes,
+        scope_tests,
         features: kept.features.clone(),
         sheets: sheets.iter().map(|&s| s.clone()).collect(),
         sets: kept,

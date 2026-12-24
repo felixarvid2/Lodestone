@@ -938,7 +938,14 @@
     const bytes=C.blobBytes;
     share(C.BlobPrototype,"stream",{__proto__:null,writable:true,configurable:true,value:function stream(){
         const file=this;
-        return new ReadableStream({__proto__:null,type:"bytes",pull:internal(async c=>{const b=await owned(bytes(file));if(len(b))enqueueByte(c,b);finishByte(c)})},{__proto__:null,highWaterMark:0});
+        let rest=null,at=0;
+        return new ReadableStream({__proto__:null,type:"bytes",pull:internal(async c=>{
+            // In parts, as the queue is bounded.
+            rest??=await owned(bytes(file));
+            const size=min(len(rest)-at,1048576);
+            if(size){enqueueByte(c,new Bytes(new Bytes(backing(rest),at,size)));at+=size}
+            if(at===len(rest)){rest=null;finishByte(c)}
+        })},{__proto__:null,highWaterMark:0});
     }});
     const classes=[ReadableStream,ReadableStreamDefaultReader,ReadableStreamDefaultController,
         ReadableStreamBYOBReader,ReadableStreamBYOBRequest,ReadableByteStreamController,

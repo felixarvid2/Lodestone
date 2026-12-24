@@ -1,5 +1,5 @@
 //! Form controls (HTML §15.5): the content a control paints comes from its attributes, a
-//! checkbox or radio button is a replaced box with a mark, a select is a box with its selected
+//! checkbox or radio button is a box with a mark, a select is a box with its selected
 //! option's label and an arrow.
 //!
 //! The fake text system makes every character 8px wide and every line 19.2px tall at 16px.
@@ -257,7 +257,7 @@ fn textarea_wraps_its_text() {
 }
 
 #[test]
-fn checkbox_and_radio_are_replaced_boxes_with_a_mark() {
+fn checkbox_and_radio_have_a_mark() {
     for (ty, checked) in [("checkbox", true), ("checkbox", false), ("radio", true)] {
         let attrs: Vec<(&str, &str)> = if checked {
             vec![("type", ty), ("checked", "")]
@@ -267,10 +267,7 @@ fn checkbox_and_radio_are_replaced_boxes_with_a_mark() {
         let b = layout_control(
             "input",
             &attrs,
-            |s| {
-                s.width = LPA::Px(13.0);
-                s.height = LPA::Px(13.0);
-            },
+            |s| s.appearance = lode_css::Appearance::Auto,
             |_, _| {},
         );
         assert_eq!(

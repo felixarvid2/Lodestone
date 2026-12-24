@@ -270,3 +270,63 @@ fn login_controls_follow_their_own_scheme_and_author_overrides() {
             > count_pixels(&field("", ""), |p| p[0] > 200 && p[1] > 200 && p[2] > 200)
     );
 }
+
+/// The colours are those of Chromium.
+#[test]
+fn a_dark_page_has_a_dark_canvas_and_light_text() {
+    big_stack(dark_page);
+}
+
+fn dark_page() {
+    const DARK: [u8; 4] = [0x12, 0x12, 0x12, 255];
+    let sample = |head: &str, body: &str| {
+        let text = "<div style='width:20px;height:20px;background:currentcolor'>";
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            ..EngineConfig::default()
+        });
+        let config = ViewConfig {
+            width: 200,
+            height: 100,
+            scale_factor: 1.0,
+        };
+        let mut v = engine.create_view(config, Box::new(AllowAll));
+        let html = format!(
+            "<!DOCTYPE html>{head}<body style='margin:0'>{text}</div><a href=x>{text}</div></a>{body}"
+        );
+        v.load_html(&html, Url::parse("https://example.test/").unwrap());
+        let f = v.render();
+        [px(&f, 10, 10), px(&f, 10, 30), px(&f, 100, 90)]
+    };
+    let light = [[0, 0, 0, 255], [0, 0, 0xEE, 255], [255; 4]];
+    let dark = [[255; 4], [0x9E, 0x9E, 0xFF, 255], DARK];
+    let meta = |content: &str| format!("<meta name=Color-Scheme content='{content}'>");
+    assert_eq!(sample("", ""), light);
+    assert_eq!(sample("<style>:root{color-scheme:dark}</style>", ""), dark);
+    assert_eq!(
+        sample("<style>:root{color-scheme:light dark}</style>", ""),
+        light
+    );
+    assert_eq!(sample(&meta("dark"), ""), dark);
+    assert_eq!(sample(&meta("light dark"), ""), light);
+    // The first valid one counts, a rule counts more, and no other declaration comes in.
+    assert_eq!(
+        sample(&format!("{}{}", meta("dark;color:red"), meta("dark")), ""),
+        dark
+    );
+    assert_eq!(
+        sample(
+            &format!("{}<style>html{{color-scheme:light}}</style>", meta("dark")),
+            ""
+        ),
+        light
+    );
+    // Below text that a script changes later, with half of a background over it.
+    let script = "<script>document.querySelector('meta').content='dark'</script>";
+    assert_eq!(sample(&meta("light"), script), dark);
+    let half = sample(
+        "<style>:root{color-scheme:dark;background:rgb(255 255 255/50%)}</style>",
+        "",
+    );
+    assert!(matches!(half[2], [0x88..=0x8A, ..]), "{half:?}");
+}

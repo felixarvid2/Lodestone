@@ -28,16 +28,11 @@
 //!   are checked against an eager install by a test ([`set_eager_bindings`]). The differences
 //!   that stay: before its first use a lazy property reads as an accessor in
 //!   `Object.getOwnPropertyDescriptor`, and a page that redefines it with a partial descriptor
-//!   (`{writable: false}`) turns it into a data property holding `undefined`; a method on a
-//!   prototype (`METHOD`) holds a stand-in function until the first call; and the properties on
-//!   the global object and on the object whose placeholder was used first stay accessors
-//!   (serving the definitions) until the microtask checkpoint after that script.
-//! - **Boa's inline caches stay valid.** Boa records, after a get, the shape the object then has
-//!   together with the slot it found the property in before the get, and on a prototype it keys
-//!   the entry on the receiver's shape. So an install never changes the layout of the object
-//!   whose placeholder is being read or of the global object (those are redefined from a promise
-//!   job), and a placeholder off the global object never changes from accessor to data property.
-//!   Not covered: an object whose prototype is the global object (see `docs/design/JS_GATE.md`).
+//!   (`{writable: false}`) turns it into a data property holding `undefined`; and a method on a
+//!   prototype (`METHOD`) holds a stand-in function until the first call.
+//! - **Replaced at once.** An install redefines every placeholder before the access that caused it
+//!   goes on. The engine allows it: an inline cache is filled before the getter it leads to runs,
+//!   and any change to a prototype clears it.
 //! - **All or nothing.** Nothing shared changes until the binding has run to its end, so an install
 //!   that throws (a recursion or stack limit hit in the page's deep call) leaves the placeholders
 //!   and runs again on the next access.
@@ -67,6 +62,7 @@ pub(super) struct Binding {
 static BINDINGS: &[&Binding] = &[
     &super::matrix::BINDING,
     &super::canvas::BINDING,
+    &super::svg::BINDING,
     &super::sheets::BINDING,
     &super::motion::BINDING,
     &super::storage::indexed::BINDING,
@@ -142,15 +138,18 @@ pub(super) const ENUMERABLE: u8 = 1;
 pub(super) const READ_ONLY: u8 = 2;
 /// A non-enumerable method on an object other than the global (an interface prototype). Its
 /// placeholder is a data property holding a stand-in function that installs the binding when
-/// called and forwards the call; the install then puts the real function in its place. The
-/// property never changes kind, which Boa's inline caches need on prototypes (see `lazy.js`).
+/// called and forwards the call; the install then puts the real function in its place.
 pub(super) const METHOD: u8 = 4;
+/// A Web IDL `[Replaceable]` attribute of the global (`screen`, `navigation`): an assignment, such
+/// as that of a page's own `var screen = …`, makes it an ordinary property and does not install
+/// the binding.
+pub(super) const REPLACEABLE: u8 = 16 | ENUMERABLE;
 /// A permanent read-only accessor. Its placeholder keeps serving the
 /// original descriptor after install, as for a frozen target.
 pub(super) const PERMANENT: u8 = 8 | READ_ONLY;
 /// With another: the object is one of the language's prototypes, whose members are not enumerable
 /// as an interface's are.
-pub(super) const LANGUAGE: u8 = 16;
+pub(super) const LANGUAGE: u8 = 32;
 
 /// The context's `defer` function (`lazy.js`) and primordials record, kept in the context's data
 /// from [`Lazy::install`] on.
@@ -172,15 +171,10 @@ impl Lazy {
         let maker =
             Script::parse(Source::from_bytes(include_str!("lazy.js")), None, ctx)?.evaluate(ctx)?;
         let run = NativeFunction::from_fn_ptr(run).to_js_function(ctx.realm());
-        let later = NativeFunction::from_fn_ptr(later).to_js_function(ctx.realm());
         let defer = maker
             .as_callable()
             .ok_or_else(illegal)?
-            .call(
-                &JsValue::undefined(),
-                &[record.clone(), run.into(), later.into()],
-                ctx,
-            )?
+            .call(&JsValue::undefined(), &[record.clone(), run.into()], ctx)?
             .as_object()
             .ok_or_else(illegal)?
             .clone();
@@ -223,6 +217,11 @@ impl Lazy {
         };
         ctx.insert_data(lazy.clone());
         Ok(lazy)
+    }
+
+    /// The primordials the bindings deferred from here on get.
+    pub(super) fn record(&self) -> &JsObject {
+        &self.record
     }
 
     /// The context's installer.
@@ -289,13 +288,10 @@ impl Lazy {
 /// The host checks for pending work before calling. The driver also checks its
 /// native delivery gate: calling the permanent property from script grants nothing.
 pub(super) fn delivery(ctx: &mut Context, name: &'static str, ensure: JsObject) -> JsResult<()> {
-    let run = capture(
-        ctx,
-        "(function(ensure){return function(){return ensure()()}})",
-    )?
-    .as_callable()
-    .ok_or_else(illegal)?
-    .call(&JsValue::undefined(), &[ensure.into()], ctx)?;
+    let run = capture(ctx, include_str!("lazy_delivery.js"))?
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(&JsValue::undefined(), &[ensure.into()], ctx)?;
     ctx.register_global_property(
         JsString::from(name),
         run,

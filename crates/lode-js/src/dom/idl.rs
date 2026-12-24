@@ -542,7 +542,8 @@ fn get(this: &JsValue, tags: &'static str, row: &Row) -> JsResult<JsValue> {
         Url => {
             // A form without an action submits to the document itself, and says so.
             let value = match value {
-                Some(v) if !v.is_empty() => {
+                // An empty URL is that of the document.
+                Some(v) if !(v.is_empty() && row.1 == "action") => {
                     super::navigation::font_url(&shared, &v).map_or(v, String::from)
                 }
                 _ if row.1 == "action" => super::navigation::document_url(&shared)

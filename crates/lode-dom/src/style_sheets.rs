@@ -127,6 +127,7 @@ impl Document {
                 parent,
                 added,
                 removed,
+                ..
             } if !(added.is_empty() && removed.is_empty()) => (*parent, &removed[..]),
             _ => return,
         };

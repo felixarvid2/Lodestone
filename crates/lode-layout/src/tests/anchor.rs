@@ -32,7 +32,7 @@ fn anchor(name: Option<&str>, side: AnchorSide) -> LPA {
 /// A block-level anchor 40 x 20 at (20, 30) named `--a`.
 fn anchor_style() -> ComputedStyle {
     ComputedStyle {
-        anchor_name: vec![Arc::from("--a")],
+        anchor_name: vec![Arc::from("--a")].into(),
         width: px(40.0),
         height: px(20.0),
         margin: Edges {
@@ -391,13 +391,13 @@ fn a_sibling_cannot_match_an_anchor_inside_anchor_scope() {
     d.el(
         body,
         "div",
-        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--a")]),
+        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--a")].into()),
     );
     d.el(
         body,
         "div",
         ten_px_anchor(|s| {
-            s.anchor_name = vec![Arc::from("--a")];
+            s.anchor_name = vec![Arc::from("--a")].into();
             s.anchor_scope = AnchorScope::Names(vec![Arc::from("--a")]);
         }),
     );
@@ -415,7 +415,7 @@ fn an_anchor_in_scope_is_visible_to_descendants() {
     d.el(
         body,
         "div",
-        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--a")]),
+        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--a")].into()),
     );
     let scope = d.el(
         body,
@@ -425,7 +425,7 @@ fn an_anchor_in_scope_is_visible_to_descendants() {
     d.el(
         scope,
         "div",
-        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--a")]),
+        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--a")].into()),
     );
     let t = d.el(scope, "div", scoped_positioned());
     let tree = d.layout();
@@ -441,12 +441,12 @@ fn anchor_scope_all_scopes_every_name() {
     d.el(
         body,
         "div",
-        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--a")]),
+        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--a")].into()),
     );
     d.el(
         body,
         "div",
-        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--b")]),
+        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--b")].into()),
     );
     let scope = d.el(
         body,
@@ -456,12 +456,12 @@ fn anchor_scope_all_scopes_every_name() {
     d.el(
         scope,
         "div",
-        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--a")]),
+        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--a")].into()),
     );
     d.el(
         scope,
         "div",
-        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--b")]),
+        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--b")].into()),
     );
     let t = d.el(
         body,
@@ -483,12 +483,12 @@ fn anchor_scope_names_only_limit_the_names_they_list() {
     d.el(
         body,
         "div",
-        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--b")]),
+        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--b")].into()),
     );
     d.el(
         body,
         "div",
-        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--a")]),
+        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--a")].into()),
     );
     let scope = d.el(
         body,
@@ -498,17 +498,17 @@ fn anchor_scope_names_only_limit_the_names_they_list() {
     d.el(
         scope,
         "div",
-        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--b")]),
+        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--b")].into()),
     );
     d.el(
         scope,
         "div",
-        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--a")]),
+        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--a")].into()),
     );
     d.el(
         scope,
         "div",
-        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--a")]),
+        ten_px_anchor(|s| s.anchor_name = vec![Arc::from("--a")].into()),
     );
     let a = d.el(body, "div", scoped_positioned());
     let b = d.el(
@@ -767,7 +767,7 @@ fn anchor_size_respects_anchor_scope() {
         body,
         "div",
         ten_px_anchor(|s| {
-            s.anchor_name = vec![Arc::from("--a")];
+            s.anchor_name = vec![Arc::from("--a")].into();
             s.anchor_scope = AnchorScope::Names(vec![Arc::from("--a")]);
         }),
     );

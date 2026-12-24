@@ -129,7 +129,8 @@
             const s=get(hosts,el),submission=fields(v),saved=state===v?submission:fields(state);
             const items=submission.list;
             const size=cost(items)+(submission===saved?0:cost(saved.list));
-            if(used-s.size+size>4194304)fail("QuotaExceededError");
+            // Room for 16 MiB of files, or as many UTF-16 units of text, in all of the document.
+            if(used-s.size+size>33554432)fail("QuotaExceededError");
             const text=bare([],null);
             for(let i=0;i<items.length;i++){
                 const v=items[i][1];text[i]=bare([items[i][0],typeof v==="string"?v:fileName(v)],null);

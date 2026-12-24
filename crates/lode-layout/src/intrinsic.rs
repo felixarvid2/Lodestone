@@ -268,15 +268,16 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     #[inline(never)]
     fn content_intrinsic_uncached(&self, b: &BoxNode) -> Intrinsic {
         let mut i = self.measure_intrinsic(b, true);
-        if self.shrinks(b) {
+        if self.compressible(b) {
             i.min = 0.0;
         }
         i
     }
 
-    /// Whether `b` is a replaced element or a form control with a percentage `width` or
-    /// `max-width`: it can be as narrow as its container, so it asks for no width of its own
-    /// (CSS Box Sizing 3 §5.2.2).
+    /// Whether `b` is a replaced element with a percentage `width` or `max-width`, or a form
+    /// field with a percentage `width`: it can be as narrow as its container, so it asks for no
+    /// width of its own (CSS Box Sizing 3 §5.2.2). Buttons and the controls that look like one,
+    /// check boxes and date fields do ask, as in other browsers.
     #[inline(never)]
     fn compressible(&self, b: &BoxNode) -> bool {
         let percent = |v: &lode_css::LengthPercentageAuto| {
@@ -286,22 +287,29 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     | lode_css::LengthPercentageAuto::Calc(_)
             )
         };
-        (percent(&b.style.width) || percent(&b.style.max_width))
-            && (b.replaced().is_some() || self.is_form_control(b))
-    }
-
-    /// Whether the content of the [`Self::compressible`] box `b` can be as narrow as nothing for
-    /// `b` itself too: not that of a button, nor of a field that only has a `max-width`.
-    #[inline(never)]
-    fn shrinks(&self, b: &BoxNode) -> bool {
-        let field = || {
-            matches!(
-                b.style.width,
-                lode_css::LengthPercentageAuto::Percent(_)
-                    | lode_css::LengthPercentageAuto::Calc(_)
-            ) && self.html_element(b).is_some_and(|e| e.name != "button")
-        };
-        self.compressible(b) && (b.replaced().is_some() || field())
+        if b.replaced().is_some() {
+            return percent(&b.style.width) || percent(&b.style.max_width);
+        }
+        percent(&b.style.width)
+            && self.is_form_control(b)
+            && self.html_element(b).is_some_and(|e| {
+                let kind = e.attr("type").unwrap_or("").to_ascii_lowercase();
+                let own_width = matches!(
+                    kind.as_str(),
+                    "button"
+                        | "submit"
+                        | "reset"
+                        | "checkbox"
+                        | "radio"
+                        | "color"
+                        | "date"
+                        | "datetime-local"
+                        | "month"
+                        | "time"
+                        | "week"
+                );
+                e.name != "button" && !(e.name == "input" && own_width)
+            })
     }
 
     /// The outer contributions of `b` to the widths of its container ([`outer`]).
@@ -323,7 +331,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     fn compressed_min(b: &BoxNode) -> f32 {
         let mut style = (*b.style).clone();
         style.width = lode_css::LengthPercentageAuto::Auto;
-        style.size_keywords.width = lode_css::SizeKeyword::None;
+        if style.size_keywords.any() {
+            style.size_keywords.width = lode_css::SizeKeyword::None;
+        }
         outer(&style, || Intrinsic::new(0.0, 0.0)).min
     }
 
@@ -666,10 +676,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let avoids = crate::block::avoids_floats(c);
             if float || avoids {
                 use lode_css::Clear;
-                if matches!(c.style.clear, Clear::Left | Clear::Both) {
+                if matches!(
+                    c.style.clear,
+                    Clear::Left | Clear::InlineStart | Clear::Both
+                ) {
                     left = 0.0;
                 }
-                if matches!(c.style.clear, Clear::Right | Clear::Both) {
+                if matches!(c.style.clear, Clear::Right | Clear::InlineEnd | Clear::Both) {
                     right = 0.0;
                 }
             }
@@ -720,6 +733,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             items,
             fonts: vec![None; items.len()],
             space_widths: Vec::new(),
+            features: None,
             open: Vec::new(),
         };
         let mut out = Intrinsic::default();
@@ -821,8 +835,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 let side = crate::block::float_side(node.style.float, false);
                 let below = match node.style.clear {
                     Clear::None => false,
-                    Clear::Left => before == Some(Float::Left),
-                    Clear::Right => before == Some(Float::Right),
+                    Clear::Left | Clear::InlineStart => before == Some(Float::Left),
+                    Clear::Right | Clear::InlineEnd => before == Some(Float::Right),
                     Clear::Both => before.is_some(),
                 };
                 before = Some(side);
@@ -880,6 +894,8 @@ struct Measure<'a, 'b, T> {
     /// The width of a lone space by `item * 2 + small capitals`, measured once per item (empty
     /// until the first; see [`Measure::text_widths`]).
     space_widths: Vec<Option<f32>>,
+    /// The OpenType features of the last item whose text was measured.
+    features: Option<(usize, crate::inline::FeatureList)>,
     /// `Open` items whose `Close` has not been measured yet.
     open: Vec<usize>,
 }
@@ -988,6 +1004,10 @@ impl<T: TextSystem> Measure<'_, '_, T> {
             self.space_widths.resize(self.items.len() * 2, None);
         }
         let known = space.and_then(|k| self.space_widths.get(k).copied().flatten());
+        let features = match self.features.take() {
+            Some((item, features)) if item == run.item => features,
+            _ => style.font_features(),
+        };
         let width = match (known, p.text.get(lo..hi)) {
             (Some(w), _) => w,
             (None, Some(slice)) => {
@@ -1001,7 +1021,7 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                     style.tab_size,
                     slice,
                     at,
-                    &style.font_features(),
+                    &features,
                     emoji_variant(style),
                 )
             }
@@ -1023,7 +1043,7 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                     size,
                     (style.letter_spacing, style.word_spacing),
                     None,
-                    style.font_features(),
+                    features.clone(),
                     emoji_variant(style),
                 )
             };
@@ -1033,6 +1053,7 @@ impl<T: TextSystem> Measure<'_, '_, T> {
         } else {
             width
         };
+        self.features = Some((run.item, features));
         (min, width)
     }
 

@@ -96,7 +96,7 @@
         }
         if(!s)return null;
         // A number is the caller's remaining budget (multipart files), never above 16 MiB.
-        const limit=mode===true?16777216:typeof mode==="number"?min(max(mode,0),16777216):1048576;
+        const limit=typeof mode==="number"?min(max(mode,0),16777216):16777216;
         if(s.size>limit)throw new Exception("Clone size limit","QuotaExceededError");
         const bytes=bufferOf(read(s.data));
         return f?["File",bytes,s.type,f.name,f.last]:["Blob",bytes,s.type];

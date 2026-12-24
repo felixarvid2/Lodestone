@@ -70,13 +70,14 @@ use boa_engine::{
 use super::{
     errors, illegal,
     lazy::{self, Lazy},
-    navigation::state::{HistoryState, MAX_CLONE_BYTES},
+    navigation::state::{HistoryState, MAX_DATA_BYTES},
     transferables::Transferables,
     type_error,
 };
 
-/// Text or bytes that one call takes, and the size of one `Blob`.
-pub(super) const MAX_BYTES: usize = 16 << 20;
+/// Most text or data that one call converts, and most that one `Blob` holds: as much as a
+/// document or a picture has.
+const MAX_BYTES: usize = 16 << 20;
 struct ExceptionPrototype(JsObject);
 
 pub(super) fn exception_proto(ctx: &Context) -> JsResult<JsObject> {
@@ -159,7 +160,7 @@ fn structured_clone(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
         None => JsValue::undefined(),
     };
     let transfer = Transferables::read_buffers(&list, &proto, ctx)?;
-    let copy = HistoryState::bounded_copy(value, &proto, ctx, &[], MAX_CLONE_BYTES)?;
+    let copy = HistoryState::bounded_copy(value, &proto, ctx, &[], MAX_DATA_BYTES)?;
     transfer.check(&proto, ctx)?;
     transfer.detach(ctx)?;
     copy.read(ctx)
@@ -236,13 +237,7 @@ pub(super) static PATTERN: lazy::Binding = lazy::Binding {
 /// them, and the one binding that uses them, fetch, gets them through [`Streams`] when a body
 /// needs a stream.
 pub(super) static STREAMS: lazy::Binding = lazy::Binding {
-    source: concat!(
-        "(function (record, share, C, open, step, move, watch) { const S = (",
-        include_str!("web/streams.js"),
-        ")(record, share, C, move, watch);\n(",
-        include_str!("web/compression.js"),
-        ")(C, share, S.TransformStream, S.enqueue, open, step);\nreturn S; })"
-    ),
+    source: include_str!(concat!(env!("OUT_DIR"), "/streams.js")),
     hooks: &[
         compression::open,
         compression::step,
@@ -273,36 +268,7 @@ const STREAM_GLOBALS: &[&str] = &[
 ];
 
 /// The built-ins [`STREAMS`] reads while it installs, captured when the context is made.
-const STREAMS_CAPTURE: &str = r#"(function () {
-    "use strict";
-    const O = Object, F = Function.prototype, uncurry = F.bind.call(F.bind, F.call);
-    const desc = O.getOwnPropertyDescriptor, typed = O.getPrototypeOf(Uint8Array.prototype);
-    return O.freeze({
-        __proto__: null, global: globalThis, uncurry, Promise, TypeError, DOMException, String,
-        Uint8Array, ArrayBuffer, WeakMap, weakMapGet: uncurry(WeakMap.prototype.get),
-        weakMapSet: uncurry(WeakMap.prototype.set), defineProperty: O.defineProperty,
-        getOwnPropertyDescriptor: desc, reflectApply: Reflect.apply,
-        resolve: Promise.resolve.bind(Promise), reject: Promise.reject.bind(Promise),
-        isView: ArrayBuffer.isView, isFinite: Number.isFinite, max: Math.max,
-        blobBytes: uncurry(Blob.prototype.bytes), BlobPrototype: Blob.prototype,
-        asyncIterator: Symbol.asyncIterator, iterator: Symbol.iterator,
-        setPrototypeOf: O.setPrototypeOf, create: O.create, RangeError,
-        arrayShift: uncurry(Array.prototype.shift), call: uncurry(F.call),
-        min: Math.min,
-        isSafeInteger: Number.isSafeInteger, DataView,
-        typedTag: uncurry(desc(typed, Symbol.toStringTag).get),
-        typedKinds: O.freeze({
-            __proto__: null, Uint8Array, Int8Array, Uint8ClampedArray, Uint16Array, Int16Array,
-            Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array,
-        }),
-        construct: Reflect.construct, TextEncoder, TextDecoder,
-        encode: uncurry(TextEncoder.prototype.encode), decode: uncurry(TextDecoder.prototype.decode),
-        charCodeAt: uncurry(String.prototype.charCodeAt), stringSlice: uncurry(String.prototype.slice),
-        decoderEncoding: uncurry(desc(TextDecoder.prototype, "encoding").get),
-        decoderFatal: uncurry(desc(TextDecoder.prototype, "fatal").get),
-        decoderIgnoreBOM: uncurry(desc(TextDecoder.prototype, "ignoreBOM").get),
-    });
-})()"#;
+const STREAMS_CAPTURE: &str = include_str!("web/streams_capture.js");
 
 /// The streams binding's `ensure` function, for fetch.
 pub(super) struct Streams(pub JsObject);

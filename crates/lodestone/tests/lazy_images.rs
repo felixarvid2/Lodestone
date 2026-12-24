@@ -110,6 +110,11 @@ impl Page {
         }
     }
 
+    fn run(&mut self, script: &str) {
+        self.view.evaluate_script(script);
+        self.pump();
+    }
+
     fn asked(&self) -> Vec<String> {
         let mut asked = self.images.asked.lock().unwrap().clone();
         asked.sort();
@@ -261,4 +266,46 @@ fn sizes_are_right_after_the_view_is_resized() {
     page.pump();
     // The text is one px taller than its line.
     assert_eq!(page.console, ["69 80"]);
+}
+
+#[test]
+fn an_image_keeps_its_place_before_it_loads() {
+    let mut page = Page::new(
+        "<style>.f{width:200px;height:auto}</style><p style='height:3000px'></p>
+         <img class=f src=a.png loading=lazy width=500 height=300>
+         <img class=f src=slow.png width=500 height=250><img class=f src=near.png width=500 height=300>",
+        true,
+    );
+    page.run(
+        "console.log([...document.images].map(i => i.offsetHeight + ' ' + \
+         getComputedStyle(i).aspectRatio).join())",
+    );
+    // A loaded image has its own ratio.
+    assert_eq!(
+        page.console,
+        ["120 auto 500 / 300,100 auto 500 / 250,200 auto 500 / 300"]
+    );
+}
+
+#[test]
+fn auto_sizes_choose_for_the_width_of_the_box() {
+    let set = "srcset='s.png 100w, m.png 200w, l.png 400w'";
+    let html = format!(
+        "<style>img{{display:block;width:150px;height:auto}}</style>
+         <img {set} loading=lazy sizes='auto, 400px' width=400 height=200>
+         <img {set} loading=lazy sizes='400px'>
+         <img {set} sizes='auto, 100px' width=400 height=200>
+         <picture><source {} sizes=auto><img src=x.png sizes=auto loading=lazy></picture>",
+        set.replace(".png", "2.png")
+    );
+    let mut page = Page::new(&html, true);
+    page.run(
+        "console.log([...document.images].map(i => i.currentSrc.split('/').pop() + ' ' + \
+         i.offsetWidth + 'x' + i.offsetHeight).join())",
+    );
+    assert_eq!(
+        page.console,
+        ["m.png 150x75,l.png 150x150,s.png 150x75,m2.png 150x150"]
+    );
+    assert_eq!(page.asked().len(), 4, "{:?}", page.asked());
 }

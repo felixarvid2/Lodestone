@@ -612,10 +612,10 @@ fn faces_do_not_leak_to_other_pages_or_views() {
 
 #[test]
 fn the_declared_face_cap_holds() {
-    // Two sheets of 200 rules each: 256 are kept per page. The cap is on declarations, so
+    // Two sheets of 1100 rules each: 2048 are kept per page. The cap is on declarations, so
     // nothing is fetched for names the page does not use.
     let rules = |tag: &str| -> String {
-        (0..200)
+        (0..1100)
             .map(|i| {
                 face(&format!("data:font/ttf;base64,AAAA#{tag}{i}"), "")
                     .replace("Webby", &format!("F{tag}{i}"))
@@ -629,7 +629,7 @@ fn the_declared_face_cap_holds() {
     );
     let mut v = plain_view();
     v.load_html(&html, u("https://example.test/"));
-    assert_eq!(v.font_stats().declared, 256);
+    assert_eq!(v.font_stats().declared, 2048);
     assert_eq!(v.font_stats().loaded, 0);
 }
 
@@ -1122,5 +1122,36 @@ fn only_the_faces_that_the_text_needs_are_fetched() {
             "normal U+0-FF loaded,normal U+400-4FF loaded,normal U+370-3FF loaded,\
              700 U+0-FF loaded,normal U+0-10FFFF unloaded,normal U+2190-21FF loaded"
         )
+    );
+}
+
+/// `ch` is the advance of "0" at the optical size of the text: 600 units at `opsz` 8, 700 at 72.
+#[test]
+fn ch_follows_the_optical_size() {
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let width = |style: &str| {
+        let mut v = view(&engine, None, None);
+        let html = format!(
+            "<!DOCTYPE html><style>@font-face{{font-family:Opsz;src:url({})}}\
+             div{{font-family:Opsz;width:10ch;{style}}}</style><div></div>",
+            data_url(OPSZ)
+        );
+        v.load_html(&html, u("https://example.test/"));
+        assert_eq!(v.font_stats().loaded, 1);
+        let script = "getComputedStyle(document.querySelector('div')).width";
+        let width = v.evaluate_script_string(script).unwrap();
+        width.trim_end_matches("px").parse::<f32>().unwrap()
+    };
+    let close = |a: f32, b: f32| assert!((a - b).abs() < 0.5, "{a} {b}");
+    close(width("font-size:8px"), 48.);
+    close(width("font-size:40px"), 260.);
+    close(width("font-size:100px"), 700.);
+    close(width("font-size:100px;font-optical-sizing:none"), 600.);
+    close(
+        width("font-size:8px;font-variation-settings:'opsz' 72"),
+        56.,
     );
 }

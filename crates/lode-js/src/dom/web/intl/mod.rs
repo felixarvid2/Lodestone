@@ -338,10 +338,11 @@ fn open_collator(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsV
 /// `(handle, a, b)`: -1, 0 or 1.
 fn collate(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let object = args.get_or_undefined(0).as_object().ok_or_else(illegal)?;
-    let (a, b) = (string(args, 1)?, string(args, 2)?);
+    let text = |i: usize| args.get_or_undefined(i).as_string().ok_or_else(illegal);
+    let (a, b) = (text(1)?, text(2)?);
     let handle = object.downcast_ref::<Handle>().ok_or_else(illegal)?;
     let Kind::Collator(c) = &handle.0 else {
         return Err(illegal());
     };
-    Ok((c.compare(&a, &b) as i32).into())
+    Ok((c.compare(a.as_str(), b.as_str()) as i32).into())
 }

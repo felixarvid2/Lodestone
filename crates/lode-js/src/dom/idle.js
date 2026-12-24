@@ -23,7 +23,7 @@
     function requestIdleCallback(callback,options={__proto__:null}){
         if(typeof callback!=="function")throw new P.TypeError("Expected callback");
         const timeout=options?.timeout>>>0;
-        if(size(queue)>=128)throw new P.DOMException("Idle callback limit","QuotaExceededError");
+        if(size(queue)>=4096)throw new P.DOMException("Idle callback limit","QuotaExceededError");
         put(queue,++next,{__proto__:null,callback,due:timeout?now()+timeout:Infinity});
         gate(true);
         return next;

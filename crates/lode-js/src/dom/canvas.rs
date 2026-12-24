@@ -46,10 +46,23 @@ fn epoch(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Ok(epoch.into())
 }
 
+/// Whether the first argument is a colour (or, with `true`, a filter list). With `"text"`, the
+/// colour as a canvas serializes it.
 fn valid(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let Some(s) = args.first().and_then(JsValue::as_string) else {
         return Ok(false.into());
     };
+    if args.get(1).is_some_and(JsValue::is_string) {
+        let Some(c) = kit(ctx).color(&s) else {
+            return Ok(s.into());
+        };
+        return Ok(JsString::from(if c.a == 255 {
+            format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
+        } else {
+            lode_css::color_text(c)
+        })
+        .into());
+    }
     let valid = s.len() <= 1024
         && if args.get(1).is_some_and(JsValue::to_boolean) {
             lode_css::canvas_filter(&s.to_std_string_lossy(), 10.).is_some()
@@ -320,7 +333,7 @@ fn pixels(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
     if png {
         let data = lode_paint::encode_png_rgba(w, h, &bytes);
         if blob {
-            if data.len() > super::web::MAX_BYTES {
+            if data.len() > 16 << 20 {
                 return Ok(JsValue::null());
             }
             return Ok(boa_engine::object::builtins::JsUint8Array::from_iter(data, ctx)?.into());
@@ -338,71 +351,6 @@ fn index(i: usize, stride: u32, x: i32, y: i32, w: u32, h: u32) -> Option<usize>
     let px = x.saturating_add((i as u32 % stride) as i32) as u32;
     let py = y.saturating_add((i as u32 / stride) as i32) as u32;
     (px < w && py < h).then(|| (py as usize * w as usize + px as usize) * 4)
-}
-
-fn owner_svg(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
-    let owner = {
-        let doc = s.doc()?;
-        doc.ancestors(id).find(|&node| {
-            doc.is_element(node, "svg")
-                && doc
-                    .element(node)
-                    .is_some_and(|el| el.namespace == lode_dom::Namespace::Svg)
-        })
-    };
-    match owner {
-        Some(node) => super::wrap(&s, node),
-        None => Ok(JsValue::null()),
-    }
-}
-
-fn bbox(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
-    let doc = s.doc()?;
-    if !doc
-        .element(id)
-        .is_some_and(|e| e.namespace == lode_dom::Namespace::Svg)
-    {
-        return Err(illegal());
-    }
-    // A shape has its box in its attributes, unless they depend on the viewport.
-    let own = doc.element(id).is_some_and(|e| {
-        let shape = "rect circle ellipse line polyline polygon path";
-        shape.split(' ').any(|s| s == e.name) && !e.attrs.iter().any(|a| a.value.contains('%'))
-    });
-    let shape = |doc: &lode_dom::Document| {
-        let mut budget = 65536;
-        lode_svg::inline::source(doc, id, true, &mut budget)
-            .and_then(|xml| lode_svg::shape_bounds(&xml, (300., 150.)))
-    };
-    let bounds = if own {
-        shape(&doc)
-    } else {
-        drop(doc);
-        super::cssom::query(&s, |host, doc| {
-            Ok(host.shape_box(doc, id)?.or_else(|| shape(doc)))
-        })?
-    }
-    .unwrap_or_default();
-    Ok(JsArray::from_iter(bounds.map(|v| JsValue::from(f64::from(v))), ctx).into())
-}
-
-/// `getTotalLength()` of a shape, or with a distance the point there as `[x, y]`.
-fn outline(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
-    let outline = {
-        let mut budget = 65536;
-        lode_svg::inline::source(&*s.doc()?, id, true, &mut budget)
-            .and_then(|xml| lode_svg::bounds::Outline::of(&xml, (300., 150.)))
-    };
-    let Some(distance) = args.get(1).and_then(JsValue::as_number) else {
-        return Ok(f64::from(outline.map_or(0., |o| o.length())).into());
-    };
-    let (x, y) = outline
-        .and_then(|o| o.point(distance as f32))
-        .unwrap_or_default();
-    Ok(JsArray::from_iter([x, y].map(|v| JsValue::from(f64::from(v))), ctx).into())
 }
 
 /// Installed lazily (see `lazy.rs`): nothing else reads these names while it installs, and Rust
@@ -430,14 +378,10 @@ pub(super) fn install(
     lazy: &super::lazy::Lazy,
     canvas: &JsObject,
 ) -> JsResult<()> {
-    super::platform::factory(
-        ctx,
-        include_str!("svg.js"),
-        &[bbox, super::reflection::receiver, owner_svg, outline],
-    )?;
+    super::svg::install(ctx, lazy)?;
     bitmap::install(ctx);
     let global = ctx.global_object();
-    lazy.defer(
+    let ensure = lazy.defer(
         ctx,
         &BINDING,
         &[
@@ -463,5 +407,5 @@ pub(super) fn install(
             (&global, "TextMetrics", super::lazy::HIDDEN),
         ],
     )?;
-    Ok(())
+    super::navigation::clone_images(ctx, lazy.record(), ensure)
 }

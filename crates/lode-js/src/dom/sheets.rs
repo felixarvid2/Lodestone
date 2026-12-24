@@ -847,6 +847,7 @@ pub(super) fn install(
             (&global, "CSSRule", super::lazy::HIDDEN),
             (&global, "CSSRuleList", super::lazy::HIDDEN),
             (&global, "StyleSheetList", super::lazy::HIDDEN),
+            (&global, "StyleSheet", super::lazy::HIDDEN),
             (&global, "CSSStyleSheet", super::lazy::HIDDEN),
             (&global, "CSSStyleRule", super::lazy::HIDDEN),
             (&global, "CSSMediaRule", super::lazy::HIDDEN),

@@ -227,7 +227,7 @@
 //! its box. A frame of another site that the embedder runs in a process of its own
 //! ([`crate::View::remote_frames`]) is not reported, and so not started, before it has a box.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -236,7 +236,7 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use lode_css::{Edges, OverscrollBehavior, Stylesheet};
-use lode_dom::{Document, FocusBy, NodeId};
+use lode_dom::{Document, FocusBy, NodeId, NodeMap, NodeSet};
 use lode_layout::{ControlMark, LayoutTree, Point, Rect, ScrollContainer, ScrollFrame, Size};
 use lode_net::policy::{self, Initiator, Verdict};
 use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects};
@@ -568,7 +568,7 @@ static LAST_ALIAS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::
 /// The nested documents of the iframes of one document, by iframe element.
 #[derive(Default)]
 pub(crate) struct FrameSet {
-    slots: HashMap<NodeId, Slot>,
+    slots: NodeMap<Slot>,
     /// A frame's document was styled and laid out since the last synchronisation.
     laid_out: bool,
     /// A frame document (at any depth) has running transitions or queued transition events, as
@@ -591,6 +591,8 @@ struct Slot {
     inset: (f32, f32),
     /// The iframe has a box in the owner's layout.
     rendered: bool,
+    /// The iframe's used colour scheme is dark.
+    dark: bool,
     /// A link click navigated this frame: the source replaces the attributes' until they change.
     nav: Option<Nav>,
     /// The `src`/`srcdoc` of the iframe as the last synchronisation saw them.
@@ -622,6 +624,7 @@ impl Slot {
             doc: None,
             inset,
             rendered: true,
+            dark: false,
             nav: None,
             attr_seen: None,
             attrs_hash: 0,
@@ -831,14 +834,14 @@ pub(crate) struct FrameDoc {
     /// [`lode_layout::viewport_for_paint`] for the frame's own scroll offset.
     has_viewport_effects: bool,
     /// The scroll containers of `layout` by element (see the `scroll` module).
-    scrollers: HashMap<NodeId, ScrollContainer>,
+    scrollers: NodeMap<ScrollContainer>,
     /// The snap positions of the scroll containers and the frame viewport.
     snaps: crate::scroll::SnapData,
     /// The scroll containers in tree order (outer before inner), for their bars.
     scroll_order: Vec<NodeId>,
     /// The scroll offset of each scrolled container, in the frame's document px (never zero,
     /// never past its maximum), kept across relayouts and dropped with the document.
-    offsets: HashMap<NodeId, (f32, f32)>,
+    offsets: NodeMap<(f32, f32)>,
     list: lode_paint::DisplayList,
     hits: lode_paint::HitMap,
     frames: FrameSet,
@@ -852,7 +855,7 @@ pub(crate) struct FrameDoc {
     /// The scroll containers painted unscrolled in scroll groups for a compositor, while the
     /// frame's document is a scroll layer of the page ([`FrameSet::set_layers`]), with the
     /// alias that names each in the page's list.
-    layered: HashMap<NodeId, NodeId>,
+    layered: NodeMap<NodeId>,
     /// The page or the frame around paints this document in a scroll group of its own
     /// ([`FrameSet::set_layers`]): its sticky boxes are painted in sticky groups that move
     /// with that group's offset ([`lode_layout::viewport_for_compositor`]).
@@ -1490,7 +1493,7 @@ impl FrameSet {
                 .keep_frames(window, |n| doc.contains(n) && connected(doc, n));
         }
         // The size of the content box and its offset in the border box (`None` without a box).
-        type Wanted = (NodeId, Size, Option<(f32, f32)>);
+        type Wanted = (NodeId, Size, Option<(f32, f32)>, bool);
         let mut wanted: Vec<Wanted> = Vec::new();
         layout.for_each_box(|b, frame| {
             if b.replaced.as_ref().and_then(|r| r.control) == Some(ControlMark::Frame)
@@ -1505,17 +1508,18 @@ impl FrameSet {
                         height: d.content.height.max(0.0),
                     },
                     Some((d.content.x - border.x, d.content.y - border.y)),
+                    b.style.color_scheme.uses_dark(),
                 ));
             }
         });
-        let boxes: HashSet<NodeId> = wanted.iter().map(|w| w.0).collect();
+        let boxes: NodeSet = wanted.iter().map(|w| w.0).collect();
         for node in unrendered(doc, &boxes) {
             let lazy = |el: &lode_dom::ElementData| {
                 el.attr("loading")
                     .is_some_and(|v| v.eq_ignore_ascii_case("lazy"))
             };
             if self.slots.contains_key(&node) || !doc.element(node).is_some_and(lazy) {
-                wanted.push((node, Size::default(), None));
+                wanted.push((node, Size::default(), None, false));
             }
         }
         let before = self.slots.len();
@@ -1527,12 +1531,12 @@ impl FrameSet {
             self.laid_out = before > 0;
             return before > 0;
         }
-        let keep: std::collections::HashSet<NodeId> = wanted.iter().map(|w| w.0).collect();
+        let keep: NodeSet = wanted.iter().map(|w| w.0).collect();
         self.slots.retain(|n, _| keep.contains(n));
         // A frame that went away takes its matches with it (the page searches again).
         self.laid_out |= self.slots.len() != before;
         changed |= self.slots.len() != before;
-        for (node, size, inset) in wanted {
+        for (node, size, inset, dark) in wanted {
             let Some(el) = doc.element(node) else {
                 self.slots.remove(&node);
                 continue;
@@ -1544,6 +1548,7 @@ impl FrameSet {
                 Slot::new((0.0, 0.0))
             });
             slot.inset = inset.unwrap_or_default();
+            slot.dark = dark;
             if std::mem::replace(&mut slot.rendered, inset.is_some()) != inset.is_some() {
                 changed = true;
                 self.laid_out = true;
@@ -1758,6 +1763,17 @@ impl FrameSet {
         in_document: bool,
         (form, blob): (Option<FrameForm>, Option<BlobNav>),
     ) -> FrameNavigation {
+        // A `POST` that waits for its frame holds its body: the frames of one document hold
+        // no more than a document's script requests may.
+        if let Some(body) = form.as_ref().and_then(|f| f.body.as_ref()) {
+            let held: usize = (self.slots.values())
+                .filter_map(|s| s.nav.as_ref()?.form.as_ref()?.body.as_ref())
+                .map(|b| b.body.len())
+                .sum();
+            if held + body.body.len() > lode_net::limits::MAX_PENDING_BODY_BYTES {
+                return FrameNavigation::Missing;
+            }
+        }
         let Some(slot) = self.slot_mut(path) else {
             return FrameNavigation::Missing;
         };
@@ -2608,7 +2624,7 @@ impl FrameSet {
                     *node,
                     lode_paint::FrameContent {
                         items: d.list.items.clone(),
-                        background: d.list.background,
+                        background: d.canvas(slot.dark),
                         scroll_x: d.scroll_x,
                         scroll_y: d.scroll_y,
                         overlay: d.overlay,
@@ -2798,14 +2814,14 @@ impl FrameSet {
     /// own, named by aliases ([`NodeId::alias`]) that stay with them while they do, at every
     /// depth, and the other frames paint theirs scrolled again. The frames whose list changes
     /// paint again. Returns whether any did.
-    pub(crate) fn set_layers(&mut self, layered: &HashSet<NodeId>) -> bool {
+    pub(crate) fn set_layers(&mut self, layered: &NodeSet) -> bool {
         let mut changed = false;
         for (node, slot) in &mut self.slots {
             let Some(d) = slot.doc.as_mut() else {
                 continue;
             };
             let inner = layered.contains(node).then(|| d.inner_layers()).flatten();
-            let want: HashMap<NodeId, NodeId> = match &inner {
+            let want: NodeMap<NodeId> = match &inner {
                 Some(inner) => inner
                     .iter()
                     .map(|&n| {
@@ -2817,9 +2833,9 @@ impl FrameSet {
                         (n, alias)
                     })
                     .collect(),
-                None => HashMap::new(),
+                None => Default::default(),
             };
-            let frames: HashSet<NodeId> = want
+            let frames: NodeSet = want
                 .keys()
                 .copied()
                 .filter(|n| !d.scrollers.contains_key(n))
@@ -2927,10 +2943,7 @@ fn attrs_hash(el: &lode_dom::ElementData) -> u64 {
 
 /// The `<iframe>` elements in `doc`'s tree (its shadow trees too) that are not in `boxes`, in
 /// tree order. Those in the contents of a `<template>` belong to no page.
-fn unrendered<'a>(
-    doc: &'a Document,
-    boxes: &'a HashSet<NodeId>,
-) -> impl Iterator<Item = NodeId> + 'a {
+fn unrendered<'a>(doc: &'a Document, boxes: &'a NodeSet) -> impl Iterator<Item = NodeId> + 'a {
     doc.elements_by_tag_name(doc.root(), "iframe")
         .filter(|n| doc.is_html_element(*n) && !boxes.contains(n))
         .filter(|&n| {
@@ -3800,7 +3813,7 @@ impl FrameDoc {
 
     /// Snaps the frame's containers whose offset changed since `before`; returns whether
     /// an offset changed.
-    fn snap_containers(&mut self, before: &HashMap<NodeId, (f32, f32)>, directional: bool) -> bool {
+    fn snap_containers(&mut self, before: &NodeMap<(f32, f32)>, directional: bool) -> bool {
         crate::scroll::snap_offsets(
             &self.snaps,
             &self.scrollers,
@@ -3814,7 +3827,7 @@ impl FrameDoc {
     /// (the viewport from `before_scroll`), directional; returns whether anything changed.
     fn snap_after_scroll(
         &mut self,
-        before: &HashMap<NodeId, (f32, f32)>,
+        before: &NodeMap<(f32, f32)>,
         before_scroll: (f32, f32),
     ) -> bool {
         let mut changed = self.snap_containers(before, true);
@@ -3842,6 +3855,19 @@ impl FrameDoc {
             self.offsets.insert(n, to);
         }
         Some(to)
+    }
+
+    /// The colour under the document in an iframe whose used colour scheme is dark or not. A
+    /// document that paints none lets the page show through (CSS Color Adjust 1 §2.2), unless
+    /// its own scheme is the other one: its text would not stand out from the page.
+    fn canvas(&self, dark: bool) -> lode_css::Color {
+        let own = (self.document.document_element())
+            .and_then(|root| self.styles.get(root))
+            .map_or_else(Default::default, |s| s.color_scheme);
+        match self.list.background {
+            c if c.is_transparent() && own.uses_dark() != dark => own.canvas(),
+            c => c,
+        }
     }
 
     /// The px the frame viewport's optimal viewing region is inset by: the root element's
@@ -4166,16 +4192,16 @@ impl FrameDoc {
     }
 
     /// The union of the boxes, fragments and text of each element of `wanted`.
-    pub(crate) fn element_rects(&self, wanted: &HashSet<NodeId>) -> HashMap<NodeId, Rect> {
+    pub(crate) fn element_rects(&self, wanted: &NodeSet) -> NodeMap<Rect> {
         match &self.layout.root {
             Some(root) => crate::keyboard::element_rects(&self.document, wanted, root),
-            None => HashMap::new(),
+            None => Default::default(),
         }
     }
 
     /// This frame's one element's rect (see [`FrameDoc::element_rects`]).
     fn element_rect(&self, node: NodeId) -> Option<Rect> {
-        self.element_rects(&HashSet::from([node]))
+        self.element_rects(&FromIterator::from_iter([node]))
             .get(&node)
             .copied()
     }
@@ -4298,21 +4324,26 @@ impl FrameDoc {
             ..env.environment
         };
         let mut parsed_scripts = Vec::new();
+        let options = lode_html::ParserOptions {
+            scripting: script_net.is_some(),
+            srcdoc: matches!(source, Source::Srcdoc { .. }),
+            ..Default::default()
+        };
         let mut document = match script_net {
             Some(_) => {
                 cx.scripted += 1;
                 lode_html::parse_document_with_script_and_preload_hook(
                     &loaded.html,
-                    lode_html::ParserOptions {
-                        scripting: true,
-                        ..Default::default()
-                    },
+                    options,
                     &mut |_, node, start| {
                         parsed_scripts.push((node, start));
                         None
                     },
                 )
                 .document
+            }
+            None if options.srcdoc => {
+                lode_html::parse_document_with_options(&loaded.html, options).document
             }
             None => crate::net::parse_source(&loaded.html, loaded.xml, &loaded.url).document,
         };
@@ -4557,12 +4588,12 @@ impl FrameDoc {
             scroll_x: 0.0,
             scroll_y: 0.0,
             has_viewport_effects: false,
-            scrollers: HashMap::new(),
+            scrollers: Default::default(),
             snaps: Default::default(),
             scroll_order: Vec::new(),
-            offsets: HashMap::new(),
+            offsets: Default::default(),
             list: lode_paint::DisplayList {
-                background: lode_css::Color::WHITE,
+                background: lode_css::Color::TRANSPARENT,
                 items: Vec::new(),
             },
             hits: lode_paint::HitMap::default(),
@@ -4572,7 +4603,7 @@ impl FrameDoc {
             depth: owner.depth + 1,
             path,
             stale: true,
-            layered: HashMap::new(),
+            layered: Default::default(),
             as_layer: false,
             pointer_rules,
             target_rules,
@@ -5280,7 +5311,7 @@ impl FrameDoc {
         // scrollport is the frame's viewport at its own scroll offset. The containers that are
         // scroll layers stay unscrolled: the paint moves them in their groups.
         let layers = self.layers();
-        let offsets: HashMap<NodeId, (f32, f32)> = self
+        let offsets: NodeMap<(f32, f32)> = self
             .offsets
             .iter()
             .filter(|(n, _)| !layers.contains_key(n))
@@ -5296,7 +5327,7 @@ impl FrameDoc {
         // In a scroll group of its own, the sticky boxes that follow the frame's scroll are
         // painted in sticky groups the compositor moves with it.
         let (sticky, shifts) = match (self.has_viewport_effects, self.as_layer) {
-            (false, _) => (None, HashMap::new()),
+            (false, _) => (None, NodeMap::default()),
             (true, true) => {
                 match lode_layout::viewport_for_compositor_in(tree, at, &|_| false, &|n| {
                     layers.contains_key(&n)
@@ -5304,13 +5335,13 @@ impl FrameDoc {
                     Some((t, shifts)) => (Some(t), shifts),
                     None => (
                         Some(lode_layout::viewport_for_paint(tree, at)),
-                        HashMap::new(),
+                        NodeMap::default(),
                     ),
                 }
             }
             (true, false) => (
                 Some(lode_layout::viewport_for_paint(tree, at)),
-                HashMap::new(),
+                NodeMap::default(),
             ),
         };
         let tree = sticky.as_ref().unwrap_or(tree);
@@ -5348,7 +5379,7 @@ impl FrameDoc {
         let scroll_frames = if self.show_scrollbars && !self.scroll_order.is_empty() {
             lode_layout::scroll_frames(tree)
         } else {
-            HashMap::new()
+            Default::default()
         };
         let bars = self.compute_bars(&scroll_frames, &layers);
         let mut viewport_start = None;
@@ -5398,13 +5429,13 @@ impl FrameDoc {
             Vec::new()
         };
         if self.show_scrollbars {
-            let none = HashMap::new();
+            let none = NodeMap::default();
             let tree = crate::scroll::BarTree {
                 document: &self.document,
                 styles: &self.styles,
                 scrollers: &self.scrollers,
                 frames: &none,
-                layers: &HashMap::new(),
+                layers: &Default::default(),
             };
             let shows = |c: &ScrollContainer| {
                 (c.user_x && (c.always_x || c.max_x() > 0.0))
@@ -5510,7 +5541,7 @@ impl FrameDoc {
 
     /// The scroll groups of the containers and frames in [`FrameDoc::layered`] at their
     /// offsets, by container or iframe element, for the paint.
-    fn layers(&self) -> HashMap<NodeId, lode_paint::ScrollLayer> {
+    fn layers(&self) -> NodeMap<lode_paint::ScrollLayer> {
         self.layered
             .iter()
             .filter_map(|(&n, &alias)| {
@@ -5550,8 +5581,8 @@ impl FrameDoc {
     /// page's rule and geometry throughout).
     fn compute_bars(
         &self,
-        scroll_frames: &HashMap<NodeId, ScrollFrame>,
-        layers: &HashMap<NodeId, lode_paint::ScrollLayer>,
+        scroll_frames: &NodeMap<ScrollFrame>,
+        layers: &NodeMap<lode_paint::ScrollLayer>,
     ) -> Vec<crate::scrollbar::Bar> {
         use crate::scrollbar::{Bar, MAX_SCROLLBAR_BOXES, Place, colors, make_bar, thickness_of};
         let mut bars: Vec<Bar> = Vec::new();
@@ -5958,18 +5989,18 @@ impl Page {
         self.tab_candidates(&mut raw);
         // A stable sort keeps tree order within one tabindex; zero goes last.
         raw.sort_by_key(|&(_, _, ti)| if ti == 0 { i64::MAX } else { i64::from(ti) });
-        let mut wanted: HashMap<Vec<NodeId>, HashSet<NodeId>> = HashMap::new();
+        let mut wanted: HashMap<Vec<NodeId>, NodeSet> = HashMap::new();
         for (path, node, _) in &raw {
             wanted.entry(path.clone()).or_default().insert(*node);
         }
-        let mut rects: HashMap<Vec<NodeId>, HashMap<NodeId, Rect>> = HashMap::new();
+        let mut rects: HashMap<Vec<NodeId>, NodeMap<Rect>> = HashMap::new();
         for (path, nodes) in &wanted {
             let found = if path.is_empty() {
                 self.element_rects(nodes)
             } else {
                 match self.subframes.frame_at(path) {
                     Some(frame) => frame.element_rects(nodes),
-                    None => HashMap::new(),
+                    None => Default::default(),
                 }
             };
             rects.insert(path.clone(), found);

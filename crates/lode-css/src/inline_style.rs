@@ -4,11 +4,15 @@
 use crate::{
     custom::trim_whitespace,
     parser,
+    properties::Prop,
     tokenizer::{self, Token},
 };
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 mod cssom;
+mod shorthand;
 pub use cssom::{CssomBlock, cssom_prelude};
 pub(crate) use cssom::{nested_selector_text, selector_text};
 
@@ -19,6 +23,17 @@ struct Entry {
     name: String,
     value: String,
     important: bool,
+    /// It sets more than one property.
+    wide: bool,
+    /// The properties it sets, once somebody asked.
+    sets: OnceLock<Box<[Prop]>>,
+}
+
+impl Entry {
+    fn sets(&self) -> &[Prop] {
+        self.sets
+            .get_or_init(|| shorthand::properties(&self.name).into())
+    }
 }
 
 /// An editable, ordered list of specified declarations, and whether they are those of a document
@@ -64,8 +79,12 @@ fn parse_entry(tokens: &[Token], ends: &[usize], chars: &[char], quirks: bool) -
             raw.to_owned()
         }
     };
+    let name = canonical(name);
     Some(Entry {
-        name: canonical(name),
+        // `display` sets a second one that has no name.
+        wide: parsed.len() > 1 && name != "display",
+        sets: OnceLock::new(),
+        name,
         value,
         important,
     })
@@ -149,7 +168,8 @@ impl InlineStyle {
         let mut ends = Vec::new();
         let (tokens, chars) = tokenizer::tokenize_with_ends(source, |end| ends.push(end));
         let mut positions = HashMap::<String, usize>::new();
-        let mut entries = Vec::<Entry>::new();
+        let mut entries = Vec::<Option<Entry>>::new();
+        let mut any_wide = false;
         let mut i = 0;
         while i < tokens.len() {
             match tokens[i] {
@@ -165,21 +185,35 @@ impl InlineStyle {
             }
             let end = parser::find_semicolon(&tokens, i);
             if let Some(entry) = parse_entry(&tokens[i..end], &ends[i..end], &chars, quirks) {
-                if let Some(&j) = positions.get(&entry.name) {
-                    if !entries[j].important || entry.important {
-                        entries[j] = entry
+                any_wide |= entry.wide;
+                let old = positions.get(&entry.name).copied();
+                if let Some(j) = old {
+                    if entries[j].as_ref().is_some_and(|e| e.important) && !entry.important {
+                        i = end + 1;
+                        continue;
                     }
-                } else {
-                    if entries.len() >= MAX_DECLARATIONS {
-                        return None;
+                    if !any_wide {
+                        entries[j] = Some(entry);
+                        i = end + 1;
+                        continue;
                     }
-                    positions.insert(entry.name.clone(), entries.len());
-                    entries.push(entry);
+                    // Something in between can set the same property.
+                    entries[j] = None;
                 }
+                if positions.len() >= MAX_DECLARATIONS && old.is_none() {
+                    return None;
+                }
+                positions.insert(entry.name.clone(), entries.len());
+                entries.push(Some(entry));
             }
             i = end + 1;
         }
-        Some(Self(entries, quirks))
+        Some(Self(entries.into_iter().flatten().collect(), quirks))
+    }
+
+    /// Whether these are declarations of a document in quirks mode.
+    pub fn quirks(&self) -> bool {
+        self.1
     }
 
     pub fn len(&self) -> usize {
@@ -191,18 +225,154 @@ impl InlineStyle {
     pub fn item(&self, index: usize) -> &str {
         self.0.get(index).map_or("", |e| &e.name)
     }
-    fn find(&self, name: &str) -> Option<usize> {
-        let name = canonical(name);
-        self.0.iter().position(|e| e.name == name)
+
+    /// Whether every declaration sets what it is named, and nothing else.
+    fn plain(&self) -> bool {
+        !self.0.iter().any(|e| e.wide)
     }
-    pub fn value(&self, name: &str) -> &str {
-        self.find(name).map_or("", |i| &self.0[i].value)
+
+    /// The declaration that decides `property`, and the text it has there.
+    fn winner(&self, name: &str) -> Option<(&Entry, Cow<'_, str>)> {
+        let wanted = shorthand::properties(name);
+        let sets = |e: &&Entry| {
+            e.name == name
+                || !wanted.is_empty() && {
+                    let all = e.sets();
+                    wanted.iter().all(|p| all.contains(p))
+                }
+        };
+        let mut found = self.0.iter().rev().filter(sets);
+        let last = found.next()?;
+        let entry = match last.important {
+            true => last,
+            false => found.find(|e| e.important).unwrap_or(last),
+        };
+        if entry.name == name {
+            return Some((entry, Cow::Borrowed(&entry.value)));
+        }
+        let parts = shorthand::longhands(&entry.name, &entry.value)?;
+        let part = parts.into_iter().find(|(n, _)| n == name)?;
+        Some((entry, Cow::Owned(part.1)))
+    }
+
+    /// The text and the priority of the property or shorthand `name`.
+    fn read(&self, name: &str) -> Option<(Cow<'_, str>, bool)> {
+        let name = canonical(name);
+        let one = self.0.iter().position(|e| e.name == name);
+        if self.plain() || name.starts_with("--") {
+            if let Some(i) = one {
+                return Some((Cow::Borrowed(&self.0[i].value), self.0[i].important));
+            }
+        } else if let Some(i) = one
+            && !self.overlapped(i)
+        {
+            return Some((Cow::Borrowed(&self.0[i].value), self.0[i].important));
+        }
+        let parts = shorthand::read_from(&name);
+        if parts.is_empty() {
+            let (entry, text) = self.winner(&name)?;
+            return Some((text, entry.important));
+        }
+        let mut texts = Vec::with_capacity(parts.len());
+        let mut important = None;
+        for part in parts {
+            // A part of `border` is a shorthand too.
+            let (text, own) = self.read(&part)?;
+            if important.is_some_and(|i| i != own) {
+                return None;
+            }
+            important = Some(own);
+            texts.push(text.into_owned());
+        }
+        Some((
+            Cow::Owned(shorthand::join(&name, texts)),
+            important.unwrap_or(false),
+        ))
+    }
+
+    /// Whether another declaration sets something that the one at `index` sets, and is after it
+    /// or more important.
+    fn overlapped(&self, index: usize) -> bool {
+        let important = self.0[index].important;
+        self.shares(index, |i, e| i > index || e.important && !important)
+    }
+
+    /// Whether another declaration for which `counts` holds sets something that the one at
+    /// `index` sets.
+    fn shares(&self, index: usize, counts: impl Fn(usize, &Entry) -> bool) -> bool {
+        let entry = &self.0[index];
+        self.0.iter().enumerate().any(|(i, e)| {
+            i != index
+                && (e.wide || entry.wide)
+                && counts(i, e)
+                && e.sets().iter().any(|p| entry.sets().contains(p))
+        })
+    }
+
+    /// The specified text of a property; that of a shorthand is made of its longhands.
+    pub fn value(&self, name: &str) -> Cow<'_, str> {
+        self.read(name).map_or(Cow::Borrowed(""), |(text, _)| text)
     }
     pub fn important(&self, name: &str) -> bool {
-        self.find(name).is_some_and(|i| self.0[i].important)
+        self.read(name).is_some_and(|(_, important)| important)
     }
+
+    /// Takes `name` out, with what it is a shorthand of. A shorthand that sets more than that
+    /// is replaced by the rest of it. Gives the text it had.
     pub fn remove(&mut self, name: &str) -> Option<String> {
-        self.find(name).map(|i| self.0.remove(i).value)
+        let name = canonical(name);
+        let at = self.0.iter().position(|e| e.name == name);
+        if name.starts_with("--") || at.is_some_and(|i| !self.shares(i, |_, _| true)) {
+            return at.map(|i| self.0.remove(i).value);
+        }
+        let properties = shorthand::properties(&name);
+        if at.is_none() && properties.len() <= 1 && self.plain() {
+            return None;
+        }
+        let old = self.value(&name).into_owned();
+        self.take_out(&name, &properties, |_| true).then_some(old)
+    }
+
+    /// Takes what sets `properties`, or is named `name`, out of the declarations for which
+    /// `from` holds when they set more, and out of all others.
+    fn take_out(&mut self, name: &str, properties: &[Prop], from: impl Fn(&Entry) -> bool) -> bool {
+        let meant = |e: &Entry| e.name == name || e.sets().iter().any(|p| properties.contains(p));
+        if !self.0.iter().any(meant) {
+            return false;
+        }
+        let mut changed = false;
+        let mut kept = Vec::with_capacity(self.0.len());
+        for entry in std::mem::take(&mut self.0) {
+            let own = entry.sets();
+            let named = entry.name == name;
+            if named || !own.is_empty() && own.iter().all(|p| properties.contains(p)) {
+                changed = true;
+                continue;
+            }
+            let shared = own.iter().any(|p| properties.contains(p));
+            let parts = match shared && from(&entry) {
+                true => shorthand::longhands(&entry.name, &entry.value),
+                false => None,
+            };
+            let Some(parts) = parts else {
+                kept.push(entry);
+                continue;
+            };
+            changed = true;
+            kept.extend(parts.into_iter().filter_map(|(name, value)| {
+                let own = shorthand::properties(&name);
+                let stays = !own.iter().any(|p| properties.contains(p));
+                stays.then_some(Entry {
+                    wide: own.len() > 1,
+                    name,
+                    value,
+                    important: entry.important,
+                    sets: OnceLock::from(Box::from(own)),
+                })
+            }));
+        }
+        self.0 = kept;
+        changed
     }
 
     /// Check one property and one value. A priority belongs in the separate
@@ -217,35 +387,51 @@ impl InlineStyle {
         let mut text = String::new();
         write_name(&mut text, name);
         text.push(':');
+        // What the value leaves open is closed, so that no declaration after it becomes part of it.
         text.push_str(value);
-        // Reject values that absorb the following declaration when serialized.
-        text.push(';');
         let mut ends = Vec::new();
         let (tokens, chars) = tokenizer::tokenize_with_ends(&text, |n| ends.push(n));
-        let Some((Token::Semicolon, tokens)) = tokens.split_last() else {
-            return false;
-        };
-        if parser::find_semicolon(tokens, 0) != tokens.len() {
+        if parser::find_semicolon(&tokens, 0) != tokens.len() {
             return false;
         }
-        let Some(mut entry) = parse_entry(tokens, &ends, &chars, self.1) else {
+        let Some(mut entry) = parse_entry(&tokens, &ends, &chars, self.1) else {
             return false;
         };
         if entry.important || entry.name != canonical(name) {
             return false;
         }
         entry.important = !priority.is_empty();
-        if let Some(i) = self.find(name) {
-            if self.0[i].value == entry.value && self.0[i].important == entry.important {
-                return false;
-            }
-            self.0[i] = entry;
-        } else {
-            if self.0.len() >= MAX_DECLARATIONS {
-                return false;
+        let at = self.0.iter().position(|e| e.name == entry.name);
+        if let Some(i) = at
+            && self.0[i].value == entry.value
+            && self.0[i].important == entry.important
+            && (self.plain() || !self.overlapped(i))
+        {
+            return false;
+        }
+        if at.is_none() && self.0.len() >= MAX_DECLARATIONS {
+            return false;
+        }
+        let in_place = |&i: &usize| {
+            self.plain() && !entry.wide
+                || self.0[i].important == entry.important && !self.overlapped(i)
+                || !self.shares(i, |_, _| true)
+        };
+        let Some(i) = at.filter(in_place) else {
+            if entry.wide || !self.plain() {
+                let important = entry.important;
+                // An important declaration would win over the part that this one sets.
+                self.take_out(&entry.name, entry.sets(), |e| e.important && !important);
+                // What the parts of a shorthand add to the list counts as well.
+                if self.0.len() >= MAX_DECLARATIONS {
+                    return true;
+                }
             }
             self.0.push(entry);
-        }
+            return true;
+        };
+        entry.sets = std::mem::take(&mut self.0[i].sets);
+        self.0[i] = entry;
         true
     }
 
@@ -295,6 +481,143 @@ mod tests {
         assert!(InlineStyle::value_parts(transforms, true, 2).is_none());
     }
 
+    /// `steps` are sets (`name: value`) and removals (`name`); the texts are read from the
+    /// declarations after them, as Chromium gives them.
+    fn after(steps: &[&str]) -> InlineStyle {
+        let mut style = InlineStyle::default();
+        for step in steps {
+            match step.split_once(": ") {
+                Some((name, value)) => {
+                    let (value, priority) = match value.strip_suffix(" !important") {
+                        Some(value) => (value, "important"),
+                        None => (value, ""),
+                    };
+                    style.set(name, value, priority);
+                }
+                None => {
+                    style.remove(step);
+                }
+            }
+        }
+        style
+    }
+
+    #[test]
+    fn a_shorthand_and_its_longhands_are_one_thing() {
+        for (steps, text) in [
+            (&["margin-left: 1px", "margin-right: 0px", "margin"][..], ""),
+            (&["background-color: red", "background"], ""),
+            (&["margin-left: 1px", "margin: 1px 2px"], "margin: 1px 2px;"),
+            (
+                &["margin: 0px", "margin-left: 1px", "margin: 5px"],
+                "margin: 5px;",
+            ),
+            (
+                &["margin: 1px", "margin-left"],
+                "margin-top: 1px; margin-right: 1px; margin-bottom: 1px;",
+            ),
+            (
+                &["overflow: hidden", "color: red", "overflow: auto"],
+                "overflow: auto; color: red;",
+            ),
+            (
+                &["overflow: hidden auto", "overflow-x"],
+                "overflow-y: auto;",
+            ),
+            (
+                &["margin: 1px !important", "margin-left: 2px"],
+                "margin-top: 1px !important; margin-right: 1px !important; \
+                 margin-bottom: 1px !important; margin-left: 2px;",
+            ),
+            (
+                &["flex: 1", "flex-basis: 10px"],
+                "flex: 1; flex-basis: 10px;",
+            ),
+            (&["margin: var(--x)", "margin-left"], "margin: var(--x);"),
+            (&["display: flex", "display"], ""),
+        ] {
+            assert_eq!(after(steps).css_text(), text, "{steps:?}");
+        }
+    }
+
+    #[test]
+    fn a_longhand_is_read_from_its_shorthand() {
+        for (steps, name, text) in [
+            (&["margin: 1px 2px"][..], "margin-left", "2px"),
+            (
+                &["margin: 1px 2px", "margin-left: 3px"],
+                "margin-left",
+                "3px",
+            ),
+            (
+                &["margin: 1px 2px", "margin-left: 3px"],
+                "margin",
+                "1px 2px 1px 3px",
+            ),
+            (
+                &["margin-top: 1px", "margin-right: 1px", "margin-bottom: 1px"],
+                "margin",
+                "",
+            ),
+            (&["border: 1px solid red"], "border-left-color", "red"),
+            (&["border: 1px solid red"], "border-top", "1px solid red"),
+            (&["border: 1px solid red"], "border-width", "1px"),
+            (
+                &["border: 1px solid red", "border-left: 2px dotted blue"],
+                "border",
+                "",
+            ),
+            (
+                &["border: 1px solid red", "border-left: 2px dotted blue"],
+                "border-width",
+                "1px 1px 1px 2px",
+            ),
+            (
+                &["border: 1px solid red", "border-left: 1px solid red"],
+                "border",
+                "1px solid red",
+            ),
+            (
+                &[
+                    "border-width: 1px",
+                    "border-style: solid",
+                    "border-color: red",
+                ],
+                "border",
+                "1px solid red",
+            ),
+            (&["border-left: 1px solid"], "border", ""),
+            (&["border: solid"], "border-top-width", "medium"),
+            (&["border: solid"], "border-top", "solid"),
+            (&["flex: 1", "flex-basis: 10px"], "flex", "1 1 10px"),
+            (&["background: none"], "background-color", "transparent"),
+            (&["overflow: hidden"], "overflow-y", "hidden"),
+            (&["background: red"], "background-color", "red"),
+            (
+                &["background: url(a.png) center / cover no-repeat #fff"],
+                "background-size",
+                "cover",
+            ),
+            (
+                &["background: url(a.png) left 10px top / 1px 2px no-repeat"],
+                "background-position",
+                "left 10px top",
+            ),
+            (&["flex: 1"], "flex-basis", "0%"),
+            (&["flex: 0 0 auto"], "flex-grow", "0"),
+            (&["margin: var(--x)"], "margin-left", ""),
+            (&["margin: inherit"], "margin-left", "inherit"),
+            (&["border-radius: 1px"], "border-top-left-radius", "1px"),
+        ] {
+            assert_eq!(after(steps).value(name), text, "{steps:?} {name}");
+        }
+        let style = after(&["margin: 1px !important"]);
+        assert!(style.important("margin-left") && style.important("margin"));
+        let again = InlineStyle::parse("margin: 0; margin-left: 1px; margin: 5px").unwrap();
+        assert_eq!(again.css_text(), "margin-left: 1px; margin: 5px;");
+        assert_eq!(again.value("margin-left"), "5px");
+    }
+
     #[test]
     fn inline_declarations_keep_escapes_and_priority() {
         let mut s=InlineStyle::parse(r#"color: red !important; color: blue; --Case: "a;b"; bad:x; width:bogus; padding: 2px 3px"#).unwrap();
@@ -305,7 +628,12 @@ mod tests {
         assert!(!s.set("width", "2px !important", ""));
         assert!(!s.set("width", "bad", ""));
         assert!(!s.set("--x", "var(", ""));
-        assert!(!s.set("--x", "/*", ""));
+        assert!(s.set("--x", "/*", "") && s.value("--x").is_empty());
+        assert!(s.set("--x", "a\\", "") && s.value("--x") == "a\\\u{FFFD}");
+        assert!(s.remove("--x").is_some());
+        assert!(s.set("width", "calc(100% - (4px", ""));
+        assert_eq!(s.value("width"), "calc(100% - (4px))");
+        assert!(s.remove("width").is_some());
         assert!(s.set("color", "blue", ""));
         assert_eq!(
             s.css_text(),

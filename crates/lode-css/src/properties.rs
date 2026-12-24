@@ -347,11 +347,13 @@ pub(crate) enum Prop {
     RubyAlign,
     Orphans,
     Widows,
+    AnimationComposition,
     AnimationTimeline,
     AnimationRangeStart,
     AnimationRangeEnd,
     ScrollTimelineName,
     ScrollTimelineAxis,
+    TimelineScope,
     ViewTimelineName,
     ViewTimelineAxis,
     ViewTimelineInset,
@@ -672,11 +674,13 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::RubyAlign,
     Prop::Orphans,
     Prop::Widows,
+    Prop::AnimationComposition,
     Prop::AnimationTimeline,
     Prop::AnimationRangeStart,
     Prop::AnimationRangeEnd,
     Prop::ScrollTimelineName,
     Prop::ScrollTimelineAxis,
+    Prop::TimelineScope,
     Prop::ViewTimelineName,
     Prop::ViewTimelineAxis,
     Prop::ViewTimelineInset,
@@ -1093,7 +1097,7 @@ pub(crate) enum Value {
     /// `animation.rs`, CSS Animations 1).
     Animation(std::sync::Arc<[crate::animation::Part]>),
     Transition(crate::transition::TransitionValue),
-    /// `animation-timeline`, `animation-range-*` and `scroll-timeline-*` / `view-timeline-*`
+    /// `animation-composition`, `animation-timeline`, `animation-range-*` and `scroll-timeline-*` / `view-timeline-*`
     /// longhands and shorthands (see `animation.rs`, CSS Scroll-driven Animations 1).
     ScrollAnimation(crate::animation::AnimationValue),
     Display(Display),
@@ -1164,7 +1168,7 @@ pub(crate) enum Value {
     /// `display: -webkit-box` (true) or any other `display` (false); `-webkit-box-orient: vertical`.
     Flag(bool),
     Visibility(Visibility),
-    TouchNone(bool),
+    TouchAction(crate::TouchAction),
     SmoothScroll(bool),
     ScrollSnapType(crate::ScrollSnapType),
     ScrollSnapAlign(crate::ScrollSnapAlign),
@@ -2819,6 +2823,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "animation-direction" => vec![Prop::AnimationDirection],
         "animation-fill-mode" => vec![Prop::AnimationFillMode],
         "animation-play-state" => vec![Prop::AnimationPlayState],
+        "animation-composition" => vec![Prop::AnimationComposition],
         "animation-timeline" => vec![Prop::AnimationTimeline],
         "animation-range-start" => vec![Prop::AnimationRangeStart],
         "animation-range-end" => vec![Prop::AnimationRangeEnd],
@@ -2844,6 +2849,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "scroll-timeline-name" => vec![Prop::ScrollTimelineName],
         "scroll-timeline-axis" => vec![Prop::ScrollTimelineAxis],
         "scroll-timeline" => vec![Prop::ScrollTimelineName, Prop::ScrollTimelineAxis],
+        "timeline-scope" => vec![Prop::TimelineScope],
         "view-timeline-name" => vec![Prop::ViewTimelineName],
         "view-timeline-axis" => vec![Prop::ViewTimelineAxis],
         "view-timeline-inset" => vec![Prop::ViewTimelineInset],
@@ -4794,7 +4800,15 @@ fn overflow_position(toks: &[Token]) -> Option<(bool, &[Token])> {
     };
     matches!(
         kw(t)?.as_str(),
-        "center" | "start" | "end" | "flex-start" | "flex-end" | "left" | "right"
+        "center"
+            | "start"
+            | "end"
+            | "self-start"
+            | "self-end"
+            | "flex-start"
+            | "flex-end"
+            | "left"
+            | "right"
     )
     .then_some((safe, rest))
 }
@@ -4818,10 +4832,21 @@ fn align_keyword(toks: &[Token]) -> Option<AlignItems> {
         ["last", "baseline"] => AlignItems::LastBaseline,
         ["start"] => AlignItems::Start,
         ["end"] => AlignItems::End,
+        ["self-start"] => AlignItems::SelfStart,
+        ["self-end"] => AlignItems::SelfEnd,
         ["flow-start"] => AlignItems::FlowStart,
         ["flow-end"] => AlignItems::FlowEnd,
         _ => return None,
     })
+}
+
+/// `justify-items` / `justify-self` keyword: those of [`align_keyword`], `left` and `right`.
+fn justify_keyword(toks: &[Token]) -> Option<AlignItems> {
+    match overflow_position(toks)?.1 {
+        [t] if kw(t).as_deref() == Some("left") => Some(AlignItems::Left),
+        [t] if kw(t).as_deref() == Some("right") => Some(AlignItems::Right),
+        _ => align_keyword(toks),
+    }
 }
 
 /// `flex-basis`: `auto`, `content` (`None`), or a non-negative length-percentage.
@@ -6418,7 +6443,7 @@ fn parse_specified(
                 "-webkit-left" => TextAlign::WebkitLeft,
                 "-webkit-right" => TextAlign::WebkitRight,
                 "-webkit-center" => TextAlign::WebkitCenter,
-                "match-parent" => {
+                "match-parent" | "-webkit-match-parent" => {
                     spec(out, Prop::TextAlign, Value::TextAlignMatchParent);
                     return Some(());
                 }
@@ -6474,7 +6499,7 @@ fn parse_specified(
             let b = match kw(one()?)?.as_str() {
                 "normal" => UnicodeBidi::Normal,
                 "embed" => UnicodeBidi::Embed,
-                "isolate" => UnicodeBidi::Isolate,
+                "isolate" | "-webkit-isolate" => UnicodeBidi::Isolate,
                 "bidi-override" => UnicodeBidi::BidiOverride,
                 "isolate-override" => UnicodeBidi::IsolateOverride,
                 "plaintext" => UnicodeBidi::Plaintext,
@@ -6872,7 +6897,7 @@ fn parse_specified(
         "mask-origin" => spec(
             out,
             Prop::MaskOrigin,
-            Value::BgBox(background::parse_box(toks)?),
+            Value::BgBox(mask::parse_origin(toks)?),
         ),
         "mask-clip" => spec(
             out,
@@ -6999,7 +7024,10 @@ fn parse_specified(
         ),
         "shape-margin" => spec(out, Prop::ShapeMargin, Value::Lp(lp_one(false)?)),
         "mix-blend-mode" => {
-            let v = BlendMode::from_keyword(&kw(one()?)?)?;
+            let v = match kw(one()?)?.as_str() {
+                "plus-lighter" => BlendMode::PlusLighter,
+                k => BlendMode::from_keyword(k)?,
+            };
             spec(out, Prop::MixBlendMode, Value::MixBlendMode(v));
         }
         "isolation" => {
@@ -7082,9 +7110,11 @@ fn parse_specified(
             Value::ObjectViewBox(parse_view_box(toks)?),
         ),
         "image-rendering" => {
-            // `smooth` and `high-quality` are hints for the default smoothing.
+            // The other three are hints for the default smoothing.
             let v = match kw(one()?)?.as_str() {
-                "auto" | "smooth" | "high-quality" => crate::ImageRendering::Auto,
+                "auto" | "smooth" | "high-quality" | "-webkit-optimize-contrast" => {
+                    crate::ImageRendering::Auto
+                }
                 "pixelated" => crate::ImageRendering::Pixelated,
                 "crisp-edges" => crate::ImageRendering::CrispEdges,
                 _ => return None,
@@ -7145,12 +7175,9 @@ fn parse_specified(
             spec(out, Prop::Visibility, Value::Visibility(v));
         }
         "touch-action" => {
-            let v = match kw(one()?)?.as_str() {
-                "none" => true,
-                "auto" | "manipulation" => false,
-                _ => return None,
-            };
-            spec(out, Prop::TouchAction, Value::TouchNone(v));
+            let words = toks.iter().map(kw).collect::<Option<Vec<_>>>()?;
+            let v = crate::TouchAction::parse(&words)?;
+            spec(out, Prop::TouchAction, Value::TouchAction(v));
         }
         "scroll-behavior" => {
             let v = match kw(one()?)?.as_str() {
@@ -7241,21 +7268,16 @@ fn parse_specified(
         "letter-spacing" => {
             let v = match toks {
                 [t] if kw(t).as_deref() == Some("normal") => Lp::Len(Length::Px(0.0)),
-                // A length (or a `calc()` without percentages); never a percentage.
-                [Token::Percentage(_)] => return None,
-                [_] => parse_lp(toks, true)?,
-                _ => parse_calc_lp(toks, false)?,
+                // A percentage is of the font size (CSS Text 4 §8.2).
+                _ => parse_lp(toks, true)?,
             };
             spec(out, Prop::LetterSpacing, Value::Lp(v));
         }
         "word-spacing" => {
-            // `normal` or a length (CSS Text 3 §8.1). Percentages (of the advance of U+0020)
-            // are not implemented, so they are invalid rather than silently ignored.
+            // `normal`, a length or a percentage of the font size (CSS Text 4 §8.1).
             let v = match toks {
                 [t] if kw(t).as_deref() == Some("normal") => Lp::Len(Length::Px(0.0)),
-                [Token::Percentage(_)] => return None,
-                [_] => parse_lp(toks, true)?,
-                _ => parse_calc_lp(toks, false)?,
+                _ => parse_lp(toks, true)?,
             };
             spec(out, Prop::WordSpacing, Value::Lp(v));
         }
@@ -7692,6 +7714,8 @@ fn parse_specified(
                 "left" => Clear::Left,
                 "right" => Clear::Right,
                 "both" => Clear::Both,
+                "inline-start" => Clear::InlineStart,
+                "inline-end" => Clear::InlineEnd,
                 _ => return None,
             };
             spec(out, Prop::Clear, Value::Clear(v));
@@ -7770,10 +7794,18 @@ fn parse_specified(
         }
         "align-content" => {
             let (safe, toks) = overflow_position(toks)?;
-            let [t] = toks else {
-                return None;
+            let t = match toks {
+                [t] => t,
+                [first, t]
+                    if kw(first).as_deref() == Some("first")
+                        && kw(t).as_deref() == Some("baseline") =>
+                {
+                    t
+                }
+                _ => return None,
             };
             let a = match kw(t)?.as_str() {
+                "baseline" => AlignContent::Baseline,
                 "center" if safe => AlignContent::SafeCenter,
                 "end" if safe => AlignContent::SafeEnd,
                 "flex-end" if safe => AlignContent::SafeFlexEnd,
@@ -7861,13 +7893,13 @@ fn parse_specified(
             spec(out, Prop::AlignSelf, Value::AlignSelf(a));
         }
         "justify-items" => {
-            let a = align_keyword(toks)?;
+            let a = justify_keyword(toks)?;
             spec(out, Prop::JustifyItems, Value::AlignItems(a));
         }
         "justify-self" => {
             let a = match toks {
                 [t] if kw(t).as_deref() == Some("auto") => None,
-                _ => Some(align_keyword(toks)?),
+                _ => Some(justify_keyword(toks)?),
             };
             spec(out, Prop::JustifySelf, Value::JustifySelf(a));
         }
@@ -8033,13 +8065,15 @@ fn parse_specified(
                 );
             }
         }
-        "animation-timeline"
+        "animation-composition"
+        | "animation-timeline"
         | "animation-range-start"
         | "animation-range-end"
         | "animation-range"
         | "scroll-timeline-name"
         | "scroll-timeline-axis"
         | "scroll-timeline"
+        | "timeline-scope"
         | "view-timeline-name"
         | "view-timeline-axis"
         | "view-timeline-inset"

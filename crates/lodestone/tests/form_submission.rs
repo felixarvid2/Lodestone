@@ -824,20 +824,18 @@ fn refused_submissions_leave_the_page_alone() {
 
 #[test]
 fn a_large_form_is_refused() {
-    // Each character is three bytes of the body.
-    let big = "%".repeat(1900);
-    let mut inputs = String::new();
-    for i in 0..3000 {
-        inputs.push_str(&format!("<input type=hidden name=n{i} value={big}>"));
-    }
+    // Under the cap as it is, over it once each byte is percent-encoded.
+    let limit = lode_net::limits::MAX_REQUEST_BODY_BYTES;
+    let name = "!".repeat(limit / 3 + 1);
     let (mut v, mock) = setup(&format!(
-        "<form action=/s method=post>{inputs}<button id=go>Go</button></form>"
+        "<form action=/s method=post><input type=hidden name={name}>\
+         <button id=go>Go</button></form>"
     ));
     click_on(&mut v, "go");
     let events = v.drain_events();
     assert_eq!(
         blocked(&events),
-        vec![SubmissionBlocked::TooLarge { limit: 16 << 20 }]
+        vec![SubmissionBlocked::TooLarge { limit }]
     );
     assert!(calls(&mock).is_empty());
 }

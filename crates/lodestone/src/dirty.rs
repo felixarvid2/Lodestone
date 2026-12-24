@@ -9,7 +9,7 @@
 
 use std::collections::HashSet;
 
-use lode_dom::{Document, Mutation, MutationBatch, NodeData, NodeId, NodeMap, NodeSet};
+use lode_dom::{Document, Mutation, MutationBatch, NodeData, NodeId, NodeMap, NodeSet, States};
 
 /// This element's own style must be recomputed (its `style` attribute changed).
 pub(crate) const STYLE_SELF: u8 = 1;
@@ -235,10 +235,10 @@ impl DirtySet {
                 continue;
             };
             if let NodeData::Element(e) = node.data()
-                && matches!(e.name.as_str(), "base" | "style" | "link")
+                && matches!(e.name.as_str(), "base" | "style" | "link" | "meta")
             {
-                if doc.is_element(n, "base") {
-                    // Every URL can depend on it.
+                if doc.is_element(n, "base") || lode_css::color_scheme_meta(doc, n).is_some() {
+                    // Every URL can depend on it, and every colour.
                     self.everything();
                 }
                 self.sheets |= is_sheet_source(doc, n);
@@ -272,7 +272,11 @@ impl DirtySet {
                         continue;
                     }
                     self.sheets |= is_sheet_source(doc, *node);
-                    if doc.is_element(*node, "base") {
+                    let scheme = || {
+                        lode_css::color_scheme_meta(doc, *node).is_some()
+                            || name == "name" && doc.is_element(*node, "meta")
+                    };
+                    if doc.is_element(*node, "base") || scheme() {
                         self.everything();
                     } else {
                         let mut bits = if name == "style" {
@@ -303,17 +307,26 @@ impl DirtySet {
                         root.form |= form();
                     }
                 }
-                Mutation::State { node } => {
+                Mutation::State { node, what } => {
                     // `:hover` / `:active` rules can restyle the element and anything a
                     // combinator reaches from it.
                     if connected(doc, *node) {
                         // The mark, the text and the caret of a control are drawn from its state.
-                        let form = form();
-                        let own = if form { LAYOUT_SELF } else { 0 };
+                        let own = match doc.is_associated(*node)
+                            || doc.element(*node).is_some_and(|e| {
+                                matches!(e.name.as_str(), "input" | "select" | "textarea")
+                            }) {
+                            true => LAYOUT_SELF,
+                            false => 0,
+                        };
+                        if *what == States::CARET {
+                            self.mark(doc, *node, own);
+                            continue;
+                        }
                         self.mark(doc, *node, STYLE_SUBTREE | own);
                         let root = self.root(*node);
-                        root.state = true;
-                        root.form |= form;
+                        root.state |= *what;
+                        root.form |= form();
                     }
                 }
                 Mutation::Text { node } => {
@@ -343,6 +356,7 @@ impl DirtySet {
                     parent,
                     added,
                     removed,
+                    gaps,
                 } => {
                     if !connected(doc, *parent) {
                         continue;
@@ -358,7 +372,7 @@ impl DirtySet {
                     };
                     self.mark(doc, *parent, STYLE_SUBTREE | boxes);
                     let root = self.root(*parent);
-                    root.add_children(added, removed);
+                    root.add_children(added, removed, gaps);
                     root.form |= form();
                     self.sheets |= is_sheet_source(doc, *parent);
                     for &n in added.iter().chain(removed) {
@@ -369,6 +383,12 @@ impl DirtySet {
                 Mutation::Editing { .. } => self.redraw(),
                 Mutation::Canvas { node } => {
                     self.canvases.insert(*node);
+                }
+                // An element outside the tree gets its style when it is inserted.
+                Mutation::Motion { node } => {
+                    if connected(doc, *node) {
+                        self.restyle_element(doc, *node);
+                    }
                 }
                 // The sheets are collected again and compared with those from before.
                 Mutation::Sheets { .. } => self.sheets = true,

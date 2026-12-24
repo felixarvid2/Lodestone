@@ -43,33 +43,79 @@ fn scale_font(v: f32, z: f32) -> f32 {
     }
 }
 
+/// Scales the pixels: a percentage is of a length that is scaled already.
 fn scale_linear(l: &mut Linear, z: f32) {
     l.px = scale_len(l.px, z);
-    l.percent = clamp_len(l.percent * z);
 }
 
-/// Scales a plain linear combination, leaving the `size` coefficient of `calc-size()`
-/// alone: the basis itself is scaled by the caller.
 fn clamp64(v: f64) -> f64 {
     let m = f64::from(crate::cascade::MAX_LENGTH);
     if v.is_nan() { 0.0 } else { v.clamp(-m, m) }
 }
 
+/// Scales the pixels, not percentages and the `size` of `calc-size()`: the lengths these refer
+/// to are scaled already.
 fn scale_lin(l: &mut crate::calc::Lin, z: f32) {
     let z = f64::from(z);
     l.px = clamp64(l.px * z);
-    l.pct = clamp64(l.pct * z);
-    l.pct_seen = (l.pct_seen * z)
-        .abs()
-        .min(f64::from(crate::cascade::MAX_LENGTH));
+}
+
+/// Prepares an argument of a function whose result is scaled instead.
+fn unscale_linear(l: &mut Linear, z: f32) {
+    l.percent /= z;
+}
+
+fn unscale_calc(c: &mut Calc, z: f32) {
+    let bounds = c.lo.iter_mut().chain(&mut c.hi).flatten();
+    for l in std::iter::once(&mut c.value).chain(bounds) {
+        unscale_linear(l, z);
+    }
+    if let Some(n) = &mut c.nl {
+        unscale_linear(&mut n.a, z);
+        unscale_linear(&mut n.b, z);
+    }
+    if let Some(h) = &mut c.hypot {
+        h.args.iter_mut().for_each(|l| unscale_linear(l, z));
+    }
+    if let Some(t) = &mut c.term {
+        t.args.iter_mut().for_each(|a| unscale_calc(a, z));
+    }
+}
+
+fn unscale_lin(l: &mut crate::calc::Lin, z: f32) {
+    let z = f64::from(z);
+    l.pct /= z;
+    l.pct_seen /= z;
+    l.sz /= z;
+}
+
+fn unscale_scalc(c: &mut crate::calc::SCalc, z: f32) {
+    let bounds = c.lo.iter_mut().chain(&mut c.hi);
+    for l in std::iter::once(&mut c.value).chain(bounds) {
+        unscale_lin(l, z);
+    }
+    if let Some(n) = &mut c.nl {
+        unscale_lin(&mut n.a, z);
+        unscale_lin(&mut n.b, z);
+    }
+    if let Some(h) = &mut c.hypot {
+        h.args.iter_mut().for_each(|l| unscale_lin(l, z));
+    }
+    if let Some(t) = &mut c.term {
+        t.args.iter_mut().for_each(|a| unscale_scalc(a, z));
+    }
 }
 
 fn scale_nl(n: &mut Nl, z: f32) {
     n.k = clamp_len(n.k * z);
+    unscale_linear(&mut n.a, z);
+    unscale_linear(&mut n.b, z);
 }
 
 fn scale_snl(n: &mut crate::calc::SNl, z: f32) {
     n.k = clamp64(n.k * f64::from(z));
+    unscale_lin(&mut n.a, z);
+    unscale_lin(&mut n.b, z);
 }
 
 fn scale_scalc(c: &mut crate::calc::SCalc, z: f32) {
@@ -90,6 +136,7 @@ fn scale_scalc(c: &mut crate::calc::SCalc, z: f32) {
     }
     if let Some(t) = &mut c.term {
         t.k = clamp64(t.k * f64::from(z));
+        t.args.iter_mut().for_each(|a| unscale_scalc(a, z));
     }
 }
 
@@ -111,6 +158,7 @@ fn scale_calc(c: &mut Calc, z: f32) {
     }
     if let Some(t) = &mut c.term {
         t.k = clamp_len(t.k * z);
+        t.args.iter_mut().for_each(|a| unscale_calc(a, z));
     }
 }
 
@@ -450,7 +498,7 @@ impl ComputedStyle {
                 scale_gradient(g, zoom);
             }
         }
-        if s.mask_border != MaskBorder::default() {
+        if *s.mask_border != MaskBorder::default() {
             let mb = &mut s.mask_border;
             for w in &mut mb.width {
                 if let BorderImageWidth::Length(l) = w {
@@ -490,15 +538,18 @@ impl ComputedStyle {
         ] {
             scale_lpa(v, zoom);
         }
-        for k in [
-            &mut s.size_keywords.width,
-            &mut s.size_keywords.min_width,
-            &mut s.size_keywords.max_width,
-            &mut s.size_keywords.height,
-            &mut s.size_keywords.min_height,
-            &mut s.size_keywords.max_height,
-        ] {
-            scale_size_keyword(k, zoom);
+        if s.size_keywords.any() {
+            let all = &mut *s.size_keywords;
+            for k in [
+                &mut all.width,
+                &mut all.min_width,
+                &mut all.max_width,
+                &mut all.height,
+                &mut all.min_height,
+                &mut all.max_height,
+            ] {
+                scale_size_keyword(k, zoom);
+            }
         }
         if let TextDecorationThickness::Px(v) = &mut s.text_decoration_thickness {
             *v = scale_len(*v, zoom);
@@ -564,10 +615,10 @@ impl ComputedStyle {
         }
         scale_lp(&mut s.perspective_origin.x, zoom);
         scale_lp(&mut s.perspective_origin.y, zoom);
-        for f in &mut s.filter {
+        for f in s.filter.iter_mut() {
             scale_filter(f, zoom);
         }
-        for f in &mut s.backdrop_filter {
+        for f in s.backdrop_filter.iter_mut() {
             scale_filter(f, zoom);
         }
         for side in s.clip.iter_mut().flatten().flatten() {
@@ -589,11 +640,13 @@ impl ComputedStyle {
             }
         }
         scale_lp(&mut s.shape_margin, zoom);
-        for l in &mut s.mask {
+        for l in s.mask.iter_mut() {
             scale_mask_layer(l, zoom);
         }
         scale_gradient_point(&mut s.object_position, zoom);
-        if let Some(vb) = &mut s.object_view_box {
+        if s.object_view_box.is_some()
+            && let Some(vb) = &mut *s.object_view_box
+        {
             match vb {
                 ObjectViewBox::Inset {
                     top,

@@ -713,9 +713,15 @@ impl Builder<'_> {
             empty.kind = kind;
             return empty;
         }
-        // An `<img>`, a checkbox / radio button, `progress`, `meter`, `range` or `color` input
-        // is a replaced element: no children, no `::before` / `::after`.
+        // An `<img>`, `progress`, `meter`, `range` or `color` input is a replaced element: no
+        // children, no `::before` / `::after`. A checkbox or radio button has them, over its
+        // mark: pages draw their own with `appearance: none`.
         let mark = self.check_mark(el);
+        let is_check = matches!(
+            mark,
+            Some(ControlMark::Checkbox { .. } | ControlMark::Radio { .. })
+        );
+        let mark = mark.filter(|_| !is_check);
         // An element whose `content` is an image is replaced by it, once it is there.
         if let Some(image) = style.content_image()
             && self.images.urls.contains_key(image)
@@ -773,6 +779,31 @@ impl Builder<'_> {
                 inline_relative: None,
             };
         }
+        // The inside of a text field, a button-like input or a select is not up to `display`.
+        let block = match style.display {
+            Display::Flex | Display::Grid | Display::GridLanes | Display::Table => {
+                Some(Display::Block)
+            }
+            Display::InlineFlex
+            | Display::InlineGrid
+            | Display::InlineGridLanes
+            | Display::InlineTable => Some(Display::InlineBlock),
+            _ => None,
+        };
+        if let Some(display) = block
+            && !is_check
+            && self.doc.element(el).is_some_and(|e| {
+                e.namespace == lode_dom::Namespace::Html
+                    && matches!(e.name.as_str(), "input" | "select" | "textarea")
+            })
+        {
+            let style =
+                SharedStyle::derived(style, derive::DISPLAY | display as u64, |s| ComputedStyle {
+                    display,
+                    ..s.clone()
+                });
+            return self.principal(kind, el, &style, depth);
+        }
         match style.display {
             // What a text field, a drop-down or a button that is an `input` shows is no item of
             // a container: it is laid out as in a block.
@@ -782,7 +813,7 @@ impl Builder<'_> {
             | Display::InlineGrid
             | Display::GridLanes
             | Display::InlineGridLanes
-                if self.is_field(el) =>
+                if !is_check && self.is_field(el) =>
             {
                 return self.principal(kind, el, &field_block(style), depth);
             }
@@ -832,7 +863,11 @@ impl Builder<'_> {
             order: self.order(el),
             style: boxed_clone(style),
             content,
-            extra: self.select_arrow(el).map(|m| Box::new(BoxExtra::Decor(m))),
+            extra: self
+                .select_arrow(el)
+                .or_else(|| self.check_mark(el).filter(|_| is_check))
+                .or_else(|| self.picker(el))
+                .map(|m| Box::new(BoxExtra::Decor(m))),
             abs,
             first_line,
             inline_relative: None,
@@ -924,6 +959,7 @@ impl Builder<'_> {
         if style.display == Display::Inline && !self.doc.quirks_mode() {
             fallback.width = LengthPercentageAuto::Auto;
             fallback.height = LengthPercentageAuto::Auto;
+            fallback.aspect_ratio = None;
         }
         // Clip the label to a constrained box without changing the baseline
         // or overriding an author's scroll container.
@@ -1000,6 +1036,15 @@ impl Builder<'_> {
             }),
             _ => None,
         }
+    }
+
+    /// The sign of a date or time input that the user can change.
+    fn picker(&self, el: NodeId) -> Option<ControlMark> {
+        use lode_dom::date_fields::Kind;
+        let kind = Kind::of(self.doc.element(el)?)?;
+        lode_dom::forms::is_read_write(self.doc, el).then_some(ControlMark::Picker {
+            clock: kind == Kind::Time,
+        })
     }
 
     /// Whether `el` is an `input`, a `textarea` or a `select`.
@@ -1094,15 +1139,42 @@ impl Builder<'_> {
             self.list_box_children(el, style, out);
             return true;
         }
+        if let Some(fields) = lode_dom::date_fields::date_fields(self.doc, el) {
+            let text_style = shared_text_style(style, 1.0);
+            let field = SharedStyle::derived(style, derive::DATE_FIELD, date_field_style);
+            for piece in fields.pieces() {
+                let text = Child::Inline(InlineItem::Text {
+                    node: el,
+                    style: text_style.clone(),
+                    generated: Some(Arc::from(piece.text)),
+                    first_line: None,
+                    option_selected: false,
+                });
+                if piece.field.is_some() {
+                    out.push(Child::Inline(open_item(el, &field, 1.0, None)));
+                    out.push(text);
+                    out.push(Child::Inline(InlineItem::Close));
+                } else {
+                    out.push(text);
+                }
+            }
+            return true;
+        }
         let Some(ct) = lode_dom::forms::control_text(self.doc, el) else {
             return false;
         };
         // Only a control showing actual placeholder text takes the `::placeholder` style.
         let has_placeholder = ct.placeholder && !ct.text.is_empty();
         // An empty field, button or select keeps the height of one line (browsers give the inner
-        // editor a line): a no-break space holds it, in any `white-space` mode.
+        // editor a line): a no-break space holds it, in any `white-space` mode. A button is as wide
+        // as its text, so there it is one without a width.
         let text = if ct.text.is_empty() {
-            "\u{A0}".to_owned()
+            let button = (self.doc.element(el)).is_some_and(|e| {
+                e.name == "input"
+                    && lode_dom::forms::input_type(e)
+                        .is_some_and(lode_dom::forms::InputType::is_push_button)
+            });
+            if button { "\u{200B}" } else { "\u{A0}" }.to_owned()
         } else {
             ct.text
         };
@@ -1386,7 +1458,9 @@ impl Builder<'_> {
             order: self.order(el),
             style: boxed_clone(style),
             content: BoxContent::Blocks(items),
-            extra: None,
+            // Only a checkbox or radio button gets here with a mark.
+            extra: (self.is_field(el).then(|| self.check_mark(el)).flatten())
+                .map(|m| Box::new(BoxExtra::Decor(m))),
             abs,
             inline_relative: None,
         }
@@ -3757,7 +3831,7 @@ impl Builder<'_> {
             if !ps
                 .counter_increment
                 .iter()
-                .chain(&ps.counter_set)
+                .chain(ps.counter_set.iter())
                 .all(|o| reset(&o.name) || state.in_scope(&o.name))
             {
                 return false;
@@ -4442,7 +4516,12 @@ pub(crate) mod derive {
     pub(crate) const LIST_ROW: u64 = 14 << 32;
     /// An `optgroup` box of a list box.
     pub(crate) const LIST_GROUP: u64 = 15 << 32;
+    /// The box of one field in a date or time input.
+    pub(crate) const DATE_FIELD: u64 = 16 << 32;
 }
+
+/// The space on each side of a field in a date or time input, in px.
+pub(crate) const DATE_FIELD_PADDING: f32 = 1.0;
 
 /// The room for the arrow of a drop-down after its label, and that before and around the label,
 /// in px: those of Chromium.
@@ -4452,6 +4531,15 @@ pub(crate) const MENU_PADDING: lode_css::Edges<f32> = lode_css::Edges {
     bottom: 1.0,
     left: 4.0,
 };
+
+/// The style of the box of one field in the date or time input with the style `s`.
+fn date_field_style(s: &ComputedStyle) -> ComputedStyle {
+    let mut b = ComputedStyle::inherit_from(s);
+    let side = lode_css::LengthPercentage::Px(DATE_FIELD_PADDING * s.effective_zoom);
+    b.padding.left = side.clone();
+    b.padding.right = side;
+    b
+}
 
 /// The style of the box around the label of the drop-down `s`. Its lines have the height of the
 /// font, whatever the `line-height` is.

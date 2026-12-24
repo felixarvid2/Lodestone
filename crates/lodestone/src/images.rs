@@ -101,7 +101,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-use lode_dom::{Document, NodeId};
+use lode_dom::{Document, NodeId, NodeMap, NodeSet};
 use lode_image::{DecodedImage, ImageLimits};
 use lode_net::limits;
 use lode_net::policy::{self, Initiator, Verdict};
@@ -155,6 +155,9 @@ pub(crate) struct ImageNet {
     /// `None`: the origin of the document URL.
     pub(crate) origin: Option<Origin>,
 }
+
+/// The `Accept` header of a request for an image.
+pub(crate) const ACCEPT: &str = "image/png,image/jpeg,image/gif,image/webp,image/*;q=0.8,*/*;q=0.5";
 
 /// How far from the viewport, in CSS px, a lazy image starts loading.
 const LAZY_MARGIN: f64 = 1250.0;
@@ -211,6 +214,8 @@ fn next_generation() -> u64 {
 #[derive(Clone, Debug, PartialEq)]
 struct Choice {
     url: Url,
+    /// The fragment of the URL as written, which can choose a part of a drawing.
+    fragment: String,
     density: f32,
     /// The `crossorigin` attribute of the `<img>`.
     cors: CrossOrigin,
@@ -236,7 +241,7 @@ struct InlineSvgs {
     stale: bool,
     /// More than the layout may have: what is drawn is worked out again.
     changed: bool,
-    drawn: HashMap<NodeId, DrawnSvg>,
+    drawn: NodeMap<DrawnSvg>,
     sprites: Sprites,
 }
 
@@ -316,13 +321,11 @@ impl InlineSvgs {
         let mut bytes = MAX_INLINE_SVG_BYTES;
         let mut work = MAX_INLINE_SVG_WORK;
         let mut old = std::mem::take(&mut self.drawn);
-        // The same icon many times is one image.
-        let mut same: HashMap<Arc<SvgSnapshot>, Option<Arc<DecodedImage>>> = old
-            .values()
-            .map(|d| (d.of.clone(), d.image.clone()))
-            .collect();
+        // The same icon many times is one image. Made when the first drawing is not what its
+        // element had: it reads all of them.
+        let mut same: Option<HashMap<Arc<SvgSnapshot>, Option<Arc<DecodedImage>>>> = None;
         let mut kept = 0;
-        let mut drawn = HashMap::with_capacity(boxes.len());
+        let mut drawn = NodeMap::with_capacity_and_hasher(boxes.len(), Default::default());
         let sprites = &self.sprites;
         let outside = |link: Link<'_>| sprites.find(link);
         let keyed: HashMap<&str, &Arc<DecodedImage>> =
@@ -341,8 +344,21 @@ impl InlineSvgs {
             ) else {
                 continue;
             };
-            let of = Arc::new(SvgSnapshot { xml, size });
+            let of = SvgSnapshot { xml, size };
+            if old.get(&node).is_some_and(|d| *d.of == of)
+                && let Some(same) = old.remove(&node)
+            {
+                // A new base URL empties `images`.
+                if let Some(image) = &same.image {
+                    images.insert(same.key.clone(), image.clone());
+                }
+                drawn.insert(node, same);
+                continue;
+            }
+            let of = Arc::new(of);
+            let known = |d: &DrawnSvg| (d.of.clone(), d.image.clone());
             let image = same
+                .get_or_insert_with(|| old.values().chain(drawn.values()).map(known).collect())
                 .entry(of.clone())
                 .or_insert_with(|| {
                     let limits = decode_limits(decoded_bytes + kept);
@@ -410,18 +426,20 @@ pub(crate) struct PageImages {
     /// Every URL looked up so far and its result; kept for the life of the page, so an already
     /// decoded URL is reused and the page-wide caps keep counting across mutations.
     resources: HashMap<Key, Option<Arc<DecodedImage>>>,
+    /// The parts of drawings that the fragments of URLs choose, by drawing and fragment.
+    fragments: Vec<(Arc<DecodedImage>, String, Arc<DecodedImage>)>,
     clean: HashSet<Key>,
     encoded_total: u64,
     /// The source each `<img>` node was last synced to (also for one that failed to load), to see
     /// which nodes changed. Node ids are never reused inside a document today; the sync
     /// compares against the live document anyway, so a stale entry cannot attach to a new node.
-    node_choice: HashMap<NodeId, Choice>,
-    reported: HashSet<NodeId>,
+    node_choice: NodeMap<Choice>,
+    reported: NodeSet,
     /// Non-owning ids. The wrapper, not the loader, keeps the node alive.
     detached: Vec<NodeId>,
-    invalid: HashSet<NodeId>,
+    invalid: NodeSet,
     /// Lazy images that are not requested yet, with the Referrer Policy for when they are.
-    put_off: HashMap<NodeId, ReferrerPolicy>,
+    put_off: NodeMap<ReferrerPolicy>,
     /// The resources only lazy images have asked for so far.
     lazy: HashSet<Key>,
     /// The last laid-out width (CSS px) of each `<img>` that allows `sizes="auto"` (HTML
@@ -460,13 +478,13 @@ pub(crate) struct PageImages {
     refused: HashSet<Key>,
     /// `<img>` elements that chose a URL while its fetch was in flight and that the policy in
     /// force then refused: the image that arrives is not theirs.
-    refused_nodes: HashSet<NodeId>,
+    refused_nodes: NodeSet,
     /// The redirect hops each decoded network image followed (the URLs after the first),
     /// checked again for a new use (see [`PageImages::reuse_allowed`]).
     hops: HashMap<Key, Vec<Url>>,
     /// The `<video poster>` images shown, by video: a poster keeps its image without a new
     /// check while its URL stays.
-    posters: HashMap<NodeId, Key>,
+    posters: NodeMap<Key>,
     /// Whether the page was started with a seeded image (an image document).
     pub(crate) seeded: bool,
 }
@@ -543,13 +561,14 @@ pub(crate) fn load_with_policy(
         base: base.clone(),
         allow_file,
         resources: HashMap::new(),
+        fragments: Vec::new(),
         clean: HashSet::new(),
         encoded_total: 0,
-        node_choice: HashMap::new(),
-        reported: HashSet::new(),
+        node_choice: Default::default(),
+        reported: Default::default(),
         detached: Vec::new(),
-        invalid: HashSet::new(),
-        put_off: HashMap::new(),
+        invalid: Default::default(),
+        put_off: Default::default(),
         lazy: HashSet::new(),
         auto_sizes: HashMap::new(),
         auto_nodes: HashSet::new(),
@@ -568,9 +587,9 @@ pub(crate) fn load_with_policy(
         timings: Vec::new(),
         blocked: Vec::new(),
         refused: HashSet::new(),
-        refused_nodes: HashSet::new(),
+        refused_nodes: Default::default(),
         hops: HashMap::new(),
-        posters: HashMap::new(),
+        posters: Default::default(),
         seeded: false,
     };
     if let Some((url, image)) = seed {
@@ -825,6 +844,7 @@ impl PageImages {
             let key = (url, CrossOrigin::None);
             self.exclusive.remove(&key);
             if let Some(image) = self.image_of(&key.0, key.1, self.referrer_policy) {
+                let image = self.at_fragment(image, &fragment_of(link));
                 let sprites = &mut self.inline.sprites;
                 let name = format!("lode-picture-{}", sprites.files);
                 sprites.files += 1;
@@ -864,7 +884,7 @@ impl PageImages {
             css: self.inline.css.clone(),
             stale: true,
             changed: true,
-            drawn: HashMap::new(),
+            drawn: Default::default(),
             sprites: self.inline.sprites.clone(),
         };
         let scale = self.viewport.device_pixel_ratio;
@@ -896,8 +916,8 @@ impl PageImages {
         let deferred_before = std::mem::take(&mut self.auto_deferred);
         let mut deferred = HashSet::new();
         let mut auto_nodes = HashSet::new();
-        let mut invalid = HashSet::new();
-        let mut live: HashMap<NodeId, Choice> = HashMap::new();
+        let mut invalid = NodeSet::default();
+        let mut live: NodeMap<Choice> = Default::default();
         let mut elements = 0;
         let detached: Vec<_> = document.detached_image_candidates().collect();
         // Give connected images priority within the existing resource limits.
@@ -939,13 +959,7 @@ impl PageImages {
             if el.attr("src").is_some() || chosen.is_some() {
                 elements += 1;
             }
-            let Some(choice) = chosen.and_then(|c| {
-                Some(Choice {
-                    url: resolve(&self.base, &c.url)?,
-                    density: c.density,
-                    cors: CrossOrigin::from_attr(el.attr("crossorigin")),
-                })
-            }) else {
+            let Some(choice) = chosen.and_then(|c| self.choice(el, &c)) else {
                 if el.attr("src").is_some() || el.attr("srcset").is_some() {
                     invalid.insert(id);
                 }
@@ -1023,7 +1037,7 @@ impl PageImages {
         // Posters never cause a request. Only reuse a decoded resource under the same
         // URL and CORS mode, without adding the video to script-visible image choices. A new
         // poster is a new use (see `reuse_allowed`); one already shown keeps its image.
-        let mut posters = HashMap::new();
+        let mut posters = NodeMap::default();
         for n in document.descendants(document.root()) {
             let Some(e) = document
                 .element(n)
@@ -1050,6 +1064,15 @@ impl PageImages {
         self.auto_sizes
             .retain(|id, _| document.element(*id).is_some());
         self.refresh_counts();
+    }
+
+    fn choice(&self, el: &lode_dom::ElementData, chosen: &responsive::Chosen) -> Option<Choice> {
+        Some(Choice {
+            url: resolve(&self.base, &chosen.url)?,
+            fragment: fragment_of(&chosen.url),
+            density: chosen.density,
+            cors: CrossOrigin::from_attr(el.attr("crossorigin")),
+        })
     }
 
     /// After a layout, reads the laid-out widths of the `<img>` elements that allow
@@ -1096,6 +1119,7 @@ impl PageImages {
     fn show(&mut self, id: NodeId, choice: &Choice, policy: ReferrerPolicy) {
         match self.image_of(&choice.url, choice.cors, policy) {
             Some(image) => {
+                let image = self.at_fragment(image, &choice.fragment);
                 self.by_node
                     .insert(id, lode_layout::ImageEntry::loaded(image, choice.density));
             }
@@ -1392,20 +1416,23 @@ impl PageImages {
         self.put_off
             .retain(|n, _| !choices.get(n).is_some_and(same));
         let mut nodes = Vec::new();
-        for (node, choice) in &self.node_choice {
-            if same(choice) && !self.refused_nodes.contains(node) {
-                nodes.push(*node);
-                match &image {
-                    Some(image) => {
-                        self.by_node.insert(
-                            *node,
-                            lode_layout::ImageEntry::loaded(Arc::clone(image), choice.density),
-                        );
-                    }
-                    // The chosen source failed: the image is broken, whatever it showed before.
-                    None => {
-                        self.by_node.remove(node);
-                    }
+        let shown: Vec<_> = self
+            .node_choice
+            .iter()
+            .filter(|(node, choice)| same(choice) && !self.refused_nodes.contains(node))
+            .map(|(node, choice)| (*node, choice.fragment.clone(), choice.density))
+            .collect();
+        for (node, fragment, density) in shown {
+            nodes.push(node);
+            match &image {
+                Some(image) => {
+                    let image = self.at_fragment(Arc::clone(image), &fragment);
+                    self.by_node
+                        .insert(node, lode_layout::ImageEntry::loaded(image, density));
+                }
+                // The chosen source failed: the image is broken, whatever it showed before.
+                None => {
+                    self.by_node.remove(&node);
                 }
             }
         }
@@ -1413,6 +1440,32 @@ impl PageImages {
         self.refresh_counts();
         // A failure changes the layout too: a broken image may show its alt text.
         (image.is_some() || !nodes.is_empty()).then_some(nodes)
+    }
+
+    /// What `image` shows when the fragment of its URL is `fragment`, kept for the next use.
+    fn at_fragment(&mut self, image: Arc<DecodedImage>, fragment: &str) -> Arc<DecodedImage> {
+        if fragment.is_empty() || !image.is_drawing() {
+            return image;
+        }
+        let known = self
+            .fragments
+            .iter()
+            .find(|(of, name, _)| name == fragment && Arc::ptr_eq(of, &image));
+        if let Some((_, _, part)) = known {
+            return Arc::clone(part);
+        }
+        if self.fragments.len() >= MAX_FRAGMENTS {
+            return image;
+        }
+        let limits = decode_limits(self.stats.decoded_bytes);
+        let Some(part) = lode_svg::decode_target(&image, fragment, &limits) else {
+            return image;
+        };
+        self.stats.decoded_bytes += part.byte_len();
+        let part = Arc::new(part);
+        self.fragments
+            .push((image, fragment.to_owned(), Arc::clone(&part)));
+        part
     }
 
     /// The image of `url`: from the resource map, or loaded now if the request cap allows (an
@@ -1782,10 +1835,7 @@ fn fetch_image(
     // `<img crossorigin>`: `cors` mode (after the initiator is set).
     let mut request = cors.apply(request);
     request.top_level_url = Some(top_url.unwrap_or(document_url).clone());
-    request.headers.push((
-        "Accept".into(),
-        "image/png,image/jpeg,image/gif,image/webp,image/*;q=0.8,*/*;q=0.5".into(),
-    ));
+    request.headers.push(("Accept".into(), ACCEPT.into()));
     let fetch_limits = FetchLimits::new(limits::MAX_IMAGE_BYTES, cancel.clone());
     let mut ctx = PolicyContext::new(Initiator::Document(document_url));
     ctx.referrer_source = Some(document_url);
@@ -1868,6 +1918,7 @@ pub(crate) fn load_backgrounds(
             images.exclusive.remove(&(url.clone(), CrossOrigin::None));
         }
         if let Some(image) = images.image_of(&url, CrossOrigin::None, images.referrer_policy) {
+            let image = images.at_fragment(image, &fragment_of(&style_url));
             images.backgrounds.insert(style_url, image);
             any = true;
         }
@@ -1894,6 +1945,7 @@ pub(crate) fn load_shapes(images: &mut PageImages, tree: &lode_layout::LayoutTre
                 .remove(&(url.clone(), CrossOrigin::Anonymous));
         }
         if let Some(image) = images.image_of(&url, CrossOrigin::Anonymous, images.referrer_policy) {
+            let image = images.at_fragment(image, &fragment_of(&style_url));
             images.by_node.shapes.insert(style_url, image);
             any = true;
         }
@@ -1972,7 +2024,7 @@ pub(crate) fn restyles_svg(
 pub(crate) fn affects(doc: &Document, batch: &lode_dom::MutationBatch) -> bool {
     let of_image = |n: NodeId| doc.element(n).is_some_and(lode_dom::shows_images);
     // Each node is looked at once, however often a script moved it.
-    let mut seen = lode_dom::NodeSet::default();
+    let mut seen = NodeSet::default();
     let mut stack = Vec::new();
     let mut holds_image = |n: NodeId| {
         stack.push(n);
@@ -2005,6 +2057,7 @@ pub(crate) fn affects(doc: &Document, batch: &lode_dom::MutationBatch) -> bool {
                 parent,
                 added,
                 removed,
+                ..
             } => {
                 doc.may_have_images()
                     && (of_image(*parent) || added.iter().chain(removed).any(|&n| holds_image(n)))
@@ -2012,6 +2065,17 @@ pub(crate) fn affects(doc: &Document, batch: &lode_dom::MutationBatch) -> bool {
             // Any kind added later.
             _ => true,
         })
+}
+
+/// Most parts of drawings that a page chooses with the fragments of URLs; one more shows the
+/// drawing as it is.
+const MAX_FRAGMENTS: usize = 256;
+
+/// The fragment of a URL as written in an attribute or a style, decoded; empty without one.
+fn fragment_of(src: &str) -> String {
+    src.trim_matches(|c: char| c.is_ascii_whitespace())
+        .split_once('#')
+        .map_or_else(String::new, |(_, f)| crate::fragment::percent_decode(f))
 }
 
 /// Resolves an `src` or `url()` value (leading and trailing ASCII white space removed) against

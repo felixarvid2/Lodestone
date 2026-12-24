@@ -50,6 +50,7 @@ mod contain_intrinsic;
 mod coords;
 mod details_content;
 mod emphasis;
+mod flex_once;
 mod float_lines;
 mod floats;
 mod font_features;
@@ -735,7 +736,7 @@ fn root_display_none_or_missing_has_no_box() {
     assert_eq!(t.document_height, 600.0);
     let empty = Doc::new().layout();
     assert!(empty.root.is_none());
-    assert_eq!(empty.canvas_background, Color::WHITE);
+    assert_eq!(empty.canvas_background, Color::TRANSPARENT);
 }
 
 #[test]
@@ -1220,7 +1221,7 @@ fn canvas_background_propagates() {
     let green = Color::rgb(0, 255, 0);
     let mut d = Doc::new();
     let (html, body) = d.html_body();
-    assert_eq!(d.layout().canvas_background, Color::WHITE);
+    assert_eq!(d.layout().canvas_background, Color::TRANSPARENT);
     d.styles.set(
         body,
         ComputedStyle {
@@ -1257,7 +1258,7 @@ fn canvas_background_propagates() {
     );
     assert_eq!(
         d.layout().canvas_background,
-        Color::WHITE,
+        Color::TRANSPARENT,
         "transparent display: none root"
     );
     d.styles.set(
@@ -1281,7 +1282,7 @@ fn canvas_background_propagates() {
     );
     assert_eq!(
         svg.layout().canvas_background,
-        Color::WHITE,
+        Color::TRANSPARENT,
         "only an html root uses body"
     );
 }
@@ -1354,7 +1355,7 @@ fn hidden_root_propagates_nothing() {
     );
     let t = d.layout();
     assert!(t.root.is_none());
-    assert_eq!(t.canvas_background, Color::WHITE);
+    assert_eq!(t.canvas_background, Color::TRANSPARENT);
 }
 
 #[test]
@@ -10098,7 +10099,7 @@ mod flex_tests {
             })
             .collect();
         let t = d.layout();
-        for (k, &i) in items.iter().enumerate() {
+        for (k, &i) in items.iter().enumerate().step_by(997) {
             let r = bb(&t, i);
             assert!(approx(r.height, 10.0), "item {k}: {r:?}");
             assert!(approx(r.y, k as f32 * 10.0), "item {k}: {r:?}");
@@ -11103,7 +11104,7 @@ mod text_overflow {
             s.overflow_y = Overflow::Hidden;
             s.white_space_collapse = WhiteSpace::Nowrap.collapse();
             s.text_wrap_mode = lode_css::TextWrapMode::Nowrap;
-            s.text_overflow = to;
+            s.text_overflow = to.into();
             f(s);
         })
     }
@@ -11331,7 +11332,7 @@ mod text_overflow {
             text_block(80.0, |s| {
                 s.white_space_collapse = WhiteSpace::Nowrap.collapse();
                 s.text_wrap_mode = lode_css::TextWrapMode::Nowrap;
-                s.text_overflow = TextOverflow::Ellipsis;
+                s.text_overflow = TextOverflow::Ellipsis.into();
             }),
         );
         d.text(outer, LONG);

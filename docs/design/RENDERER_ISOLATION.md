@@ -368,7 +368,7 @@ syscall filter applies even when the kernel lacks Landlock.
   1000), or no search. Direct selection accepts indices from 1 to 1000.
   Missing indices never wrap. The dialog uses its own non-scripted local View.
   The renderer cannot supply markup or request the dialog be opened.
-- One outstanding exchange per child, a bounded number of requests at a time,
+- One outstanding exchange per child, 1024 fetch requests per renderer,
   10 seconds for a handshake, 30 seconds for a command including nested
   fetches. Each tab queues up to 64 commands and one pending bitmap.
   Consecutive pending pointer moves or consecutive resizes use one slot
@@ -509,7 +509,9 @@ sandbox audit.
 
 The page's own renderer can navigate with GET and POST and use `fetch()` with GET, HEAD, POST,
 PUT, PATCH and DELETE, all to its own origin only. Images, styles, fonts and scripts are always
-GET. A body is at most 16 MiB. The renderer may name up to 64 request headers of 16 KiB together.
+GET. A body is at most 16 MiB, as much as a `Blob` holds, so that a photo can be uploaded, and the
+broker holds at most 64 MiB of bodies of one renderer's unfinished requests; a request over it is
+refused. The renderer may name up to 64 request headers of 16 KiB together.
 The parent and the service each refuse Fetch's forbidden names, `User-Agent`
 and values with control characters. The service adds its own `User-Agent`, the framing and, on a
 request with a body, `Origin` with the origin it is locked to. `Authorization` is a header like any other here, since the server
@@ -519,7 +521,7 @@ for a frame of another origin keeps GET only.
 Requests run in parallel, as they do for other origins below. The renderer numbers them, the
 parent answers at once that a request is queued, and the renderer polls for finished ones while
 the page runs. The service makes eight at a time. At most 32 are outstanding per renderer, to all
-origins together. How many a page makes over its life is not bounded. A request for the page itself waits for
+origins together, and 1024 go to the page's own origin. A request for the page itself waits for
 none of these places. A service that dies is started again, twice per renderer. One that is silent
 for 20 s longer than a request may take is ended.
 
@@ -617,7 +619,8 @@ cookies.
   protect a page from its own scripts, not from a compromised renderer: that one can read every
   public answer. Without cookies and private addresses this is what anyone can fetch, except for
   servers that trust the user's IP address.
-- Eight requests run at a time, apart from the eight to the page's own origin. Each gets 10 s with its body, and a preflight 10 s of its own. An origin that let one time
+- Eight requests run at a time, apart from the eight to the page's own origin, and at most 1024 in
+  total. Each gets 10 s with its body, and a preflight 10 s of its own. An origin that let one time
   out is left alone for 30 s, except by `fetch()`. So silent hosts cannot end the page. One
   finished answer (at most 16 MiB) waits in the parent and one more per service is being read. The
   rest wait in the services.

@@ -101,7 +101,7 @@ fn list_cap_applies_only_to_subscriptions_and_is_reusable() {
             r#"
             const out=[],lists=[],fn=()=>{};
             for(let i=0;i<300;i++) matchMedia('all').matches;
-            for(let i=0;i<256;i++){const m=matchMedia('all');m.addListener(fn);lists.push(m)}
+            for(let i=0;i<16384;i++){const m=matchMedia('all');m.addListener(fn);lists.push(m)}
             const extra=matchMedia('print');
             try {extra.addListener(fn)} catch(e){out.push(e.name)}
             lists[0].removeListener(fn);extra.addListener(fn);

@@ -89,10 +89,14 @@ mod counters;
 mod csp;
 #[path = "csp_late_meta.rs"]
 mod csp_late_meta;
+#[path = "css_grammar.rs"]
+mod css_grammar;
 #[path = "cssom.rs"]
 mod cssom;
 #[path = "cssom_origin_clean.rs"]
 mod cssom_origin_clean;
+#[path = "date_inputs.rs"]
+mod date_inputs;
 #[path = "deferred_scripts.rs"]
 mod deferred_scripts;
 #[path = "details.rs"]
@@ -249,6 +253,8 @@ mod legacy_html;
 mod legacy_scripts;
 #[path = "line_clamp.rs"]
 mod line_clamp;
+#[path = "link_preload.rs"]
+mod link_preload;
 #[path = "list_inside.rs"]
 mod list_inside;
 #[path = "logical_properties.rs"]
@@ -379,6 +385,8 @@ mod scrollbar_gutter;
 mod scrollbars;
 #[path = "selection.rs"]
 mod selection;
+#[path = "self_alignment.rs"]
+mod self_alignment;
 #[path = "shadow_dom.rs"]
 mod shadow_dom;
 #[path = "shape_outside.rs"]
@@ -401,6 +409,8 @@ mod sticky_horizontal;
 mod style_rules;
 #[path = "stylesheets.rs"]
 mod stylesheets;
+#[path = "svg_dom.rs"]
+mod svg_dom;
 #[path = "svg_images.rs"]
 mod svg_images;
 #[path = "svg_sprites.rs"]
