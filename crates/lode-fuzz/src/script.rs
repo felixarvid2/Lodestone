@@ -484,6 +484,8 @@ fn run(data: &[u8]) {
     }
     if data.first().is_some_and(|b| b & 31 == 18) {
         pattern::check(&mut page, data);
+    } else if data.first().is_some_and(|b| b & 31 == 19) {
+        pattern::paths(&mut page, data);
     }
     // Exercise body parsing on a subset of pages, preserving pages
     // without a Fetch host and the full DOM sequence on both paths.
