@@ -10,7 +10,7 @@
 // arrays, the adoptedStyleSheets target, a rule's inner style declaration)
 // reach only built-ins from `P`: state records and internal arrays have no
 // prototype, and no method is called on them (see JS_BINDINGS.md).
-(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts,cssomText) {
+(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts,cssomText,mediaList) {
     "use strict";
     const sheetsByObject=new P.WeakMap(),rulesByObject=new P.WeakMap();
     const mediaByObject=new P.WeakMap(),ruleLists=new P.WeakMap(),sheetLists=new P.WeakMap();
@@ -67,13 +67,62 @@
         }});
         set(Class===CSSRuleList?ruleLists:sheetLists,obj,{__proto__:null,items});return obj;
     }
+    function queries(o){return mediaList(record(mediaByObject,o).read());}
+    function setMedia(o,value){
+        const s=record(mediaByObject,o);
+        s.write(mediaList(value===null?"":cap(str(value)))[0]);
+    }
+    function editMedia(o,args,remove){
+        const s=record(mediaByObject,o);
+        if(!args.length)throw new Invalid("Expected a medium");
+        const query=cap(str(args[0]));
+        const next=mediaList(s.read(),query,remove);
+        if(next!==null)s.write(next);
+    }
     class MediaList {
-        constructor(t,read,write){if(t!==token)throw new Invalid("Illegal constructor");set(mediaByObject,this,{__proto__:null,read,write});}
-        get mediaText(){return record(mediaByObject,this).read();}
-        set mediaText(v){record(mediaByObject,this).write(str(v));}
-        get length(){return this.mediaText?this.mediaText.split(",").length:0;}
-        item(i){return this.mediaText.split(",")[i>>>0]?.trim()||null;}
-        toString(){return this.mediaText;}
+        constructor(t,read,write){
+            if(t!==token)throw new Invalid("Illegal constructor");
+            // Index lookups and enumeration see the current list, even
+            // after direct edits to the owner's media attribute.
+            const item=k=>{
+                const q=mediaList(read()),j=(k>>>0)+1;
+                return j<q.length?q[j]:undefined;
+            };
+            const list=new ProxyCtor(this,{__proto__:null,
+                get(t,k,r){return isIndex(k)?item(k):rget(t,k,r);},
+                has(t,k){return isIndex(k)?item(k)!==undefined:k in t;},
+                getOwnPropertyDescriptor(t,k){
+                    if(!isIndex(k))return P.getOwnPropertyDescriptor(t,k);
+                    const value=item(k);
+                    return value===undefined?undefined:{__proto__:null,value,enumerable:true,configurable:true,writable:false};
+                },
+                ownKeys(t){
+                    const keys=array(),extra=P.reflectOwnKeys(t),n=mediaList(read()).length-1;
+                    for(let i=0;i<n;i++)push(keys,str(i));
+                    for(let i=0;i<extra.length;i++)push(keys,extra[i]);
+                    return keys;
+                },
+                defineProperty(t,k,d){return !isIndex(k)&&rdef(t,k,setProto(d,null));},
+                set(t,k,v,r){return !isIndex(k)&&rset(t,k,v,r);},
+                deleteProperty(t,k){return isIndex(k)?item(k)===undefined:rdel(t,k);},
+                preventExtensions(){return false;}
+            });
+            set(mediaByObject,list,{__proto__:null,read,write});
+            return list;
+        }
+        get mediaText(){return queries(this)[0];}
+        set mediaText(v){setMedia(this,v);}
+        get length(){return queries(this).length-1;}
+        item(i){
+            const s=record(mediaByObject,this);
+            if(!arguments.length)throw new Invalid("Expected an index");
+            const j=(i>>>0)+1,q=mediaList(s.read());
+            return j<q.length?q[j]:null;
+        }
+        appendMedium(medium){editMedia(this,arguments,false);}
+        deleteMedium(medium){editMedia(this,arguments,true);}
+        [P.iterator](){record(mediaByObject,this);return P.arrayValues(this);}
+        toString(){return queries(this)[0];}
     }
     // The text of each enabled sheet of `sheets`, after checking that each is a constructed
     // sheet of `doc`.
@@ -134,16 +183,20 @@
         const kept=s.texts;
         s.texts=null;
         const joined=joinTexts(kept,at,gone,texts);
+        const previous=s.css;
         s.css=joined[1];
-        if(s.external){
-            // The core rechecks: the link may have changed to a sheet that is not clean.
-            if(!setLinkText(s.owner,s.css))fail("SecurityError");
-            s.last=s.css;
-        }else{
-            const a=get(adopted,s.doc);
-            if(a && includes(a.list,s.sheet))adopt(s.doc,styles(s.doc,a.list));
-            if(s.number)sheetText(s.number,sheetCSS(s));
-        }
+        try{
+            if(s.external){
+                // The core rechecks: the link may have changed to a sheet that is not clean.
+                if(!setLinkText(s.owner,s.css))fail("SecurityError");
+                s.last=s.css;
+            }else{
+                const a=get(adopted,s.doc);
+                if(a && includes(a.list,s.sheet))
+                    adopt(s.doc,styles(s.doc,a.list),s.number,s.number?sheetCSS(s):null);
+                else if(s.number)sheetText(s.number,sheetCSS(s));
+            }
+        }catch(e){s.css=previous;throw e;}
         s.texts=joined[0];
     }
     // Applies a change inside of `rule`; `undo` takes it back when it is refused.
@@ -191,7 +244,7 @@
     }
     // Only the public getters use this spelling. The source written back to
     // the engine (serialize below) must be unaffected by reading a rule.
-    const prelude=s=>s.type===8?s.head:cssomText("prelude",s.head,s.ns);
+    const prelude=s=>s.type===4?"@media "+queries(s.media)[0]:s.type===8?s.head:cssomText("prelude",s.head,s.ns);
     function declarations(s){
         if(s.type===5)return cssomText("font",s.body);
         if(s.kind===CSSPropertyRule)return cssomText("property",s.body);
@@ -350,6 +403,7 @@
     class CSSMediaRule extends CSSGroupingRule{
         get conditionText(){return P.trim(P.cut(prelude(state(this,CSSMediaRule)),6))}
         get media(){return state(this,CSSMediaRule).media}
+        set media(value){setMedia(state(this,CSSMediaRule).media,value);}
     }
     class CSSSupportsRule extends CSSGroupingRule{
         get conditionText(){return state(this,CSSSupportsRule).head.slice(9).trim()}
@@ -450,7 +504,7 @@
                 if(page)info.body=page[0];
                 info.rules=parse(page?page[1]:body,s,rule,depth+1,false,out.ns);
                 info.list=list(CSSRuleList,()=>info.rules);
-                if(type===4)info.media=new MediaList(token,()=>P.trim(P.cut(prelude(info),6)),v=>{replaceHead(rule,info,"@media "+cap(v));});
+                if(type===4)info.media=new MediaList(token,()=>P.trim(P.cut(info.head,6)),v=>{replaceHead(rule,info,"@media "+cap(v));});
             }
             push(out,rule);
         }
@@ -523,12 +577,12 @@
             const s={__proto__:null,sheet:this,doc,constructed,owner,external,last:null,rules:array(),
                      stamp:null,mark:null,css:"",texts:null,
                      disabled:constructed && !!options?.disabled,
-                     mediaText:constructed?str(options?.media??""):""};
+                     mediaText:constructed?mediaList(cap(str(options?.media??"")))[0]:""};
             set(sheetsByObject,this,s);
             s.list=list(CSSRuleList,()=>refresh(s));
             s.media=new MediaList(token,()=>owner?owner.getAttribute("media")??"":s.mediaText,v=>{
                 if(owner)owner.setAttribute("media",v);
-                else {s.mediaText=cap(v);change(s);}
+                else {const old=s.mediaText;s.mediaText=cap(v);try{change(s);}catch(e){s.mediaText=old;throw e;}}
             });
         }
         get cssRules(){const s=sheetState(this);refresh(s);return s.list;}
@@ -539,11 +593,12 @@
             try{return new URL(raw,document.URL).href;}catch{return raw;}}
         get title(){return this.ownerNode?.getAttribute("title")||null;}
         get media(){return sheetState(this).media;}
+        set media(value){setMedia(sheetState(this).media,value);}
         get disabled(){const s=sheetState(this);return s.owner?s.owner.hasAttribute("disabled"):s.disabled;}
         set disabled(v){
             const s=sheetState(this);
             if(s.owner)s.owner.toggleAttribute("disabled",!!v);
-            else {s.disabled=!!v;change(s);}
+            else {const old=s.disabled;s.disabled=!!v;try{change(s);}catch(e){s.disabled=old;throw e;}}
         }
         insertRule(rule,index=0){return insert(sheetState(this),null,rule,index);}
         deleteRule(index){remove(sheetState(this),null,index);}

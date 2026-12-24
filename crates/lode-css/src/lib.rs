@@ -7168,6 +7168,12 @@ pub fn parse_declaration_list(source: &str) -> DeclarationBlock {
 pub struct MediaCondition(pub(crate) media::MediaQueryList);
 
 impl MediaCondition {
+    /// Serialize a MediaList in input order. Invalid items become "not all".
+    /// None signals the same list or token cap as the style parser.
+    pub fn cssom_queries(text: &str) -> Option<Vec<String>> {
+        media::cssom_queries(text)
+    }
+
     /// Parses a media query list such as `screen and (min-width: 600px)`. Malformed queries
     /// never match (`not all`), as in `@media`; a list over the query caps never matches. The
     /// empty text matches everything.

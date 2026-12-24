@@ -672,6 +672,92 @@ impl MediaQueryList {
 pub(crate) fn parse_media_query_list(prelude: &[Token]) -> Result<MediaQueryList, String> {
     parse_list_for(prelude, "screen")
 }
+// Use the very same grammar and quotas as the cascade. Keep positions
+// and duplicates in the input, replacing each invalid query separately.
+pub(crate) fn cssom_queries(source: &str) -> Option<Vec<String>> {
+    if source.len() > crate::MAX_RULE_LIST_BYTES {
+        return None;
+    }
+    let tokens = crate::tokenizer::tokenize(source);
+    if tokens.iter().all(|t| *t == Token::Whitespace) {
+        return Some(Vec::new());
+    }
+    let list = parse_media_query_list(&tokens).ok()?;
+    let parts = crate::InlineStyle::value_parts(source, false, MAX_QUERIES_PER_LIST)?;
+    if parts.len() != list.queries.len() {
+        return None;
+    }
+    let mut result = Vec::with_capacity(parts.len());
+    let mut bytes = 0;
+    for (part, q) in parts.into_iter().zip(list.queries) {
+        let text = match q {
+            Query::NotAll => "not all".into(),
+            // General-enclosed terms are preserved, including case and
+            // punctuation inside an unfamiliar function. A malformed
+            // value must never swallow the surrounding group.
+            Query::Q {
+                cond: Some(Cond::Unknown),
+                ..
+            } => {
+                let t = crate::tokenizer::tokenize(&part);
+                if t.iter().any(|t| {
+                    matches!(
+                        t,
+                        Token::BadUrl
+                            | Token::BadString
+                            | Token::LBrace
+                            | Token::RBrace
+                            | Token::Semicolon
+                    )
+                }) || !crate::rule_text::is_ended(&part)
+                {
+                    "not all".into()
+                } else {
+                    part
+                }
+            }
+            _ => {
+                let text = crate::cssom_prelude(&format!("@media {part}"))?;
+                text.strip_prefix("@media ")?.to_owned()
+            }
+        };
+        bytes += text.len() + if result.is_empty() { 0 } else { 2 };
+        if bytes > crate::MAX_RULE_LIST_BYTES {
+            return None;
+        }
+        result.push(text);
+    }
+    Some(result)
+}
+
+#[cfg(test)]
+mod cssom_tests {
+    use super::*;
+    #[test]
+    fn list_preserves_positions_and_uses_the_screen_query_limits() {
+        let q =
+            cssom_queries("screen, bad$, (width>=10PX), SCREEN, foo(x,y),, (aspect-ratio:16/9)")
+                .unwrap();
+        assert_eq!(
+            q,
+            [
+                "screen",
+                "not all",
+                "(width >= 10px)",
+                "screen",
+                "foo(x,y)",
+                "not all",
+                "(aspect-ratio: 16 / 9)"
+            ]
+        );
+        assert_eq!(cssom_queries(&q.join(", ")).unwrap(), q);
+        assert!(cssom_queries("/**/ ").unwrap().is_empty());
+        assert!(cssom_queries(&"a,".repeat(MAX_QUERIES_PER_LIST)).is_none());
+        assert!(cssom_queries(&"a ".repeat(MAX_PRELUDE_TOKENS)).is_none());
+        assert_eq!(cssom_queries("foo(x)/*").unwrap(), ["not all"]);
+    }
+}
+
 pub(crate) fn parse_list_for(prelude: &[Token], medium: &str) -> Result<MediaQueryList, String> {
     if prelude.len() > MAX_PRELUDE_TOKENS {
         return Err(format!(
