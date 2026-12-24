@@ -2050,8 +2050,8 @@ fn relayout_open(rng: &mut Rng, out: &mut String, tag: &str, langs: &[&str]) {
 pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
     let mut s = String::from("<!DOCTYPE html><style>");
     s.push_str(RELAYOUT_CSS);
-    // A `::first-line` rule turns the incremental restyle off for the whole document: only
-    // in some documents, so that most edits take the incremental paths.
+    // An element with `::first-line` styles turns the incremental restyle off for the whole
+    // document: only in some, so that most edits take the incremental paths.
     if rng.chance(15) {
         s.push_str(".fln::first-line { letter-spacing: 2px }");
     }

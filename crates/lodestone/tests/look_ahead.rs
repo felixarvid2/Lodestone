@@ -191,3 +191,38 @@ fn a_policy_in_the_document_applies() {
         assert_eq!(fetcher.asked(), ["/ok.js"]);
     });
 }
+
+/// The image that a `<picture>` or a `<link rel=preload as=image>` chooses is requested ahead,
+/// and once, also when the page has many `data:` images.
+#[test]
+fn images_of_pictures_and_links_are_fetched_early() {
+    big_stack(|| {
+        let mut html = String::from(
+            "<!doctype html><link rel=preload as=image href=/hero.png>\
+             <link rel=preload as=image href=/print.png media=print>\
+             <script src=/first.js></script><body><img src=/hero.png>\
+             <picture><source srcset=/no.png media=print><source srcset=/yes.png><img src=/no2.png></picture>",
+        );
+        for i in 0..4 {
+            html += &"<img src='data:,'>".repeat(9);
+            html += &format!("<img src=/{i}.png>");
+        }
+        let mock = page(&html, "");
+        answer(&mock, "/first.js", JS, "console.log('first')");
+        for path in ["hero", "yes", "0", "1", "2", "3"] {
+            mock.respond(&format!("https://a.test/{path}.png"), 404, &[], b"");
+        }
+        let fetcher = FirstLast::new(mock, 4);
+        let (_, events) = settled(fetcher.clone());
+        assert_eq!(console(&events), ["first"]);
+        let all = [
+            "/0.png",
+            "/1.png",
+            "/2.png",
+            "/3.png",
+            "/hero.png",
+            "/yes.png",
+        ];
+        assert_eq!(fetcher.asked(), all);
+    });
+}

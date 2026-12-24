@@ -341,11 +341,11 @@ fn a_lazy_install_gives_the_surface_of_an_eager_install() {
                           before.call(c, '2d') === c.getContext('2d')); r.join()";
         assert_eq!(
             text(&mut lazy, src),
-            "function,true,false,true,undefined,function,false,function,true"
+            "function,true,true,true,undefined,function,false,function,true"
         );
         assert_eq!(
             text(&mut eager, src),
-            "function,true,false,true,function,function,true,function,true"
+            "function,true,true,true,function,function,true,function,true"
         );
 
         // A page that wraps or deletes a method before its first use and calls the saved
@@ -1143,11 +1143,10 @@ fn typed_factories_keep_their_names_order_and_units() {
     on_big_stack(|| {
         let mut eager = context(true, Limits::default());
         let mut lazy = context(false, Limits::default());
-        let names = "Object.keys(CSS).filter(k=>k!=='highlights').join(',')";
+        let names = "Object.keys(CSS).filter(k=>!/^(highlights|supports|escape|registerProperty)$/.test(k)).join(',')";
         let before = text(&mut eager, names);
         assert_eq!(text(&mut lazy, names), before);
-        let use_units =
-            r#"Object.keys(CSS).filter(k=>k!=='highlights').map(k=>CSS[k](1).unit).join(',')"#;
+        let use_units = r#"Object.keys(CSS).filter(k=>!/^(highlights|supports|escape|registerProperty)$/.test(k)).map(k=>CSS[k](1).unit).join(',')"#;
         assert_eq!(text(&mut eager, use_units), before);
         assert_eq!(text(&mut lazy, use_units), before);
         assert_eq!(text(&mut lazy, names), before);
@@ -2409,5 +2408,54 @@ fn progress_handlers_reassigned_by_a_muted_script_do_not_report_its_error_detail
             text(&mut page, "errors.join('|')"),
             "Script error.,,0,0,true|Script error.,,0,0,true"
         );
+    });
+}
+
+/// The members of every interface are enumerable, those of the language's objects are not: zone.js
+/// wraps `IntersectionObserver` by the names a `for`-`in` loop over an instance gives.
+#[test]
+fn the_members_of_interfaces_are_enumerable() {
+    on_big_stack(|| {
+        for eager in [false, true] {
+            let mut c = context(eager, Limits::default());
+            let hidden = text(
+                &mut c,
+                r#"(() => {
+                    const language = new Set(["AggregateError","Array","ArrayBuffer","AsyncDisposableStack",
+                        "BigInt","Boolean","DataView","Date","DisposableStack","Error","EvalError",
+                        "FinalizationRegistry","Function","InternalError","Iterator","Map","Number","Object",
+                        "Promise","Proxy","RangeError","ReferenceError","RegExp","Set","SharedArrayBuffer",
+                        "String","SuppressedError","Symbol","SyntaxError","TypeError","URIError","WeakMap",
+                        "WeakRef","WeakSet"]);
+                    const typed = Object.getPrototypeOf(Uint8Array), out = [];
+                    for (const name of Object.getOwnPropertyNames(globalThis)) {
+                        const c = /^([A-Z]|webkit)/.test(name) && globalThis[name];
+                        if (typeof c !== "function" || !c.prototype) continue;
+                        const own = language.has(name) || Object.getPrototypeOf(c) === typed;
+                        for (const o of [c, c.prototype]) for (const k of Object.getOwnPropertyNames(o)) {
+                            if (/^(constructor|length|name|prototype|arguments|caller|stackTraceLimit|BYTES_PER_ELEMENT)$/.test(k)) continue;
+                            if (Object.getOwnPropertyDescriptor(o, k).enumerable === own) out.push(name + "." + k);
+                        }
+                    }
+                    for (const k of Object.getOwnPropertyNames(CSS))
+                        if (!Object.prototype.propertyIsEnumerable.call(CSS, k)) out.push("CSS." + k);
+                    return out.join(" ");
+                })()"#,
+            );
+            assert_eq!(hidden, "", "eager {eager}");
+            // As zone.js does it.
+            let wrapped = text(
+                &mut c,
+                r#"(() => {
+                    const names = (o) => { const n = []; for (const k in o) n.push(k); return n.sort().join() };
+                    return names(new IntersectionObserver(() => {})) + " " + names(new MutationObserver(() => {}));
+                })()"#,
+            );
+            assert_eq!(
+                wrapped,
+                "disconnect,observe,root,rootMargin,takeRecords,thresholds,unobserve \
+                 disconnect,observe,takeRecords"
+            );
+        }
     });
 }

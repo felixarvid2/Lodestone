@@ -860,58 +860,79 @@ fn layout_atomic<'b, T: TextSystem>(
     placed
 }
 
-/// Distribute extra width over shaped clusters across the entire annotation
-/// line, even when markup or font fallback splits it into several runs.
-/// Keep advances within a cluster together. Boxes containing atomic children
-/// and vertical columns keep their natural layout.
+/// Aligns the annotation, or the base under a wider one, by `ruby-align` (CSS Ruby 1 §4.3). Boxes
+/// containing atomic children and vertical columns keep their natural layout.
 #[inline(never)]
 fn adjust_ruby_align(layout: &mut LayoutBox, annotation: usize, align: RubyAlign) {
-    if align == RubyAlign::Start {
+    if align == RubyAlign::Start || annotation >= layout.children.len() {
         return;
     }
     let width = layout.dimensions.content.width;
-    let Some(ann) = layout.children.get_mut(annotation) else {
+    // Only the pair of one base and one annotation: with more, each has a place of its own.
+    let pair = layout.children.len() == 2;
+    for (i, child) in layout.children.iter_mut().enumerate() {
+        if i == annotation || pair {
+            for line in child.lines.iter_mut() {
+                align_ruby_line(line, width, align);
+            }
+        }
+    }
+}
+
+/// Shares the free space of `line` out over its justification opportunities: after a space and on
+/// both sides of an ideograph, across the runs that markup and font fallback split it into.
+/// Without one it is centred.
+fn align_ruby_line(line: &mut LineBox, width: f32, align: RubyAlign) {
+    if line.vertical || !line.atomics.is_empty() || line.fragments.is_empty() {
         return;
+    }
+    let mut left = f32::INFINITY;
+    let mut right = f32::NEG_INFINITY;
+    let mut chars = Vec::new();
+    for f in &line.fragments {
+        left = left.min(f.origin.x);
+        right = right.max(f.origin.x + f.width);
+        chars.extend(f.glyphs.chunk_by(|a, b| a.cluster == b.cluster).map(|c| {
+            let at = c.first().map_or(0, |g| g.cluster as usize);
+            f.text.get(at..).and_then(|t| t.chars().next())
+        }));
+    }
+    let extra = width - (right - left);
+    if !extra.is_finite() || extra <= 1e-3 {
+        return;
+    }
+    let ideograph = |c: Option<char>| c.is_some_and(is_autospace_ideograph);
+    let opportunity = |i: usize| {
+        i + 1 < chars.len()
+            && (matches!(chars[i], Some(' ' | '\u{a0}'))
+                || ideograph(chars[i])
+                || ideograph(chars[i + 1]))
     };
-    for line in ann.lines.iter_mut() {
-        if line.vertical || !line.atomics.is_empty() || line.fragments.is_empty() {
+    let count = (0..chars.len()).filter(|&i| opportunity(i)).count() as f32;
+    let (first, gap) = match align {
+        RubyAlign::SpaceBetween if count > 0. => (0., extra / count),
+        RubyAlign::SpaceAround if count > 0. => (extra / (2. * (count + 1.)), extra / (count + 1.)),
+        _ => (extra / 2., 0.),
+    };
+    let mut seen = 0;
+    let mut moved = first;
+    for f in &mut line.fragments {
+        f.origin.x = finite(f.origin.x - left + moved);
+        if gap == 0. {
             continue;
         }
-        let mut left = f32::INFINITY;
-        let mut right = f32::NEG_INFINITY;
-        let mut count = 0usize;
-        for f in &line.fragments {
-            left = left.min(f.origin.x);
-            right = right.max(f.origin.x + f.width);
-            count += f.glyphs.chunk_by(|a, b| a.cluster == b.cluster).count();
-        }
-        let extra = width - (right - left);
-        if count == 0 || !extra.is_finite() || extra <= 1e-3 {
-            continue;
-        }
-        let (first, gap) = match align {
-            RubyAlign::SpaceBetween if count > 1 => (0., extra / (count - 1) as f32),
-            RubyAlign::SpaceAround => (extra / (2. * count as f32), extra / count as f32),
-            _ => (extra / 2., 0.),
-        };
-        let mut seen = 0;
-        for f in &mut line.fragments {
-            f.origin.x = finite(f.origin.x - left + first + gap * seen as f32);
-            if gap == 0. {
-                continue;
+        let mut glyphs = f.glyphs.to_vec();
+        for cluster in glyphs.chunk_by_mut(|a, b| a.cluster == b.cluster) {
+            if opportunity(seen)
+                && let Some(last) = cluster.last_mut()
+            {
+                last.x_advance = finite(last.x_advance + gap);
+                f.width = finite(f.width + gap);
+                moved += gap;
             }
-            let mut glyphs = f.glyphs.to_vec();
-            for cluster in glyphs.chunk_by_mut(|a, b| a.cluster == b.cluster) {
-                seen += 1;
-                if seen < count
-                    && let Some(last) = cluster.last_mut()
-                {
-                    last.x_advance = finite(last.x_advance + gap);
-                    f.width = finite(f.width + gap);
-                }
-            }
-            f.glyphs = glyphs.into();
+            seen += 1;
         }
+        f.glyphs = glyphs.into();
     }
 }
 

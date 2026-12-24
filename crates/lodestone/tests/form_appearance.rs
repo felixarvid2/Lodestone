@@ -233,3 +233,21 @@ fn a_field_that_is_a_flex_or_grid_container_shows_its_text() {
         }
     }
 }
+
+/// The text of a one-line field ends at the content edge, not under the padding.
+#[test]
+fn the_text_of_a_field_is_cut_at_the_content_edge() {
+    let dark = |field: &str| {
+        let style = "border:0;margin:0;box-sizing:border-box;width:100px;height:30px;\
+                     padding:0 30px 0 10px;color:#000;background:#fff";
+        let f = render(&field.replace("STYLE", style), 120, 40).1;
+        let columns = |from, to| (from..to).any(|x| (0..30).any(|y| !is_white(px(&f, x, y))));
+        (columns(10, 70), columns(71, 100))
+    };
+    assert_eq!(
+        dark("<input value=mmmmmmmmmmmmmmmm style='STYLE'>"),
+        (true, false)
+    );
+    let area = "<textarea style='STYLE;white-space:pre'>mmmmmmmmmmmmmmmm</textarea>";
+    assert_eq!(dark(area), (true, true));
+}

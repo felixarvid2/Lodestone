@@ -1848,3 +1848,25 @@ ok(old.get.call(window).colorDepth===24,"saved getter");
 (0,eval)("var screen=5");
 ok(window.screen===5,"var");
 "###;
+
+#[test]
+fn token_lists_of_frames_forms_and_icon_links() {
+    check(
+        r###"
+const f=d.createElement("iframe"),list=f.sandbox;
+ok(list===f.sandbox&&list instanceof DOMTokenList&&!f.hasAttribute("sandbox")&&list.length===0,"empty");
+f.sandbox="allow-scripts allow-forms";
+ok(f.getAttribute("sandbox")==="allow-scripts allow-forms"&&list[1]==="allow-forms"&&String(list)===list.value,"set");
+list.add("allow-popups");list.remove("allow-scripts");
+ok(f.getAttribute("sandbox")==="allow-forms allow-popups"&&f.classList.length===0,"edit");
+ok(list.supports("Allow-Same-Origin")&&!list.supports("allow-everything")&&!list.supports("__proto__"),"supports");
+const form=d.createElement("form");form.relList.add("noopener");
+ok(form.getAttribute("rel")==="noopener"&&form.relList.supports("noreferrer"),"form");
+const link=d.createElement("link");link.sizes="16x16 32x32";
+ok(link.sizes.contains("32x32")&&link.getAttribute("sizes")==="16x16 32x32"&&link.relList.length===0,"sizes");
+throws("TypeError",()=>link.sizes.supports("any"));
+const get=Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype,"sandbox").get;
+throws("TypeError",()=>get.call(form));
+"###,
+    );
+}

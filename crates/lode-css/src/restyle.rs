@@ -52,11 +52,13 @@
 //!
 //! # What falls back to a full restyle (`None`)
 //!
-//! `@scope` boundaries that more than the element itself tells, or that spent their budget, an element that has a `::first-line` or gets one, a `style` attribute that is the first to use container query
-//! units, sheets that came or went and do more than match elements (see `sheet_roots`), a change
-//! of the root element's `font-size` (every `rem`), a viewport that differs from the one the
-//! styles were computed for, more than [`MAX_RESTYLE_ROOTS`] roots, and any walk that spends a
-//! match, custom property, generated content or `dir=auto` budget (their results depend on the
+//! `@scope` boundaries that more than the element itself tells, or that spent their budget, an
+//! element that a `::first-line` rule matches, a `style` attribute that is the first to use
+//! container query units, sheets that came or went and do more than match elements (see
+//! `sheet_roots`), a change of the root element's `font-size` (every `rem`), a viewport that
+//! differs from the one the styles were computed for, more than [`MAX_RESTYLE_ROOTS`] roots, and
+//! any walk that spends a match, custom property, generated content or `dir=auto` budget (their
+//! results depend on the
 //! order of the walk).
 
 use lode_dom::{Document, Mutation, MutationBatch, NodeId, States};
@@ -1328,7 +1330,8 @@ fn restyle_from(
                 influence: v.influence,
                 shown: (shown || (v.shown && starting)) && !v.hidden,
             });
-            if pass.rem_changed || pass.first_lines || pass.capped() {
+            // Without such an element before, this is the first.
+            if pass.rem_changed || pass.capped() || pass.met_first_line() {
                 return None;
             }
         }

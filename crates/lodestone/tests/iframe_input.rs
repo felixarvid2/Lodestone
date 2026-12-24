@@ -156,6 +156,30 @@ fn click(v: &mut View, x: f32, y: f32) {
     up(v, x, y);
 }
 
+fn shift_click(v: &mut View, x: f32, y: f32) {
+    let modifiers = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    for down in [true, false] {
+        v.send_input(if down {
+            InputEvent::PointerDown {
+                x,
+                y,
+                button: PointerButton::Primary,
+                modifiers,
+            }
+        } else {
+            InputEvent::PointerUp {
+                x,
+                y,
+                button: PointerButton::Primary,
+                modifiers,
+            }
+        });
+    }
+}
+
 fn key(v: &mut View, k: Key) {
     for pressed in [true, false] {
         v.send_input(InputEvent::Key {
@@ -771,6 +795,26 @@ fn frame_list_and_slider_use_the_child_viewport_and_handle_keys() {
         click(&mut v, INSET + 110., INSET + 60.);
         key(&mut v, Key::ArrowLeft);
         assert_eq!(lines(&mut v), ["value a", "value b", "value 10", "value 9"]);
+    });
+}
+
+#[test]
+fn shift_click_in_a_frame_field_extends_its_selection() {
+    big_stack(|| {
+        let doc = format!(
+            "{FRAME_STYLE}<style>input{{font:20px monospace}}</style>\
+            <input id=a value=abcdef style='width:200px'>\
+            <script>const a=document.getElementById('a');\
+            document.addEventListener('mouseup',()=>console.log(a.selectionStart+','+a.selectionEnd));\
+            document.addEventListener('input',()=>console.log(a.value))</script>"
+        );
+        let mut v = load(&page_html(&format!("srcdoc=\"{}\"", srcdoc(&doc)), ""));
+        click(&mut v, INSET + 2., INSET + 10.);
+        assert_eq!(lines(&mut v), ["0,0"]);
+        shift_click(&mut v, INSET + 190., INSET + 10.);
+        assert_eq!(lines(&mut v), ["0,6"]);
+        v.send_input(InputEvent::Text { text: "x".into() });
+        assert_eq!(lines(&mut v), ["x"]);
     });
 }
 

@@ -807,17 +807,20 @@ fn table_caption_and_last_column_stay_reachable_inside_overflow() {
 
 #[test]
 fn overflow_anchor_keeps_visible_content_stable_unless_excluded() {
-    for nested in [false, true] {
+    // A container that is itself out of the flow or sticky anchors its own content too.
+    let ports = [
+        "",
+        "height:100px;overflow:auto",
+        "height:100px;overflow:auto;position:sticky;top:0",
+        "height:100px;width:200px;overflow:auto;position:absolute",
+    ];
+    for port in ports {
+        let nested = !port.is_empty();
         for excluded in [false, true] {
             let rule = if excluded {
                 "overflow-anchor:none"
             } else {
                 "overflow-anchor:auto"
-            };
-            let port = if nested {
-                "height:100px;overflow:auto"
-            } else {
-                ""
             };
             let mut v = view(&format!(
                 "<!doctype html><style>body{{margin:0}} #box{{{port};{rule}}}</style><div id=box><div id=a style='height:150px'></div><div style='height:30px'>anchor</div><div style='height:500px'></div></div>"
@@ -837,7 +840,7 @@ fn overflow_anchor_keeps_visible_content_stable_unless_excluded() {
             assert_eq!(
                 get(&mut v),
                 if excluded { 130. } else { 170. },
-                "nested={nested} excluded={excluded}"
+                "{port} excluded={excluded}"
             );
         }
     }

@@ -40,7 +40,7 @@ fn unchanged_text_blocks_survive_a_sibling_edit() {
 /// Kept boxes of plain text blocks (`lode_layout` box reuse): edits that change what a block's box
 /// would be, mostly without changing the block's own style (pseudo-elements, a parent's
 /// `::first-letter`, counters, a run-in, element and text children), each followed by the
-/// full-layout oracle. An element with a `::first-line` restyles the whole document on every
+/// full-layout oracle. Where `::first-line` rules match, the whole document is restyled on every
 /// edit, so those rules get their own document, where the styles are all new after a restyle.
 #[test]
 fn kept_text_block_boxes_follow_edits_around_them() {
@@ -2480,7 +2480,7 @@ fn style_edit_sheet(first_line: bool) -> String {
         div[data-clamp] p { line-clamp: 2 }",
     );
     if first_line {
-        // An element with a `::first-line` makes every restyle a full one.
+        // An element that they match makes every restyle a full one.
         html.push_str(
             "
         .fline p::first-line { color: blue; font-size: 17px; letter-spacing: 1px }
@@ -2805,8 +2805,9 @@ fn shrink_style_edits(html: &str, edits: &[StyleEdit]) -> Vec<StyleEdit> {
     }
 }
 
-fn style_edit_seeds(first_line: bool, seeds: &[u64], steps: usize) -> StyleRun {
-    let html = style_edit_page(first_line);
+/// `end` is the end of the page.
+fn style_edit_seeds(first_line: bool, end: &str, seeds: &[u64], steps: usize) -> StyleRun {
+    let html = style_edit_page(first_line) + end;
     let mut total = StyleRun::default();
     for &seed in seeds {
         let edits = style_edit_script(seed, steps, first_line);
@@ -2832,7 +2833,7 @@ fn style_edit_seeds(first_line: bool, seeds: &[u64], steps: usize) -> StyleRun {
 
 #[test]
 fn style_edits_match_a_full_restyle_and_layout() {
-    let run = style_edit_seeds(false, &[1, 2, 3], 100);
+    let run = style_edit_seeds(false, "", &[1, 2, 3], 100);
     // The edits must take the incremental paths, or they prove nothing about them.
     assert!(run.incremental_restyles > 200, "{run:?}");
     assert!(run.reused > 2000, "{run:?}");
@@ -2841,13 +2842,19 @@ fn style_edits_match_a_full_restyle_and_layout() {
 
 #[test]
 fn style_edits_with_first_line_rules_match_a_full_layout() {
-    // While an element has a `::first-line` every restyle is a full one: all styles are new
-    // allocations, compared field by field, while the block cache keeps its entries. The edits
-    // give elements one and take it away again.
-    let run = style_edit_seeds(true, &[7, 8], 60);
-    assert!(run.incremental_restyles > run.text_edits, "{run:?}");
-    assert!(run.full_restyles > 20, "{run:?}");
+    // An element that a `::first-line` rule matches makes every restyle a full one: all styles
+    // are new allocations, compared field by field, while the block cache keeps its entries.
+    // Only a text edit that no style reads takes the incremental path, which recomputes nothing
+    // for it.
+    let always = "<style>address::first-line { color: teal }</style><address>One line</address>";
+    let run = style_edit_seeds(true, always, &[7, 8], 60);
+    assert!(run.incremental_restyles <= run.text_edits, "{run:?}");
+    assert!(run.full_restyles > 50, "{run:?}");
     assert!(run.reused > 100, "{run:?}");
+    // Without that one the edits go back and forth between the two.
+    let run = style_edit_seeds(true, "", &[7, 8], 60);
+    assert!(run.incremental_restyles > run.text_edits + 40, "{run:?}");
+    assert!(run.full_restyles > 10, "{run:?}");
 }
 
 /// Runs `edits` on `html`, panicking with the failing edit and what differs.

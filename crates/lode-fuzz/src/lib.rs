@@ -1708,6 +1708,7 @@ mod tests {
             "",
             generate::RELAYOUT_HAS_CSS,
             generate::RELAYOUT_COMBINATOR_CSS,
+            ".fln::first-line { letter-spacing: 2px }",
         ] {
             let html = format!(
                 "<style>{}{extra}</style><div><p class=up>hello</p><p>world <b>x</b></p></div>",

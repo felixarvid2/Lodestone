@@ -212,7 +212,7 @@ and highlighting does not change it.
   `<button>` and `<select>` (closed state) are drawn from their attributes, and `:checked`, `:disabled`,
   `:required` and the other form pseudo-classes match. Controls take focus (click, Tab) and can be
   edited: typing, Backspace / Delete, arrows, Home / End, a caret placed by click, selection inside
-  fields (Shift + keys, drag, double click, Ctrl + A / C / X), long values scrolling, `maxlength`, `readonly`, a
+  fields (Shift + keys, Shift + click, drag, double click, Ctrl + A / C / X), long values scrolling, `maxlength`, `readonly`, a
   textarea's Enter; a click or Space toggles a checkbox and checks a radio (its group unchecks);
   the arrow keys change a select's option (no pop-up). A list box (`<select multiple>` or `size`
   above 1) is N rows high (4 by default with `multiple`, `size` overrides it), shows each option

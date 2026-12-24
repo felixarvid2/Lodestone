@@ -3316,7 +3316,9 @@ fn overflow_clip(b: &lode_layout::LayoutBox, d: &lode_layout::Dimensions) -> Ove
             // floored at 0) or the content edge (those minus the padding widths).
             let (base, radii) = match b.style.overflow_clip_box {
                 lode_css::OverflowClipBox::BorderBox => (border, outer),
-                lode_css::OverflowClipBox::PaddingBox => (d.padding_box(), outer.inset(d.border)),
+                lode_css::OverflowClipBox::PaddingBox | lode_css::OverflowClipBox::TextField => {
+                    (d.padding_box(), outer.inset(d.border))
+                }
                 lode_css::OverflowClipBox::ContentBox => {
                     (d.content, outer.inset(d.border).inset(d.padding))
                 }
@@ -3530,7 +3532,9 @@ const UNBOUNDED_CLIP: f32 = 1.0e7;
 fn overflow_clip_rect(b: &lode_layout::LayoutBox, d: &lode_layout::Dimensions) -> Rect {
     let base = match b.style.overflow_clip_box {
         lode_css::OverflowClipBox::BorderBox => d.border_box(),
-        lode_css::OverflowClipBox::PaddingBox => d.padding_box(),
+        lode_css::OverflowClipBox::PaddingBox | lode_css::OverflowClipBox::TextField => {
+            d.padding_box()
+        }
         lode_css::OverflowClipBox::ContentBox => d.content,
     };
     let m = b.style.overflow_clip_margin;
@@ -3556,6 +3560,13 @@ fn overflow_clip_rect(b: &lode_layout::LayoutBox, d: &lode_layout::Dimensions) -
     } else {
         r.y -= my;
         r.height += 2.0 * my;
+    }
+    if b.style.overflow_clip_box == lode_css::OverflowClipBox::TextField {
+        if b.style.writing_mode == lode_css::WritingMode::HorizontalTb {
+            (r.x, r.width) = (d.content.x, d.content.width);
+        } else {
+            (r.y, r.height) = (d.content.y, d.content.height);
+        }
     }
     let (clip_x, clip_y) = paint_clip_axes(&b.style);
     overflow_clip_rect_of(r, clip_x, clip_y)

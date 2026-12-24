@@ -19,7 +19,7 @@
     const internalsHost=o=>requireSlot(slots,o);
     const states=o=>requireSlot(stateSlots,o);
     const flags=["valueMissing","typeMismatch","patternMismatch","tooLong","tooShort","rangeUnderflow","rangeOverflow","stepMismatch","badInput","customError"];
-    function method(p,k,value){def(p,k,{__proto__:null,value,writable:true,configurable:true})}
+    function method(p,k,value){def(p,k,{__proto__:null,value,writable:true,configurable:true,enumerable:typeof k==="string"})}
     function fail(name){throw new E(name,name)}
     function host(o){
         const el=internalsHost(o);

@@ -957,21 +957,19 @@ pub(super) fn install_interfaces(ctx: &mut Context) -> JsResult<(Interface, Even
     let (dispatch, host_entry) = build_driver(ctx)?;
     let mut b = ConstructorBuilder::new(ctx, NativeFunction::from_fn_ptr(construct_event_target));
     b.name("EventTarget").length(0);
-    b.method(
+    super::shown_method(
+        &mut b,
         NativeFunction::from_fn_ptr(add_event_listener),
-        JsString::from("addEventListener"),
+        "addEventListener",
         2,
     );
-    b.method(
+    super::shown_method(
+        &mut b,
         NativeFunction::from_fn_ptr(remove_event_listener),
-        JsString::from("removeEventListener"),
+        "removeEventListener",
         2,
     );
-    b.property(
-        JsString::from("dispatchEvent"),
-        dispatch,
-        Attribute::WRITABLE | Attribute::CONFIGURABLE,
-    );
+    b.property(JsString::from("dispatchEvent"), dispatch, Attribute::all());
     let c = b.build();
     let ctor: JsObject = c.constructor();
     ctx.register_global_property(

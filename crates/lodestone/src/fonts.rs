@@ -2,10 +2,11 @@
 //!
 //! The rules of the author sheets ([`lode_css::Stylesheet::font_faces`], so `@media`-gated ones
 //! only while their query matches) are *declared* in cascade order, at most
-//! [`MAX_DECLARED_FACES`] per page; later ones are ignored. A face is only fetched when some
-//! computed style names its family in `font-family` (the lowercase names of
-//! [`lode_css::StyledDocument::used_font_families`]), and after a restyle that starts using a
-//! family its faces are requested then. Declared faces whose family nothing uses cost nothing.
+//! [`MAX_DECLARED_FACES`] per page; later ones are ignored. A face is only fetched when the
+//! layout has text it is to draw: the family is named in `font-family`, no other face of it
+//! matches the weight, style and width better, and a character is inside its `unicode-range`
+//! ([`FontContext::needed_faces`]). Every style pass, arriving face and pump checks again.
+//! Declared faces that nothing uses cost nothing.
 //!
 //! The `src` list of a rule is tried in order. An entry is skipped when its `format()` / `tech()`
 //! is not one the engine supports (everything but `truetype`, `opentype`, `woff` and `woff2`,
@@ -67,7 +68,7 @@
 //! properties (CSS Fonts 4 §7.2). Not supported: font collections, `local()` and `font-display`
 //! timing.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
@@ -81,7 +82,7 @@ use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_red
 use lode_net::{
     CancelToken, CredentialsMode, Destination, FetchRequest, Fetcher, Origin, ReferrerPolicy,
 };
-use lode_text::{Family, FontContext, FontQuery, WebFaceDesc, WebFont, WebStyle};
+use lode_text::{FaceRule, Family, FontContext, FontQuery, WebFaceDesc, WebFont, WebStyle};
 use url::Url;
 
 /// The `ch` and `ex` of named faces for the cascade (CSS Values 4 §6.1.1): the
@@ -327,6 +328,14 @@ impl Declared {
     }
 }
 
+fn web_style(style: FontFaceStyle) -> WebStyle {
+    match style {
+        FontFaceStyle::Normal => WebStyle::Normal,
+        FontFaceStyle::Italic => WebStyle::Italic,
+        FontFaceStyle::Oblique(..) => WebStyle::Oblique,
+    }
+}
+
 /// Most fonts that are fetched before a page's sheets ask for them.
 const MAX_FONT_PRELOADS: usize = 8;
 
@@ -507,6 +516,8 @@ pub(crate) struct PageFonts {
     wait: PoolWait,
     in_flight: usize,
     attempts: usize,
+    /// The [`FontContext::asked_revision`] that the declared faces were last checked with.
+    asked: Option<u64>,
     /// Resource Timing records of loaded fonts, until the page's timeline takes them.
     pub(crate) timings: Vec<lode_js::dom::ResourceTiming>,
     blocked: Vec<Url>,
@@ -587,6 +598,7 @@ impl PageFonts {
             wait: PoolWait::default(),
             in_flight: 0,
             attempts: 0,
+            asked: None,
             timings: Vec::new(),
             blocked: Vec::new(),
             preloads: FontPreloads::default(),
@@ -594,15 +606,13 @@ impl PageFonts {
     }
 
     /// Declares the `@font-face` rules of `sheets` that apply at `viewport` and starts the
-    /// faces whose family is in `used` (lowercase names; asked for only when a face still waits for
-    /// its family to be used). Returns whether a face was registered
-    /// right away (`data:` or `file:`): the caller lays the page out again.
+    /// faces that the text laid out so far needs. Returns whether a face was registered right
+    /// away (`data:` or `file:`): the caller lays the page out again.
     pub(crate) fn update(
         &mut self,
         sheets: &[&Stylesheet],
         viewport: Viewport,
         environment: &lode_css::Environment,
-        used: impl FnOnce() -> HashSet<String>,
     ) -> bool {
         let rules: Vec<_> = sheets
             .iter()
@@ -672,23 +682,61 @@ impl PageFonts {
             }
         }
         self.stats.declared = self.declared.len();
-        let waits = |d: &Declared| d.status == Status::Idle && d.enabled && !d.requested;
-        let used = if self.declared.iter().any(waits) {
-            used()
-        } else {
-            HashSet::new()
-        };
         for idx in 0..self.declared.len() {
             let d = &self.declared[idx];
-            if d.status == Status::Idle
-                && (d.requested
-                    || (d.enabled && used.contains(&d.rule.family.to_ascii_lowercase())))
-            {
+            if d.status == Status::Idle && d.requested {
                 changed |= self.advance(idx);
             }
         }
+        changed |= self.start_needed();
         self.refresh();
         changed
+    }
+
+    /// Whether text was laid out since [`PageFonts::start_needed`] that may need another face.
+    pub(crate) fn has_new_text(&self) -> bool {
+        self.asked != Some(self.ctx.asked_revision())
+            && self.declared.iter().any(|d| d.status == Status::Idle)
+    }
+
+    /// Starts the idle faces that the page's text is to be drawn with. Returns whether one was
+    /// registered right away.
+    fn start_needed(&mut self) -> bool {
+        let mut changed = false;
+        loop {
+            self.asked = Some(self.ctx.asked_revision());
+            if !(self.declared.iter()).any(|d| d.enabled && d.status == Status::Idle) {
+                return changed;
+            }
+            let (at, rules): (Vec<usize>, Vec<FaceRule>) = (self.declared.iter().enumerate())
+                .filter(|(_, d)| d.enabled && d.status != Status::Failed)
+                .map(|(i, d)| {
+                    let r = &d.rule;
+                    let rule = FaceRule {
+                        family: &r.family,
+                        weight: r.weight,
+                        style: web_style(r.style),
+                        width: (!r.auto.stretch).then_some(r.stretch),
+                        unicode_ranges: &r.unicode_range,
+                        loaded: (d.status == Status::Loaded)
+                            .then(|| u32::try_from(i).unwrap_or(u32::MAX)),
+                    };
+                    (i, rule)
+                })
+                .unzip();
+            let needed = self.ctx.needed_faces(&rules);
+            let mut again = false;
+            for (idx, needed) in at.into_iter().zip(needed) {
+                if needed && self.declared[idx].status == Status::Idle {
+                    changed |= self.advance(idx);
+                    // Another face may answer for one that is there now or has failed.
+                    again |= self.declared[idx].status != Status::Loading;
+                }
+            }
+            if !again {
+                return changed;
+            }
+        }
     }
 
     fn refresh(&mut self) {
@@ -783,6 +831,8 @@ impl PageFonts {
             }
         }
         self.dispatch();
+        // What the new face lacks may be in one that is not there yet.
+        changed |= self.start_needed();
         self.refresh();
         changed
     }
@@ -826,11 +876,7 @@ impl PageFonts {
         let desc = WebFaceDesc {
             family: r.family.to_string(),
             weight: r.weight,
-            style: match r.style {
-                FontFaceStyle::Normal => WebStyle::Normal,
-                FontFaceStyle::Italic => WebStyle::Italic,
-                _ => WebStyle::Oblique,
-            },
+            style: web_style(r.style),
             auto_weight: r.auto.weight,
             width: (!r.auto.stretch).then_some(r.stretch),
             slant: match r.style {
@@ -1014,9 +1060,12 @@ impl PageFonts {
     /// whether a face was registered (a `data:` or `file:` next entry: the document must be
     /// laid out again) and when to call again (`None`: nothing waits for the pool).
     pub(crate) fn retry_refused(&mut self, now: Instant) -> (bool, Option<Instant>) {
-        let mut changed = false;
+        let mut changed = self.has_new_text() && self.start_needed();
         match self.wait.poll(now) {
-            PoolPoll::Idle => return (false, None),
+            PoolPoll::Idle => {
+                self.refresh();
+                return (changed, None);
+            }
             PoolPoll::Expired => {
                 // The pool stayed full too long for this document: its queued sources fail
                 // together (running ones still arrive). Taken first, so the next entries the
@@ -1309,12 +1358,18 @@ mod tests {
             (Some(net), ReferrerPolicy::default()),
         );
         let sheet = lode_css::parse_stylesheet(css, lode_css::Origin::Author);
-        let used: HashSet<String> = used.iter().map(|s| s.to_string()).collect();
+        for (name, weight) in used.iter().flat_map(|n| [(n, 400), (n, 700)]) {
+            let query = FontQuery {
+                family: Family::SansSerif,
+                weight,
+                italic: false,
+            };
+            fonts.ctx.select_named(&query, &[name]);
+        }
         assert!(!fonts.update(
             &[&sheet],
             Viewport::default(),
             &lode_css::Environment::default(),
-            || used.clone()
         ));
         (fonts, rx)
     }

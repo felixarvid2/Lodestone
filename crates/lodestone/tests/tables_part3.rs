@@ -262,3 +262,66 @@ fn a_col_image_is_positioned_in_the_whole_column() {
     assert_eq!(px(&f, 25, 30), RED, "bottom of the column");
     assert_eq!(px(&f, 25, 10), WHITE, "top of the column");
 }
+
+/// The baseline of a row is that of its cells aligned to it, else the lowest bottom content edge
+/// of its cells (CSS 2.1 §17.5.3). An inline-block has none from a table in it.
+#[test]
+fn the_baseline_of_a_table_is_that_of_its_first_row() {
+    // The bottom of an empty `i` is on the baseline of the line, here measured from the top of
+    // the table. Lines are 20px high and the text is 16px.
+    let baseline = |table: &str| -> f32 {
+        let html = format!(
+            "<!DOCTYPE html><style>body{{margin:0;font:16px/20px Arial}}i{{display:inline-block}}
+            table{{border-spacing:0}}td{{padding:0}}.t{{display:inline-table}}
+            .b{{display:inline-block}}.l{{vertical-align:baseline}}</style>
+            <div>x<i></i>{table}</div><script>const y=q=>document.querySelector(q).getBoundingClientRect();
+            console.log(y('i').bottom-y('table').top)</script>"
+        );
+        let engine = lodestone::Engine::new(lodestone::EngineConfig {
+            scripting: true,
+            ..Default::default()
+        });
+        let mut v = engine.create_view(Default::default(), Box::new(lodestone::AllowAll));
+        v.load_html(&html, lodestone::Url::parse("https://a.test/").unwrap());
+        v.pump(std::time::Instant::now());
+        let logged = v.drain_events().into_iter().find_map(|e| match e {
+            lodestone::ViewEvent::Console { message, .. } => message.parse().ok(),
+            _ => None,
+        });
+        logged.expect("a number")
+    };
+    let text = baseline("<table class=t><td class=l>a</table>");
+    assert!(text > 10.0 && text < 18.0, "{text}");
+    for (table, want) in [
+        // A cell is aligned to the middle unless its style says otherwise.
+        ("<table class=t><td>a</table>", 20.0),
+        ("<table class=t><td>a<br>b<td>c</table>", 40.0),
+        (
+            "<table class=t><td style='padding:3px 0'>a<td>b</table>",
+            26.0,
+        ),
+        ("<table class=t><td>a<br>b<td class=l>c</table>", text),
+        ("<table class=t><td class=l><td>c</table>", 20.0),
+        (
+            "<table class=t><tr><td class=l rowspan=2>a<td>b<tr><td>c</table>",
+            text,
+        ),
+        ("<table class=t><tr><td>a<tr><td>b</table>", 20.0),
+        ("<table class=t><tr><tr><td class=l>b</table>", 0.0),
+        (
+            "<div class=b><table><tr><td class=l>a<tr><td class=l>b</table></div>",
+            40.0,
+        ),
+        (
+            "<div class=b>x<table><td class=l>a</table></div>",
+            text - 20.0,
+        ),
+        (
+            "<div class=b style='baseline-source:first'><table><td class=l>a</table></div>",
+            text,
+        ),
+    ] {
+        let got = baseline(table);
+        assert!((got - want).abs() < 0.6, "{table}: {got}, not {want}");
+    }
+}

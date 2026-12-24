@@ -200,12 +200,12 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         &intl::BINDING,
         &[
             (&global, "Intl", lazy::HIDDEN),
-            (&n, "toLocaleString", lazy::METHOD),
-            (&b, "toLocaleString", lazy::METHOD),
-            (&s, "localeCompare", lazy::METHOD),
-            (&d, "toLocaleString", lazy::METHOD),
-            (&d, "toLocaleDateString", lazy::METHOD),
-            (&d, "toLocaleTimeString", lazy::METHOD),
+            (&n, "toLocaleString", lazy::METHOD | lazy::LANGUAGE),
+            (&b, "toLocaleString", lazy::METHOD | lazy::LANGUAGE),
+            (&s, "localeCompare", lazy::METHOD | lazy::LANGUAGE),
+            (&d, "toLocaleString", lazy::METHOD | lazy::LANGUAGE),
+            (&d, "toLocaleDateString", lazy::METHOD | lazy::LANGUAGE),
+            (&d, "toLocaleTimeString", lazy::METHOD | lazy::LANGUAGE),
         ],
     )?;
     lazy.defer(ctx, &PATTERN, &[(&global, "URLPattern", lazy::HIDDEN)])?;

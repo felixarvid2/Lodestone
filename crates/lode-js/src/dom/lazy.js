@@ -24,8 +24,20 @@
         o.configurable = has(d, "configurable") ? !!d.configurable : false;
         return o;
     }
-    // An interface a binding puts on the global names its prototype, as `name_prototypes` in
-    // legacy.rs does for the eager ones.
+    // The members of an interface are enumerable (Web IDL section 3.7), a class makes them not.
+    function show(o) {
+        const keys = P.reflectOwnKeys(o);
+        for (let i = 0; i < keys.length; i++) {
+            const k = keys[i];
+            if (typeof k !== "string" || k === "constructor") continue;
+            const d = own(o, k);
+            if (!has(d, "enumerable") || d.enumerable || !d.configurable) continue;
+            if (typeof o === "function" && (k === "name" || k === "length")) continue;
+            def(o, k, { __proto__: null, enumerable: true });
+        }
+    }
+    // An interface a binding puts on the global shows its members and names its prototype, as
+    // `name_prototypes` in legacy.rs does for the eager ones.
     function name(target, key, d) {
         if (target !== G || !has(d, "value") || typeof d.value !== "function") return;
         const c = key[0];
@@ -33,7 +45,10 @@
         const p = own(d.value, "prototype");
         if (p === undefined || !has(p, "value")) return;
         const o = p.value;
-        if (typeof o !== "object" || o === null || has(o, P.toStringTag) || !P.isExtensible(o)) return;
+        if (typeof o !== "object" || o === null || !P.isExtensible(o)) return;
+        show(o);
+        show(d.value);
+        if (has(o, P.toStringTag)) return;
         def(o, P.toStringTag, { __proto__: null, value: key, configurable: true });
     }
     function current(target, key) {
@@ -43,7 +58,8 @@
     }
     // `targets[i]` and `keys[i]` name the properties of binding `id`, in the order the binding
     // defines them, `flags[i]` how (1: enumerable, 2: a read-only data property, 4: a method on
-    // an object other than the global, 16: Web IDL's [Replaceable]). Eager (`now`): install at once. Otherwise put a
+    // an object other than the global, 16: Web IDL's [Replaceable], 32: on a prototype of the
+    // language). Eager (`now`): install at once. Otherwise put a
     // placeholder accessor on each, which installs the binding on first get or set and then
     // forwards to the real property. A read-only property's placeholder has no setter: an
     // assignment fails as on the eager property, without installing. A method's placeholder is a
@@ -56,6 +72,13 @@
     // the binding and returns what it returned: for trusted code only (the host keeps it).
     return function defer(id, targets, keys, flags, now, record, hasExtra, extra) {
         const n = targets.length, stubs = { __proto__: null };
+        // The members of an interface are enumerable. Not all on the global are (classes), and
+        // none of the language's prototypes (32).
+        const shown = (i) => targets[i] === G ? !!(flags[i] & 1) : !(flags[i] & 32);
+        const member = (target) => {
+            for (let i = 0; i < n; i++) if (targets[i] === target) return target !== G && shown(i);
+            return false;
+        };
         const getters = { __proto__: null }, setters = { __proto__: null };
         let exports;
         // Definitions for placeholders the page made non-configurable (`Object.freeze` or `seal`
@@ -94,7 +117,9 @@
             const t = { __proto__: null }, k = { __proto__: null }, d = { __proto__: null };
             let c = 0;
             const result = run(id, record, function expose(target, key, desc) {
-                t[c] = target; k[c] = key; d[c] = full(desc); c++;
+                t[c] = target; k[c] = key; d[c] = full(desc);
+                if (member(target)) d[c].enumerable = true;
+                c++;
             }, hasExtra, extra);
             // Nothing shared changed before this point, so a failed install can run again. Nothing
             // below throws: only configurable own properties are redefined.
@@ -161,7 +186,7 @@
                 stubs[i] = stub;
                 def(target, key, {
                     __proto__: null, value: stub, writable: true,
-                    enumerable: !!(flags[i] & 1), configurable: true,
+                    enumerable: shown(i), configurable: true,
                 });
                 continue;
             }
@@ -179,7 +204,7 @@
             if (!(flags[i] & 18)) setters[i] = set;
             def(target, key, {
                 __proto__: null, get, set: setters[i],
-                enumerable: !!(flags[i] & 1), configurable: !(flags[i] & 8),
+                enumerable: shown(i), configurable: !(flags[i] & 8),
             });
         }
         return ensure;
