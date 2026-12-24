@@ -132,15 +132,21 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-24, last of the day: gate 3, a first count. 39 of the live sites, each loaded three times in
+  the sandbox with its scripts on: 117 loads, and no renderer ended or was started again. The other 11
+  are blocked by the proxy here or turn automated visitors away. IKEA, Apple, Dictionary.com and
+  Discord had not finished when `run.py` took its picture; with a longer wait all four do, after 4 to
+  13 s. Not a counted run: it says nothing of the 5 s on the main thread.
 - 2026-12-24, last of the day: gate 2, layout. The box of every element on 35 of the corpus pages, without
   their scripts and in one font, was compared with Chromium's. What differed and is now the same: `<br>`
   whatever its style, and its `clear`; where a line may break between two ASCII characters; floats
-  with negative margins wider than themselves; flex items with a percentage height, which do not stretch; what scripts measure of a fixed box in a box with a
-  transform, and of a box scaled to nothing. A page loaded in one go (a one-shot run or a test, not
+  with negative margins wider than themselves; flex items with a percentage height, which do not
+  stretch; what scripts measure of a fixed box in a box with a transform, and of a box scaled to
+  nothing. A page loaded in one go (a one-shot run or a test, not
   the window or the sandbox) lost the style sheet that was on its way when its 2 s for sheets ended;
   IKEA, with 84 sheets, lost one in every load. Known to differ still: kerning beside spaces (up to
-  2 px on a line), `justify-self` in block containers, and links in
-  a closed `<details>`, which have a size in Chromium.
+  2 px on a line), `justify-items` in block containers, and links in a closed `<details>`, which have
+  a size in Chromium.
 - 2026-12-24, late night: gate 2, Elgiganten (028) and Target (024). A script task in the sandbox may
   now take 10 s, before 5 s: Elgiganten starts with one of some 7 s, about as long as V8 needs for it
   without its JIT. That task still counts as a hang under gate 3 as it is worded. Dialogs and popovers

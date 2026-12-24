@@ -3329,6 +3329,9 @@ Next, in order (the milestone each item serves in brackets):
 - Between two offsets `justify-self` and `align-self` place an out-of-flow box
   (CSS Position 3 §4.1), a table there is as wide as its content, and what does not fit is
   cut at the end side of the direction.
+- `justify-self` on a block in normal flow makes it as wide as its content and places it in the room
+  its margins leave (CSS Box Alignment 3 §6.1), as in Chromium. `justify-items` on its container
+  does nothing yet, nor do `left`, `right`, `self-start` and `self-end`.
 - `safe` and `unsafe` in every alignment property and shorthand, in flex, grid and block
   containers. `safe end` and `safe center` start at the start when the content does not fit.
 - Bullets have the size and place of Chromium's: a disc or square of about a third of the ascent,

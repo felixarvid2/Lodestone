@@ -182,6 +182,47 @@ fn a_fixed_box_is_measured_where_its_holder_is() {
     assert_eq!(rect(&mut v, "q"), "0,15,10,10");
 }
 
+/// `justify-self` gives a block in normal flow the width of its content, and places it in the room
+/// that its margins leave. Measured in Chromium.
+#[test]
+fn justify_self_places_a_block() {
+    let (mut v, _) = load(
+        "<!doctype html><style>body{margin:0}div{width:400px}p{margin:0;height:20px}\
+         i{display:block;width:30px;height:9px}</style><div id=d><p id=p><i></i></p></div>",
+    );
+    for (style, parent, expected) in [
+        ("justify-self:center", "", "185,30"),
+        ("justify-self:end", "", "370,30"),
+        ("justify-self:start", "", "0,30"),
+        ("justify-self:stretch", "", "0,400"),
+        ("", "", "0,400"),
+        ("justify-self:start", "direction:rtl", "370,30"),
+        ("justify-self:end", "direction:rtl", "0,30"),
+        ("justify-self:center;display:flex", "", "185,30"),
+        ("justify-self:center;width:100px", "", "150,100"),
+        ("justify-self:center;margin-left:auto", "", "370,30"),
+        ("justify-self:end;margin:0 30px 0 10px", "", "340,30"),
+        ("justify-self:center;width:500px", "", "-50,500"),
+        ("justify-self:safe center;width:500px", "", "0,500"),
+        ("justify-self:center;max-width:10px", "", "195,10"),
+        (
+            "justify-self:end;width:100px",
+            "text-align:-webkit-center",
+            "300,100",
+        ),
+        ("justify-self:center;float:left", "", "0,30"),
+    ] {
+        let got = one(
+            &mut v,
+            &format!(
+                "d.style.cssText='{parent}';p.style.cssText='{style}';\
+                 var r=p.getBoundingClientRect();console.log([r.x,r.width].join())"
+            ),
+        );
+        assert_eq!(got, expected, "{style} in {parent}");
+    }
+}
+
 /// A transform may leave a box without an area. It is then a point or a line, not the box that it
 /// was without the transform.
 #[test]
