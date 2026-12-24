@@ -1,7 +1,7 @@
 //! Child process. Only this process runs page code. A single pipe owner
 //! multiplexes synchronous and asynchronous fetches with View commands.
 use super::{network, tip::Tip};
-use lode_ipc::{Input, Kind, Message, Sender, Size, Socket, receive, send};
+use lode_ipc::{Input, Kind, Leave, Message, Sender, Size, Socket, receive, send};
 use lode_net::cookies::DocumentCookies;
 use lode_net::websocket::{self, SocketEvent, SocketMessage, SocketSink};
 use lode_net::{
@@ -192,9 +192,9 @@ impl Transport {
             whole: false,
         })
     }
-    /// A subresource of another origin, without cookies. A script request with a body, another
-    /// method than GET and HEAD, or a header of its own goes as it is: the service makes its
-    /// preflight (see `asks_first`).
+    /// A subresource of another origin. Only the broker knows whether cookies go along. A script
+    /// request with a body, another method than GET and HEAD, or a header of its own goes as it
+    /// is: the service makes its preflight (see `asks_first`).
     fn foreign(
         &self,
         r: &FetchRequest,
@@ -226,6 +226,7 @@ impl Transport {
                 .collect(),
             content_type: r.content_type.clone(),
             credentials: r.include_credentials(),
+            cookie: None,
             sender,
             // A style sheet of another origin that asks for more is not named.
             referrer: (r.referrer.as_ref())
@@ -235,7 +236,9 @@ impl Transport {
         if network::foreign(&self.own, &message).is_none() {
             return Err(denied());
         }
-        self.request(message, body(r)?, cancel)
+        let reply = self.request(message, body(r)?, cancel);
+        self.cookies.forget();
+        reply
     }
 }
 
@@ -440,6 +443,7 @@ impl Fetcher for Transport {
             credentials: r.include_credentials(),
             cookie: None,
             from: None,
+            posted: None,
         };
         if r.progressive {
             let mut arriving = self.start(message, body(r)?, cancel)?;
@@ -455,14 +459,15 @@ impl Fetcher for Transport {
     }
 }
 
+type Leaving = (Leave, Vec<u8>);
 #[derive(Clone)]
 struct Lock {
     initial: Url,
     remote: bool,
     child: Option<Url>,
     allow_navigation: bool,
-    /// Where a clicked link leads, and whether the page may be named there.
-    link: Arc<Mutex<Option<(String, bool)>>>,
+    /// Where the page goes in another origin, with the body of a form.
+    leave: Arc<Mutex<Option<Leaving>>>,
 }
 impl EmbedderDelegate for Lock {
     fn navigation_request(&self, r: &NavigationRequest) -> NavigationDecision {
@@ -475,8 +480,28 @@ impl EmbedderDelegate for Lock {
         if network::allowed(&r.url) && r.url.origin() == self.initial.origin() {
             return NavigationDecision::Allow;
         }
-        if r.cause == NavigationCause::LinkClick && network::allowed(&r.url) {
-            *self.link.lock().unwrap() = Some((r.url.to_string(), r.referrer.is_some()));
+        let link = r.cause == NavigationCause::LinkClick;
+        let page = matches!(
+            r.cause,
+            NavigationCause::Script | NavigationCause::FormSubmit | NavigationCause::Refresh
+        );
+        let post = r.post.as_ref();
+        if (link || page)
+            && network::allowed(&r.url)
+            && r.url.as_str().len() <= lode_ipc::MAX_URL
+            && post.is_none_or(|p| {
+                p.body.len() <= lode_ipc::MAX_REQUEST && p.content_type.len() <= 1024
+            })
+        {
+            let leave = Leave {
+                url: r.url.to_string(),
+                named: r.referrer.is_some(),
+                link,
+                replaces: r.replaces,
+                post: post.map(|p| p.content_type.clone()),
+            };
+            let body = post.map(|p| p.body.clone()).unwrap_or_default();
+            *self.leave.lock().unwrap() = Some((leave, body));
         }
         NavigationDecision::Deny
     }
@@ -489,7 +514,8 @@ impl ResourcePolicy for Lock {
     }
     fn resource_request(&self, r: &ResourceRequest) -> ResourceDecision {
         if r.mode == RequestMode::WebSocket {
-            return if self.child.is_none() && network::socket(&self.initial, &r.url).is_some() {
+            let page = self.child.as_ref().unwrap_or(&self.initial);
+            return if network::socket(page, &r.url).is_some() {
                 ResourceDecision::Allow
             } else {
                 ResourceDecision::Block
@@ -712,7 +738,7 @@ impl Page {
             remote,
             allow_navigation: container.as_ref().is_some_and(|s| s.allow_navigation),
             child,
-            link: Arc::default(),
+            leave: Arc::default(),
         };
         let cookies = Arc::new(Cookies {
             out: out.clone(),
@@ -825,13 +851,7 @@ impl Page {
                     .ok_or("replacement denied")?,
             );
             if let Message::Exchange { id: 0, .. } = cmd {
-                return Ok((
-                    Message::Letters {
-                        loaded: false,
-                        mail: vec![],
-                    },
-                    vec![],
-                ));
+                return Ok((Message::Letters { loaded: false }, vec![]));
             }
         }
         let copying = matches!(cmd, Message::Copy);
@@ -908,7 +928,8 @@ impl Page {
                 let frame = self.view.remote_mask(id).ok_or("stale frame")?;
                 return Ok((Message::Frame(self.size), frame.rgba));
             }
-            Message::Exchange { id, loaded, mail } => {
+            Message::Exchange { id, loaded } => {
+                let mail = lode_ipc::split_mail(&body).map_err(|e| e.to_string())?;
                 let (loaded, mail) = if let Some(token) = self.embedded.filter(|_| id == 0) {
                     self.view
                         .embedded_messages(token, &mail)
@@ -923,7 +944,7 @@ impl Page {
                 } else {
                     return Err("no proxy".into());
                 };
-                return Ok((Message::Letters { loaded, mail }, vec![]));
+                return Ok((Message::Letters { loaded }, lode_ipc::join_mail(&mail)));
             }
             Message::Read { whole } if self.embedded.is_none() => {
                 let mut page = content(&mut self.view, whole);
@@ -998,7 +1019,12 @@ impl Page {
         let status = self.view.pump(Instant::now());
         self.tip.take_if(|t| t.until <= Instant::now());
         let mut quiet = !status.wants_frame && had_tip == self.tip.is_some();
-        let link = self.lock.link.lock().unwrap().take();
+        // A copied text takes the payload: the page leaves with the next answer.
+        let leave = if copying {
+            None
+        } else {
+            self.lock.leave.lock().unwrap().take()
+        };
         let mut download = None;
         let mut events = if reading {
             format!("reading zoom: {}\n", self.view.zoom())
@@ -1017,7 +1043,7 @@ impl Page {
                 continue;
             }
             if let ViewEvent::LoadFailed { ref error, .. } = e
-                && link.is_none()
+                && leave.is_none()
                 && self.view.url().is_none()
             {
                 return Err(format!("load failed: {error}").chars().take(1024).collect());
@@ -1056,6 +1082,8 @@ impl Page {
             events.extend(line.chars().take(1024));
             events.push('\n');
         }
+        let (leave, body) = leave.unzip();
+        let body = body.unwrap_or_default();
         let url = self.view.url().unwrap_or(&self.lock.initial).to_string();
         let title = self
             .view
@@ -1098,10 +1126,10 @@ impl Page {
                 next_ms,
                 pending: self.view.loading(),
                 download,
-                link,
+                leave,
                 url,
             },
-            copied,
+            if copying { copied } else { body },
         ))
     }
 }
@@ -1344,7 +1372,7 @@ pub(super) fn serve() -> io::Result<()> {
                     let _ = tx.send(receive(&mut input)?);
                 }
                 Out::Reply((m, data)) => {
-                    if matches!(m, Message::Update { link: Some(_), .. }) {
+                    if matches!(m, Message::Update { leave: Some(_), .. }) {
                         // This process ends now. The click may have sent something, such as a
                         // logout, that a network thread is still about to hand over.
                         let end = Instant::now() + LEAVING;

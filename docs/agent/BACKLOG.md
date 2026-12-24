@@ -5773,3 +5773,55 @@ task that grows past about 800 changed lines.
   the existing family/weight/style rules, under the existing font size and face caps, with
   malformed-collection robustness tests and a documented note of any collection features not
   supported (named instances, variations).
+
+## CSS, forms and layout, part 35
+
+Six tasks for the DeepSeek agent drawn from the gaps recorded in `docs/ENGINE_ROADMAP.md` (the
+feature status entries and next steps). The rules of part 28 apply: parsing and computed-value
+tests in `lode-css`, layout or pixel tests where the feature draws, a robustness test for every
+new parser path, bounded work with caps in `docs/SECURITY_MODEL.md`, an entry in
+`docs/features.toml`, and a plain note of what is not supported instead of a stub. Split a task
+that grows past about 800 changed lines.
+
+- [x] Undo and redo in text fields and textareas
+  Ctrl or Meta + Z undoes the last value-changing edit of the focused editable text field or
+  textarea, and Ctrl or Meta + Y or Shift + Z redoes it, in the page and in frame documents.
+  Each step restores the value, caret and selection; a new edit clears the redo steps; history
+  is bounded per control and per document and cleared by script writes, embedder writes and
+  form reset. Tests for page and frame fields, selection restore, caps and clearing.
+  Done: `lode_dom::forms::FormState` keeps per-control undo/redo stacks of value, caret and
+  selection snapshots (at most `MAX_UNDO_STEPS` 64 steps, at most `MAX_UNDO_CONTROLS` 32
+  controls per document); `Document::push_control_undo`, `undo_control`, `redo_control` and
+  `set_edited_control_value` record user edits, while `set_control_value`, a script write and
+  `reset_control` clear the history and adoption moves it. `forms.rs` and `forms/frame.rs` take
+  Ctrl/Meta + Z, Ctrl/Meta + Shift + Z and Ctrl/Meta + Y in focused editable fields, dispatch
+  cancelable `beforeinput` and `input` events with `historyUndo` / `historyRedo`; the page
+  reveals the caret and emits `FormControlChanged` and `selectionchange`, and frame documents
+  fire the frame's own events. Tests in `lode-dom/src/forms.rs`,
+  `lodestone/tests/form_history.rs` and `iframe_input.rs`.
+- [ ] `<optgroup>` label rows in list-box selects
+  Show each shown `<optgroup>`'s `label` as a non-selectable row above its options in a list
+  box, styled by the optgroup's computed properties (or greyed when the group is disabled),
+  included in the scroll extent and bounded by the existing list-box caps; pointer hits on a
+  label row change no selection and keyboard navigation still skips it. Tests in `lode-layout`
+  and `lodestone`, updating the list-box docs and features table.
+- [ ] `dirname` form submission entries
+  A text field or textarea with a non-empty `dirname` attribute contributes an extra
+  `dirname=<ltr|rtl>` entry to the entry list, from the control's computed direction, for GET
+  and POST (urlencoded, text/plain and multipart) in page and frame documents, within the
+  existing entry-count and size caps; tests in `lode-dom` and `lodestone`.
+- [ ] Visual-line caret movement in textareas
+  ArrowUp and ArrowDown in a focused textarea move the caret along the laid-out wrapped lines
+  (keeping the preferred column) instead of newline-separated lines, including with soft
+  wraps, preserved newlines and Shift selection, in page and frame documents; tests in
+  `lodestone`.
+- [ ] Auto-scroll while dragging a selection in a text field or textarea
+  A primary drag whose pointer leaves the content box scrolls the field's scroll container
+  toward the pointer and moves the selection to the nearest visible grapheme boundary, bounded
+  per pointer move and frame, in page and frame documents; tests for horizontal fields and
+  vertical textareas, with the caps recorded in `docs/SECURITY_MODEL.md`.
+- [ ] `<meta name="theme-color">`
+  Parse the first valid `<meta name="theme-color">` (a CSS colour, with an optional `media`
+  query that matches the current media) and report it to the embedder through a new
+  `ViewEvent` when it changes at load or on a mutation, with a matching `View::theme_color()`
+  reader; tests for parsing, media, mutations and page documents, and the features table.

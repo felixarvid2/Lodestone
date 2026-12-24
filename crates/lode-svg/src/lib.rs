@@ -2,6 +2,7 @@
 //! There is no browsing context, script engine, resource callback or font
 //! lookup outside the bundled faces. Only local fragment links are followed.
 pub mod bounds;
+mod doctype;
 mod filter;
 mod image;
 pub mod inline;
@@ -41,10 +42,10 @@ fn shape_path(source: &str, viewport: (f32, f32)) -> Option<Path> {
 mod shapes;
 mod style;
 mod text;
+use doctype::without_doctype;
 pub use image::Pictures;
 use lode_image::{DecodedImage, Drawing, ImageError, ImageLimits, NaturalSize};
 use roxmltree::{Document, ParsingOptions};
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 use style::Style;
@@ -53,9 +54,12 @@ use tiny_skia::{self as sk, FillRule, Mask, Path, Pixmap, Transform};
 type N<'a> = roxmltree::Node<'a, 'a>;
 const MAX_SIDE: u32 = 4096;
 const MAX_PIXELS: u64 = 4 * 1024 * 1024;
-const MAX_INPUT: u64 = 1024 * 1024;
+const MAX_INPUT: u64 = 4 * 1024 * 1024;
+const MAX_XML_NODES: u32 = 65536;
+/// Bytes of attributes and rules that the elements of one drawing are matched and read with.
+const MAX_STYLE_WORK: usize = 32 * 1024 * 1024;
 const MAX_DEPTH: usize = 48;
-const MAX_ELEMENTS: usize = 4096;
+const MAX_ELEMENTS: usize = 16384;
 
 fn invalid() -> ImageError {
     ImageError::Corrupt("Invalid or over-budget SVG image".into())
@@ -237,10 +241,10 @@ impl<'a> Scene<'a> {
         Scene {
             ids,
             rules,
-            visits: 16384,
-            bytes_left: 8 * 1024 * 1024,
-            segments: 65536,
-            expansions: 512,
+            visits: 65536,
+            bytes_left: MAX_STYLE_WORK,
+            segments: 262_144,
+            expansions: 4096,
             text_bytes: 16384,
             work,
             layers,
@@ -896,12 +900,12 @@ fn render(
         return Err(ImageError::EncodedTooLarge { limit });
     }
     let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
-    let text = without_doctype(text);
+    let text = without_doctype(text).ok_or_else(invalid)?;
     let doc = Document::parse_with_options(
         &text,
         ParsingOptions {
             allow_dtd: false,
-            nodes_limit: 8192,
+            nodes_limit: MAX_XML_NODES,
             ..Default::default()
         },
     )
@@ -915,7 +919,7 @@ fn render(
         View::Inline(..) => None,
     };
     let rules = style::rules(root, target).ok_or_else(invalid)?;
-    let mut budget = 8 * 1024 * 1024;
+    let mut budget = MAX_STYLE_WORK;
     let outer = Style::default()
         .cascade(root, &rules, &mut budget)
         .ok_or_else(invalid)?;
@@ -1009,45 +1013,6 @@ fn render(
     done.ok_or_else(invalid)?;
     let image = DecodedImage::from_premultiplied(width, height, pix.take()).ok_or_else(invalid)?;
     Ok((image, natural))
-}
-
-/// `text` without a document type declaration that declares nothing itself (as many drawing
-/// programs write). It names a DTD, which is never loaded, and the parser takes none. One with
-/// declarations of its own stays, and is an error.
-fn without_doctype(text: &str) -> Cow<'_, str> {
-    // The declaration comes after the XML declaration, comments and processing instructions.
-    let mut rest = text.trim_start_matches('\u{feff}').trim_start();
-    loop {
-        let end = if rest.starts_with("<?") {
-            "?>"
-        } else if rest.starts_with("<!--") {
-            "-->"
-        } else {
-            break;
-        };
-        let Some(at) = rest.find(end) else {
-            return Cow::Borrowed(text);
-        };
-        rest = rest[at + end.len()..].trim_start();
-    }
-    if !rest.starts_with("<!DOCTYPE") {
-        return Cow::Borrowed(text);
-    }
-    let mut quote = None;
-    for (i, c) in rest.char_indices() {
-        match (quote, c) {
-            (Some(q), c) if q == c => quote = None,
-            (Some(_), _) => {}
-            (None, '"' | '\'') => quote = Some(c),
-            (None, '[') => break,
-            (None, '>') => {
-                let start = text.len() - rest.len();
-                return Cow::Owned([&text[..start], &rest[i + 1..]].concat());
-            }
-            _ => {}
-        }
-    }
-    Cow::Borrowed(text)
 }
 
 #[cfg(test)]

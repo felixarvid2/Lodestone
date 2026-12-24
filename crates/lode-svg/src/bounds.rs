@@ -54,7 +54,7 @@ pub fn places(source: &str, size: (f32, f32)) -> Option<Vec<(usize, Place)>> {
         source,
         ParsingOptions {
             allow_dtd: false,
-            nodes_limit: 8192,
+            nodes_limit: crate::MAX_XML_NODES,
             ..Default::default()
         },
     )

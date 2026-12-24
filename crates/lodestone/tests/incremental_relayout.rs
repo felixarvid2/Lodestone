@@ -217,6 +217,25 @@ fn same_viewport_finishes_edits_without_forcing_another_layout() {
     assert!(v.drain_events().is_empty());
 }
 
+/// The relayout fuzzer's seed 15985, iteration 7172. Container queries make a style read lay out,
+/// so that only the paint is left when the host repeats its current size.
+#[test]
+fn same_viewport_paints_what_a_style_read_laid_out() {
+    let mut v = loaded(
+        "<style>div {container-type:inline-size} @container (width < 40px) {p {height:6px}}</style>\
+         <div><p>word</p></div>",
+    );
+    let size = v.viewport();
+    v.mutate(|d| {
+        let t = d.children(d.elements_by_tag("p")[0])[0];
+        d.set_text(t, "another word");
+    });
+    assert!(!v.debug_read_styles().unwrap());
+    v.resize(size);
+    v.debug_check_incremental_layout().unwrap();
+    assert!(v.drain_events().is_empty());
+}
+
 #[test]
 fn same_sanitized_size_applies_pending_dom_edits_and_preserves_zoom() {
     let mut v = loaded("<p style='height:250px'>word</p>");

@@ -9,10 +9,12 @@ Last updated: 2026-12-22
   [isolated renderer](design/RENDERER_ISOLATION.md) with separate HTTP service, an origin
   lock, mandatory seccomp and optional Landlock. Cross-origin network subframes are blocked
   by default. With `--remote-frames --allow-network`, a compromised unsandboxed renderer
-  can request frames at permitted origins. Each has a separate renderer and GET service without
-  cookies.
-  The broker limits the tree to four slots and 16 starts, supplies the outer origin
-  chain and refuses delegation through sandboxed slots.
+  can request frames at permitted origins. Each has a separate renderer and network services, and
+  cookies only when it is of the page's site (D25).
+  The broker limits the tree to eight slots and 48 starts, supplies the outer origin
+  chain and refuses delegation through sandboxed slots. Messages between a frame and its parent are
+  at most 1 MiB each, 256 and 4 MiB per exchange. The receiving renderer checks the graph of each
+  one before a script sees it ([messages](design/RENDERER_ISOLATION.md#direct-cross-origin-frames)).
   The services, broker and optional GPU presentation stack are trusted. A compromised
   renderer retains access to its network origin with that origin's cookies, except that it cannot
   read the HttpOnly ones ([requests and cookies](design/RENDERER_ISOLATION.md#requests-and-cookies)).
@@ -1122,7 +1124,8 @@ documents is not consulted, by design).
   delegate says later. `data:` top-level navigation only when the embedder starts it (question 7);
   `data:` subresources are allowed from any document.
 - Origins: tuple for `http(s)`, opaque for `data:`, `file:` and `about:blank`. Sites are scheme
-  plus full host, not the registrable domain: stricter than browsers, never looser.
+  plus registrable domain, by the public suffix list that is built in; `SameSite` and the partitions
+  of the HTTP cache go by site, all else by origin.
 - CORS (`lode_net::cors`, enforced by the redirect driver for every `Fetcher`): a `cors`-mode request
   (`@font-face`, `<img crossorigin>`, `<link rel=stylesheet crossorigin>`) that is or becomes cross-origin sends
   `Origin` and its response, redirect responses included, must pass the Fetch CORS check (exactly one
@@ -1226,8 +1229,8 @@ documents is not consulted, by design).
   **Third-party cookies are blocked**: a request sends
   and stores cookies only if it is same-site with the top-level document (`top_level_url`, or
   the initiator when that is missing; no context at all counts as a top-level navigation).
-  Sites are scheme plus full host, so subdomains of one registrable
-  domain count as different sites: this blocks more than a browser, never less. A top-level
+  Sites are scheme plus registrable domain, so `www.shop.example` and `login.shop.example` are one,
+  as in browsers. A top-level
   navigation started from another site (`Request::initiator`, an opaque one included) withholds
   `SameSite=Strict` cookies, and with an unsafe method (a form `POST`) also `Lax` ones (and
   those without `SameSite`): only `SameSite=None` goes. A frame navigation (a frame's form
@@ -1332,15 +1335,18 @@ for M3.2.
   renderer verifies the root. The document sniffer is unchanged. No DTD, external reference,
   embedded script, event handler, embedded document or network font runs or loads. Only ID
   fragments in that image may resolve. Canvas uses the existing image origin check.
-  Limits per SVG are 1 MiB UTF-8, 8192 XML nodes, 4096 elements, 128 attributes per element,
-  depth 48, 16384 visits, 512 expansions, 65536 segment units, 16 KiB of shaped text,
-  128 style rules, 128 gradient stops and 8 MiB of repeated attribute and rule work. The
+  Limits per SVG are 4 MiB UTF-8, 65536 XML nodes, 16384 elements, 128 attributes per element,
+  depth 48, 65536 visits, 4096 expansions, 262144 segment units, 16 KiB of shaped text,
+  512 style rules, 128 gradient stops and 32 MiB of repeated attribute and rule work. The
   raster is at most 4096 px per axis and 4194304 pixels. Offscreen layers, masks and the
   pictures of a filter that are in use at the same time have a 32 MiB budget. A separate
   64 Mi-unit budget charges area and path scan work, also for every layer and every pass of a
   filter. A filter has at most 32 primitives, a deviation of 100 px and a radius of 64 px; one
   that would use more than half of the work that is left is not applied.
-  A DOCTYPE without an internal subset is skipped, not read; one with declarations is an error.
+  A DOCTYPE is taken out before the XML parser, which accepts none. Of its declarations only
+  entities of plain text count (no markup, no reference in them, at most 64 and 1 KiB each); their
+  text is put in once, and what comes out is at most 4 MiB. An external DTD or entity is never
+  asked for.
   The file is drawn again for each size it is shown at, with the same limits per drawing. An
   image keeps at most 8 such rasters and 16 MiB of them, and has 2^31 units of work for all of
   them; after that its last or natural raster is scaled.
@@ -1675,8 +1681,11 @@ frame's realm but sends nothing, and `FormSubmissionBlocked` reports `Sandboxed`
 for their target (see Part 3 of the form controls). The CSP `sandbox` directive is not honoured. A frame document that is
 same-origin with the page and with every frame between them shares the page's `localStorage`,
 `sessionStorage`, IndexedDB and `document.cookie`, as in any browser; it could read them through the
-page as well. Every other frame has none: one of another origin, one inside such a frame (even of
-the page's own origin), one without a tuple origin and one sandboxed without `allow-same-origin`.
+page as well. A frame of another origin, or inside such a frame (even of the page's own origin), has
+storage and databases apart from these, by its origin. They are in memory and end with the page
+(D25), so that no site finds a reader again in the frames of another. It has `document.cookie` only
+when the page and every frame between them are of its site. A frame without a tuple origin, or
+sandboxed without `allow-same-origin`, has neither.
 No `storage` event tells one document of another's changes. A frame's requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
 carry the top-level page's URL, so the third-party cookie rule applies to them: a frame of another
 site sends and stores no cookies, even towards its own site. The navigations a frame script asks
@@ -2103,7 +2112,10 @@ See "Host devices and pickers" for limits and multipart handling.
   (`CopyRequested`) and a `password` field never produces one (its text is neither copied nor cut);
   `selected_text()` is empty for it. Paste is `InputEvent::Text` from the embedder, cleaned and
   limited like typing (`maxlength`, 524 288 characters). The scroll offset of a field is clamped by the
-  scroll container code.
+  scroll container code. The undo history is bounded: a control keeps at most `MAX_UNDO_STEPS` (64)
+  steps each way, a document has histories for at most `MAX_UNDO_CONTROLS` (32) controls (a new one
+  drops the others), and their text is at most `MAX_UNDO_BYTES` (16 MiB) in all (past it the other
+  controls' histories go, then the oldest steps). An undo or redo copies one value and moves one step.
 
 ### Scrollbars (`lodestone`)
 
@@ -2178,7 +2190,6 @@ Known remaining gaps (not fixed, by decision or scope):
 - `Content-Encoding` parsing of `HttpFetcher` (the only header parser of its own that is not in the fuzz targets)
   is tested with sockets, not fuzzed. Header injection through an embedder's own `Fetcher` is that embedder's concern.
 - Sniffing remains a subset (no audio, video, font, archive, PDF, XML signatures; no charset handling of the header).
-- Sites are full hosts, not registrable domains (stricter than browsers, see Origins).
 - Time-of-check differences between a `file:` path check and its read (a symlink swapped in between) are not
   addressed: the loader opens the path it checked with `metadata` but does not pin the handle.
 
@@ -2776,7 +2787,7 @@ The document cookie serializer supplies both the text and Cookie Store metadata.
 HttpOnly, path, domain, SameSite, transport and header size decisions are shared. Cookie Store
 actions use the active document URL only (up to 4096 units for a supplied URL). Set and delete
 go through the document setter and the existing 4096-byte jar limit. Events compare only
-visible entries. A frame has the page's storage host only under the rule for frames above.
+visible entries. What a frame has is under the rule for frames above.
 
 Beacon and keepalive share a 65536-byte pending body budget per document, charged in bytes
 after encoding and released on completion or abort. Request construction, header filtering,

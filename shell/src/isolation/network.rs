@@ -2,7 +2,9 @@
 use lode_ipc::{Kind, MAX_URL, Message, Method, Sender};
 use lode_net::referrer::{ReferrerPolicy, referrer_for_policy};
 use lode_net::websocket::request_url;
-use lode_net::{AddressSpace, Destination, Initiator, Url, Verdict, policy::check_request};
+use lode_net::{
+    AddressSpace, Destination, Initiator, Origin, Site, Url, Verdict, policy::check_request,
+};
 use std::time::Duration;
 
 /// For one request to the page's own origin, with its body.
@@ -106,16 +108,39 @@ pub(super) fn simple_header(name: &str, value: &str) -> bool {
             .all(|b| (b' '..0x7f).contains(&b) && !b"\"():<>?@[\\]{}".contains(&b))
 }
 
-/// Whether a request to another origin asks for nothing but a file, with GET.
-pub(super) fn only_gets(message: &Message) -> bool {
-    matches!(message, Message::Foreign { method: Method::Get, headers, content_type: None, .. }
-        if headers.iter().all(|(n, v)| simple_header(n, v)))
+/// Whether two pages are of one site: the same scheme under one registered domain, as
+/// `www.shop.example` and `api.shop.example`.
+pub(super) fn same_site(a: &Url, b: &Url) -> bool {
+    !Site::of(a).is_opaque() && Site::of(a) == Site::of(b)
 }
 
-/// A subresource that a page of `root`'s origin takes from another origin: its URL. The message
-/// has no room for a cookie. The page itself and its frames never come this way. A script
-/// request that names its origin may be of any kind: the service asks the server before it sends one with
-/// a body, another method or a header that needs its leave.
+/// Whether `target` is of another origin but of the same site as `root`.
+pub(super) fn related(root: &Url, target: &Url) -> bool {
+    root.origin() != target.origin() && same_site(root, target)
+}
+
+/// A request that may take the user's cookies to another origin of the site of `root`, the page's:
+/// its URL. The page's script asks for it by name, so the server sees who asks and says whether
+/// the page may read the answer. Nothing else of another origin has cookies.
+pub(super) fn kin(root: &Url, message: &Message) -> Option<Url> {
+    matches!(
+        message,
+        Message::Foreign {
+            kind: Kind::Connect,
+            credentials: true,
+            sender: Sender::Own,
+            ..
+        }
+    )
+    .then(|| foreign(root, message))
+    .flatten()
+    .filter(|target| related(root, target))
+}
+
+/// A subresource that a page of `root`'s origin takes from another origin: its URL. The page itself
+/// and its frames never come this way. A script request that names its origin may be of any kind:
+/// the service asks the server before it sends one with a body, another method or a header that
+/// needs its leave.
 pub(super) fn foreign(root: &Url, message: &Message) -> Option<Url> {
     let Message::Foreign {
         url,
@@ -253,10 +278,31 @@ fn sent_from(root: &Url, referrer: &str) -> bool {
 /// Whether `from` is what the broker may say of who led to a page or frame of `root`'s origin, or
 /// embeds it: another origin and nothing more of an address.
 fn led_from(root: &Url, kind: Kind, method: Method, from: &str) -> bool {
-    matches!(kind, Kind::Document | Kind::Frame)
-        && method == Method::Get
-        && Url::parse(from)
-            .is_ok_and(|f| allowed(&f) && introduce(&f, root).as_deref() == Some(from))
+    matches!(kind, Kind::Document | Kind::Frame) && method == Method::Get && names(root, from)
+}
+
+/// Whether `from` is another origin and nothing more of an address.
+fn names(root: &Url, from: &str) -> bool {
+    Url::parse(from).is_ok_and(|f| allowed(&f) && introduce(&f, root).as_deref() == Some(from))
+}
+
+/// Whether a form can send a body of this type. Any other needs the server's leave first.
+pub(super) fn form_type(content_type: &str) -> bool {
+    let (essence, parameter) = content_type.split_once(';').unwrap_or((content_type, ""));
+    printable(content_type)
+        && match essence {
+            "application/x-www-form-urlencoded" | "text/plain" => parameter.is_empty(),
+            "multipart/form-data" => parameter.trim_start().starts_with("boundary="),
+            _ => false,
+        }
+}
+
+/// The `Origin` header of a form that another origin sent here, from what the broker says of it.
+pub(super) fn sender(root: &Url, posted: &str) -> Option<Origin> {
+    if posted == "null" {
+        return Some(Origin::opaque());
+    }
+    names(root, posted).then(|| Url::parse(posted).ok().map(|u| Origin::of(&u)))?
 }
 
 /// A request that may go to the origin of `root`: its URL. Only documents, frames and script
@@ -270,12 +316,22 @@ pub(super) fn request(root: &Url, message: &Message) -> Option<Url> {
         content_type,
         referrer,
         from,
+        posted,
         ..
     } = message
     else {
         return None;
     };
-    let from = (from.as_ref()).is_none_or(|f| led_from(root, *kind, *method, f));
+    let from = match posted {
+        // A form of another origin: the page's first request, and the same sender twice.
+        Some(posted) => {
+            (*kind, *method) == (Kind::Document, Method::Post)
+                && referrer.is_none()
+                && sender(root, posted).is_some()
+                && from.as_ref().is_none_or(|f| f == posted)
+        }
+        None => (from.as_ref()).is_none_or(|f| led_from(root, *kind, *method, f)),
+    };
     let method = match kind {
         Kind::Connect => true,
         Kind::Document | Kind::Frame => matches!(method, Method::Get | Method::Post),
@@ -326,6 +382,7 @@ mod tests {
                     discreet: false,
                     cookie: None,
                     from: None,
+                    posted: None,
                 },
             )
             .is_some()
@@ -385,6 +442,7 @@ mod tests {
                 headers: vec![],
                 content_type: None,
                 credentials: false,
+                cookie: None,
                 sender: Sender::Unnamed,
                 referrer: Some(referrer.into()),
             };
@@ -409,6 +467,45 @@ mod tests {
         for from in ["https://a.example/x", "https://b.example/", "file:///a", ""] {
             assert!(!led(from, Kind::Document, Method::Get), "{from}");
         }
+
+        for (content_type, ok) in [
+            ("application/x-www-form-urlencoded", true),
+            ("multipart/form-data; boundary=x", true),
+            ("text/plain", true),
+            ("application/json", false),
+            ("text/plain; a=application/json", false),
+            ("text/plain\r\nCookie: a=b", false),
+            ("", false),
+        ] {
+            assert_eq!(form_type(content_type), ok, "{content_type}");
+        }
+        let posted = |url: &str, kind, method, posted: &str, from: Option<&str>| {
+            let message = Message::Fetch {
+                id: 1,
+                url: url.into(),
+                kind,
+                method,
+                headers: vec![],
+                content_type: Some("text/plain".into()),
+                referrer: None,
+                credentials: true,
+                discreet: false,
+                cookie: None,
+                from: from.map(str::to_owned),
+                posted: Some(posted.into()),
+            };
+            request(&root, &message).is_some()
+        };
+        let (own, page, post) = ("https://a.example/x", Kind::Document, Method::Post);
+        let other = "https://b.example/";
+        assert!(posted(own, page, post, other, Some(other)));
+        assert!(posted(own, page, post, "null", None));
+        assert!(!posted(own, page, post, "https://a.example/", None));
+        assert!(!posted(own, page, post, "https://b.example/x", None));
+        assert!(!posted(own, page, post, other, Some("https://c.example/")));
+        assert!(!posted(own, page, Method::Get, other, None));
+        assert!(!posted(own, Kind::Connect, post, other, None));
+        assert!(!posted(other, page, post, other, None));
 
         let next = |to: &str, policy: &[&str]| {
             let headers: Vec<_> = (policy.iter())
@@ -448,7 +545,7 @@ mod tests {
         assert!(to("data:,x", "wss://b.example/").is_none());
     }
     #[test]
-    fn only_named_script_requests_to_other_origins_do_more_than_get() {
+    fn only_named_script_requests_to_other_origins_have_a_body_or_headers() {
         let root = Url::parse("https://a.example/").unwrap();
         let ask =
             |kind, method, sender, header: Option<(&str, &str)>, content_type: Option<&str>| {
@@ -462,14 +559,15 @@ mod tests {
                         .collect(),
                     content_type: content_type.map(str::to_owned),
                     credentials: false,
+                    cookie: None,
                     sender,
                     referrer: None,
                 };
-                (foreign(&root, &message).is_some(), only_gets(&message))
+                foreign(&root, &message).is_some()
             };
         let (connect, own) = (Kind::Connect, Sender::Own);
         let json = Some("application/json");
-        assert_eq!(ask(connect, Method::Get, own, None, None), (true, true));
+        assert!(ask(connect, Method::Get, own, None, None));
         for (method, header, content_type) in [
             (Method::Head, None, None),
             (Method::Post, None, None),
@@ -478,22 +576,22 @@ mod tests {
             (Method::Get, None, json),
         ] {
             let ask = |kind, sender| ask(kind, method, sender, header, content_type);
-            assert_eq!(ask(connect, own), (true, false));
-            assert_eq!(ask(connect, Sender::Null), (true, false));
+            assert!(ask(connect, own));
+            assert!(ask(connect, Sender::Null));
             // The server cannot agree to what does not say who asks.
             let get = method == Method::Head;
-            assert_eq!(ask(connect, Sender::Unnamed), (get, false));
-            assert_eq!(ask(Kind::Image, own), (get, false));
-            assert_eq!(ask(Kind::Script, Sender::Unnamed), (get, false));
+            assert_eq!(ask(connect, Sender::Unnamed), get);
+            assert_eq!(ask(Kind::Image, own), get);
+            assert_eq!(ask(Kind::Script, Sender::Unnamed), get);
         }
         for header in [
             ("cookie", "a=b"),
             ("origin", "https://c.example"),
             ("x-a", "1\r\nb: c"),
         ] {
-            assert!(!ask(connect, Method::Post, own, Some(header), None).0);
+            assert!(!ask(connect, Method::Post, own, Some(header), None));
         }
-        assert!(!ask(connect, Method::Post, own, None, Some("a\r\nb: c")).0);
+        assert!(!ask(connect, Method::Post, own, None, Some("a\r\nb: c")));
     }
     #[test]
     fn other_origins_give_subresources_but_no_page_frame_or_mixed_content() {
@@ -512,6 +610,7 @@ mod tests {
                         .collect(),
                     content_type: None,
                     credentials: false,
+                    cookie: None,
                     sender: Sender::Own,
                     referrer: None,
                 },

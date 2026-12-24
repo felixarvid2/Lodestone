@@ -89,7 +89,13 @@ pub struct Surface {
     pub y: i32,
     pub size: Size,
 }
-pub const MAX_SURFACES: usize = 4;
+/// Frames in other processes that one document shows.
+pub const MAX_SURFACES: usize = 16;
+/// Documents above one in another process.
+pub const MAX_ANCESTORS: usize = 4;
+/// Messages, and bytes of them, between a document and a frame in another process in one exchange.
+pub const MAX_MAIL: usize = 256;
+pub const MAX_MAIL_BYTES: usize = 4 << 20;
 impl Surface {
     /// Inverse of the affine mapping used for both sampling and hit testing.
     pub fn local(&self, x: f64, y: f64) -> (f64, f64) {
@@ -251,6 +257,21 @@ pub struct Cookie {
     pub same_site: char,
 }
 
+/// A navigation of the page to another origin. This renderer ends then.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Leave {
+    pub url: String,
+    /// Whether the page's Referrer Policy lets the request name the page's origin.
+    pub named: bool,
+    /// A link that the user clicked, not a script, a form or a refresh.
+    pub link: bool,
+    /// The new page takes the place of this one in the history.
+    pub replaces: bool,
+    /// The content type of a form's POST.
+    pub post: Option<String>,
+}
+
 /// Bytes of the JSON [`Content`] in the payload of [`Message::Content`].
 pub const MAX_CONTENT: usize = 8 << 20;
 pub const MAX_CONTROLS: usize = 1000;
@@ -312,14 +333,13 @@ pub enum Message {
     },
     Surfaces(Vec<Surface>),
     Mask(u64),
+    /// The payload of this and of the answer is the mail ([`join_mail`]).
     Exchange {
         id: u64,
         loaded: bool,
-        mail: Vec<String>,
     },
     Letters {
         loaded: bool,
-        mail: Vec<String>,
     },
     Ready {
         landlock: bool,
@@ -377,9 +397,12 @@ pub enum Message {
         /// The origin of a page of another origin that led to this one or embeds it: the
         /// `Referer` then. From the broker to the service only.
         from: Option<String>,
+        /// The `Origin` of a form that a page of another origin sends here with POST: that origin
+        /// or `null`. From the broker to the service only.
+        posted: Option<String>,
     },
-    /// A subresource of another origin, without cookies. Answered like `Fetch`. Only a script
-    /// request may have a body (the payload), another method than GET and HEAD, or more headers
+    /// A subresource of another origin, without cookies unless the broker adds them for one of the
+    /// same site. Answered like `Fetch`. Only a script request may have a body (the payload), another method than GET and HEAD, or more headers
     /// than the few that everything has; the service then asks that server first.
     Foreign {
         id: u32,
@@ -388,9 +411,11 @@ pub enum Message {
         method: Method,
         headers: Vec<(String, String)>,
         content_type: Option<String>,
-        /// Whether the page asked for cookies. None are sent, but the server's leave must then
-        /// be for a request that has them.
+        /// Whether the page asked for cookies. The server's leave must then be for a request that
+        /// has them, whether or not any are sent.
         credentials: bool,
+        /// The `Cookie` header, from the broker to the service only.
+        cookie: Option<String>,
         sender: Sender,
         /// The `Referer`: the page's own origin, or none.
         referrer: Option<String>,
@@ -452,9 +477,8 @@ pub enum Message {
         /// Untrusted (URL, suggested basename). No paths or file bytes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         download: Option<(String, String)>,
-        /// A link to another origin that was clicked, and whether the page's Referrer Policy lets
-        /// the request for it name the page's origin.
-        link: Option<(String, bool)>,
+        /// Where the page goes in another origin. The payload is the body of a form's POST.
+        leave: Option<Leave>,
         url: String,
     },
     Frame(Size),
@@ -502,7 +526,7 @@ impl Message {
                     || (container.is_some() && *zoom != 1.)
                     || (*remote && *local)
                     || (!ancestors.is_empty() && container.is_none())
-                    || ancestors.len() >= MAX_SURFACES
+                    || ancestors.len() >= MAX_ANCESTORS
                     || (referrer.is_some() && (*local || container.is_some()))
                     || ancestors.iter().chain(referrer).any(|a| a.len() > MAX_URL)
                     || container
@@ -537,6 +561,10 @@ impl Message {
             Self::Content if len > MAX_CONTENT => return Err(bad()),
             Self::Fetch { .. } | Self::Foreign { .. } if len > MAX_REQUEST => return Err(bad()),
             Self::Paste if len > MAX_CLIPBOARD => return Err(bad()),
+            Self::Update {
+                leave: Some(Leave { post: Some(_), .. }),
+                ..
+            } if len <= MAX_REQUEST => {}
             Self::Update { .. } if len > MAX_CLIPBOARD => return Err(bad()),
             _ if len != 0
                 && !matches!(
@@ -547,6 +575,8 @@ impl Message {
                         | Self::Fetch { .. }
                         | Self::Foreign { .. }
                         | Self::Socket { .. }
+                        | Self::Exchange { .. }
+                        | Self::Letters { .. }
                 ) =>
             {
                 return Err(bad());
@@ -588,11 +618,7 @@ impl Message {
             {
                 return Err(bad());
             }
-            Self::Exchange { mail, .. } | Self::Letters { mail, .. }
-                if mail.len() > 16
-                    || mail.iter().any(|s| s.len() > 4096)
-                    || mail.iter().map(String::len).sum::<usize>() > 8192 =>
-            {
+            Self::Exchange { .. } | Self::Letters { .. } if len > MAX_MAIL_BYTES => {
                 return Err(bad());
             }
             Self::Input(input) => {
@@ -679,8 +705,11 @@ impl Message {
             {
                 return Err(bad());
             }
-            Self::Update { url, link, .. }
-                if url.len() > MAX_URL || link.as_ref().is_some_and(|(s, _)| s.len() > MAX_URL) =>
+            Self::Update { url, leave, .. }
+                if url.len() > MAX_URL
+                    || leave.as_ref().is_some_and(|l| {
+                        l.url.len() > MAX_URL || l.post.as_ref().is_some_and(|t| t.len() > 1024)
+                    }) =>
             {
                 return Err(bad());
             }
@@ -723,6 +752,7 @@ fn requests_are_bounded() {
         discreet: false,
         cookie: None,
         from: None,
+        posted: None,
     };
     let mut pipe = vec![];
     send(&mut pipe, &fetch(Method::Post, vec![]), b"a=1").unwrap();
@@ -756,6 +786,7 @@ fn only_script_requests_to_other_origins_carry_a_body_and_many_headers() {
         headers,
         content_type: None,
         credentials: false,
+        cookie: None,
         sender: Sender::Own,
         referrer: None,
     };
@@ -878,6 +909,27 @@ fn socket_messages_are_bounded_and_text_is_utf8() {
     ] {
         assert!(message.check(len).is_err(), "{message:?}");
     }
+}
+
+/// Messages as the payload of one packet: a line each. A message is JSON on one line.
+pub fn join_mail(mail: &[String]) -> Vec<u8> {
+    mail.join("\n").into_bytes()
+}
+
+pub fn split_mail(body: &[u8]) -> io::Result<Vec<String>> {
+    if body.is_empty() {
+        return Ok(vec![]);
+    }
+    let text = std::str::from_utf8(body).map_err(|_| bad())?;
+    let mail: Vec<String> = text
+        .split('\n')
+        .take(MAX_MAIL + 1)
+        .map(str::to_owned)
+        .collect();
+    if mail.len() > MAX_MAIL {
+        return Err(bad());
+    }
+    Ok(mail)
 }
 
 fn check_text(msg: &Message, body: &[u8]) -> io::Result<()> {
@@ -1009,8 +1061,8 @@ mod tests {
             events: false,
             window: false,
         };
-        assert!(open(MAX_SURFACES - 1).check(0).is_ok());
-        assert!(open(MAX_SURFACES).check(0).is_err());
+        assert!(open(MAX_ANCESTORS - 1).check(0).is_ok());
+        assert!(open(MAX_ANCESTORS).check(0).is_err());
         s.size.width += 1;
         assert!(!s.valid());
         s.size.width = 1;
@@ -1022,21 +1074,18 @@ mod tests {
         assert_eq!(s.local(-10., 12.), (12., 10.));
         s.x = i32::MIN;
         assert!(!s.valid());
-        for mail in [
-            vec![String::new(); 17],
-            vec!["x".repeat(4097)],
-            vec!["x".repeat(4096); 3],
-        ] {
-            assert!(
-                Message::Exchange {
-                    id: 1,
-                    loaded: false,
-                    mail
-                }
-                .check(0)
-                .is_err()
-            );
+        let exchange = Message::Exchange {
+            id: 1,
+            loaded: false,
+        };
+        assert!(exchange.check(MAX_MAIL_BYTES).is_ok());
+        assert!(exchange.check(MAX_MAIL_BYTES + 1).is_err());
+        for count in [0, 1, 2, MAX_MAIL] {
+            let mail = vec![r#"{"root":"a\nb"}"#.to_owned(); count];
+            assert_eq!(split_mail(&join_mail(&mail)).unwrap(), mail);
         }
+        assert!(split_mail(&[b'\n'; MAX_MAIL]).is_err());
+        assert!(split_mail(&[0xff]).is_err());
     }
 
     #[test]
@@ -1133,7 +1182,7 @@ fn find_queries_and_reports_have_bounds() {
         next_ms: None,
         pending: false,
         download: None,
-        link: None,
+        leave: None,
         url: "about:blank".into(),
     };
     for i in [0, 1001, u16::MAX] {

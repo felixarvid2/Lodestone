@@ -21,6 +21,7 @@ pub(in crate::isolation) fn blank() -> Source {
         foreign: false,
         within: None,
         referrer: None,
+        post: None,
     }
 }
 

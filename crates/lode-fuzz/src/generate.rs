@@ -3081,15 +3081,20 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
             return br#"{"Update":{"zoom":1,"title":"","events":"","pending":false,
                 "download":["https://owner.example/file","data.txt"],"url":"https://owner.example/"}}"#.to_vec();
         }
+        13 if rng.below(2) == 0 => {
+            return br#"{"Update":{"zoom":1,"title":"","events":"","pending":false,"leave":
+                {"url":"https://other.test/","named":true,"link":false,"replaces":true,
+                "post":"text/plain"},"url":"https://owner.example/"}}"#
+                .to_vec();
+        }
         13 => (Message::Survey, vec![]),
         4 => (Message::Surfaces(vec![surface]), vec![]),
         5 => (
             Message::Exchange {
                 id: 2,
                 loaded: true,
-                mail: vec![r#"{"a":[1,2,"b"]}"#.into()],
             },
-            vec![],
+            br#"{"root":["ref",0],"nodes":[{"properties":[["a",1]]}]}"#.to_vec(),
         ),
         6 => (Message::Mask(1), vec![]),
         0 => (Message::Frame(size), vec![0; 16]),
@@ -3113,6 +3118,7 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
                 discreet: rng.below(2) == 0,
                 cookie: (rng.below(2) == 0).then(|| "a=b".into()),
                 from: (rng.below(2) == 0).then(|| "https://other.test/".into()),
+                posted: (rng.below(2) == 0).then(|| "https://other.test/".into()),
             },
             vec![7; rng.below(64) as usize],
         ),

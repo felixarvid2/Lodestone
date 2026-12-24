@@ -72,6 +72,7 @@ fn a_window_stops_at_the_first_crash_and_reloads_only_when_asked() {
         foreign: false,
         within: None,
         referrer: None,
+        post: None,
     };
     let settings = history_settings(false);
     let mut size = settings.size;
@@ -110,6 +111,7 @@ fn the_agent_host_reads_what_is_visible_and_where_to_click() {
         foreign: false,
         within: None,
         referrer: None,
+        post: None,
     };
     let mut settings = history_settings(false);
     settings.size.scale = 2.;
@@ -338,13 +340,13 @@ fn with_headers(html: String, headers: &str) -> lodestone::Url {
     url
 }
 #[test]
-fn only_a_user_navigation_switches_the_renderer_and_network_origin() {
+fn a_link_switches_the_renderer_and_network_origin_and_no_page_opens_a_file() {
     use broker::{Session, Settings, Source};
     use lode_ipc::{Input, Message, Size};
     let other = fixture("<title>second</title><body style='background:blue'>second".into());
     let first = fixture(format!(
         r#"<title>first</title><body style="margin:0"><a style="display:block;width:120px;height:80px" href="{other}">next</a>
-        <script>location.href="{other}"</script>"#
+        <script>location.href="file:///etc/hosts"</script>"#
     ));
     let mut size = Size {
         width: 120,
@@ -422,6 +424,7 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
                 discreet: false,
                 cookie: Some("a=b".into()),
                 from: None,
+                posted: None,
             },
             &[],
         )
@@ -445,6 +448,7 @@ fn isolated_named_fonts_use_only_the_supplied_snapshot() {
         foreign: false,
         within: None,
         referrer: None,
+        post: None,
     };
     let mut settings = history_settings(false);
     let render = |s: broker::Settings| {
@@ -965,7 +969,7 @@ fn inert_or_pointer_transparent_frames_show_pixels_but_do_not_get_clicks() {
 #[test]
 fn global_slot_budget_and_sandbox_block_descendants_before_network() {
     for (depth, attrs) in [
-        (lode_ipc::MAX_SURFACES, ""),
+        (lode_ipc::MAX_ANCESTORS, ""),
         (1, "sandbox='allow-scripts allow-same-origin'"),
     ] {
         let blocked = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1387,11 +1391,16 @@ fn script_focus_revokes_child_before_any_new_keystroke() {
 }
 
 #[test]
-fn child_form_stays_subject_to_sandbox_csp_and_get_only_transport() {
-    for (attrs, headers, method) in [
-        ("sandbox='allow-scripts'", "", "get"),
-        ("", "Content-Security-Policy: form-action 'none'\r\n", "get"),
-        ("", "", "post"),
+fn child_form_stays_subject_to_sandbox_and_csp() {
+    let csp = "Content-Security-Policy: form-action 'none'\r\n";
+    let sandbox = "sandbox='allow-scripts allow-forms'";
+    for (attrs, headers, method, sent) in [
+        ("sandbox='allow-scripts'", "", "get", false),
+        ("", csp, "get", false),
+        ("", csp, "post", false),
+        ("", "", "post", true),
+        // It has no origin to name to the server.
+        (sandbox, "", "post", false),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url =
@@ -1419,11 +1428,22 @@ fn child_form_stays_subject_to_sandbox_csp_and_get_only_transport() {
         assert_eq!(pixel(&s.frame().unwrap(), 90, 55), [0, 255, 0, 255]);
         worker.join().unwrap();
         listener.set_nonblocking(true).unwrap();
+        let server = listener.try_clone().unwrap();
+        let answer = std::thread::spawn(move || {
+            for _ in 0..50 {
+                if let Ok((mut stream, _)) = server.accept() {
+                    let mut line = String::new();
+                    stream.set_nonblocking(false).unwrap();
+                    BufReader::new(&stream).read_line(&mut line).unwrap();
+                    let _ = write!(stream, "HTTP/1.1 {}", response("sent"));
+                    return line.starts_with("POST /forbidden ");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            false
+        });
         press(&mut s, 25., 25.);
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
+        assert_eq!(answer.join().unwrap(), sent, "{attrs} {headers} {method}");
     }
 }
 
@@ -1567,6 +1587,7 @@ fn isolated_zoom_reflows_and_restores_across_restart() {
         foreign: false,
         within: None,
         referrer: None,
+        post: None,
     };
     let mut s = broker::Session::new(source, settings).unwrap();
     let blue = [0, 0, 255, 255];
@@ -1937,21 +1958,134 @@ fn isolated_history_same_document_uses_the_live_view_and_popstate() {
 }
 
 #[test]
-fn isolated_history_must_not_follow_a_script_across_origins() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let target = format!("http://{}/", listener.local_addr().unwrap());
-    let first = fixture(format!(
-        r#"<title>here</title><script>location.href="{target}"</script>"#
-    ));
-    let mut s = remote(first);
-    let original = s.renderer_id();
-    advance(&mut s);
-    s.traverse(false).unwrap();
+fn a_page_goes_to_another_origin_by_script_refresh_and_form() {
+    static THERE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static HERE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let there = Accounts::new("localhost", |request, _| match request {
+        "POST /keep" => "HTTP/1.1 307 Temporary Redirect\r\nConnection: close\r\n\
+             Location: /post\r\nContent-Length: 0\r\n\r\n"
+            .into(),
+        "POST /see" => "HTTP/1.1 303 See Other\r\nConnection: close\r\n\
+             Location: /seen\r\nContent-Length: 0\r\n\r\n"
+            .into(),
+        "GET /back" => redirect_to(&format!("{}open", HERE.get().unwrap())),
+        _ => page(
+            "",
+            "<script>document.title=location.pathname+' from '+document.referrer</script>",
+        ),
+    });
+    THERE.set(there.url.to_string()).unwrap();
+    // Every page but the first two goes on from a click.
+    let here = Accounts::new("127.0.0.1", |request, _| {
+        let to = THERE.get().unwrap();
+        let form = |action: &str, more: &str| {
+            format!(
+                "<title>form</title>{more}<body style='margin:0'><form method=post \
+                 action={to}{action}><input type=hidden name=a value='1&#10;2'>\
+                 <button name=b value=3 style='display:block;width:120px;height:80px'>go</button>"
+            )
+        };
+        let html = match request {
+            "GET /load" => format!("<title>load</title><script>location='{to}load'</script>"),
+            "GET /refresh" => format!(
+                "<title>refresh</title><meta http-equiv=refresh content='0;url={to}refresh'>"
+            ),
+            "GET /later" => format!(
+                "<title>later</title><script>\
+                 onload=()=>setTimeout(()=>location.assign('{to}later'),20)</script>"
+            ),
+            "GET /link" => format!(
+                "<title>link</title><body style='margin:0' onclick='if(event.isTrusted)\
+                 document.links[0].click()'><a href='{to}link'></a><p style='height:80px'>x"
+            ),
+            "GET /post" => form("post", ""),
+            "GET /keep" => form("keep", ""),
+            "GET /see" => form("see", ""),
+            "GET /hushed" => form("hushed", "<meta name=referrer content=no-referrer>"),
+            _ => "<title>open</title>".into(),
+        };
+        page("", &html)
+    });
+    HERE.set(here.url.to_string()).unwrap();
+    let jar = lode_net::CookieJar::new();
+    jar.store_response(&there.url, &["strict=1; SameSite=Strict", "lax=1"]);
+    let start = broker::Source::remote(here.url.join("start").unwrap(), true).unwrap();
+    let mut s = broker::Session::new(start, cookie_settings(&jar)).unwrap();
+    let name = here.url.as_str();
+    let origin = name.trim_end_matches('/');
+    for (path, clicks, end, back) in [
+        ("load", false, "load", "open"),
+        ("refresh", false, "refresh", "open"),
+        ("later", false, "later", "later"),
+        ("link", true, "link", "link"),
+        ("post", true, "post", "form"),
+        ("keep", true, "post", "form"),
+        ("see", true, "seen", "form"),
+        ("hushed", true, "hushed", "form"),
+    ] {
+        s.navigate(here.url.join("start").unwrap()).unwrap();
+        s.navigate(here.url.join(path).unwrap()).unwrap();
+        if clicks {
+            click(&mut s, 20., 20.);
+        }
+        let from = if path == "hushed" { "" } else { name };
+        until(&mut s, format!("/{end} from {from}").trim_end());
+        assert_eq!(s.address(), format!("{}{end}", there.url));
+        // What went during the load replaces its page, which would only go on again.
+        s.traverse(false).unwrap();
+        assert_eq!(s.title, back, "{path}");
+    }
+    // `SameSite` cookies stay at home when another site's form comes with a POST.
+    let form = "application/x-www-form-urlencoded | - | a=1%0D%0A2&b=3";
+    assert_eq!(
+        there.seen("GET /link"),
+        ["GET /link | lax=1 | - | - | - | "]
+    );
+    assert_eq!(
+        there.seen("GET /later"),
+        ["GET /later | lax=1 | - | - | - | "]
+    );
+    let posted = |path: &str, origin: &str| format!("POST /{path} | - | {origin} | {form}");
+    assert_eq!(
+        there.seen("POST"),
+        [
+            posted("post", origin),
+            posted("keep", origin),
+            posted("post", origin),
+            posted("see", origin),
+            posted("hushed", "null"),
+        ]
+    );
+    assert_eq!(
+        there.seen("GET /seen"),
+        ["GET /seen | lax=1 | - | - | - | "]
+    );
+    // On the way forward again the form is not sent once more.
     s.traverse(true).unwrap();
-    assert_eq!(s.renderer_id(), original);
-    assert_eq!(s.title, "here");
-    assert!(matches!(listener.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+    assert_eq!(there.seen("POST /hushed").len(), 1);
+    assert_eq!(there.seen("GET /hushed").len(), 1);
+}
+
+#[test]
+fn pages_that_send_each_other_on_without_a_click_stop() {
+    static NEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static FIRST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    fn to(url: &std::sync::OnceLock<String>) -> String {
+        let url = url.get().unwrap();
+        page(
+            "",
+            &format!("<title>on</title><script>location='{url}'</script>"),
+        )
+    }
+    let a = Accounts::new("127.0.0.1", |_, _| to(&NEXT));
+    let b = Accounts::new("localhost", |_, _| to(&FIRST));
+    NEXT.set(b.url.to_string()).unwrap();
+    FIRST.set(a.url.to_string()).unwrap();
+    let source = broker::Source::remote(a.url.clone(), true).unwrap();
+    let mut s = broker::Session::new(source, history_settings(true)).unwrap();
+    let error = (0..100).find_map(|_| s.step(lode_ipc::Message::Tick).err());
+    assert_eq!(error.unwrap().to_string(), "too many redirects");
+    assert_eq!(a.seen("GET").len() + b.seen("GET").len(), 21);
 }
 
 #[test]
@@ -2009,6 +2143,7 @@ fn isolated_history_preserves_only_the_original_local_bytes_and_requires_network
         foreign: false,
         within: None,
         referrer: None,
+        post: None,
     };
     let web = fixture("<title>web</title>".into());
     let mut offline = broker::Session::new(source(), history_settings(false)).unwrap();
@@ -2420,10 +2555,7 @@ fn a_link_from_another_site_withholds_strict_cookies_and_a_foreign_frame_has_non
         s.step(lode_ipc::Message::Tick).unwrap();
     }
     assert_eq!(site.seen("GET /frame"), ["GET /frame | - | - | - | - | "]);
-    assert_eq!(
-        site.seen("GET /told"),
-        ["GET /told?SecurityError | - | - | - | - | "]
-    );
+    assert_eq!(site.seen("GET /told"), ["GET /told? | - | - | - | - | "]);
     assert_eq!(jar.len(), 2);
 
     click(&mut s, 20., 20.);
@@ -2464,6 +2596,7 @@ fn the_service_checks_methods_and_headers_itself() {
             discreet: false,
             cookie: None,
             from: None,
+            posted: None,
         };
         send(&mut input, &message, &[]).unwrap();
         let (answer, _) = receive(&mut out).unwrap();
@@ -2499,6 +2632,7 @@ fn a_recovered_snapshot_cannot_supply_a_paint_sample() {
         foreign: false,
         within: None,
         referrer: None,
+        post: None,
     };
     let mut settings = history_settings(false);
     settings.window = false;
@@ -2636,6 +2770,7 @@ fn a_public_page_cannot_reach_this_machine_through_another_name() {
                     headers: vec![],
                     content_type: None,
                     credentials: false,
+                    cookie: None,
                     sender: Sender::Unnamed,
                     referrer: None,
                 };
@@ -2883,6 +3018,7 @@ fn the_service_asks_the_server_whatever_the_renderer_says() {
                 .collect(),
             content_type: None,
             credentials: false,
+            cookie: None,
             sender,
             referrer: None,
         };
@@ -2930,24 +3066,96 @@ fn the_service_asks_the_server_whatever_the_renderer_says() {
 }
 
 #[test]
-fn a_frame_of_another_origin_asks_third_origins_with_get_only() {
-    let third = Accounts::new("localhost", |_, _| {
-        page("Access-Control-Allow-Origin: *\r\n", "ok")
+fn a_frame_of_another_origin_asks_like_a_page_and_without_cookies() {
+    let third = Accounts::new("localhost", |request, _| match request {
+        "OPTIONS /PUT" => page("Access-Control-Allow-Origin: *\r\n", ""),
+        _ => page(
+            "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: x-token\r\n",
+            "ok",
+        ),
     });
     let frame = fixture(format!(
         "<script>(async()=>{{const ask=(m,headers)=>fetch('{}'+m,{{method:m,headers}})
            .then(r=>r.status,e=>e.name);
          parent.postMessage([await ask('HEAD'),await ask('POST'),await ask('GET',{{'x-token':'k'}}),
-           await ask('GET')].join('|'),'*')}})()</script>",
+           await ask('PUT')].join('|'),'*')}})()</script>",
         third.url
     ));
     let mut s = remote(fixture(format!(
         "{}<script>onmessage=e=>document.title=e.data</script>",
         embed(&frame, "")
     )));
-    until(&mut s, "TypeError|TypeError|TypeError|200");
-    assert_eq!(third.seen("").len(), 1);
-    assert_eq!(third.seen("GET /GET").len(), 1);
+    until(&mut s, "200|200|200|TypeError");
+    let seen: Vec<_> = (third.seen("").iter())
+        .map(|l| l.split(" | ").next().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            "HEAD /HEAD",
+            "OPTIONS /POST",
+            "POST /POST",
+            "OPTIONS /GET",
+            "GET /GET",
+            "OPTIONS /PUT"
+        ]
+    );
+}
+
+/// A frame of another site is a stranger, one of the same site is not, unless something between it
+/// and the page is.
+#[test]
+fn a_frame_has_cookies_only_when_all_above_it_are_of_its_site() {
+    static SHOP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static OTHER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let shop = Accounts::new("127.0.0.1", |request, _| match request {
+        "GET /near" | "GET /back" | "GET /boxed" => page(
+            "Set-Cookie: set=1\r\n",
+            "<title>frame</title><script>
+             let c = '-'; try { c = document.cookie; localStorage.a = 1; c += localStorage.a }
+             catch (e) { c = e.name }
+             fetch('/told' + location.pathname + '?' + c, {method: 'POST', body: 'x'})</script>",
+        ),
+        _ => page("", "ok"),
+    });
+    SHOP.set(shop.url.to_string()).unwrap();
+    let other = Accounts::new("localhost", |_, _| {
+        page(
+            "",
+            &format!("<iframe src='{}back'></iframe>", SHOP.get().unwrap()),
+        )
+    });
+    OTHER.set(other.url.to_string()).unwrap();
+    let site = Accounts::new("127.0.0.1", |_, _| {
+        let (shop, other) = (SHOP.get().unwrap(), OTHER.get().unwrap());
+        page(
+            "",
+            &format!(
+                "<iframe src='{shop}near'></iframe><iframe src='{other}'></iframe>
+                 <iframe sandbox=allow-scripts src='{shop}boxed'></iframe>"
+            ),
+        )
+    });
+    let jar = lode_net::CookieJar::new();
+    jar.store_response(&shop.url, &["id=1; HttpOnly"]);
+    let mut settings = cookie_settings(&jar);
+    settings.remote = true;
+    let source = broker::Source::remote(site.url.clone(), true).unwrap();
+    let mut s = broker::Session::new(source, settings).unwrap();
+    step_until(&mut s, "frames", |_| shop.seen("POST /told").len() == 2);
+    let cookie = |start: &str| {
+        let seen = shop.seen(start);
+        seen[0].split(" | ").nth(1).unwrap().to_owned()
+    };
+    assert_eq!(cookie("GET /near "), "id=1");
+    assert_eq!(cookie("POST /told/near?set=1"), "id=1; set=1");
+    assert_eq!(cookie("GET /back "), "-");
+    assert_eq!(cookie("POST /told/back?1"), "-");
+    step_until(&mut s, "the sandboxed one", |_| {
+        !shop.seen("GET /boxed ").is_empty()
+    });
+    assert_eq!(cookie("GET /boxed "), "-");
+    assert_eq!(jar.len(), 2);
 }
 
 #[test]
@@ -3334,8 +3542,9 @@ impl Live {
 
 #[test]
 fn web_sockets_reach_both_origins_and_only_the_pages_own_gets_and_sets_cookies() {
+    // `localhost` is another site than 127.0.0.1.
     let other = Live::new(|_| page("", ""));
-    let far = other.socket("far");
+    let far = other.socket("far").replacen("127.0.0.1", "localhost", 1);
     let site = Live::new(move |_| {
         let html = format!(
             "<title>0</title><script>
@@ -3374,13 +3583,130 @@ fn web_sockets_reach_both_origins_and_only_the_pages_own_gets_and_sets_cookies()
     assert!(near.len() == 1 && near[0].contains(&origin));
     assert!(near[0].contains("\r\nCookie: sid=1\r\n"), "{near:?}");
     assert!(far.len() == 1 && far[0].contains(&origin));
-    // Both servers are 127.0.0.1, whose cookies all ports share.
     assert!(!far[0].contains("\r\nCookie:"), "{far:?}");
     assert_eq!(jar.len(), 2);
     let own = jar
         .cookie_header(&site.url, lode_net::SiteContext::SameSite)
         .unwrap();
     assert!(own.contains("live=1") && own.contains("sid=1"), "{own}");
+}
+
+/// Two ports of one host are one site and share its cookies.
+#[test]
+fn other_origins_of_the_pages_site_get_cookies_when_the_page_asks_for_them() {
+    static PAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let shop = Accounts::new("127.0.0.1", |request, _| {
+        let own = PAGE.get().unwrap();
+        let allow = format!(
+            "Access-Control-Allow-Origin: {own}\r\nAccess-Control-Allow-Credentials: true\r\n"
+        );
+        match request {
+            "GET /in" => page(&format!("{allow}Set-Cookie: seen=1\r\n"), "in"),
+            "OPTIONS /out" => page(&allow, ""),
+            "POST /out" => page(&format!("{allow}Set-Cookie: out=1; HttpOnly\r\n"), "out"),
+            "GET /hop" => format!(
+                "HTTP/1.1 302 Found\r\nConnection: close\r\n{allow}Location: /in\r\n\
+                 Content-Length: 0\r\n\r\n"
+            ),
+            "GET /any" => page("Access-Control-Allow-Origin: *\r\n", "secret"),
+            "GET /none" => page("Set-Cookie: none=1\r\n", "secret"),
+            _ => page("", "ok"),
+        }
+    });
+    let live = Live::new(|_| page("", ""));
+    let site = fixture(format!(
+        "<img src='{0}image'><script>const ask=(path,o)=>fetch('{0}'+path,o).then(r=>r.text(),e=>'-');
+         const include={{credentials:'include'}};
+         onload=async()=>{{const seen=[
+           await ask('in',include), document.cookie.includes('seen=1'),
+           await ask('out',{{method:'POST',body:'a',...include}}), document.cookie.includes('out=1'),
+           await ask('hop',include),
+           await ask('any',include), await ask('any'),
+           await ask('none',include)];
+         const s=new WebSocket('{1}');
+         s.onopen=()=>document.title=seen.join(' ')}}</script>",
+        shop.url,
+        live.socket("live")
+    ));
+    let origin = site.origin().ascii_serialization();
+    PAGE.set(origin.clone()).unwrap();
+    let jar = lode_net::CookieJar::new();
+    jar.store_response(&shop.url, &["id=1; HttpOnly; SameSite=Strict"]);
+    let source = broker::Source::remote(site, true).unwrap();
+    let mut s = broker::Session::new(source, cookie_settings(&jar)).unwrap();
+    until(&mut s, "in true out false in - secret -");
+    let line = |line: &str| line.replace('@', &origin);
+    assert_eq!(
+        shop.seen(""),
+        [
+            // Only what a script asks for with cookies has them.
+            line("GET /image | - | - | - | - | "),
+            line("GET /in | id=1 | @ | - | - | "),
+            line("OPTIONS /out | - | @ | - | - | "),
+            line("POST /out | id=1; seen=1 | @ | text/plain;charset=UTF-8 | - | a"),
+            line("GET /hop | id=1; seen=1; out=1 | @ | - | - | "),
+            line("GET /in | id=1; seen=1; out=1 | @ | - | - | "),
+            line("GET /any | id=1; seen=1; out=1 | @ | - | - | "),
+            line("GET /any | - | @ | - | - | "),
+            line("GET /none | id=1; seen=1; out=1 | @ | - | - | "),
+        ]
+    );
+    let head = &live.heads("GET /live")[0];
+    assert!(head.contains(&line("\r\nOrigin: @\r\n")));
+    assert!(
+        head.contains("\r\nCookie: id=1; seen=1; out=1; none=1\r\n"),
+        "{head}"
+    );
+}
+
+/// A renderer in an attacker's hands says that the server allows what it does not.
+#[test]
+fn the_service_with_cookies_gives_no_answer_that_the_server_does_not_allow() {
+    use lode_ipc::{Kind, Message, Method, Sender, receive, send};
+    let shop = Accounts::new("127.0.0.1", |_, _| {
+        page("Set-Cookie: a=1\r\nX-Secret: b\r\n", "secret")
+    });
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
+        .args(["--kin-service", "--allow-network", "http://127.0.0.1"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let elsewhere = shop.url.to_string().replacen("127.0.0.1", "localhost", 1);
+    let mut ask = |url: &str, kind, credentials, sender| {
+        let message = Message::Foreign {
+            id: 1,
+            url: url.into(),
+            kind,
+            method: Method::Get,
+            headers: vec![],
+            content_type: None,
+            credentials,
+            cookie: Some("id=1".into()),
+            sender,
+            referrer: None,
+        };
+        send(&mut input, &message, &[]).unwrap();
+        match receive(&mut out).unwrap() {
+            (Message::Fetched { id: 1, response }, body) => (response, body),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (url, own) = (shop.url.as_str(), Sender::Own);
+    let (response, body) = ask(url, Kind::Connect, true, own);
+    let cookies = vec![("set-cookie".to_owned(), "a=1".to_owned())];
+    assert_eq!((response, body), (Some((200, cookies)), vec![]));
+    let refused = (None, vec![]);
+    assert_eq!(ask(url, Kind::Connect, false, own), refused);
+    assert_eq!(ask(url, Kind::Connect, true, Sender::Null), refused);
+    assert_eq!(ask(url, Kind::Connect, true, Sender::Unnamed), refused);
+    assert_eq!(ask(url, Kind::Image, true, own), refused);
+    assert_eq!(ask(&elsewhere, Kind::Connect, true, own), refused);
+    assert_eq!(shop.seen("").len(), 1);
+    drop(input);
+    assert!(!child.wait().unwrap().success());
 }
 
 #[test]
@@ -3405,7 +3731,7 @@ fn a_web_socket_ends_with_its_page() {
 }
 
 #[test]
-fn a_frame_of_another_origin_opens_no_web_socket() {
+fn a_frame_of_another_origin_opens_a_web_socket_without_cookies() {
     let child = Live::new(|_| {
         page(
             "",
@@ -3414,12 +3740,24 @@ fn a_frame_of_another_origin_opens_no_web_socket() {
                  parent.postMessage(e.type + ' ' + e.code + ' ' + e.wasClean, '*')</script>",
         )
     });
-    let mut s = remote(fixture(format!(
+    let jar = lode_net::CookieJar::new();
+    jar.store_response(&child.url, &["id=1"]);
+    let mut settings = cookie_settings(&jar);
+    settings.remote = true;
+    let mut owner = fixture(format!(
         "{}<script>addEventListener('message', e => document.title = e.data)</script>",
         embed(&child.url, "")
-    )));
-    until(&mut s, "close 1006 false");
-    assert!(child.heads("GET /live").is_empty());
+    ));
+    // Another site than 127.0.0.1.
+    owner.set_host(Some("localhost")).unwrap();
+    let source = broker::Source::remote(owner, true).unwrap();
+    let mut s = broker::Session::new(source, settings).unwrap();
+    until(&mut s, "open undefined undefined");
+    let heads = child.heads("GET /live");
+    assert!(
+        heads.len() == 1 && !heads[0].contains("\r\nCookie:"),
+        "{heads:?}"
+    );
 }
 
 #[test]
@@ -3576,6 +3914,63 @@ fn a_link_to_another_origin_names_the_page_it_was_on() {
     assert!(asked.contains(&format!("GET /next | {own}own?a=1")));
     assert!(asked.contains(&format!("GET /out | {own}through?a=1")));
     assert!(asked.contains(&format!("GET /out-private | {own}private?a=1")));
+}
+
+/// The messages between a page and a frame in another process are whole structured clones, also
+/// when they are long or many.
+#[test]
+fn messages_to_a_frame_of_another_origin_are_structured_clones() {
+    let child = fixture(
+        r#"<script>
+        onmessage = e => {
+            if (e.data === 'many') for (let i = 0; i < 600; i++) parent.postMessage({i}, '*');
+            else parent.postMessage({echo: e.data}, '*');
+        }</script>"#
+            .into(),
+    );
+    let script = r#"<script>
+        const sent = {undef: undefined, nan: NaN, big: -255n, when: new Date(5), rx: /a+/gi,
+            map: new Map([['k', new Set([1])]]), bytes: new Uint8Array([1, 2, 255]).subarray(1),
+            lone: '\ud800', err: new TypeError('no'), long: 'å\n"'.repeat(60000), hole: [, 1]};
+        sent.me = sent;
+        sent.twice = sent.map;
+        slot.onload = () => {
+            slot.contentWindow.postMessage(sent, '*');
+            slot.contentWindow.postMessage('many', '*');
+        };
+        let first, next = 0;
+        onmessage = ({data}) => {
+            if (data.echo) {
+                const d = data.echo;
+                first = ['undef' in d, d.nan, d.big, d.when.getTime(), d.rx, d.map.get('k').has(1),
+                    d.bytes.join(), d.bytes.constructor.name, d.lone === '\ud800',
+                    d.err instanceof TypeError, d.err.message, d.long === sent.long, 0 in d.hole,
+                    d.hole.length, d.me === d, d.twice === d.map].join(' ');
+            } else if (data.i === next && ++next === 600) document.title = first;
+        }</script>"#;
+    let mut s = remote(fixture(format!("{}{script}", embed(&child, ""))));
+    until(
+        &mut s,
+        "true NaN -255 5 /a+/gi true 2,255 Uint8Array true true no true false 2 true true",
+    );
+}
+
+/// A page shows eight frames in processes of their own at a time.
+#[test]
+fn eight_frames_of_other_origins_are_shown() {
+    let frame = |_| {
+        let child = fixture("<script>parent.postMessage('in', '*')</script>".into());
+        format!("<iframe style='width:20px;height:9px' src='{child}'></iframe>")
+    };
+    let frames: String = (0..9).map(frame).collect();
+    let mut s = remote(fixture(format!(
+        "{frames}<script>let n = 0; onmessage = () => document.title = ++n</script>"
+    )));
+    until(&mut s, "8");
+    for _ in 0..5 {
+        advance(&mut s);
+    }
+    assert_eq!(s.title, "8");
 }
 
 #[test]

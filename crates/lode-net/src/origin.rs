@@ -45,7 +45,10 @@ impl Origin {
         match &self.0 {
             url::Origin::Tuple(scheme, host, _) => Site::Tuple {
                 scheme: scheme.clone(),
-                host: host.to_string(),
+                host: match host {
+                    url::Host::Domain(name) => psl::domain_str(name).unwrap_or(name).to_owned(),
+                    address => address.to_string(),
+                },
             },
             opaque => Site::Opaque(Origin(opaque.clone())),
         }
@@ -70,12 +73,11 @@ impl From<url::Origin> for Origin {
 
 /// A (schemeful) site.
 ///
-/// **Documented simplification:** a site is `scheme` plus the **full host** (ports are ignored, as
-/// for sites), not the registrable domain. This is the safe direction: it can only split sites that browsers
-/// would merge (`a.example.com` and `b.example.com` are different sites here), never merge sites
-/// that are separate (`a.github.io` and `b.github.io`). Anything that uses sites for isolation
-/// stays correct; anything that uses them to *relax* a rule (cookies, same-site checks) must
-/// treat the result as "same-host".
+/// A site is `scheme` plus the registrable domain: the part of the host that somebody registered
+/// under a suffix of the public suffix list, so `a.example.com` and `b.example.com` are one site and
+/// `a.github.io` and `b.github.io` two. An IP address, a suffix itself and a name of one label are
+/// their own. Ports are ignored. Only the `SameSite` rules of cookies and the partitions of the HTTP
+/// cache ask for sites; what keeps pages apart (processes, storage, CORS) goes by origin.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Site {
     Tuple { scheme: String, host: String },

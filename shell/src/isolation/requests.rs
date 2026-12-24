@@ -1,5 +1,6 @@
-//! The requests of one renderer, in two network services: one for the page's own origin and one
-//! for all others, so the answers of strangers are never parsed next to the page's cookies.
+//! The requests of one renderer, in up to three network services: one for the page's own origin, one
+//! for requests with cookies to other origins of its site, and one for all others. So the answers of
+//! strangers are never parsed next to the user's cookies.
 //! Requests run in parallel and nothing here blocks, so a slow server delays only what it serves.
 //! The broker checks a request before it comes here and an answer before the renderer gets it.
 use super::super::network::{FOREIGN_TIMEOUT, OWN_TIMEOUT};
@@ -44,6 +45,8 @@ pub(super) type Wake = Arc<dyn Fn() + Send + Sync>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lane {
     Own,
+    /// Another origin of the page's site, with cookies.
+    Kin,
     Foreign,
 }
 
@@ -144,7 +147,8 @@ impl Server {
     }
 }
 
-/// What the broker must know of a request to the page's own origin when its answer comes.
+/// What the broker must know of a request to the page's own origin, or with cookies to another of
+/// its site, when its answer comes.
 #[derive(Clone)]
 pub(super) struct Own {
     pub(super) target: Url,
@@ -155,6 +159,8 @@ pub(super) struct Own {
     pub(super) entry: bool,
     /// The number of a request for the page itself.
     pub(super) document: Option<usize>,
+    /// It sent the form of another origin that led here.
+    pub(super) posted: bool,
     /// The page it named as the one that led here, if a redirect may name it to another origin.
     pub(super) from: Option<String>,
 }
@@ -197,7 +203,7 @@ struct Line {
     /// The renderer's number for it.
     id: u32,
     lane: Lane,
-    /// The URL of the handshake to the page's own origin, whose cookies count.
+    /// The URL of the handshake, when its cookies count.
     own: Option<Url>,
     /// What each message on its way out costs, oldest first.
     unsent: VecDeque<usize>,
@@ -219,6 +225,7 @@ pub(super) struct Requests {
     executable: PathBuf,
     wake: Wake,
     own: Server,
+    kin: Server,
     foreign: Server,
     /// One finished answer waits here. The rest wait in the services, which have a fixed number
     /// of threads, so unread bodies cannot pile up in this process.
@@ -245,7 +252,11 @@ impl Requests {
     /// `own`: the arguments of the service for the page's origin, `root`.
     pub(super) fn new(executable: PathBuf, root: &Url, own: Vec<String>, wake: Wake) -> Self {
         let origin = root.origin().ascii_serialization();
-        let foreign = ["--foreign-service", "--allow-network", &origin].map(str::to_owned);
+        let other = |service: &str| {
+            let args = [service, "--allow-network", &origin].map(str::to_owned);
+            // Some ask the server first, which has the same time as the request itself.
+            Server::new(args.into(), 2 * FOREIGN_TIMEOUT)
+        };
         let (sender, replies) = mpsc::sync_channel(1);
         let mut own = Server::new(own, OWN_TIMEOUT);
         if AddressSpace::of_page(root) == AddressSpace::Public
@@ -257,8 +268,8 @@ impl Requests {
             executable,
             wake,
             own,
-            // Some ask the server first, which has the same time as the request itself.
-            foreign: Server::new(foreign.into(), 2 * FOREIGN_TIMEOUT),
+            kin: other("--kin-service"),
+            foreign: other("--foreign-service"),
             replies,
             sender,
             last: 0,
@@ -271,6 +282,7 @@ impl Requests {
     fn server(&mut self, lane: Lane) -> &mut Server {
         match lane {
             Lane::Own => &mut self.own,
+            Lane::Kin => &mut self.kin,
             Lane::Foreign => &mut self.foreign,
         }
     }
@@ -279,7 +291,8 @@ impl Requests {
     pub(super) fn ask(&mut self, mut message: Message, body: Vec<u8>, own: Option<Own>) -> Packet {
         let lane = match &message {
             Message::Fetch { .. } if own.is_some() => Lane::Own,
-            Message::Foreign { .. } if own.is_none() => Lane::Foreign,
+            Message::Foreign { .. } if own.is_some() => Lane::Kin,
+            Message::Foreign { .. } => Lane::Foreign,
             _ => return (Message::Refused, vec![]),
         };
         let number = self.last + 1;
@@ -329,12 +342,13 @@ impl Requests {
         (Message::Queued, vec![])
     }
     /// Opens a WebSocket that the broker has checked. `own` is the URL of its handshake when
-    /// that goes to the page's own origin. The answer is `Queued` or the end.
-    pub(super) fn open(&mut self, id: u32, act: Socket, own: Option<Url>) -> Packet {
-        let lane = if own.is_some() {
-            Lane::Own
-        } else {
-            Lane::Foreign
+    /// that has cookies: to the origin of `root`, the page's, or another of its site. The answer
+    /// is `Queued` or the end.
+    pub(super) fn open(&mut self, root: &Url, id: u32, act: Socket, own: Option<Url>) -> Packet {
+        let lane = match &own {
+            Some(target) if target.origin() == root.origin() => Lane::Own,
+            Some(_) => Lane::Kin,
+            None => Lane::Foreign,
         };
         if !matches!(act, Socket::Open { .. })
             || self.lines.len() + self.lost.len() >= MAX_SOCKETS
@@ -502,9 +516,11 @@ impl Requests {
             }
             let now = Instant::now();
             // A tab in the background asks for nothing. Its answers may be old but are ready.
-            let stuck = [Lane::Own, Lane::Foreign].into_iter().find(|&lane| {
-                self.server(lane).until <= now && self.waiting.values().any(|w| w.lane == lane)
-            });
+            let stuck = [Lane::Own, Lane::Kin, Lane::Foreign]
+                .into_iter()
+                .find(|&lane| {
+                    self.server(lane).until <= now && self.waiting.values().any(|w| w.lane == lane)
+                });
             let left = end.saturating_duration_since(now);
             let left = if stuck.is_some() {
                 left.max(GRACE)
@@ -675,6 +691,7 @@ fn a_service_that_dies_refuses_its_own_requests_and_is_started_a_few_times_only(
         headers: vec![],
         content_type: None,
         credentials: false,
+        cookie: None,
         sender: lode_ipc::Sender::Unnamed,
         referrer: None,
     };
@@ -690,6 +707,7 @@ fn a_service_that_dies_refuses_its_own_requests_and_is_started_a_few_times_only(
         discreet: false,
         cookie: None,
         from: None,
+        posted: None,
     };
     let note = || Own {
         target: root.clone(),
@@ -698,6 +716,7 @@ fn a_service_that_dies_refuses_its_own_requests_and_is_started_a_few_times_only(
         entry: false,
         document: None,
         from: None,
+        posted: false,
     };
     let answer = |requests: &mut Requests| match requests.poll(Duration::from_secs(10), None)? {
         News::Done(done) => Some(done),
@@ -721,6 +740,11 @@ fn a_service_that_dies_refuses_its_own_requests_and_is_started_a_few_times_only(
     requests.give_up();
     assert_eq!(answer(&mut requests).unwrap().id, Some(4));
     assert!(answer(&mut requests).is_none());
+    // One with cookies for another origin has a service of its own too.
+    let kin = requests.ask(foreign(5), vec![], Some(note()));
+    assert_eq!(kin.0, Message::Queued);
+    assert_eq!(answer(&mut requests).unwrap().id, Some(5));
+    assert_eq!(requests.kin.starts, 1);
     // A request in the wrong lane goes nowhere.
     assert_eq!(requests.ask(own(5), vec![], None).0, Message::Refused);
 }
@@ -744,15 +768,18 @@ fn sockets_have_bounds_and_end_with_their_service() {
         requests.heard(number, act, vec![0; len], None).map(|p| p.0)
     };
     let queued = (Message::Queued, vec![]);
-    assert_eq!(requests.open(7, open(), Some(root.clone())), queued);
+    assert_eq!(requests.open(&root, 7, open(), Some(root.clone())), queued);
     // The harness that plays the service ends at once. Until the end has been read, no write may
     // find that out: the messages go to a queue that nobody writes to it.
     let (commands, _queue) = mpsc::channel();
     let server = requests.server(Lane::Own);
     server.service.as_mut().unwrap().commands = commands;
     // The same number twice, or something that is no opening.
-    assert_eq!(requests.open(7, open(), Some(root.clone())), ended(7));
-    assert_eq!(requests.open(8, Socket::Drop, None), ended(8));
+    assert_eq!(
+        requests.open(&root, 7, open(), Some(root.clone())),
+        ended(7)
+    );
+    assert_eq!(requests.open(&root, 8, Socket::Drop, None), ended(8));
 
     // The renderer never sees a cookie, and learns nothing with a number that is not its own.
     let opened = |cookies: &[&str]| Socket::Opened {
@@ -796,7 +823,7 @@ fn sockets_have_bounds_and_end_with_their_service() {
     // Now the end of the service is read, sooner or later.
     for id in 0..=MAX_SOCKETS as u32 {
         let own = Some(root.clone());
-        let answer = requests.open(id, open(), own);
+        let answer = requests.open(&root, id, open(), own);
         assert!(answer == queued || answer == ended(id));
     }
     assert!(requests.lines.len() + requests.lost.len() <= MAX_SOCKETS);

@@ -592,3 +592,83 @@ URL that a page takes from its user to become a script, for uses not seen on the
 
 **Consequences.** A page that puts an unchecked URL in a link can be made to run a script, as in
 other browsers. `script-src` without `'unsafe-inline'` stops that.
+
+## D23: A page in the sandbox may leave for another origin on its own
+
+Date: 2026-12-24
+
+**Context.** In the sandbox a tab went to another origin only by a clicked link or a redirect. Sites use
+the other ways every day: a search box or a login that posts to another host, a script that sets
+`location` after a choice, `link.click()`. They did nothing. The refusal protected little, because any
+page could do the same by a redirect on its own server. The owner left such decisions to the agent.
+
+**Decision.** A script, a refresh and a form may take the tab to another origin, with GET and with a
+form's POST. The parent process opens the address in new processes, under the rules that redirects
+have. Frames of another origin still stay in their origin.
+
+**Alternatives.** Only after a click: scripts often go on after an answer from their server, when the click
+is long past, and the redirect remains open anyway.
+
+**Consequences.** A page can take the user away without a click, as in every browser; the address bar
+shows where, and the way back stays. A hostile page can post a form to any public site. That
+request has no `SameSite=Lax` or `Strict` cookies of the other site and names its origin, which is
+what servers check. It cannot reach the local network.
+
+## D24: Scripts reach other origins of the page's site with cookies
+
+Date: 2026-12-24
+
+**Context.** A site is often several hosts: the page is at `www`, the cart and the account at `api`. Its
+script asks there with `credentials: 'include'`. The sandbox sent no cookies, so the user was a
+stranger there however often they logged in.
+
+**Decision.** Such a request, and a WebSocket, has the cookies when the target is of the page's site
+(scheme and registrable domain by the public suffix list). It goes through a service process of its own,
+which gives the renderer an answer only if the server allows the page's origin by name, with
+credentials (CORS). Processes stay divided by origin.
+
+**Alternatives.** Cookies for every request to the site, as browsers do: images and scripts carry no
+such leave, so a compromised renderer could read what they return. Cookies for all sites
+(third-party cookies): no.
+
+**Consequences.** Logins that live on a host beside the page work. A server that names an origin of its
+own site trusts that origin with the user's data, as in every browser.
+
+## D25: Frames of other origins work like pages, with storage that ends with the page
+
+Date: 2026-12-24
+
+**Context.** A payment form, a login, a chat or a map is a frame of another origin. In the sandbox such a
+frame could only GET, opened no WebSocket and had no `localStorage`; reading the name was an error that
+ended its script. No frame had cookies, not even that of `login.shop.example` in `www.shop.example`.
+
+**Decision.** (1) The frame's scripts and forms may use every method and WebSockets, under the rules of a
+page. (2) It has storage and IndexedDB of its own, in memory, for as long as the page is open.
+(3) It has cookies when the page and all frames between are of its site and none is sandboxed.
+
+**Alternatives.** Storage by the pair of page and frame that stays, as other browsers keep it: useful once
+storage is kept on disk, and nothing here prevents it. The frame's normal storage: it would let a
+site follow a reader over all pages that embed it.
+
+**Consequences.** What the methods reach is what the frame's own server can do itself: no cookies go along
+from another site, a third server is asked first, and the local network stays closed. A
+site that is embedded in another of its own hosts knows its user, as in every browser.
+
+## D26: Eight frames of other origins at a time, and whole structured clones between them
+
+Date: 2026-12-24
+
+**Context.** A page in the sandbox showed four frames of other origins; a fifth was empty. Between
+processes a message was plain JSON of at most 4096 bytes, and others vanished without an error. A
+payment form, a map or a login widget sends `undefined`, dates, buffers and longer texts.
+
+**Decision.** Eight frames at a time and 48 starts per page. A message is any structured clone without
+ports and Blobs, up to 1 MiB. What does not fit in one exchange goes with the next.
+
+**Alternatives.** A frame per origin without a limit: each is a process with its services, and a page
+could take the machine's memory. A binary format for the clones: faster for large buffers, but one
+more parser that reads what a compromised renderer wrote.
+
+**Consequences.** A page may hold up to eight renderers beside its own. The reader of a message checks
+every index and field, so a compromised frame can send only what a script there could have sent. Ports
+(`MessageChannel`) to a frame of another origin remain a gap.

@@ -255,7 +255,12 @@ sync_main() {
   for f in "${saved[@]}"; do [ ! -e "$AGENT_OUT/$f" ] || cp "$AGENT_OUT/$f" "$AGENT_OUT/before-sync/"; done
   git reset -q --soft "$work"
   git "${id[@]}" merge -q --no-commit --no-ff "$main" >/dev/null 2>&1 || true
-  if [ "$(git rev-parse -q --verify MERGE_HEAD)" = "$main" ]; then
+  # A merge leaves submodules at the old commit. Built like that the checks test the wrong engine,
+  # and `git add -A` below would put the old commit back, which looks like a dropped change.
+  local why="the merge could not be started"
+  if ! git "${id[@]}" submodule update -q --init >/dev/null 2>&1; then
+    why="main's submodules could not be checked out"
+  elif [ "$(git rev-parse -q --verify MERGE_HEAD)" = "$main" ]; then
     local prompt="Main moved while you worked, and your change conflicts with it. Git has merged the
 current main into your work and left conflict markers in these files:
 
@@ -266,6 +271,7 @@ conflict markers. Change nothing else. Do not run git commit, merge, reset, chec
 stash. Keep PR_BODY.md accurate."
     # The merge must still be in progress afterwards: without main merged in, the patch against
     # main would revert everything main gained since the start.
+    why="the session failed or ended the merge"
     if run_agent "${AGENT_SYNC_LIMIT:-20m}" -c -p "$prompt" &&
         [ "$(git rev-parse -q --verify MERGE_HEAD)" = "$main" ]; then
       git add -A
@@ -274,7 +280,11 @@ stash. Keep PR_BODY.md accurate."
       # else means the session dropped some of main's changes (a restore or checkout of a file).
       git diff --cached --no-renames --name-only "$main" | sort >"$AGENT_OUT/sync-paths"
       git diff --no-renames --name-only "$BASE_SHA" "$work" | sort >"$AGENT_OUT/own-paths"
-      if [ -z "$(comm -23 "$AGENT_OUT/sync-paths" "$AGENT_OUT/own-paths")" ] &&
+      local dropped
+      dropped="$(comm -23 "$AGENT_OUT/sync-paths" "$AGENT_OUT/own-paths" | head -n 5 | paste -sd ' ')"
+      why="conflict markers were left, or the checks failed on top of main"
+      [ -z "$dropped" ] || why="main's changes were dropped in: $dropped"
+      if [ -z "$dropped" ] &&
           ! grep -E '^\+(<<<<<<<|>>>>>>>)( |$)' "$AGENT_OUT/sync.diff" >/dev/null &&
           env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN bash "$AGENT_TOOLS/checks.sh" >"$AGENT_OUT/checks.md" &&
           python3 -I "$AGENT_TOOLS/choose.py" verify "$main" "$AGENT_OUT" >>"$AGENT_OUT/checks.md" 2>&1; then
@@ -290,12 +300,13 @@ stash. Keep PR_BODY.md accurate."
   git merge --abort >/dev/null 2>&1 || true
   git reset -q --hard "$work"
   git clean -fdq
+  git "${id[@]}" submodule update -q --init >/dev/null 2>&1 || true
   for f in "${saved[@]}"; do
     rm -f "$AGENT_OUT/$f"
     [ ! -e "$AGENT_OUT/before-sync/$f" ] || cp "$AGENT_OUT/before-sync/$f" "$AGENT_OUT/"
   done
   rm -rf "$AGENT_OUT/before-sync" "$AGENT_OUT/sync.diff" "$AGENT_OUT/sync-paths" "$AGENT_OUT/own-paths"
-  echo "The change conflicts with the current main, and resolving the conflicts failed." >>"$AGENT_OUT/checks.md"
+  echo "The change conflicts with the current main, and resolving the conflicts failed: $why." >>"$AGENT_OUT/checks.md"
 }
 [ "$status" != passed ] || sync_main
 

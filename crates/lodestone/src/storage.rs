@@ -222,6 +222,9 @@ pub(crate) struct PageStorage {
     local: Rc<Partition>,
     session: Rc<Partition>,
     cookies: Option<Arc<dyn DocumentCookies>>,
+    /// The local and session storage of frames that do not share the page's, by their origin. It
+    /// ends with the page.
+    apart: (Rc<Partition>, Rc<Partition>),
 }
 
 impl PageStorage {
@@ -232,27 +235,37 @@ impl PageStorage {
             cookies,
             local: view.local_storage.clone(),
             session: view.session_storage.clone(),
+            apart: (view.local_storage.session(), view.local_storage.session()),
         }
     }
 
     /// The storage of a frame document of `origin` whose ancestors, the page first, have the
-    /// origins `above`. Only one that is same-origin with all of them has any, the page's own:
-    /// storage in a frame of (or inside) another site would let that site follow a reader.
+    /// origins `above`. One that is same-origin with all of them has the page's own. Any other
+    /// has storage that ends with this page, for what a site finds again in a frame of another
+    /// page lets it follow a reader. Cookies need the same site all the way up. An opaque origin
+    /// has nothing.
     pub(crate) fn frame<'a>(
         &self,
         origin: &Origin,
-        mut above: impl Iterator<Item = &'a Origin>,
-    ) -> Option<Rc<Self>> {
-        (!origin.is_opaque()
-            && self.origin.same_origin(origin)
-            && above.all(|o| o.same_origin(origin)))
-        .then(|| {
-            Rc::new(Self {
-                origin: origin.clone(),
-                local: self.local.clone(),
-                session: self.session.clone(),
-                cookies: self.cookies.clone(),
-            })
+        above: impl Iterator<Item = &'a Origin>,
+    ) -> Rc<Self> {
+        let site = origin.site();
+        let (mut shared, mut near) = (self.origin.same_origin(origin), self.origin.site() == site);
+        for above in above {
+            shared &= above.same_origin(origin);
+            near &= above.site() == site;
+        }
+        let (local, session) = if shared {
+            (&self.local, &self.session)
+        } else {
+            (&self.apart.0, &self.apart.1)
+        };
+        Rc::new(Self {
+            origin: origin.clone(),
+            local: local.clone(),
+            session: session.clone(),
+            cookies: (self.cookies.clone()).filter(|_| near && !origin.is_opaque()),
+            apart: self.apart.clone(),
         })
     }
 
@@ -340,6 +353,10 @@ impl StorageHost for PageStorage {
                 Ok(())
             })
         })
+    }
+
+    fn cookies_enabled(&self) -> bool {
+        self.allowed() && self.cookies.is_some()
     }
 
     fn cookie(&self, url: &Url) -> String {
