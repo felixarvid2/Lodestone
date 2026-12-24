@@ -319,7 +319,7 @@ impl Bar {
             let still = Bar {
                 track: moved(self.track, -x, -y),
                 thumb: moved(self.thumb, -x, -y),
-                ..self.clone()
+                ..*self
             };
             if self.track_color.a > 0 || !self.vertical {
                 out.push(DisplayItem::PushFixed);

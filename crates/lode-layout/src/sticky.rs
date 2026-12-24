@@ -466,10 +466,12 @@ pub fn scroller_stickies(tree: &LayoutTree) -> Vec<ScrollerSticky> {
 /// embedder places by the tree apart from the box's paint, which `placed_outside` names (the box
 /// of a scrollbar it paints after the page, a wheel region, an `<iframe>`).
 pub fn compositor_sticky(tree: &LayoutTree, placed_outside: &dyn Fn(NodeId) -> bool) -> bool {
+    /// Whether the scrollport is the viewport, a box around stops deferral, and one holds the
+    /// fixed boxes in it.
+    type Around = (bool, bool, bool);
     let mut seen = std::collections::HashSet::new();
-    // (box, (scrollport is the viewport, inside a box that stops deferral, inside a box that
-    // holds fixed ones), deferred boxes it is inside of, is the root)
-    let mut stack: Vec<(&LayoutBox, (bool, bool, bool), usize, bool)> = tree
+    // (box, what is around it, deferred boxes it is inside of, is the root)
+    let mut stack: Vec<(&LayoutBox, Around, usize, bool)> = tree
         .root
         .iter()
         .map(|r| (r, (true, false, false), 0, true))
