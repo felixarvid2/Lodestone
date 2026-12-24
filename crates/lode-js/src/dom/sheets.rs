@@ -236,7 +236,9 @@ fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     let mut boxes = 0;
     let mut fresh = lode_css::RuleNamespaces::default();
     let mut declared = false;
-    let mut allow_namespaces = !nested;
+    // Strict insertion first distinguishes a malformed namespace from
+    // a valid one in a forbidden parent. A bulk parse still ignores it.
+    let mut allow_namespaces = !nested || strict;
     let mut allow_layer = true;
     let mut list = Vec::with_capacity(rules.len() * 4);
     // Bulk parsing may carry a run of identical style rules across the
@@ -291,7 +293,18 @@ fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
                     false.into()
                 }
             }
-            "charset" => true.into(),
+            "container" => {
+                allow_namespaces = false;
+                if let Some(conditions) = rule.container_conditions() {
+                    let fields = conditions.into_iter().flat_map(|(name, query)| {
+                        [name, query].map(|s| JsValue::from(JsString::from(s)))
+                    });
+                    JsArray::from_iter(fields, ctx).into()
+                } else {
+                    false.into()
+                }
+            }
+            "charset" => false.into(),
             "import" => {
                 allow_layer = false;
                 true.into()
@@ -722,6 +735,7 @@ pub(super) fn install(
             (shadow, "styleSheets", super::lazy::ENUMERABLE),
             (shadow, "adoptedStyleSheets", super::lazy::ENUMERABLE),
             (&global, "CSSGroupingRule", super::lazy::HIDDEN),
+            (&global, "CSSConditionRule", super::lazy::HIDDEN),
             (&global, "CSSSupportsRule", super::lazy::HIDDEN),
             (&global, "CSSLayerBlockRule", super::lazy::HIDDEN),
             (&global, "CSSLayerStatementRule", super::lazy::HIDDEN),

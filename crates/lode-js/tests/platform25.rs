@@ -855,7 +855,7 @@ ok(def.prefix==="" && def.namespaceURI==="urn:root" && def.cssText==='@namespace
 ok(n.prefix==="ns:odd" && n.namespaceURI==="urn:x" && n.cssText===String.raw`@namespace ns\:odd url("urn:x");`,n.cssText);
 ok(group.cssRules[0].selectorText===String.raw`ns\:odd|e[ns\:odd|v]`,"binding");
 throws("SyntaxError",()=>other.insertRule(String.raw`ns\:odd|e {}`));
-throws("SyntaxError",()=>group.insertRule("@namespace q 'urn:q';"));
+throws("HierarchyRequestError",()=>group.insertRule("@namespace q 'urn:q';"));
 throws("SyntaxError",()=>s.insertRule("@namespace a url(x) b;"));
 throws("HierarchyRequestError",()=>s.insertRule("p{}"));
 throws("InvalidStateError",()=>s.insertRule("@namespace q 'urn:q';",1));
@@ -1205,6 +1205,88 @@ throws("QuotaExceededError",()=>big.swash.set("x",1));
 ok(big.cssText===saved && big.styleset.size===256,"rollback");
 big.styleset.delete("a0");big.swash.set("x",1);
 ok(big.swash.get("x")[0]===1,"recovery");
+"##,
+    );
+}
+
+#[test]
+fn cssom_condition_text_is_shared_and_reads_the_internal_rule() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync("@media SCREEN { @supports(display:block) {} } @container card (width>400px) {} @layer x {}");
+const [media,card,layer]=s.cssRules,supports=media.cssRules[0];
+const read=Object.getOwnPropertyDescriptor(CSSConditionRule.prototype,"conditionText").get;
+for(const r of [media,supports,card]){
+    ok(r instanceof CSSConditionRule && r instanceof CSSGroupingRule,"condition inheritance");
+    ok(!Object.hasOwn(r.constructor.prototype,"conditionText"),"inherited getter");
+}
+ok(!(layer instanceof CSSConditionRule),"unconditional layer");
+throws("TypeError",()=>read.call(layer));
+throws("TypeError",()=>new CSSConditionRule());
+ok(read.call(media)==="screen" && read.call(supports)==="(display:block)","text");
+media.media.appendMedium("print");
+ok(read.call(media)==="screen, print","live media");
+ok(card.containerName==="card" && card.conditionText==="card (width > 400px)",card.cssText);
+for(const key of ["containerName","conditionText"])Object.defineProperty(card,key,{get(){throw Error(key)}});
+ok(card.containerQuery==="(width > 400px)","no public getter");
+s.replaceSync("@container foo\\ bar (width>30px) {} @container \\31 a (height<1px) {} @container NOT (width) {} @container title/**/(WIDTH > 2PX) {}");
+const [a,b,c,d]=s.rules;
+ok(a.containerName==="foo\\ bar"&&a.containerQuery==="(width > 30px)",a.conditionText);
+ok(b.containerName==="\\31 a"&&b.containerQuery==="(height < 1px)",b.conditionText);
+ok(c.containerName===""&&c.containerQuery==="not (width)",c.conditionText);
+ok(d.containerName==="title"&&d.containerQuery==="(width > 2px)",d.conditionText);
+ok(!card.parentStyleSheet && read.call(card)==="card (width > 400px)","detached");
+"##,
+    );
+}
+
+#[test]
+fn cssom_group_insertion_separates_hierarchy_from_invalid_syntax() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync("@media screen { @import 'never'; @namespace n url(urn:n); n|x {} [|lang] {} }");
+const group=s.rules[0], saved=group.cssText, list=group.cssRules;
+ok(list.length===1 && list[0].selectorText==="[lang]",saved);
+for(const v of ['@namespace url("urn:x");','@import url("a");','@namespace n "urn:n";'])
+    throws("HierarchyRequestError",()=>group.insertRule(v));
+for(const v of ['@import x;','@namespace;','@charset "utf-8";','@unknown{}','@import "a"; b{}'])
+    throws("SyntaxError",()=>group.insertRule(v));
+throws("IndexSizeError",()=>group.insertRule('@import "x";',2));
+throws("SyntaxError",()=>s.insertRule('@import "x";'));
+ok(group.cssText===saved && group.cssRules===list,"atomic");
+throws("SyntaxError",()=>group.insertRule("n|x{}"));
+ok(group.insertRule("@layer a;")===0 && group.insertRule("div{}")===0,"allowed rules");
+const r=list[0];
+r.selectorText="|a[|lang|=sv][*|foo]:not([|alt])";
+ok(r.selectorText==='|a[lang|="sv"][*|foo]:not([alt])',r.selectorText);
+"##,
+    );
+}
+
+#[test]
+fn cssom_container_conditions_are_bounded_and_do_not_alias_script_dictionaries() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync("@container name {} @container card/**/not (width) {} @container (width > 3px), Box (height < 10em) {}");
+const [single,negated,multi]=s.rules;
+ok(single.containerName==="name" && single.containerQuery==="","name only");
+const f=negated.conditions;
+ok(f===negated.conditions && Object.isFrozen(f) && f.length===1,"frozen list");
+ok(f[0].name==="card" && f[0].query==="not (width)",negated.conditionText);
+f[0].name="else"; f[0].query="(height)";
+ok(negated.containerName==="card" && negated.containerQuery==="not (width)" && negated.conditionText==="card not (width)","isolated");
+ok(multi.conditions.length===2 && !multi.containerName && !multi.containerQuery,"list");
+ok(multi.conditions[0].name==="" && multi.conditions[1].name==="Box" && multi.conditions[1].query==="(height < 10em)",multi.conditionText);
+s.replaceSync("@container style(--theme: a, b) {}");
+ok(s.rules[0].conditions.length===1 && s.rules[0].containerQuery==="style(--theme: a, b)","nested comma");
+s.replaceSync("@container "+Array(64).fill("a").join(",")+" {}");
+ok(s.rules[0].conditions.length===64,"at cap");
+for(const v of ["none (width)", "not", "b,", "a,,b", "a".repeat(257), Array(65).fill("a").join(",")])
+    throws("SyntaxError",()=>s.insertRule("@container "+v+"{}"));
+ok(s.rules.length===1,"atomic");
 "##,
     );
 }

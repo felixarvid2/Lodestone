@@ -367,6 +367,13 @@ pub fn fuzz_css(data: &[u8]) {
     if let Some((rules, _)) = lode_css::split_rule_text(&text) {
         let mut namespaces = lode_css::RuleNamespaces::default();
         for rule in rules {
+            if let Some(parts) = rule.container_conditions() {
+                assert!(!parts.is_empty() && parts.len() <= 64);
+                assert!(
+                    parts.iter().map(|(a, b)| a.len() + b.len()).sum::<usize>()
+                        <= lode_css::MAX_RULE_LIST_BYTES
+                );
+            }
             if rule.kind == "namespace" && rule.body.is_none() {
                 let _ = namespaces.declare(&rule.prelude);
             }

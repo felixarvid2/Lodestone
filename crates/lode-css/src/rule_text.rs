@@ -12,6 +12,49 @@ pub struct RuleText {
     pub kind: String,
 }
 
+impl RuleText {
+    /// Container conditions exposed by CSSOM. Split only at top-level
+    /// commas. A bare name is valid for CSSOM even though it has no size
+    /// condition to evaluate. This does not change cascade matching.
+    pub fn container_conditions(&self) -> Option<Vec<(String, String)>> {
+        use crate::media::{
+            MAX_CONTAINER_NAME_BYTES, MAX_PRELUDE_TOKENS, MAX_QUERIES_PER_LIST,
+            is_reserved_container_name, parse_container_prelude,
+        };
+        if self.kind != "container" || self.prelude.len() > MAX_RULE_LIST_BYTES {
+            return None;
+        }
+        let tokens = crate::tokenizer::tokenize(&self.prelude);
+        if tokens.len() > MAX_PRELUDE_TOKENS + 1 {
+            return None;
+        }
+        let text = crate::cssom_prelude(&self.prelude)?;
+        let source = text.strip_prefix("@container ")?;
+        let parts = crate::InlineStyle::value_parts(source, false, MAX_QUERIES_PER_LIST)?;
+        let mut result = Vec::with_capacity(parts.len());
+        for part in parts {
+            let tokens = crate::tokenizer::tokenize(&part);
+            let name = match tokens.as_slice() {
+                [Token::Ident(name)]
+                    if !is_reserved_container_name(name)
+                        && name.len() <= MAX_CONTAINER_NAME_BYTES =>
+                {
+                    crate::computed_value::ident(name)
+                }
+                _ => parse_container_prelude(&tokens)
+                    .ok()?
+                    .name
+                    .as_deref()
+                    .map(crate::computed_value::ident)
+                    .unwrap_or_default(),
+            };
+            let query = part.strip_prefix(&name)?.trim_start().to_owned();
+            result.push((name, query));
+        }
+        Some(result)
+    }
+}
+
 /// Longest text of a rule list that is split, in bytes.
 pub const MAX_RULE_LIST_BYTES: usize = 2 * 1024 * 1024;
 /// Most rules in one list.

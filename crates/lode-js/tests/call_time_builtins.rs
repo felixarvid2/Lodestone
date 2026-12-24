@@ -878,7 +878,7 @@ fn cssom_uses_the_receiving_interface_before_mutating_a_sheet() {
           ()=>insert.call(rule,"c{}",0),
           ()=>CSSStyleSheet.prototype.insertRule.call(media,"div{}"),
           ()=>Object.getOwnPropertyDescriptor(CSSStyleRule.prototype,"selectorText").set.call(media,"d"),
-          ()=>Object.getOwnPropertyDescriptor(CSSMediaRule.prototype,"conditionText").get.call(rule),
+          ()=>Object.getOwnPropertyDescriptor(CSSConditionRule.prototype,"conditionText").get.call(rule),
           ()=>Object.getOwnPropertyDescriptor(CSSRule.prototype,"cssText").get.call(s),
           ()=>CSSRuleList.prototype.item.call(document.styleSheets,0),
           ()=>CSSGroupingRule.prototype.deleteRule.call(s,0)
