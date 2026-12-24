@@ -34,7 +34,7 @@ use std::collections::HashMap;
 use lode_dom::NodeId;
 
 use crate::Stylesheet;
-use crate::selector::{AncestorFilter, ElementInfo, MatchBudget, Selector, matches_scoped};
+use crate::selector::{AncestorFilter, ElementInfo, MatchBudget, Need, Selector, matches_scoped};
 
 /// `@scope` blocks tracked across all sheets of one style computation.
 pub(crate) const MAX_TRACKED_SCOPES: usize = 256;
@@ -43,59 +43,50 @@ pub(crate) const MAX_SCOPE_ROOTS: usize = 8;
 const EVAL_BUDGET_BASE: u64 = 1 << 16;
 const EVAL_BUDGET_PER_NODE: u64 = 64;
 
-/// A shortened traversal has to see exactly the same scope roots and limits
-/// as a full traversal. Restrict boundaries to names on the current element
-/// (optionally relative to a remembered root) and prove that even a full
-/// traversal cannot spend the shared evaluation budget. A host may be
-/// entered in its own tree as well as in its parent's tree.
+/// Whether an incremental restyle sees the scope roots and limits that a full one sees: they are
+/// told by the element itself or by what a selector says about it anywhere (optionally relative
+/// to a remembered root). The tests both spend
+/// are counted from one full restyle to the next (`IncState::scope_tests`), so that a full one
+/// at any time has the budget for all of its own.
 pub(crate) fn incremental(sheets: &[&Stylesheet]) -> bool {
-    use crate::selector::Combinator;
-    let mut remaining = EVAL_BUDGET_PER_NODE / 2;
-    for block in sheets.iter().flat_map(|s| &s.scopes) {
-        let Some(start) = &block.start else {
-            return false;
-        };
-        for (selectors, cost) in [
-            (
-                start,
-                if block.parent.is_some() {
-                    MAX_SCOPE_ROOTS
-                } else {
-                    1
-                },
-            ),
-            (&block.end, MAX_SCOPE_ROOTS),
-        ] {
-            for sel in selectors {
-                let Some(next) = remaining.checked_sub(cost as u64) else {
-                    return false;
-                };
-                remaining = next;
-                if sel.pseudo_element.is_some()
-                    || !sel.part.is_empty()
-                    || sel.parts.iter().any(|p| !p.compound.pseudos.is_empty())
-                {
-                    return false;
-                }
-                match sel.parts.as_slice() {
-                    [_] => {}
-                    [root, tail]
-                        if root.compound.scope != 0
-                            && matches!(
-                                tail.combinator,
-                                Combinator::Descendant | Combinator::Child
-                            ) => {}
-                    _ => return false,
-                }
-            }
-        }
+    use crate::selector::{Combinator, Compound, Pseudo, complex_contains_scope};
+    fn plain(c: &Compound) -> bool {
+        c.pseudos.iter().all(|p| match p {
+            Pseudo::Logical(_, args) => args
+                .iter()
+                .all(|a| matches!(&a[..], [only] if plain(&only.compound))),
+            // What these see changing recomputes everything below, as `scan_boundary` says.
+            Pseudo::Has(args) => !args.iter().any(|a| complex_contains_scope(&a.parts)),
+            Pseudo::State(_) | Pseudo::Nth(_) | Pseudo::Only { .. } => true,
+            _ => false,
+        })
     }
-    true
+    let told_by_element = |sel: &Selector| {
+        sel.pseudo_element.is_none()
+            && sel.part.is_empty()
+            && sel.parts.iter().all(|p| plain(&p.compound))
+            && match sel.parts.as_slice() {
+                [_] => true,
+                [root, tail] => {
+                    root.compound.scope != 0
+                        && matches!(tail.combinator, Combinator::Descendant | Combinator::Child)
+                }
+                _ => false,
+            }
+    };
+    let mut blocks = sheets.iter().flat_map(|s| &s.scopes);
+    blocks.all(|b| {
+        b.start
+            .as_ref()
+            .is_some_and(|start| start.iter().chain(&b.end).all(told_by_element))
+    })
 }
 
 pub(crate) struct ScopeTracker {
     /// Global scope index -> (sheet, index in the sheet).
     scopes: Vec<(usize, usize)>,
+    /// Of each of these, what an element must have for the start and the end selectors.
+    needs: Vec<[Vec<Need>; 2]>,
     /// Sheet -> the global index of its first scope, for the sheets that have any.
     base: HashMap<usize, usize>,
     /// Per element depth of the current path: per scope, the depths of the path entries that are
@@ -108,16 +99,23 @@ pub(crate) fn eval_budget(nodes: usize) -> u64 {
     EVAL_BUDGET_BASE.saturating_add(EVAL_BUDGET_PER_NODE.saturating_mul(nodes as u64))
 }
 
-/// Whether any selector matches the last element of `path` with `:scope` being `scope`.
+/// Whether any selector matches the last element of `path` with `:scope` being `scope`. Those it
+/// cannot match (`needs`) spend nothing.
 fn any_matches(
-    sels: &[Selector],
+    (sels, needs): (&[Selector], &[Need]),
     path: &[ElementInfo<'_>],
     filter: &AncestorFilter,
     budget: &mut MatchBudget,
     scope: Option<NodeId>,
     evals: &mut u64,
 ) -> bool {
-    for sel in sels {
+    let Some(el) = path.last() else {
+        return false;
+    };
+    for (sel, need) in sels.iter().zip(needs) {
+        if !need.may_match(el, filter) {
+            continue;
+        }
         if *evals == 0 {
             return false;
         }
@@ -134,18 +132,28 @@ impl ScopeTracker {
     pub(crate) fn new<'s>(sheets: impl Iterator<Item = (usize, &'s Stylesheet)>) -> Self {
         let mut scopes = Vec::new();
         let mut base = HashMap::new();
+        let mut blocks: HashMap<usize, &Stylesheet> = HashMap::new();
         for (si, sheet) in sheets {
             if sheet.scopes.is_empty() {
                 continue;
             }
             base.insert(si, scopes.len());
+            blocks.insert(si, sheet);
             for li in 0..sheet.scopes.len() {
                 if scopes.len() < MAX_TRACKED_SCOPES {
                     scopes.push((si, li));
                 }
             }
         }
+        let needs = |sels: &[Selector]| sels.iter().map(Need::of).collect();
+        let needs = scopes.iter().map(|&(si, li)| {
+            let block = blocks.get(&si).and_then(|s| s.scopes.get(li));
+            block.map_or_else(Default::default, |b| {
+                [needs(b.start.as_deref().unwrap_or_default()), needs(&b.end)]
+            })
+        });
         ScopeTracker {
+            needs: needs.collect(),
             scopes,
             base,
             levels: Vec::new(),
@@ -187,6 +195,7 @@ impl ScopeTracker {
             let (si, li) = self.scopes[g];
             let sheet = sheets[si];
             let sb = &sheet.scopes[li];
+            let [starts, ends] = &self.needs[g];
             let mut roots: Vec<u32> = d
                 .checked_sub(1)
                 .and_then(|p| self.levels.get(p))
@@ -197,7 +206,7 @@ impl ScopeTracker {
             if !sb.end.is_empty() {
                 roots.retain(|&r| {
                     let root = path[r as usize].node;
-                    !any_matches(&sb.end, path, filter, budget, Some(root), evals)
+                    !any_matches((&sb.end, ends), path, filter, budget, Some(root), evals)
                 });
             }
             let parent_roots: Option<&Vec<u32>> = sb.parent.map(|pl| &level[self.base[&si] + pl]);
@@ -209,10 +218,19 @@ impl ScopeTracker {
                             None => d == 0,
                         }
                 }
-                (Some(sels), None) => any_matches(sels, path, filter, budget, None, evals),
+                (Some(sels), None) => {
+                    any_matches((sels, starts), path, filter, budget, None, evals)
+                }
                 (Some(sels), Some(outer)) => outer.iter().rev().any(|&p| {
                     let outer_root = path[p as usize].node;
-                    any_matches(sels, path, filter, budget, Some(outer_root), evals)
+                    any_matches(
+                        (sels, starts),
+                        path,
+                        filter,
+                        budget,
+                        Some(outer_root),
+                        evals,
+                    )
                 }),
             };
             if is_root {

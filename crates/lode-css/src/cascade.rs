@@ -6401,6 +6401,8 @@ pub(crate) struct IncState {
     pub env: Environment,
     /// Upper bound of the bytes of generated content charged so far.
     pub generated_bytes: usize,
+    /// The scope root and limit tests since the last full restyle, with those of it.
+    pub scope_tests: u64,
     pub features: std::sync::Arc<crate::selector::Features>,
     /// The sheets the styles were computed with.
     pub sheets: Vec<Stylesheet>,
@@ -6411,8 +6413,8 @@ pub(crate) struct IncState {
     /// The container sizes the styles were computed with, when they can depend on them (see
     /// [`crate::needs_container_pass`]).
     pub sizes: Option<std::sync::Arc<crate::ContainerSizes>>,
-    /// An incremental restyle is possible: no budget or cap was hit, no `::first-line` rules,
-    /// and all scope boundaries can be tracked within budget.
+    /// An incremental restyle is possible: no budget or cap was hit, no element has a
+    /// `::first-line`, and the elements themselves tell all scope boundaries.
     pub ok: bool,
 }
 
@@ -6721,6 +6723,18 @@ impl<'a, 'o> Pass<'a, 'o> {
             || self.var_budget.document_exhausted()
             || self.auto_dir_budget == 0
             || self.cq.exhausted()
+            || self.stack.scope_tests().is_none()
+    }
+
+    /// The `@scope` tests spent (see [`TreeStack::scope_tests`]).
+    pub(crate) fn scope_tests(&self) -> u64 {
+        self.stack.scope_tests().unwrap_or(0)
+    }
+
+    /// Counts the `@scope` tests of earlier passes as spent in this one.
+    pub(crate) fn with_scope_tests(mut self, tests: u64) -> Self {
+        self.stack.spend_scope_tests(tests);
+        self
     }
 
     /// Finishes the walk: the data an incremental restyle needs, and the custom property budget.
@@ -8461,6 +8475,7 @@ fn run_with_budget(
     let (tried, hits) = (pass.share_tried, pass.share_hits);
     let registry = std::mem::take(&mut pass.registry);
     let first_lines = pass.first_lines;
+    let scope_tests = pass.scope_tests();
     let (var_budget, capped, rem, generated_bytes, hasher) = pass.finish();
     let ok = !capped && !first_lines && crate::scope::incremental(sheets);
     out.set_inc(IncState {
@@ -8470,6 +8485,7 @@ fn run_with_budget(
         vp,
         env,
         generated_bytes,
+        scope_tests,
         features: kept.features.clone(),
         sheets: sheets.iter().map(|&s| s.clone()).collect(),
         sets: kept,

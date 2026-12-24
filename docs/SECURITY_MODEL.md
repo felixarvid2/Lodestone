@@ -412,7 +412,8 @@ In place or being built:
     (rules of the others never match). Per element and scope at most 8 scoping roots are
     remembered (the farthest are forgotten), every scope-start / scope-end / rule selector test
     spends from the `MatchBudget`, and root and limit tests also spend from a document-wide
-    budget of 65536 + 64 per node, after which no element becomes a root or limit. Work per
+    budget of 65536 + 64 per node, after which no element becomes a root or limit; a selector
+    that the element's names and states rule out spends nothing (one comparison). Work per
     element is therefore at most (tracked scopes x 8 roots) selector tests, all budgeted.
     ones false. Style + layout runs at most `MAX_STYLE_LAYOUT_PASSES` = 4 times (once for a
     document without `@container` rules), so the work is at most four times that of one pass.

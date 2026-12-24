@@ -661,13 +661,25 @@ fn incremental_equals_full_with_every_kind_of_selector() {
 
 #[test]
 fn scope_boundaries_match_full_styles_after_random_tree_edits() {
-    let css = "@scope (.a, .b) to (.c) { p, span { color: red } .a::before { content:'A' } @scope (.d) { * { width:20px } } }";
-    let mut stats = Stats::default();
-    for seed in 0..8 {
-        stats.add(&run(seed, css, 32, 36));
+    for css in [
+        "@scope (.a, .b) to (.c) { p, span { color: red } .a::before { content:'A' } @scope (.d) { * { width:20px } } }",
+        // As design systems write them: `:where()`, `:not()` and `:scope` in the boundaries.
+        "@scope (:where(.a, .b)) to (:where(.a, .c):not(:scope)) { .d { color: red } :scope { top: 1px } }
+         @scope (:scope.a, [data-x]) to ([data-x], .b:not(.c, li)) { p { left: 2px } * { width: 3px }
+           @scope (:is(.c, #i1:not(.d))) to (:scope > .e) { :scope * { height: 4px } } }",
+        "@scope (.a:has(.b), .c:not(:has(> .d))) to (:has(+ .e)) { p { color: red } :scope { top: 1px } }
+         @scope ([data-x]:has(#i1 .b)) { * { width: 3px } }",
+        "@scope (.a:first-child, .c:nth-last-child(2n)) to (:only-of-type:not(:scope)) { * { width: 3px } }
+         @scope (.b:empty, .d:last-of-type) to (li:nth-child(2)) { * { height: 3px } }",
+        "@scope (.a:hover, .c:focus-within) to (:active, .e:not(:empty)) { * { width: 3px } }",
+    ] {
+        let mut stats = Stats::default();
+        for seed in 0..10 {
+            stats.add(&run(seed, css, 32, 36));
+        }
+        assert!(stats.incremental > stats.fallback, "{css} {stats:?}");
+        assert!(stats.changed > 0);
     }
-    assert!(stats.incremental > stats.fallback, "{stats:?}");
-    assert!(stats.changed > 0);
 }
 
 #[test]

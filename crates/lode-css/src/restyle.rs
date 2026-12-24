@@ -52,7 +52,7 @@
 //!
 //! # What falls back to a full restyle (`None`)
 //!
-//! Complex or over-budget `@scope` boundaries, an element that has a `::first-line` or gets one, a `style` attribute that is the first to use container query
+//! `@scope` boundaries that more than the element itself tells, or that spent their budget, an element that has a `::first-line` or gets one, a `style` attribute that is the first to use container query
 //! units, sheets that came or went and do more than match elements (see `sheet_roots`), a change
 //! of the root element's `font-size` (every `rem`), a viewport that differs from the one the
 //! styles were computed for, more than [`MAX_RESTYLE_ROOTS`] roots, and any walk that spends a
@@ -958,6 +958,7 @@ fn restyle_from(
             vp: inc.vp,
             env: inc.env,
             generated_bytes: inc.generated_bytes,
+            scope_tests: inc.scope_tests,
             features: inc.features.clone(),
             sheets: Vec::new(),
             sets: inc.sets.clone(),
@@ -1200,7 +1201,7 @@ fn restyle_from(
     let mut kind = ChangeKind::None;
     let (mut recomputed, mut reanimated, mut kept_styles) = (0usize, 0usize, 0usize);
     let (rem, hasher, generated) = (inc.rem, inc.hasher.clone(), inc.generated_bytes);
-    let (final_rem, final_generated, ok) = {
+    let (final_rem, final_generated, final_scope_tests, ok) = {
         let mut pass = Pass::new(
             doc,
             &list,
@@ -1213,7 +1214,8 @@ fn restyle_from(
             sets,
             env,
         )
-        .with_animations(anim);
+        .with_animations(anim)
+        .with_scope_tests(inc.scope_tests);
         struct Frame<'d> {
             kids: lode_dom::FlatChildren<'d>,
             all: bool,
@@ -1317,6 +1319,7 @@ fn restyle_from(
                 return None;
             }
         }
+        let scope_tests = pass.scope_tests();
         let (_, capped, rem, generated, _) = pass.finish();
         // Classify after the walk: the pass holds the styled document.
         let ok = !capped;
@@ -1343,7 +1346,7 @@ fn restyle_from(
                 }
             }
         }
-        (rem, generated, ok)
+        (rem, generated, scope_tests, ok)
     };
     if !ok {
         return None;
@@ -1352,6 +1355,7 @@ fn restyle_from(
         inc.rem = final_rem;
         inc.sets = kept;
         inc.generated_bytes = final_generated;
+        inc.scope_tests = final_scope_tests;
     }
     Some(RestyleOutcome {
         changes: out_changes,

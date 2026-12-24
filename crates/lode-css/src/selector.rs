@@ -2980,7 +2980,7 @@ fn compound_contains_scope(c: &Compound) -> bool {
         })
 }
 
-fn complex_contains_scope(parts: &[Part]) -> bool {
+pub(crate) fn complex_contains_scope(parts: &[Part]) -> bool {
     parts.iter().any(|p| compound_contains_scope(&p.compound))
 }
 
