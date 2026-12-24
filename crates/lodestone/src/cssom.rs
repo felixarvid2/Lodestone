@@ -1459,7 +1459,7 @@ impl LayoutHost for PageLease {
         &mut self,
         doc: &mut Document,
         node: NodeId,
-        text: &str,
+        text: std::sync::Arc<str>,
     ) -> Result<bool, LayoutError> {
         let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
         Ok(slot

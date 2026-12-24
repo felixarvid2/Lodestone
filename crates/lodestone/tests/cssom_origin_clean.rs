@@ -227,6 +227,14 @@ fn mutations_of_a_clean_link_sheet_restyle_the_page() {
         ));
         assert_eq!(messages(&mut v), ["3 rgb(0, 0, 255)"]);
         assert_eq!(pixel(&mut v, 10, 10), [0, 0, 255, 255]);
+        // The rules stay the same objects, and the core has the text of all of them.
+        assert!(v.evaluate_script(
+            r#"{const first=s.cssRules[0];
+            for(let i=0;i<20;i++)s.insertRule("p{top:"+i+"px}",3+i);
+            for(let i=0;i<20;i++)s.deleteRule(3);
+            console.log(first===s.cssRules[0], s.cssRules.length, s.cssRules[2].cssText)}"#
+        ));
+        assert_eq!(messages(&mut v), ["true 3 div { background: blue; }"]);
         assert!(v.evaluate_script(r#"s.cssRules[2].style.backgroundColor="lime""#));
         assert_eq!(pixel(&mut v, 10, 10), [0, 255, 0, 255]);
         assert!(v.evaluate_script(r#"s.deleteRule(2);console.log(s.cssRules.length)"#));

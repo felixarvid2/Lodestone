@@ -209,12 +209,12 @@ pub trait LayoutHost {
     }
     /// A CSSOM mutation of the `<link>` sheet of `node`: its new text, taken only when
     /// [`LayoutHost::link_sheet_text`] would answer for it now (checked again by the host). The
-    /// next rendering update applies it. `false`: refused (`SecurityError`).
+    /// next rendering update applies it, and `link_sheet_text` gives this allocation. `false`: refused (`SecurityError`).
     fn set_link_sheet_text(
         &mut self,
         _: &mut Document,
         _: NodeId,
-        _: &str,
+        _: std::sync::Arc<str>,
     ) -> Result<bool, LayoutError> {
         Ok(false)
     }

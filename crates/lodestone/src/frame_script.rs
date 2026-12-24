@@ -110,7 +110,12 @@ impl FrameSheets {
     }
 
     /// The CSSOM's replacement of that text; `false`: refused.
-    pub(crate) fn set_link_text(&mut self, doc: &Document, node: NodeId, text: &str) -> bool {
+    pub(crate) fn set_link_text(
+        &mut self,
+        doc: &Document,
+        node: NodeId,
+        text: std::sync::Arc<str>,
+    ) -> bool {
         self.cache.prune_overrides(doc, &self.base);
         let taken = self
             .cache

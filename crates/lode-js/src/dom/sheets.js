@@ -1,7 +1,7 @@
 // External response bytes reach this module only through linkText, which
 // returns the text of a <link> sheet when the core attests that its final
 // (post-redirect) result is origin-clean, and null otherwise (SecurityError).
-// A mutation of a clean link sheet hands the new text to the core (setLinkText),
+// A mutation of a clean link sheet hands the new rules to the core (linkRules),
 // which checks the sheet is still clean and applies it at the next rendering update.
 // Installed lazily (lazy.rs): until the function returns, read built-ins only
 // from the primordials record `P`, define on shared objects only through
@@ -10,7 +10,7 @@
 // arrays, the adoptedStyleSheets target, a rule's inner style declaration)
 // reach only built-ins from `P`: state records and internal arrays have no
 // prototype, and no method is called on them (see JS_BINDINGS.md).
-installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts,cssomText,mediaList,counterFields,pageStyle,featureFields,splitNestedBody,nestedSelector) {
+installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts,linkRules,cssomText,mediaList,counterFields,pageStyle,featureFields,splitNestedBody,nestedSelector) {
     "use strict";
     const sheetsByObject=new P.WeakMap(),rulesByObject=new P.WeakMap();
     const mediaByObject=new P.WeakMap(),ruleLists=new P.WeakMap(),sheetLists=new P.WeakMap();
@@ -305,20 +305,24 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
         }
         const kept=s.texts;
         s.texts=null;
+        if(s.external){
+            // The core rechecks: the link may have changed to a sheet that is not clean.
+            const now=linkRules(kept,at,gone,texts,s.owner);
+            if(now===null)fail("SecurityError");
+            s.texts=now[0];
+            s.mark=now[1];
+            // Only the core has the text. Another one after it is new here.
+            s.last=null;
+            return;
+        }
         const joined=joinTexts(kept,at,gone,texts);
         const previous=s.css;
         s.css=joined[1];
         try{
-            if(s.external){
-                // The core rechecks: the link may have changed to a sheet that is not clean.
-                if(!setLinkText(s.owner,s.css))fail("SecurityError");
-                s.last=s.css;
-            }else{
-                const a=get(adopted,s.doc);
-                if(a && includes(a.list,s.sheet))
-                    adopt(s.doc,styles(s.doc,a.list),s.number,s.number?sheetCSS(s):null);
-                else if(s.number)sheetText(s.number,sheetCSS(s));
-            }
+            const a=get(adopted,s.doc);
+            if(a && includes(a.list,s.sheet))
+                adopt(s.doc,styles(s.doc,a.list),s.number,s.number?sheetCSS(s):null);
+            else if(s.number)sheetText(s.number,sheetCSS(s));
         }catch(e){s.css=previous;throw e;}
         s.texts=joined[0];
     }
