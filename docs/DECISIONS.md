@@ -30,6 +30,7 @@ revised by adding a new entry that supersedes it; old entries are kept.
 | D19 | Ferrite gets Lodestone first as a separate alpha download | Accepted (narrows D14 for now) |
 | D20 | A patched copy of Boa | Superseded by D21 |
 | D21 | Our own JavaScript engine, JavaScript-lodestone | Accepted (supersedes D11 and D20) |
+| D22 | WebAssembly: our own interpreter, `wasmparser` to validate | Accepted |
 
 ## D1: Separate repository, no Ferrite dependency
 
@@ -567,3 +568,35 @@ change. The engine's own gate for the switch has parts left (two
 Octane figures under four times Boa's, the engine's own share of the time on live sites). The unused
 copy in `third_party/boa` goes two weeks after the switch, on 2027-01-05, so that a return is one
 change of `Cargo.toml` and a revert of the port.
+
+## D22: WebAssembly in our own interpreter
+
+Date: 2026-12-24
+
+**Context.** Sites such as duolingo.com do not start without `WebAssembly`. The owner asked for it.
+D9 allows an existing WebAssembly compiler, but a compiler needs `unsafe` and executable memory,
+which the sandbox's rules do not give a renderer today.
+
+**Decision.** `lode-wasm` is an interpreter in safe Rust. The crate `wasmparser` decodes and
+validates modules: it is the Bytecode Alliance's, is Apache-2.0 WITH LLVM-exception, MIT or
+Apache-2.0, has no `unsafe` with the features used here, and is the one that most engines in Rust
+trust with hostile modules. Each function is translated on its first call to code on registers. The
+JavaScript interface is in `lode-js` (`src/dom/web/wasm`).
+
+**What it has.** WebAssembly 2.0 without vectors, and extended constant expressions. A module that
+needs vectors, threads, exceptions, tail calls, garbage collection, several memories or 64-bit
+memories does not validate, which is how pages find out and fall back.
+
+**Measured.** The specification's tests for that set pass (27,000 assertions), but for two that
+version 3.0 changed. 24,512 generated modules gave the same results, traps, memories and globals as
+the interpreter `wasmi`, at about its speed: `fib(32)` 112 ms and 121 ms, a sieve 20 ms and 26 ms. A
+call from script takes 0.2 µs. A compiler would be several times faster.
+
+**Alternatives.** `wasmi`: `unsafe` inside, a store of its own for the memory that script and module
+share, and no faster. `wasmtime` with Cranelift: fast, but it is the executable memory that the
+decision about a compiled tier for script has to settle first. A validator of our own: more code for
+hostile input, for nothing a page would notice.
+
+**Consequences.** Memories are ordinary buffers of the script engine while script runs, and the
+interpreter's while a module does: their bytes move between the two without a copy. Nothing a store
+holds is freed before the document ends, but for the values of `externref`s.

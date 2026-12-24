@@ -3131,6 +3131,29 @@ receives bytes only after the read completes and the abort state is checked agai
   so a script can take what it can allocate before its deadline, and an allocation failure aborts
   the process. That needs the sandboxed renderer or an address-space limit (D12).
 
+#### WebAssembly (`lode-wasm`, D22)
+
+A module is hostile input and so is what it does when it runs. `wasmparser` validates it before
+anything else reads it, and the interpreter is safe Rust: an index that validation should have ruled
+out would be a panic, not a read outside a memory.
+
+- **Policy**: compiling needs `'wasm-unsafe-eval'` or `'unsafe-eval'` when the CSP governs scripts,
+  in a page and in its workers (`Csp::allows_wasm`). `validate` compiles nothing that can run.
+- **Size**: 64 MiB for a module; the validator's own limits on functions, locals and types.
+- **Memory**: the memories of one context hold 1 GiB together, each grow is checked against it, and a
+  table 10,000,000 elements.
+- **Time**: a module asks the script's deadline each 65,536 jumps or calls, also in its start
+  function; filling and copying memories and tables, and calls out of the module, count as many
+  (`crates/lode-wasm/tests/time.rs`). No `catch` of the page sees that stop.
+- **Stack**: calls use a stack of their own (1,048,576 values, 50,000 calls deep) and end in a
+  `RangeError`; calls that go through script are bounded by the script engine's stack guard.
+- **Sharing**: a module reaches only its own memories and what the page gave it. The page cannot
+  detach or transfer the buffer of a memory. There is no shared memory, so no clock from a counting
+  thread.
+- **Tests**: the specification's tests (`crates/lode-wasm/tests/spec.rs`), the interface
+  (`crates/lode-js/tests/web_assembly.rs`) and the fuzz target `wasm`, which runs damaged and valid
+  modules.
+
 #### Event loop and DOM wrapper caps (`lode-js`, phase 7 groundwork)
 
 `lodestone` hosts one `EventLoop` per scripted page: parser-inserted scripts run through

@@ -128,6 +128,8 @@ struct SourceList {
     sources: Vec<Source>,
     unsafe_inline: bool,
     unsafe_eval: bool,
+    /// `'wasm-unsafe-eval'`: WebAssembly may be compiled, script text may not.
+    wasm_unsafe_eval: bool,
     strict_dynamic: bool,
     nonces: Vec<String>,
     /// A `'sha256-...'`, `'sha384-...'` or `'sha512-...'` token was present.
@@ -166,8 +168,9 @@ impl SourceList {
                 // Script-only or unsupported keywords have no effect on style, image or font
                 // loads.
                 "unsafe-eval" => self.unsafe_eval = true,
+                "wasm-unsafe-eval" => self.wasm_unsafe_eval = true,
                 "strict-dynamic" => self.strict_dynamic = true,
-                "wasm-unsafe-eval" | "unsafe-hashes" | "unsafe-allow-redirects" => {}
+                "unsafe-hashes" | "unsafe-allow-redirects" => {}
                 _ => {
                     if lower.starts_with("nonce-") {
                         // Case-sensitive value; base64 / base64url characters only.
@@ -759,6 +762,7 @@ pub struct Csp {
     /// source list. Never more than [`MAX_POLICIES`] + 1 entries.
     scripts: Vec<SourceList>,
     eval_blocked: bool,
+    wasm_blocked: bool,
     handlers_blocked: bool,
     /// The Trusted Types directives of each enforced policy that has one. Never more than
     /// [`MAX_POLICIES`] + 1 entries (the last a fail-closed rule).
@@ -794,6 +798,7 @@ impl Csp {
             self.push_ancestors(Some(SourceList::none()));
             self.push_script(Some(SourceList::none()));
             self.eval_blocked = true;
+            self.wasm_blocked = true;
             self.handlers_blocked = true;
             self.push_trusted_types(Some(TrustedTypesRule::block_all()));
             self.push(Policy::block_all());
@@ -811,6 +816,7 @@ impl Csp {
                 .as_ref()
                 .or_else(|| policy.list(&[Directive::Default]));
             self.eval_blocked |= script.is_some_and(|s| !s.unsafe_eval);
+            self.wasm_blocked |= script.is_some_and(|s| !s.unsafe_eval && !s.wasm_unsafe_eval);
             self.handlers_blocked |= policy.script_src_attr.as_ref().or(script).is_some_and(|s| {
                 !s.unsafe_inline || s.strict_dynamic || !s.nonces.is_empty() || !s.hashes.is_empty()
             });
@@ -847,6 +853,7 @@ impl Csp {
             MAX_POLICIES => {
                 self.scripts.push(SourceList::none());
                 self.eval_blocked = true;
+                self.wasm_blocked = true;
                 self.handlers_blocked = true;
             }
             _ => {}
@@ -964,6 +971,7 @@ impl Csp {
     /// `frame-ancestors` lists are not taken: only a header can set them.
     pub fn extend(&mut self, other: Csp) {
         self.eval_blocked |= other.eval_blocked;
+        self.wasm_blocked |= other.wasm_blocked;
         self.handlers_blocked |= other.handlers_blocked;
         for l in other.scripts {
             self.push_script(Some(l));
@@ -988,6 +996,7 @@ impl Csp {
     /// consume the policy budget. Ancestor checks are header-only.
     pub fn retain_constraints(&mut self, earlier: &Csp) {
         self.eval_blocked |= earlier.eval_blocked;
+        self.wasm_blocked |= earlier.wasm_blocked;
         self.handlers_blocked |= earlier.handlers_blocked;
         for p in &earlier.policies {
             if !self.policies.contains(p) {
@@ -1272,6 +1281,12 @@ impl Csp {
     /// eval and Function use script-src or default-src, independent of script-src-elem.
     pub fn allows_eval(&self) -> bool {
         !self.eval_blocked
+    }
+
+    /// Whether WebAssembly may be compiled: `'unsafe-eval'` or `'wasm-unsafe-eval'` in the list
+    /// that governs eval.
+    pub fn allows_wasm(&self) -> bool {
+        !self.wasm_blocked
     }
 
     /// Whether every policy allows `inline`.

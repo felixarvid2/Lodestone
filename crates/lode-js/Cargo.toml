@@ -32,6 +32,8 @@ boa_engine = { version = "0.22.0", default-features = false, features = ["annex-
 boa_gc = "0.22.0"
 # The DOM the wrapper layer binds to (phase 7 groundwork; see docs/design/JS_GATE.md).
 lode-dom.workspace = true
+# `WebAssembly` (src/dom/web/wasm).
+lode-wasm.workspace = true
 # Inert fragment parsing for script-driven changes to the DOM.
 lode-html.workspace = true
 # Selector parsing and matching for `querySelector` (the cascade's own matcher).
@@ -61,3 +63,7 @@ icu_normalizer.workspace = true
 [build-dependencies]
 # Compiles the bindings' scripts (build.rs).
 boa_engine = { version = "0.22.0", default-features = false, features = ["annex-b"] }
+
+[dev-dependencies]
+# Reads the text of the modules in tests/web_assembly.rs (`lode-wasm` tests with it too).
+wast = "264"
