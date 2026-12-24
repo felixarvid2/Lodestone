@@ -1,9 +1,9 @@
 //! Updating a finished layout for a style change that cannot move anything.
 //!
-//! Boxes carry a copy of their element's computed style, and the painter reads the colours, the
-//! opacity and the transform from it, so a change of `background-color`, `opacity` or `transform`
-//! on a box of its own only needs that copy replaced: a fade or a slide costs a display list and
-//! no layout. Most other paint properties are copied into line fragments (text colour,
+//! Boxes carry a copy of their element's computed style, and the painter reads the surface of the
+//! box (background, border colours, corners, outline, shadows, filters), the opacity and the
+//! transform from it, so a change of those on a box of its own only needs that copy replaced: a
+//! fade, a slide or a shimmer costs a display list and no layout. Most other paint properties are copied into line fragments (text colour,
 //! decorations, shadows, inline boxes) or resolved against neighbours (collapsed table borders),
 //! so they are not patched: [`repaint_styles`] refuses and the caller lays out again.
 
@@ -21,14 +21,14 @@ struct Change<'a> {
     pseudo: bool,
     old: &'a SharedStyle,
     new: &'a SharedStyle,
-    background: bool,
+    surface: bool,
     opacity: bool,
     transform: bool,
     /// The element has a box in the tree.
     seen: bool,
 }
 
-/// Replaces the `background-color`, `opacity` and `transform` of the boxes of the elements in
+/// Replaces the surface ([`lode_css::copy_surface`]), `opacity` and `transform` of the boxes of the elements in
 /// `changed` (with their styles from before; the first counts for one listed twice) with the ones
 /// in `styles`, so that the tree equals a fresh [`crate::layout`] of the restyled document,
 /// without laying out.
@@ -37,6 +37,8 @@ struct Change<'a> {
 ///
 /// - anything else differs between an element's two styles;
 /// - an element is transformed in only one of them;
+/// - an image of the surface is another one, or the borders of a table or a part of one
+///   get another colour;
 /// - an element that displays has no box (an inline element, whose background and opacity live in
 ///   line fragments) or, for more than a background, several (or a generated box is one);
 /// - its box has other values than the element (the layout adjusted them, or, for a background,
@@ -91,7 +93,7 @@ pub fn repaint_styles(
             pseudo: which.is_some(),
             old,
             new,
-            background: !same_background(old, new),
+            surface: !same_surface(old, new),
             opacity: old.opacity.to_bits() != new.opacity.to_bits(),
             transform: old.transform != new.transform
                 || old.individual_transforms != new.individual_transforms,
@@ -277,7 +279,7 @@ impl Change<'_> {
     /// Whether the fields this module replaces are all that differs.
     fn is_all(&self) -> bool {
         let mut t = (**self.old).clone();
-        copy_background(&mut t, self.new);
+        lode_css::copy_surface(&mut t, self.new);
         t.opacity = self.new.opacity;
         t.transform.clone_from(&self.new.transform);
         t.individual_transforms
@@ -339,16 +341,21 @@ impl Change<'_> {
         {
             return false;
         }
-        if self.background {
-            // The layout may have hidden an empty cell's background.
-            if self.new.display == Display::TableCell {
+        if self.surface {
+            // The layout may have hidden an empty cell's background, and collapsed borders are
+            // chosen among all the parts of a table.
+            let display = self.new.display;
+            if display == Display::TableCell
+                || ((display.is_table() || display.is_table_internal())
+                    && self.old.border_color != self.new.border_color)
+            {
                 return false;
             }
             let mut t = (*b.style).clone();
             self.write(&mut t);
             return t == **self.new
-                && !lode_css::paints_background_image(&b.style)
-                && !lode_css::paints_background_image(self.new)
+                && same_surface(&b.style, self.old)
+                && lode_css::surface_is_paint(self.old, self.new)
                 && ((b.lines.is_empty() && b.children.is_empty())
                     || crate::block_cache::same_in_place_lists(&b.style, self.new));
         }
@@ -356,8 +363,8 @@ impl Change<'_> {
     }
 
     fn write(&self, to: &mut ComputedStyle) {
-        if self.background {
-            copy_background(to, self.new);
+        if self.surface {
+            lode_css::copy_surface(to, self.new);
         }
         if self.opacity {
             to.opacity = self.new.opacity;
@@ -384,22 +391,26 @@ fn is_svg(doc: &Document, node: NodeId) -> bool {
         .is_some_and(|e| e.namespace == lode_dom::Namespace::Svg)
 }
 
-fn same_background(a: &ComputedStyle, b: &ComputedStyle) -> bool {
+/// Whether nothing that [`lode_css::copy_surface`] copies differs.
+fn same_surface(a: &ComputedStyle, b: &ComputedStyle) -> bool {
     a.background_color == b.background_color
+        && a.background_color_clip == b.background_color_clip
         && a.background_image == b.background_image
         && a.background_urls == b.background_urls
         && a.background_sets == b.background_sets
         && a.background_layers == b.background_layers
-}
-
-/// The background properties a paint-only background change may rewrite: the colour, and the
-/// layer bookkeeping the `background` shorthand writes (checked to hold no image by the callers).
-fn copy_background(to: &mut ComputedStyle, from: &ComputedStyle) {
-    to.background_color = from.background_color;
-    to.background_image.clone_from(&from.background_image);
-    to.background_urls.clone_from(&from.background_urls);
-    to.background_sets.clone_from(&from.background_sets);
-    to.background_layers.clone_from(&from.background_layers);
+        && a.border_color == b.border_color
+        && a.border_radius == b.border_radius
+        && a.outline_color == b.outline_color
+        && a.outline_offset == b.outline_offset
+        && a.outline_style == b.outline_style
+        && a.outline_width == b.outline_width
+        && a.box_shadow == b.box_shadow
+        && a.filter == b.filter
+        && a.backdrop_filter == b.backdrop_filter
+        && a.mask == b.mask
+        && a.clip_path == b.clip_path
+        && a.transform_origin == b.transform_origin
 }
 
 /// Calls `f` for every box of the tree, including the boxes of atomic inlines.

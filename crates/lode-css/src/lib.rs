@@ -115,7 +115,10 @@ pub use cascade::{MAX_FONT_SIZE, blockified, color_scheme_meta};
 /// lengths and layout coordinates; documented in `docs/SECURITY_MODEL.md`).
 pub const MAX_ZOOM: f32 = 1e6;
 pub use alias::{prefixed_names, standard_name};
-pub use change::{ChangeKind, PAINT_ONLY_PROPERTIES, classify, paints_background_image};
+pub use change::{
+    ChangeKind, PAINT_ONLY_PROPERTIES, classify, copy_surface, paints_background_image,
+    surface_is_paint,
+};
 pub use clip_path::{MAX_CLIP_PATH_POINTS, MAX_SHAPE_COMMANDS};
 pub use computed_value::{
     PROPERTIES as COMPUTED_PROPERTIES, UsedValues, camel_case, color as color_text,

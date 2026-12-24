@@ -3731,6 +3731,16 @@ fn opacity_and_transform_changes_match_a_full_layout() {
         "--o: .5; --t: rotate(9deg)",
         "--o: .25; --t: rotate(8deg); --b: red",
         "--o: 0; --t: rotate(7deg); --b: red; opacity: .5",
+        "background: linear-gradient(red, blue) 0 0/20px 20px; border: 1px solid red",
+        "background: linear-gradient(red, lime) 3px 5px/20px 20px; border: 1px solid blue",
+        "background: linear-gradient(red, lime) 4px 5px, url(a.png); border-radius: 3px",
+        "background: linear-gradient(red, lime) 6px 5px, url(a.png); border-radius: 5px 2px",
+        "background: url(b.png); box-shadow: 0 0 2px red; filter: blur(1px); outline: 1px solid",
+        "background: url(b.png) 3px; box-shadow: 1px 0 3px red; filter: blur(2px)",
+        "mask: linear-gradient(red, transparent) 2px; clip-path: inset(1px); translate: 3px",
+        "mask: linear-gradient(red, transparent) 5px; clip-path: inset(2px); translate: 6px 1px",
+        "transform-origin: 0 0; rotate: 3deg; backdrop-filter: blur(1px); border-color: red",
+        "transform-origin: 9px 0; rotate: 5deg; backdrop-filter: blur(2px); border-color: lime",
     ];
     let start = v.debug_counters();
     let set = |v: &mut View, n: lode_dom::NodeId, style: &str| {
@@ -3849,6 +3859,35 @@ fn animated_generated_boxes_are_only_painted() {
         v.mutate(|d| {
             let style = format!("--o: .{}; --x: {}px", i + 2, i + 2);
             d.set_attribute(crate::NodeHandle(p[i as usize % 2]), "style", &style);
+        });
+        v.pump(Instant::now());
+        verify(&v, i as usize);
+    }
+    let end = v.debug_counters();
+    assert_eq!(end.paint_only_updates - start.paint_only_updates, 8);
+    assert_eq!(end.relayouts, start.relayouts);
+}
+
+/// The surface of a box with contents is painted again without a layout: gradients that move or
+/// turn, shadows, filters and corners, also when a custom property gives them.
+#[test]
+fn animated_surfaces_are_only_painted() {
+    let mut v = loaded(
+        "<style>div { width: 90px; border: 1px solid; translate: 1px;
+            background: linear-gradient(var(--a), red, blue) var(--x) 0/200% 100%, url(a.png);
+            box-shadow: 0 0 var(--x) red; filter: blur(var(--x)); border-radius: var(--x);
+            outline: var(--x) solid red; border-color: rgb(0 0 var(--n)) }</style>
+        <div style='--a: 1deg; --x: 1px; --n: 1'><p>one</p>two</div>",
+    );
+    let div = {
+        let d = &v.page.as_ref().unwrap().document;
+        (d.descendants(d.root()).find(|&n| d.is_element(n, "div"))).unwrap()
+    };
+    let start = v.debug_counters();
+    for i in 2..10_u32 {
+        v.mutate(|d| {
+            let style = format!("--a: {i}deg; --x: {i}px; --n: {i}; translate: {i}px");
+            d.set_attribute(crate::NodeHandle(div), "style", &style);
         });
         v.pump(Instant::now());
         verify(&v, i as usize);
