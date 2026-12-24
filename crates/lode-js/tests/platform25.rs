@@ -842,3 +842,41 @@ ok(second.selectorText==="p","single rule");
 "#,
     );
 }
+
+#[test]
+fn cssom_namespace_bindings_are_local_live_and_transactional() {
+    check(
+        r##"
+const s=new CSSStyleSheet(), other=new CSSStyleSheet();
+s.replaceSync(String.raw`@namespace 'urn:root';@namespace ns\:odd url("urn:x"); @media screen{ns\:odd|e[ns\:odd|v] {color:red}}`);
+const [def,n,group]=s.cssRules;
+ok(n instanceof CSSNamespaceRule&&n.type===CSSRule.NAMESPACE_RULE,"type");
+ok(def.prefix==="" && def.namespaceURI==="urn:root" && def.cssText==='@namespace url("urn:root");',def.cssText);
+ok(n.prefix==="ns:odd" && n.namespaceURI==="urn:x" && n.cssText===String.raw`@namespace ns\:odd url("urn:x");`,n.cssText);
+ok(group.cssRules[0].selectorText===String.raw`ns\:odd|e[ns\:odd|v]`,"binding");
+throws("SyntaxError",()=>other.insertRule(String.raw`ns\:odd|e {}`));
+throws("SyntaxError",()=>group.insertRule("@namespace q 'urn:q';"));
+throws("SyntaxError",()=>s.insertRule("@namespace a url(x) b;"));
+throws("HierarchyRequestError",()=>s.insertRule("p{}"));
+throws("InvalidStateError",()=>s.insertRule("@namespace q 'urn:q';",1));
+throws("InvalidStateError",()=>s.deleteRule(0));
+ok(s.cssRules.length===3&&s.cssRules[1]===n,"no partial writes");
+group.insertRule(String.raw`ns\:odd|*.x {}`,1);
+const rule=group.cssRules[1];
+rule.selectorText="bad|e";
+ok(rule.selectorText===String.raw`ns\:odd|*.x`,"unknown prefix");
+rule.selectorText="*|*.y";
+ok(rule.selectorText==="*|*.y","wildcard is significant");
+s.replaceSync("*|*.y{}");
+ok(s.cssRules[0].selectorText===".y"&&rule.selectorText==="*|*.y","retained rule context");
+s.deleteRule(0);
+s.insertRule("@namespace x 'urn:x';");
+s.insertRule("x|e{}",1);
+throws("InvalidStateError",()=>s.deleteRule(0));
+s.deleteRule(1);s.deleteRule(0);
+throws("SyntaxError",()=>s.insertRule("x|e{}"));
+s.replaceSync("@media screen {@namespace x url(a); x|e {} b{}}");
+ok(s.cssRules[0].cssRules.length===1 && s.cssRules[0].cssRules[0].selectorText==="b","nested");
+"##,
+    );
+}

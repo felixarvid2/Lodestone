@@ -244,6 +244,11 @@ pub(crate) struct Namespaces {
 }
 
 impl Namespaces {
+    pub(crate) fn same_as_default(&self, prefix: &str) -> bool {
+        self.prefixed(prefix)
+            .is_ok_and(|constraint| constraint == self.unprefixed())
+    }
+
     /// Declares `prefix` (`None`: the default namespace) with `uri`. Returns the diagnostic
     /// when the declaration is dropped (too long or over the cap); a redeclaration always
     /// updates the existing entry and is never over the cap.

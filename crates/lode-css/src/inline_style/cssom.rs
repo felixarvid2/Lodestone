@@ -41,6 +41,10 @@ fn nth(a: i64, b: i64) -> String {
 /// The selector or at-rule prelude of a CSSRule. The caller has already
 /// separated the block with split_rule_text and checked the selector.
 pub fn cssom_prelude(source: &str) -> Option<String> {
+    selector_text(source, &crate::selector::Namespaces::default())
+}
+
+pub(crate) fn selector_text(source: &str, ns: &crate::selector::Namespaces) -> Option<String> {
     if source.len() > MAX_RULE_LIST_BYTES {
         return None;
     }
@@ -63,6 +67,33 @@ pub fn cssom_prelude(source: &str) -> Option<String> {
         if t == &Whitespace {
             space = true;
             continue;
+        }
+        // A named type prefix whose URI is the default is redundant.
+        // Unprefixed attributes never inherit the default namespace.
+        if selector
+            && !attr
+            && let Ident(prefix) = t
+            && tokens.get(i) == Some(&Delim('|'))
+            && ns.same_as_default(prefix)
+        {
+            i += 1;
+            continue;
+        }
+        // Omit an explicit universal selector only when the rest of
+        // this compound has the same namespace semantics without it.
+        if selector && !attr && *t == Delim('*') {
+            if ns.same_as_default("*") && tokens.get(i) == Some(&Delim('|')) {
+                i += 1;
+                continue;
+            }
+            if prev != Some(&Delim('|'))
+                && matches!(
+                    tokens.get(i),
+                    Some(Delim('.') | Hash { .. } | Colon | LBracket)
+                )
+            {
+                continue;
+            }
         }
         // "all and" can be omitted only from an unmodified media
         // type. In particular "not all and" keeps the type.
