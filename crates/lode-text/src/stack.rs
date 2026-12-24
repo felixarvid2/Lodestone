@@ -12,7 +12,8 @@
 //! rule declares none (§2.5). A `font-variation-settings` descriptor in the rule overrides those
 //! values, and `font-optical-sizing` and the element's `font-variation-settings` override the
 //! descriptor (§7.2). A face that stays below a weight of 600 is emboldened for a request of 600
-//! or more; its advances stay the same.
+//! or more, unless its file is a bold one; its advances stay the same. (Many pages declare the bold
+//! file of a family as a family of its own, at the normal weight.)
 //!
 //! Stacks and instances share the ids and the cap of [`MAX_VARIATION_INSTANCES`].
 
@@ -83,6 +84,21 @@ fn within(v: f32, range: Option<(f32, f32)>) -> f32 {
     range.map_or(v, |(lo, hi)| v.max(lo).min(hi))
 }
 
+/// Whether the file says that it is a bold one.
+fn is_bold_file(face: &Face) -> bool {
+    use skrifa::raw::TableProvider;
+    let os2 = face.font.tables().os2();
+    os2.is_ok_and(|t| t.us_weight_class() >= 600)
+}
+
+/// Whether the file says that it is an italic or oblique one.
+fn is_leaning_file(face: &Face) -> bool {
+    use skrifa::raw::TableProvider;
+    // `fsSelection`: bit 0 is ITALIC, bit 9 OBLIQUE.
+    let os2 = face.font.tables().os2();
+    os2.is_ok_and(|t| t.fs_selection().bits() & 0x201 != 0)
+}
+
 impl FontContext {
     /// `read` on the web face `id` of this context or of a linked one of the same page.
     pub(crate) fn with_web<T>(&self, id: u16, mut read: impl FnMut(&WebFace) -> T) -> Option<T> {
@@ -135,7 +151,6 @@ impl FontContext {
     /// Whether the outlines of the face already lean, so that a synthetic oblique must not lean
     /// them once more. Ask for each glyph: a fallback face of the same run may be upright.
     pub fn is_slanted(&self, font: FontId) -> bool {
-        use skrifa::raw::TableProvider;
         if font.is_bundled_italic() || self.entry(font, |e| e.slanted).unwrap_or(false) {
             return true;
         }
@@ -143,14 +158,11 @@ impl FontContext {
         if base.0 >= WEB_FONT_ID_BASE {
             return self
                 .with_web(base.0, |f| f.style != WebStyle::Normal)
-                .unwrap_or(false);
+                .unwrap_or(false)
+                || self.face(base).is_some_and(|f| is_leaning_file(&f));
         }
-        // `fsSelection`: bit 0 is ITALIC, bit 9 OBLIQUE.
         FontId(system_base_id(base.0)).is_system_face()
-            && self.face(base).is_some_and(|f| {
-                let os2 = f.font.tables().os2();
-                os2.is_ok_and(|t| t.fs_selection().bits() & 0x201 != 0)
-            })
+            && self.face(base).is_some_and(|f| is_leaning_file(&f))
     }
 
     /// The font for a style: as [`FontContext::select_named_width`], but a list that names a
@@ -307,8 +319,11 @@ impl FontContext {
         let axes = face.font.axes();
         let has = |tag: &[u8; 4]| axes.get_by_tag(skrifa::Tag::new(tag)).is_some();
         let own_range = auto_weight && has(b"wght");
-        let bold =
-            style.synthesize_bold && style.weight >= 600 && !own_range && weight.1.max(1) < 600;
+        let bold = style.synthesize_bold
+            && style.weight >= 600
+            && !own_range
+            && weight.1.max(1) < 600
+            && !is_bold_file(&face);
         let mut settings: Vec<([u8; 4], f32)> = Vec::new();
         let mut slanted = false;
         if !axes.is_empty() {

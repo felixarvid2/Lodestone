@@ -276,6 +276,8 @@ pub(crate) struct ScriptHost {
     pub(crate) late_errors: Option<usize>,
     pub(crate) reports: crate::csp::Reports,
     pub(crate) document_status: u16,
+    /// The fetch of the document, until the context is made.
+    pub(crate) document_timing: Option<lode_js::dom::ResourceTiming>,
     pub(crate) hidden: bool,
     max_touch: u8,
     pub(crate) online: bool,
@@ -500,6 +502,7 @@ impl ScriptHost {
         ScriptHost {
             reports: Default::default(),
             document_status: 0,
+            document_timing: None,
             ready: lode_js::dom::ReadyState::Loading,
             charset: "UTF-8",
             viewport: lode_css::Viewport::default(),
@@ -1420,8 +1423,16 @@ impl ScriptHost {
                 ..Limits::default()
             };
             let mut el = EventLoop::new(limits, LoopLimits::default());
-            el.follow_time_early();
-            el.set_time_origin(crate::script_loop::wall_clock_ms());
+            let fetched = self.document_timing.take();
+            let mut origin = crate::script_loop::wall_clock_ms();
+            match &fetched {
+                Some(t) => {
+                    el.follow_time_from(t.start);
+                    origin -= t.start.elapsed().as_secs_f64() * 1000.;
+                }
+                None => el.follow_time_early(),
+            }
+            el.set_time_origin(origin);
             el.js_mut().set_font_registry(self.fonts.clone());
             el.js_mut().set_user_agent(lode_net::DEFAULT_USER_AGENT);
             el.configure_view(self.hidden, self.max_touch);
@@ -1494,6 +1505,9 @@ impl ScriptHost {
                     .error(format!("scripting is unavailable on this page: {e}"));
                 self.disabled = true;
                 return None;
+            }
+            if let Some(timing) = fetched {
+                el.js_mut().record_navigation(timing);
             }
             el.js_mut()
                 .set_eval_allowed(self.observed_csp.allows_eval());

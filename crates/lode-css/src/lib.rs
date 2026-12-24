@@ -3188,13 +3188,24 @@ pub struct ClipPath {
 }
 
 /// The computed `shape-outside` other than `none` (CSS Shapes 1 §3): a basic shape and its
-/// reference box, or only a reference box (`shape` is `None`: the float area is that box).
-/// Image shapes (`url()`) are not supported.
+/// reference box, or only a reference box (`shape` is `None`: the float area is that box), or
+/// an image (`image` is `Some`: the float area is the image's alpha channel above
+/// `shape-image-threshold`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShapeOutside {
     pub shape: Option<BasicShape>,
     /// The reference box; `margin-box` when not given.
     pub reference_box: GeometryBox,
+    /// The image shape, when the value is a gradient or a `url()`; `None` for a basic shape.
+    pub image: Option<ShapeOutsideImage>,
+}
+
+/// The computed `<image>` of a `shape-outside` value (CSS Shapes 1 §4): a gradient or a URL.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShapeOutsideImage {
+    Gradient(Gradient),
+    /// The URL as written (resolved against its base URL when the sheet had one).
+    Url(std::sync::Arc<str>),
 }
 
 /// A computed `<basic-shape-rect>` of `object-view-box` (CSS Images 5 §5.1): the rectangle of
@@ -4507,6 +4518,9 @@ pub struct ComputedStyle {
     pub clip: Option<[Option<f32>; 4]>,
     /// `shape-outside` (CSS Shapes 1 §3) on floats; `None` for `none` (not inherited).
     pub shape_outside: Option<Arc<ShapeOutside>>,
+    /// `shape-image-threshold` (CSS Shapes 1 §4, not inherited): the alpha threshold above
+    /// which an image shape's pixels are inside the float area, clamped to `0..=1`.
+    pub shape_image_threshold: f32,
     /// `shape-margin` (CSS Shapes 1 §4): non-negative; percentages resolve against the
     /// containing block's width in layout (not inherited). Initial `0px`.
     pub shape_margin: LengthPercentage,
@@ -4995,6 +5009,7 @@ impl Default for ComputedStyle {
             clip_path: None,
             clip: None,
             shape_outside: None,
+            shape_image_threshold: 0.0,
             shape_margin: LengthPercentage::Px(0.0),
             mix_blend_mode: BlendMode::Normal,
             isolate: false,

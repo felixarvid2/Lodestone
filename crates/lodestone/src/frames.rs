@@ -4421,7 +4421,8 @@ impl FrameDoc {
         cx.counts.full += 1;
         images.touch_inline();
         images::load_backgrounds(&mut images, &document, &layout);
-        if images::take_content(&mut images, &layout) {
+        let shapes = images::load_shapes(&mut images, &layout);
+        if shapes || images::take_content(&mut images, &layout) {
             layout = lode_layout::layout_with_images(
                 &document,
                 &styles,
@@ -4818,7 +4819,8 @@ impl FrameDoc {
     fn after_layout(&mut self) {
         self.images.place_inline();
         images::load_backgrounds(&mut self.images, &self.document, &self.layout);
-        if images::take_content(&mut self.images, &self.layout) {
+        let shapes = images::load_shapes(&mut self.images, &self.layout);
+        if shapes || images::take_content(&mut self.images, &self.layout) {
             self.layout = lode_layout::layout_with_images(
                 &self.document,
                 &self.styles,

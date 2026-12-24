@@ -118,6 +118,39 @@ fn the_first_script_does_not_hold_up_the_other_fetches() {
     });
 }
 
+/// A preloaded font is there for the face that uses it, which does not fetch it again. A link
+/// that asks for it in another way than a face does is left alone.
+#[test]
+fn a_preloaded_font_is_fetched_once_and_early() {
+    const SERIF: &[u8] = include_bytes!("../../lode-text/fonts/DejaVuSerif.ttf");
+    let html = "<!doctype html><link rel=preload as=font type=font/ttf crossorigin href=/w.ttf>\
+        <link rel=preload as=font href=/plain.ttf>\
+        <link rel=preload as=font crossorigin=use-credentials href=/credentials.ttf>\
+        <link rel=preload as=font crossorigin type=font/collection href=/type.ttf>\
+        <link rel=preload as=font crossorigin media=print href=/print.ttf>\
+        <script src=/first.js></script>\
+        <style>@font-face{font-family:W;src:url(/w.ttf)} p{font-family:W}</style><p>text";
+    big_stack(|| {
+        let mock = page(html, "");
+        answer(&mock, "/first.js", JS, "console.log('first')");
+        mock.respond("https://a.test/w.ttf", 200, &[], SERIF);
+        let fetcher = FirstLast::new(mock, 1);
+        let (v, events) = settled(fetcher.clone());
+        assert_eq!(console(&events), ["first"]);
+        assert_eq!(fetcher.asked(), ["/w.ttf"]);
+        assert_eq!((v.font_stats().loaded, v.font_stats().failed), (1, 0));
+
+        // The policy of the page holds for the preload too.
+        let mock = page(html, "font-src 'none'");
+        answer(&mock, "/first.js", JS, "console.log('first')");
+        let fetcher = FirstLast::new(mock, 0);
+        let (v, events) = settled(fetcher.clone());
+        assert_eq!(console(&events), ["first"]);
+        assert_eq!(fetcher.asked(), [""; 0]);
+        assert_eq!(v.font_stats().failed, 1);
+    });
+}
+
 /// What a script removes from the page before the parser comes to it changes nothing, and holds
 /// up neither the first paint nor the load.
 #[test]

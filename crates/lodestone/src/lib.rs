@@ -344,6 +344,7 @@ impl Engine {
             header_referrer_policy: lode_net::ReferrerPolicy::Default,
             header_csp: lode_net::Csp::default(),
             document_status: 0,
+            document_timing: None,
             next_is_xml: false,
             may_pause: false,
             image_seed: None,
@@ -2038,6 +2039,7 @@ pub struct View {
     /// `build_page` (see the `csp` module).
     header_csp: lode_net::Csp,
     document_status: u16,
+    document_timing: Option<lode_js::dom::ResourceTiming>,
     /// The document being committed can be shown before all of it is parsed (see the
     /// `script_parse` module), taken by `build_page`.
     may_pause: bool,
@@ -3612,12 +3614,16 @@ impl View {
             .is_some_and(|p| !p.unpainted() && Self::contentful(&p.display_list))
     }
 
+    /// Paint Timing's contentful: text, an image, or a background or border image that is a file
+    /// (a gradient is none).
     fn contentful(list: &lode_paint::DisplayList) -> bool {
         list.items.iter().any(|d| {
             matches!(
                 d,
                 lode_paint::DisplayItem::Image { .. }
                     | lode_paint::DisplayItem::ImageView { .. }
+                    | lode_paint::DisplayItem::BackgroundImage { .. }
+                    | lode_paint::DisplayItem::BorderImageUrl { .. }
                     | lode_paint::DisplayItem::Text { .. }
             )
         })
@@ -4595,6 +4601,7 @@ impl View {
                 self.header_referrer_policy = doc.referrer_policy;
                 self.header_csp = doc.csp.clone();
                 self.document_status = doc.status;
+                self.document_timing = doc.timing.clone();
                 self.next_is_xml = net::is_xml_kind(&doc.kind);
                 // A place to scroll to can be past what is there first.
                 self.may_pause = self.subresource_mode == LoadMode::Deferred
@@ -4857,6 +4864,9 @@ impl View {
         if let Some(loader) = &mut host.loader {
             loader.preload(&scan.document, url, &scan.scripts);
         }
+        if matches!(sheets.mode, stylesheets::FetchMode::Async) {
+            sheets.preload_fonts(scan, self.net.font_net());
+        }
         sheets
     }
 
@@ -4889,6 +4899,7 @@ impl View {
         preload::ParseSheets {
             cache,
             images: None,
+            fonts: Default::default(),
             url: url.clone(),
             allow_file: self.engine_config.allow_file_urls,
             fetcher: self.net.fetcher.clone(),
@@ -4940,6 +4951,7 @@ impl View {
         let referrer = self.document_referrer.take();
         let header_csp = std::mem::take(&mut self.header_csp);
         let status = std::mem::take(&mut self.document_status);
+        let timing = self.document_timing.take();
         // Scripts run while the page is parsed (HTML only; an XHTML document runs none).
         let (ahead, mut early_sheets) = (self.ahead.take())
             .filter(|a| a.is_for(&url, encoding, &header_csp, self.header_referrer_policy))
@@ -4956,6 +4968,7 @@ impl View {
         let parsed = match script.as_mut() {
             Some(host) => {
                 host.document_status = status;
+                host.document_timing = timing;
                 host.environment = self.environment;
                 host.set_viewport(self.viewport.style_viewport());
                 host.configure_view(self.hidden, self.max_touch);
@@ -5082,13 +5095,14 @@ impl View {
             .map(RefCell::into_inner)
             .filter(|s| *s.csp == *csp);
         let (early, (policy, live_csp)) = match early {
-            Some(s) => (Some((s.cache, s.images)), (s.policy, s.live_csp)),
+            Some(s) => (Some((s.cache, (s.images, s.fonts))), (s.policy, s.live_csp)),
             None => (
                 None,
                 csp::wrap_reporting(&csp, self.net.policy.clone(), reports, script.is_some()),
             ),
         };
-        let (early, early_images) = early.unzip();
+        let (early, ahead) = early.unzip();
+        let (early_images, early_fonts) = ahead.unzip();
         // The parser built the tree without a log; from here on every change is recorded.
         document.enable_mutation_log();
         // A script that read layout while parsing turned the log on early: its styles are brought
@@ -5204,6 +5218,7 @@ impl View {
             (Some(font_net), referrer_policy),
         );
         fonts.script = script.as_ref().map(|h| h.fonts.clone());
+        fonts.preloads = early_fonts.unwrap_or_default();
         // A new document starts with an empty cache: nothing is kept across a rebuild.
         let mut layout_cache = lode_layout::LayoutCache::with_block_reuse();
         let early = parse_styles.and_then(|early| {
@@ -5261,7 +5276,8 @@ impl View {
         }
         images.touch_inline();
         images::load_backgrounds(&mut images, &document, &layout);
-        if images::take_content(&mut images, &layout) {
+        let shapes = images::load_shapes(&mut images, &layout);
+        if shapes || images::take_content(&mut images, &layout) {
             layout = lode_layout::layout_with_images(
                 &document,
                 &styles,
@@ -5982,10 +5998,17 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                     &page.images.by_node,
                     nodes,
                 )
-                .map(|shown| {
-                    images::load_backgrounds(&mut page.images, &page.document, &page.layout) | shown
-                })
-                .filter(|_| !images::take_content(&mut page.images, &page.layout)),
+                .and_then(|shown| {
+                    let shown =
+                        images::load_backgrounds(&mut page.images, &page.document, &page.layout)
+                            | shown;
+                    if images::load_shapes(&mut page.images, &page.layout)
+                        || images::take_content(&mut page.images, &page.layout)
+                    {
+                        return None;
+                    }
+                    Some(shown)
+                }),
                 None => Some(false),
             })
             .flatten()
@@ -6102,7 +6125,8 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
         page.images.place_inline();
     }
     images::load_backgrounds(&mut page.images, &page.document, &page.layout);
-    if images::take_content(&mut page.images, &page.layout) {
+    let shapes = images::load_shapes(&mut page.images, &page.layout);
+    if shapes || images::take_content(&mut page.images, &page.layout) {
         page.layout = layout_kept_styles(
             (&page.document, &page.styles, &page.fonts.ctx),
             (&page.layout_cache, &page.images.by_node),

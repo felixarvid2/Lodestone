@@ -278,8 +278,13 @@
         if(overflow.length<512)add(overflow,e);
     }
     function drain(){
-        if(!navigation)navigation=record(initialURL(),"navigation",0,0,0,0,0,0,null);
         const batch=takeNative();
+        if(!navigation){
+            // The host tells of the fetch of the document before any script runs.
+            let own=[initialURL(),"",0,0,0,0,0,0,null];
+            for(let i=0;i<batch.length;i++)if(batch[i][1]==="navigation")own=batch[i];
+            navigation=record(own[0],"navigation",0,own[5],own[3],own[2],own[6],own[7],own[8]);
+        }
         for(let i=0;i<batch.length;i++){
             const item=batch[i],name=item[0],kind=item[1],status=item[3],start=item[4],end=item[5];
             if(kind==="paint"){
@@ -287,6 +292,8 @@
                 for(let j=0;j<paint.length;j++)if(paint[j].name===name)seen=true;
                 if(!seen)add(paint,emit(make(PerformancePaintTiming,
                     {__proto__:null,name,entryType:"paint",startTime:end,duration:0})));
+            }else if(kind==="navigation"){
+                // Taken above.
             }else if(kind==="milestone"){
                 milestones[name]=end;
                 if(name==="loadEventEnd"&&!loaded){

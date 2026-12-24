@@ -138,6 +138,9 @@ struct Timeline {
     active: Cell<bool>,
     entries: RefCell<Vec<Entry>>,
     fetches: RefCell<HashMap<u64, (String, f64, &'static str)>>,
+    /// The document's own fetch, and what of its load has happened (Navigation Timing).
+    navigation: RefCell<Option<(f64, Option<Detail>)>>,
+    milestones: RefCell<Vec<(String, f64)>>,
     /// The instant of clock zero, once the host started the clock.
     origin: Cell<Option<Instant>>,
 }
@@ -215,11 +218,28 @@ impl crate::JsContext {
         if let Some(t) = self.ctx.get_data::<Timeline>()
             && name.len() <= 4096
         {
-            t.push(Entry::plain(
-                name.into(),
-                kind,
-                crate::event_loop::clock_ms(&self.ctx),
-            ));
+            let mut now = crate::event_loop::clock_ms(&self.ctx);
+            if kind == "milestone" {
+                // 0 says that it has not happened. The clock can start later.
+                now = now.max(0.1);
+                let mut seen = t.milestones.borrow_mut();
+                if !seen.iter().any(|(n, _)| n == name) {
+                    seen.push((name.into(), now));
+                }
+            }
+            t.push(Entry::plain(name.into(), kind, now));
+        }
+    }
+
+    /// The fetch of the document itself, before any script runs. The page's clock counts from
+    /// its start.
+    pub fn record_navigation(&mut self, timing: ResourceTiming) {
+        if let Some(t) = self.ctx.get_data::<Timeline>() {
+            t.origin.set(Some(timing.start));
+            let anchor = (0., timing.start);
+            let entry = entry_of(timing, anchor, None);
+            *t.navigation.borrow_mut() = Some((entry.end, entry.detail));
+            t.push(entry);
         }
     }
 
@@ -250,6 +270,45 @@ impl crate::JsContext {
         Some(self.eval("__lodeTiming()"))
     }
 }
+/// The time of a phase of the document's load, by the name of its attribute in
+/// `PerformanceTiming`: nothing when it has not happened, 0 when it is only known that it has.
+pub(crate) fn navigation_phase(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let name = super::arg_string(args, 0, ctx)?;
+    let Some(t) = ctx.get_data::<Timeline>() else {
+        return Ok(JsValue::undefined());
+    };
+    let (end, detail) = t.navigation.borrow().unwrap_or_default();
+    let phase = |i: usize| Some(detail.map_or(0., |d| d[i]));
+    let optional = |i: usize| {
+        detail
+            .map(|d| d[i])
+            .filter(|_| detail.is_some_and(|d| d[i] > 0.))
+    };
+    let at = match name.as_str() {
+        "navigationStart" => Some(0.),
+        // From the start of the navigation, which can be 0.
+        "redirectStart" => detail.filter(|d| d[1] > 0.).map(|d| d[0]),
+        "redirectEnd" => optional(1),
+        "fetchStart" => phase(2),
+        "domainLookupStart" => phase(3),
+        "domainLookupEnd" => phase(4),
+        "connectStart" => phase(5),
+        "connectEnd" => phase(6),
+        "secureConnectionStart" => optional(7),
+        "requestStart" => phase(8),
+        "responseStart" | "domLoading" => phase(9),
+        "responseEnd" => Some(end),
+        _ => (t.milestones.borrow().iter())
+            .find(|(n, _)| *n == name)
+            .map(|m| m.1),
+    };
+    Ok(at.map_or_else(JsValue::undefined, JsValue::from))
+}
+
 fn take(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let entries = ctx
         .get_data::<Timeline>()

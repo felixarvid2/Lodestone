@@ -828,6 +828,26 @@ fn a_light_web_face_is_emboldened_without_getting_wider() {
 }
 
 #[test]
+fn a_bold_or_italic_file_that_is_declared_normal_is_not_changed_again() {
+    let ctx = FontContext::with_bundled_fonts();
+    let file = include_bytes!("../fonts/LiberationSans-BoldItalic.ttf");
+    ctx.add_web_face(
+        desc("Heading", (400, 400), WebStyle::Normal, &[]),
+        &font(file),
+    )
+    .unwrap();
+    let normal = styled(&ctx, &["Heading"], 400, 100.0, 0.0);
+    let bold = styled(&ctx, &["Heading"], 700, 100.0, 14.0);
+    let outline = |f: FontId| {
+        let glyph = ctx.shape(f, 40.0, "l").glyphs[0];
+        let outline = ctx.glyph_outline(glyph.font, glyph.glyph_id, 40.0);
+        (outline.unwrap().bounds(), ctx.is_slanted(glyph.font))
+    };
+    assert_eq!(outline(bold), outline(normal));
+    assert!(outline(bold).1);
+}
+
+#[test]
 fn the_whole_family_list_is_searched_for_each_character() {
     let ctx = FontContext::with_bundled_fonts();
     let add = |name: &str, data: &[u8], ranges: &[(u32, u32)], order: u32| {

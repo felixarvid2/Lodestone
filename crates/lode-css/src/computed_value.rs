@@ -2031,6 +2031,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("shape-image-threshold", |s, _| {
+        scalar(s.shape_image_threshold)
+    }),
     ("shape-margin", |s, _| lp(s.shape_margin.clone())),
     ("shape-outside", |s, _| images::shape_outside(s)),
     ("stop-color", |s, _| svg(s, Prop::StopColor)),

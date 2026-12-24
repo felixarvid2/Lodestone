@@ -1816,9 +1816,12 @@ impl<T: TextSystem> InkCache<'_, T> {
             let exact = finite(exact).clamp(1.0, MAX_DECORATION_THICKNESS);
             let thickness = exact.floor();
             use lode_css::TextUnderlinePosition as P;
-            let auto_offset = match d.underline_position {
-                P::FromFont | P::FromFontLeft | P::FromFontRight => finite(dm.underline_offset),
-                _ => (exact / 2.0).ceil(),
+            // A given offset is added to the font's own place.
+            let (auto_offset, start) = match d.underline_position {
+                P::FromFont | P::FromFontLeft | P::FromFontRight => {
+                    (finite(dm.underline_offset), finite(dm.underline_offset))
+                }
+                _ => ((exact / 2.0).ceil(), 0.0),
             };
             let line = |kind, top: f32| DecorationLine {
                 kind,
@@ -1848,7 +1851,7 @@ impl<T: TextSystem> InkCache<'_, T> {
                         );
                         match (under, given) {
                             (false, None) => baseline + auto_offset,
-                            (false, Some(v)) => baseline + v,
+                            (false, Some(v)) => baseline + start + v,
                             (true, v) => baseline + descent + v.unwrap_or(0.0).floor() + 1.0,
                         }
                     }
@@ -1872,7 +1875,7 @@ impl<T: TextSystem> InkCache<'_, T> {
                                 baseline - ascent - given.unwrap_or(0.0) - thickness
                             } else {
                                 match given {
-                                    Some(v) => baseline - v - thickness,
+                                    Some(v) => baseline - start - v - thickness,
                                     None => baseline - auto_offset - thickness,
                                 }
                             }
@@ -1880,7 +1883,7 @@ impl<T: TextSystem> InkCache<'_, T> {
                             baseline + descent + given.unwrap_or(0.0)
                         } else {
                             match given {
-                                Some(v) => baseline + v,
+                                Some(v) => baseline + start + v,
                                 None => baseline + auto_offset,
                             }
                         }

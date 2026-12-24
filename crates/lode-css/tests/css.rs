@@ -1095,8 +1095,8 @@ fn linear_gradient_invalid() {
         "linear-gradient(red, banana)",
         "linear-gradient(red, blue) red",
         // `url()` is a valid image now (see background_layers.rs); a malformed one is not.
-        "linear-gradient(red, blue), none, url()",
-        "url()",
+        "linear-gradient(red, blue), none, url(a b)",
+        "url(a b)",
         "linear-gradient(red, blue) linear-gradient(red, blue)",
         "red",
         "none none",
@@ -6853,9 +6853,17 @@ fn shape_outside_invalid_declarations_are_dropped() {
         "circle(5px) padding-box",
         "polygon(0 0, 10px 0, 5px 10px)",
         "polygon(evenodd, 0 0, 100% 0, 50% 100%) content-box",
+        "url(#x)",
+        "url(\"a.png\")",
+        "linear-gradient(red, blue)",
+        "radial-gradient(red, blue)",
     ];
     let bad = [
-        "url(#x)",
+        "url(#a) content-box",
+        "linear-gradient(red, blue) border-box",
+        "url()",
+        "image-set(url(a.png) 1x)",
+        "url(#a) url(b.png)",
         "polygon()",
         "polygon(0 0, 1px)",
         "fill-box",
@@ -6945,6 +6953,84 @@ fn shape_margin_is_non_negative_not_inherited_and_serialized() {
 }
 
 #[test]
+fn shape_outside_accepts_url_and_gradient_images() {
+    let c = shape_outside("url(\"shape.png\")").unwrap();
+    assert_eq!(c.shape, None);
+    assert_eq!(c.reference_box, GeometryBox::MarginBox);
+    assert_eq!(c.image, Some(ShapeOutsideImage::Url("shape.png".into())));
+    let c = shape_outside("linear-gradient(to right, red 50%, transparent 50%)").unwrap();
+    assert!(c.shape.is_none());
+    assert!(matches!(
+        c.image,
+        Some(ShapeOutsideImage::Gradient(lode_css::Gradient {
+            kind: lode_css::GradientKind::Linear(lode_css::GradientDirection::Angle(90.0)),
+            ..
+        }))
+    ));
+    let c = shape_outside("radial-gradient(circle, red, blue)").unwrap();
+    assert!(matches!(c.image, Some(ShapeOutsideImage::Gradient(_))));
+    let c = shape_outside("conic-gradient(red, blue)").unwrap();
+    assert!(matches!(c.image, Some(ShapeOutsideImage::Gradient(_))));
+}
+
+#[test]
+fn shape_image_threshold_is_clamped_not_inherited_and_serialized() {
+    assert_eq!(one("color: red").shape_image_threshold, 0.0);
+    assert_eq!(
+        one("shape-image-threshold: 0.25").shape_image_threshold,
+        0.25
+    );
+    assert_eq!(one("shape-image-threshold: 50%").shape_image_threshold, 0.5);
+    assert_eq!(
+        one("shape-image-threshold: calc(10 / 100)").shape_image_threshold,
+        0.1
+    );
+    assert_eq!(one("shape-image-threshold: 1.5").shape_image_threshold, 1.0);
+    assert_eq!(one("shape-image-threshold: -1").shape_image_threshold, 0.0);
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "shape-image-threshold: 0.4")],
+    );
+    let inner = el(&mut d, outer, "div", &[]);
+    let inh = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "shape-image-threshold: inherit")],
+    );
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(outer).unwrap().shape_image_threshold, 0.4);
+    assert_eq!(st.get(inner).unwrap().shape_image_threshold, 0.0);
+    assert_eq!(st.get(inh).unwrap().shape_image_threshold, 0.4);
+}
+
+#[test]
+fn shape_image_values_are_bounded() {
+    let long = format!("url({})", "a".repeat(8193));
+    assert!(
+        shape_outside(&long).is_none(),
+        "an over-long URL is invalid"
+    );
+    for v in [
+        "calc(1e30)",
+        "calc(1e30 * 1e30)",
+        "calc(0 / 0)",
+        "-1e30",
+        "100000%",
+    ] {
+        let s = one(&format!("shape-image-threshold: {v}"));
+        assert!(
+            s.shape_image_threshold.is_finite() && (0.0..=1.0).contains(&s.shape_image_threshold),
+            "{v}: {}",
+            s.shape_image_threshold
+        );
+    }
+}
+
+#[test]
 fn shape_outside_and_margin_are_reported_by_supports() {
     let v = vp(800.0, 600.0);
     let red = |q: &str| {
@@ -6962,15 +7048,22 @@ fn shape_outside_and_margin_are_reported_by_supports() {
         "shape-outside: circle(5px) content-box",
         "shape-outside: polygon(evenodd, 0 0, 10px 0, 5px 10px)",
         "shape-outside: polygon(nonzero, 0 0, 10px 0, 5px 10px) content-box",
+        "shape-outside: url(#a)",
+        "shape-outside: linear-gradient(to right, red 50%, transparent 50%)",
+        "shape-image-threshold: 0.5",
+        "shape-image-threshold: 50%",
+        "shape-image-threshold: calc(1 / 2)",
         "shape-margin: 10px",
         "shape-margin: 10%",
     ] {
         assert!(red(&format!("({f})")), "{f}");
     }
     for f in [
-        "shape-outside: url(#a)",
+        "shape-outside: url(#a) content-box",
         "shape-outside: polygon()",
         "shape-outside: fill-box",
+        "shape-image-threshold: auto",
+        "shape-image-threshold: 1px",
         "shape-margin: -1px",
     ] {
         assert!(!red(&format!("({f})")), "{f}");
@@ -7406,6 +7499,40 @@ fn text_decoration_shorthand_takes_style_and_thickness() {
             s.text_decoration_line.overline && !s.text_decoration_line.underline,
             "{v}"
         );
+    }
+}
+
+/// Decorations stop at floating and absolutely positioned boxes, at atomic inlines and at ruby
+/// annotations, but not at the items of a flex or grid container.
+#[test]
+fn decorations_are_not_propagated_out_of_the_line() {
+    for (style, stops) in [
+        ("", false),
+        ("display: block", false),
+        ("display: flex", false),
+        ("position: relative", false),
+        ("float: left", true),
+        ("position: absolute", true),
+        ("position: fixed", true),
+        ("display: inline-block", true),
+        ("display: inline-flex", true),
+        ("display: inline-table", true),
+        ("display: ruby-text", true),
+    ] {
+        for (parent, item) in [("block", false), ("flex", true), ("inline-grid", true)] {
+            let (mut d, _, _, body) = skeleton("");
+            let outer = format!("display: {parent}; text-decoration: underline");
+            let outer = el(&mut d, body, "div", &[("style", &outer)]);
+            let i = el(&mut d, outer, "i", &[("style", style)]);
+            let b = el(&mut d, i, "b", &[]);
+            let styles = styled_only_style(&d);
+            let stops = stops && !(item && style.starts_with("display: inline"));
+            assert_eq!(
+                styles.get(b).unwrap().text_decorations.is_empty(),
+                stops,
+                "{style} in {parent}"
+            );
+        }
     }
 }
 
@@ -7964,8 +8091,6 @@ fn mask_shorthand_parses_layers_and_resets_longhands() {
 #[test]
 fn mask_invalid_values_are_rejected() {
     for bad in [
-        "mask-image: url()",
-        "mask-image: url('')",
         "mask-image: url('a.png' x)",
         "mask-image: url(a b.png)",
         "mask-image: url(a.png) none",

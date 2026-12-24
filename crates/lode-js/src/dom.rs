@@ -100,6 +100,7 @@ mod timeline;
 mod transferables;
 pub use document::ReadyState;
 pub use scripts::{InlineGate, InlineScript};
+pub(crate) use timeline::navigation_phase;
 pub use timeline::{ResourcePhases, ResourceTiming};
 mod channels;
 mod event_handlers;

@@ -1,6 +1,6 @@
 // User Timing entries share the event loop's coarsened clock and never escape
 // through the mutable backing array. Script may clear entries to free space.
-(function (performance) {
+(function (performance, phase) {
     "use strict";
     const now = performance.now, StringCtor = String, finite = Number.isFinite;
     const clone = structuredClone, freeze = Object.freeze, define = Object.defineProperties;
@@ -33,27 +33,34 @@
         return n;
     }
     // The read-only attributes of PerformanceTiming (see `legacy` below).
-    const timing = new Set(["navigationStart", "unloadEventStart", "unloadEventEnd",
+    const names = freeze(["navigationStart", "unloadEventStart", "unloadEventEnd",
         "redirectStart", "redirectEnd", "fetchStart", "domainLookupStart", "domainLookupEnd",
         "connectStart", "connectEnd", "secureConnectionStart", "requestStart", "responseStart",
         "responseEnd", "domLoading", "domInteractive", "domContentLoadedEventStart",
         "domContentLoadedEventEnd", "domComplete", "loadEventStart", "loadEventEnd"]);
+    const timing = new Set(names);
     const has = Function.call.bind(Set.prototype.has);
     const window = () => typeof document !== "undefined";
     const originOf = Object.getOwnPropertyDescriptor(performance, "timeOrigin").get;
     const round = Math.round;
     // Navigation Timing Level 1 (`performance.timing`, `performance.navigation`), which sites
-    // still read for navigationStart. No phase times are recorded, so every attribute but
-    // navigationStart and fetchStart is 0, the value of a phase that has not happened.
+    // still read. `phase` gives the time of a phase on the page's clock, and nothing for one that
+    // has not happened, whose attribute is 0.
     let legacyTiming, legacyNavigation;
     function legacy() {
         if (!legacyTiming) {
             const start = round(originOf.call(performance));
             const values = Object.create(null);
-            for (const name of timing) values[name] = 0;
-            values.navigationStart = values.fetchStart = start;
-            const data = { ...values };
-            legacyTiming = freeze(define(values, { toJSON: { value() { return { ...data }; } } }));
+            const data = () => {
+                const all = {};
+                for (const name of names) all[name] = values[name];
+                return all;
+            };
+            for (const name of names) defineOne(values, name, { __proto__: null, enumerable: true, get() {
+                const at = phase(name);
+                return at === undefined ? 0 : start + round(at);
+            } });
+            legacyTiming = freeze(define(values, { toJSON: { value: data } }));
             const nav = { type: 0, redirectCount: 0 };
             legacyNavigation = freeze(define({ ...nav,
                 TYPE_NAVIGATE: 0, TYPE_RELOAD: 1, TYPE_BACK_FORWARD: 2, TYPE_RESERVED: 255 },
@@ -161,4 +168,4 @@
             throw new Exception(`${name} is a navigation timing name`, "SyntaxError");
         return buildMark(name, options, false);
     };
-})(performance);
+})

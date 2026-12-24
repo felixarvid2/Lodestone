@@ -732,6 +732,12 @@ pub(super) fn shape_outside(s: &ComputedStyle) -> String {
     let Some(shape) = &s.shape_outside else {
         return "none".into();
     };
+    if let Some(image) = &shape.image {
+        return match image {
+            crate::ShapeOutsideImage::Gradient(g) => gradient(g),
+            crate::ShapeOutsideImage::Url(u) => url(u),
+        };
+    }
     let bounds = match shape.reference_box {
         GeometryBox::BorderBox => "border-box",
         GeometryBox::ContentBox => "content-box",

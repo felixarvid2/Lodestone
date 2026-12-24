@@ -1420,6 +1420,65 @@ fn timeline_observer_registered_in_the_head_sees_the_completed_navigation() {
 }
 
 #[test]
+fn a_page_sees_the_times_of_its_own_load() {
+    big_stack(|| {
+        let (mut v, _) =
+            setup("<p>x</p><script>console.log(performance.timing.loadEventEnd)</script>");
+        assert_eq!(wait(&mut v, 1), ["0"]);
+        let _ = v.render();
+        let logs = run(
+            &mut v,
+            r#"
+          const n = performance.getEntriesByType('navigation')[0], t = performance.timing;
+          const up = list => list.every((x, i) => i === 0 || list[i - 1] <= x);
+          console.log(n.responseStatus, n.decodedBodySize > 0, n.transferSize > n.encodedBodySize,
+            up([0, n.fetchStart, n.requestStart, n.responseStart, n.responseEnd]),
+            n.domInteractive > 0, up([n.domInteractive, n.domContentLoadedEventStart,
+              n.domContentLoadedEventEnd, n.domComplete, n.loadEventStart, n.loadEventEnd]),
+            n.duration === n.loadEventEnd, n.loadEventEnd <= performance.now());
+          console.log(up([t.navigationStart, t.fetchStart, t.domainLookupStart, t.connectEnd,
+              t.requestStart, t.responseStart, t.responseEnd]),
+            up([t.navigationStart, t.domInteractive, t.domContentLoadedEventStart, t.domComplete,
+              t.loadEventStart, t.loadEventEnd]),
+            t.domLoading >= t.navigationStart, t.toJSON().loadEventEnd === t.loadEventEnd,
+            t.redirectStart, t.redirectEnd, t.unloadEventEnd,
+            performance.measure('x', 'domComplete', 'loadEventEnd').duration >= 0);
+        "#,
+        );
+        assert_eq!(
+            logs,
+            [
+                "200 true true true true true true true",
+                "true true true true 0 0 0 true"
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_background_image_is_a_contentful_paint_and_a_gradient_is_none() {
+    const DOT: &str =
+        "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAAAAAAALAAAAAABAAEAAAIBRAA7";
+    big_stack(|| {
+        for (image, paints) in [
+            ("linear-gradient(red, blue)".to_owned(), "first-paint"),
+            (format!("url({DOT})"), "first-paint,first-contentful-paint"),
+        ] {
+            let (mut v, _) = setup(&format!(
+                "<div style='height: 50px; background: {image}'></div><script>console.log(1)</script>"
+            ));
+            assert_eq!(wait(&mut v, 1), ["1"]);
+            let _ = v.render();
+            let logs = run(
+                &mut v,
+                "console.log(performance.getEntriesByType('paint').map(e => e.name).join())",
+            );
+            assert_eq!(logs, [paints], "{image}");
+        }
+    });
+}
+
+#[test]
 fn timeline_filters_cross_origin_sizes_and_delivers_buffered_entries() {
     big_stack(|| {
         let (mut v, m) = setup("<p>visible</p><script>console.log('ready')</script>");

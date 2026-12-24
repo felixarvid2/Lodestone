@@ -1005,6 +1005,13 @@ fn install(ctx: &mut Context, state: Rc<LoopState>) -> JsResult<()> {
         ctx,
     )?
     .evaluate(ctx)?;
+    let phase =
+        NativeFunction::from_fn_ptr(crate::dom::navigation_phase).to_js_function(ctx.realm());
+    let performance = ctx.global_object().get(js_string!("performance"), ctx)?;
+    let detached_mark = detached_mark
+        .as_callable()
+        .ok_or_else(|| JsNativeError::typ().with_message("user timing"))?
+        .call(&JsValue::undefined(), &[performance, phase.into()], ctx)?;
     ctx.insert_data(DetachedMark(detached_mark));
     // `f(...a)` is a bytecode call: the callback runs inside the budgeted evaluation of the
     // script that calls the trampoline, not on Boa's synchronous native path.
@@ -1141,6 +1148,14 @@ impl EventLoop {
     pub fn follow_time_early(&mut self) {
         self.follow_time(Instant::now());
         self.state.started.set(false);
+    }
+
+    /// [`Self::follow_time_early`] from `zero`, an earlier instant that stays the zero of the
+    /// clock: that at which a navigation started.
+    pub fn follow_time_from(&mut self, zero: Instant) {
+        self.follow_time(zero);
+        self.state.started.set(false);
+        self.state.clock.note_read();
     }
 
     /// Starts the clock of a host whose first time is `now`, and returns its zero: `now`, or an

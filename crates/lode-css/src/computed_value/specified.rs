@@ -200,6 +200,25 @@ fn clipping_and_mask_geometry() {
         "shape-outside:none;shape-margin:10%",
         &[("shape-outside", "none"), ("shape-margin", "10%")],
     );
+    check(
+        "shape-outside:url(\"shape.png\")",
+        &[("shape-outside", "url(\"shape.png\")")],
+    );
+    check(
+        "shape-outside:linear-gradient(to right, red 50%, transparent 50%)",
+        &[(
+            "shape-outside",
+            "linear-gradient(90deg, rgb(255, 0, 0) 50%, rgba(0, 0, 0, 0) 50%)",
+        )],
+    );
+    check(
+        "shape-image-threshold:0.25",
+        &[("shape-image-threshold", "0.25")],
+    );
+    check(
+        "shape-image-threshold:1.5",
+        &[("shape-image-threshold", "1")],
+    );
 }
 #[test]
 fn edges_and_borders_use_css_quad_reduction() {

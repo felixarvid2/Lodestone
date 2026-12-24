@@ -69,9 +69,9 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use lode_css::{FontFaceRule, FontFaceStyle, FontSource, Stylesheet, Viewport};
@@ -327,6 +327,146 @@ impl Declared {
     }
 }
 
+/// Most fonts that are fetched before a page's sheets ask for them.
+const MAX_FONT_PRELOADS: usize = 8;
+
+/// The fonts that the source of a page names in `<link rel=preload as=font>`, requested before
+/// the sheets that use them are there. A face whose `src` is one of them takes over its fetch.
+/// Dropping this gives them up.
+#[derive(Default)]
+pub(crate) struct FontPreloads {
+    fetches: Vec<(Url, Arc<Mutex<Early>>)>,
+    asked: usize,
+    cancel: CancelToken,
+}
+
+type Deliver = Box<dyn FnOnce(u64, FontOutcome) + Send>;
+
+/// The fetch of a preload.
+enum Early {
+    Running,
+    Done(u64, FontOutcome),
+    /// Where the answer goes that is still to come.
+    Wanted(Deliver),
+    Taken,
+}
+
+impl Early {
+    /// Gives the answer of the fetch to `deliver`, now or when it comes.
+    fn hand_over(slot: &Mutex<Early>, deliver: Deliver) {
+        let mut state = slot.lock().unwrap_or_else(|e| e.into_inner());
+        match std::mem::replace(&mut *state, Early::Taken) {
+            Early::Done(encoded, outcome) => {
+                drop(state);
+                deliver(encoded, outcome);
+            }
+            _ => *state = Early::Wanted(deliver),
+        }
+    }
+
+    fn finish(slot: &Mutex<Early>, encoded: u64, outcome: FontOutcome) {
+        let mut state = slot.lock().unwrap_or_else(|e| e.into_inner());
+        match std::mem::replace(&mut *state, Early::Taken) {
+            Early::Wanted(deliver) => {
+                drop(state);
+                deliver(encoded, outcome);
+            }
+            _ => *state = Early::Done(encoded, outcome),
+        }
+    }
+}
+
+impl FontPreloads {
+    /// Requests the fonts that `links` of `document` name, on the worker pool, as a face of the
+    /// document at `document_url` does.
+    pub(crate) fn request(
+        &mut self,
+        (document, links, base): (&lode_dom::Document, &[lode_dom::NodeId], &Url),
+        net: &FontNet,
+        document_url: &Url,
+        referrer_policy: ReferrerPolicy,
+    ) {
+        let Some(fetcher) = &net.fetcher else {
+            return;
+        };
+        for el in links.iter().filter_map(|&n| document.element(n)) {
+            let Some(url) = preload_url(el, base) else {
+                continue;
+            };
+            let url = match policy::check_request(
+                &url,
+                Destination::Font,
+                Initiator::Document(document_url),
+            ) {
+                Verdict::Allow => url,
+                Verdict::Upgrade(upgraded) => upgraded,
+                _ => continue,
+            };
+            if self.asked >= MAX_FONT_PRELOADS || self.fetches.iter().any(|(u, _)| *u == url) {
+                continue;
+            }
+            let slot = Arc::new(Mutex::new(Early::Running));
+            let initiator = (net.origin.clone()).unwrap_or_else(|| Origin::of(document_url));
+            let job: Job = {
+                let (slot, cancel) = (Arc::clone(&slot), self.cancel.clone());
+                let (fetcher, policy) = (Arc::clone(fetcher), net.policy.clone());
+                let (page, top, url) = (document_url.clone(), net.top_url.clone(), url.clone());
+                Box::new(move || {
+                    let (encoded, outcome) = catch_unwind(AssertUnwindSafe(|| {
+                        fetch_font(
+                            &*fetcher,
+                            policy.as_deref(),
+                            (&page, &initiator, top.as_ref()),
+                            &url,
+                            referrer_policy,
+                            &cancel,
+                        )
+                    }))
+                    .unwrap_or((0, FontOutcome::Failed));
+                    Early::finish(&slot, encoded, outcome);
+                })
+            };
+            if net.pool.try_submit(Place::at(&url), job).is_ok() {
+                self.asked += 1;
+                self.fetches.push((url, slot));
+            }
+        }
+    }
+
+    fn take(&mut self, url: &Url) -> Option<Arc<Mutex<Early>>> {
+        let at = self.fetches.iter().position(|(u, _)| u == url)?;
+        Some(self.fetches.swap_remove(at).1)
+    }
+}
+
+impl Drop for FontPreloads {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+/// The font that a `<link>` preloads. Faces are fetched with CORS and without credentials for
+/// another origin, so a link that asks in another way is of no use to them.
+fn preload_url(el: &lode_dom::ElementData, base: &Url) -> Option<Url> {
+    let is = |name: &str, value: &str| {
+        (el.attr(name)).is_some_and(|v| v.trim().eq_ignore_ascii_case(value))
+    };
+    let any = |name: &str| el.attr(name).is_none_or(|v| v.trim().is_empty());
+    let known = ["font/woff2", "font/woff", "font/ttf", "font/otf"];
+    let usable = el
+        .attr("rel")?
+        .split_ascii_whitespace()
+        .any(|t| t.eq_ignore_ascii_case("preload"))
+        && is("as", "font")
+        && el.attr("crossorigin").is_some()
+        && !is("crossorigin", "use-credentials")
+        && (any("media") || is("media", "all"))
+        && (any("type") || known.iter().any(|t| is("type", t)));
+    let mut url = lode_net::join_url(base, el.attr("href").filter(|_| usable)?)?;
+    url.set_fragment(None);
+    matches!(url.scheme(), "http" | "https").then_some(url)
+}
+
 /// A source waiting for a free slot (or for room in the engine's full worker queue).
 #[derive(Clone)]
 struct QueuedFetch {
@@ -370,6 +510,8 @@ pub(crate) struct PageFonts {
     /// Resource Timing records of loaded fonts, until the page's timeline takes them.
     pub(crate) timings: Vec<lode_js::dom::ResourceTiming>,
     blocked: Vec<Url>,
+    /// Fetches that began before the page was there.
+    pub(crate) preloads: FontPreloads,
 }
 
 impl std::fmt::Debug for PageFonts {
@@ -447,6 +589,7 @@ impl PageFonts {
             attempts: 0,
             timings: Vec::new(),
             blocked: Vec::new(),
+            preloads: FontPreloads::default(),
         }
     }
 
@@ -908,9 +1051,10 @@ impl PageFonts {
                 break;
             };
             let retry = next.clone();
+            let early = self.preloads.take(&next.fetch_url);
             // A new job for every submission: every check runs again on the worker.
             let job = fetch_job(
-                fetcher,
+                (fetcher, early.clone()),
                 net.policy.clone(),
                 (Arc::clone(&net.hub), net.tx.clone()),
                 self.cancel.clone(),
@@ -932,6 +1076,9 @@ impl PageFonts {
                 Err(SubmitError::Busy) => {
                     // Every worker is busy and the queue is full: try again later, in order,
                     // within the document's one deadline; the rule stays on this entry.
+                    if let Some(early) = early {
+                        self.preloads.fetches.push((retry.fetch_url.clone(), early));
+                    }
                     self.queue.push_front(retry);
                     self.wait.refused(&net.hub);
                     refused_last = Some(true);
@@ -970,7 +1117,7 @@ fn policy_allows(
 
 /// The job that fetches and parses one font on a worker.
 fn fetch_job(
-    fetcher: Arc<dyn Fetcher>,
+    (fetcher, early): (Arc<dyn Fetcher>, Option<Arc<Mutex<Early>>>),
     policy: Option<Arc<dyn ResourcePolicy>>,
     (hub, tx): (Arc<WakeHub>, Sender<FontResult>),
     cancel: CancelToken,
@@ -983,21 +1130,10 @@ fn fetch_job(
     ),
     (rule, source): (usize, usize),
 ) -> Job {
-    Box::new(move || {
-        // A panicking fetcher or parser must not kill the worker or leave the face pending.
-        let (encoded, outcome) = catch_unwind(AssertUnwindSafe(|| {
-            fetch_font(
-                &*fetcher,
-                policy.as_deref(),
-                (&document_url, &initiator, top_url.as_ref()),
-                &fetch_url,
-                referrer_policy,
-                &cancel,
-            )
-        }))
-        .unwrap_or((0, FontOutcome::Failed));
+    let done = cancel.clone();
+    let deliver = move |encoded, outcome| {
         // The page may be gone; a failed send is fine.
-        if !cancel.is_cancelled()
+        if !done.is_cancelled()
             && tx
                 .send(FontResult {
                     generation,
@@ -1010,6 +1146,33 @@ fn fetch_job(
         {
             hub.wake();
         }
+    };
+    Box::new(move || {
+        // The policy can have become stricter since the preload was requested.
+        if let Some(early) = early
+            && policy.as_deref().is_none_or(|p| {
+                catch_unwind(AssertUnwindSafe(|| {
+                    policy_allows(p, (&document_url, &initiator), &fetch_url, false)
+                }))
+                .unwrap_or(false)
+            })
+        {
+            Early::hand_over(&early, Box::new(deliver));
+            return;
+        }
+        // A panicking fetcher or parser must not kill the worker or leave the face pending.
+        let (encoded, outcome) = catch_unwind(AssertUnwindSafe(|| {
+            fetch_font(
+                &*fetcher,
+                policy.as_deref(),
+                (&document_url, &initiator, top_url.as_ref()),
+                &fetch_url,
+                referrer_policy,
+                &cancel,
+            )
+        }))
+        .unwrap_or((0, FontOutcome::Failed));
+        deliver(encoded, outcome);
     })
 }
 
