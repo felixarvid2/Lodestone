@@ -629,11 +629,18 @@ fn picture(
     size: (u32, u32),
     limits: &ImageLimits,
 ) -> Result<Picture, ImageError> {
-    let one = |item: &Item, max: (u32, u32), max_pixels: u64| {
+    // Grid cells may name the same bytes over and over.
+    let mut read = 0u64;
+    let mut one = |item: &Item, max: (u32, u32), max_pixels: u64| {
         if &item.kind != b"av01" {
             return Err(ImageError::UnsupportedFormat);
         }
         let data = p.data(item, limits.max_encoded_bytes)?;
+        read += data.len() as u64;
+        let limit = limits.max_encoded_bytes.saturating_mul(4);
+        if read > limit {
+            return Err(ImageError::EncodedTooLarge { limit });
+        }
         let av1 = Limits {
             max_width: max.0,
             max_height: max.1,
