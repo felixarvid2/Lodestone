@@ -1197,10 +1197,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `<details>` and `<summary>` (HTML §4.11.1, §15.5.4): **Implemented** (partial). The UA sheet makes the
   first `summary` child of a `details` a `display: list-item` with `list-style: disclosure-closed inside`
   (`disclosure-open` under `details[open]`; both are predefined counter styles, drawn as the glyphs
-  U+25B8 / U+25BE) and `counter-increment: none`. A closed `details` renders only that summary: box
-  generation (`lode-layout` `box_gen`, the slot model in spirit) skips all other children including text,
-  as if `display: none` applied to them; a box-tree filter rather than a cascade rule because text nodes
-  have no style and "first summary" is a sibling condition. Without a `summary` child a generated
+  U+25B8 / U+25BE) and `counter-increment: none`. The summary slot holds the first `summary` child;
+  the content slot is the `::details-content` pseudo-element (`lode-css` selector, cascade and
+  computed style; `lode-layout` box generation) wrapping every other child including text, generated
+  for open and closed `details`. `::details-content` inherits from the `details` element and accepts
+  every supported property (display, background, margins, padding, custom properties, ...); its
+  display can be `none`, `contents`, `block`, flex, grid, table or inline-level (`display: contents`
+  and `display: inline` still respect `content-visibility: hidden`). The UA sheet sets it to
+  `display: block; content-visibility: hidden` closed and `content-visibility: visible` open, so a
+  closed `details` renders only its summary while the wrapper's own box, background, margins and
+  size still apply; `getComputedStyle(details, "::details-content")` reads its computed style.
+  The slot children keep inheriting from the `details` element (like slotted children), not from
+  the pseudo-element's declarations. Without a `summary` child a generated
   "Details" block (`::before`, glyph in its text) is the default summary. A primary press and release
   on the summary or a non-interactive descendant (not links, controls, `label`, ...) flips `open`
   through the DOM mutation API (restyle and relayout by the dirty tracking, `FrameInvalidated`); the
@@ -1208,7 +1216,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   opening one closes the others, and at load only the first open one of a group stays open.
   Later changes to open and name enforce exclusivity and coalesce toggle events. The host of a
   generated summary handles Tab, Enter and Space. Find and fragment navigation can reveal hidden
-  matches. Remaining deviations include `::details-content` and disclosure animations.
+  matches. Remaining deviations include disclosure animations and transitions on `::details-content`.
 - List markers for `display: list-item`: **Implemented**. `list-style-type` none, any counter
   style (see "CSS Counter Styles 3" below: every predefined style of §6 and `@counter-style`
   rules) or a string; the `list-style` shorthand; `ol start`, `li value`, `ol reversed`. `list-style-position: outside` draws
