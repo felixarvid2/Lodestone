@@ -975,3 +975,30 @@ s.disabled=false;
 "#,
     );
 }
+
+#[test]
+fn cssom_counter_descriptors_remain_live_and_reject_invalid_edits() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync("@counter-style Ab {system:fixed 3; symbols:'X' Y; prefix:'('; suffix:'A; B'; range:infinite 20,30 infinite;pad:'0' 3; fallback:DECIMAL} @counter-style decimal {symbols:A}");
+const r=s.cssRules[0];
+ok(s.rules===s.cssRules && s.cssRules.length===1 && r instanceof CSSCounterStyleRule && r.type===CSSRule.COUNTER_STYLE_RULE,"type");
+ok(r.cssText==='@counter-style Ab { system: fixed 3; symbols: "X" Y; prefix: "("; suffix: "A; B"; pad: 3 "0"; range: infinite 20, 30 infinite; fallback: decimal; }',r.cssText);
+const before=r.cssText;
+r.system="cyclic";r.name="decimal";r.range="1 0";r.prefix="bad value";r.symbols="A; suffix:'x'";r.pad="65 'x'";
+ok(r.cssText===before,"validation");
+r.name="NewName";r.system="fixed 7";r.negative="'(' ')'";r.speakAs="words";r.additiveSymbols="'X' 10, V 5, I 1";
+ok(r.name==="NewName" && r.cssText.startsWith("@counter-style NewName { system: fixed 7;"),r.cssText);
+ok(r.negative==='"(" ")"' && r.additiveSymbols==='10 "X", 5 V, 1 I' && r.speakAs==="words","descriptors");
+r.name={toString(){r.suffix="'!'";return "Retained"}};
+ok(r.suffix==='"!"' && r.name==="Retained","reentrant");
+throws("SyntaxError",()=>s.insertRule("@counter-style none { symbols:A }"));
+s.replaceSync("@media screen { @counter-style foo { system: numeric; symbols: A B } @counter-style bar { system: extends decimal } }");
+const group=s.cssRules[0],[numeric,extension]=group.cssRules;
+numeric.symbols="A";extension.system="extends upper-roman";extension.symbols="X";
+ok(numeric.symbols==="A B" && extension.symbols==="" && extension.system==="extends upper-roman","system constraints");
+ok(group.cssText.includes("system: extends upper-roman;"),group.cssText);
+"##,
+    );
+}

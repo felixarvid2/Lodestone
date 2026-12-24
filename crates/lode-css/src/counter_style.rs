@@ -29,6 +29,9 @@
 //! [`MAX_REPRESENTATION_SYMBOLS`] symbols in an additive or symbolic representation (a value that
 //! needs more is out of the style's reach and uses the fallback).
 
+mod cssom;
+pub use cssom::CounterRuleText;
+
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 

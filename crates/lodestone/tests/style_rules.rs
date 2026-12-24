@@ -277,3 +277,23 @@ fn cssom_media_list_writes_restyle_the_original_sheet() {
         ],
     );
 }
+
+#[test]
+fn cssom_counter_symbols_change_generated_content_on_the_next_layout() {
+    check(
+        "<style>@counter-style steps{system:cyclic;symbols:'x'} \
+         p{display:inline-block;counter-reset:n 1}p::before{content:counter(n,steps)}</style><p></p>",
+        &[
+            (
+                "const p=$('p'),r=$('style').sheet.cssRules[0];const before=p.offsetWidth;\
+                 r.symbols='\"xxxxxxxx\"';return before>0&&p.offsetWidth>4*before",
+                "true",
+            ),
+            (
+                "const p=$('p'),r=$('style').sheet.cssRules[0];const before=p.offsetWidth;\
+                 r.name='other';return p.offsetWidth<before",
+                "true",
+            ),
+        ],
+    );
+}

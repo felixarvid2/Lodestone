@@ -141,6 +141,40 @@ fn media_list(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     Ok(JsArray::from_iter(values, ctx).into())
 }
 
+// A fresh array, kept in the private rule record. Editing a descriptor
+// revalidates the full proposal before anything is written to the sheet.
+fn counter_fields(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let read = |index: usize| -> JsResult<String> {
+        let s = args
+            .get(index)
+            .and_then(JsValue::as_string)
+            .ok_or_else(illegal)?;
+        if s.len() > MAX_TEXT {
+            return Err(quota(ctx));
+        }
+        Ok(s.to_std_string_lossy())
+    };
+    let head = read(0)?;
+    let body = read(1)?;
+    let edit = if args.len() > 2 {
+        Some((read(2)?, read(3)?))
+    } else {
+        None
+    };
+    let Some(rule) = lode_css::CounterRuleText::parse(
+        &head,
+        &body,
+        edit.as_ref().map(|(k, v)| (k.as_str(), v.as_str())),
+    ) else {
+        return Ok(JsValue::null());
+    };
+    let fields = [rule.head, rule.body, rule.name]
+        .into_iter()
+        .chain(rule.descriptors)
+        .map(|s| JsValue::from(JsString::from(s)));
+    Ok(JsArray::from_iter(fields, ctx).into())
+}
+
 fn key_text(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let source = args
         .first()
@@ -549,6 +583,7 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         join_texts,
         cssom_text,
         media_list,
+        counter_fields,
     ],
 };
 
@@ -594,6 +629,7 @@ pub(super) fn install(
             (&global, "CSSMediaRule", super::lazy::HIDDEN),
             (&global, "CSSImportRule", super::lazy::HIDDEN),
             (&global, "CSSNamespaceRule", super::lazy::HIDDEN),
+            (&global, "CSSCounterStyleRule", super::lazy::HIDDEN),
             (&global, "CSSFontFaceRule", super::lazy::HIDDEN),
             (&global, "CSSKeyframesRule", super::lazy::HIDDEN),
             (&global, "CSSKeyframeRule", super::lazy::HIDDEN),
