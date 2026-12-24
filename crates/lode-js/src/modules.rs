@@ -28,7 +28,7 @@ use boa_engine::{
 use url::Url;
 
 use crate::prepare::CodePartition;
-use crate::{Limits, Token, nests_within};
+use crate::{Limits, nests_within};
 mod maps;
 pub use maps::PageMap;
 
@@ -38,7 +38,8 @@ pub const MAX_MODULES: usize = 1024;
 pub const MAX_IMPORT_MAP_BYTES: usize = 256 << 10;
 /// Entries (specifier keys plus scope keys plus the keys of every scope) in one import map.
 pub const MAX_IMPORT_MAP_ENTRIES: usize = 4096;
-/// Module requests one source may make (static imports, re-exports and literal dynamic imports).
+/// Modules one source may import statically or re-export from. What `import()` names is loaded only
+/// when it is called, and a bundle's entry can name thousands.
 pub const MAX_REQUESTS_PER_MODULE: usize = 256;
 
 /// One specifier map: keys (longest first) and their addresses (`None`: blocked).
@@ -87,15 +88,13 @@ impl ModuleType {
     }
 }
 
-/// Static edges and literal dynamic imports in a module.
+/// The static edges of a module.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Requests {
     /// Static imports and re-exports: the module cannot link without them.
     pub statics: Vec<String>,
     /// Typed static imports and re-exports.
     pub typed: Vec<(String, ModuleType)>,
-    /// Dynamic `import()` calls whose argument is a string literal (and not also static).
-    pub dynamics: Vec<String>,
 }
 
 /// The module requests of `source`. `Err` is a syntax error (or a source over the limits), in
@@ -144,42 +143,13 @@ fn scan(source: &str, limits: &Limits, defer_syntax: bool) -> Result<Requests, S
             }
             _ => return Err("unsupported module attributes".into()),
         }
-    }
-    for s in dynamic_imports(source) {
-        if !out.statics.contains(&s) && !out.dynamics.contains(&s) {
-            out.dynamics.push(s);
+        if out.statics.len() + out.typed.len() > MAX_REQUESTS_PER_MODULE {
+            return Err(format!(
+                "a module may import at most {MAX_REQUESTS_PER_MODULE} modules"
+            ));
         }
     }
-    if out.statics.len() + out.typed.len() + out.dynamics.len() > MAX_REQUESTS_PER_MODULE {
-        return Err(format!(
-            "a module may request at most {MAX_REQUESTS_PER_MODULE} modules"
-        ));
-    }
     Ok(out)
-}
-
-/// The arguments of the `import()` calls whose argument is a plain string literal.
-fn dynamic_imports(source: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    // The last tokens: `import`, then `(`, then a string.
-    let mut state = 0;
-    crate::scan(source, usize::MAX, usize::MAX, |token, _| {
-        state = match (state, token) {
-            (_, Token::Word(b"import")) => 1,
-            (1, Token::Punct(b'(')) => 2,
-            (2, Token::Text(text)) => {
-                if found.len() < MAX_REQUESTS_PER_MODULE
-                    && !text.contains(&b'\\')
-                    && let Ok(text) = std::str::from_utf8(text)
-                {
-                    found.push(text.to_owned());
-                }
-                0
-            }
-            _ => 0,
-        };
-    });
-    found
 }
 
 /// A parsed import map (HTML, "import maps"): the top-level `imports` and the `scopes`, each a
@@ -605,8 +575,10 @@ impl WebModuleLoader {
             let meta = self.state.borrow().response_urls.get(&key).cloned();
             self.module(&key, meta.as_deref().unwrap_or(&url), None, context)
         } else {
+            // A `data:` URL can be long.
+            let shown: String = url.chars().take(200).collect();
             Err(JsNativeError::typ()
-                .with_message("module fetch failed")
+                .with_message(format!("module fetch failed: {shown}"))
                 .into())
         };
         loaded.finish(module, context);
@@ -739,13 +711,22 @@ mod tests {
     }
 
     #[test]
-    fn requests_are_static_then_literal_dynamic() {
+    fn only_static_imports_are_requests() {
         let src = "import a from './a.js'; export { b } from \"/b.js\"; import './a.js';\n\
                    const x = 'c'; import(x); import('./d.js').then(() => {});\n\
                    import('./a.js');";
         let r = module_requests(src, &Limits::default()).unwrap();
         assert_eq!(r.statics, ["./a.js", "/b.js"]);
-        assert_eq!(r.dynamics, ["./d.js"]);
+        // The entry of a bundle names every page of the site.
+        let pages: String = (0..2000)
+            .map(|i| format!("() => import('./page{i}.js'),"))
+            .collect();
+        let r = graph_requests(&format!("import './a.js'; [{pages}]"), &Limits::default()).unwrap();
+        assert_eq!(r.statics, ["./a.js"]);
+        let many: String = (0..=MAX_REQUESTS_PER_MODULE)
+            .map(|i| format!("import './{i}.js';"))
+            .collect();
+        assert!(graph_requests(&many, &Limits::default()).is_err());
     }
 
     #[test]
