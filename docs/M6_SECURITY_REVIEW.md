@@ -42,8 +42,8 @@ The findings list of gate 6 of the [M6 exit test](M6_EXIT_TEST.md#6-security).
 | | Limit | Outcome |
 | --- | --- | --- |
 | L1 | The network services parse hostile data with all the rights of the user | **Reduced**: no new programs, no local sockets, no files of the user, no writes (below) |
-| L2 | No public suffix list: a page under a suffix such as `com.sg` can share `Domain` cookies with unrelated sites | **Open**: fix, or the owner's acceptance |
-| L3 | A renderer may start threads without a limit and use up the user's process quota | **Open**: fix, or the owner's acceptance |
+| L2 | No public suffix list: a page under a suffix such as `com.sg` can share `Domain` cookies with unrelated sites | **Fixed**: the whole list is built in |
+| L3 | A renderer may start threads without a limit and use up the user's process quota | **Fixed**: 512 threads at most |
 
 - **L1.** Both services lock themselves down before they read anything
   (`lode_sandbox::confine_service`). seccomp, which is mandatory, denies `exec`, sockets other than
@@ -51,7 +51,13 @@ The findings list of gate 6 of the [M6 exit test](M6_EXIT_TEST.md#6-security).
   it, allows only reads of `/etc`, `/usr`, the libraries and the resolver's files in `/run`. What is
   left: a compromised service can still connect to any address, and without Landlock it can read
   the user's files. Test: `a_network_service_has_the_network_and_nothing_of_the_user`.
-- **L3.** `RLIMIT_NPROC` counts all processes of the user, so it does not fit; a cgroup's
-  `pids.max` would.
-
-Gate 6 is not passed while L2 and L3 are open.
+- **L2.** The `psl` crate has the public suffix list built in, both its parts. A `Domain` attribute
+  that is a public suffix is refused, also in saved cookies that are read back. A list is as new as
+  the crate: `cargo update -p psl` is part of making a release. Test:
+  `no_cookie_for_a_whole_public_suffix`.
+- **L3.** `RLIMIT_NPROC` counts all processes of the user, but since Linux 5.14 those of each user
+  namespace apart. A renderer enters one of its own before it reads anything, gives up the rights
+  it has there, and limits itself to 512 threads. It tries out whether the limit holds. Where it
+  does not (an older kernel, the superuser, a system that denies new namespaces) the broker counts
+  the renderer's threads four times a second and ends one with more; it can then still use up the
+  quota for that long. Tests: `threads` in `lode-sandbox`, `a_child_with_too_many_threads_ends`.

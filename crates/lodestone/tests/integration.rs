@@ -453,6 +453,8 @@ mod visibility_canvas;
 mod visible;
 #[path = "web_fonts.rs"]
 mod web_fonts;
+#[path = "webkit_box.rs"]
+mod webkit_box;
 #[path = "white_space_trim.rs"]
 mod white_space_trim;
 #[path = "will_change.rs"]

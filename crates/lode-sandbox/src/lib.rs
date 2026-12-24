@@ -6,7 +6,13 @@
 #[derive(Debug, Clone, Copy)]
 pub struct Protection {
     pub landlock: bool,
+    /// The kernel holds the process to [`MAX_THREADS`]. Else whoever started it has to watch.
+    pub threads: bool,
 }
+
+/// Most threads of a renderer at a time. A page uses a few tens: the engine's own, and those of
+/// its workers.
+pub const MAX_THREADS: u64 = 512;
 
 #[cfg(all(
     target_os = "linux",
@@ -61,6 +67,42 @@ mod linux {
             },
         )
         .map_err(error)
+    }
+    /// Limits the threads of this process, which has one so far. The kernel counts all processes
+    /// of a user together, but in a user namespace of its own a process counts alone (Linux
+    /// 5.14). Whether it does is tried out: not so on older kernels, for the superuser, and where
+    /// new namespaces are denied.
+    fn limit_threads() -> bool {
+        #[expect(deprecated, reason = "sound for all flags but CLONE_FILES")]
+        let own = rustix::thread::unshare(rustix::thread::UnshareFlags::NEWUSER);
+        if own.is_err() {
+            return false;
+        }
+        // The namespace gives rights within it. None is needed.
+        let none = rustix::thread::CapabilitySet::empty();
+        let _ = rustix::thread::set_capabilities(
+            None,
+            rustix::thread::CapabilitySets {
+                effective: none,
+                permitted: none,
+                inheritable: none,
+            },
+        );
+        let old = process::getrlimit(Resource::Nproc);
+        let set = |current, maximum| {
+            process::setrlimit(Resource::Nproc, Rlimit { current, maximum }).is_ok()
+        };
+        let starts = || {
+            let thread = std::thread::Builder::new().spawn(|| ());
+            thread.is_ok_and(|t| t.join().is_ok())
+        };
+        let max = Some(old.maximum.map_or(MAX_THREADS, |m| m.min(MAX_THREADS)));
+        let alone = set(Some(1), old.maximum) && !starts() && set(max, old.maximum) && starts();
+        if alone && set(max, max) {
+            return true;
+        }
+        set(old.current, old.maximum);
+        false
     }
     fn rule(args: &[(u8, u64, u64)]) -> Result<SeccompRule, String> {
         let tests = args
@@ -248,11 +290,13 @@ mod linux {
         seccompiler::apply_filter_all_threads(&bpf).map_err(error)?;
         Ok(Protection {
             landlock: ll.ruleset != RulesetStatus::NotEnforced,
+            threads: false,
         })
     }
 
     pub fn install() -> Result<Protection, String> {
         let bpf = program()?;
+        let threads = limit_threads();
         limit(Resource::As, 2 << 30)?;
         limit(Resource::Nofile, 32)?;
         limit(Resource::Core, 0)?;
@@ -271,6 +315,7 @@ mod linux {
         seccompiler::apply_filter_all_threads(&bpf).map_err(error)?;
         Ok(Protection {
             landlock: ll.ruleset != RulesetStatus::NotEnforced,
+            threads,
         })
     }
 }

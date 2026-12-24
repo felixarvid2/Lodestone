@@ -222,12 +222,13 @@ impl Site {
         let mut renderer = Process::spawn(&settings.executable, &["--renderer-process"])?;
         if settings.events {
             eprintln!(
-                "renderer sandbox: seccomp active, Landlock {}",
+                "renderer sandbox: seccomp active, Landlock {}, threads limited by the {}",
                 if renderer.landlock {
                     "active"
                 } else {
                     "unavailable"
-                }
+                },
+                if renderer.threads { "kernel" } else { "broker" }
             );
         }
         if !settings.fonts.is_empty() {
