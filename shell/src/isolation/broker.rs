@@ -272,7 +272,7 @@ impl Site {
     /// Checks a request to the page's own origin and adds its cookies. `None` refuses it.
     fn own(&mut self, root: &Url, message: &mut Message) -> io::Result<Option<Own>> {
         self.asked += 1;
-        if self.asked > 1024 {
+        if self.asked > requests::MAX_REQUESTS {
             return Err(io::Error::other("renderer request limit"));
         }
         // Its cookies are those of all answers that came before it.

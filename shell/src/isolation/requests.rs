@@ -20,7 +20,7 @@ const SLACK: Duration = Duration::from_secs(20);
 const GRACE: Duration = Duration::from_millis(100);
 /// Per document process and service. A page may ask for as long as it is open: what runs and waits
 /// at a time is bounded below, and this only ends the numbers.
-const MAX_REQUESTS: usize = 1 << 20;
+pub(super) const MAX_REQUESTS: usize = 1 << 20;
 /// Requests that nobody waits for but that have not ended.
 const MAX_ASIDE: usize = 64;
 /// All of them, with those for the page itself, which a full queue must not refuse.

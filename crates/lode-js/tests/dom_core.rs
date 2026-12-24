@@ -185,7 +185,7 @@ fn input_and_textarea_values_are_independent_of_defaults_after_an_edit() {
         );
         yes(
             &mut c,
-            "input.value = 'a'.repeat(3000); input.value.length === 2000",
+            "input.value = 'a'.repeat(600000); input.value.length === 524288",
         );
         assert!(thrown(&mut c, "Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').get.call(area)").contains("TypeError"));
         dom_error(
