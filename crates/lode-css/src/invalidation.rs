@@ -278,20 +278,125 @@ fn kinds(nth: &Nth) -> u8 {
     }
 }
 
-/// What the place among its siblings can change for an element: its own style, for the `own`
-/// kinds of places, and that of others, for the `others` kinds.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What a selector asks of the parent of an element (`child`), or of something above it: one of
+/// these names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Above {
+    child: bool,
+    names: Vec<u32>,
+}
+
+impl Above {
+    /// What the selector `parts` asks above the element its part `i` matches.
+    fn of(parts: &[Part], i: usize) -> Option<Above> {
+        // What is beside it has the same parent.
+        let beside = |c| matches!(c, Combinator::NextSibling | Combinator::SubsequentSibling);
+        let first = (0..=i).rev().find(|&i| !beside(parts[i].combinator))?;
+        let child = match parts[first].combinator {
+            Combinator::Child => true,
+            Combinator::Descendant => false,
+            _ => return None,
+        };
+        let mut names = HashSet32::default();
+        if !add_names(&parts[first.checked_sub(1)?].compound, &mut names) {
+            return None;
+        }
+        let mut names: Vec<u32> = names.into_iter().collect();
+        names.sort_unstable();
+        Some(Above { child, names })
+    }
+}
+
+/// The names of the parent of some elements, and of all that is above them.
+struct Parents<'d> {
+    doc: &'d Document,
+    parent: NodeId,
+    names: Vec<u32>,
+    above: std::cell::OnceCell<HashSet32>,
+}
+
+impl<'d> Parents<'d> {
+    fn new(doc: &'d Document, parent: NodeId) -> Self {
+        let mut names = Vec::new();
+        if let Some(data) = doc.element(parent) {
+            names_of(data, &mut names);
+        }
+        Parents {
+            doc,
+            parent,
+            names,
+            above: Default::default(),
+        }
+    }
+
+    fn have(&self, asked: Option<&Above>) -> bool {
+        let Some(asked) = asked else {
+            return true;
+        };
+        if asked.child {
+            return asked.names.iter().any(|n| self.names.contains(n));
+        }
+        let above = self.above.get_or_init(|| {
+            let mut all = HashSet32::default();
+            let mut names = Vec::new();
+            let mut cur = Some(self.parent);
+            while let Some(n) = cur {
+                if let Some(data) = self.doc.element(n) {
+                    names_of(data, &mut names);
+                    all.extend(&names);
+                }
+                cur = self.doc.node(n).parent();
+            }
+            all
+        });
+        asked.names.iter().any(|n| above.contains(n))
+    }
+}
+
+/// What a place of the kinds `asks` among its siblings can change for an element with `above` it:
+/// its own style, and that of others.
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Place {
-    own: u8,
-    others: u8,
+    asks: u8,
+    above: Option<Above>,
+    own: bool,
     to: Targets,
+}
+
+/// Most places told apart for one name. The rest count as one.
+const MAX_PLACES: usize = 128;
+
+fn put(places: &mut Vec<Place>, asks: u8, above: Option<&Above>, to: Option<&Targets>) {
+    let same = |p: &Place| p.asks == asks && p.above.as_ref() == above;
+    let i = match places.iter().position(same) {
+        Some(i) => i,
+        None if places.len() < MAX_PLACES => {
+            places.push(Place {
+                asks,
+                above: above.cloned(),
+                own: false,
+                to: Targets::default(),
+            });
+            places.len() - 1
+        }
+        None => MAX_PLACES - 1,
+    };
+    let place = &mut places[i];
+    if !same(place) {
+        place.asks |= asks;
+        place.above = None;
+    }
+    match to {
+        None => place.own = true,
+        Some(to) => place.to.add(to),
+    }
 }
 
 /// What depends on the place of an element among its siblings, by a name of the element.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Places {
-    named: HashMap32<Place>,
-    unnamed: Place,
+    named: HashMap32<Vec<Place>>,
+    unnamed: Vec<Place>,
     /// The kinds of places anything asks for.
     asked: u8,
     /// A compound to the left of a sibling combinator asks for its place from the end: what is
@@ -302,28 +407,22 @@ pub(crate) struct Places {
 impl Places {
     /// `c` asks for a place of the kinds `asks`. It matches the subject of its selector (`to`:
     /// `None`), or something that `to` is below or beside.
-    fn add(&mut self, c: &Compound, asks: u8, to: Option<&Targets>) {
+    fn add(&mut self, c: &Compound, asks: u8, above: Option<&Above>, to: Option<&Targets>) {
         self.asked |= asks;
         let mut names = HashSet32::default();
-        let put = |place: &mut Place| match to {
-            None => place.own |= asks,
-            Some(to) => {
-                place.others |= asks;
-                place.to.add(to);
-            }
-        };
         if add_names(c, &mut names) {
             for n in names {
-                put(self.named.entry(n).or_default());
+                put(self.named.entry(n).or_default(), asks, above, to);
             }
         } else {
-            put(&mut self.unnamed);
+            put(&mut self.unnamed, asks, above, to);
         }
     }
 
-    /// Records what `c` asks for with its pseudo-classes and as what follows a `+` or `~`
-    /// (`follows`), at `pos` in its selector.
-    pub(crate) fn scan(&mut self, c: &Compound, follows: bool, pos: Pos, to: &Targets) {
+    /// Records what the part `i` of a selector asks for with its pseudo-classes and as what
+    /// follows a `+` or `~` (`follows`), at `pos` in the whole.
+    pub(crate) fn scan(&mut self, parts: &[Part], i: usize, follows: bool, pos: Pos, to: &Targets) {
+        let c = &parts[i].compound;
         let mut asks = if follows { FROM_START } else { 0 };
         for p in &c.pseudos {
             asks |= match p {
@@ -337,14 +436,16 @@ impl Places {
         if asks == 0 {
             return;
         }
+        let above = Above::of(parts, i);
+        let above = above.as_ref();
         match pos {
-            Pos::Own => self.add(c, asks, None),
-            Pos::Anc => self.add(c, asks, Some(to)),
+            Pos::Own => self.add(c, asks, above, None),
+            Pos::Anc => self.add(c, asks, above, Some(to)),
             // What it is beside follows it, or counts it, and is recorded for that.
             Pos::Sib | Pos::Both => {
                 self.from_end_beside |= asks & (LAST | LAST_OF_TYPE | FROM_END | ANY) != 0;
                 if pos == Pos::Both {
-                    self.add(c, asks, Some(to));
+                    self.add(c, asks, above, Some(to));
                 }
             }
         }
@@ -415,6 +516,9 @@ impl Places {
         };
         ends(&mut (0..kids.len()), FIRST, FIRST_OF_TYPE);
         ends(&mut (0..kids.len()).rev(), LAST, LAST_OF_TYPE);
+        let parents = Parents::new(doc, parent);
+        let unnamed = self.unnamed.iter();
+        let unnamed: Vec<&Place> = unnamed.filter(|p| parents.have(p.above.as_ref())).collect();
         let mut names = Vec::new();
         for (i, &(node, data)) in kids.iter().enumerate() {
             let place = places[i];
@@ -422,19 +526,22 @@ impl Places {
                 continue;
             }
             let mut look = |p: &Place| {
-                if p.own & place != 0 {
+                if p.own {
                     own(node);
                 }
-                if p.others & place != 0 {
+                if !p.to.is_empty() {
                     others(node, &p.to);
                 }
             };
-            look(&self.unnamed);
+            let asks = |p: &&Place| p.asks & place != 0;
+            unnamed.iter().copied().filter(asks).for_each(&mut look);
             if !self.named.is_empty() {
                 names_of(data, &mut names);
-                for p in names.iter().filter_map(|n| self.named.get(n)) {
-                    look(p);
-                }
+                let named = names.iter().filter_map(|n| self.named.get(n)).flatten();
+                named
+                    .filter(asks)
+                    .filter(|p| parents.have(p.above.as_ref()))
+                    .for_each(look);
             }
         }
     }

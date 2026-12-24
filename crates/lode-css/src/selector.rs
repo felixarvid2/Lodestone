@@ -1848,7 +1848,7 @@ fn scan_part(
                 Combinator::NextSibling | Combinator::SubsequentSibling
             );
         let anchor = if i + 1 == n { anchor } else { None };
-        f.places.scan(&p.compound, follows, pos, to);
+        f.places.scan(parts, i, follows, pos, to);
         scan_compound(&p.compound, pos, anchor, to, f);
     }
 }

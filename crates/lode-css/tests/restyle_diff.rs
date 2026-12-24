@@ -208,6 +208,11 @@ const PLACE_SHEETS: &[&str] = &[
     ":empty + * span { color: red } :not(:empty) ~ .b { margin: 1px } .a:empty ~ * { top: 1px }",
     ":nth-child(2 of :empty) { color: red } :nth-child(1 of :not(:empty)) ~ .c b { margin: 1px }",
     "* { width: calc(sibling-index() * 1px) }",
+    ".a > :first-child b { color: red } .b > :last-child { top: 1px } li > * + * b { margin: 1px }",
+    ".a :nth-child(2) b { color: red } .b .c > :nth-last-child(2) .a { margin: 1px }",
+    ".a > .b + .c p { color: red } .a .b ~ :first-child, .c > :only-child span { margin: 1px }",
+    ":is(.a, .b) > :first-child * { color: red } :is(ul, .c :last-child) :nth-child(2n) { top: 1px }",
+    ".a > :not(:first-child) > b { color: red } :not(.b > :last-child) > .c { margin: 1px }",
 ];
 
 /// `:dir()` in every position; only with this sheet `run` also changes `dir` attributes.
@@ -875,6 +880,15 @@ fn new_children_restyle_only_the_others_that_they_moved() {
     assert_eq!(append(&mut doc, "li:last-child { top: 1px }"), 5);
     assert_eq!(append(&mut doc, "li:last-child b { top: 1px }"), 4);
     assert!(append(&mut doc, "li:nth-last-child(2n) { top: 1px }") > 50);
+    // Only where the selector says that they are.
+    assert_eq!(append(&mut doc, "ol > :last-child b { top: 1px }"), 3);
+    assert_eq!(append(&mut doc, "ol :nth-last-child(2n) { top: 1px }"), 3);
+    assert_eq!(append(&mut doc, "ul > :last-child b { top: 1px }"), 4);
+    assert_eq!(append(&mut doc, "body :last-child b { top: 1px }"), 4);
+    assert_eq!(
+        append(&mut doc, ":first-child span, :last-child i { top: 1px }"),
+        3
+    );
     let mut prepend = |doc: &mut Document, css| {
         recomputed(doc, css, &mut |doc| {
             let first = doc.children(ul).next();
