@@ -2610,7 +2610,7 @@ with the pixel budget shared by the document. The DOM keeps taint alongside each
 The core reports the origin status of the decoded image. Unknown provenance fails closed.
 A `blob:` image is clean only when decoded from the drawing document's own store (see
 "`blob:` URLs").
-No JavaScript drawing state can declare a bitmap origin-clean. Paths have at most 8,192
+No JavaScript drawing state can declare a bitmap origin-clean. Paths have at most 262,144
 commands, with 32 clips, 64 saved states and 256 stops or dash entries. The options of a
 draw command (gradient, dashes, text, shadow, filter) are capped at 1,048,576 UTF-16 units
 and text at 16,384 UTF-8 bytes. Paths and clips are native objects that the JS heap limit does
@@ -2791,8 +2791,8 @@ cache and rollback information stay in the realm and never enter the stored sche
 
 ### Paths, bitmaps and inline SVG
 
-Path2D uses the SVG parser with a 65,536-byte path source and 8,192 segments,
-also enforced for composition. Bitmap crops and resizes have a 16,384 px side,
+Path2D uses the SVG parser with a 65,536-byte path source and 8,192 segments;
+a path that script builds or composes has the 262,144 commands of "Canvas 2D". Bitmap crops and resizes have a 16,384 px side,
 4,194,304 pixels each and 16,777,216 live pixels per realm including pattern
 snapshots. Blob input and PNG export are bounded by 16 MiB, raster decoding
 by 64 MiB of allocation. Native handles carry origin cleanliness through

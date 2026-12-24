@@ -390,7 +390,12 @@ fn canvas_paths_and_clips_keep_their_points_and_their_state() {
     c.beginPath();c.arcTo(10,10,20,20,5);c.lineTo(40,10);c.lineTo(40,40);c.fill();
     ok(alpha(35,20)===255,"arcTo");
     ok(c.isPointInPath(35,20) && !c.isPointInPath(200,20),"point in path");
-    throws("QuotaExceededError",()=>{for(let i=0;i<8193;i++)c.lineTo(i,i)});
+    // A grid of dots is one path of many arcs.
+    c.beginPath();
+    for(let i=0;i<3000;i++){const x=2+i%60*5,y=2+(i/60|0)*3;c.moveTo(x+1,y);c.arc(x,y,1,0,7)}
+    clear();c.fill();ok(alpha(2,2)>100 && alpha(297,149)>100 && !alpha(4,2),"dots");
+    let whole=new Path2D;whole.rect(0,0,1,1);
+    throws("QuotaExceededError",()=>{for(let i=0;i<16;i++)whole.addPath(whole)});
     "###,
     );
 }
