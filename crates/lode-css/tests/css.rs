@@ -6855,13 +6855,13 @@ fn shape_outside_invalid_declarations_are_dropped() {
         "polygon(evenodd, 0 0, 100% 0, 50% 100%) content-box",
         "url(#x)",
         "url(\"a.png\")",
+        "url()",
         "linear-gradient(red, blue)",
         "radial-gradient(red, blue)",
     ];
     let bad = [
         "url(#a) content-box",
         "linear-gradient(red, blue) border-box",
-        "url()",
         "image-set(url(a.png) 1x)",
         "url(#a) url(b.png)",
         "polygon()",

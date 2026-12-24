@@ -954,13 +954,15 @@ mod tests {
             "polygon()",
             "polygon(0 0, 1px)",
             "url(#a) content-box",
-            "url()",
             "url(#a) url(#b)",
         ] {
             assert_eq!(parse(v), None, "{v}");
         }
         let p = parse("url(#a)").unwrap().unwrap();
         assert_eq!(p.image, Some(SpecShapeImage::Url("#a".into())));
+        // An empty one names no image, which is not known before it is loaded.
+        let p = parse("url()").unwrap().unwrap();
+        assert_eq!(p.image, Some(SpecShapeImage::Url("".into())));
     }
 
     #[test]
