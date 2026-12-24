@@ -592,3 +592,24 @@ URL that a page takes from its user to become a script, for uses not seen on the
 
 **Consequences.** A page that puts an unchecked URL in a link can be made to run a script, as in
 other browsers. `script-src` without `'unsafe-inline'` stops that.
+
+## D23: A page in the sandbox may leave for another origin on its own
+
+Date: 2026-12-24
+
+**Context.** In the sandbox a tab went to another origin only by a clicked link or a redirect. Sites use
+the other ways every day: a search box or a login that posts to another host, a script that sets
+`location` after a choice, `link.click()`. They did nothing. The refusal protected little, because any
+page could do the same by a redirect on its own server. The owner left such decisions to the agent.
+
+**Decision.** A script, a refresh and a form may take the tab to another origin, with GET and with a
+form's POST. The parent process opens the address in new processes, under the rules that redirects
+have. Frames of another origin still stay in their origin.
+
+**Alternatives.** Only after a click: scripts often go on after an answer from their server, when the click
+is long past, and the redirect remains open anyway.
+
+**Consequences.** A page can take the user away without a click, as in every browser; the address bar
+shows where, and the way back stays. A hostile page can post a form to any public site. That
+request has no `SameSite=Lax` or `Strict` cookies of the other site and names its origin, which is
+what servers check. It cannot reach the local network.

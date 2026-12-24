@@ -619,8 +619,7 @@ cookies.
   protect a page from its own scripts, not from a compromised renderer: that one can read every
   public answer. Without cookies and private addresses this is what anyone can fetch, except for
   servers that trust the user's IP address.
-- Eight requests run at a time, apart from the eight to the page's own origin, and at most 1024 in
-  total. Each gets 10 s with its body, and a preflight 10 s of its own. An origin that let one time
+- Eight requests run at a time, apart from the eight to the page's own origin. Each gets 10 s with its body, and a preflight 10 s of its own. An origin that let one time
   out is left alone for 30 s, except by `fetch()`. So silent hosts cannot end the page. One
   finished answer (at most 16 MiB) waits in the parent and one more per service is being read. The
   rest wait in the services.
@@ -635,9 +634,22 @@ this machine. Intranet sites with names count as public, so their redirects to e
 when they lead to private addresses. 307 and 308 after a POST are refused, as they would send the form on. The new address
 replaces the redirecting one in the history. `SameSite=Strict` cookies are withheld when the hop
 crosses sites. A tab follows at most 20 such hops without a click or a new address. A
-click whose redirects end in a file offers the download and returns to the page. A page can
-therefore leave for another origin without a gesture by going through a redirect on its own
-server. A direct `location` change to another origin is still refused.
+click whose redirects end in a file offers the download and returns to the page.
+
+A page also leaves for another origin by script (`location`, `link.click()`), a refresh or a form
+(D23). The renderer hands over the URL, whether the page may be named, whether the entry is replaced,
+and what a form posts. It ends then, and the parent opens the address in new processes under
+the rules of a redirect: the policy of a link, no narrower address space than the page's
+own, 20 hops without a click (counted anew when a page was open for 10 s) and `SameSite` by
+site. Only a link that the user clicks may lead to an address on the local network. What goes while
+the page still loads, without a click, replaces its entry, so that the way back does not lead
+straight on again.
+
+A form's POST goes with the first request for the new page. The parent takes only the three types
+that a form can send, writes `Origin` itself (the old page's, or `null` when its policy does not name
+it) and sends only `SameSite=None` cookies to another site. The new renderer sees a GET of the address
+and never the body. 307 and 308 within the new origin send the form on, no other answer does, and
+neither a reload nor the way back sends it again.
 
 A frame that is redirected to another origin is refused, as before.
 
@@ -657,8 +669,8 @@ renderer that breaks one of these rules is ended. When it ends, so do its socket
 
 ## Remaining work
 
-A form that posts to another origin is refused, and so is every `fetch()` from a frame of another
-origin that does more than GET.
+Every `fetch()` from a frame of another origin that does more than GET is refused, and so is a
+navigation of such a frame to a third origin.
 
 Changing the locked origin during frame navigation, delegating an owner's
 CSP, perspective transforms, partial coverage and blending, touch capture,

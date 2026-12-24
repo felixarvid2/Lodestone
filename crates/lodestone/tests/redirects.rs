@@ -459,6 +459,33 @@ fn error_engine() -> Engine {
     })
 }
 
+/// A link to a file or to another program's scheme does nothing, as in browsers.
+#[test]
+fn a_page_stays_when_it_may_not_go_to_an_address() {
+    for target in ["file:///etc/hosts", "myapp://open", "mailto:a@b.test"] {
+        let mock = Arc::new(MockFetcher::new());
+        let html =
+            format!("<title>here</title><meta http-equiv=refresh content='0;url={target}'><p>text");
+        mock.respond(
+            "http://a.test/",
+            200,
+            &[("Content-Type", "text/html")],
+            html.as_bytes(),
+        );
+        let engine = Engine::new(EngineConfig {
+            error_pages: true,
+            scripting: true,
+            ..Default::default()
+        });
+        let mut v = immediate(&engine, &mock);
+        v.load_url("http://a.test/");
+        v.pump(Instant::now() + Duration::from_secs(1));
+        assert_eq!(v.title().as_deref(), Some("here"), "{target}");
+        assert_eq!(v.url(), Some(&u("http://a.test/")));
+        assert_eq!(v.history_position(), Some((0, 1)));
+    }
+}
+
 #[test]
 fn a_failed_navigation_shows_the_error_page_when_enabled() {
     let mock = Arc::new(MockFetcher::new());

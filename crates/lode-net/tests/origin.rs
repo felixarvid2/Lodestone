@@ -50,14 +50,22 @@ fn origins_hash_by_value() {
 }
 
 #[test]
-fn site_is_scheme_and_full_host() {
+fn site_is_scheme_and_registrable_domain() {
     let s = Site::of(&u("https://a.example.com:8443/x"));
     assert_eq!(s, Site::of(&u("https://a.example.com/y")), "port ignored");
-    assert_ne!(
-        s,
-        Site::of(&u("https://b.example.com/")),
-        "no registrable domain: host differs"
-    );
+    assert_eq!(s, Site::of(&u("https://example.com/")));
+    assert_eq!(s, Site::of(&u("https://b.c.example.com/")));
+    assert_ne!(s, Site::of(&u("https://example.org/")));
+    assert_ne!(s, Site::of(&u("https://notexample.com/")));
+    for (a, b) in [
+        ("https://a.co.uk/", "https://b.co.uk/"),
+        ("https://co.uk/", "https://b.co.uk/"),
+        ("https://10.0.0.1/", "https://11.0.0.1/"),
+        ("https://localhost/", "https://a.localhost/"),
+        ("https://xn--mgbaam7a8h/", "https://com/"),
+    ] {
+        assert_ne!(Site::of(&u(a)), Site::of(&u(b)), "{a} {b}");
+    }
     assert_ne!(s, Site::of(&u("http://a.example.com/")), "schemeful");
     assert_ne!(
         Site::of(&u("https://a.github.io/")),

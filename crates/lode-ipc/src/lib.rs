@@ -251,6 +251,21 @@ pub struct Cookie {
     pub same_site: char,
 }
 
+/// A navigation of the page to another origin. This renderer ends then.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Leave {
+    pub url: String,
+    /// Whether the page's Referrer Policy lets the request name the page's origin.
+    pub named: bool,
+    /// A link that the user clicked, not a script, a form or a refresh.
+    pub link: bool,
+    /// The new page takes the place of this one in the history.
+    pub replaces: bool,
+    /// The content type of a form's POST.
+    pub post: Option<String>,
+}
+
 /// Bytes of the JSON [`Content`] in the payload of [`Message::Content`].
 pub const MAX_CONTENT: usize = 8 << 20;
 pub const MAX_CONTROLS: usize = 1000;
@@ -377,6 +392,9 @@ pub enum Message {
         /// The origin of a page of another origin that led to this one or embeds it: the
         /// `Referer` then. From the broker to the service only.
         from: Option<String>,
+        /// The `Origin` of a form that a page of another origin sends here with POST: that origin
+        /// or `null`. From the broker to the service only.
+        posted: Option<String>,
     },
     /// A subresource of another origin, without cookies. Answered like `Fetch`. Only a script
     /// request may have a body (the payload), another method than GET and HEAD, or more headers
@@ -452,9 +470,8 @@ pub enum Message {
         /// Untrusted (URL, suggested basename). No paths or file bytes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         download: Option<(String, String)>,
-        /// A link to another origin that was clicked, and whether the page's Referrer Policy lets
-        /// the request for it name the page's origin.
-        link: Option<(String, bool)>,
+        /// Where the page goes in another origin. The payload is the body of a form's POST.
+        leave: Option<Leave>,
         url: String,
     },
     Frame(Size),
@@ -537,6 +554,10 @@ impl Message {
             Self::Content if len > MAX_CONTENT => return Err(bad()),
             Self::Fetch { .. } | Self::Foreign { .. } if len > MAX_REQUEST => return Err(bad()),
             Self::Paste if len > MAX_CLIPBOARD => return Err(bad()),
+            Self::Update {
+                leave: Some(Leave { post: Some(_), .. }),
+                ..
+            } if len <= MAX_REQUEST => {}
             Self::Update { .. } if len > MAX_CLIPBOARD => return Err(bad()),
             _ if len != 0
                 && !matches!(
@@ -679,8 +700,11 @@ impl Message {
             {
                 return Err(bad());
             }
-            Self::Update { url, link, .. }
-                if url.len() > MAX_URL || link.as_ref().is_some_and(|(s, _)| s.len() > MAX_URL) =>
+            Self::Update { url, leave, .. }
+                if url.len() > MAX_URL
+                    || leave.as_ref().is_some_and(|l| {
+                        l.url.len() > MAX_URL || l.post.as_ref().is_some_and(|t| t.len() > 1024)
+                    }) =>
             {
                 return Err(bad());
             }
@@ -723,6 +747,7 @@ fn requests_are_bounded() {
         discreet: false,
         cookie: None,
         from: None,
+        posted: None,
     };
     let mut pipe = vec![];
     send(&mut pipe, &fetch(Method::Post, vec![]), b"a=1").unwrap();
@@ -1133,7 +1158,7 @@ fn find_queries_and_reports_have_bounds() {
         next_ms: None,
         pending: false,
         download: None,
-        link: None,
+        leave: None,
         url: "about:blank".into(),
     };
     for i in [0, 1001, u16::MAX] {

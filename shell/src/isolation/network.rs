@@ -2,7 +2,7 @@
 use lode_ipc::{Kind, MAX_URL, Message, Method, Sender};
 use lode_net::referrer::{ReferrerPolicy, referrer_for_policy};
 use lode_net::websocket::request_url;
-use lode_net::{AddressSpace, Destination, Initiator, Url, Verdict, policy::check_request};
+use lode_net::{AddressSpace, Destination, Initiator, Origin, Url, Verdict, policy::check_request};
 use std::time::Duration;
 
 /// For one request to the page's own origin, with its body.
@@ -253,10 +253,31 @@ fn sent_from(root: &Url, referrer: &str) -> bool {
 /// Whether `from` is what the broker may say of who led to a page or frame of `root`'s origin, or
 /// embeds it: another origin and nothing more of an address.
 fn led_from(root: &Url, kind: Kind, method: Method, from: &str) -> bool {
-    matches!(kind, Kind::Document | Kind::Frame)
-        && method == Method::Get
-        && Url::parse(from)
-            .is_ok_and(|f| allowed(&f) && introduce(&f, root).as_deref() == Some(from))
+    matches!(kind, Kind::Document | Kind::Frame) && method == Method::Get && names(root, from)
+}
+
+/// Whether `from` is another origin and nothing more of an address.
+fn names(root: &Url, from: &str) -> bool {
+    Url::parse(from).is_ok_and(|f| allowed(&f) && introduce(&f, root).as_deref() == Some(from))
+}
+
+/// Whether a form can send a body of this type. Any other needs the server's leave first.
+pub(super) fn form_type(content_type: &str) -> bool {
+    let (essence, parameter) = content_type.split_once(';').unwrap_or((content_type, ""));
+    printable(content_type)
+        && match essence {
+            "application/x-www-form-urlencoded" | "text/plain" => parameter.is_empty(),
+            "multipart/form-data" => parameter.trim_start().starts_with("boundary="),
+            _ => false,
+        }
+}
+
+/// The `Origin` header of a form that another origin sent here, from what the broker says of it.
+pub(super) fn sender(root: &Url, posted: &str) -> Option<Origin> {
+    if posted == "null" {
+        return Some(Origin::opaque());
+    }
+    names(root, posted).then(|| Url::parse(posted).ok().map(|u| Origin::of(&u)))?
 }
 
 /// A request that may go to the origin of `root`: its URL. Only documents, frames and script
@@ -270,12 +291,22 @@ pub(super) fn request(root: &Url, message: &Message) -> Option<Url> {
         content_type,
         referrer,
         from,
+        posted,
         ..
     } = message
     else {
         return None;
     };
-    let from = (from.as_ref()).is_none_or(|f| led_from(root, *kind, *method, f));
+    let from = match posted {
+        // A form of another origin: the page's first request, and the same sender twice.
+        Some(posted) => {
+            (*kind, *method) == (Kind::Document, Method::Post)
+                && referrer.is_none()
+                && sender(root, posted).is_some()
+                && from.as_ref().is_none_or(|f| f == posted)
+        }
+        None => (from.as_ref()).is_none_or(|f| led_from(root, *kind, *method, f)),
+    };
     let method = match kind {
         Kind::Connect => true,
         Kind::Document | Kind::Frame => matches!(method, Method::Get | Method::Post),
@@ -326,6 +357,7 @@ mod tests {
                     discreet: false,
                     cookie: None,
                     from: None,
+                    posted: None,
                 },
             )
             .is_some()
@@ -409,6 +441,45 @@ mod tests {
         for from in ["https://a.example/x", "https://b.example/", "file:///a", ""] {
             assert!(!led(from, Kind::Document, Method::Get), "{from}");
         }
+
+        for (content_type, ok) in [
+            ("application/x-www-form-urlencoded", true),
+            ("multipart/form-data; boundary=x", true),
+            ("text/plain", true),
+            ("application/json", false),
+            ("text/plain; a=application/json", false),
+            ("text/plain\r\nCookie: a=b", false),
+            ("", false),
+        ] {
+            assert_eq!(form_type(content_type), ok, "{content_type}");
+        }
+        let posted = |url: &str, kind, method, posted: &str, from: Option<&str>| {
+            let message = Message::Fetch {
+                id: 1,
+                url: url.into(),
+                kind,
+                method,
+                headers: vec![],
+                content_type: Some("text/plain".into()),
+                referrer: None,
+                credentials: true,
+                discreet: false,
+                cookie: None,
+                from: from.map(str::to_owned),
+                posted: Some(posted.into()),
+            };
+            request(&root, &message).is_some()
+        };
+        let (own, page, post) = ("https://a.example/x", Kind::Document, Method::Post);
+        let other = "https://b.example/";
+        assert!(posted(own, page, post, other, Some(other)));
+        assert!(posted(own, page, post, "null", None));
+        assert!(!posted(own, page, post, "https://a.example/", None));
+        assert!(!posted(own, page, post, "https://b.example/x", None));
+        assert!(!posted(own, page, post, other, Some("https://c.example/")));
+        assert!(!posted(own, page, Method::Get, other, None));
+        assert!(!posted(own, Kind::Connect, post, other, None));
+        assert!(!posted(other, page, post, other, None));
 
         let next = |to: &str, policy: &[&str]| {
             let headers: Vec<_> = (policy.iter())

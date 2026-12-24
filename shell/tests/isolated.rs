@@ -72,6 +72,7 @@ fn a_window_stops_at_the_first_crash_and_reloads_only_when_asked() {
         foreign: false,
         within: None,
         referrer: None,
+        post: None,
     };
     let settings = history_settings(false);
     let mut size = settings.size;
@@ -110,6 +111,7 @@ fn the_agent_host_reads_what_is_visible_and_where_to_click() {
         foreign: false,
         within: None,
         referrer: None,
+        post: None,
     };
     let mut settings = history_settings(false);
     settings.size.scale = 2.;
@@ -338,13 +340,13 @@ fn with_headers(html: String, headers: &str) -> lodestone::Url {
     url
 }
 #[test]
-fn only_a_user_navigation_switches_the_renderer_and_network_origin() {
+fn a_link_switches_the_renderer_and_network_origin_and_no_page_opens_a_file() {
     use broker::{Session, Settings, Source};
     use lode_ipc::{Input, Message, Size};
     let other = fixture("<title>second</title><body style='background:blue'>second".into());
     let first = fixture(format!(
         r#"<title>first</title><body style="margin:0"><a style="display:block;width:120px;height:80px" href="{other}">next</a>
-        <script>location.href="{other}"</script>"#
+        <script>location.href="file:///etc/hosts"</script>"#
     ));
     let mut size = Size {
         width: 120,
@@ -422,6 +424,7 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
                 discreet: false,
                 cookie: Some("a=b".into()),
                 from: None,
+                posted: None,
             },
             &[],
         )
@@ -445,6 +448,7 @@ fn isolated_named_fonts_use_only_the_supplied_snapshot() {
         foreign: false,
         within: None,
         referrer: None,
+        post: None,
     };
     let mut settings = history_settings(false);
     let render = |s: broker::Settings| {
@@ -1567,6 +1571,7 @@ fn isolated_zoom_reflows_and_restores_across_restart() {
         foreign: false,
         within: None,
         referrer: None,
+        post: None,
     };
     let mut s = broker::Session::new(source, settings).unwrap();
     let blue = [0, 0, 255, 255];
@@ -1937,21 +1942,134 @@ fn isolated_history_same_document_uses_the_live_view_and_popstate() {
 }
 
 #[test]
-fn isolated_history_must_not_follow_a_script_across_origins() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let target = format!("http://{}/", listener.local_addr().unwrap());
-    let first = fixture(format!(
-        r#"<title>here</title><script>location.href="{target}"</script>"#
-    ));
-    let mut s = remote(first);
-    let original = s.renderer_id();
-    advance(&mut s);
-    s.traverse(false).unwrap();
+fn a_page_goes_to_another_origin_by_script_refresh_and_form() {
+    static THERE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static HERE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let there = Accounts::new("localhost", |request, _| match request {
+        "POST /keep" => "HTTP/1.1 307 Temporary Redirect\r\nConnection: close\r\n\
+             Location: /post\r\nContent-Length: 0\r\n\r\n"
+            .into(),
+        "POST /see" => "HTTP/1.1 303 See Other\r\nConnection: close\r\n\
+             Location: /seen\r\nContent-Length: 0\r\n\r\n"
+            .into(),
+        "GET /back" => redirect_to(&format!("{}open", HERE.get().unwrap())),
+        _ => page(
+            "",
+            "<script>document.title=location.pathname+' from '+document.referrer</script>",
+        ),
+    });
+    THERE.set(there.url.to_string()).unwrap();
+    // Every page but the first two goes on from a click.
+    let here = Accounts::new("127.0.0.1", |request, _| {
+        let to = THERE.get().unwrap();
+        let form = |action: &str, more: &str| {
+            format!(
+                "<title>form</title>{more}<body style='margin:0'><form method=post \
+                 action={to}{action}><input type=hidden name=a value='1&#10;2'>\
+                 <button name=b value=3 style='display:block;width:120px;height:80px'>go</button>"
+            )
+        };
+        let html = match request {
+            "GET /load" => format!("<title>load</title><script>location='{to}load'</script>"),
+            "GET /refresh" => format!(
+                "<title>refresh</title><meta http-equiv=refresh content='0;url={to}refresh'>"
+            ),
+            "GET /later" => format!(
+                "<title>later</title><script>\
+                 onload=()=>setTimeout(()=>location.assign('{to}later'),20)</script>"
+            ),
+            "GET /link" => format!(
+                "<title>link</title><body style='margin:0' onclick='if(event.isTrusted)\
+                 document.links[0].click()'><a href='{to}link'></a><p style='height:80px'>x"
+            ),
+            "GET /post" => form("post", ""),
+            "GET /keep" => form("keep", ""),
+            "GET /see" => form("see", ""),
+            "GET /hushed" => form("hushed", "<meta name=referrer content=no-referrer>"),
+            _ => "<title>open</title>".into(),
+        };
+        page("", &html)
+    });
+    HERE.set(here.url.to_string()).unwrap();
+    let jar = lode_net::CookieJar::new();
+    jar.store_response(&there.url, &["strict=1; SameSite=Strict", "lax=1"]);
+    let start = broker::Source::remote(here.url.join("start").unwrap(), true).unwrap();
+    let mut s = broker::Session::new(start, cookie_settings(&jar)).unwrap();
+    let name = here.url.as_str();
+    let origin = name.trim_end_matches('/');
+    for (path, clicks, end, back) in [
+        ("load", false, "load", "open"),
+        ("refresh", false, "refresh", "open"),
+        ("later", false, "later", "later"),
+        ("link", true, "link", "link"),
+        ("post", true, "post", "form"),
+        ("keep", true, "post", "form"),
+        ("see", true, "seen", "form"),
+        ("hushed", true, "hushed", "form"),
+    ] {
+        s.navigate(here.url.join("start").unwrap()).unwrap();
+        s.navigate(here.url.join(path).unwrap()).unwrap();
+        if clicks {
+            click(&mut s, 20., 20.);
+        }
+        let from = if path == "hushed" { "" } else { name };
+        until(&mut s, format!("/{end} from {from}").trim_end());
+        assert_eq!(s.address(), format!("{}{end}", there.url));
+        // What went during the load replaces its page, which would only go on again.
+        s.traverse(false).unwrap();
+        assert_eq!(s.title, back, "{path}");
+    }
+    // `SameSite` cookies stay at home when another site's form comes with a POST.
+    let form = "application/x-www-form-urlencoded | - | a=1%0D%0A2&b=3";
+    assert_eq!(
+        there.seen("GET /link"),
+        ["GET /link | lax=1 | - | - | - | "]
+    );
+    assert_eq!(
+        there.seen("GET /later"),
+        ["GET /later | lax=1 | - | - | - | "]
+    );
+    let posted = |path: &str, origin: &str| format!("POST /{path} | - | {origin} | {form}");
+    assert_eq!(
+        there.seen("POST"),
+        [
+            posted("post", origin),
+            posted("keep", origin),
+            posted("post", origin),
+            posted("see", origin),
+            posted("hushed", "null"),
+        ]
+    );
+    assert_eq!(
+        there.seen("GET /seen"),
+        ["GET /seen | lax=1 | - | - | - | "]
+    );
+    // On the way forward again the form is not sent once more.
     s.traverse(true).unwrap();
-    assert_eq!(s.renderer_id(), original);
-    assert_eq!(s.title, "here");
-    assert!(matches!(listener.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+    assert_eq!(there.seen("POST /hushed").len(), 1);
+    assert_eq!(there.seen("GET /hushed").len(), 1);
+}
+
+#[test]
+fn pages_that_send_each_other_on_without_a_click_stop() {
+    static NEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static FIRST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    fn to(url: &std::sync::OnceLock<String>) -> String {
+        let url = url.get().unwrap();
+        page(
+            "",
+            &format!("<title>on</title><script>location='{url}'</script>"),
+        )
+    }
+    let a = Accounts::new("127.0.0.1", |_, _| to(&NEXT));
+    let b = Accounts::new("localhost", |_, _| to(&FIRST));
+    NEXT.set(b.url.to_string()).unwrap();
+    FIRST.set(a.url.to_string()).unwrap();
+    let source = broker::Source::remote(a.url.clone(), true).unwrap();
+    let mut s = broker::Session::new(source, history_settings(true)).unwrap();
+    let error = (0..100).find_map(|_| s.step(lode_ipc::Message::Tick).err());
+    assert_eq!(error.unwrap().to_string(), "too many redirects");
+    assert_eq!(a.seen("GET").len() + b.seen("GET").len(), 21);
 }
 
 #[test]
@@ -2009,6 +2127,7 @@ fn isolated_history_preserves_only_the_original_local_bytes_and_requires_network
         foreign: false,
         within: None,
         referrer: None,
+        post: None,
     };
     let web = fixture("<title>web</title>".into());
     let mut offline = broker::Session::new(source(), history_settings(false)).unwrap();
@@ -2464,6 +2583,7 @@ fn the_service_checks_methods_and_headers_itself() {
             discreet: false,
             cookie: None,
             from: None,
+            posted: None,
         };
         send(&mut input, &message, &[]).unwrap();
         let (answer, _) = receive(&mut out).unwrap();
@@ -2499,6 +2619,7 @@ fn a_recovered_snapshot_cannot_supply_a_paint_sample() {
         foreign: false,
         within: None,
         referrer: None,
+        post: None,
     };
     let mut settings = history_settings(false);
     settings.window = false;

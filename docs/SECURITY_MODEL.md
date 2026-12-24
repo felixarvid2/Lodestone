@@ -1122,7 +1122,8 @@ documents is not consulted, by design).
   delegate says later. `data:` top-level navigation only when the embedder starts it (question 7);
   `data:` subresources are allowed from any document.
 - Origins: tuple for `http(s)`, opaque for `data:`, `file:` and `about:blank`. Sites are scheme
-  plus full host, not the registrable domain: stricter than browsers, never looser.
+  plus registrable domain, by the public suffix list that is built in; `SameSite` and the partitions
+  of the HTTP cache go by site, all else by origin.
 - CORS (`lode_net::cors`, enforced by the redirect driver for every `Fetcher`): a `cors`-mode request
   (`@font-face`, `<img crossorigin>`, `<link rel=stylesheet crossorigin>`) that is or becomes cross-origin sends
   `Origin` and its response, redirect responses included, must pass the Fetch CORS check (exactly one
@@ -1226,8 +1227,8 @@ documents is not consulted, by design).
   **Third-party cookies are blocked**: a request sends
   and stores cookies only if it is same-site with the top-level document (`top_level_url`, or
   the initiator when that is missing; no context at all counts as a top-level navigation).
-  Sites are scheme plus full host, so subdomains of one registrable
-  domain count as different sites: this blocks more than a browser, never less. A top-level
+  Sites are scheme plus registrable domain, so `www.shop.example` and `login.shop.example` are one,
+  as in browsers. A top-level
   navigation started from another site (`Request::initiator`, an opaque one included) withholds
   `SameSite=Strict` cookies, and with an unsafe method (a form `POST`) also `Lax` ones (and
   those without `SameSite`): only `SameSite=None` goes. A frame navigation (a frame's form
@@ -2178,7 +2179,6 @@ Known remaining gaps (not fixed, by decision or scope):
 - `Content-Encoding` parsing of `HttpFetcher` (the only header parser of its own that is not in the fuzz targets)
   is tested with sockets, not fuzzed. Header injection through an embedder's own `Fetcher` is that embedder's concern.
 - Sniffing remains a subset (no audio, video, font, archive, PDF, XML signatures; no charset handling of the header).
-- Sites are full hosts, not registrable domains (stricter than browsers, see Origins).
 - Time-of-check differences between a `file:` path check and its read (a symlink swapped in between) are not
   addressed: the loader opens the path it checked with `metadata` but does not pin the handle.
 

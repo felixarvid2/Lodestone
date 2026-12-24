@@ -5,7 +5,7 @@
 //! first ([`lode_net::preflight`]). Page headers pass the shared policy again here, and
 //! `Origin`, `User-Agent` and the framing are the service's own.
 use super::network::{
-    FOREIGN_TIMEOUT, OWN_TIMEOUT, allowed, destination, foreign, request, socket,
+    FOREIGN_TIMEOUT, OWN_TIMEOUT, allowed, destination, foreign, request, sender, socket,
 };
 use lode_ipc::{Kind, MAX_BODY, MAX_SET_COOKIE, Message, Method, Sender, Socket, receive, send};
 use lode_net::preflight::Preflight;
@@ -126,6 +126,7 @@ fn get(
         credentials,
         cookie,
         from,
+        posted,
         ..
     } = message
     else {
@@ -134,8 +135,12 @@ fn get(
     let mut req = FetchRequest::new(target, destination(kind));
     req.method = verb(method);
     if !matches!(method, Method::Get | Method::Head) {
-        // Servers check `Origin` against forged forms. Only this origin's documents post here.
-        req.initiator = Some(Origin::of(root));
+        // Servers check `Origin` against forged forms. Only this origin's documents post here,
+        // and those of another whose form led to this page: the broker says which.
+        req.initiator = match posted {
+            Some(posted) => Some(sender(root, &posted)?),
+            None => Some(Origin::of(root)),
+        };
         req.body = Some(body);
     }
     req.headers = headers;

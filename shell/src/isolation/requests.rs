@@ -155,6 +155,8 @@ pub(super) struct Own {
     pub(super) entry: bool,
     /// The number of a request for the page itself.
     pub(super) document: Option<usize>,
+    /// It sent the form of another origin that led here.
+    pub(super) posted: bool,
     /// The page it named as the one that led here, if a redirect may name it to another origin.
     pub(super) from: Option<String>,
 }
@@ -690,6 +692,7 @@ fn a_service_that_dies_refuses_its_own_requests_and_is_started_a_few_times_only(
         discreet: false,
         cookie: None,
         from: None,
+        posted: None,
     };
     let note = || Own {
         target: root.clone(),
@@ -698,6 +701,7 @@ fn a_service_that_dies_refuses_its_own_requests_and_is_started_a_few_times_only(
         entry: false,
         document: None,
         from: None,
+        posted: false,
     };
     let answer = |requests: &mut Requests| match requests.poll(Duration::from_secs(10), None)? {
         News::Done(done) => Some(done),

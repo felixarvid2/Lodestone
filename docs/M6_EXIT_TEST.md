@@ -135,6 +135,11 @@ checked on the tested commit.
 - 2026-12-24, evening: gate 2, `javascript:` links run in the document that holds them (D22), as the
   owner decided. Steam's (022) cart takes a game, so 40 of the 50 tasks are done in development runs:
   the number gate 2 asks for, but not a counted run.
+- 2026-12-24, late evening: gate 2 and gate 6, limits and policies the owner left to the agent.
+  A page in the sandbox may leave for another origin by script, refresh and form (D23). A site is a
+  registrable domain, so a form from `www` to `login` of one shop keeps its cookies. `style-src` hashes match.
+  Hidden fields and long lists are submitted whole. A page may make any number of requests, with
+  images up to 65,535 px on a side and 4,096 per page. All with their bounds in SECURITY_MODEL.
 - 2026-12-24, evening: gate 3, the 5 s on the main thread. The longest single step of a renderer
   while each of 38 reachable sites loads in the sandbox: Discord 3.2 s, Apple 3.0 s, Webhallen
   2.2 s, Dropbox 1.3 s, all others at most 1.2 s. Elgiganten (028), whose own first script takes
