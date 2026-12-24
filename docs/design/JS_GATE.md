@@ -1649,8 +1649,14 @@ public and system identifiers. XMLSerializer writes those identifiers within the
 serialization budget. The XML parser still rejects DTDs and never resolves external
 identifiers. The child insertion methods check the receiving document's root and
 doctype order before detaching a foreign node or emptying a foreign fragment.
-Node namespace queries use the current document element or element ancestry.
-Fragments and doctypes have no namespace context.
+Element and attribute namespaces are fixed when XML is parsed or created. Moves,
+clones, import and adoption retain those names, including a null namespace.
+Live collections and CSS namespace selectors use the same stored URI. Namespace
+lookups also consider declarations in the current ancestry. Fragments and doctypes
+have no namespace context. XMLSerializer reconstructs missing bindings on detached
+subtrees, resets the default namespace as needed, and generates prefixes for
+namespaced attributes that cannot use their original prefix. These declarations
+exist only in the output. The HTML fragment serializer is unchanged.
 
 ARIA strings reflect
 nullable attributes. Reference lists use the same tree and internals provide separate defaults.

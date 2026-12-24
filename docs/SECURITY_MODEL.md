@@ -2693,7 +2693,10 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
   expansion. Page-supplied expressions never run in the JavaScript regexp engine.
 - Script XML uses the 1 MiB markup input and 1 MiB serialization budgets. It accepts
   4096 XML nodes, depth 128, 128 attributes per element including new namespace declarations,
-  1024-byte names and 4096-byte namespace URIs on creation. Up to 16 inert documents share
+  1024-byte names and 4096-byte namespace URIs. The parser permits at most 1 MiB
+  of namespace URIs stored on expanded element and attribute names per document,
+  counting repeated references to inherited bindings. Generated declarations count
+  towards the serialization limit. Up to 16 inert documents share
   the parser registry. DTDs are disabled. The XML parser has no resolver or scripting hook.
 - ARIA references accept 256 targets or IDs per property. Detached ID lookup walks at most
   8192 elements per ID. Internals defaults allow 4096 UTF-16 units per string.

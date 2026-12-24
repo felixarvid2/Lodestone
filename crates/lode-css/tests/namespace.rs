@@ -1167,3 +1167,37 @@ fn adding_an_xmlns_declaration_restyles_attribute_selectors() {
         full.get(item).unwrap().width
     );
 }
+
+#[test]
+fn explicit_xml_namespaces_survive_reparenting_and_an_explicit_null_stays_null() {
+    let mut doc = Document::new();
+    let root = doc.root();
+    let host = el_in(
+        &mut doc,
+        root,
+        Namespace::Xml,
+        "host",
+        vec![
+            Attribute::new("xmlns", "urn:parent"),
+            Attribute::adjusted(Some("xmlns"), "p", "urn:parent"),
+        ],
+    );
+    let item = doc.create_xml_element("p:Item", "urn:original", vec![]);
+    let plain = doc.create_xml_element("Plain", "", vec![]);
+    let lexical = doc.create_element_in("p:Item", Namespace::Xml, vec![]);
+    for n in [item, plain, lexical] {
+        doc.append_child(host, n).unwrap();
+    }
+    let rules = r#"@namespace x "urn:original"; @namespace y "urn:parent";
+        x|Item { width: 10px } y|Item { width: 20px } |Plain { width: 30px }"#;
+    assert_eq!(
+        width(&doc, rules, &[item, plain, lexical]),
+        [Some(10.), Some(30.), Some(20.)]
+    );
+    doc.detach(item);
+    doc.append_child(plain, item).unwrap();
+    assert_eq!(width(&doc, rules, &[item]), [Some(10.)]);
+    doc.detach(item);
+    doc.collect();
+    assert!(doc.xml_namespace(item).is_none());
+}

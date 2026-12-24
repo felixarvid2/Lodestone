@@ -2,10 +2,13 @@
 use super::*;
 use crate::dom::node::visible_children;
 
-fn allocate(d: &mut Document, data: NodeData) -> NodeId {
+fn allocate(d: &mut Document, data: NodeData, namespace: Option<&str>) -> NodeId {
     match data {
         NodeData::Document => d.root(),
-        NodeData::Element(e) => d.create_element_in(e.name, e.namespace, e.attrs),
+        NodeData::Element(e) => match namespace {
+            Some(ns) => d.create_xml_element(e.name, ns, e.attrs),
+            None => d.create_element_in(e.name, e.namespace, e.attrs),
+        },
         NodeData::TemplateContents => d.create_template_contents(),
         NodeData::ShadowRoot(init) => d.create_shadow_root(init),
         NodeData::Text(t) => d.create_text(t),
@@ -21,24 +24,30 @@ fn allocate(d: &mut Document, data: NodeData) -> NodeId {
     }
 }
 
-pub(super) fn bytes(data: &NodeData) -> usize {
-    match data {
-        NodeData::Element(e) => {
-            e.name.len()
-                + e.attrs
-                    .iter()
-                    .map(|a| a.name.len() + a.value.len())
-                    .sum::<usize>()
+pub(super) fn bytes(doc: &Document, n: NodeId) -> usize {
+    doc.xml_namespace(n).map_or(0, str::len)
+        + match doc.data(n) {
+            NodeData::Element(e) => {
+                e.name.len()
+                    + e.attrs
+                        .iter()
+                        .map(|a| {
+                            a.name.len()
+                                + a.value.len()
+                                + a.prefix.as_deref().map_or(0, str::len)
+                                + a.namespace.as_deref().map_or(0, str::len)
+                        })
+                        .sum::<usize>()
+            }
+            NodeData::Text(s) | NodeData::Comment(s) => s.len(),
+            NodeData::Doctype {
+                name,
+                public_id,
+                system_id,
+            } => name.len() + public_id.len() + system_id.len(),
+            NodeData::ProcessingInstruction { target, data } => target.len() + data.len(),
+            _ => 0,
         }
-        NodeData::Text(s) | NodeData::Comment(s) => s.len(),
-        NodeData::Doctype {
-            name,
-            public_id,
-            system_id,
-        } => name.len() + public_id.len() + system_id.len(),
-        NodeData::ProcessingInstruction { target, data } => target.len() + data.len(),
-        _ => 0,
-    }
 }
 
 /// The children a copy of `n` gets: a shadow root when it is clonable (an adopted host keeps its
@@ -74,7 +83,7 @@ pub(super) fn clone_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) ->
     let mut i = 0;
     while i < nodes.len() {
         let (n, _, depth) = nodes[i];
-        total += bytes(doc.data(n));
+        total += bytes(&doc, n);
         if nodes.len() > capacity || total > MAX_TEXT_BYTES {
             return Err(shared.exc("QuotaExceededError", "the copy is too large"));
         }
@@ -95,9 +104,10 @@ pub(super) fn clone_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) ->
     let mut scripts = shared.scripts.borrow_mut();
     for (n, parent, _) in nodes {
         let data = doc.data(n).clone();
+        let namespace = doc.xml_namespace(n).map(str::to_owned);
         let own = other.is_none();
         let dest = other.as_mut().unwrap_or(&mut doc);
-        let copy = allocate(dest, data);
+        let copy = allocate(dest, data, namespace.as_deref());
         if own {
             scripts.copied(dest, n, copy);
         }
@@ -274,7 +284,7 @@ pub(super) fn transfer(
     let mut total = 0;
     while i < nodes.len() {
         let (n, _, depth) = nodes[i];
-        total += bytes(from.data(n));
+        total += bytes(&from, n);
         if nodes.len() > capacity || total > MAX_TEXT_BYTES {
             return Err(dest.exc("QuotaExceededError", "The transferred subtree is too large"));
         }
@@ -299,7 +309,7 @@ pub(super) fn transfer(
     };
     let mut ids = Vec::with_capacity(nodes.len());
     for &(n, parent, _) in &nodes {
-        let copy = allocate(&mut to, from.data(n).clone());
+        let copy = allocate(&mut to, from.data(n).clone(), from.xml_namespace(n));
         if let Some(p) = parent {
             to.graft(ids[p], copy);
         }
