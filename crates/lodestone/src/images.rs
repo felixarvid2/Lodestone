@@ -52,10 +52,12 @@
 //! The limits table of `docs/design/PHASE6_NETWORK_INPUT.md` section 4 bounds a page: at most
 //! `MAX_SUBRESOURCE_REQUESTS` distinct URLs (pending ones count), `MAX_SUBRESOURCE_TOTAL_BYTES`
 //! of encoded data (counted when a body arrives), `MAX_DECODED_IMAGES_TOTAL_BYTES` of decoded
-//! pixels (a later image that would not fit fails; there is no eviction), and per image the
+//! pixels (a later image that would not fit fails), and per image the
 //! side, pixel and encoded-size limits of [`lode_image::ImageLimits`] (`MAX_IMAGE_BYTES`
-//! encoded). The results live in a per-page resource map keyed by URL (fragment removed); a
-//! failure is remembered too. Every `<img>` with a `src` is loaded, also one that styles hide
+//! encoded). Once a page has used half of one of the first three, the images that nothing shows
+//! are given up, the oldest first, and give back what they took ([`PageImages::make_room`]): a
+//! feed that takes away what was scrolled past can go on. The results live in a per-page resource
+//! map keyed by URL (fragment removed); a failure is remembered too. Every `<img>` with a `src` is loaded, also one that styles hide
 //! (`display: none`), except those with `loading="lazy"`.
 //!
 //! # Lazy images
@@ -82,9 +84,7 @@
 //! are applied in a bounded number of layout passes, so a source cannot make the choice loop.
 //!
 //! After a DOM mutation ([`PageImages::sync`], called from the rendering update) the images of
-//! inserted or changed `<img src>` are loaded the same way, with the same caps counted over the
-//! whole life of the page: the resource map is never emptied, so removing an image or changing
-//! its `src` does not free budget (no eviction).
+//! inserted or changed `<img src>` are loaded the same way, with the same caps.
 //!
 //! `background-image: url()` layers, `border-image-source: url()` and `mask-image: url()` layers
 //! are loaded by [`load_backgrounds`] after the cascade, from the `url()`s of the boxes of the
@@ -423,9 +423,11 @@ pub(crate) struct PageImages {
     /// The document base URL `src` values resolve against.
     base: Url,
     allow_file: bool,
-    /// Every URL looked up so far and its result; kept for the life of the page, so an already
-    /// decoded URL is reused and the page-wide caps keep counting across mutations.
+    /// The URLs looked up and their results: a decoded URL is reused, until its image is given
+    /// up (see [`PageImages::make_room`]).
     resources: HashMap<Key, Option<Arc<DecodedImage>>>,
+    /// The images of `resources` that can be given up, the oldest first, with their encoded size.
+    kept: VecDeque<(Key, u64)>,
     /// The parts of drawings that the fragments of URLs choose, by drawing and fragment.
     fragments: Vec<(Arc<DecodedImage>, String, Arc<DecodedImage>)>,
     clean: HashSet<Key>,
@@ -561,6 +563,7 @@ pub(crate) fn load_with_policy(
         base: base.clone(),
         allow_file,
         resources: HashMap::new(),
+        kept: VecDeque::new(),
         fragments: Vec::new(),
         clean: HashSet::new(),
         encoded_total: 0,
@@ -1401,6 +1404,7 @@ impl PageImages {
                     if !hops.is_empty() {
                         self.hops.insert(key.clone(), hops);
                     }
+                    self.kept.push_back((key.clone(), result.encoded));
                     image = Some(Arc::new(decoded));
                 }
             }
@@ -1484,6 +1488,7 @@ impl PageImages {
         if self.loading.contains(&key) {
             return None;
         }
+        self.make_room();
         let over_cap = self.resources.len() + self.loading.len() + self.abandoned
             >= limits::MAX_SUBRESOURCE_REQUESTS;
         let loaded = if over_cap {
@@ -1504,6 +1509,34 @@ impl PageImages {
         }
         self.refresh_counts();
         loaded
+    }
+
+    /// Gives up decoded images that nothing holds but the resource map, the oldest first, while
+    /// the page has used more than half of what it may of URLs, encoded bytes or decoded pixels.
+    /// One that is asked for again is loaded again.
+    fn make_room(&mut self) {
+        let tight = |s: &Self| {
+            s.resources.len() > limits::MAX_SUBRESOURCE_REQUESTS / 2
+                || s.encoded_total > limits::MAX_SUBRESOURCE_TOTAL_BYTES / 2
+                || s.stats.decoded_bytes > limits::MAX_DECODED_IMAGES_TOTAL_BYTES / 2
+        };
+        if !tight(self) {
+            return;
+        }
+        for (key, encoded) in std::mem::take(&mut self.kept) {
+            if tight(self)
+                && let Some(Some(image)) = self.resources.get(&key)
+                && Arc::strong_count(image) == 1
+            {
+                self.stats.decoded_bytes -= image.byte_len();
+                self.encoded_total -= encoded;
+                self.resources.remove(&key);
+                self.clean.remove(&key);
+                self.hops.remove(&key);
+            } else {
+                self.kept.push_back((key, encoded));
+            }
+        }
     }
 
     /// Whether a new use of the image of `key` (decoded, or being fetched) is allowed now. A
@@ -1607,7 +1640,8 @@ impl PageImages {
             }
             _ => return None,
         };
-        self.encoded_total = self.encoded_total.saturating_add(bytes.len() as u64);
+        let encoded = bytes.len() as u64;
+        self.encoded_total = self.encoded_total.saturating_add(encoded);
         if self.encoded_total > limits::MAX_SUBRESOURCE_TOTAL_BYTES {
             return None;
         }
@@ -1625,6 +1659,7 @@ impl PageImages {
         .ok()?;
         self.stats.decoded += 1;
         self.stats.decoded_bytes += image.byte_len();
+        self.kept.push_back(((url.clone(), cors), encoded));
         if blob {
             // Resolved in the document's own store for its origin: same-origin pixels for a
             // canvas of this document (see `canvas_source`).
@@ -2300,6 +2335,66 @@ mod tests {
         assert_eq!(imgs.stats.failed, 5);
         assert_eq!(imgs.by_node.len(), limits::MAX_SUBRESOURCE_REQUESTS);
         assert_eq!(imgs.stats.elements, total);
+    }
+
+    /// A page that has used half of its budget gives up the images it no longer shows.
+    #[test]
+    fn images_that_nothing_shows_make_room_for_new_ones() {
+        let base = Url::parse("https://a.test/").unwrap();
+        let mut doc = lode_html::parse(&format!(
+            "<img src='{}'><img src='{}'>",
+            tiny(1, 0, 0),
+            tiny(2, 0, 0)
+        ));
+        let mut imgs = load(
+            &doc,
+            &base,
+            &base,
+            false,
+            lode_css::Viewport::default(),
+            None,
+            None,
+        );
+        let [gone, stays] = img_ids(&doc)[..] else {
+            panic!("two images")
+        };
+        let used = (imgs.stats.decoded_bytes, imgs.encoded_total);
+        let mut show = |imgs: &mut PageImages, red| {
+            doc.set_attribute(gone, "src", &tiny(red, 0, 0));
+            imgs.sync(&doc);
+        };
+        show(&mut imgs, 3);
+        assert_eq!(imgs.resources.len(), 3, "kept while there is room");
+        for full in 0..3 {
+            let before = (imgs.stats.decoded_bytes, imgs.encoded_total);
+            match full {
+                0 => imgs.stats.decoded_bytes += limits::MAX_DECODED_IMAGES_TOTAL_BYTES / 2,
+                1 => imgs.encoded_total += limits::MAX_SUBRESOURCE_TOTAL_BYTES / 2,
+                _ => {
+                    for i in 0..limits::MAX_SUBRESOURCE_REQUESTS / 2 {
+                        let url = Url::parse(&format!("https://a.test/{i}")).unwrap();
+                        imgs.resources.insert((url, CrossOrigin::None), None);
+                    }
+                }
+            }
+            show(&mut imgs, 10 + full);
+            show(&mut imgs, 20 + full);
+            let decoded = |i: &PageImages| i.resources.values().flatten().count();
+            assert_eq!(
+                decoded(&imgs),
+                3,
+                "the one shown last goes with the next look-up"
+            );
+            match full {
+                0 => imgs.stats.decoded_bytes -= limits::MAX_DECODED_IMAGES_TOTAL_BYTES / 2,
+                1 => imgs.encoded_total -= limits::MAX_SUBRESOURCE_TOTAL_BYTES / 2,
+                _ => {}
+            }
+            let after = (imgs.stats.decoded_bytes, imgs.encoded_total);
+            assert!(after.0 <= before.0.max(used.0 * 2) && after.1 <= before.1.max(used.1 * 2));
+        }
+        assert!(imgs.by_node[&stays].image.is_some());
+        assert_eq!(imgs.kept.len(), 3);
     }
 
     /// The PNG bytes of [`tiny`].

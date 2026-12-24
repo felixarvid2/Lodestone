@@ -1838,7 +1838,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Images added or changed by a DOM mutation (`View::mutate`): the rendering update resolves and
     loads a newly inserted or changed `<img src>` with the same policy, the same page-wide caps
     and the per-page URL map (a known URL is reused), drops the entry of a removed node or of an
-    `<img>` whose `src` was removed, and relayouts. Removing images frees no budget (no eviction).
+    `<img>` whose `src` was removed, and relayouts. Images that nothing shows are given up once half of a budget is used.
     Node ids carry a generation and the sync compares with the live document, so an entry of a
     freed node cannot reach the node that reuses its slot.
   - `<img crossorigin>` (`anonymous`, empty or invalid, `use-credentials`) fetches in CORS mode; a failed CORS check
