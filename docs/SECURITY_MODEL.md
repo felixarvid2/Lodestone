@@ -179,6 +179,11 @@ In place or being built:
     `inline-flex` boxes and inline-blocks measure each subtree once. The test whether a stretched
     item needs a re-layout for a percentage height below it looks at no more than 64 descendant
     boxes (`PCT_WALK_BUDGET`, `lode_layout::flex`) per item and layout.
+    `visibility: collapse` on flex items (Flexbox 1 §4.4) restarts a container once for its
+    second round; each second round and the item layout work it does are charged to both
+    `MAX_FLEX_RELAYOUTS` and `MAX_FLEX_RELAYOUT_WORK`, and a container that starts with either
+    spent keeps its first-round layout (collapsed items then keep their space like `hidden`), so
+    nested collapsed flex containers stay bounded.
     Table cells with percentage heights in them are laid out again for the final height of their
     rows (only when the cell or the table has a height), and count against both budgets.
   - Grid (`lode_css`, `lode_layout::grid`): at most 1000 tracks in `grid-template-columns/rows`

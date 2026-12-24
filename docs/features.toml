@@ -815,7 +815,7 @@ note = "on `width`, `min-width`, `max-width` (also `fit-content(<length-percenta
 [[category.feature]]
 name = "`visibility` (`visible`, `hidden`, `collapse`)"
 status = "supported"
-note = "`collapse` acts as `hidden` outside tables; on table rows, row groups, columns and column groups it removes the track (sized first, then 0 and no spacing; spanning cells clipped; collapsed borders not re-resolved); a visible descendant of a hidden box still paints"
+note = "`collapse` acts as `hidden` outside tables and flex items; on flex items it removes the item from the main axis and rendering (visible descendants too) while a strut keeps the first round's line cross size (two-pass layout, bounded by the flex re-layout budgets); on table rows, row groups, columns and column groups it removes the track (sized first, then 0 and no spacing; spanning cells clipped; collapsed borders not re-resolved); a visible descendant of a hidden box still paints"
 demo = "color"
 
 [[category.feature]]
