@@ -209,7 +209,10 @@ fn supports_declaration(toks: &[Token]) -> bool {
         return false;
     }
     let mut ignored = Vec::new();
-    if parse_declarations(toks, &mut ignored).is_empty() {
+    if parse_declarations(toks, &mut ignored)
+        .iter()
+        .all(|d| d.quirk)
+    {
         return false;
     }
     // Accepted by the parser, but is the value really implemented?

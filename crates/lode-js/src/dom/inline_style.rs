@@ -35,14 +35,16 @@ fn operation(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
     };
     // Argument conversion can run script that rewrites the same attribute.
     let mut style = if op == "replace" {
-        InlineStyle::parse(&value)
+        let quirks = read(&s, id, lode_dom::Document::quirks_mode)?;
+        InlineStyle::parse_in(&value, quirks)
     } else {
         read(&s, id, |d| {
             // Text that the page's policy blocks is not in the element's declarations.
-            InlineStyle::parse(
+            InlineStyle::parse_in(
                 d.element(id)
                     .and_then(|e| d.style_attribute(e))
                     .unwrap_or(""),
+                d.quirks_mode(),
             )
         })?
     }

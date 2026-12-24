@@ -393,7 +393,13 @@ fn descriptor(kind: CssomBlock, name: &str) -> bool {
 }
 
 impl CssomBlock {
-    fn entry(self, tokens: &[Token], ends: &[usize], chars: &[char]) -> Option<Entry> {
+    fn entry(
+        self,
+        tokens: &[Token],
+        ends: &[usize],
+        chars: &[char],
+        quirks: bool,
+    ) -> Option<Entry> {
         let Token::Ident(n) = tokens.first()? else {
             return None;
         };
@@ -402,7 +408,7 @@ impl CssomBlock {
             if matches!(self, Self::Property | Self::FontFace) {
                 return None;
             }
-            let entry = parse_entry(tokens, ends, chars)?;
+            let entry = parse_entry(tokens, ends, chars, quirks && self == Self::Style)?;
             return (self != Self::Keyframe || !entry.important).then_some(entry);
         }
         let colon = 1 + tokens[1..]
@@ -438,7 +444,7 @@ impl CssomBlock {
         ends: &[usize],
         chars: &[char],
     ) -> Option<(String, String, bool)> {
-        let e = Self::Page.entry(tokens, ends, chars)?;
+        let e = Self::Page.entry(tokens, ends, chars, false)?;
         let text = value(&e.name, &e.value)?;
         Some((e.name, text, e.important))
     }
@@ -446,7 +452,8 @@ impl CssomBlock {
     /// The winning declarations in CSSOM source order, or the value of
     /// one descriptor. The latter uses the very same token boundaries,
     /// including when a quoted URL contains semicolons.
-    pub fn serialize(self, source: &str, property: Option<&str>) -> Option<String> {
+    /// `quirks`: in a document in quirks mode.
+    pub fn serialize(self, source: &str, property: Option<&str>, quirks: bool) -> Option<String> {
         if self == Self::Page {
             let style = crate::PageStyle::parse(source)?;
             return match property {
@@ -474,7 +481,7 @@ impl CssomBlock {
                 _ => {}
             }
             let end = parser::find_semicolon(&tokens, i);
-            if let Some(e) = self.entry(&tokens[i..end], &ends[i..end], &chars)
+            if let Some(e) = self.entry(&tokens[i..end], &ends[i..end], &chars, quirks)
                 && (e.important || winners.get(&e.name).is_none_or(|(_, old)| !old.important))
             {
                 winners.insert(e.name.clone(), (i, e));
@@ -547,29 +554,43 @@ mod tests {
         let style = CssomBlock::Style;
         let src = "color:navy!important; color:red; --Foo: /**/A/**/B; margin:0 auto 0 auto; opacity:.2; width:4PX; opacity:.5";
         assert_eq!(
-            style.serialize(src, None).unwrap(),
+            style.serialize(src, None, false).unwrap(),
             "--Foo: A/**/B; margin: 0px auto; width: 4px; opacity: 0.5; color: navy !important;"
         );
         assert_eq!(
             CssomBlock::FontFace
                 .serialize(
                     "src:url('a;b'); font-family: A;src: local('A;B'),url(x)",
-                    Some("SRC")
+                    Some("SRC"),
+                    false
                 )
                 .unwrap(),
             r#"local("A;B"), url("x")"#
         );
         assert_eq!(
             CssomBlock::Keyframe
-                .serialize("color:red!important;opacity:.5", None)
+                .serialize("color:red!important;opacity:.5", None, false)
                 .unwrap(),
             "opacity: 0.5;"
         );
         assert_eq!(
             style
-                .serialize("margin-left:var(--x,  1px);opacity:1e-8", None)
+                .serialize("margin-left:var(--x,  1px);opacity:1e-8", None, false)
                 .unwrap(),
             "margin-left: var(--x,  1px); opacity: 1e-08;"
+        );
+    }
+
+    #[test]
+    fn quirks_mode_reads_lengths_without_units() {
+        let src = "width:50;color:abc";
+        let text = |kind: CssomBlock, quirks| kind.serialize(src, None, quirks).unwrap();
+        assert_eq!(text(CssomBlock::Style, false), "");
+        assert_eq!(text(CssomBlock::Keyframe, true), "");
+        assert_eq!(text(CssomBlock::Page, true), "");
+        assert_eq!(
+            text(CssomBlock::Style, true),
+            "width: 50px; color: rgb(170, 187, 204);"
         );
     }
 
@@ -580,8 +601,16 @@ mod tests {
         let properties = (0..=MAX_DECLARATIONS)
             .map(|i| format!("--x{i}:a;"))
             .collect::<String>();
-        assert!(CssomBlock::Style.serialize(&properties, None).is_none());
+        assert!(
+            CssomBlock::Style
+                .serialize(&properties, None, false)
+                .is_none()
+        );
         let expanded = format!("content:'{}'", r#""""#.repeat(MAX_RULE_LIST_BYTES / 3));
-        assert!(CssomBlock::Style.serialize(&expanded, None).is_none());
+        assert!(
+            CssomBlock::Style
+                .serialize(&expanded, None, false)
+                .is_none()
+        );
     }
 }
