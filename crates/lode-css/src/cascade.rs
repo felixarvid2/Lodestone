@@ -7432,7 +7432,11 @@ impl<'a, 'o> Pass<'a, 'o> {
             )
         }))
         .then(|| parent.clone());
-        style.display = own_display(doc, el, style.display);
+        // Most have the one that was computed. Writing it would copy a shared style.
+        let display = own_display(doc, el, style.display);
+        if display != style.display {
+            style.display = display;
+        }
         if Some(el) == *root_el {
             style.display = root_display(style.display);
             if previous_rem != style.font_size {
