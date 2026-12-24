@@ -2215,7 +2215,9 @@ mod tests {
         run_source(
             &mut host,
             &mut doc,
-            "var e = document.getElementById('a'); e.setAttribute('x','1'); e = null;",
+            // Enough for the collection at the end to be worthwhile.
+            "var e = document.getElementById('a'); e.setAttribute('x','1'); e = null;
+             var all = []; for (var i = 0; i < 100000; i++) all.push({i}); all = null;",
         );
         let a = doc
             .descendants(doc.root())
