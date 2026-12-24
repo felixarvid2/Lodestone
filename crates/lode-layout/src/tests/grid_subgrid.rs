@@ -425,20 +425,72 @@ fn very_deeply_nested_subgrids_terminate() {
     near(rect(&t, a), (0.0, 0.0, 100.0, 10.0));
 }
 
-#[test]
-fn a_subgrid_without_a_parent_is_a_plain_auto_grid() {
-    // The declaration alone (no parent grid supplying tracks) must not crash or loop: the
-    // grid sizes as its items do, as the intrinsic path does.
+/// The rectangle of a subgrid styled by `f` over three columns (100, 50, 200) and two rows (40, 30).
+fn subgrid_rect(f: impl FnOnce(&mut ComputedStyle)) -> (f32, f32, f32, f32) {
     let (d, _, n) = grid_of(
-        gd(|s| s.grid_template_columns = vec![px(10.0)]),
+        gd(|s| {
+            s.grid_template_columns = vec![px(100.0), px(50.0), px(200.0)];
+            s.grid_template_rows = vec![px(40.0), px(30.0)];
+        }),
         vec![it(|s| {
             subgrid_columns()(s);
-            s.width = LPA::Px(30.0);
-            s.height = LPA::Px(5.0);
+            s.grid_column = GridPlacement {
+                start: line(1),
+                end: span(3),
+            };
+            s.grid_row = GridPlacement {
+                start: line(1),
+                end: span(2),
+            };
+            f(s);
         })],
     );
-    let t = d.layout();
-    near(rect(&t, n[0]), (0.0, 0.0, 30.0, 5.0));
+    rect(&d.layout(), n[0])
+}
+
+#[test]
+fn a_subgrid_fills_its_area() {
+    // CSS Grid 2 §9: alignment, sizes and `auto` margins of its own do nothing in an axis whose
+    // tracks are the parent's. The numbers are those of Chromium.
+    use lode_css::AlignItems;
+    let all = (0.0, 0.0, 350.0, 70.0);
+    near(
+        subgrid_rect(|s| s.justify_self = Some(AlignItems::Start)),
+        all,
+    );
+    near(
+        subgrid_rect(|s| s.justify_self = Some(AlignItems::End)),
+        all,
+    );
+    near(subgrid_rect(|s| s.width = LPA::Px(50.0)), all);
+    near(subgrid_rect(|s| s.min_width = LPA::Px(380.0)), all);
+    near(
+        subgrid_rect(|s| {
+            s.margin.left = LPA::Auto;
+            s.margin.right = LPA::Auto;
+        }),
+        all,
+    );
+    near(
+        subgrid_rect(|s| {
+            s.justify_self = Some(AlignItems::Start);
+            s.margin.left = LPA::Px(10.0);
+        }),
+        (10.0, 0.0, 340.0, 70.0),
+    );
+    // The rows are its own here, and so is the height.
+    near(
+        subgrid_rect(|s| s.height = LPA::Px(10.0)),
+        (0.0, 0.0, 350.0, 10.0),
+    );
+    near(
+        subgrid_rect(|s| {
+            s.grid_rows_extra = subgrid();
+            s.height = LPA::Px(10.0);
+            s.align_self = Some(AlignItems::Center);
+        }),
+        all,
+    );
 }
 
 // ------------------------------------------------------------------------------ track sizing

@@ -2164,6 +2164,9 @@ struct GItem<'b> {
     row: Contrib,
     justify: AlignItems,
     align: AlignItems,
+    /// The item is a subgrid of a grid in the inline and in the block axis: it fills its area
+    /// there whatever its own alignment, size and `auto` margins say (CSS Grid 2 §9).
+    fills: (bool, bool),
     /// Used content width.
     width: f32,
     /// A percentage `height` / `min-height` / `max-height`: it needs its area's height.
@@ -2683,6 +2686,9 @@ fn used_width(it: &GItem, area_w: f32) -> f32 {
         return crate::replaced::used_size(st, natural, Some(area_w), None).0;
     }
     let avail = non_negative(area_w - it.ph - it.margin_sum(1, 3));
+    if it.fills.0 {
+        return avail;
+    }
     let keywords = st.size_keywords.any().then_some(it.intr);
     let sizes = width_sizes(st, Some(area_w), it.ph, Some(avail), keywords);
     let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
@@ -2719,6 +2725,9 @@ fn own_size(node: &BoxNode) -> Option<Option<crate::replaced::Natural>> {
 /// makes the height its content's block size (see [`crate::block::Geometry`]'s block-axis
 /// keywords), so it is not stretched.
 fn stretched_height(it: &GItem, area_h: f32) -> Option<f32> {
+    if it.fills.1 {
+        return Some(non_negative(area_h - it.margin_sum(0, 2) - it.pv));
+    }
     let st = &it.node.style;
     let stretched = it.align == AlignItems::Stretch
         && (st.align_self == Some(AlignItems::Stretch) || own_size(it.node).is_none())
@@ -4082,11 +4091,18 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         cbw: f32,
     ) -> GItem<'b> {
         let st = &node.style;
+        let of_grid = matches!(cs.display, Display::Grid | Display::InlineGrid);
+        let fills = (
+            of_grid && is_column_subgrid(node),
+            of_grid && is_row_subgrid(node),
+        );
+        let margin =
+            |m: &LengthPercentageAuto, fills: bool| resolve_margin(m, cbw).or(fills.then_some(0.0));
         let margins = [
-            resolve_margin(&st.margin.top, cbw),
-            resolve_margin(&st.margin.right, cbw),
-            resolve_margin(&st.margin.bottom, cbw),
-            resolve_margin(&st.margin.left, cbw),
+            margin(&st.margin.top, fills.1),
+            margin(&st.margin.right, fills.0),
+            margin(&st.margin.bottom, fills.1),
+            margin(&st.margin.left, fills.0),
         ];
         let ph = horizontal_edges(st, cbw);
         let pv = vertical_edges(st, cbw);
@@ -4110,8 +4126,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             intr,
             col: column_contribution(self.scrolls_content(node), st, intr, ph, m),
             row: Contrib::default(),
-            justify: flow_relative(own_justify(st, cs), false),
-            align: flow_relative(st.align_self.unwrap_or(cs.align_items), false),
+            justify: match fills.0 {
+                true => AlignItems::Stretch,
+                false => flow_relative(own_justify(st, cs), false),
+            },
+            align: match fills.1 {
+                true => AlignItems::Stretch,
+                false => flow_relative(st.align_self.unwrap_or(cs.align_items), false),
+            },
+            fills,
             width: 0.0,
             pct_height: is_pct(st.height.clone())
                 || is_pct(st.min_height.clone())
