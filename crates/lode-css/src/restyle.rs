@@ -299,9 +299,14 @@ pub fn roots_from_mutations(doc: &Document, batch: &MutationBatch) -> Option<Vec
                 root.add_children(added, removed);
                 root.form |= form;
             }
+            Mutation::Motion { node } if connected(doc, *node) => {
+                let root = roots.entry(*node).or_insert_with(|| DirtyRoot::new(*node));
+                root.own = true;
+            }
             Mutation::Attribute { .. }
             | Mutation::State { .. }
             | Mutation::Text { .. }
+            | Mutation::Motion { .. }
             | Mutation::Children { .. } => {}
             // `Mutation` is non_exhaustive: an unknown kind is "anything changed".
             _ => return None,

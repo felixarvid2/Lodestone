@@ -1825,6 +1825,58 @@ fn animation_api_seeks_controls_and_cancels_without_inline_mutations() {
 }
 
 #[test]
+fn an_animation_restyles_its_element_only() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>#a{width:5px} b{animation:none}</style><div id=a><p id=p style="width:50%"></p></div><i id=out></i>
+ <script>
+ const a=document.getElementById("a"),p=document.getElementById("p");let x,y;
+ const w=e=>getComputedStyle(e).width;
+ const late=document.createElement("div");
+ const steps=[
+  ()=>{x=a.animate({width:["20px","100px"]},{duration:1000,fill:"both"});x.pause();x.currentTime=250},
+  ()=>{x.currentTime=500},
+  ()=>{x.effect.setKeyframes([{width:"40px"},{width:"120px"}])},
+  ()=>{y=late.animate({width:["7px","7px"]},{duration:1000,fill:"both"});y.pause()},
+  ()=>{document.body.append(late)},
+  ()=>{late.remove();y.cancel()},
+  ()=>{document.body.append(late)},
+  ()=>{x.cancel()},
+ ];
+ function next(){const s=steps.shift();if(!s)return;s();
+  setTimeout(()=>{console.log([w(a),w(p),late.isConnected?w(late)!=="7px":""].join("/"));next()},20)}
+ setTimeout(next,20);
+ </script>"#,
+            true,
+        );
+        let t = Instant::now();
+        v.pump(t);
+        let before = v.debug_counters();
+        let mut log = Vec::new();
+        for i in 1..60 {
+            v.pump(t + ms(i * 10));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(
+            log,
+            [
+                "40px/20px/",
+                "60px/30px/",
+                "80px/40px/",
+                "80px/40px/",
+                "80px/40px/false",
+                "80px/40px/",
+                "80px/40px/true",
+                "5px/2.5px/true",
+            ]
+        );
+        let after = v.debug_counters();
+        assert!(after.incremental_restyles > before.incremental_restyles);
+        assert_eq!(after.restyles, before.restyles, "the whole page again");
+    });
+}
+
+#[test]
 fn a_shadow_root_gives_the_animations_of_its_own_tree() {
     big_stack(|| {
         let mut v = load(

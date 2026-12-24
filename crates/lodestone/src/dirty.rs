@@ -373,6 +373,12 @@ impl DirtySet {
                 Mutation::Canvas { node } => {
                     self.canvases.insert(*node);
                 }
+                // An element outside the tree gets its style when it is inserted.
+                Mutation::Motion { node } => {
+                    if connected(doc, *node) {
+                        self.restyle_element(doc, *node);
+                    }
+                }
                 // The sheets are collected again and compared with those from before.
                 Mutation::Sheets { .. } => self.sheets = true,
                 // `Mutation` is non_exhaustive: an unknown kind is treated as "anything changed".

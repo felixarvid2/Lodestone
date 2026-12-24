@@ -626,7 +626,7 @@ impl Document {
         } else {
             return true;
         }
-        self.record(Mutation::Motion { node: self.root() });
+        self.record(Mutation::Motion { node: el });
         true
     }
 }
