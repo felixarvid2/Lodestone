@@ -165,12 +165,14 @@ fn a_doctype_that_declares_nothing_is_skipped() {
         "<!DOCTYPE svg>",
         "<?xml version='1.0'?>\n<!-- <!DOCTYPE x> > -->\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n",
         "<!DOCTYPE svg SYSTEM 'a>b'>",
+        "<!DOCTYPE svg []>",
+        "<!DOCTYPE svg [<!ENTITY a 'b'>\n<!-- ]> --><!ATTLIST svg a CDATA '>'> ] >",
     ] {
         assert_eq!(px(&image(&format!("{before}{svg}")), 2, 2), RED, "{before}");
     }
     for before in [
-        "<!DOCTYPE svg []>",
-        "<!DOCTYPE svg [<!ENTITY a 'b'>]>",
+        "<!DOCTYPE svg [<!ENTITY a 'b'>",
+        "<!DOCTYPE svg [%a;]>",
         "<!DOCTYPE svg SYSTEM 'a>",
         "<!DOCTYPE svg",
         "<!-- <!DOCTYPE svg>",
@@ -182,6 +184,54 @@ fn a_doctype_that_declares_nothing_is_skipped() {
             "{before}"
         );
     }
+}
+
+/// Drawing programs declare the namespaces they use as entities.
+#[test]
+fn entities_of_plain_text_are_put_in() {
+    let doctype = r#"<?xml version="1.0"?>
+        <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/x.dtd" [
+            <!ENTITY ns_svg "http://www.w3.org/2000/svg">
+            <!ENTITY side '4'><!ENTITY side "9">
+            <!ENTITY markup "<rect/>"><!ENTITY nested "&side;"><!ENTITY file SYSTEM "a.txt">
+        ]>"#;
+    let svg = |s: &str| {
+        format!("{doctype}<svg xmlns='&ns_svg;' width='&side;' height='4'>{s}</svg>").into_bytes()
+    };
+    let good = svg(
+        "<!-- &side; --><style><![CDATA[rect{fill:red}]]></style><rect width='&side;' height='4'/>",
+    );
+    let i = decode(&good, &ImageLimits::DEFAULT).unwrap();
+    assert_eq!((i.width(), i.height()), (4, 4));
+    assert_eq!(px(&i, 3, 3), RED);
+    for bad in ["&markup;", "&nested;", "&file;", "&other;"] {
+        assert!(decode(&svg(bad), &ImageLimits::DEFAULT).is_err(), "{bad}");
+    }
+    // What comes out is no longer than a file may be.
+    let long = format!("<!DOCTYPE svg [<!ENTITY a '{}'>]>", "a".repeat(1000));
+    let many = |n| {
+        format!(
+            "{long}<svg width='4' height='4'><desc>{}</desc></svg>",
+            "&a;".repeat(n)
+        )
+    };
+    assert!(decode(many(4000).as_bytes(), &ImageLimits::DEFAULT).is_ok());
+    assert!(decode(many(5000).as_bytes(), &ImageLimits::DEFAULT).is_err());
+}
+
+#[test]
+fn a_large_drawing_is_shown() {
+    let mut s = String::from("<svg width='100' height='100'>");
+    for i in 0..10_000 {
+        s += &format!(
+            "<path class='some-longer-name' d='M{} {}h1v1h-1z' fill='#f00'/>",
+            i % 100,
+            i / 100
+        );
+    }
+    s += &format!("<desc>{}</desc></svg>", "x".repeat(2 << 20));
+    let i = image(&s);
+    assert_eq!((px(&i, 0, 0), px(&i, 99, 99)), (RED, RED));
 }
 
 #[test]

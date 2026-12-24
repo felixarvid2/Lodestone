@@ -1333,15 +1333,18 @@ for M3.2.
   renderer verifies the root. The document sniffer is unchanged. No DTD, external reference,
   embedded script, event handler, embedded document or network font runs or loads. Only ID
   fragments in that image may resolve. Canvas uses the existing image origin check.
-  Limits per SVG are 1 MiB UTF-8, 8192 XML nodes, 4096 elements, 128 attributes per element,
-  depth 48, 16384 visits, 512 expansions, 65536 segment units, 16 KiB of shaped text,
-  128 style rules, 128 gradient stops and 8 MiB of repeated attribute and rule work. The
+  Limits per SVG are 4 MiB UTF-8, 65536 XML nodes, 16384 elements, 128 attributes per element,
+  depth 48, 65536 visits, 4096 expansions, 262144 segment units, 16 KiB of shaped text,
+  512 style rules, 128 gradient stops and 32 MiB of repeated attribute and rule work. The
   raster is at most 4096 px per axis and 4194304 pixels. Offscreen layers, masks and the
   pictures of a filter that are in use at the same time have a 32 MiB budget. A separate
   64 Mi-unit budget charges area and path scan work, also for every layer and every pass of a
   filter. A filter has at most 32 primitives, a deviation of 100 px and a radius of 64 px; one
   that would use more than half of the work that is left is not applied.
-  A DOCTYPE without an internal subset is skipped, not read; one with declarations is an error.
+  A DOCTYPE is taken out before the XML parser, which accepts none. Of its declarations only
+  entities of plain text count (no markup, no reference in them, at most 64 and 1 KiB each); their
+  text is put in once, and what comes out is at most 4 MiB. An external DTD or entity is never
+  asked for.
   The file is drawn again for each size it is shown at, with the same limits per drawing. An
   image keeps at most 8 such rasters and 16 MiB of them, and has 2^31 units of work for all of
   them; after that its last or natural raster is scaled.
