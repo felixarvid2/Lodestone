@@ -3413,9 +3413,26 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     }
                 }
                 Some(blocks) => {
-                    crate::block_cache::container(self, blocks, b, placement, origin, || {
-                        pass(origin)
-                    })
+                    // The block cache takes only what is plain all the way down.
+                    match self.begin_subtree(b, cb, origin, incoming, Flow::Normal, adjoin) {
+                        Begun::Hit(hit) => hit,
+                        begun => {
+                            let result = crate::block_cache::container(
+                                self,
+                                blocks,
+                                b,
+                                placement,
+                                origin,
+                                || pass(origin),
+                            );
+                            if b.node.is_some_and(|n| blocks.borrow().has_container(n)) {
+                                self.leave_subtree(begun);
+                                result
+                            } else {
+                                self.end_subtree(result, begun)
+                            }
+                        }
+                    }
                 }
                 None => pass(origin),
             };

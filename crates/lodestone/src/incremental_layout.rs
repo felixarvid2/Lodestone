@@ -3578,7 +3578,7 @@ fn nested_flex_and_grid_pages_follow_random_edits() {
          .grid{display:grid;grid-template-columns:1fr 2fr auto;gap:3px} .rel{position:relative}\
          .badge{position:absolute;top:1px;right:2px} .big{font-size:21px} .wide{width:70%}\
          .up{text-transform:uppercase} .order{order:-1} .gone{display:none} .f{float:left}\
-         .ib{display:inline-block;padding:2px}</style><header>top</header>",
+         .ib{display:inline-block;padding:2px} .in{top:3.3px;left:1px}</style><header>top</header>",
     );
     for i in 0..6 {
         html.push_str(&format!(
@@ -3586,7 +3586,9 @@ fn nested_flex_and_grid_pages_follow_random_edits() {
              narrow <b class=ib>column {i}</b> of the row</p><i class=badge>{i}</i></div>\
              <div class=grid><p>one</p><p>two words</p><p>three</p><ul><li>item<li>next</ul>\
              <details><summary>more</summary>hidden {i}</details><input type=checkbox></div>\
-             <table><tr><td>a<td>b<tr><td>wide cell<td>d</table></section>"
+             <table><tr><td>a<td>b<tr><td>wide cell<td>d</table></section>\
+             <article><div><div><div><label>pick <span class='rel in'><i class=badge></i>\
+             <div>block {i} in an inline</div></span></label></div></div></div></article>"
         ));
     }
     let mut seed = 0x2545_f491_4f6c_dd1du64;
@@ -3603,13 +3605,13 @@ fn nested_flex_and_grid_pages_follow_random_edits() {
         let before = reused_containers(&v);
         v.mutate(|d| {
             let tags = [
-                "p", "b", "td", "h2", "i", "li", "div", "section", "ul", "table",
+                "p", "b", "td", "h2", "i", "li", "div", "section", "ul", "table", "span",
             ];
             let all = d.elements_by_tag(tags[random(tags.len())]);
             let Some(&n) = all.get(random(all.len().max(1))) else {
                 return;
             };
-            match random(9) {
+            match random(10) {
                 0 | 1 => {
                     if let Some(&t) = d.children(n).first() {
                         d.set_text(
@@ -3640,6 +3642,12 @@ fn nested_flex_and_grid_pages_follow_random_edits() {
                 6 => {
                     d.set_attribute(n, "lang", ["el", "en"][random(2)]);
                 }
+                8 => {
+                    let all = d.elements_by_tag("span");
+                    if let Some(&x) = all.get(random(all.len().max(1))) {
+                        d.set_attribute(x, "style", &format!("left:{}%", random(9)));
+                    }
+                }
                 7 => {
                     // A new box before all others moves their tree-order keys.
                     let header = d.elements_by_tag("header")[0];
@@ -3658,6 +3666,41 @@ fn nested_flex_and_grid_pages_follow_random_edits() {
         reused += reused_containers(&v) - before;
     }
     assert!(reused > 300, "{reused}");
+}
+
+/// A page that changes one small thing at a time and reads its layout each time. What stays the
+/// same is laid out twice at most, however many boxes are around it.
+#[test]
+fn wrappers_around_kept_parts_are_kept_when_asked_for_again() {
+    let mut html = String::from("<style>span{position:relative;top:2px}</style><p>text</p>");
+    for i in 0..10 {
+        html.push_str("<div><section><div><div><div>");
+        for _ in 0..4 {
+            html.push_str(&format!(
+                "<div style='display:flex'><p>a {i}</p><p>b <b>c</b> d</p></div>\
+                 <label>pick <span><div>one</div><div>two</div></span></label>"
+            ));
+        }
+        html.push_str("</div></div></div></section></div>");
+    }
+    let mut v = loaded(&html);
+    let step = |v: &mut View, tag: &str, style: &str| {
+        v.mutate(|d| {
+            let n = d.elements_by_tag(tag)[0];
+            d.set_attribute(n, "style", style);
+        });
+        v.pump(Instant::now());
+        verify(v, 0);
+        v.debug_counters().last_laid_out_blocks
+    };
+    for width in 10..13 {
+        step(&mut v, "p", &format!("width:{width}px"));
+    }
+    let laid_out = step(&mut v, "p", "width:20px");
+    assert!(laid_out <= 4, "{laid_out} blocks laid out");
+    // A block in an inline element follows that element.
+    let laid_out = step(&mut v, "span", "top:7px");
+    assert!((5..60).contains(&laid_out), "{laid_out} blocks laid out");
 }
 
 /// Fades and moves of every kind of box are painted without a layout where that is the same as a

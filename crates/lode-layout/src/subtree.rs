@@ -19,10 +19,12 @@
 //!
 //! **Which boxes are kept**: one whose subtree is at least twice the largest already kept inside
 //! it, so a document costs its size times the logarithm of its depth at most, and every small
-//! one. The rest is made from kept parts.
+//! one. The rest is made from kept parts. But a page that reads its layout after each small change
+//! asks for the same large parts every time, often one box in another: what an earlier pass made
+//! and did not keep only for that is kept when it is made again, the outermost of such boxes.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use lode_css::{PositionArea, SharedStyle};
@@ -258,6 +260,8 @@ struct Open {
     mark: Mark,
     before: Spent,
     anchors: usize,
+    /// The pass before made it too, and no layout around it that is being made is such.
+    again: bool,
     /// [`Store::largest`] before it, and the length of [`Store::log`].
     largest: u32,
     log: usize,
@@ -304,6 +308,11 @@ pub(crate) struct Store {
     log: Vec<u128>,
     /// The largest weight kept or hit since then.
     largest: u32,
+    /// What this pass and the one before made and did not keep, only for what was kept inside.
+    left: HashSet<u128, Folded>,
+    left_before: HashSet<u128, Folded>,
+    /// Whether a layout being made is one that the pass before made too.
+    in_again: bool,
     pub(crate) hits: u64,
 }
 
@@ -327,6 +336,8 @@ impl Store {
         self.open.clear();
         self.measuring.clear();
         self.largest = 0;
+        self.in_again = false;
+        self.left_before = std::mem::take(&mut self.left);
         self.marks.clear();
         for root in roots {
             self.mark(doc, styles, images, root, viewport);
@@ -500,7 +511,6 @@ impl Store {
         let s = &b.style;
         let pass = self.pass;
         *known = b.first_line.is_none()
-            && b.inline_relative.is_none()
             && !s.writing_mode.is_vertical()
             && s.position_area == PositionArea::None
             && !crate::block::has_anchor_inset(s)
@@ -508,6 +518,11 @@ impl Store {
             && !(crate::box_gen::is_out_of_flow(s)
                 && b.node
                     .is_some_and(|n| styles.position_try_styles(n).is_some()));
+        // The box around it moves it by these insets.
+        if let Some(insets) = &b.inline_relative {
+            h.word(0x51a9_e002);
+            h.text(&format!("{insets:?}"));
+        }
         h.word(b.kind as u64);
         h.node(b.node);
         h.word(self.styles.number(s, node, seq, pass));
@@ -691,9 +706,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             return Begun::Hit(hit);
         }
         let s = &mut *store.borrow_mut();
+        let again = !s.in_again && s.left_before.contains(&key);
+        s.in_again |= again;
         s.open.push(Open {
             key,
             mark,
+            again,
             before: Spent::now(self),
             anchors: self.anchor_work.get(),
             largest: std::mem::take(&mut s.largest),
@@ -720,13 +738,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             return result;
         };
         let mark = open.mark;
-        if (mark.weight <= SMALL || s.largest.saturating_mul(2) <= mark.weight)
-            && result.abs.is_empty()
+        s.in_again &= !open.again;
+        if result.abs.is_empty()
             && open.anchors == self.anchor_work.get()
             && self.floats.borrow().is_empty()
             && s.kept.len() < MAX_KEPT
             && (s.weight + mark.weight as usize) * ITEM_BYTES <= MAX_BYTES
             && let Some(spent) = Spent::since(open.before, self)
+            && (open.again
+                || mark.weight <= SMALL
+                || s.largest.saturating_mul(2) <= mark.weight
+                || !s.left.insert(open.key))
         {
             share_lines(&mut result.layout);
             s.weight += mark.weight as usize;
@@ -752,6 +774,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
         s.largest = s.largest.max(open.largest);
         result
+    }
+
+    /// The block cache keeps the layout begun last.
+    pub(crate) fn leave_subtree(&self, begun: Begun<'_>) {
+        if let (Begun::Open, Some(store)) = (begun, self.cache.and_then(|c| c.subtrees.as_ref()))
+            && let s = &mut *store.borrow_mut()
+            && let Some(open) = s.open.pop()
+        {
+            s.in_again &= !open.again;
+            s.largest = s.largest.max(open.largest);
+        }
     }
 
     /// Whether the layout of `b` can be kept.
