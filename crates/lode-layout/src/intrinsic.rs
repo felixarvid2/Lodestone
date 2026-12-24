@@ -268,15 +268,16 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     #[inline(never)]
     fn content_intrinsic_uncached(&self, b: &BoxNode) -> Intrinsic {
         let mut i = self.measure_intrinsic(b, true);
-        if self.shrinks(b) {
+        if self.compressible(b) {
             i.min = 0.0;
         }
         i
     }
 
-    /// Whether `b` is a replaced element or a form control with a percentage `width` or
-    /// `max-width`: it can be as narrow as its container, so it asks for no width of its own
-    /// (CSS Box Sizing 3 §5.2.2).
+    /// Whether `b` is a replaced element with a percentage `width` or `max-width`, or a form
+    /// field with a percentage `width`: it can be as narrow as its container, so it asks for no
+    /// width of its own (CSS Box Sizing 3 §5.2.2). Buttons and the controls that look like one,
+    /// check boxes and date fields do ask, as in other browsers.
     #[inline(never)]
     fn compressible(&self, b: &BoxNode) -> bool {
         let percent = |v: &lode_css::LengthPercentageAuto| {
@@ -286,22 +287,29 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     | lode_css::LengthPercentageAuto::Calc(_)
             )
         };
-        (percent(&b.style.width) || percent(&b.style.max_width))
-            && (b.replaced().is_some() || self.is_form_control(b))
-    }
-
-    /// Whether the content of the [`Self::compressible`] box `b` can be as narrow as nothing for
-    /// `b` itself too: not that of a button, nor of a field that only has a `max-width`.
-    #[inline(never)]
-    fn shrinks(&self, b: &BoxNode) -> bool {
-        let field = || {
-            matches!(
-                b.style.width,
-                lode_css::LengthPercentageAuto::Percent(_)
-                    | lode_css::LengthPercentageAuto::Calc(_)
-            ) && self.html_element(b).is_some_and(|e| e.name != "button")
-        };
-        self.compressible(b) && (b.replaced().is_some() || field())
+        if b.replaced().is_some() {
+            return percent(&b.style.width) || percent(&b.style.max_width);
+        }
+        percent(&b.style.width)
+            && self.is_form_control(b)
+            && self.html_element(b).is_some_and(|e| {
+                let kind = e.attr("type").unwrap_or("").to_ascii_lowercase();
+                let own_width = matches!(
+                    kind.as_str(),
+                    "button"
+                        | "submit"
+                        | "reset"
+                        | "checkbox"
+                        | "radio"
+                        | "color"
+                        | "date"
+                        | "datetime-local"
+                        | "month"
+                        | "time"
+                        | "week"
+                );
+                e.name != "button" && !(e.name == "input" && own_width)
+            })
     }
 
     /// The outer contributions of `b` to the widths of its container ([`outer`]).
