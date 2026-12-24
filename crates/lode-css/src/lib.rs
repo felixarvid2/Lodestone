@@ -32,7 +32,7 @@ mod inline_style;
 mod rule_text;
 pub use inline_style::InlineStyle;
 pub use known_sheets::{KnownSheets, ParsedSheet, SheetContext};
-pub use rule_text::{RuleText, page_parts, scope_parts, split_rule_text};
+pub use rule_text::{MAX_RULE_LIST_BYTES, RuleText, page_parts, scope_parts, split_rule_text};
 mod attr;
 mod container;
 mod content;
@@ -4698,7 +4698,7 @@ impl Default for ComputedStyle {
             display: Display::Inline,
             color: Color::BLACK,
             color_scheme: ColorScheme::Normal,
-            font_family: GenericFamily::SansSerif,
+            font_family: GenericFamily::Serif,
             font_family_names: Arc::from([]),
             font_family_list: None,
             font_size: 16.0,
@@ -7399,7 +7399,7 @@ pub fn author_stylesheets_gated(
             let media = element
                 .and_then(|e| e.attr("media"))
                 .filter(|m| !m.trim().is_empty());
-            let text = doc.text_content(n);
+            let text = doc.style_sheet_text(n);
             let key = tree.map(|root| (root, (text.clone(), media.map(String::from))));
             if let Some((root, key)) = &key
                 && let Some(&same) = repeated.get(key)

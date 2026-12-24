@@ -15,6 +15,8 @@ use url::{Url, form_urlencoded, quirks};
 use super::limit;
 use crate::dom::{accessor, getter, illegal, method, navigation::MAX_URL_BYTES, type_error};
 
+mod record;
+
 const MAX_PAIRS: usize = 2048;
 type Pairs = Vec<(String, String)>;
 
@@ -179,9 +181,9 @@ fn params_of(this: &JsValue) -> JsResult<JsValue> {
 fn parse(args: &[JsValue], ctx: &mut Context) -> JsResult<Option<Url>> {
     let value = argument(args, 0, ctx)?;
     let parsed = if let Some(b) = args.get(1).filter(|b| !b.is_undefined()) {
-        Url::parse(&string(b, ctx)?).and_then(|base| base.join(&value))
+        record::absolute(&string(b, ctx)?).and_then(|base| record::relative(&base, &value))
     } else {
-        Url::parse(&value)
+        record::absolute(&value)
     };
     Ok(parsed.ok())
 }
@@ -248,7 +250,7 @@ fn set(this: &JsValue, part: &str, args: &[JsValue], ctx: &mut Context) -> JsRes
         let mut url = data.url.clone().ok_or_else(illegal)?;
         let value = &value;
         match part {
-            "href" => quirks::set_href(&mut url, value).map_err(|_| type_error("Invalid URL"))?,
+            "href" => url = record::absolute(value).map_err(|_| type_error("Invalid URL"))?,
             "protocol" => {
                 let _ = quirks::set_protocol(&mut url, value);
             }
@@ -258,16 +260,16 @@ fn set(this: &JsValue, part: &str, args: &[JsValue], ctx: &mut Context) -> JsRes
             "password" => {
                 let _ = quirks::set_password(&mut url, value);
             }
-            "hostname" => {
-                let _ = quirks::set_hostname(&mut url, value);
-            }
-            "host" => {
-                let _ = quirks::set_host(&mut url, value);
-            }
+            "hostname" => record::host(&mut url, value, false),
+            "host" => record::host(&mut url, value, true),
             "port" => {
-                let _ = quirks::set_port(&mut url, value);
+                // A nonempty setter argument with no digits after removing
+                // ASCII tabs and newlines must not clear the current port.
+                if value.is_empty() || value.contains(|c| !matches!(c, '\t' | '\r' | '\n')) {
+                    let _ = quirks::set_port(&mut url, value);
+                }
             }
-            "pathname" => quirks::set_pathname(&mut url, value),
+            "pathname" => record::pathname(&mut url, value),
             "search" => quirks::set_search(&mut url, value),
             "hash" => quirks::set_hash(&mut url, value),
             _ => return Err(illegal()),
@@ -301,10 +303,22 @@ fn construct_params(target: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
         if n > 2 * MAX_PAIRS as u64 {
             return Err(limit());
         }
-        let mut pairs = Vec::new();
+        // Record keys are USVStrings. Two distinct property names can
+        // collapse to the same scalar string after surrogate replacement.
+        // Overwrite in place, retaining duplicates only for sequences.
+        let record = array.get(js_string!("record"), ctx)?.to_boolean();
+        let mut positions = std::collections::HashMap::<String, usize>::new();
+        let mut pairs = Pairs::new();
         for i in (0..n as u32).step_by(2) {
             let k = string(&array.get(i, ctx)?, ctx)?;
             let v = string(&array.get(i + 1, ctx)?, ctx)?;
+            if record {
+                if let Some(&j) = positions.get(&k) {
+                    pairs[j].1 = v;
+                    continue;
+                }
+                positions.insert(k.clone(), pairs.len());
+            }
             pairs.push((k, v));
         }
         pairs
@@ -385,6 +399,9 @@ fn param_method(
 }
 
 fn pair_at(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    if args.len() == 1 {
+        return with_params(&args[0], |_| Ok(JsValue::undefined()));
+    }
     let index = args
         .get(1)
         .and_then(JsValue::as_number)

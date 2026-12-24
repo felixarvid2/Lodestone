@@ -578,10 +578,28 @@ fn an_anchor_moves_a_whole_chunk_and_white_space_collapses() {
     assert!(at.iter().any(|x| (60..66).contains(x)) && at.iter().any(|x| (110..116).contains(x)));
 }
 #[test]
+fn text_is_in_the_first_font_there_is() {
+    let draw = |family: &str| {
+        image(&format!(
+            r#"<svg width="200" height="60" font-size="20"><text y="20"{family}>abc</text></svg>"#
+        ))
+        .rgba()
+        .to_vec()
+    };
+    let sans = draw(r#" font-family="sans-serif""#);
+    let serif = draw(r#" font-family="serif""#);
+    assert!(sans != serif);
+    // The initial font is a serif one, as in browsers.
+    assert!(draw("") == serif);
+    assert!(draw(r#" font-family="Missing""#) == serif);
+    assert!(draw(r#" font-family="Missing, 'Arial', serif""#) == sans);
+    assert!(draw(r#" font-family="Missing , sans-serif, 'Times New Roman'""#) == sans);
+}
+#[test]
 fn a_dominant_baseline_moves_the_text() {
     let top = |attr: &str| {
         let i = image(&format!(
-            r#"<svg width="60" height="80"><text y="40" font-size="40" {attr}>H</text></svg>"#
+            r#"<svg width="60" height="80" font-family="Missing, Arial"><text y="40" font-size="40" {attr}>H</text></svg>"#
         ));
         (0..80).find(|&y| ink(&i, y..y + 1).is_some())
     };

@@ -1420,7 +1420,7 @@ fn vertical_align_keywords_keep_their_css2_offsets_in_vertical_writing_modes() {
         for (va, off) in [
             (lode_css::VerticalAlign::TextTop, -6.4),
             (lode_css::VerticalAlign::TextBottom, 1.6),
-            (lode_css::VerticalAlign::Middle, -1.8265625),
+            (lode_css::VerticalAlign::Middle, -1.271875),
             // `vertical-align: baseline` aligns the child's dominant baseline (central,
             // the inherited `dominant-baseline: auto` here) with the parent's.
             (lode_css::VerticalAlign::Baseline, -2.4),

@@ -350,3 +350,92 @@ fn sort_with_a_comparator_that_is_no_total_order_does_not_panic() {
     );
     assert_eq!(r, Ok(lode_js::Value::Number(900.0)));
 }
+
+#[test]
+fn parameter_records_convert_scalar_keys_and_observe_enumerability_in_order() {
+    check(
+        r#"
+        const record={"\ud800":1,b:2,"\ud801":3};
+        const sequence=[["\ud800",1],["\ud801",3]];
+        const o={get a(){delete this.b;return 1},b:2};
+        const hidden=Symbol(),visible=Symbol();
+        Object.defineProperty(o,hidden,{value:3});
+        let err="",read=false;
+        try{new URLSearchParams({get [visible](){read=true}})}catch(e){err=e.name}
+        [new URLSearchParams(record),new URLSearchParams(sequence),new URLSearchParams(o),err,read].join("|")
+        "#,
+        "%EF%BF%BD=3&b=2|%EF%BF%BD=1&%EF%BF%BD=3|a=1|TypeError|false",
+    )
+}
+
+#[test]
+fn parameter_iterators_check_brands_at_creation_and_stay_finished() {
+    check(
+        r#"
+        const u=new URL("https://a.test/?x=1&y=2"),p=u.searchParams,k=p.keys();
+        const show=v=>Object.prototype.toString.call(v);
+        let errs=0;
+        for(const m of [p.entries,p.keys,p.values,k.next])try{m.call({})}catch(e){errs+=e instanceof TypeError}
+        const first=k.next().value;
+        u.search="?x=4&z=5";
+        const second=k.next().value,done=k.next().done;
+        p.append("a",6);
+        [show(u),show(p),show(k),errs,first,second,done,k.next().done,
+         k[Symbol.iterator]()===k,p.entries===p[Symbol.iterator],[...p.values()].join()].join("|")
+        "#,
+        "[object URL]|[object URLSearchParams]|[object URLSearchParams Iterator]|4|x|z|true|true|true|true|4,5,6",
+    )
+}
+
+#[test]
+fn opaque_url_spaces_survive_suffix_changes_on_all_parse_paths() {
+    check(
+        r##"
+        const u=new URL("data:hello \t  ?x=1#hi"),p=u.searchParams;
+        const out=[u.pathname];
+        p.delete("x");u.hash="";out.push(u.href);
+        u.href="a:b #x";u.hash="";out.push(u.href,p===u.searchParams);
+        const v=URL.parse("#f","sc:s ?x");v.search="";out.push(v.href);
+        out.push(new URL("data:t%20#").href);
+        out.join("|")
+        "##,
+        "hello  %20|data:hello  %20|a:b%20|true|sc:s%20#f|data:t%20#",
+    )
+}
+
+#[test]
+fn relative_slashes_and_path_setters_preserve_url_record_boundaries() {
+    check(
+        r#"
+        const base="foo://example.org/a/b",u=new URL("other:/a?q#t"),out=[];
+        out.push(new URL("\\/c",base).href,new URL("/\\c",base).href);
+        out.push(new URL("///x.test/../a","http://a.test").href);
+        u.pathname="//x";
+        out.push(u.href,u.pathname,u.host,new URL(u.href).host);
+        u.hostname="h";out.push(u.href,u.pathname);
+        const v=new URL("a:/.//b");v.pathname="c#d?";out.push(v.href,v.pathname);
+        const e=new URL("a:///foo");e.pathname="";out.push(e.href);
+        const port=new URL("https://a:700");port.port="\r\n\t";out.push(port.port);
+        port.port="";out.push(port.port);
+        out.join("|")
+        "#,
+        r"foo://example.org/a/\/c|foo://example.org/\c|http://x.test/a|other:/.//x?q#t|//x|||other://h//x?q#t|//x|a:/c%23d%3F|/c%23d%3F|a://|700|",
+    )
+}
+
+#[test]
+fn url_setters_filter_ascii_tabs_and_invalid_authorities_are_atomic() {
+    check(
+        r#"
+        const u=new URL("other:/old?x=1#f"),p=u.searchParams;
+        u.pathname="\n\t/new";
+        let e="";
+        try{u.href="other://@/"}catch(err){e=err.name}
+        const out=[u.href,p.get("x"),e,URL.canParse("//@","other:/"),URL.parse("other://@",u)===null];
+        const web=new URL("https://example.test/a");web.pathname="\t\\ok";
+        out.push(web.href,new URL("a://host/@").pathname);
+        out.join("|")
+        "#,
+        "other:/new?x=1#f|1|TypeError|false|true|https://example.test/ok|/@",
+    )
+}

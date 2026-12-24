@@ -729,6 +729,10 @@ fn font_family(s: &ComputedStyle) -> String {
     if let Some(list) = &s.font_family_list {
         return list.to_string();
     }
+    if s.font_family_names.is_empty() && s.font_family == GenericFamily::Serif {
+        // The initial value, as in browsers.
+        return "\"Times New Roman\"".into();
+    }
     let mut out: Vec<String> = s.font_family_names.iter().map(|n| family_name(n)).collect();
     out.push(
         match s.font_family {

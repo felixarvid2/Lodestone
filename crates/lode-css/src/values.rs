@@ -39,7 +39,7 @@ pub(crate) struct Ctx {
 
 impl Ctx {
     pub(crate) fn new(font_size: f32, rem: f32, vp: crate::Viewport) -> Ctx {
-        Ctx::with_font(font_size, rem, vp, GenericFamily::SansSerif, 400)
+        Ctx::with_font(font_size, rem, vp, GenericFamily::Serif, 400)
     }
     /// A context whose `ch` and `ex` come from the face that `family` and `weight` select.
     pub(crate) fn with_font(

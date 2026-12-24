@@ -1344,13 +1344,12 @@ impl LayoutHost for PageLease {
         &mut self,
         doc: &mut Document,
         node: NodeId,
-    ) -> Result<Option<String>, LayoutError> {
+    ) -> Result<Option<std::sync::Arc<str>>, LayoutError> {
         let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
         Ok(slot.as_mut().ok_or_else(gone)?.with_fresh_page(doc, |h| {
             let p = &h.page;
             p.sheet_cache
                 .readable_link_text(&p.document, node, &p.base, &p.origin)
-                .map(|t| t.to_string())
         }))
     }
     fn set_link_sheet_text(

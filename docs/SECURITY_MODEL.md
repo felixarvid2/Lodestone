@@ -2190,14 +2190,14 @@ and caps; until it is loaded it has no text (`SecurityError`). The base these sh
 against follows the frame's `<base>`. Before each query the host drops the
 replacement text of links that left the document or name another sheet now, as the page's
 collection does. A mutation the host takes makes the frame collect its author sheets again. The caps below
-(per-sheet text, 1024 links, 4 MiB) apply to each frame document separately. A mutation of a clean link sheet hands the sheet's new text to
+(per-sheet text, 1024 links, 8 MiB) apply to each frame document separately. A mutation of a clean link sheet hands the sheet's new text to
 the core (`LayoutHost::set_link_sheet_text`), which checks again that the sheet
-is readable as above and caps the text at 256 KiB
+is readable as above and caps the text at 2 MiB
 (`stylesheets::MAX_LINK_OVERRIDE_BYTES`); the text replaces the fetched text in
 the cascade while the link names the same URL and CORS mode, and is dropped when
 it names another or is no longer in the document (each collection of the sheets
 keeps only the text of the links it saw). A page holds replacement text for at
-most 256 links and 4 MiB together (`MAX_LINK_OVERRIDE_TOTAL_BYTES`). A mutation
+most 1024 links and 8 MiB together (`MAX_LINK_OVERRIDE_TOTAL_BYTES`). A mutation
 of the sheet of a removed link is refused: the CSSOM keeps the sheet object, but
 its rules apply to nothing. Reads of that sheet still answer with the clean
 fetched text, which the document could read anyway. A refused mutation throws `SecurityError` and is rolled back
@@ -2206,8 +2206,15 @@ imported sheet's rules are never exposed, whatever its origin; `href` is the
 request URL, not the final URL. Inline and constructed rules are readable. The
 host checks a constructed sheet as a nonce-less inline
 style under the document CSP. It cannot load imports. Each CSSOM sheet is
-limited to 256 KiB and each rule list to 1024 rules with 16 levels of nesting.
-A document adopts up to 64 sheets totaling 1 MiB.
+limited to 2 MiB and each rule list to 32 768 rules with 16 levels of nesting
+(`lode_css::rule_text`). A document adopts up to 64 sheets totaling 8 MiB.
+
+The rules that script puts in the sheet of a `<style>` element are kept in the document beside
+the element's text (`lode_dom::style_sheets`), at most 2 MiB for an element and 8 MiB for the
+document. They go when the text changes or the element leaves the document. The CSP decides about
+the element by its nonce; as in browsers, what an allowed script puts in the sheet is not
+checked. A rule is taken as one rule: what the end of its text leaves open is closed,
+and a rule with an open string is refused, so that no rule takes in the one after it.
 
 ### CSS animations
 
