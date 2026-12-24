@@ -193,10 +193,10 @@ pub fn mark_cdata(input: &str) -> Option<MarkedCdata> {
     if !input.contains(OPEN) {
         return None;
     }
-    let mut target = String::from("lode-cdata");
-    while input.contains(&target) {
-        target.push('x');
-    }
+    // One of a few names: a document that uses them all keeps its sections as plain text.
+    let target = (0..16)
+        .map(|n| format!("lode-cdata-{n}-"))
+        .find(|name| !input.contains(name))?;
     let marker = format!("<?{target}?>");
     let b = input.as_bytes();
     // The position after the next `end` at or after `from`.

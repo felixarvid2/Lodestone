@@ -220,6 +220,12 @@ fn objects_the_engine_has_are_instances_of_their_interfaces() {
  d.body.setAttribute("onlanguagechange", "window.heard = event.type");
  dispatchEvent(new Event("languagechange"));
  same([got, window.heard], [["storage"], "languagechange"]);
+ for (const name of ["error", "scroll", "online", "offline", "afterprint", "unhandledrejection"]) {
+   const heard = () => {};
+   d.body["on" + name] = heard;
+   ok(window["on" + name] === heard, "the body's " + name);
+   d.body["on" + name] = null;
+ }
  "##,
     );
 }

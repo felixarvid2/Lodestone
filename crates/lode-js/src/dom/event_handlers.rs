@@ -27,8 +27,8 @@
 //! - A handler that returns `false` cancels the event (not for events where HTML says otherwise:
 //!   `error`, `beforeunload`, `mouseover`, none of which is dispatched here).
 //!
-//! Events with a handler attribute: [`HANDLER_EVENTS`]. `<body>` reflects `load`, `focus` and
-//! `blur` to `window`, as HTML says. Setting or removing a content attribute with `setAttribute`
+//! Events with a handler attribute: [`HANDLER_EVENTS`]. `<body>` reflects those of
+//! [`BODY_EVENTS`] to `window`, as HTML says. Setting or removing a content attribute with `setAttribute`
 //! or `removeAttribute` replaces or clears the handler ([`attribute_changed`]).
 
 use std::cell::Cell;
@@ -245,6 +245,14 @@ const BODY_EVENTS: &[&str] = &[
     "storage",
     "languagechange",
     "messageerror",
+    "error",
+    "scroll",
+    "online",
+    "offline",
+    "afterprint",
+    "beforeprint",
+    "rejectionhandled",
+    "unhandledrejection",
 ];
 
 /// Whether `name` (lower case) is the content attribute of an event handler, for example
