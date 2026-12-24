@@ -158,6 +158,16 @@ impl View {
             return false;
         };
         if mods.ctrl || mods.meta {
+            if matches!(control, Control::Text { .. })
+                && let Key::Char(c) = key
+            {
+                let lower = c.to_ascii_lowercase();
+                if matches!(lower, 'z' | 'y') && !mods.alt {
+                    let redo = lower == 'y' || mods.shift;
+                    self.frame_history(path, node, redo);
+                    return true;
+                }
+            }
             if !mods.shift
                 && matches!(control, Control::Text { .. })
                 && matches!(key, Key::Char('c' | 'C'))
@@ -284,6 +294,43 @@ impl View {
                     "insertText"
                 },
             );
+        }
+    }
+
+    /// Undo or redo in a frame's focused text control, like Ctrl/Meta + Z / Y of the page
+    /// (`View::field_history`).
+    fn frame_history(&mut self, path: &[NodeId], node: NodeId, redo: bool) {
+        let Some(doc) = self.frame_control_doc(path) else {
+            return;
+        };
+        if !f::is_read_write(doc, node) || f::text_control(doc, node).is_none() {
+            return;
+        }
+        let kind = if redo { "historyRedo" } else { "historyUndo" };
+        if self.frame_dispatch_ready(path, HostTarget::Node(node), &text_event(kind, None, true))
+            != Some(true)
+        {
+            return;
+        }
+        let mut changed = false;
+        self.update_frame_control(path, |d| {
+            if d.focus() != Some(node)
+                || classify(d, node).is_none()
+                || f::text_control(d, node).is_none()
+                || !f::is_read_write(d, node)
+            {
+                return false;
+            }
+            changed = if redo {
+                d.redo_control(node)
+            } else {
+                d.undo_control(node)
+            };
+            changed
+        });
+        if changed {
+            self.frame_dispatch(path, HostTarget::Node(node), &text_event(kind, None, false));
+            self.frame_control_event(path, node, "selectionchange");
         }
     }
 

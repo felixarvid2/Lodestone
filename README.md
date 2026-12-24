@@ -225,7 +225,8 @@ and highlighting does not change it.
 - Form controls: `<input>` (text-like types, checkbox, radio, buttons, hidden), `<textarea>`,
   `<button>` and `<select>` (closed state) are drawn from their attributes, and `:checked`, `:disabled`,
   `:required` and the other form pseudo-classes match. Controls take focus (click, Tab) and can be
-  edited: typing, Backspace / Delete, arrows, Home / End, a caret placed by click, selection inside
+  edited: typing, Backspace / Delete, arrows, Home / End, undo and redo (Ctrl / Meta + Z,
+  Ctrl / Meta + Y or Shift + Z), a caret placed by click, selection inside
   fields (Shift + keys, Shift + click, drag, double click, Ctrl + A / C / X), long values scrolling, `maxlength`, `readonly`, a
   textarea's Enter; a click or Space toggles a checkbox and checks a radio (its group unchecks);
   the arrow keys change a select's option (no pop-up). A list box (`<select multiple>` or `size`
@@ -247,7 +248,7 @@ and highlighting does not change it.
   `target` or `<base target>` names an `<iframe name>` of the page loads in that frame; every other
   target navigates this view. Forms inside frame documents submit too (buttons, Enter, Space,
   `requestSubmit()`), under the frame's own `form-action`, `allow-forms` and the frame link rules
-  for their target; `<base target>` also applies to links of the page and of frames. Not supported: IME, undo, spellcheck, a
+  for their target; `<base target>` also applies to links of the page and of frames. Not supported: IME, spellcheck, a
   clipboard API (copy is an event, paste is `InputEvent::Text`), bidi-aware caret movement in
   fields, the select pop-up, built-in `date` / `time` /
   colour / file pickers (`date` and `time` are drawn as text, `color` as a swatch and `file` as a

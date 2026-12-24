@@ -3139,7 +3139,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `readonly` blocks edits; `number` fields take only `0-9+-.eE`; ArrowUp / Down in a select pick
   the previous / next enabled option. The edit keys do not scroll. A 1 px caret in the text
   colour is appended to the display list. API: `View::form_value`, `set_form_value`,
-  `is_checked`, `set_checked`, `ViewEvent::FormControlChanged`. Not done: IME, undo, spellcheck, `input` /
+  `is_checked`, `set_checked`, `ViewEvent::FormControlChanged`. Not done: IME, spellcheck, `input` /
   `change` events, visual-line caret movement in a wrapped
   textarea, caret blink, a pop-up for select, multiple selection (caret placement, selection and
   scrolling of fields: part 4, below).
@@ -3158,7 +3158,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   nothing: the embedder pastes by sending `InputEvent::Text` (no clipboard API). A field is a scroll
   container (UA `overflow: hidden`): its offset in the page's scroll offsets follows the caret (horizontal
   for a field, vertical for a textarea), clamped, so the caret is always painted inside the content box.
-  Not done: IME, undo and redo, spellcheck, drag and drop of text, bidi-aware caret movement and selection
+  Ctrl or Meta + Z undoes the last value-changing edit of the focused editable field or textarea,
+  and Ctrl or Meta + Y or Shift + Z redoes it, restoring the value, caret and selection, in page
+  and frame documents; each edit is one step (no grouping of typed runs), at most
+  `MAX_UNDO_STEPS` (64) steps are kept for each of at most `MAX_UNDO_CONTROLS` (32) controls per
+  document (a new control drops the others) within `MAX_UNDO_BYTES` (16 MiB), a new edit clears the redo steps, and a script or
+  embedder value write or a form reset clears the history. Not done: IME, spellcheck, drag and drop of text, bidi-aware caret movement and selection
   in fields (logical order), wrapped-line caret movement, auto-scroll while dragging outside
   the box (each pointer move reveals the caret instead), caret blink.
 - Form controls, phase C part 3 (submission, reset and `<label>`, `crates/lodestone/src/submit.rs`,
