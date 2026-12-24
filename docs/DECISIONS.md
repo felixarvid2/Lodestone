@@ -171,6 +171,10 @@ release from rust-lang/regex, maintained together with regex and licensed MIT or
 Apache-2.0. It has no dependencies. Its linear-time engine supports size and nesting
 limits for untrusted form patterns. ECMAScript-only syntax is outside this subset.
 
+**AVIF (2026-12-24).** No dependency: `lode-av1` is our own AV1 still-picture decoder, written
+from the specification. rav1d needs `unsafe` code behind a C API, re_rav1d has not been
+maintained since 2024, and the other decoders are AGPL.
+
 ## D10: Networking in `lode-net`
 
 Date: 2026-12-06

@@ -58,7 +58,8 @@ Last updated: 2026-12-22
 | `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 74 tests) |
 | `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes (`box-decoration-break: slice | clone`), `position: relative | absolute | fixed | sticky`, flexbox, grid (with subgrid), `grid-lanes` column and row lanes, tables, multi-column | **Implemented** (minimal scope; 1165 tests) |
 | `lode-svg` | Bounded SVG image rasterization for `<img>`, CSS images and canvas | **Partial** (8 tests; inline SVG roots are snapshotted as images) |
-| `lode-image` | Bounded image decoding (BMP, PNG, JPEG, GIF, WebP) to premultiplied RGBA8 | **Implemented** (16 tests) |
+| `lode-av1` | AV1 still pictures (intra frames) to YUV planes, for AVIF; written from the AV1 specification | **Implemented** (3 tests) |
+| `lode-image` | Bounded image decoding (BMP, PNG, JPEG, GIF, WebP, AVIF) to premultiplied RGBA8 | **Implemented** (31 tests) |
 | `lode-net` | URL policy, origins, fetch types, limits, `data:` and `file:` loading, opt-in cookie jar (no transport of its own) | **Implemented** (minimal scope; 250 tests) |
 | `lode-js` | Bounded script context on our own engine, [JavaScript-lodestone](https://github.com/felixarvid2/JavaScript-lodestone) (D21): limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers, core DOM bindings: interfaces, lookup, selectors, tree mutation, `DOMException`, D17). Wired into `lodestone` behind the opt-in `EngineConfig::scripting` (off by default, D16): classic scripts | **Partial** (648 tests; inline and external scripts, core DOM, timers, events, navigation, storage, Fetch and CSSOM basics) (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
 | `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 427 tests) |
@@ -408,4 +409,6 @@ approval. CEF remains in Ferrite as the fallback engine. See
 Dual-licensed under MIT OR Apache-2.0. See `LICENSE-MIT` and `LICENSE-APACHE`.
 Bundled fonts keep their own licences (DejaVu: Bitstream Vera; Liberation and Noto Sans: SIL Open
 Font License 1.1; Open Sans: Apache 2.0); see `crates/lode-text/fonts/README.md`. The locale data of `Intl` is made from Unicode's CLDR
-and keeps its license, in `crates/lode-js/src/dom/web/intl/LICENSE-CLDR`.
+and keeps its license, in `crates/lode-js/src/dom/web/intl/LICENSE-CLDR`. The tables in
+`crates/lode-av1` (`tables.rs`, `cdf_tables.rs`, `qmatrix.bin`) come from the AV1 Bitstream &
+Decoding Process Specification of the Alliance for Open Media.

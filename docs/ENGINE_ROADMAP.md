@@ -1775,7 +1775,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     the chosen URL ever is) and the old image shows until the new one arrives; a choice is
     revisited only by a resize or an attribute / child-list mutation, so there is no refetch
     loop. Not supported: `sizes="auto"`, `<source width/height>`, `h`-based sizing, `type` of
-    other formats (AVIF, SVG are not decodable).
+    other formats. AVIF images are decoded but not offered: the `Accept` header does not name
+    `image/avif` and `type="image/avif"` does not match, so a site that also has WebP or JPEG
+    goes on sending those, which decode faster. Sites that send AVIF regardless (Contentful,
+    Webflow, linear.app) are shown.
+  - AVIF: `lode-av1`, our own decoder of AV1 intra frames written from the specification, and
+    the HEIF container in `lode-image`. rav1d needs `unsafe` code behind a C API, re_rav1d has
+    not been maintained since 2024 and the other decoders are AGPL (D9). Shown: the primary
+    item or grid, alpha, `clap`, `irot`, `imir`, nclx colour; 8, 10 and 12 bits, reduced to 8.
+    Not supported: animation (`avis` shows its primary item), layered images (the first frame
+    that is shown), `iovl`, ICC profiles, HDR transfer functions.
   - `object-fit` (`fill`, `contain`, `cover`, `none`, `scale-down`) and `object-position` (the
     `background-position` syntax: keywords, percentages, lengths, edge offsets) place the image
     in the content box, which clips it (also with `border-radius`). `image-rendering: auto |
