@@ -11,8 +11,8 @@
     const page=document, Type=TypeError;
     let active;
     function method(p,k,value){def(p,k,{__proto__:null,value,writable:true,configurable:true,enumerable:true})}
-    def(E,"localName",{__proto__:null,get(){return local(this,true)},configurable:true});
-    def(E,"tagName",{__proto__:null,get(){return nodeName(this)},configurable:true});
+    def(E,"localName",{__proto__:null,get(){return local(this,true)},enumerable:true,configurable:true});
+    def(E,"tagName",{__proto__:null,get(){return nodeName(this)},enumerable:true,configurable:true});
 
     function HTMLElement(){
         if(!active)throw new Type("Illegal constructor");

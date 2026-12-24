@@ -755,3 +755,32 @@ fn images_between_pixels_are_drawn_on_whole_ones() {
         }
     }
 }
+
+#[test]
+fn a_picture_shown_much_smaller_is_averaged() {
+    // One column in eight is red: a pixel that stands for eight columns has an eighth of it.
+    let stripes = png(128, 128, |x, _| if x % 8 == 3 { RED } else { WHITE });
+    let src = format!("data:image/png;base64,{}", base64(&stripes));
+    let engine = Engine::new(EngineConfig::default());
+    let mut view = engine.create_view(
+        ViewConfig {
+            width: 80,
+            height: 20,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    view.load_html(
+        &format!(
+            "<!DOCTYPE html><style>body{{margin:0}}img,div{{position:absolute;top:0;width:16px;\
+             height:16px}}div{{background:url({src}) 0 0/16px 16px}}</style><img src=\"{src}\">\
+             <div style=left:20px></div><div style='left:40px;width:32px'></div>"
+        ),
+        Url::parse("https://example.test/").unwrap(),
+    );
+    let f = view.render();
+    // The first and last column of the picture have no neighbour to mix with.
+    for x in (2..14).chain(22..34).chain(42..54).chain(58..70) {
+        assert_px(&f, x, 8, [255, 223, 223, 255]);
+    }
+}

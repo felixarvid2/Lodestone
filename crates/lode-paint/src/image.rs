@@ -17,15 +17,16 @@
 //! them. The view box's pixels are copied once per draw (at most the image's own pixels).
 //!
 //! Smoothing: `image-rendering: auto` is bilinear, and when the image is shown at less than
-//! half its size it is first reduced by a 2x2 box filter once per level (a mip chain computed
-//! per draw, no cache; the work is linear in the image's pixels, which are capped by the
-//! decoder's limits) so a photo shrunk a lot is averaged, not sampled. `pixelated` and
+//! half its size it is first reduced by a 2x2 box filter once per level (a mip chain; what is
+//! under a quarter of the size is kept with the image, see [`DecodedImage::reduction`]) so a photo shrunk a lot is averaged, not sampled. `pixelated` and
 //! `crisp-edges` use nearest-neighbour sampling of the full image. Pixels are premultiplied
 //! RGBA8, what tiny-skia reads directly, so nothing is copied unless the image is reduced (or
 //! cropped to a view box).
 
+use std::sync::Arc;
+
 use lode_css::{GradientPoint, ImageRendering, ObjectFit};
-use lode_image::DecodedImage;
+use lode_image::{DecodedImage, Reduction, halve};
 use tiny_skia::{
     FillRule, FilterQuality, Mask, Paint, PathBuilder, Pattern, Pixmap, PixmapRef, SpreadMode,
     Transform,
@@ -82,51 +83,33 @@ pub(crate) fn placement(
     }
 }
 
-/// One 2x2 box-filter reduction of premultiplied RGBA8 (an odd last row or column averages the
-/// pixels that exist).
-fn halve(w: usize, h: usize, px: &[u8]) -> (usize, usize, Vec<u8>) {
-    let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
-    let mut out = vec![0u8; nw * nh * 4];
-    for y in 0..nh {
-        for x in 0..nw {
-            let mut sum = [0u32; 4];
-            let mut n = 0u32;
-            for dy in 0..2 {
-                for dx in 0..2 {
-                    let (sx, sy) = (x * 2 + dx, y * 2 + dy);
-                    if sx < w && sy < h {
-                        let i = (sy * w + sx) * 4;
-                        for c in 0..4 {
-                            sum[c] += u32::from(px[i + c]);
-                        }
-                        n += 1;
-                    }
-                }
-            }
-            let o = (y * nw + x) * 4;
-            for c in 0..4 {
-                out[o + c] = ((sum[c] + n / 2) / n) as u8;
-            }
-        }
-    }
-    (nw, nh, out)
-}
-
-/// The pixels to sample for source pixels of `w0` x `h0` shown at `scale` (device px per source
-/// px): `src` itself, or a box-filtered reduction of it. Returns `(width, height, owned
-/// pixels)`; `None` pixels mean `src`.
-fn reduced(w0: usize, h0: usize, src: &[u8], scale: f32) -> (usize, usize, Option<Vec<u8>>) {
-    let (mut w, mut h) = (w0, h0);
-    let mut data: Option<Vec<u8>> = None;
-    let mut s = scale;
+/// How often source pixels of `w` x `h` are halved to be shown at `scale` (device px per source
+/// px).
+fn level(mut w: usize, mut h: usize, mut scale: f32) -> u32 {
     let mut level = 0;
-    while s < 0.5 && level < MAX_MIP_LEVELS && (w > 1 || h > 1) {
-        let (nw, nh, out) = halve(w, h, data.as_deref().unwrap_or(src));
-        (w, h, data) = (nw, nh, Some(out));
-        s *= 2.0;
+    while scale < 0.5 && level < MAX_MIP_LEVELS && (w > 1 || h > 1) {
+        (w, h) = (w.div_ceil(2), h.div_ceil(2));
+        scale *= 2.0;
         level += 1;
     }
-    (w, h, data)
+    level
+}
+
+/// `src`, `w` x `h`, halved `level` times; `None` for level 0.
+fn reduced(w: usize, h: usize, src: &[u8], level: u32) -> Option<Arc<Reduction>> {
+    let first = (level > 0).then(|| halve(w, h, src))?;
+    let last = (1..level).fold(first, |r, _| halve(r.width, r.height, &r.rgba));
+    Some(Arc::new(last))
+}
+
+/// `image` averaged for being shown at `scale` (device px per image px); `None` when it is not
+/// much smaller than the image.
+pub(crate) fn shrunk(image: &DecodedImage, scale: f32) -> Option<Arc<Reduction>> {
+    let (w, h) = (image.width() as usize, image.height() as usize);
+    let level = level(w, h, scale);
+    image
+        .reduction(level)
+        .or_else(|| reduced(w, h, image.rgba(), level))
 }
 
 /// Device px per px of each axis under `ts`.
@@ -252,15 +235,22 @@ pub(crate) fn draw(
         None => image.rgba(),
     };
     // Device px per image px, the larger of the two axes' scales under `ts`.
-    let (quality, w, h, data) = if rendering == ImageRendering::Auto {
+    let (quality, w, h, small) = if rendering == ImageRendering::Auto {
         let sx = dest.width / v.width * ts.sx.hypot(ts.ky);
         let sy = dest.height / v.height * ts.kx.hypot(ts.sy);
-        let (w, h, data) = reduced(base_w, base_h, base, sx.max(sy));
-        (FilterQuality::Bilinear, w, h, data)
+        let small = if owned.is_none() {
+            shrunk(image, sx.max(sy))
+        } else {
+            reduced(base_w, base_h, base, level(base_w, base_h, sx.max(sy)))
+        };
+        let (w, h) = small
+            .as_ref()
+            .map_or((base_w, base_h), |r| (r.width, r.height));
+        (FilterQuality::Bilinear, w, h, small)
     } else {
         (FilterQuality::Nearest, base_w, base_h, None)
     };
-    let bytes = data.as_deref().unwrap_or(base);
+    let bytes = small.as_ref().map_or(base, |r| r.rgba.as_slice());
     let (Ok(w), Ok(h)) = (u32::try_from(w), u32::try_from(h)) else {
         return;
     };

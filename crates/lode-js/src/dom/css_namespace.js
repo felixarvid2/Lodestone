@@ -2,7 +2,7 @@
 (function(supports){
     "use strict";
     const def=Object.defineProperty,str=String,E=DOMException;
-    const expose=(o,k,value)=>def(o,k,{__proto__:null,value,configurable:true,writable:true});
+    const expose=(o,k,value)=>def(o,k,{__proto__:null,value,configurable:true,writable:true,enumerable:o===ns});
     const code=Function.call.bind(String.prototype.charCodeAt),hex=Function.call.bind(Number.prototype.toString);
     const ns=globalThis.CSS??{};
     const Invalid=TypeError;
