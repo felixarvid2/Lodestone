@@ -68,8 +68,15 @@ fn predefined_styles_in_markers() {
     assert_eq!(markers("", "decimal-leading-zero", 2), ["[01. ]", "[02. ]"]);
     assert_eq!(markers("", "thai", 1), ["[๑. ]"]);
     assert_eq!(markers("", "disclosure-closed", 1), ["[\u{25B8} ]"]);
-    // Unknown names, and the §7 styles that are not implemented, are decimal.
-    assert_eq!(markers("", "japanese-informal", 2), ["[1. ]", "[2. ]"]);
+    // The §7 complex styles and their aliases.
+    assert_eq!(markers("", "japanese-informal", 2), ["[一、]", "[二、]"]);
+    assert_eq!(
+        markers("", "simp-chinese", 3),
+        ["[一、]", "[二、]", "[三、]"]
+    );
+    assert_eq!(markers("", "korean-hangul-formal", 2), ["[일, ]", "[이, ]"]);
+    assert_eq!(markers("", "ethiopic-numeric", 2), ["[፩/ ]", "[፪/ ]"]);
+    // Unknown names are decimal.
     assert_eq!(markers("", "no-such-style", 1), ["[1. ]"]);
     // Strings are the marker as is.
     assert_eq!(markers("", "'→ '", 2), ["[→ ]", "[→ ]"]);

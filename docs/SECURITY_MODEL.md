@@ -843,7 +843,9 @@ In place or being built:
   representation has at most 512 symbols (`MAX_REPRESENTATION_SYMBOLS`; the additive count is
   computed arithmetically, never by looping on the value): a huge value such as 2^31 - 1 is out of
   the style's reach and uses the fallback (ending in decimal). Numeric and alphabetic output is
-  at most 32 symbols for an `i32`. `range` limits apply before the algorithm; a value outside
+  at most 32 symbols for an `i32`. The built-in §7 algorithms (the Chinese longhand, Ethiopic and
+  N'Ko styles) visit at most 10 decimal digits (5 two-digit groups) and emit at most 64
+  characters for an `i32`; their range limits apply before the algorithm. A value outside
   every range uses the fallback. A representation is at most 512 x 64 bytes plus 64 x 64 bytes of
   padding and counts towards the existing 64 KiB per generated string and 4 MiB computed text
   budgets. `url()` and other non-string, non-identifier symbols are invalid, so no resource is

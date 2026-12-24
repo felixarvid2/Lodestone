@@ -5598,3 +5598,47 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   images load through the image loader in CORS anonymous mode and are hashed into subtree layout
   caches. Tests: `lode-css/tests/css.rs`, `lode-css/src/computed_value/specified.rs`,
   `lode-layout/src/tests/shape_outside.rs` and `lodestone/tests/shape_outside.rs`.
+
+## CSS, selectors and layout, part 33
+
+- [x] CSS Counter Styles 3 §7 complex predefined styles
+  Define the required longhand CJK styles (`japanese`, `japanese-formal`, `korean-hangul`,
+  `korean-hanja`, `korean-hanja-formal`, `simp-chinese`, `simp-chinese-formal`, `trad-chinese`,
+  `trad-chinese-formal` and their legacy aliases), `ethiopic-numeric` and `nko-ordinal` with
+  the spec's additive tables and specialized algorithms, range, negative sign, suffix and
+  `cjk-decimal` fallback; tests for representative values, out-of-range fallbacks, author
+  `extends`, list markers and hostile values.
+  Done: built-in rules for the Japanese, Korean and Chinese limited-range longhand styles
+  (`builtin_rules`, the additive tables of §7.1.1.1–7.1.1.2 and the specialized Chinese algorithm
+  of §7.1.1.3), their six legacy aliases, `ethiopic-numeric` (§7.2) and `nko-ordinal` (§7.3), with
+  the spec range, negative, suffix and `cjk-decimal` fallback; new built-in-only `CounterSystem`
+  variants for the Chinese, Ethiopic and N'Ko algorithms; tests in
+  `crates/lode-css/tests/counter_style.rs` and `crates/lodestone/tests/counter_style.rs` cover
+  the spec examples, range boundaries, fallbacks, aliases, author `extends`, markers and extreme
+  values. The optional extended CJK range of §7.1.2 remains a separate task.
+- [ ] `symbols()` counter-style function
+  Accept `symbols( <symbols-type>? [<string>]+ )` in `list-style-type`, `list-style`,
+  `counter()` and `counters()`, with `cyclic`, `numeric`, `alphabetic`, `symbolic` and `fixed`
+  systems (symbolic default, at least two symbols for numeric and alphabetic), computed
+  serialization, canonical names, limits and tests.
+- [ ] `font` shorthand system font keywords
+  Parse the system font keywords (`caption`, `icon`, `menu`, `message-box`, `small-caption`,
+  `status-bar`) in the `font` shorthand, computing them to the platform font family, size,
+  weight and style as browsers do, with serialization, cascade resets and tests.
+- [ ] Nested `@scope` inside style rules
+  Support `@scope` blocks nested in style rules (CSS Nesting): parse relative scope roots and
+  limits against the parent selector, preserve scope proximity and specificity in the
+  flattened cascade, and test matching, nesting caps and serialization.
+- [ ] Language-aware `quotes: auto`
+  Make `quotes: auto` choose default quote pairs per language from the element's content
+  language (nearest `lang`/`xml:lang`), covering the common CLDR quote sets with a bounded
+  table, inheritance, nested depth and tests for several languages and unknown languages.
+- [ ] `white-space-trim` across block boxes
+  Extend `discard-before`, `discard-after` and `discard-inner` trimming across block-level box
+  edges and nested block containers (CSS Text 4 §4.2), including inline-block boundaries in
+  intrinsic widths, with layout and pixel tests.
+- [ ] Extended longhand CJK counter styles (CSS Counter Styles 3 §7.1.2)
+  Implement the optional extended range (-10^16..10^16) for the Japanese, Korean and Chinese
+  longhand styles, replacing the limited additive tables with the shared grouping algorithm
+  and its per-style character sets, falling back to `cjk-decimal` outside the range; tests at
+  the boundaries and for every style.

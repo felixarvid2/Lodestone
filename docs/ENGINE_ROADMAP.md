@@ -1267,13 +1267,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   khmer / cambodian, mongolian, cjk-decimal), lower- / upper-alpha and -latin, lower-greek,
   lower- / upper-roman, armenian / upper-armenian / lower-armenian, georgian, hebrew, hiragana,
   hiragana-iroha, katakana, katakana-iroha, cjk-earthly-branch, cjk-heavenly-stem, and the
-  bullets disc, circle, square, disclosure-open, disclosure-closed. Used by `list-style-type`
+  bullets disc, circle, square, disclosure-open, disclosure-closed. The required §7 styles are
+  predefined too: the limited-range longhand styles (`japanese`, `japanese-formal`,
+  `korean-hangul`, `korean-hanja`, `korean-hanja-formal`) use the spec's additive tables and the
+  four Chinese styles (`simp-chinese`, `simp-chinese-formal`, `trad-chinese`,
+  `trad-chinese-formal`) its specialized algorithm, all with range -9999..=9999, the `、` suffix,
+  their negative sign and `cjk-decimal` fallback; `japanese-informal`, `korean-hangul-formal`,
+  `korean-hanja-informal`, `simp-chinese-informal`, `trad-chinese-informal` and
+  `cjk-ideographic` are aliases. `ethiopic-numeric` implements §7.2 (range 1 infinite,
+  suffix `"/ "`) and `nko-ordinal` §7.3 (decimal digits with U+0307 or U+0323 after the final
+  digit, suffix `" - "`). Used by `list-style-type`
   (and the shorthand, with strings), `counter()` / `counters()` and `::marker`; a marker is
   `prefix` + representation + `suffix` of the named style (suffix `" "` for the bullets, `、` for
-  the Japanese and CJK branch/stem styles). An unknown name is `decimal`. Not supported: the
-  complex styles of §7 (`japanese-informal`, `japanese-formal`, `simp-chinese-*`,
-  `trad-chinese-*`, `korean-*`, `ethiopic-numeric`) and additional styles such as
-  `lower-hexadecimal` (all unknown names, so decimal), `symbols()`, image symbols, speech.
+  the Japanese, Chinese and CJK branch/stem styles). An unknown name is `decimal`. Not supported:
+  the optional extended longhand range of §7.1.2 (values outside -9999..=9999 fall back to
+  `cjk-decimal`), the other ready-made styles of §8 such as `lower-hexadecimal` (unknown names,
+  so decimal), `symbols()`, image symbols and speech.
   Deviations: pad counts `char`s and not the negative sign (`-03`); `lower-latin` /
   `upper-latin` are the same value as `lower-alpha` / `upper-alpha`, so an author rule named
   `lower-latin` is not used. Caps: 256 rules per stylesheet and 1024 per document, 256 symbols

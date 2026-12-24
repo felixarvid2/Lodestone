@@ -72,15 +72,22 @@ fn name(tokens: &[Token]) -> Option<String> {
 
 fn descriptor(key: &str, v: &[Token]) -> Option<String> {
     match (key, v) {
-        ("system", _) => Some(match parse_system(v)? {
-            System::Fixed(n) => format!("fixed {n}"),
-            System::Extends(n) => format!("extends {}", ident(&n)),
-            System::Numeric => "numeric".into(),
-            System::Cyclic => "cyclic".into(),
-            System::Alphabetic => "alphabetic".into(),
-            System::Symbolic => "symbolic".into(),
-            System::Additive => "additive".into(),
-        }),
+        ("system", _) => match parse_system(v)? {
+            System::Fixed(n) => Some(format!("fixed {n}")),
+            System::Extends(n) => Some(format!("extends {}", ident(&n))),
+            System::Numeric => Some("numeric".into()),
+            System::Cyclic => Some("cyclic".into()),
+            System::Alphabetic => Some("alphabetic".into()),
+            System::Symbolic => Some("symbolic".into()),
+            System::Additive => Some("additive".into()),
+            // Built-in algorithms only; never parsed from a descriptor.
+            System::ChineseSimpInformal
+            | System::ChineseSimpFormal
+            | System::ChineseTradInformal
+            | System::ChineseTradFormal
+            | System::EthiopicNumeric
+            | System::NkoOrdinal => None,
+        },
         ("symbols", _) => {
             parse_symbols(v)?;
             assemble_symbols(v)

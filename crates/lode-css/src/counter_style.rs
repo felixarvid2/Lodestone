@@ -7,10 +7,18 @@
 //! document (later rules with the same name replace earlier ones, UA sheet first) and falls back
 //! to the table for names it does not define.
 //!
+//! The required §7 predefined styles are built in as well: the limited-range longhand styles
+//! (`japanese`, `japanese-formal`, `korean-hangul`, `korean-hanja`, `korean-hanja-formal`,
+//! `simp-chinese`, `simp-chinese-formal`, `trad-chinese`, `trad-chinese-formal` and their legacy
+//! aliases) use the spec's additive tables for Japanese and Korean and the specialized Chinese
+//! algorithm, with `cjk-decimal` as their fallback outside -9999..=9999; `ethiopic-numeric`
+//! and `nko-ordinal` use their own algorithms (§7.2, §7.3).
+//!
 //! Deviations, all deliberate:
-//! - The "complex" styles of CSS Counter Styles 3 §7 (`japanese-informal`, `simp-chinese-*`,
-//!   `trad-chinese-*`, `korean-*`, `ethiopic-numeric`) and additional styles such as
-//!   `lower-hexadecimal` are not defined: they are unknown names and render as `decimal`.
+//! - The optional extended longhand CJK range of §7.1.2 (-10^16..10^16) is not implemented: the
+//!   required limited-range styles and their `cjk-decimal` fallback outside -9999..=9999 apply.
+//! - The additional "ready-made" styles of §8 other than `nko-ordinal`, such as
+//!   `lower-hexadecimal`, are not defined: they are unknown names and render as `decimal`.
 //! - `speak-as` is parsed (an invalid value is dropped) and ignored. `symbols()` and images
 //!   (`url()` symbols) are not supported: a descriptor with an image is invalid.
 //! - Pad lengths count `char`s, not grapheme clusters, and not the `negative` sign (the sign is
@@ -79,6 +87,19 @@ pub enum System {
     Fixed(i32),
     /// `extends <counter-style-name>`.
     Extends(Arc<str>),
+    /// The built-in Simplified Chinese informal longhand algorithm (CSS Counter Styles 3
+    /// §7.1.1.3); only predefined styles use these variants, never a `system` descriptor.
+    ChineseSimpInformal,
+    /// The built-in Simplified Chinese formal longhand algorithm.
+    ChineseSimpFormal,
+    /// The built-in Traditional Chinese informal longhand algorithm.
+    ChineseTradInformal,
+    /// The built-in Traditional Chinese formal longhand algorithm.
+    ChineseTradFormal,
+    /// The built-in `ethiopic-numeric` algorithm (§7.2).
+    EthiopicNumeric,
+    /// The built-in `nko-ordinal` algorithm (§7.3): numeric digits with a combining dot.
+    NkoOrdinal,
 }
 
 /// An inclusive range; `i64::MIN` / `i64::MAX` stand for `infinite`.
@@ -370,6 +391,13 @@ pub(crate) fn parse_counter_style_rule(
         System::Numeric | System::Alphabetic => have(2),
         System::Additive => r.additive.as_ref().is_some_and(|a| !a.is_empty()),
         System::Extends(_) => r.symbols.is_none() && r.additive.is_none(),
+        // Built-in algorithms only; `parse_system` never produces them.
+        System::ChineseSimpInformal
+        | System::ChineseSimpFormal
+        | System::ChineseTradInformal
+        | System::ChineseTradFormal
+        | System::EthiopicNumeric
+        | System::NkoOrdinal => false,
     };
     if !valid {
         diags.push(format!(
@@ -421,7 +449,15 @@ impl<'a> Resolved<'a> {
     fn uses_negative(&self) -> bool {
         matches!(
             self.alg(),
-            System::Symbolic | System::Alphabetic | System::Numeric | System::Additive
+            System::Symbolic
+                | System::Alphabetic
+                | System::Numeric
+                | System::Additive
+                | System::ChineseSimpInformal
+                | System::ChineseSimpFormal
+                | System::ChineseTradInformal
+                | System::ChineseTradFormal
+                | System::NkoOrdinal
         )
     }
     fn in_range(&self, n: i64) -> bool {
@@ -635,21 +671,16 @@ fn generate(r: &Resolved<'_>, n: i64) -> Option<String> {
             }
             Some(digits.iter().rev().copied().collect())
         }
-        System::Numeric => {
-            if n < 0 || len < 2 {
-                return None;
-            }
-            if n == 0 {
-                return Some(syms[0].to_string());
-            }
-            let mut digits: Vec<&str> = Vec::new();
-            let mut m = n;
-            while m != 0 {
-                digits.push(&syms[usize::try_from(m % len).ok()?]);
-                m /= len;
-            }
-            Some(digits.iter().rev().copied().collect())
-        }
+        System::Numeric => numeric_repr(syms, n),
+        System::ChineseSimpInformal => chinese_repr(n, ChineseStyle::SimpInformal),
+        System::ChineseSimpFormal => chinese_repr(n, ChineseStyle::SimpFormal),
+        System::ChineseTradInformal => chinese_repr(n, ChineseStyle::TradInformal),
+        System::ChineseTradFormal => chinese_repr(n, ChineseStyle::TradFormal),
+        System::EthiopicNumeric => ethiopic_repr(n),
+        System::NkoOrdinal => numeric_repr(syms, n).map(|mut s| {
+            s.push(if n % 10 == 1 { '\u{0307}' } else { '\u{0323}' });
+            s
+        }),
         System::Additive => {
             if n < 0 {
                 return None;
@@ -685,6 +716,130 @@ fn generate(r: &Resolved<'_>, n: i64) -> Option<String> {
         }
         System::Extends(_) => None,
     }
+}
+
+/// Positional (numeric) representation of `n` with the symbols `syms`: least significant digit
+/// first in base `syms.len()`, which must be at least 2. `n` is non-negative here.
+fn numeric_repr(syms: &[Arc<str>], n: i64) -> Option<String> {
+    let len = i64::try_from(syms.len()).ok()?;
+    if n < 0 || len < 2 {
+        return None;
+    }
+    if n == 0 {
+        return Some(syms[0].to_string());
+    }
+    let mut digits: Vec<&str> = Vec::new();
+    let mut m = n;
+    while m != 0 {
+        digits.push(&syms[usize::try_from(m % len).ok()?]);
+        m /= len;
+    }
+    Some(digits.iter().rev().copied().collect())
+}
+
+/// The character sets of the four Chinese longhand styles (CSS Counter Styles 3 §7.1.1.3).
+#[derive(Copy, Clone)]
+enum ChineseStyle {
+    SimpInformal,
+    SimpFormal,
+    TradInformal,
+    TradFormal,
+}
+
+impl ChineseStyle {
+    /// Digits 0..=9, the thousands/hundreds/tens markers and whether 10..=19 drops the tens
+    /// digit (informal styles).
+    fn parts(self) -> (&'static str, [char; 3], bool) {
+        match self {
+            ChineseStyle::SimpInformal => ("零一二三四五六七八九", ['千', '百', '十'], true),
+            ChineseStyle::SimpFormal => ("零壹贰叁肆伍陆柒捌玖", ['仟', '佰', '拾'], false),
+            ChineseStyle::TradInformal => ("零一二三四五六七八九", ['千', '百', '十'], true),
+            ChineseStyle::TradFormal => ("零壹貳參肆伍陸柒捌玖", ['仟', '佰', '拾'], false),
+        }
+    }
+}
+
+/// The specialized Chinese longhand algorithm (CSS Counter Styles 3 §7.1.1.3) for 0..=9999.
+/// The negative sign is added by the caller; `n` is non-negative.
+fn chinese_repr(n: i64, style: ChineseStyle) -> Option<String> {
+    if !(0..=9999).contains(&n) {
+        return None;
+    }
+    let (digits, markers, informal) = style.parts();
+    let digits: Vec<char> = digits.chars().collect();
+    if n == 0 {
+        return Some(digits.first()?.to_string());
+    }
+    let mut out = String::new();
+    let mut zero_pending = false;
+    let mut started = false;
+    for (i, place) in [1000i64, 100, 10, 1].into_iter().enumerate() {
+        let d = usize::try_from((n / place) % 10).ok()?;
+        if d == 0 {
+            if started {
+                zero_pending = true;
+            }
+            continue;
+        }
+        if zero_pending {
+            out.push(*digits.first()?);
+            zero_pending = false;
+        }
+        if i == 2 && d == 1 && informal && !started {
+            // 10..=19 in the informal styles: drop the tens digit, keep the marker.
+            out.push(markers[2]);
+            started = true;
+            continue;
+        }
+        out.push(*digits.get(d)?);
+        if i < 3 {
+            out.push(markers[i]);
+        }
+        started = true;
+    }
+    Some(out)
+}
+
+/// The `ethiopic-numeric` algorithm (CSS Counter Styles 3 §7.2), defined for positive values.
+fn ethiopic_repr(n: i64) -> Option<String> {
+    if n < 1 {
+        return None;
+    }
+    if n == 1 {
+        return Some("፩".into());
+    }
+    const TENS: [char; 10] = [' ', '፲', '፳', '፴', '፵', '፶', '፷', '፸', '፹', '፺'];
+    const UNITS: [char; 10] = [' ', '፩', '፪', '፫', '፬', '፭', '፮', '፯', '፰', '፱'];
+    let mut groups: Vec<i64> = Vec::new();
+    let mut m = n;
+    while m > 0 {
+        groups.push(m % 100);
+        m /= 100;
+    }
+    let top = groups.len().saturating_sub(1);
+    let mut out = String::new();
+    // Most significant group first.
+    for (idx, &orig) in groups.iter().enumerate().rev() {
+        let digits = orig != 0 && !(idx == top && orig == 1) && !(idx % 2 == 1 && orig == 1);
+        if digits {
+            let tens = usize::try_from(orig / 10).ok()?;
+            let units = usize::try_from(orig % 10).ok()?;
+            if tens > 0 {
+                out.push(*TENS.get(tens)?);
+            }
+            if units > 0 {
+                out.push(*UNITS.get(units)?);
+            }
+        }
+        if idx % 2 == 1 {
+            if orig != 0 {
+                out.push('፻');
+            }
+        } else if idx != 0 {
+            out.push('፼');
+        }
+    }
+    Some(out)
 }
 
 // ---------- the predefined counter styles (CSS Counter Styles 3 §6) ----------
@@ -745,6 +900,45 @@ fn with_suffix(mut r: CounterStyleRule, suffix: &str) -> CounterStyleRule {
     r
 }
 
+/// The weights of the 37 longhand additive symbols, descending (CSS Counter Styles 3 §7.1.1.1).
+const LONGHAND_WEIGHTS: [u32; 37] = [
+    9000, 8000, 7000, 6000, 5000, 4000, 3000, 2000, 1000, 900, 800, 700, 600, 500, 400, 300, 200,
+    100, 90, 80, 70, 60, 50, 40, 30, 20, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0,
+];
+
+/// A limited-range longhand additive style (§7.1.1) with `cjk-decimal` as fallback.
+fn longhand_additive(
+    name: &str,
+    symbols: &[&str; 37],
+    suffix: &str,
+    negative: &str,
+) -> CounterStyleRule {
+    let mut r = CounterStyleRule::blank(name, System::Additive);
+    r.range = Some(vec![(-9999, 9999)]);
+    r.additive = Some(
+        LONGHAND_WEIGHTS
+            .iter()
+            .copied()
+            .zip(symbols.iter().map(|s| Arc::from(*s)))
+            .collect(),
+    );
+    r.suffix = Some(Arc::from(suffix));
+    r.negative = Some((Arc::from(negative), Arc::from("")));
+    r.fallback = Some(Arc::from("cjk-decimal"));
+    r
+}
+
+/// A Chinese longhand style (§7.1.1.3): specialized algorithm, range -9999..=9999, suffix
+/// `、`, `cjk-decimal` fallback and the style's negative sign.
+fn chinese_predefined(name: &str, system: System, negative: &str) -> CounterStyleRule {
+    let mut r = CounterStyleRule::blank(name, system);
+    r.range = Some(vec![(-9999, 9999)]);
+    r.suffix = Some(Arc::from("\u{3001}"));
+    r.negative = Some((Arc::from(negative), Arc::from("")));
+    r.fallback = Some(Arc::from("cjk-decimal"));
+    r
+}
+
 /// The table: every predefined counter style as a `@counter-style` rule.
 pub fn builtin_rules() -> Vec<CounterStyleRule> {
     // `、` (U+3001), the suffix of the CJK styles.
@@ -777,6 +971,91 @@ pub fn builtin_rules() -> Vec<CounterStyleRule> {
         {
             let mut r = with_suffix(numeric("cjk-decimal", "〇一二三四五六七八九"), COMMA);
             r.range = Some(vec![(0, i64::MAX)]);
+            r
+        },
+        // §7.1.1.1 Japanese (informal) and §7.1.1.2 Korean Hanja share the same symbols
+        // except the zero.
+        longhand_additive(
+            "japanese",
+            &[
+                "九千", "八千", "七千", "六千", "五千", "四千", "三千", "二千", "千", "九百",
+                "八百", "七百", "六百", "五百", "四百", "三百", "二百", "百", "九十", "八十",
+                "七十", "六十", "五十", "四十", "三十", "二十", "十", "九", "八", "七", "六", "五",
+                "四", "三", "二", "一", "〇",
+            ],
+            COMMA,
+            "マイナス",
+        ),
+        extends("japanese-informal", "japanese"),
+        longhand_additive(
+            "japanese-formal",
+            &[
+                "九阡", "八阡", "七阡", "六阡", "伍阡", "四阡", "参阡", "弐阡", "壱阡", "九百",
+                "八百", "七百", "六百", "伍百", "四百", "参百", "弐百", "壱百", "九拾", "八拾",
+                "七拾", "六拾", "伍拾", "四拾", "参拾", "弐拾", "壱拾", "九", "八", "七", "六",
+                "伍", "四", "参", "弐", "壱", "零",
+            ],
+            COMMA,
+            "マイナス",
+        ),
+        longhand_additive(
+            "korean-hangul",
+            &[
+                "구천", "팔천", "칠천", "육천", "오천", "사천", "삼천", "이천", "일천", "구백",
+                "팔백", "칠백", "육백", "오백", "사백", "삼백", "이백", "일백", "구십", "팔십",
+                "칠십", "육십", "오십", "사십", "삼십", "이십", "일십", "구", "팔", "칠", "육",
+                "오", "사", "삼", "이", "일", "영",
+            ],
+            ", ",
+            "마이너스 ",
+        ),
+        extends("korean-hangul-formal", "korean-hangul"),
+        longhand_additive(
+            "korean-hanja",
+            &[
+                "九千", "八千", "七千", "六千", "五千", "四千", "三千", "二千", "千", "九百",
+                "八百", "七百", "六百", "五百", "四百", "三百", "二百", "百", "九十", "八十",
+                "七十", "六十", "五十", "四十", "三十", "二十", "十", "九", "八", "七", "六", "五",
+                "四", "三", "二", "一", "零",
+            ],
+            ", ",
+            "마이너스 ",
+        ),
+        extends("korean-hanja-informal", "korean-hanja"),
+        longhand_additive(
+            "korean-hanja-formal",
+            &[
+                "九仟", "八仟", "七仟", "六仟", "五仟", "四仟", "參仟", "貳仟", "壹仟", "九百",
+                "八百", "七百", "六百", "五百", "四百", "參百", "貳百", "壹百", "九拾", "八拾",
+                "七拾", "六拾", "五拾", "四拾", "參拾", "貳拾", "壹拾", "九", "八", "七", "六",
+                "五", "四", "參", "貳", "壹", "零",
+            ],
+            ", ",
+            "마이너스 ",
+        ),
+        // §7.1.1.3 Chinese: the four specialized-algorithm styles and their aliases.
+        chinese_predefined("simp-chinese", System::ChineseSimpInformal, "负"),
+        chinese_predefined("simp-chinese-formal", System::ChineseSimpFormal, "负"),
+        extends("simp-chinese-informal", "simp-chinese"),
+        chinese_predefined("trad-chinese", System::ChineseTradInformal, "負"),
+        chinese_predefined("trad-chinese-formal", System::ChineseTradFormal, "負"),
+        extends("trad-chinese-informal", "trad-chinese"),
+        extends("cjk-ideographic", "trad-chinese"),
+        // §7.2 Ethiopic numeric.
+        {
+            let mut r = CounterStyleRule::blank("ethiopic-numeric", System::EthiopicNumeric);
+            r.range = Some(vec![(1, i64::MAX)]);
+            r.suffix = Some(Arc::from("/ "));
+            r
+        },
+        // §7.3 N'Ko ordinal: numeric digits with a combining dot after the final digit.
+        {
+            let mut r = numeric(
+                "nko-ordinal",
+                "\u{07C0}\u{07C1}\u{07C2}\u{07C3}\u{07C4}\u{07C5}\u{07C6}\u{07C7}\u{07C8}\u{07C9}",
+            );
+            r.system = System::NkoOrdinal;
+            r.suffix = Some(Arc::from(" - "));
             r
         },
         alphabetic("lower-alpha", "abcdefghijklmnopqrstuvwxyz"),
