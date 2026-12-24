@@ -2314,6 +2314,12 @@ impl View {
         if let (true, Some(wake)) = (deferred, waits) {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
+        // The next pump asks for the faces of text that a layout without a restyle brought.
+        if (self.page.as_ref())
+            .is_some_and(|p| p.fonts.has_new_text() || p.subframes.has_new_text())
+        {
+            next_wakeup = Some(now);
+        }
         if let Some(wake) = self.selection_tick(now) {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
@@ -3128,12 +3134,9 @@ impl View {
                 },
             );
             if pass != 0
-                || !page.fonts.update(
-                    &sheets,
-                    viewport.style_viewport(),
-                    &environment,
-                    &page.styles.used_font_families(),
-                )
+                || !page
+                    .fonts
+                    .update(&sheets, viewport.style_viewport(), &environment)
             {
                 break;
             }
@@ -3214,12 +3217,10 @@ impl View {
                 },
             );
             // A `@media`-gated `@font-face` may apply at the new size.
-            if page.fonts.update(
-                &sheets,
-                self.viewport.style_viewport(),
-                &self.environment,
-                &page.styles.used_font_families(),
-            ) {
+            if page
+                .fonts
+                .update(&sheets, self.viewport.style_viewport(), &self.environment)
+            {
                 page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
                 let mut old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
                 (page.styles, page.layout, _, _) = style_and_layout_animated(
@@ -5254,12 +5255,7 @@ impl View {
         });
         // Web fonts of the families the text uses: `data:` and `file:` faces are there for the
         // first layout, `http(s)` ones arrive later (see [`fonts`]).
-        if fonts.update(
-            &sheets,
-            self.viewport.style_viewport(),
-            &self.environment,
-            &styles.used_font_families(),
-        ) {
+        if fonts.update(&sheets, self.viewport.style_viewport(), &self.environment) {
             layout_cache = lode_layout::LayoutCache::with_block_reuse();
             (styles, layout, _, _) = style_and_layout(
                 &document,
@@ -6025,12 +6021,9 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
         // A restyle may start using a family that has a declared `@font-face`: then the
         // whole document is restyled and laid out with it.
         if (o.kind >= lode_css::ChangeKind::Layout || new_sheets)
-            && page.fonts.update(
-                &sheets,
-                env.viewport.style_viewport(),
-                &env.environment,
-                &page.styles.used_font_families(),
-            )
+            && page
+                .fonts
+                .update(&sheets, env.viewport.style_viewport(), &env.environment)
         {
             page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
             full = true;
@@ -6073,12 +6066,10 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
             },
         );
         // A restyle may start using a family that has a declared `@font-face`.
-        if page.fonts.update(
-            &sheets,
-            env.viewport.style_viewport(),
-            &env.environment,
-            &page.styles.used_font_families(),
-        ) {
+        if page
+            .fonts
+            .update(&sheets, env.viewport.style_viewport(), &env.environment)
+        {
             page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
             if first_style {
                 page.transitions.clear_for_first_style();

@@ -431,26 +431,15 @@ impl WebFonts {
         italic: bool,
         width: f32,
     ) -> Vec<usize> {
-        type Key = (
-            (u8, u32, u8, u8, u32),
-            std::cmp::Reverse<(u32, usize)>,
-            usize,
-        );
+        type Key = (Rank, std::cmp::Reverse<(u32, usize)>, usize);
         let mut keyed: Vec<Key> = self
             .faces
             .iter()
             .enumerate()
             .filter(|(_, f)| f.enabled && f.family == family)
             .map(|(i, f)| {
-                let style_rank = match (italic, f.style) {
-                    (true, WebStyle::Italic) | (false, WebStyle::Normal) => 0,
-                    (_, WebStyle::Oblique) => 1,
-                    _ => 2,
-                };
-                let (group, dist) = weight_rank(weight, f.weight);
-                let (side, off) = width_rank(width, f.width.unwrap_or((100.0, 100.0)));
                 (
-                    (side, off, style_rank, group, dist),
+                    rank((weight, italic, width), (f.weight, f.style, f.width)),
                     std::cmp::Reverse((f.order, i)),
                     i,
                 )
@@ -471,6 +460,24 @@ impl WebFonts {
             f.width.map_or(100.0, |w| w.0),
         ))
     }
+}
+
+pub(crate) type Rank = (u8, u32, u8, u8, u32);
+
+/// How well a face with the descriptors `face` (weight, style, width) answers a request for a
+/// weight, an italic and a width: smaller is better.
+pub(crate) fn rank(
+    (weight, italic, width): (u16, bool, f32),
+    face: ((u16, u16), WebStyle, Option<(f32, f32)>),
+) -> Rank {
+    let style = match (italic, face.1) {
+        (true, WebStyle::Italic) | (false, WebStyle::Normal) => 0,
+        (_, WebStyle::Oblique) => 1,
+        _ => 2,
+    };
+    let (group, dist) = weight_rank(weight, face.0);
+    let (side, off) = width_rank(width, face.2.unwrap_or((100.0, 100.0)));
+    (side, off, style, group, dist)
 }
 
 /// CSS Fonts 4 §5.2 width preference of a face with the width range `range`: `(group, distance)`,

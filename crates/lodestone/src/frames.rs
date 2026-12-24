@@ -2255,6 +2255,12 @@ impl FrameSet {
         (changed, next)
     }
 
+    /// [`fonts::PageFonts::has_new_text`] of some frame document (nested frames included).
+    pub(crate) fn has_new_text(&self) -> bool {
+        (self.slots.values().filter_map(|s| s.doc.as_ref()))
+            .any(|d| d.fonts.has_new_text() || d.frames.has_new_text())
+    }
+
     /// Applies a font result of a frame document, like [`FrameSet::apply_image`]: a registered
     /// face makes the frame restyle and lay out again with it.
     pub(crate) fn apply_font(&mut self, result: fonts::FontResult) -> bool {
@@ -4937,12 +4943,7 @@ impl FrameDoc {
         // A restyle may start using a family that has a declared `@font-face`: then the whole
         // document is restyled and laid out with it.
         if o.kind >= lode_css::ChangeKind::Layout
-            && self.fonts.update(
-                &sheets,
-                viewport,
-                &self.environment,
-                &self.styles.used_font_families(),
-            )
+            && self.fonts.update(&sheets, viewport, &self.environment)
         {
             drop(sheets);
             self.layout_cache = lode_layout::LayoutCache::new();
@@ -5861,7 +5862,7 @@ fn style_with_fonts(
         (styles, layout)
     };
     let (styles, layout) = run(fonts, cache, transitions, &mut old);
-    if fonts.update(sheets, viewport, &environment, &styles.used_font_families()) {
+    if fonts.update(sheets, viewport, &environment) {
         *cache = lode_layout::LayoutCache::new();
         let mut old = styles;
         return run(fonts, cache, transitions, &mut old);

@@ -6016,33 +6016,6 @@ impl StyledDocument {
                     .is_some_and(|s| s.has_motion())
             })
     }
-    /// The lowercase `font-family` names (the named families before the first generic keyword)
-    /// that some computed style of the document uses, pseudo-element styles included. The loader
-    /// of `@font-face` fetches a face only when its family is in this set.
-    pub fn used_font_families(&self) -> std::collections::HashSet<String> {
-        let mut out = std::collections::HashSet::new();
-        // Most elements share the list of an ancestor.
-        let mut seen = std::collections::HashSet::new();
-        let mut last = std::ptr::null();
-        let mut add = |s: &ComputedStyle| {
-            let list = Arc::as_ptr(&s.font_family_names).cast::<String>();
-            if list == last || !seen.insert(list) {
-                return;
-            }
-            last = list;
-            for n in s.font_family_names.iter() {
-                if out.len() < 4096 {
-                    out.insert(n.to_ascii_lowercase());
-                }
-            }
-        };
-        self.styles.iter().flatten().for_each(|(_, s)| add(s));
-        self.pseudo.values().for_each(|s| add(s));
-        self.first_letter.values().for_each(|e| add(&e.style));
-        self.first_line.values().for_each(&mut add);
-        self.first_line_pseudo.values().for_each(&mut add);
-        out
-    }
     /// The counter styles in effect: the document's `@counter-style` rules, then the predefined
     /// styles.
     pub fn counter_styles(&self) -> &Arc<CounterStyles> {
