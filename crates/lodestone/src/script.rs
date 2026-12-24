@@ -320,6 +320,8 @@ pub(crate) struct ScriptHost {
     pub(crate) parse_sheets: Option<Rc<RefCell<crate::preload::ParseSheets>>>,
     pub(crate) initial_scroll: Rc<RefCell<crate::cssom::ScrollState>>,
     pub(crate) reported_scroll: crate::cssom::ScrollState,
+    /// Where everything was when the layout observers last looked.
+    pub(crate) observed_place: Option<crate::transitions::Place>,
     /// The `Content-Security-Policy` header policies; `<meta>` ones are added per script.
     header_csp: Csp,
     /// The text and `src` of each parser-inserted `<script>` as the parser finished it (the
@@ -542,6 +544,7 @@ impl ScriptHost {
             parse_sheets: None,
             initial_scroll: Default::default(),
             reported_scroll: Default::default(),
+            observed_place: None,
             layout: Rc::new(RefCell::new(None)),
             observed_csp: Csp::default(),
             observed_version: 0,
@@ -1918,9 +1921,26 @@ impl ScriptHost {
         self.blocks(doc, &["keydown", "keypress"], &["onkeydown", "onkeypress"])
     }
 
+    /// Whether the page listens to an event that a CSS animation sends in its course.
+    pub(crate) fn hears_animations(&self, doc: &Document) -> bool {
+        let events = ["animationstart", "animationiteration", "animationend"];
+        let attrs = events.map(|e| ["on", e].concat());
+        let attrs: Vec<&str> = attrs.iter().map(String::as_str).collect();
+        self.listens(doc, |js| js.has_listener(&events), &attrs)
+    }
+
     /// A listener of `types` that may cancel the event, or an element with one of the event
     /// handler content attributes `attrs` (their handlers are created lazily).
     fn blocks(&self, doc: &Document, types: &[&str], attrs: &[&str]) -> bool {
+        self.listens(doc, |js| js.has_blocking_listener(types), attrs)
+    }
+
+    fn listens(
+        &self,
+        doc: &Document,
+        listener: impl Fn(&lode_js::JsContext) -> bool,
+        attrs: &[&str],
+    ) -> bool {
         let Some(el) = self
             .el
             .as_ref()
@@ -1928,7 +1948,7 @@ impl ScriptHost {
         else {
             return false;
         };
-        el.js().has_blocking_listener(types)
+        listener(el.js())
             || doc.descendants(doc.root()).any(|n| {
                 doc.element(n).is_some_and(|e| {
                     e.attrs.iter().any(|a| {

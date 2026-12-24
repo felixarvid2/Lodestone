@@ -121,7 +121,7 @@ mod matrix3d;
 mod playback;
 use crate::animation::variables::Samples;
 pub(crate) type VariableSamples = (Samples, Samples);
-pub use keyframes::LayerMotion;
+pub use keyframes::{LayerMotion, Unseen};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -4092,6 +4092,29 @@ impl Transitions {
     /// and updates the animated values. Returns the elements whose values, or whose generated
     /// boxes' values, changed.
     pub fn tick(&mut self, now: Instant) -> Vec<NodeId> {
+        self.advance(now, None)
+    }
+
+    /// [`Transitions::tick`], in which the animations that nobody sees may rest: they get new
+    /// values once a second (see [`Transitions::next_wakeup`]).
+    pub fn tick_seen(&mut self, now: Instant, unseen: Unseen<'_>) -> Vec<NodeId> {
+        self.advance(now, Some(unseen))
+    }
+
+    /// Gives the resting animations of the elements that `of` names the values of the last tick.
+    /// Returns the elements whose values changed.
+    pub fn catch_up(&mut self, of: impl FnMut(NodeId) -> bool) -> Vec<NodeId> {
+        let Some(now) = self.last_frame else {
+            return Vec::new();
+        };
+        let changed = self.animations.catch_up(now, of, &mut self.events);
+        for &n in &changed {
+            self.refresh_override((n, None));
+        }
+        changed
+    }
+
+    fn advance(&mut self, now: Instant, unseen: Option<Unseen<'_>>) -> Vec<NodeId> {
         self.last_frame = Some(now);
         let mut changed = Vec::new();
         let mut finished = 0;
@@ -4142,7 +4165,8 @@ impl Transitions {
             }
         }
         self.running -= finished;
-        self.animations.tick(now, &mut self.events, &mut changed);
+        let (animations, events) = (&mut self.animations, &mut self.events);
+        animations.tick(now, events, &mut changed, unseen);
         changed.sort_by_key(target_order);
         changed.dedup();
         self.events.truncate(MAX_QUEUED_EVENTS);
@@ -4155,9 +4179,16 @@ impl Transitions {
         out
     }
 
-    /// When the next frame is wanted: `now` plus `frame` while transitions run, `None` otherwise.
+    /// When the next frame is wanted: `now` plus `frame` while transitions run or events wait,
+    /// when the first is due if all that run rest, `None` otherwise.
     pub fn next_wakeup(&self, now: Instant, frame: std::time::Duration) -> Option<Instant> {
-        (self.running() > 0).then(|| now + frame)
+        let transitions = self.running() > self.animations.running;
+        let first = now + frame;
+        let awake = self.animations.awake && self.animations.running > 0;
+        if transitions || awake || self.has_events() {
+            return Some(first);
+        }
+        (self.animations.running > 0).then(|| self.animations.due().unwrap_or(first).max(first))
     }
 }
 

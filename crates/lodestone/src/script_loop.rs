@@ -352,9 +352,11 @@ impl crate::View {
         let Some(p) = self.page.as_mut() else {
             return false;
         };
+        let place = p.place(&self.counters, self.scroll_y);
         let Some(host) = p.script.as_mut().filter(|h| !h.disabled && h.el.is_some()) else {
             return false;
         };
+        let moved = host.observed_place.as_ref() != Some(&place);
         let old = &mut host.reported_scroll;
         let viewport = old.y != self.scroll_y || old.x != p.scroll_x;
         old.x = p.scroll_x;
@@ -387,10 +389,14 @@ impl crate::View {
         );
         if !scrolled
             && ends.is_empty()
-            && !host.el.as_ref().is_some_and(|el| el.js().observes_layout())
+            && !host
+                .el
+                .as_ref()
+                .is_some_and(|el| el.js().observes_layout(moved))
         {
             return false;
         }
+        host.observed_place = Some(place);
         self.run_in_page(|host, doc| {
             if viewport {
                 host.dispatch(
@@ -442,7 +448,7 @@ impl ScriptHost {
         let Some(el) = self
             .el
             .as_mut()
-            .filter(|el| !el.is_poisoned() && el.js().observes_layout())
+            .filter(|el| !el.is_poisoned() && el.js().observes_layout(true))
         else {
             return false;
         };

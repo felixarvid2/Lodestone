@@ -1150,6 +1150,11 @@ struct Page {
     layout_cache: lode_layout::LayoutCache,
     /// Running CSS transitions and their animated values (see the `transitions` module).
     transitions: lode_css::Transitions,
+    /// Which animated elements nobody sees (see the `transitions` module).
+    unseen: transitions::Unseen,
+    /// Counts the paint-only updates that moved something (a transform), see
+    /// [`transitions::Place`].
+    moves: u64,
     /// The clocks of the animated images painted now (see the `animations` module).
     animations: animations::ImageAnimations,
     /// [`View::anim_now`] for the page's frame documents, whose transitions start at the time
@@ -5398,6 +5403,8 @@ impl View {
             pointer_rules,
             target_rules,
             paint_stale: false,
+            unseen: Default::default(),
+            moves: 0,
             held_sheets: Vec::new(),
             dirty: DirtySet::default(),
             title,
@@ -5587,9 +5594,9 @@ impl View {
         let (start, end) = self.last_update?;
         let frame = start + script_loop::FRAME_INTERVAL;
         // An animation that runs keeps its frames as close as they can be.
-        let rest = match self.transitions_wakeup(now) {
-            Some(_) => Duration::ZERO,
-            None => {
+        let rest = match self.transitions_run(now) {
+            true => Duration::ZERO,
+            false => {
                 // While the page loads, what comes in would keep it updating half of the time,
                 // and the scripts that make the content wait for that.
                 let loads = self.load_finished_waiting.is_some();
@@ -6066,6 +6073,14 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
             {
                 env.counters.paint_only_updates += 1;
                 page.paint_stale = true;
+                let moved = o.painted.iter().any(|(node, which, old)| {
+                    let new = match which {
+                        None => page.styles.get(*node),
+                        Some(which) => page.styles.pseudo(*node, *which),
+                    };
+                    new.is_none_or(|new| transitions::moves(old, new))
+                });
+                page.moves += u64::from(shown || redraw || moved);
                 page.place_new_scroll_animations(env);
                 return;
             }

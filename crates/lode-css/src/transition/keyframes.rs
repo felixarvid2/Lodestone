@@ -13,11 +13,34 @@ pub(super) struct Animations {
     pub(super) driven: HashSet<Target>,
     /// One of those started or changed and has not been placed on its timeline.
     pub(super) unplaced: bool,
+    /// Some advancing animation does not rest: it wants every frame.
+    pub(super) awake: bool,
+}
+
+/// How long an animation that nobody sees goes without a new value.
+const REST: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What [`Transitions::tick_seen`] asks about animations that only change colours or opacity.
+pub struct Unseen<'a> {
+    /// Whether nothing the element and its descendants paint can be in view.
+    pub unseen: &'a mut dyn FnMut(NodeId) -> bool,
+    /// Whether the page listens to the events of animations: they come in time then.
+    pub heard: &'a mut dyn FnMut() -> bool,
+}
+
+impl std::fmt::Debug for Unseen<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Unseen").finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Default, Debug)]
 pub(super) struct Stack {
     runs: Vec<Playing>,
+    /// It rests: its values are older than the frame, and are made again at this time.
+    pub(super) due: Option<Instant>,
+    /// When a resting one has an event for the page before that.
+    told: Option<Instant>,
     pub(super) variables: variables::Samples,
     pub(super) values: Vec<(Prop, AnimValue)>,
 }
@@ -57,6 +80,29 @@ impl Playing {
             + self.anchor.zip(at).map_or(0., |(t, now)| {
                 now.saturating_duration_since(t).as_secs_f64() * self.effect.rate()
             })
+    }
+    /// Whether it only paints other colours: no box moves, whatever its progress.
+    fn only_paints(&self) -> bool {
+        let e = &self.effect;
+        let paint = |p: Prop| matches!(p, Prop::Opacity | Prop::Color | Prop::BackgroundColor);
+        e.variables.is_empty() && e.tracks.iter().all(|t| paint(t.prop))
+    }
+    /// Seconds from `now` to its next event, `None` without one or when that is not told.
+    fn next_event(&self, now: Instant) -> Option<f64> {
+        let e = &self.effect;
+        let elapsed = self.local(Some(now)) - e.delay;
+        let next = match self.phase {
+            Phase::Before => 0.,
+            // An iteration ends off the whole numbers when the first one starts inside.
+            Phase::Active => {
+                let first = e.iteration_start.fract();
+                let ends = ((elapsed / e.duration + first).floor() + 1. - first) * e.duration;
+                ends.min(self.duration())
+            }
+            Phase::After => return None,
+        };
+        let left = (next - elapsed) / e.rate();
+        (left.is_finite() && left >= 0.).then_some(left)
     }
     fn duration(&self) -> f64 {
         if self.effect.duration == 0. {
@@ -318,6 +364,29 @@ impl Stack {
     fn running(&self) -> usize {
         self.runs.iter().filter(|r| r.advancing()).count()
     }
+    fn can_rest(&self) -> bool {
+        self.runs
+            .iter()
+            .all(|r| r.only_paints() && r.effect.rate() > 0.)
+    }
+    /// Whether all it does is to wait for its start.
+    fn waits(&self) -> bool {
+        let mut runs = self.runs.iter().filter(|r| r.advancing());
+        runs.all(|r| r.phase == Phase::Before && r.effect.rate() > 0.)
+    }
+    /// When its next event is due, or the next start.
+    fn next_event(&self, now: Instant) -> Option<Instant> {
+        let runs = self.runs.iter().filter(|r| r.advancing());
+        let next = runs.filter_map(|r| r.next_event(now));
+        let next = next.map(|s| now + std::time::Duration::from_secs_f64(s.min(3600.) + 1e-6));
+        next.min()
+    }
+    /// Its events until `now`; the values stay as old as they are.
+    fn tell(&mut self, key: Target, now: Instant, events: &mut Vec<TransitionEvent>) {
+        for run in &mut self.runs {
+            run.sample(key, Some(now), events, &mut Vec::new(), &mut Vec::new());
+        }
+    }
 }
 
 impl Animations {
@@ -387,6 +456,8 @@ impl Animations {
         self.count -= stack.runs.len();
         self.running -= stack.running();
         let mut old = std::mem::take(&mut stack.runs);
+        let before = old.len();
+        let mut kept = 0;
         // CSS Animations §3.10: match repeated names from the end without restarting.
         for effect in effects.iter().take(MAX_EFFECTS - self.count).rev() {
             let mut known = false;
@@ -394,8 +465,10 @@ impl Animations {
                 && let Some(i) = old.iter().rposition(|r| {
                     r.effect.name == effect.name && r.effect.script() == effect.script()
                 }) {
-                known = old[i].effect.scroll == effect.scroll;
-                old.remove(i)
+                let run = old.remove(i);
+                known = run.effect.scroll == effect.scroll;
+                kept += usize::from(run.effect == *effect);
+                run
             } else {
                 Playing {
                     effect: effect.clone(),
@@ -426,6 +499,11 @@ impl Animations {
         for r in old {
             r.cancel(key, at, events);
         }
+        // The restyle that shows the values of a resting one does not wake it.
+        if kept != before || kept != stack.runs.len() {
+            (stack.due, stack.told) = (None, None);
+            self.awake = true;
+        }
         let changed = stack.sample(key, at, events);
         if stack.runs.iter().any(|r| r.effect.scroll.is_some()) {
             self.driven.insert(key);
@@ -444,16 +522,33 @@ impl Animations {
         now: Instant,
         events: &mut Vec<TransitionEvent>,
         changed: &mut Vec<Target>,
+        mut unseen: Option<Unseen<'_>>,
     ) {
+        self.awake = false;
         if self.running == 0 {
             return;
         }
+        let mut heard = None;
+        // They get their new values together: each time costs a frame.
+        let due = (self.targets.values()).any(|s| s.due.is_some_and(|due| due <= now));
         let mut keys: Vec<_> = self.targets.keys().copied().collect();
         keys.sort_by_key(target_order);
         for key in keys {
             let stack = self.targets.get_mut(&key).unwrap();
             let active = stack.running();
             if active == 0 {
+                (stack.due, stack.told) = (None, None);
+                continue;
+            }
+            let rests = key.1.is_none()
+                && stack.can_rest()
+                && unseen.as_mut().is_some_and(|u| (u.unseen)(key.0));
+            if rests && !due && stack.due.is_some() {
+                if stack.told.is_some_and(|told| told <= now) {
+                    stack.tell(key, now, events);
+                    stack.told = stack.next_event(now);
+                    self.running = self.running - active + stack.running();
+                }
                 continue;
             }
             for run in &mut stack.runs {
@@ -464,8 +559,46 @@ impl Animations {
             if stack.sample(key, Some(now), events) {
                 changed.push(key);
             }
+            (stack.due, stack.told) = (None, None);
+            if stack.running() == 0 {
+                // It has ended.
+            } else if rests && let Some(u) = &mut unseen {
+                stack.due = Some(now + REST);
+                if *heard.get_or_insert_with(|| (u.heard)()) {
+                    stack.told = stack.next_event(now);
+                }
+            } else {
+                if stack.waits() {
+                    stack.told = stack.next_event(now);
+                }
+                self.awake |= stack.told.is_none();
+            }
             self.running = self.running - active + stack.running();
         }
+    }
+    /// When the first one that rests or waits wants a tick.
+    pub(super) fn due(&self) -> Option<Instant> {
+        let times = self.targets.values().flat_map(|s| [s.due, s.told]);
+        times.flatten().min()
+    }
+    /// See [`Transitions::catch_up`].
+    pub(super) fn catch_up(
+        &mut self,
+        now: Instant,
+        mut of: impl FnMut(NodeId) -> bool,
+        events: &mut Vec<TransitionEvent>,
+    ) -> Vec<NodeId> {
+        let mut changed = Vec::new();
+        for (key, stack) in &mut self.targets {
+            if stack.due.is_some() && of(key.0) {
+                self.running -= stack.running();
+                if stack.sample(*key, Some(now), events) {
+                    changed.push(key.0);
+                }
+                self.running += stack.running();
+            }
+        }
+        changed
     }
 }
 

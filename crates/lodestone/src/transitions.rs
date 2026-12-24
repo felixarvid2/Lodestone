@@ -45,6 +45,15 @@
 //! tree or changed its `src` / `srcdoc` is not ticked (its listeners do not run) before the
 //! synchronisation that drops or replaces its document.
 //!
+//! # Out of view
+//!
+//! An animation that only changes `opacity`, `color` or `background-color` moves nothing, so an
+//! element that is well outside the viewport with all it paints gets its new values once a
+//! second, together with the others. Its events still come in time if the page listens to them. A
+//! pump that finds it nearer goes on with every frame, and a script that reads the style of such
+//! an element gets the current value. An animation in its delay wants no frame before its start.
+//! In frame documents every animation out of its delay wants every frame.
+//!
 //! `getComputedStyle` reads the styles of the last rendering update, so it returns the animated
 //! value.
 //!
@@ -56,9 +65,72 @@
 //! where the scrollers and subjects are. Frame documents do not do that yet, so theirs are
 //! inactive.
 
-use std::time::Instant;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use lode_dom::NodeId;
 
 use crate::{Page, View};
+
+/// How far outside the viewport (CSS px) an animation is that nobody sees.
+const UNSEEN_MARGIN: f64 = 256.0;
+
+/// Most elements looked at below an animated one; with more it counts as seen.
+const UNSEEN_ELEMENTS: usize = 64;
+
+/// How long the answers of [`Unseen`] hold while the layout changes.
+const UNSEEN_FOR: Duration = Duration::from_millis(100);
+
+/// Which animated elements are out of view, with all they paint: the animations that only change
+/// colours or opacity rest there (`lode_css::Transitions::tick_seen`).
+#[derive(Default)]
+pub(crate) struct Unseen {
+    /// The layout and the scroll position of the answers, and when they were made.
+    at: Option<(Place, Instant)>,
+    known: HashMap<NodeId, bool>,
+    /// The answers may be older than the layout: another look is due then.
+    again: Option<Instant>,
+}
+
+/// What decides where boxes are: a number that every layout and transform changes, the scroll
+/// offsets of the page (their bits) and of its scroll containers.
+pub(crate) type Place = (u64, [u32; 2], lode_dom::NodeMap<(f32, f32)>);
+
+/// Whether `style` paints further outside its box than [`UNSEEN_MARGIN`] allows, or where only
+/// painting tells.
+fn paints_far(style: &lode_css::ComputedStyle) -> bool {
+    let limit = UNSEEN_MARGIN as f32 / 2.0;
+    let shadow = |x: f32, y: f32, blur: f32, spread: f32| {
+        x.abs().max(y.abs()) + blur * 2.0 + spread.max(0.0) > limit
+    };
+    !style.filter.is_empty()
+        || style.outline_width + style.outline_offset > limit
+        || (style.box_shadow.iter()).any(|s| shadow(s.offset_x, s.offset_y, s.blur, s.spread))
+        || (style.text_shadow.iter()).any(|s| shadow(s.offset_x, s.offset_y, s.blur, 0.0))
+}
+
+/// Whether a change that is only painted moves what the element shows, or lets it reach from out of
+/// view into it: what decides a [`Place`] without a layout.
+pub(crate) fn moves(old: &lode_css::ComputedStyle, new: &lode_css::ComputedStyle) -> bool {
+    old.transform != new.transform
+        || old.individual_transforms != new.individual_transforms
+        || old.transform_origin != new.transform_origin
+        || old.clip_path != new.clip_path
+        || old.svg != new.svg
+        || old.svg_own != new.svg_own
+        || paints_far(old) != paints_far(new)
+}
+
+impl Page {
+    /// See [`Place`].
+    pub(crate) fn place(&self, counters: &crate::DebugCounters, scroll_y: f32) -> Place {
+        (
+            counters.relayouts + self.moves,
+            [self.scroll_x.to_bits(), scroll_y.to_bits()],
+            self.offsets.clone(),
+        )
+    }
+}
 
 /// A transition event's `pseudoElement`: the generated box that transitions, empty for the
 /// element itself.
@@ -185,7 +257,74 @@ impl View {
         if page.transitions.running() == 0 && !page.transitions.has_events() {
             return;
         }
-        let changed = page.transitions.tick(now);
+        let place = page.place(&self.counters, self.scroll_y);
+        let size = self.viewport.css_size();
+        let mut unseen = std::mem::take(&mut page.unseen);
+        unseen.again = None;
+        if let Some((last, made)) = &unseen.at
+            && *last != place
+        {
+            // A layout every frame would have it look for them every frame.
+            let until = *made + UNSEEN_FOR;
+            if (&last.1, &last.2) == (&place.1, &place.2) && now < until {
+                unseen.again = Some(until);
+            } else {
+                unseen.at = None;
+            }
+        }
+        if unseen.at.is_none() {
+            unseen.known.clear();
+            unseen.at = Some((place, now));
+        }
+        let mut transitions = std::mem::take(&mut page.transitions);
+        let changed = {
+            let page = &*page;
+            let scrolled = std::cell::OnceCell::new();
+            let known = &mut unseen.known;
+            let scroll = (page.scroll_x, self.scroll_y);
+            let mut look = |node: NodeId| {
+                *known.entry(node).or_insert_with(|| {
+                    let layout = if page.offsets.is_empty() {
+                        &page.layout
+                    } else {
+                        scrolled
+                            .get_or_init(|| lode_layout::apply_scroll(&page.layout, &page.offsets))
+                    };
+                    let doc = (&page.document, &page.styles, &*page.fonts.ctx);
+                    let below = page.document.flat_descendants(node);
+                    let all = std::iter::once(node).chain(below);
+                    let mut left = UNSEEN_ELEMENTS;
+                    all.filter(|&n| page.document.element(n).is_some())
+                        .all(|n| {
+                            left = left.saturating_sub(1);
+                            let Some(style) = page.styles.get(n) else {
+                                return left > 0;
+                            };
+                            let at =
+                                crate::cssom::viewport_box(doc, (layout, &page.boxes), scroll, n);
+                            left > 0
+                                && !paints_far(style)
+                                && at.is_none_or(|[x, y, w, h]| {
+                                    x + w < -UNSEEN_MARGIN
+                                        || y + h < -UNSEEN_MARGIN
+                                        || x > f64::from(size.width) + UNSEEN_MARGIN
+                                        || y > f64::from(size.height) + UNSEEN_MARGIN
+                                })
+                        })
+                })
+            };
+            transitions.tick_seen(
+                now,
+                lode_css::Unseen {
+                    unseen: &mut look,
+                    heard: &mut || {
+                        (page.script.as_ref()).is_some_and(|s| s.hears_animations(&page.document))
+                    },
+                },
+            )
+        };
+        page.transitions = transitions;
+        page.unseen = unseen;
         for n in changed {
             page.dirty.animate_element(&page.document, n);
         }
@@ -216,12 +355,21 @@ impl View {
     }
 
     /// When the page's transitions want the next frame: one frame after `now` while any run or
-    /// events wait.
+    /// events wait, later when nobody sees those that run.
     pub(crate) fn transitions_wakeup(&self, now: Instant) -> Option<Instant> {
         let page = self.page.as_ref()?;
-        (page.transitions.running() > 0
-            || page.transitions.has_events()
-            || page.subframes.animating())
-        .then(|| now + crate::script_loop::FRAME_INTERVAL)
+        let frame = crate::script_loop::FRAME_INTERVAL;
+        if page.subframes.animating() {
+            return Some(now + frame);
+        }
+        let wake = page.transitions.next_wakeup(now, frame)?;
+        Some(page.unseen.again.map_or(wake, |again| wake.min(again)))
+    }
+
+    /// Whether the page's transitions want every frame.
+    pub(crate) fn transitions_run(&self, now: Instant) -> bool {
+        let frame = now + crate::script_loop::FRAME_INTERVAL;
+        self.transitions_wakeup(now)
+            .is_some_and(|wake| wake <= frame)
     }
 }
