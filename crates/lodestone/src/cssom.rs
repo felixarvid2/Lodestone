@@ -2090,7 +2090,7 @@ impl ParseHost {
                     |n| crate::csp::style_element_allowed(&csp, doc, n),
                     &self.known,
                 ));
-                crate::stylesheets::append_constructed(&mut inline, doc, &csp, None, &self.known);
+                crate::stylesheets::append_constructed(&mut inline, doc, None, &self.known);
                 &inline[..]
             }
         };

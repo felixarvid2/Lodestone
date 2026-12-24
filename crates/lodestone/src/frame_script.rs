@@ -32,7 +32,7 @@
 //! frame's URL (`about:srcdoc`, `about:blank` or `blob:` for a document its page made). A navigation a frame script asks
 //! for (`location.href = ...`, `link.click()`) is carried out at the next pump under the rules of
 //! the frame's links, as without user activation; `history.back()` does nothing and a
-//! `javascript:` URL throws. A form
+//! `javascript:` URL throws (a link to one runs, when clicked). A form
 //! submission (`form.submit()`, `requestSubmit()`) is planned in the frame and carried out by
 //! the view at the next pump under the frame's `allow-forms`, CSP `form-action` and target
 //! rules, as without user activation (the view only with plain `allow-top-navigation`, or from
@@ -287,6 +287,10 @@ impl FrameScript {
     /// What the frame's scripts asked the view for last, if anything.
     pub(crate) fn take_action(&self) -> Option<crate::script_navigation::FrameAction> {
         self.host.navigation.as_ref()?.take_action()
+    }
+
+    pub(crate) fn click_link_script(&self, doc: &lode_dom::Document, node: NodeId) -> bool {
+        (self.host.navigation.as_ref()).is_some_and(|n| n.click_link_script(doc, node))
     }
 
     /// The URL that stands for its document, and the change of that by a fragment navigation.

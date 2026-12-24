@@ -3,7 +3,7 @@
 //! view applies those edits when it gets its page back, and performs at most
 //! one queued navigation per pump, never re-entering a running script.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 use lode_dom::{Document, NodeId};
 use lode_js::dom::{
@@ -103,8 +103,55 @@ pub(crate) struct ScriptNavigation {
     pub(crate) model: Rc<RefCell<Navigation>>,
     pending: Rc<RefCell<Vec<Action>>>,
     frames: Rc<RefCell<Vec<FrameRequest>>>,
+    /// The clicked `javascript:` links whose scripts have not run (see [`link_script`]).
+    scripts: LinkScripts,
     // Parsing and the initial load event precede the host's history commit.
     active: bool,
+}
+
+/// Clicked `javascript:` links whose scripts wait; more are dropped.
+const MAX_LINK_SCRIPTS: usize = 16;
+
+type LinkScripts = Rc<RefCell<VecDeque<String>>>;
+
+/// The script of the `javascript:` link that a click on `node` activates: the nearest HTML
+/// `<a href>` or `<area href>` from `node` up, unless a form control is nearer. It runs in the
+/// link's own document only, so a link with another `target` than `_self` has none, nor does a
+/// download.
+fn link_script(doc: &Document, node: NodeId) -> Option<String> {
+    let mut cur = Some(node);
+    while let Some(n) = cur {
+        if let Some(el) = doc.element(n).filter(|_| doc.is_html_element(n)) {
+            match (el.name.as_str(), el.attr("href")) {
+                ("a" | "area", Some(href)) => {
+                    let own = pointer::link_target(doc, n)
+                        .is_none_or(|t| t.is_empty() || t.eq_ignore_ascii_case("_self"));
+                    if !own || el.attr("download").is_some() {
+                        return None;
+                    }
+                    let url = Url::parse(href.trim()).ok()?;
+                    let code = url.as_str().strip_prefix("javascript:")?;
+                    return Some(crate::fragment::percent_decode(code));
+                }
+                ("button" | "input" | "select" | "textarea" | "label" | "summary", _) => {
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        cur = doc.flat_parent(n);
+    }
+    None
+}
+
+fn queue_link_script(queue: &LinkScripts, doc: &Document, node: NodeId) -> bool {
+    let mut queue = queue.borrow_mut();
+    let script = (queue.len() < MAX_LINK_SCRIPTS)
+        .then(|| link_script(doc, node))
+        .flatten();
+    let queued = script.is_some();
+    queue.extend(script);
+    queued
 }
 
 /// The link a script follows, with its attributes as they are now: the page can remove it before
@@ -162,6 +209,8 @@ impl ScriptNavigation {
         let queue = Rc::clone(&pending);
         let frames = Rc::new(RefCell::new(Vec::new()));
         let frame_queue = Rc::clone(&frames);
+        let scripts = LinkScripts::default();
+        let script_queue = Rc::clone(&scripts);
         let model = Navigation::new(
             url,
             position,
@@ -183,10 +232,14 @@ impl ScriptNavigation {
                         }
                         return;
                     }
+                    Request::LinkScript(node) => {
+                        queue_link_script(&script_queue, doc, node);
+                        return;
+                    }
                     request => request,
                 };
                 let action = match request {
-                    Request::Frame { .. } => return,
+                    Request::Frame { .. } | Request::LinkScript(_) => return,
                     Request::Load { url, replace } => {
                         let mut entry = HistoryEntry::new(url, Source::Url);
                         entry.referrer = Some(Box::new(NavReferrer {
@@ -229,8 +282,23 @@ impl ScriptNavigation {
             model: Rc::new(RefCell::new(model)),
             pending,
             frames,
+            scripts,
             active: false,
         }
+    }
+
+    /// A click on `node` that nothing canceled: if that activates a `javascript:` link, its
+    /// script runs in the document's own context at the next turn. Whether it did.
+    pub(crate) fn click_link_script(&self, doc: &Document, node: NodeId) -> bool {
+        queue_link_script(&self.scripts, doc, node)
+    }
+
+    pub(crate) fn has_link_script(&self) -> bool {
+        !self.scripts.borrow().is_empty()
+    }
+
+    pub(crate) fn take_link_script(&self) -> Option<String> {
+        self.scripts.borrow_mut().pop_front()
     }
 }
 
@@ -253,6 +321,8 @@ impl ScriptNavigation {
         };
         let pending = Rc::new(RefCell::new(Vec::new()));
         let queue = Rc::clone(&pending);
+        let scripts = LinkScripts::default();
+        let script_queue = Rc::clone(&scripts);
         let mut model = Navigation::new(
             url,
             position,
@@ -272,6 +342,10 @@ impl ScriptNavigation {
                     }
                     Request::Traverse(0) => Action::Traverse(0),
                     Request::Traverse(_) | Request::Frame { .. } => return,
+                    Request::LinkScript(node) => {
+                        queue_link_script(&script_queue, doc, node);
+                        return;
+                    }
                     Request::Follow(follow) => Action::Follow {
                         activated: follow.activated,
                         open: follow.node.is_none(),
@@ -305,6 +379,7 @@ impl ScriptNavigation {
             model: Rc::new(RefCell::new(model)),
             pending,
             frames: Rc::default(),
+            scripts,
             active: false,
         }
     }
@@ -394,7 +469,7 @@ impl View {
         let Some(nav) = self.script_navigation().filter(|n| n.active) else {
             return;
         };
-        if !nav.pending.borrow().is_empty() {
+        if !nav.pending.borrow().is_empty() || nav.has_link_script() {
             self.wake();
         }
         let edits = nav.model.borrow_mut().take_edits();
@@ -485,12 +560,16 @@ impl View {
         if let Some(nav) = self.script_navigation() {
             nav.pending.borrow_mut().clear();
             nav.frames.borrow_mut().clear();
+            nav.scripts.borrow_mut().clear();
         }
     }
 
     pub(crate) fn has_script_request(&self) -> bool {
-        self.script_navigation()
-            .is_some_and(|nav| !nav.pending.borrow().is_empty() || !nav.frames.borrow().is_empty())
+        self.script_navigation().is_some_and(|nav| {
+            !nav.pending.borrow().is_empty()
+                || !nav.frames.borrow().is_empty()
+                || nav.has_link_script()
+        })
     }
 
     /// Carries out what a script of the frame at `path` asked for. It is no click: a new view does

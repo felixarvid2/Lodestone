@@ -26,12 +26,13 @@ revised by adding a new entry that supersedes it; old entries are kept.
 | D15 | `unicode-bidi` for UAX #9 | Accepted |
 | D16 | Scripting wiring: document lease, parse-time scripts, off by default | Accepted |
 | D17 | JavaScript bindings: hand-written over Boa's builders, with a small helper layer | Accepted |
-| D18 | One script context per frame document | Accepted; same-origin access by D23 |
+| D18 | One script context per frame document | Accepted; same-origin access by D24 |
 | D19 | Ferrite gets Lodestone first as a separate alpha download | Accepted (narrows D14 for now) |
 | D20 | A patched copy of Boa | Superseded by D21 |
 | D21 | Our own JavaScript engine, JavaScript-lodestone | Accepted (supersedes D11 and D20) |
-| D22 | WebAssembly: our own interpreter, `wasmparser` to validate | Accepted |
-| D23 | Documents of one origin in a page share a script engine | Accepted (supersedes D18 in part) |
+| D22 | `javascript:` links run, other `javascript:` URLs do not | Accepted |
+| D23 | WebAssembly: our own interpreter, `wasmparser` to validate | Accepted |
+| D24 | Documents of one origin in a page share a script engine | Accepted (supersedes D18 in part) |
 
 ## D1: Separate repository, no Ferrite dependency
 
@@ -454,8 +455,8 @@ JavaScript object or value ever crosses two contexts.** `parent`, `top`, `conten
 whatever document it shows), with
 message data copied as plain data and delivered as a queued task after an origin check against
 the host's origin values. Synchronous same-origin access (`contentDocument`,
-`parent.document`) is not offered. `javascript:` URLs stay blocked everywhere: as an iframe
-`src`, as a link inside a frame, and through `location` (it throws `SecurityError`). Frame
+`parent.document`) is not offered. `javascript:` URLs stay blocked as an iframe `src` and
+through `location` (it throws `SecurityError`); a link to one runs when clicked (D22). Frame
 scripts run from `View::pump`, never inside another script.
 
 **Alternatives.** Several realms in one Boa context (`Context::create_realm`): it would allow
@@ -570,7 +571,32 @@ Octane figures under four times Boa's, the engine's own share of the time on liv
 copy in `third_party/boa` goes two weeks after the switch, on 2027-01-05, so that a return is one
 change of `Cargo.toml` and a revert of the port.
 
-## D22: WebAssembly in our own interpreter
+## D22: `javascript:` links run, other `javascript:` URLs do not
+
+Date: 2026-12-24
+
+**Context.** All `javascript:` URLs were refused. Shops and older sites use them as buttons:
+`<a href="javascript:addToCart(1)">` is Steam's cart. The owner decided that such links may run.
+
+**Decision.** A click that activates such a link (by the user's pointer or keyboard, or by
+`link.click()`) runs its script in the document that holds the link, in that document's own context,
+at the next turn, if nothing canceled the click. It is held to what an inline script there is held to:
+scripts on, the frame's `sandbox`, a policy that allows inline scripts (a nonce or a hash allows no
+URL), no required Trusted Types, and the document's limits on scripts. Its value is not used: a string
+does not replace the document.
+
+It runs nowhere else. A link with a `target` other than `_self`, a Ctrl, Meta or middle click and a
+`download` link do nothing, so no script passes from one document to another. `location`, an iframe's
+`src`, a form's `action`, a redirect, a refresh, `window.open()` and the address bar still refuse the
+scheme.
+
+**Alternatives.** The whole standard, with navigation of other same-origin windows: more ways for a
+URL that a page takes from its user to become a script, for uses not seen on the sites of the corpus.
+
+**Consequences.** A page that puts an unchecked URL in a link can be made to run a script, as in
+other browsers. `script-src` without `'unsafe-inline'` stops that.
+
+## D23: WebAssembly in our own interpreter
 
 Date: 2026-12-24
 
@@ -602,7 +628,7 @@ hostile input, for nothing a page would notice.
 interpreter's while a module does: their bytes move between the two without a copy. Nothing a store
 holds is freed before the document ends, but for the values of `externref`s.
 
-## D23: Documents of one origin share an engine
+## D24: Documents of one origin share an engine
 
 Date: 2026-12-24
 

@@ -5301,7 +5301,10 @@ impl View {
         let style_reports = (script.is_some()
             && (csp.monitors_resources()
                 || !csp.allows_inline(lode_net::InlineStyle::Attribute)
-                || !csp.allows_inline(lode_net::InlineStyle::Element { nonce: None })))
+                || !csp.allows_inline(lode_net::InlineStyle::Element {
+                    nonce: None,
+                    hashes: &[],
+                })))
         .then(|| reports.clone());
         // With scripts a `<meta>` can come later: the CSP the policy checks is then swapped.
         // The sheets requested while parsing serve the page when it is under the policy that

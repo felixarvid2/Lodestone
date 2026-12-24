@@ -185,7 +185,23 @@ pub(crate) fn meta_policy(document: &Document, node: NodeId) -> Option<&str> {
 /// Whether the `<style>` element `node` may be applied under `csp`.
 pub(crate) fn style_element_allowed(csp: &Csp, document: &Document, node: NodeId) -> bool {
     let nonce = document.element(node).and_then(|e| e.attr("nonce"));
-    csp.allows_inline(InlineStyle::Element { nonce })
+    let hashes = &element_hashes(csp, document, node);
+    csp.allows_inline(InlineStyle::Element { nonce, hashes })
+}
+
+/// The digests of the text of the `<style>` element `node`, when `csp` has hashes to compare.
+fn element_hashes(csp: &Csp, document: &Document, node: NodeId) -> Vec<String> {
+    if !csp.has_style_hashes() {
+        return Vec::new();
+    }
+    let text: String = document
+        .children(node)
+        .filter_map(|n| match document.data(n) {
+            lode_dom::NodeData::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    crate::script_integrity::style_hashes(&text)
 }
 
 /// Applies the inline-style rules of `csp` to the document: `style` attributes are ignored
@@ -336,8 +352,10 @@ impl Reports {
                 }
             }
         } else if doc.is_element(node, "style") {
+            let hashes = &element_hashes(csp, doc, node);
             let mode = InlineStyle::Element {
                 nonce: el.attr("nonce"),
+                hashes,
             };
             for meta in csp
                 .refused_style(mode)

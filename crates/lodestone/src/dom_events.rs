@@ -391,6 +391,33 @@ impl View {
         self.dom_event_at(&path, node, &event)
     }
 
+    /// The default action of a `click` at `node` that was not canceled, when it activates a
+    /// `javascript:` link: see `ScriptNavigation::click_link_script`. Ctrl and Meta ask for a new
+    /// view, which such a link does not open.
+    pub(crate) fn click_link_script(
+        &mut self,
+        path: &[NodeId],
+        node: NodeId,
+        modifiers: Modifiers,
+    ) {
+        if modifiers.ctrl || modifiers.meta {
+            return;
+        }
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        let queued = if path.is_empty() {
+            (page.script.as_ref())
+                .and_then(|s| s.navigation.as_ref())
+                .is_some_and(|n| n.click_link_script(&page.document, node))
+        } else {
+            (page.subframes.frame_at(path)).is_some_and(|f| f.click_link_script(node))
+        };
+        if queued {
+            self.wake();
+        }
+    }
+
     fn primary_click(
         &mut self,
         path: &[NodeId],
@@ -413,6 +440,9 @@ impl View {
             PointerButton::Primary,
             modifiers,
         );
+        if allowed {
+            self.click_link_script(path, node, modifiers);
+        }
         if double {
             self.dom_mouse_at(
                 path,

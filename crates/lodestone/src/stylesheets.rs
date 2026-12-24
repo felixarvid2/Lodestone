@@ -787,7 +787,7 @@ pub(crate) fn author_sheets(
         },
         &known,
     ));
-    append_constructed(&mut sheets, document, services.csp, Some(base), &known);
+    append_constructed(&mut sheets, document, Some(base), &known);
     let mut loader = loader.into_inner();
     // Replacement text survives only for the links this collection saw (connected ones).
     let visited = std::mem::take(&mut loader.visited);
@@ -845,30 +845,27 @@ pub(crate) fn preload_links(
 /// The place of a shadow root's first adopted sheet, after every `<style>` and `<link>`.
 const ADOPTED_PLACE: u32 = 1 << 31;
 
-/// Constructed sheets have no nonce and no import loader. Use the same
-/// policy as a nonce-less inline style, including in the partial document.
+/// Constructed sheets have no import loader. As in browsers `style-src` does not govern them:
+/// only a script that already runs makes one, and it may set any style through the CSSOM.
 pub(crate) fn append_constructed(
     sheets: &mut Vec<Stylesheet>,
     doc: &Document,
-    csp: &lode_net::Csp,
     base: Option<&Url>,
     known: &KnownSheets,
 ) {
-    if csp.allows_inline(lode_net::InlineStyle::Element { nonce: None }) {
-        sheets.extend(
-            doc.adopted_styles()
-                .iter()
-                .chain(doc.registered_properties().iter().map(|(_, rule)| rule))
-                .map(|text| known.parse(text, &[], base, None)),
-        );
-        // One parsed sheet for all the shadow roots that adopt it, after their own elements.
-        for (text, uses) in doc.shadow_sheets_in_use() {
-            let mut sheet = known.parse(text, &[], base, None);
-            for (root, place) in uses {
-                sheet.add_to_tree(root, ADOPTED_PLACE + place as u32);
-            }
-            sheets.push(sheet);
+    sheets.extend(
+        doc.adopted_styles()
+            .iter()
+            .chain(doc.registered_properties().iter().map(|(_, rule)| rule))
+            .map(|text| known.parse(text, &[], base, None)),
+    );
+    // One parsed sheet for all the shadow roots that adopt it, after their own elements.
+    for (text, uses) in doc.shadow_sheets_in_use() {
+        let mut sheet = known.parse(text, &[], base, None);
+        for (root, place) in uses {
+            sheet.add_to_tree(root, ADOPTED_PLACE + place as u32);
         }
+        sheets.push(sheet);
     }
 }
 

@@ -830,7 +830,7 @@ In place or being built:
   properties are cascaded, so a marker can add no box, size or paint beyond one text run per item.
   `::placeholder` adds one selector match per text field and `textarea` (charged to the same
   match budget), cascades only `color`, the font properties and `opacity` in one computed style
-  per such control, and the placeholder text stays one text run capped by `MAX_CONTROL_CHARS`.
+  per such control, and the placeholder text stays one text run capped by `MAX_LABEL_CHARS` (2000).
 - Counters, `attr()` and quotes in `content` (`lode-layout` `counters.rs`, evaluated in the single
   tree-order box generation pass): at most 64 `<name> <integer>` entries per `counter-reset` /
   `counter-increment` / `counter-set` and 64 items per `content` (`lode_css::MAX_COUNTER_ENTRIES`,
@@ -898,7 +898,7 @@ In place or being built:
   keeps at most one URL and type string (at most 64 x 8448 bytes per value; `content` also
   charges them against `MAX_CONTENT_BYTES`).
   `background-image: url()` layers: a `url()` longer than 8192 bytes is invalid; the images load
-  through the `<img>` loader with its policy and page caps (1024 distinct URLs, 128 MiB encoded,
+  through the `<img>` loader with its policy and page caps (4096 distinct URLs, 128 MiB encoded,
   512 MiB decoded, one decode per URL, the `url()`s collected from the layout tree after each
   restyle); a layer that is not loaded paints nothing. `repeat` and `round` are one repeating
   shader (no tile loop, so the tile count does not cost anything); `space` paints at most
@@ -912,7 +912,7 @@ In place or being built:
 - `shape-outside` image shapes and `shape-image-threshold`: an `<image>` value is a `url()` or a
   gradient (`image-set()` and other image functions are invalid). A `url()` longer than 8192 bytes
   is invalid; shape images load through the image loader in CORS anonymous mode with its URL
-  policy, CSP, limits and page budgets (1024 distinct URLs, 128 MiB encoded, 512 MiB decoded),
+  policy, CSP, limits and page budgets (4096 distinct URLs, 128 MiB encoded, 512 MiB decoded),
   and only a CORS-approved response supplies pixels. The first frame of an image (or the
   gradient's alpha stops) is sampled over the float's content box on at most 256 cells per side
   and 65 536 cells in total (a 256 x 256 grid), so a float of any size costs a bounded number of
@@ -1260,9 +1260,9 @@ Limits (constants in `lode_net::limits`; starting values accepted by the owner, 
 | Stylesheet body | 4 MiB (`MAX_STYLESHEET_BYTES`) |
 | Encoded image body | 16 MiB each (`MAX_IMAGE_BYTES`) |
 | Encoded web font body / all web fonts of a page | 16 MiB (`MAX_FONT_BYTES`) / 64 MiB (`MAX_FONTS_TOTAL_BYTES`) |
-| Subresource bytes per document / requests per document | 128 MiB / 1024 |
-| Concurrent fetches | 6 per view |
-| Decoded image | at most 16384 px per side and 2^25 px, checked from the header |
+| Subresource bytes per document / requests per document | 128 MiB / 4096 images, 4096 font sources, 1024 style sheets |
+| Concurrent fetches | 16 images and 16 fonts per view, 6 per host |
+| Decoded image | at most 65535 px per side and 2^25 px, checked from the header |
 | Decoded images per document | 512 MiB |
 | Redirects | 20 |
 | Request body (form `POST` and script requests) | 16 MiB (`MAX_REQUEST_BODY_BYTES`), as a `Blob`, so that a photo can be uploaded |
@@ -1364,7 +1364,7 @@ for M3.2.
   number of elements. A page that never uses `none` allocates nothing extra, and the permutation
   is a single pass over the pixels (already capped by the decode limits), not a per-draw cost.
 - Per page (`lodestone::images`): `<img>` URLs are looked up once each (a resource map keyed by URL
-  without fragment; a failure is remembered). At most 1024 distinct URLs, 128 MiB of encoded
+  without fragment; a failure is remembered). At most 4096 distinct URLs, 128 MiB of encoded
   bytes and 512 MiB of decoded pixels per page: the pixels left in that budget become the
   `max_pixels` of the next decode, so a later image that does not fit is a broken image (no
   eviction). Decoding is synchronous during the page build, so a hostile page can make the load
@@ -1394,9 +1394,9 @@ for M3.2.
   fetches in flight per view** (`MAX_CONCURRENT_FETCHES_PER_VIEW`; the pool runs 4 at a time and
   holds 16 queued jobs; a submit the full queue refuses waits and is retried, see the worker pool
 paragraph below); further URLs wait in a queue of
-  at most 1024 (the per-page URL cap counts pending URLs). The per-page encoded (128 MiB) and
+  at most 4096 (the per-page URL cap counts pending URLs). The per-page encoded (128 MiB) and
   decoded (512 MiB) budgets are checked when a result arrives (parallel fetches may each read up
-  to 16 MiB before the check, so at most 6 x 16 MiB of transient encoded data and what the decoders
+  to 16 MiB before the check, so at most 16 x 16 MiB of transient encoded data and what the decoders
   allocate (<= 768 MiB each at the extreme, bounded by the pixel limit) exist at once); an image
   that does not fit is broken. A new document cancels the old page's fetches (cancel token, queue
   dropped, results of an old page ignored by generation), so a page cannot use up the next page's
@@ -1450,8 +1450,8 @@ before every request, for `data:` and `file:` loads too, and on every redirect h
 is the last hop); a blocked load makes no request. Report-only headers monitor styles,
 images, fonts and Fetch requests in the page. Up to 16 resource policies are stored
 separately from enforced policies and share the existing queue of 64 reports.
-Unsupported features include network reporting, style hash sources (they never match and their presence still disables `'unsafe-inline'` for
-`<style>`, so the failure is closed), `nonce` on `<link>`, `upgrade-insecure-requests`
+Unsupported features include network reporting, `'unsafe-hashes'` for `style` attributes (they stay refused; a
+hash source does allow the `<style>` element whose text has that digest), `nonce` on `<link>`, `upgrade-insecure-requests`
 (recognised, not applied). A `<meta>` policy applies to the whole document.
 
 Caps (an input over a cap is replaced by a policy that blocks everything the parser knows, never
@@ -1590,7 +1590,7 @@ script changed it, a CSSOM edit of one of its link sheets, a pointer or focus ch
 resize) loads the images of inserted or changed `<img>` elements under the same rules (the
 frame's CSP, the embedder's policy, the frame's caps and its own `blob:` store); before, a
 frame loaded only the images present at its build.
-Frame scripts (`lodestone::frame_script`, decisions D18 and D23). A frame document with scripting gets
+Frame scripts (`lodestone::frame_script`, decisions D18 and D24). A frame document with scripting gets
 its own script context, event loop, module map and script loaders. The contexts of documents with the
 same origin value (`lode_net::Origin`, as the host computed it, never compared by URL) are realms of
 one engine and use each other's objects; HTML makes them one agent. Documents of different origins are
@@ -1694,7 +1694,7 @@ carried out by the view at the next pump, under the rules of the frame's links a
 through every check of a frame navigation, as without user activation: the view only from a
 sandboxed frame with plain `allow-top-navigation` or from an unsandboxed frame that is same-origin
 with the page (a cross-origin frame's script cannot navigate the view this way), never a new view,
-and no download. `javascript:` URLs throw, and a frame has no history to go back in.
+and no download. `location` set to a `javascript:` URL throws, and a frame has no history to go back in.
 Frame scripts never run inside a page script: a frame built during a forced layout runs its
 scripts at the next `View::pump`. A script a frame inserts later (from a timer, a listener or a
 promise job) is prepared after that run or event in the frame, with the page's checks (CSP and
@@ -1735,7 +1735,7 @@ the same document path as key dispatch, even when only the document has focus. A
 canceled keydown suppresses its text even on a scriptless parent. Host-supplied paste
 uses the existing 524,288-byte limit and never passes through the parent's clipboard
 handler. The engine neither reads nor writes the system clipboard here. The control
-limit remains 2,000 characters. After `beforeinput` the default edit checks attachment,
+limit remains 524,288 characters. After `beforeinput` the default edit checks attachment,
 focus, control type and editability again. Only that frame sees the input and change
 events. No frame node becomes a page handle. Reset acts on the owning document.
 Submission still uses the sandbox, CSP, destination and user activation checks below.
@@ -1786,8 +1786,8 @@ frame's document once, at the next rendering update, and a press clears the focu
 document size limit, and the frame tree is walked iteratively (no recursion on DOM depth).
 
 Frame navigation (part 2). A click on an `<a href>` inside a frame follows only `http`, `https` and
-`file` URLs (so `javascript:` is never run, and `data:`, `about:` and `mailto:` links do nothing,
-as on the page). The `target` picks what navigates: none, `_self` or an unknown name the frame
+`file` URLs (`data:`, `about:` and `mailto:` links do nothing, as on the page; for `javascript:`
+see "Links and windows from script"). The `target` picks what navigates: none, `_self` or an unknown name the frame
 itself; `_parent` the enclosing frame (the view for a frame of the page); `_top` the view, through
 the same path as a click on the page's own link (the delegate decides, history and referrer as for
 the page); `_blank`, Ctrl, Meta and a middle click only emit `OpenInNewViewRequested`; another name
@@ -1957,9 +1957,10 @@ Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
 - Controls are rendered from attributes only; no value, selection or checked state is stored, and
   nothing is submitted or sent anywhere. A password's characters are never painted (U+2022 per
   character); the value stays in the DOM attribute as for any other attribute.
-- Text a control paints is capped at `MAX_CONTROL_CHARS` (2000 characters) per value, placeholder,
-  label or textarea content, taken lazily from the attribute or text nodes (a 300 KB value costs 2000
-  characters of shaping).
+- Text a control paints is capped at `MAX_CONTROL_CHARS` (524 288 characters, what other browsers
+  long had as the default `maxlength`) per value or textarea content and `MAX_LABEL_CHARS` (2000) per
+  placeholder or label, taken lazily from the attribute or text nodes. The value of a hidden field is
+  not cut or changed.
 - Every scan of the DOM that a form pseudo-class or a control needs is bounded: at most
   `MAX_SCAN_NODES` (512) nodes per query (the options of a select, the members of a radio group, the
   buttons of a form, the text of an option) and `MAX_ANCESTOR_STEPS` (512) ancestors (form owner,
@@ -1972,8 +1973,8 @@ Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
   or a wrapped text: no new layout recursion.
 - A list box (`multiple`, or `size` above 1; `lode-dom::forms::select_display_size`) shows at
   most `MAX_SELECT_ROWS` (1000) rows (the computed `height` is `calc(N * 1.2em + 2px)`).
-  `list_box_rows` labels at most `MAX_SCAN_NODES` (512) options, each label at most
-  `MAX_CONTROL_CHARS` (2000) characters, with a total of `MAX_LIST_BOX_CHARS` (64 KiB) per list
+  `list_box_rows` labels at most `MAX_SCAN_NODES` (16 384) options, each label at most
+  `MAX_LABEL_CHARS` (2000) characters, with a total of `MAX_LIST_BOX_CHARS` (64 KiB) per list
   box; later options are not painted. Option labels are the text nodes of disjoint option
   subtrees (the same bounded walk as `option_label`), so the work stays linear in the DOM
   plus the caps. Each shown option is one block row box (and each `optgroup` one box around its
@@ -1988,10 +1989,10 @@ Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
 
 Part 2 (editing and toggling): the user's state is a per-document map (`FormState`) with an entry
 only for a control the user or embedder changed; a text value holds at most `MAX_CONTROL_CHARS`
-(2000) characters (typed text beyond it, `InputEvent::Text` payloads of any size and
-`View::set_form_value` are cut; one `Text` event is cut to 2000 chars before it is processed), so
-the map is bounded by the number of nodes times 2000 characters. Radio group and option lookups use
-the same scan caps as above. Grapheme-aware editing runs over at most 2000 characters per key press.
+(524 288) characters (typed text beyond it, `InputEvent::Text` payloads of any size and
+`View::set_form_value` are cut; one `Text` event is cut to the same length before it is processed), so
+the map is bounded by the number of nodes times that. Radio group and option lookups use
+the same scan caps as above. Grapheme-aware editing runs over at most that many characters per key press.
 The state is dropped with the document on navigation.
 
 Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::entry_list`,
@@ -2071,7 +2072,7 @@ Numbers (`value`, `min`, `max`, `step`, `low`, `high`, `optimum`) are parsed by 
 rejects text over 400 bytes and non-finite results; the range sanitization is closed-form `f64`
 arithmetic with no loop whose length depends on the input (a tiny `step` over a huge range gives a huge
 but finite value, never a long computation); a range value is stored as text of at most about 330
-characters (inside the 2000-character `MAX_CONTROL_CHARS` budget). A slider drag reads one layout box
+characters (inside the `MAX_CONTROL_CHARS` budget). A slider drag reads one layout box
 per pointer move. File inputs have no filesystem access. Only the host can supply picker bytes.
 See "Host devices and pickers" for limits and multipart handling.
 
@@ -2105,12 +2106,12 @@ See "Host devices and pickers" for limits and multipart handling.
 
 ### Selection and caret in form fields (`lodestone::forms`)
 
-- No new caps: a field's text is at most `MAX_CONTROL_CHARS` (2000 characters), so a press, a drag
+- No new caps: a field's text is at most `MAX_CONTROL_CHARS` (524 288 characters), so a press, a drag
   step, a caret reveal or a highlight walks at most that many chars of one control's fragments. The
   selection anchor is one index per control and is clamped to the value. Copy and cut are events
   (`CopyRequested`) and a `password` field never produces one (its text is neither copied nor cut);
   `selected_text()` is empty for it. Paste is `InputEvent::Text` from the embedder, cleaned and
-  limited like typing (`maxlength`, 2000 chars). The scroll offset of a field is clamped by the
+  limited like typing (`maxlength`, 524 288 characters). The scroll offset of a field is clamped by the
   scroll container code.
 
 ### Scrollbars (`lodestone`)
@@ -2229,7 +2230,7 @@ The same host answers the other layout queries of a frame script (geometry, comp
 testing, scrolling, canvas images, font rules) about the frame's own document. For a run the
 frame's document state (styles, layout, images, fonts, scroll offsets) moves out of the page
 into that lease, so nothing of the page or of another frame is reachable through it. For a run in one
-of several documents that share an engine (D23), each has its own lease with its own frame's state
+of several documents that share an engine (D24), each has its own lease with its own frame's state
 (`frames::shared::Loans`), and a query about a node goes to the lease of the node's document. Coordinates are relative to the
 frame's own viewport: a frame learns nothing of where the page shows it, and its
 `IntersectionObserver` with the implicit root reports it visible even where the page clips it or
@@ -2261,9 +2262,9 @@ its rules apply to nothing. Reads of that sheet still answer with the clean
 fetched text, which the document could read anyway. A refused mutation throws `SecurityError` and is rolled back
 in the CSSOM. `CSSImportRule.styleSheet` is always `null`, so an
 imported sheet's rules are never exposed, whatever its origin; `href` is the
-request URL, not the final URL. Inline and constructed rules are readable. The
-host checks a constructed sheet as a nonce-less inline
-style under the document CSP. It cannot load imports. Each CSSOM sheet is
+request URL, not the final URL. Inline and constructed rules are readable. `style-src`
+does not govern a constructed sheet, as in browsers: only a script that already runs can make one,
+and that script may set any style through the CSSOM. It cannot load imports. Each CSSOM sheet is
 limited to 2 MiB and each rule list to 32 768 rules with 16 levels of nesting
 (`lode_css::rule_text`). A style rule's own `cssRules` list (nested rules and
 `CSSNestedDeclarations`, split by `lode_css::split_nested_body`) counts against the same
@@ -2608,7 +2609,7 @@ must still share its root. Name lookup uses the existing 1,000,000-node scan bou
 
 ### Buffered streams
 
-Default stream queues allow 1024 chunks and 2 MiB of string or binary
+Default stream queues allow 1024 chunks and 32 MiB of string or binary
 storage per stream. A view charges its backing buffer. Object chunks are
 counted by reference. Up to 1024 reads may be pending at once. Each asynchronous
 stream iterator also allows at most 1024 outstanding calls to `next` and `return`
@@ -2755,7 +2756,7 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
   Key material stays in native opaque handles. A realm may hold 256 keys of up to 4096
   bytes each (base64url JWK input up to 5462 characters). A JWK `key_ops` array
   is limited to eight entries. Each BufferSource is at most
-  1 MiB. PBKDF2 permits salts up to 4096 bytes, 1 to 100000 iterations, at most 512
+  16 MiB. PBKDF2 permits salts up to 4096 bytes, 1 to 100000 iterations, at most 512
   output bytes and at most 200000 iterations summed across output blocks. HKDF has the same
   limits on salt and output, and `info` up to 4096 bytes.
 - URLPattern allows 4096 UTF-16 units across pattern components after canonicalization.
@@ -2972,7 +2973,7 @@ selected bytes only from this store (see form controls part 3).
 ### Session navigation and departure
 
 The Navigation API mirrors at most 256 entries from this document. It
-copies state through the existing 64 KiB structured history codec. URL,
+copies state through the existing 1 MiB structured history codec. URL,
 action and history limits are shared with location and history. Only one
 operation is pending and at most 32 intercept handlers may be registered on
 one navigate event. A handler can edit only a URL the core allows history
@@ -3022,7 +3023,7 @@ Setting document.domain always raises SecurityError.
 
 ### Byte streams and text conversion
 
-Each readable byte stream has separate 2 MiB budgets for queued chunks
+Each readable byte stream has separate 32 MiB budgets for queued chunks
 and pending reads. Both queues are limited to 1,024 entries. A subview
 charges the full backing buffer. This includes caller-supplied buffers
 and automatic allocation. A source request retained after reader release
@@ -3069,7 +3070,7 @@ The CSS filter grammar and painter enforce their existing chain, blur and work l
 Filter strings take 1,024 bytes. Spacing accepts at most 32 characters of px text.
 Typed lists take 256 components and 65,536 units of serialized text. Script registrations
 share the 256-property ceiling and have 256 KiB of source per document. Names and descriptor
-bodies each take at most 16,384 UTF-16 units. Registrations pass the constructed sheet CSP gate.
+bodies each take at most 16,384 UTF-16 units. Registrations are held to no `style-src`, like constructed sheets.
 
 A native refusal queue carries up to 64 entries with 4,096-byte URLs. Redirects to another
 origin expose only its origin. Other non-HTTP schemes expose the scheme alone. Credentials
@@ -3141,7 +3142,7 @@ receives bytes only after the read completes and the abort state is checked agai
   so a script can take what it can allocate before its deadline, and an allocation failure aborts
   the process. That needs the sandboxed renderer or an address-space limit (D12).
 
-#### WebAssembly (`lode-wasm`, D22)
+#### WebAssembly (`lode-wasm`, D23)
 
 A module is hostile input and so is what it does when it runs. `wasmparser` validates it before
 anything else reads it, and the interpreter is safe Rust: an index that validation should have ruled
@@ -3240,7 +3241,7 @@ on the documents that scripts can create and modify.
 - Pre-insertion validity (cycles, a second document element, ...) is checked before any change, so a
   refused call leaves the tree and the mutation log untouched.
 - A script can assign at most 1 MiB to `input.value` or `textarea.value` per call. Live
-  text edits retain at most 2,000 characters (`MAX_CONTROL_CHARS`). A textarea's
+  text edits retain at most 524,288 characters (`MAX_CONTROL_CHARS`). A textarea's
   `defaultValue` uses the 16 MiB text limit, including when reading multiple text nodes.
   A nonempty assignment to a file input raises `InvalidStateError`.
 - `innerHTML`, `outerHTML`, `insertAdjacentHTML` and `DOMParser.parseFromString` accept up to
@@ -3361,7 +3362,12 @@ these facts:
   layout, and it goes with its frame.
 - **Links and windows from script.** `a.click()` and `window.open()` go through
   `View::follow_link`, the path of a user's click, with cause `Script`, so the delegate, the URL
-  policy, the `blob:` rule and the download rule apply; `javascript:` is refused before that. A new
+  policy, the `blob:` rule and the download rule apply. A `javascript:` link that is clicked, by
+  the user or by script, runs in the document that holds it and nowhere else, at the next turn, under
+  the document's rules for an inline script: `script-src` must allow inline scripts without a nonce or
+  a hash, `require-trusted-types-for 'script'` refuses it, and it counts against the limits on scripts.
+  One with a `target` other than `_self` does nothing, and at most 16 wait (D22). `window.open()`
+  refuses the scheme. A new
   view needs transient user activation, which one request spends, and is only an
   `OpenInNewViewRequested` event: the embedder decides about its URL, as for a user's click. The
   page gets no handle to it: `window.open()` returns null or a frozen stub that says it is closed,
@@ -3380,6 +3386,7 @@ these facts:
   CORS, the page's CSP and resource policy on every request and redirect, and the root's
   nonce. Untyped imports require a JavaScript MIME type. Only an explicit type attribute
   permits JSON (application/json, text/json or a +json suffix) or CSS (text/css).
+  `style-src` must allow the URL of a CSS module as well as `script-src`, redirects included.
   The module cache separates types. JSON is parsed as data. CSS uses the constructed
   sheet parser with its 262144-byte cap and no @import fetches. Only HTTP(S) URLs resolve, `blob:` URLs of the document's own
   store (see "`blob:` URLs") and `data:` URLs of at most 1 MiB; never `file:`. A `data:` module
@@ -3527,8 +3534,8 @@ these facts:
   document URL through the History API. File URLs also keep their path and other non-HTTP
   URLs keep the path and query. Redirects that violate this rule cannot read the previous
   entry's state or share its same-document entries. History stores a bounded graph including built-ins,
-  without retaining VM objects or invoking accessors. The limits are 64 KiB of serialized
-  payload, 64 levels and 2048 fields per state, 16 KiB per script URL, 256 script navigation
+  without retaining VM objects or invoking accessors. The limits are 1 MiB of serialized
+  payload (8 bytes or more a value) and 64 levels per state, 16 KiB per script URL, 256 script navigation
   operations per realm and a 256-entry limit for adding script history state. One script
   navigation can run per pump. A page may still reload on subsequent pumps.
 - **Document lease.** The page owns its `Document`; the context sees an empty one except while a
