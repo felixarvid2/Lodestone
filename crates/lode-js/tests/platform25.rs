@@ -880,3 +880,98 @@ ok(s.cssRules[0].cssRules.length===1 && s.cssRules[0].cssRules[0].selectorText==
 "##,
     );
 }
+
+#[test]
+fn media_list_is_live_normalized_and_edited_by_single_queries() {
+    check(
+        r#"
+const sheet=new CSSStyleSheet({media:"SCREEN, print"});
+const media=sheet.media;
+ok(media instanceof MediaList && media.length===2 && media.toString()==="screen, print","constructed");
+sheet.media="PRINT";
+ok(media===sheet.media && media[0]==="print" && media[1]===undefined,"forwards");
+sheet.replaceSync("@media SCREEN and (min-width:480PX),print,screen and (min-width: 480px) { p{} }");
+const r=sheet.cssRules[0], list=r.media;
+ok(list.length===3 && list.item(0)==="screen and (min-width: 480px)" && list[2]===list[0],list.mediaText);
+ok(list.item(3)===null && list[3]===undefined && !(3 in list) && (0 in list),"bounds");
+ok(Object.keys(list).join()==="0,1,2" && !Reflect.deleteProperty(list,"0"),"indexed");
+ok(!Reflect.set(list,"0","speech")&&!Reflect.defineProperty(list,"1",{value:"all"}),"readonly");
+list.deleteMedium("screen and (min-width:480px)");
+ok(list.length===1 && list[0]==="print","all matches");
+list.appendMedium("PrInT");
+list.appendMedium("screen, speech");
+list.deleteMedium("print,print");
+ok(list.mediaText==="print","single query and duplicates");
+list.appendMedium("bad$");
+ok(list.mediaText==="print, not all",list.mediaText);
+list.deleteMedium("still$");
+throws("NotFoundError",()=>list.deleteMedium("screen"));
+throws("TypeError",()=>list.appendMedium());
+throws("TypeError",()=>list.deleteMedium());
+throws("TypeError",()=>list.item());
+r.media="(width>=20em),print";
+ok(list===r.media && list.mediaText==="(width >= 20em), print" && r.conditionText===list.mediaText,r.cssText);
+ok(r.cssText==="@media (width >= 20em), print {\n  p { }\n}",r.cssText);
+list.mediaText=null;
+ok(list.length===0 && list.mediaText==="" && r.cssText==="@media  {\n  p { }\n}","empty");
+list.mediaText="foo(bar,baz), (unknown: 'a,b')";
+ok(list.length===2 && list[0]==="foo(bar,baz)" && list[1]==="(unknown: 'a,b')","nested comma");
+"#,
+    );
+}
+
+#[test]
+fn media_list_reentrant_edits_and_limits_preserve_current_state() {
+    check(
+        r#"
+const s=new CSSStyleSheet();
+s.replaceSync("@media screen {a{}}");
+const r=s.cssRules[0],list=r.media;
+list.appendMedium({toString(){list.mediaText="print";return "speech"}});
+ok(list.mediaText==="print, speech","reentrant");
+list.mediaText=Array(64).fill("screen").join(",");
+const text=r.cssText;
+throws("QuotaExceededError",()=>list.appendMedium("print"));
+throws("QuotaExceededError",()=>{list.mediaText="screen,".repeat(64)+"print"});
+ok(list.length===64 && r.cssText===text,"rollback");
+list.deleteMedium("screen");
+ok(list.length===0,"recover");
+list.mediaText="screen) {p{color:red}} @media print";
+ok(list.mediaText==="not all" && s.cssRules.length===1 && r.cssRules.length===1,"invalid");
+const el=d.createElement("style");el.media="screen";d.head.appendChild(el);
+const ownerList=el.sheet.media;
+el.setAttribute("media","PRINT, screen");
+ok(ownerList.length===2 && ownerList.item(0)==="print","live attribute");
+ownerList.deleteMedium("print");
+ok(el.getAttribute("media")==="screen","owner write");
+"#,
+    );
+}
+
+#[test]
+fn refused_media_and_rule_edits_restore_the_text_used_by_future_adoptions() {
+    check(
+        r#"
+const s=new CSSStyleSheet();
+s.replaceSync("p{color:red}");
+const root=d.createElement("div").attachShadow({mode:"open"});
+root.adoptedStyleSheets=[s];
+const sheets=Array(64).fill(s),large="z".repeat(132000);
+d.adoptedStyleSheets=sheets;
+throws("QuotaExceededError",()=>{s.media.mediaText=large;});
+ok(s.media.mediaText==="","media rollback");
+d.adoptedStyleSheets=sheets;
+throws("QuotaExceededError",()=>s.insertRule("a{--x:"+large+"}",1));
+ok(s.cssRules.length===1,"rule rollback");
+d.adoptedStyleSheets=sheets;
+s.media="screen";
+ok(root.adoptedStyleSheets[0].media.mediaText==="screen","recovery");
+s.disabled=true;
+s.media=large;
+throws("QuotaExceededError",()=>{s.disabled=false;});
+ok(s.disabled,"disabled rollback");
+s.media="";
+s.disabled=false;
+"#,
+    );
+}

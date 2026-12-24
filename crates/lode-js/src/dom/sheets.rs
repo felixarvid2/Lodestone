@@ -90,6 +90,56 @@ fn cssom_text(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     Ok(JsString::from(result).into())
 }
 
+/// A dense private array with the serialized list at index zero and
+/// one item per query after that. A mutation returns null for a no-op.
+fn media_list(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let parse = |index: usize| -> JsResult<Vec<String>> {
+        let text = args
+            .get(index)
+            .and_then(JsValue::as_string)
+            .ok_or_else(illegal)?;
+        if text.len() > MAX_TEXT {
+            return Err(quota(ctx));
+        }
+        lode_css::MediaCondition::cssom_queries(&text.to_std_string_lossy())
+            .ok_or_else(|| quota(ctx))
+    };
+    let mut queries = parse(0)?;
+    if args.len() > 1 {
+        let mut item = parse(1)?;
+        if item.len() != 1 {
+            return Ok(JsValue::null());
+        }
+        let single = item.pop().ok_or_else(illegal)?;
+        if args.get(2).is_some_and(JsValue::to_boolean) {
+            let before = queries.len();
+            queries.retain(|q| *q != single);
+            if queries.len() == before {
+                return Err(events::shared_of(ctx)
+                    .map_or_else(|e| e, |s| s.exc("NotFoundError", "No matching media query")));
+            }
+        } else {
+            if queries.contains(&single) {
+                return Ok(JsValue::null());
+            }
+            queries.push(single);
+        }
+    }
+    let text = queries.join(", ");
+    if text.len() > MAX_TEXT {
+        return Err(quota(ctx));
+    }
+    if args.len() > 1 {
+        // Recheck aggregate bounds before calling the sheet's write path.
+        lode_css::MediaCondition::cssom_queries(&text).ok_or_else(|| quota(ctx))?;
+        return Ok(JsString::from(text).into());
+    }
+    let values = std::iter::once(text)
+        .chain(queries)
+        .map(|s| JsValue::from(JsString::from(s)));
+    Ok(JsArray::from_iter(values, ctx).into())
+}
+
 fn key_text(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let source = args
         .first()
@@ -295,7 +345,21 @@ fn adopt(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         }
         sheets.push(value)
     }
-    shared.doc_mut()?.set_adopted_styles(sheets);
+    // A single sheet may be shared by the document and shadow roots.
+    // Apply the fallible shadow update only after validating the whole
+    // document list. Neither owner changes on a quota error.
+    let mut doc = shared.doc_mut()?;
+    if let Some(number) = args.get(2).and_then(JsValue::as_number) {
+        let text = args
+            .get(3)
+            .and_then(JsValue::as_string)
+            .ok_or_else(illegal)?;
+        if !doc.set_shadow_sheet(number as u32, &text.to_std_string_lossy()) {
+            drop(doc);
+            return Err(quota(ctx));
+        }
+    }
+    doc.set_adopted_styles(sheets);
     Ok(JsValue::undefined())
 }
 /// The text of a `<link>` sheet that [`link_text`] gave.
@@ -483,6 +547,7 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         change_style,
         join_texts,
         cssom_text,
+        media_list,
     ],
 };
 

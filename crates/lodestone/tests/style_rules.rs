@@ -251,3 +251,29 @@ fn cssom_namespaces_select_the_same_elements_as_the_cascade() {
         ],
     );
 }
+
+#[test]
+fn cssom_media_list_writes_restyle_the_original_sheet() {
+    check(
+        "<style>@media print {p{color:red}}</style><p>one</p>",
+        &[
+            ("return c('p')", "rgb(0, 0, 0)"),
+            (
+                "const r=$('style').sheet.cssRules[0];r.media.appendMedium('SCREEN');return c('p')",
+                "rgb(255, 0, 0)",
+            ),
+            (
+                "const r=$('style').sheet.cssRules[0];r.media.deleteMedium('screen');return c('p')",
+                "rgb(0, 0, 0)",
+            ),
+            (
+                "const r=$('style').sheet.cssRules[0];r.media='(min-width: 200px)';return c('p')",
+                "rgb(255, 0, 0)",
+            ),
+            (
+                "const r=$('style').sheet.cssRules[0];r.media='bad$';return r.conditionText+' '+c('p')",
+                "not all rgb(0, 0, 0)",
+            ),
+        ],
+    );
+}

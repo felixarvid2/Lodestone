@@ -120,7 +120,7 @@ fn close(body: &mut String, t: &[Token]) -> bool {
 }
 
 /// Whether a `;` after the rule `prelude` ends it: no string or block is open.
-fn is_ended(prelude: &str) -> bool {
+pub(crate) fn is_ended(prelude: &str) -> bool {
     let (t, _) = tokenize_with_ends(&format!("{prelude};"), |_| {});
     let mut i = 0;
     while i < t.len() && !matches!(t[i], Token::Semicolon) {

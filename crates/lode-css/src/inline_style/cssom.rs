@@ -107,7 +107,7 @@ pub(crate) fn selector_text(source: &str, ns: &crate::selector::Namespaces) -> O
             continue;
         }
         let combinator = selector && !attr && matches!(t, Delim('>' | '+' | '~'));
-        let comparison = query && matches!(t, Delim('>' | '<' | '='));
+        let comparison = query && matches!(t, Delim('>' | '<' | '=' | '/'));
         let equals = comparison && t == &Delim('=') && matches!(prev, Some(Delim('<' | '>')));
         let tight = matches!(t, Comma | RParen | RBracket)
             || matches!(prev, Some(LBracket | Function(_) | LParen))
@@ -177,7 +177,7 @@ pub(crate) fn selector_text(source: &str, ns: &crate::selector::Namespaces) -> O
                 attr = false;
                 out.push(']');
             }
-            _ => token_text(&mut out, t, false),
+            _ => token_text(&mut out, t, query),
         }
         if out.len() > MAX_RULE_LIST_BYTES {
             return None;
