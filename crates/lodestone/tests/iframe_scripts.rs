@@ -1299,7 +1299,6 @@ fn a_frame_has_the_pages_storage_only_when_all_above_it_have_its_origin() {
         let mock = page(&format!(
             r#"<script>localStorage.setItem('a',1);sessionStorage.setItem('b',2);
                  document.cookie='c=3';
-                 setTimeout(()=>console.log('page',Object.keys(localStorage).sort(),document.cookie),400)
                </script>
                <iframe src=/frame></iframe>
                <iframe srcdoc="{0}"></iframe>
@@ -1325,14 +1324,20 @@ fn a_frame_has_the_pages_storage_only_when_all_above_it_have_its_origin() {
         let jar = lode_net::CookieJar::new();
         let mut v = view(Arc::new(WithJar(mock, jar.clone())), LoadMode::Immediate);
         let mut events = settle(&mut v);
+        let own = ["own", "inner", "srcdoc", "kept"];
+        let others = ["opaque", "data", "other", "back"];
         let start = Instant::now();
-        while !console(&events).iter().any(|l| l.starts_with("page"))
-            && start.elapsed() < Duration::from_secs(5)
+        while console(&events).len() < own.len() + others.len()
+            && start.elapsed() < Duration::from_secs(20)
         {
             v.pump(Instant::now());
             events.extend(v.drain_events());
             std::thread::sleep(Duration::from_millis(5));
         }
+        // What a frame writes after its line, it writes in the same script.
+        let page = v
+            .evaluate_script_string("Object.keys(localStorage).sort() + ' ' + document.cookie")
+            .unwrap();
         let lines = sorted(&events);
         let has = |name: &str, seen: &str| {
             assert!(
@@ -1342,18 +1347,17 @@ fn a_frame_has_the_pages_storage_only_when_all_above_it_have_its_origin() {
                 "{name} {seen}: {lines:#?}"
             );
         };
-        for own in ["own", "inner", "srcdoc", "kept"] {
+        for own in own {
             has(own, "1|2|c=3");
         }
         let none = "ReferenceError|ReferenceError|SecurityError|false|SecurityError";
-        for other in ["opaque", "data", "other", "back"] {
+        for other in others {
             has(other, none);
         }
-        let page = lines.iter().find(|l| l.starts_with("page")).unwrap();
-        for own in ["own", "inner", "srcdoc", "kept"] {
+        for own in own {
             assert!(page.contains(&format!("from {own}")) && page.contains(&format!("from_{own}")));
         }
-        for other in ["opaque", "data", "other", "back"] {
+        for other in others {
             assert!(!page.contains(&format!("from {other}")), "{page}");
         }
         assert_eq!(jar.len(), 5);
