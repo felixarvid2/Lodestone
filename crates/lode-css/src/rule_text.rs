@@ -26,11 +26,14 @@ pub fn split_rule_text(source: &str) -> Option<(Vec<RuleText>, bool)> {
     let mut ends = vec![0];
     let (t, chars) = tokenize_with_ends(source, |n| ends.push(n));
     let part = |i: usize, j: usize| {
-        chars[ends[i]..ends[j]]
-            .iter()
-            .collect::<String>()
-            .trim()
-            .to_owned()
+        let mut slice = &chars[ends[i]..ends[j]];
+        while slice.first().is_some_and(|c| c.is_whitespace()) {
+            slice = &slice[1..];
+        }
+        while slice.last().is_some_and(|c| c.is_whitespace()) {
+            slice = &slice[..slice.len() - 1];
+        }
+        slice.iter().collect::<String>()
     };
     let mut i = 0;
     let mut rules = Vec::new();

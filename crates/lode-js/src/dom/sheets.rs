@@ -18,6 +18,66 @@ fn quota(ctx: &Context) -> boa_engine::JsError {
     )
 }
 
+/// The spelling exposed to scripts. No call here changes the rules held
+/// by the document or resolves an external resource.
+fn cssom_text(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use lode_css::CssomBlock;
+    let read = |index: usize| -> JsResult<String> {
+        let s = args
+            .get(index)
+            .and_then(JsValue::as_string)
+            .ok_or_else(illegal)?;
+        if s.len() > MAX_TEXT {
+            return Err(quota(ctx));
+        }
+        Ok(s.to_std_string_lossy())
+    };
+    let kind = read(0)?;
+    let source = read(1)?;
+    let result = match kind.as_str() {
+        "prelude" => lode_css::cssom_prelude(&source),
+        "group" | "frames" | "pageRules" => {
+            let mut out = source;
+            out.push_str(" {");
+            let page = kind == "pageRules";
+            if page {
+                let body = read(3)?;
+                if !body.is_empty() {
+                    out.push(' ');
+                    out.push_str(&body);
+                }
+            } else if kind == "frames" {
+                out.push(' ');
+            }
+            for child in rule_texts(args.get(2), ctx)? {
+                out.push_str(if page { " " } else { "\n  " });
+                out.push_str(&child);
+                if out.len() > MAX_TEXT {
+                    return Err(quota(ctx));
+                }
+            }
+            out.push_str(if page { " }" } else { "\n}" });
+            Some(out)
+        }
+        _ => {
+            let block = match kind.as_str() {
+                "page" => CssomBlock::Page,
+                "frame" => CssomBlock::Keyframe,
+                "font" => CssomBlock::FontFace,
+                "property" => CssomBlock::Property,
+                "style" => CssomBlock::Style,
+                _ => return Err(illegal()),
+            };
+            let name = if args.len() > 2 { Some(read(2)?) } else { None };
+            block.serialize(&source, name.as_deref())
+        }
+    };
+    let result = result
+        .filter(|s| s.len() <= MAX_TEXT)
+        .ok_or_else(|| quota(ctx))?;
+    Ok(JsString::from(result).into())
+}
+
 fn key_text(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let source = args
         .first()
@@ -72,15 +132,37 @@ fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
             events::shared_of(ctx).map_or_else(|e| e, |s| s.exc("SyntaxError", "Not a CSS rule"))
         );
     }
-    let mut list = Vec::new();
-    for rule in rules {
+    let mut list = Vec::with_capacity(rules.len() * 4);
+    // Bulk parsing may carry a run of identical style rules across the
+    // bridge once. Each still consumes a slot and gets its own CSSRule,
+    // style and mutation history in JS. Never combine single-rule parses
+    // (insertRule and selectorText) or keyframes.
+    let bulk = args.get(2).is_some_and(JsValue::to_boolean);
+    let mut rules = rules.into_iter().peekable();
+    while let Some(rule) = rules.next() {
+        let mut copies = 1u32;
+        if bulk && rule.kind.is_empty() {
+            while rules
+                .next_if(|next| {
+                    next.kind.is_empty() && next.prelude == rule.prelude && next.body == rule.body
+                })
+                .is_some()
+            {
+                copies += 1;
+            }
+        }
         let valid = !rule.kind.is_empty() || lode_css::SelectorList::parse(&rule.prelude).is_ok();
+        let marker = if valid && copies > 1 {
+            JsValue::from(copies)
+        } else {
+            JsValue::from(valid)
+        };
         list.extend([
             JsValue::from(JsString::from(rule.kind)),
             JsString::from(rule.prelude).into(),
             rule.body
                 .map_or_else(JsValue::null, |b| JsString::from(b).into()),
-            valid.into(),
+            marker,
         ]);
     }
     Ok(JsArray::from_iter(list, ctx).into())
@@ -328,6 +410,7 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         style_stamp,
         change_style,
         join_texts,
+        cssom_text,
     ],
 };
 
