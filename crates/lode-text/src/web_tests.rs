@@ -457,6 +457,48 @@ fn variation_instances_are_capped_and_shared_with_frames() {
 }
 
 #[test]
+fn the_line_comes_from_the_table_the_font_asks_for() {
+    // Writes big-endian 16-bit values at offsets into tables of the font.
+    let line = |values: &[(&[u8; 4], usize, i16)]| {
+        let mut data = SERIF.to_vec();
+        for (tag, at, value) in values {
+            let record = data[12..].chunks(16).find(|r| r[..4] == **tag).unwrap();
+            let start = u32::from_be_bytes(record[8..12].try_into().unwrap()) as usize + at;
+            data[start..start + 2].copy_from_slice(&value.to_be_bytes());
+        }
+        let c = FontContext::with_bundled_fonts();
+        let face = desc("Line", (400, 400), WebStyle::Normal, &[]);
+        c.add_web_face(face, &font(&data)).unwrap();
+        let m = c.metrics(c.select_named(&q(400, false), &["Line"]), 2048.0);
+        (m.ascent, m.descent, m.line_gap)
+    };
+    let hhea = [(b"hhea", 4, 1900), (b"hhea", 6, -500), (b"hhea", 8, 30)];
+    let tight = [(b"hhea", 4, 1900), (b"hhea", 6, -500), (b"hhea", 8, -538)];
+    assert_eq!(line(&tight), (1900.0, 500.0, 0.0));
+    let empty = [(b"hhea", 4, 0), (b"hhea", 6, 0), (b"hhea", 8, 30)];
+    let typo = [(b"OS/2", 68, 1500), (b"OS/2", 70, -400), (b"OS/2", 72, 200)];
+    let no_typo = [(b"OS/2", 68, 0), (b"OS/2", 70, 0), (b"OS/2", 72, 200)];
+    let win = [(b"OS/2", 74, 2000), (b"OS/2", 76, 600)];
+    let (ask, plain) = ([(b"OS/2", 62, 0xC0)], [(b"OS/2", 62, 0x40)]);
+    assert_eq!(
+        line(&[&hhea[..], &typo, &win, &plain].concat()),
+        (1900.0, 500.0, 30.0)
+    );
+    assert_eq!(
+        line(&[&hhea[..], &typo, &win, &ask].concat()),
+        (1500.0, 400.0, 200.0)
+    );
+    assert_eq!(
+        line(&[&empty[..], &typo, &win, &plain].concat()),
+        (1500.0, 400.0, 200.0)
+    );
+    assert_eq!(
+        line(&[&empty[..], &no_typo, &win, &plain].concat()),
+        (2000.0, 600.0, 0.0)
+    );
+}
+
+#[test]
 fn metric_overrides_replace_ascent_descent_and_line_gap() {
     let natural = FontContext::with_bundled_fonts();
     natural

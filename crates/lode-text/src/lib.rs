@@ -1340,8 +1340,9 @@ impl FontContext {
             };
         };
         let scale = size / face.units_per_em;
-        // hhea ascender/descender/line gap, in font units.
-        let Some(line) = face.font.metrics().hhea_line else {
+        // In font units: the line of hhea, or that of OS/2 when the font asks for it
+        // (`USE_TYPO_METRICS`) or has an empty one in hhea.
+        let Some(line) = face.font.metrics().h_line() else {
             return FontMetrics {
                 ascent: 0.0,
                 descent: 0.0,
@@ -1355,7 +1356,10 @@ impl FontContext {
             descent: descent_override
                 .map_or(-line.descender.to_f32() * scale, |ratio| ratio * size),
             line_gap: line_gap_override
-                .map_or(line.line_gap.to_f32() * scale, |ratio| ratio * size),
+                // A negative gap counts as none, as in the other browsers.
+                .map_or(line.line_gap.to_f32().max(0.0) * scale, |ratio| {
+                    ratio * size
+                }),
         }
     }
 
