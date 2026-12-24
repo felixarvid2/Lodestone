@@ -1333,19 +1333,31 @@ fn remote_form_and_redirect_stay_on_the_child_origin() {
     assert_eq!(s.title, "result");
 }
 #[test]
-fn remote_redirect_cannot_change_origin_or_bypass_ancestor_policy() {
+fn remote_redirect_cannot_pass_the_owners_policy_or_that_of_the_new_page() {
+    // An owner that lists what it frames has a policy that the frame's renderer does not know.
     let sink = TcpListener::bind("127.0.0.1:0").unwrap();
     sink.set_nonblocking(true).unwrap();
-    let child = routes(vec![(
-        "/",
-        redirect(&format!("http://{}/leak", sink.local_addr().unwrap())),
-    )]);
-    let mut s = remote(fixture(embed(&child, "")));
+    let away = redirect(&format!("http://{}/leak", sink.local_addr().unwrap()));
+    let child = routes(vec![("/", away)]);
+    let policy = format!(
+        "Content-Security-Policy: frame-src {}\r\n",
+        child.origin().ascii_serialization()
+    );
+    let mut s = remote(with_headers(embed(&child, ""), &policy));
     advance(&mut s);
     assert_eq!(
         sink.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
+    // Another origin that does not want to be framed is asked, but not shown.
+    let third = with_headers(
+        "<body style='background:red'>".into(),
+        "X-Frame-Options: DENY\r\n",
+    );
+    let child = routes(vec![("/", redirect(third.as_str()))]);
+    let mut s = remote(fixture(embed(&child, "")));
+    advance(&mut s);
+    assert_ne!(pixel(&s.frame().unwrap(), 15, 15), [255, 0, 0, 255]);
     for header in [
         "X-Frame-Options: DENY",
         "Content-Security-Policy: frame-ancestors 'none'",
@@ -4091,9 +4103,173 @@ fn the_beginning_of_a_page_is_enough_to_ask_for_its_script() {
     assert_eq!(*asked.0.lock().unwrap(), [true], "asked once");
 }
 
-/// A frame in a renderer of its own goes where its script says within its origin, and nowhere else.
+/// As when a payment goes by way of a bank: the frame of a shop goes to a third origin with a form,
+/// and from there back to the shop. Each page is told apart by its own origin.
 #[test]
-fn the_script_of_a_frame_of_another_origin_navigates_it_within_its_origin() {
+fn a_frame_of_another_origin_goes_on_to_others_and_back_to_its_owners() {
+    static URLS: std::sync::OnceLock<[String; 3]> = std::sync::OnceLock::new();
+    fn url(i: usize) -> &'static str {
+        &URLS.get().unwrap()[i]
+    }
+    const SAY: &str = "onmessage=e=>parent.postMessage('got '+e.data,'*');
+        parent.postMessage('at '+location.pathname,'*');";
+    let shop = Accounts::new("127.0.0.1", |request, _| match request {
+        "GET /" => page(
+            "",
+            &format!(
+                "{}<script>const got=[];let loads=0;slot.onload=()=>loads++;
+                 onmessage=e=>{{got.push(e.origin+' '+e.data);
+                   if(e.data.startsWith('at '))for(const o of {:?})
+                     slot.contentWindow.postMessage(o,o);
+                   document.title=got.length+' '+loads}};
+                 let shown=0;onclick=()=>document.title=got[shown++]</script>",
+                embed(
+                    &lodestone::Url::parse(&format!("{}pay", url(1))).unwrap(),
+                    ""
+                ),
+                URLS.get().unwrap(),
+            ),
+        ),
+        _ => page("", &format!("<script>{SAY}</script>")),
+    });
+    let pay = Accounts::new("localhost", |_, _| {
+        page(
+            "",
+            &format!(
+                "<form method=post action='{}bank'><input name=sum value='1 2'></form><script>{SAY}
+                 setTimeout(()=>document.forms[0].submit(),150)</script>",
+                url(2)
+            ),
+        )
+    });
+    let bank = Accounts::new("localhost", |request, _| match request {
+        "POST /bank" => page(
+            "",
+            &format!(
+                "<script>{SAY}setTimeout(()=>location='{}back',150)</script>",
+                url(2)
+            ),
+        ),
+        _ => redirect_to(&format!("{}done", url(0))),
+    });
+    URLS.set([&shop.url, &pay.url, &bank.url].map(ToString::to_string))
+        .unwrap();
+    let origins = [&shop.url, &pay.url, &bank.url].map(|u| u.origin().ascii_serialization());
+    let jar = lode_net::CookieJar::new();
+    jar.store_response(&shop.url, &["lax=1", "none=1; SameSite=None; Secure"]);
+    let mut settings = cookie_settings(&jar);
+    settings.remote = true;
+    let source = broker::Source::remote(shop.url.clone(), true).unwrap();
+    let mut s = broker::Session::new(source, settings).unwrap();
+    step_until(&mut s, "the last page", |s| s.title.starts_with("6 "));
+    until(&mut s, "6 3");
+    let [own, first, second] = &origins;
+    for expected in [
+        format!("{first} at /pay"),
+        format!("{first} got {first}/"),
+        format!("{second} at /bank"),
+        format!("{second} got {second}/"),
+        format!("{own} at /done"),
+        format!("{own} got {own}/"),
+    ] {
+        click(&mut s, 110., 75.);
+        assert_eq!(s.title, expected);
+    }
+    // Each is told who led to it, and no more than the origin.
+    let led = |server: &Accounts| server.referrers.lock().unwrap().join(", ");
+    assert_eq!(led(&pay), format!("GET /pay | {own}/ | iframe"));
+    assert_eq!(
+        led(&bank),
+        format!("POST /bank | {first}/ | iframe, GET /back | {second}/bank | iframe")
+    );
+    assert_eq!(
+        led(&shop),
+        format!("GET / | -, GET /done | {second}/ | iframe")
+    );
+    // The form went whole, and no cookie with it or on the way back.
+    assert_eq!(
+        bank.seen("POST"),
+        [format!(
+            "POST /bank | - | {first} | application/x-www-form-urlencoded | - | sum=1+2"
+        )]
+    );
+    assert_eq!(shop.seen("GET /done"), ["GET /done | - | - | - | - | "]);
+}
+
+/// Another site that leads a frame to the page's own cannot hide that behind a redirect of a server
+/// of that site: the request has no cookies.
+#[test]
+fn a_frame_led_home_by_another_site_through_a_redirect_asks_without_cookies() {
+    static URLS: std::sync::OnceLock<[String; 3]> = std::sync::OnceLock::new();
+    fn url(i: usize) -> &'static str {
+        &URLS.get().unwrap()[i]
+    }
+    let site = Accounts::new("127.0.0.1", |request, _| match request {
+        "GET /" => page("", &embed(&lodestone::Url::parse(url(1)).unwrap(), "")),
+        _ => page("", "ok"),
+    });
+    let other = Accounts::new("localhost", |_, _| {
+        page("", &format!("<script>location='{}'</script>", url(2)))
+    });
+    let hop = Accounts::new("127.0.0.1", |_, _| redirect_to(&format!("{}end", url(0))));
+    URLS.set([&site.url, &other.url, &hop.url].map(ToString::to_string))
+        .unwrap();
+    let jar = lode_net::CookieJar::new();
+    jar.store_response(&site.url, &["id=1; SameSite=Strict"]);
+    let mut settings = cookie_settings(&jar);
+    settings.remote = true;
+    let source = broker::Source::remote(site.url.clone(), true).unwrap();
+    let mut s = broker::Session::new(source, settings).unwrap();
+    step_until(&mut s, "the end", |_| !site.seen("GET /end").is_empty());
+    assert_eq!(
+        site.seen("GET /"),
+        ["GET / | id=1 | - | - | - | ", "GET /end | - | - | - | - | "]
+    );
+    assert_eq!(hop.seen("GET /"), ["GET / | - | - | - | - | "]);
+}
+
+/// The first answer of a frame can send it on too. A sandbox goes along, and stays nameless.
+#[test]
+fn a_redirected_frame_opens_at_another_origin_with_its_sandbox() {
+    let last = fixture("<script>parent.postMessage('in','*')</script>".into());
+    let child = routes(vec![("/", redirect(last.as_str()))]);
+    let mut s = remote(fixture(format!(
+        "{}<script>onmessage=e=>document.title=e.origin+' '+e.data</script>",
+        embed(&child, "sandbox=allow-scripts")
+    )));
+    until(&mut s, "null in");
+}
+
+/// Two origins that send a frame to each other without end come to a stop.
+#[test]
+fn a_frame_that_is_sent_round_in_circles_stops() {
+    static URLS: std::sync::OnceLock<[String; 2]> = std::sync::OnceLock::new();
+    let round = |i: usize| match i {
+        0 => Accounts::new("127.0.0.1", |_, _| redirect_to(&URLS.get().unwrap()[1])),
+        _ => Accounts::new("localhost", |_, _| redirect_to(&URLS.get().unwrap()[0])),
+    };
+    let (a, b) = (round(0), round(1));
+    URLS.set([a.url.to_string(), b.url.to_string()]).unwrap();
+    let mut s = remote(fixture(embed(&a.url, "")));
+    let count = || a.seen("GET").len() + b.seen("GET").len();
+    let mut before = 0;
+    for _ in 0..200 {
+        advance(&mut s);
+        let now = count();
+        if now == before {
+            break;
+        }
+        before = now;
+    }
+    assert!((3..=64).contains(&before), "{before}");
+    advance(&mut s);
+    assert_eq!(count(), before);
+}
+
+/// A frame in a renderer of its own goes where its script says, but not to another origin when its
+/// owner limits what it frames.
+#[test]
+fn the_script_of_a_frame_of_another_origin_stays_there_when_its_owner_limits_frames() {
     static AWAY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let third = Accounts::new("127.0.0.1", |_, _| page("", ""));
     AWAY.set(third.url.join("/away").unwrap().to_string())
@@ -4116,7 +4292,12 @@ fn the_script_of_a_frame_of_another_origin_navigates_it_within_its_origin() {
         "{frame}<script>onmessage=e=>document.title=e.data</script>"
     ))
     .unwrap();
-    let site = Accounts::new("127.0.0.1", |_, _| page("", HTML.get().unwrap()));
+    let site = Accounts::new("127.0.0.1", |_, _| {
+        page(
+            "Content-Security-Policy: frame-src http://localhost:*\r\n",
+            HTML.get().unwrap(),
+        )
+    });
     let mut s = remote(site.url.clone());
     until(&mut s, "at ?a=1");
     for _ in 0..30 {

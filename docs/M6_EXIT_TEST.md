@@ -132,6 +132,9 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-24, late night: gate 2, a frame of another origin may go on to a third, as a card payment does
+  by way of the buyer's bank, and back to the shop's own origin (D27). A CSP around it no longer holds
+  it to one address.
 - 2026-12-24, evening: gate 2, `javascript:` links run in the document that holds them (D22), as the
   owner decided. Steam's (022) cart takes a game, so 40 of the 50 tasks are done in development runs:
   the number gate 2 asks for, but not a counted run.

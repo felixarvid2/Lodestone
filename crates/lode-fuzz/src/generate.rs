@@ -2953,7 +2953,6 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
     let surface = lode_ipc::Surface {
         id: 1,
         pointer: rng.below(2) == 0,
-        allow_navigation: rng.below(2) == 0,
         inert: rng.below(2) == 0,
         linear: match rng.below(4) {
             0 => [0., 1., -1., 0.],
@@ -3062,7 +3061,7 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
             Message::Open {
                 zoom: 1.,
                 url: "https://owner.example/".into(),
-                referrer: None,
+                referrer: (rng.below(2) == 0).then(|| "https://other.test/".into()),
                 size,
                 local: false,
                 remote: false,
@@ -3087,6 +3086,14 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
                 "post":"text/plain"},"url":"https://owner.example/"}}"#
                 .to_vec();
         }
+        13 if rng.below(2) == 0 => (
+            Message::Move {
+                id: 2,
+                origin: "https://other.test".into(),
+            },
+            vec![],
+        ),
+        13 if rng.below(2) == 0 => (Message::Moved(true), vec![]),
         13 => (Message::Survey, vec![]),
         4 => (Message::Surfaces(vec![surface]), vec![]),
         5 => (

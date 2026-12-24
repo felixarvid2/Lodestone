@@ -762,6 +762,19 @@ impl WindowTree {
     pub(crate) fn proxy(&mut self, proxy: WindowId, peer: WindowId) {
         self.remote.insert(proxy, (peer, Vec::new()));
     }
+    /// The window of a frame in another process is one of `url` from now on.
+    pub(crate) fn rehome(&mut self, proxy: WindowId, url: &Url) {
+        if let Some(entry) = self.windows.get_mut(&proxy) {
+            // A sandbox stays opaque wherever it goes.
+            if !entry.origin.is_opaque() {
+                entry.origin = Origin::of(url);
+            }
+            entry.url = url.clone();
+        }
+        if let Some((_, out)) = self.remote.get_mut(&proxy) {
+            out.clear();
+        }
+    }
     /// Called only after message_for verified the actual target origin.
     pub(crate) fn forward_remote(&mut self, target: WindowId, init: &MessageEventInit) -> bool {
         let Some((peer, out)) = self.remote.get_mut(&target) else {

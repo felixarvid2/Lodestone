@@ -13,7 +13,6 @@ pub(super) struct Proxy {
     window: Option<WindowHandle>,
     pub(super) sandbox: Option<String>,
     pub(super) black: bool,
-    notified: bool,
 }
 
 impl Proxy {
@@ -50,7 +49,6 @@ impl Proxy {
             window,
             sandbox: el.attr("sandbox").map(str::to_owned),
             black: false,
-            notified: false,
         }
     }
 }
@@ -170,26 +168,11 @@ impl crate::Page {
 impl View {
     /// Configure an inert embedding wrapper before loading. The broker supplies
     /// only the ancestors above the wrapper, which is the immediate parent.
-    pub fn configure_embedded(&mut self, ancestors: Vec<lode_net::Origin>) {
+    /// `referrer` is the page that led to the frame, when the frame may know it.
+    pub fn configure_embedded(&mut self, ancestors: Vec<lode_net::Origin>, referrer: Option<Url>) {
         self.outer_origins = Some(ancestors);
+        self.outer_referrer = referrer;
     }
-    /// The inert wrapper has no copy of the owner's CSP. Only delegate
-    /// further same-origin GET navigations when there is no policy to copy.
-    pub fn remote_navigation_unrestricted(&self) -> bool {
-        self.page.as_ref().is_some_and(|page| {
-            if self.outer_origins.is_none() {
-                page.in_force.unrestricted()
-            } else {
-                page.subframes
-                    .slots
-                    .values()
-                    .next()
-                    .and_then(|s| s.doc.as_ref())
-                    .is_some_and(|frame| frame.in_force.unrestricted())
-            }
-        })
-    }
-
     /// Enumerate the slots explicitly delegated by the embedder policy.
     pub fn remote_frames(&self) -> Vec<RemoteFrame> {
         let Some(page) = &self.page else {
@@ -302,27 +285,17 @@ impl View {
         (remote, exit)
     }
 
-    /// Bind the one child of a broker-created container to its remote parent.
-    /// The child must have committed through the normal FrameDoc loader.
-    pub fn bind_embedded_frame(&mut self, target: &Url) -> Option<u64> {
-        self.bind_container(target, false)
-    }
-
-    /// Rebind only a committed HTTP(S) document at the exact same tuple.
+    /// Bind the one child of a broker-created container to its remote parent: a document that
+    /// committed through the normal `FrameDoc` loader, at `target` or another page of its origin.
     /// The surrounding broker and network service keep their origin lock.
     pub fn bind_embedded_origin(&mut self, target: &Url) -> Option<u64> {
-        self.bind_container(target, true)
-    }
-
-    fn bind_container(&mut self, target: &Url, same_origin: bool) -> Option<u64> {
         let page = self.page.as_ref()?;
         let (node, slot) = page.subframes.slots.iter().next()?;
         let frame = slot.doc.as_ref()?;
         if page.subframes.slots.len() != 1
             || !slot.current(&page.document, *node)
             || (frame.url != *target
-                && !(same_origin
-                    && self.outer_origins.is_some()
+                && !(self.outer_origins.is_some()
                     && matches!(frame.url.scheme(), "http" | "https")
                     && frame.url.origin() == target.origin()))
         {
@@ -368,14 +341,8 @@ impl View {
         }
     }
 
-    /// Complete a load once, and authenticate inbound data by the proxy
-    /// registered at navigation time rather than an origin from IPC.
-    pub fn remote_messages(
-        &mut self,
-        id: u64,
-        loaded: bool,
-        input: &[String],
-    ) -> Option<Vec<String>> {
+    /// The delegated slot `id` with its proxy.
+    fn proxy(&mut self, id: u64) -> Option<&mut Proxy> {
         let page = self.page.as_mut()?;
         let (doc, slots) = if page.frame_env.outer_origins.is_some() {
             let frame = page.subframes.slots.values_mut().next()?.doc.as_mut()?;
@@ -390,14 +357,46 @@ impl View {
         if !slot.current(doc, *node) {
             return None;
         }
-        let proxy = slot.remote.as_mut()?;
-        let Some(handle) = &proxy.window else {
+        slot.remote.as_mut()
+    }
+
+    /// The document in the slot goes on to `origin`: whether the owner's policy lets it. From then
+    /// on messages come from there, and go there only when they name it. Those that wait were for
+    /// the document before. A redirect of any allowed server can lead to all paths of `origin`, so
+    /// CSP counts none, and the owner does not learn which it is.
+    pub fn remote_moves(&mut self, id: u64, origin: &Url) -> Option<bool> {
+        let window = self.proxy(id)?.window.as_ref().map(|w| w.id());
+        let page = self.page.as_ref()?;
+        let (policy, owner) = if page.frame_env.outer_origins.is_some() {
+            let frame = page.subframes.slots.values().next()?.doc.as_ref()?;
+            (&frame.policy, (&frame.origin_url, &frame.origin))
+        } else {
+            (&page.policy, (&page.url, &page.origin))
+        };
+        if !super::policy_allows(policy.as_ref(), owner, origin, true) {
+            return Some(false);
+        }
+        if let Some(window) = window {
+            self.windows.borrow_mut().rehome(window, origin);
+        }
+        Some(true)
+    }
+
+    /// Fires the iframe's `load` event when a document in it has `loaded`, and authenticates
+    /// inbound data by the origin of the proxy, never by one that the data names.
+    pub fn remote_messages(
+        &mut self,
+        id: u64,
+        loaded: bool,
+        input: &[String],
+    ) -> Option<Vec<String>> {
+        let Some(handle) = &self.proxy(id)?.window else {
             return Some(vec![]);
         };
-        if loaded && !proxy.notified {
+        if loaded {
             handle.iframe_loaded();
-            proxy.notified = true;
         }
-        self.windows.borrow_mut().exchange(handle.id(), input)
+        let handle = handle.id();
+        self.windows.borrow_mut().exchange(handle, input)
     }
 }

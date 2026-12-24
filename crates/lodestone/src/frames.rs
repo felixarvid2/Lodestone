@@ -268,6 +268,8 @@ pub const MAX_FRAME_FETCHES_IN_FLIGHT: usize = 4;
 #[derive(Clone)]
 pub(crate) struct FrameEnv {
     pub outer_origins: Option<Vec<lode_net::Origin>>,
+    /// Who led to the frame in such a wrapper, when it may know.
+    pub outer_referrer: Option<Url>,
     pub fetcher: Option<Arc<dyn Fetcher>>,
     /// The embedder's resource policy, before any CSP.
     pub policy: Option<Arc<dyn ResourcePolicy>>,
@@ -3167,6 +3169,12 @@ fn load_url(
             let (referrer_source, referrer_policy) = match referrer {
                 Some(Some(r)) => (r.source.clone(), r.policy),
                 Some(None) => (owner.origin_url.clone(), ReferrerPolicy::NoReferrer),
+                None if owner.depth == 0 && env.outer_origins.is_some() => {
+                    match &env.outer_referrer {
+                        Some(from) => (from.clone(), ReferrerPolicy::StrictOrigin),
+                        None => (owner.origin_url.clone(), ReferrerPolicy::NoReferrer),
+                    }
+                }
                 None => (
                     owner.referrer_url.clone(),
                     referrer::element_policy(el, owner.referrer_policy),

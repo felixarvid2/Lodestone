@@ -406,14 +406,11 @@ three earlier origins from its own admitted tree. The child checks canonical
 HTTP(S) origins and includes them before the immediate parent in the loader's
 ancestor list. It receives no parent page, path, query or cookie data.
 The ordinary frame loader applies X-Frame-Options,
-frame-ancestors and iframe sandbox restrictions. When the embedding document
-has no CSP, the broker can delegate redirects, links and GET forms within
-the child's locked HTTP(S) origin. The service constructs each GET itself.
-The child loader checks form-action, sandbox
-and ancestor constraints. A replacement must commit in the wrapper's sole
-current slot and gets a new mailbox. A parent with CSP retains exact-URL
-binding because the wrapper does not own its policy. A later parent CSP
-revokes the earlier delegation. The broker
+frame-ancestors and iframe sandbox restrictions. Redirects, links, scripts and
+forms lead the frame within the child's locked HTTP(S) origin. The child loader
+checks form-action, sandbox and ancestor constraints. A replacement must commit
+in the wrapper's sole current slot and gets a new mailbox. To another origin the
+frame goes with [a new renderer](#a-frame-that-goes-on-to-another-origin). The broker
 retires removed slots and rejects changes of URL or sandbox under a live ID.
 A failed child leaves an empty slot. It does not get an automatic restart.
 
@@ -459,10 +456,37 @@ A failed child leaves an empty slot. It does not get an automatic restart.
   another renderer, so the receiver takes only a graph that a page could
   have made: indices within the nodes, and for each kind the fields that
   the codec writes. Other text is skipped.
+- Each document that has loaded in the slot fires the iframe's `load` event once.
 - A message is at most 1 MiB of text. The payload of a packet carries the
   mail, one message per line, at most 256 messages and 4 MiB in each
   direction per exchange. The rest waits for the next exchange, up to 1024
   messages and 8 MiB for each frame. More are dropped.
+
+### A frame that goes on to another origin
+
+A payment goes from the shop's provider to the buyer's bank and back, a login by way of another host.
+A frame does that by a redirect, a link, a script, a refresh or a form (D27). Its renderer never
+asks for the address. It ends the load and names the address to the parent, with the body of a form.
+The parent then:
+
+1. checks the address as for a link of the old origin and as for a frame of the owner (scheme,
+   credentials, mixed content), and the type of a form's body as for a page that leaves;
+2. counts a start against the 48 of the page, so two servers that send a frame back and forth end;
+3. ends the old renderer with its services, sockets, storage and the frames inside it;
+4. tells the owner's renderer the new origin (`Move`), and goes on only if the CSP of the owner lets
+   a redirect lead there. The owner does not learn the address. Its messages to the old document that
+   still wait are dropped, and from here `event.origin` and `targetOrigin` mean the new origin;
+5. starts a renderer and services for the new origin, with the same sandbox flags and ancestors.
+   `X-Frame-Options` and `frame-ancestors` of the new page apply.
+
+The parent writes who led there: `Referer` and `Origin` hold the old origin at most, a sandboxed frame
+stays opaque, and the first request has no cookies when another site led to it, also by way of a
+redirect. A frame of a public page still reaches no private address through any of the pages it was
+at. A 307 or 308 that wants the body of a form at yet another origin is refused, as for a page. The
+way may lead back to the owner's own origin. That page runs apart from the owner, which reaches it by
+messages but not through `contentDocument`.
+
+A refused address leaves the slot empty.
 
 ## Presentation and security review
 
@@ -662,7 +686,7 @@ it) and sends only `SameSite=None` cookies to another site. The new renderer see
 and never the body. 307 and 308 within the new origin send the form on, no other answer does, and
 neither a reload nor the way back sends it again.
 
-A frame that is redirected to another origin is refused, as before.
+A frame goes on to another origin [in its own way](#a-frame-that-goes-on-to-another-origin).
 
 ## WebSockets
 
@@ -681,11 +705,12 @@ renderer that breaks one of these rules is ended. When it ends, so do its socket
 
 ## Remaining work
 
-A frame of another origin cannot navigate to a third origin.
+The owner cannot navigate a frame that has its own renderer other than by `src`: neither with
+`contentWindow.location` nor with a form or link that has the frame as its `target`. Such a frame
+cannot navigate the tab either.
 
-Changing the locked origin during frame navigation, delegating an owner's
-CSP, perspective transforms, partial coverage and blending, touch capture,
-cross-process restoration of script state and complete structured cloning remain open. Script
+Perspective transforms, partial coverage and blending, touch capture,
+cross-process restoration of script state, and ports and Blobs in messages remain open. Script
 cannot grant keyboard routing to a different process. GPU
 presentation still rasterizes and combines frames on the CPU. Private fonts,
 HTTP authentication, benchmarking and non-Linux sandboxes are

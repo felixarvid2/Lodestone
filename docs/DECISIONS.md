@@ -672,3 +672,25 @@ more parser that reads what a compromised renderer wrote.
 **Consequences.** A page may hold up to eight renderers beside its own. The reader of a message checks
 every index and field, so a compromised frame can send only what a script there could have sent. Ports
 (`MessageChannel`) to a frame of another origin remain a gap.
+
+## D27: A frame of another origin may go on to a third, in a new process
+
+Date: 2026-12-24
+
+**Context.** In the sandbox a frame of another origin was held to its first origin, and to its first
+address when the page around it had any CSP. A card payment that the buyer's bank must confirm, and
+a login that goes by way of another host, stopped there with an empty frame.
+
+**Decision.** The frame may go on by redirect, link, script, refresh and form. Each origin gets a
+renderer and services of its own, and the old ones end first. The parent process decides and writes
+who led there. The owner's renderer is asked whether its CSP allows the new origin, and labels messages
+with it from then on. Within its origin a frame goes where it likes, whatever CSP the owner has.
+
+**Alternatives.** Telling the owner the whole address, to compare the paths of its `frame-src` too: the
+address can hold a secret of the bank or the shop. A redirect of an allowed server already escapes
+those paths in CSP, so only the origin is compared. Keeping the old renderer and unlocking its
+origin: a page of one origin could then read what is left of another.
+
+**Consequences.** A payment can go from the shop's frame to a bank and back to the shop. `frame-src` with
+a path holds for the address the owner gives, not for where the frame goes later within that origin.
+A page back at the owner's origin is still in another process, so the two reach each other by messages only.

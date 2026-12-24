@@ -30,9 +30,14 @@ pub(super) fn reach(page: &Url, within: Option<AddressSpace>) -> AddressSpace {
 }
 
 pub(super) fn can_frame(owner: &Url, target: &Url) -> bool {
+    owner.origin() != target.origin() && can_enter(owner, target)
+}
+
+/// Whether a frame of `owner` that has a process of its own may go on to `target`, which can be
+/// of the owner's origin.
+pub(super) fn can_enter(owner: &Url, target: &Url) -> bool {
     allowed(owner)
         && allowed(target)
-        && owner.origin() != target.origin()
         && matches!(
             check_request(target, Destination::Frame, Initiator::Document(owner)),
             Verdict::Allow
@@ -323,9 +328,11 @@ pub(super) fn request(root: &Url, message: &Message) -> Option<Url> {
         return None;
     };
     let from = match posted {
-        // A form of another origin: the page's first request, and the same sender twice.
+        // A form of another origin: the first request of the page or frame, and the same sender
+        // twice.
         Some(posted) => {
-            (*kind, *method) == (Kind::Document, Method::Post)
+            matches!(kind, Kind::Document | Kind::Frame)
+                && *method == Method::Post
                 && referrer.is_none()
                 && sender(root, posted).is_some()
                 && from.as_ref().is_none_or(|f| f == posted)
@@ -500,6 +507,8 @@ mod tests {
         let other = "https://b.example/";
         assert!(posted(own, page, post, other, Some(other)));
         assert!(posted(own, page, post, "null", None));
+        assert!(posted(own, Kind::Frame, post, other, None));
+        assert!(!posted(own, Kind::Image, post, other, None));
         assert!(!posted(own, page, post, "https://a.example/", None));
         assert!(!posted(own, page, post, "https://b.example/x", None));
         assert!(!posted(own, page, post, other, Some("https://c.example/")));

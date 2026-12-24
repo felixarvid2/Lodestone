@@ -307,6 +307,7 @@ impl Engine {
             windows: windows::WindowTree::new_tree(),
             frame_turn: 0,
             outer_origins: None,
+            outer_referrer: None,
             controls_read: Vec::new(),
             focus_exit: false,
             hidden: false,
@@ -2015,6 +2016,7 @@ impl PendingNavigation {
 pub struct View {
     // Only set by the isolated host, before loading an inert embedding page.
     outer_origins: Option<Vec<lode_net::Origin>>,
+    outer_referrer: Option<Url>,
     /// The controls of the last [`View::read_page`]: the iframes down to each one's document,
     /// and its element there.
     controls_read: Vec<(Vec<lode_dom::NodeId>, lode_dom::NodeId)>,
@@ -5487,6 +5489,7 @@ impl View {
         let title = document.title();
         let frame_env = frames::FrameEnv {
             outer_origins: self.outer_origins.clone(),
+            outer_referrer: self.outer_referrer.clone(),
             fetcher: self.net.fetcher.clone(),
             policy: self.net.policy.clone(),
             image_net: self.net.image_net(),

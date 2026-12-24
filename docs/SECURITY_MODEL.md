@@ -10,7 +10,8 @@ Last updated: 2026-12-22
   lock, mandatory seccomp and optional Landlock. Cross-origin network subframes are blocked
   by default. With `--remote-frames --allow-network`, a compromised unsandboxed renderer
   can request frames at permitted origins. Each has a separate renderer and network services, and
-  cookies only when it is of the page's site (D25).
+  cookies only when it is of the page's site (D25). One that goes on to another origin gets new ones there,
+  if the CSP of its owner lets a redirect lead to that origin (D27).
   The broker limits the tree to eight slots and 48 starts, supplies the outer origin
   chain and refuses delegation through sandboxed slots. Messages between a frame and its parent are
   at most 1 MiB each, 256 and 4 MiB per exchange. The receiving renderer checks the graph of each

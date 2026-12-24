@@ -83,7 +83,6 @@ pub struct Surface {
     /// CSS matrix linear terms. Translation is in parent device pixels.
     pub linear: [f32; 4],
     pub pointer: bool,
-    pub allow_navigation: bool,
     pub inert: bool,
     pub x: i32,
     pub y: i32,
@@ -341,6 +340,13 @@ pub enum Message {
     Letters {
         loaded: bool,
     },
+    /// Frame `id` goes on to another origin, and its mail so far is void. The answer is `Moved`:
+    /// whether the policy of its owner lets it.
+    Move {
+        id: u64,
+        origin: String,
+    },
+    Moved(bool),
     Ready {
         landlock: bool,
         // The kernel limits the renderer's threads.
@@ -349,7 +355,7 @@ pub enum Message {
     Open {
         zoom: f32,
         url: String,
-        /// The origin of the page that led here, for `document.referrer`.
+        /// The origin of the page that led to this page or frame, for `document.referrer`.
         referrer: Option<String>,
         size: Size,
         local: bool,
@@ -527,7 +533,7 @@ impl Message {
                     || (*remote && *local)
                     || (!ancestors.is_empty() && container.is_none())
                     || ancestors.len() >= MAX_ANCESTORS
-                    || (referrer.is_some() && (*local || container.is_some()))
+                    || (referrer.is_some() && *local)
                     || ancestors.iter().chain(referrer).any(|a| a.len() > MAX_URL)
                     || container
                         .as_ref()
@@ -618,6 +624,7 @@ impl Message {
             {
                 return Err(bad());
             }
+            Self::Move { origin, .. } if origin.len() > MAX_URL => return Err(bad()),
             Self::Exchange { .. } | Self::Letters { .. } if len > MAX_MAIL_BYTES => {
                 return Err(bad());
             }
@@ -1011,7 +1018,6 @@ mod tests {
         let mut s = Surface {
             id: 1,
             pointer: true,
-            allow_navigation: false,
             inert: false,
             linear: [1., 0., 0., 1.],
             x: 0,
