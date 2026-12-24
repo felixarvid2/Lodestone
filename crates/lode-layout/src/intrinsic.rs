@@ -42,7 +42,8 @@ use crate::inline::{
 };
 use crate::subtree::KeptWidths;
 use crate::text_system::{
-    MAX_COORD, TextSystem, emoji_variant, finite, non_negative, select_font, used_font_size,
+    MAX_COORD, TextSystem, emoji_variant, finite, non_negative, seam_kern, select_font,
+    used_font_size,
 };
 use crate::whitespace::{Paragraph, Run, SMALL_CAPS_SCALE, Styling, process_with_trim};
 use lode_css::{
@@ -859,23 +860,26 @@ struct Measure<'a, 'b, T> {
 }
 
 impl<T: TextSystem> Measure<'_, '_, T> {
-    /// Width of the start (`open`) or end edge of the inline element for item `item`.
-    fn edge(&mut self, item: usize, open: bool) -> f32 {
+    /// Width of the start (`open`) or end edge of the inline element for item `item`, and
+    /// whether it lets the text on both sides kern.
+    fn edge(&mut self, item: usize, open: bool) -> (f32, bool) {
         let of = if open {
             self.open.push(item);
             item
         } else {
             match self.open.pop() {
                 Some(i) => i,
-                None => return 0.0,
+                None => return (0.0, true),
             }
         };
         match self.items.get(of) {
             Some(InlineItem::Open(o)) => {
                 let (start, end) = edge_widths(&o.style, 0.0, false);
-                if open { start } else { end }
+                let width = if open { start } else { end };
+                let level = o.style.vertical_align == lode_css::VerticalAlign::Baseline;
+                (width, width == 0.0 && level)
             }
-            _ => 0.0,
+            _ => (0.0, true),
         }
     }
 
@@ -1007,6 +1011,36 @@ impl<T: TextSystem> Measure<'_, '_, T> {
         (min, width)
     }
 
+    /// Mirrors `InlineContext::kern_seams`: the kerning at `at`, where the text of `b` follows
+    /// that of `a`.
+    #[inline(never)]
+    fn seam(&mut self, p: &Paragraph, a: &Run, b: &Run, at: usize) -> f32 {
+        let (Some(InlineItem::Text { style: one, .. }), Some(InlineItem::Text { style: two, .. })) =
+            (self.items.get(a.item), self.items.get(b.item))
+        else {
+            return 0.0;
+        };
+        let (font, size) = self.font(b.item, two);
+        let (features, emoji) = (two.font_features(), emoji_variant(two));
+        if a.small != b.small
+            || self.font(a.item, one) != (font, size)
+            || one.font_features() != features
+            || emoji_variant(one) != emoji
+            || (one.letter_spacing, one.word_spacing) != (two.letter_spacing, two.word_spacing)
+        {
+            return 0.0;
+        }
+        let size = if b.small {
+            size * SMALL_CAPS_SCALE
+        } else {
+            size
+        };
+        let Some(texts) = p.text.split_at_checked(at) else {
+            return 0.0;
+        };
+        seam_kern(self.engine.text, (font, size), &features, emoji, texts)
+    }
+
     /// Mirrors `InlineContext::shape_segment`: the body (up to the trailing
     /// collapsible spaces) and the hanging spaces, each measured per run.
     fn segment(&mut self, p: &Paragraph, start: usize, end: usize, origin: f32) -> SegmentWidths {
@@ -1021,6 +1055,8 @@ impl<T: TextSystem> Measure<'_, '_, T> {
             .map(|m| (m.offset, m.item, m.open))
             .collect();
         let mut next_mark = 0;
+        // The run before in this segment, when nothing is between it and the next.
+        let mut before: Option<&Run> = None;
         for (lo_part, hi_part, hang) in [(start, body_end, false), (body_end, end, true)] {
             if lo_part >= hi_part {
                 continue;
@@ -1038,16 +1074,21 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                 while let Some(&(offset, item, open)) = marks.get(next_mark)
                     && offset <= lo
                 {
-                    let e = self.edge(item, open);
+                    let (e, joins) = self.edge(item, open);
                     w.add(e, e, false);
                     next_mark += 1;
+                    before = before.filter(|_| joins);
+                }
+                if let Some(a) = before.replace(run).filter(|a| !hang && a.item != run.item) {
+                    let kern = self.seam(p, a, run, lo);
+                    w.add(kern, kern, false);
                 }
                 let (min, max) = self.run_widths(p, run, (lo, hi), finite(origin + w.full_max));
                 w.add(min, max, hang);
             }
         }
         for &(_, item, open) in &marks[next_mark..] {
-            let e = self.edge(item, open);
+            let (e, _) = self.edge(item, open);
             w.add(e, e, false);
         }
         w
