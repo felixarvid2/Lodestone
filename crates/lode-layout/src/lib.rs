@@ -878,12 +878,15 @@ pub(crate) fn layout_images<T: TextSystem>(
             let roots: Vec<&box_gen::BoxNode> =
                 std::iter::once(&root_box).chain(layers.iter()).collect();
             let viewport = (viewport.height, inner_width);
-            subtrees.borrow_mut().begin(doc, styles, &roots, viewport);
+            subtrees
+                .borrow_mut()
+                .begin(doc, styles, &roots, viewport, images);
         }
         let engine = BlockLayout {
             doc,
             styles,
             text,
+            images,
             cache,
             abs_count: std::cell::Cell::new(0),
             anchor_work: std::cell::Cell::new(block::MAX_ANCHOR_WORK),
@@ -1069,6 +1072,36 @@ pub fn background_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>
                     .flatten()
                     .chain(s.mask.iter().filter_map(|l| l.url.as_ref()))
                     .for_each(&mut add);
+            }
+            stack.extend(line.atomics.iter().map(|a| &a.layout));
+        }
+        stack.extend(b.children.iter().rev());
+    }
+    out
+}
+
+/// The distinct `shape-outside: url()` strings of the boxes of `tree` (see
+/// [`lode_css::ShapeOutsideImage::Url`]), in tree order, at most `max`. Iterative.
+pub fn shape_outside_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>> {
+    let mut out: Vec<std::sync::Arc<str>> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut add = |style: &lode_css::ComputedStyle| {
+        if out.len() < max
+            && let Some(lode_css::ShapeOutsideImage::Url(url)) = style
+                .shape_outside
+                .as_deref()
+                .and_then(|s| s.image.as_ref())
+            && seen.insert(std::sync::Arc::clone(url))
+        {
+            out.push(std::sync::Arc::clone(url));
+        }
+    };
+    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
+    while let Some(b) = stack.pop() {
+        add(&b.style);
+        for line in &b.lines {
+            for look in line.inline_boxes.iter().filter_map(|i| i.look.as_ref()) {
+                add(&look.style);
             }
             stack.extend(line.atomics.iter().map(|a| &a.layout));
         }

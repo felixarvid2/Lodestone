@@ -119,11 +119,22 @@ pub(crate) struct SpecClipPath {
     pub(crate) geometry_box: GeometryBox,
 }
 
-/// A specified `shape-outside`; `reference_box` defaults to `margin-box`.
+/// A specified `shape-outside`; `reference_box` defaults to `margin-box`. Exactly one of
+/// `shape` and `image` is set when the value is not `none`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SpecShapeOutside {
     pub(crate) shape: Option<SpecShape>,
     pub(crate) reference_box: GeometryBox,
+    pub(crate) image: Option<SpecShapeImage>,
+}
+
+/// A specified `shape-outside` `<image>`: a gradient or a `url()`. `image-set()` and other
+/// image functions are not supported and make the value invalid.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SpecShapeImage {
+    Gradient(crate::gradient::SpecGradient),
+    /// The URL as written (resolves against the sheet's base URL at parse time).
+    Url(String),
 }
 
 fn geometry_box(part: &[Token]) -> Option<GeometryBox> {
@@ -655,14 +666,33 @@ pub(crate) fn parse_clip_path(toks: &[Token]) -> Option<Option<SpecClipPath>> {
     }))
 }
 
-/// `shape-outside: none | [<basic-shape> || <shape-box>]`. The reference box defaults to
-/// `margin-box`. `polygon()` is capped at [`MAX_CLIP_PATH_POINTS`] vertices; `url()` images
-/// are not supported and make the value invalid.
+/// `shape-outside: none | [<basic-shape> || <shape-box>] | <image>`. The reference box defaults
+/// to `margin-box`. `polygon()` is capped at [`MAX_CLIP_PATH_POINTS`] vertices. An `<image>` is a
+/// gradient or a `url()` (`image-set()` and other image functions are invalid).
 pub(crate) fn parse_shape_outside(toks: &[Token]) -> Option<Option<SpecShapeOutside>> {
     if let [Token::Ident(i)] = toks
         && i.eq_ignore_ascii_case("none")
     {
         return Some(None);
+    }
+    // `<image>`: a `url()` or a gradient spanning the whole declaration.
+    if let Some((u, end)) = crate::background::url_at(toks, 0)
+        && end == toks.len()
+    {
+        return Some(Some(SpecShapeOutside {
+            shape: None,
+            reference_box: GeometryBox::MarginBox,
+            image: Some(SpecShapeImage::Url(u)),
+        }));
+    }
+    if let Some((g, end)) = crate::gradient::parse_gradient_call(toks, 0)
+        && end == toks.len()
+    {
+        return Some(Some(SpecShapeOutside {
+            shape: None,
+            reference_box: GeometryBox::MarginBox,
+            image: Some(SpecShapeImage::Gradient(g)),
+        }));
     }
     let parts = components(toks)?;
     if parts.is_empty() || parts.len() > 2 {
@@ -685,6 +715,7 @@ pub(crate) fn parse_shape_outside(toks: &[Token]) -> Option<Option<SpecShapeOuts
     Some(Some(SpecShapeOutside {
         shape,
         reference_box: gbox.unwrap_or(GeometryBox::MarginBox),
+        image: None,
     }))
 }
 
@@ -918,10 +949,18 @@ mod tests {
         assert_eq!(points.len(), 3);
         assert_eq!(points[1], (px(10.0), px(0.0)));
         assert!(parse("polygon(200% -10%, 0 0, 50% 100%)").is_some());
-        // Malformed polygons and image shapes are still invalid for shape-outside.
-        for v in ["polygon()", "polygon(0 0, 1px)", "url(#a)"] {
+        // Malformed polygons and malformed or combined image shapes are invalid.
+        for v in [
+            "polygon()",
+            "polygon(0 0, 1px)",
+            "url(#a) content-box",
+            "url()",
+            "url(#a) url(#b)",
+        ] {
             assert_eq!(parse(v), None, "{v}");
         }
+        let p = parse("url(#a)").unwrap().unwrap();
+        assert_eq!(p.image, Some(SpecShapeImage::Url("#a".into())));
     }
 
     #[test]

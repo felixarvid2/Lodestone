@@ -2316,6 +2316,8 @@ pub(crate) struct BlockLayout<'a, T> {
     /// writing mode of the positioned box and its containing block.
     pub styles: &'a StyledDocument,
     pub text: &'a T,
+    /// The loaded images layout may need (`shape-outside: url()`).
+    pub images: &'a crate::ImageMap,
     /// Shaped text kept between layouts of the document (see [`crate::LayoutCache`]).
     pub cache: Option<&'a crate::LayoutCache>,
     /// Flex item re-layouts still allowed in this layout pass (see
@@ -4499,8 +4501,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // (where `place` records it).
         let shape = style.shape_outside.as_deref().map(|outside| {
             let margin = crate::shape::resolve_margin(&style.shape_margin, cb.width);
-            let mut s = crate::shape::resolve(outside, margin, &r.layout.dimensions)
-                .unwrap_or_else(crate::shape::FloatShape::empty);
+            let mut s = crate::shape::resolve(
+                outside,
+                margin,
+                style.shape_image_threshold,
+                &r.layout.dimensions,
+                self.images,
+            )
+            .unwrap_or_else(crate::shape::FloatShape::empty);
             s.shift(-m.x, -m.y);
             s
         });

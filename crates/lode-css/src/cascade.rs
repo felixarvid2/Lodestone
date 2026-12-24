@@ -1898,11 +1898,26 @@ fn resolve_clip_path(c: &SpecClipPath, ctx: &Ctx) -> crate::ClipPath {
 }
 
 /// A computed `shape-outside`: lengths resolved to px, percentages kept for the layout stage
-/// (they are of the reference box).
-fn resolve_shape_outside(c: &SpecShapeOutside, ctx: &Ctx) -> crate::ShapeOutside {
+/// (they are of the reference box); gradient stops resolved against `color` and the colour
+/// scheme.
+fn resolve_shape_outside(
+    c: &SpecShapeOutside,
+    ctx: &Ctx,
+    color: crate::Color,
+    dark: bool,
+) -> crate::ShapeOutside {
+    let image = c.image.as_ref().map(|i| match i {
+        crate::clip_path::SpecShapeImage::Gradient(g) => {
+            crate::ShapeOutsideImage::Gradient(g.compute(ctx, color, dark))
+        }
+        crate::clip_path::SpecShapeImage::Url(u) => {
+            crate::ShapeOutsideImage::Url(u.as_str().into())
+        }
+    });
     crate::ShapeOutside {
         shape: c.shape.as_ref().map(|s| resolve_basic_shape(s, ctx)),
         reference_box: c.reference_box,
+        image,
     }
 }
 
@@ -4952,8 +4967,15 @@ fn compute_element_into(
     };
     s.shape_outside = match act(cascaded, Prop::ShapeOutside) {
         Act::Inherit => parent.shape_outside.clone(),
-        Act::Value(Value::ShapeOutside(Some(c))) => Some(Arc::new(resolve_shape_outside(c, &ctx))),
+        Act::Value(Value::ShapeOutside(Some(c))) => {
+            Some(Arc::new(resolve_shape_outside(c, &ctx, s.color, dark)))
+        }
         Act::Initial | Act::Value(_) => None,
+    };
+    s.shape_image_threshold = match act(cascaded, Prop::ShapeImageThreshold) {
+        Act::Inherit => parent.shape_image_threshold,
+        Act::Value(Value::Number(v)) => *v,
+        Act::Initial | Act::Value(_) => 0.0,
     };
     s.shape_margin = match act(cascaded, Prop::ShapeMargin) {
         Act::Inherit => parent.shape_margin.clone(),

@@ -5271,7 +5271,8 @@ impl View {
         }
         images.touch_inline();
         images::load_backgrounds(&mut images, &document, &layout);
-        if images::take_content(&mut images, &layout) {
+        let shapes = images::load_shapes(&mut images, &layout);
+        if shapes || images::take_content(&mut images, &layout) {
             layout = lode_layout::layout_with_images(
                 &document,
                 &styles,
@@ -5989,10 +5990,17 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                     &page.images.by_node,
                     nodes,
                 )
-                .map(|shown| {
-                    images::load_backgrounds(&mut page.images, &page.document, &page.layout) | shown
-                })
-                .filter(|_| !images::take_content(&mut page.images, &page.layout)),
+                .and_then(|shown| {
+                    let shown =
+                        images::load_backgrounds(&mut page.images, &page.document, &page.layout)
+                            | shown;
+                    if images::load_shapes(&mut page.images, &page.layout)
+                        || images::take_content(&mut page.images, &page.layout)
+                    {
+                        return None;
+                    }
+                    Some(shown)
+                }),
                 None => Some(false),
             })
             .flatten()
@@ -6104,7 +6112,8 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
         page.images.place_inline();
     }
     images::load_backgrounds(&mut page.images, &page.document, &page.layout);
-    if images::take_content(&mut page.images, &page.layout) {
+    let shapes = images::load_shapes(&mut page.images, &page.layout);
+    if shapes || images::take_content(&mut page.images, &page.layout) {
         page.layout = layout_kept_styles(
             (&page.document, &page.styles, &page.fonts.ctx),
             (&page.layout_cache, &page.images.by_node),
