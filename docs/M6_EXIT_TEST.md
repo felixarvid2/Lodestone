@@ -145,7 +145,7 @@ checked on the tested commit.
   nothing. A page loaded in one go (a one-shot run or a test, not
   the window or the sandbox) lost the style sheet that was on its way when its 2 s for sheets ended;
   IKEA, with 84 sheets, lost one in every load. Known to differ still: kerning beside spaces (up to
-  2 px on a line), `justify-self` in block containers, and links in a closed `<details>`, which have
+  2 px on a line), `justify-items` in block containers, and links in a closed `<details>`, which have
   a size in Chromium.
 - 2026-12-24, late night: gate 2, Elgiganten (028) and Target (024). A script task in the sandbox may
   now take 10 s, before 5 s: Elgiganten starts with one of some 7 s, about as long as V8 needs for it
