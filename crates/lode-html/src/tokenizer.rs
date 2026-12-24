@@ -14,6 +14,8 @@
 
 use crate::ParseError;
 use crate::entities;
+use crate::input::Input;
+use std::borrow::Cow;
 use std::collections::VecDeque;
 
 /// A token produced by the [`Tokenizer`].
@@ -161,10 +163,8 @@ fn is_ws(c: char) -> bool {
 /// Pull-based HTML tokenizer. Iterating yields tokens up to (not including) EOF.
 #[derive(Debug)]
 pub struct Tokenizer {
-    chars: Vec<char>,
-    /// Byte offset in the original input of each entry of `chars`, plus the total length. `None`
-    /// while each is its own index.
-    offsets: Option<Vec<usize>>,
+    input: Input,
+    /// The byte in `input` where the next unread character starts.
     pos: usize,
     state: St,
     queue: VecDeque<Token>,
@@ -193,11 +193,6 @@ pub struct Tokenizer {
     /// `<![CDATA[` starts a CDATA section rather than a bogus comment.
     foreign: bool,
     errors: Vec<ParseError>,
-    /// [`Tokenizer::position`] counted lines up to this index of `chars`, ending at `line` and
-    /// `column`, so that positions asked for in input order cost linear time in all.
-    counted: usize,
-    line: u32,
-    column: u32,
 }
 
 impl std::fmt::Debug for TagBuilder {
@@ -216,52 +211,53 @@ impl std::fmt::Debug for DoctypeBuilder {
     }
 }
 
-/// The characters of `input` with CR LF and lone CR as LF, and the byte each one starts
-/// at, with the end of the input after the last.
-fn characters(input: &str) -> (Vec<char>, Vec<usize>) {
-    let mut chars = Vec::with_capacity(input.len());
-    let mut offsets = Vec::with_capacity(input.len() + 1);
-    let mut it = input.char_indices().peekable();
-    while let Some((i, c)) = it.next() {
-        if c == '\r' {
-            if matches!(it.peek(), Some(&(_, '\n'))) {
-                it.next();
-            }
-            chars.push('\n');
-        } else {
-            chars.push(c);
+const ONES: u64 = u64::from_ne_bytes([1; 8]);
+const HIGHS: u64 = u64::from_ne_bytes([0x80; 8]);
+
+/// How many bytes of `bytes` come before the first that is one of `stops` (all ASCII, so that
+/// is a character boundary), looking at eight at a time.
+fn run_to<const N: usize>(bytes: &[u8], stops: [u8; N]) -> usize {
+    let mut words = bytes.chunks_exact(8);
+    let mut run = 0;
+    for word in &mut words {
+        let mut w = [0; 8];
+        w.copy_from_slice(word);
+        let w = u64::from_le_bytes(w);
+        // The high bit of each byte of `w` that is a stop. Bytes above the lowest stop may be
+        // marked wrongly, which does not matter: only the lowest is looked at.
+        let mut found = 0;
+        for stop in stops {
+            let x = w ^ (ONES * u64::from(stop));
+            found |= x.wrapping_sub(ONES) & !x & HIGHS;
         }
-        offsets.push(i);
+        if found != 0 {
+            return run + (found.trailing_zeros() / 8) as usize;
+        }
+        run += 8;
     }
-    offsets.push(input.len());
-    (chars, offsets)
+    let rest = words.remainder();
+    run + rest
+        .iter()
+        .position(|b| stops.contains(b))
+        .unwrap_or(rest.len())
 }
 
-/// Puts `c` in `out`, and the characters of `rest` up to the first that `stop` picks: how many
-/// those are.
-fn push_run(out: &mut String, c: char, rest: &[char], stop: impl Fn(char) -> bool) -> usize {
-    let run = rest.iter().position(|&c| stop(c)).unwrap_or(rest.len());
-    out.reserve(run + c.len_utf8());
-    out.push(c);
-    for &c in &rest[..run] {
-        out.push(c);
-    }
-    run
+/// How many bytes of `bytes` come before the first that `stop` picks, for names and other
+/// short runs. `stop` picks only ASCII.
+fn short_run(bytes: &[u8], stop: impl Fn(u8) -> bool) -> usize {
+    bytes.iter().position(|&b| stop(b)).unwrap_or(bytes.len())
+}
+
+/// Whether `b` ends a tag name (and, with `=`, an attribute name).
+fn ends_name(b: u8) -> bool {
+    matches!(b, b'\t' | b'\n' | b'\x0c' | b' ' | b'/' | b'>' | b'\0')
 }
 
 impl Tokenizer {
     /// Preprocesses `input` (CR LF and lone CR become LF) and starts in the data state.
     pub fn new(input: &str) -> Self {
-        let (chars, offsets) = if input.bytes().all(|b| b.is_ascii() && b != b'\r') {
-            // One byte, one character: most of what scripts write.
-            (input.bytes().map(char::from).collect(), None)
-        } else {
-            let (chars, offsets) = characters(input);
-            (chars, Some(offsets))
-        };
         Tokenizer {
-            chars,
-            offsets,
+            input: Input::new(input),
             pos: 0,
             state: St::Data,
             queue: VecDeque::new(),
@@ -282,9 +278,6 @@ impl Tokenizer {
             doctype: DoctypeBuilder::default(),
             foreign: false,
             errors: Vec::new(),
-            counted: 0,
-            line: 1,
-            column: 1,
         }
     }
 
@@ -292,30 +285,7 @@ impl Tokenizer {
     /// at LF, CR LF and lone CR, columns counted in characters (Unicode scalar values).
     /// Saturates at `u32::MAX`.
     pub fn position(&mut self) -> (u32, u32) {
-        let end = self.pos.min(self.chars.len());
-        if end < self.counted {
-            // Asked out of order (the tokenizer never moves back past a token): count again.
-            self.counted = 0;
-            self.line = 1;
-            self.column = 1;
-        }
-        for (i, &c) in self.chars[self.counted..end].iter().enumerate() {
-            // Text a script wrote has no place in the source: see `insert`.
-            let at = self.counted + i;
-            if let Some(offsets) = &self.offsets
-                && offsets[at] == offsets[at + 1]
-            {
-                continue;
-            }
-            if c == '\n' {
-                self.line = self.line.saturating_add(1);
-                self.column = 1;
-            } else {
-                self.column = self.column.saturating_add(1);
-            }
-        }
-        self.counted = end;
-        (self.line, self.column)
+        self.input.line_column(self.pos)
     }
 
     /// Puts `text` in the input before the next unread character, as `document.write()` does at
@@ -325,18 +295,7 @@ impl Tokenizer {
         if self.finished || !self.queue.is_empty() {
             return;
         }
-        let at = self.pos.min(self.chars.len());
-        let offset = self.offset();
-        let text: Vec<char> = text
-            .replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .chars()
-            .collect();
-        let len = self.chars.len();
-        self.offsets
-            .get_or_insert_with(|| (0..=len).collect())
-            .splice(at..at, std::iter::repeat_n(offset, text.len()));
-        self.chars.splice(at..at, text);
+        self.input.insert(self.pos, text);
     }
 
     /// Records where the values of attributes whose name starts with `on` (event handler
@@ -371,8 +330,7 @@ impl Tokenizer {
 
     /// Byte offset in the input of the next unread character.
     pub fn offset(&self) -> usize {
-        let at = self.pos.min(self.chars.len());
-        self.offsets.as_ref().map_or(at, |offsets| offsets[at])
+        self.input.offset(self.pos)
     }
 
     /// Parse errors recorded so far (capped).
@@ -402,34 +360,42 @@ impl Tokenizer {
         }
     }
 
+    /// The input not read yet.
+    fn rest(&self) -> &[u8] {
+        &self.input.text().as_bytes()[self.pos..]
+    }
+
     fn next(&mut self) -> Option<char> {
-        let c = self.chars.get(self.pos).copied();
-        if c.is_some() {
-            self.pos += 1;
-        }
-        c
+        let c = self.peek()?;
+        self.pos += c.len_utf8();
+        Some(c)
     }
 
     fn peek(&self) -> Option<char> {
-        self.chars.get(self.pos).copied()
+        let &b = self.input.text().as_bytes().get(self.pos)?;
+        if b.is_ascii() {
+            Some(char::from(b))
+        } else {
+            self.input.text()[self.pos..].chars().next()
+        }
     }
 
     /// Un-consumes `c` (a no-op for EOF).
     fn back(&mut self, c: Option<char>) {
-        if c.is_some() {
-            self.pos -= 1;
+        if let Some(c) = c {
+            self.pos -= c.len_utf8();
         }
     }
 
+    /// Whether the unread input starts with `s`, which is ASCII.
     fn starts_with(&self, s: &str, ci: bool) -> bool {
-        let mut i = self.pos;
-        for e in s.chars() {
-            match self.chars.get(i) {
-                Some(&c) if c == e || (ci && c.eq_ignore_ascii_case(&e)) => i += 1,
-                _ => return false,
+        self.rest().get(..s.len()).is_some_and(|start| {
+            if ci {
+                start.eq_ignore_ascii_case(s.as_bytes())
+            } else {
+                start == s.as_bytes()
             }
-        }
-        true
+        })
     }
 
     fn flush_text(&mut self) {
@@ -443,9 +409,19 @@ impl Tokenizer {
         self.text.push(c);
     }
 
-    /// Emits `c` and the characters after it up to the first that `stop` picks.
-    fn emit_run(&mut self, c: char, stop: impl Fn(char) -> bool) {
-        self.pos += push_run(&mut self.text, c, &self.chars[self.pos..], stop);
+    /// Consumes the next `run` bytes and returns them with `c`, the character before them,
+    /// which was just consumed.
+    fn take_run(&mut self, c: char, run: usize) -> std::ops::Range<usize> {
+        let start = self.pos - c.len_utf8();
+        self.pos += run;
+        start..self.pos
+    }
+
+    /// Emits `c` and the characters after it up to the first of `stops`.
+    fn emit_run<const N: usize>(&mut self, c: char, stops: [u8; N]) {
+        let run = run_to(self.rest(), stops);
+        let range = self.take_run(c, run);
+        self.text.push_str(&self.input.text()[range]);
     }
 
     fn emit_token(&mut self, t: Token) {
@@ -555,18 +531,16 @@ impl Tokenizer {
 
     /// `<` seen in RCDATA/RAWTEXT/script data: is it an appropriate end tag?
     fn raw_less_than(&mut self) {
-        let name: Vec<char> = self.last_start_tag.chars().collect();
+        let name = self.last_start_tag.as_bytes();
+        let rest = self.rest();
         let ok = !name.is_empty()
-            && self.chars.get(self.pos) == Some(&'/')
-            && name.iter().enumerate().all(|(i, &n)| {
-                self.chars
-                    .get(self.pos + 1 + i)
-                    .is_some_and(|c| c.eq_ignore_ascii_case(&n))
-            })
-            && self
-                .chars
-                .get(self.pos + 1 + name.len())
-                .is_some_and(|&c| is_ws(c) || c == '/' || c == '>');
+            && rest.first() == Some(&b'/')
+            && rest
+                .get(1..1 + name.len())
+                .is_some_and(|found| found.eq_ignore_ascii_case(name))
+            && rest
+                .get(1 + name.len())
+                .is_some_and(|&b| ends_name(b) && b != b'\0');
         if ok {
             self.pos += 1 + name.len();
             self.start_tag(true);
@@ -581,15 +555,15 @@ impl Tokenizer {
 
     /// Called after `&` was consumed. Returns the text to emit in its place and
     /// advances past whatever was consumed.
-    fn char_ref(&mut self, in_attr: bool) -> String {
+    fn char_ref(&mut self, in_attr: bool) -> Cow<'static, str> {
         match self.peek() {
             Some('#') => self.numeric_ref(),
             Some(c) if c.is_ascii_alphanumeric() => self.named_ref(in_attr),
-            _ => "&".to_string(),
+            _ => Cow::Borrowed("&"),
         }
     }
 
-    fn numeric_ref(&mut self) -> String {
+    fn numeric_ref(&mut self) -> Cow<'static, str> {
         let save = self.pos;
         self.pos += 1; // '#'
         let hex = matches!(self.peek(), Some('x' | 'X'));
@@ -607,7 +581,7 @@ impl Tokenizer {
         if !any {
             self.pos = save;
             self.err("absence-of-digits-in-numeric-character-reference");
-            return "&".to_string();
+            return Cow::Borrowed("&");
         }
         if self.peek() == Some(';') {
             self.pos += 1;
@@ -630,42 +604,41 @@ impl Tokenizer {
             }
             v => char::from_u32(v).unwrap_or('\u{fffd}'),
         };
-        c.to_string()
+        Cow::Owned(c.to_string())
     }
 
-    fn named_ref(&mut self, in_attr: bool) -> String {
+    fn named_ref(&mut self, in_attr: bool) -> Cow<'static, str> {
         // The candidate is the alphanumeric run (capped at the longest table
         // name) plus a `;` directly after it; the longest table key that is a
         // prefix of it wins, as in the spec's "longest match" rule.
-        let mut cand = String::new();
-        while cand.len() < entities::MAX_NAME_LEN
-            && let Some(c) = self.chars.get(self.pos + cand.len()).copied()
-            && c.is_ascii_alphanumeric()
-        {
-            cand.push(c);
-        }
-        let run = cand.len();
-        if run < entities::MAX_NAME_LEN && self.chars.get(self.pos + run) == Some(&';') {
-            cand.push(';');
-        }
+        let rest = self.rest();
+        let run = rest
+            .iter()
+            .take(entities::MAX_NAME_LEN)
+            .take_while(|b| b.is_ascii_alphanumeric())
+            .count();
+        let semicolon = run < entities::MAX_NAME_LEN && rest.get(run) == Some(&b';');
+        let start = self.pos;
+        let cand = start..start + run + usize::from(semicolon);
         for l in (2..=cand.len()).rev() {
-            let Some(v) = entities::lookup(&cand[..l]) else {
+            let key = &self.input.text()[start..start + l];
+            let Some(v) = entities::lookup(key) else {
                 continue;
             };
-            if cand.as_bytes()[l - 1] != b';' {
-                let after = self.chars.get(self.pos + l).copied();
-                if in_attr && after.is_some_and(|c| c == '=' || c.is_ascii_alphanumeric()) {
-                    return "&".to_string();
+            if !key.ends_with(';') {
+                let after = self.rest().get(l).copied();
+                if in_attr && after.is_some_and(|b| b == b'=' || b.is_ascii_alphanumeric()) {
+                    return Cow::Borrowed("&");
                 }
                 self.err("missing-semicolon-after-character-reference");
             }
             self.pos += l;
-            return v.to_string();
+            return Cow::Borrowed(v);
         }
-        if cand.ends_with(';') {
+        if semicolon {
             self.err("unknown-named-character-reference");
         }
-        "&".to_string()
+        Cow::Borrowed("&")
     }
 
     // ---- script data states ----
@@ -713,7 +686,7 @@ impl Tokenizer {
                     }
                 }
                 Some('\0') => self.emit_char('\u{fffd}'),
-                Some(c) => self.emit_run(c, |c| matches!(c, '<' | '\0')),
+                Some(c) => self.emit_run(c, [b'<', 0]),
                 None => self.eof(),
             },
             St::ScriptEscapeStart | St::ScriptEscapeStartDash => match c {
@@ -737,7 +710,7 @@ impl Tokenizer {
                 }
                 Some('<') => self.escaped_less_than(),
                 Some('\0') => self.emit_char('\u{fffd}'),
-                Some(c) => self.emit_char(c),
+                Some(c) => self.emit_run(c, [b'-', b'<', 0]),
                 None => self.eof_in_script(),
             },
             St::ScriptEscapedDash | St::ScriptEscapedDashDash => {
@@ -799,7 +772,7 @@ impl Tokenizer {
                 }
                 Some('<') => self.double_escaped_less_than(),
                 Some('\0') => self.emit_char('\u{fffd}'),
-                Some(c) => self.emit_char(c),
+                Some(c) => self.emit_run(c, [b'-', b'<', 0]),
                 None => self.eof_in_script(),
             },
             _ => {
@@ -843,7 +816,7 @@ impl Tokenizer {
                 }
                 Some('<') => self.state = St::TagOpen,
                 Some('\0') if self.foreign => self.emit_token(Token::Null),
-                Some(c) => self.emit_run(c, |c| matches!(c, '&' | '<' | '\0')),
+                Some(c) => self.emit_run(c, [b'<', b'&', 0]),
                 None => self.eof(),
             },
             St::Rcdata => match self.next() {
@@ -853,13 +826,13 @@ impl Tokenizer {
                 }
                 Some('<') => self.raw_less_than(),
                 Some('\0') => self.emit_char('\u{fffd}'),
-                Some(c) => self.emit_run(c, |c| matches!(c, '&' | '<' | '\0')),
+                Some(c) => self.emit_run(c, [b'<', b'&', 0]),
                 None => self.eof(),
             },
             St::Rawtext => match self.next() {
                 Some('<') => self.raw_less_than(),
                 Some('\0') => self.emit_char('\u{fffd}'),
-                Some(c) => self.emit_run(c, |c| matches!(c, '&' | '<' | '\0')),
+                Some(c) => self.emit_run(c, [b'<', 0]),
                 None => self.eof(),
             },
             St::Script
@@ -875,7 +848,7 @@ impl Tokenizer {
             | St::ScriptDoubleEscapeEnd => self.step_script(),
             St::Plaintext => match self.next() {
                 Some('\0') => self.emit_char('\u{fffd}'),
-                Some(c) => self.emit_char(c),
+                Some(c) => self.emit_run(c, [0]),
                 None => self.eof(),
             },
             St::TagOpen => {
@@ -935,11 +908,11 @@ impl Tokenizer {
                 Some('>') => self.emit_tag(),
                 Some('\0') => self.tag.name.push('\u{fffd}'),
                 Some(c) => {
+                    let run = short_run(self.rest(), ends_name);
+                    let range = self.take_run(c, run);
                     let name = &mut self.tag.name;
                     let start = name.len();
-                    self.pos += push_run(name, c, &self.chars[self.pos..], |c| {
-                        is_ws(c) || matches!(c, '/' | '>' | '\0')
-                    });
+                    name.push_str(&self.input.text()[range]);
                     name[start..].make_ascii_lowercase();
                 }
                 None => {
@@ -982,11 +955,11 @@ impl Tokenizer {
                     Some('=') => self.state = St::BeforeAttrValue,
                     Some('\0') => self.attr_name.push('\u{fffd}'),
                     Some(ch) => {
+                        let run = short_run(self.rest(), |b| ends_name(b) || b == b'=');
+                        let range = self.take_run(ch, run);
                         let name = &mut self.attr_name;
                         let start = name.len();
-                        self.pos += push_run(name, ch, &self.chars[self.pos..], |c| {
-                            is_ws(c) || matches!(c, '/' | '>' | '=' | '\0')
-                        });
+                        name.push_str(&self.input.text()[range]);
                         name[start..].make_ascii_lowercase();
                     }
                 }
@@ -1046,10 +1019,9 @@ impl Tokenizer {
                     }
                     Some('\0') => self.attr_value.push('\u{fffd}'),
                     Some(c) => {
-                        self.pos +=
-                            push_run(&mut self.attr_value, c, &self.chars[self.pos..], |c| {
-                                c == quote || matches!(c, '&' | '\0')
-                            });
+                        let run = run_to(self.rest(), [quote as u8, b'&', 0]);
+                        let range = self.take_run(c, run);
+                        self.attr_value.push_str(&self.input.text()[range]);
                     }
                     None => {
                         self.err("eof-in-tag");
@@ -1065,7 +1037,13 @@ impl Tokenizer {
                 }
                 Some('>') => self.emit_tag(),
                 Some('\0') => self.attr_value.push('\u{fffd}'),
-                Some(c) => self.attr_value.push(c),
+                Some(c) => {
+                    let run = short_run(self.rest(), |b| {
+                        matches!(b, b'\t' | b'\n' | b'\x0c' | b' ' | b'&' | b'>' | b'\0')
+                    });
+                    let range = self.take_run(c, run);
+                    self.attr_value.push_str(&self.input.text()[range]);
+                }
                 None => {
                     self.err("eof-in-tag");
                     self.eof();
@@ -1174,7 +1152,11 @@ impl Tokenizer {
             St::PiData => match self.next() {
                 Some('?') => self.state = St::PiQuestionable,
                 Some('>') => self.emit_pi(),
-                Some(c) => self.pi_data.push(c),
+                Some(c) => {
+                    let run = run_to(self.rest(), *b"?>");
+                    let range = self.take_run(c, run);
+                    self.pi_data.push_str(&self.input.text()[range]);
+                }
                 None => {
                     self.err("eof-in-processing-instruction");
                     self.eof();
@@ -1195,7 +1177,11 @@ impl Tokenizer {
             St::BogusComment => match self.next() {
                 Some('>') => self.emit_comment(),
                 Some('\0') => self.comment.push('\u{fffd}'),
-                Some(c) => self.comment.push(c),
+                Some(c) => {
+                    let run = run_to(self.rest(), [b'>', 0]);
+                    let range = self.take_run(c, run);
+                    self.comment.push_str(&self.input.text()[range]);
+                }
                 None => {
                     self.emit_comment();
                     self.eof();
@@ -1230,7 +1216,7 @@ impl Tokenizer {
                     // and does not set the frameset-ok flag there.
                     self.emit_token(Token::Null);
                 }
-                Some(c) => self.emit_char(c),
+                Some(c) => self.emit_run(c, [b']', 0]),
                 None => {
                     self.err("eof-in-cdata");
                     self.eof();
@@ -1293,7 +1279,11 @@ impl Tokenizer {
             St::Comment => match self.next() {
                 Some('-') => self.state = St::CommentEndDash,
                 Some('\0') => self.comment.push('\u{fffd}'),
-                Some(c) => self.comment.push(c),
+                Some(c) => {
+                    let run = run_to(self.rest(), [b'-', 0]);
+                    let range = self.take_run(c, run);
+                    self.comment.push_str(&self.input.text()[range]);
+                }
                 None => {
                     self.err("eof-in-comment");
                     self.emit_comment();
@@ -2003,5 +1993,149 @@ mod tests {
         assert_eq!(toks("<?#"), vec![Token::Comment("?#".into())]);
         assert_eq!(toks("<?a!b>"), vec![Token::Comment("?a!b".into())]);
         assert_eq!(toks("<?/>"), vec![Token::Comment("?/".into())]);
+    }
+
+    /// The scan in words must stop where a scan byte by byte does, at every length and place.
+    #[test]
+    fn run_to_finds_the_first_stop() {
+        for len in 0..40 {
+            for at in 0..=len {
+                for stop in [b'<', b'&', 0] {
+                    // Bytes a borrow can mismark: one above each stop, and high ones.
+                    for fill in [b'a', 1, b'=', b'\'', 0x80, 0xbc, 0xff] {
+                        let mut bytes = vec![fill; len];
+                        for b in &mut bytes[at..] {
+                            *b = stop;
+                        }
+                        assert_eq!(run_to(&bytes, [b'<', b'&', 0]), at);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn multi_byte_characters_next_to_state_changes() {
+        assert_eq!(
+            toks("é<Aé xÅ=漢 y='😀&amp;é' z=\"é&é\"w=ü>é&é;&amp;é</aé>é"),
+            vec![
+                text("é"),
+                start(
+                    "aé",
+                    &[("xÅ", "漢"), ("y", "😀&é"), ("z", "é&é"), ("w", "ü")]
+                ),
+                text("é&é;&é"),
+                end("aé"),
+                text("é"),
+            ]
+        );
+        assert_eq!(
+            toks("<!--é-é--é-->é<!é>é<?é>é</é>é<é"),
+            vec![
+                Token::Comment("é-é--é".into()),
+                text("é"),
+                Token::Comment("é".into()),
+                text("é"),
+                Token::Comment("?é".into()),
+                text("é"),
+                Token::Comment("é".into()),
+                text("é<é"),
+            ]
+        );
+        assert_eq!(toks("<?pé d?>"), vec![Token::Comment("?pé d?".into())]);
+        assert_eq!(toks("<?p é?é?>"), vec![pi("p", "é?é")]);
+        assert_eq!(
+            toks("<!DOCTYPE é PUBLIC 'é' \"漢\"é>"),
+            vec![Token::Doctype {
+                name: Some("é".into()),
+                public_id: Some("é".into()),
+                system_id: Some("漢".into()),
+                force_quirks: false,
+            }]
+        );
+        let mut t = Tokenizer::new("<![CDATA[é]é]]é]]>é");
+        t.set_foreign(true);
+        assert_eq!(t.collect::<Vec<_>>(), vec![text("é]é]]éé")]);
+        assert_eq!(
+            script("é<é</é</scripté<!--é-é<é<script>é</script>é-->é</script>é"),
+            vec![
+                text("é<é</é</scripté<!--é-é<é<script>é</script>é-->é"),
+                end("script"),
+                text("é"),
+            ]
+        );
+    }
+
+    #[test]
+    fn cr_lf_at_every_border() {
+        assert_eq!(
+            toks("\r\n<a\r\nb\r=\r\n'\r\n'\r\n>\r<!--\r\n-->\r\n"),
+            vec![
+                text("\n"),
+                start("a", &[("b", "\n")]),
+                text("\n"),
+                Token::Comment("\n".into()),
+                text("\n"),
+            ]
+        );
+        assert_eq!(
+            script("\r\n</script\r\n>\r"),
+            vec![text("\n"), end("script"), text("\n")]
+        );
+    }
+
+    /// Byte offsets and positions count the source, whatever the newlines and characters.
+    #[test]
+    fn offsets_and_positions_count_the_source() {
+        let input = "é\r\n漢\r<a>\r\n&#;😀";
+        let mut t = Tokenizer::new(input);
+        assert_eq!(t.next_token(), text("é\n漢\n"));
+        assert_eq!(t.next_token(), start("a", &[]));
+        assert_eq!(t.offset(), input.find("\r\n&").unwrap());
+        assert_eq!(t.position(), (3, 4));
+        assert_eq!(t.next_token(), text("\n&#;😀"));
+        let errors = t.take_errors();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].offset, input.find('#').unwrap());
+        assert_eq!(t.offset(), input.len());
+        assert_eq!(t.position(), (4, 5));
+    }
+
+    #[test]
+    fn written_text_has_no_place_in_the_source() {
+        let input = "é<a>\r\nz&#;";
+        let mut t = Tokenizer::new(input);
+        assert_eq!(t.next_token(), text("é"));
+        assert_eq!(t.next_token(), start("a", &[]));
+        assert_eq!(t.position(), (1, 5));
+        // A CR at the end of a write and the source's CR LF stay two newlines.
+        t.insert("漢<b>\r");
+        assert_eq!(t.next_token(), text("漢"));
+        assert_eq!(t.next_token(), start("b", &[]));
+        assert_eq!((t.offset(), t.position()), (5, (1, 5)));
+        // A write inside written text, and an empty one.
+        t.insert("😀\r\n&#;");
+        t.insert("");
+        assert_eq!(t.next_token(), text("😀\n&#;\n\nz&#;"));
+        let offsets: Vec<usize> = t.take_errors().iter().map(|e| e.offset).collect();
+        assert_eq!(offsets, vec![5, input.find('#').unwrap()]);
+        assert_eq!((t.offset(), t.position()), (input.len(), (2, 5)));
+    }
+
+    /// A reference and an end tag cut in two by where a write ends go on into the source.
+    #[test]
+    fn written_text_joins_the_source() {
+        let mut t = Tokenizer::new("p;é</sc");
+        t.insert("&am");
+        assert_eq!(t.next_token(), text("&é"));
+        assert_eq!(t.next_token(), Token::Eof);
+        let mut t = Tokenizer::new("ript>é");
+        t.last_start_tag = "script".into();
+        t.set_state(TextState::Script);
+        t.insert("é</sc");
+        assert_eq!(
+            t.collect::<Vec<_>>(),
+            vec![text("é"), end("script"), text("é")]
+        );
     }
 }

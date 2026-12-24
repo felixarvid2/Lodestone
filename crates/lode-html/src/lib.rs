@@ -63,6 +63,7 @@
 pub mod encoding;
 mod entities;
 mod entities_table;
+mod input;
 mod multi_byte;
 mod multi_byte_tables;
 mod selectedcontent;
