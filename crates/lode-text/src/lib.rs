@@ -37,6 +37,123 @@ pub const MAX_FALLBACK_RUNS: usize = 64;
 /// alternates add at most 31 more.
 pub const MAX_SHAPE_FEATURES: usize = 64;
 
+/// The most shaping runs [`FontContext::shape_features_ranged`] splits one text into when
+/// features carry character ranges: past it, the rest of the text is shaped with the features
+/// active for the last run. Bounds the shaping calls a hostile alternating text can cause.
+pub const MAX_RANGE_RUNS: usize = 4096;
+
+/// One OpenType feature setting for shaping, optionally limited to an inclusive Unicode code
+/// point range (`range`) rather than the whole text.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ShapingFeature {
+    /// The four-byte OpenType feature tag.
+    pub tag: [u8; 4],
+    /// 0 turns the feature off; larger values enable it or select an alternate.
+    pub value: u32,
+    /// Inclusive Unicode code point range the feature applies to; `None` for all text.
+    pub range: Option<(u32, u32)>,
+}
+
+/// Bitmask of the ranged features of `features` (at most [`MAX_SHAPE_FEATURES`] entries, so 64
+/// bits) whose inclusive Unicode range contains `c`.
+fn range_mask(c: char, features: &[ShapingFeature]) -> u64 {
+    let cp = c as u32;
+    let mut mask = 0u64;
+    for (i, f) in features.iter().enumerate() {
+        if let Some((start, end)) = f.range
+            && start <= cp
+            && cp <= end
+        {
+            mask |= 1u64 << i;
+        }
+    }
+    mask
+}
+
+/// The flat feature list for a run whose ranged features are exactly those in `mask` (global
+/// features are always kept, in the original order).
+fn active_features(features: &[ShapingFeature], mask: u64) -> Vec<([u8; 4], u32)> {
+    features
+        .iter()
+        .enumerate()
+        .filter(|&(i, f)| f.range.is_none() || (mask & (1u64 << i)) != 0)
+        .map(|(_, f)| (f.tag, f.value))
+        .collect()
+}
+
+/// Byte runs of `text` with a constant feature mask, at most [`MAX_RANGE_RUNS`]; past the cap
+/// the rest of the text joins the last run.
+fn feature_segments(text: &str, mask_of: impl Fn(char) -> u64) -> Vec<(usize, usize, u64)> {
+    let mut out: Vec<(usize, usize, u64)> = Vec::new();
+    let mut cur: Option<(usize, usize, u64)> = None;
+    for (i, c) in text.char_indices() {
+        let mask = mask_of(c);
+        let end = i + c.len_utf8();
+        match &mut cur {
+            Some((_, e, m)) if *m == mask => *e = end,
+            Some(seg) => {
+                if out.len() + 2 > MAX_RANGE_RUNS {
+                    seg.1 = text.len();
+                    out.push(*seg);
+                    cur = None;
+                    break;
+                }
+                out.push(*seg);
+                cur = Some((i, end, mask));
+            }
+            None => cur = Some((i, end, mask)),
+        }
+    }
+    if let Some(seg) = cur {
+        out.push(seg);
+    }
+    out
+}
+
+/// As [`feature_segments`], for emoji-expanded `text`, mapping each expanded character back to
+/// its original character's segment mask through `map`.
+fn feature_segments_expanded(
+    text: &str,
+    map: &[(u32, u32)],
+    orig: &[(usize, usize, u64)],
+) -> Vec<(usize, usize, u64)> {
+    let mask_at = |orig_byte: u32| -> u64 {
+        let i = orig.partition_point(|&(start, _, _)| start <= orig_byte as usize);
+        i.checked_sub(1)
+            .and_then(|k| orig.get(k))
+            .map_or(0, |&(_, _, mask)| mask)
+    };
+    let mut out: Vec<(usize, usize, u64)> = Vec::new();
+    let mut cur: Option<(usize, usize, u64)> = None;
+    let mut mi = 0usize;
+    for (i, c) in text.char_indices() {
+        while mi + 1 < map.len() && map[mi + 1].0 <= i as u32 {
+            mi += 1;
+        }
+        let orig_byte = map.get(mi).map_or(i as u32, |&(_, o)| o);
+        let mask = mask_at(orig_byte);
+        let end = i + c.len_utf8();
+        match &mut cur {
+            Some((_, e, m)) if *m == mask => *e = end,
+            Some(seg) => {
+                if out.len() + 2 > MAX_RANGE_RUNS {
+                    seg.1 = text.len();
+                    out.push(*seg);
+                    cur = None;
+                    break;
+                }
+                out.push(*seg);
+                cur = Some((i, end, mask));
+            }
+            None => cur = Some((i, end, mask)),
+        }
+    }
+    if let Some(seg) = cur {
+        out.push(seg);
+    }
+    out
+}
+
 /// How fallback faces are ordered, for documentation: the requested face first, for a
 /// Liberation face the DejaVu face of its kind and weight, then the other DejaVu faces in id
 /// order (sans, sans bold, serif, monospace).
@@ -1670,6 +1787,84 @@ impl FontContext {
         let mut run = self.shape_features(font, size_px, &expanded, rtl, features);
         emoji::remap_clusters(&mut run, &map);
         run
+    }
+
+    /// Shapes `text` as [`FontContext::shape_features_emoji`] does, with each feature in
+    /// `features` applied only to characters whose Unicode code point is in its inclusive
+    /// `range` (`None`: all text). Text is split at range boundaries and each run is shaped
+    /// separately, so features whose ranges differ do not apply across a boundary; glyph
+    /// clusters remain byte offsets into `text`. At most [`MAX_SHAPE_FEATURES`] features are
+    /// used and at most [`MAX_RANGE_RUNS`] shaping runs are made (the rest of the text shares
+    /// the last run's features).
+    pub fn shape_features_ranged(
+        &self,
+        font: FontId,
+        size_px: f32,
+        text: &str,
+        rtl: bool,
+        features: &[ShapingFeature],
+        emoji: EmojiVariant,
+    ) -> ShapedRun {
+        let empty = ShapedRun {
+            glyphs: Vec::new(),
+            width: 0.0,
+        };
+        if text.is_empty() || self.face(font).is_none() {
+            return empty;
+        }
+        let features = &features[..features.len().min(MAX_SHAPE_FEATURES)];
+        if !features.iter().any(|f| f.range.is_some()) {
+            let flat: Vec<([u8; 4], u32)> = features.iter().map(|f| (f.tag, f.value)).collect();
+            return self.shape_features_emoji(font, size_px, text, rtl, &flat, emoji);
+        }
+        // Expand emoji presentation selectors first, keeping each expanded character's range
+        // membership tied to the original character it came from (an appended selector shares
+        // its base's range).
+        let expanded = emoji.variation().and_then(|vs| emoji::expand(text, vs));
+        let (shaping_text, map) = match &expanded {
+            Some((s, map)) => (s.as_str(), Some(map.as_slice())),
+            None => (text, None),
+        };
+        let orig_segments = if map.is_some() {
+            feature_segments(text, |c| range_mask(c, features))
+        } else {
+            Vec::new()
+        };
+        let segments = match map {
+            None => feature_segments(shaping_text, |c| range_mask(c, features)),
+            Some(map) => feature_segments_expanded(shaping_text, map, &orig_segments),
+        };
+        let mut parts: Vec<ShapedRun> = segments
+            .iter()
+            .map(|&(start, end, mask)| {
+                let seg_features = active_features(features, mask);
+                let base = u32::try_from(start).unwrap_or(u32::MAX);
+                let mut run = self.shape_features(
+                    font,
+                    size_px,
+                    &shaping_text[start..end],
+                    rtl,
+                    &seg_features,
+                );
+                for g in &mut run.glyphs {
+                    g.cluster = g.cluster.saturating_add(base);
+                }
+                run
+            })
+            .collect();
+        if rtl {
+            // Visual order: the logically first run ends up rightmost.
+            parts.reverse();
+        }
+        let mut out = empty;
+        for part in parts {
+            out.width += part.width;
+            out.glyphs.extend(part.glyphs);
+        }
+        if let Some(map) = map {
+            emoji::remap_clusters(&mut out, map);
+        }
+        out
     }
 
     /// The id a lookup of `font` ends up using: itself when it names a loaded face, else 0.
@@ -3476,6 +3671,136 @@ mod tests {
                 .glyphs
                 .len()
         );
+    }
+
+    type RangedTuple = ([u8; 4], u32, Option<(u32, u32)>);
+
+    fn ranged(features: &[RangedTuple], text: &str) -> ShapedRun {
+        let features: Vec<ShapingFeature> = features
+            .iter()
+            .map(|&(tag, value, range)| ShapingFeature { tag, value, range })
+            .collect();
+        FontContext::with_bundled_fonts().shape_features_ranged(
+            FontId(0),
+            20.0,
+            text,
+            false,
+            &features,
+            EmojiVariant::Normal,
+        )
+    }
+
+    #[test]
+    fn feature_ranges_apply_only_inside_their_code_point_range() {
+        // DejaVu Sans ligates "fi" with `liga`; a ranged change on either character splits the
+        // pair and prevents the ligature across the boundary.
+        assert_eq!(ranged(&[], "fi").glyphs.len(), 1);
+        assert_eq!(
+            ranged(&[(*b"liga", 0, Some((0x66, 0x66)))], "fi")
+                .glyphs
+                .len(),
+            2
+        );
+        assert_eq!(
+            ranged(&[(*b"liga", 0, Some((0x69, 0x69)))], "fi")
+                .glyphs
+                .len(),
+            2
+        );
+        assert_eq!(
+            ranged(&[(*b"liga", 1, Some((0x66, 0x69)))], "fi")
+                .glyphs
+                .len(),
+            1
+        );
+        // `dlig` enables "st" (in "fist") only where the range matches.
+        assert_eq!(ranged(&[], "fist").glyphs.len(), 3);
+        assert_eq!(ranged(&[(*b"dlig", 1, None)], "fist").glyphs.len(), 2);
+        let only_st = ranged(
+            &[(*b"dlig", 0, None), (*b"dlig", 1, Some((0x73, 0x74)))],
+            "fist",
+        );
+        assert_eq!(only_st.glyphs.len(), 2);
+        let outside = ranged(
+            &[(*b"dlig", 1, None), (*b"dlig", 0, Some((0x41, 0x5A)))],
+            "fist",
+        );
+        assert_eq!(outside.glyphs.len(), 2);
+        let disabled = ranged(
+            &[(*b"dlig", 1, None), (*b"dlig", 0, Some((0x73, 0x74)))],
+            "fist",
+        );
+        assert_eq!(disabled.glyphs.len(), 3);
+        // No range on any feature is the ordinary shaping path.
+        let plain = FontContext::with_bundled_fonts().shape_features(
+            FontId(0),
+            20.0,
+            "fist",
+            false,
+            &[(*b"dlig", 1)],
+        );
+        assert_eq!(ranged(&[(*b"dlig", 1, None)], "fist"), plain);
+        // Clusters stay byte offsets into the whole text after splitting.
+        let text = "fist";
+        assert!(disabled.glyphs.iter().all(|g| {
+            usize::try_from(g.cluster).is_ok_and(|c| c <= text.len() && text.is_char_boundary(c))
+        }));
+        assert!(disabled.glyphs.iter().any(|g| g.cluster == 2));
+    }
+
+    #[test]
+    fn feature_ranges_match_when_disabled_and_cover_emoji_expansion() {
+        // A range covering the whole text equals the flat feature list.
+        let ctx = FontContext::with_bundled_fonts();
+        let flat = ctx.shape_features(FontId(0), 20.0, "fi fi", false, &[(*b"liga", 0)]);
+        let whole = ranged(&[(*b"liga", 0, Some((0, 0x10FFFF)))], "fi fi");
+        assert_eq!(whole, flat);
+        // Empty and out-of-range texts stay well-defined.
+        assert!(
+            ranged(&[(*b"liga", 0, Some((0x66, 0x69)))], "")
+                .glyphs
+                .is_empty()
+        );
+        assert_eq!(
+            ranged(&[(*b"liga", 0, Some((0xF000, 0xF0FF)))], "fi")
+                .glyphs
+                .len(),
+            1
+        );
+        // Emoji variation selectors and ranges share one byte-cluster mapping.
+        let with_emoji = FontContext::with_bundled_fonts().shape_features_ranged(
+            FontId(0),
+            20.0,
+            "a\u{2764}b",
+            false,
+            &[ShapingFeature {
+                tag: *b"liga",
+                value: 1,
+                range: Some((0x2764, 0x2764)),
+            }],
+            EmojiVariant::Text,
+        );
+        assert!(with_emoji.glyphs.iter().all(|g| {
+            usize::try_from(g.cluster).is_ok_and(|c| c <= 5 && "a\u{2764}b".is_char_boundary(c))
+        }));
+        // Many alternating ranges are bounded by `MAX_RANGE_RUNS` and stay fast.
+        let long: String = std::iter::repeat_n("a1", 6000).collect();
+        let run = ranged(
+            &[
+                (*b"tnum", 1, Some((0x30, 0x39))),
+                (*b"liga", 0, Some((0x61, 0x61))),
+            ],
+            &long,
+        );
+        assert!(!run.glyphs.is_empty());
+        // More than 64 features are cut at the cap without panicking.
+        let many: Vec<RangedTuple> = (0..100)
+            .map(|i| {
+                let n = (i as u32).to_be_bytes();
+                ([b'f', n[1], n[2], n[3]], 1, Some((0x61, 0x61)))
+            })
+            .collect();
+        assert!(!ranged(&many, "abc").glyphs.is_empty());
     }
 
     #[test]

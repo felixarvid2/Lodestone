@@ -25,8 +25,12 @@ fn features(decl: &str) -> Vec<(String, u32)> {
     one(decl)
         .font_features()
         .into_iter()
-        .map(|(t, v)| (String::from_utf8(t.to_vec()).unwrap(), v))
+        .map(|f| (String::from_utf8(f.tag.to_vec()).unwrap(), f.value))
         .collect()
+}
+
+fn flat(s: &ComputedStyle) -> Vec<([u8; 4], u32)> {
+    s.font_features().iter().map(|f| (f.tag, f.value)).collect()
 }
 
 fn f(list: &[(&str, u32)]) -> Vec<(String, u32)> {
@@ -91,7 +95,6 @@ fn feature_settings_invalid_values_are_dropped() {
         "'liga' -1",
         "'liga' 1.5",
         "'liga' yes",
-        "'liga' 1 2",
         "'liga' on off",
         "'liga',",
         ",'liga'",
@@ -131,6 +134,91 @@ fn feature_settings_cap_is_32() {
     assert_eq!(s.font_feature_settings[0].tag, *b"kern");
     let s = one(&format!("font-feature-settings: {}", list(5000)));
     assert!(s.font_feature_settings.is_empty());
+}
+
+#[test]
+fn feature_settings_ranges_parse_and_serialize() {
+    let s = one("font-feature-settings: 'liga' 65 90");
+    assert_eq!(
+        s.font_feature_settings,
+        [FontFeatureSetting {
+            tag: *b"liga",
+            value: 1,
+            range: Some((65, 90))
+        }]
+    );
+    assert_eq!(
+        computed_property_value(&s, "font-feature-settings", None).unwrap(),
+        "\"liga\" 65 90"
+    );
+    assert_eq!(
+        features("font-feature-settings: 'dlig' off 48 57, 'smcp' 2 65 122"),
+        f(&[("dlig", 0), ("smcp", 2)])
+    );
+    let s = one("font-feature-settings: 'smcp' 2 65 122");
+    assert_eq!(s.font_feature_settings[0].range, Some((65, 122)));
+    assert_eq!(
+        computed_property_value(&s, "font-feature-settings", None).unwrap(),
+        "\"smcp\" 2 65 122"
+    );
+    // Boundaries of Unicode.
+    let s = one("font-feature-settings: 'liga' 0 1114111");
+    assert_eq!(
+        s.font_feature_settings[0].range,
+        Some((0, MAX_UNICODE_CODE_POINT))
+    );
+    // Ranges are inherited like any other setting.
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "font-feature-settings: 'tnum' 49 57")],
+    );
+    let inner = el(&mut d, outer, "p", &[]);
+    let st = compute_styles(&d, &[]);
+    assert_eq!(
+        st.get(inner).unwrap().font_features(),
+        st.get(outer).unwrap().font_features()
+    );
+    assert_eq!(
+        st.get(inner).unwrap().font_features()[0].range,
+        Some((49, 57))
+    );
+}
+
+#[test]
+fn feature_settings_ranges_invalid_values_are_dropped() {
+    for bad in [
+        "'liga' 90 65",
+        "'liga' 0 65 64",
+        "'liga' 0 1114112",
+        "'liga' 1114112 1114112",
+        "'liga' -1 5",
+        "'liga' 1.5 5",
+        "'liga' 1 2.5",
+        "'liga' on 65",
+        "'liga' 65 on",
+        "'liga' 1 2 3 4",
+        "'liga' 65 90 'dlig'",
+    ] {
+        let s = one(&format!(
+            "font-feature-settings: 'kern' 0; font-feature-settings: {bad}"
+        ));
+        assert_eq!(flat(&s), vec![(*b"kern", 0)], "{bad}");
+    }
+    // The 32-entry cap counts ranged entries too.
+    let list = (0..33)
+        .map(|i| format!("'f{:03}' 0 100", i))
+        .collect::<Vec<_>>()
+        .join(",");
+    let s = one(&format!(
+        "font-feature-settings: 'kern' 0; font-feature-settings: {list}"
+    ));
+    assert_eq!(s.font_feature_settings.len(), 1);
 }
 
 #[test]
@@ -676,17 +764,13 @@ fn font_variant_shorthand_ligature_and_numeric_invalid_values_are_dropped() {
         let s = one(&format!(
             "font-variant: contextual ordinal; font-variant: {bad}"
         ));
-        assert_eq!(
-            s.font_features(),
-            vec![(*b"calt", 1), (*b"ordn", 1)],
-            "{bad}"
-        );
+        assert_eq!(flat(&s), vec![(*b"calt", 1), (*b"ordn", 1)], "{bad}");
     }
     // A huge keyword list is rejected in linear time and leaves the earlier value alone.
     let long = "common-ligatures ".repeat(5000);
     let start = std::time::Instant::now();
     let s = one(&format!("font-variant: ordinal; font-variant: {long}"));
-    assert_eq!(s.font_features(), vec![(*b"ordn", 1)]);
+    assert_eq!(flat(&s), vec![(*b"ordn", 1)]);
     assert!(start.elapsed() < std::time::Duration::from_secs(5));
 }
 
@@ -815,23 +899,23 @@ fn huge_east_asian_and_position_values_are_dropped() {
     let s = one(&format!(
         "font-variant-east-asian: ruby; font-variant-east-asian: {words}"
     ));
-    assert_eq!(s.font_features(), vec![(*b"ruby", 1)]);
+    assert_eq!(flat(&s), vec![(*b"ruby", 1)]);
     let s = one(&format!(
         "font-variant-position: sub; font-variant-position: sub {words}"
     ));
-    assert_eq!(s.font_features(), vec![(*b"subs", 1)]);
+    assert_eq!(flat(&s), vec![(*b"subs", 1)]);
     let s = one(&format!("font-variant: jis78 sub; font-variant: {words}"));
-    assert_eq!(s.font_features(), vec![(*b"jp78", 1), (*b"subs", 1)]);
+    assert_eq!(flat(&s), vec![(*b"jp78", 1), (*b"subs", 1)]);
     // A very long single identifier and control characters are dropped without a panic.
     let long = "x".repeat(100_000);
     let s = one(&format!(
         "font-variant-east-asian: ruby; font-variant-east-asian: {long}"
     ));
-    assert_eq!(s.font_features(), vec![(*b"ruby", 1)]);
+    assert_eq!(flat(&s), vec![(*b"ruby", 1)]);
     let s = one(&format!(
         "font-variant-position: sub; font-variant-position: {long}"
     ));
-    assert_eq!(s.font_features(), vec![(*b"subs", 1)]);
+    assert_eq!(flat(&s), vec![(*b"subs", 1)]);
 }
 
 #[test]
