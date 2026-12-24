@@ -369,7 +369,30 @@ impl ReplacedContent {
     /// the view box's width and height instead (resolved against the natural size), and its
     /// natural ratio is the view box's ratio (none when the view box has no area). Canvas,
     /// frames and form controls are not affected: the property applies to content images.
+    ///
+    /// With size containment it is the `contain-intrinsic-size`, or nothing (CSS Containment 2
+    /// §3.3.1), and there is no natural ratio.
     pub(crate) fn natural(&self, style: &ComputedStyle) -> Option<Natural> {
+        let contained = style.has_size_containment();
+        let natural = self.own_natural(style);
+        if !contained.0 || self.control.is_some_and(|c| c != ControlMark::Frame) {
+            return natural;
+        }
+        let own = natural.map_or(0.0, |n| n.size.1);
+        let set = |v: lode_css::ContainIntrinsic| non_negative(v.length.unwrap_or(0.0));
+        let height = if contained.1 {
+            set(style.contain_intrinsic_height)
+        } else {
+            own
+        };
+        Some(Natural {
+            size: (set(style.contain_intrinsic_width), height),
+            has_ratio: false,
+            fills: false,
+        })
+    }
+
+    fn own_natural(&self, style: &ComputedStyle) -> Option<Natural> {
         // `zoom` multiplies the natural size of replaced elements (CSS Viewport 1 §4).
         let z = if style.effective_zoom.is_finite() && style.effective_zoom >= 0.0 {
             style.effective_zoom
@@ -427,15 +450,20 @@ impl ReplacedContent {
     }
 }
 
-/// The ratio (width / height) used for sizing: `aspect-ratio` if set, else the natural one.
+/// The ratio (width / height) used for sizing: `aspect-ratio` if set, else the natural one. With
+/// `auto` beside a ratio the natural one goes first.
 fn ratio_of(style: &ComputedStyle, natural: Option<Natural>) -> Option<f32> {
-    let ok = |r: f32| (r.is_finite() && r > 0.0).then_some(r);
-    style.aspect_ratio.and_then(ok).or_else(|| {
-        natural
-            .filter(|n| n.has_ratio)
-            .and_then(|n| (n.size.1 > 0.0).then(|| n.size.0 / n.size.1))
-            .and_then(ok)
-    })
+    let ok = |r: &f32| r.is_finite() && *r > 0.0;
+    let own = natural
+        .filter(|n| n.has_ratio && n.size.1 > 0.0)
+        .map(|n| n.size.0 / n.size.1)
+        .filter(ok);
+    let set = style.aspect_ratio.filter(ok);
+    if style.aspect_ratio_auto {
+        own.or(set)
+    } else {
+        set.or(own)
+    }
 }
 
 /// The used content-box size `(width, height)` of a replaced element (see the module docs).
@@ -520,8 +548,8 @@ pub(crate) fn used_size_in(
             Some((nw, nh)) => {
                 // An explicit `aspect-ratio` replaces the natural proportions: the natural width
                 // stays and the height follows from the ratio.
-                let nh = match style.aspect_ratio {
-                    Some(r) if r.is_finite() && r > 0.0 => nw / r,
+                let nh = match ratio {
+                    Some(r) if style.aspect_ratio.is_some() => nw / r,
                     _ => nh,
                 };
                 if ratio.is_none() {

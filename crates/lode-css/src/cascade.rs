@@ -5454,7 +5454,11 @@ fn presentational_hint_css(
                     css.push_str(&format!("{name}:{v};"));
                 }
             }
+            if html && data.name != "iframe" {
+                css.push_str(&ratio_hint(data));
+            }
         }
+        "video" if html => css.push_str(&ratio_hint(data)),
         "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if html => {
             // HTML rendering hints have lower priority than author declarations.
             // Only emit fixed CSS strings, never the attribute itself.
@@ -5498,6 +5502,7 @@ fn presentational_hint_css(
                     css.push_str(&format!("{name}:{v};"));
                 }
             }
+            css.push_str(&ratio_hint(data));
         }
         "input" if html => {
             if lode_dom::forms::input_type(data).is_some_and(|t| t.is_text_field()) {
@@ -5618,6 +5623,19 @@ pub(crate) fn html_dimension(value: &str) -> Option<String> {
     } else {
         format!("{n}px")
     })
+}
+
+/// The `width` and `height` of an image also give its `aspect-ratio` (HTML §15.4.3), so that it
+/// keeps its place while it loads: the ratio of a loaded image is its own.
+fn ratio_hint(data: &lode_dom::ElementData) -> String {
+    let side = |name| data.attr(name).and_then(html_dimension);
+    match (side("width"), side("height")) {
+        (Some(w), Some(h)) => match (w.strip_suffix("px"), h.strip_suffix("px")) {
+            (Some(w), Some(h)) => format!("aspect-ratio:auto {w}/{h};"),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
 }
 
 /// The `width` or `height` of an `<svg>`. They are presentation attributes, so the value is CSS

@@ -173,6 +173,10 @@ meter { width: 5em }
 /* `iframe` (HTML §15.4.1): a replaced box of 300 x 150 px (lode-layout `replaced`) with an inset
    border; the nested document is painted by lodestone `frames`. */
 iframe { border: 2px inset; }
+/* The source follows from the size of the box, and so must not give it. */
+img:is([sizes=auto i], [sizes^="auto," i]) {
+  contain: size !important; contain-intrinsic-size: 300px 150px !important
+}
 dialog:not([open]), [popover]:not(:popover-open) { display: none }
 dialog:modal {
   position: fixed; inset: 0; overflow: auto;

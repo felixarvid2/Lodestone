@@ -354,28 +354,44 @@ fn picture_source(
 /// the device pixel ratio). `None` when nothing is usable.
 #[cfg(test)]
 fn select(doc: &Document, img: NodeId, vp: Viewport) -> Option<Chosen> {
-    select_with_environment(doc, img, vp, &lode_css::Environment::default())
+    select_with_environment(doc, img, vp, &lode_css::Environment::default(), None)
 }
+
+/// Whether `sizes` starts with the keyword `auto`.
+fn sizes_auto(sizes: &str) -> bool {
+    let first = sizes.split(',').next().unwrap_or("");
+    first.trim_ascii().eq_ignore_ascii_case("auto")
+}
+
+/// Whether the width that `el` is laid out with decides its source: a lazy image whose `sizes`
+/// starts with `auto` (HTML §4.8.4.2.2, "allows auto-sizes").
+pub(crate) fn allows_auto_sizes(el: &lode_dom::ElementData) -> bool {
+    let lazy = |v: &str| v.eq_ignore_ascii_case("lazy");
+    el.attr("loading").is_some_and(lazy) && el.attr("sizes").is_some_and(sizes_auto)
+}
+
+/// [`select`] for the page's environment. `laid_out` is the width of the image's box when it is
+/// known and [`allows_auto_sizes`]: `auto` in `sizes` stands for it, and is passed over without.
 pub(crate) fn select_with_environment(
     doc: &Document,
     img: NodeId,
     vp: Viewport,
     env: &lode_css::Environment,
+    laid_out: Option<f32>,
 ) -> Option<Chosen> {
     let el = doc.element(img)?;
+    let size = |sizes: &str| match laid_out {
+        Some(width) if sizes_auto(sizes) => width,
+        _ => lode_css::source_size_with_environment(sizes, vp, env),
+    };
     if let Some((candidates, sizes)) = picture_source(doc, img, vp, env) {
-        return choose(
-            &candidates,
-            None,
-            || lode_css::source_size_with_environment(&sizes, vp, env),
-            vp.device_pixel_ratio,
-        );
+        return choose(&candidates, None, || size(&sizes), vp.device_pixel_ratio);
     }
     let candidates = el.attr("srcset").map(parse_srcset).unwrap_or_default();
     choose(
         &candidates,
         el.attr("src"),
-        || lode_css::source_size_with_environment(el.attr("sizes").unwrap_or(""), vp, env),
+        || size(el.attr("sizes").unwrap_or("")),
         vp.device_pixel_ratio,
     )
 }
@@ -693,7 +709,7 @@ mod tests {
         let img = first_img(&doc);
         let mut env = lode_css::Environment::default();
         let chosen = |e: &lode_css::Environment| {
-            select_with_environment(&doc, img, vp(400., 1.), e)
+            select_with_environment(&doc, img, vp(400., 1.), e, None)
                 .unwrap()
                 .url
         };

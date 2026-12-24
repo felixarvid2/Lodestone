@@ -431,6 +431,9 @@ pub(crate) struct PageImages {
     invalid: NodeSet,
     /// Lazy images that are not requested yet, with the Referrer Policy for when they are.
     put_off: NodeMap<ReferrerPolicy>,
+    /// The widths that `sizes="auto"` stood for when the image was requested. They stay: a
+    /// layout never asks for another image.
+    auto_widths: NodeMap<f32>,
     /// The resources only lazy images have asked for so far.
     lazy: HashSet<Key>,
     /// What responsive source selection looks at: the viewport in CSS px and the device pixel
@@ -550,6 +553,7 @@ pub(crate) fn load_with_policy(
         detached: Vec::new(),
         invalid: Default::default(),
         put_off: Default::default(),
+        auto_widths: Default::default(),
         lazy: HashSet::new(),
         viewport,
         environment,
@@ -901,18 +905,11 @@ impl PageImages {
             if !lode_dom::forms::is_image(el) {
                 continue;
             }
-            let chosen =
-                responsive::select_with_environment(document, id, self.viewport, &self.environment);
+            let chosen = self.choose(document, id);
             if el.attr("src").is_some() || chosen.is_some() {
                 elements += 1;
             }
-            let Some(choice) = chosen.and_then(|c| {
-                Some(Choice {
-                    url: resolve(&self.base, &c.url)?,
-                    density: c.density,
-                    cors: CrossOrigin::from_attr(el.attr("crossorigin")),
-                })
-            }) else {
+            let Some(choice) = chosen.and_then(|c| self.choice(el, &c)) else {
                 if el.attr("src").is_some() || el.attr("srcset").is_some() {
                     invalid.insert(id);
                 }
@@ -987,6 +984,7 @@ impl PageImages {
         self.invalid = invalid;
         self.refused_nodes.retain(|n| live.contains_key(n));
         self.put_off.retain(|n, _| live.contains_key(n));
+        self.auto_widths.retain(|n, _| live.contains_key(n));
         // Posters never cause a request. Only reuse a decoded resource under the same
         // URL and CORS mode, without adding the video to script-visible image choices. A new
         // poster is a new use (see `reuse_allowed`); one already shown keeps its image.
@@ -1012,6 +1010,20 @@ impl PageImages {
         self.posters = posters;
         self.node_choice = live;
         self.refresh_counts();
+    }
+
+    fn choose(&self, document: &Document, id: NodeId) -> Option<responsive::Chosen> {
+        let laid_out = self.auto_widths.get(&id).copied();
+        let (vp, env) = (self.viewport, &self.environment);
+        responsive::select_with_environment(document, id, vp, env, laid_out)
+    }
+
+    fn choice(&self, el: &lode_dom::ElementData, chosen: &responsive::Chosen) -> Option<Choice> {
+        Some(Choice {
+            url: resolve(&self.base, &chosen.url)?,
+            density: chosen.density,
+            cors: CrossOrigin::from_attr(el.attr("crossorigin")),
+        })
     }
 
     /// Gives an `<img>` the image of its choice: now, or once the fetch this starts is done.
@@ -1041,8 +1053,10 @@ impl PageImages {
     /// Starts the lazy images that are near the viewport. `rect` gives the border box
     /// `[x, y, width, height]` of an element in viewport px, `None` when it has no box. Returns
     /// whether an image is there or has failed already: the document must be laid out again.
+    /// Those with `sizes="auto"` choose their source now, for the width of their box.
     pub(crate) fn load_near(
         &mut self,
+        document: &Document,
         (width, height): (f32, f32),
         rect: impl Fn(NodeId) -> Option<[f64; 4]>,
     ) -> bool {
@@ -1060,6 +1074,17 @@ impl PageImages {
         near.sort_unstable();
         let mut settled = false;
         for id in near {
+            if let Some(el) = document.element(id)
+                && responsive::allows_auto_sizes(el)
+                && let Some([_, _, width, _]) = rect(id)
+                && width > 0.0
+            {
+                self.auto_widths.insert(id, width as f32);
+                let chosen = self.choose(document, id);
+                if let Some(choice) = chosen.and_then(|c| self.choice(el, &c)) {
+                    self.node_choice.insert(id, choice);
+                }
+            }
             let (Some(policy), Some(choice)) =
                 (self.put_off.remove(&id), self.node_choice.get(&id).cloned())
             else {

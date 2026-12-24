@@ -7,7 +7,7 @@
 //! `<media-condition>`, a value that is not a non-negative length) is skipped, as the
 //! specification says. A `<source-size-value>` is a `<length>`: `px`, `em`, `rem`, `vw`, `vh`,
 //! `vmin`, `vmax`, `ch`, `ex`, the absolute units, or a `calc()`/`min()`/`max()`/`clamp()` that
-//! reduces to a length (no percentages; `auto` is not supported and skips the entry). `em`
+//! reduces to a length (no percentages; `auto` skips the entry: only the host knows the width of the box). `em`
 //! and `rem` are 16px: the sizes are chosen before the cascade. Conditions are evaluated with
 //! the `@media` machinery ([`crate::media`]), so they support exactly what it supports.
 //!

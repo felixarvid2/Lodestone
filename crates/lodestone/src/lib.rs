@@ -2470,14 +2470,16 @@ impl View {
         let layout = scrolled.as_ref().unwrap_or(&page.layout);
         let nodes = (&page.document, &page.styles, &*page.fonts.ctx);
         let size = self.viewport.css_size();
-        let settled = page.images.load_near((size.width, size.height), |n| {
-            cssom::viewport_box(
-                nodes,
-                (layout, &page.boxes),
-                (page.scroll_x, self.scroll_y),
-                n,
-            )
-        });
+        let settled = page
+            .images
+            .load_near(&page.document, (size.width, size.height), |n| {
+                cssom::viewport_box(
+                    nodes,
+                    (layout, &page.boxes),
+                    (page.scroll_x, self.scroll_y),
+                    n,
+                )
+            });
         if settled {
             page.dirty.relayout(&page.document);
         }

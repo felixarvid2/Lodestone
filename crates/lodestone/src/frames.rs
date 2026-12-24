@@ -4792,7 +4792,7 @@ impl FrameDoc {
         let boxes = crate::boxes::Boxes::default();
         let nodes = (&self.document, &self.styles, &*self.fonts.ctx);
         let size = (self.size.width, self.size.height);
-        if self.images.load_near(size, |n| {
+        if self.images.load_near(&self.document, size, |n| {
             crate::cssom::viewport_box(nodes, (layout, &boxes), (self.scroll_x, self.scroll_y), n)
         }) {
             self.dirty.relayout(&self.document);

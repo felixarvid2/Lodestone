@@ -417,6 +417,12 @@ pub(super) static SHORTHANDS: &[(&str, Serialize)] = &[
         parts(s, &["flex-direction", "flex-wrap"])
     }),
     ("gap", |s, _| pair(get(s, "row-gap"), get(s, "column-gap"))),
+    ("contain-intrinsic-size", |s, _| {
+        pair(
+            get(s, "contain-intrinsic-width"),
+            get(s, "contain-intrinsic-height"),
+        )
+    }),
     ("place-items", |s, _| {
         pair(get(s, "align-items"), get(s, "justify-items"))
     }),
