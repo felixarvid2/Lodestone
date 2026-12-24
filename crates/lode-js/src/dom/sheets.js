@@ -10,7 +10,7 @@
 // arrays, the adoptedStyleSheets target, a rule's inner style declaration)
 // reach only built-ins from `P`: state records and internal arrays have no
 // prototype, and no method is called on them (see JS_BINDINGS.md).
-(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts) {
+(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts,cssomText) {
     "use strict";
     const sheetsByObject=new P.WeakMap(),rulesByObject=new P.WeakMap();
     const mediaByObject=new P.WeakMap(),ruleLists=new P.WeakMap(),sheetLists=new P.WeakMap();
@@ -187,14 +187,43 @@
         get parentStyleSheet(){return state(this).sheet.sheet;}
         get parentRule(){return state(this).parent;}
         get type(){return state(this).type;}
-        get cssText(){return serialize(state(this));}
+        get cssText(){return presentation(state(this));}
+    }
+    // Only the public getters use this spelling. The source written back to
+    // the engine (serialize below) must be unaffected by reading a rule.
+    const prelude=s=>s.type===8?s.head:cssomText("prelude",s.head);
+    function declarations(s){
+        if(s.type===5)return cssomText("font",s.body);
+        if(s.kind===CSSPropertyRule)return cssomText("property",s.body);
+        if(s.type===6)return cssomText("page",s.body);
+        if(s.type===8)return cssomText("frame",s.body);
+        if(s.type===1 || s.parent && state(s.parent).type===6)return cssomText("style",s.body);
+        return s.body;
+    }
+    function presentation(s){
+        const head=prelude(s);
+        if(s.body===null)return cap(head+";");
+        if(s.rules){
+            const children=array();
+            let total=head.length;
+            for(let i=0;i<s.rules.length;i++){
+                const child=presentation(state(s.rules[i]));
+                total+=child.length;
+                if(total>2097152)fail("QuotaExceededError");
+                push(children,child);
+            }
+            if(s.type===6)return cssomText("pageRules",head,children,declarations(s));
+            return cssomText(s.type===7?"frames":"group",head,children);
+        }
+        const body=declarations(s);
+        return cap(head+" { "+(body?body+" ":"")+"}");
     }
     function serialize(s){
         return s.text??(s.text=written(s));
     }
     function written(s){
         if(s.body===null)return s.head+";";
-        const own=s.style?s.inner.cssText:s.body;
+        const own=s.body;
         // A page rule has its own declarations and then its margin rules.
         const body=s.type===6?own+" "+text(s.rules):s.rules?text(s.rules):own;
         return s.head+" { "+body+" }";
@@ -218,13 +247,16 @@
         function write(fn){
             const old=style.cssText;
             const result=fn();
-            edit(rule,()=>{style.cssText=old;});
+            const body=s.body, next=style.cssText;
+            if(old===next)return result;
+            s.body=next;
+            edit(rule,()=>{s.body=body;style.cssText=old;});
             return result;
         }
-        s.inner=style;
         s.style=new ProxyCtor(style,{__proto__:null,
             get(t,k,r){
                 if(k==="parentRule")return rule;
+                if(k==="cssText")return declarations(s);
                 if(typeof k==="string"?k==="constructor" || !own(members,k) && k in P.ObjectPrototype:k!==P.iterator)
                     return rget(t,k,r);
                 const v=rget(t,k,t);
@@ -237,13 +269,14 @@
         return s.style;
     }
     class CSSStyleRule extends CSSRule {
-        get selectorText(){return state(this,CSSStyleRule).head;}
+        get selectorText(){return prelude(state(this,CSSStyleRule));}
         set selectorText(v){
             const s=state(this,CSSStyleRule),parts=split(cap(str(v)+" {}"));
             if(parts.length!==4 || parts[0] || !parts[3])return;
             replaceHead(this,s,parts[1]);
         }
         get style(){return declaration(this,CSSStyleRule);}
+        set style(value){declaration(this,CSSStyleRule).cssText=value;}
     }
     class CSSImportRule extends CSSRule {
         get href(){return state(this,CSSImportRule).fields[0];}
@@ -254,14 +287,8 @@
         get style(){
             const s=state(this,CSSFontFaceRule),body=s.body;
             if(!s.descriptors)s.descriptors=P.freeze({
-                cssText:body,getPropertyValue(k){
-                    const decls=body.split(";");
-                    for(let j=0;j<decls.length;j++){
-                        const decl=decls[j];
-                        const i=decl.indexOf(":");
-                        if(i>=0 && decl.slice(0,i).trim().toLowerCase()===str(k).toLowerCase())return decl.slice(i+1).trim();
-                    }
-                    return "";
+                cssText:declarations(s),getPropertyValue(k){
+                    return cssomText("font",body,cap(str(k)));
                 },setProperty(){fail("NoModificationAllowedError");},removeProperty(){fail("NoModificationAllowedError");}
             });
             return s.descriptors;
@@ -316,7 +343,7 @@
         deleteRule(i){remove(state(this,CSSGroupingRule).sheet,this,i);}
     }
     class CSSMediaRule extends CSSGroupingRule{
-        get conditionText(){return state(this,CSSMediaRule).head.slice(6).trim()}
+        get conditionText(){return P.trim(P.cut(prelude(state(this,CSSMediaRule)),6))}
         get media(){return state(this,CSSMediaRule).media}
     }
     class CSSSupportsRule extends CSSGroupingRule{
@@ -329,7 +356,7 @@
         get nameList(){return P.freeze(state(this,CSSLayerStatementRule).head.slice(6).split(",").map(x=>x.trim()))}
     }
     class CSSContainerRule extends CSSGroupingRule{
-        get conditionText(){return state(this,CSSContainerRule).head.slice(10).trim()}
+        get conditionText(){return P.trim(P.cut(prelude(state(this,CSSContainerRule)),10))}
         get containerName(){return P.regexpExec(/^(?!not\s)([^\s(]+)\s+/i,this.conditionText)?.[1]??""}
         get containerQuery(){return this.conditionText.slice(this.containerName.length).trim()}
     }
@@ -339,7 +366,7 @@
         get end(){return state(this,CSSScopeRule).scope[1]}
     }
     class CSSPageRule extends CSSGroupingRule{
-        get selectorText(){return state(this,CSSPageRule).head.slice(5).trim()}
+        get selectorText(){return P.trim(P.cut(prelude(state(this,CSSPageRule)),5))}
         set selectorText(v){
             v=P.trim(cap(str(v)));
             if(P.regexpExec(/[{};@]/,v))return;
@@ -358,17 +385,26 @@
     const classes=new P.Map();
     P.mapSet(classes,"supports",[CSSSupportsRule,12]);P.mapSet(classes,"container",[CSSContainerRule,0]);
     P.mapSet(classes,"layer",[CSSLayerBlockRule,0]);P.mapSet(classes,"page",[CSSPageRule,6]);
-    P.mapSet(classes,"",[CSSStyleRule,1]);P.mapSet(classes,"media",[CSSMediaRule,4]);
+    P.mapSet(classes,"media",[CSSMediaRule,4]);
     P.mapSet(classes,"import",[CSSImportRule,3]);P.mapSet(classes,"font-face",[CSSFontFaceRule,5]);
     P.mapSet(classes,"property",[CSSPropertyRule,0]);P.mapSet(classes,"starting-style",[CSSStartingStyleRule,0]);P.mapSet(classes,"scope",[CSSScopeRule,0]);P.mapSet(classes,"keyframes",[CSSKeyframesRule,7]);
     function parse(css,s,parent,depth,strict){
         if(depth>16)fail("QuotaExceededError");
-        const parts=split(cap(css),strict),out=array();
         const keyframe=parent!==null && state(parent).type===7;
+        const parts=split(cap(css),strict,!strict&&!keyframe),out=array();
         for(let i=0;i<parts.length;i+=4){
             const name=parts[i],head=parts[i+1],body=parts[i+2];
             if(!keyframe && (!parts[i+3] || !head)){
                 if(strict)fail("SyntaxError");
+                continue;
+            }
+            if(!keyframe && name===""){
+                const copies=parts[i+3]===true?1:parts[i+3];
+                const text=head+" { "+body+" }";
+                for(let j=0;j<copies;j++){
+                    const info={__proto__:null,sheet:s,parent,type:1,head,body,depth,kind:CSSStyleRule,text};
+                    push(out,make(CSSStyleRule,info));
+                }
                 continue;
             }
             if(name==="import" && (s.constructed||parent)){
@@ -406,7 +442,7 @@
                 if(page)info.body=page[0];
                 info.rules=parse(page?page[1]:body,s,rule,depth+1,false);
                 info.list=list(CSSRuleList,()=>info.rules);
-                if(type===4)info.media=new MediaList(token,()=>info.head.slice(6).trim(),v=>{replaceHead(rule,info,"@media "+cap(v));});
+                if(type===4)info.media=new MediaList(token,()=>P.trim(P.cut(prelude(info),6)),v=>{replaceHead(rule,info,"@media "+cap(v));});
             }
             push(out,rule);
         }
@@ -493,9 +529,12 @@
         const body='syntax:"'+s+'";inherits:'+!!inherits+';'+(v===null?"":"initial-value:"+v+";");
         if(!property(n,body,true))fail("SyntaxError");
     }});
-    const kinds=["STYLE_RULE",1,"IMPORT_RULE",3,"MEDIA_RULE",4,"FONT_FACE_RULE",5,"KEYFRAMES_RULE",7,"KEYFRAME_RULE",8,"PAGE_RULE",6,"SUPPORTS_RULE",12];
-    for(let i=0;i<kinds.length;i+=2)
-        define(CSSRule,kinds[i],{__proto__:null,value:kinds[i+1],enumerable:true});
+    const kinds=["STYLE_RULE",1,"IMPORT_RULE",3,"MEDIA_RULE",4,"FONT_FACE_RULE",5,"KEYFRAMES_RULE",7,"KEYFRAME_RULE",8,"PAGE_RULE",6,"NAMESPACE_RULE",10,"SUPPORTS_RULE",12,"MARGIN_RULE",9,"COUNTER_STYLE_RULE",11,"FONT_FEATURE_VALUES_RULE",14];
+    for(let i=0;i<kinds.length;i+=2){
+        const d={__proto__:null,value:kinds[i+1],enumerable:true};
+        define(CSSRule,kinds[i],d);
+        define(CSSRule.prototype,kinds[i],d);
+    }
     function linked(node){
         const kind=ownerKind(node);
         if(!kind)return null;
