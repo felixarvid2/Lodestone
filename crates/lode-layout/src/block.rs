@@ -2059,7 +2059,7 @@ pub(crate) fn has_anchor_inset(style: &ComputedStyle) -> bool {
         || matches!(&style.inset.left, LengthPercentageAuto::Anchor(_))
 }
 
-/// Whether a sizing or margin property of `style` is an `anchor-size()` function.
+/// Whether a sizing, margin or inset property of `style` is an `anchor-size()` function.
 pub(crate) fn has_anchor_size(style: &ComputedStyle) -> bool {
     let is = |v: &LengthPercentageAuto| matches!(v, LengthPercentageAuto::AnchorSize(_));
     is(&style.width)
@@ -2072,6 +2072,10 @@ pub(crate) fn has_anchor_size(style: &ComputedStyle) -> bool {
         || is(&style.margin.right)
         || is(&style.margin.bottom)
         || is(&style.margin.left)
+        || is(&style.inset.top)
+        || is(&style.inset.right)
+        || is(&style.inset.bottom)
+        || is(&style.inset.left)
 }
 
 /// The physical axis of an `anchor-size()` function whose size keyword is omitted: the
@@ -5890,11 +5894,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }))
     }
 
-    /// Resolves the `anchor-size()` functions in the sizing and margin properties of `style`
-    /// against the anchors of this containing block (CSS Anchor Positioning 1 §5.1), returning
-    /// a copy with each replaced by its length, its fallback, or the property's initial value
-    /// (`auto` for sizes, `0` for margins) when it has no fallback. `None` when `style` has
-    /// no `anchor-size()`.
+    /// Resolves the `anchor-size()` functions in the sizing, margin and inset properties of
+    /// `style` against the anchors of this containing block (CSS Anchor Positioning 1 §5.1),
+    /// returning a copy with each replaced by its length, its fallback, or the property's
+    /// initial value (`auto` for sizes, margins' `0` for margins, `auto` for insets) when it
+    /// has no fallback. `None` when `style` has no `anchor-size()`.
     fn resolved_anchor_sizes(
         &self,
         style: &ComputedStyle,
@@ -5951,6 +5955,29 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         s.max_height = resolve(
             &style.max_height,
             AnchorAxis::Vertical,
+            LengthPercentageAuto::Auto,
+        );
+        // Inset properties take `anchor-size()` too (CSS Anchor Positioning 1 §5.1); an
+        // unresolvable one without a fallback is the initial `auto`, leaving the side to the
+        // ordinary inset resolution.
+        s.inset.top = resolve(
+            &style.inset.top,
+            AnchorAxis::Vertical,
+            LengthPercentageAuto::Auto,
+        );
+        s.inset.right = resolve(
+            &style.inset.right,
+            AnchorAxis::Horizontal,
+            LengthPercentageAuto::Auto,
+        );
+        s.inset.bottom = resolve(
+            &style.inset.bottom,
+            AnchorAxis::Vertical,
+            LengthPercentageAuto::Auto,
+        );
+        s.inset.left = resolve(
+            &style.inset.left,
+            AnchorAxis::Horizontal,
             LengthPercentageAuto::Auto,
         );
         Some(s)

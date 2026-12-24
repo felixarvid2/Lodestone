@@ -5707,3 +5707,69 @@ that grows past about 800 changed lines.
   (`lode_layout::stuck_states`) and scroll snap targets, restyled after layout and scrolling
   (page and frame hooks) within `MAX_STYLE_LAYOUT_PASSES`. Tests in
   `lode-css/tests/container.rs` and `lodestone/tests/scroll_state_queries.rs`.
+
+## CSS, anchor positioning and text, part 34
+
+Nine tasks for the DeepSeek agent drawn from the gaps recorded in `docs/ENGINE_ROADMAP.md` and
+`docs/features.toml`. All are static CSS, layout, paint and text work with no networking,
+JavaScript engine or public API break. The rules of part 33 apply: parsing and computed-value
+tests in `lode-css`, layout or pixel tests where the feature draws, a robustness test for every
+new parser path, bounded work on adversarial input (caps in `docs/SECURITY_MODEL.md`), an entry
+in `docs/features.toml`, and a plain note of what is not supported instead of a stub. Split a
+task that grows past about 800 changed lines.
+
+- [x] `anchor-size()` in the inset properties (CSS Anchor Positioning 1 §5.1)
+  Accept `anchor-size()` in `top`, `right`, `bottom`, `left`, `inset` and the logical inset
+  properties, resolving it in layout to the anchor's size in the property's axis (or the explicit
+  `width`/`height`/`block`/`inline`/`self-block`/`self-inline` keyword) with the fallback or
+  initial `auto` when no acceptable anchor exists; computed-value serialization, layout tests
+  for each side, the default anchor, logical keywords and fallbacks, and robustness tests for
+  malformed values. `anchor-size()` inside `calc()`/`min()`/`max()`/`clamp()` and nested anchor
+  functions stay unsupported and documented.
+  Done: `parse_inset` (and so `inset` and the logical inset properties) accepts `anchor-size()`,
+  the cascade keeps it as `LengthPercentageAuto::AnchorSize`, and `has_anchor_size` /
+  `resolved_anchor_sizes` in `lode-layout` resolve it for each inset side in that side's axis
+  (fallback percentages against the containing block's width or height, else the initial `auto`);
+  `anchor-size()` inside `calc()`/`min()`/`max()`/`clamp()` and as a fallback stays unsupported.
+  Tests in `lode-css/tests/anchor.rs` and `lode-layout/src/tests/anchor.rs`.
+- [ ] Complex East Asian predefined counter styles (CSS Counter Styles 3 §7)
+  Define `japanese-informal`, `japanese-formal`, `simp-chinese-informal`,
+  `simp-chinese-formal`, `trad-chinese-informal`, `trad-chinese-formal`, `korean-hangul-formal`,
+  `korean-hanja-informal` and `korean-hanja-formal` as predefined counter styles with the spec's
+  grouping, zero and unit rules, available to `list-style-type`, `counter()`, `counters()` and
+  `::marker`; representation tests over the range boundaries, zero and negative values, and
+  bounded work. Update `features.toml` and the roadmap deviations.
+- [ ] `ethiopic-numeric` predefined counter style (CSS Counter Styles 3 §7)
+  Define the `ethiopic-numeric` style with the spec's grouping (1, 10, 100, 10000) and
+  representation rules, usable in `list-style-type`, `counter()`, `counters()` and `::marker`;
+  tests for values across each group and negative values, and bounded work.
+- [ ] Promote `column-span: all` from nested blocks and floats (CSS Multi-column 1 §3.1)
+  A block-level `column-span: all` element nested inside an in-flow block child of a multicol
+  container (or inside a float) is promoted to split the column set instead of staying inside a
+  column, keeping the existing spanner cap and balancing rules; layout tests for direct, nested
+  and float cases and for the cap.
+- [ ] `text-decoration` in vertical writing modes
+  Paint and lay out `text-decoration-line`, `text-decoration-style`, `-thickness` and
+  `-skip-ink` on vertical lines (vertical columns), with the decoration running along the inline
+  axis of the column; layout and pixel tests for underline, overline and line-through in
+  `vertical-rl` and `vertical-lr`, and update the documented vertical-text limits.
+- [ ] Size containment excludes non-atomic inline and internal table/ruby boxes (CSS Containment 2 §3.1)
+  `contain: size | inline-size` and `container-type: size | inline-size` do not apply their size
+  containment to non-atomic inline boxes or internal table/ruby boxes, while block, inline-block,
+  flex, grid and atomic replaced boxes keep it; layout tests for each excluded and included box
+  kind, and align the documented deviation.
+- [ ] `border-image` on non-atomic inline fragments and `::first-letter` (CSS Backgrounds 3 §6)
+  Give inline elements (cut over lines, honouring `box-decoration-break`) and `::first-letter`
+  boxes a border image in the paint path with the existing nine-slice geometry, tiles and caps;
+  pixel tests for an inline across lines in slice and clone modes and for `::first-letter`, and a
+  note for what stays unsupported.
+- [ ] Root `background-clip` applies to promoted canvas images (CSS Backgrounds 3 §2.11.2)
+  The root element's `background-clip` (border-box, padding-box, content-box) clips the gradient
+  and `url()` layers that are promoted to the canvas, while the canvas colour still fills the
+  frame; paint tests for each clip value and for a `<body>` background used as the canvas, with
+  the existing resource caps.
+- [ ] `@font-face` font collections (`.ttc`/`.otc` and collections inside WOFF2)
+  Load a TrueType/OpenType collection as a web font face by selecting a usable face from it per
+  the existing family/weight/style rules, under the existing font size and face caps, with
+  malformed-collection robustness tests and a documented note of any collection features not
+  supported (named instances, variations).

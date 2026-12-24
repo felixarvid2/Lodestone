@@ -1078,7 +1078,7 @@ pub(crate) struct AnchorSpec {
     pub fallback: Option<Lp>,
 }
 
-/// A specified `anchor-size()` function in a sizing or margin property (CSS Anchor
+/// A specified `anchor-size()` function in a sizing, margin or inset property (CSS Anchor
 /// Positioning 1 §5.1).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AnchorSizeSpec {
@@ -1107,8 +1107,8 @@ pub(crate) enum Value {
     Lpa(Lpa),
     /// An `anchor()` function in an inset property (CSS Anchor Positioning 1 §3.1).
     Anchor(AnchorSpec),
-    /// An `anchor-size()` function in a sizing or margin property (CSS Anchor Positioning
-    /// 1 §5.1).
+    /// An `anchor-size()` function in a sizing, margin or inset property (CSS Anchor
+    /// Positioning 1 §5.1).
     AnchorSize(AnchorSizeSpec),
     /// `min-content`, `max-content`, `fit-content` or `fit-content(<length-percentage>)`.
     Size(SpecSize),
@@ -1595,21 +1595,25 @@ fn parse_anchor_spec(toks: &[Token]) -> Option<AnchorSpec> {
     })
 }
 
-/// An inset property value: `auto`, a `<length-percentage>` or an `anchor()` function
-/// (CSS Anchor Positioning 1 §3.1). `anchor()` is valid only in `top`, `right`, `bottom`,
-/// `left` and `inset`.
+/// An inset property value: `auto`, a `<length-percentage>`, an `anchor()` function
+/// (CSS Anchor Positioning 1 §3.1) or an `anchor-size()` function (§5.1). `anchor()` is valid
+/// only in `top`, `right`, `bottom`, `left` and `inset`; `anchor-size()` is valid in those and
+/// in the sizing and margin properties.
 fn parse_inset(toks: &[Token], allow_negative: bool) -> Option<Value> {
-    if let [Token::Function(name), ..] = toks
-        && name.eq_ignore_ascii_case("anchor")
-    {
-        return parse_anchor_spec(toks).map(Value::Anchor);
+    if let [Token::Function(name), ..] = toks {
+        if name.eq_ignore_ascii_case("anchor") {
+            return parse_anchor_spec(toks).map(Value::Anchor);
+        }
+        if name.eq_ignore_ascii_case("anchor-size") {
+            return parse_anchor_size(toks, allow_negative).map(Value::AnchorSize);
+        }
     }
     parse_lpa(toks, allow_negative).map(Value::Lpa)
 }
 
 /// A margin property value: `auto`, a `<length-percentage>` or an `anchor-size()` function
-/// (CSS Anchor Positioning 1 §5.1). `anchor-size()` is valid only in the sizing and margin
-/// properties.
+/// (CSS Anchor Positioning 1 §5.1). `anchor-size()` is valid only in the sizing, margin and
+/// inset properties.
 fn parse_margin(toks: &[Token]) -> Option<Value> {
     if let [Token::Function(name), ..] = toks
         && name.eq_ignore_ascii_case("anchor-size")
@@ -1660,7 +1664,7 @@ fn parse_anchor_size_first(
     }
 }
 
-/// An `anchor-size()` function in a sizing or margin property: `anchor-size(
+/// An `anchor-size()` function in a sizing, margin or inset property: `anchor-size(
 /// [ <anchor-name> || <anchor-size> ]?, <length-percentage>? )` (CSS Anchor Positioning
 /// 1 §5.1). A lone `<length-percentage>` is the fallback (`anchor-size(10px)`); a lone
 /// `<dashed-ident>` is the anchor name with the size keyword omitted. Functions in the

@@ -387,7 +387,7 @@ In place or being built:
     the declaration and bounded by allocation for the names stored. `position-anchor` takes one
     name (at most 256 bytes). `position-area` takes at most two keywords (the token count is
     checked before parsing) and no allocation. `anchor()` (in an inset property),
-    `anchor-size()` (in a sizing or margin property) and `position-area` (on a positioned
+    `anchor-size()` (in a sizing, margin or inset property) and `position-area` (on a positioned
     box with a default anchor) are resolved by layout only for an absolutely or fixed
     positioned box; each takes one optional name (at most 256 bytes) and a `<length-percentage>`
     fallback. The anchor index of a containing block is built only when such a box is resolved,
