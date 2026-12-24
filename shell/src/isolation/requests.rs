@@ -10,6 +10,7 @@ use lodestone::Url;
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::time::{Duration, Instant};
@@ -36,6 +37,8 @@ const MAX_STARTS: usize = 3;
 pub(super) type Packet = (Message, Vec<u8>);
 /// From the reader of one start of one service. `None` when that service is gone.
 type Reply = (Lane, usize, Option<Packet>);
+/// Called, from another thread, when an answer can be polled.
+pub(super) type Wake = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lane {
@@ -53,6 +56,7 @@ impl Service {
         args: &[String],
         replies: SyncSender<Reply>,
         (lane, start): (Lane, usize),
+        wake: Wake,
     ) -> io::Result<Self> {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut child = process::command(executable, &args).spawn()?;
@@ -95,7 +99,11 @@ impl Service {
                 loop {
                     let packet = receive(&mut input).ok();
                     let last = packet.is_none();
-                    if replies.send((lane, start, packet)).is_err() || last {
+                    if replies.send((lane, start, packet)).is_err() {
+                        break;
+                    }
+                    wake();
+                    if last {
                         break;
                     }
                 }
@@ -206,6 +214,7 @@ pub(super) enum News {
 
 pub(super) struct Requests {
     executable: PathBuf,
+    wake: Wake,
     own: Server,
     foreign: Server,
     /// One finished answer waits here. The rest wait in the services, which have a fixed number
@@ -231,7 +240,7 @@ pub(super) fn ended(id: u32) -> Packet {
 }
 impl Requests {
     /// `own`: the arguments of the service for the page's origin, `root`.
-    pub(super) fn new(executable: PathBuf, root: &Url, own: Vec<String>) -> Self {
+    pub(super) fn new(executable: PathBuf, root: &Url, own: Vec<String>, wake: Wake) -> Self {
         let origin = root.origin().ascii_serialization();
         let foreign = ["--foreign-service", "--allow-network", &origin].map(str::to_owned);
         let (sender, replies) = mpsc::sync_channel(1);
@@ -243,6 +252,7 @@ impl Requests {
         }
         Self {
             executable,
+            wake,
             own,
             // Some ask the server first, which has the same time as the request itself.
             foreign: Server::new(foreign.into(), 2 * FOREIGN_TIMEOUT),
@@ -440,6 +450,7 @@ impl Requests {
     }
     fn start(&mut self, lane: Lane) -> bool {
         let (executable, replies) = (self.executable.clone(), self.sender.clone());
+        let wake = self.wake.clone();
         let server = self.server(lane);
         if server.starts == MAX_STARTS {
             return false;
@@ -451,7 +462,7 @@ impl Requests {
             server.args.extend(server.again.take());
         }
         let start = (lane, server.starts);
-        server.service = Service::spawn(&executable, &server.args, replies, start).ok();
+        server.service = Service::spawn(&executable, &server.args, replies, start, wake).ok();
         server.service.is_some()
     }
 
@@ -635,7 +646,12 @@ fn a_service_that_dies_refuses_its_own_requests_and_is_started_a_few_times_only(
     let root = Url::parse("https://a.example/").unwrap();
     // The test harness ends at once: it does not know the arguments of a service.
     let program = std::env::current_exe().unwrap();
-    let mut requests = Requests::new(program, &root, vec!["--no-such-argument".into()]);
+    let mut requests = Requests::new(
+        program,
+        &root,
+        vec!["--no-such-argument".into()],
+        Arc::new(|| {}),
+    );
     let foreign = |id| Message::Foreign {
         id,
         url: "https://b.example/a.png".into(),
@@ -698,7 +714,12 @@ fn a_service_that_dies_refuses_its_own_requests_and_is_started_a_few_times_only(
 fn sockets_have_bounds_and_end_with_their_service() {
     let root = Url::parse("https://a.example/").unwrap();
     let program = std::env::current_exe().unwrap();
-    let mut requests = Requests::new(program, &root, vec!["--no-such-argument".into()]);
+    let mut requests = Requests::new(
+        program,
+        &root,
+        vec!["--no-such-argument".into()],
+        Arc::new(|| {}),
+    );
     let open = || Socket::Open {
         url: "wss://a.example/".into(),
         protocols: vec![],

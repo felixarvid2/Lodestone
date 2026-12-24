@@ -190,6 +190,10 @@ still processes replies and timers. A missing hint requests normal painting.
 A tab is polled when its next timer is due and at least once a second.
 Every 50 ms is only for a renderer that says that something it waits for
 runs on its own: a request, a worker or a WebSocket.
+After something came it looks sooner, first 1 ms later and then each time
+after twice as long. An answer or an event from a network service ends the
+host's wait at once, but a tab that paints keeps to 60 polls a second and
+one in the background to its 250 ms.
 The window also skips another presentation of identical pixels if
 the tab controls and address are unchanged. Resize and system redraw
 requests still repaint.
