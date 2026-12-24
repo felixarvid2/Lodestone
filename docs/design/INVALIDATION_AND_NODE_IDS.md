@@ -555,10 +555,10 @@ box (styles are compared by allocation, the text is read by layout). Builds with
 assertions generate every reused box again and compare the two, so every differential test also
 compares box trees.
 
-**Kept blocks with `<br>` (2026-12-14).** The walk also accepts an HTML `<br>` with `display:
-inline` and no counter properties: box generation gives it exactly one line break (no generated
-content, none of its children, no style, so its `clear` is not part of the box; layout does not
-read a line break's `clear`), so the next item must be a line break, and each one costs a check.
+**Kept blocks with `<br>` (2026-12-14).** The walk also accepts an HTML `<br>` with no
+counter properties: box generation gives it exactly one line break (no generated content, none of
+its children, no style but `clear`; since 2026-12-24 also whatever its `display`), so the next item
+must be a line break with the same `clear`, and each one costs a check.
 Remaining: anonymous blocks (their style is a fresh allocation per generation, whether a run of
 inline content between blocks gets one depends on its text, which changes without a new node,
 and a parent writes inline effects into the blocks next to them), atomic inlines and generated

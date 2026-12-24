@@ -813,7 +813,14 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
             AlignItems::Stretch if axis.row => {
                 let pv = it.cross_pb;
                 let h = f.area.height;
-                if content_size(&st.height, h, pv, st.box_sizing).is_none()
+                // Only `auto` stretches (§9.4 step 11): a percentage of a height that is not known
+                // gives the height of the content, but is not `auto`.
+                let auto = !matches!(
+                    st.height,
+                    LengthPercentageAuto::Percent(_) | LengthPercentageAuto::Calc(_)
+                );
+                if auto
+                    && content_size(&st.height, h, pv, st.box_sizing).is_none()
                     && !st.size_keywords.height.is_intrinsic()
                 {
                     let limits =

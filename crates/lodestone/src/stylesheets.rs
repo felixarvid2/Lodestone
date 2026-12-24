@@ -42,8 +42,8 @@
 //! * [`FetchMode::Inline`] ([`crate::LoadMode::Immediate`], the default, used by tests and
 //!   `load_html`): deterministic, the fetches run one after the other on the calling thread
 //!   inside the build with [`BLOCKING_TIMEOUT`] as the budget of all of them together. A sheet
-//!   that has not been started when the budget is gone is fetched asynchronously instead (it
-//!   restyles the page when it arrives); one that times out mid-fetch fails.
+//!   that has not arrived when the budget is gone, started or not, is fetched asynchronously
+//!   instead (it restyles the page when it arrives).
 //!
 //! The sheets that the source of a page with scripts names are requested before it is parsed, see
 //! the `preload` module.
@@ -1779,8 +1779,13 @@ impl Loader<'_, '_> {
                     Ok((b, final_url, clean, transport, policy_header, timing)) => {
                         (b, final_url, clean, transport, policy_header, Some(timing))
                     }
-                    Err(true) => return Fetched::Blocked,
-                    Err(false) => return Fetched::Failed,
+                    Err(SheetError::Blocked) => return Fetched::Blocked,
+                    // The budget of the page's sheets ended during this one, which says nothing
+                    // about the sheet: it starts over on the pool, as those after it do.
+                    Err(SheetError::TimedOut) => {
+                        return self.cache.start((url, cors), fetch_url, referrer, expected);
+                    }
+                    Err(SheetError::Failed) => return Fetched::Failed,
                 }
             }
             _ => return Fetched::Failed,
@@ -1944,8 +1949,8 @@ fn sheet_job(
                     });
                     SheetOutcome::Loaded(sheet, timing)
                 }
-                Err(true) => SheetOutcome::Blocked,
-                Err(false) => SheetOutcome::Failed,
+                Err(SheetError::Blocked) => SheetOutcome::Blocked,
+                Err(_) => SheetOutcome::Failed,
             }
         }))
         .unwrap_or(SheetOutcome::Failed);
@@ -1962,10 +1967,29 @@ fn sheet_job(
     })
 }
 
+/// Why a network sheet did not load.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum SheetError {
+    /// The resource policy blocked a redirect hop.
+    Blocked,
+    TimedOut,
+    /// Any other failure (status, type, size, network).
+    Failed,
+}
+
+impl From<lode_net::FetchError> for SheetError {
+    fn from(e: lode_net::FetchError) -> SheetError {
+        match e {
+            lode_net::FetchError::TimedOut => SheetError::TimedOut,
+            _ => SheetError::Failed,
+        }
+    }
+}
+
 /// Fetches an `http(s)` sheet for the document at `doc.0` with the real origin `doc.1` (the
 /// initiator: opaque for a sandboxed frame) in the page at `doc.2` through
-/// `fetcher` (redirects followed, `policy` asked for every hop). `timeout` replaces the default total timeout. `Err(true)` when the resource policy
-/// blocked a redirect hop, `Err(false)` for any other failure (status, type, size, network).
+/// `fetcher` (redirects followed, `policy` asked for every hop). `timeout` replaces the default
+/// total timeout.
 /// On success: the body, the final URL, the origin-clean flag ([`LoadedSheet::clean`]) and
 /// the Resource Timing of the fetch.
 fn fetch_network_body(
@@ -1975,9 +1999,9 @@ fn fetch_network_body(
     url: &Url,
     timeout: Option<Duration>,
     (cancel, referrer, cors): (CancelToken, &NavReferrer, CrossOrigin),
-) -> Result<NetworkSheet, bool> {
+) -> Result<NetworkSheet, SheetError> {
     if timeout.is_some_and(|t| t.is_zero()) {
-        return Err(false);
+        return Err(SheetError::TimedOut);
     }
     let mut request = FetchRequest::new(url.clone(), Destination::Style);
     request.referrer_policy = referrer.policy;
@@ -2005,14 +2029,15 @@ fn fetch_network_body(
     };
     let mut response = match fetch_with_redirects(fetcher, request, ctx, &mut hook, &limits) {
         Ok(r) => r,
-        Err(_) => return Err(hop_blocked),
+        Err(_) if hop_blocked => return Err(SheetError::Blocked),
+        Err(e) => return Err(e.into()),
     };
     if !(200..300).contains(&response.response.status) {
-        return Err(false);
+        return Err(SheetError::Failed);
     }
     // `text/css`, or no type at all unless `X-Content-Type-Options: nosniff` is set.
     if !lode_net::sniff::stylesheet_allowed(response.content_type(), response.nosniff()) {
-        return Err(false);
+        return Err(SheetError::Failed);
     }
     // In `cors` mode the driver CORS-checked every cross-origin response (redirects included)
     // and failed the fetch otherwise. In `no-cors` mode one cross-origin URL anywhere in the
@@ -2039,7 +2064,7 @@ fn fetch_network_body(
         .map(|(_, v)| ReferrerPolicy::parse_header(v))
         .find(|p| *p != ReferrerPolicy::Default)
         .unwrap_or_default();
-    let body = response.read_body().map_err(|_| false)?;
+    let body = response.read_body()?;
     let timing = Box::new(response.timing().clone());
     Ok((body, response.url, clean, transport, policy_header, timing))
 }

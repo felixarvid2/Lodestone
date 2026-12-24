@@ -636,7 +636,10 @@ impl Store {
                     h.word(o.abs.map_or(u64::MAX, |i| i as u64));
                 }
                 InlineItem::Close => h.word(10),
-                InlineItem::LineBreak => h.word(11),
+                InlineItem::LineBreak(c) => {
+                    h.word(11);
+                    h.word(*c as u64);
+                }
                 InlineItem::Atomic(_) => h.word(12),
             }
         }

@@ -9706,8 +9706,12 @@ mod flex_tests {
         let br = d.el(c, "br", inline());
         let t = d.layout();
         let cb = get(&t, c);
-        assert_eq!(cb.children.len(), 2, "`<br>` makes no item");
-        assert!(cb.children.iter().all(|b| b.kind == BoxKind::Block));
+        // As in browsers the `<br>` is in an anonymous item, with a line and no width.
+        assert_eq!(cb.children.len(), 3);
+        assert!(cb.children[..2].iter().all(|b| b.kind == BoxKind::Block));
+        assert_eq!(cb.children[2].kind, BoxKind::AnonymousBlock);
+        assert_eq!(cb.children[2].lines.len(), 1);
+        assert_eq!(cb.children[2].dimensions.content.width, 0.0);
         assert!(approx(bb(&t, s).width, 40.0));
         assert!(approx(bb(&t, ib_child).x, 40.0));
         assert!(approx(bb(&t, s).height, 19.2));
