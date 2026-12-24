@@ -10,7 +10,7 @@
 // arrays, the adoptedStyleSheets target, a rule's inner style declaration)
 // reach only built-ins from `P`: state records and internal arrays have no
 // prototype, and no method is called on them (see JS_BINDINGS.md).
-installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts,cssomText,mediaList,counterFields,pageStyle,featureFields) {
+installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts,cssomText,mediaList,counterFields,pageStyle,featureFields,splitNestedBody,nestedSelector) {
     "use strict";
     const sheetsByObject=new P.WeakMap(),rulesByObject=new P.WeakMap();
     const mediaByObject=new P.WeakMap(),ruleLists=new P.WeakMap(),sheetLists=new P.WeakMap();
@@ -115,6 +115,98 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
         const target=setProto({},Class.prototype);
         const obj=indexed(target,k=>items()[k>>>0],()=>items().length);
         set(Class===CSSRuleList?ruleLists:sheetLists,obj,{__proto__:null,items});return obj;
+    }
+    // The child rule array of a rule; style rules without nested rules get one on demand.
+    function rulesArray(s){return s.rules??(s.rules=array());}
+    function rulesList(s){
+        if(!s.list){const r=rulesArray(s);s.list=list(CSSRuleList,()=>r);}
+        return s.list;
+    }
+    // Canonical declaration block text, or "" when no declaration is valid.
+    function canonicalDeclarations(text){return cssomText("style",text);}
+    function makeNestedDeclarations(s,parent,depth,text,ns){
+        const info={__proto__:null,sheet:s,parent,type:0,head:"",body:text,depth,kind:CSSNestedDeclarations,text:null,ns};
+        return make(CSSNestedDeclarations,info);
+    }
+    // The split of a nested block: [whole, flat items] (see split_nested in sheets.rs).
+    function nestedParts(source){
+        const r=splitNestedBody(cap(source));
+        if(r===null)throw new Exception("QuotaExceededError","Stylesheet limit exceeded");
+        return r;
+    }
+    const nestedAt={__proto__:null,media:1,supports:1,container:1,layer:1,"starting-style":1};
+    function buildNestedRule(kind,head,body,s,parent,depth,strict,ns){
+        if(kind===""){
+            if(body===null){if(strict)fail("SyntaxError");return array();}
+            return parse(head+" { "+body+" }",s,parent,depth,strict,ns,true);
+        }
+        if(!own(nestedAt,kind)||body===null){
+            if(strict)fail("SyntaxError");
+            return array();
+        }
+        return parse(head+" { "+body+" }",s,parent,depth,strict,ns,true);
+    }
+    // The body of a style rule: declarations before the first nested rule stay in its style,
+    // and nested rules plus later declaration runs become its cssRules (CSS Nesting 1 §5).
+    function parseStyleBody(info,rule,s,childDepth,ns){
+        const body=info.body;
+        if(body===null||body.indexOf("{")<0){info.rules=null;return;}
+        const split=nestedParts(body),flat=split[1];
+        let anyRule=false;
+        for(let i=0;i<flat.length;i+=4)if(flat[i]!==0){anyRule=true;break;}
+        if(!anyRule){info.rules=null;return;}
+        let own="",start=0;
+        if(flat.length>=4&&flat[0]===0){own=flat[1];start=4;}
+        const children=array();
+        for(let i=start;i<flat.length;i+=4){
+            if(flat[i]===0){
+                const canonical=canonicalDeclarations(flat[i+1]);
+                if(canonical)push(children,makeNestedDeclarations(s,rule,childDepth,canonical,ns));
+            }else{
+                if(childDepth>=16)fail("QuotaExceededError");
+                const built=buildNestedRule(flat[i+1],flat[i+2],flat[i+3],s,rule,childDepth,false,ns);
+                for(let j=0;j<built.length;j++)push(children,built[j]);
+            }
+        }
+        info.body=own;
+        info.rules=children;
+        info.list=null;
+    }
+    // The body of a group rule nested inside a style rule: every declaration run is a nested
+    // declarations rule child (CSS Nesting 1 §3.3, §5).
+    function parseGroupStyleBody(source,s,parent,childDepth,ns,strict){
+        const split=nestedParts(source);
+        if(strict&&!split[0])fail("SyntaxError");
+        const flat=split[1],out=array();
+        for(let i=0;i<flat.length;i+=4){
+            if(flat[i]===0){
+                const canonical=canonicalDeclarations(flat[i+1]);
+                if(canonical)push(out,makeNestedDeclarations(s,parent,childDepth,canonical,ns));
+            }else{
+                if(childDepth>=16)fail("QuotaExceededError");
+                const built=buildNestedRule(flat[i+1],flat[i+2],flat[i+3],s,parent,childDepth,false,ns);
+                for(let j=0;j<built.length;j++)push(out,built[j]);
+            }
+        }
+        return out;
+    }
+    function acceptsNested(s){
+        return s.kind===CSSStyleRule||(s.styleContext===true&&grouping(s.kind));
+    }
+    function parseNestedInsert(source,s,parent,childDepth,ns){
+        if(childDepth>=16)fail("QuotaExceededError");
+        const split=nestedParts(source);
+        if(!split[0])fail("SyntaxError");
+        const flat=split[1];
+        if(flat.length!==4)fail("SyntaxError");
+        if(flat[0]===0){
+            const canonical=canonicalDeclarations(flat[1]);
+            if(!canonical)fail("SyntaxError");
+            return [makeNestedDeclarations(s,parent,childDepth,canonical,ns)];
+        }
+        const kind=flat[1];
+        if(flat[3]===null||(kind!==""&&!own(nestedAt,kind)))fail("SyntaxError");
+        return buildNestedRule(kind,flat[2],flat[3],s,parent,childDepth,true,ns);
     }
     function queries(o){return mediaList(record(mediaByObject,o).read());}
     function setMedia(o,value){
@@ -293,8 +385,10 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
     }
     // Only the public getters use this spelling. The source written back to
     // the engine (serialize below) must be unaffected by reading a rule.
-    const prelude=s=>s.type===4?"@media "+queries(s.media)[0]:s.type===8?s.head:cssomText("prelude",s.head,s.ns);
+    const prelude=s=>s.type===4?"@media "+queries(s.media)[0]:s.type===8?s.head:
+        s.nested?cssomText("nestedprelude",s.head,s.ns):cssomText("prelude",s.head,s.ns);
     function declarations(s){
+        if(s.kind===CSSNestedDeclarations)return cssomText("style",s.body);
         if(s.type===5)return cssomText("font",s.body);
         if(s.kind===CSSPropertyRule)return cssomText("property",s.body);
         if(s.type===6||s.type===9)return s.page?pageStyle("text","","","",s.body,s.page)[1]:cssomText("page",s.body);
@@ -303,17 +397,35 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
         return s.body;
     }
     function presentation(s){
+        if(s.kind===CSSNestedDeclarations)return cap(declarations(s));
         if(s.type===3)return s.fields[3];
         if(s.type===14)return features.text(s);
         if(s.type===10)return s.fields[2];
         if(s.type===11)return cap(s.fields[0]+" { "+(s.fields[1]?s.fields[1]+" ":"")+"}");
         const head=prelude(s);
         if(s.body===null)return cap(head+";");
+        if(s.kind===CSSStyleRule&&s.rules&&s.rules.length){
+            const lines=array();
+            let total=head.length+4;
+            const own=declarations(s);
+            if(own){push(lines,own);total+=own.length+3;}
+            for(let i=0;i<s.rules.length;i++){
+                const child=presentation(state(s.rules[i]));
+                if(child==="")continue;
+                total+=child.length+3;
+                if(total>2097152)fail("QuotaExceededError");
+                push(lines,child);
+            }
+            let out=head+" {";
+            for(let i=0;i<lines.length;i++)out+="\n  "+lines[i];
+            return cap(out+"\n}");
+        }
         if(s.rules){
             const children=array();
             let total=head.length;
             for(let i=0;i<s.rules.length;i++){
                 const child=presentation(state(s.rules[i]));
+                if(child==="")continue;
                 total+=child.length;
                 if(total>2097152)fail("QuotaExceededError");
                 push(children,child);
@@ -328,7 +440,13 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
         return s.text??(s.text=written(s));
     }
     function written(s){
+        if(s.kind===CSSNestedDeclarations)return declarations(s);
         if(s.body===null)return s.head+";";
+        if(s.kind===CSSStyleRule&&s.rules){
+            const own=declarations(s),kids=text(s.rules);
+            const body=own?(kids?own+"\n"+kids:own):kids;
+            return s.head+" { "+(body?body+" ":"")+"}";
+        }
         const own=s.body;
         // A page rule has its own declarations and then its margin rules.
         const body=s.type===6?own+" "+text(s.rules):s.rules?text(s.rules):own;
@@ -388,11 +506,16 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
         });
         return s.style;
     }
-    class CSSStyleRule extends CSSRule {
+    class CSSGroupingRule extends CSSRule {
+        get cssRules(){return rulesList(state(this,CSSGroupingRule));}
+        insertRule(rule,i=0){return insert(state(this,CSSGroupingRule).sheet,this,rule,i);}
+        deleteRule(i){remove(state(this,CSSGroupingRule).sheet,this,i);}
+    }
+    class CSSStyleRule extends CSSGroupingRule {
         get selectorText(){return prelude(state(this,CSSStyleRule));}
         set selectorText(v){
-            const s=state(this,CSSStyleRule),parts=split(cap(str(v)+" {}"),false,false,s.ns)[0];
-            if(parts.length!==4 || parts[0] || !parts[3])return;
+            const s=state(this,CSSStyleRule),parts=split(cap(str(v)+" {}"),false,false,s.ns,false,false,s.nested)[0];
+            if(parts.length!==4 || parts[0] || parts[3]!==true)return;
             replaceHead(this,s,parts[1]);
         }
         get style(){return declaration(this,CSSStyleRule);}
@@ -504,11 +627,6 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
             catch(e){if(e.name!=="SyntaxError")throw e;}
         }
     }
-    class CSSGroupingRule extends CSSRule {
-        get cssRules(){return state(this,CSSGroupingRule).list;}
-        insertRule(rule,i=0){return insert(state(this,CSSGroupingRule).sheet,this,rule,i);}
-        deleteRule(i){remove(state(this,CSSGroupingRule).sheet,this,i);}
-    }
     function condition(s){
         if(s.kind===CSSMediaRule)return queries(s.media)[0];
         if(s.kind===CSSSupportsRule)return P.trim(P.cut(prelude(s),9));
@@ -550,6 +668,10 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
         get start(){return state(this,CSSScopeRule).scope[0]}
         get end(){return state(this,CSSScopeRule).scope[1]}
     }
+    class CSSNestedDeclarations extends CSSRule {
+        get style(){return declaration(this,CSSNestedDeclarations);}
+        set style(value){declaration(this,CSSNestedDeclarations).cssText=value;}
+    }
     class CSSPageRule extends CSSGroupingRule{
         get selectorText(){return P.trim(P.cut(prelude(state(this,CSSPageRule)),5))}
         set selectorText(v){
@@ -572,7 +694,7 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
         get inherits(){return state(this,CSSPropertyRule).descriptors[2]}
         get initialValue(){return state(this,CSSPropertyRule).descriptors[3]}
     }
-    const groupings=[CSSGroupingRule,CSSMediaRule,CSSSupportsRule,CSSLayerBlockRule,CSSContainerRule,CSSPageRule,CSSStartingStyleRule,CSSScopeRule];
+    const groupings=[CSSGroupingRule,CSSMediaRule,CSSSupportsRule,CSSLayerBlockRule,CSSContainerRule,CSSPageRule,CSSStartingStyleRule,CSSScopeRule,CSSStyleRule];
     const grouping=Class=>{for(let i=0;i<groupings.length;i++)if(groupings[i]===Class)return true;return false;};
     const classes=new P.Map();
     P.mapSet(classes,"supports",[CSSSupportsRule,12]);P.mapSet(classes,"container",[CSSContainerRule,0]);
@@ -583,11 +705,11 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
     P.mapSet(classes,"namespace",[CSSNamespaceRule,10]);
     P.mapSet(classes,"import",[CSSImportRule,3]);P.mapSet(classes,"font-face",[CSSFontFaceRule,5]);
     P.mapSet(classes,"property",[CSSPropertyRule,0]);P.mapSet(classes,"starting-style",[CSSStartingStyleRule,0]);P.mapSet(classes,"scope",[CSSScopeRule,0]);P.mapSet(classes,"keyframes",[CSSKeyframesRule,7]);
-    function parse(css,s,parent,depth,strict,ns=strict?s.rules.ns:null){
+    function parse(css,s,parent,depth,strict,ns=strict?s.rules.ns:null,inStyle=false){
         if(depth>16)fail("QuotaExceededError");
         const keyframe=parent!==null && state(parent).type===7;
         const margin=parent!==null && state(parent).type===6;
-        const parsed=split(cap(css),strict,!strict&&!keyframe,ns,parent!==null,margin),parts=parsed[0],out=array();
+        const parsed=split(cap(css),strict,!strict&&!keyframe,ns,parent!==null,margin,inStyle),parts=parsed[0],out=array();
         out.ns=parsed[1];
         for(let i=0;i<parts.length;i+=4){
             const name=parts[i],head=parts[i+1],body=parts[i+2];
@@ -596,11 +718,14 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
                 continue;
             }
             if(!keyframe && name===""){
-                const copies=parts[i+3]===true?1:parts[i+3];
-                const text=head+" { "+body+" }";
+                const marker=parts[i+3];
+                if(marker==="keep" && strict)fail("SyntaxError");
+                const copies=typeof marker==="number"?marker:1;
                 for(let j=0;j<copies;j++){
-                    const info={__proto__:null,sheet:s,parent,type:1,head,body,depth,kind:CSSStyleRule,text,ns:out.ns};
-                    push(out,make(CSSStyleRule,info));
+                    const info={__proto__:null,sheet:s,parent,type:1,head,body,depth,kind:CSSStyleRule,text:null,ns:out.ns,nested:inStyle,invalidSelector:marker==="keep",styleContext:inStyle,rules:null,list:null};
+                    const rule=make(CSSStyleRule,info);
+                    if(body!==null)parseStyleBody(info,rule,s,depth+1,out.ns);
+                    push(out,rule);
                 }
                 continue;
             }
@@ -652,7 +777,13 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
                 if(body===null){if(strict)fail("SyntaxError");continue;}
                 const page=type===6?pageParts(body):null;
                 if(page)info.body=page[0];
-                info.rules=parse(page?page[1]:body,s,rule,depth+1,false,out.ns);
+                if(inStyle&&type!==6&&type!==7){
+                    info.styleContext=true;
+                    info.rules=parseGroupStyleBody(page?page[1]:body,s,rule,depth+1,out.ns,false);
+                }else{
+                    info.styleContext=inStyle;
+                    info.rules=parse(page?page[1]:body,s,rule,depth+1,false,out.ns,false);
+                }
                 info.list=list(CSSRuleList,()=>info.rules);
                 if(type===4)info.media=new MediaList(token,()=>P.trim(P.cut(info.head,6)),v=>{replaceHead(rule,info,"@media "+cap(v));});
             }
@@ -683,11 +814,13 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
         const source=cap(str(css)),i=index>>>0;
         // Conversion can remove the group or replace the sheet.
         if(parent)s=state(parent).sheet;
-        const rules=parent?state(parent).rules:refresh(s);
+        const rules=parent?rulesArray(state(parent)):refresh(s);
         if(i>rules.length)fail("IndexSizeError");
         if(parent && state(parent).type===6 && rules.length>=64)fail("QuotaExceededError");
         if(rules.length>=32768)fail("QuotaExceededError");
-        const entries=parent?parse(source,s,parent,state(parent).depth+1,true,state(parent).ns):
+        const entries=parent&&acceptsNested(state(parent))?
+            parseNestedInsert(source,s,parent,state(parent).depth+1,state(parent).ns):
+            parent?parse(source,s,parent,state(parent).depth+1,true,state(parent).ns):
             parse(source,s,null,0,true);
         if(entries.length!==1)fail("SyntaxError");
         const kind=state(entries[0]).kind;
@@ -713,7 +846,7 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
     function remove(s,parent,index){
         const i=index>>>0;
         if(parent)s=state(parent).sheet;
-        const rules=parent?state(parent).rules:refresh(s);
+        const rules=parent?rulesArray(state(parent)):refresh(s);
         if(i>=rules.length)fail("IndexSizeError");
         const ns=state(rules[i]).type===10,previous=rules.ns;
         if(ns)editableNamespaces(rules);
@@ -775,7 +908,7 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
         replaceSync(source){replaceRules(this,arguments);}
         async replace(source){replaceRules(this,arguments);return this;}
     }
-    const exposed=[CSSGroupingRule,CSSConditionRule,CSSSupportsRule,CSSLayerBlockRule,CSSLayerStatementRule,CSSContainerRule,CSSPageRule,CSSMarginRule,CSSPropertyRule,CSSStartingStyleRule,CSSScopeRule,
+    const exposed=[CSSGroupingRule,CSSConditionRule,CSSSupportsRule,CSSLayerBlockRule,CSSLayerStatementRule,CSSContainerRule,CSSPageRule,CSSMarginRule,CSSPropertyRule,CSSStartingStyleRule,CSSScopeRule,CSSNestedDeclarations,
                     CSSRule,CSSRuleList,StyleSheetList,CSSStyleSheet,CSSStyleRule,CSSMediaRule,
                     CSSImportRule,CSSNamespaceRule,CSSCounterStyleRule,CSSFontFeatureValuesRule,CSSFontFaceRule,CSSKeyframesRule,CSSKeyframeRule,MediaList];
     for(let i=0;i<exposed.length;i++)expose(exposed[i].name,exposed[i]);
