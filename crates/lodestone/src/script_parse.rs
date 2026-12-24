@@ -33,6 +33,22 @@ pub(crate) enum Pausing {
     Always,
 }
 
+/// Parses the document of a frame as far as its first script. The rest is parsed when the frame's
+/// scripts run (see `frame_script`); `None` when there is none.
+pub(crate) fn begin(html: &str, options: ParserOptions) -> (Document, Option<Box<Paused>>) {
+    let mut parser = lode_html::Parser::new(html, options);
+    let mut document = Document::new();
+    let paused = match parser.run(&mut document) {
+        Step::Script(node, at) => Some(Box::new(Paused {
+            links: parser.links(),
+            at: At::Script(node, at),
+            parser,
+        })),
+        Step::End | Step::More => None,
+    };
+    (document, paused)
+}
+
 /// The parser of a page that is shown before all of it is parsed.
 pub(crate) struct Paused {
     parser: lode_html::Parser,
@@ -182,6 +198,12 @@ impl ScriptHost {
     /// Goes on with the parse for about `budget`. `None` when it is over, or was never paused,
     /// and the deferred scripts can run.
     pub(crate) fn parse_on(&mut self, doc: &mut Document, budget: Duration) -> Option<Turn> {
+        if self.paused.is_some()
+            && (self.el.as_mut()).is_some_and(|el| el.js_mut().take_opened_anew())
+        {
+            // Another document's script writes this one from the start.
+            self.abandon_parse(doc);
+        }
         let mut paused = self.paused.take()?;
         let start = Instant::now();
         let turn = loop {
@@ -235,6 +257,27 @@ impl ScriptHost {
         };
         self.paused = Some(paused);
         Some(turn)
+    }
+
+    /// The first run of the scripts of a frame, whose parser stopped at the first of them.
+    pub(crate) fn start_frame(&mut self, doc: &mut Document) {
+        if !self.finishing() {
+            self.begin_finish(doc);
+            self.finishing = true;
+        }
+    }
+
+    /// Takes the parser of `doc` from [`begin`].
+    pub(crate) fn go_on_with(&mut self, paused: Option<Box<Paused>>, doc: &Document) {
+        if let Some(Paused {
+            at: At::Script(node, at),
+            ..
+        }) = paused.as_deref()
+        {
+            // As the parser made it, whatever other documents do to it before it runs.
+            self.note_parsed(doc, *node, *at);
+        }
+        self.paused = paused;
     }
 
     /// The rest of the parse of a page whose load was stopped: there is none.

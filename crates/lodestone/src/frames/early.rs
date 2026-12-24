@@ -27,7 +27,7 @@ use url::Url;
 
 use super::shared::Retired;
 use super::{FrameEnv, MAX_FRAME_DEPTH, Sandbox, blank_url, is_blank, without_fragment};
-use crate::frame_script::{FrameScript, FrameSheets, MAX_SCRIPTED_FRAMES, ParsedScript};
+use crate::frame_script::{FrameScript, FrameSheets, MAX_SCRIPTED_FRAMES};
 use crate::net::{NoReferrer, ScriptNet};
 use crate::storage::PageStorage;
 use crate::windows::{Tree, WindowHandle, WindowTree};
@@ -91,11 +91,7 @@ pub(super) struct Side<'a> {
 }
 
 impl Side<'_> {
-    pub(super) fn script(
-        self,
-        parsed: Vec<ParsedScript>,
-        sheets: Rc<RefCell<FrameSheets>>,
-    ) -> FrameScript {
+    pub(super) fn script(self, sheets: Rc<RefCell<FrameSheets>>) -> FrameScript {
         let Services { net, storage, .. } = self.services;
         let storage = storage.as_ref().and_then(|page| {
             let outer = self.services.outer_origins.iter().flatten();
@@ -113,7 +109,7 @@ impl Side<'_> {
             self.urls,
             self.csp,
             self.referrer_policy,
-            (parsed, sheets.clone()),
+            sheets.clone(),
         )
         .with_encoding(self.encoding)
         .with_storage(storage)
@@ -226,7 +222,7 @@ impl Nursery {
                 encoding: Encoding::Utf8,
                 name,
             }
-            .script(Vec::new(), sheets.clone());
+            .script(sheets.clone());
             let options = lode_html::ParserOptions {
                 scripting: true,
                 ..Default::default()

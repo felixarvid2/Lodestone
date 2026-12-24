@@ -1390,3 +1390,67 @@ impl Fetcher for WithJar {
         Some(Arc::new(self.1.clone()))
     }
 }
+
+/// The page with a frame of `frame` and the files `extra`; what its console gets.
+fn frame_log(mode: LoadMode, frame: &str, extra: &[(&str, &str)]) -> (View, Vec<String>) {
+    let mock = page("<iframe src=/f></iframe>");
+    mock.respond("https://a.test/f", 200, &[HTML], frame.as_bytes());
+    for (path, text) in extra {
+        let url = format!("https://a.test{path}");
+        mock.respond(&url, 200, &[JS], text.as_bytes());
+    }
+    let mut v = view(mock, mode);
+    let log = settle(&mut v)
+        .into_iter()
+        .filter_map(|e| match e {
+            ViewEvent::Console { message, .. } => Some(message),
+            ViewEvent::ScriptError { message } => Some(format!("error: {message}")),
+            _ => None,
+        })
+        .collect();
+    (v, log)
+}
+
+#[test]
+fn what_a_frames_script_writes_is_parsed_next() {
+    big_stack(|| {
+        for mode in [LoadMode::Immediate, LoadMode::Deferred] {
+            let (_, log) = frame_log(
+                mode,
+                "<p>a</p><script>document.write('<b id=w>b</b><script src=/s.js><\\/script>');\
+                 console.log(!document.querySelector('i, #w'))</script><i>c</i>\
+                 <script>console.log(document.body.children.length, !!window.w);\
+                 onload = () => console.log('load', document.querySelectorAll('u, i').length)\
+                 </script>",
+                &[(
+                    "/s.js",
+                    "document.write('<u>s</u>'); console.log(!!w, document.querySelector('i'))",
+                )],
+            );
+            assert_eq!(log, ["true", "true null", "7 true", "load 2"], "{mode:?}");
+        }
+    });
+}
+
+#[test]
+fn a_frames_script_sees_the_document_so_far() {
+    big_stack(|| {
+        for mode in [LoadMode::Immediate, LoadMode::Deferred] {
+            let (_, log) = frame_log(
+                mode,
+                "<p id=a></p><script>console.log(!!a, document.getElementById('b'), \
+                 document.readyState)</script><script defer src=/d.js></script>\
+                 <script src=/s.js></script><p id=b></p>",
+                &[
+                    ("/d.js", "console.log('d', !!b, document.readyState)"),
+                    ("/s.js", "console.log('s', document.getElementById('b'))"),
+                ],
+            );
+            assert_eq!(
+                log,
+                ["true null loading", "s null", "d true interactive"],
+                "{mode:?}"
+            );
+        }
+    });
+}

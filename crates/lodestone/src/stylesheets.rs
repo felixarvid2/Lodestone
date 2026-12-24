@@ -819,6 +819,7 @@ pub(crate) fn preload_links(
     cache: &mut SheetCache,
 ) {
     let known = KnownSheets::default();
+    let asked = cache.pending.clone();
     let mut loader = Loader::new(services, cache, &known, None);
     // The scripts and images that the page has are requested as such.
     let in_page: HashSet<&str> = document
@@ -839,7 +840,9 @@ pub(crate) fn preload_links(
     loader.preload();
     // The elements of the document itself are other ones, and may be long in coming.
     cache.overrides.clear();
-    cache.preload_only.clone_from(&cache.pending);
+    // A frame's document has asked for some already.
+    let ahead = cache.pending.iter().filter(|key| !asked.contains(*key));
+    cache.preload_only.extend(ahead.cloned());
 }
 
 /// The place of a shadow root's first adopted sheet, after every `<style>` and `<link>`.

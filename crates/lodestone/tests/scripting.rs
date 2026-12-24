@@ -1252,6 +1252,8 @@ fn frame_media_queries_use_the_content_box_instead_of_the_parent_size() {
         view.pump(Instant::now());
         let events = view.drain_events();
         assert_eq!(messages(&events), ["frame 100 80 false"], "{events:?}");
+        // The rest of its document, and then its load.
+        view.pump(Instant::now());
         view.resize(ViewConfig {
             width: 400,
             ..config()

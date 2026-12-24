@@ -30,6 +30,8 @@ pub(super) struct InsertionPoint {
     stream: Option<Box<Stream>>,
     /// It is at the end, which the host has not heard of.
     ended: bool,
+    /// `document.open()` emptied the document since the host asked.
+    anew: bool,
 }
 
 struct Stream {
@@ -73,6 +75,12 @@ impl crate::JsCtx<'_> {
         format!("{RESUME}()")
     }
 
+    /// Whether `document.open()` emptied the document since the last call: a parser that was
+    /// in the middle of it is done with.
+    pub fn take_opened_anew(&mut self) -> bool {
+        (self.dom.as_ref()).is_some_and(|s| std::mem::take(&mut s.insertion.borrow_mut().anew))
+    }
+
     /// Whether a document that script wrote came to its end since the last call.
     pub fn take_written_end(&mut self) -> bool {
         (self.dom.as_ref()).is_some_and(|s| std::mem::take(&mut s.insertion.borrow_mut().ended))
@@ -100,7 +108,10 @@ pub(super) fn open(s: &Rc<Shared>) -> JsResult<()> {
     }
     s.ready.set(ReadyState::Loading);
     s.opened.set(true);
-    *point = InsertionPoint::default();
+    *point = InsertionPoint {
+        anew: true,
+        ..InsertionPoint::default()
+    };
     doc.set_quirks_mode(false);
     let options = ParserOptions {
         scripting: s.scripting(),

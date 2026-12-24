@@ -774,6 +774,8 @@ pub(crate) struct FrameDoc {
     script: Option<crate::frame_script::FrameScript>,
     /// The frame has reached the ordinary load notification, including pending resources.
     notified: bool,
+    /// The parser of the scripted document has not come to the end.
+    parsing: bool,
     /// A frame without a script context still owes its parent one iframe load event.
     unscripted_load: bool,
     /// The document's place in the view's window tree (see the `windows` module); `None` when
@@ -2088,6 +2090,9 @@ impl FrameSet {
             return;
         };
         one.mutated |= mutated;
+        if let Some(d) = site.doc() {
+            d.read_parsed();
+        }
         if !one.mutated && site.doc().is_some_and(|d| d.load_ready()) {
             let fired = site.lend(|script, document, layout| {
                 script.fire_load(document, layout, viewport, &mut one);
@@ -4379,7 +4384,7 @@ impl FrameDoc {
         let early = early.filter(|early| {
             matches!(source, Source::Blank) && script_net.is_some() && early.sandbox == sandbox
         });
-        let mut parsed_scripts = Vec::new();
+        let mut paused = None;
         let options = lode_html::ParserOptions {
             scripting: script_net.is_some(),
             srcdoc: matches!(source, Source::Srcdoc { .. }),
@@ -4392,15 +4397,9 @@ impl FrameDoc {
                 .map(early::Early::document)
                 .unwrap_or_default(),
             Some(_) => {
-                lode_html::parse_document_with_script_and_preload_hook(
-                    &loaded.html,
-                    options,
-                    &mut |_, node, start| {
-                        parsed_scripts.push((node, start));
-                        None
-                    },
-                )
-                .document
+                let (document, rest) = crate::script_parse::begin(&loaded.html, options);
+                paused = rest;
+                document
             }
             None if options.srcdoc => {
                 lode_html::parse_document_with_options(&loaded.html, options).document
@@ -4448,6 +4447,7 @@ impl FrameDoc {
         });
         sheet_state.borrow_mut().base = base.clone();
         let services = script_net.and_then(|_| early::Services::of(env));
+        let mut ahead = None;
         let mut script = early_script.or_else(|| {
             let side = early::Side {
                 services: services.as_ref()?,
@@ -4464,7 +4464,12 @@ impl FrameDoc {
                 encoding: loaded.encoding,
                 name: std::mem::take(&mut loaded.name),
             };
-            Some(side.script(parsed_scripts, sheet_state.clone()))
+            let script = side.script(sheet_state.clone());
+            let pooled = env.net.is_some();
+            if pooled && paused.is_some() {
+                ahead = crate::preload::Scan::new(&loaded.html, &header_csp, false);
+            }
+            Some(script.with_parser(paused.take(), &document, pooled))
         });
         if let Some(script) = script.as_mut() {
             script.set_environment(environment);
@@ -4496,22 +4501,26 @@ impl FrameDoc {
         } else {
             stylesheets::FetchMode::Inline(cx.remaining().unwrap_or(Duration::ZERO))
         };
-        let collected = stylesheets::author_sheets(
-            &document,
-            &stylesheets::SheetServices {
-                document_url: &origin_url,
-                top_level_url: top_level,
-                base_url: &base,
-                allow_file: env.allow_file,
-                fetcher: fetcher.as_ref(),
-                policy: policy.as_ref(),
-                referrer_policy,
-                csp: &csp,
-                document_encoding: loaded.encoding,
-            },
-            &mut sheet_state.borrow_mut().cache,
-            mode,
-        );
+        let sheet_services = &stylesheets::SheetServices {
+            document_url: &origin_url,
+            top_level_url: top_level,
+            base_url: &base,
+            allow_file: env.allow_file,
+            fetcher: fetcher.as_ref(),
+            policy: policy.as_ref(),
+            referrer_policy,
+            csp: &csp,
+            document_encoding: loaded.encoding,
+        };
+        let mut state = sheet_state.borrow_mut();
+        let cache = &mut state.cache;
+        let collected = stylesheets::author_sheets(&document, sheet_services, cache, mode);
+        // The files that the rest of the document names, unless its policy will be another.
+        if let (Some(scan), Some(script)) = (ahead.filter(|s| *s.csp == *csp), &mut script) {
+            stylesheets::preload_links(&scan.document, &scan.links, sheet_services, cache);
+            script.preload(&scan, &origin_url);
+        }
+        drop(state);
         let (author, blocked_sheets) = (collected.sheets, collected.newly_blocked);
         let viewport = viewport_of(size, env.dpr);
         let top_url = owner.chain.first().cloned();
@@ -4637,6 +4646,7 @@ impl FrameDoc {
             origin,
             sandbox,
             notified: false,
+            parsing: script.as_ref().is_some_and(|s| s.parsing()),
             unscripted_load: script.is_none() && window.is_some(),
             script,
             window,
@@ -4706,6 +4716,22 @@ impl FrameDoc {
             frame.notify_parent();
         }
         frame
+    }
+
+    /// Takes in what a document has from the parse alone, if the parser went on.
+    fn read_parsed(&mut self) {
+        if !self.parsing {
+            return;
+        }
+        let policy = referrer::document_policy(&self.document, self.referrer_policy);
+        self.referrer_policy = policy;
+        self.images.set_referrer_policy(policy);
+        self.fonts.set_referrer_policy(policy);
+        self.parsing = self.script.as_ref().is_some_and(|s| s.parsing());
+        if !self.parsing && self.target_rules {
+            let fragment = self.url.fragment().map(str::to_owned);
+            self.update_target(fragment.as_deref());
+        }
     }
 
     /// Sets `:hover` or `:active` to `node`, when an author sheet mentions it. Returns

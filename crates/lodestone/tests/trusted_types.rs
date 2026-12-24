@@ -372,31 +372,16 @@ fn report_only_policies_report_and_refuse_nothing() {
 }
 
 #[test]
-fn a_parser_inserted_script_rewritten_before_it_runs_needs_a_trusted_source() {
+fn a_frames_script_does_not_see_the_scripts_after_it() {
     big_stack(|| {
-        // A frame's document is parsed whole before its first script runs, so that script can
-        // change the later ones: under Trusted Types only to a trusted source.
-        let frame = |meta: &str| {
-            format!(
-                r#"<head>{meta}</head><body><script>
-                const p = trustedTypes.createPolicy('p', {{createScript: s => s}});
-                const all = document.querySelectorAll('script');
-                all[1].firstChild.data = 'console.log("rewritten")';
-                all[2].text = p.createScript('console.log("trusted rewrite")');
-                </script><script>console.log("original")</script><script>console.log("second")</script>
-                <script>console.log("frame done")</script>"#
-            )
-        };
-        let page = |meta: &str| {
-            let text = frame(meta).replace('&', "&amp;").replace('"', "&quot;");
-            format!(r#"<body><iframe srcdoc="{text}"></iframe>"#)
-        };
-        let meta = r#"<meta http-equiv=Content-Security-Policy content="require-trusted-types-for 'script'">"#;
-        let (lines, _) = run(&page(meta), &[]);
-        assert_eq!(lines, ["trusted rewrite", "frame done"]);
-        // Without the requirement the rewritten text is the script's text, as in a browser.
-        let (lines, _) = run(&page(""), &[]);
-        assert_eq!(lines, ["rewritten", "trusted rewrite", "frame done"]);
+        // So it cannot rewrite them before they run, whatever Trusted Types say.
+        let frame = r#"<head><meta http-equiv=Content-Security-Policy
+            content="require-trusted-types-for 'script'"></head><body><script>
+            console.log(document.querySelectorAll('script').length)
+            </script><script>console.log("original")</script>"#;
+        let text = frame.replace('&', "&amp;").replace('"', "&quot;");
+        let (lines, _) = run(&format!(r#"<body><iframe srcdoc="{text}"></iframe>"#), &[]);
+        assert_eq!(lines, ["1", "original"]);
     });
 }
 

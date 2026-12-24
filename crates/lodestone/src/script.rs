@@ -1904,6 +1904,12 @@ impl ScriptHost {
     /// [`ScriptHost::finish_ready`] do the same without waiting.
     pub(crate) fn finish(&mut self, doc: &mut Document) {
         self.begin_finish(doc);
+        self.finish_waiting(doc);
+    }
+
+    /// The rest of [`ScriptHost::finish`], with that of a parse that was paused.
+    pub(crate) fn finish_waiting(&mut self, doc: &mut Document) {
+        while self.parse_on(doc, Duration::MAX).is_some() {}
         while !self.disabled
             && let Some((id, module)) = self.deferred.pop_front()
         {
