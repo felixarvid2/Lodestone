@@ -1,9 +1,10 @@
 use lode_js::{JsContext, Limits, Value};
 use std::{cell::RefCell, rc::Rc};
-fn check(src: &'static str) {
+fn check(src: &str) {
     check_within(src, Limits::default());
 }
-fn check_within(src: &'static str, limits: Limits) {
+fn check_within(src: &str, limits: Limits) {
+    let src = src.to_owned();
     std::thread::Builder::new().stack_size(128<<20).spawn(move||{
         let d=lode_html::parse_document("<!doctype html><body><main><p id=a>one</p><p id=b>two</p></main>").document;
         let mut c=JsContext::new(limits);
@@ -1822,3 +1823,28 @@ ok(dest.replaceChild(root,second)===second&&dest.documentElement===root&&!source
 "###,
     );
 }
+
+/// Web IDL `[Replaceable]`: a page's own global of the same name takes the place of the
+/// attribute, before and after its binding is in use, also in strict code.
+#[test]
+fn a_page_may_have_globals_named_as_attributes_of_the_window() {
+    check(REPLACEABLE);
+    check(&format!(
+        "for(const k of names())try{{void window[k]}}catch{{}}{REPLACEABLE}"
+    ));
+}
+const REPLACEABLE: &str = r###"
+function names(){return ["screen","navigation","innerWidth","innerHeight","devicePixelRatio","scrollX","scrollY",
+    "pageXOffset","pageYOffset","visualViewport","outerWidth","screenX","clientInformation"]}
+const old=Object.getOwnPropertyDescriptor(window,"screen");
+(function(){"use strict";for(const k of names()){
+    window[k]="mine "+k;
+    const d=Object.getOwnPropertyDescriptor(window,k);
+    ok(window[k]==="mine "+k&&d.writable&&d.enumerable&&d.configurable,k);
+}})();
+ok(typeof matchMedia("print").matches==="boolean"&&typeof Screen==="function","binding");
+ok(screen==="mine screen"&&navigation==="mine navigation","kept after the install");
+ok(old.get.call(window).colorDepth===24,"saved getter");
+(0,eval)("var screen=5");
+ok(window.screen===5,"var");
+"###;

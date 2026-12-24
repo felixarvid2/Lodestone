@@ -767,6 +767,30 @@ impl Builder<'_> {
                 inline_relative: None,
             };
         }
+        // The inside of a text field, a button-like input or a select is not up to `display`.
+        let block = match style.display {
+            Display::Flex | Display::Grid | Display::GridLanes | Display::Table => {
+                Some(Display::Block)
+            }
+            Display::InlineFlex
+            | Display::InlineGrid
+            | Display::InlineGridLanes
+            | Display::InlineTable => Some(Display::InlineBlock),
+            _ => None,
+        };
+        if let Some(display) = block
+            && self.doc.element(el).is_some_and(|e| {
+                e.namespace == lode_dom::Namespace::Html
+                    && matches!(e.name.as_str(), "input" | "select" | "textarea")
+            })
+        {
+            let style =
+                SharedStyle::derived(style, derive::DISPLAY | display as u64, |s| ComputedStyle {
+                    display,
+                    ..s.clone()
+                });
+            return self.principal(kind, el, &style, depth);
+        }
         match style.display {
             Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => {
                 return self.flex_container(kind, el, style, depth);

@@ -709,3 +709,36 @@ fn placeholder_background_and_spacing_only_affect_the_hint() {
     assert!(hint("", 8) > hint("", 0));
     assert_eq!(hint("Name", 8), 0);
 }
+
+/// The text of a control is inside it whatever `display` says about its children: only the
+/// outer half of the value counts.
+#[test]
+fn a_control_with_a_flex_grid_or_table_display_keeps_its_text() {
+    for (control, attrs) in [
+        ("input", "placeholder=Search"),
+        ("input", "value=text"),
+        ("input", "type=submit value=Go"),
+        ("select", ""),
+        ("textarea", ""),
+    ] {
+        let page = |display: &str| {
+            let html = format!(
+                "<{control} {attrs} style='display:{display}'><option>one</option></{control}>"
+            );
+            render(&html, 240, 80).1
+        };
+        let (block, inline) = (page("block"), page("inline-block"));
+        assert!(count_pixels(&block, dark) > 0 || attrs.contains("placeholder"));
+        for display in ["flex", "grid", "table"] {
+            assert!(
+                page(display).rgba == block.rgba,
+                "{control} {attrs} {display}"
+            );
+            let display = format!("inline-{display}");
+            assert!(
+                page(&display).rgba == inline.rgba,
+                "{control} {attrs} {display}"
+            );
+        }
+    }
+}

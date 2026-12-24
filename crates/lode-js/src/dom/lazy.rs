@@ -140,6 +140,10 @@ pub(super) const READ_ONLY: u8 = 2;
 /// placeholder is a data property holding a stand-in function that installs the binding when
 /// called and forwards the call; the install then puts the real function in its place.
 pub(super) const METHOD: u8 = 4;
+/// A Web IDL `[Replaceable]` attribute of the global (`screen`, `navigation`): an assignment, such
+/// as that of a page's own `var screen = …`, makes it an ordinary property and does not install
+/// the binding.
+pub(super) const REPLACEABLE: u8 = 16 | ENUMERABLE;
 /// A permanent read-only accessor. Its placeholder keeps serving the
 /// original descriptor after install, as for a frozen target.
 pub(super) const PERMANENT: u8 = 8 | READ_ONLY;

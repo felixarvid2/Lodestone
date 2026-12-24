@@ -43,13 +43,14 @@
     }
     // `targets[i]` and `keys[i]` name the properties of binding `id`, in the order the binding
     // defines them, `flags[i]` how (1: enumerable, 2: a read-only data property, 4: a method on
-    // an object other than the global). Eager (`now`): install at once. Otherwise put a
+    // an object other than the global, 16: Web IDL's [Replaceable]). Eager (`now`): install at once. Otherwise put a
     // placeholder accessor on each, which installs the binding on first get or set and then
     // forwards to the real property. A read-only property's placeholder has no setter: an
     // assignment fails as on the eager property, without installing. A method's placeholder is a
     // writable, configurable data property holding a stand-in function, which installs the
     // binding when called and forwards the call; the install then stores the real function in
-    // the same property.
+    // the same property. An assignment to a replaceable property makes it an ordinary one with that
+    // value, without installing; the binding need not know.
     // `record` is the primordials record the binding gets (this one or one extending it), `extra`
     // (when `hasExtra`) a value captured for it by trusted code. Returns `ensure`, which installs
     // the binding and returns what it returned: for trusted code only (the host keeps it).
@@ -72,6 +73,22 @@
             if (flags[i] & 4) return d.value === stubs[i];
             return d.get === getters[i] && (!accessor(i) || d.set === setters[i]);
         }
+        // The setter of a replaceable property.
+        function replace(i) {
+            return function (value) {
+                def(targets[i], keys[i], {
+                    __proto__: null, value, writable: true, enumerable: true, configurable: true,
+                });
+            };
+        }
+        function replaceable(j, d) {
+            const value = d.value;
+            return {
+                __proto__: null, get: has(d, "get") ? d.get : function () { return value; },
+                set: setters[j], enumerable: true, configurable: true,
+            };
+        }
+        for (let i = 0; i < n; i++) if (flags[i] & 16) setters[i] = replace(i);
         function install() {
             if (done) return;
             const t = { __proto__: null }, k = { __proto__: null }, d = { __proto__: null };
@@ -85,6 +102,11 @@
             exports = result;
             for (let i = 0; i < c; i++) {
                 name(t[i], k[i], d[i]);
+                for (let j = 0; j < n; j++) {
+                    if ((flags[j] & 16) && targets[j] === t[i] && keys[j] === k[i]) {
+                        d[i] = replaceable(j, d[i]);
+                    }
+                }
                 if (now) { def(t[i], k[i], d[i]); continue; }
                 for (let j = 0; j < n; j++) {
                     if (targets[j] !== t[i] || keys[j] !== k[i]) continue;
@@ -154,7 +176,7 @@
                 rset(target, key, value, this);
             };
             getters[i] = get;
-            if (!(flags[i] & 2)) setters[i] = set;
+            if (!(flags[i] & 18)) setters[i] = set;
             def(target, key, {
                 __proto__: null, get, set: setters[i],
                 enumerable: !!(flags[i] & 1), configurable: !(flags[i] & 8),

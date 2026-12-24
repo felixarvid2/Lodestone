@@ -203,7 +203,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
             (&g, "matchMedia", lazy::HIDDEN),
             (&g, "MediaQueryList", lazy::HIDDEN),
             (&g, "MediaQueryListEvent", lazy::HIDDEN),
-            (&g, "screen", lazy::READ_ONLY),
+            (&g, "screen", lazy::REPLACEABLE),
             (&g, "Screen", lazy::HIDDEN),
             (&g, "ScreenOrientation", lazy::HIDDEN),
         ],

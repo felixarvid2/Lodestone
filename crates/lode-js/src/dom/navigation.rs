@@ -747,7 +747,7 @@ fn defer_api(ctx: &mut Context) -> JsResult<()> {
             (&global, "Navigation", lazy::HIDDEN),
             (&global, "NavigationHistoryEntry", lazy::HIDDEN),
             (&global, "NavigateEvent", lazy::HIDDEN),
-            (&global, "navigation", lazy::READ_ONLY | lazy::ENUMERABLE),
+            (&global, "navigation", lazy::REPLACEABLE),
         ],
         Some(ops),
     )?;
