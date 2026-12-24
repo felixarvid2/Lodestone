@@ -93,6 +93,8 @@ pub struct Navigation {
     revision: u64,
     edits: Vec<Edit>,
     actions: usize,
+    /// The window's `load` event has been dispatched.
+    loaded: bool,
     base: fn(&Document, &Url) -> Url,
     can_rewrite: fn(&Url, &Url) -> bool,
     schedule: Box<Schedule>,
@@ -120,10 +122,16 @@ impl Navigation {
             revision: 0,
             edits: vec![],
             actions: 0,
+            loaded: false,
             base,
             can_rewrite,
             schedule: Box::new(schedule),
         }
+    }
+    /// The window's `load` event is over: what the page navigates to from now on gets a history
+    /// entry of its own.
+    pub fn set_loaded(&mut self) {
+        self.loaded = true;
     }
     /// Current document URL, including synchronous same-document edits.
     pub fn url(&self) -> &Url {
@@ -160,6 +168,13 @@ impl Navigation {
         let doc = s.doc()?;
         (self.schedule)(&doc, &self.url, req);
         Ok(JsValue::undefined())
+    }
+    /// Navigates the page as `location` does. A page that goes on before it has loaded, without
+    /// the user having asked for it, replaces its history entry (HTML, "Location-object
+    /// navigate"): Back would only lead to a page that leaves again.
+    fn go(&mut self, s: &Shared, url: Url, replace: bool, ctx: &Context) -> JsResult<JsValue> {
+        let replace = replace || !(self.loaded || super::permissions::activation(ctx).0);
+        self.request(s, Request::Load { url, replace })
     }
     fn edit(
         &mut self,
@@ -278,7 +293,7 @@ fn navigate(
     let mut n = handle.borrow_mut();
     let url = resolve(shared, &n, &input)?;
     check_url(shared, &url)?;
-    n.request(shared, Request::Load { url, replace })
+    n.go(shared, url, replace, ctx)
 }
 
 fn href(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -427,13 +442,7 @@ fn location_members(b: &mut Builder<'_>) {
             if url == n.url {
                 return Ok(JsValue::undefined());
             }
-            n.request(
-                &s,
-                Request::Load {
-                    url,
-                    replace: false,
-                },
-            )
+            n.go(&s, url, false, ctx)
         },
     );
     getter(b, "protocol", |this, _, ctx| {
@@ -514,13 +523,7 @@ fn set_part(this: &JsValue, args: &[JsValue], ctx: &mut Context, query: bool) ->
         url.set_path(&input);
     }
     check_url(&s, &url)?;
-    n.request(
-        &s,
-        Request::Load {
-            url,
-            replace: false,
-        },
-    )
+    n.go(&s, url, false, ctx)
 }
 
 fn update(this: &JsValue, args: &[JsValue], replace: bool, ctx: &mut Context) -> JsResult<JsValue> {
