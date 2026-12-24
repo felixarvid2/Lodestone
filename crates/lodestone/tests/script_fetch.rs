@@ -266,6 +266,7 @@ fn invalid_options_and_blocked_urls_never_reach_the_fetcher() {
             (async()=>{
               const results=[];
               for (const [url,init] of [
+                [new URL("file://host//no")],[new URL("https://xn--/")],
                 ["file:///no"],["javascript:1"],["http://a.test/"],["https://a.test:25/"],
                 ["https://u:p@a.test/"],["/",{method:"TRACE"}],["/",{method:"bad\nmethod"}],
                 ["/",{mode:"navigate"}],["/",{credentials:"invalid"}],["/",{referrerPolicy:"No-Referrer"}],["/",{body:"no"}],
@@ -279,7 +280,7 @@ fn invalid_options_and_blocked_urls_never_reach_the_fetcher() {
             })()
         "#,
         );
-        assert_eq!(result, ["15 true"]);
+        assert_eq!(result, ["17 true"]);
         assert_eq!(mock.calls().len(), 1);
     });
 }

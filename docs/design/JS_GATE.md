@@ -1206,8 +1206,14 @@ than replacement. The decoder accepts buffers and views, respects offsets and su
 object stays live across changes to `search` and `href`. Opaque paths preserve a
 final space before a query or fragment as `%20`. Non-special hostless paths retain
 their leading empty segments when assigning a host. The `/.` disambiguator appears
-only in serialization. File URL drive letters, repeated initial slashes and IDNA
-validation still follow the underlying URL crate. No binding here starts a load.
+only in serialization. File URLs preserve leading empty path segments and inherit
+the base host until a new authority is given. Only an initial file drive letter
+is protected from parent segments, and its vertical bar becomes a colon.
+The string API preserves ASCII domain labels beginning with `xn--` even when
+they would fail a Unicode round trip. Non-ASCII names retain IDNA validation.
+These rules also apply to URL inputs for `URLPattern`. No binding here starts a
+load. Fetch and navigation still parse and authorize the serialized input
+independently.
 `URLSearchParams` preserves duplicates in sequences and sorts stably by UTF-16 name.
 Record keys that coincide after USVString conversion share the first position and
 use the last value. Iterators check their receiver at creation, follow mutations

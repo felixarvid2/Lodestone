@@ -422,3 +422,89 @@ fn url_setters_filter_ascii_tabs_and_invalid_authorities_are_atomic() {
         "other:/new?x=1#f|1|TypeError|false|true|https://example.test/ok|/@",
     )
 }
+
+#[test]
+fn file_urls_preserve_empty_segments_drives_and_inherited_hosts() {
+    check(
+        r###"
+        const base="file://files/D:/dir/path?old#x";
+        for(const [input,expected] of [
+            ["/","file://files/D:/"],
+            ["c|","file://files/c:"],
+            ["file:C:/x","file://files/C:/x"],
+            ["/a|/../x","file://files/a:/x"],
+            ["//c|/dir","file:///c:/dir"],
+            ["file:///w|/m","file:///w:/m"],
+            ["file://localhost//a//../..//foo","file://///foo"],
+            ["\\\\localhost\\\\pig","file:////pig"],
+            ["file://spider///","file://spider///"],
+            ["file://[::1]/D:/%2e%2e/x","file://[::1]/D:/x"],
+            ["file:///%43%7C/dir","file:///%43%7C/dir"],
+            ["#n","file://files/D:/dir/path?old#n"],
+            ["?q","file://files/D:/dir/path?q"],
+        ]) {
+            const u=new URL(input,base);
+            if(u.href!==expected||URL.parse(input,base).href!==expected||!URL.canParse(input,base))
+                throw Error(input+" became "+u.href);
+        }
+        const u=new URL("file://files/a?x=1#h"),p=u.searchParams;
+        u.pathname="//monkey/..//"; p.append("a","b c");
+        const out=[u.pathname,u.href,u.origin,new URL("z",u).href];
+        u.pathname="C|\\c?d#"; out.push(u.href,p===u.searchParams);
+        out.join("|")
+        "###,
+        "///|file://files///?x=1&a=b+c#h|null|file://files///z|file://files/C:/c%3Fd%23?x=1&a=b+c#h|true",
+    );
+}
+
+#[test]
+fn ordinary_path_shortening_never_protects_a_drive_letter() {
+    check(
+        r#"
+        const a=new URL("..","abc://x/y/z/C:/");
+        const b=new URL("https://x/d/C:/%2e%2E/file");
+        const c=new URL("http:C:/","http://host/x/");
+        a.pathname="/a/C|/../";
+        [new URL("..","abc://x/y/z/C:/"),a,b,c,new URL("..","file://x/y/C:/")].join("|")
+        "#,
+        "abc://x/y/z/|abc://x/a/|https://x/d/file|http://host/x/C:/|file://x/y/",
+    );
+}
+
+#[test]
+fn ascii_domains_survive_url_edits_without_relaxing_host_delimiters() {
+    check(
+        r###"
+        const u=new URL("https://user:p@a.XN--pokxncvks:8443/path?q=1#z"),p=u.searchParams;
+        const out=[u.hostname,u.host,u.origin,u.toJSON(),new URL("../a",u).href];
+        u.host="%78N--:9090";p.set("q","a b");out.push(u.href,u.origin);
+        u.hostname="f.Xn--";out.push(u.hostname,u.port);
+        for (const bad of ["xn--%40x","xn--%2fx","xn--%3fx","xn--%23x","xn--%3ax",
+                           "xn--%252f","xn--%00","xn--.123","xn--%5cx","xn--%7cx","xn--%ff"]){
+            const before=u.href, input="https://"+bad+"/";
+            u.hostname=bad;
+            if(u.href!==before||URL.canParse(input)||URL.parse(input)!==null)throw Error(bad);
+        }
+        u.host="example.org";out.push(u.host);
+        u.href="file://xn--//a";out.push(u.href,u.origin,p===u.searchParams);
+        out.push(URL.canParse("file://invalid /a"),new URL("https:abc:xyz","https://xn--/d").href);
+        out.join("|")
+        "###,
+        "a.xn--pokxncvks|a.xn--pokxncvks:8443|https://a.xn--pokxncvks:8443|https://user:p@a.xn--pokxncvks:8443/path?q=1#z|https://user:p@a.xn--pokxncvks:8443/a|https://user:p@xn--:9090/path?q=a+b#z|https://xn--:9090|f.xn--|9090|example.org:9090|file://xn--//a|null|true|false|https://xn--/abc:xyz",
+    );
+}
+
+#[test]
+fn file_path_slashes_count_towards_the_url_byte_limit() {
+    check(
+        r#"
+        const u=new URL("file://xn--//x"),p=u.searchParams;
+        p.set("a","b".repeat(16384-u.href.length-3));
+        const before=u.href,errors=[];
+        try{p.append("x","y")} catch(e){errors.push(e.name)}
+        try{u.pathname="///x"} catch(e){errors.push(e.name)}
+        [before.length,before===u.href,p.size,...errors].join("|")
+        "#,
+        "16384|true|1|RangeError|RangeError",
+    );
+}

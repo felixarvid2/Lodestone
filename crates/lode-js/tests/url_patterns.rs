@@ -123,3 +123,15 @@ fn finite_ascii_sets_and_local_captures_stay_within_the_matcher() {
     "###,
     )
 }
+
+#[test]
+fn url_inputs_keep_ascii_labels_and_leading_empty_file_segments() {
+    check(
+        r#"
+        const p=new URLPattern({hostname:"*",pathname:"*"});
+        const r=p.exec("file://XN--//test");
+        ok(r.hostname.input==="xn--"&&r.pathname.input==="//test","file record");
+        ok(p.exec("https://a.XN--pokxncvks/").hostname.input==="a.xn--pokxncvks","ASCII domain");
+    "#,
+    );
+}
