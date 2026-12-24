@@ -71,12 +71,33 @@ fn container_type_values() {
         style_of("#c{container-type:size;container-type:normal}").container_type,
         ContainerType::Normal
     );
+    assert_eq!(
+        style_of("#c{container-type:scroll-state}").container_type,
+        ContainerType::ScrollState
+    );
+    assert_eq!(
+        style_of("#c{container-type:size scroll-state}").container_type,
+        ContainerType::SizeScrollState
+    );
+    assert_eq!(
+        style_of("#c{container-type:scroll-state inline-size}").container_type,
+        ContainerType::InlineSizeScrollState
+    );
+    assert_eq!(
+        style_of("#c{container-type:inline-size scroll-state}").container_type,
+        ContainerType::InlineSizeScrollState
+    );
     // Invalid values drop the declaration, so the earlier one stays.
     for bad in [
-        "scroll-state",
         "inline",
         "block-size",
         "size size",
+        "size inline-size",
+        "size scroll-state scroll-state",
+        "size scroll-state inline-size",
+        "normal scroll-state",
+        "scroll-state normal",
+        "scroll-state normal size",
         "1px",
         "none",
     ] {
@@ -86,6 +107,143 @@ fn container_type_values() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn scroll_state_container_type_serializes() {
+    for (css, want) in [
+        ("container-type:normal", "normal"),
+        ("container-type:size", "size"),
+        ("container-type:inline-size", "inline-size"),
+        ("container-type:scroll-state", "scroll-state"),
+        ("container-type:scroll-state size", "size scroll-state"),
+        (
+            "container-type:scroll-state inline-size",
+            "inline-size scroll-state",
+        ),
+        ("container:card / scroll-state", "scroll-state"),
+    ] {
+        let (d, c, _, _) = tree();
+        let s = author(&format!("#c{{{css}}}"));
+        let mut st = compute_styles(&d, &[&s]);
+        assert_eq!(st.get(c).unwrap().container_type.as_str(), want, "{css}");
+        let _ = &mut st;
+    }
+}
+
+#[test]
+fn scroll_state_queries_match_the_container_state() {
+    use lode_css::{ScrollState, WritingMode};
+    let (d, c, t, _) = tree();
+    let mut sizes = ContainerSizes::new();
+    let state = ScrollState {
+        stuck: ScrollState::EDGE_TOP | ScrollState::EDGE_LEFT,
+        snapped: ScrollState::SNAPPED_X
+            | ScrollState::SNAPPED_Y
+            | ScrollState::SNAPPED_BLOCK
+            | ScrollState::SNAPPED_INLINE,
+        scrollable: ScrollState::EDGE_TOP | ScrollState::EDGE_RIGHT | ScrollState::EDGE_BOTTOM,
+        scroll_axes: ScrollState::AXIS_X | ScrollState::AXIS_Y,
+    };
+    sizes.insert_scroll(c, state);
+    let base = "#c{container-type:scroll-state} #t{color:black}";
+    let m = |cond: &str| -> bool {
+        let css = format!("{base} @container {cond}{{#t{{color:red}}}}");
+        color_of(&d, &css, &sizes, t) == RED
+    };
+    // stuck
+    assert!(m("scroll-state(stuck: top)"));
+    assert!(m("scroll-state(stuck: left)"));
+    assert!(!m("scroll-state(stuck: bottom)"));
+    assert!(!m("scroll-state(stuck: right)"));
+    assert!(m("scroll-state(stuck)"));
+    assert!(!m("scroll-state(stuck: none)"));
+    assert!(m("scroll-state((stuck: top) and (stuck: left))"));
+    assert!(m("scroll-state(not ((stuck: top) and (stuck: bottom)))"));
+    assert!(m("scroll-state((stuck: right) or (stuck: left))"));
+    // snapped
+    assert!(m("scroll-state(snapped: x)"));
+    assert!(m("scroll-state(snapped: y)"));
+    assert!(m("scroll-state(snapped: block)"));
+    assert!(m("scroll-state(snapped: inline)"));
+    assert!(m("scroll-state(snapped: both)"));
+    assert!(m("scroll-state(snapped)"));
+    assert!(!m("scroll-state(snapped: none)"));
+    // scrollable
+    assert!(m("scroll-state(scrollable: top)"));
+    assert!(m("scroll-state(scrollable: right)"));
+    assert!(m("scroll-state(scrollable: bottom)"));
+    assert!(!m("scroll-state(scrollable: left)"));
+    assert!(m("scroll-state(scrollable: x)"));
+    assert!(m("scroll-state(scrollable: y)"));
+    assert!(m("scroll-state(scrollable: block)"));
+    assert!(m("scroll-state(scrollable: inline)"));
+    assert!(m("scroll-state(scrollable)"));
+    assert!(!m("scroll-state(scrollable: none)"));
+    assert!(m(
+        "scroll-state((scrollable: right) and (scrollable: bottom))"
+    ));
+    // a scroll-state condition alone does not select a size container
+    let inline = "#c{container-type:inline-size} #t{color:black} @container scroll-state(scrollable: top){#t{color:red}}";
+    assert!(color_of(&d, inline, &sizes, t) == BLACK);
+    // invalid and unsupported forms are unknown (false, also under not)
+    for bad in [
+        "scroll-state(stuck: auto)",
+        "scroll-state(stuck: true)",
+        "scroll-state(stuck:)",
+        "scroll-state(--foo)",
+        "scroll-state(scrolled: top)",
+        "scroll-state(snapped: auto)",
+        "scroll-state(scrollable: auto)",
+        "scroll-state((stuck: top) and)",
+        "scroll-state(style(stuck: top))",
+    ] {
+        assert!(!m(bad), "{bad}");
+        assert!(!m(&format!("not {bad}")), "not {bad}");
+    }
+    // logical edges follow the container's writing mode and direction
+    let vertical = "#c{container-type:scroll-state;writing-mode:vertical-lr} #t{color:black} @container scroll-state(stuck: block-start){#t{color:red}}";
+    let mut left = ContainerSizes::new();
+    left.insert_scroll(
+        c,
+        ScrollState {
+            stuck: ScrollState::EDGE_LEFT,
+            ..ScrollState::default()
+        },
+    );
+    assert!(color_of(&d, vertical, &left, t) == RED);
+    let rtl = "#c{container-type:scroll-state;direction:rtl} #t{color:black} @container scroll-state(stuck: inline-start){#t{color:red}}";
+    let mut right = ContainerSizes::new();
+    right.insert_scroll(
+        c,
+        ScrollState {
+            stuck: ScrollState::EDGE_RIGHT,
+            ..ScrollState::default()
+        },
+    );
+    assert!(color_of(&d, rtl, &right, t) == RED);
+    // a scrollable query only selects a scroll container on that axis
+    let mut x_only = ContainerSizes::new();
+    x_only.insert_scroll(
+        c,
+        ScrollState {
+            scrollable: ScrollState::EDGE_RIGHT,
+            scroll_axes: ScrollState::AXIS_X,
+            ..ScrollState::default()
+        },
+    );
+    let q = |cond: &str| {
+        let css = format!(
+            "#c{{container-type:scroll-state}} #t{{color:black}} @container {cond}{{#t{{color:red}}}}"
+        );
+        color_of(&d, &css, &x_only, t) == RED
+    };
+    assert!(q("scroll-state(scrollable: right)"));
+    assert!(!q("scroll-state(scrollable: top)"));
+    assert!(!q("scroll-state(scrollable: y)"));
+    assert!(!q("scroll-state(scrollable: block)"));
+    assert!(q("scroll-state(scrollable: inline)"));
+    let _ = WritingMode::HorizontalTb;
 }
 
 #[test]
@@ -297,6 +455,47 @@ fn no_container_ancestor_means_no_match() {
     // `not` of a missing container is not true either.
     let css = "div{color:black} @container not (min-width: 999px){div{color:red}}";
     assert_eq!(color_of(&d, css, &s, t), BLACK);
+}
+
+#[test]
+fn scroll_state_queries_are_bounded_on_adversarial_input() {
+    let deep = format!(
+        "@container scroll-state({}stuck: top{}){{a{{color:red}}}}",
+        "not (".repeat(5_000),
+        ")".repeat(5_000)
+    );
+    let s = author(&deep);
+    assert!(!s.has_container_queries());
+    let many = format!(
+        "@container scroll-state({}(stuck: top){} ){{a{{color:red}}}}",
+        "(stuck: top) and ".repeat(200),
+        " and (stuck: top)".repeat(200)
+    );
+    let s = author(&many);
+    assert!(s.has_container_queries());
+    for bad in [
+        "scroll-state()",
+        "scroll-state(not)",
+        "scroll-state(stuck: top and)",
+        "scroll-state(stuck: top top)",
+        "scroll-state(style(--a))",
+    ] {
+        let (d, c, _, _) = tree();
+        let css = format!("#c{{container-type:scroll-state}} @container {bad}{{#c{{color:red}}}}");
+        let s = author(&css);
+        assert!(s.has_container_queries(), "{bad}");
+        let st = compute_styles(&d, &[&s]);
+        assert_eq!(st.get(c).unwrap().color, BLACK, "{bad}");
+    }
+    for bad in ["scroll-state((stuck: top)", "scroll-state(stuck: top))"] {
+        let css = format!("#c{{container-type:scroll-state}} @container {bad}{{#c{{color:red}}}}");
+        assert!(!author(&css).has_container_queries(), "{bad}");
+    }
+    let long = format!(
+        "@container scroll-state(stuck: {}){{a{{color:red}}}}",
+        "top ".repeat(5_000)
+    );
+    assert!(!author(&long).has_container_queries());
 }
 
 #[test]

@@ -684,10 +684,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   items, cells and positioned boxes use the fallback for an unresolved auto height.
   Skipped `content-visibility: auto` boxes keep their normal
   layout (they are only left out of painting), so the property does not apply to them.
-- `@container` size queries and `container-type`, `container-name`, `container`: **Implemented for size queries**
-  (CSS Containment 3 §2, §3, §5). `container-type: normal | inline-size | size`,
-  `container-name: none | <custom-ident>+` (at most 16 names) and the `container` shorthand
-  (`<name>+ [/ <type>]`). `@container [<name>] <condition> { rules }` with the `@media` condition
+- `@container` size queries and `container-type`, `container-name`, `container`: **Implemented for size and scroll-state queries**
+  (CSS Containment 3 §2, §3, §5; CSS Conditional Rules 5 §5.1, §6.3). `container-type: normal |
+  [ size | inline-size ] || scroll-state`, `container-name: none | <custom-ident>+` (at most 16
+  names) and the `container` shorthand (`<name>+ [/ <type>]`). `@container [<name>] <condition> { rules }` with the `@media` condition
   grammar: `width`, `height`, `inline-size`, `block-size`, `aspect-ratio` and `orientation`
   (plain, `min-` / `max-` and range syntax), `and`, `or`, `not`, nesting; `em` resolves against the
   container's font. A rule applies when its condition holds for the nearest ancestor container
@@ -702,8 +702,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   property's initial value is used when it is not set, and its boolean form is true when the
   value differs from the initial value. A condition of `style()` queries alone selects the
   nearest ancestor element (also `container-type: normal`), filtered by the name; a condition
-  with a size feature still needs a size container. `scroll-state()`, viewport features and
-  unknown features are unknown (false). Containment: `inline-size` and `size` make the box's
+  with a size feature still needs a size container. `scroll-state(stuck: ...)`,
+  `scroll-state(snapped: ...)` and `scroll-state(scrollable: ...)` (also boolean forms, `none`,
+  physical and logical edges/axes, `and` / `or` / `not` and nesting) query the nearest
+  `scroll-state` container: `stuck` when a sticky box is shifted toward the edge, `snapped` when
+  it is a snap target at its snap position, `scrollable` when its user-scrollable scrollport can
+  still move past the edge/axis (logical values follow the query container's writing mode and
+  direction, snapped block/inline the snap container's); scrollable queries select only a
+  container scrollable on the queried axis. Scroll state is snapshotted after layout
+  (`lode_layout::stuck_states`, the snap positions and the scroll offsets) into
+  `ContainerSizes::insert_scroll`, restyle runs when it changes (including scrolling), and
+  `scroll-state(scrolled)` / viewport / unknown features are unknown (false). Containment: `inline-size` and `size` make the box's
   intrinsic inline size (shrink-to-fit, `fit-content`, flex basis) that of an empty box; `size`
   also gives an `auto` height of 0 for block boxes (the contents overflow). Style and layout are
   separate passes, so `lodestone` lays out with all `@container` rules false, records the container
@@ -712,7 +721,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `MAX_STYLE_LAYOUT_PASSES` (4) passes have run; the last pass wins as it is. A document without
   `@container` rules takes one pass. **Deviations:** layer order declared inside `@container`
   counts whether or not the query holds; `@counter-style` inside `@container` is dropped; size
-  containment is not applied to table cells' own sizing algorithms; `container-type: scroll-state` is not supported (invalid).
+  containment is not applied to table cells' own sizing algorithms; `scroll-state(scrolled)` is
+  not supported (unknown); a scrollable query with a bare/`none` value requires a user-scrollable
+  axis; `snapped` uses the settled snap position; snap state is not computed for the initial
+  `style_and_layout` of an `<iframe>` document until its first refresh.
   **`contain` property** (CSS Containment 2 §2): **Implemented**. `none | strict | content |
   [ [size | inline-size] || layout || style || paint ]`, with `strict` = `size layout style
   paint` and `content` = `layout style paint`, parsed, cascaded and serialized (the computed

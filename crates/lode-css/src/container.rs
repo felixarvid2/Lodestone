@@ -28,7 +28,10 @@ use crate::media::ContainerEnv;
 use crate::parser::BlockCond;
 use crate::registered::Registry;
 use crate::varmap::VarMap;
-use crate::{ComputedStyle, ContainerSizes, ContainerType, Stylesheet, Viewport};
+use crate::{
+    ComputedStyle, ContainerSizes, ContainerType, Direction, ScrollState, Stylesheet, Viewport,
+    WritingMode,
+};
 
 /// Query container ancestors searched for one query; a farther match is not found (the query
 /// is then false). Bounds the cost of a deep stack of differently named containers.
@@ -42,15 +45,19 @@ struct Container {
     node: NodeId,
     ty: ContainerType,
     vertical: bool,
+    wm: WritingMode,
+    rtl: bool,
     names: Vec<Arc<str>>,
     font_size: f32,
     /// Its computed custom properties, for `style()` queries.
     vars: VarMap,
+    /// Its snapshotted scroll state, for `scroll-state()` queries.
+    scroll: ScrollState,
 }
 
 /// Whether the queries below an element see another container in it than before.
 pub(crate) fn changed(old: Option<&ComputedStyle>, new: &ComputedStyle) -> bool {
-    let is = |s: &ComputedStyle| s.container_type != ContainerType::Normal;
+    let is = |s: &ComputedStyle| !s.container_type.is_normal();
     // Any element is a query container for `style()` queries, so a `container-name` change on a
     // `normal` element changes which ancestor a named style query selects.
     let named = |s: &ComputedStyle| !s.container_name.is_empty();
@@ -58,6 +65,7 @@ pub(crate) fn changed(old: Option<&ComputedStyle>, new: &ComputedStyle) -> bool 
         Some(old) if is(old) && is(new) => {
             old.container_type != new.container_type
                 || old.writing_mode != new.writing_mode
+                || old.direction != new.direction
                 || old.container_name != new.container_name
                 || old.font_size != new.font_size
         }
@@ -149,9 +157,12 @@ impl<'a> CqState<'a> {
             node,
             ty: style.container_type,
             vertical: style.writing_mode.is_vertical(),
+            wm: style.writing_mode,
+            rtl: style.direction == Direction::Rtl,
             names: style.container_name.clone(),
             font_size: style.font_size,
             vars: vars.clone(),
+            scroll: self.sizes.scroll_state(node).unwrap_or_default(),
         });
         self.cache.clear();
     }
@@ -164,7 +175,7 @@ impl<'a> CqState<'a> {
             self.stack
                 .iter()
                 .rev()
-                .filter(|c| c.ty != ContainerType::Normal)
+                .filter(|c| c.ty.has_size_query())
                 .take(MAX_CONTAINER_SCAN)
         };
         let dim = |c: &Container, height: bool| {
@@ -174,21 +185,18 @@ impl<'a> CqState<'a> {
         };
         let physical = |height| {
             scan()
-                .find(|c| {
-                    c.ty != ContainerType::Normal
-                        && (c.ty == ContainerType::Size || c.vertical == height)
-                })
+                .find(|c| c.ty.has_full_size() || c.vertical == height)
                 .and_then(|c| dim(c, height))
         };
         CqUnits {
             w: physical(false).unwrap_or(vp.width),
             h: physical(true).unwrap_or(vp.height),
             i: scan()
-                .find(|c| c.ty != ContainerType::Normal)
+                .find(|c| c.ty.has_size_query())
                 .and_then(|c| dim(c, c.vertical))
                 .unwrap_or(vp.width),
             b: scan()
-                .find(|c| c.ty == ContainerType::Size)
+                .find(|c| c.ty.has_full_size())
                 .and_then(|c| dim(c, !c.vertical))
                 .unwrap_or(vp.height),
         }
@@ -268,10 +276,20 @@ impl<'a> CqState<'a> {
             .stack
             .iter()
             .rev()
-            .filter(|c| match c.ty {
-                ContainerType::Normal => q.style_only,
-                ContainerType::Size => true,
-                ContainerType::InlineSize => q.inline_only[usize::from(c.vertical)],
+            .filter(|c| {
+                let size_ok = !q.has_size
+                    || c.ty.has_full_size()
+                    || (c.ty.has_inline_size() && q.inline_only[usize::from(c.vertical)]);
+                let scroll_ok = if !q.has_scroll {
+                    true
+                } else {
+                    c.ty.is_scroll_state() && q.scroll_axes_ok(c.wm, c.scroll.scroll_axes)
+                };
+                if c.ty.is_normal() {
+                    q.style_only
+                } else {
+                    size_ok && scroll_ok
+                }
             })
             .take(MAX_CONTAINER_SCAN)
             .find(|c| q.name.as_ref().is_none_or(|n| c.names.contains(n)));
@@ -279,12 +297,12 @@ impl<'a> CqState<'a> {
             return false;
         };
         let size = self.sizes.get(c.node);
-        let width = if c.ty == ContainerType::Size || !c.vertical {
+        let width = if c.ty.has_full_size() || !c.vertical {
             size.map(|(w, _)| w)
         } else {
             None
         };
-        let height = if c.ty == ContainerType::Size || c.vertical {
+        let height = if c.ty.has_full_size() || c.vertical {
             size.map(|(_, h)| h)
         } else {
             None
@@ -292,6 +310,8 @@ impl<'a> CqState<'a> {
         q.matches(ContainerEnv {
             environment: self.environment,
             vertical: c.vertical,
+            wm: c.wm,
+            rtl: c.rtl,
             width,
             height,
             font_size: c.font_size,
@@ -300,6 +320,7 @@ impl<'a> CqState<'a> {
             vars: &c.vars,
             reg,
             hasher,
+            scroll: c.scroll,
         })
     }
 }

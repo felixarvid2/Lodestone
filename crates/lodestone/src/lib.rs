@@ -402,6 +402,7 @@ impl Engine {
                 &lode_layout::LayoutCache::new(),
                 &lode_layout::ImageMap::new(),
             ),
+            ScrollView::none(),
         );
 
         let t = Instant::now();
@@ -507,6 +508,7 @@ impl Engine {
                 config.css_size(),
                 Some(&mut stages),
                 (&cache, &lode_layout::ImageMap::new()),
+                ScrollView::none(),
             );
             let t = Instant::now();
             let (list, _hits) = lode_paint::build_display_list_with_hits(&layout);
@@ -3175,6 +3177,12 @@ impl View {
                 viewport.css_size(),
                 None,
                 (&page.layout_cache, &page.images.by_node),
+                ScrollView {
+                    scroll_x: page.scroll_x,
+                    scroll_y: self.scroll_y,
+                    offsets: Some(&page.offsets),
+                    snaps: Some(&page.snaps),
+                },
                 Anim::Live {
                     transitions: &mut page.transitions,
                     now: anim_now,
@@ -3204,7 +3212,7 @@ impl View {
             )
             .0;
         }
-        page.refresh_scroll();
+        page.refresh_scroll(self.scroll_y);
         self.counters.restyles += 1;
         self.counters.relayouts += 1;
         self.clamp_scroll();
@@ -3272,6 +3280,12 @@ impl View {
                 self.viewport.css_size(),
                 None,
                 (&page.layout_cache, &page.images.by_node),
+                ScrollView {
+                    scroll_x: page.scroll_x,
+                    scroll_y: self.scroll_y,
+                    offsets: Some(&page.offsets),
+                    snaps: Some(&page.snaps),
+                },
                 Anim::Live {
                     transitions: &mut page.transitions,
                     now: self.anim_now,
@@ -3294,6 +3308,12 @@ impl View {
                     self.viewport.css_size(),
                     None,
                     (&page.layout_cache, &page.images.by_node),
+                    ScrollView {
+                        scroll_x: page.scroll_x,
+                        scroll_y: self.scroll_y,
+                        offsets: Some(&page.offsets),
+                        snaps: Some(&page.snaps),
+                    },
                     Anim::Live {
                         transitions: &mut page.transitions,
                         now: self.anim_now,
@@ -3315,7 +3335,7 @@ impl View {
                 )
                 .0;
             }
-            page.refresh_scroll();
+            page.refresh_scroll(self.scroll_y);
             self.counters.restyles += 1;
             self.counters.relayouts += 1;
         }
@@ -3444,16 +3464,21 @@ impl View {
             let scroll_y = self.scroll_y;
             let size = self.viewport.css_size();
             let mut anim_changed = false;
+            let mut state_changed = false;
             if let Some(page) = self.page.as_mut() {
                 anim_changed = page.refresh_scroll_animations(scroll_y, size);
-                if anim_changed || page.paint_follows_scroll() {
+                if page.author.iter().any(|s| s.has_scroll_state_queries()) {
+                    page.dirty.restyle_all();
+                    state_changed = true;
+                }
+                if anim_changed || state_changed || page.paint_follows_scroll() {
                     page.rebuild_paint(scroll_y);
                     self.counters.display_list_builds += 1;
                 } else {
                     page.scrolled_bars(scroll_y);
                 }
             }
-            if anim_changed {
+            if anim_changed || state_changed {
                 self.flush_rendering(false);
             }
             self.invalidate_frame();
@@ -5334,7 +5359,8 @@ impl View {
                 Some(&layout_cache),
                 &images.by_node,
             );
-            container_sizes_hold(&styles, &layout).then_some((styles, layout))
+            container_sizes_hold(&document, &styles, &layout, ScrollView::none())
+                .then_some((styles, layout))
         });
         let (mut styles, mut layout) = early.unwrap_or_else(|| {
             let (styles, layout, _, _) = style_and_layout(
@@ -5346,6 +5372,7 @@ impl View {
                 self.viewport.css_size(),
                 None,
                 (&layout_cache, &images.by_node),
+                ScrollView::none(),
             );
             (styles, layout)
         });
@@ -5362,6 +5389,7 @@ impl View {
                 self.viewport.css_size(),
                 None,
                 (&layout_cache, &images.by_node),
+                ScrollView::none(),
             );
         }
         images.touch_inline();
@@ -5537,7 +5565,7 @@ impl View {
         // The first styles: what later style changes transition from, and the transitions of
         // the elements with a starting style.
         page.started_at_build = transitions::first_styles(&mut page);
-        page.refresh_scroll();
+        page.refresh_scroll(0.0);
         let size = self.viewport.css_size();
         page.refresh_scroll_animations(0.0, size);
         if page.sheet_cache.pending_applied() > 0 {
@@ -6040,6 +6068,12 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
         let holds = settle_container_sizes(
             &inputs,
             page.transitions.overrides(),
+            ScrollView {
+                scroll_x: page.scroll_x,
+                scroll_y: env.scroll_y,
+                offsets: Some(&page.offsets),
+                snaps: Some(&page.snaps),
+            },
             (&mut page.styles, &mut page.layout, o),
             |styles| {
                 layout_kept_styles(
@@ -6177,7 +6211,17 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
             (&page.layout_cache, &page.images.by_node),
             env,
         );
-        full = !container_sizes_hold(&page.styles, &page.layout);
+        full = !container_sizes_hold(
+            &page.document,
+            &page.styles,
+            &page.layout,
+            ScrollView {
+                scroll_x: page.scroll_x,
+                scroll_y: env.scroll_y,
+                offsets: Some(&page.offsets),
+                snaps: Some(&page.snaps),
+            },
+        );
     }
     if full {
         if first_style {
@@ -6196,6 +6240,12 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
             env.viewport.css_size(),
             None,
             (&page.layout_cache, &page.images.by_node),
+            ScrollView {
+                scroll_x: page.scroll_x,
+                scroll_y: env.scroll_y,
+                offsets: Some(&page.offsets),
+                snaps: Some(&page.snaps),
+            },
             Anim::Live {
                 transitions: &mut page.transitions,
                 now: env.anim_now,
@@ -6224,6 +6274,12 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 env.viewport.css_size(),
                 None,
                 (&page.layout_cache, &page.images.by_node),
+                ScrollView {
+                    scroll_x: page.scroll_x,
+                    scroll_y: env.scroll_y,
+                    offsets: Some(&page.offsets),
+                    snaps: Some(&page.snaps),
+                },
                 Anim::Live {
                     transitions: &mut page.transitions,
                     now: env.anim_now,
@@ -6262,7 +6318,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
         page.images.place_inline();
     }
     scroll_anchor::restore(page, &mut env.scroll_y, anchors);
-    page.refresh_scroll();
+    page.refresh_scroll(env.scroll_y);
     env.clamp_scroll(page);
     let size = env.viewport.css_size();
     // What this changes is restyled by the next pass, which need not come to paint anything.
@@ -6313,11 +6369,112 @@ fn layout_kept_styles(
     layout
 }
 
-/// The content-box sizes of the query containers in `layout`.
-fn container_sizes(layout: &lode_layout::LayoutTree) -> lode_css::ContainerSizes {
+/// The scroll offsets and snap positions a layout pass sees, for scroll-state container
+/// queries (CSS Conditional Rules 5 §6.3.1).
+#[derive(Clone, Copy)]
+pub(crate) struct ScrollView<'a> {
+    pub(crate) scroll_x: f32,
+    pub(crate) scroll_y: f32,
+    pub(crate) offsets: Option<&'a std::collections::HashMap<lode_dom::NodeId, (f32, f32)>>,
+    pub(crate) snaps: Option<&'a crate::scroll::SnapData>,
+}
+
+impl ScrollView<'static> {
+    pub(crate) fn none() -> ScrollView<'static> {
+        ScrollView {
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+            offsets: None,
+            snaps: None,
+        }
+    }
+}
+
+/// The content-box sizes and scroll states of the query containers in `layout`.
+fn container_sizes(
+    doc: &lode_dom::Document,
+    styles: &lode_css::StyledDocument,
+    layout: &lode_layout::LayoutTree,
+    view: ScrollView<'_>,
+) -> lode_css::ContainerSizes {
+    use lode_css::{Overflow, ScrollState};
     let mut sizes = lode_css::ContainerSizes::new();
     for (node, w, h) in lode_layout::container_sizes(layout) {
         sizes.insert(node, w, h);
+    }
+    let has_scroll_state = doc.descendants(doc.root()).any(|n| {
+        doc.element(n).is_some()
+            && styles
+                .get(n)
+                .is_some_and(|s| s.container_type.is_scroll_state())
+    });
+    if !has_scroll_state {
+        return sizes;
+    }
+    let empty = std::collections::HashMap::new();
+    let offsets = view.offsets.unwrap_or(&empty);
+    let scrollers: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollContainer> =
+        lode_layout::scroll_containers(layout)
+            .into_iter()
+            .map(|c| (c.node, c))
+            .collect();
+    let at = lode_layout::Point {
+        x: view.scroll_x,
+        y: view.scroll_y,
+    };
+    let stuck = lode_layout::stuck_states(layout, at, offsets);
+    let snapped = view.snaps.map_or_else(Default::default, |s| {
+        s.snapped_states((view.scroll_x, view.scroll_y), offsets)
+    });
+    let root_el = doc.document_element();
+    let max_x = (layout.document_width - layout.viewport.width).max(0.0);
+    let max_y = (layout.document_height - layout.viewport.height).max(0.0);
+    for n in doc.descendants(doc.root()) {
+        let Some(st) = styles.get(n) else {
+            continue;
+        };
+        if !st.container_type.is_scroll_state() {
+            continue;
+        }
+        let (ox, oy, user_x, user_y, mx, my) = if Some(n) == root_el {
+            let user = |o: Overflow| !matches!(o, Overflow::Hidden | Overflow::Clip);
+            (
+                view.scroll_x,
+                view.scroll_y,
+                user(st.overflow_x),
+                user(st.overflow_y),
+                max_x,
+                max_y,
+            )
+        } else if let Some(c) = scrollers.get(&n) {
+            let (ox, oy) = offsets.get(&n).copied().unwrap_or((0.0, 0.0));
+            let (ox, oy) = c.clamp((ox, oy));
+            (ox, oy, c.user_x, c.user_y, c.max_x(), c.max_y())
+        } else {
+            (0.0, 0.0, false, false, 0.0, 0.0)
+        };
+        let mut state = ScrollState::default();
+        if user_x {
+            state.scroll_axes |= ScrollState::AXIS_X;
+        }
+        if user_y {
+            state.scroll_axes |= ScrollState::AXIS_Y;
+        }
+        if user_x && ox > 0.0 {
+            state.scrollable |= ScrollState::EDGE_LEFT;
+        }
+        if user_x && ox < mx {
+            state.scrollable |= ScrollState::EDGE_RIGHT;
+        }
+        if user_y && oy > 0.0 {
+            state.scrollable |= ScrollState::EDGE_TOP;
+        }
+        if user_y && oy < my {
+            state.scrollable |= ScrollState::EDGE_BOTTOM;
+        }
+        state.stuck = stuck.get(&n).copied().unwrap_or(0);
+        state.snapped = snapped.get(&n).copied().unwrap_or(0);
+        sizes.insert_scroll(n, state);
     }
     sizes
 }
@@ -6328,6 +6485,7 @@ fn container_sizes(layout: &lode_layout::LayoutTree) -> lode_css::ContainerSizes
 fn settle_container_sizes(
     inputs: &transitions::RestyleInputs<'_>,
     overrides: &lode_css::Overrides,
+    view: ScrollView<'_>,
     (styles, layout, outcome): (
         &mut lode_css::StyledDocument,
         &mut lode_layout::LayoutTree,
@@ -6337,7 +6495,7 @@ fn settle_container_sizes(
 ) -> bool {
     for _ in 0..MAX_STYLE_LAYOUT_PASSES {
         *layout = lay_out(styles);
-        let sizes = container_sizes(layout);
+        let sizes = container_sizes(inputs.doc, styles, layout, view);
         if styles.container_sizes().is_none_or(|old| *old == sizes) {
             return true;
         }
@@ -6366,12 +6524,14 @@ fn settle_container_sizes(
 /// Whether the containers have the sizes in `layout`, a layout of `styles`, that the styles were
 /// computed with (true for styles that do not depend on them).
 fn container_sizes_hold(
+    doc: &lode_dom::Document,
     styles: &lode_css::StyledDocument,
     layout: &lode_layout::LayoutTree,
+    view: ScrollView<'_>,
 ) -> bool {
     styles
         .container_sizes()
-        .is_none_or(|sizes| *sizes == container_sizes(layout))
+        .is_none_or(|sizes| *sizes == container_sizes(doc, styles, layout, view))
 }
 
 /// Most style + layout passes for one document with `@container` rules or container query
@@ -6397,6 +6557,7 @@ fn style_and_layout(
     size: Size,
     stages: Option<&mut lode_layout::LayoutTimings>,
     cache: (&lode_layout::LayoutCache, &lode_layout::ImageMap),
+    view: ScrollView<'_>,
 ) -> (
     lode_css::StyledDocument,
     lode_layout::LayoutTree,
@@ -6412,6 +6573,7 @@ fn style_and_layout(
         size,
         stages,
         cache,
+        view,
         Anim::Fixed(&lode_css::Overrides::default()),
     )
 }
@@ -6445,6 +6607,7 @@ fn style_and_layout_animated(
     size: Size,
     mut stages: Option<&mut lode_layout::LayoutTimings>,
     (cache, images): (&lode_layout::LayoutCache, &lode_layout::ImageMap),
+    view: ScrollView<'_>,
     mut anim: Anim<'_>,
 ) -> (
     lode_css::StyledDocument,
@@ -6542,7 +6705,7 @@ fn style_and_layout_animated(
         if last {
             return (styles, layout, style_time, layout_time);
         }
-        let mut next = container_sizes(&layout);
+        let mut next = container_sizes(document, &styles, &layout, view);
         if next == sizes {
             if !settle(&mut anim, &mut styles, &sizes) {
                 return (styles, layout, style_time, layout_time);
@@ -6563,7 +6726,7 @@ fn style_and_layout_animated(
             if pass >= MAX_STYLE_LAYOUT_PASSES {
                 return (styles, layout, style_time, layout_time);
             }
-            next = container_sizes(&layout);
+            next = container_sizes(document, &styles, &layout, view);
             if next == sizes {
                 return (styles, layout, style_time, layout_time);
             }
