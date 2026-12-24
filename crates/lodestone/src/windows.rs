@@ -564,7 +564,10 @@ impl WindowTree {
             (
                 target,
                 MessageEventInit {
-                    data: data.clone(),
+                    data: match sender_origin.same_origin(&entry.origin) {
+                        true => data.clone(),
+                        false => data.clone().for_other_origin(),
+                    },
                     origin: if matches!(data.route(), Some((_, false))) {
                         String::new()
                     } else {

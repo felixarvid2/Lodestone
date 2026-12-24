@@ -79,5 +79,8 @@
         iterator: Symbol.iterator,
         asyncIterator: Symbol.asyncIterator,
     };
+    // What structured clones need of the lazy bindings: how to install them, and their classes
+    // once they are.
+    record.clones = {__proto__: null};
     return O.freeze(record);
 })

@@ -70,6 +70,15 @@ impl crate::JsCtx<'_> {
 #[derive(JsData, Finalize, Trace)]
 struct Handle(#[unsafe_ignore_trace] Arc<Module>);
 
+/// The module of a handle, for a structured clone.
+pub(in crate::dom) fn module_of(handle: &JsObject) -> Option<Arc<Module>> {
+    Some(handle.downcast_ref::<Handle>()?.0.clone())
+}
+
+pub(in crate::dom) fn handle(module: Arc<Module>) -> JsObject {
+    JsObject::from_proto_and_data(None, Handle(module))
+}
+
 /// A function of the page that a module imports.
 struct Import {
     callee: JsObject,
@@ -474,7 +483,7 @@ fn compile(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
         return Ok(JsString::from("the module is too large").into());
     };
     Ok(match Module::new(&bytes) {
-        Ok(module) => JsObject::from_proto_and_data(None, Handle(Arc::new(module))).into(),
+        Ok(module) => handle(Arc::new(module)).into(),
         Err(error) => JsString::from(error.to_string()).into(),
     })
 }

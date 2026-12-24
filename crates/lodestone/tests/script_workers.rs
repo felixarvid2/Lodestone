@@ -1442,3 +1442,65 @@ fn webassembly_runs_in_a_worker_under_the_creators_policy() {
         );
     });
 }
+
+#[test]
+fn a_webassembly_module_goes_to_a_worker_and_back() {
+    let source = r#"
+        const u=url(`onmessage=e=>{
+            const {module,again}=e.data;
+            const f=new WebAssembly.Instance(module).exports.f();
+            postMessage([module===again,module instanceof WebAssembly.Module,f].join());
+            postMessage(module);
+        }`);
+        const bytes=new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,7,5,1,1,102,0,0,10,6,1,4,0,65,42,11]);
+        const module=new WebAssembly.Module(bytes), w=watch(new Worker(u));
+        w.addEventListener("message",e=>{
+            if(typeof e.data!=="string")console.log(new WebAssembly.Instance(e.data).exports.f());
+        });
+        w.postMessage({module,again:module});
+        const copy=structuredClone(module);
+        console.log(copy!==module,WebAssembly.Module.exports(copy)[0].name);
+        const refused=f=>{try{f();console.log("taken")}catch(e){console.log(e.name)}};
+        refused(()=>history.pushState(module,""));
+        refused(()=>structuredClone(new WebAssembly.Instance(module)));
+        refused(()=>structuredClone(new WebAssembly.Memory({initial:1})));
+    "#;
+    big_stack(move || {
+        check(
+            source,
+            "",
+            &[
+                "true f",
+                "DataCloneError",
+                "DataCloneError",
+                "DataCloneError",
+                "true,true,42",
+                "[object WebAssembly.Module]",
+                "42",
+            ],
+        );
+    });
+}
+
+#[test]
+fn a_webassembly_module_does_not_reach_another_origin() {
+    big_stack(|| {
+        let html = r#"<iframe id=f sandbox=allow-scripts srcdoc="<script>
+            onmessage=e=>parent.postMessage(typeof e.data,'*');
+            onmessageerror=()=>parent.postMessage('error','*')</script>"></iframe><script>
+            onmessage=e=>console.log(e.data);
+            f.onload=()=>{
+                const bytes=new Uint8Array([0,97,115,109,1,0,0,0]);
+                f.contentWindow.postMessage(1,"*");
+                f.contentWindow.postMessage(new WebAssembly.Module(bytes),"*");
+            }</script>"#;
+        let mut v = start(page(html, ""));
+        let mut events = settle(&mut v);
+        for _ in 0..20 {
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+        }
+        assert_eq!(errors(&events), Vec::<&str>::new());
+        assert_eq!(console(&events), ["number", "error"]);
+    });
+}

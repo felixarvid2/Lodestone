@@ -278,5 +278,8 @@
         }
         def(C.prototype,tag,{__proto__:null,value:"WebAssembly."+keys[i],configurable:true});
     }
+    // For structured clones (navigation/clone.js), which copy the handle; null for what has none.
+    P.clones.handleOf=o=>{const s=has(slot,o);return s&&(s.kind==="Module"?s.value:null)};
+    P.clones.moduleOf=moduleOf;
     share(G,"WebAssembly",{__proto__:null,value:WebAssembly,writable:true,configurable:true});
 })

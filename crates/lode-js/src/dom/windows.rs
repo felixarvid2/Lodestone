@@ -92,6 +92,13 @@ impl Message {
     pub fn charge(&self) -> usize {
         self.0.charge()
     }
+    /// The message as a window of another origin gets it.
+    pub fn for_other_origin(self) -> Self {
+        match self.0.holds_module() {
+            true => Self(HistoryState::unreadable(), self.1, self.2),
+            false => self,
+        }
+    }
     fn same(&self, other: &Message) -> bool {
         self.0.same(&other.0)
     }

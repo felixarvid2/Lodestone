@@ -38,6 +38,9 @@
         const binary=blob(o);
         if(binary)return binary;
         if(ordinary){
+            const module=lent?.handleOf?.(o);
+            if(module)return ["Module",module];
+            if(module===null)throw new Exception("A WebAssembly object cannot be cloned","DataCloneError");
             const Image=lent?.ImageData;
             if(!Image||!instance(Image,o))return null;
             const d=desc(o,"data")?.value;
@@ -92,6 +95,10 @@
                     if(!lent)throw new Exception("No ImageData here","DataCloneError");
                     lent.canvas();
                     return new lent.ImageData(new types[2](a[0],a[1],a[2]),a[3],a[4]);
+                case "Module":
+                    if(!lent?.wasm)throw new Exception("No WebAssembly here","DataCloneError");
+                    lent.wasm();
+                    return lent.moduleOf(a[0]);
                 case "Error":return a[0]===7?new errors[7]([],a[1]):new errors[a[0]](a[1]);
             }
         }

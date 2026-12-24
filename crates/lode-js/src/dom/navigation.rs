@@ -5,7 +5,7 @@ pub(super) mod form;
 pub(super) mod state;
 pub(super) use form::{form_members, install_request_submit};
 pub use state::{HistoryState, MAX_STATE_BYTES};
-pub(super) use state::{clone_images, install_copier};
+pub(super) use state::{install_copier, lend};
 
 use std::{cell::RefCell, rc::Rc};
 
