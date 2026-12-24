@@ -3079,7 +3079,7 @@ fn paint_head<'a>(
             },
             Extent::of_rect(rect),
         );
-    } else if has_area {
+    } else if has_area && !controls::covers_background(b) {
         paint_backgrounds(out, b, frame, canvas, images, (&dims, rect, radii));
     }
     if shadows {

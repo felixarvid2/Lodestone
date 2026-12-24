@@ -661,17 +661,17 @@ fn hostile_list_box_stays_bounded() {
 #[test]
 fn selectors_style_controls_from_their_attributes() {
     let (_v, f) = render(
-        "<style>input{display:block;width:20px;height:20px;border:0;padding:4px;background:#00f;margin:0}\
+        "<style>input{display:block;width:20px;height:20px;border:0;padding:4px;background:#00f;margin:0;appearance:none}\
          input:checked{background:#f00}input:disabled{background:#0f0}</style>\
          <input type=checkbox checked><input type=checkbox disabled><input type=checkbox>",
         60,
         120,
     );
-    // The mark is drawn in the content box: the padding shows the box's own background (the
-    // boxes are 28px high with the content-box sizing of the rule above).
+    // Without a mark of the browser the boxes show their own background. (With one they do not,
+    // and have no padding, in Chromium.)
     assert_eq!(px(&f, 1, 1), [255, 0, 0, 255]);
-    assert_eq!(px(&f, 1, 29), [0, 255, 0, 255]);
-    assert_eq!(px(&f, 1, 57), [0, 0, 255, 255]);
+    assert_eq!(px(&f, 1, 21), [0, 255, 0, 255]);
+    assert_eq!(px(&f, 1, 41), [0, 0, 255, 255]);
 }
 
 #[test]

@@ -707,9 +707,15 @@ impl Builder<'_> {
             empty.kind = kind;
             return empty;
         }
-        // An `<img>`, a checkbox / radio button, `progress`, `meter`, `range` or `color` input
-        // is a replaced element: no children, no `::before` / `::after`.
+        // An `<img>`, `progress`, `meter`, `range` or `color` input is a replaced element: no
+        // children, no `::before` / `::after`. A checkbox or radio button has them, over its
+        // mark: pages draw their own with `appearance: none`.
         let mark = self.check_mark(el);
+        let is_check = matches!(
+            mark,
+            Some(ControlMark::Checkbox { .. } | ControlMark::Radio { .. })
+        );
+        let mark = mark.filter(|_| !is_check);
         // An element whose `content` is an image is replaced by it, once it is there.
         if let Some(image) = style.content_image()
             && self.images.urls.contains_key(image)
@@ -779,6 +785,7 @@ impl Builder<'_> {
             _ => None,
         };
         if let Some(display) = block
+            && !is_check
             && self.doc.element(el).is_some_and(|e| {
                 e.namespace == lode_dom::Namespace::Html
                     && matches!(e.name.as_str(), "input" | "select" | "textarea")
@@ -800,7 +807,7 @@ impl Builder<'_> {
             | Display::InlineGrid
             | Display::GridLanes
             | Display::InlineGridLanes
-                if self.is_field(el) =>
+                if !is_check && self.is_field(el) =>
             {
                 return self.principal(kind, el, &field_block(style), depth);
             }
@@ -850,7 +857,10 @@ impl Builder<'_> {
             order: self.order(el),
             style: boxed_clone(style),
             content,
-            extra: self.select_arrow(el).map(|m| Box::new(BoxExtra::Decor(m))),
+            extra: self
+                .select_arrow(el)
+                .or_else(|| self.check_mark(el).filter(|_| is_check))
+                .map(|m| Box::new(BoxExtra::Decor(m))),
             abs,
             first_line,
             inline_relative: None,
@@ -1311,7 +1321,9 @@ impl Builder<'_> {
             order: self.order(el),
             style: boxed_clone(style),
             content: BoxContent::Blocks(items),
-            extra: None,
+            // Only a checkbox or radio button gets here with a mark.
+            extra: (self.is_field(el).then(|| self.check_mark(el)).flatten())
+                .map(|m| Box::new(BoxExtra::Decor(m))),
             abs,
             inline_relative: None,
         }

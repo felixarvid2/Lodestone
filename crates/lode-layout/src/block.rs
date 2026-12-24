@@ -4951,6 +4951,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     let digit = self.label_width("0", &font, &style);
                     return Some((finite((34.0 * digit).ceil()), None));
                 }
+                lode_dom::forms::InputType::Checkbox | lode_dom::forms::InputType::Radio
+                    if style.appearance.draws_native() =>
+                {
+                    let size = finite(non_negative(13.0 * style.effective_zoom));
+                    return Some((size, Some(size)));
+                }
                 _ => return None,
             },
             _ => return None,
@@ -5056,6 +5062,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         match e.name.as_str() {
             "button" => r.baseline.or(Some(content)),
             "input" => match lode_dom::forms::input_type(e)? {
+                T::Checkbox | T::Radio if !self.style_of(b).appearance.draws_native() => r.baseline,
                 T::Checkbox | T::Radio | T::Range => {
                     let b = d.border_box();
                     Some(finite(b.y + b.height))
@@ -6046,7 +6053,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             // `auto` width stretches or shrinks between the offsets, and one without an
             // intrinsic width would otherwise collapse to nothing.
             r.control.is_none().then(|| {
-                crate::replaced::used_size(style, r.natural(style), Some(cbw), Some(cbh)).0
+                let (nat, room) = (r.natural(style), Some(keyword_avail()));
+                crate::replaced::used_size_in(style, nat, Some(cbw), Some(cbh), room).0
             })
         });
         let fit_width = ((pa.is_some() && !stretch_h || own_h.is_some()) && width_value.is_none())

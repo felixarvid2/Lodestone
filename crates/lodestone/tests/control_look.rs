@@ -104,6 +104,94 @@ fn controls_are_as_large_as_in_chromium_and_on_the_same_baseline() {
 }
 
 #[test]
+fn a_check_box_has_generated_contents() {
+    // Pages draw their own boxes and switches with `::before`, `::after` and `appearance: none`.
+    let style = "<style>.n{appearance:none}.t::before{content:'abc'}\
+                 .k::after{content:'';display:block;width:16px;height:16px}</style>";
+    let expected = [
+        (
+            "<input type=checkbox style='padding:4px;border:1px solid'>",
+            "13 13 3",
+        ),
+        (
+            "<input type=checkbox style='width:auto;height:30px'>",
+            "13 30 3",
+        ),
+        ("<input type=checkbox style='display:flex'>", "13 13 21"),
+        ("<input type=checkbox style='zoom:2'>", "26 26 6"),
+        ("<input type=checkbox class=n>", "0 0 11"),
+        (
+            "<input type=checkbox class=n style='width:20px;height:20px'>",
+            "20 20 3",
+        ),
+        (
+            "<input type=radio class=n style='padding:4px;border:1px solid'>",
+            "10 10 4",
+        ),
+        ("<input type=checkbox class='n t'>", "21.5 15 3"),
+        ("<input type=checkbox class='t'>", "13 13 3"),
+        (
+            "<input type=checkbox class='n t' style='display:inline-grid;height:40px;place-content:center'>",
+            "21.5 40 3",
+        ),
+        (
+            "<input type=radio class='n k' style='width:40px;height:20px'>",
+            "40 20 3",
+        ),
+        (
+            "<input type=radio class='n k' style='display:inline-grid;width:40px;height:20px;place-content:center'>",
+            "40 20 3",
+        ),
+        (
+            "<input type=checkbox class='n t' style='display:block'>",
+            "21.5 15 21",
+        ),
+        (
+            "<input type=checkbox class='n t' style='float:left'>",
+            "21.5 15 3",
+        ),
+    ];
+    let controls: Vec<&str> = expected.iter().map(|e| e.0).collect();
+    let mut with_style = controls.clone();
+    let first = format!("{}{style}", controls[0]);
+    with_style[0] = &first;
+    let got: Vec<_> = controls.iter().copied().zip(sizes(&with_style)).collect();
+    let expected: Vec<_> = expected.iter().map(|&(c, s)| (c, s.to_owned())).collect();
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn a_drawing_out_of_flow_fills_the_room_its_offsets_leave() {
+    let image = "src=\"data:image/svg+xml,\
+         <svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 92'/>\"";
+    let boxes: String = [
+        "left:50%;top:50%;max-width:400px",
+        "left:50%;top:50%;max-width:200px;max-height:150px",
+        "",
+        "right:100px;margin:10px",
+        "left:20px;right:100px",
+    ]
+    .iter()
+    .map(|s| format!("<div class=c><img {image} style='position:absolute;{s}'></div>"))
+    .collect();
+    let got = answers(&format!(
+        "<style>.c{{position:relative;width:560px;height:300px}}</style>{boxes}\
+         <script>onload = () => document.querySelectorAll('img').forEach(i => {{\
+           const r = i.getBoundingClientRect(), p = i.parentNode.getBoundingClientRect();\
+           console.log([r.x - p.x, r.y - p.y, r.width, r.height].map(Math.round).join(' '));\
+         }})</script>"
+    ));
+    let expected = [
+        "280 150 280 268",
+        "280 150 157 150",
+        "0 0 560 537",
+        "10 10 440 422",
+        "20 0 440 422",
+    ];
+    assert_eq!(got, expected);
+}
+
+#[test]
 fn the_padding_of_a_drop_down_is_not_seen_by_scripts() {
     let html = "<select><option>abc</select><script>const s = document.querySelector('select');\
         const c = getComputedStyle(s);\

@@ -140,9 +140,10 @@ button, input[type=submit i], input[type=reset i], input[type=button i] {
 }
 button { white-space: inherit; overflow: visible }
 input[type=checkbox i], input[type=radio i] {
-  box-sizing: border-box; width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0;
+  box-sizing: border-box; margin: 3px 3px 3px 4px; padding: 0;
   border: 0 none; background: none; cursor: default; overflow: visible
 }
+input[type=radio i] { margin: 3px 3px 0 5px }
 input[type=hidden i] { display: none }
 /* `input type=range`, `color` and `file`, `progress` and `meter` (HTML §15.5). Range, colour,
    progress and meter are replaced boxes that paint themselves (lode-paint `controls`); the file

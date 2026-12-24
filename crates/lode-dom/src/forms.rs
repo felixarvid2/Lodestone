@@ -834,6 +834,11 @@ pub fn input_type(d: &ElementData) -> Option<InputType> {
     (html(d) && d.name == "input").then(|| InputType::parse(d.attr("type")))
 }
 
+/// Whether `d` is a check box or a radio button.
+pub fn is_check(d: &ElementData) -> bool {
+    matches!(input_type(d), Some(InputType::Checkbox | InputType::Radio))
+}
+
 /// Whether `d` shows the image its `src` names: an `<img>` or an `<input type=image>`.
 pub fn is_image(d: &ElementData) -> bool {
     match d.name.as_str() {

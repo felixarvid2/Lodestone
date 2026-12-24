@@ -127,7 +127,7 @@ pub(crate) fn items(
 ) -> Vec<(DisplayItem, Rect)> {
     let accent_color = style.accent_color;
     let mut out = Vec::new();
-    let rect = content;
+    let rect = mark_area(mark, content);
     if !(rect.width > 0.0 && rect.height > 0.0 && rect.width.is_finite() && rect.height.is_finite())
     {
         return out;
@@ -305,6 +305,34 @@ pub(crate) fn items(
     out
 }
 
+/// Whether the mark of `b` is there instead of its background: that of a checkbox or a radio
+/// button is, as in browsers.
+pub(crate) fn covers_background(b: &LayoutBox) -> bool {
+    let mark = b.replaced.as_ref().and_then(|r| r.control);
+    matches!(
+        mark,
+        Some(ControlMark::Checkbox { .. } | ControlMark::Radio { .. })
+    ) && b.style.appearance.draws_native()
+}
+
+/// The part of the content box `content` that `mark` takes: a square in the middle for a checkbox
+/// or a radio button.
+fn mark_area(mark: ControlMark, content: Rect) -> Rect {
+    if !matches!(
+        mark,
+        ControlMark::Checkbox { .. } | ControlMark::Radio { .. }
+    ) {
+        return content;
+    }
+    let side = content.width.min(content.height);
+    Rect {
+        x: content.x + (content.width - side) / 2.0,
+        y: content.y + (content.height - side) / 2.0,
+        width: side,
+        height: side,
+    }
+}
+
 /// What of `mark` is drawn as a polygon over [`items`]: the check of a checkbox with the content
 /// box `content`, and the arrow of a drop-down with the border box `border`, which is near its
 /// end side. The colour of an arrow is that of the text.
@@ -316,6 +344,7 @@ pub(crate) fn shape(
     let zoom = style.effective_zoom;
     match mark {
         ControlMark::Checkbox { checked: true, .. } => {
+            let content = mark_area(mark, content);
             let at = |x: f32, y: f32| Point {
                 x: content.x + content.width * x,
                 y: content.y + content.height * y,

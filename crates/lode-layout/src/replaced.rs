@@ -443,6 +443,18 @@ pub(crate) fn used_size(
     cbw: Option<f32>,
     cbh: Option<f32>,
 ) -> (f32, f32) {
+    used_size_in(style, nat, cbw, cbh, None)
+}
+
+/// [`used_size`] with the width `room` for the content of a drawing that fills what is there;
+/// `None`: that of the containing block.
+pub(crate) fn used_size_in(
+    style: &ComputedStyle,
+    nat: Option<Natural>,
+    cbw: Option<f32>,
+    cbh: Option<f32>,
+    room: Option<f32>,
+) -> (f32, f32) {
     let natural = nat.map(|n| n.size);
     let pct_base = cbw.unwrap_or(0.0);
     let hedges = horizontal_edges(style, pct_base);
@@ -497,10 +509,8 @@ pub(crate) fn used_size(
         (None, None) => match natural {
             Some((nw, nh)) if nat.is_some_and(|n| n.fills) => {
                 let r = ratio.unwrap_or(nw / nh);
-                let w = match cbw {
-                    Some(cbw) => non_negative(cbw - hedges - margins(style, cbw)),
-                    None => nw,
-                };
+                let own = || cbw.map(|cbw| non_negative(cbw - hedges - margins(style, cbw)));
+                let w = room.or_else(own).unwrap_or(nw);
                 constrain(w, finite(w / r), wl, hl)
             }
             Some((nw, nh)) => {

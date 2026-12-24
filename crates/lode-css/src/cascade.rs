@@ -7472,6 +7472,17 @@ impl<'a, 'o> Pass<'a, 'o> {
         if display != style.display {
             style.display = display;
         }
+        // A native check box or radio button has no room for a frame of its own.
+        let no_padding = || Edges::all(LengthPercentage::Px(0.0));
+        if data.name == "input"
+            && (style.border_width != Edges::default() || style.padding != no_padding())
+            && style.appearance.draws_native()
+            && lode_dom::forms::is_check(data)
+        {
+            style.border_width = Edges::default();
+            style.border_style = Edges::all(BorderStyle::None);
+            style.padding = no_padding();
+        }
         if lode_dom::forms::text_control(doc, el) == Some(false) {
             style.overflow_clip_box = OverflowClipBox::TextField;
         }
