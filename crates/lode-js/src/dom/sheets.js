@@ -385,17 +385,26 @@
     const classes=new P.Map();
     P.mapSet(classes,"supports",[CSSSupportsRule,12]);P.mapSet(classes,"container",[CSSContainerRule,0]);
     P.mapSet(classes,"layer",[CSSLayerBlockRule,0]);P.mapSet(classes,"page",[CSSPageRule,6]);
-    P.mapSet(classes,"",[CSSStyleRule,1]);P.mapSet(classes,"media",[CSSMediaRule,4]);
+    P.mapSet(classes,"media",[CSSMediaRule,4]);
     P.mapSet(classes,"import",[CSSImportRule,3]);P.mapSet(classes,"font-face",[CSSFontFaceRule,5]);
     P.mapSet(classes,"property",[CSSPropertyRule,0]);P.mapSet(classes,"starting-style",[CSSStartingStyleRule,0]);P.mapSet(classes,"scope",[CSSScopeRule,0]);P.mapSet(classes,"keyframes",[CSSKeyframesRule,7]);
     function parse(css,s,parent,depth,strict){
         if(depth>16)fail("QuotaExceededError");
-        const parts=split(cap(css),strict),out=array();
         const keyframe=parent!==null && state(parent).type===7;
+        const parts=split(cap(css),strict,!strict&&!keyframe),out=array();
         for(let i=0;i<parts.length;i+=4){
             const name=parts[i],head=parts[i+1],body=parts[i+2];
             if(!keyframe && (!parts[i+3] || !head)){
                 if(strict)fail("SyntaxError");
+                continue;
+            }
+            if(!keyframe && name===""){
+                const copies=parts[i+3]===true?1:parts[i+3];
+                const text=head+" { "+body+" }";
+                for(let j=0;j<copies;j++){
+                    const info={__proto__:null,sheet:s,parent,type:1,head,body,depth,kind:CSSStyleRule,text};
+                    push(out,make(CSSStyleRule,info));
+                }
                 continue;
             }
             if(name==="import" && (s.constructed||parent)){

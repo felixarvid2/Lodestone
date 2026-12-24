@@ -132,15 +132,37 @@ fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
             events::shared_of(ctx).map_or_else(|e| e, |s| s.exc("SyntaxError", "Not a CSS rule"))
         );
     }
-    let mut list = Vec::new();
-    for rule in rules {
+    let mut list = Vec::with_capacity(rules.len() * 4);
+    // Bulk parsing may carry a run of identical style rules across the
+    // bridge once. Each still consumes a slot and gets its own CSSRule,
+    // style and mutation history in JS. Never combine single-rule parses
+    // (insertRule and selectorText) or keyframes.
+    let bulk = args.get(2).is_some_and(JsValue::to_boolean);
+    let mut rules = rules.into_iter().peekable();
+    while let Some(rule) = rules.next() {
+        let mut copies = 1u32;
+        if bulk && rule.kind.is_empty() {
+            while rules
+                .next_if(|next| {
+                    next.kind.is_empty() && next.prelude == rule.prelude && next.body == rule.body
+                })
+                .is_some()
+            {
+                copies += 1;
+            }
+        }
         let valid = !rule.kind.is_empty() || lode_css::SelectorList::parse(&rule.prelude).is_ok();
+        let marker = if valid && copies > 1 {
+            JsValue::from(copies)
+        } else {
+            JsValue::from(valid)
+        };
         list.extend([
             JsValue::from(JsString::from(rule.kind)),
             JsString::from(rule.prelude).into(),
             rule.body
                 .map_or_else(JsValue::null, |b| JsString::from(b).into()),
-            valid.into(),
+            marker,
         ]);
     }
     Ok(JsArray::from_iter(list, ctx).into())

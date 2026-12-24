@@ -820,3 +820,25 @@ ok(k.cssText==="@keyframes test { \n  0%, 100% { opacity: 0; }\n  50% { opacity:
 "##,
     );
 }
+
+#[test]
+fn cssom_text_of_repeated_rules_preserves_distinct_objects_and_indices() {
+    check(
+        r#"
+const s=new CSSStyleSheet();
+s.replaceSync('@media all {'+'a{color:red}'.repeat(4)+'b{color:green}'+'a{color:red}'.repeat(3)+'}');
+const group=s.cssRules[0], children=group.cssRules;
+ok(children.length===8 && children[4].selectorText==="b","count");
+const first=children[0],second=children[1],last=children[7];
+ok(first!==second && first.style!==second.style && first.parentRule===group,"identity");
+second.selectorText="p";second.style.color="blue";
+ok(first.cssText==="a { color: red; }" && last.cssText===first.cssText,"separate");
+ok(second.cssText==="p { color: blue; }" && group.cssText.includes(second.cssText),"mutated");
+group.deleteRule(0);
+ok(children[0]===second && children[6]===last,"indices");
+throws("SyntaxError",()=>s.insertRule("a{}a{}"));
+second.selectorText="a{}a";
+ok(second.selectorText==="p","single rule");
+"#,
+    );
+}
