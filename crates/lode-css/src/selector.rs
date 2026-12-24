@@ -408,6 +408,18 @@ pub(crate) enum State {
     /// No element or non-empty text children (including whitespace).
     Empty,
     Defined,
+    /// A `details` or `dialog` that is open (Selectors 4 §12.1). A picker shown for a control
+    /// belongs to the shell.
+    Open,
+    /// `:paused`: a media element, as none plays.
+    Paused,
+    /// `:muted`: a media element with the attribute.
+    Muted,
+    /// A pseudo-class of something that does not happen here, such as `:autofill`.
+    Never,
+    /// A pseudo-element that other browsers know and that has no box here. Its selector is valid
+    /// and matches nothing, so the others in its list count.
+    Unrendered,
     Modal,
     PopoverOpen,
     Fullscreen,
@@ -457,6 +469,8 @@ pub(crate) enum FormState {
     ReadWrite,
     Required,
     Validity(bool, bool),
+    /// `:in-range` or `:out-of-range`.
+    InRange(bool),
     Optional,
 }
 
@@ -611,6 +625,11 @@ impl AttrSelector {
 }
 
 impl Compound {
+    /// Whether it is of a pseudo-element that has no box here.
+    fn is_unrendered(&self) -> bool {
+        self.pseudos.contains(&Pseudo::State(State::Unrendered))
+    }
+
     /// Whether a match can depend on the `xmlns` declarations on the element and its ancestors.
     fn resolves_a_prefix(&self) -> bool {
         self.namespace != NsConstraint::Any
@@ -824,6 +843,18 @@ fn parse_compound(
     let mut c = Compound::default();
     let mut any = parse_type_selector(toks, pos, ns, &mut c)?;
     loop {
+        if c.is_unrendered()
+            && match toks.get(*pos) {
+                Some(Token::Colon) => {
+                    toks.get(*pos + 1) == Some(&Token::Colon)
+                        || pseudo_element_at(toks, *pos).is_some()
+                }
+                Some(Token::Hash { .. } | Token::Delim('.' | '&') | Token::LBracket) => true,
+                _ => false,
+            }
+        {
+            return Err("only pseudo-classes may follow a pseudo-element".into());
+        }
         match toks.get(*pos) {
             Some(Token::Hash { value, is_id }) => {
                 if !is_id {
@@ -881,7 +912,43 @@ fn parse_compound(
                         "last-of-type" => Some(Pseudo::Nth(Nth::single(true, true))),
                         "only-of-type" => Some(Pseudo::Only { of_type: true }),
                         "modal" => Some(Pseudo::State(State::Modal)),
-                        "fullscreen" => Some(Pseudo::State(State::Fullscreen)),
+                        "open" => Some(Pseudo::State(State::Open)),
+                        "paused" => Some(Pseudo::State(State::Paused)),
+                        "muted" => Some(Pseudo::State(State::Muted)),
+                        // No form is filled in, no media plays, no view transition runs, and
+                        // nothing of a scroll bar is an element.
+                        "autofill"
+                        | "-webkit-autofill"
+                        | "playing"
+                        | "seeking"
+                        | "buffering"
+                        | "stalled"
+                        | "volume-locked"
+                        | "picture-in-picture"
+                        | "current"
+                        | "past"
+                        | "future"
+                        | "target-current"
+                        | "active-view-transition"
+                        | "-webkit-drag"
+                        | "horizontal"
+                        | "vertical"
+                        | "decrement"
+                        | "increment"
+                        | "start"
+                        | "end"
+                        | "double-button"
+                        | "single-button"
+                        | "no-button"
+                        | "corner-present"
+                        | "window-inactive" => Some(Pseudo::State(State::Never)),
+                        "in-range" => Some(Pseudo::State(State::Form(FormState::InRange(true)))),
+                        "out-of-range" => {
+                            Some(Pseudo::State(State::Form(FormState::InRange(false))))
+                        }
+                        "fullscreen" | "-webkit-full-screen" => {
+                            Some(Pseudo::State(State::Fullscreen))
+                        }
                         "popover-open" => Some(Pseudo::State(State::PopoverOpen)),
                         "defined" => Some(Pseudo::State(State::Defined)),
                         "hover" => Some(Pseudo::State(State::Hover)),
@@ -889,7 +956,9 @@ fn parse_compound(
                         "target" => Some(Pseudo::State(State::Target)),
                         "target-within" => Some(Pseudo::State(State::TargetWithin)),
                         "visited" => Some(Pseudo::State(State::Visited)),
-                        "link" | "any-link" => Some(Pseudo::State(State::Link)),
+                        "link" | "any-link" | "-webkit-any-link" => {
+                            Some(Pseudo::State(State::Link))
+                        }
                         "focus" => Some(Pseudo::State(State::Focus)),
                         "focus-visible" => Some(Pseudo::State(State::FocusVisible)),
                         "focus-within" => Some(Pseudo::State(State::FocusWithin)),
@@ -936,7 +1005,7 @@ fn parse_compound(
                         "nth-last-of-type" => {
                             parse_nth_arg(toks, pos, true, true, depth, nodes, ns)?
                         }
-                        "not" | "is" | "where" => {
+                        "not" | "is" | "where" | "-webkit-any" => {
                             if depth >= MAX_NESTING {
                                 return Err(format!(
                                     "`:{name}()` nested deeper than {MAX_NESTING} levels"
@@ -944,10 +1013,10 @@ fn parse_compound(
                             }
                             let kind = match name.as_str() {
                                 "not" => Logical::Not,
-                                "is" => Logical::Is,
-                                _ => Logical::Where,
+                                "where" => Logical::Where,
+                                _ => Logical::Is,
                             };
-                            let forgiving = kind != Logical::Not;
+                            let forgiving = matches!(name.as_str(), "is" | "where");
                             Pseudo::Logical(
                                 kind,
                                 parse_logical_list(
@@ -1016,7 +1085,13 @@ fn parse_compound(
                     };
                     c.pseudos.push(pseudo);
                 }
-                Some(Token::Colon) => return Err("pseudo-elements are not supported".into()),
+                Some(Token::Colon) => match unrendered_at(toks, *pos) {
+                    Some(len) if depth == 0 => {
+                        c.pseudos.push(Pseudo::State(State::Unrendered));
+                        *pos += len;
+                    }
+                    _ => return Err("unsupported pseudo-element".into()),
+                },
                 _ => return Err("unsupported pseudo-class syntax".into()),
             },
             _ => break,
@@ -1126,6 +1201,11 @@ fn pseudo_element_at(toks: &[Token], pos: usize) -> Option<(PseudoElement, usize
         "backdrop" if len == 3 => Some((PseudoElement::Backdrop, len)),
         "selection" if len == 3 => Some((PseudoElement::Selection, len)),
         // `::placeholder` (CSS Pseudo-Elements 4 §3.4): only the double-colon form.
+        "placeholder" | "-webkit-input-placeholder"
+            if len == 3 && toks.get(pos + 3) != Some(&Token::Colon) =>
+        {
+            Some((PseudoElement::Placeholder, len))
+        }
         "placeholder" if len == 3 => Some((PseudoElement::Placeholder, len)),
         // `::details-content` (CSS Pseudo-Elements 4 §3.3): the content slot of `<details>`.
         "details-content" if len == 3 => Some((PseudoElement::DetailsContent, len)),
@@ -1133,11 +1213,62 @@ fn pseudo_element_at(toks: &[Token], pos: usize) -> Option<(PseudoElement, usize
     }
 }
 
-/// Errors that a forgiving selector list never drops: pseudo-elements and resource limits.
+/// The number of tokens of a pseudo-element at `toks[pos]` that other browsers know and that has
+/// no box here ([`State::Unrendered`]): any `::-webkit-` name (Selectors 4 §3.6.4) and those of
+/// newer standards.
+fn unrendered_at(toks: &[Token], pos: usize) -> Option<usize> {
+    let (name, len) = match (toks.get(pos + 1), toks.get(pos + 2)) {
+        (Some(Token::Colon), Some(Token::Ident(n))) => (n, 3),
+        (Some(Token::Colon), Some(Token::Function(n))) => {
+            let known = matches!(
+                n.to_ascii_lowercase().as_str(),
+                "cue"
+                    | "picker"
+                    | "scroll-button"
+                    | "view-transition-group"
+                    | "view-transition-image-pair"
+                    | "view-transition-new"
+                    | "view-transition-old"
+            );
+            return known
+                .then(|| closing_paren(toks, pos + 3))
+                .flatten()
+                .map(|end| end + 1 - pos);
+        }
+        _ => return None,
+    };
+    let name = name.to_ascii_lowercase();
+    (name.starts_with("-webkit-")
+        || matches!(
+            name.as_str(),
+            "checkmark"
+                | "column"
+                | "cue"
+                | "file-selector-button"
+                | "grammar-error"
+                | "picker-icon"
+                | "scroll-marker"
+                | "scroll-marker-group"
+                | "search-text"
+                | "spelling-error"
+                | "target-text"
+                | "view-transition"
+        ))
+    .then_some(len)
+}
+
+/// Whether a pseudo-element in `toks` is valid but has no box here.
+pub(crate) fn has_unrendered(toks: &[Token]) -> bool {
+    (0..toks.len()).any(|i| {
+        toks[i] == Token::Colon
+            && pseudo_element_at(toks, i).is_none()
+            && unrendered_at(toks, i).is_some()
+    })
+}
+
+/// Errors that a forgiving selector list never drops: resource limits.
 fn is_unforgivable(err: &str) -> bool {
-    err.starts_with("pseudo-elements are not")
-        || err.contains("nested deeper than")
-        || err == "selector too complex"
+    err.contains("nested deeper than") || err == "selector too complex"
 }
 
 /// Index of the `)` closing the function whose arguments start at `start`.
@@ -1666,6 +1797,8 @@ fn only_names_and_states(c: &Compound) -> bool {
                     | State::Target
                     | State::Link
                     | State::Visited
+                    | State::Never
+                    | State::Unrendered
                     | State::Focus
                     | State::FocusVisible
             ),
@@ -1946,7 +2079,9 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                     scan_complex(a, Pos::Own, Some(&anchor), &to, f);
                 }
             }
-            Pseudo::State(State::Visited) => {}
+            Pseudo::State(State::Visited | State::Never | State::Unrendered | State::Paused) => {}
+            Pseudo::State(State::Open) => mark(f, pos, |n| n.add_attr("open", to)),
+            Pseudo::State(State::Muted) => mark(f, pos, |n| n.add_attr("muted", to)),
             Pseudo::State(State::Empty) => {
                 f.text = true;
                 f.empty_sibling |= matches!(pos, Pos::Sib | Pos::Both);
@@ -2010,6 +2145,10 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                 FormState::Validity(_, user) => {
                     f.form = true;
                     f.user_validity |= user;
+                    mark(f, pos, |n| n.form_state(to));
+                }
+                FormState::InRange(_) => {
+                    f.form = true;
                     mark(f, pos, |n| n.form_state(to));
                 }
                 FormState::Required | FormState::Optional => mark(f, pos, |n| {
@@ -2504,6 +2643,9 @@ fn parse_complex_parts(
         compound: parse_compound(toks, &mut pos, depth, nodes, ns)?,
     }];
     while pos < toks.len() && toks[pos] != Token::Colon {
+        if parts.last().is_some_and(|p| p.compound.is_unrendered()) {
+            return Err("a pseudo-element must end the selector".into());
+        }
         let ws = skip_ws(toks, &mut pos);
         let explicit = match toks.get(pos) {
             Some(Token::Delim('>')) => Some(Combinator::Child),
@@ -3263,7 +3405,7 @@ impl Need {
                         State::FocusWithin => FOCUS_WITHIN,
                         State::Target => TARGET,
                         State::Fullscreen | State::Modal | State::PopoverOpen => LAYER,
-                        State::Visited => NEVER,
+                        State::Visited | State::Never | State::Unrendered => NEVER,
                         _ => 0,
                     };
                 }
@@ -3986,6 +4128,11 @@ impl MatchBudget {
     }
 }
 
+fn is_media(el: &ElementInfo<'_>) -> bool {
+    el.data.namespace == lode_dom::Namespace::Html
+        && matches!(el.data.name.as_str(), "audio" | "video")
+}
+
 fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
     match p {
         Pseudo::Nth(n) => {
@@ -4042,11 +4189,19 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
                     el.data.namespace == lode_dom::Namespace::Html && !form::is_read_write(doc, n)
                 }
                 FormState::Validity(valid, user) => doc.matches_validity(n, *valid, *user),
+                FormState::InRange(inside) => doc.in_range(n) == Some(*inside),
                 FormState::Required => form::matches_required(doc, n, true),
                 FormState::Optional => form::matches_required(doc, n, false),
             }
         }
-        Pseudo::State(State::Visited) => false,
+        Pseudo::State(State::Visited | State::Never | State::Unrendered) => false,
+        Pseudo::State(State::Open) => {
+            el.data.namespace == lode_dom::Namespace::Html
+                && matches!(el.data.name.as_str(), "details" | "dialog")
+                && el.data.attr("open").is_some()
+        }
+        Pseudo::State(State::Paused) => is_media(el),
+        Pseudo::State(State::Muted) => is_media(el) && el.data.attr("muted").is_some(),
         Pseudo::State(State::Link) => match el.namespace_uri(m) {
             Ok(Some(XHTML_NS)) => {
                 matches!(el.data.name.as_str(), "a" | "area" | "link")
@@ -5356,7 +5511,6 @@ mod tests {
             "li::marker b",
             "li::marker.x",
             ":not(::marker)",
-            ":is(li::marker)",
             "p::unknown-pseudo-element",
             "p::after(1)",
             "p::",
@@ -5370,7 +5524,6 @@ mod tests {
             "p::placeholder.x",
             "p::placeholder[a]",
             ":not(::placeholder)",
-            ":is(input::placeholder)",
             "p::placeholder(1)",
             "p::first-letter b",
             "p::first-letter > b",
@@ -5384,7 +5537,6 @@ mod tests {
             "p::first-letters",
             "p::first-letter(1)",
             ":not(::first-letter)",
-            ":is(p:first-letter)",
             "p::first-line span",
             "p::first-line > span",
             "p::first-line + p",
@@ -5401,12 +5553,8 @@ mod tests {
             "p::first-lines",
             "p::first-line(1)",
             ":not(::first-line)",
-            ":is(p:first-line)",
-            ":where(p::first-line)",
             ":not(::before)",
             ":not(p::before)",
-            ":is(p::after)",
-            ":where(:before)",
             "p:nth-child(1 of a::before)",
             "p:nth-child(1 of ::before)",
         ] {
@@ -5459,7 +5607,7 @@ mod tests {
             ":not(",
             ":not(::before)",
             ":not(:unknown-link-state)",
-            ":is(::before)",
+            ":has(::before)",
             ":has(:has(a))",
             ":not(a) :bogus",
             ":not(1)",
@@ -6376,17 +6524,21 @@ mod tests {
 
     #[test]
     fn pseudo_elements_and_limits_in_arguments_stay_invalid() {
-        for s in [
-            ":is(a b::before)",
-            ":is(a, ::after)",
-            ":where(a > b:before)",
-            ":not(a b::before)",
-            ":is(a b::first-line)",
-            ":is(:is(a ::before) b)",
-            ":is(a::before b)",
+        // As in browsers, a forgiving list drops such an argument like any other invalid one
+        // (Selectors 4 §4.2, §18).
+        for (s, left) in [
+            (":is(a b::before)", 0),
+            (":is(a, ::after)", 1),
+            (":where(a > b:before)", 0),
+            (":is(p:first-line)", 0),
+            (":is(p:first-letter)", 0),
+            (":is(input::placeholder)", 0),
+            (":is(li::marker, b::-webkit-foo)", 0),
+            (":is(a::before b)", 0),
         ] {
-            assert!(parse(s).is_err(), "{s}");
+            assert_eq!(logical_args(s), left, "{s}");
         }
+        assert!(parse(":not(a b::before)").is_err());
         // A forgiven argument does not hide a limit: nesting deeper than 8 is still invalid.
         let mut s = String::from("a b");
         for _ in 0..=MAX_NESTING {
@@ -6736,7 +6888,7 @@ mod tests {
         // Not forgiving: an invalid argument invalidates the pseudo-class; inside a forgiving
         // `:is()` the whole `:has()` argument is dropped, but the rule stays valid.
         assert!(parse(":is(:has(), b)").is_ok());
-        assert!(parse(":is(:has(::before))").is_err());
+        assert!(parse(":is(:has(::before))").is_ok());
     }
 
     #[test]

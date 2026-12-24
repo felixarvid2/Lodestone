@@ -395,7 +395,7 @@ fn root_and_first_child() {
 fn invalid_selector_drops_whole_rule() {
     for bad in [
         "p, a:unknown-link-state { color: red }",
-        "p::cue { color: red }",
+        "p::cues { color: red }",
         "p + { color: red }",
         "p ~ { color: red }",
         "+ p { color: red }",

@@ -233,7 +233,9 @@ fn supports_declaration(toks: &[Token]) -> bool {
 /// Whether `toks` is exactly one complex selector that the selector parser accepts.
 fn supports_selector(toks: &[Token], ns: &Namespaces) -> bool {
     let toks = trim_ws(toks);
-    !toks.is_empty() && parse_selector_list_with(toks, ns).is_ok_and(|l| l.len() == 1)
+    !toks.is_empty()
+        && !crate::selector::has_unrendered(toks)
+        && parse_selector_list_with(toks, ns).is_ok_and(|l| l.len() == 1)
 }
 
 /// CSS.supports uses the cascade's condition and declaration parsers.

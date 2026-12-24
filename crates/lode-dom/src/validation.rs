@@ -314,6 +314,21 @@ impl Document {
         }
         flags
     }
+    /// Whether the value of a control lies between its limits; `None` for one without limits or
+    /// that is not validated (HTML §4.16.3, `:in-range` and `:out-of-range`).
+    pub fn in_range(&self, id: NodeId) -> Option<bool> {
+        let e = self.element(id).filter(|e| e.name == "input")?;
+        let typ = e.attr("type")?.to_ascii_lowercase();
+        let limited = match typ.as_str() {
+            "range" => true,
+            t if t == "number" || crate::numeric::temporal(t) => ["min", "max"].iter().any(|k| {
+                e.attr(k)
+                    .is_some_and(|v| crate::numeric::parse(&typ, v).is_some())
+            }),
+            _ => false,
+        };
+        (limited && self.will_validate(id)).then(|| self.validity_flags(id) & (UNDER | OVER) == 0)
+    }
     pub fn matches_validity(&self, id: NodeId, valid: bool, user: bool) -> bool {
         if user && !self.validation.touched.contains(&id) {
             return false;

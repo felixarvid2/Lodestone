@@ -205,3 +205,64 @@ fn what_a_name_makes_of_a_style_is_not_shared() {
         ]
     );
 }
+
+/// Selectors 4 §3.6.4: a `::-webkit-` pseudo-element that a browser does not know is valid and
+/// matches nothing, so the rest of the list counts. So do the newer ones without a box here.
+/// What Chromium answers is expected.
+#[test]
+fn a_pseudo_element_without_a_box_keeps_its_rule() {
+    let mut v = view(
+        "<style id=t></style><p class=a>x</p><p id=out></p><script>
+        const a = document.querySelector('.a'), seen = [];
+        const css = s => { t.textContent = s + '{color:rgb(1,2,3)}';
+            return t.sheet.cssRules.length + (getComputedStyle(a).color == 'rgb(1, 2, 3)' ? '+' : '-') };
+        for (const s of ['.a, .b::-webkit-scrollbar', '.a, .b::-webkit-foo', '.a, .b::-WEBKIT-Bar',
+            '.a, .b::-webkit-scrollbar-thumb:hover', '.a, .b::-webkit-scrollbar-button:start:increment',
+            '.a, .b::-webkit-scrollbar:not(:hover)', '.a, .b::file-selector-button:hover',
+            '.a, .b::cue(b)', '.a, .b::view-transition-old(x)', '.a, &::-webkit-scrollbar',
+            '.a, .b:-webkit-autofill', '.a:not(:autofill)', '.a:not(:open)', '.a:-webkit-any(b, .a)',
+            '.a:is(.b::-webkit-foo, .a)', '.a:is(.b::before, .a)', '.a::-webkit-foo'])
+            seen.push(css(s));
+        seen.push('|');
+        for (const s of ['.a, .b::-moz-selection', '.a, .b::-ms-clear', '.a, .b::-webkit-foo(2)',
+            '.a, .b::-webkit-foo .c', '.a, .b::-webkit-foo.c', '.a, .b::-webkit-foo::before',
+            '.a, .b::-webkit-foo:bogus', '.a:not(::-webkit-foo)', '.a:has(::-webkit-foo)',
+            '.a:-webkit-any(:bogus, .a)'])
+            seen.push(css(s));
+        seen.push('|', CSS.supports('selector(::-webkit-foo)'), CSS.supports('selector(:open)'),
+            a.matches('::-webkit-foo'));
+        console.log(seen.join(' '));
+        </script>",
+    );
+    assert_eq!(
+        log(&mut v)[0],
+        "1+ 1+ 1+ 1+ 1+ 1+ 1+ 1+ 1+ 1+ 1+ 1+ 1+ 1+ 1+ 1+ 1- | \
+         0- 0- 0- 0- 0- 0- 0- 0- 0- 0- | false true false"
+    );
+}
+
+#[test]
+fn open_range_and_media_pseudo_classes() {
+    let mut v = view(
+        "<style>:open { --o: 1 } :in-range { --r: in } :out-of-range { --r: out }
+        details:not(:open) + i { --n: closed }</style>
+        <input id=i type=number min=1 max=5 value=9><input id=j type=number min=1 value=3>
+        <input id=k type=number value=3><input id=l type=range><input id=m type=number min=1 readonly>
+        <input id=n type=date max=2020-01-01 value=2021-01-01><input id=o type=number min=x>
+        <video id=v muted></video><audio id=w></audio><a id=x href=y>q</a>
+        <details id=d open><summary>s</summary></details><i id=e></i><dialog id=g>z</dialog>
+        <p id=out></p><script>
+        const all = s => [...document.querySelectorAll(s)].map(e => e.id).join('');
+        const own = (e, p) => getComputedStyle(e).getPropertyValue(p) || '-';
+        const now = () => [all(':open'), own(d, '--o'), own(e, '--n'), own(g, '--o')].join();
+        const seen = [all(':in-range'), all(':out-of-range'), all(':muted'), all(':paused'),
+            all(':playing') + '.', all(':-webkit-any-link'), own(i, '--r'), own(k, '--r'), now()];
+        g.show(); d.open = false; i.value = 4; j.min = 4; seen.push(now(), own(i, '--r'), own(j, '--r'));
+        g.close(); d.open = true; seen.push(now());
+        console.log(seen.join(' '));</script>",
+    );
+    assert_eq!(
+        log(&mut v)[0],
+        "jl in v vw . x out - d,1,-,- g,-,closed,1 in out d,1,-,-"
+    );
+}
