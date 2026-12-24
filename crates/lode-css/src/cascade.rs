@@ -7395,7 +7395,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         let parent_anim = pextra.anim_inherit.clone();
         let shared_units = shared.is_some_and(|i| share_cache.entries[i].font_units);
         let mut out_inherits = 0;
-        let (cascaded, mut style, mut extra, vars, result_id, mut share_source) = match shared {
+        let (cascaded, mut style, mut extra, vars, mut result_id, mut share_source) = match shared {
             Some(i) => {
                 *share_hits += 1;
                 let e = &mut share_cache.entries[i];
@@ -7528,6 +7528,10 @@ impl<'a, 'o> Pass<'a, 'o> {
         let display = own_display(doc, el, style.display);
         if display != style.display {
             style.display = display;
+            // It follows from the name of the element, which others with its rules need not have.
+            share_source = None;
+            *next_id += 1;
+            result_id = *next_id;
         }
         // A native check box or radio button has no room for a frame of its own.
         let no_padding = || Edges::all(LengthPercentage::Px(0.0));
@@ -7539,9 +7543,11 @@ impl<'a, 'o> Pass<'a, 'o> {
             style.border_width = Edges::default();
             style.border_style = Edges::all(BorderStyle::None);
             style.padding = no_padding();
+            share_source = None;
         }
         if lode_dom::forms::text_control(doc, el) == Some(false) {
             style.overflow_clip_box = OverflowClipBox::TextField;
+            share_source = None;
         }
         if Some(el) == *root_el {
             style.display = root_display(style.display);

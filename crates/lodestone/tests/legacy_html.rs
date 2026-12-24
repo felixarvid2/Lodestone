@@ -179,3 +179,29 @@ fn the_ratio_of_an_image_does_not_size_its_alternative_text() {
     );
     assert_eq!(log(&mut v), ["20,20,75,75,75,75,56,2"]);
 }
+
+/// Elements with the same rules share a style, but not what follows from their names: a `<br>` has
+/// no box with `display: contents`, a `<span>` keeps its text.
+#[test]
+fn what_a_name_makes_of_a_style_is_not_shared() {
+    let mut v = view(
+        "<style>.c{display:contents} .t{display:table-cell} .l{display:list-item;padding:3px}</style>
+        <p><br class=c>a<span class=c>b</span><img class=c><b class=c>c</b></p>
+        <p><meter class=t></meter><span class=t></span><button class=l></button><i class=l></i></p>
+        <p><input class=l type=checkbox><input class=l><u class=l></u></p>
+        <script>const seen = [...document.querySelectorAll('.c, .t, .l')].map(e =>
+            getComputedStyle(e).display);
+        console.log(seen.join());
+        console.log(document.querySelector('p').innerText.trim());
+        console.log([...document.querySelectorAll('.l')].map(e => getComputedStyle(e).paddingTop).join())
+        </script>",
+    );
+    assert_eq!(
+        log(&mut v),
+        [
+            "none,contents,none,contents,inline-block,table-cell,block,list-item,block,block,list-item",
+            "abc",
+            "3px,3px,0px,3px,3px"
+        ]
+    );
+}
