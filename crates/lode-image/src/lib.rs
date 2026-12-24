@@ -33,6 +33,7 @@
 pub mod blur;
 mod bmp;
 mod drawing;
+use std::borrow::Cow;
 use std::fmt;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -667,6 +668,24 @@ fn gif_loop_extension(bytes: &[u8]) -> Option<u16> {
     }
 }
 
+/// The GIF with a global colour table, a black one if it has none: as in browsers the pixels of a
+/// frame without any colour table are black (the decoder refuses it), or transparent. A much used
+/// spacer image, one transparent pixel, is like that.
+fn with_color_table(bytes: &[u8]) -> Cow<'_, [u8]> {
+    // The header, the size of the screen, and the flags: a table, and the size of it.
+    match bytes.split_at_checked(13) {
+        Some((screen, rest)) if screen[10] & 0x80 == 0 => {
+            let mut out = Vec::with_capacity(bytes.len() + 768);
+            out.extend_from_slice(screen);
+            out[10] |= 0x87;
+            out.resize(13 + 768, 0);
+            out.extend_from_slice(rest);
+            Cow::Owned(out)
+        }
+        _ => Cow::Borrowed(bytes),
+    }
+}
+
 /// Decodes a GIF to its first frame and, within the budget, its other frames. The decoder
 /// composites every frame over the screen left by the disposal method of the frame before it
 /// (the background of a `restore to background` frame stays transparent: browsers' opaque
@@ -680,8 +699,9 @@ fn decode_gif(bytes: &[u8], limits: &ImageLimits) -> Result<DecodedImage, ImageE
             limit: limits.max_encoded_bytes,
         });
     }
-    let mut decoder =
-        image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map_err(|e| map_error(e, bytes))?;
+    let with_colors = with_color_table(bytes);
+    let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(&*with_colors))
+        .map_err(|e| map_error(e, bytes))?;
     let mut l = Limits::default();
     l.max_image_width = Some(limits.max_side);
     l.max_image_height = Some(limits.max_side);

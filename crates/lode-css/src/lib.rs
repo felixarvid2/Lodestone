@@ -53,8 +53,9 @@ pub use font_palette::{
     BasePalette, FontPalette, FontPaletteValues, MAX_FONT_PALETTE_RULES, ResolvedFontPalette,
 };
 pub use page::{
-    MAX_PAGE_RULES, MarginBox, PageBleed, PageDescriptor, PageLength, PageMarks, PageOrientation,
-    PagePseudo, PageRotation, PageRule, PageSelector, PageSize,
+    MAX_BOXES as MAX_PAGE_BOXES, MAX_PAGE_RULES, MarginBox, PageBleed, PageDescriptor, PageLength,
+    PageMarks, PageOrientation, PagePseudo, PageRotation, PageRule, PageSelector, PageSize,
+    PageStyle, margin_box, page_prelude,
 };
 mod gradient;
 mod has;
@@ -71,6 +72,7 @@ mod object_view_box;
 mod parser;
 mod properties;
 mod query;
+mod quirks;
 mod registered;
 mod restyle;
 mod scope;
@@ -124,10 +126,10 @@ pub use content::{
     MAX_QUOTE_PAIRS, Quotes,
 };
 pub use counter_style::{
-    CounterStyleRule, CounterStyles, MAX_COUNTER_STYLE_RULES, MAX_COUNTER_STYLES_TOTAL,
-    MAX_COUNTER_SYMBOLS, MAX_EXTENDS_DEPTH, MAX_PAD, MAX_RANGES, MAX_REPRESENTATION_SYMBOLS,
-    MAX_SYMBOL_BYTES, System as CounterSystem, builtin_names as builtin_counter_style_names,
-    builtin_rules as builtin_counter_style_rules,
+    CounterRuleText, CounterStyleRule, CounterStyles, MAX_COUNTER_STYLE_RULES,
+    MAX_COUNTER_STYLES_TOTAL, MAX_COUNTER_SYMBOLS, MAX_EXTENDS_DEPTH, MAX_PAD, MAX_RANGES,
+    MAX_REPRESENTATION_SYMBOLS, MAX_SYMBOL_BYTES, System as CounterSystem,
+    builtin_names as builtin_counter_style_names, builtin_rules as builtin_counter_style_rules,
 };
 pub use emphasis::{
     EmphasisShape, MAX_EMPHASIS_MARK_CHARS, TextEmphasisPosition, TextEmphasisStyle,
@@ -4259,6 +4261,9 @@ pub struct ComputedStyle {
     pub text_decoration_skip_ink: TextDecorationSkipInk,
     /// `hanging-punctuation` (inherited).
     pub hanging_punctuation: HangingPunctuation,
+    /// The top and bottom margin are those of the user agent for an element whose margins do not
+    /// count at the start and end of a table cell in quirks mode (never set outside it).
+    pub quirky_margins: (bool, bool),
     /// `initial-letter` (CSS Inline Layout 3 §3.1) on `::first-letter`, not inherited.
     pub initial_letter: InitialLetter,
     /// Inherited. `text-emphasis-style`.
@@ -4846,6 +4851,7 @@ impl Default for ComputedStyle {
             text_underline_position: TextUnderlinePosition::Auto,
             text_decoration_skip_ink: TextDecorationSkipInk::Auto,
             hanging_punctuation: HangingPunctuation::default(),
+            quirky_margins: (false, false),
             initial_letter: InitialLetter::Normal,
             text_emphasis_style: TextEmphasisStyle::None,
             text_emphasis_color: None,
@@ -7170,7 +7176,9 @@ pub struct DeclarationBlock {
 /// Parses a declaration list such as the value of a `style` attribute.
 pub fn parse_declaration_list(source: &str) -> DeclarationBlock {
     let mut diagnostics = Vec::new();
-    let declarations = parser::parse_declarations(&tokenizer::tokenize(source), &mut diagnostics);
+    let mut declarations =
+        parser::parse_declarations(&tokenizer::tokenize(source), &mut diagnostics);
+    declarations.retain(|d| !d.quirk);
     DeclarationBlock {
         declarations,
         diagnostics,

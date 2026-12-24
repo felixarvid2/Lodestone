@@ -5625,6 +5625,8 @@ struct Priority {
     props: Vec<Prop>,
     // Preserve the underlying values for implicit keyframe endpoints.
     base: Option<VarMap>,
+    /// Whether the user agent's `margin-top` and `margin-bottom` won.
+    ua_margins: (bool, bool),
 }
 /// Sorts the declarations that apply to one element (or generated box) by cascade order and
 /// returns the winning value of every longhand plus the computed custom properties.
@@ -5652,9 +5654,13 @@ fn cascade_declarations(
         + hints.len()
         + attr_decls.len();
     let mut applicable: Vec<(CascadeKey, &Declaration, i64)> = Vec::with_capacity(count);
+    let quirks = env.doc.quirks_mode();
     for &(si, ri, spec, prox, rank) in matched {
         let sheet = sheets[si];
         for (di, d) in sheet.rules[ri].declarations.iter().enumerate() {
+            if d.quirk && !quirks {
+                continue;
+            }
             let level = tree_level(sheet.origin, d.important, rank);
             let key = match sheet.rules[ri].layer {
                 Some(l) => layer_keys[si]
@@ -5693,6 +5699,9 @@ fn cascade_declarations(
         ));
     }
     for (di, d) in attr_decls.iter().enumerate() {
+        if d.quirk && !quirks {
+            continue;
+        }
         let level = tree_level(Origin::Author, d.important, OWN_RANK);
         let max = (u32::MAX, u32::MAX, u32::MAX);
         applicable.push((
@@ -5781,6 +5790,14 @@ fn cascade_declarations(
                     winners[*p as usize] = won;
                     set[*p as usize / 64] |= 1 << (*p as usize % 64);
                     hint_winners[*p as usize] = from_hint;
+                    if quirks {
+                        let ua = matches!(key.0 >> 8, 0 | 3) && !key.1;
+                        match p {
+                            Prop::MarginTop => important.ua_margins.0 = ua,
+                            Prop::MarginBottom => important.ua_margins.1 = ua,
+                            _ => {}
+                        }
+                    }
                 }
                 DeclKind::Custom(..) | DeclKind::Logical(_) => {}
             }
@@ -7214,6 +7231,10 @@ impl<'a, 'o> Pass<'a, 'o> {
                     false,
                     inside_svg,
                 );
+                if doc.quirks_mode() && doc.is_html_element(el) {
+                    style.quirky_margins =
+                        crate::quirks::quirky_margins(&data.name, important.ua_margins);
+                }
                 // As in other browsers, what places the table does not place what is in it.
                 if data.name == "table" && style.text_align.block_side().is_some() {
                     style.text_align = TextAlign::Start;

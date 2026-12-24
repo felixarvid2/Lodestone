@@ -86,11 +86,15 @@ use crate::{Dimensions, EdgeSizes, LayoutBox, LineBox, ListMarker, Rect, transla
 pub(crate) struct CollapsedMargin {
     positive: f32,
     negative: f32,
+    /// The largest quirky margin (`ComputedStyle::quirky_margins`; quirks mode only).
+    quirky: f32,
+    /// At the start of a box where quirky margins do not count.
+    quirky_start: bool,
 }
 
 impl CollapsedMargin {
-    pub(crate) fn parts(self) -> (f32, f32) {
-        (self.positive, self.negative)
+    pub(crate) fn parts(self) -> (f32, f32, f32, bool) {
+        (self.positive, self.negative, self.quirky, self.quirky_start)
     }
     pub fn new(m: f32) -> Self {
         CollapsedMargin::default().join(m)
@@ -100,6 +104,19 @@ impl CollapsedMargin {
         CollapsedMargin {
             positive: self.positive.max(m),
             negative: self.negative.min(m),
+            ..self
+        }
+    }
+
+    /// Joins the margin `m`, which is quirky or not.
+    fn join_quirky(self, m: f32, quirky: bool) -> Self {
+        if quirky {
+            CollapsedMargin {
+                quirky: self.quirky.max(m),
+                ..self
+            }
+        } else {
+            self.join(m)
         }
     }
 
@@ -107,11 +124,22 @@ impl CollapsedMargin {
         CollapsedMargin {
             positive: self.positive.max(other.positive),
             negative: self.negative.min(other.negative),
+            quirky: self.quirky.max(other.quirky),
+            quirky_start: self.quirky_start || other.quirky_start,
         }
     }
 
     /// The resulting margin.
     pub fn resolve(self) -> f32 {
+        if self.quirky_start {
+            self.at_quirky_end()
+        } else {
+            self.positive.max(self.quirky) + self.negative
+        }
+    }
+
+    /// The resulting margin at the end of a box where quirky margins do not count.
+    fn at_quirky_end(self) -> f32 {
         self.positive + self.negative
     }
 }
@@ -777,6 +805,8 @@ struct Geometry {
     ratio_grow: bool,
     separated_top: bool,
     separated_bottom: bool,
+    /// The `body` that fills the root element in quirks mode ([`BlockLayout::fill_body`]).
+    fills: bool,
     /// The box establishes a block formatting context: it has floats of its own and its
     /// content does not see those of the surrounding context.
     bfc: bool,
@@ -1093,6 +1123,7 @@ fn geometry(
         ratio_grow: false,
         separated_top: false,
         separated_bottom: false,
+        fills: false,
         bfc: false,
         claims: false,
         takes_fixed: false,
@@ -1172,17 +1203,95 @@ fn geometry(
     g
 }
 
-/// What percentage heights in `b` are of: its content height when that is definite. An anonymous
-/// block is passed over, its containing block counts (CSS 2.1 §9.2.1.1), but not the box with the
-/// content of a `fieldset`, which is lower than the fieldset by its legend. A table cell says
-/// itself (see [`Flow::Cell`]).
-fn percent_base(b: &BoxNode, g: &Geometry) -> Option<f32> {
-    let passed = match b.style.display {
-        Display::Inline => b.kind == crate::BoxKind::AnonymousBlock,
-        Display::TableCell => true,
-        _ => false,
-    };
-    g.specified_height.or(g.cb_height.filter(|_| passed))
+/// A box with a rule of its own in quirks mode.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum QuirkyBox {
+    Html,
+    Body,
+    /// A table cell.
+    Cell,
+}
+
+/// The margins, border and padding above and below the content of the root element or `body`.
+pub(crate) fn outer_edges(style: &ComputedStyle) -> f32 {
+    let margins = resolve_margin(&style.margin.top, 0.0).unwrap_or(0.0)
+        + resolve_margin(&style.margin.bottom, 0.0).unwrap_or(0.0);
+    finite(margins + crate::aspect::vertical_edges(style, 0.0))
+}
+
+/// The geometry `g` of a `body` that is at least as high as the root element has room for beside
+/// `around`, what is above its content and the margin below it.
+#[inline(never)]
+fn fill_body(g: &Geometry, around: f32) -> Geometry {
+    let mut g = g.clone();
+    let fill = g.cb_height.map_or(0.0, |h| h - around - g.pb - g.bb);
+    g.min_h = g.min_h.max(finite(fill));
+    g
+}
+
+/// Whether the `body` element with this style fills the root element in quirks mode.
+fn body_fills(style: &ComputedStyle) -> bool {
+    matches!(style.height, LengthPercentageAuto::Auto)
+        && style.float == lode_css::Float::None
+        && matches!(
+            style.position,
+            lode_css::Position::Static | lode_css::Position::Relative | lode_css::Position::Sticky
+        )
+}
+
+/// Whether percentage heights go by what is around the box with this style, an `auto` high one,
+/// in quirks mode (<https://quirks.spec.whatwg.org/#the-percentage-height-calculation-quirk>).
+pub(crate) fn lets_percentages_out(style: &ComputedStyle) -> bool {
+    matches!(style.height, LengthPercentageAuto::Auto)
+        && !matches!(
+            style.position,
+            lode_css::Position::Absolute | lode_css::Position::Fixed
+        )
+        && matches!(
+            style.display,
+            Display::Block
+                | Display::FlowRoot
+                | Display::ListItem
+                | Display::FlowRootListItem
+                | Display::InlineBlock
+        )
+}
+
+impl<T: TextSystem> BlockLayout<'_, T> {
+    /// What percentage heights in `b` are of: its content height when that is definite. An
+    /// anonymous block is passed over, its containing block counts (CSS 2.1 §9.2.1.1), but not
+    /// the box with the content of a `fieldset`, which is lower than the fieldset by its legend.
+    /// A table cell says itself (see [`Flow::Cell`]).
+    fn percent_base(&self, b: &BoxNode, g: &Geometry) -> Option<f32> {
+        let passed = match b.style.display {
+            Display::Inline => b.kind == crate::BoxKind::AnonymousBlock,
+            Display::TableCell => true,
+            _ => false,
+        };
+        if g.specified_height.is_some() || !self.doc.quirks_mode() {
+            return g.specified_height.or(g.cb_height.filter(|_| passed));
+        }
+        match self.quirky_box(b) {
+            Some(kind) if kind == QuirkyBox::Html || g.fills => {
+                (g.cb_height).map(|h| non_negative(h - outer_edges(&self.style_of(b))))
+            }
+            _ => (g.cb_height).filter(|_| passed || lets_percentages_out(&self.style_of(b))),
+        }
+    }
+
+    /// The rule for `b` in quirks mode, `None` outside it and for most boxes.
+    fn quirky_box(&self, b: &BoxNode) -> Option<QuirkyBox> {
+        if !self.doc.quirks_mode() || b.kind == crate::BoxKind::AnonymousBlock {
+            return None;
+        }
+        let e = self.doc.element(b.node?)?;
+        match e.name.as_str() {
+            "td" | "th" if b.style.display == Display::TableCell => Some(QuirkyBox::Cell),
+            "html" if self.doc.document_element() == b.node => Some(QuirkyBox::Html),
+            "body" if self.doc.body() == b.node => Some(QuirkyBox::Body),
+            _ => None,
+        }
+    }
 }
 
 /// `aspect-ratio` with an auto height (CSS Box Sizing 4 §7, see [`crate::aspect`]): the height
@@ -3294,6 +3403,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             adjoin,
             replaced.is_some(),
         );
+        // `html` and `body` fill the window in quirks mode.
+        if g.specified_height.is_none() && matches!(flow, Flow::Normal | Flow::Root) {
+            match self.quirky_box(b) {
+                Some(QuirkyBox::Html) => {
+                    let fill = self.percent_base(b, &g).unwrap_or(0.0);
+                    g.min_h = g.min_h.max(fill);
+                }
+                Some(QuirkyBox::Body) => g.fills = body_fills(&self.style_of(b)),
+                _ => {}
+            }
+        }
         if g.specified_height.is_none()
             && let Some((_, Some(height))) = self.text_control_size(b)
         {
@@ -3314,8 +3434,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if let Some(nat) = replaced {
             self.replaced_height(&self.style_of(b), nat, cb, flow, &mut g);
         }
-        let top_set = incoming.join(g.mt);
+        let quirky = self.style_of(b).quirky_margins;
+        let mut top_set = incoming.join_quirky(g.mt, quirky.0);
+        let quirky_box = self.quirky_box(b);
+        if quirky_box == Some(QuirkyBox::Body) {
+            top_set.quirky_start = true;
+        }
         let mut st = Flowed::new(&g, y, top_set);
+        // The set is empty unless a border or padding is between.
+        if quirky_box == Some(QuirkyBox::Cell) || quirky_box == Some(QuirkyBox::Body) {
+            st.pending.quirky_start = true;
+        }
         if g.separated_top {
             self.adjoining.set(0);
         }
@@ -3323,7 +3452,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             .following
             .take()
             .filter(|_| !g.separated_top && !g.separated_bottom)
-            .map(|set| set.join(g.mb));
+            .map(|set| set.join_quirky(g.mb, quirky.1));
         // A block formatting context has floats of its own (and contains those of its content).
         let outer = g.bfc.then(|| self.floats.take());
         Box::new(BlockState {
@@ -3781,7 +3910,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let child_cb = ContainingBlock {
             x: g.h.content_x,
             width: g.h.width,
-            height: percent_base(b, g),
+            height: self.percent_base(b, g),
             rtl: self.style_of(b).direction == lode_css::Direction::Rtl,
             trim_start: false,
             trim_end: false,
@@ -3873,15 +4002,16 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let (mut left, mut floats) = (MAX_MARGINS_AHEAD, MAX_FLOATS);
         // The boxes left to look at and the margin below them: `None` when the bottom of their
         // parent keeps the margins apart.
-        let mut stack: Vec<(&[BoxNode], Option<f32>)> =
-            vec![(&boxes[from.min(boxes.len())..], None)];
+        // It is a margin and whether that is quirky.
+        type Below = Option<(f32, bool)>;
+        let mut stack: Vec<(&[BoxNode], Below)> = vec![(&boxes[from.min(boxes.len())..], None)];
         while let Some((list, below)) = stack.pop() {
             let Some((child, rest)) = list.split_first() else {
                 if stack.is_empty() {
                     return (set, MarginEnd::Open);
                 }
                 let Some(below) = below else { break };
-                set = set.join(below);
+                set = set.join_quirky(below.0, below.1);
                 continue;
             };
             stack.push((rest, below));
@@ -3898,7 +4028,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 break;
             }
             left -= 1;
-            set = set.join(resolve_margin(&s.margin.top, cbw).unwrap_or(0.0));
+            set = set.join_quirky(
+                resolve_margin(&s.margin.top, cbw).unwrap_or(0.0),
+                s.quirky_margins.0,
+            );
             let marked = matches!(child.extra.as_deref(), Some(BoxExtra::Marker(..)));
             let plain = (s.display == Display::ListItem
                 || matches!(s.display, Display::Block | Display::RunIn))
@@ -3923,7 +4056,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 && zero(&s.min_height)
                 && s.aspect_ratio.is_none()
                 && !s.size_keywords.any();
-            let below = open.then(|| resolve_margin(&s.margin.bottom, cbw).unwrap_or(0.0));
+            let below = open.then(|| {
+                let margin = resolve_margin(&s.margin.bottom, cbw).unwrap_or(0.0);
+                (margin, s.quirky_margins.1)
+            });
             match &child.content {
                 BoxContent::Blocks(children) => stack.push((children, below)),
                 BoxContent::Inline(_) if may_have_line(child) => break,
@@ -4415,7 +4551,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         ContainingBlock {
             x: g.h.content_x,
             width: g.h.width,
-            height: percent_base(b, g),
+            height: self.percent_base(b, g),
             rtl: self.style_of(b).direction == lode_css::Direction::Rtl,
             trim_start: false,
             trim_end: false,
@@ -4471,7 +4607,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             ellipsis,
             self,
             (g.h.content_x, start, g.h.width),
-            percent_base(b, g),
+            self.percent_base(b, g),
         );
         self.take_lines(b, g, st, start, *flow, floats);
     }
@@ -4666,7 +4802,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if st.first_baseline.is_none() && matches!(b.extra.as_deref(), Some(BoxExtra::Marker(..))) {
             self.marker_line(b, y, &mut st);
         }
-        let zero_height = g.specified_height.is_none_or(|h| h == 0.0) && g.min_h == 0.0;
+        let zero_height = g.specified_height.is_none_or(|h| h == 0.0) && g.min_h == 0.0 && !g.fills;
         if !st.has_content && !g.separated_top && !g.separated_bottom && zero_height {
             // Collapses through: top and bottom margins (and those of the empty
             // children) all adjoin.
@@ -4683,7 +4819,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 None => finite(y + st.pending.resolve()),
             };
             let dims = dimensions(g, border_y, 0.0);
-            let margin_out = st.pending.join(g.mb);
+            let quirky = self.style_of(b).quirky_margins.1;
+            let margin_out = st.pending.join_quirky(g.mb, quirky);
             return self.finish(b, dims, st, (margin_out, true));
         }
 
@@ -4710,26 +4847,38 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // Size containment (`container-type: size`, `contain: size`): an `auto` height
         // ignores the contents, which overflow.
         let contained = size_containment(&self.style_of(b)).1;
+        let below = CollapsedMargin::default().join_quirky(g.mb, self.style_of(b).quirky_margins.1);
+        let quirky = self.quirky_box(b);
+        let inner_end = match quirky {
+            Some(QuirkyBox::Cell | QuirkyBox::Body) => pending.at_quirky_end(),
+            _ => pending.resolve(),
+        };
+        let filled;
+        let g = if g.fills {
+            let mut end = below;
+            if !g.separated_bottom {
+                end = pending.join_set(below);
+                end.quirky_start = false;
+            }
+            filled = fill_body(g, finite(content_y - y + end.resolve()));
+            &filled
+        } else {
+            g
+        };
         let (height, margin_out) = match g.specified_height {
-            None if contained => (g.clamp_h(0.0), CollapsedMargin::new(g.mb)),
+            None if contained => (g.clamp_h(0.0), below),
             Some(hgt) => (
-                ratio_grown_height(g, hgt, cursor + pending.resolve() - content_y),
-                CollapsedMargin::new(g.mb),
+                ratio_grown_height(g, hgt, cursor + inner_end - content_y),
+                below,
             ),
             None if !g.separated_bottom
                 && !st.pending_cleared
                 && g.clamp_h(cursor - content_y) == cursor - content_y =>
             {
                 // The last child's bottom margin collapses with ours.
-                (
-                    cursor - content_y,
-                    pending.join_set(CollapsedMargin::new(g.mb)),
-                )
+                (cursor - content_y, pending.join_set(below))
             }
-            None => (
-                g.clamp_h(finite(cursor + pending.resolve() - content_y)),
-                CollapsedMargin::new(g.mb),
-            ),
+            None => (g.clamp_h(finite(cursor + inner_end - content_y)), below),
         };
         // A block formatting context is as tall as its floats (CSS 2.1 §10.6.7): an auto
         // content height grows to the bottom margin edge of the lowest one. A definite height

@@ -277,3 +277,45 @@ fn cssom_media_list_writes_restyle_the_original_sheet() {
         ],
     );
 }
+
+#[test]
+fn cssom_counter_symbols_change_generated_content_on_the_next_layout() {
+    check(
+        "<style>@counter-style steps{system:cyclic;symbols:'x'} \
+         p{display:inline-block;counter-reset:n 1}p::before{content:counter(n,steps)}</style><p></p>",
+        &[
+            (
+                "const p=$('p'),r=$('style').sheet.cssRules[0];const before=p.offsetWidth;\
+                 r.symbols='\"xxxxxxxx\"';return before>0&&p.offsetWidth>4*before",
+                "true",
+            ),
+            (
+                "const p=$('p'),r=$('style').sheet.cssRules[0];const before=p.offsetWidth;\
+                 r.name='other';return p.offsetWidth<before",
+                "true",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn replacing_a_constructed_sheet_keeps_the_live_list_and_restyles_its_host() {
+    assert_eq!(
+        said(
+            r#"<!doctype html><span>Should be green</span><script>
+            (async () => {
+                const sheet=new CSSStyleSheet(),rules=sheet.cssRules;
+                sheet.replaceSync("span{color:blue}");
+                const old=rules[0];
+                console.log(String(rules===sheet.cssRules));
+                const result=await sheet.replace("span{color:lime}");
+                console.log(String(result===sheet && rules===sheet.cssRules));
+                document.adoptedStyleSheets=[sheet];
+                old.style.color="red";
+                console.log(getComputedStyle(document.querySelector("span")).color);
+            })().catch(e=>console.log(e.name))
+        </script>"#
+        ),
+        ["true", "true", "rgb(0, 255, 0)"]
+    );
+}

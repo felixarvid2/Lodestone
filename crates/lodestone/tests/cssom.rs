@@ -515,7 +515,7 @@ fn parser_scroll_carries_into_the_committed_page() {
         assert_eq!(
             one(
                 &mut v,
-                "console.log([port.scrollTop,scrollX,scrollY,document.documentElement.scrollTop].join(','))"
+                "console.log([port.scrollTop,scrollX,scrollY,document.scrollingElement.scrollTop].join(','))"
             ),
             "40,0,100,100"
         );
@@ -1277,7 +1277,7 @@ fn the_text_of_a_tall_field_is_in_the_middle() {
             ("height:40px;padding:10px 0", "value"),
         ] {
             let (mut v, _) = load(&format!(
-                "<style>body{{margin:0}}input,input::placeholder{{color:#000;background:#fff}}</style>
+                "<!doctype html><style>body{{margin:0}}input,input::placeholder{{color:#000;background:#fff}}</style>
                  <input {value}=HHHH style='display:block;border:0;padding:0;font:20px/24px sans-serif;{style}'>"
             ));
             let f = v.render();
