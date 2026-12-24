@@ -5805,6 +5805,7 @@ fn cascade_declarations(
         ));
     }
     applicable.sort_by_key(|a| a.0);
+    let parent_size = DeclKind::Longhand(Prop::FontSize, DeclValue::Unset);
     let mut winners: [Option<&DeclKind>; PROP_COUNT] = [None; PROP_COUNT];
     let mut custom: Vec<(&Arc<str>, &CustomValue)> = Vec::new();
     // When logical properties occur, resolve their axes before mapping any
@@ -5924,8 +5925,8 @@ fn cascade_declarations(
                 Ctx::with_ratios(p.font_size, env.rem, env.vp, unit_ratios(env.fonts, p))
                     .with_cq(env.cq)
                     .with_lh(line_height_px(env.fonts, p));
-            // A `font-size` or `math-depth` set with `var()` is not known yet: its em is
-            // the parent's and `font-size: math` uses the parent's depth.
+            // A `math-depth` set with `var()` is not known yet: `font-size: math` uses the
+            // parent's depth.
             let depth = match winners[Prop::MathDepth as usize] {
                 Some(DeclKind::Longhand(_, DeclValue::Specified(Value::MathDepth(d)))) => {
                     math_depth_value(d, p.math_depth, p.math_style)
@@ -5933,18 +5934,52 @@ fn cascade_declarations(
                 Some(DeclKind::Longhand(_, DeclValue::Initial)) => 0,
                 _ => p.math_depth,
             };
-            let fs = match winners[Prop::FontSize as usize] {
-                Some(DeclKind::Longhand(_, DeclValue::Specified(Value::FontSize(v)))) => {
+            let size = |v: &DeclValue| match v {
+                DeclValue::Specified(Value::FontSize(v)) => {
                     clamp_font_size(font_size_value(v, p, &parent_ctx, env.fonts, depth))
                 }
-                Some(DeclKind::Longhand(_, DeclValue::Initial)) => MEDIUM_FONT_SIZE,
+                DeclValue::Initial => MEDIUM_FONT_SIZE,
                 _ => p.font_size,
             };
-            rc.ctx = Some(
-                Ctx::with_ratios(fs, env.rem, env.vp, unit_ratios(env.fonts, p))
-                    .with_cq(env.cq)
-                    .with_lh(line_height_px(env.fonts, p)),
-            );
+            let lengths = |fs: f32| {
+                Some(
+                    Ctx::with_ratios(fs, env.rem, env.vp, unit_ratios(env.fonts, p))
+                        .with_cq(env.cq)
+                        .with_lh(line_height_px(env.fonts, p)),
+                )
+            };
+            match winners[Prop::FontSize as usize] {
+                Some(DeclKind::Longhand(_, v)) => rc.ctx = lengths(size(v)),
+                // A font size set with `var()` is only known with the custom properties: they are
+                // computed for the parent's size, and again below for the one that gives.
+                Some(DeclKind::Pending(prop, pending))
+                    if custom.iter().any(|(name, _)| env.reg.get(name).is_some()) =>
+                {
+                    let mut size_for = |fs: f32| {
+                        rc.ctx = lengths(fs);
+                        let vars = compute_element_vars(
+                            parent_vars,
+                            &base,
+                            &custom,
+                            &rc,
+                            hasher,
+                            var_budget,
+                        );
+                        let mut cache = Vec::new();
+                        size(&resolve_pending(
+                            *prop, pending, &vars, &rc, hasher, var_budget, &mut cache,
+                        ))
+                    };
+                    let fs = size_for(p.font_size);
+                    // Another size with its own `em`: the two depend on each other, and a font
+                    // size in a cycle is invalid at computed-value time.
+                    if fs != p.font_size && size_for(fs) != fs {
+                        rc.ctx = lengths(p.font_size);
+                        winners[Prop::FontSize as usize] = Some(&parent_size);
+                    }
+                }
+                _ => rc.ctx = lengths(p.font_size),
+            }
         }
         if let Some((samples, transitions)) = env.samples {
             important.base = Some(if custom.is_empty() {
