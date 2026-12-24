@@ -75,8 +75,11 @@
 //!   layouts, not one per ancestor.
 //! - `overflow: clip` does not make an item's automatic minimum size 0 (only a scroll container
 //!   does). A stretched item (§9.8: its used height is definite for its descendants) is laid
-//!   out again when a block-level descendant among its first [`PCT_WALK_BUDGET`] boxes has a
-//!   percentage height, so that the percentage resolves against it.
+//!   out again when a box in it has a percentage height or offset, so that the percentage
+//!   resolves against it.
+//! - An item whose content height decides nothing is not measured, but laid out once at its used
+//!   size ([`height_without_content`]); and a new height of an item in which nothing reads it is
+//!   only written down ([`BlockLayout::ignores_height`]).
 //! - Baseline alignment: `baseline` / `first baseline` align first baselines, `last baseline`
 //!   aligns last baselines, as separate baseline-sharing groups per line (CSS Box Alignment 3
 //!   §9.2). A first-baseline group is anchored at the line's cross start, a last-baseline group
@@ -251,38 +254,6 @@ pub(crate) const MAX_FLEX_RELAYOUTS: usize = 1024;
 /// Once spent, items keep their first layout as when the count runs out.
 pub(crate) const MAX_FLEX_RELAYOUT_WORK: usize = 200_000;
 
-/// The number of descendant boxes [`percent_height_below`] looks at per stretched item.
-const PCT_WALK_BUDGET: usize = 64;
-
-/// Whether a block-level descendant of `node` (at most `budget` boxes are looked at, so a huge
-/// subtree is judged by its first boxes) has a percentage `height`, `min-height` or
-/// `max-height`.
-fn percent_height_below(node: &BoxNode, budget: &mut usize) -> bool {
-    let BoxContent::Blocks(children) = &node.content else {
-        return false;
-    };
-    for child in children {
-        if *budget == 0 {
-            return false;
-        }
-        *budget -= 1;
-        let st = &child.style;
-        let pct = |v: LengthPercentageAuto| {
-            matches!(
-                v,
-                LengthPercentageAuto::Percent(_) | LengthPercentageAuto::Calc(_)
-            )
-        };
-        if pct(st.height.clone()) || pct(st.min_height.clone()) || pct(st.max_height.clone()) {
-            return true;
-        }
-        if percent_height_below(child, budget) {
-            return true;
-        }
-    }
-    false
-}
-
 /// The content box of a flex container.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct FlexArea {
@@ -398,6 +369,9 @@ struct Item<'a> {
     /// That layout, unless it was measured earlier in the pass (see
     /// [`BlockLayout::measure_auto`]).
     measured: Option<Box<Measured<'a>>>,
+    /// Its content height decides nothing (see [`height_without_content`]), so it is laid out once,
+    /// at its used size.
+    unmeasured: bool,
 }
 
 impl Item<'_> {
@@ -1097,7 +1071,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let gaps = fl.main_gap * fl.items.len().saturating_sub(1) as f32;
         let full = room.is_some_and(|r| used + gaps > r);
         for it in &mut fl.items {
-            if !wants_content_height(it, area, full)
+            if it.unmeasured
+                || !wants_content_height(it, area, full)
                 || (matches!(it.node.style.flex_basis, FlexBasis::Auto)
                     && self.scrolls_content(it.node))
             {
@@ -1173,6 +1148,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         area: FlexArea,
     ) -> Box<Measured<'b>> {
         let (cbw, cb_height) = (area.width, area.height);
+        if it.unmeasured {
+            return self.measure_item(it.node, p.width, p.forced, cbw, cb_height);
+        }
         let size = match it.size {
             Some(s) => s,
             None => {
@@ -1187,9 +1165,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // heights below it resolve even when the measured height already equals the final one.
         let height_differs = p.forced.is_some_and(|h| {
             (size.height - h).abs() > 0.01
-                || (definite && percent_height_below(it.node, &mut { PCT_WALK_BUDGET }))
+                || (definite && height_read_below(it.node, &mut { HEIGHT_READERS }))
         });
-        if width_differs || height_differs {
+        let only_height = !width_differs && it.measured.is_some();
+        if (width_differs || height_differs) && !(only_height && self.ignores_height(it.node)) {
             let budget = self.flex_budget.get();
             let work = self.flex_relayout_work.get();
             if budget > 0 && work > 0 {
@@ -1212,6 +1191,31 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         m
     }
 
+    /// Whether a given height changes nothing of the layout of the item `node` but its own
+    /// height: an ordinary block container that is no containing block for positioned boxes, does
+    /// not align its content, and has nothing in it that reads the height.
+    #[inline(never)]
+    pub(crate) fn ignores_height(&self, node: &BoxNode) -> bool {
+        let st = self.style_of(node);
+        !thorough()
+            && matches!(
+                st.display,
+                lode_css::Display::Block
+                    | lode_css::Display::Inline
+                    | lode_css::Display::InlineBlock
+            )
+            && st.position == lode_css::Position::Static
+            && !st.is_multicol()
+            && !st.writing_mode.is_vertical()
+            && st.align_content == AlignContent::Stretch
+            && st.aspect_ratio.is_none()
+            && !st.effective_line_clamp_auto()
+            && !crate::block::contains_positioned(&st)
+            && node.replaced().is_none()
+            && !self.is_form_control(node)
+            && !height_read_below(node, &mut { HEIGHT_READERS })
+    }
+
     /// Lays out the flex items `boxes` of `container` in `area`.
     ///
     /// Kept small on purpose: only this frame, [`Self::measure_item`] and the block layout stay
@@ -1230,12 +1234,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut fl = self.flex_prepare(cs, boxes, area);
         if !fl.axis.row {
             // The content height of a column item is the layout of it at its cross size.
-            self.flex_measure(&mut fl.items, false, area);
+            self.flex_measure(&mut fl.items, false, fl.wrap, area);
             self.flex_contents(&mut fl, area);
         }
         self.flex_resolve(&mut fl, area);
         if fl.axis.row {
-            self.flex_measure(&mut fl.items, true, area);
+            self.flex_measure(&mut fl.items, true, fl.wrap, area);
         }
         self.flex_arrange(&mut fl, cs, area);
 
@@ -1395,10 +1399,16 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// Lays out every item once at its cross size (`row == false`: a column, to learn its content
     /// height) or its target main size (`row`: the cross size of the line).
     #[inline(never)]
-    fn flex_measure(&self, items: &mut [Item<'_>], row: bool, area: FlexArea) {
+    fn flex_measure(&self, items: &mut [Item<'_>], row: bool, wrap: bool, area: FlexArea) {
         let cbw = area.width;
         for it in items {
-            if row {
+            let known = height_without_content(it, row, wrap, area, self.scrolls_content(it.node));
+            it.unmeasured = known.is_some();
+            if let Some(h) = known.filter(|_| !thorough()) {
+                if !row {
+                    it.natural = Some(h);
+                }
+            } else if row {
                 let (size, m) = self.measure_auto(it.node, it.target, cbw, area.height);
                 it.cross = non_negative(size.height);
                 it.measured_width = it.target;
@@ -1577,6 +1587,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             measured_width: 0.0,
             size: None,
             measured: None,
+            unmeasured: false,
         }
     }
 
@@ -1747,6 +1758,123 @@ fn wants_content_height(it: &Item, area: FlexArea, full: bool) -> bool {
                 && matches!(st.min_height, LengthPercentageAuto::Auto)
         }
         _ => true,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by the test that compares the layouts with and without those saved.
+    pub(crate) static THOROUGH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether every item is measured and laid out again, also where [`height_without_content`] and
+/// [`BlockLayout::ignores_height`] save that.
+#[cfg(test)]
+fn thorough() -> bool {
+    THOROUGH.with(std::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+const fn thorough() -> bool {
+    false
+}
+
+/// The height to take an item for before the container's flexible sizes are known, when the height
+/// of its content decides nothing: when a row's one line is as high as the container and the item
+/// stretches to it (0), and in a column of a definite height for an item with a definite basis
+/// (that one, within its limits) and no content-based minimum. Those are the two halves of the usual application
+/// layout, a bar and a pane that takes the rest.
+fn height_without_content(
+    it: &Item<'_>,
+    row: bool,
+    wrap: bool,
+    area: FlexArea,
+    scrolls: bool,
+) -> Option<f32> {
+    let st = &it.node.style;
+    area.height?;
+    if wrap
+        || it.webkit
+        || it.node.replaced().is_some()
+        || st.display.is_table()
+        || st.writing_mode.is_vertical()
+        || st.size_keywords.any()
+        || st.size_keywords.any_height()
+        || matches!(it.align, AlignItems::Baseline | AlignItems::LastBaseline)
+    {
+        return None;
+    }
+    let edges = if row { it.cross_pb } else { it.main_pb };
+    let definite = |v: &LengthPercentageAuto| content_size(v, area.height, edges, st.box_sizing);
+    if row {
+        let stretches = it.align == AlignItems::Stretch && !it.auto_cross();
+        return (stretches && definite(&st.height).is_none()).then_some(0.0);
+    }
+    if matches!(st.min_height, LengthPercentageAuto::Auto) && !scrolls {
+        return None;
+    }
+    let basis = match &st.flex_basis {
+        FlexBasis::Size(lp) => definite(&lp_to_lpa(lp)),
+        FlexBasis::Auto => definite(&st.height),
+        _ => None,
+    }?;
+    // It takes no less room than this from the others (see [`BlockLayout::flex_contents`]).
+    let limits = (
+        definite(&st.min_height).unwrap_or(0.0),
+        definite(&st.max_height).unwrap_or(MAX_COORD),
+    );
+    Some(non_negative(clamp_size(basis, limits)))
+}
+
+/// Whether the layout of a box, or of what is in it, depends on the height of the containing
+/// block when that is definite.
+fn reads_height(st: &ComputedStyle) -> bool {
+    let part = |v: &LengthPercentageAuto| {
+        matches!(
+            v,
+            LengthPercentageAuto::Percent(_) | LengthPercentageAuto::Calc(_)
+        )
+    };
+    part(&st.height)
+        || part(&st.min_height)
+        || part(&st.max_height)
+        || part(&st.inset.top)
+        || part(&st.inset.bottom)
+        || st.size_keywords.any_height()
+        || st.writing_mode.is_vertical()
+}
+
+/// The most boxes [`height_read_below`] looks at. More than that count as reading the height.
+const HEIGHT_READERS: usize = 4096;
+
+/// Whether something in `node` reads its height when that is definite. A block in it has a height
+/// of its own (definite by itself, or not at all), so only the first level counts, and what
+/// anonymous boxes put in between.
+fn height_read_below(node: &BoxNode, budget: &mut usize) -> bool {
+    let look = |b: &BoxNode, budget: &mut usize| {
+        if *budget == 0 {
+            return true;
+        }
+        *budget -= 1;
+        reads_height(&b.style)
+            || b.inline_relative.is_some()
+            || (b.node.is_none() && height_read_below(b, budget))
+    };
+    // A float in the lines is kept with the out-of-flow boxes, which have no part in this.
+    let mut floats = node.abs.iter().filter(|a| crate::block::is_float(&a.node));
+    if floats.any(|a| look(&a.node, budget)) {
+        return true;
+    }
+    match &node.content {
+        BoxContent::Blocks(children) => children.iter().any(|c| look(c, budget)),
+        BoxContent::Inline(items) => items.iter().any(|item| match item {
+            crate::box_gen::InlineItem::Atomic(a) => look(&a.node, budget),
+            crate::box_gen::InlineItem::Open(o) => {
+                *budget = budget.saturating_sub(1);
+                *budget == 0 || reads_height(&o.style)
+            }
+            _ => false,
+        }),
     }
 }
 

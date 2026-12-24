@@ -49,6 +49,7 @@ mod box_reuse;
 mod contain_intrinsic;
 mod coords;
 mod emphasis;
+mod flex_once;
 mod float_lines;
 mod floats;
 mod font_features;

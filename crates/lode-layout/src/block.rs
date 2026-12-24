@@ -1138,18 +1138,7 @@ fn geometry(
     g.bfc = bfc;
     g.separated_top = bfc || pt > 0.0 || bt > 0.0;
     g.separated_bottom = bfc || pb > 0.0 || bb > 0.0;
-    // A `filter` (Filter Effects 1 §2) or `backdrop-filter` (Filter Effects 2 §3) also makes
-    // the box the containing block of absolute and fixed descendants.
-    // Layout containment keeps positioned descendants inside an auto subtree.
-    // `will-change` creates the same containing block when it names one of those properties
-    // (CSS Will Change 1 §2.1).
-    let transformed = style.has_transform()
-        || !style.filter.is_empty()
-        || !style.backdrop_filter.is_empty()
-        || style.perspective.is_some()
-        || style.has_layout_containment()
-        || style.content_visibility != lode_css::ContentVisibility::Visible
-        || style.will_change_containing_block();
+    let transformed = contains_positioned(style);
     g.claims = match flow {
         // The root element is a containing block when it is positioned (CSS 2.1 §10.1).
         Flow::Root
@@ -1165,6 +1154,20 @@ fn geometry(
     };
     g.takes_fixed = transformed && !matches!(flow, Flow::Root);
     g
+}
+
+/// Whether something other than `position` makes the box the containing block of its absolute and
+/// fixed descendants: a transform, a `filter` (Filter Effects 1 §2), a `backdrop-filter` (Filter
+/// Effects 2 §3), layout containment (it keeps positioned descendants inside an auto subtree), or
+/// a `will-change` that names one of those properties (CSS Will Change 1 §2.1).
+pub(crate) fn contains_positioned(style: &ComputedStyle) -> bool {
+    style.has_transform()
+        || !style.filter.is_empty()
+        || !style.backdrop_filter.is_empty()
+        || style.perspective.is_some()
+        || style.has_layout_containment()
+        || style.content_visibility != lode_css::ContentVisibility::Visible
+        || style.will_change_containing_block()
 }
 
 /// `aspect-ratio` with an auto height (CSS Box Sizing 4 §7, see [`crate::aspect`]): the height

@@ -505,6 +505,13 @@ impl SizeKeywords {
             || self.min_width != SizeKeyword::None
             || self.max_width != SizeKeyword::None
     }
+
+    /// Whether any height property is a keyword.
+    pub fn any_height(&self) -> bool {
+        self.height != SizeKeyword::None
+            || self.min_height != SizeKeyword::None
+            || self.max_height != SizeKeyword::None
+    }
 }
 
 /// `px + percent% of the basis`, the computed form of a `calc()` without a function.

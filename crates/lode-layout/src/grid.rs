@@ -4912,7 +4912,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     ) -> Box<Measured<'b>> {
         let height_differs = forced.is_some_and(|h| (it.natural - h).abs() > 0.01);
         let pct = it.pct_height && area_h.is_some();
-        if height_differs || pct || rerun {
+        let relayout = height_differs && (it.measured.is_none() || !self.ignores_height(it.node));
+        if relayout || pct || rerun {
             let budget = self.flex_budget.get();
             let work = self.grid_relayout_work.get();
             if budget > 0 && work > 0 {
