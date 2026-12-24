@@ -46,8 +46,8 @@ pub(crate) fn folded(name: &str) -> u32 {
     feature_hash(Feature::Attr, name)
 }
 
-/// Elements around a changed one, by a tag, id, class or attribute name they have, or by how far
-/// below they are.
+/// Elements around a changed one, by a tag, id, class or attribute name they have, by how far
+/// below they are, or by how far below one with such a name they are.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Targets {
     /// Hashes of which an element has one.
@@ -55,6 +55,9 @@ pub(crate) struct Targets {
     /// Every element less than this many levels below the changed one is meant: 1 for its
     /// siblings, 2 for its children. 0: none.
     levels: u8,
+    /// Every element at most this many levels below one with this name is meant: `.items` 1 for
+    /// `.a .items > :first-child`.
+    under: HashMap32<u8>,
 }
 
 const ALL_LEVELS: u8 = u8::MAX;
@@ -62,21 +65,26 @@ const ALL_LEVELS: u8 = u8::MAX;
 impl Targets {
     pub(crate) fn everything() -> Targets {
         Targets {
-            names: HashSet32::default(),
             levels: ALL_LEVELS,
+            ..Targets::default()
         }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.levels == 0 && self.names.is_empty()
+        self.levels == 0 && self.names.is_empty() && self.under.is_empty()
     }
 
     pub(crate) fn add(&mut self, other: &Targets) {
         self.levels = self.levels.max(other.levels);
         if self.levels == ALL_LEVELS {
             self.names.clear();
+            self.under.clear();
         } else {
             self.names.extend(&other.names);
+            for (&name, &levels) in &other.under {
+                let most = self.under.entry(name).or_default();
+                *most = levels.max(*most);
+            }
         }
     }
 
@@ -97,7 +105,7 @@ impl Targets {
         self
     }
 
-    /// Without counting levels, for where the flat tree has others than the selectors see.
+    /// Without counting levels from the changed element, which is not where the selector says.
     pub(crate) fn at_any_level(mut self) -> Targets {
         if self.levels != 0 {
             self.levels = ALL_LEVELS;
@@ -105,16 +113,23 @@ impl Targets {
         self
     }
 
-    /// The subject of a selector, `level` levels below what changes (`None`: any number).
-    fn subject(c: &Compound, level: Option<u8>) -> Targets {
+    /// Without counting any levels, for a flat tree that has others than the selectors see.
+    pub(crate) fn in_flat_tree(self) -> Targets {
+        let mut to = self.at_any_level();
+        to.under.values_mut().for_each(|l| *l = ALL_LEVELS);
+        to
+    }
+
+    /// The subject of a selector, any number of levels below what changes.
+    fn subject(c: &Compound) -> Targets {
         let mut names = HashSet32::default();
         if add_names(c, &mut names) {
-            Targets { names, levels: 0 }
-        } else {
             Targets {
-                names: HashSet32::default(),
-                levels: level.map_or(ALL_LEVELS, |l| l.saturating_add(1)),
+                names,
+                ..Targets::default()
             }
+        } else {
+            Targets::everything()
         }
     }
 
@@ -123,14 +138,35 @@ impl Targets {
         let Some(last) = parts.last() else {
             return Vec::new();
         };
-        let named = Targets::subject(&last.compound, None);
+        let named = Targets::subject(&last.compound);
         if named.levels == 0 {
             return vec![named; parts.len()];
         }
         let mut level = Some(0u8);
         let mut out = vec![named; parts.len()];
+        // The nearest above the subject that has a name, and how far above it is.
+        let mut under: Option<HashMap32<u8>> = None;
         for i in (0..parts.len()).rev() {
-            out[i].levels = level.map_or(ALL_LEVELS, |l| l.saturating_add(1));
+            out[i] = match (level, &under) {
+                (Some(l), _) => Targets {
+                    levels: l.saturating_add(1),
+                    ..Targets::default()
+                },
+                (None, Some(under)) => Targets {
+                    under: under.clone(),
+                    ..Targets::default()
+                },
+                (None, None) => Targets::everything(),
+            };
+            let above = parts
+                .get(i + 1)
+                .is_some_and(|p| p.combinator == Combinator::Child);
+            if let (Some(l), None, true) = (level, &under, above) {
+                let mut names = HashSet32::default();
+                if add_names(&parts[i].compound, &mut names) {
+                    under = Some(names.into_iter().map(|n| (n, l)).collect());
+                }
+            }
             level = match parts[i].combinator {
                 Combinator::Child => level.map(|l| l.saturating_add(1)),
                 Combinator::NextSibling | Combinator::SubsequentSibling => level,
@@ -149,7 +185,16 @@ impl Targets {
 
     /// Whether an element more than `level` levels below can be meant.
     fn reaches_below(&self, level: u8) -> bool {
-        !self.names.is_empty() || level.saturating_add(1) < self.levels
+        !self.names.is_empty() || !self.under.is_empty() || level.saturating_add(1) < self.levels
+    }
+
+    /// How many levels below an element with these names are meant for them.
+    fn levels_under(&self, names: &[u32]) -> u8 {
+        if self.under.is_empty() {
+            return 0;
+        }
+        let under = names.iter().filter_map(|n| self.under.get(n));
+        under.copied().max().unwrap_or(0)
     }
 }
 
@@ -419,11 +464,12 @@ pub(crate) fn find(
         }
         active.clear();
         active.push((targets, 0));
-        // The children to visit, and how much was looked for above them.
-        let mut stack = vec![(doc.flat_children(start), 0)];
+        // The children to visit, how much was looked for above them, and how many levels are
+        // meant from there on, whatever is in them.
+        let mut stack = vec![(doc.flat_children(start), 0, 0u8)];
         loop {
             let depth = stack.len();
-            let Some((kids, before)) = stack.last_mut() else {
+            let Some((kids, before, meant)) = stack.last_mut() else {
                 break;
             };
             let Some(n) = kids.next() else {
@@ -431,18 +477,27 @@ pub(crate) fn find(
                 stack.pop();
                 continue;
             };
+            let meant = *meant;
+            let mut meant_below = match meant {
+                ALL_LEVELS => ALL_LEVELS,
+                n => n.saturating_sub(1),
+            };
             let level = |from: usize| u8::try_from(depth - from).unwrap_or(ALL_LEVELS - 1);
             if let Some(data) = doc.element(n) {
                 if skip(n) {
                     continue;
                 }
                 names_of(data, &mut names);
-                if active.iter().any(|&(t, from)| t.hit(level(from), &names)) {
+                if meant > 0 || active.iter().any(|&(t, from)| t.hit(level(from), &names)) {
                     found.push(n);
+                }
+                for (t, _) in &active {
+                    meant_below = meant_below.max(t.levels_under(&names));
                 }
             }
             let more = starts.get(&n);
-            let below = more.is_some()
+            let below = meant_below > 0
+                || more.is_some()
                 || above.contains(&n)
                 || active.iter().any(|&(t, from)| t.reaches_below(level(from)));
             if !below {
@@ -454,7 +509,7 @@ pub(crate) fn find(
             }
             let before = active.len();
             active.extend(more.map(|t| (t, depth)));
-            stack.push((doc.flat_children(n), before));
+            stack.push((doc.flat_children(n), before, meant_below));
         }
     }
     (found, everything)

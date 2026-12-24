@@ -173,6 +173,23 @@ const REACH_SHEET: &str = "
     :nth-child(2 of .c + .d) > * { bottom: 4px }
     ";
 
+/// Subjects without a name that are a few levels below something with one.
+const UNDER_SHEET: &str = "
+    .d .a > * { color: #f00 }
+    #i1 .b > .c > * { margin: 3px }
+    .d .e > * > * { padding: 2px }
+    .c + .d .a > * + * { width: 8px }
+    .e:has(#i2) :is(.a, li) > :first-child { height: 5px }
+    .c:is(.a > *, .b .d) .b > :not(:last-child) { float: left }
+    [data-x] .c + * > * { opacity: 0.5 }
+    .b ~ .c .e > :is(p, .d > *) > * { left: 2px }
+    ul:hover [data-y] > * { letter-spacing: 1px }
+    :first-child .b > * { top: 1px }
+    :last-child > .c .d > * ~ * { bottom: 4px }
+    .a .b .c > * { right: 3px }
+    div:not(.e *) span > * { order: 3 }
+    ";
+
 /// Places among siblings, one kind at a time.
 const PLACE_SHEETS: &[&str] = &[
     ":first-child { color: red } li:first-child > * { margin: 1px }",
@@ -690,6 +707,42 @@ fn incremental_equals_full_with_every_way_to_reach_an_element() {
     }
     assert!(stats.incremental > stats.fallback, "{stats:?}");
     assert_all_kept(&stats, &[]);
+}
+
+#[test]
+fn incremental_equals_full_with_subjects_a_few_levels_below_a_name() {
+    let mut stats = Stats::default();
+    for seed in 750..=775 {
+        stats.add(&run(seed, UNDER_SHEET, 30, 40));
+    }
+    assert!(stats.incremental > stats.fallback, "{stats:?}");
+    assert_all_kept(&stats, &[]);
+}
+
+/// What is right below something with a name is found by that name, however far down it is.
+#[test]
+fn a_change_far_above_an_unnamed_subject_restyles_only_that() {
+    let rows = "<div><p><b></b></p></div>".repeat(40);
+    let html = format!("<main>{rows}<ul class=items><li><i></i></li><li></li></ul></main>");
+    let mut doc = lode_html::parse_document(&html).document;
+    let sheet = parse_stylesheet(
+        ".on .items > :first-child { top: 1px } .big .items > * > * { left: 1px }",
+        Origin::Author,
+    );
+    let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+    let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+    doc.enable_mutation_log();
+    let main = doc.elements_by_tag_name(doc.root(), "main").next().unwrap();
+    for class in ["on", "on big", "big", ""] {
+        doc.set_attribute(main, "class", class);
+        let batch = doc.take_mutations();
+        let roots = roots_from_mutations(&doc, &batch).unwrap();
+        let done = restyle(&doc, &sheets, VP, &mut styled, &roots).unwrap();
+        let full = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+        assert_eq!(styled.first_difference(&full, &doc), None, "{class}");
+        // `<main>` itself, the two items and the `<i>` in one of them.
+        assert_eq!(done.recomputed, 4, "{class}");
+    }
 }
 
 /// Places among siblings in every position, on their own so that few elements are recomputed

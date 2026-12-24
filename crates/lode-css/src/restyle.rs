@@ -480,7 +480,7 @@ impl Plan<'_> {
         }
         // The children of a host are somewhere below it, in slots.
         let to = match self.doc.has_shadow_roots() {
-            true => to.at_any_level(),
+            true => to.in_flat_tree(),
             false => to,
         };
         let node = match self.doc.shadow_init(node) {
