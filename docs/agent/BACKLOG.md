@@ -5644,11 +5644,19 @@ that grows past about 800 changed lines.
   16-level/32768-rule/2 MiB limits apply. `lode-css::split_nested_body` splits mixed bodies;
   tests in `lode-css`, `lode-js` (`platform25::nested_declarations_cssom`) and
   `lodestone/tests/nested_declarations.rs`.
-- [ ] `::details-content` pseudo-element
+- [x] `::details-content` pseudo-element
   Generate the details content wrapper as a pseudo-element for the non-summary children of an
   open or closed `<details>`, style it through the cascade (display, background, margins,
   custom properties, inherited styles) and keep the generated summary, toggling and find paths
   working; tests in `lode-css`, `lode-layout` and `lodestone`.
+  Done: `PseudoElement::DetailsContent` with `::details-content` selector parsing, a cascade
+  bucket and per-details computed style (inheritance, custom properties, any supported
+  property), UA `display: block; content-visibility: hidden` closed / `visible` open, and a
+  `lode-layout` box-generation wrapper around the non-summary children (summary slot first;
+  block/flows, flex/grid, table, inline-block, inline, `contents`, `none`, out-of-flow; closed
+  wrapper keeps its box without children). `getComputedStyle(details, "::details-content")`
+  works; tests in `lode-css/tests/details.rs`, `lode-layout/src/tests/details_content.rs` and
+  `lodestone/tests/details.rs`.
 - [ ] `sizes="auto"` on `<img srcset>`
   Support `sizes="auto"` with `loading=lazy` (HTML §4.8.4.3.4): choose the source from the
   image's laid-out width after layout, keep the selection stable until a re-layout changes it

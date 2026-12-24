@@ -1020,6 +1020,8 @@ fn pseudo_element_at(toks: &[Token], pos: usize) -> Option<(PseudoElement, usize
         "selection" if len == 3 => Some((PseudoElement::Selection, len)),
         // `::placeholder` (CSS Pseudo-Elements 4 §3.4): only the double-colon form.
         "placeholder" if len == 3 => Some((PseudoElement::Placeholder, len)),
+        // `::details-content` (CSS Pseudo-Elements 4 §3.3): the content slot of `<details>`.
+        "details-content" if len == 3 => Some((PseudoElement::DetailsContent, len)),
         _ => None,
     }
 }
