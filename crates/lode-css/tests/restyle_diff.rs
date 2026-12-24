@@ -745,6 +745,41 @@ fn a_change_far_above_an_unnamed_subject_restyles_only_that() {
     }
 }
 
+/// Anchors of `:has()` in each other: what they look for is the same at first, and then more
+/// different things than are looked for at once.
+#[test]
+fn nested_has_anchors_look_for_their_subjects_together() {
+    for same in [true, false] {
+        let depth = 40;
+        let name = |i: usize| if same { 0 } else { i };
+        let open: String = (0..depth)
+            .map(|i| format!("<div class=n{i}><b class=y{}></b><i><u></u></i>", name(i)))
+            .collect();
+        let html = format!("{open}<p></p>{}", "</div>".repeat(depth));
+        let mut doc = lode_html::parse_document(&html).document;
+        let css: String = (0..depth)
+            .map(|i| format!(".n{i}:has(.x) .y{} {{ top: {i}px }}", name(i)))
+            .collect();
+        let sheet = parse_stylesheet(&css, Origin::Author);
+        let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+        let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+        doc.enable_mutation_log();
+        let p = doc.elements_by_tag_name(doc.root(), "p").next().unwrap();
+        for class in ["x", ""] {
+            doc.set_attribute(p, "class", class);
+            let batch = doc.take_mutations();
+            let roots = roots_from_mutations(&doc, &batch).unwrap();
+            let done = restyle(&doc, &sheets, VP, &mut styled, &roots).unwrap();
+            let full = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+            assert_eq!(styled.first_difference(&full, &doc), None, "{same} {class}");
+            if same {
+                // The `<b>` in every anchor and the `<p>`.
+                assert_eq!(done.recomputed, depth + 1);
+            }
+        }
+    }
+}
+
 /// Places among siblings in every position, on their own so that few elements are recomputed
 /// for another reason.
 #[test]

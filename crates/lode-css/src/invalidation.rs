@@ -188,6 +188,12 @@ impl Targets {
         !self.names.is_empty() || !self.under.is_empty() || level.saturating_add(1) < self.levels
     }
 
+    /// Whether looking for these below an element finds all that `other` means below one in it.
+    fn covers(&self, other: &Targets) -> bool {
+        let under = |(n, levels): (&u32, &u8)| self.under.get(n).is_some_and(|l| l >= levels);
+        other.levels == 0 && other.names.is_subset(&self.names) && other.under.iter().all(under)
+    }
+
     /// How many levels below an element with these names are meant for them.
     fn levels_under(&self, names: &[u32]) -> u8 {
         if self.under.is_empty() {
@@ -435,7 +441,7 @@ impl Places {
 }
 
 /// Most sets of targets looked for at once, before everything below counts as meant.
-const MAX_ACTIVE: usize = 8;
+const MAX_ACTIVE: usize = 24;
 
 /// The elements that the targets of `starts` mean, each looked for below its key in the flat
 /// tree, and those with too many things to look for below them, which stand for everything there.
@@ -503,6 +509,8 @@ pub(crate) fn find(
             if !below {
                 continue;
             }
+            // Anchors of `:has()` in each other ask for the same.
+            let more = more.filter(|m| !active.iter().any(|(t, _)| t.covers(m)));
             if active.len() == MAX_ACTIVE && more.is_some() {
                 everything.push(n);
                 continue;
