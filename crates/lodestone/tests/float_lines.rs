@@ -127,3 +127,123 @@ fn layout_containment_keeps_floats_and_margins_and_anchors_positioned_children()
     assert_eq!(px(&reset, 4, 4), [0, 255, 0, 255]);
     assert_eq!(px(&reset, 80, 40), [255, 255, 255, 255]);
 }
+
+/// Where the box with the class `g` (green) starts and the page after it (red) begins.
+fn green_and_red(body: &str) -> ((u32, u32), Option<u32>) {
+    let f = render(&format!(
+        "<!DOCTYPE html><body style='margin:0;font:16px/20px sans-serif'><style>\
+         .l{{float:left;width:30px;height:60px}}.r{{float:right;width:30px;height:90px}}\
+         .g{{display:inline-block;width:10px;height:10px;background:#0f0;vertical-align:top}}\
+         .e{{height:5px;background:#f00}}</style>{body}<div class=e></div>"
+    ));
+    let find =
+        |c| (0..f.height).find_map(|y| (0..f.width).find(|&x| px(&f, x, y) == c).map(|x| (x, y)));
+    (find(GREEN).unwrap(), find(RED).map(|(_, y)| y))
+}
+
+#[test]
+fn a_line_break_clears_floats() {
+    let both = "<div class=l></div><div class=r></div>a";
+    for (br, at) in [
+        ("<br>", (30, 20)),
+        ("<br clear=left>", (0, 60)),
+        ("<br clear=RIGHT>", (0, 90)),
+        ("<br clear=all>", (0, 90)),
+        ("<br clear=both>", (0, 90)),
+        ("<br clear=none>", (30, 20)),
+        ("<br style='clear:left'>", (0, 60)),
+        ("<br clear=all style='clear:none'>", (30, 20)),
+        ("<br><br clear=left>", (0, 60)),
+    ] {
+        let (green, _) = green_and_red(&format!("<div>{both}{br}<i class=g></i></div>"));
+        assert_eq!(green, at, "{br}");
+    }
+    // At the end of a block, the block and what follows it go below the floats too.
+    let (_, red) = green_and_red("<div><i class=g></i><div class=l></div>a<br clear=all></div>");
+    assert_eq!(red, Some(60));
+    // The next block goes below them as well.
+    let (green, _) = green_and_red(
+        "<div class=l></div><p style='margin:0'>a</p><br clear=all><p style='margin:0'><i class=g></i></p>",
+    );
+    assert_eq!(green, (0, 60));
+}
+
+#[test]
+fn a_br_is_a_line_break_whatever_its_box() {
+    for style in [
+        "",
+        "display:block;margin:30px 0",
+        "display:inline-block;height:50px",
+        "content:'';display:block;margin-top:30px",
+        "float:left;height:30px",
+        "position:absolute;top:0",
+    ] {
+        let (green, red) = green_and_red(&format!(
+            "<div>a<br style=\"{style}\"><i class=g></i></div>"
+        ));
+        assert_eq!((green, red), ((0, 20), Some(40)), "{style}");
+    }
+    // In a flex container it joins the text around it, and it makes an item alone.
+    let flex = "<div style='display:flex'>a<br><i class=g style='position:relative'></i></div>";
+    let (_, red) = green_and_red(flex);
+    assert_eq!(red, Some(20));
+    let (_, red) = green_and_red("<div style='display:grid'><br><i class=g></i></div>");
+    assert_eq!(red, Some(30));
+    // One that is not shown breaks nothing.
+    let (green, _) = green_and_red("<div><br style='display:none'><i class=g></i></div>");
+    assert_eq!(green, (0, 0));
+}
+
+/// Negative margins wider than the float leave nothing of its margin box, whose edge still goes to
+/// the edge of the containing block: a right float hangs out by all of its margin.
+#[test]
+fn a_float_hangs_out_by_a_margin_wider_than_itself() {
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0}div{width:200px;height:60px}\
+         i{width:50px;height:20px;background:#0f0}</style>\
+         <div><i style='float:right;margin-right:-80px'></i></div>\
+         <div><i style='float:right;margin-left:-80px'></i></div>",
+    );
+    assert!(solid(&f, (230, 280), (0, 20), GREEN));
+    assert!(solid(&f, (0, 230), (0, 20), WHITE));
+    assert!(solid(&f, (150, 200), (60, 80), GREEN));
+}
+
+/// It is no list item either: the next one has the number after the last, also in a list that
+/// counts down, and also after the page has been laid out again.
+#[test]
+fn a_br_does_not_count_as_a_list_item() {
+    let list = |tag: &str, class: &str| {
+        format!(
+            "<!DOCTYPE html><style>.i{{display:list-item}}li{{font:16px/20px sans-serif}}</style>\
+             <{tag}><li>a</li><li>b<p>c<br class='{class}'>d</p></li><br class='{class}'>\
+             <li>e</li></ol>"
+        )
+    };
+    for tag in ["ol", "ol reversed"] {
+        let mut frames = Vec::new();
+        for class in ["", "i"] {
+            let mut view = Engine::new(EngineConfig::default()).create_view(
+                ViewConfig {
+                    width: 300,
+                    height: 260,
+                    scale_factor: 1.0,
+                },
+                Box::new(AllowAll),
+            );
+            view.load_html(
+                &list(tag, class),
+                Url::parse("https://example.test/").unwrap(),
+            );
+            let first = view.render();
+            view.resize(ViewConfig {
+                width: 200,
+                height: 260,
+                scale_factor: 1.0,
+            });
+            frames.push((first, view.render()));
+        }
+        assert!(frames[0].0.rgba == frames[1].0.rgba, "{tag}");
+        assert!(frames[0].1.rgba == frames[1].1.rgba, "{tag}, narrower");
+    }
+}

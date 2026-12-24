@@ -547,6 +547,36 @@ fn immediate_mode_hands_over_sheets_past_the_budget() {
     assert_color(&v.render(), RED);
 }
 
+/// The sheet that was on its way when the budget ended is not lost either: the end of the budget
+/// says nothing about it.
+#[test]
+fn immediate_mode_finishes_the_sheet_the_budget_cut_off() {
+    let gate = Gated::new();
+    let g = gate.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(2200));
+        g.release("slow", ".a{background:red}");
+    });
+    let f: Arc<dyn Fetcher> = gate.clone();
+    let mut v = Engine::new(EngineConfig::default()).create_view_with(
+        ViewConfig {
+            width: 100,
+            height: 60,
+            scale_factor: 1.0,
+        },
+        ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(f),
+            policy: None,
+        },
+    );
+    v.load_html(&page(&link("slow")), u(BASE));
+    assert_eq!(v.stylesheet_stats().failed, 0);
+    pump_until(&mut v, |v| v.pending_subresources() == 0);
+    assert_eq!(v.stylesheet_stats().applied, 1);
+    assert_color(&v.render(), RED);
+}
+
 /// A `<link>` whose `href` changes, or that is inserted, after the load starts an async load;
 /// a removed one drops its sheet at the next restyle.
 #[test]

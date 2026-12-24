@@ -130,8 +130,9 @@ pub use scroll::{
 };
 pub use sticky::{
     MAX_STICKY_DEPTH, ScrollerSticky, StickyShift, StickyStep, apply_sticky, compositor_sticky,
-    has_sticky, has_viewport_effects, scroller_stickies, sideways_sticky, skips_auto_contents,
-    sticky_nodes, viewport_for_compositor, viewport_for_compositor_in, viewport_for_paint,
+    has_sticky, has_viewport_effects, holds_fixed, scroller_stickies, sideways_sticky,
+    skips_auto_contents, sticky_nodes, viewport_for_compositor, viewport_for_compositor_in,
+    viewport_for_paint,
 };
 
 use block::{BlockLayout, CollapsedMargin, ContainingBlock, Flow};

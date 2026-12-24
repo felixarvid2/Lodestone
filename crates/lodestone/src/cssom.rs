@@ -40,8 +40,7 @@
 //! - `display: none`, `display: contents`, an element outside the document or in `<defs>`: all
 //!   zeros.
 //! - Transforms: the rectangle is the bounding box of the transformed border box (the transforms
-//!   of the element and its ancestors, nested ones composed). A transform that is not invertible
-//!   (`scale(0)`) is ignored: the untransformed box is reported.
+//!   of the element and its ancestors, nested ones composed), a point or a line for `scale(0)`.
 //! - `getClientRects` visits the same fragments, capped at 16,384 per call.
 //! - Not supported: multicolumn fragmentation (the box is reported where it is
 //!   laid out), `transform-box` other than the border box.
@@ -649,7 +648,10 @@ impl Snapshot<'_> {
     /// an element on a line that shows nothing): after what is before it in its parent, or at
     /// the start of the box around it.
     fn empty_place(&self, node: NodeId, viewport: bool) -> Option<[f64; 4]> {
-        if self.styles.get(node)?.display != Display::Inline
+        let display = self.styles.get(node)?.display;
+        // A `<br>` is a line break whatever its `display`.
+        let shown = self.doc.is_element(node, "br") && display != Display::None;
+        if !(shown || display == Display::Inline)
             || (self.doc.element(node)?).namespace != lode_dom::Namespace::Html
         {
             return None;
@@ -708,6 +710,12 @@ impl Snapshot<'_> {
             at = before;
             match self.doc.data(before) {
                 lode_dom::NodeData::Element(e) if e.name == "br" => breaks += 1,
+                // A float is beside the line and an out-of-flow box is not on it.
+                lode_dom::NodeData::Element(_)
+                    if self.styles.get(before).is_some_and(|s| {
+                        s.float != lode_css::Float::None
+                            || matches!(s.position, Position::Absolute | Position::Fixed)
+                    }) => {}
                 lode_dom::NodeData::Element(_) => return None,
                 lode_dom::NodeData::Text(_) => match self.boxes.lines(self.layout, before).last() {
                     Some(_) if breaks == 0 => return None,
@@ -984,17 +992,20 @@ impl Snapshot<'_> {
             Matrix::IDENTITY
         };
         let mut found: Option<PlacedBox<'_>> = None;
+        let mut held = false;
         for b in self.boxes.path(self.layout, at) {
             if let Some(parent) = &found {
                 frame = lode_layout::content_origin(parent.b, parent.frame);
+                held |= lode_layout::holds_fixed(parent.b);
             }
-            // A fixed box is placed against the viewport and ignores the scroll.
-            if b.style.position == Position::Fixed {
+            // A fixed box is placed against the viewport and ignores the scroll, unless a box
+            // around it holds it (one with a transform, for instance): it then moves with that.
+            if b.style.position == Position::Fixed && !held {
                 matrix = Matrix::IDENTITY;
             }
             if viewport && b.style.has_transform() {
                 let bb = lode_layout::placed(b, frame).border_box();
-                if let Some(t) = lode_paint::transform::box_matrix(&b.style, bb) {
+                if let Some(t) = lode_paint::transform::measured_matrix(&b.style, bb) {
                     matrix = matrix.compose(t);
                 }
             }

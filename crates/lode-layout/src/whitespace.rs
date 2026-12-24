@@ -178,6 +178,8 @@ pub(crate) struct Paragraph {
     pub runs: Vec<Run>,
     /// The paragraph ends with a forced break (so it produces a line even if empty).
     pub forced_end: bool,
+    /// The floats that what comes after the forced break goes below.
+    pub clear: lode_css::Clear,
     /// Inline element boundaries in tree order (offsets non-decreasing).
     pub marks: Vec<Mark>,
     /// Offsets in `text` of soft hyphens (U+00AD) that are soft wrap opportunities (`hyphens:
@@ -596,10 +598,11 @@ impl Builder {
         }
     }
 
-    fn forced_break(&mut self) {
+    fn forced_break(&mut self, clear: lode_css::Clear) {
         self.split_pending = false;
         let mut p = std::mem::take(&mut self.current);
         p.forced_end = true;
+        p.clear = clear;
         self.paragraphs.push(p);
         self.open_marks.clear();
         self.prev_space = true;
@@ -675,7 +678,7 @@ impl Builder {
                     }
                     if c == '\n' && ws == WhiteSpaceCollapse::PreserveBreaks {
                         self.trim_collapsible_space();
-                        self.forced_break();
+                        self.forced_break(lode_css::Clear::None);
                         continue;
                     } else if is_collapsible_ws(c) {
                         if !self.prev_space {
@@ -713,7 +716,7 @@ impl Builder {
                             self.prev_space = false;
                         }
                         '\n' => {
-                            self.forced_break();
+                            self.forced_break(lode_css::Clear::None);
                             continue;
                         }
                         '\r' => {}
@@ -921,7 +924,7 @@ fn trim_plan(
                     );
                 }
             }
-            InlineItem::LineBreak => {
+            InlineItem::LineBreak(_) => {
                 flush_skip(&mut skip_start, pos, &mut out);
                 clear_leading(&mut frames, &mut leading);
                 pending_after = false;
@@ -1095,7 +1098,7 @@ pub(crate) fn process_with_trim(
     for (index, item) in items.iter().enumerate() {
         b.reach(index, 0);
         match item {
-            InlineItem::LineBreak => b.forced_break(),
+            InlineItem::LineBreak(clear) => b.forced_break(*clear),
             InlineItem::Open(o) => {
                 let eff = if b.fl_active && o.first_line.is_some() {
                     b.n + index
@@ -1186,7 +1189,7 @@ mod tests {
             .iter()
             .map(|(t, ws)| {
                 if *t == "<br>" {
-                    InlineItem::LineBreak
+                    InlineItem::LineBreak(lode_css::Clear::None)
                 } else {
                     let node = doc.create_text(*t);
                     let style = ComputedStyle {
@@ -1343,7 +1346,7 @@ mod tests {
         let mut d = Document::new();
         let it = vec![
             fl_item(&mut d, "aa"),
-            InlineItem::LineBreak,
+            InlineItem::LineBreak(lode_css::Clear::None),
             fl_item(&mut d, "bb"),
         ];
         let ps = process_with(&it, &d, Styling::until((1, 0)));

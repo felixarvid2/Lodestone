@@ -671,6 +671,20 @@ pub fn box_matrix(style: &ComputedStyle, border_box: Rect) -> Option<Matrix> {
     layer_matrix(&style.transform_list(), &style.transform_origin, border_box)
 }
 
+/// As [`box_matrix`], but also for a transform that leaves the box without an area
+/// (`scale(0)`): nothing of it is painted, but it is somewhere, and scripts measure it.
+pub fn measured_matrix(style: &ComputedStyle, border_box: Rect) -> Option<Matrix> {
+    box_matrix(style, border_box).or_else(|| {
+        let v = matrix4(&style.transform_list(), &style.transform_origin, border_box)?.m;
+        let flat = [v[3], v[7], v[11], v[15] - 1.0]
+            .iter()
+            .all(|x| x.abs() < 1e-12);
+        let [a, b, c, d, e, f] = [v[0], v[1], v[4], v[5], v[12], v[13]];
+        // Too large a matrix is not painted either; that one stays out.
+        (flat && (a * d - b * c).abs() < 1.0).then_some(Matrix { a, b, c, d, e, f })
+    })
+}
+
 /// Motion layers and CPU painting use the same local coordinates and pivot; only affine
 /// projections are returned (a projective group paints on the CPU).
 pub fn layer_matrix(

@@ -133,7 +133,7 @@ fn has_line_content(doc: &Document, items: &[InlineItem], work: &mut usize) -> O
         *work -= 1;
         match item {
             InlineItem::Open(_) | InlineItem::Close => {}
-            InlineItem::LineBreak | InlineItem::Atomic(_) => return Some(true),
+            InlineItem::LineBreak(_) | InlineItem::Atomic(_) => return Some(true),
             InlineItem::Text {
                 node,
                 style,

@@ -423,7 +423,7 @@ impl Store {
                     }
                 }
                 InlineItem::Open(o) if o.abs.is_none() && o.first_line.is_none() => {}
-                InlineItem::Close | InlineItem::LineBreak => {}
+                InlineItem::Close | InlineItem::LineBreak(_) => {}
                 // An image, which box generation generates again when it takes the box.
                 InlineItem::Atomic(a) if matches!(a.node.extra.as_deref(), Some(BoxExtra::Replaced(r)) if r.control.is_none()) =>
                 {
@@ -612,9 +612,8 @@ fn same_item(a: &InlineItem, b: &InlineItem) -> bool {
                 && x.first_line == y.first_line
                 && x.abs == y.abs
         }
-        (InlineItem::Close, InlineItem::Close) | (InlineItem::LineBreak, InlineItem::LineBreak) => {
-            true
-        }
+        (InlineItem::Close, InlineItem::Close) => true,
+        (InlineItem::LineBreak(x), InlineItem::LineBreak(y)) => x == y,
         _ => false,
     }
 }

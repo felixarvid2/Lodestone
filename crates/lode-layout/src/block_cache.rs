@@ -837,8 +837,8 @@ enum ItemKey {
     },
     /// The end of the innermost inline box.
     Close,
-    /// A forced line break (`<br>`): nothing of the element enters the layout.
-    LineBreak,
+    /// A forced line break (`<br>`): only the element's `clear` enters the layout.
+    LineBreak(lode_css::Clear),
     /// Generated text: the text of a `::before` or `::after`, or the inside marker of a list
     /// item. Box generation computes its text and makes its style anew on every pass (a new
     /// allocation for a marker), so both are compared by value; its node is the element, whose
@@ -1083,7 +1083,7 @@ fn in_place_items(items: &[InlineItem], block: &SharedStyle, atomics: bool) -> b
                 depth += 1;
             }
             InlineItem::Close if depth > 0 => depth -= 1,
-            InlineItem::LineBreak => {}
+            InlineItem::LineBreak(_) => {}
             InlineItem::Atomic(a) if atomics && plain_atomic(a, block) => {}
             _ => return false,
         }
@@ -1397,7 +1397,8 @@ fn item_matches(doc: &lode_dom::Document, item: &InlineItem, k: &mut ItemKey) ->
             hold_key(held, style);
             true
         }
-        (InlineItem::Close, ItemKey::Close) | (InlineItem::LineBreak, ItemKey::LineBreak) => true,
+        (InlineItem::Close, ItemKey::Close) => true,
+        (InlineItem::LineBreak(a), ItemKey::LineBreak(b)) => a == b,
         _ => false,
     }
 }
@@ -1554,7 +1555,7 @@ fn item_key(doc: &lode_dom::Document, item: &InlineItem) -> Option<ItemKey> {
             alpha: o.alpha.to_bits(),
         },
         InlineItem::Close => ItemKey::Close,
-        InlineItem::LineBreak => ItemKey::LineBreak,
+        InlineItem::LineBreak(c) => ItemKey::LineBreak(*c),
         InlineItem::Atomic(_) => return None,
     })
 }
@@ -1654,7 +1655,7 @@ fn text_block_cost(l: &LayoutBox, own: bool, keys: &[ItemKey], held: &mut Held) 
             ItemKey::Generated { style, text, .. } => (style, text.len()),
             ItemKey::Open { style, .. } => (style, 0),
             ItemKey::Atomic(k) => (&k.style, size_of::<AtomicKey>()),
-            ItemKey::Close | ItemKey::LineBreak => continue,
+            ItemKey::Close | ItemKey::LineBreak(_) => continue,
         };
         let mut styles = hold(style);
         if let Some(o) = style.origin()

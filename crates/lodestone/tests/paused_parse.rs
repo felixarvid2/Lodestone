@@ -338,18 +338,23 @@ fn a_page_is_loading_until_its_load_event() {
         true,
     );
     pump_for(&mut view, Duration::from_millis(20));
+    // Long after the last update the timer brings one, and the script comes just after that: the
+    // next update is a frame away for as long as the time that the page is given stands still.
+    let mut now = Instant::now() + Duration::from_millis(200);
+    view.pump(now);
     net.answer("a.js", Some("note('a')"));
     let end = Instant::now() + Duration::from_secs(10);
-    let mut between = 0;
-    loop {
-        view.pump(Instant::now());
-        if finished(&mut view) {
-            break;
-        }
-        assert!(view.loading() && Instant::now() < end);
-        between += usize::from(view.pending_subresources() == 0);
+    while view.pending_subresources() > 0 {
+        assert!(Instant::now() < end);
         std::thread::sleep(Duration::from_millis(1));
+        view.pump(now);
     }
-    assert!(between > 0, "nothing on its way and no event yet");
+    assert!(!finished(&mut view), "the event waits for the update");
+    assert!(view.loading(), "nothing on its way and no event yet");
+    while !finished(&mut view) {
+        assert!(view.loading() && Instant::now() < end);
+        now += Duration::from_millis(1);
+        view.pump(now);
+    }
     assert_eq!(title(&view), "- a dcl:interactive load");
 }

@@ -231,3 +231,25 @@ fn a_cell_without_text_does_not_move_the_baseline_of_the_row() {
         <td><div style='width:9px'>x</div></td></tr></table>";
     assert_eq!(sizes(body), "30x36");
 }
+
+/// Only a height of `auto` is stretched to the line of a flex container. A percentage of a height
+/// that is not known gives the height of the content, but it is not `auto`.
+#[test]
+fn a_percentage_height_is_not_stretched_in_a_flex_container() {
+    let content = "<div style='width:9px;height:20px'></div>";
+    for (container, item, expected) in [
+        ("", "", "9x60"),
+        ("", "height:100%", "9x20"),
+        ("", "height:calc(100% - 5px)", "9x20"),
+        ("", "height:100%;display:grid", "9x20"),
+        ("min-height:90px", "height:100%", "9x20"),
+        ("height:80px", "height:100%", "9x80"),
+        ("", "min-height:100%", "9x60"),
+    ] {
+        let body = format!(
+            "<div style='display:flex;{container}'><div style='height:60px'></div>\
+             <div class=m style='{item}'>{content}</div></div>"
+        );
+        assert_eq!(sizes(&body), expected, "{container} {item}");
+    }
+}

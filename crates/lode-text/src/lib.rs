@@ -2393,20 +2393,62 @@ impl skrifa::PathSink for OutlineSink {
     }
 }
 
-/// Line-break opportunities per UAX #14, in increasing offset order.
+/// Line-break opportunities per UAX #14, in increasing offset order, but between two visible ASCII
+/// characters those of browsers (see [`ascii_break`]).
 ///
 /// Offset 0 and the end of the text are not reported (end of text is implicit).
 pub fn break_opportunities(text: &str) -> Vec<BreakOpportunity> {
     if let Some(simple) = simple_breaks(text) {
         return simple;
     }
-    unicode_linebreak::linebreaks(text)
-        .filter(|&(offset, _)| offset > 0 && offset < text.len())
+    let bytes = text.as_bytes();
+    let ascii = |i: usize| {
+        let (a, b) = (*bytes.get(i.checked_sub(1)?)?, *bytes.get(i)?);
+        let before = i.checked_sub(2).and_then(|i| bytes.get(i)).copied();
+        (a.is_ascii_graphic() && b.is_ascii_graphic()).then(|| ascii_break(before, a, b))
+    };
+    let mut out: Vec<BreakOpportunity> = unicode_linebreak::linebreaks(text)
+        .filter(|&(offset, _)| offset > 0 && offset < text.len() && ascii(offset).is_none())
         .map(|(offset, op)| BreakOpportunity {
             offset,
             mandatory: op == unicode_linebreak::BreakOpportunity::Mandatory,
         })
-        .collect()
+        .collect();
+    let found = out.len();
+    out.extend(
+        (1..bytes.len())
+            .filter(|&i| ascii(i) == Some(true))
+            .map(|offset| BreakOpportunity {
+                offset,
+                mandatory: false,
+            }),
+    );
+    if found < out.len() {
+        out.sort_unstable_by_key(|b| b.offset);
+    }
+    out
+}
+
+/// Whether a line may break between the visible ASCII characters `a` and `b`, with `before` in
+/// front of them. Browsers have a table of their own for these, which older pages rely on, and
+/// UAX #14 differs from it: it breaks after `/` and `!` and in `}a`, and not in `)(`. The rules here
+/// give what Chromium does for every pair: a break after `-` and `?`, though not before a
+/// closing character and not in what may be a negative number, and one before an opening bracket
+/// that follows anything but a letter, a digit or one of ``$'(/<@[^_`{``.
+fn ascii_break(before: Option<u8>, a: u8, b: u8) -> bool {
+    match a {
+        b'-' if b.is_ascii_digit() => before.is_some_and(|c| c.is_ascii_alphanumeric()),
+        b'-' => !matches!(
+            b,
+            b'!' | b')' | b',' | b'.' | b'/' | b':' | b';' | b'?' | b']' | b'}'
+        ),
+        b'?' => !matches!(
+            b,
+            b'!' | b'"' | b'\'' | b')' | b',' | b'.' | b'/' | b':' | b';' | b'?' | b']' | b'}'
+        ),
+        b'$' | b'\'' | b'(' | b'/' | b'<' | b'@' | b'[' | b'^' | b'_' | b'`' | b'{' => false,
+        _ => !a.is_ascii_alphanumeric() && matches!(b, b'(' | b'<' | b'[' | b'{'),
+    }
 }
 
 /// The class of each ASCII byte for [`simple_breaks`]: 0 for a character it does not handle, 1
@@ -3029,9 +3071,47 @@ mod tests {
             "a-b", "a(b", "a!b", "a\nb", "a\tb", "a\u{a0}b", "\u{e9}", "a/b", "a?",
         ] {
             assert_eq!(simple_breaks(t), None, "{t:?}");
-            assert_eq!(break_opportunities(t), library_breaks(t), "{t:?}");
+            // Between two visible ASCII characters the rules are those of browsers.
+            if !t.contains(['!', '/']) {
+                assert_eq!(break_opportunities(t), library_breaks(t), "{t:?}");
+            }
         }
         assert_eq!(simple_breaks(""), Some(Vec::new()));
+    }
+
+    /// Each `|` is where Chromium breaks, and nothing else is.
+    #[test]
+    fn ascii_breaks_are_those_of_browsers() {
+        for marked in [
+            "https://example.com/a/b/c?|q=1&r=2#top",
+            "image/draw",
+            "a!b!!c",
+            "foo-|bar-|-|baz",
+            "ABCD-|1234-|5678",
+            "(-1) x=-1",
+            "why?|because?!",
+            "f(x)|(y)|[0]|{z}",
+            "a(b)c <b>text</b>",
+            "{a}b%c+d~e",
+            "a&|<b",
+            "50%|(half)",
+        ] {
+            let mut offsets = Vec::new();
+            let mut text = String::new();
+            for c in marked.chars() {
+                if c == '|' {
+                    offsets.push(text.len());
+                } else {
+                    text.push(c);
+                }
+            }
+            let found: Vec<usize> = break_opportunities(&text)
+                .iter()
+                .map(|b| b.offset)
+                .filter(|&o| !text[..o].ends_with(' '))
+                .collect();
+            assert_eq!(found, offsets, "{text}");
+        }
     }
 
     #[test]

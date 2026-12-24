@@ -329,8 +329,8 @@ it (or when all arrived) the page paints with what has arrived and later sheets 
 up (counted failed, the blocked page is released); a new navigation cancels them when the new page replaces the old one.
 `LoadMode::Immediate` (the default, used by tests and `load_html`) stays deterministic: `http(s)` sheets are fetched
 inline on the calling thread inside the build (also for `<link>` mutations), one after the other, with the 2 s budget
-shared by all of them; a sheet not yet started when the budget is gone is handed to the pool and restyles the page on
-arrival (it was dropped before), one that times out mid-fetch fails. `data:` and `file:` sheets are always read inline.
+shared by all of them; a sheet that has not arrived when the budget is gone, started or not, is handed to the pool and
+restyles the page on arrival. `data:` and `file:` sheets are always read inline.
 Each arrival collects (and parses) all sheets again, bounded by the 1024-sheet and 4 MiB caps and coalesced per pump.
 **Deviations:** (1) not done: no `<link>` `load`/`error` events (no scripting), no `rel=preload`, an `alternate`
 sheet is not loaded. (2) The render block applies to the first paint of a page only; a `<link>` inserted later never blocks. (3) the blocked first frame is a white page, not the previous page. (4) `@import` is supported
