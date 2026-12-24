@@ -1627,12 +1627,19 @@ and derived outputs use whole bytes. PBKDF2 runs synchronously under its work ca
 The binding reads each JWK member once and checks a bounded copy of `key_ops`.
 Algorithm and usage snapshots are frozen. JWK export returns its own usage array.
 
-URLPattern supports URL and dictionary inputs, named, optional, repeated and wildcard
-groups, case folding and bounded regular expressions in the regex-lite subset. The URL
-constructor canonicalizes URL inputs. Fixed parts of patterns and dictionary inputs use
-URL component encoding, including IDNA hosts, numeric ports and path normalization.
-Parameter names and regular expressions keep their spelling. Full canonicalization of
-opaque URLs and JavaScript regular expression extensions remain outside this subset.
+URLPattern supports URL and dictionary inputs, Unicode identifier names, optional
+and repeated parts, IPv6 patterns and opaque paths. Parsing distinguishes separators
+from modifiers, bracketed addresses and expression or brace contents. Component
+getters serialize the parsed parts with grouping where needed to preserve their
+boundaries. Only fixed text goes through URL component encoding, including IDNA hosts,
+numeric ports and special-scheme path normalization. Protocol expressions that can
+match a special scheme use the special pathname grammar.
+
+Matching uses bounded regex-lite expressions. Non-capturing groups and nested
+named captures are local to the expression. Only the enclosing URLPattern group
+appears in the result. Finite positive ASCII sets support intersection and
+subtraction. Lookaround, backreferences and general Unicode set operations remain
+outside the subset. URLPattern parses and compares strings without starting a load.
 
 DOMParser builds inert XMLDocument trees for XML, XHTML and SVG MIME types.
 DOMImplementation.createDocument selects the MIME type from the namespace even for an
