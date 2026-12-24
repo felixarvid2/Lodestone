@@ -3,39 +3,49 @@
 (function (pair) {
     "use strict";
     const proto = URLSearchParams.prototype;
-    const keys = Object.keys, iterator = Symbol.iterator, apply = Reflect.apply;
+    const keys = Reflect.ownKeys, iterator = Symbol.iterator, apply = Reflect.apply;
+    const enumerable = Object.prototype.propertyIsEnumerable, create = Object.create;
+    const parent = Object.getPrototypeOf, tag = Symbol.toStringTag;
+    const cursors = new WeakMap(), get = WeakMap.prototype.get, set = WeakMap.prototype.set;
     const Type = TypeError, Range = RangeError, str = String;
     const define = Object.defineProperty;
     const put = (name, value) => define(proto, name, {__proto__:null,
         value, enumerable: true, writable: true, configurable: true
     });
-    function* entries() {
-        for (let i = 0; ; ++i) {
-            const p = pair(this, i);
-            if (!p) return;
-            yield p;
+    const label = (o,name) => define(o,tag,{__proto__:null,value:name,configurable:true});
+    label(URL.prototype,"URL");
+    label(proto,"URLSearchParams");
+    const cursor = create(parent(parent([][iterator]())));
+    label(cursor,"URLSearchParams Iterator");
+    define(cursor,"next",{__proto__:null,configurable:true,writable:true,enumerable:true,
+        value:function next(){
+            const c=apply(get,cursors,[this]);
+            if(!c)throw new Type("Expected a URLSearchParams iterator");
+            const p=c.source && pair(c.source,c.index);
+            if(!p){
+                c.source=null;
+                return {value:undefined,done:true};
+            }
+            c.index++;
+            return {value:c.slot===2?p:p[c.slot],done:false};
         }
+    });
+    function iterate(source,slot){
+        pair(source); // Check the receiver now, even if next is never called.
+        const object=create(cursor);
+        apply(set,cursors,[object,{__proto__:null,source,slot,index:0}]);
+        return object;
     }
+    function entries(){return iterate(this,2)}
     put("entries", entries);
     put(iterator, entries);
-    put("keys", function* keys() {
-        for (let i=0;;i++) {
-            const p=pair(this,i);
-            if (!p) return;
-            yield p[0];
-        }
-    });
-    put("values", function* values() {
-        for (let i=0;;i++) {
-            const p=pair(this,i);
-            if (!p) return;
-            yield p[1];
-        }
-    });
+    put("keys", function keys(){return iterate(this,0)});
+    put("values", function values(){return iterate(this,1)});
     put("forEach", function forEach(callback, receiver = undefined) {
+        pair(this);
         if (typeof callback !== "function") throw new Type("Expected a callback");
         // A callback can mutate the list. Read the live pair by index but
-        // do not dispatch through a page-replaceable generator prototype.
+        // do not dispatch through a page-replaceable iterator prototype.
         for (let i=0;;i++) {
             const p=pair(this,i);
             if (!p) return;
@@ -53,11 +63,12 @@
             define(out, out.length, {__proto__:null,value:s});
         }
         const method = init[iterator];
+        define(out,"record",{__proto__:null,value:method==null});
         if (method == null) {
             const names = keys(init);
-            if (names.length > maxPairs) throw new Range("Too many URL parameters");
             for (let i=0;i<names.length;i++) {
                 const name=names[i];
+                if (!apply(enumerable,init,[name])) continue;
                 push(name);
                 push(init[name]);
             }
