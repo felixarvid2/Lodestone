@@ -360,6 +360,26 @@ pub fn fuzz_woff2(data: &[u8]) {
 pub fn fuzz_css(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
     let _ = lode_css::parse_stylesheet(&text, Origin::Author);
+    if let Some((rules, _)) = lode_css::split_rule_text(&text) {
+        for rule in rules {
+            if let Some(head) = lode_css::cssom_prelude(&rule.prelude) {
+                assert!(head.len() <= lode_css::MAX_RULE_LIST_BYTES);
+            }
+            if let Some(body) = rule.body {
+                use lode_css::CssomBlock;
+                let kind = match rule.kind.as_str() {
+                    "font-face" => CssomBlock::FontFace,
+                    "property" => CssomBlock::Property,
+                    "page" => CssomBlock::Page,
+                    _ => CssomBlock::Style,
+                };
+                if let Some(css) = kind.serialize(&body, None) {
+                    assert!(css.len() <= lode_css::MAX_RULE_LIST_BYTES);
+                    assert!(css.is_empty() || css.ends_with(';'));
+                }
+            }
+        }
+    }
 }
 
 pub fn fuzz_style_attr(data: &[u8]) {

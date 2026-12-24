@@ -197,3 +197,32 @@ fn the_policy_is_about_the_element_and_not_the_rules_of_scripts() {
         console.log(getComputedStyle(u).left+getComputedStyle(u).color)</script>";
     assert_eq!(said(html), ["1pxrgb(1, 2, 3)"]);
 }
+
+#[test]
+fn cssom_text_is_a_view_of_the_rule_and_reading_it_does_not_change_the_sheet() {
+    check(
+        "<style>p,b{color:#369;--gap: 9px;margin-left:var(--gap)}</style><p>one</p><b>two</b>",
+        &[
+            (
+                "const r=$('style').sheet.cssRules[0];return r.cssText",
+                "p, b { color: rgb(51, 102, 153); --gap: 9px; margin-left: var(--gap); }",
+            ),
+            (
+                "const r=$('style').sheet.cssRules[0];void r.style;return c('p')+' '+c('p','marginLeft')",
+                "rgb(51, 102, 153) 9px",
+            ),
+            (
+                "const r=$('style').sheet.cssRules[0];r.selectorText='p';return c('p')+' '+c('b')",
+                "rgb(51, 102, 153) rgb(0, 0, 0)",
+            ),
+            (
+                "const r=$('style').sheet.cssRules[0];r.style='margin: 0;color:green';return r.cssText+' '+c('p')",
+                "p { margin: 0px; color: green; } rgb(0, 128, 0)",
+            ),
+            (
+                "return $('style').textContent",
+                "p,b{color:#369;--gap: 9px;margin-left:var(--gap)}",
+            ),
+        ],
+    );
+}
