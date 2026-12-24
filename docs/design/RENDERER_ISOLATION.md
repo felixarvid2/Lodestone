@@ -332,6 +332,8 @@ syscall filter applies even when the kernel lacks Landlock.
 
 - Address space up to 2 GiB including the 256 MiB View stack, 32 file
   descriptors, zero-sized core and regular-file writes. Lower host limits stay.
+- 512 threads. The kernel holds a renderer to them through `RLIMIT_NPROC` in a user namespace of
+  its own, or the broker counts them where that does not work ([L3](../M6_SECURITY_REVIEW.md)).
 - IPC v12 begins with `LD 00 0C` and two little-endian u32 lengths. Typed
   JSON metadata is at most 64 KiB. URLs are at most 8192 bytes. A local
   document or response is at most 16 MiB, with up to 256 response headers.

@@ -1244,6 +1244,7 @@ pub(super) fn serve() -> io::Result<()> {
         &mut output,
         &Message::Ready {
             landlock: protection.landlock,
+            threads: protection.threads,
         },
         &[],
     )?;

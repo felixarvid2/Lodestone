@@ -22,7 +22,8 @@ Last updated: 2026-12-22
   that changes address
   ([other origins](design/RENDERER_ISOLATION.md#subresources-and-redirects-of-other-origins)). Treat messages and geometry as untrusted.
   The network services run no programs, open no local sockets and, with Landlock, read no files of
-  the user. The [review of the sandbox](M6_SECURITY_REVIEW.md) lists its findings and what is open.
+  the user. The [review of the sandbox](M6_SECURITY_REVIEW.md) lists its findings and
+  what came of them.
 - No network access (opt-in), no JavaScript by default: **Implemented** (by design today). Scripting is an
   opt-in engine flag (`EngineConfig::scripting`, off) and is **not a security boundary**, see
   "Scripting in `lodestone`" below
