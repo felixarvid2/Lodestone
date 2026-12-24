@@ -4829,6 +4829,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         for it in items.iter_mut() {
             let (cx, aw) = extent(col_sizes, col_pos, it.area.col, it.area.cols);
             let (ry, ah) = extent(row_sizes, row_pos, it.area.row, it.area.rows);
+            if it.pct_height
+                && it.node.style.justify_self != Some(AlignItems::Stretch)
+                && let Some(natural) = own_size(it.node)
+            {
+                // The height of the area decides the width of a picture through its ratio.
+                let st = &it.node.style;
+                it.width = crate::replaced::used_size(st, natural, Some(aw), Some(ah)).0;
+            }
             // Columns are laid out from the inline-start edge; in an `rtl` grid that is the
             // right one, so the item's start margin is its right margin and its place is
             // mirrored below.
