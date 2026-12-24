@@ -1095,8 +1095,8 @@ fn linear_gradient_invalid() {
         "linear-gradient(red, banana)",
         "linear-gradient(red, blue) red",
         // `url()` is a valid image now (see background_layers.rs); a malformed one is not.
-        "linear-gradient(red, blue), none, url()",
-        "url()",
+        "linear-gradient(red, blue), none, url(a b)",
+        "url(a b)",
         "linear-gradient(red, blue) linear-gradient(red, blue)",
         "red",
         "none none",
@@ -7407,6 +7407,40 @@ fn text_decoration_shorthand_takes_style_and_thickness() {
     }
 }
 
+/// Decorations stop at floating and absolutely positioned boxes, at atomic inlines and at ruby
+/// annotations, but not at the items of a flex or grid container.
+#[test]
+fn decorations_are_not_propagated_out_of_the_line() {
+    for (style, stops) in [
+        ("", false),
+        ("display: block", false),
+        ("display: flex", false),
+        ("position: relative", false),
+        ("float: left", true),
+        ("position: absolute", true),
+        ("position: fixed", true),
+        ("display: inline-block", true),
+        ("display: inline-flex", true),
+        ("display: inline-table", true),
+        ("display: ruby-text", true),
+    ] {
+        for (parent, item) in [("block", false), ("flex", true), ("inline-grid", true)] {
+            let (mut d, _, _, body) = skeleton("");
+            let outer = format!("display: {parent}; text-decoration: underline");
+            let outer = el(&mut d, body, "div", &[("style", &outer)]);
+            let i = el(&mut d, outer, "i", &[("style", style)]);
+            let b = el(&mut d, i, "b", &[]);
+            let styles = styled_only_style(&d);
+            let stops = stops && !(item && style.starts_with("display: inline"));
+            assert_eq!(
+                styles.get(b).unwrap().text_decorations.is_empty(),
+                stops,
+                "{style} in {parent}"
+            );
+        }
+    }
+}
+
 #[test]
 fn decoration_style_is_not_inherited_but_decorations_keep_theirs() {
     let (mut d, _, _, body) = skeleton("");
@@ -7962,8 +7996,6 @@ fn mask_shorthand_parses_layers_and_resets_longhands() {
 #[test]
 fn mask_invalid_values_are_rejected() {
     for bad in [
-        "mask-image: url()",
-        "mask-image: url('')",
         "mask-image: url('a.png' x)",
         "mask-image: url(a b.png)",
         "mask-image: url(a.png) none",

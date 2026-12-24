@@ -124,7 +124,7 @@ pub(crate) fn select(options: &[ImageSetOption], dpr: f32) -> Option<usize> {
 /// The URL or bare-string candidate at `toks[i]` and the index after it.
 fn candidate_url_at(toks: &[Token], i: usize) -> Option<(Arc<str>, usize)> {
     if let Some(Token::String(s)) = toks.get(i) {
-        if s.is_empty() || s.len() > MAX_URL_LEN {
+        if s.len() > MAX_URL_LEN {
             return None;
         }
         return Some((Arc::from(s.as_str()), i + 1));

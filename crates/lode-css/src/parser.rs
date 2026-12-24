@@ -1722,7 +1722,7 @@ impl RuleParser<'_> {
 /// absolute URLs and the cascade needs no per-sheet base. Both token forms are handled: the
 /// unquoted `url(a.png)` token and `url(` followed by a string. Bare string candidates of
 /// `image-set()` are resolved too (one linear scan with a stack of open blocks). An empty URL
-/// (kept invalid by the property parsers), a fragment, or one that does not resolve is left as
+/// (which never loads), a fragment, or one that does not resolve is left as
 /// written.
 pub(crate) fn absolutize_urls(toks: &mut [Token], base: &url::Url) {
     fn abs(base: &url::Url, u: &str) -> Option<String> {

@@ -3906,23 +3906,6 @@ fn compute_element_into(
     } else {
         crate::InitialLetter::Normal
     };
-    s.text_decorations = accumulate_decorations(
-        &parent.text_decorations,
-        TextDecoration {
-            // `display: contents` has no box to decorate; what comes from above goes on.
-            line: if s.display == Display::Contents {
-                TextDecorationLine::NONE
-            } else {
-                s.text_decoration_line
-            },
-            color: s.text_decoration_color,
-            style: s.text_decoration_style,
-            thickness: s.text_decoration_thickness,
-            underline_offset: s.text_underline_offset,
-            underline_position: s.text_underline_position,
-            skip_ink: s.text_decoration_skip_ink,
-        },
-    );
     s.transition = compute_transition(cascaded, parent);
     s.animation = compute_animation(cascaded, parent);
     s.scroll_timeline = compute_scroll_timeline(cascaded, parent);
@@ -4005,6 +3988,49 @@ fn compute_element_into(
     if matches!(s.position, Position::Absolute | Position::Fixed) {
         s.float = Float::None;
     }
+    // Decorations are not propagated to floating and absolutely positioned boxes, nor to the
+    // contents of atomic inlines (CSS Text Decoration 3 §2) and to ruby annotations. An item of a
+    // flex or grid container is no atomic inline, whatever its `display`; under `contents` the
+    // container is not known here, and most often it is one.
+    let atomic = matches!(
+        s.display,
+        Display::InlineBlock
+            | Display::InlineFlex
+            | Display::InlineGrid
+            | Display::InlineGridLanes
+            | Display::InlineTable
+    ) && !matches!(
+        parent.display,
+        Display::Flex
+            | Display::InlineFlex
+            | Display::Grid
+            | Display::InlineGrid
+            | Display::GridLanes
+            | Display::InlineGridLanes
+            | Display::Contents
+    );
+    let stops = atomic
+        || s.display == Display::RubyText
+        || s.float != Float::None
+        || matches!(s.position, Position::Absolute | Position::Fixed);
+    let from_above: &[TextDecoration] = if stops { &[] } else { &parent.text_decorations };
+    s.text_decorations = accumulate_decorations(
+        from_above,
+        TextDecoration {
+            // `display: contents` has no box to decorate; what comes from above goes on.
+            line: if s.display == Display::Contents {
+                TextDecorationLine::NONE
+            } else {
+                s.text_decoration_line
+            },
+            color: s.text_decoration_color,
+            style: s.text_decoration_style,
+            thickness: s.text_decoration_thickness,
+            underline_offset: s.text_underline_offset,
+            underline_position: s.text_underline_position,
+            skip_ink: s.text_decoration_skip_ink,
+        },
+    );
     s.z_index = match act(cascaded, Prop::ZIndex) {
         Act::Inherit => parent.z_index,
         Act::Initial => None,

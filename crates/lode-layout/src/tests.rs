@@ -2850,6 +2850,37 @@ fn decorations_reach_text_of_a_block_and_are_positioned_from_metrics() {
 }
 
 #[test]
+fn a_given_underline_offset_is_added_to_the_place_of_the_font() {
+    use lode_css::{TextUnderlineOffset as O, TextUnderlinePosition as P};
+    // The font says 2.4px at 16px.
+    for (position, offset, down) in [
+        (P::Auto, O::Px(4.0), 4.0),
+        (P::FromFont, O::Auto, 2.4),
+        (P::FromFont, O::Px(4.0), 6.4),
+        (P::FromFont, O::Px(-1.0), 1.4),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let mut line = deco(true, false, false, Color::BLACK);
+        line.underline_position = position;
+        line.underline_offset = offset;
+        let p = d.el(
+            body,
+            "p",
+            ComputedStyle {
+                text_decorations: vec![line],
+                ..block()
+            },
+        );
+        d.text(p, "hello");
+        let tree = d.layout();
+        let f = first_fragment(get(&tree, p));
+        let base = f.origin.y;
+        assert_eq!(f.decorations[0].y, (base + down).round(), "{position:?}");
+    }
+}
+
+#[test]
 fn inline_decoration_applies_to_its_text_only_and_nested_text_keeps_ancestors() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
