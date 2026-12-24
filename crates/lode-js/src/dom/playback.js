@@ -141,8 +141,8 @@
     }
     const names=["MEDIA_ERR_ABORTED","MEDIA_ERR_NETWORK","MEDIA_ERR_DECODE","MEDIA_ERR_SRC_NOT_SUPPORTED"];
     for(let i=0;i<names.length;i++){
-        P.defineProperty(MediaError,names[i],{__proto__:null,value:i+1});
-        P.defineProperty(MediaError.prototype,names[i],{__proto__:null,value:i+1});
+        P.defineProperty(MediaError,names[i],{__proto__:null,value:i+1,enumerable:true});
+        P.defineProperty(MediaError.prototype,names[i],{__proto__:null,value:i+1,enumerable:true});
     }
     expose("MediaError",MediaError);
     prop(media,"error",el=>read(errors,el)??null);

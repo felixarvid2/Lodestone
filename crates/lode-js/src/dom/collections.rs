@@ -803,6 +803,10 @@ pub(super) fn node_list_members(b: &mut Builder<'_>) {
             .build();
     let attr =
         boa_engine::property::Attribute::WRITABLE | boa_engine::property::Attribute::CONFIGURABLE;
-    b.property(js_string!("values"), values.clone(), attr);
+    b.property(
+        js_string!("values"),
+        values.clone(),
+        boa_engine::property::Attribute::all(),
+    );
     b.property(JsSymbol::iterator(), values, attr);
 }

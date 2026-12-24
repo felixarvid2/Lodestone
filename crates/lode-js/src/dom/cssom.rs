@@ -493,9 +493,10 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<CssomProtos> {
     let mut b = ConstructorBuilder::new(ctx, NativeFunction::from_fn_ptr(rect_construct));
     b.name("DOMRectReadOnly").length(0);
     rect_members(&mut b);
-    b.static_method(
+    super::shown_static(
+        &mut b,
         NativeFunction::from_fn_ptr(rect_from_rect),
-        js_string!("fromRect"),
+        "fromRect",
         0,
     );
     let ro = b.build();

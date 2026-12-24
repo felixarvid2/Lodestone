@@ -451,7 +451,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
         ("disconnect", 0, disconnect),
         ("takeRecords", 0, take_records),
     ] {
-        b.method(NativeFunction::from_fn_ptr(f), JsString::from(name), len);
+        super::shown_method(&mut b, NativeFunction::from_fn_ptr(f), name, len);
     }
     let ctor = b.build().constructor();
     ctx.register_global_property(

@@ -7,7 +7,7 @@ use crate::{JsContext, JsError, convert_error};
 use boa_engine::{
     Context, JsResult, JsString, JsValue, NativeFunction, js_string,
     object::ObjectInitializer,
-    property::{Attribute, PropertyKey},
+    property::{Attribute, PropertyDescriptor, PropertyKey},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -359,6 +359,12 @@ impl JsContext {
             init.function(NativeFunction::from_fn_ptr(f), name, 0);
         }
         let console = init.build();
+        for key in console.own_property_keys(ctx).map_err(convert_error)? {
+            let shown = PropertyDescriptor::builder().enumerable(true);
+            console
+                .define_property_or_throw(key, shown, ctx)
+                .map_err(convert_error)?;
+        }
         ctx.register_global_property(js_string!("console"), console, Attribute::all())
             .map_err(convert_error)
     }
