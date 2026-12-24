@@ -363,6 +363,7 @@ fn only_a_user_navigation_switches_the_renderer_and_network_origin() {
         window: true,
         network: true,
         cookies: None,
+        wake: waker(),
     };
     let mut s = Session::new(Source::remote(first, true).unwrap(), settings).unwrap();
     assert_eq!(s.title, "first");
@@ -507,6 +508,11 @@ fn renderer_rejects_truncated_or_oversized_packets() {
     }
 }
 
+/// Wakes this thread, which waits as the one that takes a picture does.
+fn waker() -> std::sync::Arc<dyn Fn() + Send + Sync> {
+    let waiting = std::thread::current();
+    std::sync::Arc::new(move || waiting.unpark())
+}
 fn remote(top: lodestone::Url) -> broker::Session {
     let settings = broker::Settings {
         downloads: false,
@@ -524,6 +530,7 @@ fn remote(top: lodestone::Url) -> broker::Session {
         full: false,
         network: true,
         cookies: None,
+        wake: waker(),
     };
     broker::Session::new(broker::Source::remote(top, true).unwrap(), settings).unwrap()
 }
@@ -1101,6 +1108,7 @@ fn corpus_input() {
                 full: false,
                 network: true,
                 cookies: None,
+                wake: waker(),
             };
             session = Some(
                 broker::Session::new(broker::Source::remote(url, true).unwrap(), settings).unwrap(),
@@ -1551,6 +1559,7 @@ fn isolated_zoom_reflows_and_restores_across_restart() {
         full: false,
         network: false,
         cookies: None,
+        wake: waker(),
     };
     let source = broker::Source {
         url: lodestone::Url::parse("file:///document.html").unwrap(),
@@ -1769,6 +1778,44 @@ fn a_resting_page_sees_what_its_frames_workers_and_requests_bring() {
     assert!(start.elapsed() < Duration::from_secs(10), "seen late");
 }
 
+/// Each request of the chain needs the answer to the one before. A page that looks for answers
+/// every 50 ms takes 4 s for them.
+#[test]
+fn an_answer_reaches_the_page_when_it_comes() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let page = "<title>-</title><script>(async()=>{
+            for(let i=0;i<80;i++)await (await fetch('a'+i)).text();document.title='done'})()</script>";
+        for body in std::iter::once(page).chain(std::iter::repeat("a")) {
+            let (mut stream, _) = server.accept().unwrap();
+            let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            for line in lines.map_while(Result::ok) {
+                if line.is_empty() {
+                    break;
+                }
+            }
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\n\
+                     Content-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    let start = std::time::Instant::now();
+    let mut s = remote(lodestone::Url::parse(&url).unwrap());
+    while s.title != "done" && start.elapsed() < Duration::from_secs(30) {
+        std::thread::park_timeout(s.next.unwrap_or(Duration::from_secs(1)));
+        s.step(lode_ipc::Message::Tick).unwrap();
+    }
+    assert_eq!(s.title, "done");
+    let time = start.elapsed();
+    assert!(time < Duration::from_secs(3), "{time:?}");
+}
+
 #[test]
 fn idle_timer_skips_a_bitmap_until_a_script_changes_the_page() {
     use lode_ipc::Message;
@@ -1950,6 +1997,7 @@ fn history_settings(network: bool) -> broker::Settings {
         full: false,
         network,
         cookies: None,
+        wake: waker(),
     }
 }
 
