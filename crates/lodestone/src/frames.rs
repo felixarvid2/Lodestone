@@ -4235,21 +4235,26 @@ impl FrameDoc {
             ..env.environment
         };
         let mut parsed_scripts = Vec::new();
+        let options = lode_html::ParserOptions {
+            scripting: script_net.is_some(),
+            srcdoc: matches!(source, Source::Srcdoc { .. }),
+            ..Default::default()
+        };
         let mut document = match script_net {
             Some(_) => {
                 cx.scripted += 1;
                 lode_html::parse_document_with_script_and_preload_hook(
                     &loaded.html,
-                    lode_html::ParserOptions {
-                        scripting: true,
-                        ..Default::default()
-                    },
+                    options,
                     &mut |_, node, start| {
                         parsed_scripts.push((node, start));
                         None
                     },
                 )
                 .document
+            }
+            None if options.srcdoc => {
+                lode_html::parse_document_with_options(&loaded.html, options).document
             }
             None => crate::net::parse_source(&loaded.html, loaded.xml, &loaded.url).document,
         };

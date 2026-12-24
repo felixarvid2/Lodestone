@@ -119,6 +119,9 @@ pub struct ParserOptions {
     /// `<template shadowrootmode>` stays an ordinary template instead of giving its parent a
     /// shadow root: for markup that scripts parse with `innerHTML`, `DOMParser` and the like.
     pub keep_shadow_templates: bool,
+    /// The document is that of an `<iframe srcdoc>`: without a doctype it is not in quirks mode,
+    /// and whatever doctype it has does not put it there.
+    pub srcdoc: bool,
 }
 
 /// The result of [`parse_document`].

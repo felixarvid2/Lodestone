@@ -234,6 +234,25 @@ fn the_page_shows_through_a_frame_without_a_background() {
 }
 
 #[test]
+fn a_srcdoc_document_without_a_doctype_is_not_in_quirks_mode() {
+    let at = |source: &str| {
+        let html = format!(
+            "<!DOCTYPE html><style>body{{margin:0;background:#00f}}</style>\
+             <iframe style='border:0;width:50px;height:50px;display:block' {source}></iframe>"
+        );
+        // In quirks mode the first paragraph of a body has no margin above it.
+        let f = page(&html, 100, 60).render();
+        (0..50).find(|&y| px(&f, 20, y) == [255, 0, 0, 255])
+    };
+    let text = "<p><b style=display:block;width:30px;height:9px;background:red></b>";
+    let strict = Some(16);
+    assert_eq!(at(&format!("srcdoc='<!DOCTYPE html>{text}'")), strict);
+    assert_eq!(at(&format!("srcdoc='{text}'")), strict);
+    let old = "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 3.2 Final//EN\">";
+    assert_eq!(at(&format!("srcdoc='{old}{text}'")), strict);
+}
+
+#[test]
 fn fallback_content_is_not_rendered() {
     let html = html_doc(
         "<iframe style='border:0;width:60px;height:30px;font-size:30px;color:red'>XXXXXX</iframe>",

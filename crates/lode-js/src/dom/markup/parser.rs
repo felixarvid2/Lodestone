@@ -94,6 +94,7 @@ fn html_document(ctx: &mut Context, input: &str, shadow_roots: bool) -> JsResult
     let options = lode_html::ParserOptions {
         scripting: false,
         keep_shadow_templates: !shadow_roots,
+        ..Default::default()
     };
     let doc = lode_html::parse_with_options(input, options);
     let root = doc.root();

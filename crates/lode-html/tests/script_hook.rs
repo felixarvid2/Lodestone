@@ -10,6 +10,7 @@ use lode_html::{
 const ON: ParserOptions = ParserOptions {
     scripting: true,
     keep_shadow_templates: false,
+    srcdoc: false,
 };
 
 /// The text of every script the hook saw, and the serialized tree at that moment.
