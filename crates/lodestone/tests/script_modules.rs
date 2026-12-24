@@ -483,15 +483,69 @@ fn modules_never_fetch_non_http_urls() {
         let mock = page(
             r#"<script type=module>
               import('file:///etc/passwd').catch(e => console.log('file', e.name));
-              import('data:text/javascript,console.log(1)').catch(e => console.log('data', e.name));
             </script>"#,
             "",
         );
         let events = run(mock.clone());
-        let mut lines = console(&events);
-        lines.sort_unstable();
-        assert_eq!(lines, ["data TypeError", "file TypeError"]);
+        assert_eq!(console(&events), ["file TypeError"]);
         assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn a_data_module_runs_where_the_policy_names_data() {
+    const HTML: &str = r#"
+        <script type=module src="data:text/javascript,console.log('root')"></script>
+        <script type=module>
+          const from = (name, url) => import(url).then(
+            m => console.log(name, JSON.stringify(m.default)), e => console.log(name, e.name));
+          await from('text', 'data:text/javascript,export default "%C3%A5"');
+          await from('base64', 'data:application/javascript;base64,ZXhwb3J0IGRlZmF1bHQgNw==');
+          await from('no type', 'data:,export default 1');
+          await from('html', 'data:text/html,export default 1');
+          await from('relative', 'data:text/javascript,import "./a.js"');
+          await from('absolute', 'data:text/javascript,export {default} from "https://a.test/a.js"');
+          await import('data:application/json,[1]', {with: {type: 'json'}})
+            .then(m => console.log('json', m.default[0]));
+          await from('long', 'data:text/javascript,//' + 'x'.repeat(1 << 20));
+        </script>"#;
+    big_stack(|| {
+        let run = |csp| {
+            let mock = page(HTML, csp);
+            js(&mock, "/a.js", "export default 'a'");
+            let events = run(mock.clone());
+            let lines: Vec<String> = console(&events).iter().map(|l| l.to_string()).collect();
+            (lines, mock.calls().len())
+        };
+        for csp in ["", "script-src 'self' 'unsafe-inline' data:"] {
+            let (lines, calls) = run(csp);
+            assert_eq!(
+                lines,
+                [
+                    "root",
+                    "text \"å\"",
+                    "base64 7",
+                    "no type TypeError",
+                    "html TypeError",
+                    "relative TypeError",
+                    "absolute \"a\"",
+                    "json 1",
+                    "long TypeError"
+                ],
+                "{csp}"
+            );
+            assert_eq!(calls, 2);
+        }
+        for csp in [
+            "script-src 'unsafe-inline' *",
+            "script-src 'self' 'unsafe-inline' https:",
+        ] {
+            let (lines, calls) = run(csp);
+            assert!(
+                lines.iter().all(|l| l.ends_with("TypeError")) && calls == 1,
+                "{csp}: {lines:?}"
+            );
+        }
     });
 }
 

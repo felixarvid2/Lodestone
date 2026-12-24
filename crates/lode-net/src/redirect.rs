@@ -22,6 +22,8 @@
 //! [`limits::MAX_REQUEST_BODY_BYTES`] is refused before the first request
 //! ([`FetchError::TooLarge`]).
 //!
+//! A hop to another origin drops an `Authorization` header, for the rest of the chain.
+//!
 //! Request modes ([`crate::cors`]): in `cors` mode a cross-origin response (redirect responses
 //! included) must pass the CORS check, a redirect to a URL with credentials fails and a
 //! cross-origin redirect taints the `Origin` header to `null`; in `same-origin` mode a
@@ -374,6 +376,12 @@ pub fn fetch_with_redirects(
             _ => return Err(FetchError::Blocked(BlockReason::UnsupportedScheme)),
         }
         let next = apply_policy(next, destination, policy_ctx.initiator)?;
+        if next.origin() != req.url.origin() {
+            // Fetch: what a page's script says to one server is not for the next, not even when
+            // the chain comes back.
+            req.headers
+                .retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+        }
         cors::redirect(&mut req, &next).map_err(FetchError::Cors)?;
         hops += 1;
         if (matches!(status, 301 | 302) && req.method == Method::Post)

@@ -4,7 +4,7 @@
     class Navigator { constructor() { throw new TypeError("Illegal constructor"); } }
     const nav = Object.create(Navigator.prototype);
     const ua = agent();
-    const fields = {userAgent:ua, appName:"Netscape", appVersion:ua, platform:"", vendor:"",
+    const fields = {userAgent:ua, appName:"Netscape", appVersion:ua.replace(/^Mozilla\//,""), platform:"", vendor:"",
         language:"en-US", languages:Object.freeze(["en-US","en"]),
         hardwareConcurrency:2, webdriver:false, pdfViewerEnabled:false, doNotTrack:null,
         // The values every browser gives.

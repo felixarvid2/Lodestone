@@ -234,6 +234,27 @@ impl PageStorage {
         }
     }
 
+    /// The storage of a frame document of `origin` whose ancestors, the page first, have the
+    /// origins `above`. Only one that is same-origin with all of them has any, the page's own:
+    /// storage in a frame of (or inside) another site would let that site follow a reader.
+    pub(crate) fn frame<'a>(
+        &self,
+        origin: &Origin,
+        mut above: impl Iterator<Item = &'a Origin>,
+    ) -> Option<Rc<Self>> {
+        (!origin.is_opaque()
+            && self.origin.same_origin(origin)
+            && above.all(|o| o.same_origin(origin)))
+        .then(|| {
+            Rc::new(Self {
+                origin: origin.clone(),
+                local: self.local.clone(),
+                session: self.session.clone(),
+                cookies: self.cookies.clone(),
+            })
+        })
+    }
+
     fn partition(&self, area: Area) -> &Partition {
         match area {
             Area::Local => &self.local,

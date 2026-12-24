@@ -551,8 +551,12 @@ fn request_value(req: &FetchRequest, name: &str) -> Option<String> {
     joined(&req.headers, name)
 }
 
+/// Whether an answer stored with `vary` is for `req`. One to a request with `Authorization` is only
+/// for requests with the same, whether or not the server says so.
 fn vary_matches(vary: &[(String, Option<String>)], req: &FetchRequest) -> bool {
-    vary.iter().all(|(n, v)| request_value(req, n) == *v)
+    (vary.iter().any(|(n, _)| n == "authorization")
+        || request_value(req, "authorization").is_none())
+        && vary.iter().all(|(n, v)| request_value(req, n) == *v)
 }
 
 /// The `Vary` snapshot of a response to `req`; `None` if it must not be stored (`Vary: *`, or
@@ -562,6 +566,9 @@ fn vary_snapshot(
     headers: &[(String, String)],
 ) -> Option<Vec<(String, Option<String>)>> {
     let mut out: Vec<(String, Option<String>)> = Vec::new();
+    if let Some(value) = request_value(req, "authorization") {
+        out.push(("authorization".into(), Some(value)));
+    }
     for (n, v) in headers {
         if !n.eq_ignore_ascii_case("vary") {
             continue;
@@ -1436,6 +1443,21 @@ mod tests {
         assert!(vary_snapshot(&req, &h(&[("Vary", "*")])).is_none());
         assert!(vary_snapshot(&req, &h(&[("Vary", "Accept, Cookie")])).is_none());
         assert_eq!(vary_snapshot(&req, &[]).unwrap(), vec![]);
+        // What a request with `Authorization` got is for the same `Authorization` only.
+        let mut signed = get("http://a.test/");
+        signed
+            .headers
+            .push(("Authorization".into(), "Bearer 1".into()));
+        let mut second = signed.clone();
+        second.headers[0].1 = "Bearer 2".into();
+        let plain = get("http://a.test/");
+        for told in [&[][..], &[("Vary", "Accept, Authorization")]] {
+            let v = vary_snapshot(&signed, &h(told)).unwrap();
+            assert!(vary_matches(&v, &signed));
+            assert!(!vary_matches(&v, &second) && !vary_matches(&v, &plain));
+            let v = vary_snapshot(&plain, &h(told)).unwrap();
+            assert!(vary_matches(&v, &plain) && !vary_matches(&v, &signed));
+        }
         // Referer varies on the request's referrer.
         let mut r1 = get("http://a.test/");
         r1.referrer = Some(url("http://b.test/"));
