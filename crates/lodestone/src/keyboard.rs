@@ -140,7 +140,8 @@ pub(crate) fn focusable_in(doc: &Document, node: NodeId, remote: bool) -> bool {
     }
     remote
         || doc.element(node).is_some_and(|e| {
-            (e.name == "a" && e.attr("href").is_some()) || tabindex(doc, node).is_some()
+            (matches!(e.name.as_str(), "a" | "area") && e.attr("href").is_some())
+                || tabindex(doc, node).is_some()
         })
         || doc.edit_host(node) == Some(node)
         || doc.is_associated(node)
@@ -538,16 +539,15 @@ impl View {
         }
     }
 
-    /// Enter on a focused `a[href]`: a click (in the page or in a frame's document).
+    /// Enter on a focused `a[href]` or `area[href]`: a click (in the page or in a frame's document).
     fn activate_focused(&mut self, modifiers: Modifiers) {
         let Some(page) = self.page.as_ref() else {
             return;
         };
         if let Some(node) = page.document.focus() {
-            let is_link = page
-                .document
-                .element(node)
-                .is_some_and(|e| e.name == "a" && e.attr("href").is_some());
+            let is_link = page.document.element(node).is_some_and(|e| {
+                matches!(e.name.as_str(), "a" | "area") && e.attr("href").is_some()
+            });
             if !is_link {
                 return;
             }

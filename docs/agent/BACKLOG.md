@@ -5577,10 +5577,14 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   and inline boxes covered, no effect without a principal box) and is excluded from box
   reuse and layout caches; tests in `lode-css/tests/contain.rs` and
   `lodestone/tests/containment.rs`.
-- [ ] `<map>` and `<area>` image maps: hit testing and activation
+- [x] `<map>` and `<area>` image maps: hit testing and activation
   `usemap` on `<img>` with a same-document `<map>`, `<area>` `shape` and `coords`, hit testing
   that drives `:hover`, the pointer cursor and link activation (Enter included) under the
   existing navigation rules; caps on area and coordinate counts, tests for each shape.
+  Done: `image_map::area_at` (rect, circle, poly, default; bounded) drives hit testing, `:hover`,
+  the pointer cursor, click and context menu in page and frame documents; `area[href]` is now
+  focusable and Enter on it is a click under the normal link rules; tests in
+  `lodestone/tests/image_maps.rs`, `context_menu.rs`, `iframe_input.rs`.
 - [ ] `shape-outside` image shapes and `shape-image-threshold`
   `shape-outside: <image>` for `url()` and gradients on floats, loaded through the resource map
   like `background-image`, with the alpha threshold deciding the wrap shape; bounded image sizes,
