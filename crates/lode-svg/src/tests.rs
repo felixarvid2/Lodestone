@@ -515,12 +515,26 @@ mod snapshot {
         let body = "<svg id=x viewBox='0 0 2 1'><path d='M0 0h1v1h-1z'/><path class=b d='M1 0h1v1h-1z'/></svg>";
         let s = source(body, "svg { fill: red } .b { fill: blue }", &mut 100_000).unwrap();
         let mut work = u64::MAX;
-        let i =
-            super::super::draw(&s, (20.0, 10.0), 2.0, &ImageLimits::DEFAULT, &mut work).unwrap();
+        let i = super::super::draw(
+            &s,
+            (20.0, 10.0),
+            2.0,
+            &ImageLimits::DEFAULT,
+            &mut work,
+            &|_| None,
+        )
+        .unwrap();
         assert_eq!((i.width(), i.height()), (40, 20));
         assert_eq!((px(&i, 19, 10), px(&i, 20, 10)), (RED, BLUE));
         assert!(work < u64::MAX);
-        let none = super::super::draw(&s, (20.0, 10.0), 2.0, &ImageLimits::DEFAULT, &mut 0);
+        let none = super::super::draw(
+            &s,
+            (20.0, 10.0),
+            2.0,
+            &ImageLimits::DEFAULT,
+            &mut 0,
+            &|_| None,
+        );
         assert!(none.is_err());
     }
 
@@ -574,4 +588,71 @@ fn a_dominant_baseline_moves_the_text() {
     assert_eq!(top(""), Some(12));
     assert_eq!(top(r#"dominant-baseline="central""#), Some(26));
     assert_eq!(top(r#"dominant-baseline="hanging""#), Some(41));
+}
+
+/// Red, green over blue, orange: 4 by 2 px.
+const FOUR: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAAGklEQVR4nGP4z8DwH4QZGqAYyv//fykDGAMA+bYQPbjgOZoAAAAASUVORK5CYII=";
+const GREEN: [u8; 4] = [0, 128, 0, 255];
+const ORANGE: [u8; 4] = [255, 165, 0, 255];
+
+#[test]
+fn a_file_shows_the_pictures_it_carries() {
+    // Chromium's pixels: meet, slice, none with an opacity, the natural size, in a clip.
+    let i = image(&format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+        width="200" height="60"><clipPath id="c"><rect x="170" width="10" height="40"/></clipPath>
+        <image xlink:href="{FOUR}" width="40" height="40"/>
+        <image href="{FOUR}" x="50" width="40" height="40" preserveAspectRatio="xMinYMin slice"/>
+        <image href="{FOUR}" x="100" width="40" height="40" preserveAspectRatio="none" opacity=".5"/>
+        <image href="{FOUR}" y="50"/>
+        <g clip-path="url(#c)"><image href="{FOUR}" x="150" width="40" height="40"/></g></svg>"##
+    ));
+    assert_eq!([px(&i, 5, 5), px(&i, 5, 35)], [[0; 4]; 2]);
+    assert_eq!([px(&i, 5, 12), px(&i, 35, 12)], [RED, GREEN]);
+    assert_eq!([px(&i, 5, 27), px(&i, 35, 27)], [BLUE, ORANGE]);
+    assert_eq!(
+        [px(&i, 55, 5), px(&i, 70, 5), px(&i, 70, 35)],
+        [RED, RED, BLUE]
+    );
+    assert_eq!([px(&i, 49, 5), px(&i, 90, 5)], [[0; 4]; 2]);
+    assert_eq!(px(&i, 105, 3), [128, 0, 0, 128]);
+    assert_eq!(
+        [px(&i, 0, 50), px(&i, 3, 51), px(&i, 4, 50)],
+        [RED, ORANGE, [0; 4]]
+    );
+    assert_eq!(
+        [px(&i, 165, 12), px(&i, 175, 12), px(&i, 185, 12)],
+        [[0; 4], GREEN, [0; 4]]
+    );
+}
+
+#[test]
+fn a_picture_that_is_not_in_the_file_shows_nothing() {
+    let svg = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>";
+    for link in [
+        "q.png",
+        "https://a.test/q.png",
+        "file:///q.png",
+        "data:image/png;base64,AAAA",
+        "data:",
+        "",
+        svg,
+    ] {
+        let link = link.replace('<', "&lt;");
+        let i = image(&format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><image href="{link}"
+            width="20" height="10"/><rect width="10" height="10" fill="red"/></svg>"#
+        ));
+        assert_eq!([px(&i, 5, 5), px(&i, 15, 5)], [RED, [0; 4]], "{link}");
+    }
+}
+
+/// Thin lines stay when a picture is shown much smaller: every pixel is an average.
+#[test]
+fn a_picture_shown_smaller_is_averaged() {
+    let i = image(&format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><image href="{FOUR}"
+        width="1" height="1" preserveAspectRatio="none"/></svg>"#
+    ));
+    assert_eq!(px(&i, 0, 0), [128, 73, 64, 255]);
 }

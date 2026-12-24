@@ -2960,10 +2960,18 @@ impl View {
     }
 
     /// Changes the viewport (device pixels and scale factor) and re-lays out. The page zoom
-    /// ([`View::set_zoom`]) is kept.
+    /// ([`View::set_zoom`]) is kept. Repeating the current size still brings
+    /// pending edits up to date as for a frame, without sending a resize event.
     pub fn resize(&mut self, config: ViewConfig) {
         let config = config.sanitized();
         if config == self.embedder_viewport {
+            // A style read can consume the mutations while leaving layout pending.
+            // Respect the same parser stylesheet barrier as render().
+            if self.page.as_ref().is_some_and(|p| {
+                p.document.has_pending_mutations() || !p.dirty.is_clean() || p.new_sheets
+            }) {
+                self.flush_for_frame();
+            }
             return;
         }
         self.embedder_viewport = config;

@@ -1305,6 +1305,11 @@ for M3.2.
   The file is drawn again for each size it is shown at, with the same limits per drawing. An
   image keeps at most 8 such rasters and 16 MiB of them, and has 2^31 units of work for all of
   them; after that its last or natural raster is scaled.
+  An `<image>` in a file shows a PNG, JPEG, GIF or WebP picture of a `data:` URL, and nothing
+  else: no file and no address is asked for, and no SVG goes into another that way. The pictures
+  of one drawing have 64 MiB decoded, within the limits for images. In an inline `<svg>` it shows
+  what the page's image loader gives, under the same policies, request count and decoded bytes
+  as an `<img>`.
   Stricter caller limits on input, dimensions, pixels and buffer allocation take precedence.
 - Per image (`lode_image::ImageLimits`, defaults from `lode_net::limits`): at most 16 MiB of encoded
   bytes (checked before a decoder exists), 16384 px per side and 2^25 px (checked from the
@@ -2685,7 +2690,10 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
 - URLPattern allows 4096 UTF-16 units across pattern components after canonicalization.
   Individual URL inputs, generated expressions and match components have a limit of
   8192 units. Each expression allows 32 captures, nesting 24 and a 64 KiB compiled
-  size limit in regex-lite.
+  size limit in regex-lite. Local named groups are validated and converted to
+  non-capturing groups (at most 32 per custom expression). ASCII set operations use
+  128-bit masks, at most 24 levels and the same 8192-unit expression limit after
+  expansion. Page-supplied expressions never run in the JavaScript regexp engine.
 - Script XML uses the 1 MiB markup input and 1 MiB serialization budgets. It accepts
   4096 XML nodes, depth 128, 128 attributes per element including new namespace declarations,
   1024-byte names and 4096-byte namespace URIs on creation. Up to 16 inert documents share
@@ -3223,8 +3231,16 @@ these facts:
   abort (allocation failure, stack overflow) is not caught.
 - **Classic scripts.** The top-level HTML parser can run inline scripts. HTTP(S) pages with
   a fetcher can load external scripts. Data blocks, XHTML, SVG scripts, templates,
-  iframe documents, HTML fragments and DOMParser documents remain inert. The host prepares
-  explicit `createElement("script")` insertions at the end of the current script turn.
+  iframe documents, HTML fragments and DOMParser documents remain inert. A classic inline
+  script from an explicit `createElement("script")` (or a copy of one, or a contextual fragment)
+  runs inside the operation that inserts it, as in browsers. The host's gate decides that with
+  the checks it makes for any other script, on the document as it is then: the CSP with every
+  `<meta>` policy so far and all observed ones, and the page's count and byte limits. The size
+  and nesting limits hold too, and it runs under the deadline and the loop and recursion limits
+  of the script around it. What the gate does not let through, every such script while a policy
+  requires trusted types, and one that is more than 8 deep in others (`MAX_NESTED`), goes the way
+  of the external ones: the host prepares them at the end of the script turn, where a refusal is
+  reported.
 - **`document.write()`.** Text written by a script the parser waits for becomes the parser's next
   input, before the rest of the source. Scripts in it pass the same CSP, Trusted Types, count, byte
   and time limits as any other parser-inserted script. One document can write 4 MiB

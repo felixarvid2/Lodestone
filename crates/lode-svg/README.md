@@ -16,6 +16,8 @@ and the device pixels it is shown in; the last eight such bitmaps are kept.
 - Filters: `feBlend`, `feColorMatrix`, `feComponentTransfer`, `feComposite`, `feDropShadow`,
   `feFlood`, `feGaussianBlur`, `feMerge`, `feMorphology` and `feOffset`, with regions, named
   results and both colour spaces. A filter with another primitive is not applied.
+- `<image>` shows a raster picture from a `data:` URL. In an inline `<svg>` it shows any image
+  that an `<img>` can, from the page's image loader. There are no `load` events at it.
 - Text and tspan use bundled lode-text outlines. There is no system font lookup.
 - CSS background URLs, list markers, single-URL generated content and img share a cache.
   Marker size defaults to one em. Generated images use the specified box size with
@@ -23,6 +25,6 @@ and the device pixels it is shown in; the last eight such bitmaps are kept.
 
 The renderer has no external resource resolver. Script, event handlers, external href,
 imports, foreignObject, markers and animation are unsupported.
-Inline SVG roots are snapshotted as bounded images. Links inside them are inert. Top-level SVG navigation is unsupported.
+Inline SVG roots are snapshotted as bounded images. Top-level SVG navigation is unsupported.
 See [the security model](../../docs/SECURITY_MODEL.md) for budgets and
 [the testing guide](../../docs/ENGINE_TESTING.md) for fuzzing.

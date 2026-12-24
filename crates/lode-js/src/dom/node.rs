@@ -51,10 +51,13 @@ fn node_type(data: &NodeData) -> u8 {
     }
 }
 
-fn node_name(data: &NodeData) -> String {
+fn node_name(data: &NodeData, xml: bool) -> String {
     match data {
-        // HTML elements report their upper-case tag name, others keep their case.
-        NodeData::Element(e) if e.namespace == Namespace::Html => e.name.to_ascii_uppercase(),
+        // HTML elements of an HTML document report their upper-case tag name, others keep their
+        // case.
+        NodeData::Element(e) if e.namespace == Namespace::Html && !xml => {
+            e.name.to_ascii_uppercase()
+        }
         NodeData::Element(e) => e.name.clone(),
         NodeData::Text(_) => "#text".into(),
         NodeData::ProcessingInstruction { target, .. } => target.clone(),
@@ -200,12 +203,17 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
         }
         let (id, shared) = this_wrapper(this)?;
         read(&shared, id, |d| {
-            JsValue::from(JsString::from(node_name(d.data(id)).as_str()))
+            JsValue::from(JsString::from(
+                node_name(d.data(id), shared.xml.get().is_some()).as_str(),
+            ))
         })
     }
     let get = NativeFunction::from_fn_ptr(get_node_name);
     quick_getter(b, "nodeName", get, |node, doc, reply| {
-        reply.text(&node_name(doc.data(node.id)))
+        reply.text(&node_name(
+            doc.data(node.id),
+            node.shared.xml.get().is_some(),
+        ))
     });
     link_getter(b, "parentNode", node_link, parent);
     link_getter(b, "parentElement", node_link, |d, id| {
@@ -583,13 +591,17 @@ pub(super) fn element_members(b: &mut Builder<'_>) {
     });
     let get = NativeFunction::from_fn_ptr(|this, _, _| {
         let (id, shared) = this_element(this)?;
+        let xml = shared.xml.get().is_some();
         read(&shared, id, |d| {
-            JsValue::from(JsString::from(node_name(d.data(id)).as_str()))
+            JsValue::from(JsString::from(node_name(d.data(id), xml).as_str()))
         })
     });
     quick_getter(b, "tagName", get, |node, doc, reply| {
         doc.element(node.id)?;
-        reply.text(&node_name(doc.data(node.id)))
+        reply.text(&node_name(
+            doc.data(node.id),
+            node.shared.xml.get().is_some(),
+        ))
     });
     method(b, "hasAttributes", 0, |this, _, _| {
         let (id, shared) = this_element(this)?;

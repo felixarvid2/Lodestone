@@ -1365,6 +1365,7 @@ dependencies = [
 name = "lode-svg"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "lode-css",
  "lode-dom",
  "lode-html",

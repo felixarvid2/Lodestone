@@ -6220,6 +6220,19 @@ impl Snap {
         }
     }
 
+    /// [`Snap::rect`] of `part`, what is inside the painting area of a tile the size of `tile`.
+    /// `None` when the area cuts off all but less than half a device pixel of the tile: the area
+    /// was snapped over the edge of the next tile, which covers that pixel.
+    fn tile_part(self, part: Rect, tile: Rect) -> Option<Rect> {
+        let (d, (sx, sy)) = (self.scale, self.scroll);
+        let cut = |at: f32, len: f32, whole: f32, s: f32| {
+            len < whole * 0.5 && snap_coord(at, d, s) == snap_coord(at + len, d, s)
+        };
+        let gone =
+            cut(part.x, part.width, tile.width, sx) || cut(part.y, part.height, tile.height, sy);
+        (!gone).then(|| self.rect(part))
+    }
+
     /// A border `width` snapped as a line width (CSS Values 4 §"snap a length as a line
     /// width", which CSS Backgrounds 3 §3.3 applies to `border-width`): a width above zero but
     /// under one device pixel becomes one device pixel, so a border that paints never
@@ -8111,12 +8124,15 @@ impl GradientDraw<'_> {
                     Some(snap) => {
                         // A tile narrower than half a device pixel grows to one: it is kept
                         // inside the painting area.
-                        let a = snap.rect(Rect {
+                        let part = Rect {
                             x: x0,
                             y: y0,
                             width: x1 - x0,
                             height: y1 - y0,
-                        });
+                        };
+                        let Some(a) = snap.tile_part(part, tile) else {
+                            continue;
+                        };
                         (
                             a.x.max(rect.x),
                             a.y.max(rect.y),

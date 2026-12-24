@@ -60,7 +60,7 @@
             owner(this);
             ns=string(ns??"");name=string(name??"");
             if(doctype!==null&&C.kind(doctype)!==10)throw new Invalid("Expected doctype");
-            const d=op("new",ns),root=name?op("create",d,ns,name):null;
+            const d=op("new",null,ns),root=name?op("create",d,ns,name):null;
             if(doctype)C.append(d,C.adopt(d,doctype));
             if(root)C.append(d,root);
             return d;
@@ -78,8 +78,8 @@
         op("document",this);
         if(arguments.length<2)throw new Invalid("Expected namespace and name");
         ns=string(ns??"");name=string(name);
-        // An HTML element is one in every way, a custom element included.
-        return ns==="http://www.w3.org/1999/xhtml"&&op("isHtml",this,name)?C.create(this,name):op("create",this,ns,name);
+        // The element of createElement(), with its custom element reactions.
+        return op("html",this,ns,name)?C.create(this,name):op("create",this,ns,name);
     });
     share(E,"namespaceURI",{__proto__:null,get(){return op("uri",this)}});
     share(E,"prefix",{__proto__:null,get(){return op("prefix",this)}});

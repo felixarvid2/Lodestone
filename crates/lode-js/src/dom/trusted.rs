@@ -201,6 +201,11 @@ fn sink_violations(ctx: &mut Context) -> Vec<TrustedTypesReport> {
     policy.map(|p| p.sink_violations()).unwrap_or_default()
 }
 
+/// Whether a policy in force wants trusted values at the sinks for script.
+pub(super) fn required(ctx: &mut Context) -> bool {
+    !sink_violations(ctx).is_empty()
+}
+
 /// "Process value with a default policy": the default policy's conversion of `input`, or `None`
 /// (no default policy, no function for `kind`, or a null or undefined result). Its exceptions
 /// propagate.

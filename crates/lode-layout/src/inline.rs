@@ -367,6 +367,8 @@ fn layout_lines<T: TextSystem>(
             placed: vec![None; line_floats.len()],
             waiting: Vec::new(),
             cap: None,
+            past_break: false,
+            overfull: false,
             abort_after: usize::MAX,
             force_break: None,
             last_break: None,
@@ -556,6 +558,7 @@ fn choose_breaks<'a, T: TextSystem + 'a>(
         Pretty if style.wraps() => lode_css::MAX_PRETTY_LINES,
         _ => return plan,
     };
+    let balance = style.text_wrap_style == Balance;
     let mut measure = |plan: BreakPlan, limit: usize| {
         let mut trial = make(std::mem::take(atomics), false);
         trial.measuring = true;
@@ -564,14 +567,18 @@ fn choose_breaks<'a, T: TextSystem + 'a>(
         trial.abort_after = limit;
         for (i, p) in paragraphs.iter().enumerate() {
             trial.layout_paragraph(p, i, starts_after_break(paragraphs, i));
-            if trial.lines.len() > limit {
+            if trial.lines.len() > limit || (balance && (trial.past_break || trial.overfull)) {
                 break;
             }
         }
         *atomics = std::mem::take(&mut trial.atomics);
         let available = trial.lines.last().map_or(0., |l| l.rect.width);
         (
-            trial.lines.len(),
+            if balance && trial.overfull {
+                0
+            } else {
+                trial.lines.len()
+            },
             trial.last_break,
             trial.last_content_width,
             available,
@@ -581,7 +588,7 @@ fn choose_breaks<'a, T: TextSystem + 'a>(
     if !(2..=limit).contains(&target) {
         return plan;
     }
-    if style.text_wrap_style == Balance {
+    if balance {
         let (mut lo, mut hi) = (0., width);
         for _ in 0..BALANCE_STEPS {
             let mid = finite((lo + hi) / 2.);
@@ -1325,6 +1332,11 @@ struct InlineContext<'a, T> {
     /// `text-wrap: balance` trial: lines break as if the line were this wide (px) but are aligned
     /// within the full range.
     cap: Option<f32>,
+    /// Whether a forced break came before the line being built.
+    past_break: bool,
+    /// Whether a line is wider than the space for it or a word was broken because it is too long: a
+    /// width where that happens balances nothing.
+    overfull: bool,
     /// Stop laying out once there are more than this many lines (a balance or `pretty` trial that
     /// already has more lines than the unbalanced layout).
     abort_after: usize,
@@ -1570,7 +1582,16 @@ impl<T: TextSystem> InlineContext<'_, T> {
     /// `text-wrap: balance` trial.
     fn line_width(&self) -> f32 {
         let full = self.full_line_width();
-        self.cap.map_or(full, |c| full.min(c))
+        match self.cap {
+            Some(cap) if self.balancing() => full.min(non_negative(cap - self.line_indent())),
+            _ => full,
+        }
+    }
+
+    /// Whether the line being built is before the first forced break: `text-wrap: balance` is for
+    /// those lines (as in Chromium), the ones after it are filled.
+    fn balancing(&self) -> bool {
+        !self.past_break
     }
 
     /// Left edge of the line being built (the indent is at the right end in a right-to-left
@@ -2233,6 +2254,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             return None;
         }
         self.shaping_open = open_before;
+        self.overfull = true;
         let mut from = range.start;
         for cut in cuts {
             let origin = self.origin_after(line);
@@ -3125,6 +3147,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
             )
         };
         let hang_out = finite(hang_start + hang_end);
+        self.overfull |= pieces.iter().map(|p| p.width).sum::<f32>() + clone_start + clone_end
+            - hanging
+            - hang_out
+            > self.line_width() + FIT_EPSILON;
         if align == TextAlign::Justify {
             justify(
                 &mut pieces,
@@ -3215,6 +3241,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             runs.iter().map(|r| r.3).sum::<f32>() + clone_start + clone_end - hanging - hang_out,
         ));
         self.last_content_width = content_width;
+        self.past_break |= forced;
         let slack = non_negative(avail - content_width);
         let shift = match align {
             // A justified line is already full; one that could not be stretches from the start.
