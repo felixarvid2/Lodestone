@@ -393,6 +393,10 @@ impl<'f, 'd> Tile<'f, 'd> {
             uv_mode: DC_PRED,
             ..Block::default()
         };
+        // 4:2:2 has no chroma size for some tall blocks; a valid stream does not use them.
+        if has_chroma && self.plane_residual_size(size, 1) >= 22 {
+            return Err(Error::Invalid("block size for the subsampling"));
+        }
         self.mode_info()?;
         self.palette_tokens();
         let inter_tx = self.read_block_tx_size();
