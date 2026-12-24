@@ -605,6 +605,8 @@ impl JsContext {
         let shared = dom::install(&mut self.ctx, doc).map_err(convert_error)?;
         dom::host::set_limits(&shared, self.limits);
         self.dom = Some(shared);
+        // A frame whose script does little is not worth a collection of all the interfaces.
+        self.ctx.settle_heap();
         Ok(())
     }
 
