@@ -149,7 +149,7 @@ fn in_items(
     for i in 0..items.len() {
         let (node, style, generated, line_style) = match &items[i] {
             InlineItem::Open(_) | InlineItem::Close => continue,
-            InlineItem::LineBreak | InlineItem::Atomic(_) => return InItems::Stop,
+            InlineItem::LineBreak(_) | InlineItem::Atomic(_) => return InItems::Stop,
             InlineItem::Text {
                 node,
                 style,

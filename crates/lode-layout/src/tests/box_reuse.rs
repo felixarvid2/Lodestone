@@ -265,11 +265,10 @@ fn blocks_with_line_breaks_are_kept_whole() {
     assert_eq!(reused(&d, &cache), 3);
 }
 
-/// A `<br>` with `clear` next to a float: layout does not read a line break's `clear` (the line
-/// after it is not moved below the float), so the paragraph is reused and still laid out as a
-/// layout from scratch lays it out.
+/// A `<br>` with `clear` next to a float: the line after it goes below the float, so a paragraph
+/// whose line break gets another `clear` is generated again, and one that keeps it is reused.
 #[test]
-fn a_line_break_with_clear_is_reused_and_laid_out_as_from_scratch() {
+fn a_line_break_with_another_clear_is_generated_again() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
     d.el(
@@ -296,7 +295,27 @@ fn a_line_break_with_clear_is_reused_and_laid_out_as_from_scratch() {
         lode_css::Clear::None,
     ] {
         d.styles.set(br, with(|s| s.clear = clear));
+        assert!(reused(&d, &cache) < 3, "{clear:?}");
         assert_eq!(reused(&d, &cache), 3, "{clear:?}");
+    }
+}
+
+/// A `<br>` is a line break whatever its `display`, `float` and `position`.
+#[test]
+fn a_line_break_with_another_kind_of_box_is_reused() {
+    let mut d = Doc::new();
+    let (_, _, [br, ..]) = paragraphs_with_line_breaks(&mut d);
+    let cache = LayoutCache::with_block_reuse();
+    reused(&d, &cache);
+    let changes: [fn(&mut ComputedStyle); 4] = [
+        |s| s.display = Display::Block,
+        |s| s.display = Display::InlineBlock,
+        |s| s.float = lode_css::Float::Left,
+        |s| s.position = lode_css::Position::Absolute,
+    ];
+    for change in changes {
+        d.styles.set(br, with(change));
+        assert_eq!(reused(&d, &cache), 3);
     }
 }
 
@@ -305,7 +324,7 @@ fn a_line_break_with_clear_is_reused_and_laid_out_as_from_scratch() {
 #[test]
 fn a_line_break_that_generates_something_else_is_not_reused() {
     type Edit = fn(&mut Doc, NodeId, [NodeId; 3]);
-    let edits: [(&str, Edit); 12] = [
+    let edits: [(&str, Edit); 11] = [
         ("a <br> added", |d, p, _| {
             d.el(p, "br", inline());
         }),
@@ -329,17 +348,14 @@ fn a_line_break_that_generates_something_else_is_not_reused() {
             d.doc.insert_before(p, inner, Some(em)).unwrap();
             let _ = br;
         }),
-        ("display: block", |d, _, [br, ..]| {
-            d.styles.set(br, with(|s| s.display = Display::Block));
+        ("clear: left", |d, _, [br, ..]| {
+            d.styles.set(br, with(|s| s.clear = lode_css::Clear::Left));
         }),
         ("display: none", |d, _, [br, ..]| {
             d.styles.set(br, with(|s| s.display = Display::None));
         }),
         ("display: contents", |d, _, [br, ..]| {
             d.styles.set(br, with(|s| s.display = Display::Contents));
-        }),
-        ("display: inline-block", |d, _, [br, ..]| {
-            d.styles.set(br, with(|s| s.display = Display::InlineBlock));
         }),
         ("an SVG br", |d, p, [br, ..]| {
             let svg = d

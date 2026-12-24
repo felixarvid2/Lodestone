@@ -202,8 +202,8 @@ pub(crate) enum InlineItem {
     Open(Box<OpenItem>),
     /// The end of the innermost open inline element.
     Close,
-    /// A forced line break (`<br>`).
-    LineBreak,
+    /// A forced line break (`<br>`) and the floats that what follows it clears.
+    LineBreak(lode_css::Clear),
     /// An atomic inline-level box (`inline-block`).
     Atomic(Box<AtomicItem>),
 }
@@ -1391,12 +1391,14 @@ impl Builder<'_> {
                 let Some(cs) = crate::zoom::shared(self.styles, c) else {
                     return;
                 };
-                if !self.generates_boxes(e, &cs)
-                    || (e.name == "br" && cs.display == Display::Inline)
-                {
+                if !self.generates_boxes(e, &cs) {
                     return;
                 }
                 let n = self.enter(c, &cs);
+                if is_br(e) {
+                    run.push(InlineItem::LineBreak(cs.clear));
+                    return;
+                }
                 if cs.display == Display::Contents {
                     if depth + 1 < MAX_DEPTH {
                         self.flex_children(c, container, &cs, depth + 1, run, items, abs);
@@ -2197,6 +2199,10 @@ impl Builder<'_> {
                 }
                 break 'element;
             }
+            if is_br(e) && self.generates_boxes(e, cs) {
+                out.push(Child::Inline(InlineItem::LineBreak(cs.clear)));
+                break 'element;
+            }
             match cs.display {
                 Display::None => {}
                 // No box: the children (and `::before` / `::after`) are laid out as
@@ -2215,9 +2221,6 @@ impl Builder<'_> {
                 }
                 Display::ListItem | Display::FlowRootListItem => {
                     self.push_block(c, cs, depth + 1, Some(ordinal), alpha, out);
-                }
-                Display::Inline if e.name == "br" => {
-                    out.push(Child::Inline(InlineItem::LineBreak));
                 }
                 // A replaced element is an atomic inline.
                 Display::Inline
@@ -3387,6 +3390,19 @@ impl Builder<'_> {
                     if !self.generates_boxes(e, ccs) {
                         continue;
                     }
+                    if plain_br(e, ccs) {
+                        // `collect_element` pushes a line break and nothing else: no
+                        // `::before` or `::after`, no children, no counter change, whatever
+                        // the depth.
+                        let left = self.checks_left.get();
+                        if left == 0
+                            || !matches!(items.next(), Some(InlineItem::LineBreak(c)) if *c == ccs.clear)
+                        {
+                            return None;
+                        }
+                        self.checks_left.set(left - 1);
+                        continue;
+                    }
                     if open.is_empty() && matches!(ccs.display, Display::Block | Display::FlowRoot)
                     {
                         // A block child of `el`: the end of the run.
@@ -3395,17 +3411,6 @@ impl Builder<'_> {
                             cur.4,
                             computed,
                         ));
-                    }
-                    if plain_br(e, ccs) {
-                        // `collect_element` pushes a line break and nothing else: no
-                        // `::before` or `::after`, no children, no counter change, whatever
-                        // the depth.
-                        let left = self.checks_left.get();
-                        if left == 0 || !matches!(items.next(), Some(InlineItem::LineBreak)) {
-                            return None;
-                        }
-                        self.checks_left.set(left - 1);
-                        continue;
                     }
                     if e.namespace == lode_dom::Namespace::Html
                         && e.name == "img"
@@ -4161,16 +4166,21 @@ fn is_column(display: Display) -> bool {
     matches!(display, Display::TableColumn | Display::TableColumnGroup)
 }
 
+/// Whether `e` is an HTML `<br>`. One that generates anything is a line break, whatever its style
+/// says (its `display`, `float`, `position`, `content` and margins change nothing), as in browsers;
+/// only `clear` counts.
+fn is_br(e: &lode_dom::ElementData) -> bool {
+    e.name == "br" && e.namespace == lode_dom::Namespace::Html
+}
+
 /// Whether the element `e` (with style `cs`, which generates boxes) of a kept block's inline
 /// content generates exactly one [`InlineItem::LineBreak`] and changes nothing else: an HTML
-/// `<br>` with `display: inline` and no counter properties. `collect_element` gives such an
+/// `<br>` with no counter properties. `collect_element` gives such an
 /// element a line break and nothing else: no `::before` or `::after` (`generated` skips
-/// `<br>`), none of its children, no style (so its other properties, `clear` among them, are not
-/// part of the box), and no implicit counter change (`list_info` changes nothing for `br`).
+/// `<br>`), none of its children, no style but `clear`, and no implicit counter change
+/// (`list_info` changes nothing for `br`).
 fn plain_br(e: &lode_dom::ElementData, cs: &ComputedStyle) -> bool {
-    e.name == "br"
-        && e.namespace == lode_dom::Namespace::Html
-        && cs.display == Display::Inline
+    is_br(e)
         && cs.counter_reset.is_empty()
         && cs.counter_increment.is_empty()
         && cs.counter_set.is_empty()
@@ -5273,7 +5283,7 @@ fn is_collapsible_whitespace_item(item: &InlineItem, doc: &Document) -> bool {
                 }
         }
         InlineItem::Open(_) | InlineItem::Close => true,
-        InlineItem::LineBreak | InlineItem::Atomic(_) => false,
+        InlineItem::LineBreak(_) | InlineItem::Atomic(_) => false,
     }
 }
 
@@ -5564,7 +5574,7 @@ mod tests {
         fn run_in(&self) -> Child {
             Child::Block(block(
                 &self.run_in,
-                BoxContent::Inline(vec![InlineItem::LineBreak]),
+                BoxContent::Inline(vec![InlineItem::LineBreak(lode_css::Clear::None)]),
             ))
         }
         fn block(&self) -> Child {

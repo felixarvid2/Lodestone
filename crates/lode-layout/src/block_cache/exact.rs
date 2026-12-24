@@ -24,7 +24,7 @@ enum Token {
     /// The number of floats in the lines.
     Floats(usize),
     Close,
-    Break,
+    Break(lode_css::Clear),
     Atomic(bool),
 }
 
@@ -252,7 +252,7 @@ fn inputs(doc: &lode_dom::Document, root: &BoxNode) -> Option<(Vec<Token>, usize
                             Token::Open(o.node, o.style.clone(), o.alpha.to_bits(), o.abs)
                         }
                         InlineItem::Close => Token::Close,
-                        InlineItem::LineBreak => Token::Break,
+                        InlineItem::LineBreak(c) => Token::Break(*c),
                         InlineItem::Atomic(a) if stack.len() < boxes => {
                             stack.push(&a.node);
                             Token::Atomic(a.wrap)

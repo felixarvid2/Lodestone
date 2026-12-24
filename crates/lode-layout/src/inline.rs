@@ -371,6 +371,7 @@ fn layout_lines<T: TextSystem>(
             waiting: Vec::new(),
             cap: None,
             past_break: false,
+            cleared: 0.0,
             overfull: false,
             abort_after: usize::MAX,
             force_break: None,
@@ -423,6 +424,7 @@ fn layout_lines<T: TextSystem>(
 /// Takes the static positions and containing blocks recorded in `cx` (see [`InlineStatics`]).
 fn take_statics<T: TextSystem>(cx: &mut InlineContext<'_, T>) -> InlineStatics {
     InlineStatics {
+        cleared: cx.cleared,
         positions: std::mem::take(&mut cx.statics),
         atomics: std::mem::take(&mut cx.moved),
         containing: std::mem::take(&mut cx.cbs)
@@ -504,6 +506,8 @@ pub(crate) struct InlineStatics {
     /// The padding box (union over the line fragments, absolute px) of every `position:
     /// relative` inline element, by element, when the content has out-of-flow boxes.
     pub containing: Vec<(lode_dom::NodeId, Rect)>,
+    /// How far below the last line the content ends, when a `<br>` that clears floats ends it.
+    pub cleared: f32,
 }
 
 /// The first-line probe of [`layout_inline`]: lays the content out with the first-line styles on
@@ -1361,6 +1365,8 @@ struct InlineContext<'a, T> {
     /// `text-wrap: balance` trial: lines break as if the line were this wide (px) but are aligned
     /// within the full range.
     cap: Option<f32>,
+    /// How far the forced break after the last line moved what follows, to clear floats.
+    cleared: f32,
     /// Whether a forced break came before the line being built.
     past_break: bool,
     /// Whether a line is wider than the space for it or a word was broken because it is too long: a
@@ -2214,6 +2220,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
             self.forced_end = p.forced_end && !p.soft_end;
             self.carry = self.finish_line(&p.text, line, p.soft_end);
+            if p.clear != lode_css::Clear::None {
+                self.cleared = self.floats.clearance(p.clear, self.y);
+                self.y = finite(self.y + self.cleared);
+                self.refresh_range();
+            }
             self.probe_hit(len);
         }
     }
@@ -3890,6 +3901,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             return carried;
         }
         self.line_first_of_para = false;
+        self.cleared = 0.0;
         self.lines.push(LineBox {
             rect: Rect {
                 x: line_x,

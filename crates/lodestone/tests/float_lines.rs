@@ -127,3 +127,69 @@ fn layout_containment_keeps_floats_and_margins_and_anchors_positioned_children()
     assert_eq!(px(&reset, 4, 4), [0, 255, 0, 255]);
     assert_eq!(px(&reset, 80, 40), [255, 255, 255, 255]);
 }
+
+/// Where the box with the class `g` (green) starts and the page after it (red) begins.
+fn green_and_red(body: &str) -> ((u32, u32), Option<u32>) {
+    let f = render(&format!(
+        "<!DOCTYPE html><body style='margin:0;font:16px/20px sans-serif'><style>\
+         .l{{float:left;width:30px;height:60px}}.r{{float:right;width:30px;height:90px}}\
+         .g{{display:inline-block;width:10px;height:10px;background:#0f0;vertical-align:top}}\
+         .e{{height:5px;background:#f00}}</style>{body}<div class=e></div>"
+    ));
+    let find =
+        |c| (0..f.height).find_map(|y| (0..f.width).find(|&x| px(&f, x, y) == c).map(|x| (x, y)));
+    (find(GREEN).unwrap(), find(RED).map(|(_, y)| y))
+}
+
+#[test]
+fn a_line_break_clears_floats() {
+    let both = "<div class=l></div><div class=r></div>a";
+    for (br, at) in [
+        ("<br>", (30, 20)),
+        ("<br clear=left>", (0, 60)),
+        ("<br clear=RIGHT>", (0, 90)),
+        ("<br clear=all>", (0, 90)),
+        ("<br clear=both>", (0, 90)),
+        ("<br clear=none>", (30, 20)),
+        ("<br style='clear:left'>", (0, 60)),
+        ("<br clear=all style='clear:none'>", (30, 20)),
+        ("<br><br clear=left>", (0, 60)),
+    ] {
+        let (green, _) = green_and_red(&format!("<div>{both}{br}<i class=g></i></div>"));
+        assert_eq!(green, at, "{br}");
+    }
+    // At the end of a block, the block and what follows it go below the floats too.
+    let (_, red) = green_and_red("<div><i class=g></i><div class=l></div>a<br clear=all></div>");
+    assert_eq!(red, Some(60));
+    // The next block goes below them as well.
+    let (green, _) = green_and_red(
+        "<div class=l></div><p style='margin:0'>a</p><br clear=all><p style='margin:0'><i class=g></i></p>",
+    );
+    assert_eq!(green, (0, 60));
+}
+
+#[test]
+fn a_br_is_a_line_break_whatever_its_box() {
+    for style in [
+        "",
+        "display:block;margin:30px 0",
+        "display:inline-block;height:50px",
+        "content:'';display:block;margin-top:30px",
+        "float:left;height:30px",
+        "position:absolute;top:0",
+    ] {
+        let (green, red) = green_and_red(&format!(
+            "<div>a<br style=\"{style}\"><i class=g></i></div>"
+        ));
+        assert_eq!((green, red), ((0, 20), Some(40)), "{style}");
+    }
+    // In a flex container it joins the text around it, and it makes an item alone.
+    let flex = "<div style='display:flex'>a<br><i class=g style='position:relative'></i></div>";
+    let (_, red) = green_and_red(flex);
+    assert_eq!(red, Some(20));
+    let (_, red) = green_and_red("<div style='display:grid'><br><i class=g></i></div>");
+    assert_eq!(red, Some(30));
+    // One that is not shown breaks nothing.
+    let (green, _) = green_and_red("<div><br style='display:none'><i class=g></i></div>");
+    assert_eq!(green, (0, 0));
+}

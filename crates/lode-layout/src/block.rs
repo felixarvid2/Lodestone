@@ -513,7 +513,7 @@ impl Floats {
     /// The box only moves when the hypothetical position is not past a relevant float; the
     /// amount then places its border edge at the bottom of the lowest such float, and its own
     /// top margin still collapses with the preceding margins above the clearance.
-    fn clearance(&self, clear: Clear, border_edge: f32) -> f32 {
+    pub(crate) fn clearance(&self, clear: Clear, border_edge: f32) -> f32 {
         let border_edge = finite(border_edge);
         let mut lowest = border_edge;
         for f in &self.rects {
@@ -2994,7 +2994,7 @@ fn may_have_line(b: &BoxNode) -> bool {
         BoxContent::Inline(items) => items.iter().any(|i| {
             matches!(
                 i,
-                InlineItem::Text { .. } | InlineItem::Atomic(_) | InlineItem::LineBreak
+                InlineItem::Text { .. } | InlineItem::Atomic(_) | InlineItem::LineBreak(_)
             )
         }),
         BoxContent::Blocks(children) => !children.is_empty(),
@@ -4675,7 +4675,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             st.baseline = Some(last.baseline);
             st.last_baseline = Some(last.baseline);
             st.content_y = Some(start);
-            st.cursor = finite(last.rect.y + last.rect.height);
+            st.cursor = finite(last.rect.y + last.rect.height + statics.cleared);
             st.pending = CollapsedMargin::default();
             st.has_content = true;
         }

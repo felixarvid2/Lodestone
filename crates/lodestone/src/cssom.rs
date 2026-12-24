@@ -649,7 +649,10 @@ impl Snapshot<'_> {
     /// an element on a line that shows nothing): after what is before it in its parent, or at
     /// the start of the box around it.
     fn empty_place(&self, node: NodeId, viewport: bool) -> Option<[f64; 4]> {
-        if self.styles.get(node)?.display != Display::Inline
+        let display = self.styles.get(node)?.display;
+        // A `<br>` is a line break whatever its `display`.
+        let shown = self.doc.is_element(node, "br") && display != Display::None;
+        if !(shown || display == Display::Inline)
             || (self.doc.element(node)?).namespace != lode_dom::Namespace::Html
         {
             return None;
@@ -708,6 +711,12 @@ impl Snapshot<'_> {
             at = before;
             match self.doc.data(before) {
                 lode_dom::NodeData::Element(e) if e.name == "br" => breaks += 1,
+                // A float is beside the line and an out-of-flow box is not on it.
+                lode_dom::NodeData::Element(_)
+                    if self.styles.get(before).is_some_and(|s| {
+                        s.float != lode_css::Float::None
+                            || matches!(s.position, Position::Absolute | Position::Fixed)
+                    }) => {}
                 lode_dom::NodeData::Element(_) => return None,
                 lode_dom::NodeData::Text(_) => match self.boxes.lines(self.layout, before).last() {
                     Some(_) if breaks == 0 => return None,

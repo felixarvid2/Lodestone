@@ -7,7 +7,7 @@
 //! of letters, digits, spaces, `-` and `_`.
 //!
 //! Not mapped: `link` / `vlink` / `alink`, `background`, `bordercolor`, `rules`, `frame`, `char`,
-//! `hspace` / `vspace` of anything but images, `align` of `col`, and `<br clear>`.
+//! `hspace` / `vspace` of anything but images and `align` of `col`.
 
 use std::fmt::Write;
 
@@ -74,6 +74,12 @@ pub(crate) fn hints(doc: &Document, el: NodeId, data: &ElementData, css: &mut St
                 css.push_str("caption-side:bottom;");
             }
         }
+        "br" => match keyword(data, "clear").as_deref() {
+            Some("left") => css.push_str("clear:left;"),
+            Some("right") => css.push_str("clear:right;"),
+            Some("all" | "both") => css.push_str("clear:both;"),
+            _ => {}
+        },
         "div" => align_children(css, data),
         "img" | "iframe" | "input" if name != "input" || lode_dom::forms::is_image(data) => {
             match keyword(data, "align").as_deref() {

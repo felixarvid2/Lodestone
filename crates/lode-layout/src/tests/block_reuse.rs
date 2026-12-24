@@ -1086,10 +1086,11 @@ fn text_blocks_with_line_breaks_are_reused_in_place() {
     d.doc
         .set_text(third, "and much more text to wrap onto another line");
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
-    // A break that is a block: anonymous blocks around it, laid out in place too.
+    // A break is one whatever its `display`; another `clear` is another break.
     d.styles.set(br, block());
-    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
-    d.styles.set(br, inline());
+    assert_eq!(twice(&mut d, &cache, other_text), [1, 1]);
+    let clear = lode_css::Clear::Both;
+    d.styles.set(br, ComputedStyle { clear, ..inline() });
     assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
     let _ = section;
 }

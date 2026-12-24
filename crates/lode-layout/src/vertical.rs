@@ -207,7 +207,7 @@ fn eligible_item(
                 && o.first_line.is_none()
                 && inline_style_ok(&o.style, mode)
         }
-        InlineItem::Close | InlineItem::LineBreak => true,
+        InlineItem::Close | InlineItem::LineBreak(_) => true,
         InlineItem::Atomic(a) => eligible_atomic(&a.node, mode, doc, b, depth),
     }
 }
@@ -399,7 +399,7 @@ fn eligible_orthogonal_item(
             b_text(budget, len)
         }
         InlineItem::Open(o) => o.abs.is_none(),
-        InlineItem::Close | InlineItem::LineBreak => true,
+        InlineItem::Close | InlineItem::LineBreak(_) => true,
         InlineItem::Atomic(a) => eligible_orthogonal(&a.node, doc, budget, depth),
     }
 }
@@ -498,7 +498,7 @@ fn transpose_item(item: &InlineItem, mode: WritingMode) -> Option<InlineItem> {
             abs: None,
         })),
         InlineItem::Close => InlineItem::Close,
-        InlineItem::LineBreak => InlineItem::LineBreak,
+        InlineItem::LineBreak(c) => InlineItem::LineBreak(*c),
         InlineItem::Atomic(a) => {
             let node = if a.node.style.writing_mode == WritingMode::HorizontalTb {
                 // An orthogonal (horizontal) inline-block: it is laid out in its own horizontal
@@ -636,7 +636,7 @@ fn clone_physical_item(item: &InlineItem) -> Option<InlineItem> {
             abs: o.abs,
         })),
         InlineItem::Close => InlineItem::Close,
-        InlineItem::LineBreak => InlineItem::LineBreak,
+        InlineItem::LineBreak(c) => InlineItem::LineBreak(*c),
         InlineItem::Atomic(a) => InlineItem::Atomic(Box::new(AtomicItem {
             node: clone_physical(&a.node, false)?,
             wrap: a.wrap,
