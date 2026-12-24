@@ -1991,8 +1991,7 @@ finish before dispatch. Fetch policy, CORS, forbidden headers and transport stay
 
 ### What does not exist
 
-Synchronous cross-frame access (`contentDocument`, another window's
-`document` or globals: windows communicate by message passing), `MessageEvent` as an interface
+The document of a frame before it has loaded, `MessageEvent` as an interface
 (a `message` event is an `Event` with its members), indexed `window[0]`, `setAttributeNode`,
 string timer handlers (they throw), a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).

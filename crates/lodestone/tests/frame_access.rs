@@ -1,0 +1,413 @@
+//! Documents of one origin in a page reach each other's objects; those of others never do.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use lode_net::MockFetcher;
+use lodestone::{View, ViewEvent};
+
+use super::iframe_scripts::{HTML, big_stack, console, errors, page, run_lines, srcdoc};
+
+/// The console lines of `mock`'s page, `count` of them.
+#[track_caller]
+fn lines(mock: Arc<MockFetcher>, count: usize) -> (View, Vec<String>) {
+    let (v, events) = run_lines(mock, count);
+    assert!(errors(&events).is_empty(), "{events:?}");
+    (v, console(&events).into_iter().map(str::to_owned).collect())
+}
+
+/// What `source` logs in the loaded page.
+#[track_caller]
+fn eval(v: &mut View, source: &str) -> Vec<String> {
+    assert!(v.evaluate_script(source));
+    let events: Vec<ViewEvent> = v.drain_events();
+    assert!(errors(&events).is_empty(), "{events:?}");
+    console(&events).into_iter().map(str::to_owned).collect()
+}
+
+fn pump(v: &mut View, times: usize) -> Vec<ViewEvent> {
+    let mut events = Vec::new();
+    for _ in 0..times {
+        v.pump(Instant::now());
+        events.extend(v.drain_events());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    events
+}
+
+#[test]
+fn a_page_and_its_frame_use_each_others_documents() {
+    big_stack(|| {
+        let mock = page(
+            "<title>P</title><p id=outer>page</p>
+             <script>var secret = 1; function told(x) { console.log('told', x, this === window) }</script>
+             <iframe id=f name=inner src='https://a.test/f' onload='loaded()'></iframe>
+             <script>function loaded() {
+                 const f = document.getElementById('f'), w = f.contentWindow, d = f.contentDocument;
+                 console.log('page', w.mine, d.title, d === w.document, w === frames[0], w === inner,
+                     d.getElementById('p').textContent, d.body instanceof w.HTMLElement,
+                     d.body instanceof HTMLElement);
+                 d.getElementById('p').textContent = 'from the page';
+                 w.setTimeout(() => console.log('timer', d.getElementById('p').textContent), 0);
+             }</script>",
+        );
+        mock.respond(
+            "https://a.test/f",
+            200,
+            &[HTML],
+            b"<title>F</title><p id=p>frame</p><script>
+                var mine = 'frame';
+                console.log('frame', parent.secret, parent.document.title, top === parent,
+                    frameElement.id, frameElement === parent.document.querySelector('iframe'),
+                    parent.frames[0] === window, parent.inner === self);
+                parent.told(document.title);
+                parent.document.getElementById('outer').textContent = 'from the frame';
+            </script>",
+        );
+        let (mut v, mut lines) = lines(mock, 4);
+        // The lines of a frame come after those of the page that its script caused.
+        lines.sort();
+        assert_eq!(
+            lines,
+            [
+                "frame 1 P true f true true true",
+                "page frame F true true true frame true false",
+                "timer from the page",
+                "told F true",
+            ]
+        );
+        for text in ["from the page", "from the frame"] {
+            assert_eq!(v.find(text, Default::default()).matches, 1, "{text}");
+        }
+    });
+}
+
+#[test]
+fn a_page_without_scripts_is_there_for_its_frame() {
+    big_stack(|| {
+        let frame = "<script>const f = parent.document.getElementById('f');
+            f.style.height = '333px';
+            console.log(frameElement === f, parent.document.querySelector('p').textContent,
+                f.getBoundingClientRect().height, innerHeight)</script>";
+        let html = format!(
+            "<!doctype html><p>page</p><iframe id=f style='border:0;height:50px' srcdoc=\"{}\"></iframe>",
+            srcdoc(frame)
+        );
+        let (mut v, lines) = lines(page(&html), 1);
+        assert_eq!(lines, ["true page 333 50"]);
+        pump(&mut v, 3);
+        assert_eq!(
+            eval(&mut v, "console.log(f.contentWindow.innerHeight)"),
+            ["333"]
+        );
+    });
+}
+
+#[test]
+fn a_frame_without_scripts_is_there_for_its_page() {
+    big_stack(|| {
+        let mock = page(
+            "<iframe src='https://a.test/f' onload=\"const d = this.contentDocument;
+                console.log(d.title, d.readyState, d.querySelectorAll('li').length)\"></iframe>",
+        );
+        let html = b"<title>plain</title><li>1<li>2";
+        mock.respond("https://a.test/f", 200, &[HTML], html);
+        assert_eq!(lines(mock, 1).1, ["plain complete 2"]);
+    });
+}
+
+/// What a script finds of the window `w`, and that it cannot get at more.
+const PROBE: &str = "function probe(w) {
+    const t = f => { try { return String(f()) } catch (e) { return e.name } };
+    return [t(() => w.document), t(() => w.eval), t(() => w.secret), t(() => w.location.href),
+        t(() => w.Array), t(() => Object.getPrototypeOf(w)), t(() => w.postMessage.constructor('return typeof secret')()),
+        t(() => w.constructor), t(() => w.location.constructor),
+        t(() => (w.stolen = 1, w.stolen))].join() }";
+const NOTHING: &str = "undefined,undefined,undefined,SecurityError,undefined,null,undefined,undefined,undefined,undefined";
+
+#[test]
+fn documents_of_other_origins_are_out_of_reach() {
+    big_stack(|| {
+        // Another host, another port, another scheme (which is blocked here), sandboxed, `data:`.
+        let boxed = srcdoc(&format!(
+            "<script>var secret = 1; {PROBE}; console.log('boxed', probe(parent), frameElement)</script>"
+        ));
+        let mock = page(&format!(
+            "<iframe src='https://b.test/f'></iframe><iframe src='https://a.test:444/f'></iframe>
+             <iframe src='http://a.test/f'></iframe><iframe sandbox=allow-scripts srcdoc=\"{boxed}\"></iframe>
+             <iframe src='data:text/html,<script>var secret=1</script>'></iframe>
+             <script>{PROBE}
+             var secret = 1;
+             onload = () => {{ for (const f of document.querySelectorAll('iframe'))
+                console.log('page', f.contentDocument, probe(f.contentWindow)) }}</script>"
+        ));
+        let html = format!(
+            "<script>var secret = 1; {PROBE}
+             console.log('frame', probe(parent), probe(top), frameElement)</script>"
+        );
+        for url in ["https://b.test/f", "https://a.test:444/f"] {
+            mock.respond(url, 200, &[HTML], html.as_bytes());
+        }
+        let (_, mut lines) = lines(mock, 8);
+        lines.sort();
+        // `postMessage.constructor` is the asking document's own `Function`.
+        let own = NOTHING.replacen(",null,undefined", ",null,number", 1);
+        let mut want = vec![format!("boxed {own} null")];
+        want.extend((0..2).map(|_| format!("frame {own} {own} null")));
+        want.extend((0..5).map(|_| format!("page null {own}")));
+        assert_eq!(lines, want);
+    });
+}
+
+#[test]
+fn an_object_does_not_cross_through_a_third_document() {
+    big_stack(|| {
+        // a.test > b.test > a.test: the inner one is of the page's origin, its parent is not.
+        let mock =
+            page("<script>var secret = 'page'</script><iframe src='https://b.test/mid'></iframe>");
+        mock.respond(
+            "https://b.test/mid",
+            200,
+            &[HTML],
+            b"<script>var secret = 'mid'; onload = () => {
+                const w = frames[0];
+                console.log('mid', w.document, w.secret, w.parent === window, w.top === top,
+                    top.document, top.secret) }</script><iframe src='https://a.test/in'></iframe>",
+        );
+        mock.respond(
+            "https://a.test/in",
+            200,
+            &[HTML],
+            b"<script>var secret = 'in';
+                console.log('in', parent.document, parent.secret, frameElement, top.secret,
+                    top.document.querySelector('iframe').contentDocument, top.frames[0] === parent,
+                    top.frames[0].secret);
+            </script>",
+        );
+        let (_, mut lines) = lines(mock, 2);
+        lines.sort();
+        assert_eq!(
+            lines,
+            [
+                "in undefined undefined null page null true undefined",
+                "mid undefined undefined true true undefined undefined",
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_frame_that_goes_to_another_origin_takes_its_window_along() {
+    big_stack(|| {
+        let mock = page(
+            "<iframe id=f src='https://a.test/one'></iframe><script>
+             var w, d, n = 0; const f = document.getElementById('f');
+             f.onload = () => {
+                if (n++ === 0) { w = f.contentWindow; d = w.document; w.location = 'https://b.test/two'; return }
+                console.log(f.contentWindow === w, w.document, w.secret, f.contentDocument,
+                    d.title, d.defaultView === w, d.querySelector('p').textContent,
+                    d.querySelector('p').getBoundingClientRect().width);
+             }</script>",
+        );
+        let one = b"<title>one</title><p>old</p><script>var secret = 1</script>";
+        let two = b"<title>two</title><script>var secret = 2;
+            parent.postMessage('here', '*')</script>";
+        mock.respond("https://a.test/one", 200, &[HTML], one);
+        mock.respond("https://b.test/two", 200, &[HTML], two);
+        let (_, lines) = lines(mock, 1);
+        assert_eq!(lines, ["true undefined undefined null one true old 0"]);
+    });
+}
+
+#[test]
+fn layout_of_the_other_document() {
+    big_stack(|| {
+        let mock = page(
+            "<!doctype html><style>body { margin: 0 }</style><div id=box style='width:120px;height:30px'></div>
+             <iframe id=f src='https://a.test/f' style='width:300px;height:100px;border:0'></iframe>
+             <script>onload = () => {
+                const f = document.getElementById('f'), w = f.contentWindow, d = w.document;
+                const p = d.getElementById('p');
+                const at = [p.getBoundingClientRect().width, p.offsetHeight, w.innerWidth,
+                    w.getComputedStyle(p).color, getComputedStyle(p).height,
+                    d.documentElement.scrollHeight];
+                p.style.height = '400px'; document.getElementById('box').style.width = '60px';
+                at.push(p.offsetHeight, d.documentElement.scrollHeight, box.offsetWidth,
+                    d.elementFromPoint(5, 5).id, document.elementFromPoint(5, 5).id);
+                w.scrollTo(0, 50);
+                at.push(w.scrollY, p.getBoundingClientRect().top, scrollY);
+                console.log(at.join());
+                w.go();
+             }</script>",
+        );
+        mock.respond(
+            "https://a.test/f",
+            200,
+            &[HTML],
+            b"<!doctype html><style>body { margin: 0 }</style>
+              <div id=p style='height:20px;color:red'>x</div><script>function go() {
+                const box = parent.document.getElementById('box');
+                box.style.height = '77px';
+                console.log(box.offsetHeight, box.getBoundingClientRect().width,
+                    frameElement.getBoundingClientRect().top, document.getElementById('p').offsetHeight);
+              }</script>",
+        );
+        let (_, lines) = lines(mock, 2);
+        assert_eq!(
+            lines,
+            [
+                "300,20,300,rgb(255, 0, 0),20px,100,400,400,60,p,box,50,-50,0",
+                "77 60 77 400",
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_frame_run_on_its_own_reaches_the_page_and_its_siblings() {
+    big_stack(|| {
+        // From a timer, with no script of the page below it.
+        let mock = page(
+            "<p id=log></p><iframe src='https://a.test/1'></iframe><iframe src='https://a.test/2'></iframe>
+             <script>var said = []; document.addEventListener('done', e => {
+                 console.log(said.join(), e.detail, document.getElementById('log').offsetHeight > 0) })</script>",
+        );
+        let first = b"<script>var name1 = 'one'</script><p>1</p>";
+        let second = b"<script>setTimeout(function again() {
+            const one = parent.frames[0];
+            if (!one.name1) return setTimeout(again, 1);
+            parent.said.push(one.name1, one.document.querySelector('p').textContent);
+            one.document.body.append('+');
+            parent.document.getElementById('log').textContent = 'text';
+            parent.document.dispatchEvent(new parent.CustomEvent('done', { detail: 'ok' }));
+        }, 5)</script>";
+        mock.respond("https://a.test/1", 200, &[HTML], first);
+        mock.respond("https://a.test/2", 200, &[HTML], second);
+        let (mut v, lines) = lines(mock, 1);
+        assert_eq!(lines, ["one,1 ok true"]);
+        assert_eq!(v.find("text", Default::default()).matches, 1);
+        assert_eq!(v.find("+", Default::default()).matches, 1);
+    });
+}
+
+#[test]
+fn a_script_put_in_the_other_document_runs_there() {
+    big_stack(|| {
+        let mock = page(
+            "<iframe id=f src='https://a.test/f'></iframe><script>
+             document.getElementById('f').onload = function () {
+                const d = this.contentDocument;
+                const inline = d.createElement('script');
+                inline.text = 'console.log(\"inline\", document.title)';
+                d.body.append(inline);
+                const file = d.createElement('script');
+                file.src = 'https://a.test/s.js';
+                d.body.append(file);
+             }</script>",
+        );
+        mock.respond("https://a.test/f", 200, &[HTML], b"<title>F</title><body>");
+        let script = b"console.log('file', document.title, document.currentScript.src)";
+        mock.respond(
+            "https://a.test/s.js",
+            200,
+            &[("Content-Type", "text/javascript")],
+            script,
+        );
+        assert_eq!(lines(mock, 2).1, ["inline F", "file F https://a.test/s.js"]);
+    });
+}
+
+#[test]
+fn a_removed_frame_leaves_what_the_page_took() {
+    big_stack(|| {
+        let mock = page("<iframe id=f src='https://a.test/f'></iframe>");
+        let html = b"<title>F</title><p id=p>kept</p><script>function add(a, b) { return a + b }
+            setInterval(() => console.log('still running'), 1)</script>";
+        mock.respond("https://a.test/f", 200, &[HTML], html);
+        let (mut v, _) = run_lines(mock, 1);
+        v.evaluate_script(
+            "var f = document.getElementById('f'), w = f.contentWindow, d = w.document, add = w.add,
+                 p = d.getElementById('p'); f.remove();
+             console.log(f.contentWindow, f.contentDocument)",
+        );
+        pump(&mut v, 5);
+        v.drain_events();
+        assert_eq!(
+            eval(
+                &mut v,
+                "console.log(add(1, 2), d.title, p.textContent, w.closed, w.document,
+                    p.getBoundingClientRect().width);
+                 document.body.append(p); console.log(p.ownerDocument === document, p.offsetHeight > 0)"
+            ),
+            ["3 F kept true undefined 0", "true true"]
+        );
+        let after = pump(&mut v, 10);
+        assert!(console(&after).is_empty(), "its timers are gone: {after:?}");
+        assert!(errors(&after).is_empty(), "{after:?}");
+        assert_eq!(v.find("kept", Default::default()).matches, 1);
+    });
+}
+
+#[test]
+fn a_runaway_frame_does_not_take_the_page_along() {
+    big_stack(|| {
+        let mock = page(
+            "<iframe src='https://a.test/f'></iframe><script>
+             onmessage = e => console.log('page', e.data, frames[0].document.title)</script>",
+        );
+        let html = b"<title>F</title><script>parent.postMessage('hi', '*');
+            function deep() { return deep() + 1 } deep()</script>";
+        mock.respond("https://a.test/f", 200, &[HTML], html);
+        let (mut v, events) = run_lines(mock, 1);
+        assert_eq!(console(&events), ["page hi F"]);
+        assert_eq!(errors(&events).len(), 1, "{events:?}");
+        assert_eq!(eval(&mut v, "console.log(frames[0].document.title)"), ["F"]);
+    });
+}
+
+#[test]
+fn a_document_of_the_page_s_own_making_says_about() {
+    big_stack(|| {
+        let frame = srcdoc(
+            "<a href=next></a><script>console.log('in', location, document.URL, origin,
+                document.baseURI, document.querySelector('a').href);
+             location.hash = 'x'; setTimeout(() => console.log('in', location.href), 20)</script>",
+        );
+        let mock = page(&format!(
+            "<iframe srcdoc=\"{frame}\"></iframe><iframe></iframe><script>onload = () => {{
+                const l = frames[1].location;
+                console.log('page', l.href, l.origin, l.protocol, l.pathname, l.search === '',
+                    frames[1].origin, frames[1].document.URL, frames[0].location.href.slice(0, 12)) }}</script>"
+        ));
+        let (_, mut lines) = lines(mock, 3);
+        lines.sort();
+        assert_eq!(
+            lines,
+            [
+                "in about:srcdoc about:srcdoc https://a.test https://a.test/page https://a.test/next",
+                "in about:srcdoc#x",
+                "page about:blank null about: blank true https://a.test about:blank about:srcdoc",
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_frame_a_script_took_out_is_closed_at_once() {
+    big_stack(|| {
+        let mock = page(
+            "<iframe id=f src='https://a.test/f'></iframe><script>onload = () => {
+                const f = document.getElementById('f'), w = f.contentWindow, before = w.closed;
+                f.remove();
+                console.log(before, w.closed, f.contentWindow, f.contentDocument, w.mine);
+             }</script>",
+        );
+        mock.respond(
+            "https://a.test/f",
+            200,
+            &[HTML],
+            b"<script>var mine = 1</script>",
+        );
+        assert_eq!(lines(mock, 1).1, ["false true null null 1"]);
+    });
+}

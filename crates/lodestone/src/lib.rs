@@ -1210,6 +1210,10 @@ struct Page {
     /// styles or the layout changed, or a frame's document did, which that brings up to date (see
     /// the `frames` module).
     paint_stale: bool,
+    /// Frames are lent to a script (see `frames::shared`): they are not synchronised, which
+    /// `frames_missed` notes, for the paint after the run.
+    frames_lent: bool,
+    frames_missed: bool,
     /// Sheet results of a frame whose sheet cache was in use when they arrived: applied at the
     /// next pump (`View::apply_sheet_results`).
     held_sheets: Vec<stylesheets::SheetResult>,
@@ -1347,6 +1351,10 @@ impl Page {
     /// module). Returns whether a frame's document was laid out (its find matches must then be
     /// searched again).
     fn sync_frames(&mut self) -> bool {
+        if self.frames_lent {
+            self.frames_missed = true;
+            return false;
+        }
         let mut set = std::mem::take(&mut self.subframes);
         let mut laid_out = false;
         if !set.is_empty() || self.layout.root.is_some() {
@@ -1383,6 +1391,15 @@ impl Page {
         }
         self.subframes = set;
         laid_out
+    }
+
+    /// The frames whose scripts reach another document (see the `frames::shared` module).
+    fn shared_frames(&self) -> Vec<lode_js::dom::windows::WindowId> {
+        if self.subframes.is_empty() {
+            return Vec::new();
+        }
+        let page = self.script.as_ref().filter(|s| !s.disabled);
+        self.subframes.shared(page.and_then(|s| s.agent.as_ref()))
     }
 
     /// What a frame's document is brought up to date with when its script asks for layout.
@@ -2547,7 +2564,18 @@ impl View {
         run.hidden = self.hidden;
         run.max_touch = self.max_touch;
         run.online = self.online;
-        page.subframes.run_scripts(&page.document, now, &mut run);
+        run.shared = page.shared_frames();
+        for longest_waiting in [true, false] {
+            let Some(page) = self.page.as_mut() else {
+                break;
+            };
+            page.subframes
+                .run_scripts_pass(&page.document, now, &mut run, longest_waiting);
+            for window in std::mem::take(&mut run.later) {
+                self.run_shared_frame(window, now, &mut run);
+            }
+        }
+        let page = self.page.as_mut()?;
         if run.skipped {
             run.next_wakeup = Some(now);
         }
@@ -2562,6 +2590,53 @@ impl View {
             self.apply_frame_action(&path, action);
         }
         run.next_wakeup
+    }
+
+    /// The turn of a frame whose script reaches other documents.
+    fn run_shared_frame(
+        &mut self,
+        window: lode_js::dom::windows::WindowId,
+        now: Instant,
+        run: &mut frame_script::FrameRun,
+    ) {
+        use frames::shared::Site;
+        if run.ran_one && Instant::now() >= run.deadline {
+            run.skipped = true;
+            return;
+        }
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        // One that ran before it may have removed its iframe.
+        if !page.subframes.shows(&page.document, window) {
+            return;
+        }
+        let mut site = frames::shared::Among(self, window);
+        let Some(ready) = site.doc().and_then(|d| d.take_turn(run.turn)) else {
+            return;
+        };
+        run.ran_one = true;
+        frames::FrameSet::run_frame(&mut site, ready, now, run);
+    }
+
+    /// Hands `event` to the document of the frame whose window is `window`, with that document's
+    /// URL. `None` if it is gone, or about to go.
+    fn deliver_to_frame(
+        &mut self,
+        window: lode_js::dom::windows::WindowId,
+        target: lode_js::dom::HostTarget,
+        event: &lode_js::dom::HostEvent,
+    ) -> Option<(frame_script::Delivery, Url)> {
+        let page = self.page.as_mut()?;
+        if page.shared_frames().contains(&window) {
+            return (page.subframes.shows(&page.document, window)).then(|| {
+                let mut site = frames::shared::Among(self, window);
+                frames::FrameDoc::deliver(&mut site, target, event)
+            })?;
+        }
+        let env = page.layout_env();
+        page.subframes
+            .deliver_to_window(&page.document, window, target, event, &env)
     }
 
     /// Queues what frame scripts reported: view events, and blocked scripts as
@@ -2648,14 +2723,7 @@ impl View {
                 });
                 continue;
             }
-            let Some(page) = self.page.as_mut() else {
-                break;
-            };
-            let env = page.layout_env();
-            match page
-                .subframes
-                .deliver_to_window(&page.document, window, target, &event, &env)
-            {
+            match self.deliver_to_frame(window, target, &event) {
                 Some((
                     frame_script::Delivery::Done {
                         mutated, events, ..
@@ -2663,7 +2731,9 @@ impl View {
                     url,
                 )) => {
                     delivered = true;
-                    page.paint_stale |= mutated;
+                    if let Some(page) = self.page.as_mut() {
+                        page.paint_stale |= mutated;
+                    }
                     self.frame_events(events.into_iter().map(|e| (url.clone(), e)).collect());
                 }
                 Some((frame_script::Delivery::NotReady, _)) => held.push(item),
@@ -5108,6 +5178,7 @@ impl View {
                 }
                 host.charset = encoding.name();
                 host.windows = window.as_ref().map(windows::WindowHandle::context);
+                host.agent = window.as_ref().map(windows::WindowHandle::agent);
                 host.limits = self.engine_config.script_limits;
                 let mut script_net = self.net.script_net();
                 script_net.reports = host.reports.clone();
@@ -5499,6 +5570,8 @@ impl View {
             pointer_rules,
             target_rules,
             paint_stale: false,
+            frames_lent: false,
+            frames_missed: false,
             unseen: Default::default(),
             moves: 0,
             held_sheets: Vec::new(),

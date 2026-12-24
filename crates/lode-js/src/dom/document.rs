@@ -144,7 +144,7 @@ pub(super) fn members(b: &mut Builder<'_>) {
     getter(b, "URL", |t, _, _| {
         let (_, s) = this_document(t)?;
         Ok(JsString::from(
-            navigation::document_url(&s)
+            navigation::shown_url(&s)
                 .as_ref()
                 .map_or("about:blank", |u| u.as_str()),
         )

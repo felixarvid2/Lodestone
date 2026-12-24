@@ -658,7 +658,7 @@ impl crate::JsContext {
         }
         install(&mut self.ctx).map_err(crate::convert_error)?;
         shared.windows.borrow_mut().host = Some(host);
-        Ok(())
+        names::installed(&mut self.ctx).map_err(crate::convert_error)
     }
 }
 

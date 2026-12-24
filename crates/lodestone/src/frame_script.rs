@@ -2,9 +2,9 @@
 //!
 //! A frame document with scripting gets its own [`ScriptHost`] and so its own JavaScript
 //! context, event loop, module map and loaders, created for the frame's origin (see
-//! `frames::FrameDoc::origin`). No object crosses two contexts: a frame's script sees only its
-//! own `document` and `window`, other windows are stubs that can only be posted to (see the
-//! `windows` module), and there is no `contentDocument`.
+//! `frames::FrameDoc::origin`). The contexts of documents of one origin share an engine and reach
+//! each other's objects (see `frames::shared`); the windows of others are stubs that can only be
+//! posted to (see the `windows` module).
 //!
 //! # When frame scripts run
 //!
@@ -28,7 +28,7 @@
 //! bytes, time, console messages), counted separately; a runaway script ends scripting for its
 //! own frame only. A frame context has `console`, the DOM, events, timers, `fetch()` (for a
 //! tuple origin), classic and module scripts, and a `location` and `history` that read the
-//! frame's URL (the parent's for `srcdoc`, `about:blank` and `blob:`). A navigation a frame script asks
+//! frame's URL (`about:srcdoc`, `about:blank` or `blob:` for a document its page made). A navigation a frame script asks
 //! for (`location.href = ...`, `link.click()`) is carried out at the next pump under the rules of
 //! the frame's links, as without user activation; `history.back()` does nothing and a
 //! `javascript:` URL throws. A form
@@ -192,6 +192,8 @@ impl FrameRun {
     pub(crate) fn new(turn: u64, oldest: u64, layout: Rc<LayoutEnv>) -> Self {
         FrameRun {
             layout,
+            shared: Vec::new(),
+            later: Vec::new(),
             hidden: false,
             max_touch: 0,
             online: true,
@@ -212,7 +214,7 @@ pub(crate) type ParsedScript = (NodeId, Option<lode_html::ScriptStart>);
 
 /// The script side of one frame document.
 pub(crate) struct FrameScript {
-    host: ScriptHost,
+    pub(crate) host: ScriptHost,
     /// The frame document's sheets, for its layout host (see the module documentation).
     sheets: Rc<RefCell<FrameSheets>>,
     /// The parser-inserted `script` elements in document order, with where their text starts,
@@ -238,6 +240,10 @@ pub(crate) struct OneRun {
 pub(crate) struct FrameRun {
     /// What a frame's document is brought up to date with when its script asks for layout.
     pub layout: Rc<LayoutEnv>,
+    /// The frames whose scripts reach other documents (see `frames::shared`): a pass only
+    /// collects those that are due, in `later`, for the view to run.
+    pub shared: Vec<lode_js::dom::windows::WindowId>,
+    pub later: Vec<lode_js::dom::windows::WindowId>,
     pub hidden: bool,
     pub max_touch: u8,
     pub online: bool,
@@ -282,7 +288,7 @@ impl FrameScript {
         self.host.navigation.as_ref()?.take_action()
     }
 
-    /// The URL its `location` says, and the change of that by a fragment navigation.
+    /// The URL that stands for its document, and the change of that by a fragment navigation.
     pub(crate) fn location(&self) -> Option<Url> {
         self.host.url()
     }
@@ -356,16 +362,16 @@ impl FrameScript {
         self.sheets.try_borrow().is_ok_and(|s| s.dirty)
     }
 
-    /// The scripts of a frame document at `url` (what stands for it in policy checks, also what
-    /// its `location` reports: the parent's URL for `srcdoc`, `about:blank` and `blob:`) with
+    /// The scripts of a frame document at `url` (what stands for it in policy checks: the
+    /// parent's URL for `srcdoc`, `about:blank` and `blob:`), whose `location` says `shown`, with
     /// `origin`, under the response's (or the inherited) `header_csp`. `referrer_url` is the
     /// referrer source of the form submissions its scripts start (a `blob:` URL sends none;
     /// `net`'s transport already strips the `Referer` of its fetches then).
     pub(crate) fn new(
-        windows: Option<std::rc::Rc<dyn lode_js::dom::windows::WindowsHost>>,
+        window: Option<&crate::windows::WindowHandle>,
         net: &ScriptNet,
         origin: Origin,
-        (url, referrer_url): (Url, Url),
+        (url, shown, referrer_url): (Url, Url, Url),
         header_csp: Csp,
         referrer: ReferrerPolicy,
         (parsed, sheets): (Vec<ParsedScript>, Rc<RefCell<FrameSheets>>),
@@ -383,8 +389,13 @@ impl FrameScript {
         host.modules = Some(modules);
         host.fetch = Some(fetch);
         let referrer_source = (referrer_url != url).then_some(referrer_url);
-        host.navigation = Some(ScriptNavigation::frame(url, referrer_source, referrer));
-        host.windows = windows;
+        host.navigation = Some(ScriptNavigation::frame(
+            (url, shown),
+            referrer_source,
+            referrer,
+        ));
+        host.windows = window.map(crate::windows::WindowHandle::context);
+        host.agent = window.map(crate::windows::WindowHandle::agent);
         FrameScript {
             host,
             sheets,

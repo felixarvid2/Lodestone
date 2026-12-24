@@ -26,11 +26,12 @@ revised by adding a new entry that supersedes it; old entries are kept.
 | D15 | `unicode-bidi` for UAX #9 | Accepted |
 | D16 | Scripting wiring: document lease, parse-time scripts, off by default | Accepted |
 | D17 | JavaScript bindings: hand-written over Boa's builders, with a small helper layer | Accepted |
-| D18 | One script context per frame document | Accepted |
+| D18 | One script context per frame document | Accepted; same-origin access by D23 |
 | D19 | Ferrite gets Lodestone first as a separate alpha download | Accepted (narrows D14 for now) |
 | D20 | A patched copy of Boa | Superseded by D21 |
 | D21 | Our own JavaScript engine, JavaScript-lodestone | Accepted (supersedes D11 and D20) |
 | D22 | WebAssembly: our own interpreter, `wasmparser` to validate | Accepted |
+| D23 | Documents of one origin in a page share a script engine | Accepted (supersedes D18 in part) |
 
 ## D1: Separate repository, no Ferrite dependency
 
@@ -600,3 +601,35 @@ hostile input, for nothing a page would notice.
 **Consequences.** Memories are ordinary buffers of the script engine while script runs, and the
 interpreter's while a module does: their bytes move between the two without a copy. Nothing a store
 holds is freed before the document ends, but for the values of `externref`s.
+
+## D23: Documents of one origin share an engine
+
+Date: 2026-12-24
+
+**Context.** D18 gave every frame document an engine of its own, so no script could reach the
+objects of another document, also where HTML allows it. Pages rely on that access: libraries that
+write into a frame of their own, take clean built-ins from one, or let a frame call its page. The
+owner asked for it.
+
+**Decision.** The documents of a page that have the same *origin value* are contexts (realms) of one
+engine, an `Agent`. Their objects are each other's: `contentDocument`, `contentWindow.f()`,
+`parent.document` and `frameElement` work, with one identity for each object. Every other document
+keeps an engine of its own, and an engine refuses the objects of another. So the boundary between
+origins is still that no object exists that crosses it, not a check at each access.
+
+- The host decides who joins, by comparing the `Origin` it computed, never a URL. A document with
+  an opaque origin (sandboxed, `data:`) shares with nobody, not even a `srcdoc` frame of its own.
+- What script holds of a frame's window is a *name* (HTML's `WindowProxy`). It looks up at each access
+  what the window shows now: a document of the agent, or else the frozen stub of D18. A frame that
+  goes to another origin is out of reach at once, through references taken before too.
+- For a run in one of the documents, the host lends each its own tree and its own frame's layout. A
+  `NodeId` never leaves a wrapper without the document it belongs to.
+
+**Alternatives.** A membrane between two engines: calls back into the caller cannot work without
+`unsafe`, and every trap would be attack surface. Wrappers of the page's engine over the frame's
+tree: no globals or built-ins of the frame, and two wrappers for a node.
+
+**Consequences.** Documents of one origin in a page have to stay in one process. A document that does
+not run scripts (`sandbox=allow-same-origin`) has no context, so its `contentDocument` is `null`.
+A frame's function that the page calls runs on the page's time limit, and the other way round.
+A frame that has not loaded yet has no document to reach. `document.domain` stays without effect.

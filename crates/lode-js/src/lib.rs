@@ -45,7 +45,7 @@ pub mod test_panic;
 /// The scripts in this crate as build.rs compiled them.
 static IMAGES: &[boa_engine::images::Image] = include!(concat!(env!("OUT_DIR"), "/images.rs"));
 
-pub use agent::{Agent, Awake};
+pub use agent::{Agent, Awake, WeakAgent};
 pub use console::ConsoleLevel;
 pub use dom::cssom::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo, VisiblePart};
 pub use event_loop::{EventLoop, LoopLimits, QueueError, TaskReport, TaskSource};
@@ -348,7 +348,7 @@ impl JsContext {
     }
 
     /// Takes the engine of the context's agent; whether the context has one then.
-    pub(crate) fn wake(&mut self) -> bool {
+    pub fn wake(&mut self) -> bool {
         if let Some(agent) = &self.agent
             && !self.ctx.has_engine()
             && let Some(engine) = agent.take()

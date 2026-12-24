@@ -20,7 +20,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::ops::{Deref, DerefMut};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use boa_engine::context::{Engine, RealmHandle};
 
@@ -31,6 +31,16 @@ use crate::origin::Origins;
 /// What the contexts of one origin in a page share (see the [module documentation](self)).
 #[derive(Clone)]
 pub struct Agent(pub(crate) Rc<Shared>);
+
+/// An [`Agent`] that does not keep the engine.
+#[derive(Clone, Debug)]
+pub struct WeakAgent(Weak<Shared>);
+
+impl WeakAgent {
+    pub fn upgrade(&self) -> Option<Agent> {
+        self.0.upgrade().map(Agent)
+    }
+}
 
 pub(crate) struct Shared {
     /// The engine, while no context has it. `None` also before the first context.
@@ -70,6 +80,10 @@ impl Agent {
     /// Whether a context can wake, or be made.
     pub fn at_rest(&self) -> bool {
         !self.0.started.get() || self.0.engine.borrow().is_some()
+    }
+
+    pub fn downgrade(&self) -> WeakAgent {
+        WeakAgent(Rc::downgrade(&self.0))
     }
 
     /// Whether `other` is this agent.

@@ -238,7 +238,7 @@ impl View {
         // The frame documents' transitions (each document runs its own).
         if page.subframes.animating() {
             let mut reported = Vec::new();
-            let mut budget = crate::frames::EventBudget::new();
+            let mut budget = crate::frames::EventBudget::new(page.shared_frames());
             let env = page.layout_env();
             if page.subframes.tick_transitions(
                 now,
@@ -250,6 +250,20 @@ impl View {
                 page.paint_stale = true;
             }
             self.frame_events(reported);
+            for (window, target, event) in std::mem::take(&mut budget.later) {
+                if let Some((
+                    crate::frame_script::Delivery::Done {
+                        mutated, events, ..
+                    },
+                    url,
+                )) = self.deliver_to_frame(window, target, &event)
+                {
+                    if let Some(page) = self.page.as_mut() {
+                        page.paint_stale |= mutated;
+                    }
+                    self.frame_events(events.into_iter().map(|e| (url.clone(), e)).collect());
+                }
+            }
         }
         let Some(page) = self.page.as_mut() else {
             return;

@@ -303,6 +303,8 @@ pub(crate) struct ScriptHost {
     pub(crate) storage: Option<Rc<crate::storage::PageStorage>>,
     /// The other windows of the view (see the `windows` module).
     pub(crate) windows: Option<Rc<dyn lode_js::dom::windows::WindowsHost>>,
+    /// What the context shares with those of the page's other documents of its origin.
+    pub(crate) agent: Option<lode_js::Agent>,
     pub(crate) fetch: Option<Rc<crate::script_fetch::ScriptFetch>>,
     /// Created when the first script runs: a page without scripts pays nothing.
     pub(crate) el: Option<EventLoop>,
@@ -539,6 +541,7 @@ impl ScriptHost {
             navigation: None,
             storage: None,
             windows: None,
+            agent: None,
             fetch: None,
             parse_finished: false,
             finishing: false,
@@ -1212,7 +1215,7 @@ impl ScriptHost {
         self.el.as_ref()?.js().worker_delay()
     }
 
-    fn cancel_workers(&self) {
+    pub(crate) fn cancel_workers(&self) {
         if let Some(el) = &self.el {
             el.js().cancel_workers();
         }
@@ -1437,7 +1440,10 @@ impl ScriptHost {
                 max_source_bytes: self.limits.source_bytes,
                 ..Limits::default()
             };
-            let mut el = EventLoop::new(limits, LoopLimits::default());
+            let mut el = match &self.agent {
+                Some(agent) => EventLoop::new_in(agent, limits, LoopLimits::default())?,
+                None => EventLoop::new(limits, LoopLimits::default()),
+            };
             let fetched = self.document_timing.take();
             let mut origin = crate::script_loop::wall_clock_ms();
             match &fetched {
@@ -1494,6 +1500,10 @@ impl ScriptHost {
             let ready = el
                 .js_mut()
                 .install_console(Rc::new(move |level, message| out.console(level, message)))
+                .and_then(|()| match &self.windows {
+                    Some(host) => el.js_mut().join_windows(host.clone()),
+                    None => Ok(()),
+                })
                 .and_then(|()| el.js_mut().attach_document(self.cell.clone()))
                 .and_then(|()| el.js_mut().attach_layout_slot(self.layout.clone()))
                 .and_then(|()| match &self.fetch {
@@ -1549,6 +1559,27 @@ impl ScriptHost {
             self.el = Some(el);
         }
         self.el.as_mut()
+    }
+
+    /// Gives the context the engine of its agent (see [`lode_js::Agent`]). `false` when it is not
+    /// to be had: another document runs, or a panic took it along.
+    pub(crate) fn wake(&mut self) -> bool {
+        self.el.as_mut().is_none_or(|el| el.js_mut().wake())
+    }
+
+    /// Leaves the engine to the other documents of the agent.
+    pub(crate) fn rest(&mut self) {
+        if let Some(el) = &mut self.el {
+            el.js_mut().rest();
+        }
+    }
+
+    /// What the context's loop waits for: two of these differ if something was added between.
+    pub(crate) fn waiting(&self) -> (Option<u64>, usize, bool) {
+        self.el.as_ref().map_or_else(Default::default, |el| {
+            let timer = el.next_timer_due();
+            (timer, el.queued_tasks(), el.has_animation_callbacks())
+        })
     }
 
     /// Runs `source` with `doc` leased to the context and reports what came of it.

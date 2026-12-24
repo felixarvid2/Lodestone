@@ -73,17 +73,47 @@ pub(crate) struct FrameLayout {
     sheets: Rc<RefCell<FrameSheets>>,
 }
 
-/// The state of one [`FrameDoc::lend`]; puts everything back when it drops.
-struct Lent<'a> {
-    slot: &'a mut Option<Box<FrameDoc>>,
-    layout: FrameLayout,
-    script: Option<FrameScript>,
-    document: Document,
+/// A frame document taken out of its place for a run of its script.
+pub(super) struct Lent {
+    pub layout: FrameLayout,
+    pub script: Option<FrameScript>,
+    pub document: Document,
 }
 
-impl Lent<'_> {
+impl Lent {
+    /// Takes the frame document in `slot`. `None` without a document or a script.
+    pub(super) fn take(slot: &mut Option<Box<FrameDoc>>, env: &Rc<LayoutEnv>) -> Option<Lent> {
+        let mut frame = slot.take()?;
+        let Some(mut script) = frame.script.take() else {
+            *slot = Some(frame);
+            return None;
+        };
+        // What a query's loads obey: the script's policies, taken while it is at hand.
+        frame
+            .in_force
+            .update(Some(script.observed_csp()), &frame.document);
+        let document = std::mem::replace(&mut frame.document, Document::new());
+        let layout = FrameLayout {
+            sheets: frame.sheets.clone(),
+            host: Rc::new(RefCell::new(Some(FrameHost {
+                env: env.clone(),
+                log: script.take_log(),
+                frame,
+                changed: false,
+                updating: false,
+                boxes: Boxes::default(),
+                tree: None,
+            }))),
+        };
+        Some(Lent {
+            layout,
+            script: Some(script),
+            document,
+        })
+    }
+
     /// Ends the lease; returns whether the document or what it shows changed.
-    fn give_back(&mut self) -> bool {
+    pub(super) fn give_back(&mut self, slot: &mut Option<Box<FrameDoc>>) -> bool {
         let Some(host) = self
             .layout
             .host
@@ -108,56 +138,42 @@ impl Lent<'_> {
             script.set_environment(frame.environment);
             frame.script = Some(script);
         }
-        *self.slot = Some(frame);
+        *slot = Some(frame);
         changed
     }
 }
 
-impl Drop for Lent<'_> {
+/// The state of one [`FrameDoc::lend`]; puts everything back when it drops.
+struct Lease<'a>(&'a mut Option<Box<FrameDoc>>, Lent);
+
+impl Drop for Lease<'_> {
     fn drop(&mut self) {
-        self.give_back();
+        self.1.give_back(self.0);
     }
 }
 
 impl FrameDoc {
     /// Lends the frame document in `slot` to its script for `f`: the script, the real document
     /// and the layout host for the context's slot. Returns `f`'s result and whether the frame
-    /// changed (the page must then paint it again); `None` without a document or a script.
+    /// changed (the page must then paint it again); `None` without a document or a script. For a
+    /// frame whose script reaches no other document (see the `shared` module).
     pub(super) fn lend<R>(
         slot: &mut Option<Box<FrameDoc>>,
         env: &Rc<LayoutEnv>,
         f: impl FnOnce(&mut FrameScript, &mut Document, &FrameLayout) -> R,
     ) -> Option<(R, bool)> {
-        let mut frame = slot.take()?;
-        let Some(mut script) = frame.script.take() else {
-            *slot = Some(frame);
-            return None;
-        };
-        // What a query's loads obey: the script's policies, taken while it is at hand.
-        frame
-            .in_force
-            .update(Some(script.observed_csp()), &frame.document);
-        let document = std::mem::replace(&mut frame.document, Document::new());
-        let layout = FrameLayout {
-            sheets: frame.sheets.clone(),
-            host: Rc::new(RefCell::new(Some(FrameHost {
-                env: env.clone(),
-                log: script.take_log(),
-                frame,
-                changed: false,
-                updating: false,
-                boxes: Boxes::default(),
-                tree: None,
-            }))),
-        };
-        let mut lent = Lent {
-            slot,
-            layout: layout.clone(),
-            script: Some(script),
+        let lent = Lent::take(slot, env)?;
+        let mut lease = Lease(slot, lent);
+        let Lent {
+            layout,
+            script,
             document,
-        };
-        let result = f(lent.script.as_mut()?, &mut lent.document, &layout);
-        let changed = lent.give_back();
+        } = &mut lease.1;
+        let script = script.as_mut()?;
+        script.host.wake();
+        let result = f(script, document, layout);
+        script.host.rest();
+        let changed = lease.1.give_back(lease.0);
         Some((result, changed))
     }
 }

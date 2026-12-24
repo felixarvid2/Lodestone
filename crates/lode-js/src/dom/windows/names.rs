@@ -189,6 +189,23 @@ pub(crate) fn in_others(
     Ok(())
 }
 
+/// `window` in this context: the name of its window, or its global object.
+pub(crate) fn window(ctx: &Context) -> JsObject {
+    let own = ctx.get_data::<Own>();
+    let name = own.and_then(|own| own.0.name.get().cloned());
+    name.unwrap_or_else(|| ctx.global_object())
+}
+
+/// Scripts have the name for `this` and `globalThis` from now on. The bindings, which compare
+/// objects with the global object, are installed before.
+pub(super) fn installed(ctx: &mut Context) -> JsResult<()> {
+    let window = window(ctx);
+    if window != ctx.global_object() {
+        ctx.set_global_this(&window)?;
+    }
+    Ok(())
+}
+
 /// The context has its document: from now on others reach that too.
 pub(crate) fn attached(ctx: &Context, shared: &Rc<Shared>) {
     if let Some(own) = ctx.get_data::<Own>()
@@ -215,8 +232,7 @@ pub(crate) fn join(ctx: &mut Context, host: Rc<dyn WindowsHost>) -> JsResult<()>
     });
     ctx.insert_data(Own(slot));
     if !top {
-        let name = names.window(id, ctx)?;
-        ctx.set_global_this(&name)?;
+        names.window(id, ctx)?;
     }
     Ok(())
 }
@@ -252,4 +268,20 @@ pub(in crate::dom) fn frame_element(s: &Shared, ctx: &mut Context) -> JsResult<J
         }
         _ => Ok(JsValue::null()),
     }
+}
+
+/// `window.closed`: the frame is gone. The host hears of one that a script took out only after
+/// that script.
+pub(in crate::dom) fn closed(s: &Shared, ctx: &Context) -> bool {
+    let Some(host) = host_of(s) else {
+        return false;
+    };
+    let id = host.own();
+    let taken_out = || {
+        let parent = names(ctx)?.document(host.parent_of(id)?)?;
+        super::connected(&parent, host.frame_element()?)
+            .ok()
+            .map(|connected| !connected)
+    };
+    host.closed(id) || taken_out().unwrap_or(false)
 }

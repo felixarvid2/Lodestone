@@ -1590,13 +1590,22 @@ script changed it, a CSSOM edit of one of its link sheets, a pointer or focus ch
 resize) loads the images of inserted or changed `<img>` elements under the same rules (the
 frame's CSP, the embedder's policy, the frame's caps and its own `blob:` store); before, a
 frame loaded only the images present at its build.
-Frame scripts (`lodestone::frame_script`, decision D18). A frame document with scripting gets its
-own script context, event loop, module map and script loaders; no JavaScript object or value is
-shared between two contexts, and no context has a handle on another's document. Another window
+Frame scripts (`lodestone::frame_script`, decisions D18 and D23). A frame document with scripting gets
+its own script context, event loop, module map and script loaders. The contexts of documents with the
+same origin value (`lode_net::Origin`, as the host computed it, never compared by URL) are realms of
+one engine and use each other's objects; HTML makes them one agent. Documents of different origins are
+in different engines, an engine refuses the objects of another, and no context has a handle on the
+document of another engine. A document with an opaque origin (a `sandbox` without
+`allow-same-origin`, `data:`) shares with nobody, not even a `srcdoc` frame of its own. A page
+that frames its own origin with both `allow-scripts` and `allow-same-origin` gives the sandbox away, as
+in every browser: such a frame can run code of the page. What script holds of a frame's window is
+looked up at each access (`lode_js::dom::windows::names`): once the frame shows another origin, a
+reference taken before gives the stub below; objects taken out of the old document reach that
+document only, which has no layout and no window any more. Another window of another origin
 (`parent`, `top`, `iframe.contentWindow`, `event.source`) is a frozen stub with a `null`
 prototype, made in the caller's own realm, that holds only the host's window id and has
 `postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length`, `closed` and `location`; anything else
-reads as `undefined`, for a same-origin window too (`contentDocument` does not exist).
+reads as `undefined`, and `contentDocument` and `frameElement` are `null`.
 `postMessage` copies the message as plain data (no functions or DOM nodes; an accessor is read once;
 16 MiB and 262,144 properties, else `DataCloneError` or `QuotaExceededError`), and the host
 (`lodestone::windows`) queues it; `View::pump` delivers it as a `message` event, never inside
@@ -2211,16 +2220,17 @@ frame of `b.test` cannot read the page's `a.test` sheet through its own `<link>`
 `sandbox` without `allow-same-origin` reads none. The host is in the frame context's layout
 slot only while that frame's own scripts run (a guard empties it, also on a panic). For the
 sheets it holds only that frame's cache, base URL and origin, and reads the document the query
-passes in, which is the frame context's own. No handle reaches another document's sheets: other windows
-are stubs (`parent.document`, `top.document`, `frameElement`, `contentDocument` and
-`contentWindow.document` give nothing), and a `NodeId` is looked up only in the caller's
-document.
+passes in, which is the frame context's own. No handle reaches the sheets of a document of another
+origin: its window is a stub (`parent.document`, `top.document`, `frameElement`, `contentDocument` and
+`contentWindow.document` give nothing), and a `NodeId` is looked up only in the document of the
+wrapper it came from. A sheet that is opaque to its own document is so to every other.
 
 The same host answers the other layout queries of a frame script (geometry, computed style, hit
 testing, scrolling, canvas images, font rules) about the frame's own document. For a run the
 frame's document state (styles, layout, images, fonts, scroll offsets) moves out of the page
-into that lease, so nothing of the page or of another frame is reachable through it, and no
-object or `NodeId` crosses two contexts (decision D18 stands). Coordinates are relative to the
+into that lease, so nothing of the page or of another frame is reachable through it. For a run in one
+of several documents that share an engine (D23), each has its own lease with its own frame's state
+(`frames::shared::Loans`), and a query about a node goes to the lease of the node's document. Coordinates are relative to the
 frame's own viewport: a frame learns nothing of where the page shows it, and its
 `IntersectionObserver` with the implicit root reports it visible even where the page clips it or
 has scrolled it away. A frame draws its own images to its own canvas under the same origin-clean

@@ -25,6 +25,7 @@ use std::{
 
 use lode_dom::NodeId;
 use lode_js::dom::windows::{Message, MessageEventInit, TargetOrigin, WindowId, WindowsHost};
+use lode_js::{Agent, LoopLimits, WeakAgent};
 use lode_net::Origin;
 use url::Url;
 
@@ -58,6 +59,8 @@ pub(crate) struct WindowTree {
     /// The windows that have a document now.
     windows: HashMap<WindowId, Entry>,
     top: Option<WindowId>,
+    /// The engines of the page's documents, one for each origin (see [`lode_js::Agent`]).
+    agents: Vec<(Origin, WeakAgent)>,
     queue: VecDeque<Work>,
 }
 
@@ -133,6 +136,28 @@ impl WindowHandle {
         Rc::new(ContextWindows {
             tree: self.tree.clone(),
             own: self.id,
+            document: self.document,
+        })
+    }
+
+    /// The engine that the document shares with the page's others of its origin, which reach its
+    /// objects. An opaque origin is same origin with nothing, not even a copy of itself: such a
+    /// document has an engine of its own.
+    pub(crate) fn agent(&self) -> Agent {
+        let mut tree = self.tree.borrow_mut();
+        let new = || Agent::new(&LoopLimits::default());
+        let origin = match tree.windows.get(&self.id) {
+            Some(entry) if !entry.origin.is_opaque() => entry.origin.clone(),
+            _ => return new(),
+        };
+        tree.agents.retain(|(_, agent)| agent.upgrade().is_some());
+        let mut agents = tree.agents.iter();
+        let known =
+            agents.find_map(|(o, agent)| o.same_origin(&origin).then(|| agent.upgrade()).flatten());
+        known.unwrap_or_else(|| {
+            let agent = new();
+            tree.agents.push((origin, agent.downgrade()));
+            agent
         })
     }
 
@@ -210,6 +235,8 @@ impl WindowTree {
             t.dialogs = 0;
             t.ports.clear();
             t.queue.clear();
+            // Another page is another world, also one of the same origin.
+            t.agents.clear();
             t.top = Some(id);
         }
         WindowHandle {
@@ -495,6 +522,8 @@ impl WindowTree {
 struct ContextWindows {
     tree: Tree,
     own: WindowId,
+    /// See [`Entry::document`].
+    document: u64,
 }
 
 type PermissionHandler = Rc<dyn Fn(&crate::ViewEvent) -> crate::WebDecision>;
@@ -686,6 +715,15 @@ impl WindowsHost for ContextWindows {
     }
     fn own(&self) -> WindowId {
         self.own
+    }
+
+    fn is_current(&self) -> bool {
+        let tree = self.tree.borrow();
+        (tree.windows.get(&self.own)).is_some_and(|entry| entry.document == self.document)
+    }
+
+    fn frame_element(&self) -> Option<NodeId> {
+        self.tree.borrow().frame_of(self.own).map(|f| f.1)
     }
 
     fn parent_of(&self, id: WindowId) -> Option<WindowId> {

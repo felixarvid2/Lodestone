@@ -73,15 +73,19 @@ use std::sync::Arc;
 use lode_css::{ComputedStyle, Display, Position, StyledDocument, UsedValues};
 use lode_dom::{Document, NodeId, NodeMap};
 use lode_js::dom::cssom::{CaretQuery, CaretUnit};
-use lode_js::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo, VisiblePart};
+use lode_js::dom::windows::WindowId;
+use lode_js::{Geometry, LayoutError, LayoutHost, Pseudo, VisiblePart};
 use lode_layout::{LayoutBox, LayoutTree, Point, Rect};
 use lode_net::Csp;
 use lode_paint::Matrix;
 use lode_text::FontContext;
 
 use crate::boxes::{Boxes, Line};
+use crate::frame_script::FrameScript;
+use crate::frames::FrameLayout;
+use crate::frames::shared::Loans;
 use crate::script::ScriptHost;
-use crate::{FlushEnv, Page, View, ViewConfig, ViewEvent};
+use crate::{FlushEnv, Page, View, ViewConfig};
 
 /// Most nodes, summed over all layouts that scripts make the engine do while the page parses
 /// (cached between changes), a page may have laid out; the next query throws
@@ -1711,6 +1715,16 @@ impl View {
             self.page = Some(page);
             return None;
         };
+        // The frames whose documents the script can reach.
+        let mut loans = Loans::default();
+        if !page.subframes.is_empty()
+            && let Some(agent) = &host.agent
+        {
+            let env = page.layout_env();
+            loans = Loans::take(&mut page.subframes, agent, None, &env);
+            loans.open(None);
+        }
+        page.frames_lent = !loans.is_empty();
         let slot = host.layout_slot();
         let doc = std::mem::replace(&mut page.document, Document::new());
         let mut env = self.take_flush_env();
@@ -1723,21 +1737,21 @@ impl View {
         *slot.borrow_mut() = Some(Box::new(PageLease(lease.clone())));
         let mut run = Run {
             view: self,
-            slot,
             lease,
             host: Some(host),
-            doc: Some(doc),
-        };
-        let (Some(host), Some(doc)) = (run.host.as_mut(), run.doc.as_mut()) else {
-            return None;
+            doc,
+            lent: false,
+            loans,
+            runner: None,
         };
         // A panic inside the context (an engine bug the page reached) ends scripting for the
         // page, not the view: see `ScriptHost::guarded`.
-        let result = host.guarded(doc, |host, doc| {
+        let result = run.host.as_mut()?.guarded(&mut run.doc, |host, doc| {
             let result = f(host, doc);
             host.schedule_inserted(doc);
             result
         });
+        run.start_inserted();
         drop(run);
         // A pump paints what the script made stale. Without one the page is whole again now, but
         // for what has changed since.
@@ -1754,52 +1768,150 @@ impl View {
         self.apply_script_history();
         result
     }
+
+    /// Runs `f` with the script of the frame whose window is `window` and its document, like
+    /// `frames::FrameDoc::lend`, with every other document that the script can reach lent to its
+    /// own context: the frames of the same origin and the page, if that has it too (see the
+    /// `frames::shared` module). `None` when there is no such frame, or it runs no scripts.
+    pub(crate) fn run_in_shared_frame<R>(
+        &mut self,
+        window: WindowId,
+        f: impl FnOnce(&mut FrameScript, &mut Document, &FrameLayout) -> R,
+    ) -> Option<(R, bool)> {
+        let page = self.page.as_mut()?;
+        let agent = page.subframes.agent_of(window)?;
+        let with_page = page.script.as_mut().is_some_and(|host| {
+            let shares = host.agent.as_ref().is_some_and(|a| a.is(&agent));
+            // The frame reaches the page's document whether the page has run a script or not.
+            shares && !host.disabled && host.event_loop().is_some()
+        });
+        let layout_env = page.layout_env();
+        let mut page = self.page.take()?;
+        let mut host = page.script.take_if(|_| with_page);
+        let mut loans = Loans::take(&mut page.subframes, &agent, Some(window), &layout_env);
+        loans.open(Some(window));
+        page.frames_lent = true;
+        let mut waited = Default::default();
+        if let Some(host) = &mut host {
+            host.rest();
+            waited = host.waiting();
+            std::mem::swap(&mut *host.cell.borrow_mut(), &mut page.document);
+        }
+        let mut env = self.take_flush_env();
+        env.for_script = true;
+        let lease = Rc::new(RefCell::new(Some(PageHost {
+            page,
+            env,
+            tree: None,
+        })));
+        if let Some(host) = &host {
+            *host.layout_slot().borrow_mut() = Some(Box::new(PageLease(lease.clone())));
+        }
+        let mut run = Run {
+            view: self,
+            lease,
+            doc: Document::new(),
+            lent: host.is_some(),
+            host,
+            loans,
+            runner: Some(window),
+        };
+        let result = run.loans.run(window, f);
+        run.start_inserted();
+        let changed = run.finish();
+        let after = run.host.as_ref().map(ScriptHost::waiting);
+        drop(run);
+        if after.is_some_and(|after| after != waited)
+            || (self.page.as_ref()).is_some_and(|p| p.document.has_pending_mutations())
+        {
+            self.wake();
+        }
+        self.apply_script_history();
+        Some((result?, changed))
+    }
 }
 
-/// The state of one [`View::run_in_page`]; puts everything back when it drops.
+/// The state of one [`View::run_in_page`] or [`View::run_in_shared_frame`]; puts everything back
+/// when it drops.
 struct Run<'v> {
     view: &'v mut View,
-    slot: LayoutSlot,
     lease: Rc<RefCell<Option<PageHost>>>,
+    /// The page's; `None` if a frame runs that does not reach the page.
     host: Option<ScriptHost>,
-    doc: Option<Document>,
+    /// The page's document, if the page has a host.
+    doc: Document,
+    /// That is in the cell of the page's context, for the script of a frame.
+    lent: bool,
+    loans: Loans,
+    /// The window of the frame that runs, if it is not the page.
+    runner: Option<WindowId>,
+}
+
+impl Run<'_> {
+    /// Takes the documents out of the contexts, and with that the page out of their reach.
+    fn close(&mut self) {
+        self.loans.close();
+        if let Some(host) = &self.host {
+            *host.layout_slot().borrow_mut() = None;
+            if std::mem::take(&mut self.lent)
+                && let Ok(mut cell) = host.cell.try_borrow_mut()
+            {
+                std::mem::swap(&mut *cell, &mut self.doc);
+            }
+        }
+    }
+
+    /// The script is done: starts the scripts that it inserted in documents of others.
+    fn start_inserted(&mut self) {
+        if self.runner.is_none() && self.loans.is_empty() {
+            return;
+        }
+        self.close();
+        if let Some(host) = &mut self.host {
+            host.rest();
+        }
+        self.loans.start_inserted(self.runner);
+        if let Some(host) = &mut self.host
+            && host.wake()
+            && self.runner.is_some()
+            && self.doc.has_pending_mutations()
+        {
+            host.guarded(&mut self.doc, ScriptHost::schedule_inserted);
+        }
+    }
+
+    /// Puts everything back; returns whether a frame changed. Nothing the second time.
+    fn finish(&mut self) -> bool {
+        self.close();
+        let Some(PageHost { mut page, env, .. }) = self.lease.borrow_mut().take() else {
+            return false;
+        };
+        let mut events = Vec::new();
+        if let Some(mut host) = self.host.take() {
+            page.document = std::mem::replace(&mut self.doc, Document::new());
+            // It has the engine while no other document runs.
+            host.wake();
+            let own = host.take_events().into_iter();
+            events.extend(own.map(|e| (page.url.clone(), e)));
+            page.script = Some(host);
+        }
+        let left = std::mem::take(&mut self.loans).give_back(&mut page.subframes, self.runner);
+        page.frames_lent = false;
+        page.paint_stale |= left.changed | std::mem::take(&mut page.frames_missed);
+        self.view.put_flush_env(env);
+        self.view.page = Some(page);
+        events.extend(left.events);
+        self.view.frame_events(events);
+        if left.work {
+            self.view.wake();
+        }
+        left.changed
+    }
 }
 
 impl Drop for Run<'_> {
     fn drop(&mut self) {
-        // Close the lease first: nothing can reach the page through the context any more.
-        *self.slot.borrow_mut() = None;
-        let Some(PageHost { mut page, env, .. }) = self.lease.borrow_mut().take() else {
-            return;
-        };
-        if let Some(doc) = self.doc.take() {
-            page.document = doc;
-        }
-        let host = self.host.take();
-        let events = host.as_ref().map(|h| h.take_events()).unwrap_or_default();
-        page.script = host;
-        let (nav, url) = (page.nav, page.url.clone());
-        self.view.put_flush_env(env);
-        self.view.page = Some(page);
-        for event in events {
-            match event {
-                crate::script::ScriptEvent::View(event) => self.view.events.push_back(event),
-                blocked => {
-                    if let Some(nav) = nav {
-                        let url = if let crate::script::ScriptEvent::ExternalBlocked(u) = blocked {
-                            u
-                        } else {
-                            url.clone()
-                        };
-                        self.view.events.push_back(ViewEvent::ResourceBlocked {
-                            nav,
-                            url,
-                            destination: crate::Destination::Script,
-                        });
-                    }
-                }
-            }
-        }
+        self.finish();
     }
 }
 

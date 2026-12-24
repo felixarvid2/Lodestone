@@ -318,7 +318,7 @@ const FRAME_PROBE: &str = r#"function probe(tag, ids){
         catch(e){console.log(tag, id, e.name)}
     }
 }
-/// Every handle a frame or the page might use to reach another document's sheets.
+/// Every handle a frame or the page might use to reach another document's sheets, `gets`.
 function reach(tag, gets){
     for(const get of gets){
         try{console.log(tag, "leak", get())}catch(e){console.log(tag, "blocked")}
@@ -338,7 +338,7 @@ fn frame_sheets() -> Arc<MockFetcher> {
 }
 
 #[test]
-fn a_same_origin_frame_reads_and_edits_its_own_link_sheets() {
+fn a_same_origin_frame_and_its_page_read_and_edit_their_link_sheets() {
     big_stack(|| {
         let mock = frame_sheets();
         mock.respond(
@@ -377,14 +377,15 @@ fn a_same_origin_frame_reads_and_edits_its_own_link_sheets() {
                 "frame x SecurityError",
                 "frame c 1",
                 "frame l 3",
+                // The page's, which it may reach, but not what is in the opaque one.
+                "frame leak 2",
                 "frame blocked",
-                "frame blocked",
-                "frame blocked",
+                "frame leak 2",
             ]
         );
         // The frame's edit applies to the frame's document.
         assert_eq!(pixel(&mut v, 10, 10), [0, 0, 255, 255]);
-        // The page reads none of the frame's sheets, and its own link stays opaque.
+        // The page reads the frame's sheets, and its own link stays opaque.
         assert!(v.evaluate_script(&format!(
             r#"{FRAME_PROBE}
             probe("page", ["l"]);
@@ -397,9 +398,9 @@ fn a_same_origin_frame_reads_and_edits_its_own_link_sheets() {
             messages(&mut v),
             [
                 "page l SecurityError",
-                "page blocked",
-                "page blocked",
-                "page blocked"
+                "page leak 3",
+                "page leak 3",
+                "page leak 3"
             ]
         );
     })

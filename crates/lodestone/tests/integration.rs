@@ -165,6 +165,8 @@ mod form_submission;
 mod form_targets;
 #[path = "fragments.rs"]
 mod fragments;
+#[path = "frame_access.rs"]
+mod frame_access;
 #[path = "frame_sheets.rs"]
 mod frame_sheets;
 #[path = "generated_content.rs"]

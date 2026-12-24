@@ -265,7 +265,7 @@ impl EventsShared {
             inline_allowed: Cell::new(true),
             limits: Cell::new(Limits::default()),
             global: ctx.global_object(),
-            window: ctx.global_this(),
+            window: super::windows::names::window(ctx),
             clock: crate::event_loop::PageClock::of(ctx),
             last_live: Cell::new(usize::MAX),
             location: ctx

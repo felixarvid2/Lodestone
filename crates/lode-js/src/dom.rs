@@ -968,7 +968,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         doc_obj,
         Attribute::READONLY | Attribute::NON_ENUMERABLE | fixed,
     )?;
-    let window = ctx.global_this();
+    let window = windows::names::window(ctx);
     ctx.register_global_property(
         js_string!("window"),
         window.clone(),

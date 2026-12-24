@@ -398,18 +398,25 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
         false,
         super::windows::names::frame_element,
     )?;
+    super::windows::global_getter(ctx, "closed", false, |s, ctx| {
+        Ok(super::windows::names::closed(s, ctx).into())
+    })?;
+    super::windows::global_getter(ctx, "origin", true, |s, _| {
+        let url = super::navigation::document_url(s);
+        let origin = url.map_or("null".into(), |url| url.origin().ascii_serialization());
+        Ok(boa_engine::JsString::from(origin.as_str()).into())
+    })?;
     let global = ctx.global_object();
     // In the order legacy.js defines them.
     let groups: [(u8, &[&str]); 6] = [
         (
             RW | READ_ONLY,
-            &["closed", "crossOriginIsolated", "originAgentCluster"],
+            &["crossOriginIsolated", "originAgentCluster"],
         ),
         (
             RW,
             &[
                 "opener",
-                "origin",
                 "clientInformation",
                 "offscreenBuffering",
                 "screenX",
