@@ -71,6 +71,7 @@ fn a_window_stops_at_the_first_crash_and_reloads_only_when_asked() {
         local: Some(b"<title>original</title>".to_vec()),
         foreign: false,
         within: None,
+        referrer: None,
     };
     let settings = history_settings(false);
     let mut size = settings.size;
@@ -108,6 +109,7 @@ fn the_agent_host_reads_what_is_visible_and_where_to_click() {
         ),
         foreign: false,
         within: None,
+        referrer: None,
     };
     let mut settings = history_settings(false);
     settings.size.scale = 2.;
@@ -416,7 +418,9 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
                 content_type: None,
                 referrer: None,
                 credentials: true,
+                discreet: false,
                 cookie: Some("a=b".into()),
+                from: None,
             },
             &[],
         )
@@ -439,6 +443,7 @@ fn isolated_named_fonts_use_only_the_supplied_snapshot() {
         local: Some(br#"<body style="margin:0;font:24px 'OpszTest',sans-serif">HH H"#.to_vec()),
         foreign: false,
         within: None,
+        referrer: None,
     };
     let mut settings = history_settings(false);
     let render = |s: broker::Settings| {
@@ -1178,6 +1183,7 @@ fn captured_mouse_follows_the_press_outside_the_surface_until_release() {
 fn routes(responses: Vec<(&'static str, String)>) -> lodestone::Url {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = lodestone::Url::parse(&format!("http://{}/", server.local_addr().unwrap())).unwrap();
+    let own = url.clone();
     std::thread::spawn(move || {
         for (path, response) in responses {
             let (mut stream, _) = server.accept().unwrap();
@@ -1194,7 +1200,16 @@ fn routes(responses: Vec<(&'static str, String)>) -> lodestone::Url {
                 if line.is_empty() {
                     break;
                 }
-                assert!(!line.to_ascii_lowercase().starts_with("referer:"));
+                // An address of this server, or the origin of another.
+                if let Some((name, from)) = line.split_once(": ")
+                    && name.eq_ignore_ascii_case("referer")
+                {
+                    let from = lodestone::Url::parse(from).unwrap();
+                    assert!(
+                        from.origin() == own.origin() || from.path() == "/",
+                        "{from}"
+                    );
+                }
             }
             write!(stream, "HTTP/1.1 {response}").unwrap();
         }
@@ -1516,6 +1531,7 @@ fn isolated_zoom_reflows_and_restores_across_restart() {
         local: Some(br"<!doctype html><style>body{background:blue}@media(max-width:100px){body{background:lime}}</style><body>".to_vec()),
         foreign: false,
         within: None,
+        referrer: None,
     };
     let mut s = broker::Session::new(source, settings).unwrap();
     let blue = [0, 0, 255, 255];
@@ -1819,6 +1835,7 @@ fn isolated_history_preserves_only_the_original_local_bytes_and_requires_network
         local: Some(b"<title>local buffer</title>".to_vec()),
         foreign: false,
         within: None,
+        referrer: None,
     };
     let web = fixture("<title>web</title>".into());
     let mut offline = broker::Session::new(source(), history_settings(false)).unwrap();
@@ -2011,7 +2028,7 @@ fn isolated_clipboard_remote_password_is_never_copied() {
 struct Accounts {
     url: lodestone::Url,
     seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    /// Each request with its `Referer`.
+    /// Each request with its `Referer`, and its `Sec-Fetch-Dest` if it has one.
     referrers: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 impl Accounts {
@@ -2041,9 +2058,10 @@ impl Accounts {
                 std::io::Read::read_exact(&mut reader, &mut body).unwrap();
                 let get = |n: &str| kept.get(n).map_or("-", String::as_str);
                 let request = first.trim_end_matches(" HTTP/1.1\r\n").to_owned();
-                from.lock()
-                    .unwrap()
-                    .push(format!("{request} | {}", get("referer")));
+                from.lock().unwrap().push(match kept.get("sec-fetch-dest") {
+                    Some(dest) => format!("{request} | {} | {dest}", get("referer")),
+                    None => format!("{request} | {}", get("referer")),
+                });
                 log.lock().unwrap().push(format!(
                     "{request} | {} | {} | {} | {} | {}",
                     get("cookie"),
@@ -2270,7 +2288,9 @@ fn the_service_checks_methods_and_headers_itself() {
             content_type: None,
             referrer: None,
             credentials: true,
+            discreet: false,
             cookie: None,
+            from: None,
         };
         send(&mut input, &message, &[]).unwrap();
         let (answer, _) = receive(&mut out).unwrap();
@@ -2305,6 +2325,7 @@ fn a_recovered_snapshot_cannot_supply_a_paint_sample() {
         local: Some(b"<p>text</p>".to_vec()),
         foreign: false,
         within: None,
+        referrer: None,
     };
     let mut settings = history_settings(false);
     settings.window = false;
@@ -2443,6 +2464,7 @@ fn a_public_page_cannot_reach_this_machine_through_another_name() {
                     content_type: None,
                     credentials: false,
                     sender: Sender::Unnamed,
+                    referrer: None,
                 };
                 send(&mut input, &message, &[]).unwrap();
                 match receive(&mut out).unwrap().0 {
@@ -2689,6 +2711,7 @@ fn the_service_asks_the_server_whatever_the_renderer_says() {
             content_type: None,
             credentials: false,
             sender,
+            referrer: None,
         };
         send(&mut input, &message, body).unwrap();
         match receive(&mut out).unwrap().0 {
@@ -3252,7 +3275,7 @@ fn a_web_socket_that_is_cut_or_refused_tells_the_page() {
 }
 
 #[test]
-fn a_page_names_itself_to_its_own_server_and_to_no_other() {
+fn a_page_gives_its_address_to_its_own_server_and_only_its_origin_to_others() {
     static OTHER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let other = Accounts::new("localhost", |_, _| page("", ""));
     OTHER.set(other.url.to_string()).unwrap();
@@ -3261,9 +3284,12 @@ fn a_page_names_itself_to_its_own_server_and_to_no_other() {
             "",
             &format!(
                 "<link rel=stylesheet href=/own.css><img src=/own.png>
-                 <img src=/quiet.png referrerpolicy=no-referrer><img src={}away.png>
+                 <img src=/quiet.png referrerpolicy=no-referrer><img src={0}away.png>
+                 <img src={0}quiet.png referrerpolicy=no-referrer>
+                 <img src={0}all.png referrerpolicy=unsafe-url>
                  <script>onload=async()=>{{await fetch('/own.json');
                  await fetch('/quiet.json',{{referrerPolicy:'no-referrer'}});
+                 await fetch('{0}api').catch(()=>{{}});
                  document.title='done'}}</script>",
                 OTHER.get().unwrap()
             ),
@@ -3291,7 +3317,155 @@ fn a_page_names_itself_to_its_own_server_and_to_no_other() {
             "GET /shop?q=1 | -".into(),
         ]
     );
-    assert_eq!(sorted(&other), ["GET /away.png | -"]);
+    let origin = &site.url;
+    assert_eq!(
+        sorted(&other),
+        [
+            format!("GET /all.png | {origin}"),
+            format!("GET /api | {origin}"),
+            format!("GET /away.png | {origin}"),
+            "GET /quiet.png | -".into(),
+        ]
+    );
+}
+
+/// A clicked link names the page to its own server and its origin to another, also when that one is
+/// reached by a redirect. `document.referrer` says the same.
+#[test]
+fn a_link_to_another_origin_names_the_page_it_was_on() {
+    static OTHER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    const SAY: &str = "<script>document.title='from '+document.referrer</script>";
+    let other = Accounts::new("localhost", |request, _| match request {
+        "GET /hop" => redirect_to("/end"),
+        _ => page("", SAY),
+    });
+    OTHER.set(other.url.to_string()).unwrap();
+    let site = Accounts::new("127.0.0.1", |request, _| {
+        let link = |href: &str, more: &str| {
+            page(
+                "",
+                &format!(
+                    "<title>links</title><body style='margin:0'><a href='{href}' {more}
+                     style='display:block;height:80px'>go</a>"
+                ),
+            )
+        };
+        let other = OTHER.get().unwrap();
+        match request {
+            "GET /own?a=1" => link("/next", ""),
+            "GET /away?a=1" => link(&format!("{other}x"), ""),
+            "GET /quiet?a=1" => link(&format!("{other}quiet"), "rel=noreferrer"),
+            "GET /through?a=1" => link("/out", ""),
+            "GET /hushed?a=1" => link("/out-hushed", ""),
+            "GET /private?a=1" => link("/out-private", "referrerpolicy=same-origin"),
+            "GET /out-private" => redirect_to(&format!("{other}private")),
+            "GET /out" => redirect_to(&format!("{other}hop")),
+            "GET /out-hushed" => redirect_to(&format!("{other}hushed")).replacen(
+                "\r\n",
+                "\r\nReferrer-Policy: no-referrer\r\n",
+                1,
+            ),
+            _ => page("", SAY),
+        }
+    });
+    let follow = |path: &str, title: &str| {
+        let source = broker::Source::remote(site.url.join(path).unwrap(), true).unwrap();
+        let mut s = broker::Session::new(source, history_settings(true)).unwrap();
+        until(&mut s, "links");
+        click(&mut s, 20., 20.);
+        until(&mut s, title);
+        s
+    };
+    let own = &site.url;
+    follow("/own?a=1", &format!("from {own}own?a=1"));
+    follow("/away?a=1", &format!("from {own}"));
+    follow("/quiet?a=1", "from");
+    let mut s = follow("/through?a=1", &format!("from {own}"));
+    // A reload is not led to by anybody.
+    s.start().unwrap();
+    until(&mut s, "from");
+    follow("/hushed?a=1", "from");
+    follow("/private?a=1", "from");
+    let seen = |a: &Accounts| a.referrers.lock().unwrap().clone();
+    assert_eq!(
+        seen(&other),
+        [
+            format!("GET /x | {own}"),
+            "GET /quiet | -".into(),
+            format!("GET /hop | {own}"),
+            format!("GET /end | {own}"),
+            "GET /end | -".into(),
+            "GET /hushed | -".into(),
+            "GET /private | -".into(),
+        ]
+    );
+    let asked = seen(&site);
+    assert!(asked.contains(&format!("GET /next | {own}own?a=1")));
+    assert!(asked.contains(&format!("GET /out | {own}through?a=1")));
+    assert!(asked.contains(&format!("GET /out-private | {own}private?a=1")));
+}
+
+#[test]
+fn a_frame_of_another_origin_learns_who_embeds_it() {
+    let other = Accounts::new("localhost", |request, _| match request {
+        "GET /embed" => page(
+            "",
+            "<img src=/own.png><script>parent.postMessage('1 '+document.referrer+name,'*')</script>",
+        ),
+        "GET /quiet" => page(
+            "",
+            "<script>parent.postMessage('2 '+document.referrer,'*')</script>",
+        ),
+        _ => page("", ""),
+    });
+    let html = format!(
+        "{}{}<iframe src=/own></iframe>
+         <script>const got=[];onmessage=e=>{{got.push(e.data);
+           if(got.length===2)document.title=got.sort().join('|')}}</script>",
+        embed(
+            &other.url.join("/embed").unwrap(),
+            "name='{&quot;a&quot;:1}'"
+        ),
+        embed(
+            &other.url.join("/quiet").unwrap(),
+            "referrerpolicy=no-referrer"
+        ),
+    );
+    static HTML: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HTML.set(html).unwrap();
+    let site = Accounts::new("127.0.0.1", |request, _| match request {
+        "GET /shop?q=1" => page("", HTML.get().unwrap()),
+        _ => page("", ""),
+    });
+    let mut s = remote(site.url.join("/shop?q=1").unwrap());
+    until(&mut s, &format!("1 {}{{\"a\":1}}|2", site.url));
+    for _ in 0..200 {
+        if other.referrers.lock().unwrap().len() == 3 {
+            break;
+        }
+        advance(&mut s);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let sorted = |a: &Accounts| {
+        let mut all = a.referrers.lock().unwrap().clone();
+        all.sort();
+        all
+    };
+    assert_eq!(
+        sorted(&other),
+        [
+            format!("GET /embed | {} | iframe", site.url),
+            format!("GET /own.png | {}embed", other.url),
+            "GET /quiet | - | iframe".into(),
+        ]
+    );
+    assert_eq!(
+        sorted(&site),
+        [
+            format!("GET /own | {}shop?q=1 | iframe", site.url),
+            "GET /shop?q=1 | -".into(),
+        ]
+    );
 }
 
 /// The page's script is asked for, with the cookie of the page, before the page has ended.
@@ -3347,4 +3521,40 @@ fn the_beginning_of_a_page_is_enough_to_ask_for_its_script() {
     let mut s = broker::Session::new(source, cookie_settings(&jar)).unwrap();
     until(&mut s, "page script end");
     assert_eq!(*asked.0.lock().unwrap(), [true], "asked once");
+}
+
+/// A frame in a renderer of its own goes where its script says within its origin, and nowhere else.
+#[test]
+fn the_script_of_a_frame_of_another_origin_navigates_it_within_its_origin() {
+    static AWAY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let third = Accounts::new("127.0.0.1", |_, _| page("", ""));
+    AWAY.set(third.url.join("/away").unwrap().to_string())
+        .unwrap();
+    let other = Accounts::new("localhost", |request, _| match request {
+        "GET /one" => page("", "<script>location.href='/two?a=1'</script>"),
+        "GET /two?a=1" => page(
+            "",
+            &format!(
+                "<script>parent.postMessage('at '+location.search,'*');
+                 setTimeout(()=>location.href='{}',50)</script>",
+                AWAY.get().unwrap()
+            ),
+        ),
+        _ => page("", ""),
+    });
+    static HTML: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let frame = embed(&other.url.join("/one").unwrap(), "");
+    HTML.set(format!(
+        "{frame}<script>onmessage=e=>document.title=e.data</script>"
+    ))
+    .unwrap();
+    let site = Accounts::new("127.0.0.1", |_, _| page("", HTML.get().unwrap()));
+    let mut s = remote(site.url.clone());
+    until(&mut s, "at ?a=1");
+    for _ in 0..30 {
+        advance(&mut s);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(s.title, "at ?a=1");
+    assert!(third.referrers.lock().unwrap().is_empty());
 }

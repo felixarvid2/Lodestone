@@ -845,17 +845,10 @@ impl View {
             return;
         }
         let mut form = frame.form_source();
-        // Without user activation (a script's submission) a sandboxed frame reaches the view
-        // only with plain `allow-top-navigation`, an unsandboxed one only when it is
-        // same-origin with the page (no frame-busting by a cross-origin frame's script).
         let top = if activated {
             sandbox.allows_top_navigation()
-        } else if sandbox.active {
-            sandbox.allows_scripted_top_navigation()
         } else {
-            self.page
-                .as_ref()
-                .is_some_and(|p| frame.origin().same_origin(&p.origin))
+            self.frame_script_reaches_view(path)
         };
         let dest = match self.frame_destination(path, target.as_deref(), false) {
             Some(crate::pointer::FrameDest::Frame(dest)) => Some(dest),
@@ -879,6 +872,23 @@ impl View {
                 self.request(NavigationCause::FormSubmit, NavTarget::Push(entry));
             }
         }
+    }
+
+    /// Whether a script of the frame at `path` may navigate the view without user activation: a
+    /// sandboxed frame only with plain `allow-top-navigation`, an unsandboxed one only when it is
+    /// same-origin with the page (no frame-busting by a cross-origin frame's script).
+    pub(crate) fn frame_script_reaches_view(&self, path: &[NodeId]) -> bool {
+        let Some(page) = self.page.as_ref() else {
+            return false;
+        };
+        page.subframes.frame_at(path).is_some_and(|frame| {
+            let sandbox = frame.sandbox();
+            if sandbox.active {
+                sandbox.allows_scripted_top_navigation()
+            } else {
+                frame.origin().same_origin(&page.origin)
+            }
+        })
     }
 
     /// A click on the `<label>` `label`: activates its labeled control.

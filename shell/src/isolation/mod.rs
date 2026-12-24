@@ -61,6 +61,7 @@ impl Source {
                 local: Some(data),
                 foreign: false,
                 within: None,
+                referrer: None,
             });
         }
         Self::remote(url, options.allow_network)

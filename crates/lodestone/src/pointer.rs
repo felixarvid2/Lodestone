@@ -795,7 +795,9 @@ impl View {
             }
             Some(FrameDest::Frame(dest)) => {
                 let in_document = fragment_only && dest == path;
-                self.navigate_frame((&path, &dest), url, referrer, in_document, None);
+                if dest != path || !self.scroll_frame(&path, &url) {
+                    self.navigate_frame((&path, &dest), url, referrer, in_document, None);
+                }
             }
             Some(FrameDest::View) => {
                 let mut entry = HistoryEntry::new(url, Source::Url);
