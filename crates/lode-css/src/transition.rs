@@ -5036,7 +5036,12 @@ mod tests {
         // frame recomputes only get another animated value.
         for (css, recomputed, animated) in [
             (".m { opacity: .1 } .m.to { opacity: .9 }", 1, 1),
-            (".m { width: 10px } .m.to { width: 90px }", 2, 1),
+            (".m { width: 10px } .m.to { width: 90px }", 1, 1),
+            (
+                ".m { width: 10px } .m.to { width: 90px } span { width: inherit }",
+                3,
+                1,
+            ),
             // `span` reads it, and `em` is asked since something reads it.
             (
                 ".m { opacity: .1 } .m.to { opacity: .9 } span { opacity: inherit }",
@@ -5063,7 +5068,7 @@ mod tests {
             ),
             (
                 ".m { width: 10px } .m.to { width: 90px } .m::after { content: 'x'; width: inherit }",
-                2,
+                1,
                 0,
             ),
             (

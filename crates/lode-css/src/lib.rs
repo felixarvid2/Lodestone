@@ -101,6 +101,7 @@ pub use transition::{
 mod svg;
 mod ua;
 mod values;
+mod var_change;
 #[cfg(test)]
 mod var_tests;
 mod varmap;
@@ -5754,9 +5755,9 @@ pub struct StyledDocument {
     /// its custom properties. Kept for [`restyle`], which compares them with the new ones.
     extras: Vec<Option<(u32, cascade::Extra)>>,
     /// The properties of `cascade::LONERS` that some element takes from its parent by `inherit`.
-    pub(crate) inherits: u8,
+    pub(crate) inherits: u32,
     /// The same of `::before`, `::after` and `::backdrop`, which take them from their element.
-    pub(crate) pseudo_inherits: u8,
+    pub(crate) pseudo_inherits: u32,
     /// The elements with an animated custom property, on themselves or a generated box, when
     /// they were styled.
     sampled: lode_dom::NodeSet,
@@ -6820,7 +6821,7 @@ impl StyledDocument {
     pub(crate) fn set_inputs(
         &mut self,
         id: NodeId,
-        keys: Option<(u64, u64)>,
+        keys: Option<cascade::Keys>,
         influence: bool,
     ) -> u64 {
         let result = match self.inputs(id) {
@@ -6836,6 +6837,21 @@ impl StyledDocument {
         }
         self.inputs[i] = Some((id.generation(), cascade::Inputs { result, keys }));
         result
+    }
+
+    /// Gives `id`, whose style stays, the custom properties `vars`, and its parent the result
+    /// `parent` in what its style was computed from.
+    pub(crate) fn set_vars(&mut self, id: NodeId, vars: varmap::VarMap, parent: Option<u64>) {
+        if let Some(Some((g, v))) = self.vars.get_mut(id.index())
+            && *g == id.generation()
+        {
+            *v = vars;
+        }
+        let keys = self.inputs(id).and_then(|i| i.keys);
+        let keys = keys
+            .zip(parent)
+            .map(|(k, parent)| cascade::Keys { parent, ..k });
+        self.set_inputs(id, keys, true);
     }
 
     /// The classes that `id` gained and lost since it was styled, in lower case; `None` when it
@@ -7148,6 +7164,8 @@ pub struct SheetContent {
     /// [`Stylesheet::uses_pointer_state`], [`Stylesheet::uses_target_state`] and
     /// [`Stylesheet::has_starting_styles`], once asked.
     uses_state: OnceLock<(bool, bool, bool)>,
+    /// See [`var_change`], once asked.
+    mentions: OnceLock<var_change::Mentions>,
 }
 
 impl Stylesheet {
@@ -7169,6 +7187,12 @@ impl Stylesheet {
     /// Whether any rule is in an `@starting-style` block.
     pub fn has_starting_styles(&self) -> bool {
         self.uses_state().2
+    }
+
+    /// The custom properties that its rules mention.
+    pub(crate) fn mentions(&self) -> &var_change::Mentions {
+        self.mentions
+            .get_or_init(|| var_change::Mentions::of(&self.content))
     }
 
     fn uses_state(&self) -> (bool, bool, bool) {
@@ -7229,6 +7253,7 @@ impl Default for Stylesheet {
             imports: Vec::new(),
             diagnostics: Vec::new(),
             uses_state: OnceLock::new(),
+            mentions: OnceLock::new(),
         })
     }
 }
@@ -7346,6 +7371,7 @@ impl Stylesheet {
             diagnostics: _,
             // Of the rules.
             uses_state: _,
+            mentions: _,
         } = &*self.content;
         let plain = |s: &selector::Selector| {
             s.highlight_name.is_none() && (across || s.crosses().is_none())
@@ -7636,6 +7662,7 @@ pub fn parse_stylesheet_with_base_and_layer(
         imports: parsed.imports,
         diagnostics,
         uses_state: OnceLock::new(),
+        mentions: OnceLock::new(),
     })
 }
 

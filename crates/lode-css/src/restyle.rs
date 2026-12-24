@@ -62,12 +62,14 @@
 //! order of the walk).
 
 use lode_dom::{Document, Mutation, MutationBatch, NodeId, States};
+use std::rc::Rc;
 
 use crate::cascade::{IncState, LayerKeys, MAX_INDEXED_SELECTORS, Pass, candidates, layer_keys};
 use crate::has::Reach;
 use crate::invalidation::Targets;
 use crate::selector::{Features, SiblingIndex};
 use crate::trees::{KeptSets, RuleSets, SheetList};
+use crate::var_change::VarChange;
 use crate::{
     ChangeKind, ContainerSizes, Environment, PseudoElement, StyledDocument, Stylesheet, Viewport,
     classify,
@@ -1235,6 +1237,8 @@ fn restyle_from(
             kids: lode_dom::FlatChildren<'d>,
             all: bool,
             influence: bool,
+            /// What they inherit differently, when that is all.
+            vars: Option<Rc<VarChange>>,
             /// Below an element shown from `display: none` (and no `display: none` since).
             shown: bool,
         }
@@ -1242,6 +1246,7 @@ fn restyle_from(
             kids: doc.flat_children(doc.root()),
             all: false,
             influence: false,
+            vars: None,
             shown: false,
         }];
         // The subtree of an element shown from `display: none` is recomputed when starting
@@ -1269,6 +1274,7 @@ fn restyle_from(
                 continue;
             };
             let (all, influence, shown) = (top.all, top.influence, top.shown);
+            let vars = top.vars.clone();
             if doc.element(c).is_none() {
                 // Elements below a node that is not an element (template contents) are styled
                 // as roots, without a parent style: only what is dirty or on the way to it.
@@ -1277,13 +1283,27 @@ fn restyle_from(
                         kids: doc.flat_children(c),
                         all,
                         influence: false,
+                        vars: None,
                         shown: false,
                     });
                 }
                 continue;
             }
             let scope = scopes.get(&c).copied();
-            if !(all || influence || shown || scope.is_some() || on_path.contains(&c)) {
+            let must = all || influence || shown || scope.is_some();
+            if !(must || vars.is_some() || on_path.contains(&c)) {
+                continue;
+            }
+            if let Some(change) = vars.as_ref().filter(|_| !must)
+                && pass.carry(c, change)
+            {
+                stack.push(Frame {
+                    kids: doc.flat_children(c),
+                    all: false,
+                    influence: false,
+                    vars,
+                    shown: false,
+                });
                 continue;
             }
             // A `style` attribute that starts using container query units needs the layout of
@@ -1297,16 +1317,19 @@ fn restyle_from(
                 return None;
             }
             // Only on the way to what changed.
-            if !(all || influence || shown || scope.is_some()) && pass.walk_by(c) {
+            if !must && vars.is_none() && pass.walk_by(c) {
                 stack.push(Frame {
                     kids: doc.flat_children(c),
                     all: false,
                     influence: false,
+                    vars: None,
                     shown: false,
                 });
                 continue;
             }
-            let only_animated = !(all || influence || shown) && animated.contains(&c);
+            let only_animated =
+                !(all || influence || shown || vars.is_some()) && animated.contains(&c);
+            pass.all_below = all || scope == Some(Scope::Subtree);
             let v = match only_animated.then(|| pass.reanimate(c)).flatten() {
                 Some(v) => {
                     reanimated += 1;
@@ -1328,6 +1351,7 @@ fn restyle_from(
                 kids: doc.flat_children(c),
                 all: below,
                 influence: v.influence,
+                vars: v.var_change,
                 shown: (shown || (v.shown && starting)) && !v.hidden,
             });
             // Without such an element before, this is the first.

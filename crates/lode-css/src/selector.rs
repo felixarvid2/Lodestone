@@ -1718,7 +1718,7 @@ struct Subjects {
 
 /// A name that an element has, the hash of it without its case (see [`folded`]).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-enum Name {
+pub(crate) enum Name {
     Tag(u32),
     Class(u32),
     Id(u32),
@@ -1745,14 +1745,19 @@ impl NamesOfNew {
                     return None;
                 }
                 let Some(e) = doc.element(n) else { continue };
-                names.insert(Name::Tag(folded(element_local_name(e))));
-                names.extend(e.classes().map(|c| Name::Class(folded(c))));
-                names.extend(e.id().map(|id| Name::Id(folded(id))));
-                names.extend(e.attrs.iter().map(|a| Name::Attr(folded(&a.name))));
+                names.extend(names_of(e));
             }
         }
         Some(NamesOfNew(names))
     }
+}
+
+/// The names that `e` has.
+pub(crate) fn names_of(e: &ElementData) -> impl Iterator<Item = Name> + '_ {
+    std::iter::once(Name::Tag(folded(element_local_name(e))))
+        .chain(e.classes().map(|c| Name::Class(folded(c))))
+        .chain(e.id().map(|id| Name::Id(folded(id))))
+        .chain(e.attrs.iter().map(|a| Name::Attr(folded(&a.name))))
 }
 
 /// See [`HasRule::subjects`].
@@ -1773,7 +1778,7 @@ fn subjects_of(args: &[Relative]) -> Option<Subjects> {
 }
 
 /// Adds names of which every element that `c` matches has one; `None` when it asks for none.
-fn name_of(c: &Compound, any_of: &mut Vec<Name>) -> Option<()> {
+pub(crate) fn name_of(c: &Compound, any_of: &mut Vec<Name>) -> Option<()> {
     if let Some(id) = c.ids.first() {
         any_of.push(Name::Id(folded(id)));
     } else if let Some(class) = c.telling_class() {

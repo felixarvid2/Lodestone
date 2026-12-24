@@ -96,6 +96,49 @@ const SIMPLE_SHEET: &str = "
     [data-x=on] { color: #123456 }
     ";
 
+/// Custom properties that are set, read, passed on, reset and registered at every depth, and
+/// what is taken from a parent by `inherit` alone.
+const VAR_SHEET: &str = "
+    * { --all: 0 }
+    .a { --k: 3px; --w: var(--k) }
+    .b { width: var(--k) }
+    .c { --k: calc(var(--m, 1px) + 1px); color: var(--c, blue) }
+    .d > .b { height: var(--w) }
+    #i1 { --m: 4px }
+    [data-x=on] { margin: var(--m) var(--k) }
+    ul:hover li { padding-left: var(--m) }
+    .e::before { content: 'x'; width: var(--k); color: var(--c) }
+    .b::after { content: 'y'; height: inherit; margin: inherit }
+    li { display: list-item }
+    li::marker { color: var(--c) }
+    p { background-color: inherit; width: inherit }
+    .d:not(.a) span { height: inherit; --c: green }
+    section { border: var(--m) solid var(--c); padding: inherit }
+    b { width: if(style(--c: red): 5px; else: 6px) }
+    a { --k: inherit; --c: initial; top: inherit }
+    @property --r { syntax: '<length>'; inherits: false; initial-value: 2px }
+    span { outline: var(--r) solid red }
+    .e .e { --r: inherit }
+    .d::selection { color: var(--c) }
+    ul { --all: var(--m); min-height: var(--all) }
+    @media (min-width: 100px) { div:is(.a, .e) { max-width: var(--m) } }
+    ";
+const VAR_STYLES: &[&str] = &[
+    "--k: 5px",
+    "--k: 6px; --m: 2px",
+    "--m: 3px; --c: red",
+    "--c: green; color: var(--c)",
+    "--c: initial; --unread: 1",
+    "--unread: 2",
+    "--unread: 3",
+    "--r: 5px",
+    "--all: 3px",
+    "width: 5px; padding: 1px",
+    "width: 6px; height: 2px; margin: 3px; top: 4px",
+    "\\2d -k: 7px; width: v\\61r(\\2d-m)",
+    "",
+];
+
 /// Generated boxes of every kind whose styles depend on the element, its ancestors, custom
 /// properties and pointer state.
 const PSEUDO_SHEET: &str = "
@@ -506,6 +549,14 @@ fn run(seed: u64, css: &str, size: usize, steps: usize) -> Stats {
                     i => _ = doc.set_attribute(n, "dir", ["auto", "rtl", "ltr"][i - 1]),
                 }
             }
+            if css == VAR_SHEET {
+                let els = elements(&doc);
+                let n = match rng.below(3) {
+                    0 => els[rng.below(2)],
+                    _ => *rng.pick(&els),
+                };
+                doc.set_attribute(n, "style", *rng.pick(VAR_STYLES));
+            }
             if css == NAMESPACE_SHEET {
                 let n = *rng.pick(&elements(&doc)[1..]);
                 let uri = *rng.pick(&["urn:x", "urn:y", ""]);
@@ -585,6 +636,15 @@ fn run(seed: u64, css: &str, size: usize, steps: usize) -> Stats {
                             full.pseudo(*el, w),
                             i + 1,
                             &mut stats,
+                        );
+                    }
+                }
+                for el in elements(&doc) {
+                    for name in ["--k", "--m", "--c", "--w", "--r", "--all", "--unread"] {
+                        assert_eq!(
+                            styled.custom_property(el, name),
+                            full.custom_property(el, name),
+                            "seed {seed} step {step}: {name} of {el:?}"
                         );
                     }
                 }
@@ -702,6 +762,16 @@ fn incremental_equals_full_with_own_element_rules() {
 }
 
 #[test]
+fn incremental_equals_full_with_custom_properties_at_every_depth() {
+    let mut stats = Stats::default();
+    for seed in 1..=60 {
+        stats.add(&run(seed, VAR_SHEET, 30, 40));
+    }
+    assert!(stats.incremental > 10 * stats.fallback, "{stats:?}");
+    assert_all_kept(&stats, &[1, 2, 3]);
+}
+
+#[test]
 fn incremental_equals_full_with_pointer_state_in_every_position() {
     let mut stats = Stats::default();
     for seed in 300..=330 {
@@ -764,7 +834,7 @@ fn a_change_far_above_an_unnamed_subject_restyles_only_that() {
     let html = format!("<main>{rows}<ul class=items><li><i></i></li><li></li></ul></main>");
     let mut doc = lode_html::parse_document(&html).document;
     let sheet = parse_stylesheet(
-        ".on .items > :first-child { top: 1px } .big .items > * > * { left: 1px }",
+        ".on .items > :first-child { z-index: 1 } .big .items > * > * { z-index: 2 }",
         Origin::Author,
     );
     let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
@@ -877,16 +947,16 @@ fn new_children_restyle_only_the_others_that_they_moved() {
     assert_eq!(append(&mut doc, "li:first-child b { color: red }"), 3);
     assert_eq!(append(&mut doc, "p:last-child { color: red }"), 3);
     // The one that was last, with the `<b>` that could inherit from it.
-    assert_eq!(append(&mut doc, "li:last-child { top: 1px }"), 5);
-    assert_eq!(append(&mut doc, "li:last-child b { top: 1px }"), 4);
-    assert!(append(&mut doc, "li:nth-last-child(2n) { top: 1px }") > 50);
+    assert_eq!(append(&mut doc, "li:last-child { z-index: 1 }"), 5);
+    assert_eq!(append(&mut doc, "li:last-child b { z-index: 1 }"), 4);
+    assert!(append(&mut doc, "li:nth-last-child(2n) { z-index: 1 }") > 50);
     // Only where the selector says that they are.
-    assert_eq!(append(&mut doc, "ol > :last-child b { top: 1px }"), 3);
-    assert_eq!(append(&mut doc, "ol :nth-last-child(2n) { top: 1px }"), 3);
-    assert_eq!(append(&mut doc, "ul > :last-child b { top: 1px }"), 4);
-    assert_eq!(append(&mut doc, "body :last-child b { top: 1px }"), 4);
+    assert_eq!(append(&mut doc, "ol > :last-child b { z-index: 1 }"), 3);
+    assert_eq!(append(&mut doc, "ol :nth-last-child(2n) { z-index: 1 }"), 3);
+    assert_eq!(append(&mut doc, "ul > :last-child b { z-index: 1 }"), 4);
+    assert_eq!(append(&mut doc, "body :last-child b { z-index: 1 }"), 4);
     assert_eq!(
-        append(&mut doc, ":first-child span, :last-child i { top: 1px }"),
+        append(&mut doc, ":first-child span, :last-child i { z-index: 1 }"),
         3
     );
     let mut prepend = |doc: &mut Document, css| {
@@ -896,10 +966,10 @@ fn new_children_restyle_only_the_others_that_they_moved() {
         })
     };
     // The one that was first: rules for MathML ask any element whether it is.
-    assert_eq!(prepend(&mut doc, "li:last-child { top: 1px }"), 4);
-    assert_eq!(prepend(&mut doc, "li:first-child { top: 1px }"), 5);
-    assert!(prepend(&mut doc, "li:nth-child(2n) { top: 1px }") > 50);
-    assert!(prepend(&mut doc, "li + li { top: 1px }") > 50);
+    assert_eq!(prepend(&mut doc, "li:last-child { z-index: 1 }"), 4);
+    assert_eq!(prepend(&mut doc, "li:first-child { z-index: 1 }"), 5);
+    assert!(prepend(&mut doc, "li:nth-child(2n) { z-index: 1 }") > 50);
+    assert!(prepend(&mut doc, "li + li { z-index: 1 }") > 50);
     // What goes moves what is after it, or before it, with the list itself.
     let remove = |doc: &mut Document, at: usize, css| {
         recomputed(doc, css, &mut |doc| {
@@ -909,18 +979,21 @@ fn new_children_restyle_only_the_others_that_they_moved() {
     };
     let last = |doc: &Document| doc.children(ul).count() - 1;
     let at = last(&doc);
-    assert_eq!(remove(&mut doc, at, "li:nth-child(2n) { top: 1px }"), 1);
-    assert_eq!(remove(&mut doc, at - 1, "li + li { top: 1px }"), 1);
-    assert_eq!(remove(&mut doc, at - 2, "li:first-child { top: 1px }"), 1);
-    assert_eq!(remove(&mut doc, at - 3, "li:last-child { top: 1px }"), 3);
+    assert_eq!(remove(&mut doc, at, "li:nth-child(2n) { z-index: 1 }"), 1);
+    assert_eq!(remove(&mut doc, at - 1, "li + li { z-index: 1 }"), 1);
+    assert_eq!(remove(&mut doc, at - 2, "li:first-child { z-index: 1 }"), 1);
+    assert_eq!(remove(&mut doc, at - 3, "li:last-child { z-index: 1 }"), 3);
     // (And who is first now is asked for MathML.)
-    assert_eq!(remove(&mut doc, 0, "li:nth-last-child(2n) { top: 1px }"), 2);
-    assert_eq!(remove(&mut doc, 0, "li:last-child { top: 1px }"), 2);
-    assert_eq!(remove(&mut doc, 0, "li:first-child b { top: 1px }"), 3);
-    assert_eq!(remove(&mut doc, 9, "li:first-child b { top: 1px }"), 1);
+    assert_eq!(
+        remove(&mut doc, 0, "li:nth-last-child(2n) { z-index: 1 }"),
+        2
+    );
+    assert_eq!(remove(&mut doc, 0, "li:last-child { z-index: 1 }"), 2);
+    assert_eq!(remove(&mut doc, 0, "li:first-child b { z-index: 1 }"), 3);
+    assert_eq!(remove(&mut doc, 9, "li:first-child b { z-index: 1 }"), 1);
     let after = last(&doc) - 9;
     assert_eq!(
-        remove(&mut doc, 9, "li:nth-child(n) { top: 1px }"),
+        remove(&mut doc, 9, "li:nth-child(n) { z-index: 1 }"),
         after + 1
     );
     // A text between them moves nothing.
@@ -931,7 +1004,7 @@ fn new_children_restyle_only_the_others_that_they_moved() {
         doc.take_mutations();
         recomputed(doc, css, &mut |doc| doc.detach(t))
     };
-    assert_eq!(text(&mut doc, "li:nth-child(n) { top: 1px }"), 1);
+    assert_eq!(text(&mut doc, "li:nth-child(n) { z-index: 1 }"), 1);
 }
 
 /// Children of one parent that come, go and move many times between two restyles.
@@ -1059,7 +1132,16 @@ fn what_nothing_below_takes_recomputes_nothing_below() {
     let vars = "body { --a: 1px; --b: red } * { width: var(--a) }";
     assert_eq!(recomputed(vars, "opacity:0.5;transform:scale(2)"), 1);
     assert_eq!(recomputed(vars, "background-color:red"), 1);
+    assert_eq!(
+        recomputed(vars, "width:9px;padding:1px;margin-top:2px;left:0"),
+        1
+    );
+    assert!(recomputed("li { padding: inherit }", "padding-left:3px") > 1);
     assert!(recomputed(vars, "--a:2px") > 60);
+    // Only what can read it is computed again.
+    assert_eq!(recomputed(vars, "--c:2px"), 1);
+    let some = recomputed("p { width: var(--c) } #none { --c: 1px }", "--c:2px");
+    assert!((2..30).contains(&some), "{some}");
     assert!(recomputed(vars, "color:red") > 20);
     assert!(recomputed("li { opacity: inherit }", "opacity:0.5") > 1);
 }
@@ -1453,7 +1535,7 @@ fn the_first_hover_and_focus_restyle_only_the_elements_above_them() {
         doc.append_child(parent, last).unwrap();
     }
     doc.enable_mutation_log();
-    let css = "a:hover b { color: red } li:hover, li:focus { top: 1px }
+    let css = "a:hover b { color: red } li:hover, li:focus { z-index: 1 }
          :focus-within i { color: red }";
     let sheet = parse_stylesheet(css, Origin::Author);
     let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
@@ -1510,15 +1592,16 @@ fn custom_property_changes_replace_only_the_styles_that_use_them() {
     let (p, c1, c2) = (t.shared(t.p), t.shared(t.c1), t.shared(t.c2));
     assert_eq!(c1.width, LengthPercentageAuto::Px(3.0));
 
-    // A property nobody reads: the parent's custom properties changed, so its children are
-    // recomputed, and every style stays where it was.
+    // A property nobody reads: only the parent is recomputed, and every style stays where it was.
     t.doc.set_attribute(t.p, "style", "--k: 3px; --unused: 2px");
     let o = t.restyle();
-    assert!(o.recomputed >= 3 && o.changes.is_empty(), "{o:?}");
-    assert_eq!(
-        t.styled.custom_property(t.p, "--unused").as_deref(),
-        Some("2px")
-    );
+    assert!(o.recomputed == 1 && o.changes.is_empty(), "{o:?}");
+    for n in [t.p, t.c1, t.c2] {
+        assert_eq!(
+            t.styled.custom_property(n, "--unused").as_deref(),
+            Some("2px")
+        );
+    }
     assert!(SharedStyle::ptr_eq(&t.shared(t.p), &p));
     assert!(SharedStyle::ptr_eq(&t.shared(t.c1), &c1));
     assert!(SharedStyle::ptr_eq(&t.shared(t.c2), &c2));
@@ -1526,7 +1609,7 @@ fn custom_property_changes_replace_only_the_styles_that_use_them() {
     // A property `c1` reads.
     t.doc.set_attribute(t.p, "style", "--k: 9px; --unused: 2px");
     let o = t.restyle();
-    assert!(o.recomputed >= 3, "{o:?}");
+    assert_eq!(o.recomputed, 2, "{o:?}");
     assert!(SharedStyle::ptr_eq(&t.shared(t.p), &p));
     assert!(!changed(&o, t.p));
     assert!(changed(&o, t.c1));
