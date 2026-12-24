@@ -100,6 +100,10 @@ pub(crate) struct Bar {
     /// The bar's box is in a `position: fixed` box (`Page::in_fixed`): its coordinates are the
     /// viewport's, and the bar is painted in a fixed group of its own.
     pub fixed: bool,
+    /// For a bar of the page's viewport, where the viewport is in the document. All of the bar but
+    /// a vertical one's thumb is painted in a fixed group: a compositor then scrolls the page
+    /// under it, and moves that thumb, its last item, itself.
+    pub viewport: Option<(f32, f32)>,
     /// The scroll layers the bar's box is in, outermost first, each with the clip painted
     /// around its scroll group (`Page::bar_scrolls`): the bar is painted in their groups, so
     /// that a compositor moves it with their content, and `clip` is then the clip inside the
@@ -286,7 +290,48 @@ impl Bar {
         )
     }
 
+    fn track_item(&self) -> Option<DisplayItem> {
+        (self.track_color.a > 0).then_some(DisplayItem::SolidRect {
+            rect: self.track,
+            color: self.track_color,
+        })
+    }
+
+    fn thumb_item(&self) -> DisplayItem {
+        let half = self.thumb.width.min(self.thumb.height) / 2.0;
+        let r = Radius { x: half, y: half };
+        DisplayItem::RoundedRect {
+            rect: self.thumb,
+            color: self.thumb_color,
+            radii: CornerRadii {
+                top_left: r,
+                top_right: r,
+                bottom_right: r,
+                bottom_left: r,
+            },
+        }
+    }
+
     pub(crate) fn items(&self, out: &mut Vec<DisplayItem>) {
+        if let Some((x, y)) = self.viewport {
+            let still = Bar {
+                track: moved(self.track, -x, -y),
+                thumb: moved(self.thumb, -x, -y),
+                ..*self
+            };
+            if self.track_color.a > 0 || !self.vertical {
+                out.push(DisplayItem::PushFixed);
+                out.extend(still.track_item());
+                if !self.vertical {
+                    out.push(still.thumb_item());
+                }
+                out.push(DisplayItem::PopFixed);
+            }
+            if self.vertical {
+                out.push(self.thumb_item());
+            }
+            return;
+        }
         let empty = |c: &Rect| c.width <= 0.0 || c.height <= 0.0;
         if self.clip.as_ref().is_some_and(empty)
             || self
@@ -311,24 +356,8 @@ impl Bar {
         if let Some(c) = self.clip {
             out.push(DisplayItem::PushClip { rect: c });
         }
-        if self.track_color.a > 0 {
-            out.push(DisplayItem::SolidRect {
-                rect: self.track,
-                color: self.track_color,
-            });
-        }
-        let half = self.thumb.width.min(self.thumb.height) / 2.0;
-        let r = Radius { x: half, y: half };
-        out.push(DisplayItem::RoundedRect {
-            rect: self.thumb,
-            color: self.thumb_color,
-            radii: CornerRadii {
-                top_left: r,
-                top_right: r,
-                bottom_right: r,
-                bottom_left: r,
-            },
-        });
+        out.extend(self.track_item());
+        out.push(self.thumb_item());
         if self.clip.is_some() {
             out.push(DisplayItem::PopClip);
         }
@@ -450,8 +479,17 @@ pub(crate) fn make_bar(
         track_color: at.colors.1,
         sticky: None,
         fixed: false,
+        viewport: None,
         scrolls: Default::default(),
     })
+}
+
+fn moved(r: Rect, x: f32, y: f32) -> Rect {
+    Rect {
+        x: r.x + x,
+        y: r.y + y,
+        ..r
+    }
 }
 
 pub(crate) fn thickness_of(w: ScrollbarWidth) -> Option<f32> {
@@ -551,11 +589,17 @@ impl Page {
                 top: crate::scrollbar::top_gutter(style),
                 colors: colors(style.scrollbar_color),
             };
+            let on_viewport = |b: Bar| Bar {
+                viewport: Some((self.scroll_x, scroll_y)),
+                ..b
+            };
             if max_x > 0. {
-                bars.extend(make_bar(&at, false, doc_h > vh, self.scroll_x, max_x));
+                bars.extend(
+                    make_bar(&at, false, doc_h > vh, self.scroll_x, max_x).map(on_viewport),
+                );
             }
             if doc_h > vh {
-                bars.extend(make_bar(&at, true, max_x > 0., scroll_y, doc_h - vh));
+                bars.extend(make_bar(&at, true, max_x > 0., scroll_y, doc_h - vh).map(on_viewport));
             }
         }
         bars

@@ -47,6 +47,14 @@ fn lookahead(y: i32, height: i32, [previous, delta]: [i32; 2], limit: i32) -> [i
 /// How long a [`CompositorThread::smooth_wheel_at`] scroll takes (ease-out).
 pub const SMOOTH_SCROLL: Duration = Duration::from_millis(150);
 
+/// How long after a wheel that scrolled the page the next one at the same place does, too, even
+/// if a box that takes wheels has come under the pointer by then: a page is not caught by the
+/// boxes that pass during a scroll. As in Chromium, which latches a wheel's target.
+const WHEEL_LATCH: Duration = Duration::from_millis(500);
+
+/// How far (device px) the pointer may be from where that scroll began.
+const WHEEL_LATCH_REACH: i32 = 10;
+
 /// How often an animated scroll steps when no message wakes the thread first.
 const ANIMATION_TICK: Duration = Duration::from_millis(8);
 
@@ -423,6 +431,7 @@ impl CompositorThread {
                     failed: false,
                     glide: None,
                     box_glide: None,
+                    latch: None,
                     steps: [0; 2],
                 };
                 state.run(rx);
@@ -581,8 +590,16 @@ struct State {
     glide: Option<Glide>,
     /// A smooth wheel scroll of a scroll layer's box under way.
     box_glide: Option<BoxGlide>,
+    /// The last wheel that scrolled the page, and where the first of its run was.
+    latch: Option<(Instant, (i32, i32))>,
     /// Last two vertical steps actually taken (device pixels) for directional prefetch.
     steps: [i32; 2],
+}
+
+/// Whether a wheel at `at` goes on with the scroll of `latch` ([`State::latch`]).
+fn latched((last, start): (Instant, (i32, i32)), at: (i32, i32), now: Instant) -> bool {
+    let near = |a: i32, b: i32| a.abs_diff(b) <= WHEEL_LATCH_REACH.unsigned_abs();
+    now.saturating_duration_since(last) < WHEEL_LATCH && near(start.0, at.0) && near(start.1, at.1)
 }
 
 /// [`Glide`]s of the box `node` along each axis (device px within the box); `last` is the
@@ -874,6 +891,16 @@ impl State {
                 // Rounded as the rasterizer rounds the box's shift.
                 inside(r, shift.at(self.scroll.1 as f32).round() as i64)
             });
+        if let Some(latch) = self.latch {
+            let goal = self.glide.map_or(self.scroll.1, |g| g.to);
+            let moves = self
+                .limit
+                .is_some_and(|max| goal.saturating_add(dy).clamp(0, max) != goal);
+            if dx == 0 && moves && latched(latch, (x, y), Instant::now()) {
+                return self.page_wheel(x, y, (dx, dy), smooth, false);
+            }
+            self.latch = None;
+        }
         let wheel = |taken| CompositorEvent::Wheel {
             x,
             y,
@@ -1090,6 +1117,12 @@ impl State {
         if !taken {
             return false;
         }
+        let now = Instant::now();
+        let start = self
+            .latch
+            .filter(|&latch| latched(latch, (x, y), now))
+            .map_or((x, y), |(_, start)| start);
+        self.latch = Some((now, start));
         if !smooth {
             return self.scroll_by(dy);
         }

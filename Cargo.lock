@@ -1240,6 +1240,7 @@ dependencies = [
  "lode-css",
  "lode-dom",
  "lode-layout",
+ "lode-net",
  "lode-paint",
  "lode-text",
  "lodestone",

@@ -7,7 +7,9 @@ use lode_gpu::{
     LayerKind, MainThreadReason, Mode, Output, PowerPreference, Scene, TILE_SIZE, Viewport,
 };
 use lode_paint::{DisplayItem, DisplayList, Image};
-use lodestone::{AllowAll, Engine, EngineConfig, InputEvent, Url, View, ViewConfig};
+use lodestone::{
+    AllowAll, Engine, EngineConfig, InputEvent, Url, View, ViewConfig, ViewEvent, ViewServices,
+};
 use std::sync::{Arc, OnceLock};
 
 /// A high-performance context, opened by [`gpu`] before any test draws and never dropped:
@@ -1889,6 +1891,42 @@ fn an_iframe_with_a_sticky_header_scrolls_on_the_compositor() {
     assert!(scrolled.is_empty(), "{scrolled:?}");
 }
 
+#[test]
+fn an_iframe_with_a_fixed_header_scrolls_on_the_compositor() {
+    // The header and the corner box stay in the frame while the thread scrolls it.
+    let page = "<!doctype html><body style='margin:0'>\
+        <iframe style='display:block;margin:20px;width:240px;height:160px;border:2px solid #333' \
+        srcdoc=\"<body style='margin:0;background:#eef'><div style='overflow:hidden;height:9px'>\
+        <div style='position:fixed;top:0;left:0;right:0;height:30px;background:#c33'>head</div>\
+        </div><div style='height:700px;background:linear-gradient(#fc3,#36c)'><p>one</p></div>\
+        <div style='position:fixed;bottom:4px;right:4px;width:20px;height:20px;\
+        background:#3c3'></div></body>\">\
+        </iframe><div style='height:2000px;background:linear-gradient(#fcf,#9f9)'></div></body>";
+    let mut v = view(320, 260, 1.0, page);
+    let (t, commit, _) = thread_for(&mut v);
+    let scene = commit.scene.clone();
+    assert_eq!(scene.plan().mode, Mode::Threaded);
+    let frame = (0..scene.plan().layers.len())
+        .find_map(|i| scene.scroll_chain(i).first().map(|b| b.node))
+        .expect("the frame is a scroll layer");
+    t.commit(commit);
+    let first = complete_frame(&t, 0, &mut Vec::new());
+    assert_same(&first, &cpu(&mut v), 1, "first frame");
+    let mut at = 0;
+    for dy in [10, 30, 400] {
+        at += dy;
+        t.wheel_at(100, 100, dy);
+        assert_eq!(box_scrolled_to(&t), (frame, (0, at)));
+        t.redraw();
+        let shown = complete_frame(&t, 0, &mut Vec::new());
+        v.scroll_layer_to(frame, 0.0, at as f32);
+        assert_same(&shown, &cpu(&mut v), 1, &format!("the frame at {at}"));
+        // The header (at 22, 22 in the window) is where it was.
+        let i = ((40 * shown.width + 200) * 4) as usize;
+        assert_eq!(shown.rgba[i..i + 3], [0xcc, 0x33, 0x33], "at {at}");
+    }
+}
+
 /// A scrollable box (x 20..220, y 20..170) with a sticky header between a band and a long
 /// gradient with text, above a long page.
 const BOX_STICKY_PAGE: &str = "<!doctype html><body style='margin:0'>\
@@ -2129,18 +2167,27 @@ fn a_wheel_over_a_scrollable_box_goes_back_to_the_view() {
             return taken;
         }
     };
-    // Above the box: the thread scrolls the page.
-    t.wheel_at(10, 100, 120);
+    // Above the box: the thread scrolls the page. The box moves up with it and is then under
+    // the pointer, but the wheel goes on scrolling the page.
+    t.wheel_at(10, 100, 110);
+    t.wheel_at(12, 97, 10);
     assert!(wheel(&t));
+    assert!(wheel(&t), "the page keeps the wheel");
     complete_frame(&t, 120, &mut scrolled);
-    // The box moved up with the page: at y 100 of the viewport it is now under the pointer.
-    t.wheel_at(10, 100, 40);
+    // With the pointer moved it is a new scroll, which the box takes.
+    t.wheel_at(10, 115, 40);
     assert!(!wheel(&t), "the box takes the wheel");
     // Below it again, the page.
     t.wheel_at(10, 230, 40);
     assert!(wheel(&t));
     complete_frame(&t, 160, &mut scrolled);
+    // The two quick ones may be reported as one.
+    scrolled.retain(|&y| y != 110);
     assert_eq!(scrolled, [120, 160]);
+    // A pause ends it too.
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    t.wheel_at(10, 100, 40);
+    assert!(!wheel(&t), "a new scroll");
 }
 
 #[test]
@@ -2512,7 +2559,7 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
         200,
         1.0,
         &format!(
-            "<body style='margin:0'><div style='margin-top:40px;height:60px;overflow:hidden'>             <iframe srcdoc='<p>x' style='display:block;width:100px;height:100px;border:2px solid'>             </iframe></div>{long}</body>"
+            "<body style='margin:0'><div style='margin-top:40px;height:60px;overflow:hidden'>             <iframe srcdoc='<p style=height:300px>x' style='display:block;width:100px;height:100px;border:2px solid'>             </iframe></div>{long}</body>"
         ),
     );
     let s = v.paint_snapshot().expect("a page");
@@ -2549,8 +2596,13 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
             false,
         ),
         (
-            "a listener on an element",
+            "a listener on an element (a wheel region)",
             "document.getElementById('d').addEventListener('wheel', () => {})",
+            true,
+        ),
+        (
+            "a blocking listener on the document element",
+            "document.documentElement.addEventListener('wheel', () => {}, {passive: false})",
             false,
         ),
         (
@@ -2612,6 +2664,10 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
     // A handler content attribute counts before its handler exists.
     let mut v =
         scripted_view("<div onwheel='return false' style='height:2000px'></div><script>1</script>");
+    assert_eq!(v.paint_snapshot().expect("a page").wheel_regions.len(), 1);
+    let mut v = scripted_view(
+        "<body onwheel='return false'><div style='height:2000px'></div><script>1</script>",
+    );
     assert_eq!(v.paint_snapshot().expect("a page").scroll_limit, None);
 }
 
@@ -2706,7 +2762,59 @@ fn commit_with_thumb(v: &mut View) -> (Commit, Viewport) {
 
 #[test]
 fn the_compositor_thread_moves_the_scrollbar_thumb_too() {
-    let mut v = view_with_bars(320, 240, PAGE);
+    thumb_moves_on_the_thread(PAGE);
+}
+
+#[test]
+fn a_track_and_a_sideways_bar_stay_while_the_thread_moves_the_thumb() {
+    let track = "<style>html{scrollbar-color:#b02 #cde}</style>";
+    thumb_moves_on_the_thread(&format!("{PAGE}{track}"));
+    thumb_moves_on_the_thread(&format!("{PAGE}<style>body{{min-width:700px}}</style>"));
+    thumb_moves_on_the_thread(&format!(
+        "{PAGE}{track}<style>body{{min-width:700px}}</style>"
+    ));
+}
+
+#[test]
+fn the_page_scrolls_over_a_fixed_canvas_background() {
+    for (what, css) in [
+        ("a gradient", "background:linear-gradient(#fc3,#36c) fixed"),
+        (
+            "between layers that scroll",
+            "background:linear-gradient(90deg,#fff8 50%,#0000 0) 0 0/40px 300px,\
+             linear-gradient(45deg,#c33a,#3c30) fixed,linear-gradient(#ff8,#8ff)",
+        ),
+        (
+            "with a blend",
+            "background:linear-gradient(#fc3,#36c) fixed,linear-gradient(90deg,#8c8,#c8c);\
+             background-blend-mode:multiply",
+        ),
+    ] {
+        let page = format!("{PAGE}<style>body{{{css}}}</style>");
+        let mut v = view(400, 260, 1.0, &page);
+        let (scene, vp, fonts) = scene_of(&mut v);
+        if what != "with a blend" {
+            assert_eq!(scene.plan().mode, Mode::Threaded, "{what}");
+        }
+        let mut c = compositor();
+        c.set_scene(scene.clone());
+        for y in [0, 90, 517] {
+            // Painted for the view's own offset, too.
+            v.scroll_page_to(y as f32);
+            if !scene.threaded() {
+                let (scene, ..) = scene_of(&mut v);
+                c.set_scene(scene);
+            }
+            let at = Viewport { scroll_y: y, ..vp };
+            let out = c.render(&fonts, at, 0).unwrap();
+            assert!(out.missing.is_empty());
+            assert_same(&out.frame, &cpu(&mut v), 2, &format!("{what}, at {y}"));
+        }
+    }
+}
+
+fn thumb_moves_on_the_thread(page: &str) {
+    let mut v = view_with_bars(320, 240, page);
     let (commit, vp) = commit_with_thumb(&mut v);
     assert!(
         commit.scroll_limit.is_some(),
@@ -3035,6 +3143,53 @@ fn a_blend_beside_a_sticky_sidebar_reads_the_layers_below_on_the_compositor() {
     );
 }
 
+#[test]
+fn blends_in_a_carousel_and_clear_of_a_sticky_box_scroll_on_the_compositor() {
+    // As on a news site: a row that scrolls sideways has a frosted badge and a multiplied
+    // image, and a sticky ad further down cannot come up to the blend at the top.
+    let page = "<!doctype html><body style='margin:0;background:#eef'>\
+         <aside style='position:absolute;top:500px;left:20px;width:80px;height:300px'>\
+         <div style='position:sticky;top:10px;height:60px;background:#36c'></div></aside>\
+         <div style='position:relative;height:40px;background:linear-gradient(90deg,#fc3,#c3f)'>\
+         <div style='position:absolute;inset:5px;background:#8c8;mix-blend-mode:multiply'></div>\
+         </div><div id=row style='position:relative;overflow:auto hidden;width:300px;height:90px;\
+         white-space:nowrap;font-size:0;scrollbar-width:none'>\
+         <div style='display:inline-block;width:200px;height:90px;\
+         background:linear-gradient(#fc3,#36c)'></div>\
+         <div style='display:inline-block;width:400px;height:60px;background:#8c8;\
+         mix-blend-mode:multiply'></div>\
+         <div style='position:absolute;left:150px;top:30px;width:90px;height:30px;\
+         backdrop-filter:blur(3px) grayscale(1);border-radius:9px'></div></div>\
+         <div style='height:1500px'></div></body>";
+    let mut v = view(400, 260, 1.0, page);
+    v.pump(std::time::Instant::now());
+    for x in [0.0, 70.0] {
+        v.send_input(InputEvent::WheelAt {
+            x: 100.0,
+            y: 80.0,
+            delta_x: x,
+            delta_y: 0.0,
+        });
+        let (scene, vp, fonts) = scene_of(&mut v);
+        assert_eq!(scene.plan().mode, Mode::Threaded);
+        let mut c = compositor();
+        c.set_scene(scene.clone());
+        for dy in [0, 30, 480, 700] {
+            let at = Viewport { scroll_y: dy, ..vp };
+            let out = c.render(&fonts, at, 0).unwrap();
+            assert!(out.missing.is_empty());
+            assert_exact(
+                &out.frame,
+                &scene,
+                &fonts,
+                at,
+                2,
+                &format!("{x}, scroll {dy}"),
+            );
+        }
+    }
+}
+
 /// A frosted header (`backdrop-filter` over the page) that is `position` `pos`, over stripes
 /// and text that scroll under it.
 fn frosted_page(pos: &str) -> String {
@@ -3142,11 +3297,20 @@ fn a_page_with_more_carousels_than_layers_keeps_the_biggest_on_the_compositor() 
 
 /// The M5 exit check, "scrolling at display rate on the corpus while script runs", measured:
 /// run with `LODE_SITES` set to the pages of `tests/sites/pages.zip` unzipped (and optionally
-/// `LODE_SIZES`, e.g. `1280x800@1,390x844@3`, and `LODE_PAGES`, e.g. `1-10,75`):
+/// `LODE_SIZES`, in CSS px and the device scale, e.g. `1280x800@1,390x844@3`, and `LODE_PAGES`, e.g. `1-10,75`):
 ///
 /// ```sh
 /// LODE_SITES=/tmp/sites cargo test --release -p lode-gpu --test compositor \
 ///     scrolling_the_corpus -- --ignored --nocapture
+/// ```
+///
+/// With `LODE_LIVE` set to `tests/sites-live/sites.txt` instead, the pages are those of the live
+/// corpus (M6 gate 5), loaded over the network and left to run for up to 15 s:
+///
+/// ```sh
+/// LODE_LIVE=$PWD/tests/sites-live/sites.txt LODE_SIZES=1280x800@1 LODE_PAGES=1-50 \
+///     cargo test --release -p lode-gpu --test compositor scrolling_the_corpus \
+///     -- --ignored --nocapture
 /// ```
 ///
 /// Each page is loaded with scripts on and committed to a compositor thread once; the view is
@@ -3160,20 +3324,33 @@ fn a_page_with_more_carousels_than_layers_keeps_the_biggest_on_the_compositor() 
 #[ignore = "a measurement over the site corpus; needs LODE_SITES"]
 fn scrolling_the_corpus_at_display_rate() {
     use std::time::{Duration, Instant};
-    let Ok(dir) = std::env::var("LODE_SITES") else {
-        panic!("set LODE_SITES to the unzipped tests/sites/pages.zip");
-    };
+    // The live pages by number, when they are asked for.
+    let live: Option<Vec<(u32, String)>> = std::env::var("LODE_LIVE").ok().map(|path| {
+        let list = std::fs::read_to_string(path).expect("the list of live sites");
+        list.lines()
+            .filter(|l| !l.starts_with('#'))
+            .filter_map(|l| {
+                let mut fields = l.split(" | ");
+                let n = fields.next()?.trim().parse().ok()?;
+                Some((n, fields.nth(1)?.trim().to_owned()))
+            })
+            .collect()
+    });
+    let dir = std::env::var("LODE_SITES").unwrap_or_default();
+    assert!(
+        live.is_some() || !dir.is_empty(),
+        "set LODE_SITES to the unzipped tests/sites/pages.zip, or LODE_LIVE"
+    );
     let sizes: Vec<(u32, u32, f32)> = std::env::var("LODE_SIZES")
         .unwrap_or_else(|_| "1280x800@1,390x844@3".into())
         .split(',')
         .map(|s| {
             let (wh, scale) = s.split_once('@').unwrap_or((s, "1"));
             let (w, h) = wh.split_once('x').expect("WIDTHxHEIGHT@SCALE");
-            (
-                w.parse().unwrap(),
-                h.parse().unwrap(),
-                scale.parse().unwrap(),
-            )
+            // CSS px and the device scale, as phones are named; the view takes device px.
+            let scale: f32 = scale.parse().unwrap();
+            let device = |v: &str| (v.parse::<f32>().unwrap() * scale).round() as u32;
+            (device(w), device(h), scale)
         })
         .collect();
     let pages: Vec<u32> = std::env::var("LODE_PAGES")
@@ -3192,6 +3369,8 @@ fn scrolling_the_corpus_at_display_rate() {
     }
     let tick = Duration::from_micros(16_667);
     for &(width, height, scale) in &sizes {
+        let css = |v: u32| (v as f32 / scale).round() as u32;
+        let size = format!("{}x{}@{scale}", css(width), css(height));
         let (mut fluid, mut measured, mut holes, mut frames, mut fits) = (0, 0, 0, 0, 0);
         let (mut slow, mut floors): (Vec<Duration>, Vec<Duration>) = (Vec::new(), Vec::new());
         let mut times: Vec<Duration> = Vec::new();
@@ -3202,22 +3381,45 @@ fn scrolling_the_corpus_at_display_rate() {
                 show_scrollbars: true,
                 ..EngineConfig::default()
             });
-            let mut v = engine.create_view(
+            let mut services = ViewServices::new(Box::new(AllowAll));
+            if live.is_some() {
+                let fetcher =
+                    lode_net::HttpFetcher::new().with_cookie_jar(lode_net::CookieJar::new());
+                services.fetcher = Some(Arc::new(lode_net::CachingFetcher::new(fetcher)));
+            }
+            let mut v = engine.create_view_with(
                 ViewConfig {
                     width,
                     height,
                     scale_factor: scale,
                 },
-                Box::new(AllowAll),
+                services,
             );
-            v.set_load_mode(lodestone::LoadMode::Immediate);
-            v.load_url(&format!("file://{dir}/{i:03}.html"));
-            for _ in 0..5 {
-                v.pump(Instant::now());
+            if let Some(live) = &live {
+                let Some((_, url)) = live.iter().find(|(n, _)| *n == i) else {
+                    continue;
+                };
+                v.load_url(url);
+                // Until 3 s after the load, at most 15 s.
+                let mut until = Instant::now() + Duration::from_secs(15);
+                while Instant::now() < until {
+                    v.pump(Instant::now());
+                    let loaded = |e: &ViewEvent| matches!(e, ViewEvent::LoadFinished { .. });
+                    if v.drain_events().iter().any(loaded) {
+                        until = until.min(Instant::now() + Duration::from_secs(3));
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            } else {
+                v.set_load_mode(lodestone::LoadMode::Immediate);
+                v.load_url(&format!("file://{dir}/{i:03}.html"));
+                for _ in 0..5 {
+                    v.pump(Instant::now());
+                }
+                v.drain_events();
             }
-            v.drain_events();
             let Some(s) = v.paint_snapshot() else {
-                println!("{width}x{height}@{scale} {i:03} no page");
+                println!("{size} {i:03} no page");
                 continue;
             };
             measured += 1;
@@ -3346,12 +3548,12 @@ fn scrolling_the_corpus_at_display_rate() {
             }
             if limit == Some(0) {
                 fits += 1;
-                println!("{width}x{height}@{scale} {i:03} fits the viewport");
+                println!("{size} {i:03} fits the viewport");
                 continue;
             }
             for (n, y, delay, elapsed, holes, missing, first) in samples {
                 println!(
-                    "TILE {width}x{height}@{scale} {i:03} wheel={} y={y} delay={delay:?} \
+                    "TILE {size} {i:03} wheel={} y={y} delay={delay:?} \
                           elapsed={elapsed:?} holes={holes} missing={missing} first={first:?}",
                     n + 1
                 );
@@ -3363,7 +3565,7 @@ fn scrolling_the_corpus_at_display_rate() {
             frames += page_frames;
             slow.push(worst);
             println!(
-                "{width}x{height}@{scale} {i:03} {mode:?} limit={limit:?} regions={} \
+                "{size} {i:03} {mode:?} limit={limit:?} regions={} \
                  thread={taken_all} frames={page_frames} late={late} holes={page_holes} slowest={:.1}ms \
                  composite={:.1}ms{}",
                 s.wheel_regions.len() + s.viewport_wheel_regions.len(),
@@ -3389,7 +3591,7 @@ fn scrolling_the_corpus_at_display_rate() {
         };
         let on_time = times.iter().filter(|t| **t <= tick).count();
         println!(
-            "FRAMES {width}x{height}@{scale}: {on_time} of {} within 1/60 s, p50 {:.1}ms, \
+            "FRAMES {size}: {on_time} of {} within 1/60 s, p50 {:.1}ms, \
              p95 {:.1}ms",
             times.len(),
             at(50),
@@ -3397,7 +3599,7 @@ fn scrolling_the_corpus_at_display_rate() {
         );
         let median = floors.get(floors.len() / 2).copied().unwrap_or_default();
         println!(
-            "TOTAL {width}x{height}@{scale}: {fluid}/{} scrolling pages at display rate ({fits} \
+            "TOTAL {size}: {fluid}/{} scrolling pages at display rate ({fits} \
              fit the viewport), {holes} of {frames} frames with holes, slowest frame per page \
              p95 {:.1}ms, composite and read back median {:.1}ms",
             measured - fits,

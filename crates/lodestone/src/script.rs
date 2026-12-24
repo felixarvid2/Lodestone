@@ -488,6 +488,15 @@ pub(crate) fn is_external_classic(doc: &Document, id: NodeId) -> bool {
     classify(doc, id) == Kind::External
 }
 
+/// Whether `n` is an element with one of the attributes `names`.
+fn has_attr(doc: &Document, n: NodeId, names: &[&str]) -> bool {
+    doc.element(n).is_some_and(|e| {
+        e.attrs
+            .iter()
+            .any(|a| a.is_plain() && names.iter().any(|h| a.name.eq_ignore_ascii_case(h)))
+    })
+}
+
 /// Whether any element of `doc` has an event handler content attribute (`onclick`, ...).
 fn has_handler_attribute(doc: &Document) -> bool {
     doc.descendants(doc.root()).any(|n| {
@@ -1906,17 +1915,39 @@ impl ScriptHost {
     /// script. Like timers and frames, listeners do not count against the parse-time budget
     /// [`MAX_PAGE_SCRIPT_TIME`]: each runs under the context's deadline, and a long-lived page
     /// must not lose scripting to the sum of many short listeners.
-    /// Whether a page listener may cancel a `wheel` event over `doc`, the page's document: a
-    /// listener the context reports
-    /// ([`lode_js::JsContext::has_blocking_wheel_listener`]), or an `onwheel` content attribute
-    /// (its handler is created lazily). A context that runs nothing (none yet, disabled,
-    /// poisoned) cancels nothing.
-    pub(crate) fn blocks_wheel(&self, doc: &Document) -> bool {
-        self.blocks(doc, &["wheel", "mousewheel"], &["onwheel"])
+    /// The elements of `doc`, the page's document, whose listeners may cancel a `wheel` event:
+    /// those the context reports ([`lode_js::JsContext::blocking_wheel_nodes`]), or with an
+    /// `onwheel` content attribute (its handler is created lazily). `None` when a listener sees
+    /// every wheel (of `window`, the document, its root element or its body) or is one of a node
+    /// that is no element. A context that runs nothing (none yet, disabled, poisoned) cancels
+    /// nothing.
+    pub(crate) fn wheel_blockers(&self, doc: &Document) -> Option<Vec<lode_dom::NodeId>> {
+        let Some(el) = self.running() else {
+            return Some(Vec::new());
+        };
+        let mut nodes = el.js().blocking_wheel_nodes()?;
+        nodes.retain(|&n| n == doc.root() || doc.is_inclusive_ancestor(doc.root(), n));
+        nodes.extend(
+            doc.descendants(doc.root())
+                .filter(|&n| has_attr(doc, n, &["onwheel"])),
+        );
+        let all = |n: &lode_dom::NodeId| {
+            doc.element(*n).is_none()
+                || Some(*n) == doc.document_element()
+                || Some(*n) == doc.body()
+        };
+        (!nodes.iter().any(all)).then_some(nodes)
+    }
+
+    /// The event loop, when it can run something.
+    fn running(&self) -> Option<&EventLoop> {
+        self.el
+            .as_ref()
+            .filter(|el| !self.disabled && !el.is_poisoned())
     }
 
     /// Whether a listener may cancel `keydown` or `keypress` (the events that can stop a key
-    /// from scrolling), as [`blocks_wheel`](Self::blocks_wheel) for `wheel`.
+    /// from scrolling): one the context reports, or an event handler content attribute.
     pub(crate) fn blocks_keys(&self, doc: &Document) -> bool {
         self.blocks(doc, &["keydown", "keypress"], &["onkeydown", "onkeypress"])
     }
@@ -1941,21 +1972,9 @@ impl ScriptHost {
         listener: impl Fn(&lode_js::JsContext) -> bool,
         attrs: &[&str],
     ) -> bool {
-        let Some(el) = self
-            .el
-            .as_ref()
-            .filter(|el| !self.disabled && !el.is_poisoned())
-        else {
-            return false;
-        };
-        listener(el.js())
-            || doc.descendants(doc.root()).any(|n| {
-                doc.element(n).is_some_and(|e| {
-                    e.attrs.iter().any(|a| {
-                        a.is_plain() && attrs.iter().any(|h| a.name.eq_ignore_ascii_case(h))
-                    })
-                })
-            })
+        self.running().is_some_and(|el| {
+            listener(el.js()) || doc.descendants(doc.root()).any(|n| has_attr(doc, n, attrs))
+        })
     }
 
     pub(crate) fn dispatch(

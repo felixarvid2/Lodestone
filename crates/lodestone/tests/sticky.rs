@@ -251,3 +251,35 @@ fn a_sticky_box_in_a_multicol_container_sticks_to_the_viewport_not_its_column() 
     assert_eq!(px(&f, 50, 40), BLUE);
     assert_ne!(px(&f, 50, 60), BLUE);
 }
+
+/// A box fixed to the viewport does not scroll, so neither do the sticky boxes in it; in a box
+/// that holds it, it scrolls with the page, and they stick to the viewport.
+#[test]
+fn a_sticky_box_in_a_fixed_box_stays_where_it_is() {
+    for (what, hold, scrolled) in [
+        ("free", "", 30),
+        ("held", "will-change:transform;height:900px", 0),
+    ] {
+        let mut v = view(
+            &format!(
+                "<!DOCTYPE html><style>body{{margin:0}}</style><div style='{hold}'>\
+                 <div style='position:fixed;top:0;left:0;width:50px;height:400px;background:red'>\
+                 <div style='height:30px'></div>\
+                 <div id=s style='position:sticky;top:0;height:20px;background:blue'></div>\
+                 </div></div><div style='height:1000px'></div>"
+            ),
+            100,
+            100,
+        );
+        assert_eq!(px(&v.render(), 5, 40), BLUE, "{what}");
+        for s in [60.0, 200.0] {
+            scroll_to(&mut v, s);
+            let f = v.render();
+            assert_eq!(px(&f, 5, scrolled + 10), BLUE, "{what} at {s}");
+            assert_eq!(px(&f, 5, scrolled + 25), RED, "{what} at {s}");
+            assert_eq!(id(&v, 5.0, scrolled as f32 + 10.0), "s", "{what} at {s}");
+            let snapshot = v.paint_snapshot().expect("a page");
+            assert!(snapshot.scroll_limit.is_some(), "{what} on the compositor");
+        }
+    }
+}

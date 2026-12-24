@@ -1020,6 +1020,23 @@ impl FrameSet {
         })
     }
 
+    /// Whether a wheel over the iframe `node` is for its document first: one
+    /// [`may_take_wheels`](Self::may_take_wheels) is right about, or with a script listener
+    /// that may cancel it.
+    pub(crate) fn may_keep_wheels(&self, node: NodeId) -> bool {
+        self.may_take_wheels(node)
+            || self
+                .slots
+                .get(&node)
+                .and_then(|slot| slot.doc.as_ref())
+                .is_some_and(|d| {
+                    d.script
+                        .as_ref()
+                        .is_some_and(|s| s.blocks_wheel(&d.document))
+                        || d.frames.nodes().any(|f| d.frames.may_keep_wheels(f))
+                })
+    }
+
     /// Whether the element with the focus, in a frame's document, is one that cannot keep it
     /// (see [`crate::keyboard::keeps_focus`]).
     pub(crate) fn hides_focus(&self) -> bool {
@@ -2749,7 +2766,9 @@ impl FrameSet {
     /// what [`FrameSet::wheel`] would. That rules out a frame with scroll snapping, with
     /// sticky boxes a compositor cannot move ([`FrameDoc::sticky_layers`]) and with a
     /// container that takes wheels but cannot be a scroll layer inside it
-    /// ([`FrameDoc::inner_layers`]). The frame's own bars are painted outside the scroll group
+    /// ([`FrameDoc::inner_layers`]). A `fixed` background, and fixed boxes in a document that
+    /// scrolls sideways, are placed for the scroll offset too, and a script listener that may cancel a wheel sees it
+    /// first. The frame's own bars are painted outside the scroll group
     /// ([`lode_paint::FrameContent::overlay`]), its containers' in the groups around them.
     /// The port is left for the paint to fill.
     pub(crate) fn scroll_layer(&self, node: NodeId) -> Option<lode_paint::ScrollLayer> {
@@ -2765,7 +2784,12 @@ impl FrameSet {
             && d.sticky_layers()
             && !d.snaps.snaps_viewport()
             && d.snaps.container_nodes().next().is_none()
-            && d.inner_layers().is_some();
+            && d.inner_layers().is_some()
+            && !(d.script.as_ref()).is_some_and(|s| s.blocks_wheel(&d.document))
+            && match lode_paint::follows_viewport(&d.list.items) {
+                (boxes, false) => !(boxes && max_x > 0.0),
+                (_, true) => false,
+            };
         usable.then_some(lode_paint::ScrollLayer {
             node,
             offset: Point {
@@ -5289,7 +5313,12 @@ impl FrameDoc {
             )
         };
         if let Some(item) = crate::forms::caret_item(&self.document, &self.styles, tree) {
-            self.list.items.push(item);
+            let focus = self.document.focus();
+            if focus.is_some_and(|f| scroll::pinned(&self.document, &self.styles, f)) {
+                self.list.items.extend(scroll::pinned_item(item));
+            } else {
+                self.list.items.push(item);
+            }
         }
         // The frame's bars are the last items, so they paint above everything in the frame
         // (nested frames included) and inside the clip the page paints the frame with. Their
@@ -5414,10 +5443,17 @@ impl FrameDoc {
         Some(out)
     }
 
-    /// The hit map's target at the document point `(x, y)`, its sticky groups moved for the
-    /// frame's scroll.
+    /// The hit map's target at the document point `(x, y)`, its sticky and fixed groups moved
+    /// for the frame's scroll.
     fn hit_region(&self, x: f32, y: f32) -> Option<lode_paint::HitRegion> {
-        self.hits.hit_sticky(x, y, self.scroll_y)
+        self.hits.hit_scrolled(
+            x,
+            y,
+            Point {
+                x: self.scroll_x,
+                y: self.scroll_y,
+            },
+        )
     }
 
     /// Whether the document's sticky boxes, if any, let it be a scroll layer: those that follow

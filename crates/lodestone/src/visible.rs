@@ -79,9 +79,8 @@ struct Doc<'a> {
     hits: &'a lode_paint::HitMap,
     frames: &'a FrameSet,
     base: &'a Url,
-    /// What the hit map is asked with (see `HitMap::hit_stack`).
+    /// What the hit map is asked with (see `HitMap::hit_scrolled`).
     scroll: Point,
-    sticky: Option<f32>,
     /// Viewport position of the document's origin, and the part of the viewport it shows in.
     origin: (f32, f32),
     window: Option<Rect>,
@@ -144,7 +143,7 @@ impl Doc<'_> {
     fn shows(&self, text: NodeId, r: Rect) -> bool {
         let x = r.x + r.width / 2.0 - self.origin.0;
         let y = r.y + r.height / 2.0 - self.origin.1;
-        for n in self.hits.hit_stack(x, y, self.scroll, self.sticky) {
+        for n in self.hits.hit_stack_scrolled(x, y, self.scroll) {
             if n == text {
                 return true;
             }
@@ -586,7 +585,7 @@ impl Reader<'_> {
     }
 
     fn document(&mut self, d: &Doc<'_>) {
-        let mut targets = d.hits.painted_targets(d.scroll, d.sticky);
+        let mut targets = d.hits.painted_targets(d.scroll);
         if d.path.is_empty() {
             let mut away = NodeMap::default();
             targets.retain(|t| !self.view.is_put_away(t.node, &mut away));
@@ -632,8 +631,7 @@ impl Reader<'_> {
                 hits,
                 frames,
                 base: frame.urls().1,
-                scroll: Point::default(),
-                sticky: Some(sy),
+                scroll: Point { x: sx, y: sy },
                 origin: (content.x - sx, content.y - sy),
                 window: if self.whole {
                     None
@@ -769,7 +767,6 @@ impl View {
                 x: page.scroll_x,
                 y: self.scroll_y,
             },
-            sticky: None,
             origin: (-page.scroll_x, -self.scroll_y),
             window: (!whole).then(|| self.screen()),
         });
@@ -827,16 +824,13 @@ impl View {
         let page = self.page.as_ref()?;
         let mut origin = (-page.scroll_x, -self.scroll_y);
         let (mut doc, mut hits, mut frames) = (&page.document, &page.hit_map, &page.subframes);
-        let (mut scroll, mut sticky) = (
-            Point {
-                x: page.scroll_x,
-                y: self.scroll_y,
-            },
-            None,
-        );
+        let mut scroll = Point {
+            x: page.scroll_x,
+            y: self.scroll_y,
+        };
         for iframe in path {
             let rect = hits
-                .painted_targets(scroll, sticky)
+                .painted_targets(scroll)
                 .into_iter()
                 .find(|t| t.node == *iframe)?
                 .rect?;
@@ -845,13 +839,13 @@ impl View {
             let (inner_hits, (sx, sy)) = frame.hits_and_scroll();
             origin = (origin.0 + content.x - sx, origin.1 + content.y - sy);
             (doc, hits, frames) = (frame.document(), inner_hits, frame.parts().3);
-            (scroll, sticky) = (Point::default(), Some(sy));
+            scroll = Point { x: sx, y: sy };
         }
         if !doc.contains(*node) {
             return None;
         }
         let rects: Vec<Rect> = hits
-            .painted_targets(scroll, sticky)
+            .painted_targets(scroll)
             .into_iter()
             .filter(|t| doc.is_flat_inclusive_ancestor(*node, t.node))
             .filter_map(|t| t.visible)

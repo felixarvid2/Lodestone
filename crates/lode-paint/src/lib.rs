@@ -106,6 +106,7 @@ mod color_bitmap;
 mod controls;
 mod damage;
 mod filter;
+mod frame_fixed;
 mod gradient;
 mod image;
 mod mask;
@@ -123,6 +124,7 @@ pub use filter::{
     MAX_FILTER_BLUR, MAX_FILTER_BLURS, MAX_FILTER_OFFSET, MAX_FILTER_PIXELS, MAX_FILTER_WORK,
     filter_bounds, filter_growth, filter_matrix,
 };
+pub use frame_fixed::follows_viewport;
 pub use gradient::{ColorStop, GradientShape};
 pub use mask::{
     MAX_MASK_PIXELS, MAX_MASK_TILES, MAX_MASK_WORK, MaskBorderLayer, MaskGradient, MaskImage,
@@ -135,7 +137,7 @@ use std::collections::HashMap;
 
 use lode_css::{BorderRadius, BorderStyle, Color, Edges, FilterFunction, LengthPercentage};
 use lode_image::blur::{box_blur_h, box_blur_radii, box_blur_v};
-use lode_layout::{BulletShape, DecorationKind, EdgeSizes, ListMarker, Point, Rect};
+use lode_layout::{BulletShape, DecorationKind, EdgeSizes, ListMarker, Point, Rect, Size};
 use lode_text::{FontId, PathCmd, ShapedGlyph};
 use tiny_skia::{FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
@@ -1130,26 +1132,24 @@ impl ListBuilder {
                 },
             ),
         };
-        // The frame's `fixed` background layers and fixed boxes are relative to its own
-        // viewport, which is the top of its document here: they scroll with it.
         let overlay = if layer.is_some() {
             frame.overlay.min(frame.items.len())
         } else {
             0
         };
         let (body, bars) = frame.items.split_at(frame.items.len() - overlay);
-        let items = body
-            .iter()
-            .filter(|item| !matches!(item, DisplayItem::PushFixed | DisplayItem::PopFixed))
-            .cloned()
-            .map(|mut item| {
-                if let DisplayItem::Gradient { fixed, .. }
-                | DisplayItem::BackgroundImage { fixed, .. } = &mut item
-                {
-                    *fixed = false;
-                }
-                item
-            });
+        // What is fixed to the frame's viewport stays at its place in the content box.
+        let scroll = match &layer {
+            Some(layer) => frame_fixed::Scroll::Layer(layer.max_y),
+            None => {
+                frame_fixed::Scroll::At(content.x.round() - shift.0, content.y.round() - shift.1)
+            }
+        };
+        let view = Size {
+            width: content.width,
+            height: content.height,
+        };
+        let items = frame_fixed::place(body, &scroll, view);
         // A document with scroll groups of its own in a scroll layer is moved to its place
         // item by item, so that a compositor can scroll those groups inside it (it cannot in a
         // transform group); one it cannot move that way is painted in a transform group.
@@ -1159,8 +1159,8 @@ impl ListBuilder {
                 .any(|i| matches!(i, DisplayItem::PushScroll { .. })))
         .then(|| {
             items
-                .clone()
-                .map(|item| translated_item(&item, shift.0, shift.1))
+                .iter()
+                .map(|item| translated_item(item, shift.0, shift.1))
                 .collect()
         })
         .flatten();
@@ -3866,7 +3866,20 @@ fn paint_backgrounds(
             layers.push((layer, None, images.get(url)));
         }
     }
+    // The canvas fills the viewport at every offset, so its fixed layers are fixed groups, which
+    // a compositor scrolls the page over.
+    let pins = canvas.is_some() && out.no_fixed == 0 && out.open.is_empty();
+    let mut pinned = false;
     for (layer, gradient, image) in layers.into_iter().rev() {
+        let pin = pins && layer.attachment == lode_css::BackgroundAttachment::Fixed;
+        if pin != pinned {
+            if pin {
+                out.push_fixed();
+            } else {
+                out.pop_group();
+            }
+            pinned = pin;
+        }
         let (clip, clip_radii) = match canvas {
             Some(c) => (c, CornerRadii::ZERO),
             None => area(area_of(layer.clip, layer.attachment)),
@@ -3881,7 +3894,7 @@ fn paint_backgrounds(
             lode_css::BackgroundAttachment::Fixed => {
                 if out.no_fixed == 0 {
                     origin = out.viewport;
-                    fixed = true;
+                    fixed = !pin;
                 }
             }
             // The scrollable overflow area of a scroll container, which moved with the
@@ -3920,6 +3933,9 @@ fn paint_backgrounds(
                 out.pop_group();
             }
         }
+    }
+    if pinned {
+        out.pop_group();
     }
     if blended {
         out.pop_group();
@@ -8732,36 +8748,14 @@ impl HitMap {
     /// `point` of such a target are in the box's own (unscrolled layout) coordinates.
     pub fn hit_scrolled(&self, x: f32, y: f32, scroll: Point) -> Option<HitRegion> {
         let mut top = None;
-        self.visit_hits(x, y, scroll, None, |hit| top = hit);
-        top
-    }
-
-    /// [`HitMap::hit`] with the sticky groups outside every scroll group moved for a viewport
-    /// scrolled down by `sticky_y` (CSS px), the targets of `position: fixed` boxes left at
-    /// `(x, y)`: the list of an iframe's document, whose fixed boxes are painted at the top
-    /// of the document and whose sticky groups move with the frame's scroll.
-    pub fn hit_sticky(&self, x: f32, y: f32, sticky_y: f32) -> Option<HitRegion> {
-        let mut top = None;
-        self.visit_hits(x, y, Point::default(), Some(sticky_y), |hit| top = hit);
+        self.visit_hits(x, y, scroll, |hit| top = hit);
         top
     }
 
     /// All hit owners in front-to-back paint order, including repeated fragments.
     pub fn hit_stack_scrolled(&self, x: f32, y: f32, scroll: Point) -> Vec<lode_dom::NodeId> {
-        self.hit_stack(x, y, scroll, None)
-    }
-
-    /// [`HitMap::hit_stack_scrolled`], or with `sticky_y` the owners [`HitMap::hit_sticky`]
-    /// picks the first of.
-    pub fn hit_stack(
-        &self,
-        x: f32,
-        y: f32,
-        scroll: Point,
-        sticky_y: Option<f32>,
-    ) -> Vec<lode_dom::NodeId> {
         let mut hits = vec![];
-        self.visit_hits(x, y, scroll, sticky_y, |hit| {
+        self.visit_hits(x, y, scroll, |hit| {
             if let Some(h) = hit {
                 hits.push(h.node)
             }
@@ -8770,20 +8764,12 @@ impl HitMap {
         hits
     }
 
-    fn visit_hits(
-        &self,
-        x: f32,
-        y: f32,
-        scroll: Point,
-        sticky_y: Option<f32>,
-        mut visit: impl FnMut(Option<HitRegion>),
-    ) {
+    fn visit_hits(&self, x: f32, y: f32, scroll: Point, mut visit: impl FnMut(Option<HitRegion>)) {
         if !(x.is_finite() && y.is_finite()) {
             return;
         }
         let sx = if scroll.x.is_finite() { scroll.x } else { 0.0 };
         let sy = if scroll.y.is_finite() { scroll.y } else { 0.0 };
-        let sticky_y = sticky_y.filter(|v| v.is_finite()).unwrap_or(sy);
         let q = self.index.query(y, y);
         // Query points, innermost last: the document point, then one per open transform group
         // (`None` for a group that cannot be hit).
@@ -8854,7 +8840,7 @@ impl HitMap {
                     points.push(local);
                 }
                 DisplayItem::PushSticky { shift } => {
-                    let at = bases.last().copied().unwrap_or(sticky_y);
+                    let at = bases.last().copied().unwrap_or(sy);
                     let dy = shift.at(at);
                     bases.push(at - dy);
                     points.push(point.map(|(px, py)| (px, py - dy)));

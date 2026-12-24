@@ -718,14 +718,31 @@ fn default_passive(shared: &Shared, recv: &Recv, ty: &str) -> bool {
 /// the document's `onwheel` attributes itself.
 pub(super) fn blocks(shared: &Shared, types: &[&str], passive_too: bool) -> bool {
     let m = shared.events.store.map.borrow();
-    m.values().flat_map(|t| &t.list).any(|l| {
-        types.contains(&&*l.ty)
-            && !l.removed.get()
-            && match &l.cb {
-                Cb::Handler(h) => !matches!(&*h.borrow(), HandlerValue::None),
-                _ => passive_too || !l.passive,
-            }
-    })
+    m.values()
+        .flat_map(|t| &t.list)
+        .any(|l| hears(l, types, passive_too))
+}
+
+fn hears(l: &Listener, types: &[&str], passive_too: bool) -> bool {
+    types.contains(&&*l.ty)
+        && !l.removed.get()
+        && match &l.cb {
+            Cb::Handler(h) => !matches!(&*h.borrow(), HandlerValue::None),
+            _ => passive_too || !l.passive,
+        }
+}
+
+/// The nodes with a listener or handler that may cancel an event of one of `types`, as
+/// [`blocks`] looks for them; `None` when `window` has one.
+pub(super) fn blocking_nodes(shared: &Shared, types: &[&str]) -> Option<Vec<NodeId>> {
+    let m = shared.events.store.map.borrow();
+    m.iter()
+        .filter(|(_, t)| t.list.iter().any(|l| hears(l, types, false)))
+        .map(|(key, _)| match key {
+            Tk::Node(n) => Some(*n),
+            Tk::Window => None,
+        })
+        .collect()
 }
 
 fn remove_options(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<bool> {

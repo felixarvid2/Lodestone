@@ -114,6 +114,7 @@ mod stylesheets;
 mod submit;
 mod transitions;
 mod visible;
+mod wheel_blockers;
 mod windows;
 pub use lode_js::dom::permissions::{
     Decision as WebDecision, GamepadSnapshot, PickedFile, Request as WebRequest, SpeechVoice,
@@ -1184,6 +1185,8 @@ struct Page {
     /// For the scroll containers and `<iframe>` boxes under a transform or in a fixed box:
     /// where they are painted ([`scroll::paint_spaces`]).
     region_spaces: lode_dom::NodeMap<Option<scroll::PaintSpace>>,
+    /// Where script listeners may cancel a wheel.
+    wheel_blockers: wheel_blockers::WheelBlockers,
     /// The scroll containers the last paint left unscrolled for the rasterizer to move
     /// (`Page::scroll_layers`), by element.
     scroll_layers: lode_dom::NodeMap<lode_paint::ScrollLayer>,
@@ -1413,6 +1416,7 @@ impl Page {
                 .focus()
                 .is_some_and(|f| self.document.edit_host(f).is_some());
         let frames: lode_dom::NodeSet = self.subframes.nodes().collect();
+        let listened = self.note_wheel_listeners();
         self.scroll_layers = if deferrable {
             self.scroll_layers(&frames)
         } else {
@@ -1481,11 +1485,16 @@ impl Page {
         } else {
             lode_layout::box_frames(tree, &self.subframes.nodes().collect())
         };
+        if !listened.is_empty() {
+            self.wheel_blockers
+                .place(lode_layout::box_frames(tree, &listened));
+        }
         // Where the transformed and fixed boxes among them are painted.
         let moved: lode_dom::NodeSet = self
             .frames
             .iter()
             .chain(&self.frame_boxes)
+            .chain(self.wheel_blockers.boxes())
             .filter(|&(n, f)| f.transformed || self.in_fixed(*n))
             .map(|(n, _)| *n)
             .collect();
@@ -1507,8 +1516,13 @@ impl Page {
         if let Some(item) = forms::caret_item(&self.document, &self.styles, tree)
             .or_else(|| interaction::edit_caret(&self.document, &self.styles, tree))
         {
-            // In a sticky box the rasterizer places, the caret moves with the box.
-            match self.document.focus().and_then(|f| self.sticky_of(f)) {
+            // In a fixed box the caret stays with the box, and in a sticky box the rasterizer
+            // places, it moves with the box.
+            let focus = self.document.focus();
+            match focus.and_then(|f| self.sticky_of(f)) {
+                _ if focus.is_some_and(|f| scroll::pinned(&self.document, &self.styles, f)) => {
+                    list.items.extend(scroll::pinned_item(item));
+                }
                 Some(shift) => list.items.extend([
                     lode_paint::DisplayItem::PushSticky { shift },
                     item,
@@ -3450,7 +3464,12 @@ impl View {
     /// The offset follows with [`View::scroll_page_to`]. Nothing happens on a page without
     /// scripts.
     pub fn wheel_scrolled_at(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) {
-        if [x, y, delta_x, delta_y].iter().all(|v| v.is_finite()) && self.dom_listening() {
+        let listening = self.dom_listening()
+            || self
+                .page
+                .as_ref()
+                .is_some_and(|p| !p.frame_boxes.is_empty());
+        if [x, y, delta_x, delta_y].iter().all(|v| v.is_finite()) && listening {
             self.dom_wheel(Some((x, y)), delta_x, delta_y);
         }
     }
@@ -5436,6 +5455,7 @@ impl View {
             painted_x: 0.0,
             sticky_shifts: Default::default(),
             region_spaces: Default::default(),
+            wheel_blockers: Default::default(),
             scroll_layers: Default::default(),
             scrollers: Default::default(),
             snaps: Default::default(),

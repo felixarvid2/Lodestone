@@ -132,6 +132,13 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-24, night: gate 5, measured on 37 live sites on a machine without a GPU: first contentful
+  paint at 0.94 times Chromium's and memory at 0.82 times (medians). 30 of the 31 sites that scroll do
+  so on the compositor while the main thread is held, before 22 of 33: a listener that may cancel a
+  wheel holds back only the wheels over its element, a fixed background of the canvas and a coloured
+  scrollbar track scroll with the rest, and a scroll that has begun is not caught by the boxes that
+  pass. That leaves 60 Hz on a real GPU ([the record](M6_VERIFICATION.md)). And gate 2: fixed boxes in
+  an `<iframe>` stay in the frame's viewport, and the caret of a field in a fixed box stays in it.
 - 2026-12-24, evening: gates 2 and 5, waiting in the sandbox. An answer from the network lay there
   until the page's next look, up to 50 ms later, and only then could the next request leave. Now an
   answer wakes the host, and a page looks again 1 ms after something came. A local page with 300
