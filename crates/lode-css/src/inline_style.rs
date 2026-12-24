@@ -9,6 +9,7 @@ use crate::{
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 mod cssom;
 mod shorthand;
@@ -24,6 +25,15 @@ struct Entry {
     important: bool,
     /// It sets more than one property.
     wide: bool,
+    /// The properties it sets, once somebody asked.
+    sets: OnceLock<Box<[Prop]>>,
+}
+
+impl Entry {
+    fn sets(&self) -> &[Prop] {
+        self.sets
+            .get_or_init(|| shorthand::properties(&self.name).into())
+    }
 }
 
 /// An editable, ordered list of specified declarations, and whether they are those of a document
@@ -73,6 +83,7 @@ fn parse_entry(tokens: &[Token], ends: &[usize], chars: &[char], quirks: bool) -
     Some(Entry {
         // `display` sets a second one that has no name.
         wide: parsed.len() > 1 && name != "display",
+        sets: OnceLock::new(),
         name,
         value,
         important,
@@ -214,10 +225,6 @@ impl InlineStyle {
     pub fn item(&self, index: usize) -> &str {
         self.0.get(index).map_or("", |e| &e.name)
     }
-    fn find(&self, name: &str) -> Option<usize> {
-        let name = canonical(name);
-        self.0.iter().position(|e| e.name == name)
-    }
 
     /// Whether every declaration sets what it is named, and nothing else.
     fn plain(&self) -> bool {
@@ -230,7 +237,7 @@ impl InlineStyle {
         let sets = |e: &&Entry| {
             e.name == name
                 || !wanted.is_empty() && {
-                    let all = shorthand::properties(&e.name);
+                    let all = e.sets();
                     wanted.iter().all(|p| all.contains(p))
                 }
         };
@@ -294,14 +301,11 @@ impl InlineStyle {
     /// `index` sets.
     fn shares(&self, index: usize, counts: impl Fn(usize, &Entry) -> bool) -> bool {
         let entry = &self.0[index];
-        let own = shorthand::properties(&entry.name);
         self.0.iter().enumerate().any(|(i, e)| {
             i != index
                 && (e.wide || entry.wide)
                 && counts(i, e)
-                && shorthand::properties(&e.name)
-                    .iter()
-                    .any(|p| own.contains(p))
+                && e.sets().iter().any(|p| entry.sets().contains(p))
         })
     }
 
@@ -317,9 +321,13 @@ impl InlineStyle {
     /// is replaced by the rest of it. Gives the text it had.
     pub fn remove(&mut self, name: &str) -> Option<String> {
         let name = canonical(name);
+        let at = self.0.iter().position(|e| e.name == name);
+        if name.starts_with("--") || at.is_some_and(|i| !self.shares(i, |_, _| true)) {
+            return at.map(|i| self.0.remove(i).value);
+        }
         let properties = shorthand::properties(&name);
-        if properties.len() <= 1 && self.plain() || name.starts_with("--") {
-            return self.find(&name).map(|i| self.0.remove(i).value);
+        if at.is_none() && properties.len() <= 1 && self.plain() {
+            return None;
         }
         let old = self.value(&name).into_owned();
         self.take_out(&name, &properties, |_| true).then_some(old)
@@ -328,10 +336,14 @@ impl InlineStyle {
     /// Takes what sets `properties`, or is named `name`, out of the declarations for which
     /// `from` holds when they set more, and out of all others.
     fn take_out(&mut self, name: &str, properties: &[Prop], from: impl Fn(&Entry) -> bool) -> bool {
+        let meant = |e: &Entry| e.name == name || e.sets().iter().any(|p| properties.contains(p));
+        if !self.0.iter().any(meant) {
+            return false;
+        }
         let mut changed = false;
         let mut kept = Vec::with_capacity(self.0.len());
         for entry in std::mem::take(&mut self.0) {
-            let own = shorthand::properties(&entry.name);
+            let own = entry.sets();
             let named = entry.name == name;
             if named || !own.is_empty() && own.iter().all(|p| properties.contains(p)) {
                 changed = true;
@@ -355,6 +367,7 @@ impl InlineStyle {
                     name,
                     value,
                     important: entry.important,
+                    sets: OnceLock::from(Box::from(own)),
                 })
             }));
         }
@@ -406,10 +419,9 @@ impl InlineStyle {
         };
         let Some(i) = at.filter(in_place) else {
             if entry.wide || !self.plain() {
-                let properties = shorthand::properties(&entry.name);
                 let important = entry.important;
                 // An important declaration would win over the part that this one sets.
-                self.take_out(&entry.name, &properties, |e| e.important && !important);
+                self.take_out(&entry.name, entry.sets(), |e| e.important && !important);
                 // What the parts of a shorthand add to the list counts as well.
                 if self.0.len() >= MAX_DECLARATIONS {
                     return true;
@@ -418,6 +430,7 @@ impl InlineStyle {
             self.0.push(entry);
             return true;
         };
+        entry.sets = std::mem::take(&mut self.0[i].sets);
         self.0[i] = entry;
         true
     }
