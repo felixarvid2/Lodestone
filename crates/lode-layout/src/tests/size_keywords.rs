@@ -141,7 +141,8 @@ fn keywords_honour_box_sizing_padding_and_border() {
                 size_keywords: lode_css::SizeKeywords {
                     width: K::MaxContent,
                     ..Default::default()
-                },
+                }
+                .into(),
                 ..block()
             },
         );
@@ -169,7 +170,8 @@ fn fit_content_function_uses_box_sizing_for_its_length() {
             size_keywords: lode_css::SizeKeywords {
                 width: K::FitContentLp(LP::Px(60.0)),
                 ..Default::default()
-            },
+            }
+            .into(),
             ..block()
         },
     );
@@ -255,7 +257,8 @@ fn keyword_widths_contribute_to_an_inline_blocks_shrink_to_fit() {
             size_keywords: lode_css::SizeKeywords {
                 width: K::MinContent,
                 ..Default::default()
-            },
+            }
+            .into(),
             ..block()
         },
     );
@@ -285,7 +288,8 @@ fn flex_items_use_width_keywords_as_their_basis() {
             size_keywords: lode_css::SizeKeywords {
                 width: K::MinContent,
                 ..Default::default()
-            },
+            }
+            .into(),
             ..block()
         },
     );
@@ -298,7 +302,8 @@ fn flex_items_use_width_keywords_as_their_basis() {
             size_keywords: lode_css::SizeKeywords {
                 width: K::MaxContent,
                 ..Default::default()
-            },
+            }
+            .into(),
             ..block()
         },
     );
@@ -322,7 +327,8 @@ fn block_axis_keywords_give_the_content_height_in_normal_flow() {
             size_keywords: lode_css::SizeKeywords {
                 height: K::MaxContent,
                 ..Default::default()
-            },
+            }
+            .into(),
             ..block()
         },
     );
@@ -335,7 +341,8 @@ fn block_axis_keywords_give_the_content_height_in_normal_flow() {
             size_keywords: lode_css::SizeKeywords {
                 max_height: K::MinContent,
                 ..Default::default()
-            },
+            }
+            .into(),
             ..block()
         },
     );
@@ -363,7 +370,7 @@ fn nested_keyword_boxes_are_measured_once_each() {
             parent,
             "div",
             ComputedStyle {
-                size_keywords: kws,
+                size_keywords: kws.into(),
                 padding: Edges::all(LP::Px(1.0)),
                 ..block()
             },
@@ -416,7 +423,8 @@ fn maximum_nesting_of_keyword_boxes_fits_in_a_two_mib_stack() {
                                 min_width: K::MinContent,
                                 max_width: K::MaxContent,
                                 ..Default::default()
-                            },
+                            }
+                            .into(),
                             ..ComputedStyle::default()
                         },
                     );
@@ -652,7 +660,8 @@ fn max_height_fit_content_caps_a_fixed_height_in_normal_flow() {
             size_keywords: lode_css::SizeKeywords {
                 max_height: K::FitContent,
                 ..Default::default()
-            },
+            }
+            .into(),
             ..block()
         },
     );
@@ -665,7 +674,8 @@ fn max_height_fit_content_caps_a_fixed_height_in_normal_flow() {
             size_keywords: lode_css::SizeKeywords {
                 min_height: K::FitContent,
                 ..Default::default()
-            },
+            }
+            .into(),
             ..block()
         },
     );
@@ -681,7 +691,8 @@ fn max_height_fit_content_caps_a_fixed_height_in_normal_flow() {
             size_keywords: lode_css::SizeKeywords {
                 max_height: K::FitContent,
                 ..Default::default()
-            },
+            }
+            .into(),
             ..block()
         },
     );
@@ -735,7 +746,8 @@ fn flex_items_treat_block_axis_intrinsic_keywords_as_auto() {
             size_keywords: lode_css::SizeKeywords {
                 max_height: K::FitContent,
                 ..Default::default()
-            },
+            }
+            .into(),
             ..block()
         },
     );
@@ -780,7 +792,8 @@ fn a_margin_adjoining_the_parent_does_not_reduce_the_stretch_size() {
             size_keywords: lode_css::SizeKeywords {
                 height: K::StretchLp(LP::Px(140.0)),
                 ..Default::default()
-            },
+            }
+            .into(),
             margin: Edges {
                 bottom: LPA::Px(40.0),
                 ..Edges::all(LPA::Px(0.0))
@@ -822,7 +835,8 @@ fn stretch_robustness() {
                     min_height: f.clone(),
                     max_height: f,
                     ..Default::default()
-                },
+                }
+                .into(),
                 margin: Edges::all(LPA::Px(1e30)),
                 ..block()
             },

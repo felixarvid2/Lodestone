@@ -1297,32 +1297,44 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
         (Prop::Width, V::Size(v)) => {
             let (l, k) = size_parts(v);
             s.width = l;
-            s.size_keywords.width = k;
+            if s.size_keywords.width != k {
+                s.size_keywords.width = k;
+            }
         }
         (Prop::Height, V::Size(v)) => {
             let (l, k) = size_parts(v);
             s.height = l;
-            s.size_keywords.height = k;
+            if s.size_keywords.height != k {
+                s.size_keywords.height = k;
+            }
         }
         (Prop::MinWidth, V::Size(v)) => {
             let (l, k) = size_parts(v);
             s.min_width = l;
-            s.size_keywords.min_width = k;
+            if s.size_keywords.min_width != k {
+                s.size_keywords.min_width = k;
+            }
         }
         (Prop::MinHeight, V::Size(v)) => {
             let (l, k) = size_parts(v);
             s.min_height = l;
-            s.size_keywords.min_height = k;
+            if s.size_keywords.min_height != k {
+                s.size_keywords.min_height = k;
+            }
         }
         (Prop::MaxWidth, V::Size(v)) => {
             let (l, k) = size_parts(v);
             s.max_width = l;
-            s.size_keywords.max_width = k;
+            if s.size_keywords.max_width != k {
+                s.size_keywords.max_width = k;
+            }
         }
         (Prop::MaxHeight, V::Size(v)) => {
             let (l, k) = size_parts(v);
             s.max_height = l;
-            s.size_keywords.max_height = k;
+            if s.size_keywords.max_height != k {
+                s.size_keywords.max_height = k;
+            }
         }
         (
             Prop::MarginTop | Prop::MarginRight | Prop::MarginBottom | Prop::MarginLeft,
@@ -1366,7 +1378,7 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
         (Prop::Display, V::Display(d)) => s.display = *d,
         (Prop::ContentVisibility, V::ContentVisibility(c)) => s.content_visibility = *c,
         (Prop::Transform, V::Transform(t)) => s.transform = t.clone(),
-        (Prop::Filter, V::Filters(fs)) => s.filter = fs.clone(),
+        (Prop::Filter, V::Filters(fs)) => s.filter = fs.clone().into(),
         (Prop::Translate, V::Translate(t)) => s.set_individual(|i| i.translate = t.clone()),
         (Prop::Rotate, V::Rotate(r)) => s.set_individual(|i| i.rotate = *r),
         (Prop::Scale, V::Scale(v)) => s.set_individual(|i| i.scale = *v),

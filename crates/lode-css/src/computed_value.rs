@@ -2225,7 +2225,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
                 TextOverflowSide::String(s) => string(s),
             }
         }
-        match &s.text_overflow {
+        match &*s.text_overflow {
             TextOverflow::Clip => "clip".into(),
             TextOverflow::Ellipsis => "ellipsis".into(),
             TextOverflow::String(s) => string(s),

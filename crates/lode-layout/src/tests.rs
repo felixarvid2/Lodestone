@@ -10730,7 +10730,7 @@ mod text_overflow {
             s.overflow_y = Overflow::Hidden;
             s.white_space_collapse = WhiteSpace::Nowrap.collapse();
             s.text_wrap_mode = lode_css::TextWrapMode::Nowrap;
-            s.text_overflow = to;
+            s.text_overflow = to.into();
             f(s);
         })
     }
@@ -10958,7 +10958,7 @@ mod text_overflow {
             text_block(80.0, |s| {
                 s.white_space_collapse = WhiteSpace::Nowrap.collapse();
                 s.text_wrap_mode = lode_css::TextWrapMode::Nowrap;
-                s.text_overflow = TextOverflow::Ellipsis;
+                s.text_overflow = TextOverflow::Ellipsis.into();
             }),
         );
         d.text(outer, LONG);

@@ -149,7 +149,7 @@ impl<'a> CqState<'a> {
             node,
             ty: style.container_type,
             vertical: style.writing_mode.is_vertical(),
-            names: style.container_name.clone(),
+            names: style.container_name.to_vec(),
             font_size: style.font_size,
             vars: vars.clone(),
         });

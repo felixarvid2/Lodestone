@@ -3121,12 +3121,11 @@ impl View {
                 },
             );
             if pass != 0
-                || !page.fonts.update(
-                    &sheets,
-                    viewport.style_viewport(),
-                    &environment,
-                    &page.styles.used_font_families(),
-                )
+                || !page
+                    .fonts
+                    .update(&sheets, viewport.style_viewport(), &environment, || {
+                        page.styles.used_font_families()
+                    })
             {
                 break;
             }
@@ -3211,7 +3210,7 @@ impl View {
                 &sheets,
                 self.viewport.style_viewport(),
                 &self.environment,
-                &page.styles.used_font_families(),
+                || page.styles.used_font_families(),
             ) {
                 page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
                 let mut old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
@@ -5238,7 +5237,7 @@ impl View {
             &sheets,
             self.viewport.style_viewport(),
             &self.environment,
-            &styles.used_font_families(),
+            || styles.used_font_families(),
         ) {
             layout_cache = lode_layout::LayoutCache::with_block_reuse();
             (styles, layout, _, _) = style_and_layout(
@@ -6012,7 +6011,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 &sheets,
                 env.viewport.style_viewport(),
                 &env.environment,
-                &page.styles.used_font_families(),
+                || page.styles.used_font_families(),
             )
         {
             page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
@@ -6060,7 +6059,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
             &sheets,
             env.viewport.style_viewport(),
             &env.environment,
-            &page.styles.used_font_families(),
+            || page.styles.used_font_families(),
         ) {
             page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
             if first_style {

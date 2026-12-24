@@ -25,7 +25,7 @@ fn one(decl: &str) -> ComputedStyle {
 }
 
 fn mb(decl: &str) -> MaskBorder {
-    one(decl).mask_border.clone()
+    (*one(decl).mask_border).clone()
 }
 
 #[test]

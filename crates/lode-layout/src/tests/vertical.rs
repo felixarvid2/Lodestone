@@ -1464,7 +1464,7 @@ fn markers_follow_vertical_inline_axis_and_clamps_count_columns() {
         let (tree, c, _) = vertical_text(mode, "abcdefghijklmnopqrstuv", |s| {
             s.text_wrap_mode = lode_css::TextWrapMode::Nowrap;
             s.overflow_y = lode_css::Overflow::Hidden;
-            s.text_overflow = lode_css::TextOverflow::Ellipsis;
+            s.text_overflow = lode_css::TextOverflow::Ellipsis.into();
         });
         let lines = &get(&tree, c).lines;
         assert_eq!(lines.len(), 1);

@@ -87,7 +87,7 @@ fn no_size_term_and_bare_size_simplify() {
     // `calc-size(basis, size)` is the basis itself.
     let s = one("width: calc-size(auto, size)");
     assert_eq!(
-        (s.width, s.size_keywords.width),
+        (s.width, s.size_keywords.width.clone()),
         (auto(), SizeKeyword::None)
     );
     let s = one("width: calc-size(min-content, size)");
@@ -105,7 +105,7 @@ fn no_size_term_and_bare_size_simplify() {
     );
     let s = one("width: calc-size(calc-size(auto, size), size)");
     assert_eq!(
-        (s.width, s.size_keywords.width),
+        (s.width, s.size_keywords.width.clone()),
         (auto(), SizeKeyword::None)
     );
 }

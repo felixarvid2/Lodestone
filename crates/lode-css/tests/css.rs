@@ -5448,7 +5448,7 @@ fn ua_stylesheet_styles_table_elements() {
 // ---------- filter ----------
 
 fn filt(decl: &str) -> Vec<FilterFunction> {
-    one(&format!("filter: {decl}")).filter
+    one(&format!("filter: {decl}")).filter.to_vec()
 }
 
 #[test]
@@ -5598,7 +5598,9 @@ fn filter_function_count_is_capped() {
 // ---------- backdrop-filter ----------
 
 fn backdrop(decl: &str) -> Vec<FilterFunction> {
-    one(&format!("backdrop-filter: {decl}")).backdrop_filter
+    one(&format!("backdrop-filter: {decl}"))
+        .backdrop_filter
+        .to_vec()
 }
 
 #[test]
@@ -6295,9 +6297,9 @@ fn size_keywords_parse_on_width_min_width_and_max_width() {
     let k = |p: &str, v: &str| {
         let s = one(&format!("{p}: {v}"));
         match p {
-            "width" => (s.width, s.size_keywords.width),
-            "min-width" => (s.min_width, s.size_keywords.min_width),
-            _ => (s.max_width, s.size_keywords.max_width),
+            "width" => (s.width, s.size_keywords.width.clone()),
+            "min-width" => (s.min_width, s.size_keywords.min_width.clone()),
+            _ => (s.max_width, s.size_keywords.max_width.clone()),
         }
     };
     for p in ["width", "min-width", "max-width"] {
@@ -6375,9 +6377,9 @@ fn size_keywords_are_stored_on_the_block_axis() {
     let k = |p: &str, v: &str| {
         let s = one(&format!("{p}: {v}"));
         match p {
-            "height" => (s.height, s.size_keywords.height),
-            "min-height" => (s.min_height, s.size_keywords.min_height),
-            _ => (s.max_height, s.size_keywords.max_height),
+            "height" => (s.height, s.size_keywords.height.clone()),
+            "min-height" => (s.min_height, s.size_keywords.min_height.clone()),
+            _ => (s.max_height, s.size_keywords.max_height.clone()),
         }
     };
     for p in ["height", "min-height", "max-height"] {
@@ -6463,9 +6465,9 @@ fn stretch_parses_on_the_block_axis() {
     let k = |p: &str, v: &str| {
         let s = one(&format!("{p}: {v}"));
         match p {
-            "height" => (s.height, s.size_keywords.height),
-            "min-height" => (s.min_height, s.size_keywords.min_height),
-            _ => (s.max_height, s.size_keywords.max_height),
+            "height" => (s.height, s.size_keywords.height.clone()),
+            "min-height" => (s.min_height, s.size_keywords.min_height.clone()),
+            _ => (s.max_height, s.size_keywords.max_height.clone()),
         }
     };
     for p in ["height", "min-height", "max-height"] {
@@ -6517,9 +6519,9 @@ fn stretch_on_the_inline_axis_and_its_invalid_forms() {
         for v in ["stretch(10px)", "stretch(25%)"] {
             let s = one(&format!("{p}: 7px; {p}: {v}"));
             let stored = match p {
-                "width" | "inline-size" => (s.width, s.size_keywords.width),
-                "min-width" => (s.min_width, s.size_keywords.min_width),
-                _ => (s.max_width, s.size_keywords.max_width),
+                "width" | "inline-size" => (s.width, s.size_keywords.width.clone()),
+                "min-width" => (s.min_width, s.size_keywords.min_width.clone()),
+                _ => (s.max_width, s.size_keywords.max_width.clone()),
             };
             assert_eq!(
                 stored,

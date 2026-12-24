@@ -97,7 +97,7 @@ fn inset_rect_and_xywh_parse_and_compute() {
     );
     // Negative offsets are valid.
     assert!(matches!(
-        p_style("object-view-box: inset(-5px)").object_view_box,
+        *p_style("object-view-box: inset(-5px)").object_view_box,
         Some(ObjectViewBox::Inset { .. })
     ));
     // The round radius is accepted and ignored.
@@ -153,7 +153,7 @@ fn inset_rect_and_xywh_parse_and_compute() {
     // A calc() length stays a calc; the declaration is valid.
     let s = p_style("object-view-box: inset(calc(1px + 10%))");
     assert!(matches!(
-        s.object_view_box,
+        *s.object_view_box,
         Some(ObjectViewBox::Inset {
             top: LengthPercentage::Calc(_),
             ..
@@ -205,7 +205,7 @@ fn invalid_values_are_ignored_with_one_diagnostic() {
     // A valid declaration after an invalid one still applies.
     let (p, _, _) = compute("p { object-view-box: circle(5px); object-view-box: inset(2px) }");
     assert!(matches!(
-        p.object_view_box,
+        *p.object_view_box,
         Some(ObjectViewBox::Inset { ref top, .. }) if *top == px(2.0)
     ));
 }
@@ -301,7 +301,7 @@ fn view_rect_of_rect_and_xywh() {
     assert!(close(got, (20.0, 20.0, 100.0, 40.0)), "{got:?}");
     // A calc() width that resolves below zero counts as zero.
     let Some(ObjectViewBox::Xywh { width, .. }) =
-        p_style("object-view-box: xywh(0 0 calc(50% - 100px) 10px)").object_view_box
+        (*p_style("object-view-box: xywh(0 0 calc(50% - 100px) 10px)").object_view_box).clone()
     else {
         panic!("calc xywh");
     };

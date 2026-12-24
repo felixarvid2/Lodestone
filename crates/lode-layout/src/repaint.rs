@@ -240,7 +240,7 @@ fn has_own_size(
     };
     !item
         && matches!((&s.width, &s.height), (Px(_), Px(_)))
-        && s.size_keywords == Default::default()
+        && !s.size_keywords.any()
         && b.replaced
             .as_ref()
             .is_some_and(|r| r.svg.is_none() && r.control.is_none() && r.canvas_size.is_none())

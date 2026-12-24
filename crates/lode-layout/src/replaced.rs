@@ -401,7 +401,7 @@ impl ReplacedContent {
         }
         self.image.as_ref().map(|i| {
             let (w, h) = (scaled(i.width() as f32 / d), scaled(i.height() as f32 / d));
-            match &style.object_view_box {
+            match &*style.object_view_box {
                 Some(view) => {
                     let (_, _, vw, vh) = view.view_rect((w, h));
                     Natural {

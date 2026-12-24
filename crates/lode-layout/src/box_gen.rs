@@ -3283,7 +3283,7 @@ impl Builder<'_> {
             if !ps
                 .counter_increment
                 .iter()
-                .chain(&ps.counter_set)
+                .chain(ps.counter_set.iter())
                 .all(|o| reset(&o.name) || state.in_scope(&o.name))
             {
                 return false;

@@ -90,7 +90,7 @@ fn flow_root_keeps_child_margins_inside_but_transform_and_filter_do_not() {
         (30.0, 10.0, 30.0)
     );
     assert_eq!(
-        parent_with(|s| s.filter = vec![lode_css::FilterFunction::Opacity(0.5)]),
+        parent_with(|s| s.filter = vec![lode_css::FilterFunction::Opacity(0.5)].into()),
         (30.0, 10.0, 30.0)
     );
 }

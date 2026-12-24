@@ -323,7 +323,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     fn compressed_min(b: &BoxNode) -> f32 {
         let mut style = (*b.style).clone();
         style.width = lode_css::LengthPercentageAuto::Auto;
-        style.size_keywords.width = lode_css::SizeKeyword::None;
+        if style.size_keywords.any() {
+            style.size_keywords.width = lode_css::SizeKeyword::None;
+        }
         outer(&style, || Intrinsic::new(0.0, 0.0)).min
     }
 

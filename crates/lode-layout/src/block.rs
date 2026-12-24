@@ -1648,7 +1648,7 @@ impl AnchorIndex {
                 {
                     let e = idx.entries.len();
                     idx.entries.push(AnchorEntry {
-                        names: b.style.anchor_name.clone(),
+                        names: b.style.anchor_name.to_vec(),
                         rect: b.dimensions.border_box(),
                         anc: i,
                         node,
@@ -1691,7 +1691,7 @@ impl AnchorIndex {
                 {
                     let e = self.entries.len();
                     self.entries.push(AnchorEntry {
-                        names: b.style.anchor_name.clone(),
+                        names: b.style.anchor_name.to_vec(),
                         rect: b.dimensions.border_box(),
                         anc: i,
                         node,

@@ -41,7 +41,7 @@ fn lbox(rect: Rect, bg: Color) -> LayoutBox {
 }
 
 fn filtered(mut b: LayoutBox, f: Vec<F>) -> LayoutBox {
-    b.style.filter = f;
+    b.style.filter = f.into();
     b
 }
 

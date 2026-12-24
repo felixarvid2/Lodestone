@@ -450,7 +450,7 @@ impl ComputedStyle {
                 scale_gradient(g, zoom);
             }
         }
-        if s.mask_border != MaskBorder::default() {
+        if *s.mask_border != MaskBorder::default() {
             let mb = &mut s.mask_border;
             for w in &mut mb.width {
                 if let BorderImageWidth::Length(l) = w {
@@ -490,15 +490,18 @@ impl ComputedStyle {
         ] {
             scale_lpa(v, zoom);
         }
-        for k in [
-            &mut s.size_keywords.width,
-            &mut s.size_keywords.min_width,
-            &mut s.size_keywords.max_width,
-            &mut s.size_keywords.height,
-            &mut s.size_keywords.min_height,
-            &mut s.size_keywords.max_height,
-        ] {
-            scale_size_keyword(k, zoom);
+        if s.size_keywords.any() {
+            let all = &mut *s.size_keywords;
+            for k in [
+                &mut all.width,
+                &mut all.min_width,
+                &mut all.max_width,
+                &mut all.height,
+                &mut all.min_height,
+                &mut all.max_height,
+            ] {
+                scale_size_keyword(k, zoom);
+            }
         }
         if let TextDecorationThickness::Px(v) = &mut s.text_decoration_thickness {
             *v = scale_len(*v, zoom);
@@ -564,10 +567,10 @@ impl ComputedStyle {
         }
         scale_lp(&mut s.perspective_origin.x, zoom);
         scale_lp(&mut s.perspective_origin.y, zoom);
-        for f in &mut s.filter {
+        for f in s.filter.iter_mut() {
             scale_filter(f, zoom);
         }
-        for f in &mut s.backdrop_filter {
+        for f in s.backdrop_filter.iter_mut() {
             scale_filter(f, zoom);
         }
         for side in s.clip.iter_mut().flatten().flatten() {
@@ -586,11 +589,13 @@ impl ComputedStyle {
             }
         }
         scale_lp(&mut s.shape_margin, zoom);
-        for l in &mut s.mask {
+        for l in s.mask.iter_mut() {
             scale_mask_layer(l, zoom);
         }
         scale_gradient_point(&mut s.object_position, zoom);
-        if let Some(vb) = &mut s.object_view_box {
+        if s.object_view_box.is_some()
+            && let Some(vb) = &mut *s.object_view_box
+        {
             match vb {
                 ObjectViewBox::Inset {
                     top,

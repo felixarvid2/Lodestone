@@ -3895,6 +3895,61 @@ impl<T: StaticDefault> From<T> for StyleGroup<T> {
     }
 }
 
+impl<T: Clone + PartialEq + 'static> StaticDefault for Vec<T> {
+    fn static_default() -> &'static Self {
+        const { &Vec::new() }
+    }
+}
+
+impl<T: Clone + PartialEq + 'static> StaticDefault for Option<T> {
+    fn static_default() -> &'static Self {
+        const { &None }
+    }
+}
+
+impl StaticDefault for TextOverflow {
+    fn static_default() -> &'static Self {
+        const { &TextOverflow::Clip }
+    }
+}
+
+impl StaticDefault for SizeKeywords {
+    fn static_default() -> &'static Self {
+        const {
+            &SizeKeywords {
+                width: SizeKeyword::None,
+                min_width: SizeKeyword::None,
+                max_width: SizeKeyword::None,
+                height: SizeKeyword::None,
+                min_height: SizeKeyword::None,
+                max_height: SizeKeyword::None,
+            }
+        }
+    }
+}
+
+impl StaticDefault for FontVariantAlternates {
+    fn static_default() -> &'static Self {
+        const {
+            &FontVariantAlternates {
+                historical_forms: false,
+                stylistic: None,
+                styleset: Vec::new(),
+                character_variant: Vec::new(),
+                swash: None,
+                ornaments: None,
+                annotation: None,
+            }
+        }
+    }
+}
+
+impl StaticDefault for MaskBorder {
+    fn static_default() -> &'static Self {
+        &INITIAL_MASK_BORDER
+    }
+}
+
 impl<T: StaticDefault> std::ops::Deref for StyleGroup<T> {
     type Target = T;
     fn deref(&self) -> &T {
@@ -3917,6 +3972,12 @@ impl<T: StaticDefault> std::ops::DerefMut for StyleGroup<T> {
 impl<T: StaticDefault> PartialEq for StyleGroup<T> {
     fn eq(&self, other: &Self) -> bool {
         Self::ptr_eq(self, other) || **self == **other
+    }
+}
+
+impl<T: StaticDefault> PartialEq<T> for StyleGroup<T> {
+    fn eq(&self, other: &T) -> bool {
+        **self == *other
     }
 }
 
@@ -4052,7 +4113,7 @@ pub struct ComputedStyle {
     pub font_variant_caps: FontVariantCaps,
     /// Inherited. `font-variant-alternates` (CSS Fonts 4 §6.8): the names as specified. See
     /// [`ComputedStyle::font_variant_alternates_resolved`] for the features they make.
-    pub font_variant_alternates: FontVariantAlternates,
+    pub font_variant_alternates: StyleGroup<FontVariantAlternates>,
     /// The OpenType features `font_variant_alternates` resolves to for this element's
     /// `font-family` through the `@font-feature-values` rules (at most
     /// [`MAX_ALTERNATE_FEATURES`]). Appended to [`ComputedStyle::font_features`] before
@@ -4225,7 +4286,7 @@ pub struct ComputedStyle {
     /// `auto` means 0 (no minimum).
     pub min_width: LengthPercentageAuto,
     /// Intrinsic sizing keywords for `width`, `min-width` and `max-width`.
-    pub size_keywords: SizeKeywords,
+    pub size_keywords: StyleGroup<SizeKeywords>,
     /// `interpolate-size` (inherited; CSS Values 5 §10.4). Transitions to and from sizing
     /// keywords are not implemented, so this only parses, computes and inherits.
     pub interpolate_size: InterpolateSize,
@@ -4419,12 +4480,12 @@ pub struct ComputedStyle {
     pub perspective_origin: TransformOrigin,
     /// `filter` (Filter Effects 1) as a list of functions applied in order; empty for `none`
     /// (not inherited). At most [`MAX_FILTER_FUNCTIONS`] entries.
-    pub filter: Vec<FilterFunction>,
+    pub filter: StyleGroup<Vec<FilterFunction>>,
     /// `backdrop-filter` (Filter Effects 2) as a list of filter functions applied in order
     /// (the same functions as `filter`); empty for `none` (not inherited). At most
     /// [`MAX_FILTER_FUNCTIONS`] entries. Spatial functions sample the backdrop with the
     /// mirror edge mode at the border box.
-    pub backdrop_filter: Vec<FilterFunction>,
+    pub backdrop_filter: StyleGroup<Vec<FilterFunction>>,
     /// `clip-path` (CSS Masking 1 §5); `None` for `none` (not inherited).
     pub clip_path: Option<Arc<ClipPath>>,
     /// `clip: rect(top, right, bottom, left)` in px from the top left corner of the border box; a
@@ -4437,10 +4498,10 @@ pub struct ComputedStyle {
     pub shape_margin: LengthPercentage,
     /// The mask layers, top-most first (CSS Masking 1 §6); empty when no layer has an image
     /// (`mask-image: none`, the initial value). Not inherited.
-    pub mask: Vec<MaskLayerStyle>,
+    pub mask: StyleGroup<Vec<MaskLayerStyle>>,
     /// `mask-border-*` (CSS Masking 1 §8): a nine-slice image mask in the box's border area. Not
     /// inherited.
-    pub mask_border: MaskBorder,
+    pub mask_border: StyleGroup<MaskBorder>,
     /// `mix-blend-mode` (not inherited).
     pub mix_blend_mode: BlendMode,
     /// `isolation: isolate` (not inherited).
@@ -4452,11 +4513,11 @@ pub struct ComputedStyle {
     /// `will-change` (CSS Will Change 1 §2, not inherited): the properties the element
     /// expects to animate or change soon; empty for `auto`, else the named features
     /// (`scroll-position`, `contents` or a property name) in declared order.
-    pub will_change: Vec<Arc<str>>,
+    pub will_change: StyleGroup<Vec<Arc<str>>>,
     /// `container-type` (not inherited).
     pub container_type: ContainerType,
     /// `container-name`: the names of the container; empty for `none` (not inherited).
-    pub container_name: Vec<Arc<str>>,
+    pub container_name: StyleGroup<Vec<Arc<str>>>,
     /// `object-fit` (not inherited).
     pub object_fit: ObjectFit,
     /// `object-position` (not inherited): where the image sits in the content box, as
@@ -4464,7 +4525,7 @@ pub struct ComputedStyle {
     pub object_position: GradientPoint,
     /// `object-view-box` (not inherited): the view box of an image (CSS Images 5 §5.1),
     /// which replaces its natural size and ratio; `None` is `none`.
-    pub object_view_box: Option<ObjectViewBox>,
+    pub object_view_box: StyleGroup<Option<ObjectViewBox>>,
     /// `image-rendering` (inherited).
     pub image_rendering: ImageRendering,
     /// `image-orientation` (inherited): whether a content image's EXIF orientation is applied;
@@ -4487,13 +4548,13 @@ pub struct ComputedStyle {
     pub content: Option<Arc<[ContentItem]>>,
     /// `counter-reset`, `counter-increment` and `counter-set` (not inherited): applied in that
     /// order by box generation, which evaluates counters in document order.
-    pub counter_reset: Vec<CounterOp>,
-    pub counter_increment: Vec<CounterOp>,
-    pub counter_set: Vec<CounterOp>,
+    pub counter_reset: StyleGroup<Vec<CounterOp>>,
+    pub counter_increment: StyleGroup<Vec<CounterOp>>,
+    pub counter_set: StyleGroup<Vec<CounterOp>>,
     /// `quotes` (inherited).
     pub quotes: Quotes,
     /// `text-overflow` (not inherited).
-    pub text_overflow: TextOverflow,
+    pub text_overflow: StyleGroup<TextOverflow>,
     /// `scrollbar-width` (not inherited).
     pub scrollbar_width: ScrollbarWidth,
     /// `scrollbar-gutter` (not inherited): the gutter reserved on a scroll container (and, on
@@ -4519,7 +4580,7 @@ pub struct ComputedStyle {
     /// `anchor-name` (CSS Anchor Positioning 1 §3.1, not inherited): the names this box
     /// offers as an anchor position; empty for `none`. Layout looks up named anchors for
     /// `anchor()` on absolutely positioned boxes; at most [`MAX_ANCHOR_NAMES`] names.
-    pub anchor_name: Vec<Arc<str>>,
+    pub anchor_name: StyleGroup<Vec<Arc<str>>>,
     /// `position-anchor` (CSS Anchor Positioning 1 §3.2, not inherited): the anchor name a
     /// positioned box queries by default; `None` for `auto` (no default anchor element:
     /// the engine has no implicit anchor elements). `anchor()` without a name uses it.
@@ -4532,7 +4593,7 @@ pub struct ComputedStyle {
     pub position_area: PositionArea,
     /// `position-try-fallbacks` (CSS Anchor Positioning 1 §4.1, not inherited): the position
     /// try fallback options, in source order. Empty for `none`.
-    pub position_try_fallbacks: Vec<PositionTryFallback>,
+    pub position_try_fallbacks: StyleGroup<Vec<PositionTryFallback>>,
     /// `position-try-order` (CSS Anchor Positioning 1 §4.4, not inherited).
     pub position_try_order: PositionTryOrder,
 }
@@ -4753,7 +4814,7 @@ impl Default for ComputedStyle {
             font_palette: FontPalette::Normal,
             font_palette_resolved: ResolvedFontPalette::default(),
             font_variant_caps: FontVariantCaps::Normal,
-            font_variant_alternates: FontVariantAlternates::default(),
+            font_variant_alternates: StyleGroup::default(),
             font_variant_alternates_resolved: Arc::from([]),
             font_variant_ligatures: FontVariantLigatures::default(),
             font_variant_numeric: FontVariantNumeric::default(),
@@ -4828,7 +4889,7 @@ impl Default for ComputedStyle {
             width: LengthPercentageAuto::Auto,
             height: LengthPercentageAuto::Auto,
             min_width: LengthPercentageAuto::Auto,
-            size_keywords: SizeKeywords::default(),
+            size_keywords: StyleGroup::default(),
             interpolate_size: InterpolateSize::NumericOnly,
             max_width: LengthPercentageAuto::Auto,
             min_height: LengthPercentageAuto::Auto,
@@ -4915,8 +4976,8 @@ impl Default for ComputedStyle {
             transform_origin: TransformOrigin::CENTER,
             perspective: None,
             perspective_origin: TransformOrigin::CENTER,
-            filter: Vec::new(),
-            backdrop_filter: Vec::new(),
+            filter: StyleGroup::default(),
+            backdrop_filter: StyleGroup::default(),
             clip_path: None,
             clip: None,
             shape_outside: None,
@@ -4925,25 +4986,25 @@ impl Default for ComputedStyle {
             isolate: false,
             backface_hidden: false,
             transform_style: TransformStyle::Flat,
-            will_change: Vec::new(),
+            will_change: StyleGroup::default(),
             container_type: ContainerType::Normal,
-            container_name: Vec::new(),
-            mask: Vec::new(),
-            mask_border: MaskBorder::default(),
+            container_name: StyleGroup::default(),
+            mask: StyleGroup::default(),
+            mask_border: StyleGroup::default(),
             aspect_ratio: None,
             aspect_ratio_auto: false,
             aspect_ratio_terms: [0.0, 1.0],
             object_fit: ObjectFit::Fill,
             object_position: GradientPoint::CENTER,
-            object_view_box: None,
+            object_view_box: StyleGroup::default(),
             image_rendering: ImageRendering::Auto,
             image_orientation: ImageOrientation::FromImage,
             content: None,
-            counter_reset: Vec::new(),
-            counter_increment: Vec::new(),
-            counter_set: Vec::new(),
+            counter_reset: StyleGroup::default(),
+            counter_increment: StyleGroup::default(),
+            counter_set: StyleGroup::default(),
             quotes: Quotes::Auto,
-            text_overflow: TextOverflow::Clip,
+            text_overflow: StyleGroup::default(),
             scrollbar_width: ScrollbarWidth::Auto,
             scrollbar_gutter: ScrollbarGutter::Auto,
             scrollbar_color: ScrollbarColor::Auto,
@@ -4952,11 +5013,11 @@ impl Default for ComputedStyle {
             svg: None,
             svg_own: None,
             appearance: Appearance::None,
-            anchor_name: Vec::new(),
+            anchor_name: StyleGroup::default(),
             position_anchor: None,
             anchor_scope: AnchorScope::None,
             position_area: PositionArea::None,
-            position_try_fallbacks: Vec::new(),
+            position_try_fallbacks: StyleGroup::default(),
             position_try_order: PositionTryOrder::Normal,
         }
     }

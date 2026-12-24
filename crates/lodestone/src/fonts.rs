@@ -451,14 +451,15 @@ impl PageFonts {
     }
 
     /// Declares the `@font-face` rules of `sheets` that apply at `viewport` and starts the
-    /// faces whose family is in `used` (lowercase names). Returns whether a face was registered
+    /// faces whose family is in `used` (lowercase names; asked for only when a face still waits for
+    /// its family to be used). Returns whether a face was registered
     /// right away (`data:` or `file:`): the caller lays the page out again.
     pub(crate) fn update(
         &mut self,
         sheets: &[&Stylesheet],
         viewport: Viewport,
         environment: &lode_css::Environment,
-        used: &HashSet<String>,
+        used: impl FnOnce() -> HashSet<String>,
     ) -> bool {
         let rules: Vec<_> = sheets
             .iter()
@@ -528,6 +529,12 @@ impl PageFonts {
             }
         }
         self.stats.declared = self.declared.len();
+        let waits = |d: &Declared| d.status == Status::Idle && d.enabled && !d.requested;
+        let used = if self.declared.iter().any(waits) {
+            used()
+        } else {
+            HashSet::new()
+        };
         for idx in 0..self.declared.len() {
             let d = &self.declared[idx];
             if d.status == Status::Idle
@@ -1144,7 +1151,7 @@ mod tests {
             &[&sheet],
             Viewport::default(),
             &lode_css::Environment::default(),
-            &used
+            || used.clone()
         ));
         (fonts, rx)
     }

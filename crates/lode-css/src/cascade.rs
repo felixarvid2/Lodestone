@@ -3198,11 +3198,12 @@ fn compute_element_into(
         Act::Value(_) => parent.font_variant_ligatures,
     };
     s.font_variant_alternates = match act(cascaded, Prop::FontVariantAlternates) {
-        Act::Inherit => parent.font_variant_alternates.clone(),
+        Act::Inherit => (*parent.font_variant_alternates).clone(),
         Act::Initial => FontVariantAlternates::default(),
         Act::Value(Value::FontVariantAlternates(v)) => v.clone(),
-        Act::Value(_) => parent.font_variant_alternates.clone(),
-    };
+        Act::Value(_) => (*parent.font_variant_alternates).clone(),
+    }
+    .into();
     s.font_kerning = match act(cascaded, Prop::FontKerning) {
         Act::Inherit => parent.font_kerning,
         Act::Initial => FontKerning::Auto,
@@ -3466,10 +3467,11 @@ fn compute_element_into(
         Act::Value(_) => OverscrollBehavior::Auto,
     };
     s.anchor_name = match act(cascaded, Prop::AnchorName) {
-        Act::Inherit => parent.anchor_name.clone(),
+        Act::Inherit => (*parent.anchor_name).clone(),
         Act::Value(Value::AnchorName(n)) => n.clone(),
         Act::Initial | Act::Value(_) => Vec::new(),
-    };
+    }
+    .into();
     s.position_anchor = match act(cascaded, Prop::PositionAnchor) {
         Act::Inherit => parent.position_anchor.clone(),
         Act::Value(Value::PositionAnchor(n)) => n.clone(),
@@ -3486,10 +3488,11 @@ fn compute_element_into(
         Act::Initial | Act::Value(_) => crate::PositionArea::None,
     };
     s.position_try_fallbacks = match act(cascaded, Prop::PositionTryFallbacks) {
-        Act::Inherit => parent.position_try_fallbacks.clone(),
+        Act::Inherit => (*parent.position_try_fallbacks).clone(),
         Act::Value(Value::PositionTryFallbacks(v)) => v.clone(),
         Act::Initial | Act::Value(_) => Vec::new(),
-    };
+    }
+    .into();
     s.position_try_order = match act(cascaded, Prop::PositionTryOrder) {
         Act::Inherit => parent.position_try_order,
         Act::Value(Value::PositionTryOrder(v)) => *v,
@@ -4494,7 +4497,8 @@ fn compute_element_into(
         })
         .collect();
 
-    (s.width, s.size_keywords.width) = match act(cascaded, Prop::Width) {
+    let mut keywords = crate::SizeKeywords::default();
+    (s.width, keywords.width) = match act(cascaded, Prop::Width) {
         Act::Inherit => (parent.width.clone(), parent.size_keywords.width.clone()),
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
         Act::Value(Value::AnchorSize(a)) => (resolve_anchor_size(a, &ctx), SizeKeyword::None),
@@ -4502,7 +4506,7 @@ fn compute_element_into(
         Act::Value(Value::CalcSize(k)) => resolve_calc_size(k, &ctx),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
-    (s.height, s.size_keywords.height) = match act(cascaded, Prop::Height) {
+    (s.height, keywords.height) = match act(cascaded, Prop::Height) {
         Act::Inherit => (parent.height.clone(), parent.size_keywords.height.clone()),
         Act::Initial => (LengthPercentageAuto::Auto, SizeKeyword::None),
         Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
@@ -4514,7 +4518,7 @@ fn compute_element_into(
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
 
-    (s.min_width, s.size_keywords.min_width) = match act(cascaded, Prop::MinWidth) {
+    (s.min_width, keywords.min_width) = match act(cascaded, Prop::MinWidth) {
         Act::Inherit => (
             parent.min_width.clone(),
             parent.size_keywords.min_width.clone(),
@@ -4525,7 +4529,7 @@ fn compute_element_into(
         Act::Value(Value::CalcSize(k)) => resolve_calc_size(k, &ctx),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
-    (s.max_width, s.size_keywords.max_width) = match act(cascaded, Prop::MaxWidth) {
+    (s.max_width, keywords.max_width) = match act(cascaded, Prop::MaxWidth) {
         Act::Inherit => (
             parent.max_width.clone(),
             parent.size_keywords.max_width.clone(),
@@ -4536,7 +4540,7 @@ fn compute_element_into(
         Act::Value(Value::CalcSize(k)) => resolve_calc_size(k, &ctx),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
-    (s.min_height, s.size_keywords.min_height) = match act(cascaded, Prop::MinHeight) {
+    (s.min_height, keywords.min_height) = match act(cascaded, Prop::MinHeight) {
         Act::Inherit => (
             parent.min_height.clone(),
             parent.size_keywords.min_height.clone(),
@@ -4548,7 +4552,7 @@ fn compute_element_into(
         Act::Value(Value::CalcSize(k)) => resolve_calc_size(k, &ctx),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
-    (s.max_height, s.size_keywords.max_height) = match act(cascaded, Prop::MaxHeight) {
+    (s.max_height, keywords.max_height) = match act(cascaded, Prop::MaxHeight) {
         Act::Inherit => (
             parent.max_height.clone(),
             parent.size_keywords.max_height.clone(),
@@ -4560,6 +4564,7 @@ fn compute_element_into(
         Act::Value(Value::CalcSize(k)) => resolve_calc_size(k, &ctx),
         _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
+    s.size_keywords = keywords.into();
     s.box_sizing = match act(cascaded, Prop::BoxSizing) {
         Act::Inherit => parent.box_sizing,
         Act::Initial => BoxSizing::ContentBox,
@@ -4819,10 +4824,11 @@ fn compute_element_into(
         Act::Initial | Act::Value(_) => GradientPoint::CENTER,
     };
     s.object_view_box = match act(cascaded, Prop::ObjectViewBox) {
-        Act::Inherit => parent.object_view_box.clone(),
+        Act::Inherit => (*parent.object_view_box).clone(),
         Act::Value(Value::ObjectViewBox(Some(v))) => Some(resolve_view_box(v, &ctx)),
         Act::Initial | Act::Value(_) => None,
-    };
+    }
+    .into();
     s.image_rendering = match act(cascaded, Prop::ImageRendering) {
         Act::Inherit => parent.image_rendering,
         Act::Value(Value::ImageRendering(v)) => *v,
@@ -4849,20 +4855,22 @@ fn compute_element_into(
         Act::Initial | Act::Value(_) => crate::TransformStyle::Flat,
     };
     s.will_change = match act(cascaded, Prop::WillChange) {
-        Act::Inherit => parent.will_change.clone(),
+        Act::Inherit => (*parent.will_change).clone(),
         Act::Value(Value::WillChange(v)) => v.clone(),
         Act::Initial | Act::Value(_) => Vec::new(),
-    };
+    }
+    .into();
     s.container_type = match act(cascaded, Prop::ContainerType) {
         Act::Inherit => parent.container_type,
         Act::Value(Value::ContainerType(t)) => *t,
         Act::Initial | Act::Value(_) => crate::ContainerType::Normal,
     };
     s.container_name = match act(cascaded, Prop::ContainerName) {
-        Act::Inherit => parent.container_name.clone(),
+        Act::Inherit => (*parent.container_name).clone(),
         Act::Value(Value::ContainerName(n)) => n.clone(),
         Act::Initial | Act::Value(_) => Vec::new(),
-    };
+    }
+    .into();
     (s.aspect_ratio, s.aspect_ratio_auto, s.aspect_ratio_terms) =
         match act(cascaded, Prop::AspectRatio) {
             Act::Inherit => (
@@ -4898,17 +4906,19 @@ fn compute_element_into(
             .collect()
     };
     s.filter = match act(cascaded, Prop::Filter) {
-        Act::Inherit => parent.filter.clone(),
+        Act::Inherit => (*parent.filter).clone(),
         Act::Value(Value::Filter(list)) => resolve_filters(list),
         Act::Initial | Act::Value(_) => Vec::new(),
-    };
+    }
+    .into();
     s.backdrop_filter = match act(cascaded, Prop::BackdropFilter) {
-        Act::Inherit => parent.backdrop_filter.clone(),
+        Act::Inherit => (*parent.backdrop_filter).clone(),
         Act::Value(Value::Filter(list)) => resolve_filters(list),
         Act::Initial | Act::Value(_) => Vec::new(),
-    };
-    s.mask = compute_mask(cascaded, parent, &ctx, s.color, dark);
-    s.mask_border = compute_mask_border(cascaded, parent, &ctx, s.color, dark);
+    }
+    .into();
+    s.mask = compute_mask(cascaded, parent, &ctx, s.color, dark).into();
+    s.mask_border = compute_mask_border(cascaded, parent, &ctx, s.color, dark).into();
     s.clip = match act(cascaded, Prop::Clip) {
         Act::Inherit => parent.clip,
         Act::Value(Value::Clip(Some(sides))) => Some(std::array::from_fn(|i| {
@@ -4961,10 +4971,11 @@ fn compute_element_into(
         };
     }
     s.text_overflow = match act(cascaded, Prop::TextOverflow) {
-        Act::Inherit => parent.text_overflow.clone(),
+        Act::Inherit => (*parent.text_overflow).clone(),
         Act::Value(Value::TextOverflow(v)) => v.clone(),
         Act::Initial | Act::Value(_) => TextOverflow::Clip,
-    };
+    }
+    .into();
     s.scrollbar_width = match act(cascaded, Prop::ScrollbarWidth) {
         Act::Inherit => parent.scrollbar_width,
         Act::Value(Value::ScrollbarWidth(v)) => *v,
@@ -5011,9 +5022,9 @@ fn compute_element_into(
         Act::Value(Value::CounterOps(v)) => v.clone(),
         Act::Initial | Act::Value(_) => Vec::new(),
     };
-    s.counter_reset = counter_ops(Prop::CounterReset, &parent.counter_reset);
-    s.counter_increment = counter_ops(Prop::CounterIncrement, &parent.counter_increment);
-    s.counter_set = counter_ops(Prop::CounterSet, &parent.counter_set);
+    s.counter_reset = counter_ops(Prop::CounterReset, &parent.counter_reset).into();
+    s.counter_increment = counter_ops(Prop::CounterIncrement, &parent.counter_increment).into();
+    s.counter_set = counter_ops(Prop::CounterSet, &parent.counter_set).into();
     s.quotes = match act(cascaded, Prop::Quotes) {
         Act::Inherit => parent.quotes.clone(),
         Act::Value(Value::Quotes(q)) => q.clone(),
@@ -7371,7 +7382,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 vp,
             };
             let flow = crate::logical::flow_index(style.writing_mode, style.direction);
-            for f in &fallbacks {
+            for f in fallbacks.iter() {
                 if *try_left == 0 {
                     *capped = true;
                     break;

@@ -103,7 +103,7 @@ pub(crate) fn apply_ellipsis<T: TextSystem>(
             (Side::Clip, side)
         }
     } else {
-        match &style.text_overflow {
+        match &*style.text_overflow {
             TextOverflow::Clip => (Side::Clip, Side::Clip),
             TextOverflow::Ellipsis => {
                 if rtl {
