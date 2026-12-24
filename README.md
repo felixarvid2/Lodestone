@@ -47,6 +47,10 @@ Last updated: 2026-12-24
   the main axis and from rendering (visible descendants too) while a strut keeps its
   first-round flex line cross size, using the spec's two-pass layout bounded by the flex
   re-layout budgets.
+- `sizes="auto"` on `<img loading=lazy>` (HTML §4.8.4.2.2, §4.8.4.3.11): an allowed `auto`
+  entry uses the image's laid-out width from the most recent layout (its last width when not
+  rendered, otherwise the rest of the list or `100vw`), and the source is chosen again when a
+  re-layout changes that width, in a bounded number of layout passes.
 - Test results (2026-12-17, Linux x86_64, Rust 1.97, `cargo test --workspace` on `main` at `9eb3c29`): 6280 passed, 0 failed, 13 ignored. `cargo fmt --all --check` and
   `cargo clippy --workspace --all-targets -- -D warnings` pass; `cargo deny check bans licenses
   sources` passes in CI.

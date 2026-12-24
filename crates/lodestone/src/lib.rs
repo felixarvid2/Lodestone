@@ -3183,6 +3183,20 @@ impl View {
             }
             page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
         }
+        for _ in 0..images::MAX_AUTO_SIZES_LAYOUTS {
+            if !page.images.update_auto_sizes(&page.document, &page.layout) {
+                break;
+            }
+            page.layout = lode_layout::layout_with_images(
+                &page.document,
+                &page.styles,
+                &page.fonts.ctx,
+                viewport.css_size(),
+                Some(&page.layout_cache),
+                &page.images.by_node,
+            )
+            .0;
+        }
         page.refresh_scroll();
         self.counters.restyles += 1;
         self.counters.relayouts += 1;
@@ -3279,6 +3293,20 @@ impl View {
                         old: &mut old,
                     },
                 );
+            }
+            for _ in 0..images::MAX_AUTO_SIZES_LAYOUTS {
+                if !page.images.update_auto_sizes(&page.document, &page.layout) {
+                    break;
+                }
+                page.layout = lode_layout::layout_with_images(
+                    &page.document,
+                    &page.styles,
+                    &page.fonts.ctx,
+                    size,
+                    Some(&page.layout_cache),
+                    &page.images.by_node,
+                )
+                .0;
             }
             page.refresh_scroll();
             self.counters.restyles += 1;
@@ -5340,6 +5368,21 @@ impl View {
             )
             .0;
         }
+        // `sizes="auto"` images take their source size from the laid-out width (HTML §4.8.4.3.11).
+        for _ in 0..images::MAX_AUTO_SIZES_LAYOUTS {
+            if !images.update_auto_sizes(&document, &layout) {
+                break;
+            }
+            layout = lode_layout::layout_with_images(
+                &document,
+                &styles,
+                &fonts.ctx,
+                self.viewport.css_size(),
+                Some(&layout_cache),
+                &images.by_node,
+            )
+            .0;
+        }
         let css_errors = author.iter().map(|s| s.diagnostics().len()).sum();
         let has_viewport_effects = lode_layout::has_viewport_effects(&layout);
         let pointer_rules = author.iter().any(|s| s.uses_pointer_state());
@@ -6192,6 +6235,19 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
             (&page.layout_cache, &page.images.by_node),
             env,
         );
+    }
+    // `sizes="auto"` images are selected again when a layout gives them another width; the
+    // loop is bounded so a source that changes its own width cannot cycle.
+    for _ in 0..images::MAX_AUTO_SIZES_LAYOUTS {
+        if !page.images.update_auto_sizes(&page.document, &page.layout) {
+            break;
+        }
+        page.layout = layout_kept_styles(
+            (&page.document, &page.styles, &page.fonts.ctx),
+            (&page.layout_cache, &page.images.by_node),
+            env,
+        );
+        page.images.place_inline();
     }
     scroll_anchor::restore(page, &mut env.scroll_y, anchors);
     page.refresh_scroll();

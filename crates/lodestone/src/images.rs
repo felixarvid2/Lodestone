@@ -69,14 +69,19 @@
 //! attribute does nothing, so that it cannot tell a site how far a reader scrolled.
 //!
 //! # Responsive images
-//! Which URL an `<img>` loads is decided by [`crate::responsive::select_with_environment`] (`srcset`, `sizes`,
+//! Which URL an `<img>` loads is decided by [`crate::responsive::select_with_auto`] (`srcset`, `sizes`,
 //! `<picture>`): only the chosen URL is looked up, with the density that sets the natural size.
 //! [`PageImages::reselect`] chooses again after a viewport size or scale factor change; an image
 //! whose choice changed keeps its old image until the new one arrives (a failure of the new one
 //! leaves a broken image). A pending image is a replaced box with the specified size; an image
 //! that failed has no entry in [`PageImages::by_node`], and layout renders its `alt` text.
+//! `sizes="auto"` (HTML §4.8.4.2.2) uses the image's laid-out width: a new auto image waits for
+//! the layout after it appears ([`PageImages::update_auto_sizes`]), which records the width and
+//! selects again when a later layout changes it. An image without a box keeps its last width (or,
+//! if it never had one, falls back to the rest of the `sizes` list / `100vw`). The width changes
+//! are applied in a bounded number of layout passes, so a source cannot make the choice loop.
 //!
-//! //! After a DOM mutation ([`PageImages::sync`], called from the rendering update) the images of
+//! After a DOM mutation ([`PageImages::sync`], called from the rendering update) the images of
 //! inserted or changed `<img src>` are loaded the same way, with the same caps counted over the
 //! whole life of the page: the resource map is never emptied, so removing an image or changing
 //! its `src` does not free budget (no eviction).
@@ -419,6 +424,15 @@ pub(crate) struct PageImages {
     put_off: HashMap<NodeId, ReferrerPolicy>,
     /// The resources only lazy images have asked for so far.
     lazy: HashSet<Key>,
+    /// The last laid-out width (CSS px) of each `<img>` that allows `sizes="auto"` (HTML
+    /// §4.8.4.2.2), from the last layout that rendered it. Kept when it stops being rendered
+    /// (its "last auto-sizes width").
+    auto_sizes: HashMap<NodeId, f32>,
+    /// `<img>` elements that allow `sizes="auto"` in the current document, to read their widths
+    /// from layout in one walk.
+    auto_nodes: HashSet<NodeId>,
+    /// New `sizes="auto"` images whose selection waits for the layout after they appear.
+    auto_deferred: HashSet<NodeId>,
     /// What responsive source selection looks at: the viewport in CSS px and the device pixel
     /// ratio.
     viewport: lode_css::Viewport,
@@ -537,6 +551,9 @@ pub(crate) fn load_with_policy(
         invalid: HashSet::new(),
         put_off: HashMap::new(),
         lazy: HashSet::new(),
+        auto_sizes: HashMap::new(),
+        auto_nodes: HashSet::new(),
+        auto_deferred: HashSet::new(),
         viewport,
         environment,
         backgrounds: lode_paint::BackgroundImages::default(),
@@ -583,6 +600,9 @@ impl PageImages {
         // The nodes were the other document's.
         self.by_node.clear();
         self.node_choice.clear();
+        self.auto_sizes.clear();
+        self.auto_nodes.clear();
+        self.auto_deferred.clear();
         self.sync(document);
     }
 
@@ -864,13 +884,18 @@ impl PageImages {
 
     /// Brings the images in line with the document after it changed: every connected `<img>`
     /// with a `src` or a usable `srcset` has the image of its current choice (see
-    /// [`crate::responsive::select_with_environment`]; loaded under the same policy and the same page-wide caps
+    /// [`crate::responsive::select_with_auto`]; loaded under the same policy and the same page-wide caps
     /// as at page build, a known URL reused; a pending one keeps the image it had, or else is
     /// marked as loading), and nodes that are gone, are no longer an `<img>` or have nothing to
     /// load have no entry. Only the chosen URL of an element is looked up.
+    /// A new `sizes="auto"` image is left for the layout after it appears, whose width its
+    /// selection needs (HTML §4.8.4.3.11); [`PageImages::update_auto_sizes`] syncs it then.
     /// The walk is linear in the document; a flush restyles the whole document anyway.
     pub(crate) fn sync(&mut self, document: &Document) {
         self.inline.touch();
+        let deferred_before = std::mem::take(&mut self.auto_deferred);
+        let mut deferred = HashSet::new();
+        let mut auto_nodes = HashSet::new();
         let mut invalid = HashSet::new();
         let mut live: HashMap<NodeId, Choice> = HashMap::new();
         let mut elements = 0;
@@ -887,8 +912,30 @@ impl PageImages {
             if !lode_dom::forms::is_image(el) {
                 continue;
             }
-            let chosen =
-                responsive::select_with_environment(document, id, self.viewport, &self.environment);
+            if responsive::allows_auto_sizes(document, id) {
+                auto_nodes.insert(id);
+            }
+            let selected = responsive::select_with_auto(
+                document,
+                id,
+                self.viewport,
+                &self.environment,
+                self.auto_sizes.get(&id).copied(),
+            );
+            if selected.pending_auto
+                && !self.auto_sizes.contains_key(&id)
+                && !deferred_before.contains(&id)
+                && !self.node_choice.contains_key(&id)
+            {
+                // `sizes="auto"` needs the laid-out width: wait for the layout after this
+                // appearance, then select (from the width, or the fallback if it has no box).
+                if el.attr("src").is_some() || el.attr("srcset").is_some() {
+                    elements += 1;
+                }
+                deferred.insert(id);
+                continue;
+            }
+            let chosen = selected.chosen;
             if el.attr("src").is_some() || chosen.is_some() {
                 elements += 1;
             }
@@ -997,7 +1044,52 @@ impl PageImages {
         }
         self.posters = posters;
         self.node_choice = live;
+        self.auto_deferred = deferred;
+        self.auto_nodes = auto_nodes;
+        // Keep the last auto-sizes width while the element exists (also when not rendered).
+        self.auto_sizes
+            .retain(|id, _| document.element(*id).is_some());
         self.refresh_counts();
+    }
+
+    /// After a layout, reads the laid-out widths of the `<img>` elements that allow
+    /// `sizes="auto"` (HTML §4.8.4.2.2). A rendered image's width replaces its last one; an image
+    /// without a box keeps its last width. Images whose width changed (or that waited for this
+    /// layout) are selected again. Returns whether the layout must be redone because a choice
+    /// that resolves synchronously changed the images shown. Bounded: the caller runs a fixed
+    /// number of layout passes, so a selection that kept changing its own width cannot loop.
+    pub(crate) fn update_auto_sizes(
+        &mut self,
+        document: &Document,
+        layout: &lode_layout::LayoutTree,
+    ) -> bool {
+        let mut widths: HashMap<NodeId, f32> = HashMap::new();
+        if !self.auto_nodes.is_empty() {
+            let auto_nodes = &self.auto_nodes;
+            layout.for_each_box(|b, _| {
+                if let Some(n) = b.node
+                    && auto_nodes.contains(&n)
+                {
+                    let w = b.dimensions.content.width;
+                    if w.is_finite() && w >= 0.0 {
+                        widths.entry(n).or_insert(w);
+                    }
+                }
+            });
+        }
+        let mut changed = false;
+        for (n, width) in widths {
+            if self.auto_sizes.get(&n).copied() != Some(width) {
+                self.auto_sizes.insert(n, width);
+                changed = true;
+            }
+        }
+        if !changed && self.auto_deferred.is_empty() {
+            return false;
+        }
+        let before = image_snapshot(&self.by_node);
+        self.sync(document);
+        !images_match(&before, &self.by_node)
     }
 
     /// Gives an `<img>` the image of its choice: now, or once the fetch this starts is done.
@@ -1933,6 +2025,34 @@ fn resolve(base: &Url, src: &str) -> Option<Url> {
     let mut url = lode_net::join_url(base, src)?;
     url.set_fragment(None);
     Some(url)
+}
+
+/// Most layouts one `sizes="auto"` selection may add to a single layout pass, so an image whose
+/// own natural size changes its width cannot loop.
+pub(crate) const MAX_AUTO_SIZES_LAYOUTS: usize = 4;
+
+type ImageSnapshot = HashMap<NodeId, (u32, Option<Arc<DecodedImage>>)>;
+
+/// The `<img>` entries of `map` (image and density), to compare before and after a selection.
+fn image_snapshot(map: &lode_layout::ImageMap) -> ImageSnapshot {
+    map.iter()
+        .map(|(n, e)| (*n, (e.density.to_bits(), e.image.clone())))
+        .collect()
+}
+
+/// Whether `map` still shows the images of `before` with the same densities.
+fn images_match(before: &ImageSnapshot, map: &lode_layout::ImageMap) -> bool {
+    before.len() == map.len()
+        && before.iter().all(|(n, (density, image))| {
+            map.get(n).is_some_and(|e| {
+                *density == e.density.to_bits()
+                    && match (image, &e.image) {
+                        (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            })
+        })
 }
 
 #[cfg(test)]
