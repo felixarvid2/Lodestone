@@ -303,6 +303,7 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
         return s.body;
     }
     function presentation(s){
+        if(s.type===3)return s.fields[3];
         if(s.type===14)return features.text(s);
         if(s.type===10)return s.fields[2];
         if(s.type===11)return cap(s.fields[0]+" { "+(s.fields[1]?s.fields[1]+" ":"")+"}");
@@ -423,6 +424,11 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
     class CSSImportRule extends CSSRule {
         get href(){return state(this,CSSImportRule).fields[0];}
         get layerName(){return state(this,CSSImportRule).fields[1];}
+        get media(){
+            const s=state(this,CSSImportRule);
+            if(!s.media)s.media=new MediaList(token,()=>s.fields[2],()=>fail("NoModificationAllowedError"));
+            return s.media;
+        }
         get styleSheet(){state(this,CSSImportRule);return null;}
     }
     // Font descriptors are read-only here. Keep direct access on the

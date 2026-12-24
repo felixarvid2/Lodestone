@@ -2164,6 +2164,96 @@ fn parse_layer_names(prelude: &[Token]) -> Result<Vec<Vec<Arc<str>>>, String> {
     Ok(out)
 }
 
+/// CSSOM view of a specified import. Kept separate from ImportRule so
+/// displaying an unsupported condition never causes a resource load.
+#[derive(Debug)]
+pub struct ImportText {
+    pub href: String,
+    pub layer: Option<ImportLayer>,
+    pub media: String,
+    pub css_text: String,
+}
+
+impl ImportText {
+    pub fn parse(source: &str) -> Option<Self> {
+        use crate::MAX_RULE_LIST_BYTES;
+        use crate::computed_value::{ident, string};
+        if source.len() > MAX_RULE_LIST_BYTES {
+            return None;
+        }
+        let mut ends = vec![0];
+        let (tokens, chars) = crate::tokenizer::tokenize_with_ends(source, |end| ends.push(end));
+        let [Token::AtKeyword(at), tail @ ..] = tokens.as_slice() else {
+            return None;
+        };
+        if !at.eq_ignore_ascii_case("import") {
+            return None;
+        }
+        let body = trim_whitespace(tail);
+        let (href, layer, rest) = if let Ok(parts) = import_start(body) {
+            parts
+        } else {
+            // A malformed layer function belongs to the media list. Retry
+            // just the URL with the same grammar. Never accept a bad URL.
+            let end = if matches!(body.first(), Some(Token::Function(_))) {
+                skip_block(body, 0).0
+            } else {
+                1
+            };
+            let (href, _, _) = import_start(body.get(..end)?).ok()?;
+            let rest = trim_whitespace(&body[end..]);
+            if !matches!(rest.first(), Some(Token::Function(f)) if f.eq_ignore_ascii_case("layer"))
+            {
+                return None;
+            }
+            (href, None, rest)
+        };
+        let mut css_text = format!("@import url({})", string(&href));
+        match &layer {
+            Some(ImportLayer::Anonymous) => css_text.push_str(" layer"),
+            Some(ImportLayer::Named(path)) => {
+                css_text.push_str(" layer(");
+                for (i, n) in path.iter().enumerate() {
+                    if i > 0 {
+                        css_text.push('.');
+                    }
+                    css_text.push_str(&ident(n));
+                }
+                css_text.push(')');
+            }
+            None => {}
+        }
+        let rest = trim_whitespace(rest);
+        let from = trim_whitespace(&tokens).len() - rest.len();
+        let mut offset = from;
+        if matches!(rest.first(),Some(Token::Function(f)) if f.eq_ignore_ascii_case("supports")) {
+            let (end, closed) = skip_block(rest, 0);
+            if !closed {
+                return None;
+            }
+            css_text.push(' ');
+            css_text.extend(chars[ends[from]..ends[from + end]].iter());
+            offset += end;
+        }
+        let raw = chars[ends[offset]..].iter().collect::<String>();
+        let media = crate::MediaCondition::cssom_queries(&raw)?.join(", ");
+        if !media.is_empty() {
+            css_text.push(' ');
+            css_text.push_str(&media);
+        }
+        css_text.push(';');
+        if css_text.len() > MAX_RULE_LIST_BYTES {
+            return None;
+        }
+        Some(Self {
+            href,
+            layer,
+            media,
+            css_text,
+        })
+    }
+}
+
 /// CSSOM reads the original URL and layer even for imports whose supports()
 /// condition is false. Parsing these fields never initiates a load.
 pub fn import_fields(source: &str) -> Option<(String, Option<ImportLayer>)> {

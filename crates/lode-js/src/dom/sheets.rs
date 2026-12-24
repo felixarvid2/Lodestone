@@ -202,15 +202,24 @@ fn import_fields(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<J
     if s.len() > MAX_TEXT {
         return Err(quota(ctx));
     }
-    let Some((href, layer)) = lode_css::import_fields(&s.to_std_string_lossy()) else {
+    let Some(import) = lode_css::ImportText::parse(&s.to_std_string_lossy()) else {
         return Ok(JsValue::null());
     };
-    let name = match layer {
+    let name = match import.layer {
         None => JsValue::null(),
         Some(lode_css::ImportLayer::Anonymous) => JsString::from("").into(),
         Some(lode_css::ImportLayer::Named(path)) => JsString::from(path.join(".")).into(),
     };
-    Ok(JsArray::from_iter([JsValue::from(JsString::from(href)), name], ctx).into())
+    Ok(JsArray::from_iter(
+        [
+            JsValue::from(JsString::from(import.href)),
+            name,
+            JsString::from(import.media).into(),
+            JsString::from(import.css_text).into(),
+        ],
+        ctx,
+    )
+    .into())
 }
 
 /// The rules of a list. The second argument asks for an error when something in the text does

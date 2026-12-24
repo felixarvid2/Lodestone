@@ -1337,3 +1337,25 @@ ok(!face.parentStyleSheet && f.fontFamily==="Test" && f.src===f.getPropertyValue
 "##,
     );
 }
+
+#[test]
+fn cssom_import_media_does_not_confuse_layer_functions_in_conditions() {
+    check(
+        r##"
+const style=d.createElement("style");
+style.textContent='@import "data:text/css," layer(a.b) supports((font-family: layer)) screen,print; @import url("a;b") supports((color:layer(red))); @import "no" layer() screen, print;';
+d.body.append(style);
+const list=style.sheet.cssRules, [a,b,c]=list;
+ok(list.length===3 && a.layerName==="a.b" && a.styleSheet===null,"layer only at start");
+ok(a.media===a.media && a.media instanceof MediaList && a.media.mediaText==="screen, print","media list");
+ok(a.cssText==='@import url("data:text/css,") layer(a.b) supports((font-family: layer)) screen, print;',a.cssText);
+ok(b.href==="a;b" && b.layerName===null && b.media.length===0,"nested layer");
+ok(c.layerName===null && c.media.mediaText==="not all, print",c.cssText);
+const before=style.textContent;
+throws("NoModificationAllowedError",()=>a.media.appendMedium("all"));
+ok(before===style.textContent && a.media.length===2,"read-only");
+style.sheet.deleteRule(0);
+ok(!a.parentStyleSheet && a.media[0]==="screen","detached");
+"##,
+    );
+}

@@ -7215,7 +7215,7 @@ impl MediaCondition {
     }
 }
 
-pub use parser::{ImportLayer, ImportRule, MAX_IMPORTS_PER_SHEET, import_fields};
+pub use parser::{ImportLayer, ImportRule, ImportText, MAX_IMPORTS_PER_SHEET, import_fields};
 
 /// Parses CSS source. Never fails: invalid rules/declarations are dropped
 /// per CSS error recovery and recorded as diagnostics.
