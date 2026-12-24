@@ -327,6 +327,55 @@ fn preflight_uses_no_credentials_and_denials_stop_the_actual_request() {
     });
 }
 
+/// The page's own server gets it as it is; another has to name it, and gets none by a redirect.
+#[test]
+fn authorization_goes_to_another_origin_only_when_it_asks_by_name() {
+    big_stack(|| {
+        let (mut v, mock) = setup("<!doctype html>");
+        let ask = |url: &str| {
+            format!(
+                "fetch('{url}',{{headers:{{Authorization:'Bearer k'}}}})
+                   .then(r=>console.log(r.status)).catch(e=>console.log(e.name))"
+            )
+        };
+        let sent = |mock: &MockFetcher| {
+            let calls = mock.calls();
+            let last = calls.last().unwrap();
+            (
+                last.method,
+                header(last, "authorization").map(str::to_owned),
+            )
+        };
+        let key = Some("Bearer k".to_owned());
+        mock.respond("https://a.test/own", 200, &[], b"");
+        assert_eq!(run(&mut v, &ask("/own")), ["200"]);
+        assert_eq!(sent(&mock), (Method::Get, key.clone()));
+        let xhr = "const x=new XMLHttpRequest();x.open('GET','/own');
+            x.setRequestHeader('Authorization','Bearer k');
+            x.onload=()=>console.log(x.status);x.send()";
+        assert_eq!(run(&mut v, xhr), ["200"]);
+        assert_eq!(sent(&mock), (Method::Get, key.clone()));
+
+        for (names, result) in [("*", "TypeError"), ("authorization", "200")] {
+            let any = ("Access-Control-Allow-Origin", "*");
+            let names = ("Access-Control-Allow-Headers", names);
+            mock.respond(API, 200, &[any, names], b"");
+            assert_eq!(run(&mut v, &ask(API)), [result]);
+        }
+        assert_eq!(sent(&mock), (Method::Get, key));
+        let asked = &mock.calls()[mock.calls().len() - 2];
+        assert_eq!(asked.method, Method::Options);
+        assert_eq!(header(asked, "authorization"), None);
+
+        // Even a server that would take it does not get it from another's redirect.
+        mock.respond("https://a.test/hop", 302, &[("Location", API)], b"");
+        let before = mock.calls().len();
+        assert_eq!(run(&mut v, &ask("/hop")), ["200"]);
+        assert_eq!(mock.calls().len(), before + 2, "no preflight without it");
+        assert_eq!(sent(&mock), (Method::Get, None));
+    });
+}
+
 #[test]
 fn connect_src_enforces_headers_meta_and_default_src_on_redirects() {
     big_stack(|| {

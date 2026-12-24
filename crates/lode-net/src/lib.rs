@@ -37,8 +37,37 @@
 pub mod blob;
 pub mod body;
 mod cache;
-/// The network default, also exposed by the page's Navigator.
-pub const DEFAULT_USER_AGENT: &str = "Lodestone";
+/// The network default, also exposed by the page's Navigator. It has the form that servers expect
+/// of a browser and names this one, not another: many sites refuse what does not begin with
+/// `Mozilla/5.0`. It tells the kind of system, and nothing more exact than other browsers do.
+pub const DEFAULT_USER_AGENT: &str = concat!(
+    "Mozilla/5.0 (",
+    system!(),
+    ") AppleWebKit/537.36 (KHTML, like Gecko) Lodestone/",
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR")
+);
+
+#[cfg(windows)]
+macro_rules! system {
+    () => {
+        "Windows NT 10.0; Win64; x64"
+    };
+}
+#[cfg(target_os = "macos")]
+macro_rules! system {
+    () => {
+        "Macintosh; Intel Mac OS X 10_15_7"
+    };
+}
+#[cfg(not(any(windows, target_os = "macos")))]
+macro_rules! system {
+    () => {
+        "X11; Linux x86_64"
+    };
+}
+use system;
 
 pub mod cookies;
 pub mod cors;

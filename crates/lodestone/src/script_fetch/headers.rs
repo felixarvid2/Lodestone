@@ -20,7 +20,6 @@ fn forbidden(name: &str) -> bool {
                 | "access-control-request-headers"
                 | "access-control-request-method"
                 | "access-control-request-private-network"
-                | "authorization"
                 | "connection"
                 | "content-length"
                 | "cookie"

@@ -1241,7 +1241,10 @@ fn fixed_navigator_and_page_lifecycle() {
         assert_eq!(
             messages(&events),
             [
-                format!("{ua},Netscape,{ua},,,en-US,en-US/en,true,false,2,0,false"),
+                format!(
+                    "{ua},Netscape,{},,,en-US,en-US/en,true,false,2,0,false",
+                    &ua["Mozilla/".len()..]
+                ),
                 "load".into(),
                 "pageshow false true".into()
             ]

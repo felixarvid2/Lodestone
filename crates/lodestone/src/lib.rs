@@ -5308,6 +5308,7 @@ impl View {
                 ..self.net.script_net()
             }),
             windows: window.as_ref().map(|_| self.windows.clone()),
+            storage: (script.as_ref()).and_then(|host| host.storage.clone()),
         };
         let mut page = Page {
             url,

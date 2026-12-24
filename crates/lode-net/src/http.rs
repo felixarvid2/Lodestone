@@ -54,7 +54,9 @@ const BROTLI_BUFFER: usize = 8 * 1024;
 use crate::DEFAULT_USER_AGENT;
 
 /// Request headers the caller may not set: framing, connection management, content coding
-/// (set here) and credentials (no cookies, no ambient authentication).
+/// (set here) and what the engine decides itself (cookies, `Referer`, `Origin`). `Authorization` is
+/// sent as given: only a page's own script sets it, and the redirect driver and the preflight keep
+/// it from other origins that did not ask for it.
 const IGNORED_HEADERS: &[&str] = &[
     "host",
     "connection",
@@ -66,7 +68,6 @@ const IGNORED_HEADERS: &[&str] = &[
     "keep-alive",
     "accept-encoding",
     "cookie",
-    "authorization",
     "proxy-authorization",
     "referer",
     "origin",
