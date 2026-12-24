@@ -60,7 +60,7 @@ const MAX_MODULE: usize = 64 << 20;
 /// Whether the page's CSP lets it compile modules (`'unsafe-eval'` or `'wasm-unsafe-eval'`).
 struct Allowed(bool);
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     /// Sets whether the page may compile WebAssembly, by its CSP.
     pub fn set_wasm_allowed(&mut self, allowed: bool) {
         self.ctx.insert_data(Allowed(allowed));

@@ -220,7 +220,7 @@ impl Created {
     }
 }
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     pub(crate) fn set_current_script(&self, script: Option<NodeId>) {
         if let Some(s) = &self.dom {
             s.scripts.borrow_mut().current = script;

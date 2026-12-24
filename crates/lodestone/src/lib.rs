@@ -5205,6 +5205,29 @@ impl View {
                     self.next_script_position.take(),
                     self.header_referrer_policy,
                 ));
+                if let Some(window) = &window {
+                    window.set_nursery(frames::early::Nursery {
+                        services: frames::early::Services {
+                            fetcher: self.net.fetcher.clone(),
+                            net: crate::net::ScriptNet {
+                                limits: self.engine_config.script_limits,
+                                ..self.net.script_net()
+                            },
+                            storage: host.storage.clone(),
+                            outer_origins: self.outer_origins.clone(),
+                            environment: self.environment,
+                        },
+                        sandbox: frames::Sandbox::default(),
+                        origin: origin.clone(),
+                        origin_url: url.clone(),
+                        referrer_url: url.clone(),
+                        fallback_base: url.clone(),
+                        policy: host.policy_so_far(),
+                        referrer_policy: self.header_referrer_policy,
+                        chain: vec![frames::without_fragment(&url)],
+                        origins: vec![origin.clone()],
+                    });
+                }
                 // The scripts and sheets that the source names are requested before the parser
                 // gets to them.
                 let early_sheets = early_sheets.take().flatten();

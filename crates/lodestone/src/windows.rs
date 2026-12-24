@@ -23,11 +23,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lode_dom::NodeId;
-use lode_js::dom::windows::{Message, MessageEventInit, TargetOrigin, WindowId, WindowsHost};
+use lode_dom::{Document, NodeId};
+use lode_js::dom::windows::{
+    BlankFrame, Message, MessageEventInit, TargetOrigin, WindowId, WindowsHost,
+};
 use lode_js::{Agent, LoopLimits, WeakAgent};
 use lode_net::Origin;
 use url::Url;
+
+use crate::frames::{
+    self,
+    early::{Early, Nursery},
+};
 
 /// Messages (and iframe `load` events) that can wait for delivery; more are dropped.
 pub(crate) const MAX_QUEUED: usize = 4096;
@@ -62,6 +69,14 @@ pub(crate) struct WindowTree {
     /// The engines of the page's documents, one for each origin (see [`lode_js::Agent`]).
     agents: Vec<(Origin, WeakAgent)>,
     queue: VecDeque<Work>,
+    /// What the documents that run scripts give to those of their frames.
+    nurseries: HashMap<WindowId, Rc<Nursery>>,
+    /// Frame documents that scripts reached before the page took their frames in, by the parent
+    /// window and the element there.
+    early: HashMap<(WindowId, NodeId), Early>,
+    /// Those whose frames are gone, until the tree is not borrowed any more: dropping one drops
+    /// a handle.
+    gone: Vec<Early>,
 }
 
 /// Ownership is absent while a capability travels in a queued message.
@@ -177,16 +192,28 @@ impl WindowHandle {
     }
 }
 
+impl WindowHandle {
+    /// What the document gives to those of its frames. The page's scripts can then use a frame
+    /// that they insert at once (see `frames::early`).
+    pub(crate) fn set_nursery(&self, nursery: Nursery) {
+        let mut tree = self.tree.borrow_mut();
+        tree.nurseries.insert(self.id, Rc::new(nursery));
+    }
+}
+
 impl Drop for WindowHandle {
     fn drop(&mut self) {
-        let mut tree = self.tree.borrow_mut();
-        if tree.windows.get(&self.id).map(|e| e.document) != Some(self.document) {
-            return;
+        {
+            let mut tree = self.tree.borrow_mut();
+            if tree.windows.get(&self.id).map(|e| e.document) != Some(self.document) {
+                return;
+            }
+            tree.document_gone(self.id);
+            if tree.top == Some(self.id) {
+                tree.top = None;
+            }
         }
-        tree.document_gone(self.id);
-        if tree.top == Some(self.id) {
-            tree.top = None;
-        }
+        WindowTree::bury(&self.tree);
     }
 }
 
@@ -209,6 +236,8 @@ impl WindowTree {
                 frame.blank = false;
                 let id = frame.id;
                 t.document_gone(id);
+                let early = t.early.remove(&(parent, iframe));
+                t.gone.extend(early);
                 id
             }
             None => {
@@ -239,6 +268,8 @@ impl WindowTree {
             t.agents.clear();
             t.top = Some(id);
         }
+        drop(t);
+        WindowTree::bury(tree);
         WindowHandle {
             tree: tree.clone(),
             id,
@@ -268,7 +299,10 @@ impl WindowTree {
     /// and what is on its way to it.
     fn document_gone(&mut self, id: WindowId) {
         self.windows.remove(&id);
+        self.nurseries.remove(&id);
         self.frames.retain(|(parent, _), _| *parent != id);
+        let early = self.early.extract_if(|(parent, _), _| *parent == id);
+        self.gone.extend(early.map(|(_, early)| early));
         self.remote
             .retain(|target, (peer, _)| *target != id && *peer != id);
         self.ports.retain(|_, p| p.owner != Some(id));
@@ -280,8 +314,33 @@ impl WindowTree {
 
     /// Forgets the frames of `parent` whose elements are not in its document any more: the same
     /// element put back later shows another window.
-    pub(crate) fn keep_frames(&mut self, parent: WindowId, mut keep: impl FnMut(NodeId) -> bool) {
-        self.frames.retain(|(p, n), _| *p != parent || keep(*n));
+    pub(crate) fn keep_frames(tree: &Tree, parent: WindowId, mut keep: impl FnMut(NodeId) -> bool) {
+        {
+            let tree = &mut *tree.borrow_mut();
+            tree.frames.retain(|(p, n), _| *p != parent || keep(*n));
+            let frames = &tree.frames;
+            let early = tree.early.extract_if(|key, _| !frames.contains_key(key));
+            tree.gone.extend(early.map(|(_, early)| early));
+        }
+        WindowTree::bury(tree);
+    }
+
+    /// Drops the documents that [`WindowTree::gone`] has.
+    fn bury(tree: &Tree) {
+        // The borrow ends before the documents do.
+        let gone = std::mem::take(&mut tree.borrow_mut().gone);
+        drop(gone);
+    }
+
+    /// Keeps the document that a script reached before the page took its frame in.
+    pub(crate) fn keep_early(tree: &Tree, frame: (WindowId, NodeId), early: Early) {
+        let before = tree.borrow_mut().early.insert(frame, early);
+        debug_assert!(before.is_none(), "a frame shows one document");
+    }
+
+    /// What [`WindowTree::keep_early`] kept.
+    pub(crate) fn take_early(tree: &Tree, frame: (WindowId, NodeId)) -> Option<Early> {
+        tree.borrow_mut().early.remove(&frame)
     }
 
     /// The top-level window `id` belongs to, through its parents; `None` for a window that is
@@ -764,6 +823,24 @@ impl WindowsHost for ContextWindows {
         // As for activation: an opaque origin is same origin with nothing.
         (!own.origin.is_opaque() && own.origin.same_origin(&other.origin))
             .then(|| other.url.clone())
+    }
+
+    fn blank_frame(&self, iframe: NodeId, doc: &Document) -> Option<BlankFrame> {
+        let nursery = {
+            let mut tree = self.tree.borrow_mut();
+            if tree.windows.get(&self.own)?.document != self.document {
+                return None;
+            }
+            let id = {
+                let frame = tree.frame_window(self.own, iframe);
+                frame.blank.then_some(frame.id)?
+            };
+            if tree.windows.contains_key(&id) || !frames::early::fits(tree.nurseries.len()) {
+                return None;
+            }
+            tree.nurseries.get(&self.own)?.clone()
+        };
+        nursery.blank(&self.tree, (self.own, iframe), doc)
     }
 
     fn frame_of(&self, id: WindowId) -> Option<NodeId> {

@@ -131,7 +131,7 @@ fn validate(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue>
     Ok(JsValue::undefined())
 }
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     /// Whether a layout update has any observer targets to sample. `moved` is whether anything can
     /// be elsewhere, or have another size, than at the last [`JsContext::deliver_layout`].
     pub fn observes_layout(&self, moved: bool) -> bool {

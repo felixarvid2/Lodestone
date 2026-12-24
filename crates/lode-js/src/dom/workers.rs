@@ -465,7 +465,7 @@ pub enum Step {
     Deliver,
 }
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     /// Attach after the page event and fetch bindings. The wake callback
     /// must not hold any page or context alive.
     pub fn attach_workers(
@@ -621,7 +621,7 @@ impl crate::JsContext {
     }
 }
 
-impl crate::EventLoop {
+impl crate::Loop<'_> {
     /// Consume exactly the task selected by the host, under ordinary limits.
     pub fn deliver_worker(&mut self) -> Result<crate::TaskReport, crate::QueueError> {
         let result = self.run_script_now("__lodeWorker()");

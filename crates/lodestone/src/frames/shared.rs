@@ -284,8 +284,8 @@ impl FrameSet {
     }
 }
 
-/// The layout host of a document that its window does not show any more: nothing has a box.
-struct Retired;
+/// The layout host of a document that its window does not show, or not yet: nothing has a box.
+pub(super) struct Retired;
 
 impl LayoutHost for Retired {
     fn bounding_rect(&mut self, _: &mut Document, _: NodeId) -> Result<[f64; 4], LayoutError> {

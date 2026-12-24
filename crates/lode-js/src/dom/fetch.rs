@@ -879,7 +879,7 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
     Ok(())
 }
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     pub fn attach_fetch(&mut self, host: Rc<dyn FetchHost>) -> Result<(), crate::JsError> {
         if self.dom.is_none() || self.ctx.get_data::<Bridge>().is_some() {
             return Err(crate::JsError::Thrown(
@@ -890,7 +890,7 @@ impl crate::JsContext {
     }
 }
 
-impl crate::EventLoop {
+impl crate::Loop<'_> {
     /// Complete a single host request under the same deadline, task and
     /// microtask accounting as a timer. No response bytes enter source code.
     pub fn deliver_fetch(

@@ -279,7 +279,7 @@ fn snapshot(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     Ok(JsString::from(serde_json::json!([set.committed, rows]).to_string()).into())
 }
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     pub fn set_font_registry(&mut self, registry: Registry) {
         self.ctx.insert_data(registry);
     }

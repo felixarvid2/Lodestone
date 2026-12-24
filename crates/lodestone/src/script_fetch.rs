@@ -166,7 +166,7 @@ impl ScriptFetch {
 
     pub(crate) fn attach_workers(
         &self,
-        js: &mut lode_js::JsContext,
+        js: &mut lode_js::JsCtx<'_>,
     ) -> Result<(), lode_js::JsError> {
         let hub = Arc::downgrade(&self.hub);
         js.attach_workers(

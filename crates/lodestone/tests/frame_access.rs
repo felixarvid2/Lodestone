@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use lode_net::MockFetcher;
 use lodestone::{View, ViewEvent};
 
-use super::iframe_scripts::{HTML, big_stack, console, errors, page, run_lines, srcdoc};
+use super::iframe_scripts::{HTML, PAGE, big_stack, console, errors, page, run_lines, srcdoc};
 
 /// The console lines of `mock`'s page, `count` of them.
 #[track_caller]
@@ -409,5 +409,129 @@ fn a_frame_a_script_took_out_is_closed_at_once() {
             b"<script>var mine = 1</script>",
         );
         assert_eq!(lines(mock, 1).1, ["false true null null 1"]);
+    });
+}
+
+#[test]
+fn a_frame_without_a_source_can_be_filled_at_once() {
+    big_stack(|| {
+        let mock = page(
+            "<title>P</title><body><script>
+             const f = document.createElement('iframe');
+             f.name = 'made';
+             console.log('out', f.contentWindow, f.contentDocument);
+             document.body.append(f);
+             const w = f.contentWindow, d = f.contentDocument;
+             console.log('in', d === w.document, w === frames[0], w === made, w.name, d.URL,
+                 d.readyState, d.body.childNodes.length, w.parent === window, w.frameElement === f);
+             console.log('realm', w.Array === Array, new w.Array() instanceof w.Array,
+                 w.JSON.parse('[1]').length, w.eval('typeof d + globalThis.origin'));
+             w.kept = {};
+             const kept = w.kept;
+             d.body.innerHTML = '<p id=p>filled at once</p>';
+             w.setTimeout(() => console.log('timer', w.kept === kept, f.contentDocument === d,
+                 f.contentWindow === w, d.getElementById('p').getBoundingClientRect().height > 0), 0);
+             f.onload = () => console.log('load', f.contentWindow.kept === kept,
+                 f.contentDocument.getElementById('p').textContent);
+             </script>",
+        );
+        let (mut v, lines) = lines(mock, 5);
+        assert_eq!(
+            lines[..3],
+            [
+                "out null null",
+                "in true true true made about:blank complete 0 true true",
+                "realm false true 1 undefinedhttps://a.test",
+            ]
+        );
+        let mut last = lines[3..].to_vec();
+        last.sort();
+        assert_eq!(
+            last,
+            ["load true filled at once", "timer true true true true"]
+        );
+        assert_eq!(v.find("filled at once", Default::default()).matches, 1);
+    });
+}
+
+#[test]
+fn a_frame_filled_later_and_one_in_a_frame() {
+    big_stack(|| {
+        let mut v = lines(page("<body><script>console.log(1)</script>"), 1).0;
+        let made =
+            "{ const add = d => d.body.appendChild(d.createElement('iframe')).contentDocument;
+            const a = add(document), b = add(a), c = add(b);
+            c.body.textContent = 'three deep';
+            console.log(c.defaultView.top === window, c.defaultView.parent === b.defaultView,
+                b.querySelector('iframe').contentDocument === c); }";
+        assert_eq!(eval(&mut v, made), ["true true true"]);
+        assert!(errors(&pump(&mut v, 6)).is_empty());
+        let after = "{ const d = frames[0].frames[0].frames[0].document;
+            console.log(d.body.textContent, d.body.offsetWidth > 0) }";
+        assert_eq!(eval(&mut v, after), ["three deep true"]);
+    });
+}
+
+#[test]
+fn a_frame_filled_and_removed_or_sent_elsewhere() {
+    big_stack(|| {
+        let mock = page("<body><script>console.log(1)</script>");
+        mock.respond("https://a.test/f", 200, &[HTML], b"<title>loaded</title>");
+        let mut v = lines(mock, 1).0;
+        let removed = "{ const f = document.body.appendChild(document.createElement('iframe'));
+            const w = f.contentWindow, parse = w.JSON.parse;
+            w.x = 1;
+            f.remove();
+            console.log(f.contentWindow, w.closed, parse('[7]')[0]);
+            document.body.append(f);
+            console.log(f.contentWindow.x, f.contentWindow === w); window.parse = parse }";
+        let lines = eval(&mut v, removed);
+        assert_eq!(lines[0], "null true 7");
+        assert!(errors(&pump(&mut v, 4)).is_empty());
+        assert_eq!(eval(&mut v, "console.log(parse('[8]')[0])"), ["8"]);
+        // What the frame loads takes the place of the document that was filled.
+        let sent = "{ const f = window.f = document.querySelector('iframe');
+            f.contentDocument.title = 'filled'; f.src = 'https://a.test/f' }";
+        assert!(eval(&mut v, sent).is_empty());
+        assert!(errors(&pump(&mut v, 8)).is_empty());
+        assert_eq!(
+            eval(&mut v, "console.log(f.contentDocument.title)"),
+            ["loaded"]
+        );
+    });
+}
+
+#[test]
+fn a_filled_frame_has_the_policy_of_its_page() {
+    big_stack(|| {
+        let html = "<body><script nonce=n>
+             const add = (d, s) => { const f = d.createElement('iframe');
+                 if (s != null) f.sandbox = s; return d.body.appendChild(f) };
+             const w = add(document).contentWindow, s = w.document.createElement('script');
+             s.textContent = 'top.ran = 1';
+             w.document.body.append(s);
+             let e = 'no';
+             try { w.eval('1') } catch (x) { e = x.name + (x instanceof w.EvalError) }
+             console.log(typeof ran, e);
+             for (const s of ['', 'allow-scripts', 'allow-same-origin']) {
+                 const f = add(document, s);
+                 console.log(f.contentDocument, f.contentWindow.document);
+             }
+             console.log(add(document, 'allow-scripts allow-same-origin').contentDocument !== null);
+             </script>";
+        let mock = page(html);
+        let policy = ("Content-Security-Policy", "script-src 'nonce-n'");
+        mock.respond(PAGE, 200, &[HTML, policy], html.as_bytes());
+        let (_, events) = run_lines(mock, 5);
+        assert_eq!(
+            console(&events),
+            [
+                "undefined EvalErrortrue",
+                "null undefined",
+                "null undefined",
+                "null undefined",
+                "true"
+            ]
+        );
     });
 }

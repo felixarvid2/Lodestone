@@ -574,6 +574,7 @@ pub(crate) struct FrameSet {
     animating: bool,
 }
 
+pub(crate) mod early;
 mod layout_host;
 pub(crate) mod remote;
 pub(crate) mod shared;
@@ -1488,8 +1489,9 @@ impl FrameSet {
         cx: &mut SyncCx<'_>,
     ) -> bool {
         if let (Some(tree), Some(window)) = (&cx.env.windows, owner.window) {
-            tree.borrow_mut()
-                .keep_frames(window, |n| doc.contains(n) && connected(doc, n));
+            crate::windows::WindowTree::keep_frames(tree, window, |n| {
+                doc.contains(n) && connected(doc, n)
+            });
         }
         // The size of the content box and its offset in the border box (`None` without a box).
         type Wanted = (NodeId, Size, Option<(f32, f32)>, bool);
@@ -2939,6 +2941,16 @@ impl FrameSet {
     }
 }
 
+/// Whether the frame `el`, in a document whose base URL is `base`, asks for nothing to load.
+fn is_blank(el: &lode_dom::ElementData, base: &Url) -> bool {
+    el.attr("srcdoc").is_none()
+        && el.attr("src").is_none_or(|src| {
+            let src = src.trim_matches(|c: char| c.is_ascii_whitespace());
+            src.is_empty()
+                || lode_net::join_url(base, src).is_none_or(|url| url.scheme() == "about")
+        })
+}
+
 /// The source `el` asks for.
 fn source_of(el: &lode_dom::ElementData, owner: &Owner<'_>, limit: u64) -> Source {
     if let Some(text) = el.attr("srcdoc") {
@@ -2950,19 +2962,14 @@ fn source_of(el: &lode_dom::ElementData, owner: &Owner<'_>, limit: u64) -> Sourc
             base: owner.base.clone(),
         };
     }
-    let Some(src) = el.attr("src") else {
+    // An unparsable URL fails to load: an empty frame.
+    if is_blank(el, owner.base) {
         return Source::Blank;
-    };
+    }
+    let src = el.attr("src").unwrap_or_default();
     let src = src.trim_matches(|c: char| c.is_ascii_whitespace());
-    if src.is_empty() {
-        return Source::Blank;
-    }
-    match lode_net::join_url(owner.base, src) {
-        Some(url) if url.scheme() == "about" => Source::Blank,
-        Some(url) => Source::Url(without_fragment(&url)),
-        // An unparsable URL fails to load: an empty frame.
-        None => Source::Blank,
-    }
+    lode_net::join_url(owner.base, src)
+        .map_or(Source::Blank, |url| Source::Url(without_fragment(&url)))
 }
 
 /// A hash of the raw `src` and `srcdoc` attributes of the iframe `el` (see `Slot::attrs_hash`).
@@ -4338,12 +4345,7 @@ impl FrameDoc {
         } else {
             origin_url.clone()
         };
-        let fetcher = match &env.fetcher {
-            Some(f) if referrer_url.scheme() == "blob" => {
-                Some(crate::net::NoReferrer::wrap(Arc::clone(f)))
-            }
-            other => other.clone(),
-        };
+        let fetcher = early::transport(env.fetcher.as_ref(), &referrer_url);
         let origin = if sandbox.active && !sandbox.same_origin {
             lode_net::Origin::opaque()
         } else if inherits_policy {
@@ -4363,15 +4365,30 @@ impl FrameDoc {
             scripting: script_net.is_some(),
             ..env.environment
         };
+        // What scripts made of the frame before the page took it in, if it is still what the
+        // frame shows.
+        let early = match (&env.windows, owner.window, path.last()) {
+            (Some(tree), Some(parent), Some(&iframe)) => {
+                crate::windows::WindowTree::take_early(tree, (parent, iframe))
+            }
+            _ => None,
+        };
+        let early = early.filter(|early| {
+            matches!(source, Source::Blank) && script_net.is_some() && early.sandbox == sandbox
+        });
         let mut parsed_scripts = Vec::new();
         let options = lode_html::ParserOptions {
             scripting: script_net.is_some(),
             srcdoc: matches!(source, Source::Srcdoc { .. }),
             ..Default::default()
         };
+        cx.scripted += usize::from(script_net.is_some());
         let mut document = match script_net {
+            Some(_) if early.is_some() => early
+                .as_ref()
+                .map(early::Early::document)
+                .unwrap_or_default(),
             Some(_) => {
-                cx.scripted += 1;
                 lode_html::parse_document_with_script_and_preload_hook(
                     &loaded.html,
                     options,
@@ -4394,8 +4411,16 @@ impl FrameDoc {
         } else {
             loaded.csp
         };
+        let (early_window, early_script, early_sheets) = match early {
+            Some(early) => {
+                let (window, script, sheets) = early.into_parts();
+                (Some(window), Some(script), Some(sheets))
+            }
+            None => (None, None, None),
+        };
         // The frame's window, when the page runs scripts (see the `windows` module).
         let window = match (&env.windows, owner.window, path.last()) {
+            _ if early_window.is_some() => early_window,
             (Some(tree), Some(parent), Some(&iframe)) => {
                 Some(crate::windows::WindowTree::register(
                     tree,
@@ -4412,39 +4437,34 @@ impl FrameDoc {
         // requests (like those of the frame's images and fonts) carry the document's real
         // origin, not that of `origin_url`: a sandboxed frame without `allow-same-origin` sends
         // `Origin: null` and nothing it loads is same-origin with it.
-        let mut sheet_cache = stylesheets::SheetCache::new(&origin_url, None);
-        sheet_cache.encoding = loaded.encoding;
-        sheet_cache.set_origin(origin.clone());
-        let sheet_state =
-            crate::frame_script::FrameSheets::shared(sheet_cache, base.clone(), origin.clone());
-        let storage = env.storage.as_ref().and_then(|page| {
-            let outer = env.outer_origins.iter().flatten();
-            page.frame(&origin, outer.chain(owner.origins))
+        let sheet_state = early_sheets.unwrap_or_else(|| {
+            let mut sheet_cache = stylesheets::SheetCache::new(&origin_url, None);
+            sheet_cache.encoding = loaded.encoding;
+            sheet_cache.set_origin(origin.clone());
+            crate::frame_script::FrameSheets::shared(sheet_cache, base.clone(), origin.clone())
         });
-        let mut script = script_net.map(|net| {
-            crate::frame_script::FrameScript::new(
-                window.as_ref(),
-                &crate::net::ScriptNet {
-                    top_level: top_level.cloned(),
-                    fetcher: fetcher.clone(),
-                    ..net.clone()
-                },
-                origin.clone(),
-                (origin_url.clone(), loaded.url.clone(), referrer_url.clone()),
-                header_csp.clone(),
-                loaded.referrer_policy,
-                (parsed_scripts, sheet_state.clone()),
-            )
-            .with_encoding(loaded.encoding)
-            .with_storage(storage)
-            .with_referrer(loaded.referrer.clone())
-            .with_name(std::mem::take(&mut loaded.name))
-            .with_modals(!sandbox.active || sandbox.modals)
-            .with_fullscreen(!sandbox.fullscreen_blocked)
+        sheet_state.borrow_mut().base = base.clone();
+        let services = script_net.and_then(|_| early::Services::of(env));
+        let mut script = early_script.or_else(|| {
+            let side = early::Side {
+                services: services.as_ref()?,
+                window: window.as_ref(),
+                fetcher: fetcher.clone(),
+                above: owner.origins,
+                top_level,
+                origin: &origin,
+                sandbox,
+                urls: (origin_url.clone(), loaded.url.clone(), referrer_url.clone()),
+                csp: header_csp.clone(),
+                referrer_policy: loaded.referrer_policy,
+                referrer: loaded.referrer.clone(),
+                encoding: loaded.encoding,
+                name: std::mem::take(&mut loaded.name),
+            };
+            Some(side.script(parsed_scripts, sheet_state.clone()))
         });
         if let Some(script) = script.as_mut() {
             script.set_environment(environment);
-            sheet_state.borrow_mut().cache.events.enable();
         }
         let blobs = script
             .as_ref()
@@ -4587,6 +4607,20 @@ impl FrameDoc {
         chain.push(without_fragment(&loaded.url));
         let mut origins = owner.origins.to_vec();
         origins.push(origin.clone());
+        if let (Some(script), Some(window), Some(services)) = (&script, &window, services) {
+            window.set_nursery(early::Nursery {
+                services,
+                sandbox,
+                origin: origin.clone(),
+                origin_url: origin_url.clone(),
+                referrer_url: referrer_url.clone(),
+                fallback_base: fallback_base.clone(),
+                policy: script.host.policy_so_far(),
+                referrer_policy: loaded.referrer_policy,
+                chain: chain.clone(),
+                origins: origins.clone(),
+            });
+        }
         if script.is_some() {
             // From here on a script's change is recorded, so the frame is laid out again.
             document.enable_mutation_log();

@@ -36,7 +36,7 @@ struct Secure(bool);
 pub(super) fn secure(ctx: &Context) -> bool {
     ctx.get_data::<Secure>().is_some_and(|s| s.0)
 }
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     /// Set from trusted window ancestry before the document is installed.
     pub fn set_secure_context(&mut self, secure: bool) {
         self.ctx.insert_data(Secure(secure));

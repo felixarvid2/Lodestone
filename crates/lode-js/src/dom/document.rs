@@ -15,7 +15,7 @@ pub enum ReadyState {
     Complete,
 }
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     /// Set the host's document readiness. Returns true only for a transition.
     pub fn set_document_ready_state(&mut self, state: ReadyState) -> bool {
         self.dom

@@ -28,7 +28,7 @@ pub(super) struct InsertionPoint {
     total: usize,
 }
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     /// The parser is about to run a script it made: `document.write()` has a place to write.
     pub fn open_insertion_point(&mut self) {
         if let Some(s) = &self.dom {

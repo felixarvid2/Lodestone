@@ -7,13 +7,13 @@ pub(super) struct ViewInfo {
     pub hidden: bool,
     touches: u8,
 }
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     pub(crate) fn configure_view(&mut self, hidden: bool, touches: u8) {
         self.ctx.insert_data(ViewInfo { hidden, touches });
     }
 }
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     pub fn set_online(&mut self, online: bool) {
         self.ctx.insert_data(Connection(online));
     }
@@ -185,7 +185,7 @@ struct Lifecycle {
     name: String,
     modified: Option<i64>,
 }
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     pub fn set_lifecycle(&mut self, name: String, modified: Option<i64>) {
         self.ctx.insert_data(Lifecycle { name, modified });
     }

@@ -71,7 +71,7 @@ use lode_html::ScriptStart;
 use lode_js::console::{MAX_MESSAGE_BYTES, truncate_message};
 use lode_js::dom::{HostEvent, HostTarget};
 use lode_js::{
-    ConsoleLevel, EventLoop, JsError, LayoutHost, LayoutSlot, LimitKind, Limits, LoopLimits,
+    ConsoleLevel, EventLoop, JsError, LayoutHost, LayoutSlot, LimitKind, Limits, Loop, LoopLimits,
     QueueError, TaskReport,
 };
 use lode_net::Csp;
@@ -794,6 +794,22 @@ impl ScriptHost {
         })
     }
 
+    /// What gives the policy in force in the document as far as that goes, for its frames.
+    pub(crate) fn policy_so_far(&self) -> Rc<dyn Fn(&Document) -> Csp> {
+        let (header, gate) = (self.header_csp.clone(), self.gate.clone());
+        Rc::new(move |doc| {
+            let mut policy = crate::csp::csp_so_far(doc, &header);
+            policy.retain_constraints(&gate.csp.borrow());
+            policy
+        })
+    }
+
+    /// Puts the document's policy in force before its context is made.
+    pub(crate) fn observe_policy(&mut self, doc: &mut Document) {
+        self.refresh_policy(doc);
+        self.ready = lode_js::dom::ReadyState::Complete;
+    }
+
     /// The CSP check of an inline script, module or import map; reports the first block.
     fn inline_allowed(
         &mut self,
@@ -1435,130 +1451,153 @@ impl ScriptHost {
     /// The context, created (with its `console` and the document cell) on first use.
     pub(crate) fn event_loop(&mut self) -> Option<&mut EventLoop> {
         if self.el.is_none() {
-            let limits = Limits {
-                deadline: Some(self.limits.task_deadline),
-                max_source_bytes: self.limits.source_bytes,
-                ..Limits::default()
-            };
+            let limits = self.context_limits();
             let mut el = match &self.agent {
                 Some(agent) => EventLoop::new_in(agent, limits, LoopLimits::default())?,
                 None => EventLoop::new(limits, LoopLimits::default()),
             };
-            let fetched = self.document_timing.take();
-            let mut origin = crate::script_loop::wall_clock_ms();
-            match &fetched {
-                Some(t) => {
-                    el.follow_time_from(t.start);
-                    origin -= t.start.elapsed().as_secs_f64() * 1000.;
-                }
-                None => el.follow_time_early(),
-            }
-            el.set_time_origin(origin);
-            el.js_mut().set_font_registry(self.fonts.clone());
-            el.js_mut().set_user_agent(lode_net::DEFAULT_USER_AGENT);
-            el.configure_view(self.hidden, self.max_touch);
-            el.js_mut().set_online(self.online);
-            if self.loader.as_ref().is_some_and(Loader::keeps_responses) {
-                el.js_mut().set_preloads();
-            }
-            if let Some(modules) = &self.modules {
-                el.js_mut().set_code_partition(modules.partition.clone());
-            }
-            el.js_mut()
-                .set_lifecycle(self.window_name.clone(), self.modified);
-            if let Some(windows) = self.windows.clone() {
-                el.js_mut().set_secure_context(windows.secure_context());
-                let out = self.out.clone();
-                el.js_mut().set_permission_handler(
-                    self.fullscreen && windows.has_permission_handler(),
-                    move |req| {
-                        windows.permission(req.clone(), &|origin| {
-                            out.push(ViewEvent::WebPermission {
-                                origin,
-                                request: req.clone(),
-                            })
-                        })
-                    },
-                );
-            }
-            if self.modals
-                && let Some(windows) = self.windows.clone()
-            {
-                let out = self.out.clone();
-                el.js_mut().set_dialog_handler(
-                    move || windows.reserve_dialog(),
-                    move |kind, message, default_value| {
-                        out.push(ViewEvent::SimpleDialog {
-                            kind,
-                            message,
-                            default_value,
-                        })
-                    },
-                );
-            }
-            let out = self.out.clone();
-            let ready = el
-                .js_mut()
-                .install_console(Rc::new(move |level, message| out.console(level, message)))
-                .and_then(|()| match &self.windows {
-                    Some(host) => el.js_mut().join_windows(host.clone()),
-                    None => Ok(()),
-                })
-                .and_then(|()| el.js_mut().attach_document(self.cell.clone()))
-                .and_then(|()| el.js_mut().attach_layout_slot(self.layout.clone()))
-                .and_then(|()| match &self.fetch {
-                    Some(host) => el
-                        .js_mut()
-                        .attach_fetch(host.clone())
-                        .and_then(|()| host.attach_workers(el.js_mut())),
-                    None => Ok(()),
-                })
-                .and_then(|()| match &self.storage {
-                    Some(host) => el.js_mut().attach_storage(host.clone()),
-                    None => Ok(()),
-                })
-                .and_then(|()| match &self.navigation {
-                    Some(nav) => el.js_mut().attach_navigation(nav.model.clone()),
-                    None => Ok(()),
-                })
-                .and_then(|()| match &self.windows {
-                    Some(host) => el.js_mut().attach_windows(host.clone()),
-                    None => Ok(()),
-                });
-            if let Err(e) = ready {
-                self.out
-                    .error(format!("scripting is unavailable on this page: {e}"));
-                self.disabled = true;
+            if !self.set_up(&mut el) {
                 return None;
-            }
-            if let Some(timing) = fetched {
-                el.js_mut().record_navigation(timing);
-            }
-            el.js_mut()
-                .set_eval_allowed(self.observed_csp.allows_eval());
-            el.js_mut()
-                .set_wasm_allowed(self.observed_csp.allows_wasm());
-            crate::csp::compilation_reports(el.js_mut(), &self.observed_csp);
-            crate::csp::trusted_types(el.js_mut(), &self.observed_csp);
-            el.js_mut().set_inline_handlers_allowed(self.inline_ok);
-            el.js_mut().init_viewport(self.viewport);
-            el.js_mut().set_document_ready_state(self.ready);
-            el.js_mut().set_document_charset(self.charset);
-            el.js_mut()
-                .set_document_referrer(self.document_referrer.as_ref());
-            if let (Some(modules), Some(document)) = (&self.modules, self.url()) {
-                el.js_mut()
-                    .set_module_resolver(document.as_str(), modules.resolver());
-                el.enable_imports(modules.import_host());
-            }
-            el.js_mut().set_inline_gate(self.inline_gate());
-            // The document's first script makes the context.
-            if self.parser_waits {
-                el.js_mut().open_insertion_point();
             }
             self.el = Some(el);
         }
         self.el.as_mut()
+    }
+
+    /// Creates the context while a script of another document of its agent runs. Whether that
+    /// worked.
+    pub(crate) fn make_within(&mut self, entry: &mut lode_js::Entry<'_>) -> bool {
+        let limits = self.context_limits();
+        if let Some(agent) = self.agent.clone() {
+            let set_up = |el: &mut Loop<'_>| self.set_up(el);
+            self.el = EventLoop::new_within(entry, &agent, limits, LoopLimits::default(), set_up);
+        }
+        self.el.is_some()
+    }
+
+    fn context_limits(&self) -> Limits {
+        Limits {
+            deadline: Some(self.limits.task_deadline),
+            max_source_bytes: self.limits.source_bytes,
+            ..Limits::default()
+        }
+    }
+
+    /// Gives a new context what the document has for its scripts. Whether that worked.
+    fn set_up(&mut self, el: &mut Loop<'_>) -> bool {
+        let fetched = self.document_timing.take();
+        let mut origin = crate::script_loop::wall_clock_ms();
+        match &fetched {
+            Some(t) => {
+                el.follow_time_from(t.start);
+                origin -= t.start.elapsed().as_secs_f64() * 1000.;
+            }
+            None => el.follow_time_early(),
+        }
+        el.set_time_origin(origin);
+        el.js_mut().set_font_registry(self.fonts.clone());
+        el.js_mut().set_user_agent(lode_net::DEFAULT_USER_AGENT);
+        el.configure_view(self.hidden, self.max_touch);
+        el.js_mut().set_online(self.online);
+        if self.loader.as_ref().is_some_and(Loader::keeps_responses) {
+            el.js_mut().set_preloads();
+        }
+        if let Some(modules) = &self.modules {
+            el.js_mut().set_code_partition(modules.partition.clone());
+        }
+        el.js_mut()
+            .set_lifecycle(self.window_name.clone(), self.modified);
+        if let Some(windows) = self.windows.clone() {
+            el.js_mut().set_secure_context(windows.secure_context());
+            let out = self.out.clone();
+            el.js_mut().set_permission_handler(
+                self.fullscreen && windows.has_permission_handler(),
+                move |req| {
+                    windows.permission(req.clone(), &|origin| {
+                        out.push(ViewEvent::WebPermission {
+                            origin,
+                            request: req.clone(),
+                        })
+                    })
+                },
+            );
+        }
+        if self.modals
+            && let Some(windows) = self.windows.clone()
+        {
+            let out = self.out.clone();
+            el.js_mut().set_dialog_handler(
+                move || windows.reserve_dialog(),
+                move |kind, message, default_value| {
+                    out.push(ViewEvent::SimpleDialog {
+                        kind,
+                        message,
+                        default_value,
+                    })
+                },
+            );
+        }
+        let out = self.out.clone();
+        let ready = el
+            .js_mut()
+            .install_console(Rc::new(move |level, message| out.console(level, message)))
+            .and_then(|()| match &self.windows {
+                Some(host) => el.js_mut().join_windows(host.clone()),
+                None => Ok(()),
+            })
+            .and_then(|()| el.js_mut().attach_document(self.cell.clone()))
+            .and_then(|()| el.js_mut().attach_layout_slot(self.layout.clone()))
+            .and_then(|()| match &self.fetch {
+                Some(host) => el
+                    .js_mut()
+                    .attach_fetch(host.clone())
+                    .and_then(|()| host.attach_workers(el.js_mut())),
+                None => Ok(()),
+            })
+            .and_then(|()| match &self.storage {
+                Some(host) => el.js_mut().attach_storage(host.clone()),
+                None => Ok(()),
+            })
+            .and_then(|()| match &self.navigation {
+                Some(nav) => el.js_mut().attach_navigation(nav.model.clone()),
+                None => Ok(()),
+            })
+            .and_then(|()| match &self.windows {
+                Some(host) => el.js_mut().attach_windows(host.clone()),
+                None => Ok(()),
+            });
+        if let Err(e) = ready {
+            self.out
+                .error(format!("scripting is unavailable on this page: {e}"));
+            self.disabled = true;
+            return false;
+        }
+        if let Some(timing) = fetched {
+            el.js_mut().record_navigation(timing);
+        }
+        el.js_mut()
+            .set_eval_allowed(self.observed_csp.allows_eval());
+        el.js_mut()
+            .set_wasm_allowed(self.observed_csp.allows_wasm());
+        crate::csp::compilation_reports(el.js_mut(), &self.observed_csp);
+        crate::csp::trusted_types(el.js_mut(), &self.observed_csp);
+        el.js_mut().set_inline_handlers_allowed(self.inline_ok);
+        el.js_mut().init_viewport(self.viewport);
+        el.js_mut().set_document_ready_state(self.ready);
+        el.js_mut().set_document_charset(self.charset);
+        el.js_mut()
+            .set_document_referrer(self.document_referrer.as_ref());
+        if let (Some(modules), Some(document)) = (&self.modules, self.url()) {
+            el.js_mut()
+                .set_module_resolver(document.as_str(), modules.resolver());
+            el.enable_imports(modules.import_host());
+        }
+        el.js_mut().set_inline_gate(self.inline_gate());
+        // The document's first script makes the context.
+        if self.parser_waits {
+            el.js_mut().open_insertion_point();
+        }
+        true
     }
 
     /// Gives the context the engine of its agent (see [`lode_js::Agent`]). `false` when it is not

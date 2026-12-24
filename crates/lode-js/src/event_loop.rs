@@ -86,7 +86,7 @@ use boa_engine::{
 };
 use boa_gc::{Finalize, Trace};
 
-use crate::{JsContext, JsError, Limits, Value};
+use crate::{Entry, JsContext, JsCtx, JsError, Limits, Parts, Value};
 
 /// Caps of an [`EventLoop`]; see the module documentation for the defaults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -375,7 +375,7 @@ pub(crate) struct Compilation {
     limits: Limits,
 }
 
-impl JsContext {
+impl JsCtx<'_> {
     /// Set the page's eval and Function policy, enforced by Boa's host hook.
     pub fn set_eval_allowed(&mut self, enabled: bool) {
         self.ctx.insert_data(Compilation {
@@ -1069,8 +1069,11 @@ enum Task {
 
 /// A [`JsContext`] with a task queue, a bounded microtask queue and timers. See the module
 /// documentation.
-pub struct EventLoop {
-    js: JsContext,
+pub type EventLoop = Loop<'static>;
+
+/// An [`EventLoop`], or one that is being set up (see [`EventLoop::new_within`]).
+pub struct Loop<'c> {
+    js: JsCtx<'c>,
     state: Rc<LoopState>,
     micro: Rc<Microtasks>,
     tasks: VecDeque<Task>,
@@ -1078,7 +1081,7 @@ pub struct EventLoop {
     unhandled: Vec<String>,
 }
 
-impl std::fmt::Debug for EventLoop {
+impl std::fmt::Debug for Loop<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EventLoop")
             .field("now", &self.state.now.get())
@@ -1110,8 +1113,40 @@ impl EventLoop {
         ))
     }
 
+    /// A loop for another document of `agent` while a script of one runs, whose entry is
+    /// `entry`. `set_up` gives it what it needs and says whether that worked. The loop is at
+    /// rest then, like the others of the agent.
+    pub fn new_within(
+        entry: &mut Entry<'_>,
+        agent: &crate::Agent,
+        limits: Limits,
+        loop_limits: LoopLimits,
+        set_up: impl FnOnce(&mut Loop<'_>) -> bool,
+    ) -> Option<Self> {
+        let shared = &agent.0;
+        let parts = Parts::new(limits, shared.micro.clone());
+        let realm = entry.0.create_realm(parts.builder()).ok()?;
+        entry.0.in_realm(&realm, |ctx| {
+            let js = JsCtx::of_parts(ctx.reborrow(), parts, Some(agent));
+            let (micro, location) = (shared.micro.clone(), shared.location.clone());
+            let mut el = Loop::over(js, micro, location, loop_limits);
+            if !set_up(&mut el) {
+                return None;
+            }
+            Some(Loop {
+                js: el.js.at_rest()?,
+                state: el.state,
+                micro: el.micro,
+                tasks: el.tasks,
+                unhandled: el.unhandled,
+            })
+        })?
+    }
+}
+
+impl<'c> Loop<'c> {
     fn over(
-        mut js: JsContext,
+        mut js: JsCtx<'c>,
         micro: Rc<Microtasks>,
         location: Rc<RefCell<Option<ScriptLocation>>>,
         loop_limits: LoopLimits,
@@ -1148,12 +1183,12 @@ impl EventLoop {
 
     /// The context, for `eval` of trusted setup code, `attach_document` and `collect_garbage`.
     /// Anything evaluated here runs outside the task queue (its microtasks drain at its end).
-    pub fn js_mut(&mut self) -> &mut JsContext {
+    pub fn js_mut(&mut self) -> &mut JsCtx<'c> {
         &mut self.js
     }
 
     /// The context, read-only.
-    pub fn js(&self) -> &JsContext {
+    pub fn js(&self) -> &JsCtx<'c> {
         &self.js
     }
 

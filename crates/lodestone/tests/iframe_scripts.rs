@@ -14,7 +14,7 @@ use lodestone::{
     FetchResponse, Fetcher, FindOptions, LoadMode, Url, View, ViewConfig, ViewEvent, ViewServices,
 };
 
-const PAGE: &str = "https://a.test/page";
+pub(crate) const PAGE: &str = "https://a.test/page";
 pub(crate) const HTML: (&str, &str) = ("Content-Type", "text/html");
 const JS: (&str, &str) = ("Content-Type", "text/javascript");
 const TEXT: (&str, &str) = ("Content-Type", "text/plain");

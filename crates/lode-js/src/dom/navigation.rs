@@ -702,7 +702,7 @@ pub(super) fn document_members(b: &mut Builder<'_>) {
     );
 }
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     /// Connects an active page to its session history. No capability is
     /// installed on a document created by DOMParser.
     pub fn attach_navigation(&mut self, nav: Nav) -> Result<(), crate::JsError> {

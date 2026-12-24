@@ -88,6 +88,10 @@ impl HostTraps for Name {
             return Ok(Some(shown.global));
         }
         let s = events::shared_of(ctx)?;
+        fill_window(&s, self.id, ctx)?;
+        if let Some(shown) = self.slot.shown() {
+            return Ok(Some(shown.global));
+        }
         stub_of(&s, self.id, ctx).map(Some)
     }
 }
@@ -235,6 +239,32 @@ pub(crate) fn join(ctx: &mut Context, host: Rc<dyn WindowsHost>) -> JsResult<()>
         names.window(id, ctx)?;
     }
     Ok(())
+}
+
+/// Has the host make the document that the frame `iframe` of the document of `s` shows before
+/// anything is loaded in it, if scripts are to reach that and it is not there: a script can use
+/// it right after it inserted the frame.
+pub(super) fn fill(s: &Shared, iframe: lode_dom::NodeId, ctx: &mut Context) -> JsResult<()> {
+    let Some(host) = host_of(s).filter(|_| names(ctx).is_some()) else {
+        return Ok(());
+    };
+    let make = host.blank_frame(iframe, &*s.doc()?);
+    if let Some(make) = make {
+        make(&mut crate::Entry(ctx.reborrow()));
+    }
+    Ok(())
+}
+
+/// [`fill`] for the frame whose window is `id`.
+fn fill_window(s: &Shared, id: WindowId, ctx: &mut Context) -> JsResult<()> {
+    let parent = host_of(s).and_then(|host| names(ctx)?.document(host.parent_of(id)?));
+    let Some(parent) = parent else {
+        return Ok(());
+    };
+    match host_of(&parent).and_then(|host| host.frame_of(id)) {
+        Some(iframe) if super::connected(&parent, iframe)? => fill(&parent, iframe, ctx),
+        _ => Ok(()),
+    }
 }
 
 /// `HTMLIFrameElement.contentDocument` of the frame whose window is `id`.

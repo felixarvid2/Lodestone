@@ -1922,7 +1922,7 @@ pub(super) fn thrown_info(e: &crate::JsError, filename: &str, value: JsValue) ->
     }
 }
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     /// Report a script's uncaught exception before evaluating the next script.
     /// The caller supplies the final script URL and the loader's muted-errors flag.
     /// A canceled error should not also be reported to the console. While the window is in

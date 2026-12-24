@@ -112,6 +112,10 @@ impl PartialEq for MessageEventInit {
     }
 }
 
+/// Makes the document of a frame while the script runs that asks for it (see
+/// [`crate::EventLoop::new_within`]).
+pub type BlankFrame = Box<dyn FnOnce(&mut crate::Entry<'_>)>;
+
 /// The host's side: the window tree as one context may see it, and the outbox.
 pub trait WindowsHost {
     fn secure_context(&self) -> bool {
@@ -178,6 +182,12 @@ pub trait WindowsHost {
     }
     /// The `iframe` element in the parent's document that shows this window.
     fn frame_element(&self) -> Option<NodeId> {
+        None
+    }
+    /// What makes the document that the `iframe` element `iframe` of this document, which is
+    /// `doc`, shows before anything is loaded in it. `None` when it has one, or is not to have one
+    /// that scripts reach: it loads something else, or has another origin.
+    fn blank_frame(&self, _iframe: NodeId, _doc: &lode_dom::Document) -> Option<BlankFrame> {
         None
     }
     /// The document URL of the window `id`, when its origin is this window's own.
@@ -576,6 +586,9 @@ pub(super) fn iframe_members(b: &mut Builder<'_>) {
     getter(b, "contentDocument", |this, _, ctx| {
         let (id, s) = super::this_element(this)?;
         let window = window_of(&s, id)?;
+        if window.is_some() {
+            names::fill(&s, id, ctx)?;
+        }
         names::content_document(&s, window, ctx)
     });
     getter(b, "contentWindow", |this, _, ctx| {
@@ -636,7 +649,7 @@ pub(super) fn message_members(
     Ok(())
 }
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     /// Makes this context the one whose document its window (`host`'s own) shows, for the other
     /// contexts of its [`Agent`](crate::Agent): they reach its global object from now on, until
     /// [`WindowsHost::is_current`] says that the window shows another. Called before the document
