@@ -1298,15 +1298,16 @@ pub(crate) fn paint_spaces(
 ) -> HashMap<NodeId, Option<PaintSpace>> {
     use lode_paint::Matrix;
     let mut out = HashMap::new();
-    // (box, document position of its parent's content-box origin, the parent's space)
-    let mut stack: Vec<(&LayoutBox, Point, Option<PaintSpace>)> = tree
+    // (box, document position of its parent's content-box origin, the parent's space, whether a
+    // box around it holds the fixed boxes in it)
+    let mut stack: Vec<(&LayoutBox, Point, Option<PaintSpace>, bool)> = tree
         .root
         .iter()
-        .map(|b| (b, Point::default(), Some((Matrix::IDENTITY, false))))
+        .map(|b| (b, Point::default(), Some((Matrix::IDENTITY, false)), false))
         .collect();
-    while let Some((b, frame, parent)) = stack.pop() {
-        // A fixed box is placed against the viewport.
-        let base = if b.style.position == lode_css::Position::Fixed {
+    while let Some((b, frame, parent, held)) = stack.pop() {
+        // A fixed box is placed against the viewport, unless a box around it holds it.
+        let base = if b.style.position == lode_css::Position::Fixed && !held {
             Some((Matrix::IDENTITY, true))
         } else {
             parent
@@ -1323,13 +1324,14 @@ pub(crate) fn paint_spaces(
             out.insert(n, space);
         }
         let own = lode_layout::content_origin(b, frame);
+        let held = held || lode_layout::holds_fixed(b);
         for line in b.lines.iter().rev() {
             for a in line.atomics.iter().rev() {
-                stack.push((&a.layout, own, space));
+                stack.push((&a.layout, own, space, held));
             }
         }
         for c in b.children.iter().rev() {
-            stack.push((c, own, space));
+            stack.push((c, own, space, held));
         }
     }
     out

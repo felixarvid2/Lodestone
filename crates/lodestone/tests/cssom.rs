@@ -108,8 +108,8 @@ fn transforms() {
         assert_eq!(m[0], "10,20,100,50");
         // 100x50 rotated about its centre: 50 wide, 100 tall, centred on (50, 175).
         assert_eq!(m[1], "25,125,50,100");
-        // A non-invertible transform is ignored: the untransformed box.
-        assert_eq!(m[2], "0,200,100,50");
+        // Scaled to nothing it is a point, its centre, as in browsers.
+        assert_eq!(m[2], "50,225,0,0");
     });
 }
 
@@ -152,6 +152,55 @@ fn scrolled_page_moves_rect_but_not_fixed() {
         assert_eq!(m[0], "0,900,400,10");
         assert_eq!(m[1], "0,5,10,10");
     });
+}
+
+/// A fixed box in one with a transform moves with that, for scripts as on the screen.
+#[test]
+fn a_fixed_box_is_measured_where_its_holder_is() {
+    let (mut v, _) = load(
+        "<!doctype html><body style='margin:0'><div style='height:3000px'></div>\
+         <div style='position:fixed;left:0;top:50px;width:200px;transform:translateX(100%)'>\
+         <p id=p style='margin:0;position:fixed;width:80px;height:40px;transform:translateX(100%)'>\
+         </p></div>\
+         <section style='position:absolute;top:0;transform:translateY(30px)'>\
+         <p id=q style='margin:0;position:fixed;top:5px;width:10px;height:10px'></p></section>",
+    );
+    let rect = |v: &mut View, id: &str| {
+        one(
+            v,
+            &format!(
+                "var r=document.getElementById('{id}').getBoundingClientRect();\
+                 console.log([r.x,r.y,r.width,r.height].join())"
+            ),
+        )
+    };
+    assert_eq!(rect(&mut v, "p"), "280,50,80,40");
+    assert_eq!(rect(&mut v, "q"), "0,35,10,10");
+    run(&mut v, "scrollTo(0,20)");
+    assert_eq!(rect(&mut v, "p"), "280,50,80,40");
+    // The box that holds this one scrolls with the page.
+    assert_eq!(rect(&mut v, "q"), "0,15,10,10");
+}
+
+/// A transform may leave a box without an area. It is then a point or a line, not the box that it
+/// was without the transform.
+#[test]
+fn a_box_scaled_to_nothing_has_no_size() {
+    let (mut v, _) = load(
+        "<!doctype html><style>body{margin:0}div{position:absolute;left:100px;top:50px;\
+         width:80px;height:40px}p{margin:0;height:10px}</style>\
+         <div style='transform:scale(0)'><p></p></div><div style='transform:scaleX(0)'><p></p></div>\
+         <div style='transform:matrix(0,0,0,0,10,20)'><p></p></div>",
+    );
+    let found = one(
+        &mut v,
+        "console.log([...document.querySelectorAll('div,p')].map(e=>{\
+         const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height].join()}).join(' '))",
+    );
+    assert_eq!(
+        found,
+        "140,70,0,0 140,70,0,0 140,50,0,40 140,50,0,10 150,90,0,0 150,90,0,0"
+    );
 }
 
 #[test]

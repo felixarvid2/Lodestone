@@ -40,8 +40,7 @@
 //! - `display: none`, `display: contents`, an element outside the document or in `<defs>`: all
 //!   zeros.
 //! - Transforms: the rectangle is the bounding box of the transformed border box (the transforms
-//!   of the element and its ancestors, nested ones composed). A transform that is not invertible
-//!   (`scale(0)`) is ignored: the untransformed box is reported.
+//!   of the element and its ancestors, nested ones composed), a point or a line for `scale(0)`.
 //! - `getClientRects` visits the same fragments, capped at 16,384 per call.
 //! - Not supported: multicolumn fragmentation (the box is reported where it is
 //!   laid out), `transform-box` other than the border box.
@@ -993,17 +992,20 @@ impl Snapshot<'_> {
             Matrix::IDENTITY
         };
         let mut found: Option<PlacedBox<'_>> = None;
+        let mut held = false;
         for b in self.boxes.path(self.layout, at) {
             if let Some(parent) = &found {
                 frame = lode_layout::content_origin(parent.b, parent.frame);
+                held |= lode_layout::holds_fixed(parent.b);
             }
-            // A fixed box is placed against the viewport and ignores the scroll.
-            if b.style.position == Position::Fixed {
+            // A fixed box is placed against the viewport and ignores the scroll, unless a box
+            // around it holds it (one with a transform, for instance): it then moves with that.
+            if b.style.position == Position::Fixed && !held {
                 matrix = Matrix::IDENTITY;
             }
             if viewport && b.style.has_transform() {
                 let bb = lode_layout::placed(b, frame).border_box();
-                if let Some(t) = lode_paint::transform::box_matrix(&b.style, bb) {
+                if let Some(t) = lode_paint::transform::measured_matrix(&b.style, bb) {
                     matrix = matrix.compose(t);
                 }
             }

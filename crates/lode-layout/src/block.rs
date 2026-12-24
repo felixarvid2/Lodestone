@@ -375,7 +375,9 @@ impl Floats {
             Float::Right | Float::InlineEnd => Float::Right,
             _ => Float::Left,
         };
-        let (w, h) = (non_negative(w), non_negative(h));
+        // Negative margins may leave a margin box of less than nothing: it takes no room, but its
+        // right edge still goes to the edge of the containing block.
+        let (w, h) = (finite(w), non_negative(h));
         // Rule 5: not above the top of an earlier float (every float of the context precedes
         // this one in the source).
         let earlier = self
@@ -497,7 +499,7 @@ impl Floats {
         self.rects.push(FloatRect {
             side,
             x,
-            width: w,
+            width: non_negative(w),
             top,
             bottom: finite(top + h),
             shape,

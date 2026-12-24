@@ -193,3 +193,18 @@ fn a_br_is_a_line_break_whatever_its_box() {
     let (green, _) = green_and_red("<div><br style='display:none'><i class=g></i></div>");
     assert_eq!(green, (0, 0));
 }
+
+/// Negative margins wider than the float leave nothing of its margin box, whose edge still goes to
+/// the edge of the containing block: a right float hangs out by all of its margin.
+#[test]
+fn a_float_hangs_out_by_a_margin_wider_than_itself() {
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0}div{width:200px;height:60px}\
+         i{width:50px;height:20px;background:#0f0}</style>\
+         <div><i style='float:right;margin-right:-80px'></i></div>\
+         <div><i style='float:right;margin-left:-80px'></i></div>",
+    );
+    assert!(solid(&f, (230, 280), (0, 20), GREEN));
+    assert!(solid(&f, (0, 230), (0, 20), WHITE));
+    assert!(solid(&f, (150, 200), (60, 80), GREEN));
+}
