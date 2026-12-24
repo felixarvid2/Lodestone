@@ -1776,7 +1776,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     are invalid; at most 64 candidates are read). `sizes` is a list of `<media-condition>?
     <length>` evaluated with the `@media` machinery (`px`, `em` and `rem` = 16px, `vw`, `vh`,
     absolute units, `calc()` / `min()` / `max()` / `clamp()` without percentages; an invalid entry
-    is skipped; default `100vw`; at most 64 entries). The choice is the smallest density that
+    is skipped; default `100vw`; at most 64 entries). An `auto` entry (HTML §4.8.4.2.2,
+    §4.8.4.3.11) is allowed only when the `<img>` has `loading=lazy` and its own `sizes` value is
+    literally `auto` or starts with `auto,` (ASCII case-insensitive); it resolves to the image's
+    laid-out content width from the most recent layout, or its last such width when the image is
+    not rendered, and otherwise is ignored while the remaining entries are evaluated (falling
+    back to `100vw`). A new auto image waits for the layout after it appears; when a re-layout
+    changes its width the source is chosen again, in at most 4 layout passes so the choice cannot
+    loop. The choice is the smallest density that
     covers the device pixel ratio, else the largest; with `w` descriptors the density is width
     over source size (below 1px counts as 1px) and `src` and `x` candidates are not used; else
     `src` is an implicit `1x` candidate and a later candidate with the same density is dropped.
@@ -1786,9 +1793,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     natural size of the image is its pixel size over the chosen density (clamped to 0.01 ..
     100). `View::resize` (size or scale factor) chooses again; a changed choice is fetched (only
     the chosen URL ever is) and the old image shows until the new one arrives; a choice is
-    revisited only by a resize or an attribute / child-list mutation, so there is no refetch
-    loop. Not supported: `sizes="auto"`, `<source width/height>`, `h`-based sizing, `type` of
-    other formats. AVIF images are decoded but not offered: the `Accept` header does not name
+    revisited only by a resize, an attribute / child-list mutation or a layout that changes an
+    auto-sizes width, so there is no refetch loop. Not supported: `<source width/height>`,
+    `h`-based sizing, `type` of other formats, and the `contain-intrinsic-size` that
+    `sizes="auto"` implies in the HTML Rendering section. AVIF images are decoded but not
+    offered: the `Accept` header does not name
     `image/avif` and `type="image/avif"` does not match, so a site that also has WebP or JPEG
     goes on sending those, which decode faster. Sites that send AVIF regardless (Contentful,
     Webflow, linear.app) are shown.

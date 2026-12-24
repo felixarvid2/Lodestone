@@ -333,6 +333,32 @@ fn changing_srcset_or_sizes_selects_again() {
     is(measure(&v.render()), RED, 5, 5);
 }
 
+#[test]
+fn sizes_auto_uses_the_laid_out_width() {
+    // Viewport 300px: `auto` is the 100px CSS box, not 100vw = 300px. Densities 1 and 4 at
+    // 100px pick the 100w red image; at 300px densities 1/3 and 4/3 would pick green.
+    let body = format!(
+        "<img loading=lazy sizes=auto style='width:100px;height:100px' \
+         srcset='{} 100w, {} 400w'>",
+        img(100, 100, RED),
+        img(400, 400, GREEN)
+    );
+    let (_e, mut v) = view_at(300.0, 1.0);
+    load(&mut v, &page(&body));
+    is(measure(&v.render()), RED, 100, 100);
+
+    // Without `loading=lazy`, `auto` is invalid: 100vw = 300px picks the 400w green image.
+    let body = format!(
+        "<img sizes=auto style='width:100px;height:100px' \
+         srcset='{} 100w, {} 400w'>",
+        img(100, 100, RED),
+        img(400, 400, GREEN)
+    );
+    let (_e, mut v) = view_at(300.0, 1.0);
+    load(&mut v, &page(&body));
+    is(measure(&v.render()), GREEN, 100, 100);
+}
+
 // Asynchronous images: only the chosen candidate is fetched, and a changed choice keeps the old
 // image until the new one arrives.
 
@@ -344,6 +370,18 @@ fn http_view(fetcher: Arc<dyn Fetcher>, policy: Option<Arc<dyn ResourcePolicy>>)
             delegate: Box::new(AllowAll),
             fetcher: Some(fetcher),
             policy,
+        },
+    )
+}
+
+fn http_view_at(fetcher: Arc<dyn Fetcher>, css_width: f32) -> View {
+    let engine = Engine::new(EngineConfig::default());
+    engine.create_view_with(
+        config(css_width, 1.0),
+        ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(fetcher),
+            policy: None,
         },
     )
 }
@@ -542,6 +580,114 @@ fn a_pending_http_image_shows_no_alt_until_it_fails() {
     let failed = v.render();
     assert!(has_ink(&failed, 40), "failed: the alt text shows");
     assert!(near(px(&failed, 5, 5), [230, 239, 248, 255]));
+}
+
+#[test]
+fn sizes_auto_with_a_mocked_loader_uses_the_laid_out_width_once() {
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "http://example.test/s.png",
+        200,
+        &[("Content-Type", "image/png")],
+        &png(100, 100, RED),
+    );
+    fetcher.respond(
+        "http://example.test/l.png",
+        200,
+        &[("Content-Type", "image/png")],
+        &png(400, 400, GREEN),
+    );
+    let mut v = http_view_at(fetcher.clone(), 300.0);
+    v.load_html(
+        &page(
+            "<img loading=lazy sizes=auto width=100 height=100 \
+             srcset='s.png 100w, l.png 400w'>",
+        ),
+        Url::parse("http://example.test/").unwrap(),
+    );
+    settle(&mut v);
+    // 100px box: densities 1 and 4 -> s.png alone is requested.
+    is(measure(&v.render()), RED, 100, 100);
+    assert_eq!(count(&fetcher, "http://example.test/s.png"), 1);
+    assert_eq!(count(&fetcher, "http://example.test/l.png"), 0);
+    assert_eq!(fetcher.calls().len(), 1);
+    // Later pumps and renders do not select again.
+    for _ in 0..5 {
+        v.pump(Instant::now());
+        let _ = v.render();
+    }
+    assert_eq!(fetcher.calls().len(), 1);
+}
+
+#[test]
+fn sizes_auto_selects_again_when_a_relayout_changes_the_width() {
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "http://example.test/s.png",
+        200,
+        &[("Content-Type", "image/png")],
+        &png(100, 100, RED),
+    );
+    fetcher.respond(
+        "http://example.test/l.png",
+        200,
+        &[("Content-Type", "image/png")],
+        &png(400, 400, GREEN),
+    );
+    let mut v = http_view_at(fetcher.clone(), 200.0);
+    v.load_html(
+        &page(
+            "<img loading=lazy sizes=auto style='width:50%' \
+             srcset='s.png 100w, l.png 400w'>",
+        ),
+        Url::parse("http://example.test/").unwrap(),
+    );
+    settle(&mut v);
+    // 50% of 200px = 100px: s.png at density 1.
+    is(measure(&v.render()), RED, 100, 100);
+    assert_eq!(count(&fetcher, "http://example.test/s.png"), 1);
+    assert_eq!(count(&fetcher, "http://example.test/l.png"), 0);
+    // 50% of 600px = 300px: l.png at density 400/300, drawn 300x300.
+    v.resize(config(600.0, 1.0));
+    settle(&mut v);
+    is(measure(&v.render()), GREEN, 300, 300);
+    assert_eq!(count(&fetcher, "http://example.test/s.png"), 1);
+    assert_eq!(count(&fetcher, "http://example.test/l.png"), 1);
+    for _ in 0..5 {
+        v.pump(Instant::now());
+        let _ = v.render();
+    }
+    assert_eq!(fetcher.calls().len(), 2);
+}
+
+#[test]
+fn sizes_auto_falls_back_to_100vw_without_a_box() {
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond(
+        "http://example.test/s.png",
+        200,
+        &[("Content-Type", "image/png")],
+        &png(100, 100, RED),
+    );
+    fetcher.respond(
+        "http://example.test/l.png",
+        200,
+        &[("Content-Type", "image/png")],
+        &png(400, 400, GREEN),
+    );
+    let mut v = http_view_at(fetcher.clone(), 600.0);
+    v.load_html(
+        &page(
+            "<img loading=lazy sizes=auto style='display:none' \
+             srcset='s.png 100w, l.png 400w'>",
+        ),
+        Url::parse("http://example.test/").unwrap(),
+    );
+    settle(&mut v);
+    // No box: `auto` is ignored and 100vw = 600px gives densities 1/6 and 2/3, so the largest
+    // (l.png) is chosen.
+    assert_eq!(count(&fetcher, "http://example.test/s.png"), 0);
+    assert_eq!(count(&fetcher, "http://example.test/l.png"), 1);
 }
 
 #[test]

@@ -149,6 +149,17 @@ fn without_scripting_every_image_loads() {
 }
 
 #[test]
+fn a_lazy_auto_sizes_image_loads_the_candidate_for_its_width() {
+    // The viewport is 400px wide (100vw); the image is 100px wide, so `sizes=auto` gives
+    // densities 100/100 = 1 and 400/100 = 4: only s.png is chosen and requested.
+    let page = Page::new(
+        "<img srcset='s.png 100w, l.png 400w' sizes=auto width=100 height=100 loading=lazy>",
+        true,
+    );
+    assert_eq!(page.asked(), ["s.png"]);
+}
+
+#[test]
 fn load_does_not_wait_for_lazy_images() {
     let mut page = Page::new("<img src=slow loading=lazy>", true);
     assert_eq!(page.asked(), ["slow"]);

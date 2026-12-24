@@ -2108,7 +2108,12 @@ See "Host devices and pickers" for limits and multipart handling.
   element. A density is clamped to 0.01 .. 100 in layout. The alt text of a broken image is cut to
   1024 characters (`lode_layout::MAX_ALT_CHARS`). All labels share one fixed 16 × 16 RGBA
   icon (1024 pixel bytes). It is generated locally and never enters the loader. A resize runs the selection once per `<img>`
-  (linear in the document) and never from layout or from a fetch result, so a choice cannot loop.
+  (linear in the document). `sizes="auto"` stores at most one last laid-out width per `<img>`
+  (bounded by the document's elements, dropped when a node is gone), defers a new auto image's
+  selection until the layout after it appears, and reads widths in one linear walk of the layout
+  tree. A layout that changes an auto width selects again in at most
+  `images::MAX_AUTO_SIZES_LAYOUTS` (4) extra layout passes per pass, and a fetch result only
+  triggers a layout; an oscillating source therefore cannot loop the selection or the layout.
 - At most 1024 scroll containers per document get scrollbars (`MAX_SCROLLBAR_BOXES`, tree order); each
   adds at most two bars of at most five display items. The bars are recomputed from the layout on
   every paint rebuild and on viewport scrolls (linear in the bars; a viewport scroll also rebuilds the

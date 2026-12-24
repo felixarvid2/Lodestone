@@ -169,7 +169,10 @@ pub use restyle::{
     restyle_animated, restyle_animated_with_environment, restyle_for_container_sizes,
     restyle_with_fonts, roots_from_mutations,
 };
-pub use sizes::{MAX_SIZES_ENTRIES, source_size, source_size_with_environment};
+pub use sizes::{
+    MAX_SIZES_ENTRIES, SizesValue, sizes_value_with_environment, source_size,
+    source_size_with_environment,
+};
 pub use supports::css_supports;
 pub use svg::{SvgColor, SvgOwnStyle, SvgPaint, SvgStyle};
 pub use text_stroke::{MAX_TEXT_STROKE_WIDTH, PaintOrder, PaintOrderComponent};

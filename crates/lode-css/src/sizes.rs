@@ -1,15 +1,22 @@
-//! The `sizes` attribute of `<img>` and `<source>` (HTML §4.8.4.3.2 "parse a sizes attribute"):
+//! The `sizes` attribute of `<img>` and `<source>` (HTML §4.8.4.3.11 "parse a sizes attribute"):
 //! a comma-separated list of `<media-condition>? <source-size-value>`, evaluated against the
 //! viewport to the width (in CSS px) the image is laid out at.
 //!
 //! The first entry whose condition matches (an entry without a condition always matches) gives
 //! the size; without a match the size is `100vw`. A malformed entry (a condition that is not a
-//! `<media-condition>`, a value that is not a non-negative length) is skipped, as the
+//! `<media-condition>`, a value that is not a non-negative length or `auto`) is skipped, as the
 //! specification says. A `<source-size-value>` is a `<length>`: `px`, `em`, `rem`, `vw`, `vh`,
 //! `vmin`, `vmax`, `ch`, `ex`, the absolute units, or a `calc()`/`min()`/`max()`/`clamp()` that
-//! reduces to a length (no percentages; `auto` skips the entry: only the host knows the width of the box). `em`
-//! and `rem` are 16px: the sizes are chosen before the cascade. Conditions are evaluated with
-//! the `@media` machinery ([`crate::media`]), so they support exactly what it supports.
+//! reduces to a length (no percentages). `em` and `rem` are 16px: the sizes are chosen before
+//! the cascade. Conditions are evaluated with the `@media` machinery ([`crate::media`]), so they
+//! support exactly what it supports.
+//!
+//! `auto` (HTML §4.8.4.2.2) is a whole entry, allowed only when the image allows auto-sizes
+//! (the caller checks that: an `<img loading=lazy>` whose `sizes` is literally `auto` or starts
+//! with `auto,`). It resolves to the image's concrete object size width from layout, or to its
+//! last such width when it is not being rendered. Without a width, the `auto` entry is ignored
+//! and the remaining entries are evaluated as usual; [`SizesValue::PendingAuto`] reports that
+//! the result was a fallback which a later layout may replace.
 //!
 //! Bounded: at most [`MAX_SIZES_ENTRIES`] entries are looked at (the rest are ignored) and the
 //! media condition caps of `@media` apply to each.
@@ -25,29 +32,100 @@ pub const MAX_SIZES_ENTRIES: usize = 64;
 
 const INITIAL_FONT_SIZE: f32 = 16.0;
 
+/// What evaluating a `sizes` attribute gave (HTML §4.8.4.3.11). The width is always finite and
+/// not negative.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SizesValue {
+    /// A length entry, or the `100vw` fallback.
+    Length(f32),
+    /// An allowed `auto` entry resolved to the image's width (`fx`).
+    Auto(f32),
+    /// An allowed `auto` entry appeared but no width was known yet, so the rest of the list gave
+    /// `fx` (a length entry or `100vw`). A layout that gives the image a width can change the
+    /// selection.
+    PendingAuto(f32),
+}
+
+impl SizesValue {
+    /// The source size in CSS px.
+    pub fn width(self) -> f32 {
+        match self {
+            SizesValue::Length(w) | SizesValue::Auto(w) | SizesValue::PendingAuto(w) => w,
+        }
+    }
+}
+
 /// The source size of a `sizes` attribute value against `viewport`, in CSS px: always finite
-/// and not negative.
+/// and not negative. `auto` is not allowed (the image's `loading` and `sizes` attributes decide
+/// that; see [`sizes_value_with_environment`]).
 pub fn source_size(text: &str, viewport: Viewport) -> f32 {
     source_size_with_environment(text, viewport, &crate::Environment::default())
 }
-/// Evaluate responsive-image source sizes using the document's environment.
+/// Evaluate responsive-image source sizes using the document's environment. `auto` is not
+/// allowed; see [`sizes_value_with_environment`].
 pub fn source_size_with_environment(
     text: &str,
     viewport: Viewport,
     env: &crate::Environment,
 ) -> f32 {
+    sizes_value_with_environment(text, viewport, env, false, None).width()
+}
+
+/// Evaluate a `sizes` attribute including `auto` (HTML §4.8.4.2.2, §4.8.4.3.11). `allow_auto`
+/// is whether the image allows auto-sizes; `auto_width` is its concrete object size width (or
+/// its last one when it is not rendered), `None` when it has none yet.
+pub fn sizes_value_with_environment(
+    text: &str,
+    viewport: Viewport,
+    env: &crate::Environment,
+    allow_auto: bool,
+    auto_width: Option<f32>,
+) -> SizesValue {
     let toks = tokenize(text);
     let ctx = Ctx::new(INITIAL_FONT_SIZE, INITIAL_FONT_SIZE, viewport);
+    let auto_width = auto_width.filter(|w| w.is_finite() && *w >= 0.0);
+    let mut pending = false;
     for entry in split_entries(&toks).into_iter().take(MAX_SIZES_ENTRIES) {
+        if is_auto_entry(entry) {
+            if allow_auto {
+                if let Some(width) = auto_width {
+                    return SizesValue::Auto(width);
+                }
+                pending = true;
+            }
+            continue;
+        }
         if let Some(size) = evaluate_entry(entry, viewport, &ctx, env) {
-            return size;
+            return if pending {
+                SizesValue::PendingAuto(size)
+            } else {
+                SizesValue::Length(size)
+            };
         }
     }
-    if viewport.width.is_finite() {
+    let fallback = if viewport.width.is_finite() {
         viewport.width.max(0.0)
     } else {
         0.0
+    };
+    if pending {
+        SizesValue::PendingAuto(fallback)
+    } else {
+        SizesValue::Length(fallback)
     }
+}
+
+/// Whether a list entry is the `auto` keyword: one component value that is an ident `auto`.
+fn is_auto_entry(entry: &[Token]) -> bool {
+    let comps = components(entry);
+    let [(s, e)] = comps.as_slice() else {
+        return false;
+    };
+    let mut tokens = entry[*s..*e].iter().filter(|t| **t != Token::Whitespace);
+    matches!(
+        (tokens.next(), tokens.next()),
+        (Some(Token::Ident(name)), None) if name.eq_ignore_ascii_case("auto")
+    )
 }
 
 /// The top-level comma-separated parts of `toks`.
@@ -250,6 +328,77 @@ mod tests {
         assert_eq!(source_size(&s, vp(700.0)), 700.0);
     }
 
+    fn auto(s: &str, allow: bool, width: Option<f32>) -> SizesValue {
+        sizes_value_with_environment(s, vp(640.0), &crate::Environment::default(), allow, width)
+    }
+
+    #[test]
+    fn auto_resolves_to_the_laid_out_width_or_falls_through() {
+        assert_eq!(auto("auto", false, Some(300.0)), SizesValue::Length(640.0));
+        assert_eq!(auto("auto", true, Some(300.0)), SizesValue::Auto(300.0));
+        assert_eq!(auto("auto", true, None), SizesValue::PendingAuto(640.0));
+        // Case-insensitive, and zero is a width.
+        assert_eq!(auto("AUTO", true, Some(0.0)), SizesValue::Auto(0.0));
+        assert_eq!(auto(" auto ", true, Some(300.0)), SizesValue::Auto(300.0));
+    }
+
+    #[test]
+    fn auto_falls_back_to_the_rest_of_the_list() {
+        assert_eq!(
+            auto("auto, 200px", true, None),
+            SizesValue::PendingAuto(200.0)
+        );
+        assert_eq!(
+            auto("auto, 200px", true, Some(300.0)),
+            SizesValue::Auto(300.0)
+        );
+        // The next entry's condition decides the fallback.
+        assert_eq!(
+            auto("auto, (min-width: 100px) 150px", true, None),
+            SizesValue::PendingAuto(150.0)
+        );
+        assert_eq!(
+            auto("auto, (min-width: 10000px) 150px", true, None),
+            SizesValue::PendingAuto(640.0)
+        );
+        // `auto` is only a whole entry, not a value after a condition.
+        assert_eq!(
+            auto("(min-width: 1px) auto, 200px", true, Some(300.0)),
+            SizesValue::Length(200.0)
+        );
+        // An entry before a matching length is never reached, so nothing is pending.
+        assert_eq!(
+            auto("150px, auto", true, Some(300.0)),
+            SizesValue::Length(150.0)
+        );
+        // After a false condition, `auto` is still processed.
+        assert_eq!(
+            auto("(max-width: 1px) 150px, auto", true, Some(300.0)),
+            SizesValue::Auto(300.0)
+        );
+        assert_eq!(
+            auto("(max-width: 1px) 150px, auto", true, None),
+            SizesValue::PendingAuto(640.0)
+        );
+        // Auto-sizes not allowed: `auto` invalid, the rest still evaluated.
+        assert_eq!(
+            auto("auto, 200px", false, Some(300.0)),
+            SizesValue::Length(200.0)
+        );
+        assert_eq!(auto("auto, 200px", false, None), SizesValue::Length(200.0));
+    }
+
+    #[test]
+    fn auto_width_is_sanitized() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
+            assert_eq!(
+                auto("auto", true, Some(bad)),
+                SizesValue::PendingAuto(640.0)
+            );
+        }
+        assert_eq!(auto("auto", true, Some(1e30)), SizesValue::Auto(1e30));
+    }
+
     #[test]
     fn hostile_input_does_not_panic() {
         let v = vp(700.0);
@@ -264,6 +413,19 @@ mod tests {
         ] {
             let r = source_size(s, v);
             assert!(r.is_finite() && r >= 0.0);
+        }
+        for s in [
+            "auto",
+            "auto,",
+            ",auto",
+            "autoa",
+            "au\u{301}to",
+            "auto auto",
+            "auto()",
+        ] {
+            let r = auto(s, true, Some(123.0));
+            assert!(r.width().is_finite() && r.width() >= 0.0, "{s}");
+            let _ = auto(s, true, None);
         }
         assert!(source_size(&"(".repeat(100_000), v).is_finite());
     }
