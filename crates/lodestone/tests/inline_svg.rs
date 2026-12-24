@@ -164,6 +164,20 @@ fn changed_styles_redraw_it() {
 }
 
 #[test]
+fn another_base_leaves_it() {
+    big_stack(|| {
+        let mut v = load(
+            "<svg id=s width=50 height=50><rect id=r width=50 height=50 fill=#f00></rect></svg>",
+        );
+        assert_eq!(px(&v.render(), 25, 25), RED);
+        let base = "const b=document.createElement('base');b.href='/x/';document.head.append(b)";
+        assert_eq!(after(&mut v, base, 25, 25), RED);
+        let blue = "document.getElementById('r').setAttribute('fill','#00f')";
+        assert_eq!(after(&mut v, blue, 25, 25), BLUE);
+    });
+}
+
+#[test]
 fn what_it_refers_to_can_be_elsewhere_in_the_document() {
     big_stack(|| {
         let mut v = load(&format!(

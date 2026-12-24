@@ -112,7 +112,10 @@ pub(crate) fn invalidate(
     // Only elements came and went, and nothing about the others that the rule reads changed.
     let new = (changed.tree && !roots.iter().any(|r| r.subtree))
         .then(|| {
+            // One that came can have gone since, and be freed.
+            let there = |n: &NodeId| doc.get(*n).is_some();
             let added = roots.iter().flat_map(|r| r.added.iter().copied());
+            let added = added.filter(there);
             NamesOfNew::of(doc, added, MAX_NEW)
         })
         .flatten();

@@ -338,8 +338,14 @@ impl InlineSvgs {
                 continue;
             };
             let of = SvgSnapshot { xml, size };
-            if old.get(&node).is_some_and(|d| *d.of == of) {
-                drawn.extend(old.remove_entry(&node));
+            if old.get(&node).is_some_and(|d| *d.of == of)
+                && let Some(same) = old.remove(&node)
+            {
+                // A new base URL empties `images`.
+                if let Some(image) = &same.image {
+                    images.insert(same.key.clone(), image.clone());
+                }
+                drawn.insert(node, same);
                 continue;
             }
             let of = Arc::new(of);

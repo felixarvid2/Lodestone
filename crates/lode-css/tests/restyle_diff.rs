@@ -544,8 +544,12 @@ fn run(seed: u64, css: &str, size: usize, steps: usize) -> Stats {
             }
         }
         let batch = doc.take_mutations();
-        let outcome = roots_from_mutations(&doc, &batch)
-            .and_then(|roots| restyle(&doc, &sheets, VP, &mut styled, &roots));
+        let roots = roots_from_mutations(&doc, &batch);
+        // Nodes the roots name can be gone when the restyle comes.
+        if step % 3 == 1 && doc.collect() > 0 {
+            styled.forget_dead(&doc);
+        }
+        let outcome = roots.and_then(|roots| restyle(&doc, &sheets, VP, &mut styled, &roots));
         let full = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
         match outcome {
             Some(outcome) => {

@@ -2195,7 +2195,8 @@ fn a_link_from_another_site_withholds_strict_cookies_and_a_foreign_frame_has_non
         ),
         "GET /frame" => page(
             "Set-Cookie: third=1\r\n",
-            "<script>let c='none';try{c=document.cookie}catch(e){c=e.name}fetch('/told?'+c)</script>",
+            "<script>let c;try{document.cookie='own=1';c=document.cookie}catch(e){c=e.name}\
+             fetch('/told?'+c)</script>",
         ),
         _ => page("", "<title>own</title>"),
     });
@@ -2230,7 +2231,8 @@ fn a_link_from_another_site_withholds_strict_cookies_and_a_foreign_frame_has_non
     assert_eq!(site.seen("GET /frame"), ["GET /frame | - | - | - | - | "]);
     assert_eq!(
         site.seen("GET /told"),
-        ["GET /told?SecurityError | - | - | - | - | "]
+        // Nothing is kept for it, and reading says so.
+        ["GET /told? | - | - | - | - | "]
     );
     assert_eq!(jar.len(), 2);
 
