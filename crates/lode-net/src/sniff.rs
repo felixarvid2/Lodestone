@@ -7,7 +7,7 @@
 //!   `text/plain` document is never sniffed as HTML); a missing or unknown type
 //!   (`unknown/unknown`, `application/unknown`, `*/*`, unparsable) is sniffed: HTML
 //!   signatures, then image signatures, then "text if no binary bytes", else binary.
-//! - Images ([`sniff_image`]): PNG, JPEG, GIF, WebP and BMP signatures.
+//! - Images ([`sniff_image`]): PNG, JPEG, GIF, WebP, AVIF and BMP signatures.
 //!
 //! Not implemented: the audio/video/font/archive signatures, `text/xml` and PDF detection, the
 //! "apache bug" rule, UTF-16 BOM text detection beyond the BOM check, and quirks-mode
@@ -37,6 +37,7 @@ pub enum ImageKind {
     Jpeg,
     Gif,
     Webp,
+    Avif,
     Bmp,
     /// Only in the image destination with a declared SVG MIME type.
     Svg,
@@ -49,6 +50,7 @@ impl ImageKind {
             ImageKind::Jpeg => "image/jpeg",
             ImageKind::Gif => "image/gif",
             ImageKind::Webp => "image/webp",
+            ImageKind::Avif => "image/avif",
             ImageKind::Bmp => "image/bmp",
             ImageKind::Svg => "image/svg+xml",
         }
@@ -141,6 +143,27 @@ fn is_html_signature(data: &[u8]) -> bool {
     })
 }
 
+/// A file type box that names the AVIF brand of a still image or a sequence, as the major or a
+/// compatible brand.
+fn is_avif(data: &[u8]) -> bool {
+    let Some((size, rest)) = data.split_first_chunk::<4>() else {
+        return false;
+    };
+    let size = u32::from_be_bytes(*size) as usize;
+    let Some(brands) = rest
+        .strip_prefix(b"ftyp")
+        .filter(|_| size >= 16)
+        .and_then(|b| b.get(..(size - 8).min(b.len())))
+    else {
+        return false;
+    };
+    brands
+        .chunks_exact(4)
+        .enumerate()
+        // The second word is the version.
+        .any(|(i, b)| i != 1 && matches!(b, b"avif" | b"avis"))
+}
+
 /// The image kind whose signature starts `data`.
 fn image_signature(data: &[u8]) -> Option<ImageKind> {
     if data.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -151,6 +174,8 @@ fn image_signature(data: &[u8]) -> Option<ImageKind> {
         Some(ImageKind::Gif)
     } else if data.len() >= 14 && data.starts_with(b"RIFF") && &data[8..14] == b"WEBPVP" {
         Some(ImageKind::Webp)
+    } else if is_avif(data) {
+        Some(ImageKind::Avif)
     } else if data.starts_with(b"BM") {
         Some(ImageKind::Bmp)
     } else {
