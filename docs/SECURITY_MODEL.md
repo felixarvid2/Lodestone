@@ -697,11 +697,16 @@ In place or being built:
   finite and at most 10 times the font size.
 - `font-feature-settings`: at most 32 settings per value (`lode_css::MAX_FONT_FEATURES`; a longer
   list makes the declaration invalid, so no partial list is kept); the `@font-face` descriptor
-  shares that cap; the shaper takes at most 64 features per call (`lode_text::MAX_SHAPE_FEATURES`,
-  the variants and alternates add at most 31 to the 32, and descriptor features are dropped
-  first when the combined list would exceed it).
+  shares that cap (and accepts no character ranges); the shaper takes at most 64 features per call
+  (`lode_text::MAX_SHAPE_FEATURES`, the variants and alternates add at most 31 to the 32, and
+  descriptor features are dropped first when the combined list would exceed it).
   Tags are exactly four printable ASCII characters and values saturate at `u32::MAX`; the feature
-  list is cloned per style and per shaped run, so its cost is bounded by those caps. A bundled or
+  list is cloned per style and per shaped run, so its cost is bounded by those caps. A character
+  range is two inclusive Unicode code point endpoints in `0..=0x10FFFF`
+  (`lode_css::MAX_UNICODE_CODE_POINT`) with `start <= end`; each run checks membership of at most
+  64 features per character and shapes at most `lode_text::MAX_RANGE_RUNS` (4096) runs, the rest
+  of a hostile alternating text joining the last run's features, so shaping work is linear in the
+  text length. A bundled or
   system face keeps at most 32 shaping plans (one per direction, script, language and feature list
   in use, `MAX_SHAPE_PLANS` in `lode-text`), dropping the least recently used one when full; output
   is the same either way. A plan's size depends on the font's lookups, so a web font keeps no plans:

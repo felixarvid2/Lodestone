@@ -142,7 +142,7 @@ struct Entry {
 }
 
 /// A list of OpenType features (tag, value) and its hash.
-type FeatureKey = (Vec<([u8; 4], u32)>, u64);
+type FeatureKey = (Vec<lode_css::FontFeatureSetting>, u64);
 
 /// How many feature lists keep their hash.
 const KNOWN_FEATURES: usize = 8;
@@ -290,12 +290,13 @@ impl LayoutCache {
         self.store.borrow().full
     }
 
-    /// A hash of an OpenType feature list (tag, value), for [`ShapeKey::features`]. Two lists
+    /// A hash of an OpenType feature list (tag, value, optional Unicode range), for
+    /// [`ShapeKey::features`]. Two lists
     /// that differ (including in order, which decides which of two values for one tag wins) get
     /// different keys except for a 64-bit hash collision; the empty list is 0. The lists come
     /// from page CSS and an entry is shared by every node showing the same text, so the hash is
     /// the cache's randomly keyed one: a page cannot pick two lists that collide.
-    pub(crate) fn features_key(&self, features: &[([u8; 4], u32)]) -> u64 {
+    pub(crate) fn features_key(&self, features: &[lode_css::FontFeatureSetting]) -> u64 {
         if features.is_empty() {
             return 0;
         }

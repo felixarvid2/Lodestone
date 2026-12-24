@@ -123,10 +123,10 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use lode_css::{
-    ComputedStyle, Direction, LengthPercentage, LineBreak, LineHeight, MAX_FONT_SIZE, OverflowWrap,
-    RubyAlign, TabSize, TextAlign, TextAlignLast, TextAutospace, TextCombineUpright,
-    TextDecoration, TextDecorationSkipInk, TextDecorationThickness, TextJustify, TextSpacingTrim,
-    TextUnderlineOffset, VerticalAlign, WordBreak,
+    ComputedStyle, Direction, FontFeatureSetting, LengthPercentage, LineBreak, LineHeight,
+    MAX_FONT_SIZE, OverflowWrap, RubyAlign, TabSize, TextAlign, TextAlignLast, TextAutospace,
+    TextCombineUpright, TextDecoration, TextDecorationSkipInk, TextDecorationThickness,
+    TextJustify, TextSpacingTrim, TextUnderlineOffset, VerticalAlign, WordBreak,
 };
 use lode_text::{EmojiVariant, FontId, ShapedGlyph};
 
@@ -1255,8 +1255,8 @@ fn trim_punctuation_pairs(text: &str, glyphs: &mut [ShapedGlyph]) -> f32 {
     removed
 }
 
-/// OpenType features as `(tag, value)`, in the order they apply.
-pub(crate) type FeatureList = Vec<([u8; 4], u32)>;
+/// OpenType features with optional Unicode ranges, in the order they apply.
+pub(crate) type FeatureList = Vec<FontFeatureSetting>;
 
 struct InlineContext<'a, T> {
     items: &'a [InlineItem],
@@ -1783,7 +1783,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
 
     /// The OpenType features of `item`'s style (none without a style): borrowed once
     /// [`Self::load_features`] has computed them.
-    fn item_features(&self, item: usize) -> std::borrow::Cow<'_, [([u8; 4], u32)]> {
+    fn item_features(&self, item: usize) -> std::borrow::Cow<'_, [FontFeatureSetting]> {
         match self.features.get(item) {
             Some(Some(f)) => std::borrow::Cow::Borrowed(f),
             _ => std::borrow::Cow::Owned(
@@ -2603,7 +2603,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         body: &str,
         (font, size): (FontId, f32),
         spacing: (f32, f32),
-        (rtl, features): (bool, &[([u8; 4], u32)]),
+        (rtl, features): (bool, &[FontFeatureSetting]),
         emoji: EmojiVariant,
     ) -> (PieceGlyphs, f32) {
         let Some(cache) = self.cache else {
@@ -4313,7 +4313,7 @@ impl TabContext {
         font: FontId,
         size: f32,
         spacing: (f32, f32),
-        features: &[([u8; 4], u32)],
+        features: &[FontFeatureSetting],
     ) -> Self {
         let shaped = shape_spaced(
             text,
@@ -4376,7 +4376,7 @@ fn shape_key(
     (font, size): (FontId, f32),
     spacing: (f32, f32),
     rtl: bool,
-    features: &[([u8; 4], u32)],
+    features: &[FontFeatureSetting],
     emoji: EmojiVariant,
 ) -> ShapeKey {
     ShapeKey {
@@ -4554,7 +4554,7 @@ fn shaped_width<T: TextSystem>(
     (font, size): (FontId, f32),
     body: &str,
     spacing: (f32, f32),
-    features: &[([u8; 4], u32)],
+    features: &[FontFeatureSetting],
     emoji: EmojiVariant,
 ) -> f32 {
     let Some(cache) = cache else {
@@ -4583,7 +4583,7 @@ pub(crate) fn tabbed_width<T: TextSystem>(
     tab: TabSize,
     s: &str,
     x: f32,
-    features: &[([u8; 4], u32)],
+    features: &[FontFeatureSetting],
     emoji: EmojiVariant,
 ) -> f32 {
     if !s.contains('\t') {
@@ -4629,7 +4629,7 @@ pub(crate) type RunInfo = (
     f32,
     (f32, f32),
     Option<f32>,
-    Vec<([u8; 4], u32)>,
+    Vec<FontFeatureSetting>,
     EmojiVariant,
 );
 
@@ -5051,7 +5051,7 @@ pub(crate) fn hyphen_run<T: TextSystem>(
     font: FontId,
     size_px: f32,
     spacing: (f32, f32),
-    features: &[([u8; 4], u32)],
+    features: &[FontFeatureSetting],
 ) -> (&'static str, lode_text::ShapedRun) {
     let first = shape_spaced(
         text,

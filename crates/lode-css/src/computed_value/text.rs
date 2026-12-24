@@ -143,10 +143,11 @@ pub(super) fn features(s: &ComputedStyle) -> String {
         .iter()
         .map(|f| {
             let tag = string(&String::from_utf8_lossy(&f.tag));
-            if f.value == 1 {
-                tag
-            } else {
-                format!("{tag} {}", f.value)
+            match f.range {
+                None if f.value == 1 => tag,
+                None => format!("{tag} {}", f.value),
+                Some((start, end)) if f.value == 1 => format!("{tag} {start} {end}"),
+                Some((start, end)) => format!("{tag} {} {start} {end}", f.value),
             }
         })
         .collect::<Vec<_>>()

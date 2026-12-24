@@ -155,7 +155,7 @@ pub use font_features::{
     FontOpticalSizing, FontSizeAdjust, FontVariantEastAsian, FontVariantEmoji,
     FontVariantLigatures, FontVariantNumeric, FontVariantPosition, FontVariationSetting,
     MAX_FONT_FEATURES, MAX_FONT_VARIATION_VALUE, MAX_FONT_VARIATIONS, MAX_SIZE_ADJUST,
-    NumericFigure, NumericFraction, NumericSpacing,
+    MAX_UNICODE_CODE_POINT, NumericFigure, NumericFraction, NumericSpacing,
 };
 pub use image_set::{ImageSet, ImageSetOption, MAX_IMAGE_SET_OPTIONS, MAX_IMAGE_SET_TYPE_BYTES};
 pub use individual::{IndividualTransforms, Rotate, Translate};
@@ -4297,7 +4297,8 @@ pub struct ComputedStyle {
     /// `Text` and `Emoji` before font fallback (see [`FontVariantEmoji`]).
     pub font_variant_emoji: FontVariantEmoji,
     /// Inherited. `font-feature-settings` (`normal` is the empty list); at most
-    /// [`MAX_FONT_FEATURES`] entries.
+    /// [`MAX_FONT_FEATURES`] entries, each optionally limited to an inclusive Unicode code point
+    /// range (`FontFeatureSetting::range`).
     pub font_feature_settings: Vec<FontFeatureSetting>,
     /// Inherited. `font-kerning` (see [`ComputedStyle::font_features`]).
     pub font_kerning: FontKerning,

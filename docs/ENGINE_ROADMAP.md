@@ -801,26 +801,31 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   It resets the unset subproperties (including `font-variant-caps`, `font-variant-ligatures`,
   `font-variant-numeric` and `font-feature-settings`). System font keywords are not supported.
 - `font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric`: **Implemented**
-  (partial; inherited). `font-feature-settings: normal | <string> [<integer >= 0> | on | off]?`
-  (comma list; the string is exactly 4 printable ASCII characters; more than 32 entries makes the
-  declaration invalid), `font-variant-ligatures: normal | none | [common-ligatures |
+  (partial; inherited). `font-feature-settings: normal | <string> [<integer >= 0> | on | off]?
+  [<start> <end>]?` (comma list; the string is exactly 4 printable ASCII characters; more than 32
+  entries makes the declaration invalid; `<start>` and `<end>` are inclusive Unicode code point
+  integers in `0..=0x10FFFF` with `start <= end`, omitted value means 1 and the feature applies
+  only to characters in the range), `font-variant-ligatures: normal | none | [common-ligatures |
   no-common-ligatures] || [discretionary-ligatures | no-discretionary-ligatures] ||
   [historical-ligatures | no-historical-ligatures] || [contextual | no-contextual]` and
   `font-variant-numeric: normal | [lining-nums | oldstyle-nums] || [proportional-nums |
   tabular-nums] || [diagonal-fractions | stacked-fractions] || ordinal || slashed-zero`. They
-  become OpenType features of the whole run (`liga`+`clig`, `dlig`, `hlig`, `calt`, `lnum` /
+  become OpenType features of the run (`liga`+`clig`, `dlig`, `hlig`, `calt`, `lnum` /
   `onum`, `pnum` / `tnum`, `frac` / `afrc`, `ordn`, `zero`; `none` turns the first four groups
   off) passed to harfrust in that order with `font-feature-settings` last, so it wins for a tag;
-  `ComputedStyle::font_features` builds the list. The features are part of the shaping cache key
-  and are used for line shaping, intrinsic widths, tabs, hyphens and emergency breaks alike. A
-  feature a face lacks is accepted and has no effect, as in browsers: the DejaVu
-  faces have `liga`/`clig` (e.g. "fi", "fl", "ffi") and `dlig` ("st"), but
-  no `tnum`, `onum`, `lnum`, `pnum`, `frac`, `afrc`, `ordn` or `zero` (their numerals are tabular
-  already), so the numeric keywords only change text in a system or other face that has them.
-  The `font-variant` shorthand also takes both properties' keywords (see the caps entry below).
-  The `@font-face` `font-feature-settings` descriptor sets default features for the face,
-  overridden per tag by the element's features (`normal` leaves it unchanged).
-  Not supported: `font-feature-settings` ranges.
+  `ComputedStyle::font_features` builds the list with each entry's optional Unicode range.
+  `lode-text::FontContext::shape_features_ranged` splits text at range boundaries and shapes each
+  run with the features active for its code points (at most 4096 runs, `MAX_RANGE_RUNS`);
+  clusters remain byte offsets into the whole text and emoji variation selectors follow their
+  base character's range. The features are part of the shaping cache key and are used for line
+  shaping, intrinsic widths, tabs, hyphens and emergency breaks alike. A feature a face lacks is
+  accepted and has no effect, as in browsers: the DejaVu faces have `liga`/`clig` (e.g. "fi",
+  "fl", "ffi") and `dlig` ("st"), but no `tnum`, `onum`, `lnum`, `pnum`, `frac`, `afrc`, `ordn`
+  or `zero` (their numerals are tabular already), so the numeric keywords only change text in a
+  system or other face that has them. The `font-variant` shorthand also takes both properties'
+  keywords (see the caps entry below). The `@font-face` `font-feature-settings` descriptor sets
+  default features for the face, overridden per tag by the element's features (`normal` leaves it
+  unchanged); ranged entries in the descriptor are not supported and make the descriptor invalid.
   Ligatures are not disabled for non-zero `letter-spacing` (see below).
 - `font-kerning`: **Implemented** (inherited). `auto | normal | none`: `normal` adds `kern` 1 and
   `none` `kern` 0 to the front of the feature list (`auto`, the initial value, adds nothing, so the

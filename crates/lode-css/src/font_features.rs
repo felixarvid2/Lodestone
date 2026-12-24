@@ -7,8 +7,10 @@
 //! resolved features join the list too.
 //!
 //! They are inherited. Layout hands [`ComputedStyle::font_features`] to the shaper, which
-//! applies the features to the whole text of a run. Missing position features fall back to
-//! synthesizing a shifted run when the corresponding synthesis longhand allows it.
+//! applies the features to the whole text of a run, or to an inclusive Unicode code point range
+//! when a `font-feature-settings` entry gives one (`"tag" [<value>] <start> <end>`). Missing
+//! position features fall back to synthesizing a shifted run when the corresponding synthesis
+//! longhand allows it.
 //! `font-size-adjust` scales the used `font-size` (in layout, not here).
 //! `font-variant-emoji: text | emoji` makes layout append VS15 / VS16 to emoji presentation
 //! participating code points before font fallback. The cascade resolves `from-font` before
@@ -120,15 +122,21 @@ pub const MAX_FONT_VARIATIONS: usize = 32;
 /// (documented in `docs/SECURITY_MODEL.md`).
 pub const MAX_FONT_FEATURES: usize = 32;
 
-/// One `<string> [<integer> | on | off]?` entry of `font-feature-settings`.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// One `<string> [<integer> | on | off]? [<start> <end>]?` entry of `font-feature-settings`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FontFeatureSetting {
     /// The four printable ASCII characters of the OpenType feature tag.
     pub tag: [u8; 4],
     /// 0 turns the feature off, 1 (the default, also `on`) on; larger values pick an alternate
     /// where the feature has several.
     pub value: u32,
+    /// Inclusive Unicode code point range the feature applies to (`None`: all text). Both
+    /// endpoints are Unicode scalar values (`0..=0x10FFFF`) with `start <= end`.
+    pub range: Option<(u32, u32)>,
 }
+
+/// The largest Unicode code point a `font-feature-settings` range endpoint may name.
+pub const MAX_UNICODE_CODE_POINT: u32 = 0x10FFFF;
 
 /// `font-variant-ligatures`: `None` means the group is not set (`normal`: the font's default).
 /// The keyword `none` sets every group to `Some(false)`.
@@ -219,8 +227,46 @@ fn set_once<T>(slot: &mut Option<T>, v: T) -> Option<()> {
     Some(())
 }
 
+/// One feature value token: an integer in `0..=u32::MAX` (saturating) or `on` / `off`.
+fn feature_value(tok: &Token) -> Option<u32> {
+    match tok {
+        Token::Number { value, is_int } if *is_int && *value >= 0.0 => {
+            if *value >= f64::from(u32::MAX) {
+                Some(u32::MAX)
+            } else {
+                Some(*value as u32)
+            }
+        }
+        Token::Ident(k) if k.eq_ignore_ascii_case("on") => Some(1),
+        Token::Ident(k) if k.eq_ignore_ascii_case("off") => Some(0),
+        _ => None,
+    }
+}
+
+/// One Unicode code point endpoint: a non-negative integer no larger than U+10FFFF.
+fn feature_range_endpoint(tok: &Token) -> Option<u32> {
+    let Token::Number { value, is_int } = tok else {
+        return None;
+    };
+    if !*is_int || *value < 0.0 || *value > f64::from(MAX_UNICODE_CODE_POINT) {
+        return None;
+    }
+    Some(*value as u32)
+}
+
 /// `normal | <feature-tag-value>#` (at most [`MAX_FONT_FEATURES`]).
+/// `<feature-tag-value> = <string> [<integer [0,∞]> | on | off]? [<start> <end>]?`, where
+/// `<start>` and `<end>` are inclusive Unicode code point endpoints (`start <= end`).
 pub(crate) fn parse_feature_settings(toks: &[Token]) -> Option<Vec<FontFeatureSetting>> {
+    parse_feature_settings_allowing_ranges(toks, true)
+}
+
+/// As [`parse_feature_settings`], but when `ranges` is false an entry with a range makes the
+/// value invalid (the `@font-face` descriptor does not apply ranges yet).
+pub(crate) fn parse_feature_settings_allowing_ranges(
+    toks: &[Token],
+    ranges: bool,
+) -> Option<Vec<FontFeatureSetting>> {
     if let [Token::Ident(k)] = toks
         && k.eq_ignore_ascii_case("normal")
     {
@@ -236,23 +282,28 @@ pub(crate) fn parse_feature_settings(toks: &[Token]) -> Option<Vec<FontFeatureSe
             .try_into()
             .ok()
             .filter(|t: &[u8; 4]| t.iter().all(|b| (0x20..=0x7e).contains(b)))?;
-        let value = match rest {
-            [] => 1,
-            [Token::Number { value, is_int }] if *is_int && *value >= 0.0 => {
-                if *value >= f64::from(u32::MAX) {
-                    u32::MAX
-                } else {
-                    *value as u32
-                }
-            }
-            [Token::Ident(k)] if k.eq_ignore_ascii_case("on") => 1,
-            [Token::Ident(k)] if k.eq_ignore_ascii_case("off") => 0,
+        let (value, range) = match rest {
+            [] => (1, None),
+            [one] => (feature_value(one)?, None),
+            [a, b] => (
+                1,
+                Some((feature_range_endpoint(a)?, feature_range_endpoint(b)?)),
+            ),
+            [v, a, b] => (
+                feature_value(v)?,
+                Some((feature_range_endpoint(a)?, feature_range_endpoint(b)?)),
+            ),
             _ => return None,
         };
+        if let Some((start, end)) = range
+            && (!ranges || start > end)
+        {
+            return None;
+        }
         if out.len() >= MAX_FONT_FEATURES {
             return None;
         }
-        out.push(FontFeatureSetting { tag, value });
+        out.push(FontFeatureSetting { tag, value, range });
     }
     Some(out)
 }
@@ -512,9 +563,15 @@ impl crate::ComputedStyle {
     /// `font-variant-alternates` resolves to through `@font-feature-values`, then
     /// `font-feature-settings` (so it wins over the others for the same tag). Empty for the
     /// initial values.
-    pub fn font_features(&self) -> Vec<([u8; 4], u32)> {
-        let mut out: Vec<([u8; 4], u32)> = Vec::new();
-        let mut push = |tag: &[u8; 4], on: bool| out.push((*tag, u32::from(on)));
+    pub fn font_features(&self) -> Vec<FontFeatureSetting> {
+        let mut out: Vec<FontFeatureSetting> = Vec::new();
+        let mut push = |tag: &[u8; 4], on: bool| {
+            out.push(FontFeatureSetting {
+                tag: *tag,
+                value: u32::from(on),
+                range: None,
+            })
+        };
         match self.font_kerning {
             FontKerning::Auto => {}
             FontKerning::Normal => push(b"kern", true),
@@ -596,8 +653,16 @@ impl crate::ComputedStyle {
             FontVariantPosition::Sub => push(b"subs", true),
             FontVariantPosition::Super => push(b"sups", true),
         }
-        out.extend(self.font_variant_alternates_resolved.iter().copied());
-        out.extend(self.font_feature_settings.iter().map(|s| (s.tag, s.value)));
+        out.extend(
+            self.font_variant_alternates_resolved
+                .iter()
+                .map(|&(tag, value)| FontFeatureSetting {
+                    tag,
+                    value,
+                    range: None,
+                }),
+        );
+        out.extend(self.font_feature_settings.iter().copied());
         out
     }
 }
@@ -639,7 +704,13 @@ fn petite_caps_selects_a_complete_native_pair_before_synthesis() {
     };
     s.resolve_variant_fallbacks(&Features(vec![*b"pcap", *b"smcp", *b"c2sc"]));
     assert_eq!(s.native_caps, Some(AllSmallCaps));
-    assert_eq!(s.font_features(), vec![(*b"smcp", 1), (*b"c2sc", 1)]);
+    assert_eq!(
+        s.font_features()
+            .iter()
+            .map(|f| (f.tag, f.value))
+            .collect::<Vec<_>>(),
+        vec![(*b"smcp", 1), (*b"c2sc", 1)]
+    );
     assert_eq!(s.font_variant_caps, AllPetiteCaps);
     s.resolve_variant_fallbacks(&Features(vec![*b"pcap", *b"c2pc"]));
     assert_eq!(s.native_caps, Some(AllPetiteCaps));

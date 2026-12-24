@@ -29,7 +29,7 @@ fn features(decl: &str) -> Vec<(String, u32)> {
     one(decl)
         .font_features()
         .into_iter()
-        .map(|(t, v)| (String::from_utf8(t.to_vec()).unwrap(), v))
+        .map(|f| (String::from_utf8(f.tag.to_vec()).unwrap(), f.value))
         .collect()
 }
 
@@ -147,7 +147,12 @@ fn repeated_rules_merge_and_later_rules_win() {
     let st = compute_styles(&d, &[&s]);
     // The last rule that defines the tuple wins.
     assert_eq!(
-        st.get(p).unwrap().font_features(),
+        st.get(p)
+            .unwrap()
+            .font_features()
+            .iter()
+            .map(|f| (f.tag, f.value))
+            .collect::<Vec<_>>(),
         [(*b"swsh", 3), (*b"cswh", 3)]
     );
     // The other name of the first rule is still defined (the rules are a union).
@@ -162,7 +167,12 @@ fn repeated_rules_merge_and_later_rules_win() {
     );
     let st = compute_styles(&d, &[&s]);
     assert_eq!(
-        st.get(q).unwrap().font_features(),
+        st.get(q)
+            .unwrap()
+            .font_features()
+            .iter()
+            .map(|f| (f.tag, f.value))
+            .collect::<Vec<_>>(),
         [(*b"swsh", 2), (*b"cswh", 2)]
     );
 }
@@ -586,7 +596,7 @@ fn rules_resolve_to_feature_tags_per_family() {
             .unwrap()
             .font_features()
             .into_iter()
-            .map(|(t, v)| (String::from_utf8(t.to_vec()).unwrap(), v))
+            .map(|f| (String::from_utf8(f.tag.to_vec()).unwrap(), f.value))
             .collect()
     };
     // Canonical resolution order: stylistic, historical-forms, styleset, character-variant,
@@ -640,7 +650,7 @@ fn resolution_features_come_after_numerics_and_before_feature_settings() {
         .unwrap()
         .font_features()
         .into_iter()
-        .map(|(t, v)| (String::from_utf8(t.to_vec()).unwrap(), v))
+        .map(|f| (String::from_utf8(f.tag.to_vec()).unwrap(), f.value))
         .collect();
     assert_eq!(
         feat,
@@ -676,7 +686,10 @@ fn resolution_stops_at_the_feature_cap_and_skips_bad_indexes() {
     let st = compute_styles(&d, &[&s]);
     let feat = st.get(p).unwrap().font_features();
     assert_eq!(feat.len(), MAX_ALTERNATE_FEATURES);
-    assert!(feat.iter().all(|&(tag, v)| &tag[..2] == b"ss" && v == 1));
+    assert!(
+        feat.iter()
+            .all(|f| &f.tag[..2] == b"ss" && f.value == 1 && f.range.is_none())
+    );
     // A huge index is kept in the parsed rule but enables no feature.
     // A huge index is kept in the parsed rule but enables no feature.
     let s = parse_stylesheet(
@@ -777,7 +790,14 @@ fn layer_order_is_shared_across_sheets_and_compares_each_name() {
     for (sheets, expected) in [(vec![&a, &b], 4), (vec![&c, &a, &b], 6)] {
         let styles = compute_styles(&d, &sheets);
         let tags = styles.get(n).unwrap().font_features();
-        assert!(tags.contains(&(*b"salt", expected)), "{tags:?}");
-        assert!(tags.contains(&(*b"ss07", 1)), "{tags:?}");
+        assert!(
+            tags.iter()
+                .any(|f| f.tag == *b"salt" && f.value == expected),
+            "{tags:?}"
+        );
+        assert!(
+            tags.iter().any(|f| f.tag == *b"ss07" && f.value == 1),
+            "{tags:?}"
+        );
     }
 }
