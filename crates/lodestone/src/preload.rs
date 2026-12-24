@@ -267,11 +267,13 @@ fn read(html: &str) -> Document {
                 if templates > 0 {
                     continue;
                 }
-                if let Some(sources) = &mut picture {
-                    if name == "source" && names_image(&attrs) && sources.len() < MAX_SOURCES {
-                        sources.push(attrs);
-                        continue;
-                    }
+                if let Some(sources) = &mut picture
+                    && name == "source"
+                    && names_image(&attrs)
+                    && sources.len() < MAX_SOURCES
+                {
+                    sources.push(attrs);
+                    continue;
                 }
                 let found = if name == "link"
                     && images > 0

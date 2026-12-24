@@ -954,13 +954,15 @@ mod tests {
             "polygon()",
             "polygon(0 0, 1px)",
             "url(#a) content-box",
-            "url()",
             "url(#a) url(#b)",
         ] {
             assert_eq!(parse(v), None, "{v}");
         }
         let p = parse("url(#a)").unwrap().unwrap();
         assert_eq!(p.image, Some(SpecShapeImage::Url("#a".into())));
+        // An empty `url()` is a value, as in browsers; it names no image.
+        let p = parse("url()").unwrap().unwrap();
+        assert_eq!(p.image, Some(SpecShapeImage::Url("".into())));
     }
 
     #[test]
