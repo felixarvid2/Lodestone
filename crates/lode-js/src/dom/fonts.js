@@ -29,6 +29,7 @@
         }
         return d;
     }
+    const code=n=>P.toUpper(C.hex(n,16));
     function slot(f){
         const s=get(slots,f);
         if(!s)throw new P.TypeError("Expected a FontFace");
@@ -132,7 +133,8 @@
                 if(!css)continue;
                 let range="";
                 for(let j=0;j<ranges.length;j++)
-                    range+=(j?", ":"")+"U+"+C.hex(ranges[j][0],16)+"-"+C.hex(ranges[j][1],16);
+                    range+=(j?", ":"")+"U+"+code(ranges[j][0])+
+                        (ranges[j][0]===ranges[j][1]?"":"-"+code(ranges[j][1]));
                 init(new FontFace(key),i,true,family,weight,style,"normal",range||"U+0-10FFFF","auto",false);
             }
             const f=faces[i],s=slot(f);

@@ -1059,3 +1059,68 @@ fn font_face_size_adjust_scales_glyphs_advances_and_metrics() {
     assert_ne!(over, half);
     assert_ne!(over, render(&face(""), "font:28px Webby"));
 }
+
+/// The paths fetched so far, sorted.
+fn fetched(fetcher: &MockFetcher) -> Vec<String> {
+    let mut paths: Vec<String> = (fetcher.calls().iter())
+        .map(|c| c.url.path().to_string())
+        .collect();
+    paths.sort();
+    paths
+}
+
+#[test]
+fn only_the_faces_that_the_text_needs_are_fetched() {
+    let fetcher = Arc::new(MockFetcher::new());
+    let mut css = String::new();
+    for (name, more) in [
+        ("latin", "unicode-range:U+0-FF"),
+        ("cyrillic", "unicode-range:U+400-4FF"),
+        ("greek", "unicode-range:U+370-3FF"),
+        ("bold", "unicode-range:U+0-FF;font-weight:700"),
+        ("italic", "font-style:italic"),
+        ("arrows", "unicode-range:U+2190-21FF"),
+    ] {
+        let url = format!("http://example.test/{name}");
+        fetcher.respond(&url, 200, &[], SERIF);
+        css.push_str(&face(&url, more));
+    }
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let mut v = view(&engine, Some(fetcher.clone()), None);
+    let html = "<p id=a>Hamburg</p><p id=b style='display:none'>\u{3b1}</p>\
+                <input id=c><i style='font-family:sans-serif'>x</i>";
+    v.load_html(&page(&css, "Webby", html), u("http://example.test/"));
+    let settle = |v: &mut View, script: &str| {
+        assert!(v.evaluate_script(script));
+        for _ in 0..3 {
+            v.pump(std::time::Instant::now());
+        }
+        pump_until(v, |v| v.pending_subresources() == 0);
+        fetched(&fetcher)
+    };
+    assert_eq!(settle(&mut v, "document.fonts.size"), ["/latin"]);
+    // A text that changes without a restyle, a box that appears, generated content, a weight.
+    let text = "document.getElementById('a').firstChild.data='\u{434}\u{430}'";
+    assert_eq!(settle(&mut v, text), ["/cyrillic", "/latin"]);
+    let shown = "document.getElementById('b').style.display=''";
+    assert_eq!(settle(&mut v, shown), ["/cyrillic", "/greek", "/latin"]);
+    let bold = "document.getElementById('b').style.fontWeight=700";
+    assert_eq!(
+        settle(&mut v, bold),
+        ["/bold", "/cyrillic", "/greek", "/latin"]
+    );
+    let more = "document.head.insertAdjacentHTML('beforeend','<style>#a::before{content:\"\u{2192}\"}</style>')";
+    let all = settle(&mut v, more);
+    assert_eq!(all, ["/arrows", "/bold", "/cyrillic", "/greek", "/latin"]);
+    let faces = "[...document.fonts].map(f=>f.weight+' '+f.unicodeRange+' '+f.status).join()";
+    assert_eq!(
+        v.evaluate_script_string(faces).as_deref(),
+        Some(
+            "normal U+0-FF loaded,normal U+400-4FF loaded,normal U+370-3FF loaded,\
+             700 U+0-FF loaded,normal U+0-10FFFF unloaded,normal U+2190-21FF loaded"
+        )
+    );
+}

@@ -1854,7 +1854,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         use crate::OverflowClipBox::*;
         let prefix = match s.overflow_clip_box {
             ContentBox => "content-box ",
-            PaddingBox => "",
+            PaddingBox | TextField => "",
             BorderBox => "border-box ",
         };
         format!("{prefix}{}", px(s.overflow_clip_margin))

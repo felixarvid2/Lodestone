@@ -52,11 +52,12 @@
 //!
 //! # What falls back to a full restyle (`None`)
 //!
-//! Complex or over-budget `@scope` boundaries, `::first-line` rules, a `style` attribute that is the first to use container query
-//! units, sheets that came or went and do more than match elements (see `sheet_roots`), a change
-//! of the root element's `font-size` (every `rem`), a viewport that differs from the one the
-//! styles were computed for, more than [`MAX_RESTYLE_ROOTS`] roots, and any walk that spends a
-//! match, custom property, generated content or `dir=auto` budget (their results depend on the
+//! Complex or over-budget `@scope` boundaries, an element that a `::first-line` rule matches, a
+//! `style` attribute that is the first to use container query units, sheets that came or went and
+//! do more than match elements (see `sheet_roots`), a change of the root element's `font-size`
+//! (every `rem`), a viewport that differs from the one the styles were computed for, more than
+//! [`MAX_RESTYLE_ROOTS`] roots, and any walk that spends a match, custom property, generated
+//! content or `dir=auto` budget (their results depend on the
 //! order of the walk).
 
 use lode_dom::{Document, Mutation, MutationBatch, NodeId};
@@ -1183,9 +1184,6 @@ fn restyle_from(
         KeptSets::build(doc, &list, vp, env, Some(&inc.sets))
     };
     let sets = RuleSets::of(&list, kept.clone());
-    if sets.has_first_line {
-        return None;
-    }
     let containers = inc.sizes.clone().unwrap_or_default();
     let mut out_changes: Vec<(NodeId, ChangeKind)> = Vec::new();
     let mut painted = Vec::new();
@@ -1305,7 +1303,8 @@ fn restyle_from(
                 influence: v.influence,
                 shown: (shown || (v.shown && starting)) && !v.hidden,
             });
-            if pass.rem_changed || pass.capped() {
+            // Without such an element before, this is the first.
+            if pass.rem_changed || pass.capped() || pass.met_first_line() {
                 return None;
             }
         }

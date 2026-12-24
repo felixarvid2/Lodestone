@@ -243,7 +243,7 @@ fn snapshot(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         .map(|f| {
             let r = &f.rule;
             let weight = match r.weight {
-                (400, 400) => "normal".into(),
+                _ if r.auto.weight => "normal".into(),
                 (lo, hi) if lo == hi => lo.to_string(),
                 (lo, hi) => format!("{lo} {hi}"),
             };

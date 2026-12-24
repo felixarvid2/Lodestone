@@ -231,7 +231,6 @@ fn malformed_recursive_and_over_budget_documents_are_bounded() {
     for s in [
         "<not-svg/>",
         "<svg>",
-        r#"<svg width="100000" height="1"/>"#,
         r##"<svg><use id="x" href="#x"/></svg>"##,
         r#"<!DOCTYPE svg [<!ENTITY x SYSTEM "file:///missing">]><svg>&x;</svg>"#,
     ] {
@@ -239,11 +238,6 @@ fn malformed_recursive_and_over_budget_documents_are_bounded() {
     }
     let deep = format!("<svg>{}{}</svg>", "<g>".repeat(60), "</g>".repeat(60));
     assert!(decode(deep.as_bytes(), &ImageLimits::DEFAULT).is_err());
-    let limits = ImageLimits {
-        max_pixels: 10,
-        ..ImageLimits::DEFAULT
-    };
-    assert!(decode(b"<svg viewBox='0 0 6 6'/>", &limits).is_err());
     for d in ["M1 1 z5", "M30 2 a1e- 1", "é", "L2 2", "M+ 2", "M0,0X0,1"] {
         assert!(path::parse(d, &mut 10).is_none());
     }
@@ -673,4 +667,66 @@ fn a_picture_shown_smaller_is_averaged() {
         width="1" height="1" preserveAspectRatio="none"/></svg>"#
     ));
     assert_eq!(px(&i, 0, 0), [128, 73, 64, 255]);
+}
+
+#[test]
+fn selectors_with_combinators_and_several_classes() {
+    let i = image(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="6" height="1"><style>
+        /* a comment */ #a .x{fill:red} .x{fill:blue} g > .y.z{fill:red} #b>.x{fill:red}
+        svg g rect.w{fill:blue} rect.w{fill:red} .y{fill:blue}</style>
+        <g id="a"><g><rect class="x" width="1" height="1"/></g></g>
+        <rect class="x" x="1" width="1" height="1"/>
+        <g><rect class="z y" x="2" width="1" height="1"/><rect class="y" x="3" width="1" height="1"/>
+        <rect class="w" x="4" width="1" height="1"/></g>
+        <g id="b"><g><rect class="x" x="5" width="1" height="1"/></g></g></svg>"#,
+    );
+    let row: Vec<_> = (0..6).map(|x| px(&i, x, 0)).collect();
+    assert_eq!(row, [RED, BLUE, RED, BLUE, BLUE, BLUE]);
+}
+
+#[test]
+fn a_clip_costs_no_more_than_the_part_it_shows() {
+    // A canvas of 4 million px, with 200 clipped shapes of 100.
+    let mut s = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="4000"><clipPath id="c">
+        <rect x="2" width="8" height="10"/></clipPath>"#,
+    );
+    for i in 0..200 {
+        s.push_str(&format!(
+            r#"<g clip-path="url(#c)" transform="translate(20 {})" opacity=".5"><rect width="20" height="20" fill="red"/></g>"#,
+            i * 20
+        ));
+    }
+    s.push_str(r#"<g clip-path="url(#c)" transform="translate(-50 0)"><rect width="9" height="9"/></g></svg>"#);
+    let i = image(&s);
+    for y in [5, 3985] {
+        let at = |x| px(&i, x, y);
+        assert_eq!(at(21), [0; 4]);
+        assert_eq!(at(25), [128, 0, 0, 128]);
+        assert_eq!(at(31), [0; 4]);
+    }
+    assert_eq!(px(&i, 25, 15), [0; 4]);
+}
+
+#[test]
+fn a_large_file_has_a_smaller_raster_and_its_own_size() {
+    let i =
+        image(r#"<svg width="100000" height="1"><rect width="1e6" height="9" fill="red"/></svg>"#);
+    assert_eq!((i.width(), i.height()), (4096, 1));
+    assert_eq!(i.natural_size().width, Some(100000.0));
+    assert_eq!(px(&i, 4000, 0)[0], px(&i, 4000, 0)[3]);
+    // Half of it is red, also when it is drawn for a box.
+    let s = r#"<svg width="600" height="6000"><rect width="600" height="3000" fill="red"/></svg>"#;
+    let i = image(s);
+    assert_eq!((i.width(), i.height()), (409, 4096));
+    assert_eq!((px(&i, 200, 2000), px(&i, 200, 2100)), (RED, [0; 4]));
+    let drawn = i.drawn_at((600., 6000.), (60., 600.)).unwrap();
+    assert_eq!((px(&drawn, 20, 290), px(&drawn, 20, 310)), (RED, [0; 4]));
+    let limits = ImageLimits {
+        max_pixels: 100,
+        ..ImageLimits::DEFAULT
+    };
+    let i = decode(b"<svg viewBox='0 0 6 6' width='60'/>", &limits).unwrap();
+    assert!(i.width() * i.height() <= 100 && i.width() >= 9);
 }
