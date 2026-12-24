@@ -20,10 +20,7 @@ impl Tile<'_, '_> {
             if b.avail_l && self.mi(b.row, b.col - 1).palette_y > 0 {
                 ctx += 1;
             }
-            if self
-                .msac
-                .flag(&mut self.cdf.palette_y_mode[bsize_ctx][ctx])
-            {
+            if self.msac.flag(&mut self.cdf.palette_y_mode[bsize_ctx][ctx]) {
                 let n = self.msac.symbol(&mut self.cdf.palette_y_size[bsize_ctx]) + 2;
                 self.b.palette_y = n;
                 self.b.colors[0] = self.palette_colors(0, n, true);
@@ -124,7 +121,7 @@ impl Tile<'_, '_> {
             }
         };
         // Not across a 64x64 boundary above.
-        if (b.row * 4) % 64 != 0 {
+        if !(b.row * 4).is_multiple_of(64) {
             add(b.row - 1, b.col);
         }
         if b.avail_l {

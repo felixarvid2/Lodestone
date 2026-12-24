@@ -98,6 +98,7 @@ fn neg<const L: usize>(v: [i32; L]) -> [i32; L] {
 }
 
 fn iadst4<const L: usize>(t: &mut [[i32; L]; 4]) {
+    #[allow(clippy::needless_range_loop)] // a lane across the four rows
     for l in 0..L {
         let (t0, t1, t2, t3) = (t[0][l], t[1][l], t[2][l], t[3][l]);
         let mut s0 = t0.wrapping_mul(1321);
@@ -132,6 +133,7 @@ fn identity<const N: usize, const L: usize>(t: &mut [[i32; L]; N]) {
 }
 
 fn wht<const L: usize>(t: &mut [[i32; L]; 4], shift: u32) {
+    #[allow(clippy::needless_range_loop)] // a lane across the four rows
     for l in 0..L {
         let mut a = t[0][l] >> shift;
         let mut c = t[1][l] >> shift;

@@ -291,11 +291,7 @@ impl Tile<'_, '_> {
                         (sum + (1 << (r0 - 1))) >> r0
                     };
                     let a = across(row0);
-                    let sum = if fy {
-                        64 * (a + across(row1))
-                    } else {
-                        128 * a
-                    };
+                    let sum = if fy { 64 * (a + across(row1)) } else { 128 * a };
                     out[i * w + j] = ((sum + (1 << (r1 - 1))) >> r1).min(max) as u16;
                 }
             }

@@ -300,7 +300,11 @@ fn tile_group(seq: &SequenceHeader, p: &mut Pending, data: &[u8]) -> Result<(), 
         } else {
             let n = hdr.tile_size_bytes as usize;
             let bytes = rest.get(..n).ok_or(Error::Truncated)?;
-            let size = bytes.iter().rev().fold(0u64, |v, &b| (v << 8) | u64::from(b)) + 1;
+            let size = bytes
+                .iter()
+                .rev()
+                .fold(0u64, |v, &b| (v << 8) | u64::from(b))
+                + 1;
             rest = &rest[n..];
             usize::try_from(size).map_err(|_| Error::Truncated)?
         };
@@ -338,7 +342,14 @@ fn finish(seq: &SequenceHeader, pending: Pending) -> Picture {
             deblocked = superres::upscale(&frame, &deblocked, &hdr, bit_depth);
         }
         let mut output = frame.planes.clone();
-        restoration::restore(&frame, &deblocked, &frame.planes, &mut output, &hdr, bit_depth);
+        restoration::restore(
+            &frame,
+            &deblocked,
+            &frame.planes,
+            &mut output,
+            &hdr,
+            bit_depth,
+        );
         frame.planes = output;
     }
 

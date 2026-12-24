@@ -84,7 +84,11 @@ impl<'a> Reader<'a> {
         if n > 8 {
             return None;
         }
-        Some(self.bytes(n)?.iter().fold(0, |v, &b| (v << 8) | u64::from(b)))
+        Some(
+            self.bytes(n)?
+                .iter()
+                .fold(0, |v, &b| (v << 8) | u64::from(b)),
+        )
     }
 
     fn u8(&mut self) -> Option<u8> {
@@ -358,10 +362,7 @@ impl<'a> Container<'a> {
             .iter()
             .filter(|r| &r.kind == b"auxl" && r.to.contains(&master))
             .filter_map(|r| self.item(r.from))
-            .find(|i| {
-                self.properties_of(i)
-                    .any(|p| matches!(p, Property::Alpha))
-            })?;
+            .find(|i| self.properties_of(i).any(|p| matches!(p, Property::Alpha)))?;
         let premultiplied = self
             .references
             .iter()
@@ -536,12 +537,13 @@ fn steps(c: &Container, item: &Item, mut size: (u32, u32)) -> (Vec<Step>, (u32, 
 /// if it is not a whole rectangle within it, and the box is then ignored.
 fn clean_aperture(v: [u32; 8], size: (u32, u32)) -> Option<(u32, u32, u32, u32)> {
     let axis = |n: u32, d: u32, off_n: u32, off_d: u32, full: u32| {
-        if d == 0 || off_d == 0 || n % d != 0 {
+        if d == 0 || off_d == 0 || !n.is_multiple_of(d) {
             return None;
         }
         let len = n / d;
         // start = offset + (full - len) / 2, as a fraction over 2 * off_d.
-        let num = 2 * i64::from(off_n as i32) + (i64::from(full) - i64::from(len)) * i64::from(off_d);
+        let num =
+            2 * i64::from(off_n as i32) + (i64::from(full) - i64::from(len)) * i64::from(off_d);
         let den = 2 * i64::from(off_d);
         if num % den != 0 {
             return None;
@@ -567,7 +569,9 @@ fn primary<'c, 'a>(
     c: &'c Container<'a>,
     limits: &ImageLimits,
 ) -> Result<Primary<'c, 'a>, ImageError> {
-    let item = c.item(c.primary).ok_or_else(|| corrupt("no primary item"))?;
+    let item = c
+        .item(c.primary)
+        .ok_or_else(|| corrupt("no primary item"))?;
     let grid = match &item.kind {
         b"av01" => None,
         b"grid" => {
@@ -675,7 +679,7 @@ fn picture(
                     u64::from(tile) * n >= u64::from(full)
                         && u64::from(tile) * (n - 1) < u64::from(full)
                 };
-                let even = |shift: u32, v: u32| shift == 0 || v % 2 == 0;
+                let even = |shift: u32, v: u32| shift == 0 || v.is_multiple_of(2);
                 if !covers(size.0, tile.0, grid.cols)
                     || !covers(size.1, tile.1, grid.rows)
                     || !(grid.cols == 1 || even(part.subsampling.0, tile.0))

@@ -412,7 +412,6 @@ impl<'f, 'd> Tile<'f, 'd> {
             uv_mode: b.uv_mode,
             skip: b.skip,
             intrabc: b.intrabc,
-            tx_size: b.tx_size as u8,
             inter_tx_size: b.tx_size as u8,
             segment_id: b.segment_id as u8,
             palette_y: b.palette_y as u8,
@@ -502,8 +501,7 @@ impl<'f, 'd> Tile<'f, 'd> {
             };
             let y_mode = usize::from(self.b.y_mode);
             self.b.uv_mode = if cfl_allowed {
-                self.msac
-                    .symbol(&mut self.cdf.uv_mode_cfl_allowed[y_mode]) as u8
+                self.msac.symbol(&mut self.cdf.uv_mode_cfl_allowed[y_mode]) as u8
             } else {
                 self.msac
                     .symbol(&mut self.cdf.uv_mode_cfl_not_allowed[y_mode]) as u8
@@ -719,8 +717,9 @@ impl<'f, 'd> Tile<'f, 'd> {
         // An intra block copy block is inter: its size is only read when it has residual.
         let allow_select = !b.skip || !b.intrabc;
         if b.size > BLOCK_4X4 && allow_select && self.hdr.tx_mode_select {
-            let max_depth = [0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 4, 4, 4, 2, 2, 3, 3, 4, 4]
-                [b.size] as usize;
+            let max_depth = [
+                0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 4, 4, 4, 2, 2, 3, 3, 4, 4,
+            ][b.size] as usize;
             let max_w = usize::from(TX_WIDTH[max_rect]);
             let max_h = usize::from(TX_HEIGHT[max_rect]);
             let above_w = if !b.avail_u {
@@ -884,15 +883,16 @@ impl<'f, 'd> Tile<'f, 'd> {
     }
 
     fn read_lr_unit(&mut self, plane: usize) -> LrUnit {
-        let mut unit = LrUnit::default();
-        unit.kind = match self.hdr.lr_type[plane] {
-            RESTORE_WIENER => {
-                u8::from(self.msac.flag(&mut self.cdf.use_wiener)) * RESTORE_WIENER
-            }
+        let kind = match self.hdr.lr_type[plane] {
+            RESTORE_WIENER => u8::from(self.msac.flag(&mut self.cdf.use_wiener)) * RESTORE_WIENER,
             RESTORE_SGRPROJ => {
                 u8::from(self.msac.flag(&mut self.cdf.use_sgrproj)) * RESTORE_SGRPROJ
             }
             _ => self.msac.symbol(&mut self.cdf.restoration_type) as u8,
+        };
+        let mut unit = LrUnit {
+            kind,
+            ..LrUnit::default()
         };
         if unit.kind == RESTORE_WIENER {
             const MIN: [i32; 3] = [-5, -23, -17];

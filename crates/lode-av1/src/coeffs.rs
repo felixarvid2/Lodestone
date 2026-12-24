@@ -68,7 +68,11 @@ fn scan(tx: usize, tx_type: usize) -> &'static [u16] {
         _ => (usize::from(TX_WIDTH[tx]), usize::from(TX_HEIGHT[tx])),
     };
     // IDTX uses the default scan; V_* the row scan, H_* the column scan.
-    let kind = if tx_type == IDTX { 0 } else { tx_class(tx_type) };
+    let kind = if tx_type == IDTX {
+        0
+    } else {
+        tx_class(tx_type)
+    };
     macro_rules! three {
         ($d:ident, $m:ident, $c:ident) => {
             match kind {
@@ -125,8 +129,7 @@ impl Tile<'_, '_> {
     fn read_tx_type(&mut self, x4: usize, y4: usize, tx: usize) -> usize {
         let set = self.tx_set(tx);
         let qindex = if self.hdr.segmentation_enabled {
-            self.hdr
-                .seg_qindex(self.b.segment_id, self.hdr.base_q_idx)
+            self.hdr.seg_qindex(self.b.segment_id, self.hdr.base_q_idx)
         } else {
             self.hdr.base_q_idx
         };
@@ -142,9 +145,9 @@ impl Tile<'_, '_> {
                     let s = self.msac.symbol(&mut cdf.inter_tx_type_set2);
                     TX_TYPE_INTER_INV_SET2[s]
                 }
-                TxSet::Inter3 => usize::from(
-                    !self.msac.flag(&mut cdf.inter_tx_type_set3[sqr.min(3)]),
-                ) * IDTX,
+                TxSet::Inter3 => {
+                    usize::from(!self.msac.flag(&mut cdf.inter_tx_type_set3[sqr.min(3)])) * IDTX
+                }
                 _ => {
                     // The modes whose direction the filter-intra modes stand for.
                     let dir = match self.b.filter_mode {
@@ -353,8 +356,9 @@ impl Tile<'_, '_> {
         let br_ctx_size = tx_ctx.min(TX_32X32);
         let offsets = &COEFF_BASE_CTX_OFFSET[tx];
         let sig = &SIG_REF_DIFF_OFFSET[class];
-        let sig_offsets: [usize; 5] =
-            std::array::from_fn(|i| usize::from(sig[i][0]) * LEVELS_STRIDE + usize::from(sig[i][1]));
+        let sig_offsets: [usize; 5] = std::array::from_fn(|i| {
+            usize::from(sig[i][0]) * LEVELS_STRIDE + usize::from(sig[i][1])
+        });
         let br_far = [LEVELS_STRIDE + 1, 2, 2 * LEVELS_STRIDE][class];
         for c in (0..eob).rev() {
             let pos = usize::from(scan[c]) & (area - 1);
@@ -373,7 +377,8 @@ impl Tile<'_, '_> {
                 };
                 1 + self
                     .msac
-                    .symbol(&mut self.cdf.coeff_base_eob[tx_ctx][ptype][ctx]) as u32
+                    .symbol(&mut self.cdf.coeff_base_eob[tx_ctx][ptype][ctx])
+                    as u32
             } else {
                 let levels = &self.levels[at..at + 4 * LEVELS_STRIDE + 2];
                 let mag: u32 = sig_offsets
@@ -439,8 +444,8 @@ impl Tile<'_, '_> {
         let mut cul_level = 0u32;
         let mut dc_category = 0u8;
         let mut last_row = 0;
-        for c in 0..eob {
-            let pos = usize::from(scan[c]) & (area - 1);
+        for (c, &pos) in scan.iter().enumerate().take(eob) {
+            let pos = usize::from(pos) & (area - 1);
             let row = pos >> bwl;
             let at = row * LEVELS_STRIDE + (pos & (width - 1));
             let mut level = u32::from(self.levels[at]);
@@ -482,13 +487,7 @@ impl Tile<'_, '_> {
             let value = if sign { -value } else { value };
             self.coeffs[pos] = value.clamp(-limit, limit - 1) as i32;
         }
-        self.set_coeff_context(
-            plane,
-            tx,
-            x4,
-            y4,
-            (cul_level.min(63) as u8, dc_category),
-        );
+        self.set_coeff_context(plane, tx, x4, y4, (cul_level.min(63) as u8, dc_category));
         Coefficients {
             eob,
             tx_type,

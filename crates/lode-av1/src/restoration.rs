@@ -194,7 +194,13 @@ impl Work {
                 continue;
             }
             used[pass] = true;
-            self.guided_pass(pass, radius, u64::from(SGR_PARAMS[set][pass * 2 + 1]), r, bit_depth);
+            self.guided_pass(
+                pass,
+                radius,
+                u64::from(SGR_PARAMS[set][pass * 2 + 1]),
+                r,
+                bit_depth,
+            );
         }
         let w0 = i64::from(unit.sgr_xqd[0]);
         let w1 = i64::from(unit.sgr_xqd[1]);

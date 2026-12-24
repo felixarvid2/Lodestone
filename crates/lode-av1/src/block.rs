@@ -83,8 +83,8 @@ impl Tile<'_, '_> {
         let luma = usize::from(self.mi(y / 4, x / 4).inter_tx_size);
         let fits = w <= usize::from(TX_WIDTH[luma]) && h <= usize::from(TX_HEIGHT[luma]);
         if fits || (w <= 4 && h <= 4) {
-            if let Some(tx) = (0..19)
-                .find(|&t| usize::from(TX_WIDTH[t]) == w && usize::from(TX_HEIGHT[t]) == h)
+            if let Some(tx) =
+                (0..19).find(|&t| usize::from(TX_WIDTH[t]) == w && usize::from(TX_HEIGHT[t]) == h)
             {
                 self.transform_block(0, x, y, tx, 0, 0);
             }

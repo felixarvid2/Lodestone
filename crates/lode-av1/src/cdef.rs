@@ -18,11 +18,13 @@ const UV_DIR: [[[usize; 8]; 2]; 2] = [
     [[7, 0, 2, 4, 5, 6, 6, 6], [0, 1, 2, 3, 4, 5, 6, 7]],
 ];
 
-/// The working block: the 8x8 (or smaller) samples with two more around them. Samples outside
-/// the frame are marked.
+/// The working block: the 8x8 (or smaller) samples with two more around them, in rows of
+/// `STRIDE`. Samples outside the frame are marked.
 const PAD: usize = 2;
-const W: usize = 8 + 2 * PAD;
-const OUTSIDE: i32 = i32::MIN;
+const STRIDE: usize = 16;
+const WORK: usize = STRIDE * (8 + 2 * PAD + 1);
+/// No sample is this large.
+const OUTSIDE: i16 = i16::MAX;
 
 pub(crate) fn cdef(frame: &mut Frame, hdr: &FrameHeader, bit_depth: u32) {
     let used = 1usize << hdr.cdef_bits;
@@ -46,14 +48,13 @@ pub(crate) fn cdef(frame: &mut Frame, hdr: &FrameHeader, bit_depth: u32) {
                 continue;
             }
             let idx = idx as usize & 7;
-            let skip = |r: usize, c: usize| {
-                frame.mi[r.min(hdr.mi_rows - 1) * cols + c.min(cols - 1)].skip
-            };
+            let skip =
+                |r: usize, c: usize| frame.mi[r.min(hdr.mi_rows - 1) * cols + c.min(cols - 1)].skip;
             if skip(r, c) && skip(r + 1, c) && skip(r, c + 1) && skip(r + 1, c + 1) {
                 continue;
             }
             let (dir, var) = direction(&source[0], c * 4, r * 4, coeff_shift);
-            for plane in 0..frame.num_planes {
+            for (plane, source) in source.iter().enumerate().take(frame.num_planes) {
                 let (sx, sy) = if plane == 0 {
                     (0, 0)
                 } else {
@@ -100,18 +101,18 @@ pub(crate) fn cdef(frame: &mut Frame, hdr: &FrameHeader, bit_depth: u32) {
                     max_x: (hdr.mi_cols * 4) >> sx,
                     max_y: (hdr.mi_rows * 4) >> sy,
                 };
-                filter(
-                    &source[plane],
-                    &mut frame.planes[plane],
-                    &block,
-                    Taps {
-                        pri,
-                        sec,
-                        damping: damping as i32,
-                        dir,
-                        odd: ((pri >> coeff_shift) & 1) as usize,
-                    },
-                );
+                let taps = Taps {
+                    pri,
+                    sec,
+                    damping: damping as i32,
+                    dir,
+                    odd: ((pri >> coeff_shift) & 1) as usize,
+                };
+                if block.w == 8 {
+                    filter::<8>(source, &mut frame.planes[plane], &block, taps);
+                } else {
+                    filter::<4>(source, &mut frame.planes[plane], &block, taps);
+                }
             }
         }
     }
@@ -136,9 +137,9 @@ fn direction(luma: &PlaneBuf, x0: usize, y0: usize, coeff_shift: u32) -> (usize,
     }
     let mut cost = [0i32; 8];
     let square = |v: i32| v.wrapping_mul(v);
-    for i in 0..8 {
-        cost[2] = cost[2].wrapping_add(square(partial[2][i]));
-        cost[6] = cost[6].wrapping_add(square(partial[6][i]));
+    for (&across, &down) in partial[2].iter().zip(&partial[6]).take(8) {
+        cost[2] = cost[2].wrapping_add(square(across));
+        cost[6] = cost[6].wrapping_add(square(down));
     }
     cost[2] = cost[2].wrapping_mul(DIV[8]);
     cost[6] = cost[6].wrapping_mul(DIV[8]);
@@ -189,17 +190,19 @@ struct Taps {
     odd: usize,
 }
 
-fn filter(source: &PlaneBuf, dest: &mut PlaneBuf, b: &Block, t: Taps) {
-    let mut work = [OUTSIDE; W * W];
+/// Filters the block of width `N`, a row of samples at a time.
+fn filter<const N: usize>(source: &PlaneBuf, dest: &mut PlaneBuf, b: &Block, t: Taps) {
+    let mut work = [OUTSIDE; WORK];
+    let left = if b.x >= PAD { PAD } else { 0 };
+    let width = (b.x + N + PAD).min(b.max_x) - (b.x - left);
     for i in 0..b.h + 2 * PAD {
         let Some(y) = (b.y + i).checked_sub(PAD).filter(|&y| y < b.max_y) else {
             continue;
         };
-        let row = &source.data[y * source.stride..][..b.max_x];
-        for j in 0..b.w + 2 * PAD {
-            if let Some(x) = (b.x + j).checked_sub(PAD).filter(|&x| x < b.max_x) {
-                work[i * W + j] = i32::from(row[x]);
-            }
+        let from = &source.data[y * source.stride + b.x - left..][..width];
+        let to = &mut work[i * STRIDE + PAD - left..][..width];
+        for (to, &v) in to.iter_mut().zip(from) {
+            *to = v as i16;
         }
     }
     let adjust = |strength: i32| {
@@ -209,52 +212,67 @@ fn filter(source: &PlaneBuf, dest: &mut PlaneBuf, b: &Block, t: Taps) {
             (t.damping - (31 - strength.leading_zeros() as i32)).max(0)
         }
     };
-    let (pri_shift, sec_shift) = (adjust(t.pri), adjust(t.sec));
-    let constrain = |diff: i32, strength: i32, shift: i32| {
-        if strength == 0 {
-            return 0;
-        }
-        let a = diff.abs();
-        let v = (strength - (a >> shift)).clamp(0, a);
-        if diff < 0 { -v } else { v }
-    };
-    let pri_taps = [[4, 2], [3, 3]][t.odd];
-    let sec_taps = [2, 1];
+    let pri_taps: [i16; 2] = [[4, 2], [3, 3]][t.odd];
+    let sec_taps: [i16; 2] = [2, 1];
     let offset = |dir: usize, k: usize| {
         let (dy, dx) = DIRECTIONS[dir][k];
-        dy * W as isize + dx
+        dy * STRIDE as isize + dx
     };
-    let primary = [offset(t.dir, 0), offset(t.dir, 1)];
-    let secondary = [
-        [offset((t.dir + 6) & 7, 0), offset((t.dir + 6) & 7, 1)],
-        [offset((t.dir + 2) & 7, 0), offset((t.dir + 2) & 7, 1)],
-    ];
+    // (offset, strength, shift, weight) of each tap pair.
+    let mut taps = [(0isize, 0i16, 0i32, 0i16); 6];
+    let mut n = 0;
+    for k in 0..2 {
+        if t.pri != 0 {
+            taps[n] = (offset(t.dir, k), t.pri as i16, adjust(t.pri), pri_taps[k]);
+            n += 1;
+        }
+        // Secondary taps also bound the result when they weigh nothing.
+        for turn in [6, 2] {
+            taps[n] = (
+                offset((t.dir + turn) & 7, k),
+                t.sec as i16,
+                adjust(t.sec),
+                sec_taps[k],
+            );
+            n += 1;
+        }
+    }
+    if t.pri == 0 {
+        // The primary taps still widen the range the result is clamped to.
+        for k in 0..2 {
+            taps[n] = (offset(t.dir, k), 0, 0, 0);
+            n += 1;
+        }
+    }
     for i in 0..b.h {
-        let out = &mut dest.data[(b.y + i) * dest.stride + b.x..][..b.w];
-        for (j, out) in out.iter_mut().enumerate() {
-            let at = ((i + PAD) * W + j + PAD) as isize;
-            let x = work[at as usize];
-            let mut sum = 0;
-            let (mut max, mut min) = (x, x);
-            for k in 0..2 {
-                for sign in [-1, 1] {
-                    let p = work[(at + sign * primary[k]) as usize];
-                    if p != OUTSIDE {
-                        sum += pri_taps[k] * constrain(p - x, t.pri, pri_shift);
-                        max = max.max(p);
-                        min = min.min(p);
-                    }
-                    for offsets in &secondary {
-                        let s = work[(at + sign * offsets[k]) as usize];
-                        if s != OUTSIDE {
-                            sum += sec_taps[k] * constrain(s - x, t.sec, sec_shift);
-                            max = max.max(s);
-                            min = min.min(s);
-                        }
-                    }
+        let at = (i + PAD) * STRIDE + PAD;
+        let x: [i16; N] = std::array::from_fn(|j| work[at + j]);
+        let mut sum = [0i16; N];
+        let mut low = x;
+        let mut high = x;
+        for &(offset, strength, shift, weight) in &taps[..n] {
+            for from in [
+                at.wrapping_add_signed(offset),
+                at.wrapping_add_signed(-offset),
+            ] {
+                let samples: &[i16; N] = work[from..from + N].try_into().unwrap_or(&x);
+                for j in 0..N {
+                    let p = samples[j];
+                    let p = if p == OUTSIDE { x[j] } else { p };
+                    low[j] = low[j].min(p);
+                    high[j] = high[j].max(p);
+                    let diff = p - x[j];
+                    let a = diff.abs();
+                    let v = (strength - (a >> shift)).max(0).min(a);
+                    let v = if diff < 0 { -v } else { v };
+                    sum[j] += weight * v;
                 }
             }
-            *out = (x + ((8 + sum - i32::from(sum < 0)) >> 4)).clamp(min, max) as u16;
+        }
+        let out = &mut dest.data[(b.y + i) * dest.stride + b.x..][..N];
+        for j in 0..N {
+            let v = x[j] + ((8 + sum[j] - i16::from(sum[j] < 0)) >> 4);
+            out[j] = v.clamp(low[j], high[j]) as u16;
         }
     }
 }

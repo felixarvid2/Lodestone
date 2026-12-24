@@ -46,7 +46,9 @@ pub(crate) fn predict(p: &Intra, plane: &mut [u16], stride: usize) {
     let n = w + h;
 
     if p.have_above {
-        let limit = p.max_x.min(x + if p.have_above_right { 2 * w } else { w } - 1);
+        let limit = p
+            .max_x
+            .min(x + if p.have_above_right { 2 * w } else { w } - 1);
         let row = &plane[(y - 1) * stride..][..limit + 1];
         let take = (limit + 1 - x).min(n);
         above[OFF..OFF + take].copy_from_slice(&row[x..x + take]);
@@ -57,7 +59,9 @@ pub(crate) fn predict(p: &Intra, plane: &mut [u16], stride: usize) {
         above[OFF..OFF + n].fill(base - 1);
     }
     if p.have_left {
-        let limit = p.max_y.min(y + if p.have_below_left { 2 * h } else { h } - 1);
+        let limit = p
+            .max_y
+            .min(y + if p.have_below_left { 2 * h } else { h } - 1);
         for i in 0..n {
             left[OFF + i] = plane[limit.min(y + i) * stride + x - 1];
         }
@@ -77,7 +81,16 @@ pub(crate) fn predict(p: &Intra, plane: &mut [u16], stride: usize) {
 
     let dst = &mut plane[y * stride + x..];
     if let Some(mode) = p.filter_mode {
-        recursive(dst, stride, w, h, usize::from(mode), &above, &left, p.bit_depth);
+        recursive(
+            dst,
+            stride,
+            w,
+            h,
+            usize::from(mode),
+            &above,
+            &left,
+            p.bit_depth,
+        );
     } else if p.mode >= V_PRED && p.mode <= D67_PRED {
         directional(p, dst, stride, w, h, &mut above, &mut left);
     } else if p.mode >= SMOOTH_PRED && p.mode <= SMOOTH_H_PRED {
@@ -223,16 +236,16 @@ fn edge_strength(w: usize, h: usize, smooth: bool, delta: i32) -> usize {
     if !smooth {
         match blk {
             ..=8 => at(&[(56, 1)]),
-            ..=16 => at(&[(40, 1)]),
-            ..=24 => at(&[(8, 1), (16, 2), (32, 3)]),
-            ..=32 => at(&[(0, 1), (4, 2), (32, 3)]),
+            9..=16 => at(&[(40, 1)]),
+            17..=24 => at(&[(8, 1), (16, 2), (32, 3)]),
+            25..=32 => at(&[(0, 1), (4, 2), (32, 3)]),
             _ => 3,
         }
     } else {
         match blk {
             ..=8 => at(&[(40, 1), (64, 2)]),
-            ..=16 => at(&[(20, 1), (48, 2)]),
-            ..=24 => at(&[(4, 3)]),
+            9..=16 => at(&[(20, 1), (48, 2)]),
+            17..=24 => at(&[(4, 3)]),
             _ => 3,
         }
     }
@@ -340,7 +353,9 @@ fn directional(
             let shift = ((idx << up_above) >> 1) & 0x1f;
             let row = &mut row[..w];
             // The columns whose base is inside the edge; the rest repeat its last sample.
-            let inside = ((max_base - start).max(0) as usize).div_ceil(1 << up_above).min(w);
+            let inside = ((max_base - start).max(0) as usize)
+                .div_ceil(1 << up_above)
+                .min(w);
             if up_above == 0 && inside > 0 {
                 let from = OFF + start as usize;
                 let edge = &above[from..from + inside + 1];

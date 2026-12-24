@@ -27,8 +27,8 @@ pub(crate) fn upscale(
         let mut dest = PlaneBuf::new(source.stride, source.height);
         let step = (((down as i64) << 14) + (up as i64 / 2)) / up as i64;
         let err = up as i64 * step - ((down as i64) << 14);
-        let start = (-(((up - down) as i64) << 13) + up as i64 / 2) / up as i64 + (1 << 7)
-            - err / 2;
+        let start =
+            (-(((up - down) as i64) << 13) + up as i64 / 2) / up as i64 + (1 << 7) - err / 2;
         let start = start & 0x3fff;
         let max_x = ((hdr.mi_cols >> sx) * 4) as i64 - 1;
         for y in 0..height {

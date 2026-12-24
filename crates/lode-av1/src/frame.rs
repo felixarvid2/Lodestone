@@ -31,7 +31,6 @@ pub(crate) struct Mi {
     pub uv_mode: u8,
     pub skip: bool,
     pub intrabc: bool,
-    pub tx_size: u8,
     pub inter_tx_size: u8,
     pub segment_id: u8,
     pub palette_y: u8,

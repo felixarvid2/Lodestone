@@ -4,7 +4,6 @@ use crate::Error;
 use crate::bits::Bits;
 
 pub(crate) const KEY_FRAME: u32 = 0;
-pub(crate) const INTER_FRAME: u32 = 1;
 pub(crate) const INTRA_ONLY_FRAME: u32 = 2;
 pub(crate) const SWITCH_FRAME: u32 = 3;
 
@@ -157,7 +156,11 @@ fn color_config(b: &mut Bits, seq_profile: u32) -> Result<ColorConfig, Error> {
         8
     };
     c.mono_chrome = seq_profile != 1 && b.flag()?;
-    (c.color_primaries, c.transfer_characteristics, c.matrix_coefficients) = if b.flag()? {
+    (
+        c.color_primaries,
+        c.transfer_characteristics,
+        c.matrix_coefficients,
+    ) = if b.flag()? {
         (b.f(8)?, b.f(8)?, b.f(8)?)
     } else {
         (2, 2, 2)
@@ -452,11 +455,7 @@ pub(crate) fn frame_header(
             h.coded_lossless = false;
         }
         for plane in 0..3 {
-            h.seg_qm_level[plane][segment] = if h.lossless[segment] {
-                15
-            } else {
-                h.qm[plane]
-            };
+            h.seg_qm_level[plane][segment] = if h.lossless[segment] { 15 } else { h.qm[plane] };
         }
     }
     let all_lossless = h.coded_lossless && h.frame_width == h.upscaled_width;
@@ -700,23 +699,19 @@ fn lr_params(
             shift += b.f(1)?;
         }
         h.lr_size[0] = 256 >> (2 - shift);
-        let uv_shift = if seq.color.subsampling_x != 0 && seq.color.subsampling_y != 0 && uses_chroma
-        {
-            b.f(1)?
-        } else {
-            0
-        };
+        let uv_shift =
+            if seq.color.subsampling_x != 0 && seq.color.subsampling_y != 0 && uses_chroma {
+                b.f(1)?
+            } else {
+                0
+            };
         h.lr_size[1] = h.lr_size[0] >> uv_shift;
         h.lr_size[2] = h.lr_size[1];
     }
     Ok(())
 }
 
-fn film_grain_params(
-    b: &mut Bits,
-    seq: &SequenceHeader,
-    shown: bool,
-) -> Result<FilmGrain, Error> {
+fn film_grain_params(b: &mut Bits, seq: &SequenceHeader, shown: bool) -> Result<FilmGrain, Error> {
     let mut g = FilmGrain::default();
     if !seq.film_grain_params_present || !shown || !b.flag()? {
         return Ok(g);
