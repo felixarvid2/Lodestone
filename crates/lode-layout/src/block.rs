@@ -1943,6 +1943,11 @@ fn self_alignment(a: Option<AlignItems>, table: bool) -> Option<f32> {
     }
 }
 
+/// The `justify-self` of a block in normal flow, unless it stretches it.
+fn in_flow_align(style: &ComputedStyle) -> Option<AlignItems> {
+    style.justify_self.filter(|&a| a != AlignItems::Stretch)
+}
+
 /// Moves an out-of-flow box placed with a `bottom` offset and an auto height once its
 /// height is known.
 fn adjust_abs_y(r: &mut BlockResult<'_>, known_y: Option<f32>, vertical: &AbsVertical) {
@@ -2821,6 +2826,16 @@ fn horizontal(
         }
     }
     let (width, mut l, mut r) = solved;
+    // `justify-self` places the box in the room its margins leave, and lets it hang out when there
+    // is none (CSS Box Alignment 3 §6.1). An auto margin takes the room first.
+    if let Some(align) = in_flow_align(style)
+        && let (Some(ml), Some(mr)) = (ml, mr)
+    {
+        let free = finite(cbw - edges - width - ml - mr);
+        let at = self_alignment(Some(align.with_room(free)), false).unwrap_or(0.0);
+        let before = free * if cb.rtl { 1.0 - at } else { at };
+        (l, r) = (finite(ml + before), finite(mr + free - before));
+    } else
     // `<center>` and `align` place a narrower child that has no auto margin. The free space is
     // in the margin that gave way.
     if let (Some(side), Some(ml), Some(mr)) = (style.parent_align, ml, mr) {
@@ -5091,12 +5106,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     }
 
     /// Whether an `auto` width of the block-level box `b` is its `fit-content` width: that of a
-    /// form control is, unlike that of other blocks (HTML §15.5.1).
+    /// form control is, unlike that of other blocks (HTML §15.5.1), and that of a box which
+    /// `justify-self` places.
     pub(crate) fn fits_content(&self, b: &BoxNode) -> bool {
         let style = self.style_of(b);
         matches!(style.width, LengthPercentageAuto::Auto)
             && style.size_keywords.width == SizeKeyword::None
-            && self.is_form_control(b)
+            && (self.is_form_control(b) || in_flow_align(&style).is_some())
     }
 
     /// Whether `b` scrolls, so that it has no automatic minimum size (CSS Flexbox 1 §4.5, CSS
