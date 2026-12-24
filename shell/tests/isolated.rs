@@ -4240,6 +4240,83 @@ fn a_redirected_frame_opens_at_another_origin_with_its_sandbox() {
     until(&mut s, "null in");
 }
 
+/// A page sends its frame to another origin with a form (as a shop opens the bank's question about a
+/// card), by script, by a link and by a redirect of its own server.
+#[test]
+fn a_page_sends_its_frame_to_another_origin_by_form_script_link_and_redirect() {
+    static BANK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let bank = Accounts::new("localhost", |request, _| {
+        page(
+            "",
+            &format!("<script>parent.postMessage('{request}','*')</script>"),
+        )
+    });
+    BANK.set(bank.url.to_string()).unwrap();
+    let shop = Accounts::new("127.0.0.1", |request, _| {
+        let to = BANK.get().unwrap();
+        match request {
+            "GET /pay" => redirect_to(&format!("{to}paid")),
+            "POST /see" => format!(
+                "HTTP/1.1 303 See Other\r\nConnection: close\r\nLocation: {to}seen\r\n\
+                 Content-Length: 0\r\n\r\n"
+            ),
+            "POST /keep" => format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nConnection: close\r\nLocation: {to}kept\r\n\
+                 Content-Length: 0\r\n\r\n"
+            ),
+            _ => page(
+                "",
+                &format!(
+                    "<body style='margin:0'><iframe name=f style='width:50px;height:30px'></iframe>
+                     <form method=post action='{to}ask' target=f><input name=a value=1></form>
+                     <a href='{to}link' target=f rel=noreferrer></a><script>
+                     const form = document.forms[0], steps = [
+                       () => form.submit(),
+                       () => f.location = '{to}script',
+                       () => document.links[0].click(),
+                       () => document.querySelector('iframe').src = '/pay',
+                       () => {{ form.action = '/see'; form.submit() }},
+                       () => {{ form.action = '/keep'; form.submit();
+                         setTimeout(() => f.location = '{to}end', 300) }}];
+                     const f = window[0];
+                     onmessage = e => {{ document.title = (e.source === f) + e.data;
+                       steps.shift()?.() }};
+                     onload = steps.shift()</script>"
+                ),
+            ),
+        }
+    });
+    let mut s = remote(shop.url.clone());
+    until(&mut s, "trueGET /end");
+    let (own, form) = (
+        shop.url.as_str().trim_end_matches('/'),
+        "application/x-www-form-urlencoded | - | a=1",
+    );
+    assert_eq!(
+        bank.seen(""),
+        [
+            format!("POST /ask | - | {own} | {form}"),
+            "GET /script | - | - | - | - | ".into(),
+            "GET /link | - | - | - | - | ".into(),
+            "GET /paid | - | - | - | - | ".into(),
+            "GET /seen | - | - | - | - | ".into(),
+            // The body of the form does not go on to another origin.
+            "GET /end | - | - | - | - | ".into(),
+        ]
+    );
+    assert_eq!(
+        *bank.referrers.lock().unwrap(),
+        [
+            format!("POST /ask | {own}/ | iframe"),
+            format!("GET /script | {own}/ | iframe"),
+            "GET /link | - | iframe".into(),
+            format!("GET /paid | {own}/ | iframe"),
+            format!("GET /seen | {own}/ | iframe"),
+            format!("GET /end | {own}/ | iframe"),
+        ]
+    );
+}
+
 /// A form of a sandboxed frame says neither in `Origin` nor in `Referer` where it was.
 #[test]
 fn a_form_of_a_sandboxed_frame_goes_on_nameless() {

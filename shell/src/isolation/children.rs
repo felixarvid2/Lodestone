@@ -113,6 +113,7 @@ impl Child {
             remote: false,
             container: Some(Surface {
                 url: target.to_string(),
+                post: None,
                 ..surface.clone()
             }),
             ancestors: ancestors.to_vec(),
@@ -416,12 +417,22 @@ impl Children {
                 }
                 self.starts.fetch_add(1, Ordering::Relaxed);
                 let reach = network::reach(owner, self.within);
-                let open = || {
+                let mut open = || {
                     let mut source = Source::remote(target.clone(), settings.network)?;
                     source.within = Some(reach);
+                    source.foreign = s.foreign;
                     source.referrer = (s.names_owner)
                         .then(|| network::introduce(owner, &target))
                         .flatten();
+                    if let Some(kind) = &s.post {
+                        let form = parent.request(owner, (Message::TakeForm(s.id), vec![]))?;
+                        let (Message::Form, body) = form else {
+                            return Err(invalid());
+                        };
+                        let from = source.referrer.clone();
+                        let post = Post::new(kind.clone(), body, from).ok_or_else(invalid)?;
+                        source.post = Some(post);
+                    }
                     Child::open(owner, settings, &s, &source, &self.ancestors)
                 };
                 let (site, leaving) = open()

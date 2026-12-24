@@ -2965,6 +2965,8 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         size,
         url: "https://child.example/".into(),
         names_owner: rng.below(2) == 0,
+        foreign: rng.below(2) == 0,
+        post: (rng.below(2) == 0).then(|| "text/plain".into()),
         name: (rng.below(2) == 0).then(|| "\"".repeat(rng.below(2049) as usize)),
         sandbox: Some("allow-scripts".into()),
     };
@@ -3093,7 +3095,9 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
             },
             vec![],
         ),
-        13 if rng.below(2) == 0 => (Message::Moved(true), vec![]),
+        13 if rng.below(3) == 0 => (Message::Moved(true), vec![]),
+        13 if rng.below(3) == 0 => (Message::TakeForm(2), vec![]),
+        13 if rng.below(3) == 0 => (Message::Form, b"a=1".to_vec()),
         13 => (Message::Survey, vec![]),
         4 => (Message::Surfaces(vec![surface]), vec![]),
         5 => (

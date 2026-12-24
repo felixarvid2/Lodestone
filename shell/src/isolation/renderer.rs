@@ -940,6 +940,8 @@ impl Page {
                         inert: f.inert,
                         url: f.url.to_string(),
                         names_owner: f.names_owner,
+                        foreign: f.foreign,
+                        post: f.post,
                         name: Some(f.name).filter(|n| !n.is_empty() && lode_ipc::fits(n)),
                         sandbox: f.sandbox,
                         x: (f.rect.x * scale).round() as i32,
@@ -958,6 +960,10 @@ impl Page {
             Message::Mask(id) if self.lock.remote || self.embedded.is_some() => {
                 let frame = self.view.remote_mask(id).ok_or("stale frame")?;
                 return Ok((Message::Frame(self.size), frame.rgba));
+            }
+            Message::TakeForm(id) => {
+                let body = self.view.take_remote_form(id).ok_or("stale frame")?;
+                return Ok((Message::Form, body));
             }
             Message::Move { id, origin } => {
                 let url = Url::parse(&origin).map_err(|_| "invalid origin")?;

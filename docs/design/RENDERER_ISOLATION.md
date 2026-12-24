@@ -488,6 +488,14 @@ messages but not through `contentDocument`.
 
 A refused address leaves the slot empty.
 
+The owner sends its frame to another origin in the same way as by `src`: with `contentWindow.location`,
+with a link or form that has the frame as its `target`, or by a redirect of its own server. The slot
+gets a new number, so the parent ends the old child and starts one at the new address. The body of
+a form comes with a message of its own (`TakeForm`) and has the types and size of any form. `Origin`
+and `Referer` are the owner's origin, or nothing if the Referrer Policy says so or a document of another
+origin in the owner's process led there. `form-action` holds for the address of the form and for the
+redirects within the owner's origin, not for those that come after.
+
 ## Presentation and security review
 
 Isolated windows use wgpu by default. Pass `--cpu` for direct CPU display.
@@ -705,9 +713,7 @@ renderer that breaks one of these rules is ended. When it ends, so do its socket
 
 ## Remaining work
 
-The owner cannot navigate a frame that has its own renderer other than by `src`: neither with
-`contentWindow.location` nor with a form or link that has the frame as its `target`. Such a frame
-cannot navigate the tab either.
+A frame that has its own renderer cannot navigate the tab.
 
 Perspective transforms, partial coverage and blending, touch capture,
 cross-process restoration of script state, and ports and Blobs in messages remain open. Script

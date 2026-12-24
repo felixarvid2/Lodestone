@@ -77,6 +77,10 @@ pub struct Surface {
     pub url: String,
     /// The embedding page's Referrer Policy lets the request for the frame name its origin.
     pub names_owner: bool,
+    /// What led to the frame is no document of the embedding page's origin.
+    pub foreign: bool,
+    /// The type of a form's body that asks for the frame. [`Message::TakeForm`] gets the body.
+    pub post: Option<String>,
     /// The frame's `window.name`.
     pub name: Option<String>,
     pub sandbox: Option<String>,
@@ -111,6 +115,7 @@ impl Surface {
             && self.url.len() <= MAX_URL
             && self.name.as_ref().is_none_or(|n| fits(n))
             && self.sandbox.as_ref().is_none_or(|s| s.len() <= 512)
+            && self.post.as_ref().is_none_or(|p| p.len() <= 1024)
             && self.size.bytes().is_ok_and(|bytes| bytes <= 4 << 20)
             && self.x.unsigned_abs() <= 1_000_000
             && self.y.unsigned_abs() <= 1_000_000
@@ -347,6 +352,9 @@ pub enum Message {
         origin: String,
     },
     Moved(bool),
+    /// The body of the form that asks for frame `id`, which the payload of `Form` holds.
+    TakeForm(u64),
+    Form,
     Ready {
         landlock: bool,
         // The kernel limits the renderer's threads.
@@ -566,6 +574,7 @@ impl Message {
             Self::Socket { act, .. } if !act.fits(len) => return Err(bad()),
             Self::Content if len > MAX_CONTENT => return Err(bad()),
             Self::Fetch { .. } | Self::Foreign { .. } if len > MAX_REQUEST => return Err(bad()),
+            Self::Form if len > MAX_REQUEST => return Err(bad()),
             Self::Paste if len > MAX_CLIPBOARD => return Err(bad()),
             Self::Update {
                 leave: Some(Leave { post: Some(_), .. }),
@@ -576,6 +585,7 @@ impl Message {
                 && !matches!(
                     self,
                     Self::Paste
+                        | Self::Form
                         | Self::Update { .. }
                         | Self::Content
                         | Self::Fetch { .. }
@@ -1024,6 +1034,8 @@ mod tests {
             y: 0,
             url: "https://child.example".into(),
             names_owner: true,
+            foreign: false,
+            post: None,
             name: Some("a \"b\"".into()),
             size: Size {
                 width: 1024,

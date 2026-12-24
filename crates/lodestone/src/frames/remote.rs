@@ -1,14 +1,54 @@
 //! Cross-process frame slots. A proxy never holds a child document or pixels.
-use super::{FocusBy, NodeId, Owner, SyncCx, Url, next_id};
+use super::{FocusBy, FrameForm, NodeId, Owner, SyncCx, Url, next_id};
 use crate::{
-    Frame, View,
+    Frame, ResourcePolicy, View,
+    submit::Submission,
     windows::{WindowHandle, WindowTree},
 };
+use lode_net::{ReferrerPolicy, referrer::referrer_for_policy};
+use std::sync::Arc;
+
+/// Where a frame starts in a process of its own, and what the request for it says of who led there.
+pub(super) struct Start {
+    url: Url,
+    names: bool,
+    foreign: bool,
+    post: Option<Submission>,
+}
+
+impl Start {
+    /// `None` when `policy` leaves the frame of `owner` to this process. `led` is the document that
+    /// leads to `url` and its Referrer Policy, `form` what it submits.
+    pub(super) fn new(
+        policy: Option<&Arc<dyn ResourcePolicy>>,
+        owner: &Url,
+        url: &Url,
+        (source, referrer): &(Url, ReferrerPolicy),
+        form: Option<&FrameForm>,
+    ) -> Option<Self> {
+        if !matches!(url.scheme(), "http" | "https")
+            || url.origin() == owner.origin()
+            || !policy?.isolate_frame(owner, url)
+        {
+            return None;
+        }
+        // The host knows the owner's origin and names no other.
+        let foreign =
+            source.origin() != owner.origin() || form.is_some_and(|f| f.origin.is_opaque());
+        Some(Self {
+            url: url.clone(),
+            names: !foreign && referrer_for_policy(source, url, *referrer).is_some(),
+            foreign,
+            post: form.and_then(|f| f.body.clone()),
+        })
+    }
+}
 
 pub(super) struct Proxy {
     id: u64,
-    url: Url,
-    names: bool,
+    start: Start,
+    /// The type of the form's body, which itself is taken once.
+    post: Option<String>,
     name: String,
     window: Option<WindowHandle>,
     pub(super) sandbox: Option<String>,
@@ -17,7 +57,7 @@ pub(super) struct Proxy {
 
 impl Proxy {
     pub(super) fn new(
-        url: Url,
+        start: Start,
         owner: &Owner<'_>,
         node: NodeId,
         el: &lode_dom::ElementData,
@@ -27,24 +67,21 @@ impl Proxy {
         let origin = if flags.active && !flags.same_origin {
             lode_net::Origin::opaque()
         } else {
-            lode_net::Origin::of(&url)
+            lode_net::Origin::of(&start.url)
         };
         let window = owner
             .window
             .zip(cx.env.windows.as_ref())
             .map(|(parent, tree)| {
                 let handle =
-                    WindowTree::register(tree, Some((parent, node)), (origin, url.clone()));
+                    WindowTree::register(tree, Some((parent, node)), (origin, start.url.clone()));
                 tree.borrow_mut().proxy(handle.id(), parent);
                 handle
             });
-        let policy = crate::referrer::element_policy(el, owner.referrer_policy);
-        let names =
-            lode_net::referrer::referrer_for_policy(owner.referrer_url, &url, policy).is_some();
         Self {
             id: next_id(),
-            url,
-            names,
+            post: start.post.as_ref().map(|p| p.content_type.clone()),
+            start,
             name: el.attr("name").unwrap_or_default().to_owned(),
             window,
             sandbox: el.attr("sandbox").map(str::to_owned),
@@ -61,6 +98,10 @@ pub struct RemoteFrame {
     pub url: Url,
     /// The Referrer Policy lets the frame's request name its owner.
     pub names_owner: bool,
+    /// What leads there is not a document of the owner's origin, or does not want to say so.
+    pub foreign: bool,
+    /// The type of the form's body that asks for the frame ([`View::take_remote_form`]).
+    pub post: Option<String>,
     /// Its `window.name`.
     pub name: String,
     pub sandbox: Option<String>,
@@ -129,8 +170,10 @@ impl super::FrameSet {
             rect.y = y as f32 + dy;
             frames.push(RemoteFrame {
                 id: proxy.id,
-                url: proxy.url.clone(),
-                names_owner: proxy.names,
+                url: proxy.start.url.clone(),
+                names_owner: proxy.start.names,
+                foreign: proxy.start.foreign,
+                post: proxy.post.clone(),
                 name: proxy.name.clone(),
                 sandbox: proxy.sandbox.clone(),
                 rect,
@@ -358,6 +401,11 @@ impl View {
             return None;
         }
         slot.remote.as_mut()
+    }
+
+    /// The body of the form that asks for the slot's first document. It is sent once.
+    pub fn take_remote_form(&mut self, id: u64) -> Option<Vec<u8>> {
+        Some(self.proxy(id)?.start.post.take()?.body)
     }
 
     /// The document in the slot goes on to `origin`: whether the owner's policy lets it. From then

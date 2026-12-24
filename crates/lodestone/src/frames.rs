@@ -734,7 +734,8 @@ impl Drop for Pending {
 
 /// What loading one frame document came to.
 enum Outcome {
-    Remote(Url),
+    /// It is for a process of its own to ask for.
+    Remote(Box<remote::Start>),
     Doc(Box<Loaded>),
     /// A network error, a non-2xx status, a type that is not a document, too large.
     Failed,
@@ -1651,8 +1652,8 @@ impl FrameSet {
                 self.laid_out = true;
                 slot.remote = None;
                 slot.doc = match o {
-                    Outcome::Remote(url) => {
-                        slot.remote = Some(remote::Proxy::new(url, owner, node, el, cx));
+                    Outcome::Remote(start) => {
+                        slot.remote = Some(remote::Proxy::new(*start, owner, node, el, cx));
                         None
                     }
                     Outcome::Doc(mut loaded) => {
@@ -3102,19 +3103,26 @@ fn load_url(
         return blocked;
     }
     let env = cx.env;
-    if owner.depth == usize::from(env.outer_origins.is_some())
-        && !owner.sandbox.active
-        && referrer.is_none()
-        && form.is_none()
-        && !owner.origin.is_opaque()
-        && matches!(url.scheme(), "http" | "https")
-        && url.origin() != owner.origin_url.origin()
-        && env
-            .policy
-            .as_ref()
-            .is_some_and(|policy| policy.isolate_frame(owner.origin_url, &url))
-    {
-        return Step::Done(Outcome::Remote(url));
+    let led = match referrer {
+        Some(Some(r)) => (r.source.clone(), r.policy),
+        Some(None) => (owner.origin_url.clone(), ReferrerPolicy::NoReferrer),
+        None if owner.depth == 0 && env.outer_origins.is_some() => match &env.outer_referrer {
+            Some(from) => (from.clone(), ReferrerPolicy::StrictOrigin),
+            None => (owner.origin_url.clone(), ReferrerPolicy::NoReferrer),
+        },
+        None => (
+            owner.referrer_url.clone(),
+            referrer::element_policy(el, owner.referrer_policy),
+        ),
+    };
+    // The host may want a frame of another origin in a process of its own.
+    let isolate = (env.policy.as_ref()).filter(|_| {
+        owner.depth == usize::from(env.outer_origins.is_some())
+            && !owner.sandbox.active
+            && !owner.origin.is_opaque()
+    });
+    if let Some(start) = remote::Start::new(isolate, owner.origin_url, &url, &led, form) {
+        return Step::Done(Outcome::Remote(Box::new(start)));
     }
     let limit = env.max_document_bytes;
     let loaded = match url.scheme() {
@@ -3166,28 +3174,14 @@ fn load_url(
             let Some(fetcher) = env.fetcher.as_ref() else {
                 return failed;
             };
-            let (referrer_source, referrer_policy) = match referrer {
-                Some(Some(r)) => (r.source.clone(), r.policy),
-                Some(None) => (owner.origin_url.clone(), ReferrerPolicy::NoReferrer),
-                None if owner.depth == 0 && env.outer_origins.is_some() => {
-                    match &env.outer_referrer {
-                        Some(from) => (from.clone(), ReferrerPolicy::StrictOrigin),
-                        None => (owner.origin_url.clone(), ReferrerPolicy::NoReferrer),
-                    }
-                }
-                None => (
-                    owner.referrer_url.clone(),
-                    referrer::element_policy(el, owner.referrer_policy),
-                ),
-            };
             let job = FetchJob {
                 url,
                 owner_url: owner.origin_url.clone(),
                 owner_origin: owner.origin.clone(),
                 policy: owner.policy.cloned(),
                 top_url: owner.chain.first().cloned(),
-                referrer_source,
-                referrer_policy,
+                led,
+                isolate: isolate.cloned(),
                 max_bytes: limit,
                 // A broker-created wrapper represents only the immediate parent.
                 // Keep all outer ancestors in both CSP and XFO decisions.
@@ -3325,8 +3319,10 @@ struct FetchJob {
     owner_origin: lode_net::Origin,
     policy: Option<Arc<dyn ResourcePolicy>>,
     top_url: Option<Url>,
-    referrer_source: Url,
-    referrer_policy: ReferrerPolicy,
+    /// The document that leads there, and its Referrer Policy.
+    led: (Url, ReferrerPolicy),
+    /// Says whether a redirect leads to a frame for a process of its own.
+    isolate: Option<Arc<dyn ResourcePolicy>>,
     max_bytes: u64,
     /// The embedding documents' real origins for `frame-ancestors` and XFO, the page first.
     origins: Vec<lode_net::Origin>,
@@ -3404,7 +3400,7 @@ fn run_fetch(
         ),
         None => FetchRequest::new(job.url.clone(), Destination::Frame),
     };
-    request.referrer_policy = job.referrer_policy;
+    request.referrer_policy = job.led.1;
     request.initiator = Some(match (post, &job.form) {
         // The `Origin` of a `POST` is the submitting document's, not the embedder's.
         (Some(_), Some(form)) => form.origin.clone(),
@@ -3420,9 +3416,12 @@ fn run_fetch(
         limits.timeout = t;
     }
     let mut ctx = PolicyContext::new(Initiator::Document(&job.owner_url));
-    ctx.referrer_source = Some(&job.referrer_source);
+    ctx.referrer_source = Some(&job.led.0);
     let denied = std::cell::Cell::new(false);
+    let mut away = None;
+    let mut posts = post.is_some();
     let mut hook = |hop: &lode_net::redirect::RedirectHop<'_>| {
+        posts &= matches!(hop.status, 307 | 308);
         // A submission's redirects stay under the submitting document's `form-action`.
         if let Some(form) = &job.form
             && !form.csp.allows_form_action(hop.to, &form.url, true)
@@ -3436,7 +3435,14 @@ fn run_fetch(
             hop.to,
             true,
         ) {
-            HopDecision::Follow
+            away = remote::Start::new(job.isolate.as_ref(), &job.owner_url, hop.to, &job.led, None);
+            // A form's body does not go along to another origin.
+            denied.set(away.is_some() && posts);
+            if away.is_some() {
+                HopDecision::Deny
+            } else {
+                HopDecision::Follow
+            }
         } else {
             denied.set(true);
             HopDecision::Deny
@@ -3446,6 +3452,8 @@ fn run_fetch(
     let Ok(mut response) = response else {
         return if denied.get() {
             Outcome::Blocked
+        } else if let Some(start) = away {
+            Outcome::Remote(Box::new(start))
         } else {
             Outcome::Failed
         };

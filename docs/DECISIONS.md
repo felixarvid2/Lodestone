@@ -694,3 +694,5 @@ origin: a page of one origin could then read what is left of another.
 **Consequences.** A payment can go from the shop's frame to a bank and back to the shop. `frame-src` with
 a path holds for the address the owner gives, not for where the frame goes later within that origin.
 A page back at the owner's origin is still in another process, so the two reach each other by messages only.
+The owner may also send its frame there with a form, a link or a script, as a shop opens the bank's
+question about a card, and by a redirect of its own server.
