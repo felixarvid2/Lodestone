@@ -161,6 +161,16 @@ fn controls_are_no_table_parts() {
     assert_eq!(got[1..], ["300 20", "150 20", "150 20", "150 20"]);
 }
 
+/// A button without text is one line tall, but not a character wide.
+#[test]
+fn a_button_without_text_keeps_its_height() {
+    let got = sizes(
+        "<input class=q type=submit value=''><input class=q type=button>
+        <button class=q></button><input class=q type=reset value='' style='white-space:normal'>",
+    );
+    assert_eq!(got, ["0 20", "0 20", "0 0", "0 20"]);
+}
+
 /// A field with a percentage width asks its container for nothing, but a button, a check box or a
 /// field that only has a percentage `max-width` does.
 #[test]
@@ -173,6 +183,7 @@ fn a_percentage_width_takes_away_the_minimum_of_fields_but_not_of_buttons() {
         <ul><li class=q><button style='width:30px;max-width:100%'><i></i></button></ul>
         <ul><li class=q><input type=checkbox style='width:100%;margin:0'></ul>
         <ul><li class=q><input type=submit value='' style='width:100%;padding:0 4px'></ul>
+        <ul><li class=q><input type=submit value='' style='padding:0 4px'></ul>
         <ul><li class=q><input style='width:100%'></ul>
         <ul><li class=q><input style='max-width:100%'></ul>
         <ul><li class=q><textarea style='width:100%'></textarea></ul>",
@@ -180,7 +191,7 @@ fn a_percentage_width_takes_away_the_minimum_of_fields_but_not_of_buttons() {
     assert_eq!(
         got,
         [
-            "10 20", "10 20", "30 20", "13 20", "8 20", "0 20", "field 20", "0 20"
+            "10 20", "10 20", "30 20", "13 20", "8 20", "8 20", "0 20", "field 20", "0 20"
         ]
     );
 }

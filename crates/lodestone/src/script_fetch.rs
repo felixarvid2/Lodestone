@@ -202,8 +202,8 @@ impl ScriptFetch {
                 safelisted,
             },
         };
-        let raw = match script {
-            Script::Blob(raw) => raw,
+        let (raw, module) = match script {
+            Script::Blob(raw, module) => (raw, module),
             Script::Fetched(response) => {
                 return Some(source(Url::parse(&response.url).ok()?, &response.body));
             }
@@ -229,8 +229,11 @@ impl ScriptFetch {
             return None;
         }
         let entry = self.blobs.lock().ok()?.resolve(&url, &self.origin)?;
-        // Only what comes over HTTP must say that it is JavaScript ("fetch a classic worker script").
-        (entry.bytes.len() as u64 <= MAX_RESPONSE_BYTES).then(|| source(url, &entry.bytes))
+        // A classic script must say that it is JavaScript only when it comes over HTTP ("fetch a
+        // classic worker script"), a module always.
+        ((!module || network::javascript(&entry.content_type))
+            && entry.bytes.len() as u64 <= MAX_RESPONSE_BYTES)
+            .then(|| source(url, &entry.bytes))
     }
 
     /// The `blob:` fetch `id` of `url`, resolved now: the store's entry for this document's
@@ -746,7 +749,7 @@ mod tests {
         let policy = Csp::parse_meta("worker-src blob:");
         for kind in ["", "text/plain"] {
             let url = creator.create_object_url(b"1".to_vec(), kind).unwrap();
-            let script = lode_js::dom::workers::Script::Blob(url);
+            let script = lode_js::dom::workers::Script::Blob(url, false);
             let source = creator.worker_source(&Url::parse(PAGE).unwrap(), script, &policy);
             assert_eq!(source.unwrap().text, "1");
         }
@@ -759,7 +762,7 @@ mod tests {
         let creator = host(&mock);
         let sibling = host(&mock);
         let policy = Csp::parse_meta("worker-src blob:");
-        let script = |url: &String| lode_js::dom::workers::Script::Blob(url.clone());
+        let script = |url: &String| lode_js::dom::workers::Script::Blob(url.clone(), false);
         let limit = MAX_RESPONSE_BYTES as usize;
         for n in [limit, limit + 1] {
             let url = creator

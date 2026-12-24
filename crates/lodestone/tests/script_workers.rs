@@ -88,6 +88,13 @@ fn denied_startup_never_runs_the_sentinel() {
                 "",
                 &["runs"],
             );
+            check(
+                &format!(
+                    "watch(new Worker(url(\"postMessage('runs')\",'{kind}'),{{type:'module'}}))"
+                ),
+                "",
+                &["Script error."],
+            );
         }
         let source = "watch(new Worker(url(\"postMessage('sentinel')\")))";
         for policy in [

@@ -425,8 +425,9 @@ pub(super) static BINDING: lazy::Binding = lazy::Binding {
 /// The script of a worker, for the host to admit.
 #[derive(Debug)]
 pub enum Script {
-    /// The `blob:` URL that the page gave.
-    Blob(String),
+    /// The `blob:` URL that the page gave, and whether it is run as a module, which has to say that
+    /// it is JavaScript.
+    Blob(String, bool),
     /// The response to a request with [`fetch::Request::script`].
     Fetched(fetch::Response),
 }
@@ -544,7 +545,7 @@ impl crate::JsContext {
             };
             if let Some((start, slot)) = r.start.take() {
                 let script = match start {
-                    Start::Blob(url) => Some(Script::Blob(url)),
+                    Start::Blob(url) => Some(Script::Blob(url, r.module.is_some())),
                     Start::Loaded(response) => response.map(Script::Fetched),
                     Start::Loading => {
                         r.start = Some((Start::Loading, slot));

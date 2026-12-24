@@ -1191,9 +1191,15 @@ impl Builder<'_> {
         // Only a control showing actual placeholder text takes the `::placeholder` style.
         let has_placeholder = ct.placeholder && !ct.text.is_empty();
         // An empty field, button or select keeps the height of one line (browsers give the inner
-        // editor a line): a no-break space holds it, in any `white-space` mode.
+        // editor a line): a no-break space holds it, in any `white-space` mode. A button is as wide
+        // as its text, so there it is one without a width.
         let text = if ct.text.is_empty() {
-            "\u{A0}".to_owned()
+            let button = (self.doc.element(el)).is_some_and(|e| {
+                e.name == "input"
+                    && lode_dom::forms::input_type(e)
+                        .is_some_and(lode_dom::forms::InputType::is_push_button)
+            });
+            if button { "\u{200B}" } else { "\u{A0}" }.to_owned()
         } else {
             ct.text
         };
