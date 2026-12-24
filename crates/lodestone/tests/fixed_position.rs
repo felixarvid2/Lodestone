@@ -265,10 +265,8 @@ fn a_fixed_box_follows_the_device_scale_and_the_page_zoom() {
 }
 
 #[test]
-fn a_fixed_box_in_an_iframe_scrolls_with_the_frame_document() {
-    // Documented deviation: a nested document is painted as one page, so its fixed boxes move
-    // with it instead of staying in the frame's viewport. The outer page's own fixed boxes
-    // stay where they are.
+fn a_fixed_box_in_an_iframe_stays_in_the_frames_viewport() {
+    // The outer page's own fixed boxes stay in the page's, and the frame's move with the frame.
     let doc = "<body style='margin:0'><div style='height:400px;background:white'></div>\
         <div style='position:fixed;top:0;left:0;width:30px;height:20px;background:blue'></div>";
     let html = format!(
@@ -286,7 +284,9 @@ fn a_fixed_box_in_an_iframe_scrolls_with_the_frame_document() {
         delta_y: 100.0,
     });
     assert_eq!(v.scroll_y(), 0.0, "the frame took the wheel");
-    assert_eq!(px(&v.render(), 5, 5), WHITE, "scrolled out with the frame");
+    let f = v.render();
+    assert_eq!(px(&f, 5, 5), BLUE, "the frame scrolled under it");
+    assert_eq!(px(&f, 5, 25), WHITE);
     scroll_to(&mut v, 300.0);
     let f = v.render();
     assert_eq!(px(&f, 5, 125), GREEN, "the page's own fixed box stays");

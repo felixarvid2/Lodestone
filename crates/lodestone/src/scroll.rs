@@ -593,14 +593,11 @@ fn intersect_rect(a: lode_layout::Rect, b: lode_layout::Rect) -> lode_layout::Re
 impl Page {
     /// Whether a compositor may scroll the page by itself for a wheel outside
     /// [`wheel_regions`](Self::wheel_regions): no script listener that may cancel `wheel`
-    /// (passive ones see the wheel afterwards, through [`crate::View::wheel_scrolled_at`]), no
+    /// anywhere on the page or that the regions do not know (passive ones see the wheel afterwards, through [`crate::View::wheel_scrolled_at`]), no
     /// box the user can scroll or `<iframe>` (whose document takes the wheel first) that the
     /// regions cannot follow, no viewport snapping and nothing painted for the current offset.
     pub(crate) fn compositor_scrollable(&self) -> bool {
-        !self
-            .script
-            .as_ref()
-            .is_some_and(|s| s.blocks_wheel(&self.document))
+        self.wheel_listeners_placed()
             && !self.paint_follows_scroll()
             && (self.bar_items == 0 || !self.viewport_bar_moves())
             && !self.snaps.snaps_viewport()
@@ -732,42 +729,58 @@ impl Page {
                     .map_or(node, |(a, _)| a);
                 (node, self.frames.get(node))
             });
-        // An iframe without a box takes no wheel.
-        let frames = self.frame_boxes.iter().map(|(node, f)| (node, Some(f)));
+        // An iframe without a box takes no wheel, nor does one whose document has nothing to
+        // scroll and no listener that may cancel one.
+        let frames = self
+            .frame_boxes
+            .iter()
+            .filter(|(n, _)| self.subframes.may_keep_wheels(**n))
+            .map(|(node, f)| (node, Some(f)));
         for (node, f) in boxes.chain(frames) {
             let f = f?;
             if out.len() == MAX_WHEEL_REGIONS {
                 return None;
             }
-            let (r, space) = if f.transformed || self.in_fixed(*node) {
-                // The bounds of the transformed box, in the viewport for a fixed one; its
-                // clips are left out (they may be in another space), which can only give the
-                // view more wheels.
-                let (m, fixed) = (*self.region_spaces.get(node)?)?;
-                let r = m.bounds_rect(f.port)?;
-                let space = if fixed {
-                    RegionSpace::Viewport
-                } else {
-                    self.sticky_of(*node)
-                        .map_or(RegionSpace::Document, RegionSpace::Sticky)
-                };
-                (r, space)
-            } else {
-                let r = match f.clip {
-                    Some(clip) => intersect_rect(f.port, clip),
-                    None => f.port,
-                };
-                let space = self
-                    .sticky_of(*node)
-                    .map_or(RegionSpace::Document, RegionSpace::Sticky);
-                (r, space)
-            };
+            let (r, space) = self.region_of(*node, f)?;
             // The boxes inside one scroll layer share its region.
             if r.width > 0.0 && r.height > 0.0 && !out.contains(&(r, space)) {
                 out.push((r, space));
             }
         }
-        Some(out)
+        // Where a script listener may cancel the wheel.
+        out.extend(self.blocker_regions()?);
+        (out.len() <= MAX_WHEEL_REGIONS).then_some(out)
+    }
+
+    /// Where the box `f` of `node` is painted, and in which space; `None` when that is not
+    /// known.
+    pub(crate) fn region_of(
+        &self,
+        node: NodeId,
+        f: &lode_layout::ScrollFrame,
+    ) -> Option<(lode_layout::Rect, RegionSpace)> {
+        let in_page = || {
+            self.sticky_of(node)
+                .map_or(RegionSpace::Document, RegionSpace::Sticky)
+        };
+        if f.transformed || self.in_fixed(node) {
+            // The bounds of the transformed box, in the viewport for a fixed one; its clips are
+            // left out (they may be in another space), which can only give the view more wheels.
+            let (m, fixed) = (*self.region_spaces.get(&node)?)?;
+            let r = m.bounds_rect(f.port)?;
+            let space = if fixed {
+                RegionSpace::Viewport
+            } else {
+                in_page()
+            };
+            Some((r, space))
+        } else {
+            let r = match f.clip {
+                Some(clip) => intersect_rect(f.port, clip),
+                None => f.port,
+            };
+            Some((r, in_page()))
+        }
     }
 
     /// The scroll containers whose content is painted unscrolled, for the rasterizer or a
@@ -876,11 +889,19 @@ impl Page {
                 );
             }
         }
-        let mut blocked = HashSet::new();
+        // A compositor would scroll such a box before a script listener that may cancel the
+        // wheel sees it: those in an element with one, and those around it.
+        blockers.extend(self.wheel_blockers.nodes());
+        let mut blocked: HashSet<NodeId> = self
+            .scrollers
+            .keys()
+            .copied()
+            .filter(|&n| self.in_wheel_blocker(n))
+            .collect();
         for n in blockers {
             for a in self.document.flat_ancestors(n) {
-                if self.scrollers.contains_key(&a) && !blocked.insert(a) {
-                    break;
+                if self.scrollers.contains_key(&a) {
+                    blocked.insert(a);
                 }
             }
         }
@@ -906,8 +927,8 @@ impl Page {
             .collect();
         for n in kept {
             for a in self.document.flat_ancestors(n) {
-                if self.scrollers.contains_key(&a) && !blocked.insert(a) {
-                    break;
+                if self.scrollers.contains_key(&a) {
+                    blocked.insert(a);
                 }
             }
         }
@@ -1017,24 +1038,16 @@ impl Page {
     }
 
     /// The thumb of the page's scrollbar when it could move without the rest of the list: the
-    /// viewport's vertical bar (the last one painted), unclipped, with a transparent track. A
-    /// compositor then moves its items (the last [`crate::ScrollThumb::items`] of the list)
+    /// viewport's vertical bar, whose thumb is the list's last item (its track and a horizontal
+    /// bar are fixed groups). A compositor then moves that item ([`crate::ScrollThumb::items`])
     /// itself; container bars do not depend on the page's offset.
     pub(crate) fn viewport_thumb(&self) -> Option<crate::ScrollThumb> {
         let bar = self.bars.last().filter(|b| b.owner.is_none())?;
-        if !(bar.vertical
-            && bar.clip.is_none()
-            && bar.track_color.a == 0
-            && !self.paint_follows_scroll()
-            && self.bar_items > 0)
-        {
-            return None;
-        }
-        let mut items = Vec::new();
-        bar.items(&mut items);
-        (items.len() <= self.bar_items).then(|| crate::ScrollThumb {
-            items: items.len(),
-            ratio: bar.travel_ratio(),
+        (bar.vertical && !self.paint_follows_scroll() && self.bar_items > 0).then(|| {
+            crate::ScrollThumb {
+                items: 1,
+                ratio: bar.travel_ratio(),
+            }
         })
     }
 
@@ -1320,6 +1333,32 @@ pub(crate) fn paint_spaces(
         }
     }
     out
+}
+
+/// Whether `node` is painted in the viewport's coordinates: it or an ancestor is a fixed box
+/// that no transformed (or otherwise containing) ancestor holds.
+pub(crate) fn pinned(doc: &lode_dom::Document, styles: &StyledDocument, node: NodeId) -> bool {
+    let mut pinned = false;
+    for n in std::iter::once(node).chain(doc.flat_ancestors(node)) {
+        let Some(s) = styles.get(n) else { continue };
+        let holds = s.has_transform()
+            || !s.filter.is_empty()
+            || !s.backdrop_filter.is_empty()
+            || s.perspective.is_some()
+            || s.has_layout_containment()
+            || s.will_change_containing_block();
+        pinned = (pinned && !holds) || s.position == lode_css::Position::Fixed;
+    }
+    pinned
+}
+
+/// `item`, a part of a [`pinned`] box, in a fixed group of its own.
+pub(crate) fn pinned_item(item: lode_paint::DisplayItem) -> [lode_paint::DisplayItem; 3] {
+    [
+        lode_paint::DisplayItem::PushFixed,
+        item,
+        lode_paint::DisplayItem::PopFixed,
+    ]
 }
 
 pub(crate) fn moves(off: f32, max: f32, delta: f32) -> bool {

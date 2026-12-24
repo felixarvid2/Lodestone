@@ -670,6 +670,15 @@ impl JsContext {
             .is_some_and(|d| dom::host::blocks(d, types, false))
     }
 
+    /// The nodes whose listeners make
+    /// [`has_blocking_wheel_listener`](Self::has_blocking_wheel_listener) true, in no order;
+    /// `None` when `window` has one.
+    pub fn blocking_wheel_nodes(&self) -> Option<Vec<lode_dom::NodeId>> {
+        self.dom.as_ref().map_or(Some(Vec::new()), |d| {
+            dom::host::blocking_nodes(d, &["wheel", "mousewheel"])
+        })
+    }
+
     /// Whether a node or `window` has a listener or an event handler for an event of one of
     /// `types` (without the content attributes, as for
     /// [`has_blocking_listener`](Self::has_blocking_listener)).

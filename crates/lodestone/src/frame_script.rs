@@ -265,6 +265,14 @@ impl FrameScript {
         self.host.blocks_keys(doc)
     }
 
+    /// Whether a listener of the frame's context may cancel a wheel
+    /// ([`ScriptHost::wheel_blockers`]).
+    pub(crate) fn blocks_wheel(&self, doc: &lode_dom::Document) -> bool {
+        self.host
+            .wheel_blockers(doc)
+            .is_none_or(|nodes| !nodes.is_empty())
+    }
+
     pub(crate) fn mouse_capture(&self) -> Option<NodeId> {
         self.host.el.as_ref()?.js().pointer_override(1)
     }

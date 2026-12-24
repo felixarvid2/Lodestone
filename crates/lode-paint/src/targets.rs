@@ -40,13 +40,11 @@ fn intersect(a: Rect, b: Rect) -> Rect {
 
 impl HitMap {
     /// Every hit target in paint order with the place it is painted at when the page is
-    /// scrolled to `scroll`. `sticky_y` is that of [`HitMap::hit_sticky`]: `None` for a page,
-    /// the frame's own scroll (with a zero `scroll`) for an iframe's document. Linear in the
-    /// list; targets of the same node come in the order of its fragments.
-    pub fn painted_targets(&self, scroll: Point, sticky_y: Option<f32>) -> Vec<PaintedTarget> {
+    /// scrolled to `scroll`. Linear in the list; targets of the same node come in the order of
+    /// its fragments.
+    pub fn painted_targets(&self, scroll: Point) -> Vec<PaintedTarget> {
         let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
         let (sx, sy) = (clean(scroll.x), clean(scroll.y));
-        let sticky_y = sticky_y.map_or(sy, clean);
         let mut now = State {
             map: Homography::IDENTITY,
             clip: None,
@@ -106,7 +104,7 @@ impl HitMap {
                     now.map = now.map.compose(Homography::from_f32(*matrix));
                 }
                 DisplayItem::PushSticky { shift: by } => {
-                    let at = bases.last().copied().unwrap_or(sticky_y);
+                    let at = bases.last().copied().unwrap_or(sy);
                     let dy = by.at(at);
                     bases.push(at - dy);
                     groups.push(now);

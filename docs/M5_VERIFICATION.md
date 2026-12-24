@@ -12,7 +12,7 @@ browsing safety remain unverified.
 | Linux renderer with scripts | [Isolation tests](../shell/tests/isolated.rs) and [sandbox replay](../tests/sites/isolated.py) | Real child processes, mandatory seccomp. Landlock unavailable on the measurement host. |
 | Transitions and animations | [Animation and compositor coverage](design/GPU_COMPOSITOR.md#transform-and-opacity-animation) | CSS transitions, keyframes, document timeline and independent transform and opacity layers. |
 | Inline SVG | [SVG subset](../crates/lode-svg/README.md) | Bounded inline snapshots, including icons. No interactive SVG document. |
-| Off-thread GPU scrolling | [Recorded GPU measurements](design/GPU_COMPOSITOR.md) | Integrated Intel GPU, main thread held, 60 Hz on 98/98 scrollable desktop and 100/100 mobile views. Separate from the CPU sandbox replay. |
+| Off-thread GPU scrolling | [Recorded GPU measurements](design/GPU_COMPOSITOR.md) | Integrated Intel GPU, main thread held, 60 Hz on 98/98 scrollable desktop and 100/100 mobile views. The mobile views were 130 CSS px wide by a mistake in the test ([corrected on 2026-12-24](design/GPU_COMPOSITOR.md)); a real phone size is not measured yet. Separate from the CPU sandbox replay. |
 | 80 usable pages out of 100 | [Per-page observations](../tests/sites/m5-review.csv) | 100 completed tasks and 100 passing visual scores. 98 passed visual review at default zoom, 100 with reading reflow. |
 
 ## Corpus review, 2026-12-21

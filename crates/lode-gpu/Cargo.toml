@@ -21,3 +21,4 @@ pollster = "0.4"
 
 [dev-dependencies]
 lodestone.workspace = true
+lode-net = { workspace = true, features = ["http-client"] }
