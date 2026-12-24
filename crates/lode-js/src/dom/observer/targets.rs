@@ -105,7 +105,7 @@ impl Registration {
 impl State {
     /// Enable logging exactly where a permanent or transient target remains.
     /// Recompute only when registrations change, never for a normal read.
-    pub(super) fn refresh(&self, active: &[Active]) -> JsResult<()> {
+    pub(super) fn refresh(self: &Rc<Self>, active: &[Active]) -> JsResult<()> {
         let mut current = self.documents.borrow_mut();
         let mut next = Vec::new();
         for t in active.iter().flat_map(|a| &a.targets) {
@@ -118,11 +118,14 @@ impl State {
         for doc in &next {
             if !current.iter().any(|d| Rc::ptr_eq(d, doc)) {
                 doc.doc_mut()?.set_observing(true);
+                doc.observed.borrow_mut().push(Rc::downgrade(self));
             }
         }
         for doc in &*current {
             if !next.iter().any(|d| Rc::ptr_eq(d, doc)) {
-                doc.doc_mut()?.set_observing(false);
+                let mut watchers = doc.observed.borrow_mut();
+                watchers.retain(|w| w.strong_count() > 0 && w.as_ptr() != Rc::as_ptr(self));
+                doc.doc_mut()?.set_observing(!watchers.is_empty());
             }
         }
         *current = next;

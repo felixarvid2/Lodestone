@@ -676,11 +676,11 @@ pub(super) fn document_members(b: &mut Builder<'_>) {
     });
     // Only the page document has a browsing context; inert documents (DOMParser and the like)
     // answer null, as in browsers.
-    getter(b, "defaultView", |this, _, ctx| {
+    getter(b, "defaultView", |this, _, _| {
         let (id, shared) = this_document(this)?;
         let page = shared.parsed.is_some() && read(&shared, id, |doc| doc.root() == id)?;
         Ok(if page {
-            ctx.global_object().into()
+            shared.events.window().clone().into()
         } else {
             JsValue::null()
         })

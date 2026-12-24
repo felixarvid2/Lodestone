@@ -359,6 +359,8 @@ pub(crate) struct Shared {
     changed: changed::Changed,
     /// Static lists can follow an adopted node before its first wrapper exists.
     snapshots: collections::snapshot::Pins,
+    /// The contexts whose mutation observers watch the document.
+    observed: observer::Watchers,
     cursors: positions::Cursors,
     controls: collections::controls::Controls,
     members: collections::members::Members,
@@ -407,6 +409,7 @@ impl Shared {
             map: RefCell::new(Default::default()),
             changed: Default::default(),
             snapshots: Default::default(),
+            observed: Default::default(),
             cursors: Default::default(),
             controls: Default::default(),
             members: Default::default(),
@@ -480,6 +483,12 @@ impl Shared {
         let map = std::mem::take(&mut *self.map.borrow_mut());
         map.values().for_each(WrapCell::close);
         self.events.close();
+    }
+
+    /// The cell with the document.
+    #[cfg(test)]
+    pub(crate) fn document(&self) -> Rc<RefCell<Document>> {
+        self.doc.clone()
     }
 
     /// Attaches the page lease slot; false if one is attached already.
@@ -950,6 +959,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     let rule_style = inline_style::install(ctx)?;
     collections::install(ctx)?;
     let shared = Shared::new(ctx, doc, protos.clone(), true);
+    windows::names::attached(ctx, &shared);
     events::finish_install(ctx, &shared)?;
     let doc_obj = wrap(&shared, root)?;
     let fixed = fixed(ctx);
@@ -958,15 +968,15 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         doc_obj,
         Attribute::READONLY | Attribute::NON_ENUMERABLE | fixed,
     )?;
-    let global = ctx.global_object();
+    let window = ctx.global_this();
     ctx.register_global_property(
         js_string!("window"),
-        global.clone(),
+        window.clone(),
         Attribute::READONLY | Attribute::NON_ENUMERABLE | fixed,
     )?;
     ctx.register_global_property(
         js_string!("self"),
-        global,
+        window,
         Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
     )?;
     platform::lifecycle(ctx)?;

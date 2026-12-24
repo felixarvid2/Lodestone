@@ -19,7 +19,6 @@
         share(G,k,{__proto__:null,value,writable:true,configurable:true});
     }
     fixed("closed",false);
-    fixed("frameElement",null);
     fixed("crossOriginIsolated",false);
     fixed("originAgentCluster",false);
     replaceable("opener",()=>null);

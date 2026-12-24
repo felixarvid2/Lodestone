@@ -1,6 +1,7 @@
 //! DOM §4.3. The host owns the registrations and their pinned targets.
 //! Records are queued at mutation time, before the next Promise reaction
 //! can be enqueued. No document or registration is borrowed across script.
+use boa_engine::context::RealmHandle;
 use boa_engine::{
     Context, JsData, JsObject, JsResult, JsString, JsSymbol, JsValue, NativeFunction,
     job::{Job, PromiseJob},
@@ -12,7 +13,7 @@ use boa_gc::{Finalize, Trace};
 use lode_dom::{Mutation, NodeId, Observation};
 use std::{
     cell::{Cell, RefCell},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use super::{
@@ -58,7 +59,8 @@ struct Active {
     bytes: usize,
 }
 
-struct State {
+pub(super) struct State {
+    realm: RealmHandle,
     proto: JsObject,
     active: RefCell<Vec<Active>>,
     documents: RefCell<Vec<Rc<Shared>>>,
@@ -67,6 +69,9 @@ struct State {
     scheduled: Cell<bool>,
     remaining: Cell<usize>,
 }
+
+/// See [`Shared::observed`].
+pub(super) type Watchers = RefCell<Vec<Weak<State>>>;
 
 fn state(ctx: &Context) -> JsResult<Rc<State>> {
     ctx.get_data::<Rc<State>>().cloned().ok_or_else(illegal)
@@ -307,69 +312,94 @@ pub(crate) fn harvest(ctx: &mut Context) -> JsResult<()> {
     let Some(state) = ctx.get_data::<Rc<State>>().cloned() else {
         return Ok(());
     };
-    let mut active = state.active.borrow_mut();
     let mut docs = Vec::new();
     for doc in &*state.documents.borrow() {
         if doc.doc()?.has_observations() {
             docs.push(doc.clone());
         }
     }
-    if docs.is_empty() {
-        return Ok(());
+    // The own document may have observers of other contexts only.
+    if let Ok(own) = super::events::shared_of(ctx)
+        && !own.observed.borrow().is_empty()
+        && !docs.iter().any(|d| Rc::ptr_eq(d, &own))
+        && own.doc()?.has_observations()
+    {
+        docs.push(own);
     }
-    let mut count = active.iter().map(|a| a.records.len()).sum::<usize>();
-    let mut bytes = active.iter().map(|a| a.bytes).sum::<usize>();
     for doc in docs {
         let changes = doc.doc_mut()?.take_observations();
-        for r in &changes {
-            for a in &mut *active {
-                // A subtree and its child may both be registered. Queue one
-                // record per observer, with oldValue if any match needs it.
-                let mut interested = false;
-                let mut old = false;
-                for reg in &mut a.targets {
-                    if let Some(want) = reg.interested(&doc, r) {
-                        interested = true;
-                        old |= want;
-                    }
-                }
-                if !interested || count >= MAX_RECORDS {
-                    continue;
-                }
-                let cost = match &r.mutation {
-                    Mutation::Attribute { name, .. } => name.len(),
-                    Mutation::Children { added, removed, .. } => {
-                        (added.len() + removed.len()) * size_of::<NodeId>()
-                    }
-                    _ => 0,
-                } + if old {
-                    r.old_value.as_ref().map_or(0, String::len)
-                } else {
-                    0
-                };
-                if bytes + cost > MAX_BYTES {
-                    continue;
-                }
-                let item = record(ctx, &state.proto, &doc, r, old)?;
-                if a.records.is_empty() && !state.pending.borrow().contains(&a.object) {
-                    state.pending.borrow_mut().push(a.object.clone());
-                }
-                a.records.push(item);
-                a.bytes += cost;
-                bytes += cost;
-                count += 1;
+        let watchers = doc.observed.borrow().clone();
+        for watcher in watchers.iter().filter_map(Weak::upgrade) {
+            if ctx.is_realm(&watcher.realm) {
+                watcher.record(&doc, &changes, ctx)?;
+            } else {
+                let realm = watcher.realm.clone();
+                ctx.in_realm(&realm, |ctx| watcher.record(&doc, &changes, ctx))
+                    .transpose()?;
             }
         }
     }
-    let pending = count != 0
-        || active
-            .iter()
-            .flat_map(|a| &a.targets)
-            .any(Registration::has_transients);
-    if pending && !state.scheduled.replace(true) {
-        ctx.enqueue_job(Job::PromiseJob(PromiseJob::new(notify)));
-    }
     Ok(())
+}
+
+impl State {
+    /// Queues what the context's observers want of `changes`, in the context.
+    fn record(&self, doc: &Rc<Shared>, changes: &[Observation], ctx: &mut Context) -> JsResult<()> {
+        let state = self;
+        let mut active = state.active.borrow_mut();
+        let mut count = active.iter().map(|a| a.records.len()).sum::<usize>();
+        let mut bytes = active.iter().map(|a| a.bytes).sum::<usize>();
+        {
+            for r in changes {
+                for a in &mut *active {
+                    // A subtree and its child may both be registered. Queue one
+                    // record per observer, with oldValue if any match needs it.
+                    let mut interested = false;
+                    let mut old = false;
+                    for reg in &mut a.targets {
+                        if let Some(want) = reg.interested(doc, r) {
+                            interested = true;
+                            old |= want;
+                        }
+                    }
+                    if !interested || count >= MAX_RECORDS {
+                        continue;
+                    }
+                    let cost = match &r.mutation {
+                        Mutation::Attribute { name, .. } => name.len(),
+                        Mutation::Children { added, removed, .. } => {
+                            (added.len() + removed.len()) * size_of::<NodeId>()
+                        }
+                        _ => 0,
+                    } + if old {
+                        r.old_value.as_ref().map_or(0, String::len)
+                    } else {
+                        0
+                    };
+                    if bytes + cost > MAX_BYTES {
+                        continue;
+                    }
+                    let item = record(ctx, &state.proto, doc, r, old)?;
+                    if a.records.is_empty() && !state.pending.borrow().contains(&a.object) {
+                        state.pending.borrow_mut().push(a.object.clone());
+                    }
+                    a.records.push(item);
+                    a.bytes += cost;
+                    bytes += cost;
+                    count += 1;
+                }
+            }
+        }
+        let pending = count != 0
+            || active
+                .iter()
+                .flat_map(|a| &a.targets)
+                .any(Registration::has_transients);
+        if pending && !state.scheduled.replace(true) {
+            ctx.enqueue_job(Job::PromiseJob(PromiseJob::new(notify)));
+        }
+        Ok(())
+    }
 }
 
 fn notify(ctx: &mut Context) -> JsResult<JsValue> {
@@ -434,12 +464,18 @@ pub(crate) fn checkpoint(ctx: &mut Context) -> JsResult<()> {
         state.remaining.set(MAX_ROUNDS);
     }
     super::shadow::signal(ctx)?;
-    harvest(ctx)
+    harvest(ctx)?;
+    // What the script changed in other documents.
+    super::windows::names::in_others(ctx, |ctx, _| {
+        super::shadow::signal(ctx)?;
+        harvest(ctx)
+    })
 }
 
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     let proto = interfaces::define(ctx, "MutationRecord", None, |_| {})?.proto;
     ctx.insert_data(Rc::new(State {
+        realm: ctx.realm_handle(),
         proto,
         active: RefCell::default(),
         documents: RefCell::default(),

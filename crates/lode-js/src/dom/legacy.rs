@@ -392,17 +392,18 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
     use lazy::{ENUMERABLE as RW, HIDDEN, READ_ONLY};
     // `window.event`: the event whose listeners are running, but not inside a shadow tree.
     super::windows::global_getter(ctx, "event", true, |s, _| Ok(events::current_event(s)))?;
+    super::windows::global_getter(
+        ctx,
+        "frameElement",
+        false,
+        super::windows::names::frame_element,
+    )?;
     let global = ctx.global_object();
     // In the order legacy.js defines them.
     let groups: [(u8, &[&str]); 6] = [
         (
             RW | READ_ONLY,
-            &[
-                "closed",
-                "frameElement",
-                "crossOriginIsolated",
-                "originAgentCluster",
-            ],
+            &["closed", "crossOriginIsolated", "originAgentCluster"],
         ),
         (
             RW,

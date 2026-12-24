@@ -23,7 +23,7 @@ use boa_engine::{
 use boa_gc::{Finalize, GcRefCell, Trace};
 use lode_dom::NodeId;
 
-use super::events::{self, recv_of_object, shared_of};
+use super::events::{self, shared_of, target_of};
 use super::{Native, Shared, getter, illegal, type_error, wrap};
 
 /// Which interface an event object is an instance of.
@@ -195,6 +195,8 @@ impl EventData {
 
 /// The prototypes of the event interfaces.
 pub(super) struct EventProtos {
+    /// `EventTarget.prototype.dispatchEvent`, whatever the page does to that.
+    pub dispatch: JsObject,
     pub event: JsObject,
     pub custom: JsObject,
     pub error: JsObject,
@@ -716,9 +718,7 @@ fn ui_init(
         && !v.is_null()
     {
         // `Window?`: only the global object is accepted.
-        let ok = v
-            .as_object()
-            .is_some_and(|o| JsObject::equals(&o, shared.events.global()));
+        let ok = v.as_object().is_some_and(|o| shared.events.is_window(&o));
         if !ok {
             return Err(type_error(
                 "Failed to construct 'UIEvent': member view is not of type 'Window'.",
@@ -751,7 +751,7 @@ fn related_member(
         return Ok(None);
     }
     match v.as_object() {
-        Some(o) if recv_of_object(shared, &o).is_some() => Ok(Some(o)),
+        Some(o) if target_of(shared, &o, ctx).is_some() => Ok(Some(o)),
         _ => Err(type_error(format!(
             "Failed to construct '{iface}': member relatedTarget is not of type 'EventTarget'."
         ))),
@@ -1089,7 +1089,7 @@ fn legacy_view(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<bool> {
         None => Ok(false),
         Some(v) if v.is_null_or_undefined() => Ok(false),
         Some(v) => match v.as_object() {
-            Some(o) if JsObject::equals(&o, shared.events.global()) => Ok(true),
+            Some(o) if shared.events.is_window(&o) => Ok(true),
             _ => Err(type_error("The view is not of type 'Window'.")),
         },
     }
@@ -1236,7 +1236,7 @@ fn ui_event_members(b: &mut ConstructorBuilder<'_>) {
         let shared = shared_of(ctx)?;
         with_kind(this, Kind::is_ui, |_, st| {
             if st.view_window {
-                shared.events.global().clone().into()
+                shared.events.window().clone().into()
             } else {
                 JsValue::null()
             }
@@ -1361,7 +1361,7 @@ fn mouse_event_members(b: &mut ConstructorBuilder<'_>) {
                 let shared = shared_of(ctx)?;
                 let target = v
                     .as_object()
-                    .filter(|o| recv_of_object(&shared, o).is_some())
+                    .filter(|o| target_of(&shared, o, ctx).is_some())
                     .ok_or_else(|| type_error("relatedTarget is not of type 'EventTarget'."))?;
                 Some(target)
             }
@@ -1725,7 +1725,7 @@ fn define(
 }
 
 /// Defines the event interfaces and returns their prototypes.
-pub(super) fn install(ctx: &mut Context) -> JsResult<EventProtos> {
+pub(super) fn install(ctx: &mut Context, dispatch: JsObject) -> JsResult<EventProtos> {
     macro_rules! ctor {
         ($kind:expr, $name:literal) => {
             NativeFunction::from_fn_ptr(|nt, args, ctx| construct($kind, $name, nt, args, ctx))
@@ -1851,6 +1851,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<EventProtos> {
     )?;
     records.insert("beforeunload", unload_p);
     Ok(EventProtos {
+        dispatch,
         records,
         event: event_p,
         custom: custom_p,

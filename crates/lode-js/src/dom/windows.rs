@@ -1,14 +1,19 @@
 //! Other windows: `parent`, `top`, `frames`, `length`, `HTMLIFrameElement.contentWindow`,
 //! `postMessage` and the `message` event.
 //!
-//! Every window runs in a context of its own, and no object crosses contexts. Another window is
-//! a *stub*: a frozen object with a `null` prototype that holds only the host's id of that window
+//! Every window runs in a context of its own. The documents of a page that have one origin share
+//! an engine ([`Agent`](crate::Agent)), and there another window is a *name* for the other
+//! document's global object (see [`names`]): `contentWindow`, `contentDocument`, `parent`, `top`
+//! and `frameElement` give the real objects.
+//!
+//! A window of another origin is a *stub*, as every other window is for a context without an
+//! agent: a frozen object with a `null` prototype that holds only the host's id of that window
 //! and has only the members a cross-origin window has in a browser that script can use here:
 //! `postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length`, `closed` and a
-//! `location`. A window of this document's own origin lets it be read (strings, no object of the
-//! other context); every other throws `SecurityError`. Setting it navigates the frame of an
-//! `iframe` of this document, and no other window. Anything else reads as `undefined` (a browser throws `SecurityError` for a cross-origin window, and
-//! gives a same-origin one in full: neither is offered). Stubs are cached per id, so
+//! `location`. The location of a window of this document's own origin can be read (strings, no
+//! object of the other context); every other throws `SecurityError`. Setting it navigates the
+//! frame of an `iframe` of this document, and no other window. Anything else reads as `undefined`
+//! (a browser throws `SecurityError`). Stubs are cached per id, so
 //! `event.source === iframe.contentWindow` holds.
 //!
 //! `postMessage` copies the message as plain data (the history-state copy: no functions, DOM
@@ -16,6 +21,8 @@
 //! [`WindowsHost`]. The host owns everything else: which window an id stands for, the origin
 //! check at delivery, and the delivery itself as a task of the target's own event loop (the host
 //! dispatches a `message` [`HostEvent`](super::HostEvent) with a [`MessageEventInit`]).
+
+pub(crate) mod names;
 
 use std::{collections::HashMap, ops::Range, rc::Rc};
 
@@ -165,6 +172,14 @@ pub trait WindowsHost {
     fn frame_of(&self, _id: WindowId) -> Option<NodeId> {
         None
     }
+    /// Whether this context's document is still the one that its window shows.
+    fn is_current(&self) -> bool {
+        true
+    }
+    /// The `iframe` element in the parent's document that shows this window.
+    fn frame_element(&self) -> Option<NodeId> {
+        None
+    }
     /// The document URL of the window `id`, when its origin is this window's own.
     fn url_of(&self, _id: WindowId) -> Option<Url> {
         None
@@ -185,18 +200,29 @@ pub(super) fn host_of(s: &Shared) -> Option<Rc<dyn WindowsHost>> {
     s.windows.borrow().host.clone()
 }
 
-/// `window` for this context's own id, a stub for any other.
+/// `window` for this context's own id, a name or a stub for any other.
 fn window_value(s: &Shared, id: WindowId, ctx: &mut Context) -> JsResult<JsValue> {
     let Some(host) = host_of(s) else {
         return Ok(JsValue::null());
     };
     if id == host.own() {
-        return Ok(ctx.global_object().into());
+        return Ok(s.events.window().clone().into());
     }
+    match names::names(ctx) {
+        Some(names) => names.window(id, ctx).map(Into::into),
+        None => stub_of(s, id, ctx).map(Into::into),
+    }
+}
+
+/// The stub that stands for the window `id` for the scripts of `s`.
+fn stub_of(s: &Shared, id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
     if let Some(stub) = s.windows.borrow().stubs.get(&id) {
-        return Ok(stub.clone().into());
+        return Ok(stub.clone());
     }
     let stub = stub(id, ctx)?;
+    let Some(host) = host_of(s) else {
+        return Ok(stub);
+    };
     let mut windows = s.windows.borrow_mut();
     if windows.stubs.len() >= MAX_STUBS {
         // Ids are never reused: a closed window's stub is never asked for by id again.
@@ -205,7 +231,7 @@ fn window_value(s: &Shared, id: WindowId, ctx: &mut Context) -> JsResult<JsValue
     if windows.stubs.len() < MAX_STUBS {
         windows.stubs.insert(id, stub.clone());
     }
-    Ok(stub.into())
+    Ok(stub)
 }
 
 fn stub_getter(
@@ -449,16 +475,16 @@ pub(super) fn global_getter(
 fn install(ctx: &mut Context) -> JsResult<()> {
     global_getter(ctx, "parent", true, |s, ctx| {
         let Some(host) = host_of(s) else {
-            return Ok(ctx.global_object().into());
+            return Ok(ctx.global_this().into());
         };
         let own = host.own();
         window_value(s, host.parent_of(own).unwrap_or(own), ctx)
     })?;
     global_getter(ctx, "top", false, |s, ctx| match host_of(s) {
         Some(host) => window_value(s, host.top(), ctx),
-        None => Ok(ctx.global_object().into()),
+        None => Ok(ctx.global_this().into()),
     })?;
-    global_getter(ctx, "frames", true, |_, ctx| Ok(ctx.global_object().into()))?;
+    global_getter(ctx, "frames", true, |_, ctx| Ok(ctx.global_this().into()))?;
     global_getter(ctx, "length", true, |s, _| {
         let Some(host) = host_of(s) else {
             return Ok(0.into());
@@ -472,7 +498,13 @@ fn install(ctx: &mut Context) -> JsResult<()> {
         let Some(host) = host_of(&s) else {
             return Ok(JsValue::undefined());
         };
-        post_message(host.own(), args, ctx)
+        // `frame.postMessage(…)` is this function when the frame is of the same agent, and the
+        // sender is who calls.
+        let target = host.own();
+        let caller = ctx.script_realm().filter(|realm| !ctx.is_realm(realm));
+        caller
+            .and_then(|realm| ctx.in_realm(&realm, |ctx| post_message(target, args, ctx)))
+            .unwrap_or_else(|| post_message(target, args, ctx))
     })
     .to_js_function(ctx.realm());
     ctx.global_object().define_property_or_throw(
@@ -541,10 +573,10 @@ pub(super) fn iframe_members(b: &mut Builder<'_>) {
         |this, _, _| iframe_attribute(this, "srcdoc"),
         |this, args, ctx| set_iframe_attribute(this, "srcdoc", args, ctx),
     );
-    // A document of another context is never reachable, as for a cross-origin frame.
-    getter(b, "contentDocument", |this, _, _| {
-        super::this_element(this)?;
-        Ok(JsValue::null())
+    getter(b, "contentDocument", |this, _, ctx| {
+        let (id, s) = super::this_element(this)?;
+        let window = window_of(&s, id)?;
+        names::content_document(&s, window, ctx)
     });
     getter(b, "contentWindow", |this, _, ctx| {
         let (id, s) = super::this_element(this)?;
@@ -558,12 +590,17 @@ fn connected(s: &Shared, node: NodeId) -> JsResult<bool> {
     Ok(d.contains(node) && super::node::relation::composed_root(&d, node) == d.root())
 }
 
+/// The id of the window of the frame `iframe`, if that is in the document.
+fn window_of(s: &Shared, iframe: NodeId) -> JsResult<Option<WindowId>> {
+    if !connected(s, iframe)? {
+        return Ok(None);
+    }
+    Ok(host_of(s).and_then(|host| host.content_window(iframe)))
+}
+
 /// The window of the frame `iframe`, or `null` for one that is not in the document.
 pub(super) fn content_window(s: &Shared, iframe: NodeId, ctx: &mut Context) -> JsResult<JsValue> {
-    if !connected(s, iframe)? {
-        return Ok(JsValue::null());
-    }
-    match host_of(s).and_then(|host| host.content_window(iframe)) {
+    match window_of(s, iframe)? {
         Some(window) => window_value(s, window, ctx),
         None => Ok(JsValue::null()),
     }
@@ -600,6 +637,14 @@ pub(super) fn message_members(
 }
 
 impl crate::JsContext {
+    /// Makes this context the one whose document its window (`host`'s own) shows, for the other
+    /// contexts of its [`Agent`](crate::Agent): they reach its global object from now on, until
+    /// [`WindowsHost::is_current`] says that the window shows another. Called before the document
+    /// is attached; nothing for a context without an agent.
+    pub fn join_windows(&mut self, host: Rc<dyn WindowsHost>) -> Result<(), crate::JsError> {
+        names::join(&mut self.ctx, host).map_err(crate::convert_error)
+    }
+
     /// Gives the context its view of the other windows: `parent`, `top`, `frames`, `length`,
     /// `postMessage` and `HTMLIFrameElement.contentWindow` (see [`WindowsHost`]).
     pub fn attach_windows(&mut self, host: Rc<dyn WindowsHost>) -> Result<(), crate::JsError> {

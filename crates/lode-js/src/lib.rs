@@ -327,6 +327,7 @@ impl JsContext {
             }
         });
         js.ctx.insert_data(agent.0.origins.clone());
+        agent.0.names.enter(&mut js.ctx);
         js.agent = Some(agent.clone());
         Some(js)
     }
@@ -364,6 +365,18 @@ impl JsContext {
         {
             agent.put(engine);
         }
+    }
+
+    /// Ends the dispatches that a runaway left open, in the agent's other documents too.
+    fn abort_dispatches(&mut self) {
+        if let Some(d) = &self.dom {
+            dom::host::abort(d);
+        }
+        let others = dom::windows::names::in_others(&mut self.ctx, |_, d| {
+            dom::host::abort(d);
+            Ok(())
+        });
+        debug_assert!(others.is_ok());
     }
 
     /// The agent the context is of.
@@ -478,9 +491,7 @@ impl JsContext {
         self.checkpoint_job = None;
         let result = self.eval_module_inner(key, meta_url, line, column);
         self.set_current_script(None);
-        if let Some(d) = &self.dom {
-            dom::host::abort(d);
-        }
+        self.abort_dispatches();
         result
     }
 
@@ -938,9 +949,7 @@ impl JsContext {
         // Also clear it on syntax errors and early limits.
         self.set_current_script(None);
         // A runaway unwinds past the event driver without closing its dispatches.
-        if let Some(d) = &self.dom {
-            dom::host::abort(d);
-        }
+        self.abort_dispatches();
         result
     }
 

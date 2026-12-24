@@ -40,6 +40,7 @@ pub(crate) struct Shared {
     pub(crate) micro: Rc<Microtasks>,
     pub(crate) location: Rc<RefCell<Option<ScriptLocation>>>,
     pub(crate) origins: Rc<Origins>,
+    pub(crate) names: Rc<dom::windows::names::WindowNames>,
     /// The contexts dropped while another one had the engine.
     dropped: RefCell<Vec<RealmHandle>>,
 }
@@ -61,6 +62,7 @@ impl Agent {
             micro: Rc::new(Microtasks::new(limits)),
             location: Rc::default(),
             origins: Rc::default(),
+            names: Rc::default(),
             dropped: RefCell::default(),
         }))
     }
@@ -146,7 +148,10 @@ mod tests {
     use boa_engine::property::Attribute;
     use boa_engine::{JsObject, JsString};
 
+    use lode_dom::NodeId;
+
     use super::*;
+    use crate::dom::windows::{Message, TargetOrigin, WindowId, WindowsHost};
     use crate::{JsError, Limits, Value};
 
     fn document(agent: &Agent, html: &str) -> EventLoop {
@@ -287,5 +292,281 @@ mod tests {
         }
         let (early, last) = (sizes[2], sizes[sizes.len() - 1]);
         assert!(last < early + early / 10, "{sizes:?}");
+    }
+
+    /// The windows of a page: 1 is the page's, with the frames in its `iframe`s as 2 and up.
+    #[derive(Default)]
+    struct Tree {
+        /// Which document each window shows, and the iframe.
+        shown: RefCell<Vec<(u64, Option<NodeId>)>>,
+        posted: RefCell<Vec<(WindowId, WindowId)>>,
+    }
+
+    struct Seat {
+        tree: Rc<Tree>,
+        own: WindowId,
+        document: u64,
+    }
+
+    impl WindowsHost for Seat {
+        fn own(&self) -> WindowId {
+            self.own
+        }
+        fn parent_of(&self, id: WindowId) -> Option<WindowId> {
+            (id != 1).then_some(1)
+        }
+        fn top(&self) -> WindowId {
+            1
+        }
+        fn length_of(&self, id: WindowId) -> usize {
+            if id == 1 {
+                self.tree.shown.borrow().len() - 1
+            } else {
+                0
+            }
+        }
+        fn closed(&self, _: WindowId) -> bool {
+            false
+        }
+        fn content_window(&self, iframe: NodeId) -> Option<WindowId> {
+            let shown = self.tree.shown.borrow();
+            let at = shown.iter().position(|s| s.1 == Some(iframe))?;
+            Some(at as WindowId + 1)
+        }
+        fn is_current(&self) -> bool {
+            self.tree.shown.borrow()[self.own as usize - 1].0 == self.document
+        }
+        fn frame_element(&self) -> Option<NodeId> {
+            self.tree.shown.borrow()[self.own as usize - 1].1
+        }
+        fn post(&self, target: WindowId, _: TargetOrigin, _: Message) {
+            self.tree.posted.borrow_mut().push((self.own, target));
+        }
+    }
+
+    impl Tree {
+        /// Shows `html` in the window `id`, in a context of `agent`.
+        fn show(self: &Rc<Self>, agent: &Agent, id: WindowId, html: &str) -> EventLoop {
+            let mut page =
+                EventLoop::new_in(agent, Limits::default(), LoopLimits::default()).unwrap();
+            let document = {
+                let shown = &mut self.shown.borrow_mut()[id as usize - 1];
+                shown.0 += 1;
+                shown.0
+            };
+            let seat: Rc<dyn WindowsHost> = Rc::new(Seat {
+                tree: self.clone(),
+                own: id,
+                document,
+            });
+            page.js_mut().join_windows(seat.clone()).unwrap();
+            let doc = lode_html::parse_document(html).document;
+            let doc = Rc::new(RefCell::new(doc));
+            page.js_mut().attach_document(doc).unwrap();
+            page.js_mut().attach_windows(seat).unwrap();
+            page.js_mut().rest();
+            page
+        }
+    }
+
+    /// A page with the frame `f`, whose document is of the same agent, and the frame `g`, whose
+    /// document is not.
+    fn framed() -> (Agent, Rc<Tree>, EventLoop, EventLoop) {
+        let agent = Agent::new(&LoopLimits::default());
+        let tree = Rc::new(Tree::default());
+        tree.shown.borrow_mut().push((0, None));
+        let html = "<title>A</title><iframe id=f></iframe><iframe id=g></iframe><p id=a>a</p>";
+        let mut page = tree.show(&agent, 1, html);
+        {
+            let dom = page.js_mut().dom.clone().unwrap();
+            let doc = dom.document();
+            for name in ["f", "g"] {
+                let frame = doc.borrow().elements_named(doc.borrow().root(), name)[0];
+                tree.shown.borrow_mut().push((0, Some(frame)));
+            }
+        }
+        let frame = tree.show(&agent, 2, "<title>F</title><p id=p>p</p>");
+        let elsewhere = tree.show(&Agent::new(&LoopLimits::default()), 3, "<title>G</title>");
+        std::mem::forget(elsewhere);
+        let made = "var f = document.getElementById('f'), g = document.getElementById('g'),
+            w = f.contentWindow, d = f.contentDocument;
+            const tryIt = f => { try { return f() } catch (e) { return e.name } }; ''";
+        run(&mut page, made);
+        (agent, tree, page, frame)
+    }
+
+    #[test]
+    fn a_frame_and_its_page_reach_each_other() {
+        let (_agent, _tree, mut page, mut frame) = framed();
+        let source =
+            "[d.title, w.document === d, d.defaultView === w, w === frames[0], w === window[0],
+            w.parent === window, w.top === window, w.self === w, w.window === w, w.frames === w,
+            w.globalThis === w, w.eval('this') === w, w.frameElement === f, w !== window,
+            d instanceof w.Document, d instanceof Document, w.Array !== Array,
+            Object.getPrototypeOf(w) === w.Window.prototype, w.length, parent === window].join()";
+        assert_eq!(
+            run(&mut page, source),
+            "F,true,true,true,true,true,true,true,true,true,true,true,true,true,true,false,true,\
+             true,0,true"
+        );
+        let source = "[parent.document.title, top === parent, parent.w === window, frameElement.id,
+            parent.f.contentWindow === window, parent.f.contentDocument === document,
+            parent.frames[0] === self, this === window, (() => globalThis)() === window,
+            (function () { return this })() === window, window.parent.frameElement === null,
+            frameElement.ownerDocument === parent.document].join()";
+        assert_eq!(
+            run(&mut frame, source),
+            "A,true,true,f,true,true,true,true,true,true,true,true"
+        );
+        // Variables, both ways.
+        run(
+            &mut frame,
+            "var mine = 1; let hidden = 2; parent.given = () => mine; ''",
+        );
+        run(&mut page, "w.mine++; w.fresh = 7; ''");
+        assert_eq!(
+            run(&mut page, "[given(), w.mine, w.hidden, 'mine' in w].join()"),
+            "2,2,,true"
+        );
+        assert_eq!(
+            run(
+                &mut frame,
+                "[mine, fresh, delete window.fresh, typeof fresh].join()"
+            ),
+            "2,7,true,undefined"
+        );
+    }
+
+    #[test]
+    fn another_origin_stays_a_stub() {
+        let (_agent, tree, mut page, _frame) = framed();
+        let source = "var c = g.contentWindow;
+            [g.contentDocument, c.document, c.eval, c.title, c.parent === window, c === frames[1],
+             c.window === c, Object.getPrototypeOf(c), tryIt(() => c.location.href),
+             Reflect.ownKeys(c).sort().join(' '), Reflect.set(c, 'x', 1), c.x,
+             tryIt(() => { 'use strict'; c.y = 1 }), c.length,
+             c.frames[0], c.postMessage(1, '*')].join()";
+        assert_eq!(
+            run(&mut page, source),
+            ",,,,true,true,true,,SecurityError,\
+             closed frames length location parent postMessage self top window,false,,TypeError,0,,"
+        );
+        assert_eq!(*tree.posted.borrow(), [(1, 3)]);
+    }
+
+    #[test]
+    fn a_held_window_follows_the_frame_and_the_old_document_does_not() {
+        let (agent, tree, mut page, frame) = framed();
+        run(
+            &mut page,
+            "var p = d.getElementById('p'), F = w.Function, old = w.eval('() => window'); ''",
+        );
+        // To another origin.
+        let other = Agent::new(&LoopLimits::default());
+        let away = tree.show(&other, 2, "<title>secret</title>");
+        drop(frame);
+        let source = "[f.contentWindow === w, f.contentDocument, w.document, w.eval,
+            tryIt(() => w.location.href), w.parent === window, d.title, p.textContent,
+            d.defaultView === w, d.defaultView.document, F('return document')() === d,
+            old() === w, old().document, F('return parent')() === window].join()";
+        assert_eq!(
+            run(&mut page, source),
+            "true,,,,SecurityError,true,F,p,true,,true,true,,true"
+        );
+        // And back.
+        let back = tree.show(&agent, 2, "<title>B</title>");
+        drop(away);
+        let source = "[f.contentWindow === w, w.document.title, w.document === d, d.title,
+            old() === w].join()";
+        assert_eq!(run(&mut page, source), "true,B,false,F,true");
+        drop(back);
+    }
+
+    #[test]
+    fn events_go_to_the_document_of_their_target() {
+        let (_agent, _tree, mut page, mut frame) = framed();
+        run(
+            &mut frame,
+            "var log = []; document.body.addEventListener('x', e => log.push('body ' + e.target.id));
+             addEventListener('x', function (e) { log.push('window ' + (this === window)) }); ''",
+        );
+        // A node made here and put there: its methods are this document's functions.
+        let source = "var b = document.createElement('b'); b.id = 'b'; d.body.appendChild(b);
+            var seen = []; b.addEventListener('x', e => seen.push(e.currentTarget === b));
+            b.onclick = () => seen.push('click');
+            b.dispatchEvent(new Event('x', { bubbles: true }));
+            b.click();
+            d.getElementById('p').addEventListener('x', () => seen.push('p'));
+            EventTarget.prototype.dispatchEvent.call(d.getElementById('p'), new Event('x'));
+            w.addEventListener('y', e => seen.push(e.target === w));
+            EventTarget.prototype.addEventListener.call(w, 'y', () => seen.push('direct'));
+            w.dispatchEvent(new w.Event('y')); dispatchEvent.call(w, new Event('y'));
+            [b.ownerDocument === d, b instanceof HTMLElement, w.log, seen].join()";
+        assert_eq!(
+            run(&mut page, source),
+            "true,true,body b,window true,true,click,p,true,direct,true,direct"
+        );
+        // A removed listener, and an exception, which is its own document's to report.
+        let source =
+            "var n = 0, h = () => n++; b.addEventListener('z', h); b.removeEventListener('z', h);
+            b.dispatchEvent(new Event('z')); w.onerror = m => { n = m };
+            w.eval('document.body.onclick = () => { throw 5 }'); b.click(); n";
+        // Without a location the page hears no more of it.
+        assert_eq!(run(&mut page, source), "Script error.");
+    }
+
+    #[test]
+    fn a_message_is_from_whose_script_sends_it() {
+        let (_agent, tree, mut page, mut frame) = framed();
+        run(
+            &mut page,
+            "w.postMessage(1, '*'); postMessage(2, '*'); w.eval('postMessage(3)'); ''",
+        );
+        run(
+            &mut frame,
+            "parent.postMessage(1, '*'); parent.frames[1].postMessage(2, '*'); ''",
+        );
+        assert_eq!(
+            *tree.posted.borrow(),
+            [(1, 2), (1, 1), (2, 2), (2, 1), (2, 3)]
+        );
+    }
+
+    #[test]
+    fn observers_see_the_other_document_too() {
+        let (_agent, _tree, mut page, mut frame) = framed();
+        run(
+            &mut page,
+            "var seen = []; new MutationObserver(l => seen.push(...l.map(r => r.target.id)))
+                .observe(d, { subtree: true, attributes: true, childList: true });
+             w.eval(`var own = []; new MutationObserver(l => own.push(...l.map(r => r.target.id)))
+                .observe(document, { subtree: true, attributes: true })`);
+             d.getElementById('p').title = 'by the page'; ''",
+        );
+        assert_eq!(run(&mut page, "seen + '|' + w.own"), "p|p");
+        run(&mut frame, "document.getElementById('p').lang = 'sv'; ''");
+        assert_eq!(run(&mut page, "seen + '|' + w.own"), "p,p|p,p");
+        // A document of its own that only the page watches.
+        run(&mut page, "d.getElementById('p').remove(); ''");
+        assert_eq!(run(&mut page, "seen.length + '|' + w.own.length"), "3|2");
+    }
+
+    #[test]
+    fn a_runaway_in_the_other_document_leaves_that_usable() {
+        let (_agent, _tree, mut page, mut frame) = framed();
+        run(
+            &mut frame,
+            "document.addEventListener('x', () => { for (;;); }); ''",
+        );
+        let stopped = {
+            let mut page = page.wake().unwrap();
+            page.js_mut().limits.deadline = Some(std::time::Duration::from_millis(30));
+            let source = "d.dispatchEvent(new w.Event('x'))";
+            page.run_script_now(source).unwrap().result
+        };
+        assert_eq!(stopped, Err(JsError::DeadlineExceeded));
+        let source = "let n = 0; document.addEventListener('y', () => n++);
+            document.dispatchEvent(new Event('y')); n + document.title";
+        assert_eq!(run(&mut frame, source), "1F");
     }
 }
