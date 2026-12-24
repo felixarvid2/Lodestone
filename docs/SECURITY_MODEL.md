@@ -2224,7 +2224,10 @@ request URL, not the final URL. Inline and constructed rules are readable. The
 host checks a constructed sheet as a nonce-less inline
 style under the document CSP. It cannot load imports. Each CSSOM sheet is
 limited to 2 MiB and each rule list to 32 768 rules with 16 levels of nesting
-(`lode_css::rule_text`). A document adopts up to 64 sheets totaling 8 MiB.
+(`lode_css::rule_text`). A style rule's own `cssRules` list (nested rules and
+`CSSNestedDeclarations`, split by `lode_css::split_nested_body`) counts against the same
+32 768-rule and 16-level limits; every declaration run and nested selector is bounded by the
+2 MiB text cap and a bounded token walk. A document adopts up to 64 sheets totaling 8 MiB.
 
 The rules that script puts in the sheet of a `<style>` element are kept in the document beside
 the element's text (`lode_dom::style_sheets`), at most 2 MiB for an element and 8 MiB for the
