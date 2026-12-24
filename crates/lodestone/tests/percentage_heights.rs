@@ -146,3 +146,88 @@ fn an_item_of_a_column_shrinks_to_its_content_whatever_its_height() {
         assert_eq!(lines, [want], "{column}");
     }
 }
+
+/// `width x height` of every element with a class `m` in `body`.
+fn sizes(body: &str) -> String {
+    let html = format!(
+        "<!DOCTYPE html><style>body{{margin:0}}td{{padding:3px}}table{{border-spacing:0}}
+        p{{margin:0}}i{{display:inline-block;height:100%;width:9px}}</style>{body}
+        <script>console.log([...document.querySelectorAll('.m')]
+            .map(e=>e.offsetWidth+'x'+e.offsetHeight).join())</script>"
+    );
+    said(&html).join("\n")
+}
+
+/// The box around the text among blocks is anonymous: a percentage is of the block around it.
+#[test]
+fn text_beside_blocks_does_not_hide_the_height_around_it() {
+    let cases = [
+        // Bootstrap's progress bar.
+        (
+            "<div style='height:5px;width:300px;white-space:nowrap'><div></div>
+            <div class=m style='float:left;height:100%;width:34%'></div></div>",
+            "102x5",
+        ),
+        (
+            "<div style='height:40px'><p>y</p>x <i class=m></i><div class=m style='float:left;
+            width:7px;height:50%'></div></div>",
+            "9x40,7x20",
+        ),
+        // Stretched, the item has a height.
+        (
+            "<div style='display:flex;height:40px'><div><p>y</p><i class=m></i></div></div>",
+            "9x40",
+        ),
+        ("<div><p>y</p><i class=m></i></div>", "9x0"),
+    ];
+    for (body, expected) in cases {
+        assert_eq!(sizes(body), expected, "{body}");
+    }
+}
+
+/// Percentages in a cell are of its final height when the cell or the table has a height (CSS
+/// Tables 3 §3.11). The other cell of the row is 86px high, and the cell has 6px of padding.
+#[test]
+fn a_cell_with_a_height_fills_its_content_with_the_height_of_the_row() {
+    let full = "<div class=m style='width:9px;height:100%'></div>";
+    let half = "<div style='height:100%'><div class=m style='width:9px;height:50%'></div></div>";
+    let low = "<div class=m style='width:9px;height:100%'><p style='height:120px'></p></div>";
+    let cases = [
+        ("", "", "", full, "9x0"),
+        ("", "", "height:1px", full, "9x80"),
+        ("", "", "height:1px;vertical-align:top", half, "9x40"),
+        ("", "", "height:1px", "<i class=m></i>", "9x80"),
+        ("", "", "height:1px", "<p>y</p><i class=m></i>", "9x80"),
+        ("", "", "height:1px", low, "9x120"),
+        ("", "", "height:200px", full, "9x200"),
+        // Neither a percentage nor the height of the row counts.
+        ("", "", "height:50%", full, "9x0"),
+        ("", "height:100px", "", full, "9x0"),
+        ("height:200px", "", "", full, "9x194"),
+        ("height:100%", "", "", full, "9x80"),
+    ];
+    for (table, row, cell, content, expected) in cases {
+        let body = format!(
+            "<table style='{table}'><tr style='{row}'><td style='{cell}'>{content}</td>
+            <td><div style='height:80px'></div></td></tr></table>"
+        );
+        assert_eq!(sizes(&body), expected, "{body}");
+    }
+}
+
+/// Tables in tables lay their cells out again within a budget: the work does not double with
+/// every level.
+#[test]
+fn nested_tables_with_heights_are_laid_out_in_bounded_time() {
+    let open = "<table style='height:100%'><tr><td style='height:1px'><div style='height:100%'>";
+    let body = format!("{}<p class=m>x</p>", open.repeat(40));
+    assert!(sizes(&body).ends_with("x18"));
+}
+
+/// A cell without a line of text takes no part in the baseline of its row.
+#[test]
+fn a_cell_without_text_does_not_move_the_baseline_of_the_row() {
+    let body = "<table class=m><tr><td><div style='height:30px;width:9px'></div></td>
+        <td><div style='width:9px'>x</div></td></tr></table>";
+    assert_eq!(sizes(body), "30x36");
+}

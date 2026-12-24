@@ -1156,7 +1156,7 @@ Graphs share a module map keyed by type and URL without the fragment.
   a text/css response supplies a constructed CSSStyleSheet for adoptedStyleSheets.
   The sheet parser skips @import. Adoption uses the existing document-relative CSS URL
   handling. No automatic application or separate stylesheet fetch occurs.
-- The host fetches up to 256 modules per page with 16 in flight. Per-source requests are
+- The host fetches up to 1024 modules per page with 16 in flight. Per-source requests are
   bounded at 256. The page script byte budget and 10 s fetch timeout apply. Deferred
   graphs share one 10 s wait budget per page.
 - A classic script with `nomodule` does not run. Module workers are unsupported.
@@ -1620,8 +1620,14 @@ public and system identifiers. XMLSerializer writes those identifiers within the
 serialization budget. The XML parser still rejects DTDs and never resolves external
 identifiers. The child insertion methods check the receiving document's root and
 doctype order before detaching a foreign node or emptying a foreign fragment.
-Node namespace queries use the current document element or element ancestry.
-Fragments and doctypes have no namespace context.
+Element and attribute namespaces are fixed when XML is parsed or created. Moves,
+clones, import and adoption retain those names, including a null namespace.
+Live collections and CSS namespace selectors use the same stored URI. Namespace
+lookups also consider declarations in the current ancestry. Fragments and doctypes
+have no namespace context. XMLSerializer reconstructs missing bindings on detached
+subtrees, resets the default namespace as needed, and generates prefixes for
+namespaced attributes that cannot use their original prefix. These declarations
+exist only in the output. The HTML fragment serializer is unchanged.
 
 ARIA strings reflect
 nullable attributes. Reference lists use the same tree and internals provide separate defaults.

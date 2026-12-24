@@ -1845,12 +1845,12 @@ fn reads_height(st: &ComputedStyle) -> bool {
 }
 
 /// The most boxes [`height_read_below`] looks at. More than that count as reading the height.
-const HEIGHT_READERS: usize = 4096;
+pub(crate) const HEIGHT_READERS: usize = 4096;
 
 /// Whether something in `node` reads its height when that is definite. A block in it has a height
 /// of its own (definite by itself, or not at all), so only the first level counts, and what
 /// anonymous boxes put in between.
-fn height_read_below(node: &BoxNode, budget: &mut usize) -> bool {
+pub(crate) fn height_read_below(node: &BoxNode, budget: &mut usize) -> bool {
     let look = |b: &BoxNode, budget: &mut usize| {
         if *budget == 0 {
             return true;

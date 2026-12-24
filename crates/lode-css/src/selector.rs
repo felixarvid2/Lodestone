@@ -3519,6 +3519,10 @@ impl<'a> ElementInfo<'a> {
     /// declaration on the element or an ancestor. The `xml` prefix is fixed; `xmlns` may not
     /// prefix an element. A declaration with an empty URI means no namespace.
     fn xml_namespace_uri(&self, m: &Meter) -> Result<Option<&'a str>, ()> {
+        // Namespace-aware trees retain the original expanded name on moves.
+        if let Some(uri) = self.doc.xml_namespace(self.node) {
+            return Ok((!uri.is_empty()).then_some(uri));
+        }
         let prefix = self.data.name.split_once(':').map(|(p, _)| p);
         if prefix == Some("xml") {
             return Ok(Some(XML_NS));

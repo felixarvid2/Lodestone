@@ -588,17 +588,24 @@ fn the_module_count_and_byte_budget_are_capped_per_page() {
         };
         let html = format!(
             r#"<script type=module>{} console.log('first')</script>
-            <script type=module onerror="console.log('over the count')">{} console.log('never')</script>
-            <script type=module async onerror="console.log('over the bytes')">import './big.js'</script>"#,
+            <script type=module onerror="console.log('over the count');
+                import('./big.js').catch(()=>console.log('and the next'))">{} console.log('never')</script>"#,
             imports("m", 200),
-            imports("n", 100),
+            imports("group", 4),
         );
         let mock = page(&html, "");
         for i in 0..200 {
             js(&mock, &format!("/app/m{i}.js"), "");
         }
-        for i in 0..100 {
-            js(&mock, &format!("/app/n{i}.js"), "");
+        for g in 0..4 {
+            js(
+                &mock,
+                &format!("/app/group{g}.js"),
+                &imports(&format!("n{g}-"), 250),
+            );
+            for i in 0..250 {
+                js(&mock, &format!("/app/n{g}-{i}.js"), "");
+            }
         }
         // Page modules are capped before the byte budget is reached.
         js(&mock, "/app/big.js", "");
@@ -607,10 +614,10 @@ fn the_module_count_and_byte_budget_are_capped_per_page() {
         lines.sort_unstable();
         assert_eq!(
             lines,
-            ["first", "over the bytes", "over the count"],
+            ["and the next", "first", "over the count"],
             "{events:?}"
         );
-        assert!(mock.calls().len() <= 1 + 256);
+        assert!(mock.calls().len() <= 1 + 1024);
 
         // Five sources of 900 KB go over the page's 4 MiB of script.
         let pad = format!("/*{}*/", "x".repeat(900_000));

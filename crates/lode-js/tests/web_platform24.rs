@@ -342,6 +342,122 @@ ok(!mixed.test({port:"65536",hostname:"shop.example.org",pathname:"/å/test"}),"
 "###,
     );
 }
+
+#[test]
+fn xml_namespaces_stay_with_nodes_through_moves_import_and_adoption() {
+    check(
+        r###"
+const doc=new DOMParser().parseFromString(
+ '<r xmlns:p="urn:one" xmlns:q="urn:attrs" xmlns="urn:default"><p:Item q:Key="v"><Inner/></p:Item><dest xmlns:p="urn:two" xmlns:q="urn:other" xmlns="urn:d"/></r>',"text/xml");
+const dest=doc.documentElement.lastChild, el=doc.documentElement.firstChild;
+const attr=el.getAttributeNode("q:Key"), child=el.firstChild;
+const live=doc.getElementsByTagNameNS("urn:one","Item");
+function verify(e,owner){
+    ok(e.namespaceURI==="urn:one"&&e.prefix==="p"&&e.localName==="Item","element "+e.namespaceURI);
+    ok(e.lookupNamespaceURI("p")==="urn:one"&&e.lookupPrefix("urn:one")==="p","intrinsic");
+    ok(e.getAttributeNS("urn:attrs","Key")==="v"&&!e.hasAttributeNS("urn:other","Key"),"attr");
+    ok(e.firstChild.namespaceURI==="urn:default"&&e.firstChild.isDefaultNamespace("urn:default"),"default");
+    ok(e.ownerDocument===owner&&e.firstChild.ownerDocument===owner,"owner");
+}
+ok(live.length===1,"initial");
+dest.append(el);
+verify(el,doc);
+ok(live.length===1&&live[0]===el&&dest.getElementsByTagNameNS("urn:two","Item").length===0,"live");
+ok(el.lookupNamespaceURI("q")==="urn:other"&&attr.namespaceURI==="urn:attrs","attribute and scope");
+el.remove();verify(el,doc);
+const clone=el.cloneNode(true),copy=d.importNode(el,true);
+verify(clone,doc);verify(copy,d);
+ok(el.isEqualNode(copy)&&el.isEqualNode(clone),"equal");
+m.append(el);
+verify(el,d);
+ok(el.firstChild===child&&el.getAttributeNode("q:Key")===attr&&attr.namespaceURI==="urn:attrs","wrappers");
+"###,
+    );
+}
+
+#[test]
+fn xml_serializer_restores_subtree_bindings_and_limits_scope_to_siblings() {
+    check(
+        r###"
+const p=new DOMParser(),s=new XMLSerializer();
+const x=p.parseFromString('<r xmlns:p="urn:one" xmlns:q="urn:a"><p:X q:v="1"/><p:Y/><n xmlns:p="urn:two"><p:Z/></n></r>',"text/xml");
+const r=x.documentElement,child=r.firstChild,dest=r.lastChild;
+const single=s.serializeToString(child);
+const sub=p.parseFromString(single,"text/xml").documentElement;
+ok(sub.namespaceURI==="urn:one"&&sub.getAttributeNS("urn:a","v")==="1",single);
+dest.prepend(child);
+const output=s.serializeToString(x);
+const back=p.parseFromString(output,"application/xml").documentElement;
+ok(back.firstChild.namespaceURI==="urn:one"&&back.lastChild.firstChild.namespaceURI==="urn:one",output);
+ok(back.lastChild.lastChild.namespaceURI==="urn:two","scope leaked");
+ok(child.attributes.length===1&&child.parentNode===dest,"serialization has no side effects");
+"###,
+    );
+}
+
+#[test]
+fn xml_factory_keeps_namespace_metadata_separate_from_declarations() {
+    check(
+        r###"
+const impl=d.implementation, ns="http://www.w3.org/2000/xmlns/";
+const x=impl.createDocument("urn:def","Root"),r=x.documentElement;
+const plain=x.createElement("Plain"),named=x.createElementNS("urn:key","p:N");
+ok(!r.attributes.length&&!named.attributes.length,"no fabricated attributes");
+r.append(plain,named);
+ok(plain.namespaceURI===null&&plain.lookupNamespaceURI(null)==="urn:def","default context");
+named.setAttributeNS(ns,"xmlns:p","urn:changed");
+ok(named.namespaceURI==="urn:key"&&named.lookupNamespaceURI("p")==="urn:key","prefix wins");
+named.removeAttributeNS(ns,"p");
+ok(named.namespaceURI==="urn:key"&&!named.attributes.length,"remove binding");
+const xml=new XMLSerializer().serializeToString(x);
+const y=new DOMParser().parseFromString(xml,"text/xml").documentElement;
+ok(y.namespaceURI==="urn:def"&&y.firstChild.namespaceURI===null&&y.lastChild.namespaceURI==="urn:key",xml);
+"###,
+    );
+}
+
+#[test]
+fn xml_serializer_handles_attribute_prefix_collisions_without_mutating_the_dom() {
+    check(
+        r###"
+const x=d.implementation.createDocument("urn:base","p:r"),r=x.documentElement;
+const xml="http://www.w3.org/XML/1998/namespace", xmlns="http://www.w3.org/2000/xmlns/";
+r.setAttributeNS(xmlns,"xmlns:ns1","urn:free");
+r.setAttributeNS("urn:attr","p:name","a\rb\nc\td");
+r.setAttributeNS("urn:two","flag","v");
+r.setAttributeNS(xml,"xml:lang","sv");
+const observer=new MutationObserver(()=>{});
+observer.observe(r,{attributes:true});
+const writer=new XMLSerializer(), text=writer.serializeToString(r);
+const read=new DOMParser().parseFromString(text,"text/xml").documentElement;
+ok(read.namespaceURI==="urn:base"&&read.getAttributeNS("urn:attr","name")==="a\rb\nc\td",text);
+ok(read.getAttributeNS("urn:two","flag")==="v"&&read.getAttributeNS(xml,"lang")==="sv",text);
+ok(read.lookupNamespaceURI("ns1")==="urn:free"&&read.lookupNamespaceURI("p")==="urn:base",text);
+ok(writer.serializeToString(r)===text&&observer.takeRecords().length===0&&r.attributes.length===4,"stable");
+"###,
+    );
+}
+
+#[test]
+fn xml_namespace_storage_and_serialization_obey_budgets() {
+    check(
+        r###"
+const p=new DOMParser(),parse=s=>p.parseFromString(s,"text/xml").documentElement;
+const uri="u".repeat(4096);
+ok(parse('<p:r xmlns:p="'+uri+'"/>').namespaceURI===uri,"URI limit");
+ok(parse('<p:r xmlns:p="'+uri+'u"/>').localName==="parsererror","too long");
+const input=n=>'<r xmlns:p="'+uri+'">'+'<p:e p:k=""/>'.repeat(n)+'</r>';
+ok(parse(input(128)).localName==="r","1 MiB of expanded URIs");
+ok(parse(input(129)).localName==="parsererror","URI budget");
+const root=d.implementation.createDocument(null,"r").documentElement;
+const child=root.ownerDocument.createElementNS(uri,"p:child");
+for(let i=0;i<256;i++)root.appendChild(child.cloneNode(false));
+throws("QuotaExceededError",()=>new XMLSerializer().serializeToString(root));
+ok(root.childNodes.length===256,"intact");
+"###,
+    );
+}
+
 #[test]
 fn elements_of_the_known_namespaces_are_real_elements() {
     check(
@@ -363,6 +479,26 @@ fn elements_of_the_known_namespaces_are_real_elements() {
  const c=d.implementation.createDocument(H,"html");
  ok(c.contentType==="application/xhtml+xml"&&c.createElement("p").namespaceURI===H,"xhtml document");
  is(c.documentElement,`HTMLHtmlElement html ${H} <html xmlns="${H}"></html>`);
+ "###,
+    );
+}
+
+#[test]
+fn known_and_custom_namespaces_survive_a_round_trip_together() {
+    check(
+        r###"
+ const S="http://www.w3.org/2000/svg",H="http://www.w3.org/1999/xhtml",M="http://www.w3.org/1998/Math/MathML";
+ const parse=t=>new DOMParser().parseFromString(t,"application/xml").documentElement;
+ const x=parse(`<div xmlns="${H}" xmlns:q="urn:q"><svg xmlns="${S}"><rect q:n="1"/></svg><math xmlns="${M}"><q:x/></math></div>`);
+ const written=x=>new XMLSerializer().serializeToString(x);
+ const copy=d.importNode(x,true);m.append(copy);
+ const rect=copy.firstChild.firstChild;
+ ok(rect instanceof SVGRectElement&&rect.getAttributeNS("urn:q","n")==="1","import");
+ ok(written(rect)===`<rect xmlns="${S}" xmlns:q="urn:q" q:n="1"></rect>`,"attached svg");
+ const y=parse(written(copy));
+ ok(y.namespaceURI===H&&y.firstChild.namespaceURI===S&&y.lastChild.namespaceURI===M,"native");
+ ok(y.lastChild.firstChild.namespaceURI==="urn:q"&&y.firstChild.firstChild.getAttributeNS("urn:q","n")==="1","custom");
+ ok(written(a)===`<p xmlns="${H}" id="a">one</p>`,"attached html");
  "###,
     );
 }

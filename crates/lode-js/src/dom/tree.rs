@@ -745,14 +745,14 @@ fn create_element(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
     let name = arg_string_required(args, 0, ctx, "createElement")?;
     valid_element_name(&name).map_err(|m| invalid_character(&shared, m))?;
     if let Some(mime) = shared.xml.get() {
-        let namespace = if mime == "application/xhtml+xml"
+        if mime == "application/xhtml+xml"
             && !name.contains(|c: char| c == ':' || c.is_ascii_uppercase())
         {
-            lode_dom::Namespace::Html
-        } else {
-            lode_dom::Namespace::Xml
-        };
-        return create(&shared, |d| d.create_element_in(&name, namespace, vec![]));
+            return create(&shared, |d| {
+                d.create_element_in(&name, lode_dom::Namespace::Html, vec![])
+            });
+        }
+        return create(&shared, |d| d.create_xml_element(&name, "", vec![]));
     }
     // An HTML document lower-cases the name of an HTML element.
     let lower = name.to_ascii_lowercase();
