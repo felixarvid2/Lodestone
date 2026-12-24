@@ -41,6 +41,25 @@ fn compression_roundtrips_and_rejects_truncation_trailing_garbage_and_bombs() {
     );
 }
 #[test]
+fn compression_takes_a_photo_of_five_mebibytes() {
+    check(
+        r#"
+ // Like a photo, it hardly compresses: the period is longer than the DEFLATE window.
+ const block=crypto.getRandomValues(new Uint8Array(65536)),bytes=new Uint8Array(5<<20);
+ for(let i=0;i<bytes.length;i+=65536)bytes.set(block,i);
+ async function run(data,t) {
+   const parts=[];
+   for await (const part of new Blob([data]).stream().pipeThrough(t))parts.push(part);
+   return new Blob(parts).bytes();
+ }
+ const small=await run(bytes,new CompressionStream("gzip"));
+ const out=await run(small,new DecompressionStream("gzip"));
+ ok(out.length===bytes.length,"length "+out.length);
+ ok(out[12345]===block[12345]&&out[(5<<20)-1]===block[65535],"content");
+ "#,
+    );
+}
+#[test]
 fn web_crypto_vectors_and_key_usage() {
     check(
         r#"

@@ -260,7 +260,7 @@ fn validity(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue>
             .get(2)
             .and_then(JsValue::as_string)
             .ok_or_else(illegal)?;
-        if text.len() > 1 << 20 {
+        if text.len() > 16 << 20 {
             return Err(s.exc("QuotaExceededError", "Control data limit"));
         }
         Ok(text.to_std_string_lossy())

@@ -1226,7 +1226,8 @@ Limits (constants in `lode_net::limits`; starting values accepted by the owner, 
 | Decoded image | at most 16384 px per side and 2^25 px, checked from the header |
 | Decoded images per document | 512 MiB |
 | Redirects | 20 |
-| Request body (form `POST`) | 1 MiB (`MAX_REQUEST_BODY_BYTES`) |
+| Request body (form `POST` and script requests) | 16 MiB (`MAX_REQUEST_BODY_BYTES`), as a `Blob`, so that a photo can be uploaded |
+| Request bodies held by one document | 64 MiB (`MAX_PENDING_BODY_BYTES`) |
 | Time | connect 30 s, read 30 s, total 120 s |
 | Decoded `data:` body | 16 MiB (`MAX_DATA_URL_BYTES`) |
 | `Referer` length | 4096 bytes |
@@ -1971,9 +1972,11 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   redirect hop of a submission into a frame is checked against the submitter's `form-action` as
   well as `frame-src` and the embedder's policy. A frame's submission that navigates the view
   sends the frame's `Origin` and is held to the frame's `form-action` on redirects.
-- The body of a `POST` is at most 1 MiB (`lode_net::limits::MAX_REQUEST_BODY_BYTES`, also checked by
-  the redirect driver and `HttpFetcher`); a `GET` query is held to the same limit. The entry list is
-  built with a running byte count and gives up at 1 MiB of names and values (before encoding, so the
+- The body of a `POST` is at most 16 MiB (`lode_net::limits::MAX_REQUEST_BODY_BYTES`, also checked by
+  the redirect driver and `HttpFetcher`), the limit of a `Blob` and of a response, so that a user can
+  upload a photo; a `GET` query is held to the same limit. Waiting `POST`s of the frames of one
+  document hold at most 64 MiB together; one over it does not navigate. The entry list is
+  built with a running byte count and gives up at 16 MiB of names and values (before encoding, so the
   encoded form is never built for a huge list) and at 10 000 controls (`MAX_FORM_CONTROLS`).
 - `multipart/form-data` (a `POST` whose `enctype`, or the submitter's `formenctype`, says so) is
   built natively in `lodestone::submit` after the same scheme, `method`, entry-list (disabled,
@@ -1981,17 +1984,17 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   delegate and transport, exactly like the other encodings. It is encoded only by
   `lode_js::dom::fetch::encode_form_data` (the script Fetch encoder): at most **1,024 parts**
   (`MAX_FORM_PARTS`, one per text entry and one per file; more is `TooManyEntries`) and at most
-  **1 MiB for the encoded body**, framing included (`TooLarge`), both checked before the body is
+  **16 MiB for the encoded body**, framing included (`TooLarge`), both checked before the body is
   allocated; names and file names escape `"`, CR and LF as `%22`, `%0D`, `%0A`; a part type that
   is not printable ASCII becomes `application/octet-stream`; the boundary carries 128 random bits
-  and a part containing the delimiter is refused. The two 1 MiB caps are one constant (a compile
+  and a part containing the delimiter is refused. The two 16 MiB caps are one constant (a compile
   time assertion ties them). File controls contribute only bytes from the private selection store
   of the page's script realm (`lode_js::dom::fetch::FormFiles`): the host picker's or a drop's
   bytes, read through the private Blob reader, never through `files`, `File.name`, `FileList`
   or any other public API, and never from a path or `value` the page supplies (no filesystem
-  access). Reading is bounded before it happens: at most 1,024 files and 1 MiB of file bytes,
+  access). Reading is bounded before it happens: at most 1,024 files and 16 MiB of file bytes,
   names and types per submission, stopping at the first file over the budget (each Blob read is
-  itself capped at 1 MiB); over the budget the submission is refused. A file control without a
+  itself capped at 16 MiB); over the budget the submission is refused. A file control without a
   selection (always, without scripting) sends one empty part with `filename=""`; a control whose
   selection can no longer be read (scripting ended for the page) refuses the submission
   (`FilesUnavailable`) instead of sending it without the files. A `formdata`
@@ -2592,10 +2595,10 @@ at most once per pump.
 ### Validation and form-associated elements
 
 The document retains at most 4,096 custom errors of 4,096 bytes and 4,096 associated
-elements. Their aggregate submission values have a 1 MiB budget and at most 1,024
+elements. Their aggregate submission values have a 16 MiB budget (file contents are not copied into them) and at most 1,024
 entries per control. Each custom state set has up to 64 names of 128 bytes.
 Its backing set is private so a borrowed Set method cannot skip those checks.
-Submission and restoration snapshots together use at most 4 MiB per realm
+Submission and restoration snapshots together use at most 32 MiB per realm, room for 16 MiB of files,
 (32 bytes per pair, two per UTF-16 unit plus file bytes, with a shared
 submission and state list charged once). Same-document history keeps at most
 32 of those snapshots within a separate 4 MiB budget, including 32 bytes per
@@ -2616,12 +2619,13 @@ must have allowfullscreen. Requests are capped at 128 per document and clipboard
 strings at 64 KiB. Clipboard writes accept one item with up to two representations.
 PNG bytes take precedence and are limited to 1 MiB. The binding checks the PNG
 signature only. Hosts must treat the bytes as untrusted. External drops take up
-to 512 KiB of UTF-8 and 32 host files totalling at most 1 MiB. File names and MIME
+to 512 KiB of UTF-8 and 32 host files totalling at most 16 MiB (the `Blob` limit, so that a
+photo can be dropped). File names and MIME
 types have the same 255-byte limits and path checks as file selection.
 Protected drag events expose types only. File construction is deferred until the target
 accepts the drop by canceling dragover.
 A drag store has at most 64 items including files and 524288 UTF-16 code units of text.
-Script may add genuine File objects in write mode, up to 32 files and 1 MiB of file data.
+Script may add genuine File objects in write mode, up to 32 files and 16 MiB of file data.
 Each script file name and MIME type is limited to 255 UTF-16 units. Host file checks
 still apply independently to external drops. Earlier event facades close after dispatch.
 A FileList copied into a file input during an accepted drop retains the permitted files. Editor traversal stops at 8192 nodes and a single insertion at 65536 code units.
@@ -2666,8 +2670,8 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
 ### Stream compression, cryptography and structured values
 
 - CompressionStream and DecompressionStream allow 32 simultaneous codecs per realm.
-  Input per stream is at most 1024 chunks and 1 MiB. The native output sink enforces a
-  1 MiB decompressed ceiling and expansion up to 128 times the input received so far.
+  Input per stream is at most 1024 chunks and 16 MiB. The native output sink enforces a
+  16 MiB decompressed ceiling (the `Blob` limit; 256 ordinary chunks of 64 KiB fill it) and expansion up to 128 times the input received so far.
   Encoded output allows another 4096 bytes for framing. The existing stream queue limits
   still apply. Corruption, missing stream ends and excess data stop the stream.
 - Only a nonopaque origin with a complete chain of potentially trustworthy window origins
@@ -2870,8 +2874,8 @@ share, or 99 vibration steps of at most 10,000 ms each. Position timeouts and
 maximum ages are unsigned milliseconds. Only credential-free HTTP(S) share
 links are offered to the embedder.
 
-Pickers accept 4,096 UTF-8 bytes of filters, at most 32 files and 1 MiB of
-file data per selection, 255 bytes per basename and type, or 128 bytes of
+Pickers accept 4,096 UTF-8 bytes of filters, at most 32 files and 16 MiB of
+file data per selection (the `Blob` limit, so that a photo can be chosen), 255 bytes per basename and type, or 128 bytes of
 date, time or color. No filesystem access occurs. Standard Blob storage
 limits still apply. At most 1,024 input controls per script context can hold a
 nonempty selection, including assignments of the same FileList. At the limit
@@ -2879,7 +2883,7 @@ a new selection throws QuotaExceededError without changing the control.
 Replacing a selection or clearing it is still possible. The selection store
 uses weak document identities and generational node ids, never filesystem
 paths. The native multipart encoder enforces 1,024 parts and
-1 MiB including framing before the Fetch host checks a request. Native
+16 MiB including framing before the Fetch host checks a request. Native
 multipart form navigation uses the same encoder and caps, and reads the
 selected bytes only from this store (see form controls part 3).
 
@@ -2909,11 +2913,11 @@ Mouse boundary paths keep the existing limit of 128 elements per side.
 ### Form events, details and restoration
 
 The document queues at most 1,024 distinct details elements per checkpoint.
-FormData holds up to 1,024 pairs and a combined 1 MiB of file bytes and
+FormData holds up to 1,024 pairs and a combined 16 MiB of file bytes and
 text code units. The internal JSON bridge accepts 8 Mi UTF-16 code units for
 escaping overhead. Submission checks the normalized entry list and the encoded
-request against the native 1 MiB limits. Associated controls have a combined
-4 MiB allowance for live values and restoration data, counting two bytes per
+request against the native 16 MiB limits. Associated controls have a combined
+32 MiB allowance for live values and restoration data, counting two bytes per
 text code unit including filenames, file sizes and 32 bytes per pair. File
 sizes come from internal blob data even if script overrides the size getter. Same-document history keeps
 up to 32 snapshots within another 4 MiB. The native custom-entry cap still applies.
@@ -3017,8 +3021,9 @@ Each utterance takes at most 8,192 bytes of text. The queue holds 16 entries. Sp
 consumes transient native activation. No synthetic event can supply it.
 
 Fetch accepts up to 16 concurrent stream body reads across half-duplex requests and
-script-created responses. Body readers consume at most 4,096 Uint8Array chunks and 1 MiB
-total per read. A busy reader pool refuses the next read before locking its source.
+script-created responses. Body readers consume at most 4,096 Uint8Array chunks and 16 MiB
+total per read, the limit of a request body and of a `Blob`.
+A busy reader pool refuses the next read before locking its source.
 Direct stream access uses the ordinary queue limits. Fetch clones copy byte chunks
 between active branches. Uploads are buffered before core validation and dispatch.
 Streaming bodies cannot use keepalive or no-cors. Keepalive and beacons share the existing
@@ -3294,22 +3299,26 @@ these facts:
   The actual credentials mode governs wildcard grants. There is no preflight cache.
   Cross-origin `no-cors` responses expose no status, URL, headers or body. CORS responses
   expose only safelisted or explicitly allowed headers. Script can never read `Set-Cookie`.
-- **Fetch bounds.** Per page, 8 simultaneous requests, 256 total. Requests and constructed
-  responses accept up to 1 MiB of binary or UTF-8 data, including multipart overhead.
-  `FormData` stores at most 1024 fields with a combined budget of 1,048,576 units.
+- **Fetch bounds.** Per page, 8 simultaneous requests, 65,536 total, and at most 128 waiting.
+  Requests and constructed responses accept up to 16 MiB of binary or UTF-8 data, including
+  multipart overhead: as much as a `Blob`, so that a script can upload a photo or send a large
+  JSON body. The bodies not yet sent, of waiting and running requests together and of aborted
+  ones whose job still holds them, are at most 64 MiB per document; a request over it is a
+  network error.
+  `FormData` stores at most 1024 fields with a combined budget of 16,777,216 units.
   Text, names and media types count UTF-16 units and file contents count bytes.
   FileReader uses the same 16 MiB Blob limit for binary strings. It ignores charset
   hints in Blob types above 64 KiB and never follows metadata to another resource.
-  `Request.formData()` and `Response.formData()` read at most 1 MiB of encoded bytes
+  `Request.formData()` and `Response.formData()` read at most 16 MiB of encoded bytes
   and use the same field and Blob limits. Multipart decoding accepts a 1–70 byte
   boundary, at most 128 header lines and 64 KiB of headers per part. It checks the
   complete body before creating any files. Part headers never become network headers.
   Binary `FormData` file parts have one core entry, `lode_js::dom::fetch::encode_form_data`:
-  at most 1024 parts and 1 MiB for the encoded body (delimiters and part headers
+  at most 1024 parts and 16 MiB for the encoded body (delimiters and part headers
   included), checked before the body is built. Names and file names escape `"`, CR and
   LF; a part type that is not printable ASCII becomes `application/octet-stream`; the
   boundary has 128 random bits, and a part that contains the delimiter is refused. The
-  script Fetch host refuses every request body over 1 MiB (`MAX_REQUEST_BODY_BYTES`) in
+  script Fetch host refuses every request body over 16 MiB (`MAX_REQUEST_BODY_BYTES`) in
   `normalize` and again in `start`, before transport, whatever binding built it.
   Script File and Blob parts use this path. ArrayBuffer and view inputs are copied
   from their native byte ranges. Native multipart form navigation uses the same encoder.

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 mod adoption;
 
 const MAX_REGISTRY_NODES: usize = 4096;
-const MAX_ENTRY_BYTES: usize = 1 << 20;
+const MAX_ENTRY_BYTES: usize = 16 << 20;
 
 fn entry_bytes(entries: &[(String, String)]) -> usize {
     entries.iter().map(|(n, v)| n.len() + v.len() + 16).sum()

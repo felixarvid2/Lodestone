@@ -222,7 +222,7 @@ and highlighting does not change it.
   every selected option (one without `multiple`). Forms submit: a submit button (click, Enter,
   Space) or Enter in a field sends the form with `GET` (query replaced) or `POST`
   (`application/x-www-form-urlencoded`, `text/plain` or `multipart/form-data` with the files chosen
-  through the host picker, 1 MiB at most) through the view's `Fetcher`, with
+  through the host picker, 16 MiB at most) through the view's `Fetcher`, with
   `formaction` / `formmethod` / `formenctype`, the `form` attribute, redirects as in Fetch (a POST
   followed by 301, 302 or 303 becomes a GET), reset buttons, and `<label>` clicks that toggle or focus
   the labelled control; reload and back / forward never re-submit. Constraint validation

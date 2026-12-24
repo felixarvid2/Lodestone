@@ -15,6 +15,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
+        atomic::{AtomicUsize, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     time::Instant,
@@ -26,6 +27,7 @@ use lode_js::dom::fetch::{
     Response,
 };
 use lode_net::blob::{BlobError, BlobStore, SharedBlobStore};
+use lode_net::limits::MAX_PENDING_BODY_BYTES;
 use lode_net::{CancelToken, Csp, Destination, Method, Origin, ReferrerPolicy, RequestMode, Url};
 
 use crate::{
@@ -36,10 +38,9 @@ use crate::{
 
 /// Requests of one document that run at a time. More wait their turn, as in other browsers.
 const MAX_IN_FLIGHT: usize = 8;
-/// Requests of one document that wait, and the bytes of their bodies. Over either, a request is a
-/// network error.
+/// Requests of one document that wait. Over it, or with more than [`MAX_PENDING_BODY_BYTES`] of
+/// bodies not yet sent (waiting and running requests together), a request is a network error.
 const MAX_WAITING: usize = 128;
-const MAX_WAITING_BYTES: usize = 8 * 1024 * 1024;
 /// Requests of one document in its whole life: an application that stays open asks again and
 /// again.
 const MAX_REQUESTS: u64 = 65_536;
@@ -64,11 +65,17 @@ struct Waiting {
     token: CancelToken,
     preflight: bool,
     progress: bool,
+    /// The body's part of the document's budget.
+    held: Arc<Held>,
 }
 
-impl Waiting {
-    fn body_bytes(&self) -> usize {
-        self.req.body.as_ref().map_or(0, |b| b.len())
+/// Bytes of a request body, counted in the document's budget until it is dropped: with the
+/// waiting request, or with the job that sends it, also when the page has aborted it.
+struct Held(Arc<AtomicUsize>, usize);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.fetch_sub(self.1, Ordering::AcqRel);
     }
 }
 
@@ -84,6 +91,8 @@ pub(crate) struct ScriptFetch {
     /// Accepted network requests without a completion, the waiting ones included.
     /// With whether stopping one changes nothing on the server (GET and HEAD).
     pending: RefCell<HashMap<u64, (CancelToken, bool)>>,
+    /// Bytes of the request bodies held now (see [`Held`]).
+    body_bytes: Arc<AtomicUsize>,
     /// Those not yet on the worker pool, in order.
     waiting: RefCell<VecDeque<Waiting>>,
     /// When to submit `waiting` again after the pool was busy.
@@ -129,6 +138,7 @@ impl ScriptFetch {
             rx,
             next_id: Cell::new(0),
             pending: RefCell::default(),
+            body_bytes: Arc::default(),
             waiting: RefCell::default(),
             retry_at: Cell::new(None),
             ready: RefCell::default(),
@@ -341,11 +351,14 @@ impl ScriptFetch {
         let (client, req) = (item.client.clone(), item.req.clone());
         let (source, csp, preflight) = (item.source.clone(), item.csp.clone(), item.preflight);
         let place = Place::soon(&req.url);
+        let held = item.held.clone();
         let job = Box::new(move || {
             let result = catch_unwind(AssertUnwindSafe(|| {
                 client.fetch(req, &source, &csp, &cancel, preflight, notify)
             }))
             .unwrap_or(Err(Failure::Network));
+            // The body is gone with the request.
+            drop(held);
             let (result, timing) = match result {
                 Ok((response, timing)) => (Ok(response), Some(timing)),
                 Err(e) => (Err(e), None),
@@ -663,6 +676,13 @@ impl FetchHost for ScriptFetch {
         }
         let (preflight, progress) = (request.use_cors_preflight, request.progress);
         let (client, req, csp) = self.prepare(doc, source, request)?;
+        let bytes = req.body.as_ref().map_or(0, |b| b.len());
+        // Only this thread adds, so the sum cannot pass the cap between the check and the add.
+        if self.body_bytes.load(Ordering::Acquire) + bytes > MAX_PENDING_BODY_BYTES {
+            return Err(Failure::Network);
+        }
+        self.body_bytes.fetch_add(bytes, Ordering::AcqRel);
+        let held = Arc::new(Held(self.body_bytes.clone(), bytes));
         let item = Waiting {
             id,
             client,
@@ -672,11 +692,11 @@ impl FetchHost for ScriptFetch {
             token: CancelToken::new(),
             preflight,
             progress,
+            held,
         };
         {
             let mut waiting = self.waiting.borrow_mut();
-            let bytes: usize = waiting.iter().map(Waiting::body_bytes).sum();
-            if waiting.len() >= MAX_WAITING || bytes + item.body_bytes() > MAX_WAITING_BYTES {
+            if waiting.len() >= MAX_WAITING {
                 return Err(Failure::Network);
             }
             let safe = matches!(item.req.method, Method::Get | Method::Head);
@@ -851,6 +871,40 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].body.as_deref(), Some(&body[..]));
         assert_eq!(calls[0].content_type.as_deref(), Some(ty.as_str()));
+    }
+
+    #[test]
+    fn a_document_holds_a_bounded_total_of_request_bodies() {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond("https://a.test/upload", 200, &[], b"ok");
+        let fetch = host(&mock);
+        let doc = lode_html::parse("");
+        let page = Url::parse(PAGE).unwrap();
+        // Nothing goes to the pool yet, so every request keeps its body.
+        fetch
+            .retry_at
+            .set(Some(Instant::now() + Duration::from_secs(600)));
+        let start = |n: usize| {
+            let mut request = post(vec![0; n], "application/octet-stream".into());
+            fetch.normalize(&mut request)?;
+            fetch.start(&doc, &page, request)
+        };
+        let full = MAX_PENDING_BODY_BYTES / MAX_REQUEST_BODY_BYTES;
+        let ids: Vec<u64> = (0..full)
+            .map(|_| start(MAX_REQUEST_BODY_BYTES).unwrap())
+            .collect();
+        assert_eq!(start(1).err(), Some(Failure::Network));
+        assert!(start(0).is_ok(), "an empty body costs nothing");
+        fetch.abort(ids[0]);
+        assert!(start(MAX_REQUEST_BODY_BYTES).is_ok());
+        // Sent bodies leave the budget.
+        fetch.retry_at.set(None);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while fetch.body_bytes.load(Ordering::Acquire) != 0 {
+            fetch.next();
+            assert!(Instant::now() < deadline, "bodies are still held");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]

@@ -1702,6 +1702,17 @@ impl FrameSet {
         in_document: bool,
         (form, blob): (Option<FrameForm>, Option<BlobNav>),
     ) -> FrameNavigation {
+        // A `POST` that waits for its frame holds its body: the frames of one document hold
+        // no more than a document's script requests may.
+        if let Some(body) = form.as_ref().and_then(|f| f.body.as_ref()) {
+            let held: usize = (self.slots.values())
+                .filter_map(|s| s.nav.as_ref()?.form.as_ref()?.body.as_ref())
+                .map(|b| b.body.len())
+                .sum();
+            if held + body.body.len() > lode_net::limits::MAX_PENDING_BODY_BYTES {
+                return FrameNavigation::Missing;
+            }
+        }
         let Some(slot) = self.slot_mut(path) else {
             return FrameNavigation::Missing;
         };

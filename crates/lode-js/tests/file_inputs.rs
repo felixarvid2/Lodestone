@@ -393,3 +393,59 @@ fn picker_members_reject_foreign_receivers_before_converting_arguments() {
         );
     });
 }
+
+#[test]
+fn a_selection_holds_as_much_as_a_blob_and_not_a_byte_more() {
+    std::thread::Builder::new()
+        .stack_size(128 << 20)
+        .spawn(|| {
+            const MAX: usize = 16 << 20;
+            let html = "<!doctype html><input type=file multiple>";
+            let doc = Rc::new(RefCell::new(lode_html::parse_document(html).document));
+            let mut c = JsContext::new(Limits::default());
+            // The first answer is exactly at the limit, the second one byte over in two files.
+            let calls = std::cell::Cell::new(0);
+            c.set_permission_handler(false, move |request| match request {
+                Request::Picker { kind, .. } if kind == "file" => {
+                    calls.set(calls.get() + 1);
+                    let sizes = match calls.get() {
+                        1 => vec![MAX],
+                        _ => vec![MAX, 1],
+                    };
+                    Decision::Files(
+                        sizes
+                            .into_iter()
+                            .map(|n| PickedFile {
+                                name: "photo.jpg".into(),
+                                content_type: "image/jpeg".into(),
+                                last_modified: 0,
+                                bytes: vec![1; n],
+                            })
+                            .collect(),
+                    )
+                }
+                _ => Decision::Deny,
+            });
+            c.attach_document(doc).unwrap();
+            let key = HostEvent {
+                kind: HostEventKind::Keyboard,
+                key: "Enter".into(),
+                ..HostEvent::new("keydown", true, true)
+            };
+            c.dispatch_event(HostTarget::Window, &key).unwrap();
+            check(
+                &mut c,
+                "var input=document.querySelector('input'); input.showPicker(); \
+                 input.files[0].size===16777216",
+            );
+            c.dispatch_event(HostTarget::Window, &key).unwrap();
+            check(
+                &mut c,
+                "var error; try{input.showPicker()}catch(e){error=e.name} \
+                 error==='QuotaExceededError' && input.files.length===1",
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

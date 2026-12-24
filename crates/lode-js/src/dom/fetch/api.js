@@ -46,6 +46,8 @@
         if (!s) throw new Type("Illegal invocation");
         return s;
     };
+    // Most bytes of a request body and of a form data set (`MAX_BODY_BYTES` in fetch.rs).
+    const MAX_BODY=16777216;
     function bounded(text, n) {
         if (text.length > n || byteCount(encode(text)) > n) throw new Type("Fetch size limit");
         return text;
@@ -197,22 +199,22 @@
     const customEntries=C.customEntries, fileName=C.fileName, blobSize=C.blobSize;
     function field(v,filename,mustBeBlob){
         if(blobBytes(v,"isBlob")){
-            const name=filename===undefined?undefined:bounded(scalar(filename),1048576);
+            const name=filename===undefined?undefined:bounded(scalar(filename),MAX_BODY);
             return blobBytes(v,"asFile",undefined,name);
         }
         if(mustBeBlob)throw new Type("Filename requires a Blob");
-        return bounded(scalar(v),1048576);
+        return bounded(scalar(v),MAX_BODY);
     }
     function appendPair(list,size,pair){
         const v=pair[1];
         size+=pair[0].length+(typeof v==="string"?v.length:blobSize(v)+fileName(v).length+blobType(v).length);
-        if(list.length>=1024||size>1048576)throw new Type("FormData limit");
+        if(list.length>=1024||size>MAX_BODY)throw new Type("FormData limit");
         add(list,pair);
         return size;
     }
     function formEdit(form, name, value, mode, filename, mustBeBlob=false) {
         const data = required(formData,form);
-        name = bounded(scalar(name),1048576);
+        name = bounded(scalar(name),MAX_BODY);
         const pair=mode==="delete"?null:tuple(name,field(value,filename,mustBeBlob));
         // Conversions may have edited the form. Read the current size only
         // after them, and publish edits only after all quota checks pass.
@@ -330,7 +332,7 @@
             type="text/plain;charset=UTF-8";
         }
         if (find(headers,"content-type")===null) edit(headers,"content-type",type,"set");
-        return typeof value==="string"?bounded(value,1048576):value;
+        return typeof value==="string"?bounded(value,MAX_BODY):value;
     }
 
     // Headers holding a copy of a list another Headers already checked.

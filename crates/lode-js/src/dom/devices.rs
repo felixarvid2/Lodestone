@@ -181,6 +181,9 @@ pub(super) fn device(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<
     Ok(granted.into())
 }
 
+/// Most bytes of the files of one selection or drop, together.
+const MAX_SELECTED_BYTES: usize = 16 * 1024 * 1024;
+
 pub(super) fn file_list(
     s: &super::Shared,
     files: Vec<super::permissions::PickedFile>,
@@ -195,7 +198,7 @@ pub(super) fn file_list(
         || files
             .iter()
             .fold(0usize, |size, f| size.saturating_add(f.bytes.len()))
-            > 1048576
+            > MAX_SELECTED_BYTES
     {
         return Err(s.exc("QuotaExceededError", "Selected file limit"));
     }

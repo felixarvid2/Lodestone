@@ -354,7 +354,7 @@ fn custom_control_budgets_use_internal_file_metadata() {
    Array.prototype[Symbol.iterator]=function(){throw Error("private array")};
    customElements.define("test-box",Box);
  } finally {Array.prototype[Symbol.iterator]=iter}
- const file=new File([new Uint8Array(1048576)],"document");
+ const file=new File([new Uint8Array(8388608)],"document");
  Object.defineProperty(file,"size",{value:0});
  for(let i=0;i<3;i++)new Box().internals.setFormValue(file);
  throws("QuotaExceededError",()=>new Box().internals.setFormValue(file));

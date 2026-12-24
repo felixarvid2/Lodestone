@@ -1058,7 +1058,7 @@ method, mode, credentials, headers, an abort signal and a string, `URLSearchPara
 XHR copy the source view's byte range and leave untyped bytes without an inferred MIME type.
 The core entry for multipart text and file parts is `lode_js::dom::fetch::encode_form_data`.
 A plain Blob part has the default filename `blob`. A filename argument overrides the name of
-a Blob or File part. The script Fetch host refuses any body over 1 MiB before transport.
+a Blob or File part. The script Fetch host refuses any body over 16 MiB (the limit of a `Blob`, for uploads) before transport.
 The supported methods are GET, HEAD, POST, PUT, PATCH and DELETE. Headers are ASCII and
 the host reserves credential and protocol fields. `Headers` accepts records and pairs,
 sorts and combines names for iteration, and makes received headers immutable.

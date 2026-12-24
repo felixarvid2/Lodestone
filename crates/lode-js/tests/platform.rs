@@ -3115,9 +3115,9 @@ fn adopt_validation_preflights_combined_custom_entry_bytes_before_moving_anythin
       const first=m.firstChild,second=m.lastChild, remote=new DOMParser().parseFromString("<p></p>","text/html");
       const a1=first.firstChild, b1=second.firstChild;
       // One named entry costs its UTF-8 strings plus 16 bytes in the native registry.
-      a1.i.setFormValue("a".repeat(500).repeat(1000));
+      a1.i.setFormValue("é".repeat(1000).repeat(4000));
       remote.adoptNode(first);
-      b1.i.setFormValue("b".repeat(550).repeat(1000));
+      b1.i.setFormValue("é".repeat(1000).repeat(4500));
       throws("QuotaExceededError",()=>remote.adoptNode(second));
       ok(second.parentNode===m && second.ownerDocument===d,"atomic root");
       ok(b1.ownerDocument===d && b1.i.form===second && second.elements[0]===b1,"atomic children");
@@ -3159,7 +3159,7 @@ fn transfer_file_limits_are_atomic_and_use_real_file_metadata() {
     check(
         r#"
         const t=new DataTransfer(), items=t.items;
-        const file=new File([new Uint8Array(1048576)],"big",{type:"image/gif"});
+        const file=new File([new Uint8Array(16777216)],"big",{type:"image/gif"});
         const small=new File(["x"],"small"), zero=new File([],"empty");
         const trap=()=>{throw Error("public file operation")};
         for(const key of ["name","size","type"])Object.defineProperty(file,key,{get:trap});
