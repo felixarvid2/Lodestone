@@ -1946,7 +1946,7 @@ fn int_value(value: f64, is_int: bool) -> Option<i64> {
 }
 
 /// The CSS Syntax `an+b` microsyntax. Returns `(a, b)`.
-fn parse_an_plus_b(arg: &[Token]) -> Option<(i64, i64)> {
+pub(crate) fn parse_an_plus_b(arg: &[Token]) -> Option<(i64, i64)> {
     let t = trim_ws_slice(arg);
     // `a` and the text of the `n...` part, then the tokens after that part.
     let (a, rest, tail) = match t.first()? {

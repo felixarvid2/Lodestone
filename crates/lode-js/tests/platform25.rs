@@ -222,7 +222,7 @@ ok(l.cssRules[0] instanceof CSSSupportsRule);
 ok(c instanceof CSSContainerRule&&c.containerName==="card"&&c.containerQuery==="(width > 30px)");
 ok(p instanceof CSSPageRule&&p.selectorText===":left"&&p.cssRules.length===1,p.cssText);
 p.insertRule('@bottom-left{content:"y"}');p.deleteRule(1);
-ok(p.cssRules.length===1&&p.cssText.includes("margin:2px"));
+ok(p.cssRules.length===1&&p.cssText.includes("margin: 2px;"));
 "#,
     );
 }
@@ -762,5 +762,61 @@ fn imports_use_tokenized_urls_and_predeclared_layers() {
         throws("SyntaxError",()=>sheet.insertRule('@import url("bad" other);',0));
         ok(sheet.cssRules.length===5);
     "#,
+    );
+}
+
+#[test]
+fn cssom_text_of_nested_rules_stays_live() {
+    check(
+        r##"
+const source="@media screen and (min-width:400px){a,b>c{opacity:.5;color:#369}b{}@supports (opacity:0){a{color:red}}}";
+const el=d.createElement("style");el.textContent=source;d.body.append(el);
+const media=el.sheet.cssRules[0],rule=media.cssRules[0];
+const head="@media screen and (min-width: 400px) {\n  ";
+const tail="\n  b { }\n  @supports (opacity:0) {\n  a { color: red; }\n}\n}";
+const first="a, b > c { opacity: 0.5; color: rgb(51, 102, 153); }";
+ok(media.cssText===head+first+tail,media.cssText);
+ok(media.conditionText===media.media.mediaText && media.conditionText==="screen and (min-width: 400px)","media");
+ok(rule.selectorText==="a, b > c" && rule.cssText===first,"selector");
+const st=rule.style;
+ok(st.cssText==="opacity: 0.5; color: rgb(51, 102, 153);" && st.parentRule===rule,"declaration");
+ok(media.cssText===head+first+tail && el.textContent===source,"read");
+st.setProperty("opacity","0.25","important");
+rule.selectorText=".x,.y+strong";
+const second=".x, .y + strong { color: rgb(51, 102, 153); opacity: 0.25 !important; }";
+ok(media.cssText===head+second+tail && rule.cssText===second,media.cssText);
+media.deleteRule(2);
+media.media.mediaText="(width>=20em),print";
+ok(media.cssText==="@media (width >= 20em), print {\n  "+second+"\n  b { }\n}",media.cssText);
+ok(el.textContent===source,"original text node");
+ok(rule.STYLE_RULE===CSSRule.STYLE_RULE && media.type===rule.MEDIA_RULE,"constants");
+rule.style="margin: 1px";
+ok(rule.style===st && st.margin==="1px" && st.cssText==="margin: 1px;","PutForwards");
+"##,
+    );
+}
+
+#[test]
+fn cssom_text_keeps_quoted_separators_and_important_winners() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync(String.raw`[a=value] [b ~= 'x' i], .a\,b:has(>a,+b) {
+    COLOR:red !important; --Case:  'A;B'  ; margin:0 2PX 0 2px; opacity:.5; bogus:foo; color:green
+} @font-face { font-family: 'Font Name';src:local('Font Name'),url("x;y.woff") format('woff'); }
+@layer one,two;@page :left { size:A4; margin:2px; @top-left{content:'hi'} }
+@keyframes test {from,to{opacity:0}50%{opacity:1}}`);
+const [r,f,l,p,k]=s.cssRules;
+ok(r.selectorText===String.raw`[a="value"] [b~="x" i], .a\,b:has(> a, + b)`,r.selectorText);
+ok(r.style.cssText==="--Case: 'A;B'; margin: 0px 2px; opacity: 0.5; color: red !important;",r.style.cssText);
+ok(r.cssText===r.selectorText+" { "+r.style.cssText+" }","consistent");
+const src='local("Font Name"), url("x;y.woff") format("woff")';
+ok(f.style.getPropertyValue("SRC")===src,f.style.getPropertyValue("src"));
+ok(f.cssText==='@font-face { font-family: "Font Name"; src: '+src+'; }',f.cssText);
+throws("NoModificationAllowedError",()=>f.style.setProperty("src","url(x)"));
+ok(l.cssText==="@layer one, two;",l.cssText);
+ok(p.cssText==='@page :left { size: a4; margin: 2px; @top-left { content: "hi"; } }',p.cssText);
+ok(k.cssText==="@keyframes test { \n  0%, 100% { opacity: 0; }\n  50% { opacity: 1; }\n}",k.cssText);
+"##,
     );
 }

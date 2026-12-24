@@ -8,6 +8,9 @@ use crate::{
 };
 use std::collections::HashMap;
 
+mod cssom;
+pub use cssom::{CssomBlock, cssom_prelude};
+
 const MAX_DECLARATIONS: usize = 4096;
 
 #[derive(Clone, Debug)]

@@ -176,7 +176,7 @@ fn link_sheets_are_readable_only_when_origin_clean() {
         assert!(v.evaluate_script(
             r#"console.log(document.getElementById("same").sheet.cssRules[1].cssText)"#
         ));
-        assert_eq!(messages(&mut v), ["i { color:blue }"]);
+        assert_eq!(messages(&mut v), ["i { color: blue; }"]);
     })
 }
 
