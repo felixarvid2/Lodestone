@@ -3047,10 +3047,13 @@ impl View {
     pub fn resize(&mut self, config: ViewConfig) {
         let config = config.sanitized();
         if config == self.embedder_viewport {
-            // A style read can consume the mutations while leaving layout pending.
-            // Respect the same parser stylesheet barrier as render().
+            // A style read can consume the mutations while leaving layout pending, or lay out
+            // and leave the paint. Respect the same parser stylesheet barrier as render().
             if self.page.as_ref().is_some_and(|p| {
-                p.document.has_pending_mutations() || !p.dirty.is_clean() || p.new_sheets
+                p.document.has_pending_mutations()
+                    || !p.dirty.is_clean()
+                    || p.new_sheets
+                    || p.paint_stale
             }) {
                 self.flush_for_frame();
             }
