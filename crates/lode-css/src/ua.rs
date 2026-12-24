@@ -2,7 +2,7 @@
 //!
 //! `dialog` is the non-modal one: `showModal`, the top layer and `::backdrop` need script and are not modelled.
 //!
-//! Limitations: `details` / `summary` rendering is partly in box generation (closed details); links use `a[href]` rather than `:any-link` (same match, no `:visited`);
+//! Limitations: `details` / `summary` rendering uses a `::details-content` pseudo-element box in layout; links use `a[href]` rather than `:any-link` (same match, no `:visited`);
 //! presentational attributes are mapped in `cascade.rs` and `legacy_html.rs`; `big`/`small` use `larger`/`smaller` (x1.2).
 //!
 //! MathML script-depth rules use the MathML namespace. Display math defaults
@@ -32,6 +32,10 @@ details > summary:first-of-type { display: list-item; counter-increment: none; l
 details[open] > summary:first-of-type { list-style-type: disclosure-open }
 details:not(:has(> summary))::before { content: "\25B8  Details"; display: block }
 details[open]:not(:has(> summary))::before { content: "\25BE  Details" }
+/* The content slot of `details` wraps the non-summary children; closed details hide it
+   while keeping its principal box (HTML §15.5.4; content-visibility: hidden). */
+details::details-content { display: block; content-visibility: hidden }
+details[open]::details-content { content-visibility: visible }
 
 table { display: table; box-sizing: border-box; border-spacing: 2px }
 caption { display: table-caption; text-align: center }

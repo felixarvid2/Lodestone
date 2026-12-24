@@ -296,6 +296,9 @@ impl Snapshot<'_> {
             Pseudo::Before => self.styles.pseudo_or_boxless(node, before),
             Pseudo::After => self.styles.pseudo_or_boxless(node, after),
             Pseudo::Marker => (self.styles).pseudo(node, lode_css::PseudoElement::Marker),
+            Pseudo::DetailsContent => {
+                (self.styles).pseudo(node, lode_css::PseudoElement::DetailsContent)
+            }
             Pseudo::Placeholder => self.styles.placeholder_style(node),
             Pseudo::FirstLine | Pseudo::FirstLetter | Pseudo::Invalid => return None,
         };
@@ -359,7 +362,7 @@ impl Snapshot<'_> {
     fn is_item(&self, node: NodeId, pseudo: Pseudo) -> bool {
         let mut at = match pseudo {
             Pseudo::None => self.doc.flat_parent(node),
-            Pseudo::Before | Pseudo::After => Some(node),
+            Pseudo::Before | Pseudo::After | Pseudo::DetailsContent => Some(node),
             _ => None,
         };
         while let Some(style) = at.and_then(|n| self.styles.get(n)) {

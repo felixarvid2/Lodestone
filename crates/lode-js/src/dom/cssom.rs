@@ -129,6 +129,8 @@ pub enum Pseudo {
     Marker,
     /// `::placeholder` on a text field or `textarea`.
     Placeholder,
+    /// `::details-content` on a `details` element.
+    DetailsContent,
     /// `::first-line`, `::first-letter`: parsed, but the page does not expose their style.
     FirstLine,
     FirstLetter,
@@ -146,6 +148,7 @@ impl Pseudo {
             "::after" | ":after" | "after" => Pseudo::After,
             "::marker" => Pseudo::Marker,
             "::placeholder" => Pseudo::Placeholder,
+            "::details-content" => Pseudo::DetailsContent,
             "::first-line" | ":first-line" => Pseudo::FirstLine,
             "::first-letter" | ":first-letter" => Pseudo::FirstLetter,
             _ => Pseudo::Invalid,

@@ -3,8 +3,8 @@
 //! is in the Tab order, a default summary is generated, `name` groups are exclusive.
 
 use lodestone::{
-    AllowAll, Engine, EngineConfig, InputEvent, Key, Modifiers, PointerButton, Url, View,
-    ViewConfig, ViewEvent,
+    AllowAll, Engine, EngineConfig, FindOptions, InputEvent, Key, Modifiers, PointerButton, Url,
+    View, ViewConfig, ViewEvent,
 };
 
 fn view(html: &str) -> View {
@@ -403,4 +403,108 @@ fn mutating_open_through_the_dom_api_relayouts() {
     let after = height(&mut v);
     assert!(after == before + 100.0, "{before} -> {after}");
     assert!(shown(&v, "c"));
+}
+
+fn blue_pixels(v: &mut View) -> usize {
+    v.render()
+        .rgba
+        .chunks(4)
+        .filter(|p| p[2] > 200 && p[0] < 60 && p[1] < 60)
+        .count()
+}
+
+#[test]
+fn details_content_background_paints_and_display_none_hides_its_children() {
+    let styled = |css: &str, open: bool| {
+        let details = if open {
+            "<details open><summary id=s>Summary</summary><div class=c id=c>x</div></details>"
+        } else {
+            "<details><summary id=s>Summary</summary><div class=c id=c>x</div></details>"
+        };
+        format!("{HEAD}<style>{css}</style>{details}")
+    };
+    // The wrapper's own background and padding paint around the content.
+    let mut v = view(&styled(
+        "details::details-content { background: #00f; padding: 4px }",
+        true,
+    ));
+    assert!(shown(&v, "c"));
+    assert!(blue_pixels(&mut v) > 1000, "wrapper background not painted");
+    assert!(red_pixels(&mut v) >= 9000);
+
+    // `display: none` on the wrapper removes the content boxes and the wrapper box.
+    let mut v = view(&styled(
+        "details::details-content { display: none; background: #00f }",
+        true,
+    ));
+    assert!(!shown(&v, "c"));
+    assert_eq!(red_pixels(&mut v), 0);
+    assert_eq!(blue_pixels(&mut v), 0);
+
+    // A closed details still has the wrapper box; its UA content-visibility hides the
+    // children while the wrapper's own background and size apply.
+    let mut v = view(&styled(
+        "details::details-content { background: #00f; height: 24px }",
+        false,
+    ));
+    assert!(!shown(&v, "c"));
+    assert_eq!(red_pixels(&mut v), 0);
+    assert!(
+        blue_pixels(&mut v) > 1000,
+        "closed wrapper background not painted"
+    );
+}
+
+#[test]
+fn details_content_margins_move_its_children() {
+    let plain = format!("{HEAD}{}", BASIC.replace("<details ", "<details open "));
+    let v = view(&plain);
+    assert_eq!(
+        v.hit_test(3.0, 33.0).and_then(|r| r.id).as_deref(),
+        Some("c")
+    );
+
+    let with_margin = format!(
+        "{HEAD}<style>details::details-content {{ margin-left: 24px; margin-top: 12px }}</style>{}",
+        BASIC.replace("<details ", "<details open ")
+    );
+    let v = view(&with_margin);
+    // The old point is now inside the wrapper's left/top margin, not the content.
+    assert_ne!(
+        v.hit_test(3.0, 33.0).and_then(|r| r.id).as_deref(),
+        Some("c")
+    );
+    // The content moved right by 24 px and down by 30 (summary) + 12 (margin).
+    assert_eq!(
+        v.hit_test(27.0, 45.0).and_then(|r| r.id).as_deref(),
+        Some("c")
+    );
+}
+
+#[test]
+fn details_content_display_contents_hoists_children() {
+    let html = format!(
+        "{HEAD}<style>details::details-content {{ display: contents }}</style>{}",
+        BASIC.replace("<details ", "<details open ")
+    );
+    let mut v = view(&html);
+    assert!(shown(&v, "c"));
+    assert!(red_pixels(&mut v) >= 9000);
+    // Toggling still hides the content through the closed content slot.
+    click(&mut v, "s");
+    assert!(!shown(&v, "c"));
+    assert_eq!(red_pixels(&mut v), 0);
+}
+
+#[test]
+fn find_and_toggle_work_with_the_content_wrapper() {
+    let mut v = view(&format!(
+        "{HEAD}<style>details::details-content {{ background: #00f; padding: 2px }}</style>\
+         <details><summary id=s>Head</summary><p id=c>needle in details</p></details>"
+    ));
+    assert_eq!(v.find("needle", FindOptions::default()).matches, 0);
+    click(&mut v, "s");
+    assert_eq!(v.find("needle", FindOptions::default()).matches, 1);
+    click(&mut v, "s");
+    assert_eq!(v.find("needle", FindOptions::default()).matches, 0);
 }
