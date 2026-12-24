@@ -339,6 +339,12 @@ impl DecodedImage {
     pub fn height(&self) -> u32 {
         self.height
     }
+    /// The premultiplied RGBA8 pixels of the first frame, upright (the EXIF orientation
+    /// applied): the only frame of a still image, the first frame of an animated one (what CSS
+    /// Shapes 1 §4 uses for a shape image, whatever frame is showing).
+    pub fn first_frame_rgba(&self) -> &[u8] {
+        &self.rgba
+    }
     /// The premultiplied RGBA8 pixels of the frame shown now, upright (the EXIF orientation
     /// applied): the only frame of a still image, the current frame of an animated one.
     pub fn rgba(&self) -> &[u8] {

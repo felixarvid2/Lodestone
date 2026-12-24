@@ -584,6 +584,9 @@ impl ComputedStyle {
             if let Some(shape) = &mut sh.shape {
                 scale_shape(shape, zoom);
             }
+            if let Some(crate::ShapeOutsideImage::Gradient(g)) = &mut sh.image {
+                scale_gradient(g, zoom);
+            }
         }
         scale_lp(&mut s.shape_margin, zoom);
         for l in &mut s.mask {

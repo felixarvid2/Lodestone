@@ -644,6 +644,7 @@ impl PageImages {
             self.base = base.clone();
             self.backgrounds.clear();
             self.by_node.urls.clear();
+            self.by_node.shapes.clear();
             self.inline.sprites = Sprites::default();
             self.inline.touch();
         }
@@ -1776,6 +1777,32 @@ pub(crate) fn load_backgrounds(
         }
         if let Some(image) = images.image_of(&url, CrossOrigin::None, images.referrer_policy) {
             images.backgrounds.insert(style_url, image);
+            any = true;
+        }
+    }
+    any
+}
+
+/// Loads the images of the `shape-outside: url()` values of `tree` (absolute, or resolved
+/// against the document base URL) into [`ImageMap::shapes`] in CORS anonymous mode, as CSS
+/// Shapes 1 §4 requires for shape images. Returns whether one was loaded (the layout then has to
+/// run again). Safe to call again after a restyle: URLs already looked up are not fetched again.
+pub(crate) fn load_shapes(images: &mut PageImages, tree: &lode_layout::LayoutTree) -> bool {
+    let mut any = false;
+    for style_url in lode_layout::shape_outside_urls(tree, limits::MAX_SUBRESOURCE_REQUESTS) {
+        if images.by_node.shapes.contains_key(&style_url) {
+            continue;
+        }
+        let Some(url) = resolve(&images.base, &style_url) else {
+            continue;
+        };
+        if !images.exclusive.is_empty() {
+            images
+                .exclusive
+                .remove(&(url.clone(), CrossOrigin::Anonymous));
+        }
+        if let Some(image) = images.image_of(&url, CrossOrigin::Anonymous, images.referrer_policy) {
+            images.by_node.shapes.insert(style_url, image);
             any = true;
         }
     }

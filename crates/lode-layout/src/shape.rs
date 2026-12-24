@@ -4,20 +4,26 @@
 //! width). Line boxes do not overlap the float area.
 //!
 //! Supported shapes: `inset()` (with an optional rounded corner), `circle()`, `ellipse()`,
-//! `polygon()` (nonzero or even-odd, at most `MAX_SHAPE_POINTS` vertices) and `shape()` contours, or a reference box
-//! without a shape. Image shapes (`url()`) are not supported (invalid values). For a polygon
-//! the fill rule does not change its outer horizontal extent, which is what line shortening
-//! uses. `shape-margin` expands a shape by the Minkowski sum with a circle of its radius
-//! (round corners); a polygon inside its reference box is expanded exactly, while a shape
-//! clipped by its reference box is approximated by growing its clipped horizontal extent
-//! by the margin. Coordinates and radii are capped at `MAX_SHAPE_COORD` px so hostile values
-//! stay finite.
+//! `polygon()` (nonzero or even-odd, at most `MAX_SHAPE_POINTS` vertices) and `shape()` contours,
+//! a reference box without a shape, and an `<image>` (a `url()` or a gradient, CSS Shapes 1 §4):
+//! the image is sized to the float's content box and its alpha channel above
+//! `shape-image-threshold` is sampled on a bounded grid into row extents (`MAX_SHAPE_IMAGE_SIDE`
+//! cells per side, `MAX_SHAPE_IMAGE_CELLS` cells in total). For a polygon the fill rule does not
+//! change its outer horizontal extent, which is what line shortening uses. `shape-margin` expands
+//! a shape by the Minkowski sum with a circle of its radius (round corners); a polygon inside its
+//! reference box is expanded exactly, while a shape clipped by its reference box is approximated
+//! by growing its clipped horizontal extent by the margin. An image shape's margin is clipped to
+//! the float's margin box (CSS Shapes 1 §6.3). Coordinates and radii are capped at
+//! `MAX_SHAPE_COORD` px so hostile values stay finite.
 
 use lode_css::Float;
 use lode_css::{
-    BasicShape, BorderRadius, GeometryBox, LengthPercentage, ShapeOutside, ShapeRadius,
+    BasicShape, BorderRadius, GeometryBox, Gradient, GradientDirection, GradientItem, GradientKind,
+    GradientPosition, LengthPercentage, RadialExtent, RadialSize, ShapeOutside, ShapeOutsideImage,
+    ShapeRadius,
 };
 
+use crate::replaced::ImageMap;
 use crate::text_system::finite;
 use crate::{Dimensions, Point, Rect};
 
@@ -58,7 +64,25 @@ enum Kind {
         points: Vec<Vec<(f32, f32)>>,
         margin: f32,
     },
+    /// An image shape: one row extent per sampled grid row with at least one inside pixel,
+    /// in document px.
+    Image { rows: Vec<RowExtent> },
 }
+
+/// One sampled row of an image shape: the cell band `top .. bottom` and the outer left and
+/// right edges of the cells above `shape-image-threshold` in document px.
+#[derive(Copy, Clone, Debug, PartialEq)]
+struct RowExtent {
+    top: f32,
+    bottom: f32,
+    left: f32,
+    right: f32,
+}
+
+/// Most cells an image shape samples along either side of its content box.
+const MAX_SHAPE_IMAGE_SIDE: usize = 256;
+/// Most cells an image shape samples in total (`256 x 256`).
+const MAX_SHAPE_IMAGE_CELLS: usize = MAX_SHAPE_IMAGE_SIDE * MAX_SHAPE_IMAGE_SIDE;
 
 /// A float area shape in document px. `y0` and `y1` are the vertical bounds of the shape;
 /// `margin` is the part of `shape-margin` not yet applied to `kind` (non-zero only when the
@@ -165,10 +189,19 @@ pub(crate) fn resolve_margin(v: &LengthPercentage, cb_width: f32) -> f32 {
     clamp(lp(v, cb_width)).max(0.0)
 }
 
-/// Resolves `outside` for a float with these `dimensions` (in document coordinates) and a
-/// resolved non-negative `margin`. Returns `None` when the shape has no area (it shortens no
-/// line).
-pub(crate) fn resolve(outside: &ShapeOutside, margin: f32, d: &Dimensions) -> Option<FloatShape> {
+/// Resolves `outside` for a float with these `dimensions` (in document coordinates), a
+/// resolved non-negative `margin`, the computed `shape-image-threshold` and the loaded images
+/// of the layout. Returns `None` when the shape has no area (it shortens no line).
+pub(crate) fn resolve(
+    outside: &ShapeOutside,
+    margin: f32,
+    threshold: f32,
+    d: &Dimensions,
+    images: &ImageMap,
+) -> Option<FloatShape> {
+    if let Some(image) = &outside.image {
+        return resolve_image(image, margin, threshold, d, images);
+    }
     let r = reference_box(outside.reference_box, d);
     let (rx, ry, rw, rh) = (r.x, r.y, r.width, r.height);
     if ![rx, ry, rw, rh].iter().all(|v| v.is_finite()) || !(rw > 0.0 && rh > 0.0) {
@@ -320,6 +353,436 @@ pub(crate) fn resolve(outside: &ShapeOutside, margin: f32, d: &Dimensions) -> Op
     })
 }
 
+/// The alpha picture of an image shape: raster pixels or a gradient's stops.
+enum ImageSampler<'a> {
+    Pixels {
+        rgba: &'a [u8],
+        width: usize,
+        height: usize,
+    },
+    Gradient(GradientMask),
+}
+
+impl ImageSampler<'_> {
+    /// Whether the sample at `(x, y)` (document px inside the content box `c`) has alpha above
+    /// `threshold`. Both the pixel alpha and a gradient's alpha are compared as 8-bit alpha
+    /// values over 255, like the rendered image.
+    fn inside(&self, x: f32, y: f32, threshold: f32, c: Rect) -> bool {
+        let u = ((x - c.x) / c.width).clamp(0.0, 1.0);
+        let v = ((y - c.y) / c.height).clamp(0.0, 1.0);
+        let alpha = match self {
+            ImageSampler::Pixels {
+                rgba,
+                width,
+                height,
+            } => {
+                let sx = ((u * *width as f32) as usize).min(*width - 1);
+                let sy = ((v * *height as f32) as usize).min(*height - 1);
+                let i = (sy * width + sx) * 4 + 3;
+                f32::from(rgba.get(i).copied().unwrap_or(0)) / 255.0
+            }
+            ImageSampler::Gradient(mask) => {
+                let a = mask.alpha(u * c.width, v * c.height).clamp(0.0, 1.0);
+                (a * 255.0).round() / 255.0
+            }
+        };
+        alpha > threshold
+    }
+}
+
+/// Resolves an image shape (CSS Shapes 1 §4): the image is sized to the float's used content
+/// box, its first frame (or gradient) is sampled onto a bounded grid of cells, and each grid row
+/// with a pixel above `threshold` gives the row's outer left and right edges. `shape-margin`
+/// expands the sampled shape up to the float's margin box (CSS Shapes 1 §6.3).
+fn resolve_image(
+    image: &ShapeOutsideImage,
+    margin: f32,
+    threshold: f32,
+    d: &Dimensions,
+    images: &ImageMap,
+) -> Option<FloatShape> {
+    let c = d.content;
+    let mb = d.margin_box();
+    let (cw, ch) = (c.width, c.height);
+    if ![c.x, c.y, cw, ch, mb.x, mb.y, mb.width, mb.height]
+        .iter()
+        .all(|v| v.is_finite())
+        || !(cw > 0.0 && ch > 0.0)
+        || !(mb.width > 0.0 && mb.height > 0.0)
+    {
+        return None;
+    }
+    let clip = Rect {
+        x: clamp(mb.x),
+        y: clamp(mb.y),
+        width: clamp(mb.width),
+        height: clamp(mb.height),
+    };
+    let margin = clamp(finite(margin)).max(0.0);
+    let threshold = if threshold.is_nan() {
+        0.0
+    } else {
+        threshold.clamp(0.0, 1.0)
+    };
+    // At most MAX_SHAPE_IMAGE_SIDE cells per side and MAX_SHAPE_IMAGE_CELLS cells in total.
+    let mut cols = (cw.ceil().max(1.0) as usize).min(MAX_SHAPE_IMAGE_SIDE);
+    let mut rows = (ch.ceil().max(1.0) as usize).min(MAX_SHAPE_IMAGE_SIDE);
+    if cols.saturating_mul(rows) > MAX_SHAPE_IMAGE_CELLS {
+        let f = ((cols as f32 * rows as f32) / MAX_SHAPE_IMAGE_CELLS as f32)
+            .sqrt()
+            .ceil()
+            .max(1.0);
+        cols = ((cols as f32 / f).ceil() as usize).max(1);
+        rows = ((rows as f32 / f).ceil() as usize).max(1);
+    }
+    let step_x = cw / cols as f32;
+    let step_y = ch / rows as f32;
+    let sampler = match image {
+        ShapeOutsideImage::Url(url) => {
+            let img = images.shapes.get(url)?;
+            let (width, height) = (img.width() as usize, img.height() as usize);
+            if width == 0 || height == 0 {
+                return None;
+            }
+            let rgba = img.first_frame_rgba();
+            if rgba.len() < width.saturating_mul(height).saturating_mul(4) {
+                return None;
+            }
+            ImageSampler::Pixels {
+                rgba,
+                width,
+                height,
+            }
+        }
+        ShapeOutsideImage::Gradient(g) => ImageSampler::Gradient(GradientMask::new(g, cw, ch)?),
+    };
+    let mut out_rows = Vec::new();
+    for j in 0..rows {
+        let y = c.y + (j as f32 + 0.5) * step_y;
+        let mut left = f32::INFINITY;
+        let mut right = f32::NEG_INFINITY;
+        for i in 0..cols {
+            let x = c.x + (i as f32 + 0.5) * step_x;
+            if sampler.inside(x, y, threshold, c) {
+                left = left.min(c.x + i as f32 * step_x);
+                right = right.max(c.x + (i + 1) as f32 * step_x);
+            }
+        }
+        if right > left {
+            out_rows.push(RowExtent {
+                top: clamp(c.y + j as f32 * step_y),
+                bottom: clamp(c.y + (j + 1) as f32 * step_y),
+                left: clamp(left),
+                right: clamp(right),
+            });
+        }
+    }
+    let y0 = out_rows.first()?.top;
+    let y1 = out_rows.last()?.bottom;
+    if y1 <= y0 {
+        return None;
+    }
+    Some(FloatShape {
+        kind: Kind::Image { rows: out_rows },
+        clip,
+        clipped: true,
+        y0,
+        y1,
+        margin,
+        empty: false,
+    })
+}
+
+/// The geometry and alpha stops of a gradient shape, resolved once per float.
+struct GradientMask {
+    kind: MaskKind,
+    stops: Vec<MaskStop>,
+    repeating: bool,
+    p0: f32,
+    period: f32,
+    average: f32,
+    min_period: f32,
+}
+
+#[derive(Copy, Clone, Debug)]
+enum MaskKind {
+    Linear {
+        sx: f32,
+        sy: f32,
+        dx: f32,
+        dy: f32,
+        len: f32,
+    },
+    Radial {
+        cx: f32,
+        cy: f32,
+        rx: f32,
+        ry: f32,
+    },
+    Conic {
+        cx: f32,
+        cy: f32,
+        from: f32,
+    },
+}
+
+#[derive(Copy, Clone, Debug)]
+struct MaskStop {
+    pos: f32,
+    alpha: f32,
+    hint: Option<f32>,
+}
+
+/// A stop position as a fraction of the gradient line (the paint stage's convention).
+fn mask_offset(p: GradientPosition, length: f32) -> f32 {
+    let v = match p {
+        GradientPosition::Px(px) => px / length,
+        GradientPosition::Calc(p, px) => p / 100.0 + px / length,
+        GradientPosition::Percent(pc) => pc / 100.0,
+    };
+    if v.is_nan() { 0.0 } else { v.clamp(-1e6, 1e6) }
+}
+
+/// The colour-stop positions of CSS Images 3 §3.4.3 (first at 0, last at 1, non-decreasing,
+/// unpositioned runs spread evenly) with the alpha channel of each stop and its transition hint.
+fn mask_stops(items: &[GradientItem], length: f32) -> Vec<MaskStop> {
+    let mut pos: Vec<Option<f32>> = Vec::new();
+    let mut alphas: Vec<f32> = Vec::new();
+    let mut hints: Vec<Option<f32>> = Vec::new();
+    let mut pending = None;
+    for item in items {
+        match *item {
+            GradientItem::Stop { color, position } => {
+                pos.push(position.map(|p| mask_offset(p, length)));
+                alphas.push(f32::from(color.a) / 255.0);
+                hints.push(pending.take());
+            }
+            GradientItem::Hint(p) => pending = Some(mask_offset(p, length)),
+        }
+    }
+    let n = pos.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    pos[0].get_or_insert(0.0);
+    pos[n - 1].get_or_insert(1.0);
+    let mut max = f32::NEG_INFINITY;
+    for p in pos.iter_mut().flatten() {
+        max = max.max(*p);
+        *p = max;
+    }
+    let mut out: Vec<f32> = vec![0.0; n];
+    let mut i = 0;
+    while i < n {
+        if let Some(p) = pos[i] {
+            out[i] = p;
+            i += 1;
+            continue;
+        }
+        let a = out[i - 1];
+        let end = (i..n).find(|&j| pos[j].is_some()).unwrap_or(n - 1);
+        let b = pos[end].unwrap_or(a);
+        let count = (end - i + 1) as f32;
+        for (k, slot) in out[i..end].iter_mut().enumerate() {
+            *slot = a + (b - a) * (k + 1) as f32 / count;
+        }
+        i = end;
+    }
+    (0..n)
+        .map(|i| MaskStop {
+            pos: out[i],
+            alpha: alphas[i],
+            hint: hints[i]
+                .filter(|_| i > 0)
+                .map(|h| h.clamp(out[i - 1], out[i])),
+        })
+        .collect()
+}
+
+fn mask_center(c: lode_css::GradientPoint, w: f32, h: f32) -> (f32, f32) {
+    let sane = |v: f32| {
+        if v.is_nan() { 0.0 } else { v.clamp(-1e7, 1e7) }
+    };
+    (
+        sane(c.x_percent / 100.0 * w + c.x_px),
+        sane(c.y_percent / 100.0 * h + c.y_px),
+    )
+}
+
+fn mask_radial_radii(size: RadialSize, cx: f32, cy: f32, w: f32, h: f32) -> (f32, f32) {
+    let (dl, dr, dt, db) = (cx.abs(), (w - cx).abs(), cy.abs(), (h - cy).abs());
+    let (near_x, near_y) = (dl.min(dr), dt.min(db));
+    let (far_x, far_y) = (dl.max(dr), dt.max(db));
+    let (rx, ry) = match size {
+        RadialSize::Extent { circle, extent } => {
+            let (sx, sy) = match extent {
+                RadialExtent::ClosestSide | RadialExtent::ClosestCorner => (near_x, near_y),
+                RadialExtent::FarthestSide | RadialExtent::FarthestCorner => (far_x, far_y),
+            };
+            let corner = matches!(
+                extent,
+                RadialExtent::ClosestCorner | RadialExtent::FarthestCorner
+            );
+            match (circle, corner) {
+                (true, false) => {
+                    let r = if extent == RadialExtent::ClosestSide {
+                        sx.min(sy)
+                    } else {
+                        sx.max(sy)
+                    };
+                    (r, r)
+                }
+                (true, true) => {
+                    let r = sx.hypot(sy);
+                    (r, r)
+                }
+                (false, true) => (sx * std::f32::consts::SQRT_2, sy * std::f32::consts::SQRT_2),
+                (false, false) => (sx, sy),
+            }
+        }
+        RadialSize::Circle(r) => (r, r),
+        RadialSize::Ellipse(a, b) => {
+            let len = |p: GradientPosition, of: f32| match p {
+                GradientPosition::Px(px) => px,
+                GradientPosition::Calc(p, px) => p / 100.0 * of + px,
+                GradientPosition::Percent(pc) => pc / 100.0 * of,
+            };
+            (len(a, w), len(b, h))
+        }
+    };
+    let fix = |r: f32| {
+        if r.is_nan() { 0.0 } else { r.clamp(0.0, 1e7) }
+    };
+    (fix(rx).max(1e-3), fix(ry).max(1e-3))
+}
+
+impl GradientMask {
+    fn new(g: &Gradient, w: f32, h: f32) -> Option<GradientMask> {
+        if !(w.is_finite() && w > 0.0 && h.is_finite() && h > 0.0) {
+            return None;
+        }
+        let (kind, length, min_period) = match g.kind {
+            GradientKind::Linear(dir) => {
+                let (dx, dy) = match dir {
+                    GradientDirection::Angle(deg) => {
+                        let a = deg.to_radians();
+                        (a.sin(), -a.cos())
+                    }
+                    GradientDirection::Corner { right, bottom } => {
+                        let sx = if right { 1.0 } else { -1.0 };
+                        let sy = if bottom { 1.0 } else { -1.0 };
+                        let (x, y) = (sx * h, sy * w);
+                        let n = x.hypot(y);
+                        (x / n, y / n)
+                    }
+                };
+                let len = (w * dx).abs() + (h * dy).abs();
+                if !(len.is_finite() && len > 0.0) {
+                    return None;
+                }
+                let (sx, sy) = (w / 2.0 - dx * len / 2.0, h / 2.0 - dy * len / 2.0);
+                (
+                    MaskKind::Linear {
+                        sx,
+                        sy,
+                        dx,
+                        dy,
+                        len,
+                    },
+                    len,
+                    0.01 / len,
+                )
+            }
+            GradientKind::Radial { size, center } => {
+                let (cx, cy) = mask_center(center, w, h);
+                let (rx, ry) = mask_radial_radii(size, cx, cy, w, h);
+                (MaskKind::Radial { cx, cy, rx, ry }, rx, 0.01 / rx)
+            }
+            GradientKind::Conic { from, center } => {
+                let (cx, cy) = mask_center(center, w, h);
+                let from = if from.is_finite() { from % 360.0 } else { 0.0 };
+                (MaskKind::Conic { cx, cy, from }, 1.0, 1e-4)
+            }
+        };
+        let stops = mask_stops(&g.items, length);
+        let first = stops.first()?;
+        let last = stops.last()?;
+        let n = stops.len().max(1) as f32;
+        let average = stops.iter().map(|s| s.alpha).sum::<f32>() / n;
+        Some(GradientMask {
+            kind,
+            p0: first.pos,
+            period: last.pos - first.pos,
+            stops,
+            repeating: g.repeating,
+            average,
+            min_period,
+        })
+    }
+
+    /// The gradient's alpha at `(x, y)` relative to the content box's top-left corner.
+    fn alpha(&self, x: f32, y: f32) -> f32 {
+        let t = match self.kind {
+            MaskKind::Linear {
+                sx,
+                sy,
+                dx,
+                dy,
+                len,
+            } => ((x - sx) * dx + (y - sy) * dy) / len,
+            MaskKind::Radial { cx, cy, rx, ry } => {
+                (((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2)).sqrt()
+            }
+            MaskKind::Conic { cx, cy, from } => {
+                ((x - cx).atan2(cy - y) / std::f32::consts::TAU - from / 360.0).rem_euclid(1.0)
+            }
+        };
+        if self.repeating {
+            if !(self.period.is_finite() && self.period >= self.min_period) {
+                return self.average;
+            }
+            let u = self.p0 + (t - self.p0).rem_euclid(self.period);
+            self.at_stops(u)
+        } else {
+            self.at_stops(t.clamp(0.0, 1.0))
+        }
+    }
+
+    fn at_stops(&self, t: f32) -> f32 {
+        let Some(first) = self.stops.first() else {
+            return 0.0;
+        };
+        let k = self.stops.partition_point(|s| s.pos <= t);
+        if k == 0 {
+            return first.alpha;
+        }
+        if k >= self.stops.len() {
+            return self.stops[self.stops.len() - 1].alpha;
+        }
+        let lo = self.stops[k - 1];
+        let hi = self.stops[k];
+        let span = hi.pos - lo.pos;
+        if span.is_nan() || span <= 0.0 {
+            return hi.alpha;
+        }
+        let dt = ((t - lo.pos) / span).clamp(0.0, 1.0);
+        let w = match hi.hint {
+            Some(h) => {
+                let hn = (h - lo.pos) / span;
+                if hn <= 0.0 {
+                    return hi.alpha;
+                }
+                if hn >= 1.0 {
+                    return lo.alpha;
+                }
+                dt.powf(0.5f32.ln() / hn.ln())
+            }
+            None => dt,
+        };
+        lo.alpha + (hi.alpha - lo.alpha) * w
+    }
+}
+
 impl FloatShape {
     /// A shape with no area: it shortens no line.
     pub(crate) fn empty() -> FloatShape {
@@ -348,6 +811,17 @@ fn kind_inside(kind: &Kind, clip: &Rect) -> bool {
         Kind::Polygon { points, .. } => match polygon_bounds(points) {
             Some(b) => b,
             None => return false,
+        },
+        Kind::Image { rows } => match (rows.first(), rows.last()) {
+            (Some(first), Some(last)) => (
+                rows.iter().map(|r| r.left).fold(f32::INFINITY, f32::min),
+                first.top,
+                rows.iter()
+                    .map(|r| r.right)
+                    .fold(f32::NEG_INFINITY, f32::max),
+                last.bottom,
+            ),
+            _ => return false,
         },
     };
     x0 >= clip.x && x1 <= clip.x + clip.width && y0 >= clip.y && y1 <= clip.y + clip.height
@@ -538,6 +1012,7 @@ impl Kind {
                 points: points.clone(),
                 margin: clamp(*margin + m).max(0.0),
             },
+            Kind::Image { rows } => Kind::Image { rows: rows.clone() },
         }
     }
 }
@@ -547,6 +1022,7 @@ fn kind_has_area(kind: &Kind) -> bool {
         Kind::Rect { x0, y0, x1, y1, .. } => x1 > x0 && y1 > y0,
         Kind::Ellipse { rx, ry, .. } => *rx > 0.0 && *ry > 0.0,
         Kind::Polygon { points, .. } => points.iter().any(|path| polygon_has_area(path)),
+        Kind::Image { rows } => !rows.is_empty(),
     }
 }
 
@@ -557,6 +1033,10 @@ fn kind_vertical(kind: &Kind) -> (f32, f32) {
         Kind::Polygon { points, margin } => match polygon_bounds(points) {
             Some((_, min_y, _, max_y)) => (clamp(min_y - margin), clamp(max_y + margin)),
             None => (0.0, 0.0),
+        },
+        Kind::Image { rows } => match (rows.first(), rows.last()) {
+            (Some(first), Some(last)) => (first.top, last.bottom),
+            _ => (0.0, 0.0),
         },
     }
 }
@@ -571,6 +1051,9 @@ fn kind_bounds_overlap_x(kind: &Kind, clip: &Rect) -> bool {
             }
             None => false,
         },
+        Kind::Image { rows } => rows
+            .iter()
+            .any(|r| r.right > clip.x && r.left < clip.x + clip.width),
     }
 }
 
@@ -638,6 +1121,7 @@ impl Kind {
                 let left = max_extent(points, y, y, *margin, -1.0)?;
                 Some((clamp(-left), clamp(right)))
             }
+            Kind::Image { .. } => None,
         }
     }
 }
@@ -651,6 +1135,9 @@ impl FloatShape {
             return None;
         }
         let bottom_y = y + h.max(crate::block::FIT_EPSILON);
+        if let Kind::Image { rows } = &self.kind {
+            return self.image_edge(side, y, bottom_y, rows);
+        }
         if let Kind::Polygon {
             points,
             margin: poly_margin,
@@ -729,8 +1216,8 @@ impl FloatShape {
                 push(y1 - radii[2].y, &mut ys, &mut n);
                 push(y1 - radii[3].y, &mut ys, &mut n);
             }
-            // Polygons return above.
-            Kind::Polygon { .. } => {}
+            // Polygons return above; images return above too.
+            Kind::Polygon { .. } | Kind::Image { .. } => {}
         }
         let mut best: Option<f32> = None;
         for &yy in &ys[..n] {
@@ -745,6 +1232,47 @@ impl FloatShape {
             }
         }
         best
+    }
+
+    /// The edge of an image shape over the line's vertical extent: the maximum right edge (a
+    /// left float) or minimum left edge (a right float) of the dilated sampled rows that meet
+    /// the line, clipped to the margin box.
+    fn image_edge(&self, side: Float, y: f32, bottom_y: f32, rows: &[RowExtent]) -> Option<f32> {
+        let (clip_top, clip_bottom) = (self.clip.y, self.clip.y + self.clip.height);
+        let (clip_left, clip_right) = (self.clip.x, self.clip.x + self.clip.width);
+        let a = y.max(clip_top);
+        let b = bottom_y.min(clip_bottom);
+        if b <= a || a.is_nan() || b.is_nan() {
+            return None;
+        }
+        let m = f64::from(clamp(finite(self.margin)).max(0.0));
+        let mut best: Option<f32> = None;
+        for r in rows {
+            let d = if r.bottom < a {
+                a - r.bottom
+            } else if r.top > b {
+                r.top - b
+            } else {
+                0.0
+            };
+            let d = f64::from(d);
+            if d > m {
+                continue;
+            }
+            let grow = ((m * m - d * d).max(0.0).sqrt()) as f32;
+            let cand = match side {
+                Float::Right => clamp(r.left - grow).max(clip_left),
+                _ => clamp(r.right + grow).min(clip_right),
+            };
+            best = Some(match best {
+                None => cand,
+                Some(prev) => match side {
+                    Float::Right => prev.min(cand),
+                    _ => prev.max(cand),
+                },
+            });
+        }
+        best.filter(|v| v.is_finite())
     }
 
     /// The clipped edge at `y`, expanded by the margin.
@@ -765,13 +1293,25 @@ impl FloatShape {
         })
     }
 
+    /// The vertical extent of the expanded float area (an image shape is clipped to its
+    /// margin box).
+    fn vertical_bounds(&self) -> (f32, f32) {
+        let (lo, hi) = (self.y0 - self.margin, self.y1 + self.margin);
+        if matches!(self.kind, Kind::Image { .. }) {
+            (lo.max(self.clip.y), hi.min(self.clip.y + self.clip.height))
+        } else {
+            (lo, hi)
+        }
+    }
+
     /// Whether the expanded float area intersects the vertical extent `y .. y + h`.
     pub(crate) fn intersects(&self, y: f32, h: f32) -> bool {
         if self.empty {
             return false;
         }
         let bottom_y = y + h.max(crate::block::FIT_EPSILON);
-        (self.y1 + self.margin) > y && (self.y0 - self.margin) < bottom_y
+        let (lo, hi) = self.vertical_bounds();
+        hi > y && lo < bottom_y
     }
 
     /// The bottom of the expanded float area: where a line that does not fit beside it moves.
@@ -779,7 +1319,8 @@ impl FloatShape {
         if self.empty {
             return 0.0;
         }
-        clamp(self.y1 + self.margin)
+        let (_, hi) = self.vertical_bounds();
+        clamp(hi)
     }
 
     /// Moves the shape by `(dx, dy)`.
@@ -801,6 +1342,14 @@ impl FloatShape {
                 for p in points.iter_mut().flatten() {
                     p.0 = clamp(p.0 + dx);
                     p.1 = clamp(p.1 + dy);
+                }
+            }
+            Kind::Image { rows } => {
+                for r in rows.iter_mut() {
+                    r.left = clamp(r.left + dx);
+                    r.right = clamp(r.right + dx);
+                    r.top = clamp(r.top + dy);
+                    r.bottom = clamp(r.bottom + dy);
                 }
             }
         }

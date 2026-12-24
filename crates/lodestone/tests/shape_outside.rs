@@ -119,3 +119,61 @@ fn rectangle_and_edge_coordinates_exclude_the_same_ink() {
         assert!(has_ink(&f, (102, 160), (40, 60)), "{shape}");
     }
 }
+
+#[test]
+fn text_wraps_around_a_gradient_image_shape_and_threshold() {
+    for (stop, threshold, edge) in [
+        ("rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0) 100%", "0.5", 100),
+        ("rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0) 100%", "0.25", 150),
+        ("black 50%, transparent 50%", "0", 100),
+    ] {
+        let html = format!(
+            "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+             p{{margin:0;font-size:16px;line-height:20px}}\
+             .f{{float:left;width:200px;height:100px;\
+             shape-outside:linear-gradient(to right, {stop});\
+             shape-image-threshold:{threshold}}}</style>\
+             <div class=f></div><p>{TEXT}</p>"
+        );
+        let f = render(&html);
+        assert!(
+            solid_white(&f, (0, edge - 3), (0, 100)),
+            "{stop} at {threshold}: ink inside the opaque shape"
+        );
+        assert!(
+            has_ink(&f, (edge + 3, 200), (0, 100)),
+            "{stop} at {threshold}: text did not use the transparent part"
+        );
+        assert!(
+            has_ink(&f, (0, 100), (100, 150)),
+            "{stop} at {threshold}: text below the float"
+        );
+    }
+}
+
+#[test]
+fn text_wraps_around_a_url_image_shape() {
+    // A 2 x 1 PNG: opaque on the left pixel, transparent on the right, scaled to 200 x 100.
+    let url = "data:image/png;base64,\
+        iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAD0lEQVR4nGNgYGD4D8QMAAUEAQCwBUiSAAAAAElFTkSuQmCC";
+    let html = format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+         p{{margin:0;font-size:16px;line-height:20px}}\
+         .f{{float:left;width:200px;height:100px;\
+         shape-outside:url(\"{url}\");shape-image-threshold:0.5}}</style>\
+         <div class=f></div><p>{TEXT}</p>"
+    );
+    let f = render(&html);
+    // No ink inside the opaque left half of the image.
+    assert!(
+        solid_white(&f, (0, 95), (0, 100)),
+        "ink inside the image shape"
+    );
+    // Text uses the transparent right half of the float's box.
+    assert!(
+        has_ink(&f, (105, 200), (0, 100)),
+        "text did not use the transparent half"
+    );
+    // Below the float the lines return to the left edge.
+    assert!(has_ink(&f, (0, 100), (100, 150)), "text below the float");
+}
