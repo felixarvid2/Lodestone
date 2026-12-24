@@ -1442,11 +1442,18 @@ impl LayoutHost for PageLease {
         node: NodeId,
     ) -> Result<Option<std::sync::Arc<str>>, LayoutError> {
         let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
-        Ok(slot.as_mut().ok_or_else(gone)?.with_fresh_page(doc, |h| {
+        let host = slot.as_mut().ok_or_else(gone)?;
+        let text = |h: &mut PageHost| {
             let p = &h.page;
             p.sheet_cache
                 .readable_link_text(&p.document, node, &p.base, &p.origin)
-        }))
+        };
+        // A sheet that is here needs no rendering update, which only starts loads. A page may
+        // read each of its sheets in the `load` event of the link.
+        match host.with_current_document(doc, text) {
+            Some(text) => Ok(Some(text)),
+            None => Ok(host.with_fresh_page(doc, text)),
+        }
     }
     fn set_link_sheet_text(
         &mut self,
