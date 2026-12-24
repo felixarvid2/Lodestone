@@ -1057,3 +1057,94 @@ fn a_frame_reports_its_own_encoding_and_its_scripts_fall_back_to_it() {
         assert_eq!(console(&events), ["windows-1252 café"], "{events:?}");
     });
 }
+
+/// Storage and cookies are the page's for a frame that is same-origin with everything above it,
+/// and no other frame has any.
+#[test]
+fn a_frame_has_the_pages_storage_only_when_all_above_it_have_its_origin() {
+    const LOOK: &str = r#"
+        const look = f => { try { return String(f()) } catch (e) { return e.name } };
+        const seen = [look(() => localStorage.getItem('a')), look(() => sessionStorage.getItem('b')),
+            look(() => document.cookie), look(() => navigator.cookieEnabled),
+            look(() => typeof indexedDB.open('x'))];
+        console.log(name_, seen.join('|'));
+        look(() => localStorage.setItem('from ' + name_, 1));
+        look(() => { document.cookie = 'from_' + name_ + '=1' });"#;
+    big_stack(|| {
+        let frame = |name: &str, more: &str| {
+            format!("<script>const name_ = '{name}';{LOOK}</script>{more}")
+        };
+        let mock = page(&format!(
+            r#"<script>localStorage.setItem('a',1);sessionStorage.setItem('b',2);
+                 document.cookie='c=3';
+                 setTimeout(()=>console.log('page',Object.keys(localStorage).sort(),document.cookie),400)
+               </script>
+               <iframe src=/frame></iframe>
+               <iframe srcdoc="{0}"></iframe>
+               <iframe sandbox="allow-scripts allow-same-origin" src=/kept></iframe>
+               <iframe sandbox=allow-scripts src=/opaque></iframe>
+               <iframe src="data:text/html,{1}"></iframe>
+               <iframe src=https://b.test/frame></iframe>"#,
+            srcdoc(&frame("srcdoc", "")),
+            srcdoc(&frame("data", "").replace('\n', " ")),
+        ));
+        let inner = "<iframe src=/inner></iframe>";
+        let back = "<iframe src=https://a.test/back></iframe>";
+        for (url, html) in [
+            ("https://a.test/frame", frame("own", inner)),
+            ("https://a.test/inner", frame("inner", "")),
+            ("https://a.test/kept", frame("kept", "")),
+            ("https://a.test/opaque", frame("opaque", "")),
+            ("https://a.test/back", frame("back", "")),
+            ("https://b.test/frame", frame("other", back)),
+        ] {
+            mock.respond(url, 200, &[HTML], html.as_bytes());
+        }
+        let jar = lode_net::CookieJar::new();
+        let mut v = view(Arc::new(WithJar(mock, jar.clone())), LoadMode::Immediate);
+        let mut events = settle(&mut v);
+        let start = Instant::now();
+        while !console(&events).iter().any(|l| l.starts_with("page"))
+            && start.elapsed() < Duration::from_secs(5)
+        {
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let lines = sorted(&events);
+        let has = |name: &str, seen: &str| {
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.starts_with(&format!("{name} {seen}"))),
+                "{name} {seen}: {lines:#?}"
+            );
+        };
+        for own in ["own", "inner", "srcdoc", "kept"] {
+            has(own, "1|2|c=3");
+        }
+        let none = "ReferenceError|ReferenceError|SecurityError|false|SecurityError";
+        for other in ["opaque", "data", "other", "back"] {
+            has(other, none);
+        }
+        let page = lines.iter().find(|l| l.starts_with("page")).unwrap();
+        for own in ["own", "inner", "srcdoc", "kept"] {
+            assert!(page.contains(&format!("from {own}")) && page.contains(&format!("from_{own}")));
+        }
+        for other in ["opaque", "data", "other", "back"] {
+            assert!(!page.contains(&format!("from {other}")), "{page}");
+        }
+        assert_eq!(jar.len(), 5);
+    });
+}
+
+/// A transport whose cookies scripts may read.
+struct WithJar(Arc<MockFetcher>, lode_net::CookieJar);
+impl Fetcher for WithJar {
+    fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
+        self.0.fetch(req, cancel)
+    }
+    fn document_cookies(&self) -> Option<Arc<dyn lode_net::cookies::DocumentCookies>> {
+        Some(Arc::new(self.1.clone()))
+    }
+}

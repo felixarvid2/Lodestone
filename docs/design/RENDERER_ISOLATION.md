@@ -506,9 +506,10 @@ PUT, PATCH and DELETE, all to its own origin only. Images, styles, fonts and scr
 GET. A body is at most 16 MiB, as much as a `Blob` holds, so that a photo can be uploaded, and the
 broker holds at most 64 MiB of bodies of one renderer's unfinished requests; a request over it is
 refused. The renderer may name up to 64 request headers of 16 KiB together.
-The parent and the service each refuse Fetch's forbidden names, `Authorization`, `User-Agent`
+The parent and the service each refuse Fetch's forbidden names, `User-Agent`
 and values with control characters. The service adds its own `User-Agent`, the framing and, on a
-request with a body, `Origin` with the origin it is locked to. It sends no `Referer`. A renderer
+request with a body, `Origin` with the origin it is locked to. `Authorization` is a header like any other here, since the server
+is the page's own; another origin's server has to name it in its answer to a preflight. A renderer
 for a frame of another origin keeps GET only.
 
 Requests run in parallel, as they do for other origins below. The renderer numbers them, the

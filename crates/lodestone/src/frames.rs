@@ -228,6 +228,7 @@
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
@@ -294,8 +295,9 @@ pub(crate) struct FrameEnv {
     pub script: Option<crate::net::ScriptNet>,
     /// The view's window tree, when the page runs scripts (see the `windows` module).
     pub windows: Option<crate::windows::Tree>,
-    /// What the storage of frame scripts comes from.
-    pub storage: crate::storage::FrameStorage,
+    /// The page's storage and cookies, when it runs scripts; see
+    /// [`crate::storage::PageStorage::frame`] for which frames share them.
+    pub storage: Option<Rc<crate::storage::PageStorage>>,
 }
 
 /// The `sandbox` attribute of an iframe, as far as this engine honours it (HTML, "parse a
@@ -4294,6 +4296,10 @@ impl FrameDoc {
         sheet_cache.set_origin(origin.clone());
         let sheet_state =
             crate::frame_script::FrameSheets::shared(sheet_cache, base.clone(), origin.clone());
+        let storage = env.storage.as_ref().and_then(|page| {
+            let outer = env.outer_origins.iter().flatten();
+            page.frame(&origin, outer.chain(owner.origins))
+        });
         let mut script = script_net.map(|net| {
             crate::frame_script::FrameScript::new(
                 window.as_ref().map(crate::windows::WindowHandle::context),
@@ -4309,7 +4315,7 @@ impl FrameDoc {
                 (parsed_scripts, sheet_state.clone()),
             )
             .with_encoding(loaded.encoding)
-            .with_storage(env.storage.of(&origin, owner.origins))
+            .with_storage(storage)
             .with_modals(!sandbox.active || sandbox.modals)
             .with_fullscreen(!sandbox.fullscreen_blocked)
         });

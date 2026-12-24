@@ -41,6 +41,8 @@ use crate::{
 
 /// Modules fetched per page (inline module scripts are not counted); later ones fail.
 pub(crate) const MAX_MODULES_PER_PAGE: usize = lode_js::modules::MAX_MODULES;
+/// The longest `data:` URL that is a module.
+const MAX_DATA_URL_BYTES: usize = 1 << 20;
 /// Module fetches in flight at once; the rest wait their turn.
 const MAX_IN_FLIGHT: usize = 16;
 
@@ -184,26 +186,31 @@ pub(crate) struct Modules {
 }
 
 /// Resolves `specifier` from a module or document at `base` with `map`, as the engine and the
-/// fetcher both must: only HTTP(S) URLs without credentials, and `blob:` and `data:` URLs,
-/// without the fragment.
+/// fetcher both must: only HTTP(S) URLs without credentials, `blob:` and `data:`, and without the
+/// fragment.
 fn resolve(map: &mut PageMap, specifier: &str, base: &str) -> Result<String, String> {
     let base = Url::parse(base).map_err(|_| format!("invalid base URL for {specifier:?}"))?;
     let mut url = map.resolve(specifier, &base)?;
     url.set_fragment(None);
     if !valid_url(&url) && !is_local(&url) {
+        let shown: String = url.as_str().chars().take(200).collect();
         return Err(format!(
-            "cannot import {url}: only http, https, blob and data modules load"
+            "cannot import {shown}: only http, https, blob and data modules load"
         ));
     }
     Ok(url.into())
 }
 
-/// A `blob:` or `data:` URL of bounded length: it is read at fetch (see
-/// `script_loader::Request::local`), never from the network. A module's URL is its key and the
-/// name of its code, so a `data:` URL is held to the length of any other here.
+/// A `blob:` or `data:` URL of bounded length. The first resolves in the document's own store at
+/// fetch, the second holds its source (see `script_loader::Request::local`): neither is ever
+/// asked of the network.
 fn is_local(url: &Url) -> bool {
-    crate::script_loader::is_local(url)
-        && url.as_str().len() <= lode_js::dom::navigation::MAX_URL_BYTES
+    let max = match url.scheme() {
+        "blob" => lode_js::dom::navigation::MAX_URL_BYTES,
+        "data" => MAX_DATA_URL_BYTES,
+        _ => return false,
+    };
+    url.as_str().len() <= max
 }
 
 impl Modules {
@@ -665,7 +672,7 @@ impl Modules {
             ),
         };
         if is_local(&requested) {
-            // Read now, from the URL or the document's own store, then settled like a fetch.
+            // Resolved now, then settled like a fetch.
             let outcome = request.local(&requested, net.blobs.as_ref());
             self.in_flight += 1;
             self.entries.insert(

@@ -130,6 +130,8 @@ fn grant(req: &FetchRequest, names: &[String], headers: &[(String, String)]) -> 
             .any(|v| v == req.method.as_str() || (any && v == "*"));
     methods_ok
         && names.iter().all(|name| {
+            // `*` never stands for `Authorization` ("CORS non-wildcard request-header name").
+            let any = any && name != "authorization";
             tokens(headers, "access-control-allow-headers")
                 .any(|v| v.eq_ignore_ascii_case(name) || (any && v == "*"))
         })
@@ -216,5 +218,29 @@ mod tests {
         assert_eq!(unsafe_names(&req), ["content-type", "x-a", "x-token"]);
         req.content_type = Some("text/plain".into());
         assert_eq!(unsafe_names(&req), ["x-a", "x-token"]);
+    }
+
+    #[test]
+    fn a_star_does_not_stand_for_authorization() {
+        let mut req = FetchRequest::new(
+            url::Url::parse("https://b.example/cart").unwrap(),
+            Destination::Connect,
+        );
+        req.credentials = CredentialsMode::Omit;
+        req.headers = vec![
+            ("Authorization".into(), "Bearer a".into()),
+            ("X-Token".into(), "k".into()),
+        ];
+        let names = unsafe_names(&req);
+        assert_eq!(names, ["authorization", "x-token"]);
+        for (list, granted) in [
+            ("*", false),
+            ("x-token, authorization", true),
+            ("*, Authorization", true),
+            ("x-token", false),
+        ] {
+            let headers = [("Access-Control-Allow-Headers".to_owned(), list.to_owned())];
+            assert_eq!(grant(&req, &names, &headers), granted, "{list}");
+        }
     }
 }

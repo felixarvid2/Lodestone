@@ -314,7 +314,8 @@ impl Engine {
             online: true,
             touches: Default::default(),
             touch_mouse: false,
-            storage: storage::FrameStorage::new(&self.storage, self.storage.session()),
+            local_storage: self.storage.clone(),
+            session_storage: self.storage.session(),
             fonts: Arc::clone(&self.fonts),
             delegate,
             viewport: config.sanitized(),
@@ -1991,7 +1992,8 @@ pub struct View {
     touch_mouse: bool,
     /// The page's and its frames' windows as script sees them (see the `windows` module).
     windows: windows::Tree,
-    storage: storage::FrameStorage,
+    local_storage: Rc<storage::Partition>,
+    session_storage: Rc<storage::Partition>,
     fonts: Arc<FontContext>,
     delegate: Box<dyn EmbedderDelegate>,
     /// The viewport as layout sees it: `scale_factor` is the effective scale (the embedder's
@@ -5311,9 +5313,7 @@ impl View {
                 ..self.net.script_net()
             }),
             windows: window.as_ref().map(|_| self.windows.clone()),
-            storage: self
-                .storage
-                .with_cookies(self.net.fetcher.as_ref().and_then(|f| f.document_cookies())),
+            storage: (script.as_ref()).and_then(|host| host.storage.clone()),
         };
         let mut page = Page {
             url,
