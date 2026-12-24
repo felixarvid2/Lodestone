@@ -75,7 +75,10 @@ fn created_documents_and_doctypes_are_inert() {
  ok(xml.doctype===dt&&dt.publicId==="p"&&dt.systemId==="s"&&new Document().documentElement===null,"XML");
  ok(x.importNode(a,true).textContent==="one","import");
  let runs=0;d.addEventListener("foo",()=>runs++);d.open();d.dispatchEvent(new Event("foo"));d.close();x.open();x.close();
- ok(!runs&&!d.documentElement&&!x.documentElement&&x.readyState==="complete","open/close");
+ const empty="<html><head></head><body></body></html>";
+ ok(!runs&&d.documentElement.outerHTML===empty&&x.documentElement.outerHTML===empty&&x.readyState==="complete","open/close");
+ x.write("<title>t</title><p>on");x.write("e<script>globalThis.ran=1</"+"script><p>two");x.close();
+ ok(x.title==="t"&&x.querySelectorAll("p").length===2&&x.querySelector("p").firstChild.data==="one"&&!("ran" in globalThis),"write");
  throws("InvalidStateError",()=>xml.open());
 "###,
     );

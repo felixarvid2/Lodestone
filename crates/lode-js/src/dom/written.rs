@@ -4,8 +4,8 @@
 //! host takes it. Otherwise `open()` empties the document and starts a parser of its own, which
 //! gets what is written, runs the scripts in it, and ends at `close()`.
 //!
-//! `write()` alone opens the document of a frame, as in a browser, but never the page itself or
-//! the document whose script is running: only old scripts that expect to run during the parse do
+//! `write()` alone opens the document of a frame or one without a window, as in a browser, but never
+//! the page itself or the document whose script is running: only old scripts that expect to run during the parse do
 //! that, and the page would be lost.
 
 use std::rc::Rc;
@@ -101,19 +101,17 @@ pub(super) fn open(s: &Rc<Shared>) -> JsResult<()> {
     s.ready.set(ReadyState::Loading);
     s.opened.set(true);
     *point = InsertionPoint::default();
-    if s.scripting() {
-        doc.set_quirks_mode(false);
-        let options = ParserOptions {
-            scripting: true,
-            ..Default::default()
-        };
-        point.stream = Some(Box::new(Stream {
-            parser: Parser::open(options),
-            closing: false,
-            busy: false,
-            waits: None,
-        }));
-    }
+    doc.set_quirks_mode(false);
+    let options = ParserOptions {
+        scripting: s.scripting(),
+        ..Default::default()
+    };
+    point.stream = Some(Box::new(Stream {
+        parser: Parser::open(options),
+        closing: false,
+        busy: false,
+        waits: None,
+    }));
     Ok(())
 }
 
@@ -123,7 +121,7 @@ pub(super) fn write(s: &Rc<Shared>, text: &str, ctx: &mut Context) -> JsResult<(
         point.open.is_none() && point.stream.is_none()
     };
     if nowhere {
-        if !is_frame(s) || s.scripts.borrow().current.is_some() {
+        if s.scripting() && !is_frame(s) || s.scripts.borrow().current.is_some() {
             return Ok(());
         }
         open(s)?;
@@ -212,6 +210,9 @@ pub(super) fn pump(s: &Rc<Shared>, ctx: &mut Context) -> JsResult<()> {
                 return Ok(());
             }
         };
+        if !s.scripting() {
+            continue;
+        }
         let is_script = doc.is_element(id, "script");
         let Some((script, limits, runner)) = is_script
             .then(|| s.scripts.borrow().start(&doc, id))
