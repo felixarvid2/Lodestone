@@ -455,6 +455,10 @@ pub(crate) fn hints(data: &ElementData, inner: bool, css: &mut String) {
     if inner {
         css.push_str("transform-origin:0 0;");
     }
+    // `svg:not(:root)` there. In an SVG document the root is no box of ours.
+    if data.name == "svg" {
+        css.push_str("overflow:hidden;");
+    }
     for a in &data.attrs {
         if a.namespace.is_some() || a.value.len() > MAX_ATTR {
             continue;
@@ -465,6 +469,7 @@ pub(crate) fn hints(data: &ElementData, inner: bool, css: &mut String) {
                 name,
                 "color"
                     | "opacity"
+                    | "overflow"
                     | "display"
                     | "visibility"
                     | "font-size"

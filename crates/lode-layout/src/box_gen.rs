@@ -1252,7 +1252,9 @@ impl Builder<'_> {
     ) -> BoxNode {
         let mut items = Vec::new();
         let mut abs: Vec<AbsChild> = Vec::new();
-        if depth < MAX_DEPTH {
+        if style.webkit_box && depth < MAX_DEPTH {
+            self.webkit_box_children(el, style, depth, &mut items, &mut abs);
+        } else if depth < MAX_DEPTH {
             let mut run: Vec<InlineItem> = Vec::new();
             self.flex_children(el, style, style, depth, &mut run, &mut items, &mut abs);
             flush_anonymous(&mut run, &mut items, style, self.doc);
@@ -1268,6 +1270,39 @@ impl Builder<'_> {
             extra: None,
             abs,
             inline_relative: None,
+        }
+    }
+
+    /// The items of the `-webkit-box` container `el`. Unlike those of a flex container its inline
+    /// children stay inline: what is between two blocks is one item.
+    #[inline(never)]
+    fn webkit_box_children(
+        &self,
+        el: NodeId,
+        style: &SharedStyle,
+        depth: usize,
+        items: &mut Vec<BoxNode>,
+        abs: &mut Vec<AbsChild>,
+    ) {
+        let mut children = Vec::new();
+        self.collect(el, style, 1.0, depth, &mut children);
+        // A float is an item too.
+        for c in &mut children {
+            if let Child::Block(b) = c {
+                b.style.float = lode_css::Float::None;
+            }
+        }
+        let (content, out_of_flow) = group(children, style, self.doc);
+        *abs = out_of_flow;
+        match content {
+            BoxContent::Blocks(blocks) => *items = blocks,
+            BoxContent::Inline(mut run) => {
+                flush_anonymous(&mut run, items, style, self.doc);
+                if let Some(item) = items.first_mut() {
+                    // The markers of these are in the run.
+                    item.abs = std::mem::take(abs);
+                }
+            }
         }
     }
 
