@@ -529,6 +529,7 @@ impl CssomBlock {
             .trim()
             .to_owned();
         Some(Entry {
+            wide: false,
             name,
             value,
             important: false,

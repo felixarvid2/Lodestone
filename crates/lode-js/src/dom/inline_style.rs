@@ -131,7 +131,7 @@ fn of_property(
 }
 
 fn get_property_value(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    of_property(this, args, ctx, |style, name| string(style.value(name)))
+    of_property(this, args, ctx, |style, name| string(&style.value(name)))
 }
 
 fn get_property_priority(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -189,7 +189,7 @@ fn operation(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
         "length" => declarations(this, ctx, |d| d.read(|style| style.len().into()))?,
         "get" => {
             let name = argument(1)?;
-            declarations(this, ctx, |d| d.read(|style| string(style.value(&name))))?
+            declarations(this, ctx, |d| d.read(|style| string(&style.value(&name))))?
         }
         "item" => {
             let index = argument(1)?.parse().unwrap_or(usize::MAX);
@@ -278,9 +278,9 @@ impl HostTraps for Fast {
             _ => {}
         }
         let name = css_name(&text);
-        let value = d.read(|style| match style.value(&name) {
-            "" => None,
-            value => Some(string(value)),
+        let value = d.read(|style| {
+            let value = style.value(&name);
+            (!value.is_empty()).then(|| string(&value))
         })?;
         drop(d);
         if let Some(value) = value {

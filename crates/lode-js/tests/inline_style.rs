@@ -63,3 +63,20 @@ fn css_text_custom_values_and_reentrant_conversion() {
         r#"color: blue; --a: "one;two"; display: block;|"one;two"|color: green; padding: 1px 2px;|0|true"#,
     );
 }
+
+/// Script empties a shorthand to undo what it set by longhands, and the other way round. The
+/// texts are those of Chromium.
+#[test]
+fn a_shorthand_covers_its_longhands() {
+    check(
+        r#"
+        s.cssText='';s.marginLeft='1px';s.marginRight='0px';s.margin='';out.push('['+s.cssText+']');
+        s.backgroundColor='red';s.background='';out.push('['+s.cssText+']');
+        s.border='1px solid red';out.push(s.borderLeftWidth,s.borderColor,s.borderTop);
+        s.borderWidth='';out.push(s.borderTopWidth+'.'+s.borderTopStyle);
+        s.cssText='margin: 0; margin-left: 1px';s.margin='5px';out.push(s.marginLeft,s.cssText);
+        s.marginLeft='';out.push(s.margin+'.'+s.marginTop,s.length);
+    "#,
+        "[]|[]|1px|red|1px solid red|.solid|5px|margin: 5px;|.5px|3",
+    );
+}
