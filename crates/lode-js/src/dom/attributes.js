@@ -178,11 +178,14 @@
         required(arguments.length,2);
         return byNS(s,ns,local);
     }
+    function makeDetached(doc,source){
+        const attr=detached(doc,source,Attr.prototype);
+        set(attrs,attr,{__proto__:null,el:null,name:status(attr,5),prefix:status(attr,4)});
+        return attr;
+    }
     function createAttribute(name){
         required(arguments.length,1);
-        const attr=detached(this,string(name),Attr.prototype);
-        set(attrs,attr,{__proto__:null,el:null,name:status(attr,5),prefix:null});
-        return attr;
+        return makeDetached(this,string(name));
     }
     function setAttributeNode(attr){
         required(arguments.length,1);
@@ -209,6 +212,6 @@
     share(P.global,"NamedNodeMap",{__proto__:null,value:NamedNodeMap,writable:true,configurable:true});
     share(P.global,"Attr",{__proto__:null,value:Attr,writable:true,configurable:true});
     // XPath reads the wrappers by name without consulting the public proxy.
-    return P.freeze({__proto__:null,prefix,local,namespace,attrValue,ownerElement,ownerDocument,
+    return P.freeze({__proto__:null,prefix,local,namespace,attrValue,ownerElement,ownerDocument,makeDetached,
         at:(el,name)=>item(state(maps,attributes(el)),name)});
 })
