@@ -31,6 +31,7 @@
 //! so every later call returns [`JsError::Poisoned`] and the caller must drop the context. All
 //! other errors leave the context usable.
 
+mod agent;
 pub mod console;
 pub mod dom;
 pub mod event_loop;
@@ -44,6 +45,7 @@ pub mod test_panic;
 /// The scripts in this crate as build.rs compiled them.
 static IMAGES: &[boa_engine::images::Image] = include!(concat!(env!("OUT_DIR"), "/images.rs"));
 
+pub use agent::{Agent, Awake};
 pub use console::ConsoleLevel;
 pub use dom::cssom::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo, VisiblePart};
 pub use event_loop::{EventLoop, LoopLimits, QueueError, TaskReport, TaskSource};
@@ -189,6 +191,8 @@ pub struct JsContext {
     checkpoint_job: Option<event_loop::JobError>,
     /// The bounded promise-job queue, when the context belongs to an [`EventLoop`].
     micro: Option<Rc<event_loop::Microtasks>>,
+    /// Whose engine it runs on, when it shares one.
+    agent: Option<Agent>,
     /// Promises rejected without a handler (only under an [`EventLoop`]).
     rejections: Option<Rc<event_loop::Rejections>>,
     pub(crate) dom: Option<Rc<dom::Shared>>,
@@ -262,8 +266,19 @@ impl std::fmt::Debug for JsContext {
 
 impl Drop for JsContext {
     fn drop(&mut self) {
-        if let Some(dom) = &self.dom {
-            dom.close();
+        match &self.agent {
+            Some(agent) => {
+                let engine = self.ctx.take_engine();
+                if let Some(dom) = self.dom.take() {
+                    self.ctx.insert_data(agent::Closing(dom));
+                }
+                agent.drop_context(self.ctx.realm_handle(), engine);
+            }
+            None => {
+                if let Some(dom) = &self.dom {
+                    dom.close();
+                }
+            }
         }
     }
 }
@@ -290,16 +305,70 @@ impl JsContext {
 
     /// A context whose promise jobs go to `micro` (the event loop's bounded queue).
     pub(crate) fn with_microtasks(limits: Limits, micro: Rc<event_loop::Microtasks>) -> Self {
+        Self::tracking(limits, micro, |builder| {
+            builder.build().expect("a default context builds")
+        })
+    }
+
+    /// A context of `agent`, which has the agent's engine until it rests. `None` while another
+    /// one has it.
+    pub(crate) fn of_agent(limits: Limits, agent: &Agent) -> Option<Self> {
+        if !agent.at_rest() {
+            return None;
+        }
+        let engine = agent.take();
+        let mut js = Self::tracking(limits, agent.0.micro.clone(), |builder| match engine {
+            None => builder.build().expect("a default context builds"),
+            Some(mut engine) => {
+                let made = engine.create_context(builder);
+                let mut ctx = made.expect("a default context builds");
+                ctx.set_engine(engine);
+                ctx
+            }
+        });
+        js.ctx.insert_data(agent.0.origins.clone());
+        js.agent = Some(agent.clone());
+        Some(js)
+    }
+
+    fn tracking(
+        limits: Limits,
+        micro: Rc<event_loop::Microtasks>,
+        build: impl FnOnce(ContextBuilder) -> Context<'static>,
+    ) -> Self {
         let rejections = Rc::new(event_loop::Rejections::tracking());
         let modules = Rc::new(modules::WebModuleLoader::new(limits));
-        let ctx = Self::builder(&modules)
+        let builder = Self::builder(&modules)
             .job_executor(micro.clone())
-            .host_hooks(rejections.clone())
-            .build()
-            .expect("a default context builds");
-        let mut js = Self::with_context(ctx, limits, Some(micro), modules);
+            .host_hooks(rejections.clone());
+        let mut js = Self::with_context(build(builder), limits, Some(micro), modules);
         js.rejections = Some(rejections);
         js
+    }
+
+    /// Takes the engine of the context's agent; whether the context has one then.
+    pub(crate) fn wake(&mut self) -> bool {
+        if let Some(agent) = &self.agent
+            && !self.ctx.has_engine()
+            && let Some(engine) = agent.take()
+        {
+            self.ctx.set_engine(engine);
+        }
+        self.ctx.has_engine()
+    }
+
+    /// Gives the engine back to the context's agent, if it has one.
+    pub fn rest(&mut self) {
+        if let Some(agent) = &self.agent
+            && let Some(engine) = self.ctx.take_engine()
+        {
+            agent.put(engine);
+        }
+    }
+
+    /// The agent the context is of.
+    pub fn agent(&self) -> Option<&Agent> {
+        self.agent.as_ref()
     }
 
     fn with_context(
@@ -327,6 +396,7 @@ impl JsContext {
             checkpoint_job: None,
             calls: Vec::new(),
             micro,
+            agent: None,
             rejections: None,
             dom: None,
             modules,

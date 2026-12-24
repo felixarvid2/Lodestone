@@ -75,7 +75,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use boa_engine::builtins::promise::{OperationType, Promise};
-use boa_engine::context::HostHooks;
+use boa_engine::context::{HostHooks, RealmHandle};
 use boa_engine::job::{Job, JobExecutor, PromiseJob};
 use boa_engine::object::builtins::JsArray;
 use boa_engine::object::{ConstructorBuilder, ObjectInitializer};
@@ -192,7 +192,8 @@ pub(crate) enum Stop {
 pub(crate) struct Microtasks {
     /// Each job with the location it starts under, when it has one of its own (see
     /// [`Microtasks::set_enqueue_location`]).
-    queue: RefCell<VecDeque<(PromiseJob, Option<ScriptLocation>)>>,
+    /// ... and the context it was made in.
+    queue: RefCell<VecDeque<(PromiseJob, Option<ScriptLocation>, RealmHandle)>>,
     enqueue_location: RefCell<Option<ScriptLocation>>,
     max_queued: usize,
     max_per_checkpoint: usize,
@@ -212,7 +213,7 @@ pub(crate) struct JobError {
 }
 
 impl Microtasks {
-    fn new(limits: &LoopLimits) -> Self {
+    pub(crate) fn new(limits: &LoopLimits) -> Self {
         Self {
             queue: RefCell::new(VecDeque::new()),
             enqueue_location: RefCell::new(None),
@@ -270,7 +271,7 @@ pub(crate) fn extend_deadline(ctx: &mut Context, time: std::time::Duration) {
 }
 
 impl JobExecutor for Microtasks {
-    fn enqueue_job(self: Rc<Self>, job: Job, _: &mut Context) {
+    fn enqueue_job(self: Rc<Self>, job: Job, ctx: &mut Context) {
         let job = match job {
             Job::PromiseJob(p) => p,
             _ => {
@@ -282,7 +283,8 @@ impl JobExecutor for Microtasks {
         if q.len() >= self.max_queued {
             self.stop.set(Some(Stop::QueueFull));
         } else {
-            q.push_back((job, self.enqueue_location.borrow().clone()));
+            let location = self.enqueue_location.borrow().clone();
+            q.push_back((job, location, ctx.realm_handle()));
         }
     }
 
@@ -296,7 +298,7 @@ impl JobExecutor for Microtasks {
         let base = crate::origin::current(context);
         loop {
             // The borrow ends here: a job may enqueue more jobs.
-            let Some((job, own_location)) = self.queue.borrow_mut().pop_front() else {
+            let Some((job, own_location, realm)) = self.queue.borrow_mut().pop_front() else {
                 break;
             };
             ran += 1;
@@ -312,7 +314,13 @@ impl JobExecutor for Microtasks {
             }
             crate::origin::set_current(context, own_location.or_else(|| base.clone()));
             context.set_deadline(self.deadline.get());
-            let result = job.call(context);
+            let result = if context.is_realm(&realm) {
+                job.call(context)
+            } else {
+                let run = context.in_realm(&realm, |context| job.call(context));
+                // The context of a removed document can be gone by now.
+                run.unwrap_or_else(|| Ok(JsValue::undefined()))
+            };
             context.set_deadline(None);
             if let Err(e) = &result
                 && matches!(
@@ -1085,14 +1093,36 @@ impl EventLoop {
     /// A loop with a fresh context. The clock starts at 0.
     pub fn new(limits: Limits, loop_limits: LoopLimits) -> Self {
         let micro = Rc::new(Microtasks::new(&loop_limits));
-        let mut js = JsContext::with_microtasks(limits, micro.clone());
+        let js = JsContext::with_microtasks(limits, micro.clone());
+        Self::over(js, micro, Rc::default(), loop_limits)
+    }
+
+    /// A loop for another document of `agent`. It has the agent's engine, so that it can be set
+    /// up, until [`JsContext::rest`]. `None` while another context has it.
+    pub fn new_in(agent: &crate::Agent, limits: Limits, loop_limits: LoopLimits) -> Option<Self> {
+        let js = JsContext::of_agent(limits, agent)?;
+        let shared = &agent.0;
+        Some(Self::over(
+            js,
+            shared.micro.clone(),
+            shared.location.clone(),
+            loop_limits,
+        ))
+    }
+
+    fn over(
+        mut js: JsContext,
+        micro: Rc<Microtasks>,
+        location: Rc<RefCell<Option<ScriptLocation>>>,
+        loop_limits: LoopLimits,
+    ) -> Self {
         let state = Rc::new(LoopState {
             limits: loop_limits,
             now: Cell::new(0),
             clock: Rc::default(),
             started: Cell::new(true),
             time_origin: Cell::new(0.0),
-            location: Rc::default(),
+            location,
             raf: RefCell::new(Vec::new()),
             raf_running: RefCell::new(VecDeque::new()),
             next_raf_id: Cell::new(1),
