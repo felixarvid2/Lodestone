@@ -141,6 +141,12 @@ struct Entry {
     width: f32,
 }
 
+/// A list of OpenType features (tag, value) and its hash.
+type FeatureKey = (Vec<([u8; 4], u32)>, u64);
+
+/// How many feature lists keep their hash.
+const KNOWN_FEATURES: usize = 8;
+
 #[derive(Default)]
 struct Store {
     map: HashMap<HashedKey, Entry, BuildHasherDefault<PassThrough>>,
@@ -164,6 +170,8 @@ pub struct LayoutCache {
     /// The randomly keyed hasher of the shaping map's keys (see [`HashedKey`]). It outlives
     /// [`LayoutCache::clear`], so a key hashed before a clear still finds its entries after it.
     hasher: RandomState,
+    /// The last [`KNOWN_FEATURES`] lists that [`LayoutCache::features_key`] hashed.
+    feature_keys: RefCell<Vec<FeatureKey>>,
     pub(crate) blocks: Option<RefCell<crate::block_cache::Store>>,
     /// The plain block boxes of the last box tree (blocks of plain inline content and plain
     /// containers with their subtree), with block reuse (see [`crate::box_reuse`]).
@@ -291,7 +299,17 @@ impl LayoutCache {
         if features.is_empty() {
             return 0;
         }
-        self.hasher.hash_one(features).max(1)
+        // Each word of a text asks for the same list, and a page has a few.
+        let mut known = self.feature_keys.borrow_mut();
+        if let Some((_, key)) = known.iter().find(|(list, _)| list == features) {
+            return *key;
+        }
+        let key = self.hasher.hash_one(features).max(1);
+        if known.len() == KNOWN_FEATURES {
+            known.remove(0);
+        }
+        known.push((features.to_vec(), key));
+        key
     }
 
     /// `key` with the hash of it and `text`, for [`LayoutCache::get_hashed`] and

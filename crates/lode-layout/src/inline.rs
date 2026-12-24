@@ -1231,7 +1231,7 @@ fn trim_punctuation_pairs(text: &str, glyphs: &mut [ShapedGlyph]) -> f32 {
 }
 
 /// OpenType features as `(tag, value)`, in the order they apply.
-type FeatureList = Vec<([u8; 4], u32)>;
+pub(crate) type FeatureList = Vec<([u8; 4], u32)>;
 
 struct InlineContext<'a, T> {
     items: &'a [InlineItem],

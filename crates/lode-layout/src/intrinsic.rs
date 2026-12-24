@@ -694,6 +694,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             items,
             fonts: vec![None; items.len()],
             space_widths: Vec::new(),
+            features: None,
             open: Vec::new(),
         };
         let mut out = Intrinsic::default();
@@ -854,6 +855,8 @@ struct Measure<'a, 'b, T> {
     /// The width of a lone space by `item * 2 + small capitals`, measured once per item (empty
     /// until the first; see [`Measure::text_widths`]).
     space_widths: Vec<Option<f32>>,
+    /// The OpenType features of the last item whose text was measured.
+    features: Option<(usize, crate::inline::FeatureList)>,
     /// `Open` items whose `Close` has not been measured yet.
     open: Vec<usize>,
 }
@@ -959,6 +962,10 @@ impl<T: TextSystem> Measure<'_, '_, T> {
             self.space_widths.resize(self.items.len() * 2, None);
         }
         let known = space.and_then(|k| self.space_widths.get(k).copied().flatten());
+        let features = match self.features.take() {
+            Some((item, features)) if item == run.item => features,
+            _ => style.font_features(),
+        };
         let width = match (known, p.text.get(lo..hi)) {
             (Some(w), _) => w,
             (None, Some(slice)) => {
@@ -972,7 +979,7 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                     style.tab_size,
                     slice,
                     at,
-                    &style.font_features(),
+                    &features,
                     emoji_variant(style),
                 )
             }
@@ -994,7 +1001,7 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                     size,
                     (style.letter_spacing, style.word_spacing),
                     None,
-                    style.font_features(),
+                    features.clone(),
                     emoji_variant(style),
                 )
             };
@@ -1004,6 +1011,7 @@ impl<T: TextSystem> Measure<'_, '_, T> {
         } else {
             width
         };
+        self.features = Some((run.item, features));
         (min, width)
     }
 
