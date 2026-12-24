@@ -546,20 +546,22 @@ fn run(data: &[u8]) {
     page.js_mut().collect_garbage();
     let mut doc = doc.borrow_mut();
     doc.collect();
-    assert_eq!(page.js().tracked_wrappers(), 1);
     assert!(doc.is_pinned(doc.root()));
-    check_tree(&doc);
+    assert_eq!(check_tree(&doc), page.js().tracked_wrappers());
 }
 
-// After the IIFE and the last timer, only document is pinned. All live nodes
-// must be reachable exactly once and the child and sibling links must agree.
-fn check_tree(doc: &Document) {
+// After the IIFE and the last timer, no script refers to a node. The document stays pinned, and
+// so do nodes in its tree whose wrappers were given something to keep; the number of pinned nodes
+// is returned. A detached node has nothing to keep it: all live nodes must be reachable exactly
+// once, and the child and sibling links must agree.
+fn check_tree(doc: &Document) -> usize {
     assert!(doc.live_count() <= 8 + 4 * STEPS);
     let mut seen = HashSet::new();
+    let mut pinned = 0;
     let mut stack = vec![doc.root()];
     while let Some(parent) = stack.pop() {
         assert!(seen.insert(parent));
-        assert_eq!(doc.is_pinned(parent), parent == doc.root());
+        pinned += usize::from(doc.is_pinned(parent));
         let mut previous = None;
         for (i, child) in doc.children(parent).enumerate() {
             assert!(i < doc.live_count());
@@ -572,6 +574,7 @@ fn check_tree(doc: &Document) {
         assert_eq!(doc.node(parent).last_child(), previous);
     }
     assert_eq!(seen.len(), doc.live_count());
+    pinned
 }
 
 #[test]
