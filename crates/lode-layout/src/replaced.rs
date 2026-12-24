@@ -155,6 +155,9 @@ pub struct ImageMap {
     nodes: HashMap<NodeId, ImageEntry>,
     /// The loaded images of `content`, by the URL in the style (see [`crate::content_urls`]).
     pub urls: HashMap<Arc<str>, Arc<DecodedImage>>,
+    /// The loaded images of `shape-outside: url()` on floats, by the URL in the style (see
+    /// [`crate::shape_outside_urls`]): loaded in CORS anonymous mode for shape use.
+    pub shapes: HashMap<Arc<str>, Arc<DecodedImage>>,
 }
 
 impl ImageMap {

@@ -4,8 +4,10 @@
 //! Fake metrics at 16px: 8px per character, a line is 19.2px tall. The viewport is 800px wide.
 
 use lode_css::{
-    BasicShape, BorderRadius, ComputedStyle, Float, GeometryBox, LengthPercentage as LP,
-    LengthPercentageAuto as LPA, ShapeOutside, ShapeRadius,
+    BasicShape, BorderRadius, Color, ComputedStyle, Float, GeometryBox, Gradient,
+    GradientDirection, GradientItem, GradientKind, GradientPoint, GradientPosition,
+    LengthPercentage as LP, LengthPercentageAuto as LPA, ShapeOutside, ShapeOutsideImage,
+    ShapeRadius,
 };
 use std::sync::Arc;
 
@@ -28,6 +30,7 @@ fn shape_style(shape: Option<BasicShape>, reference_box: GeometryBox) -> ShapeOu
     ShapeOutside {
         shape,
         reference_box,
+        image: None,
     }
 }
 
@@ -563,4 +566,287 @@ fn a_zero_area_polygon_shortens_no_line() {
     );
     let r = line_rects(get(&t, p));
     assert!(approx(r[0].0, 0.0) && approx(r[0].2, 800.0), "{:?}", r[0]);
+}
+
+// ------------------------------------------------------------ image shapes
+
+fn linear(items: Vec<GradientItem>) -> ShapeOutsideImage {
+    ShapeOutsideImage::Gradient(Gradient {
+        interpolation: None,
+        kind: GradientKind::Linear(GradientDirection::Angle(90.0)),
+        repeating: false,
+        items,
+    })
+}
+
+fn alpha(a: u8) -> Color {
+    Color {
+        r: 0,
+        g: 0,
+        b: 0,
+        a,
+    }
+}
+
+fn stop(a: u8, percent: f32) -> GradientItem {
+    GradientItem::Stop {
+        color: alpha(a),
+        position: Some(GradientPosition::Percent(percent)),
+    }
+}
+
+fn image_style(
+    side: Float,
+    (w, h): (f32, f32),
+    image: ShapeOutsideImage,
+    threshold: f32,
+    margin: f32,
+) -> ComputedStyle {
+    with(float(side, w, h), |s| {
+        s.shape_outside = Some(Arc::new(ShapeOutside {
+            shape: None,
+            reference_box: GeometryBox::MarginBox,
+            image: Some(image),
+        }));
+        s.shape_image_threshold = threshold;
+        s.shape_margin = LP::Px(margin);
+    })
+}
+
+fn image_setup(
+    side: Float,
+    dims: (f32, f32),
+    image: ShapeOutsideImage,
+    threshold: f32,
+    margin: f32,
+    n: usize,
+    images: &crate::ImageMap,
+) -> (LayoutTree, NodeId) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(
+        body,
+        "div",
+        image_style(side, dims, image, threshold, margin),
+    );
+    let p = d.el(body, "div", block());
+    d.text(p, &words(n));
+    let t = layout_images(&d.doc, &d.styles, &FakeText, VIEWPORT, None, images);
+    (t, p)
+}
+
+#[test]
+fn a_linear_gradient_shape_wraps_at_the_opaque_half() {
+    let image = linear(vec![
+        stop(255, 0.0),
+        stop(255, 50.0),
+        stop(0, 50.0),
+        stop(0, 100.0),
+    ]);
+    let empty = crate::ImageMap::new();
+    let (t, p) = image_setup(
+        Float::Left,
+        (100.0, 100.0),
+        image.clone(),
+        0.0,
+        0.0,
+        80,
+        &empty,
+    );
+    let r = line_rects(get(&t, p));
+    assert!(approx(r[0].0, 50.0) && approx(r[0].2, 750.0), "{:?}", r[0]);
+    assert!(approx(r[5].0, 50.0), "{:?}", r[5]);
+    // Below the float the lines take the full width again.
+    assert!(approx(r[7].0, 0.0) && approx(r[7].2, 800.0), "{:?}", r[7]);
+
+    // A right float: the opaque half is on the right only with a reversed gradient.
+    let image = ShapeOutsideImage::Gradient(Gradient {
+        interpolation: None,
+        kind: GradientKind::Linear(GradientDirection::Angle(270.0)),
+        repeating: false,
+        items: vec![
+            stop(255, 0.0),
+            stop(255, 50.0),
+            stop(0, 50.0),
+            stop(0, 100.0),
+        ],
+    });
+    let (t, p) = image_setup(Float::Right, (100.0, 100.0), image, 0.0, 0.0, 80, &empty);
+    let r = line_rects(get(&t, p));
+    assert!(approx(r[0].0, 0.0) && approx(r[0].2, 750.0), "{:?}", r[0]);
+}
+
+#[test]
+fn shape_image_threshold_decides_which_alpha_is_inside() {
+    let image = linear(vec![stop(255, 0.0), stop(0, 100.0)]);
+    let empty = crate::ImageMap::new();
+    for (threshold, want) in [(0.25, 75.0), (0.5, 50.0), (0.75, 25.0)] {
+        let (t, p) = image_setup(
+            Float::Left,
+            (100.0, 100.0),
+            image.clone(),
+            threshold,
+            0.0,
+            80,
+            &empty,
+        );
+        let r = line_rects(get(&t, p));
+        assert!(
+            approx(r[0].0, want),
+            "threshold {threshold}: line {:?}, want x {want}",
+            r[0]
+        );
+    }
+    // A transparent gradient is an empty shape and shortens no line.
+    let clear = linear(vec![stop(0, 0.0), stop(0, 100.0)]);
+    let (t, p) = image_setup(Float::Left, (100.0, 100.0), clear, 0.0, 0.0, 40, &empty);
+    let r = line_rects(get(&t, p));
+    assert!(approx(r[0].0, 0.0) && approx(r[0].2, 800.0), "{:?}", r[0]);
+}
+
+#[test]
+fn shape_margin_grows_an_image_shape_up_to_the_margin_box() {
+    // Opaque left half x 0 .. 50; a 20px margin moves the line to x = 70.
+    let image = linear(vec![
+        stop(255, 0.0),
+        stop(255, 50.0),
+        stop(0, 50.0),
+        stop(0, 100.0),
+    ]);
+    let empty = crate::ImageMap::new();
+    let (t, p) = image_setup(
+        Float::Left,
+        (100.0, 100.0),
+        image.clone(),
+        0.0,
+        20.0,
+        80,
+        &empty,
+    );
+    let r = line_rects(get(&t, p));
+    assert!(approx(r[0].0, 70.0) && approx(r[0].2, 730.0), "{:?}", r[0]);
+
+    // The shape is the whole content box x 20 .. 120 (margin box x 0 .. 140); a 50px
+    // shape-margin is clipped to the margin box, so the line starts at 140.
+    let full = linear(vec![stop(255, 0.0), stop(255, 100.0)]);
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(
+        body,
+        "div",
+        with(
+            image_style(Float::Left, (100.0, 100.0), full, 0.0, 50.0),
+            |s| {
+                s.margin.left = LPA::Px(20.0);
+                s.margin.right = LPA::Px(20.0);
+            },
+        ),
+    );
+    let p = d.el(body, "div", block());
+    d.text(p, &words(80));
+    let t = d.layout();
+    let r = line_rects(get(&t, p));
+    assert!(approx(r[0].0, 140.0), "line 0: {:?}, want x 140", r[0]);
+}
+
+#[test]
+fn a_url_image_shape_uses_the_loaded_alpha_channel() {
+    // A 4 x 4 image: opaque on the left half, transparent on the right.
+    let mut pixels = vec![0u8; 4 * 4 * 4];
+    for y in 0..4usize {
+        for x in 0..2usize {
+            let i = (y * 4 + x) * 4;
+            pixels[i..i + 4].copy_from_slice(&[0, 0, 0, 255]);
+        }
+    }
+    let image = Arc::new(lode_image::DecodedImage::from_premultiplied(4, 4, pixels).unwrap());
+    let mut images = crate::ImageMap::new();
+    images.shapes.insert("shape.png".into(), image.clone());
+    let shape = ShapeOutsideImage::Url("shape.png".into());
+    let (t, p) = image_setup(
+        Float::Left,
+        (100.0, 100.0),
+        shape.clone(),
+        0.0,
+        0.0,
+        80,
+        &images,
+    );
+    let r = line_rects(get(&t, p));
+    assert!(approx(r[0].0, 50.0) && approx(r[5].0, 50.0), "{:?}", r[0]);
+    assert!(approx(r[7].0, 0.0), "{:?}", r[7]);
+
+    // A missing image is an empty shape (it shortens no line).
+    let (t, p) = image_setup(
+        Float::Left,
+        (100.0, 100.0),
+        shape.clone(),
+        0.0,
+        0.0,
+        40,
+        &crate::ImageMap::new(),
+    );
+    let r = line_rects(get(&t, p));
+    assert!(approx(r[0].0, 0.0) && approx(r[0].2, 800.0), "{:?}", r[0]);
+}
+
+#[test]
+fn image_threshold_compares_the_rendered_alpha_byte() {
+    // Alpha 128/255 is just above 0.5; at 0.6 the shape is empty.
+    let pixels = [0u8, 0, 0, 128].repeat(4 * 4);
+    let image = Arc::new(lode_image::DecodedImage::from_premultiplied(4, 4, pixels).unwrap());
+    let mut images = crate::ImageMap::new();
+    images.shapes.insert("a.png".into(), image);
+    let shape = ShapeOutsideImage::Url("a.png".into());
+    let (t, p) = image_setup(
+        Float::Left,
+        (100.0, 100.0),
+        shape.clone(),
+        0.5,
+        0.0,
+        80,
+        &images,
+    );
+    let r = line_rects(get(&t, p));
+    assert!(approx(r[0].0, 100.0), "{:?}", r[0]);
+    let (t, p) = image_setup(Float::Left, (100.0, 100.0), shape, 0.6, 0.0, 40, &images);
+    let r = line_rects(get(&t, p));
+    assert!(approx(r[0].0, 0.0) && approx(r[0].2, 800.0), "{:?}", r[0]);
+}
+
+#[test]
+fn radial_and_conic_gradient_shapes_stay_bounded() {
+    let empty = crate::ImageMap::new();
+    let radial = ShapeOutsideImage::Gradient(Gradient {
+        interpolation: None,
+        kind: GradientKind::Radial {
+            size: lode_css::RadialSize::Extent {
+                circle: true,
+                extent: lode_css::RadialExtent::ClosestSide,
+            },
+            center: GradientPoint::CENTER,
+        },
+        repeating: false,
+        items: vec![stop(255, 0.0), stop(255, 100.0), stop(0, 100.0)],
+    });
+    let (t, p) = image_setup(Float::Left, (100.0, 100.0), radial, 0.0, 0.0, 80, &empty);
+    let r = line_rects(get(&t, p));
+    // Line 0 reaches the circle near y = 19.2: x between 88 and 91 in the sampled grid.
+    assert!((88.0..=91.0).contains(&r[0].0), "line 0: {:?}", r[0]);
+    assert!(approx(r[7].0, 0.0), "{:?}", r[7]);
+
+    // A repeating conic gradient with hostile stops still produces finite lines.
+    let conic = ShapeOutsideImage::Gradient(Gradient {
+        interpolation: None,
+        kind: GradientKind::Conic {
+            from: 0.0,
+            center: GradientPoint::CENTER,
+        },
+        repeating: true,
+        items: vec![stop(255, 0.0), stop(0, 1e6), stop(255, -1e6)],
+    });
+    let (t, p) = image_setup(Float::Left, (100.0, 100.0), conic, 0.5, 1e30, 80, &empty);
+    for l in line_rects(get(&t, p)) {
+        assert!(l.0.is_finite() && l.1.is_finite() && l.2.is_finite());
+    }
 }

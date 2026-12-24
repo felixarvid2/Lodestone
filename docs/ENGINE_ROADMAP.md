@@ -1426,20 +1426,28 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   flow (CSS 2.1 §10.6.7): an auto content height grows to the bottom margin edge of the lowest
   one, unless it has a definite height or size containment (the floats then overflow it), and
   `min-height` / `max-height` clamp the grown height (§10.7).
-  `shape-outside` and `shape-margin` (CSS Shapes 1 §3, §4): **Implemented**. On a
-  float, `shape-outside: none | [<basic-shape> || <shape-box>]` accepts `inset()`, `rect()`, `xywh()` (with round),
-  `circle()`, `ellipse()` (including edge offsets), `shape()`, `polygon()` (nonzero or evenodd, at most 1024 vertices) and a
-  reference box (`margin-box`, `border-box`, `padding-box`, `content-box`; `margin-box` when
-  not given); `shape-margin` is a non-negative length-percentage of the containing block's
-  width. The shape is resolved against the reference box, clipped to it and grown by the
-  margin; line boxes beside the float wrap around the shape's edge over their vertical extent,
-  and the horizontal extent for a left/right float is the maximum right / minimum left edge
-  across the line; an empty shape shortens no line. Float placement, `clear` and a BFC's auto
-  height still use the float's margin box. For a polygon the fill rule does not change its
+  `shape-outside`, `shape-margin` and `shape-image-threshold` (CSS Shapes 1 §3, §4, §6.3):
+  **Implemented**. On a float, `shape-outside: none | [<basic-shape> || <shape-box>] | <image>`
+  accepts `inset()`, `rect()`, `xywh()` (with round), `circle()`, `ellipse()` (including edge
+  offsets), `shape()`, `polygon()` (nonzero or evenodd, at most 1024 vertices), a reference box
+  (`margin-box`, `border-box`, `padding-box`, `content-box`; `margin-box` when not given), and an
+  `<image>`: a `url()` or a linear/radial/conic (repeating) gradient. `shape-margin` is a
+  non-negative length-percentage of the containing block's width; `shape-image-threshold` is a
+  number, percentage or `calc()` clamped to `0..=1` (initial 0, not inherited). Basic shapes are
+  resolved against the reference box, clipped to it and grown by the margin; image shapes are
+  sized to the float's used content box and their first frame (or gradient) is sampled on a
+  bounded grid (at most 256 cells per side and 65 536 cells in total) into row extents where the
+  alpha is above the threshold, with `shape-margin` dilating the rows and clipped to the float's
+  margin box. Line boxes beside the float wrap around the shape's edge over their vertical
+  extent, and the horizontal extent for a left/right float is the maximum right / minimum left
+  edge across the line; an empty shape shortens no line. Float placement, `clear` and a BFC's
+  auto height still use the float's margin box. For a polygon the fill rule does not change its
   outer horizontal edge; an unclipped polygon is dilated exactly by `shape-margin` (rounded
   joins), and a shape clipped by its reference box grows its clipped horizontal extent by the
-  margin (no rounded offset corners there). Not supported: image shapes (`url()`,
-  `shape-image-threshold`) are invalid (the declaration is dropped). Tests:
+  margin (no rounded offset corners there). `url()` shape images load through the image loader
+  in CORS anonymous mode (CSS Shapes 1 §3); a missing or failed image is an empty shape.
+  Deviations: sampling quantises large boxes to the grid (a CSS-px cell for boxes up to
+  256 x 256), and `image-set()` is not an accepted `<image>` for `shape-outside`. Tests:
   `lode-css/tests/css.rs`, `lode-css/src/computed_value/specified.rs`,
   `lode-layout/src/tests/shape_outside.rs` and `lodestone/tests/shape_outside.rs`.
 - `initial-letter: normal | <number [1,∞]> [<integer [1,∞]> | drop | raise]?` on `::first-letter` (CSS Inline

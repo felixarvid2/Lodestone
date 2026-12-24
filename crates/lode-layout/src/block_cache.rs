@@ -1226,6 +1226,17 @@ fn walk<'b, T: TextSystem>(
     let mut boxes = 0;
     while let Some((b, l)) = stack.pop() {
         boxes += 1;
+        // The layout of a float shaped by a loaded image depends on that image, which is not
+        // part of the style; a container holding one is not kept (the subtree cache hashes it).
+        if matches!(
+            b.style
+                .shape_outside
+                .as_deref()
+                .and_then(|o| o.image.as_ref()),
+            Some(lode_css::ShapeOutsideImage::Url(_))
+        ) {
+            return None;
+        }
         if boxes > MAX_CONTAINER_BOXES || b.node != l.node || b.style != l.style {
             return None;
         }

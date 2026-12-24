@@ -255,6 +255,7 @@ pub(crate) enum Prop {
     ClipPath,
     Clip,
     ShapeOutside,
+    ShapeImageThreshold,
     ShapeMargin,
     TextUnderlineOffset,
     TextUnderlinePosition,
@@ -582,6 +583,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::ClipPath,
     Prop::Clip,
     Prop::ShapeOutside,
+    Prop::ShapeImageThreshold,
     Prop::ShapeMargin,
     Prop::TextUnderlineOffset,
     Prop::TextUnderlinePosition,
@@ -2717,6 +2719,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "clip-path" => vec![Prop::ClipPath],
         "clip" => vec![Prop::Clip],
         "shape-outside" => vec![Prop::ShapeOutside],
+        "shape-image-threshold" => vec![Prop::ShapeImageThreshold],
         "shape-margin" => vec![Prop::ShapeMargin],
         "mask-image" => vec![Prop::MaskImage],
         "mask-mode" => vec![Prop::MaskMode],
@@ -5121,6 +5124,17 @@ pub(crate) fn parse_opacity(tok: &Token) -> Option<f32> {
     Some(if v.is_nan() { 1.0 } else { v.clamp(0.0, 1.0) })
 }
 
+/// `shape-image-threshold`: an `<opacity-value>` (a number, percentage or `calc()` number),
+/// clamped to `0..=1` (CSS Shapes 1 §4).
+fn parse_shape_image_threshold(toks: &[Token]) -> Option<f32> {
+    let v = match toks {
+        [Token::Number { value, .. }] => *value as f32,
+        [Token::Percentage(p)] => *p as f32 / 100.0,
+        _ => parse_calc_number(toks)?,
+    };
+    Some(if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) })
+}
+
 /// `zoom`: `normal | reset | <number [0,∞]> | <percentage [0,∞]>` (CSS Viewport 1 §4;
 /// `reset` is a deliberate legacy extension, see [`crate::Zoom`]). Numbers and percentages
 /// may come from a math function; a negative or non-finite value is invalid, `0` and `0%`
@@ -6957,6 +6971,11 @@ fn parse_specified(
             out,
             Prop::ShapeOutside,
             Value::ShapeOutside(parse_shape_outside(toks)?.map(Box::new)),
+        ),
+        "shape-image-threshold" => spec(
+            out,
+            Prop::ShapeImageThreshold,
+            Value::Number(parse_shape_image_threshold(toks)?),
         ),
         "shape-margin" => spec(out, Prop::ShapeMargin, Value::Lp(lp_one(false)?)),
         "mix-blend-mode" => {

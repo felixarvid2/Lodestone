@@ -315,6 +315,7 @@ impl Store {
         styles: &lode_css::StyledDocument,
         roots: &[&BoxNode],
         viewport: (f32, f32),
+        images: &crate::ImageMap,
     ) {
         if self.seed == (0, 0) {
             use std::hash::BuildHasher;
@@ -328,7 +329,7 @@ impl Store {
         self.largest = 0;
         self.marks.clear();
         for root in roots {
-            self.mark(doc, styles, root, viewport);
+            self.mark(doc, styles, images, root, viewport);
         }
     }
 
@@ -370,6 +371,7 @@ impl Store {
         &mut self,
         doc: &Document,
         styles: &lode_css::StyledDocument,
+        images: &crate::ImageMap,
         root: &BoxNode,
         viewport: (f32, f32),
     ) {
@@ -431,6 +433,7 @@ impl Store {
             self.own(
                 doc,
                 styles,
+                images,
                 node,
                 &mut seqs[around],
                 b,
@@ -487,6 +490,7 @@ impl Store {
         &mut self,
         doc: &Document,
         styles: &lode_css::StyledDocument,
+        images: &crate::ImageMap,
         node: NodeId,
         seq: &mut u32,
         b: &BoxNode,
@@ -507,6 +511,19 @@ impl Store {
         h.word(b.kind as u64);
         h.node(b.node);
         h.word(self.styles.number(s, node, seq, pass));
+        // A `shape-outside: url()` float's wrap depends on the loaded image, which is not part
+        // of the style: hash the image with its address so a new image invalidates the mark.
+        if let Some(lode_css::ShapeOutsideImage::Url(url)) =
+            s.shape_outside.as_deref().and_then(|o| o.image.as_ref())
+        {
+            h.word(0x51a9_e001);
+            h.word(
+                images
+                    .shapes
+                    .get(url)
+                    .map_or(0, |i| Arc::as_ptr(i).addr() as u64),
+            );
+        }
         match b.extra.as_deref() {
             None => h.word(0),
             Some(BoxExtra::Marker(spec, style)) => {

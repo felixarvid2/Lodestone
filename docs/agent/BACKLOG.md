@@ -5585,7 +5585,16 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   the pointer cursor, click and context menu in page and frame documents; `area[href]` is now
   focusable and Enter on it is a click under the normal link rules; tests in
   `lodestone/tests/image_maps.rs`, `context_menu.rs`, `iframe_input.rs`.
-- [ ] `shape-outside` image shapes and `shape-image-threshold`
+- [x] `shape-outside` image shapes and `shape-image-threshold`
   `shape-outside: <image>` for `url()` and gradients on floats, loaded through the resource map
   like `background-image`, with the alpha threshold deciding the wrap shape; bounded image sizes,
   layout and pixel tests.
+  Done: `shape-outside` accepts `url()` and gradients (`linear-`, `radial-`, `conic-`, `repeating-`,
+  also as `image-set()`-less `<image>` values); `shape-image-threshold` (`<number>`,
+  `<percentage>` or `calc()`, clamped to `0..=1`, not inherited) picks the alpha threshold. The
+  image is sized to the float's content box and its first frame/gradient is sampled on at most
+  256 cells per side and 65 536 cells in total into row extents used for line wrapping;
+  `shape-margin` dilates the sampled rows and is clipped to the float's margin box; `url()`
+  images load through the image loader in CORS anonymous mode and are hashed into subtree layout
+  caches. Tests: `lode-css/tests/css.rs`, `lode-css/src/computed_value/specified.rs`,
+  `lode-layout/src/tests/shape_outside.rs` and `lodestone/tests/shape_outside.rs`.

@@ -350,13 +350,17 @@ and highlighting does not change it.
   MathML layout, `math-shift`, `math-auto` and the OpenType MATH table constants are not
   supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow` with `clip`, `ellipsis`, `<string>` and two values included). `writing-mode: vertical-rl | vertical-lr` lays out block-level boxes with block-level children or inline content in vertical columns, lays out a horizontal box inside a vertical one in its own axes (nested orthogonal boxes up to 8 deep), and paints text rotated 90° clockwise or upright per character (`text-orientation`), with a small Unicode Vertical_Orientation table; logical properties resolve their axes through the writing mode and direction; inline-block, floats, tables, flex and grid in vertical modes, text decorations, emphasis, shadows, ellipsis and bidi in vertical text are not supported.
 - Floats accept `shape-outside` (`inset()` with round, `circle()`, `ellipse()`, `polygon()`
-  with nonzero or evenodd fill and at most 1024 points, and a reference box
-  `margin-box | border-box | padding-box | content-box`) and `shape-margin` (a non-negative
-  length-percentage of the containing block's width): lines beside a float wrap around the
-  resolved shape, clipped to its reference box and grown by the margin (an unclipped polygon
-  is dilated exactly with rounded joins); float placement, `clear` and
-  block-formatting-context height keep the margin box. Image shapes (`url()`,
-  `shape-image-threshold`) are not supported.
+  with nonzero or evenodd fill and at most 1024 points, a reference box
+  `margin-box | border-box | padding-box | content-box`, and an image: `url()` or a
+  linear/radial/conic gradient), `shape-margin` (a non-negative length-percentage of the
+  containing block's width) and `shape-image-threshold` (a number, percentage or `calc()`
+  clamped to `0..=1`): lines beside a float wrap around the resolved shape, clipped to its
+  reference box and grown by the margin (an unclipped polygon is dilated exactly with rounded
+  joins), or around the alpha channel above the threshold of an image sized to the float's
+  content box (sampled on at most 256 x 256 cells and grown within the margin box). `url()`
+  shape images load in CORS anonymous mode; float placement, `clear` and
+  block-formatting-context height keep the margin box. `image-set()` is not accepted for
+  `shape-outside`.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
   and `outline` are painted (also on rounded corners; `groove`/`ridge`/`inset`/`outset` borders
   are painted solid; `outline-style: auto` draws a two-pixel focus ring in the UA focus colour

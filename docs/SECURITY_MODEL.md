@@ -888,6 +888,16 @@ In place or being built:
   a pattern. A conic gradient is rendered per pixel into a scratch pixmap no larger than the
   target surface (clipped to it), so its work and memory are bounded by the surface size per
   layer (at most 16 layers); the other kinds are shader-based.
+- `shape-outside` image shapes and `shape-image-threshold`: an `<image>` value is a `url()` or a
+  gradient (`image-set()` and other image functions are invalid). A `url()` longer than 8192 bytes
+  is invalid; shape images load through the image loader in CORS anonymous mode with its URL
+  policy, CSP, limits and page budgets (1024 distinct URLs, 128 MiB encoded, 512 MiB decoded),
+  and only a CORS-approved response supplies pixels. The first frame of an image (or the
+  gradient's alpha stops) is sampled over the float's content box on at most 256 cells per side
+  and 65 536 cells in total (a 256 x 256 grid), so a float of any size costs a bounded number of
+  samples and rows; coordinates and `shape-margin` are clamped to 10^7 px and the dilated rows
+  are clipped to the float's margin box. A missing, failed or fully transparent image is an empty
+  shape that shortens no line.
 - `border-image` (gradient sources only): a region of a border image (one of the four edges or
   the `fill` middle) in the `repeat`, `round` or `space` modes paints at most
   `lode_paint::MAX_BORDER_IMAGE_TILES` (64) tiles (the middle: 64 in total over both axes); a
