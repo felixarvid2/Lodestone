@@ -52,11 +52,16 @@ pub(crate) fn variable(value: &str) -> Option<(&str, Option<&str>)> {
 pub struct Rule<'a> {
     selector: &'a str,
     body: &'a str,
+    /// For an image file the fragment of its URL, which `:target` is about; `None` for a
+    /// snapshot of an inline element, whose document has the root and the target.
+    file: Option<&'a str>,
 }
 /// Most rules of the sheets of an image that are used.
 const MAX_RULES: usize = 512;
 
-pub fn rules<'a>(root: N<'a>) -> Option<Vec<Rule<'a>>> {
+/// The rules of the `<style>` elements in `root`, the later and more specific ones last. `file` is
+/// [`Rule::file`].
+pub fn rules<'a>(root: N<'a>, file: Option<&'a str>) -> Option<Vec<Rule<'a>>> {
     let mut rules = vec![];
     let mut total = 0;
     for n in root.descendants().filter(|n| n.has_tag_name("style")) {
@@ -81,7 +86,11 @@ pub fn rules<'a>(root: N<'a>) -> Option<Vec<Rule<'a>>> {
                 if rules.len() == MAX_RULES {
                     break;
                 }
-                rules.push(Rule { selector, body });
+                rules.push(Rule {
+                    selector,
+                    body,
+                    file,
+                });
             }
         }
     }
@@ -89,13 +98,14 @@ pub fn rules<'a>(root: N<'a>) -> Option<Vec<Rule<'a>>> {
     Some(rules)
 }
 /// Whether `n` matches `selector`: compounds of a type, ids and classes or `type:nth-of-type(n)`,
-/// with descendant and child combinators. `budget` pays for the elements looked at.
-fn matches(n: N<'_>, selector: &str, budget: &mut usize) -> Option<bool> {
+/// and in a file (see [`Rule::file`]) `:root`, `:target` and `:not()`, with descendant and child
+/// combinators. `budget` pays for the elements looked at.
+fn matches(n: N<'_>, selector: &str, file: Option<&str>, budget: &mut usize) -> Option<bool> {
     let (before, last) = match selector.rfind([' ', '\t', '\n', '\r', '\x0c', '>']) {
         Some(at) => (selector[..=at].trim_end(), &selector[at + 1..]),
         None => ("", selector),
     };
-    if !is(n, last) {
+    if !is(n, last, file) {
         return Some(false);
     }
     if before.is_empty() {
@@ -105,7 +115,7 @@ fn matches(n: N<'_>, selector: &str, budget: &mut usize) -> Option<bool> {
         return match n.parent_element() {
             Some(parent) => {
                 *budget = budget.checked_sub(selector.len())?;
-                matches(parent, before.trim_end(), budget)
+                matches(parent, before.trim_end(), file, budget)
             }
             None => Some(false),
         };
@@ -113,7 +123,7 @@ fn matches(n: N<'_>, selector: &str, budget: &mut usize) -> Option<bool> {
     let mut above = n.parent_element();
     while let Some(parent) = above {
         *budget = budget.checked_sub(selector.len())?;
-        if matches(parent, before, budget)? {
+        if matches(parent, before, file, budget)? {
             return Some(true);
         }
         above = parent.parent_element();
@@ -122,7 +132,7 @@ fn matches(n: N<'_>, selector: &str, budget: &mut usize) -> Option<bool> {
 }
 
 /// Whether `n` is what the compound selector `s` names.
-fn is(n: N<'_>, s: &str) -> bool {
+fn is(n: N<'_>, s: &str, file: Option<&str>) -> bool {
     if let Some((tag, idx)) = s.split_once(":nth-of-type(") {
         let Some(i) = idx
             .strip_suffix(')')
@@ -139,15 +149,36 @@ fn is(n: N<'_>, s: &str) -> bool {
                 .count()
                 == i;
     }
-    let end = s.find(['.', '#']).unwrap_or(s.len());
+    let end = s.find(['.', '#', ':']).unwrap_or(s.len());
     let (tag, mut rest) = s.split_at(end);
     if s.is_empty() || (tag != "*" && !tag.is_empty() && tag != n.tag_name().name()) {
         return false;
     }
     while let Some(kind) = rest.chars().next() {
-        let end = rest[1..].find(['.', '#']).map_or(rest.len(), |i| i + 1);
+        if let Some((inner, after)) = rest
+            .strip_prefix(":not(")
+            .filter(|_| file.is_some())
+            .and_then(|r| r.split_once(')'))
+        {
+            // An argument that is not known here leaves the rule out, as if it were alone.
+            let known = !inner.contains(':') || matches!(inner.trim(), ":root" | ":target");
+            if !known || is(n, inner.trim(), file) {
+                return false;
+            }
+            rest = after;
+            continue;
+        }
+        let end = rest[1..]
+            .find(['.', '#', ':'])
+            .map_or(rest.len(), |i| i + 1);
         let name = &rest[1..end];
-        let has = if kind == '#' {
+        let has = if kind == ':' {
+            match (name, file) {
+                ("root", Some(_)) => n == n.document().root_element(),
+                ("target", Some(id)) => !id.is_empty() && n.attribute("id") == Some(id),
+                _ => false,
+            }
+        } else if kind == '#' {
             n.attribute("id") == Some(name)
         } else {
             n.attribute("class")
@@ -343,7 +374,7 @@ impl<'a> Style<'a> {
         let mut important = Vec::new();
         for rule in rules {
             *budget = budget.checked_sub(class_cost + rule.selector.len())?;
-            if matches(n, rule.selector, budget)? {
+            if matches(n, rule.selector, rule.file, budget)? {
                 *budget = budget.checked_sub(rule.body.len())?;
                 st.declarations(rule.body, computed, false);
                 if rule.body.contains('!') {
@@ -418,7 +449,7 @@ impl<'a> Style<'a> {
         let class_cost = n.attribute("class").map_or(0, str::len);
         for rule in rules {
             *budget = budget.checked_sub(class_cost + rule.selector.len())?;
-            if matches(n, rule.selector, budget)? {
+            if matches(n, rule.selector, rule.file, budget)? {
                 out.push_str(rule.body);
                 out.push(';');
             }

@@ -196,3 +196,57 @@ fn a_style_sheet_in_a_cdata_section_of_an_svg_file_applies() {
         assert_eq!(px(&v.render(), 5, 5), BLUE);
     });
 }
+
+/// The fragment of the URL of an SVG image chooses what it shows: with `:target` in its styles
+/// (a "stack" of icons) or as a `<view>` (SVG 2 §16.3). The colours are those of Chromium.
+#[test]
+fn a_fragment_chooses_a_part_of_an_image() {
+    big_stack(|| {
+        let icon = |id: &str, fill: &str| {
+            format!(
+                "<svg viewBox=%220 0 4 4%22 class=%22i%22 id=%22{id}%22>\
+                 <path fill=%22{fill}%22 d=%22M0 0h4v4H0z%22/></svg>"
+            )
+        };
+        let stack = |css: &str| {
+            format!(
+                "data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 \
+                 viewBox=%220 0 4 4%22><style>{css}</style>{}{}</svg>",
+                icon("r", "red"),
+                icon("b", "blue")
+            )
+        };
+        let nested = stack(":root>svg{display:none}:root>svg:target{display:block}");
+        let class = stack(".i{display:none}.i:target{display:inline}");
+        let negated = stack("svg:not(:root):not(:target){display:none}");
+        let views = "data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 \
+                     viewBox=%220 0 8 4%22><view id=%22l%22 viewBox=%220 0 4 4%22/>\
+                     <view id=%22s%22 viewBox=%224 0 4 4%22/><path fill=%22red%22 d=%22M0 \
+                     0h4v4H0z%22/><path fill=%22blue%22 d=%22M4 0h4v4H4z%22/></svg>";
+        let shown = [
+            format!("{nested}#r"),
+            format!("{nested}#b"),
+            nested.clone(),
+            format!("{nested}#none"),
+            format!("{class}#b"),
+            format!("{negated}#%62"),
+            format!("{views}#l"),
+            format!("{views}#s"),
+        ];
+        let row = |f: &dyn Fn(&str) -> String| shown.iter().map(|u| f(u)).collect::<String>();
+        let html = format!(
+            "<!doctype html><style>body{{margin:0}}div{{height:20px;display:flex}}\
+             i,img{{width:20px;height:20px;background-size:100% 100%}}</style><div>{}</div><div>{}</div>",
+            row(&|u| format!("<i style=\"background-image:url('{u}')\"></i>")),
+            row(&|u| format!("<img src='{u}'>")),
+        );
+        if let Ok(p) = std::env::var("LODE_DUMP") {
+            std::fs::write(p, &html).unwrap();
+        }
+        let f = load(&html, 1.0).0.render();
+        for y in [10, 30] {
+            let got: Vec<_> = (0..8).map(|i| px(&f, i * 20 + 10, y)).collect();
+            assert_eq!(got, [RED, BLUE, WHITE, WHITE, BLUE, BLUE, RED, BLUE], "{y}");
+        }
+    });
+}

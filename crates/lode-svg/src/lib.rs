@@ -103,8 +103,8 @@ fn viewbox(n: N<'_>) -> Option<(f32, f32, f32, f32)> {
 }
 /// The natural size of the image: the `width` and `height` attributes that are lengths, and the
 /// proportions of those or of the `viewBox` (SVG 2 §8.3.4). As in browsers the style of the root
-/// has no say in it.
-fn natural(root: N<'_>) -> NaturalSize {
+/// has no say in it. The `viewBox` is that of `frame`: the root or a `<view>` in its place.
+fn natural(root: N<'_>, frame: N<'_>) -> NaturalSize {
     let side = |k| {
         let v = root.attribute(k)?.trim();
         length(v, 1.).filter(|n| *n >= 0. && !v.ends_with('%'))
@@ -112,7 +112,7 @@ fn natural(root: N<'_>) -> NaturalSize {
     let (width, height) = (side("width"), side("height"));
     let ratio = match (width, height) {
         (Some(w), Some(h)) => NaturalSize::of(w, h).ratio,
-        _ => viewbox(root)
+        _ => viewbox(frame)
             .map(|(_, _, w, h)| w / h)
             .filter(|r| r.is_finite() && *r > 0.),
     };
@@ -120,7 +120,7 @@ fn natural(root: N<'_>) -> NaturalSize {
         width,
         height,
         ratio,
-        stretches: stretches(root),
+        stretches: stretches(frame),
     }
 }
 /// Whether the content fills the viewport in both directions, whatever its proportions.
@@ -769,26 +769,56 @@ fn svg(n: N<'_>) -> bool {
 /// An independent SVG image, rasterized to premultiplied RGBA8 at its natural size. It is
 /// drawn again for other sizes ([`DecodedImage::drawn_at`]).
 pub fn decode(bytes: &[u8], limits: &ImageLimits) -> Result<DecodedImage, ImageError> {
-    let (image, natural) = render(bytes, View::Natural, limits, &mut (64 << 20), None)?;
-    let file = File {
+    File {
         bytes: bytes.into(),
+        target: "".into(),
         limits: *limits,
-    };
-    Ok(image.with_drawing(Arc::new(file), natural))
+    }
+    .decode()
+}
+
+/// What `image` shows when the fragment of its URL is `target`: an element that its styles know
+/// as `:target`, or a `<view>` (SVG 2 §16.3). `None` when that is what it shows anyway.
+pub fn decode_target(
+    image: &DecodedImage,
+    target: &str,
+    limits: &ImageLimits,
+) -> Option<DecodedImage> {
+    let bytes = image.drawing_source()?;
+    let has = |what: &str| bytes.windows(what.len()).any(|w| w == what.as_bytes());
+    if target.is_empty() || target.len() > 1024 || !(has(":target") || has("<view")) {
+        return None;
+    }
+    File {
+        bytes: Arc::clone(bytes),
+        target: target.into(),
+        limits: *limits,
+    }
+    .decode()
+    .ok()
 }
 
 /// The source of an image that could be drawn.
 struct File {
-    bytes: Box<[u8]>,
+    bytes: Arc<[u8]>,
+    /// The fragment of its URL.
+    target: Box<str>,
     limits: ImageLimits,
+}
+impl File {
+    fn decode(self) -> Result<DecodedImage, ImageError> {
+        let (bytes, view) = (&self.bytes, View::Natural(&self.target));
+        let (image, natural) = render(bytes, view, &self.limits, &mut (64 << 20), None)?;
+        Ok(image.with_drawing(Arc::new(self), natural))
+    }
 }
 impl Drawing for File {
     fn draw(&self, size: (f32, f32), pixels: (u32, u32), work: &mut u64) -> Option<DecodedImage> {
-        let view = View::Image(size, pixels);
+        let view = View::Image(size, pixels, &self.target);
         Some(render(&self.bytes, view, &self.limits, work, None).ok()?.0)
     }
 
-    fn source(&self) -> Option<&[u8]> {
+    fn source(&self) -> Option<&Arc<[u8]>> {
         Some(&self.bytes)
     }
 }
@@ -829,18 +859,19 @@ fn raster_scale(size: (f32, f32), scale: f32, limits: &ImageLimits) -> (f32, u32
 
 /// What is drawn: for the last two the size of the box in px and of the raster in pixels.
 #[derive(Clone, Copy)]
-enum View {
-    /// An image file in its natural size, or smaller when that is too much.
-    Natural,
+enum View<'a> {
+    /// An image file in its natural size, or smaller when that is too much. The text is the
+    /// fragment of its URL, also for the next one.
+    Natural(&'a str),
     /// An image file in a box.
-    Image((f32, f32), (u32, u32)),
+    Image((f32, f32), (u32, u32), &'a str),
     /// The snapshot of an inline element, whose root has its effects from the box.
     Inline((f32, f32), (u32, u32)),
 }
 
 fn render(
     bytes: &[u8],
-    view: View,
+    view: View<'_>,
     limits: &ImageLimits,
     work: &mut u64,
     given: Option<Pictures<'_>>,
@@ -864,15 +895,28 @@ fn render(
     if !root.has_tag_name("svg") || !svg(root) {
         return Err(ImageError::UnsupportedFormat);
     }
-    let rules = style::rules(root).ok_or_else(invalid)?;
+    let target = match view {
+        View::Natural(target) | View::Image(_, _, target) => Some(target),
+        View::Inline(..) => None,
+    };
+    let rules = style::rules(root, target).ok_or_else(invalid)?;
     let mut budget = 8 * 1024 * 1024;
     let outer = Style::default()
         .cascade(root, &rules, &mut budget)
         .ok_or_else(invalid)?;
-    let natural = natural(root);
+    let frame = target
+        .filter(|id| !id.is_empty())
+        .and_then(|id| {
+            let mut views = root
+                .descendants()
+                .filter(|n| n.has_tag_name("view") && svg(*n));
+            views.find(|n| n.attribute("id") == Some(id) && viewbox(*n).is_some())
+        })
+        .unwrap_or(root);
+    let natural = natural(root, frame);
     let (size, (width, height)) = match view {
-        View::Image(size, px) | View::Inline(size, px) => (size, px),
-        View::Natural => {
+        View::Image(size, px, _) | View::Inline(size, px) => (size, px),
+        View::Natural(_) => {
             // An image without an area is an empty one, not a broken one.
             let (w, h) = natural.concrete(None, None, DEFAULT_SIZE);
             let size = (w.max(1e-3), h.max(1e-3));
@@ -928,7 +972,7 @@ fn render(
     };
     let before = scene.work;
     let done = match view {
-        _ if empty_view(root) => Some(()),
+        _ if empty_view(frame) => Some(()),
         View::Inline(..) => {
             let sp = Space {
                 depth: 1,
@@ -937,7 +981,7 @@ fn render(
             scene.content(&mut pix, root, &outer, sp, false)
         }
         _ => {
-            let sp = sp.image(root, size, natural);
+            let sp = sp.image(frame, size, natural);
             scene.node(&mut pix, root, &Style::default(), sp, false)
         }
     };

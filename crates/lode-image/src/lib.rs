@@ -374,7 +374,7 @@ impl DecodedImage {
     }
 
     /// The file of a drawing, which other drawings can take parts of (`<use>`).
-    pub fn drawing_source(&self) -> Option<&[u8]> {
+    pub fn drawing_source(&self) -> Option<&Arc<[u8]>> {
         self.vector.as_ref()?.source()
     }
 

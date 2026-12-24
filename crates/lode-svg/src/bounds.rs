@@ -72,7 +72,7 @@ pub fn places(source: &str, size: (f32, f32)) -> Option<Vec<(usize, Place)>> {
             ids.entry(id).or_insert(n);
         }
     }
-    let mut scene = Scene::new(ids, style::rules(root)?, 0, 0);
+    let mut scene = Scene::new(ids, style::rules(root, None)?, 0, 0);
     let outer = Style::default().cascade(root, &scene.rules, &mut scene.bytes_left)?;
     let sp = Space {
         depth: 1,

@@ -209,6 +209,8 @@ fn next_generation() -> u64 {
 #[derive(Clone, Debug, PartialEq)]
 struct Choice {
     url: Url,
+    /// The fragment of the URL as written, which can choose a part of a drawing.
+    fragment: String,
     density: f32,
     /// The `crossorigin` attribute of the `<img>`.
     cors: CrossOrigin,
@@ -419,6 +421,8 @@ pub(crate) struct PageImages {
     /// Every URL looked up so far and its result; kept for the life of the page, so an already
     /// decoded URL is reused and the page-wide caps keep counting across mutations.
     resources: HashMap<Key, Option<Arc<DecodedImage>>>,
+    /// The parts of drawings that the fragments of URLs choose, by drawing and fragment.
+    fragments: Vec<(Arc<DecodedImage>, String, Arc<DecodedImage>)>,
     clean: HashSet<Key>,
     encoded_total: u64,
     /// The source each `<img>` node was last synced to (also for one that failed to load), to see
@@ -546,6 +550,7 @@ pub(crate) fn load_with_policy(
         base: base.clone(),
         allow_file,
         resources: HashMap::new(),
+        fragments: Vec::new(),
         clean: HashSet::new(),
         encoded_total: 0,
         node_choice: Default::default(),
@@ -823,6 +828,7 @@ impl PageImages {
             let key = (url, CrossOrigin::None);
             self.exclusive.remove(&key);
             if let Some(image) = self.image_of(&key.0, key.1, self.referrer_policy) {
+                let image = self.at_fragment(image, &fragment_of(link));
                 let sprites = &mut self.inline.sprites;
                 let name = format!("lode-picture-{}", sprites.files);
                 sprites.files += 1;
@@ -1021,6 +1027,7 @@ impl PageImages {
     fn choice(&self, el: &lode_dom::ElementData, chosen: &responsive::Chosen) -> Option<Choice> {
         Some(Choice {
             url: resolve(&self.base, &chosen.url)?,
+            fragment: fragment_of(&chosen.url),
             density: chosen.density,
             cors: CrossOrigin::from_attr(el.attr("crossorigin")),
         })
@@ -1030,6 +1037,7 @@ impl PageImages {
     fn show(&mut self, id: NodeId, choice: &Choice, policy: ReferrerPolicy) {
         match self.image_of(&choice.url, choice.cors, policy) {
             Some(image) => {
+                let image = self.at_fragment(image, &choice.fragment);
                 self.by_node
                     .insert(id, lode_layout::ImageEntry::loaded(image, choice.density));
             }
@@ -1339,20 +1347,23 @@ impl PageImages {
         self.put_off
             .retain(|n, _| !choices.get(n).is_some_and(same));
         let mut nodes = Vec::new();
-        for (node, choice) in &self.node_choice {
-            if same(choice) && !self.refused_nodes.contains(node) {
-                nodes.push(*node);
-                match &image {
-                    Some(image) => {
-                        self.by_node.insert(
-                            *node,
-                            lode_layout::ImageEntry::loaded(Arc::clone(image), choice.density),
-                        );
-                    }
-                    // The chosen source failed: the image is broken, whatever it showed before.
-                    None => {
-                        self.by_node.remove(node);
-                    }
+        let shown: Vec<_> = self
+            .node_choice
+            .iter()
+            .filter(|(node, choice)| same(choice) && !self.refused_nodes.contains(node))
+            .map(|(node, choice)| (*node, choice.fragment.clone(), choice.density))
+            .collect();
+        for (node, fragment, density) in shown {
+            nodes.push(node);
+            match &image {
+                Some(image) => {
+                    let image = self.at_fragment(Arc::clone(image), &fragment);
+                    self.by_node
+                        .insert(node, lode_layout::ImageEntry::loaded(image, density));
+                }
+                // The chosen source failed: the image is broken, whatever it showed before.
+                None => {
+                    self.by_node.remove(&node);
                 }
             }
         }
@@ -1360,6 +1371,32 @@ impl PageImages {
         self.refresh_counts();
         // A failure changes the layout too: a broken image may show its alt text.
         (image.is_some() || !nodes.is_empty()).then_some(nodes)
+    }
+
+    /// What `image` shows when the fragment of its URL is `fragment`, kept for the next use.
+    fn at_fragment(&mut self, image: Arc<DecodedImage>, fragment: &str) -> Arc<DecodedImage> {
+        if fragment.is_empty() || !image.is_drawing() {
+            return image;
+        }
+        let known = self
+            .fragments
+            .iter()
+            .find(|(of, name, _)| name == fragment && Arc::ptr_eq(of, &image));
+        if let Some((_, _, part)) = known {
+            return Arc::clone(part);
+        }
+        if self.fragments.len() >= MAX_FRAGMENTS {
+            return image;
+        }
+        let limits = decode_limits(self.stats.decoded_bytes);
+        let Some(part) = lode_svg::decode_target(&image, fragment, &limits) else {
+            return image;
+        };
+        self.stats.decoded_bytes += part.byte_len();
+        let part = Arc::new(part);
+        self.fragments
+            .push((image, fragment.to_owned(), Arc::clone(&part)));
+        part
     }
 
     /// The image of `url`: from the resource map, or loaded now if the request cap allows (an
@@ -1812,6 +1849,7 @@ pub(crate) fn load_backgrounds(
             images.exclusive.remove(&(url.clone(), CrossOrigin::None));
         }
         if let Some(image) = images.image_of(&url, CrossOrigin::None, images.referrer_policy) {
+            let image = images.at_fragment(image, &fragment_of(&style_url));
             images.backgrounds.insert(style_url, image);
             any = true;
         }
@@ -1838,6 +1876,7 @@ pub(crate) fn load_shapes(images: &mut PageImages, tree: &lode_layout::LayoutTre
                 .remove(&(url.clone(), CrossOrigin::Anonymous));
         }
         if let Some(image) = images.image_of(&url, CrossOrigin::Anonymous, images.referrer_policy) {
+            let image = images.at_fragment(image, &fragment_of(&style_url));
             images.by_node.shapes.insert(style_url, image);
             any = true;
         }
@@ -1957,6 +1996,17 @@ pub(crate) fn affects(doc: &Document, batch: &lode_dom::MutationBatch) -> bool {
             // Any kind added later.
             _ => true,
         })
+}
+
+/// Most parts of drawings that a page chooses with the fragments of URLs; one more shows the
+/// drawing as it is.
+const MAX_FRAGMENTS: usize = 256;
+
+/// The fragment of a URL as written in an attribute or a style, decoded; empty without one.
+fn fragment_of(src: &str) -> String {
+    src.trim_matches(|c: char| c.is_ascii_whitespace())
+        .split_once('#')
+        .map_or_else(String::new, |(_, f)| crate::fragment::percent_decode(f))
 }
 
 /// Resolves an `src` or `url()` value (leading and trailing ASCII white space removed) against
