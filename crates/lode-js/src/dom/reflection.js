@@ -195,6 +195,7 @@
     share(P.ElementPrototype,"classList",{__proto__:null,get:classList,set(v){set(this,"class",v)},configurable:true,enumerable:true});
     share(C.html,"dataset",{__proto__:null,configurable:true,enumerable:true,get:dataGetters[0],set:undefined});
     share(C.svg,"dataset",{__proto__:null,configurable:true,enumerable:true,get:dataGetters[1],set:undefined});
+    share(C.math,"dataset",{__proto__:null,configurable:true,enumerable:true,get:dataGetters[2],set:undefined});
     share(P.global,"DOMTokenList",{__proto__:null,value:DOMTokenList,writable:true,configurable:true});
     share(P.global,"DOMStringMap",{__proto__:null,value:DOMStringMap,writable:true,configurable:true});
 })

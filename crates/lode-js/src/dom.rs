@@ -299,6 +299,7 @@ struct Protos {
     node: JsObject,
     element: JsObject,
     svg_element: JsObject,
+    mathml_element: JsObject,
     html_element: JsObject,
     extra_html: HashMap<&'static str, JsObject>,
     /// The interfaces of the SVG elements that have one of their own.
@@ -730,6 +731,7 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
             Some(NodeData::Element(e)) if e.namespace == Namespace::Svg => {
                 p.extra_svg.get(e.name.as_str()).unwrap_or(&p.svg_element)
             }
+            Some(NodeData::Element(e)) if e.namespace == Namespace::MathMl => &p.mathml_element,
             Some(NodeData::Element(_)) => &p.element,
             Some(NodeData::Text(_)) if doc.is_cdata_section(id) => &p.cdata_section,
             Some(NodeData::Text(_)) => &p.text,

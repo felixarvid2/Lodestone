@@ -56,6 +56,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, p: &Protos) -> JsResult<()
         &[
             (&g, "TextTrack", HIDDEN),
             (&g, "TextTrackList", HIDDEN),
+            (&g, "TextTrackCue", HIDDEN),
             (&g, "VTTCue", HIDDEN),
             (&g, "TextTrackCueList", HIDDEN),
             (t, "track", ENUMERABLE),

@@ -1,6 +1,6 @@
 //! CDATA sections, processing instructions and the interface objects over objects the engine
 //! has. The expected values are Chromium's.
-use lode_js::{JsContext, Limits, Value};
+use lode_js::{EventLoop, Limits, LoopLimits, Value};
 use std::{cell::RefCell, rc::Rc};
 
 fn check(src: &'static str) {
@@ -11,7 +11,9 @@ fn check(src: &'static str) {
                 "<!doctype html><body><div id=d></div><svg id=s><![CDATA[x<y]]></svg>",
             )
             .document;
-            let mut c = JsContext::new(Limits::default());
+            let mut events = EventLoop::new(Limits::default(), LoopLimits::default());
+            let c = events.js_mut();
+            c.set_secure_context(true);
             c.attach_document(Rc::new(RefCell::new(d))).unwrap();
             let prelude = "const d=document;
                 function ok(v,k){if(!v)throw Error(k)}
@@ -138,6 +140,86 @@ fn script_makes_cdata_sections_and_instructions() {
  // In HTML, inline SVG included, the markup is text.
  const inline = d.getElementById("s").firstChild;
  same([inline.nodeName, inline.data], ["#text", "x<y"]);
+ "##,
+    );
+}
+
+#[test]
+fn objects_the_engine_has_are_instances_of_their_interfaces() {
+    check(
+        r##"
+ const chain = v => { const out = []; for (let p = Object.getPrototypeOf(v); p && p !== Object.prototype; p = Object.getPrototypeOf(p)) out.push(tag(p)); return out; };
+ const illegal = names => names.forEach(n => {
+   const own = Object.getOwnPropertyDescriptor(window, n);
+   ok(own && !own.enumerable, n);
+   throws("TypeError", () => new window[n]());
+ });
+ illegal(["Performance", "PerformanceTiming", "PerformanceNavigation", "StyleSheet",
+   "AbstractRange", "TextTrackCue", "MathMLElement", "Permissions", "UserActivation",
+   "Clipboard", "Scheduler"]);
+ same(chain(performance), ["Performance", "EventTarget"]);
+ ok(Object.getPrototypeOf(Performance) === EventTarget, "constructor chain");
+ same(Object.keys(performance), []);
+ ok(performance.now() >= 0 && performance.timeOrigin >= 0, "clock");
+ same([tag(performance.timing), tag(performance.navigation), String(performance.timing)],
+      ["PerformanceTiming", "PerformanceNavigation", "[object PerformanceTiming]"]);
+ ok(performance.timing instanceof PerformanceTiming, "timing");
+ ok(performance.navigation instanceof PerformanceNavigation, "navigation");
+ same([performance.navigation.type, PerformanceNavigation.TYPE_RESERVED], [0, 255]);
+ same(performance.navigation.toJSON(), {type: 0, redirectCount: 0});
+ same(Object.keys(performance.timing.toJSON()).length, 21);
+ same(Object.keys(performance.toJSON()), ["timeOrigin", "timing", "navigation"]);
+ throws("TypeError", () => PerformanceTiming.prototype.navigationStart);
+ performance.mark("m");
+ same(performance.getEntriesByName("m").length, 1);
+ let heard = 0;
+ performance.addEventListener("x", () => heard++);
+ performance.dispatchEvent(new Event("x"));
+ same(heard, 1);
+
+ d.head.innerHTML = "<style>p{}</style>";
+ const sheet = d.styleSheets[0];
+ same(chain(sheet), ["CSSStyleSheet", "StyleSheet"]);
+ same([sheet.type, sheet.disabled, sheet.ownerNode.localName], ["text/css", false, "style"]);
+ same(chain(new CSSStyleSheet()), ["CSSStyleSheet", "StyleSheet"]);
+
+ const range = d.createRange();
+ const fixed = new StaticRange({startContainer: d.body, startOffset: 0, endContainer: d.body, endOffset: 1});
+ same([chain(range), chain(new Range()), chain(fixed)],
+      [["Range", "AbstractRange"], ["Range", "AbstractRange"], ["StaticRange", "AbstractRange"]]);
+ same([fixed.endOffset, fixed.collapsed, range.collapsed, fixed.startContainer === d.body],
+      [1, false, true, true]);
+
+ const cue = new VTTCue(1, 2, "t");
+ same(chain(cue), ["VTTCue", "TextTrackCue", "EventTarget"]);
+ same([cue.startTime, cue.endTime, cue.id, cue.track, cue.text], [1, 2, "", null, "t"]);
+
+ const math = d.createElementNS("http://www.w3.org/1998/Math/MathML", "mi");
+ same(chain(math), ["MathMLElement", "Element", "Node", "EventTarget"]);
+ math.dataset.a = "1";
+ math.style.color = "red";
+ same([math.getAttribute("data-a"), math.getAttribute("style"), typeof math.focus, math.onclick,
+       math.tabIndex], ["1", "color: red;", "function", null, -1]);
+
+ same([tag(navigator.permissions), tag(navigator.userActivation), tag(scheduler)],
+      ["Permissions", "UserActivation", "Scheduler"]);
+ ok(navigator.permissions instanceof Permissions, "permissions");
+ ok(navigator.userActivation instanceof UserActivation, "activation");
+ ok(navigator.clipboard instanceof Clipboard && navigator.clipboard instanceof EventTarget, "clipboard");
+ ok(scheduler instanceof Scheduler, "scheduler");
+ same([navigator.userActivation.isActive, typeof scheduler.postTask, typeof scheduler.yield,
+       typeof navigator.permissions.query], [false, "function", "function", "function"]);
+
+ ok(WebKitCSSMatrix === DOMMatrix, "alias");
+
+ for (const name of ["onstorage", "onpointercancel", "onlanguagechange", "onmessageerror"])
+   ok(name in window && window[name] === null, name);
+ const got = [];
+ window.onstorage = e => got.push(e.type);
+ dispatchEvent(new StorageEvent("storage"));
+ d.body.setAttribute("onlanguagechange", "window.heard = event.type");
+ dispatchEvent(new Event("languagechange"));
+ same([got, window.heard], [["storage"], "languagechange"]);
  "##,
     );
 }

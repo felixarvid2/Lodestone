@@ -693,7 +693,7 @@ pub(super) fn install_signals(ctx: &mut Context) -> JsResult<()> {
         .ok_or_else(illegal)?;
     let mut surface = vec![];
     if global.get(js_string!("setTimeout"), ctx)?.is_callable() {
-        for name in ["TaskController", "TaskSignal", "scheduler"] {
+        for name in ["TaskController", "TaskSignal", "Scheduler", "scheduler"] {
             surface.push((&global, name, HIDDEN));
         }
     }

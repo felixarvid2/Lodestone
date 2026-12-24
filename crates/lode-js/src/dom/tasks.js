@@ -86,7 +86,14 @@
     if (C.timed) {
         value("TaskController",TaskController);
         value("TaskSignal",TaskSignal);
-        value("scheduler",{postTask,yield(){return postTask(()=>undefined)}});
+        const only = {__proto__:null};
+        class Scheduler {
+            constructor(k) {if (k !== only) throw new Type("Illegal constructor")}
+            postTask(callback, options = null) {return postTask(callback, options)}
+            yield() {return postTask(()=>undefined)}
+        }
+        value("Scheduler",Scheduler);
+        value("scheduler",new Scheduler(only));
     }
 
     const pending = new C.Set(), held = new C.Set(), data = new P.WeakMap(), token = {__proto__:null};

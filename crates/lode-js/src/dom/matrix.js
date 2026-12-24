@@ -274,6 +274,8 @@
     const api=[DOMMatrixReadOnly,DOMMatrix,DOMPointReadOnly,DOMPoint,DOMQuad];
     for(let i=0;i<api.length;i++)
         share(P.global,api[i].name,{__proto__:null,value:api[i],writable:true,configurable:true});
+    // The legacy window alias (Geometry Interfaces).
+    share(P.global,"WebKitCSSMatrix",{__proto__:null,value:DOMMatrix,writable:true,configurable:true});
 
     // Canvas and Typed OM use this private factory even if a page replaces
     // the globals or the public conversion and multiplication methods.

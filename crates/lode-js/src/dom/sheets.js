@@ -738,8 +738,26 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
         try{change(s);}catch(e){s.rules=old;throw e;}
         detachList(s,old);
     }
-    class CSSStyleSheet {
+    class StyleSheet {
+        constructor(t){if(t!==token)throw new Invalid("Illegal constructor");}
+        get ownerNode(){const s=sheetState(this);return s.stamp===null||current(s)?s.owner:null;}
+        get type(){sheetState(this);return "text/css";}
+        get href(){const s=sheetState(this);if(!s.external)return s.moduleURL??null;
+            const raw=s.owner.getAttribute("href")??"";
+            try{return new URL(raw,document.URL).href;}catch{return raw;}}
+        get title(){return this.ownerNode?.getAttribute("title")||null;}
+        get media(){return sheetState(this).media;}
+        set media(value){setMedia(sheetState(this).media,value);}
+        get disabled(){const s=sheetState(this);return s.owner?s.owner.hasAttribute("disabled"):s.disabled;}
+        set disabled(v){
+            const s=sheetState(this);
+            if(s.owner)s.owner.toggleAttribute("disabled",!!v);
+            else {const old=s.disabled;s.disabled=!!v;try{change(s);}catch(e){s.disabled=old;throw e;}}
+        }
+    }
+    class CSSStyleSheet extends StyleSheet {
         constructor(options=undefined,owner=null,external=false){
+            super(token);
             const constructed=options!==token;
             if(constructed){owner=null;external=false;}
             const doc=owner?.ownerDocument??document;
@@ -756,27 +774,13 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
         }
         get cssRules(){const s=sheetState(this);refresh(s);return s.list;}
         get rules(){const s=sheetState(this);refresh(s);return s.list;}
-        get ownerNode(){const s=sheetState(this);return s.stamp===null||current(s)?s.owner:null;}
-        get type(){return "text/css";}
-        get href(){const s=sheetState(this);if(!s.external)return s.moduleURL??null;
-            const raw=s.owner.getAttribute("href")??"";
-            try{return new URL(raw,document.URL).href;}catch{return raw;}}
-        get title(){return this.ownerNode?.getAttribute("title")||null;}
-        get media(){return sheetState(this).media;}
-        set media(value){setMedia(sheetState(this).media,value);}
-        get disabled(){const s=sheetState(this);return s.owner?s.owner.hasAttribute("disabled"):s.disabled;}
-        set disabled(v){
-            const s=sheetState(this);
-            if(s.owner)s.owner.toggleAttribute("disabled",!!v);
-            else {const old=s.disabled;s.disabled=!!v;try{change(s);}catch(e){s.disabled=old;throw e;}}
-        }
         insertRule(rule,index=0){return insert(sheetState(this),null,rule,index);}
         deleteRule(index){remove(sheetState(this),null,index);}
         replaceSync(source){replaceRules(this,arguments);}
         async replace(source){replaceRules(this,arguments);return this;}
     }
     const exposed=[CSSGroupingRule,CSSConditionRule,CSSSupportsRule,CSSLayerBlockRule,CSSLayerStatementRule,CSSContainerRule,CSSPageRule,CSSMarginRule,CSSPropertyRule,CSSStartingStyleRule,CSSScopeRule,
-                    CSSRule,CSSRuleList,StyleSheetList,CSSStyleSheet,CSSStyleRule,CSSMediaRule,
+                    CSSRule,CSSRuleList,StyleSheetList,StyleSheet,CSSStyleSheet,CSSStyleRule,CSSMediaRule,
                     CSSImportRule,CSSNamespaceRule,CSSCounterStyleRule,CSSFontFeatureValuesRule,CSSFontFaceRule,CSSKeyframesRule,CSSKeyframeRule,MediaList];
     for(let i=0;i<exposed.length;i++)expose(exposed[i].name,exposed[i]);
     share(P.css,"registerProperty",{__proto__:null,configurable:true,writable:true,value:function registerProperty(definition){

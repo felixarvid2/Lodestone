@@ -77,8 +77,8 @@ use std::time::Instant;
 use boa_engine::builtins::promise::{OperationType, Promise};
 use boa_engine::context::HostHooks;
 use boa_engine::job::{Job, JobExecutor, PromiseJob};
-use boa_engine::object::ObjectInitializer;
 use boa_engine::object::builtins::JsArray;
+use boa_engine::object::{ConstructorBuilder, ObjectInitializer};
 use boa_engine::property::Attribute;
 use boa_engine::{
     Context, JsData, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Script, Source,
@@ -981,19 +981,33 @@ fn install(ctx: &mut Context, state: Rc<LoopState>) -> JsResult<()> {
         ctx.register_global_builtin_callable(name, len, NativeFunction::from_fn_ptr(f))?;
     }
     let origin = NativeFunction::from_fn_ptr(performance_time_origin).to_js_function(ctx.realm());
-    let performance = crate::dom::performance_object(ctx)
-        .function(
-            NativeFunction::from_fn_ptr(performance_now),
-            js_string!("now"),
-            0,
-        )
+    // The interface; the chain to `EventTarget` is made when a document is attached.
+    let mut interface = ConstructorBuilder::new(
+        ctx,
+        NativeFunction::from_fn_ptr(|_, _, _| {
+            Err(JsNativeError::typ()
+                .with_message("Illegal constructor")
+                .into())
+        }),
+    );
+    interface.name("Performance").length(0);
+    let now =
+        NativeFunction::from_fn_ptr(performance_now).to_js_function(interface.context().realm());
+    interface
+        .property(js_string!("now"), now, Attribute::all())
         .accessor(
             js_string!("timeOrigin"),
             Some(origin),
             None,
             Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
-        )
-        .build();
+        );
+    let interface = interface.build();
+    ctx.register_global_property(
+        js_string!("Performance"),
+        interface.constructor(),
+        Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
+    )?;
+    let performance = crate::dom::performance_object(ctx, interface.prototype());
     ctx.register_global_property(
         js_string!("performance"),
         performance,

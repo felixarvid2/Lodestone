@@ -17,7 +17,7 @@
     function brand(p,obj){
         if(p===C.event)C.data(obj);
         // The focus operation itself wants an element.
-        else if(p!==C.svg)control(obj,P.mapGet(names,p));
+        else if(p!==C.svg&&p!==C.math)control(obj,P.mapGet(names,p));
     }
     function prop(p,name,read,write) {
         share(p,name,{__proto__:null,configurable:true,enumerable:true,
@@ -270,8 +270,8 @@
                 dispatch(next,new F("focus",{__proto__:null,relatedTarget:old}));
         }
     }
-    for(let i=0;i<2;i++){
-        const target=i?C.svg:html;
+    for(let i=0;i<3;i++){
+        const target=i===0?html:i===1?C.svg:C.math;
         method(target,"focus",function (options) {
             const visible=options?.focusVisible;
             move(this,true,!!options?.preventScroll,visible===undefined?visible:!!visible);

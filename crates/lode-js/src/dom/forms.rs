@@ -763,6 +763,8 @@ pub(super) fn install(
         (&p.html_element, "blur", METHOD),
         (&p.svg_element, "focus", METHOD),
         (&p.svg_element, "blur", METHOD),
+        (&p.mathml_element, "focus", METHOD),
+        (&p.mathml_element, "blur", METHOD),
         (form, "autocomplete", RW),
         (form, "acceptCharset", RW),
     ]);

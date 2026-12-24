@@ -223,6 +223,10 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "volumechange",
     "cuechange",
     "selectstart",
+    "pointercancel",
+    "storage",
+    "languagechange",
+    "messageerror",
 ];
 
 /// The handler attributes of `<body>` that belong to `window`.
@@ -238,6 +242,9 @@ const BODY_EVENTS: &[&str] = &[
     "hashchange",
     "message",
     "resize",
+    "storage",
+    "languagechange",
+    "messageerror",
 ];
 
 /// Whether `name` (lower case) is the content attribute of an event handler, for example

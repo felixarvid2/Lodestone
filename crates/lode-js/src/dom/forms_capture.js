@@ -11,7 +11,7 @@
         select:HTMLSelectElement.prototype,option:HTMLOptionElement.prototype,
         button:HTMLButtonElement.prototype,form:HTMLFormElement.prototype,
         details:HTMLDetailsElement.prototype,output:HTMLOutputElement.prototype,
-        html:HTMLElement.prototype,svg:SVGElement.prototype,event:InputEvent.prototype,parentElement:field(node,"parentElement"),
+        html:HTMLElement.prototype,svg:SVGElement.prototype,math:MathMLElement.prototype,event:InputEvent.prototype,parentElement:field(node,"parentElement"),
         data:field(InputEvent.prototype,"data"),active:field(Document.prototype,"activeElement"),FocusEvent,
         owner:field(node,"ownerDocument"),base:field(node,"baseURI"),url:field(Document.prototype,"URL"),
         URL,href:field(URL.prototype,"href"),

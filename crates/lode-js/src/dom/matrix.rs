@@ -44,6 +44,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<JsObject> {
             (&g, "DOMPointReadOnly", lazy::HIDDEN),
             (&g, "DOMPoint", lazy::HIDDEN),
             (&g, "DOMQuad", lazy::HIDDEN),
+            (&g, "WebKitCSSMatrix", lazy::HIDDEN),
         ],
         Some(captured),
     )?;

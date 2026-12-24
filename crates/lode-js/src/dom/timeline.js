@@ -2,7 +2,7 @@
 // User Timing marks. Native records have already passed the origin filter.
 (function(P,expose,C,takeNative,initialURL,handler){
     "use strict";
-    const p=C.p, def=P.defineProperty, freeze=P.freeze, apply=P.reflectApply;
+    const p=C.p, proto=C.proto, def=P.defineProperty, freeze=P.freeze, apply=P.reflectApply;
     const mark=C.mark, measure=C.measure, user=C.user;
     const queue=P.queueMicrotask, observers=new P.Map(), E=P.Event;
     const slots=new P.WeakMap(), Type=P.TypeError, Exception=P.DOMException;
@@ -237,9 +237,9 @@
     const names=keysOf(events);
     for(let i=0;i<names.length;i++){
         const k=names[i];
-        expose(p,k,{__proto__:null,value:events[k],configurable:true});
+        expose(proto,k,{__proto__:null,value:events[k],configurable:true});
     }
-    expose(p,"onresourcetimingbufferfull",{__proto__:null,configurable:true,
+    expose(proto,"onresourcetimingbufferfull",{__proto__:null,configurable:true,
         get(){return handler(p,"resourcetimingbufferfull")},
         set(fn){drain();handler(p,"resourcetimingbufferfull",fn)}
     });
@@ -340,7 +340,7 @@
     const keys=keysOf(methods);
     for(let i=0;i<keys.length;i++){
         const k=keys[i];
-        expose(p,k,{__proto__:null,value:methods[k],writable:true,configurable:true});
+        expose(proto,k,{__proto__:null,value:methods[k],writable:true,configurable:true});
     }
     return drain;
 })

@@ -131,16 +131,22 @@
         });
         return out;
     }
-    class Range {
+    // The boundary points of a live or a static range.
+    function ends(o){const s=get(fixed,o);return s?[s.a,s.x,s.b,s.y]:points(o);}
+    class AbstractRange {
+        constructor(t){if(t!==token)throw new Invalid("Illegal constructor");}
+        get startContainer(){return ends(this)[0];}
+        get startOffset(){return ends(this)[1];}
+        get endContainer(){return ends(this)[2];}
+        get endOffset(){return ends(this)[3];}
+        get collapsed(){return collapsed(ends(this));}
+    }
+    class Range extends AbstractRange {
         constructor(t,doc){
+            super(token);
             if(t!==token)doc=document;
             set(states,this,{__proto__:null,doc,handle:track(doc,false)});
         }
-        get startContainer(){return points(this)[0];}
-        get startOffset(){return points(this)[1];}
-        get endContainer(){return points(this)[2];}
-        get endOffset(){return points(this)[3];}
-        get collapsed(){return collapsed(points(this));}
         get commonAncestorContainer(){const p=points(this);return common(p[0],p[2]);}
         setStart(n,x){boundary(this,n,x,false);}
         setEnd(n,x){boundary(this,n,x,true);}
@@ -385,13 +391,9 @@
         }
         apply(paintHighlights,null,rows);
     }
-    function fixedState(o){
-        const s=get(fixed,o);
-        if(!s)throw new Invalid("StaticRange expected");
-        return s;
-    }
-    class StaticRange {
+    class StaticRange extends AbstractRange {
         constructor(o){
+            super(token);
             if(!o)throw new Invalid("Missing endpoints");
             const b=o.endContainer,end=o.endOffset;
             if(end===undefined)throw new Invalid("Missing end offset");
@@ -402,11 +404,6 @@
             if(type(a)===10||type(b)===10)fail("InvalidNodeTypeError");
             set(fixed,this,{__proto__:null,a,x,b,y});
         }
-        get startContainer(){return fixedState(this).a}
-        get endContainer(){return fixedState(this).b}
-        get startOffset(){return fixedState(this).x}
-        get endOffset(){return fixedState(this).y}
-        get collapsed(){const p=fixedState(this);return p.a===p.b&&p.x===p.y}
     }
     function checkRange(r){if(!get(fixed,r)&&!get(states,r)?.handle)throw new Invalid("Range expected")}
     class Highlight extends P.EventTarget{
@@ -482,6 +479,7 @@
     alias(Highlight.prototype,"keys",Highlight.prototype.values);
     alias(Highlight.prototype,P.iterator,Highlight.prototype.values);
     alias(HighlightRegistry.prototype,P.iterator,HighlightRegistry.prototype.entries);
+    install(P.global,"AbstractRange",AbstractRange);
     install(P.global,"StaticRange",StaticRange);
     install(P.global,"Highlight",Highlight);
     install(P.global,"HighlightRegistry",HighlightRegistry);

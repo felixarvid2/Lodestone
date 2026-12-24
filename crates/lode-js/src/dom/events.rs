@@ -56,8 +56,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use boa_engine::object::ConstructorBuilder;
 use boa_engine::object::builtins::JsArray;
-use boa_engine::object::{ConstructorBuilder, ObjectInitializer};
 use boa_engine::property::Attribute;
 use boa_engine::{
     Context, JsData, JsError as BoaError, JsNativeError, JsObject, JsResult, JsString, JsValue,
@@ -890,10 +890,10 @@ impl EventTargetData {
 // same listener budget when the document attaches, preserving object identity.
 struct ListenerTotal(Rc<Cell<usize>>);
 
-pub(crate) fn performance_object<'c>(ctx: &'c mut Context<'_>) -> ObjectInitializer<'c> {
+pub(crate) fn performance_object(ctx: &mut Context, proto: JsObject) -> JsObject {
     let total = Rc::new(Cell::new(0));
     ctx.insert_data(ListenerTotal(total.clone()));
-    ObjectInitializer::with_native_data(EventTargetData::new(total), ctx)
+    JsObject::from_proto_and_data(proto, EventTargetData::new(total))
 }
 
 pub(super) fn standalone(shared: &Shared, proto: JsObject) -> JsObject {

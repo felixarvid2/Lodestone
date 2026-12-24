@@ -301,6 +301,11 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         }
         svg.insert(name, interface);
     }
+    // `style` is on `Element`; `dataset`, `focus` and `blur` are added as for SVG.
+    let mathml_element = define(ctx, "MathMLElement", Some(&element), |b| {
+        event_handlers::handler_members(b);
+        super::reflection::svg_members(b);
+    })?;
     let html_element = define(ctx, "HTMLElement", Some(&element), |b| {
         event_handlers::handler_members(b);
         super::reflection::html_members(b);
@@ -495,6 +500,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         node: node.proto,
         element: element.proto,
         svg_element: svg_element.proto,
+        mathml_element: mathml_element.proto,
         html_element: html_element.proto,
         extra_html,
         extra_svg,

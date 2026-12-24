@@ -165,6 +165,7 @@ pub(super) fn install(
             (&p.document, "createRange", lazy::METHOD),
             (&p.document, "getSelection", lazy::METHOD),
             (&global, "getSelection", lazy::HIDDEN),
+            (&global, "AbstractRange", lazy::HIDDEN),
             (&global, "StaticRange", lazy::HIDDEN),
             (&global, "Highlight", lazy::HIDDEN),
             (&global, "HighlightRegistry", lazy::HIDDEN),

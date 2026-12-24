@@ -611,11 +611,15 @@ fn svg_data(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     dataset(this, Namespace::Svg, ctx)
 }
 
-/// `(prototype, traps)`: returns the getters of `dataset`, for HTML and for SVG elements.
+fn math_data(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    dataset(this, Namespace::MathMl, ctx)
+}
+
+/// `(prototype, traps)`: returns the getters of `dataset`, for HTML, SVG and MathML elements.
 fn prepare_data(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Maker::<Data>::prepare(args, Rc::new(FastData), ctx)?;
-    // An element of either interface has the map only if it asked for its own.
-    let getters = [html_data as Native, svg_data].map(|get| {
+    // An element of one of the interfaces has the map only if it asked for its own.
+    let getters = [html_data as Native, svg_data, math_data].map(|get| {
         let get = quick_function(NativeFunction::from_fn_ptr(get), move |node, _, reply| {
             reply.object(node.parts.as_ref()?.dataset.as_ref()?)
         });
@@ -783,6 +787,7 @@ pub(super) fn install(
         (&p.element, "classList", ENUMERABLE),
         (&p.html_element, "dataset", READ_ONLY | ENUMERABLE),
         (&p.svg_element, "dataset", READ_ONLY | ENUMERABLE),
+        (&p.mathml_element, "dataset", READ_ONLY | ENUMERABLE),
         (&global, "DOMTokenList", HIDDEN),
         (&global, "DOMStringMap", HIDDEN),
     ]);

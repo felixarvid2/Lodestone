@@ -137,7 +137,7 @@ const NAMES: &str = r#"(() => {
         "IntersectionObserverEntry", "ResizeObserverEntry", "ResizeObserverSize", "TreeWalker",
         "NodeIterator", "NodeFilter", "matchMedia", "MediaQueryList", "MediaQueryListEvent",
         "Screen", "ScreenOrientation", "NamedNodeMap", "Attr", "FileReader", "ProgressEvent", "XMLHttpRequest", "XMLHttpRequestEventTarget", "XMLHttpRequestUpload", "EventSource", "WebSocket", "MessageEvent", "Range", "Selection", "CaretPosition", "getSelection",
-        "PermissionStatus", "ClipboardItem", "CryptoKey", "SubtleCrypto", "TaskController", "TaskSignal", "scheduler", "Lock", "LockManager",
+        "PermissionStatus", "ClipboardItem", "CryptoKey", "SubtleCrypto", "TaskController", "TaskSignal", "scheduler", "Lock", "LockManager", "WebKitCSSMatrix", "AbstractRange", "Scheduler", "StyleSheet", "Permissions", "UserActivation", "Clipboard", "TextTrackCue",
         "StaticRange", "Highlight", "HighlightRegistry", "XPathExpression", "XPathEvaluator", "XPathResult",
         "SVGNumberList", "SVGLengthList", "SVGPointList", "SVGStringList", "SVGTransformList",
         "SVGAnimatedLength", "SVGAnimatedAngle", "SVGAnimatedRect", "SVGAnimatedPreserveAspectRatio",
@@ -1369,8 +1369,8 @@ fn unused_timings_stay_native_and_a_late_observer_gets_only_requested_history() 
         c.eval(
             r#"
             const saved=performance.getEntriesByName;
-            delete performance.getEntriesByName;
-            Object.freeze(performance);
+            delete Performance.prototype.getEntriesByName;
+            Object.freeze(Performance.prototype);
             let got=[];
             const obs=new PerformanceObserver(list=>{
                 list.list=[];
