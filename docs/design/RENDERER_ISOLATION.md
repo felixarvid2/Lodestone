@@ -515,8 +515,8 @@ refused. The renderer may name up to 64 request headers of 16 KiB together.
 The parent and the service each refuse Fetch's forbidden names, `User-Agent`
 and values with control characters. The service adds its own `User-Agent`, the framing and, on a
 request with a body, `Origin` with the origin it is locked to. `Authorization` is a header like any other here, since the server
-is the page's own; another origin's server has to name it in its answer to a preflight. A renderer
-for a frame of another origin keeps GET only.
+is the page's own; another origin's server has to name it in its answer to a preflight. A frame
+of another origin may do the same as a page.
 
 Requests run in parallel, as they do for other origins below. The renderer numbers them, the
 parent answers at once that a request is queued, and the renderer polls for finished ones while
@@ -559,20 +559,21 @@ renderer gets, so a renderer never sees an HttpOnly cookie. `document.cookie` an
 ask the parent, which answers for the locked origin only and applies the jar's rules: a script can
 neither read nor replace an HttpOnly cookie.
 
-Third-party cookies are blocked: a renderer for a frame of another origin gets, sends and stores
-none. When a link on another site opens a page, `SameSite=Strict` cookies are withheld until its
+Third-party cookies are blocked: a renderer for a frame of another site gets, sends and stores
+none. One of the page's site has them when every frame between the two is of that site and none of
+them is sandboxed (D25). When a link on another site opens a page, `SameSite=Strict` cookies are withheld until its
 document has answered, redirects included, and again when that same address is reloaded.
 
 ## Subresources and redirects of other origins
 
 Images, styles, fonts, scripts and `fetch()` may come from other origins, for the page and for a
-frame of another origin. The page itself may also send a body, another method and headers of its
+frame of another origin. A script may also send a body, another method and headers of its
 own with `fetch()`, once the server has allowed it. The parent starts one more service process for
 them when the first is asked for (`--foreign-service`, up to three times per renderer after a
 crash). So the answers of strangers are never parsed in the process that handles the page's
 cookies.
 
-- The `Foreign` message has no room for a cookie. The parent and the
+- A `Foreign` message with a cookie from a renderer ends the load. The parent and the
   service each check that the target is a web URL of another origin, that the destination is a
   subresource and that the URL policy allows it, mixed content included. Files are fetched with
   GET or HEAD, and only `Accept` and `Accept-Language` pass, with values that need no CORS
@@ -585,10 +586,15 @@ cookies.
   POST and one in `no-cors` mode are asked about too, so a server that does not know CORS never
   gets one. Each redirect hop is asked about again. The body is at most 16 MiB. A request that needs cookies is allowed only by
   an answer that allows cookies, though none are sent. There is no preflight cache. An upload
-  listener of `XMLHttpRequest` forces no preflight for a GET or HEAD here. The parent refuses all
-  of this, and HEAD, from a frame of another origin.
-- No cookie is sent and none is stored, also when the other origin belongs to the same site. The
-  service removes `Set-Cookie`. The renderer can ask for no `Origin`,
+  listener of `XMLHttpRequest` forces no preflight for a GET or HEAD here.
+- **Cookies.** None is sent and none is stored, with one exception (D24): what the page's own script
+  asks for with cookies (`credentials: 'include'`, `withCredentials`) at another origin of the page's
+  site, such as `api.shop.example` from `www.shop.example`, and a WebSocket there. The parent adds the
+  cookies, as for the page's own origin, and hands the request to a third service (`--kin-service`),
+  which makes no others. So the servers of strangers are still answered in a process that never
+  sees a cookie. That service makes the CORS check itself. Of an answer that the server does not let
+  the page read only the cookies go on, to the jar. So even a compromised renderer cannot read it.
+  Images, styles, fonts, scripts and frames of the same site still go without cookies. The renderer can ask for no `Origin`,
   `null` or its own, which the service writes. It cannot name another.
 - **`Referer`.** Requests to the page's own origin, navigations within it too, name the document as its
   Referrer Policy says. The parent and the service each check that the address belongs to that
@@ -655,11 +661,12 @@ A frame that is redirected to another origin is refused, as before.
 
 ## WebSockets
 
-Only the page itself may open a `WebSocket`: in a frame of another origin every one fails. The renderer sends `Open` with a URL and subprotocols, and the parent checks the URL
+The renderer sends `Open` with a URL and subprotocols, and the parent checks the URL
 as it does for a fetch. A socket to the page's own origin runs in the service that is locked to it,
-with the jar's cookies for that request. Every other one runs in the service for strangers, without
-cookies and under the page's address space. `Set-Cookie` in the answer goes to the jar, for the own
-origin only, and is removed before the renderer hears that the socket is open. The renderer cannot
+with the jar's cookies for that request. One to another origin of the page's site runs in the service
+for those, with cookies too, and every other one in the service for strangers, without
+cookies. Both keep to the page's address space. `Set-Cookie` in the answer goes to the jar, not from
+strangers, and is removed before the renderer hears that the socket is open. The renderer cannot
 name an `Origin`, and one that names cookies is ended.
 
 The service makes the handshake, checks the frames and passes on whole messages, so the renderer
@@ -669,8 +676,7 @@ renderer that breaks one of these rules is ended. When it ends, so do its socket
 
 ## Remaining work
 
-Every `fetch()` from a frame of another origin that does more than GET is refused, and so is a
-navigation of such a frame to a third origin.
+A frame of another origin cannot navigate to a third origin.
 
 Changing the locked origin during frame navigation, delegating an owner's
 CSP, perspective transforms, partial coverage and blending, touch capture,

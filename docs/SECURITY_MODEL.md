@@ -1676,8 +1676,11 @@ frame's realm but sends nothing, and `FormSubmissionBlocked` reports `Sandboxed`
 for their target (see Part 3 of the form controls). The CSP `sandbox` directive is not honoured. A frame document that is
 same-origin with the page and with every frame between them shares the page's `localStorage`,
 `sessionStorage`, IndexedDB and `document.cookie`, as in any browser; it could read them through the
-page as well. Every other frame has none: one of another origin, one inside such a frame (even of
-the page's own origin), one without a tuple origin and one sandboxed without `allow-same-origin`.
+page as well. A frame of another origin, or inside such a frame (even of the page's own origin), has
+storage and databases apart from these, by its origin. They are in memory and end with the page
+(D25), so that no site finds a reader again in the frames of another. It has `document.cookie` only
+when the page and every frame between them are of its site. A frame without a tuple origin, or
+sandboxed without `allow-same-origin`, has neither.
 No `storage` event tells one document of another's changes. A frame's requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
 carry the top-level page's URL, so the third-party cookie rule applies to them: a frame of another
 site sends and stores no cookies, even towards its own site. The navigations a frame script asks
@@ -2104,7 +2107,10 @@ See "Host devices and pickers" for limits and multipart handling.
   (`CopyRequested`) and a `password` field never produces one (its text is neither copied nor cut);
   `selected_text()` is empty for it. Paste is `InputEvent::Text` from the embedder, cleaned and
   limited like typing (`maxlength`, 524 288 characters). The scroll offset of a field is clamped by the
-  scroll container code.
+  scroll container code. The undo history is bounded: a control keeps at most `MAX_UNDO_STEPS` (64)
+  steps each way, a document has histories for at most `MAX_UNDO_CONTROLS` (32) controls (a new one
+  drops the others), and their text is at most `MAX_UNDO_BYTES` (16 MiB) in all (past it the other
+  controls' histories go, then the oldest steps). An undo or redo copies one value and moves one step.
 
 ### Scrollbars (`lodestone`)
 
@@ -2776,7 +2782,7 @@ The document cookie serializer supplies both the text and Cookie Store metadata.
 HttpOnly, path, domain, SameSite, transport and header size decisions are shared. Cookie Store
 actions use the active document URL only (up to 4096 units for a supplied URL). Set and delete
 go through the document setter and the existing 4096-byte jar limit. Events compare only
-visible entries. A frame has the page's storage host only under the rule for frames above.
+visible entries. What a frame has is under the rule for frames above.
 
 Beacon and keepalive share a 65536-byte pending body budget per document, charged in bytes
 after encoding and released on completion or abort. Request construction, header filtering,

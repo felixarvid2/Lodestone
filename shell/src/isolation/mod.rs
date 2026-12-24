@@ -31,7 +31,10 @@ pub(super) fn child(args: &[String]) -> Option<io::Result<()>> {
             Some(service::serve(origin, Some(space)))
         }
         [op, allow, origin] if op == "--foreign-service" && allow == "--allow-network" => {
-            Some(service::serve_foreign(origin))
+            Some(service::serve_foreign(origin, false))
+        }
+        [op, allow, origin] if op == "--kin-service" && allow == "--allow-network" => {
+            Some(service::serve_foreign(origin, true))
         }
         _ => None,
     }

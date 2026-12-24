@@ -1,13 +1,16 @@
 //! Dedicated HTTP services, each locked to the origin of one page. [`serve`] makes requests to
 //! that origin only. It keeps no state: the broker owns the cookies. [`serve_foreign`] is another
 //! process and does the opposite: requests to other origins, without cookies, to addresses the
-//! page's address space reaches. What does more than get a file has to be allowed by its server
+//! page's address space reaches. A third makes those that have cookies, to other origins of the
+//! page's site. What does more than get a file has to be allowed by its server
 //! first ([`lode_net::preflight`]). Page headers pass the shared policy again here, and
 //! `Origin`, `User-Agent` and the framing are the service's own.
 use super::network::{
-    FOREIGN_TIMEOUT, OWN_TIMEOUT, allowed, destination, foreign, request, sender, socket,
+    FOREIGN_TIMEOUT, OWN_TIMEOUT, allowed, destination, foreign, kin, related, request, sender,
+    socket,
 };
 use lode_ipc::{Kind, MAX_BODY, MAX_SET_COOKIE, Message, Method, Sender, Socket, receive, send};
+use lode_net::cors::check_response;
 use lode_net::preflight::Preflight;
 use lode_net::websocket::{self, SocketEvent, SocketMessage, SocketSink};
 use lode_net::{
@@ -33,12 +36,21 @@ type Headers = Vec<(String, String)>;
 type Answer = (u16, Headers, Vec<u8>);
 type Connection = Box<dyn websocket::Socket>;
 
-/// Opens a WebSocket for a page of `root`'s origin: to that origin when `own`, else to another
-/// and without cookies.
+/// Which servers a service talks to, for a page of one origin.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Own,
+    /// Other origins of the page's site, with cookies.
+    Kin,
+    /// All other origins, without cookies.
+    Foreign,
+}
+
+/// Opens a WebSocket for a page of `root`'s origin.
 fn connect(
     fetcher: &HttpFetcher,
     root: &Url,
-    own: bool,
+    role: Role,
     act: Socket,
     sink: SocketSink,
 ) -> Option<Connection> {
@@ -51,14 +63,19 @@ fn connect(
         return None;
     };
     let target = socket(root, &Url::parse(&url).ok()?)?;
-    if (target.origin() == root.origin()) != own {
+    let fits = match role {
+        Role::Own => target.origin() == root.origin(),
+        Role::Kin => related(root, &target),
+        Role::Foreign => target.origin() != root.origin(),
+    };
+    if !fits {
         return None;
     }
     let mut req = FetchRequest::new(target, lode_net::Destination::Connect);
     req.mode = RequestMode::WebSocket;
     req.initiator = Some(Origin::of(root));
     req.top_level_url = Some(root.clone());
-    req.cookie = cookie.filter(|_| own);
+    req.cookie = cookie.filter(|_| role != Role::Foreign);
     fetcher.open_socket(&req, &protocols, sink)
 }
 
@@ -95,6 +112,24 @@ fn packet(event: SocketEvent) -> (Socket, Vec<u8>) {
             vec![],
         ),
     }
+}
+
+/// Leaves the cookies of an answer that the jar may take, or none of them.
+fn limit_cookies(headers: &mut Headers, credentials: bool) {
+    let mut room = MAX_SET_COOKIE;
+    headers.retain(|(n, v)| {
+        if n.eq_ignore_ascii_case("set-cookie2") {
+            return false;
+        }
+        if !n.eq_ignore_ascii_case("set-cookie") {
+            return true;
+        }
+        let keep = credentials && v.len() <= 4096 && v.len() <= room;
+        if keep {
+            room -= v.len();
+        }
+        keep
+    });
 }
 
 fn verb(method: Method) -> lode_net::Method {
@@ -149,20 +184,7 @@ fn get(
     req.referrer = from.or(referrer).and_then(|r| Url::parse(&r).ok());
     req.cookie = cookie.filter(|_| credentials);
     let mut res = fetcher.fetch(&req, cancel).ok()?;
-    let mut room = MAX_SET_COOKIE;
-    res.headers.retain(|(n, v)| {
-        if n.eq_ignore_ascii_case("set-cookie2") {
-            return false;
-        }
-        if !n.eq_ignore_ascii_case("set-cookie") {
-            return true;
-        }
-        let keep = credentials && v.len() <= 4096 && v.len() <= room;
-        if keep {
-            room -= v.len();
-        }
-        keep
-    });
+    limit_cookies(&mut res.headers, credentials);
     // The page can ask for what it needs before all of it is here.
     let page = kind == Kind::Document && method == Method::Get && res.status == 200;
     let mut next = if page { FIRST_LOOK } else { usize::MAX };
@@ -201,7 +223,7 @@ pub(super) fn serve(origin: &str, within: Option<AddressSpace>) -> io::Result<()
     let client = HttpFetcher::for_origin(within, OWN_TIMEOUT);
     work(
         |message, body, cancel, begin| get(&client, &root, message, body, cancel, begin),
-        |act, sink| connect(&client, &root, true, act, sink),
+        |act, sink| connect(&client, &root, Role::Own, act, sink),
     )
 }
 
@@ -420,25 +442,28 @@ fn work(
     })
 }
 
-/// An answer from another origin has no cookies. Nothing with a body, another method than GET
+/// Only a [`Role::Kin`] service sends cookies and gives those of the answer to the broker. It also
+/// makes the CORS check itself, so the renderer never has an answer to them that the server does
+/// not let the page read. Nothing with a body, another method than GET
 /// and HEAD or a header of the page's own leaves before that server has allowed it, whatever the
 /// renderer says about it: a simple POST and one in `no-cors` mode would need no preflight on the
 /// web, but do here.
 fn get_foreign(
     fetcher: &HttpFetcher,
-    root: &Url,
+    (root, with_cookies): (&Url, bool),
     message: &Message,
     body: Vec<u8>,
     dead: &Mutex<BTreeMap<String, Instant>>,
     cancel: &CancelToken,
 ) -> Option<Answer> {
-    let target = foreign(root, message)?;
+    let target = if with_cookies { kin } else { foreign }(root, message)?;
     let Message::Foreign {
         kind,
         method,
         headers,
         content_type,
         credentials,
+        cookie,
         sender,
         referrer,
         ..
@@ -464,6 +489,7 @@ fn get_foreign(
     } else {
         CredentialsMode::Omit
     };
+    req.cookie = cookie.clone().filter(|_| with_cookies);
     req.headers = headers.clone();
     // Nothing but the page's origin, as `foreign` has checked.
     req.referrer = referrer.as_ref().and_then(|r| Url::parse(r).ok());
@@ -480,11 +506,14 @@ fn get_foreign(
         force: writes,
     };
     let answer = careful.fetch(&req, cancel).and_then(|res| {
-        let read = res.body.take(MAX_BODY as u64 + 1).read_to_end(&mut bytes);
         let mut headers = res.headers;
-        headers.retain(|(n, _)| {
-            !n.eq_ignore_ascii_case("set-cookie") && !n.eq_ignore_ascii_case("set-cookie2")
-        });
+        limit_cookies(&mut headers, with_cookies);
+        if with_cookies && check_response(&req, &headers).is_err() {
+            // The jar may have the cookies. The page sees an answer that it cannot read.
+            headers.retain(|(n, _)| n.eq_ignore_ascii_case("set-cookie"));
+            return Ok((res.status, headers));
+        }
+        let read = res.body.take(MAX_BODY as u64 + 1).read_to_end(&mut bytes);
         read.map(|_| (res.status, headers))
             .map_err(|e| FetchError::Network(e.to_string()))
     });
@@ -501,7 +530,13 @@ fn get_foreign(
     }
 }
 
-pub(super) fn serve_foreign(origin: &str) -> io::Result<()> {
+/// `with_cookies`: for the other origins of the page's site, those requests that have cookies.
+pub(super) fn serve_foreign(origin: &str, with_cookies: bool) -> io::Result<()> {
+    let role = if with_cookies {
+        Role::Kin
+    } else {
+        Role::Foreign
+    };
     lode_sandbox::confine_service().map_err(io::Error::other)?;
     let root = Url::parse(origin).map_err(io::Error::other)?;
     if !allowed(&root) {
@@ -510,7 +545,16 @@ pub(super) fn serve_foreign(origin: &str) -> io::Result<()> {
     let client = HttpFetcher::within(AddressSpace::of_page(&root), FOREIGN_TIMEOUT);
     let dead = Mutex::default();
     work(
-        |message, body, cancel, _| get_foreign(&client, &root, &message, body, &dead, cancel),
-        |act, sink| connect(&client, &root, false, act, sink),
+        |message, body, cancel, _| {
+            get_foreign(
+                &client,
+                (&root, with_cookies),
+                &message,
+                body,
+                &dead,
+                cancel,
+            )
+        },
+        |act, sink| connect(&client, &root, role, act, sink),
     )
 }

@@ -83,7 +83,17 @@ impl Child {
         source.referrer = (surface.names_owner)
             .then(|| network::introduce(owner, target))
             .flatten();
-        let mut site = Site::start(&source, settings, false)?;
+        let boxed = (surface.sandbox.as_ref()).is_some_and(|s| {
+            !s.split_ascii_whitespace()
+                .any(|t| t.eq_ignore_ascii_case("allow-same-origin"))
+        });
+        // Third-party cookies are blocked.
+        let near = !boxed
+            && network::same_site(owner, target)
+            && (ancestors.iter())
+                .all(|a| Url::parse(a).is_ok_and(|a| network::same_site(&a, target)));
+        let mut site = Site::start(&source, settings, false, near)?;
+        site.boxed = boxed;
         // Give the child only the embedding origin. The original path,
         // query, DOM and any parent capabilities stay in the top renderer.
         let msg = Message::Open {

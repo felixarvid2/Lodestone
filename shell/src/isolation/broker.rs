@@ -163,6 +163,40 @@ fn download_requires_a_live_exact_same_origin_response() {
 }
 
 #[test]
+fn a_renderer_names_neither_cookies_nor_what_led_to_a_request() {
+    let foreign = |cookie| Message::Foreign {
+        id: 1,
+        url: "https://api.a.test/".into(),
+        kind: lode_ipc::Kind::Connect,
+        method: lode_ipc::Method::Get,
+        headers: vec![],
+        content_type: None,
+        credentials: true,
+        cookie,
+        sender: lode_ipc::Sender::Own,
+        referrer: None,
+    };
+    let fetch = |cookie| Message::Fetch {
+        id: 1,
+        url: "https://a.test/".into(),
+        kind: lode_ipc::Kind::Connect,
+        method: lode_ipc::Method::Get,
+        headers: vec![],
+        content_type: None,
+        referrer: None,
+        credentials: true,
+        discreet: false,
+        cookie,
+        from: None,
+        posted: None,
+    };
+    for message in [&foreign as &dyn Fn(Option<String>) -> Message, &fetch] {
+        assert!(!forged(&message(None)));
+        assert!(forged(&message(Some("id=1".to_owned()))));
+    }
+}
+
+#[test]
 fn a_redirect_reaches_no_narrower_address_space_than_any_page_before_it() {
     let page = |url: &str, within| Source {
         within,
@@ -197,9 +231,11 @@ struct Site {
     /// last of those counts.
     asked: usize,
     documents: usize,
-    /// The page itself. A frame of another origin gets no cookies (third-party cookies are
-    /// blocked) and only GET.
+    /// The page itself, not a frame of another origin.
     top: bool,
+    /// A sandboxed frame without an origin: what it sends must not have that of its address.
+    boxed: bool,
+    /// `None` in a frame of another site: third-party cookies are blocked.
     cookies: Option<CookieJar>,
     /// The first document was reached from another site and has not answered yet.
     entered: bool,
@@ -241,7 +277,8 @@ impl Drop for Site {
     }
 }
 impl Site {
-    fn start(source: &Source, settings: &Settings, top: bool) -> io::Result<Self> {
+    /// `near`: this page, and all that it is a frame in, are of one site.
+    fn start(source: &Source, settings: &Settings, top: bool, near: bool) -> io::Result<Self> {
         settings.size.bytes()?;
         let requests = if source.local.is_none() {
             if !settings.network || !network::allowed(&source.url) {
@@ -294,7 +331,8 @@ impl Site {
             asked: 0,
             documents: 0,
             top,
-            cookies: settings.cookies.clone().filter(|_| top),
+            boxed: false,
+            cookies: settings.cookies.clone().filter(|_| near),
             entered: source.foreign,
             from: source.referrer.clone(),
             redirect: None,
@@ -341,12 +379,12 @@ impl Site {
                 candidate.response = None;
             }
         }
-        if !self.top && *method != lode_ipc::Method::Get {
-            return Ok(None);
-        }
         let Some(target) = target else {
             return Ok(None);
         };
+        if self.boxed && *method != lode_ipc::Method::Get {
+            return Ok(None);
+        }
         let entry = self.entered && document;
         let first = document || (!self.top && *kind == lode_ipc::Kind::Frame);
         if first && *method == lode_ipc::Method::Get {
@@ -384,8 +422,26 @@ impl Site {
             from: named,
         }))
     }
-    /// Opens a WebSocket for the page itself. A frame of another origin gets none: it keeps GET
-    /// only. Those to the page's own origin have its cookies.
+    /// Adds the cookies to a request for another origin of the page's site, which then goes to a
+    /// service of its own. `None` for any other request, which has none.
+    fn kin(&mut self, root: &Url, message: &mut Message) -> Option<Own> {
+        let target = network::kin(root, message).filter(|_| self.cookies.is_some())?;
+        self.catch_up(root);
+        let Message::Foreign { method, cookie, .. } = message else {
+            return None;
+        };
+        *cookie = (self.cookies.as_ref())?.cookie_header(&target, SiteContext::SameSite);
+        Some(Own {
+            target,
+            method: *method,
+            credentials: true,
+            entry: false,
+            document: None,
+            posted: false,
+            from: None,
+        })
+    }
+    /// Opens a WebSocket. Those to the origins of the page's site have their cookies.
     fn open_socket(&mut self, root: &Url, id: u32, mut act: Socket) -> io::Result<Packet> {
         let Socket::Open { url, cookie, .. } = &mut act else {
             return Err(invalid());
@@ -398,14 +454,17 @@ impl Site {
         let target = Url::parse(url)
             .ok()
             .and_then(|url| network::socket(root, &url))
-            .filter(|_| self.top);
+            .filter(|_| !self.boxed);
         let (Some(target), Some(requests)) = (target, &mut self.requests) else {
             return Ok(ended(id));
         };
-        let own = Some(target).filter(|t| t.origin() == root.origin());
+        // The server sees who asks: the service writes `Origin`.
+        let near = target.origin() == root.origin()
+            || (self.cookies.is_some() && network::related(root, &target));
+        let own = near.then_some(target);
         *cookie = (self.cookies.as_ref().zip(own.as_ref()))
             .and_then(|(jar, target)| jar.cookie_header(target, SiteContext::SameSite));
-        Ok(requests.open(id, act, own))
+        Ok(requests.open(root, id, act, own))
     }
     /// Reads what has finished, up to the first answer for the renderer. The rest is of requests
     /// that it no longer waits for, but their cookies count.
@@ -512,6 +571,9 @@ impl Site {
         self.catch_up(root);
         loop {
             let (mut msg, bytes) = self.renderer.exchange(packet, deadline)?;
+            if forged(&msg) {
+                return Err(invalid());
+            }
             match msg {
                 Message::Cookies { .. } | Message::SetCookie { .. } => {
                     if Instant::now() >= deadline {
@@ -541,24 +603,19 @@ impl Site {
                     return Err(ErrorKind::TimedOut.into());
                 }
                 Message::Foreign { id, .. } => {
-                    // A frame of another origin keeps GET only.
-                    let allowed = (self.top || network::only_gets(&msg))
-                        && network::foreign(root, &msg).is_some();
+                    let allowed = network::foreign(root, &msg).is_some();
+                    let kin = if allowed {
+                        self.kin(root, &mut msg)
+                    } else {
+                        None
+                    };
                     packet = match &mut self.requests {
                         Some(requests) if allowed && limit > Instant::now() => {
-                            requests.ask(msg, bytes, None)
+                            requests.ask(msg, bytes, kin)
                         }
                         _ => refusal(id),
                     };
                 }
-                // Only the broker chooses the cookies of a request and says who led to it.
-                Message::Fetch {
-                    cookie: Some(_), ..
-                }
-                | Message::Fetch { from: Some(_), .. }
-                | Message::Fetch {
-                    posted: Some(_), ..
-                } => return Err(invalid()),
                 Message::Fetch { id, .. } => {
                     let own = self.own(root, &mut msg)?;
                     let page = own.as_ref().is_some_and(|o| o.document.is_some());
@@ -620,6 +677,20 @@ impl Site {
 }
 fn clean(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).collect()
+}
+/// Whether a renderer's message holds what only the broker says: the cookies of a request, and the
+/// page or the form that led to it.
+fn forged(msg: &Message) -> bool {
+    match msg {
+        Message::Fetch {
+            cookie,
+            from,
+            posted,
+            ..
+        } => cookie.is_some() || from.is_some() || posted.is_some(),
+        Message::Foreign { cookie, .. } => cookie.is_some(),
+        _ => false,
+    }
 }
 fn invalid() -> io::Error {
     io::Error::new(ErrorKind::InvalidData, "unexpected renderer response")
@@ -801,7 +872,7 @@ impl Session {
         self.stop();
         self.opened = Instant::now();
         self.children.within = self.source.within;
-        let mut site = Site::start(&self.source, &self.settings, true)?;
+        let mut site = Site::start(&self.source, &self.settings, true, true)?;
         site.candidate = candidate;
         // Not again for a reload or on the way back.
         let referrer = self.source.referrer.take();

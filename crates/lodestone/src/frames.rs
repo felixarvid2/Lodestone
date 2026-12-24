@@ -4377,7 +4377,7 @@ impl FrameDoc {
         sheet_cache.set_origin(origin.clone());
         let sheet_state =
             crate::frame_script::FrameSheets::shared(sheet_cache, base.clone(), origin.clone());
-        let storage = env.storage.as_ref().and_then(|page| {
+        let storage = env.storage.as_ref().map(|page| {
             let outer = env.outer_origins.iter().flatten();
             page.frame(&origin, outer.chain(owner.origins))
         });

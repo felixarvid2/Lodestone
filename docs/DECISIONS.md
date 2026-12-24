@@ -613,3 +613,43 @@ is long past, and the redirect remains open anyway.
 shows where, and the way back stays. A hostile page can post a form to any public site. That
 request has no `SameSite=Lax` or `Strict` cookies of the other site and names its origin, which is
 what servers check. It cannot reach the local network.
+
+## D24: Scripts reach other origins of the page's site with cookies
+
+Date: 2026-12-24
+
+**Context.** A site is often several hosts: the page is at `www`, the cart and the account at `api`. Its
+script asks there with `credentials: 'include'`. The sandbox sent no cookies, so the user was a
+stranger there however often they logged in.
+
+**Decision.** Such a request, and a WebSocket, has the cookies when the target is of the page's site
+(scheme and registrable domain by the public suffix list). It goes through a service process of its own,
+which gives the renderer an answer only if the server allows the page's origin by name, with
+credentials (CORS). Processes stay divided by origin.
+
+**Alternatives.** Cookies for every request to the site, as browsers do: images and scripts carry no
+such leave, so a compromised renderer could read what they return. Cookies for all sites
+(third-party cookies): no.
+
+**Consequences.** Logins that live on a host beside the page work. A server that names an origin of its
+own site trusts that origin with the user's data, as in every browser.
+
+## D25: Frames of other origins work like pages, with storage that ends with the page
+
+Date: 2026-12-24
+
+**Context.** A payment form, a login, a chat or a map is a frame of another origin. In the sandbox such a
+frame could only GET, opened no WebSocket and had no `localStorage`; reading the name was an error that
+ended its script. No frame had cookies, not even that of `login.shop.example` in `www.shop.example`.
+
+**Decision.** (1) The frame's scripts and forms may use every method and WebSockets, under the rules of a
+page. (2) It has storage and IndexedDB of its own, in memory, for as long as the page is open.
+(3) It has cookies when the page and all frames between are of its site and none is sandboxed.
+
+**Alternatives.** Storage by the pair of page and frame that stays, as other browsers keep it: useful once
+storage is kept on disk, and nothing here prevents it. The frame's normal storage: it would let a
+site follow a reader over all pages that embed it.
+
+**Consequences.** What the methods reach is what the frame's own server can do itself: no cookies go along
+from another site, a third server is asked first, and the local network stays closed. A
+site that is embedded in another of its own hosts knows its user, as in every browser.

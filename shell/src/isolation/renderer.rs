@@ -192,9 +192,9 @@ impl Transport {
             whole: false,
         })
     }
-    /// A subresource of another origin, without cookies. A script request with a body, another
-    /// method than GET and HEAD, or a header of its own goes as it is: the service makes its
-    /// preflight (see `asks_first`).
+    /// A subresource of another origin. Only the broker knows whether cookies go along. A script
+    /// request with a body, another method than GET and HEAD, or a header of its own goes as it
+    /// is: the service makes its preflight (see `asks_first`).
     fn foreign(
         &self,
         r: &FetchRequest,
@@ -226,6 +226,7 @@ impl Transport {
                 .collect(),
             content_type: r.content_type.clone(),
             credentials: r.include_credentials(),
+            cookie: None,
             sender,
             // A style sheet of another origin that asks for more is not named.
             referrer: (r.referrer.as_ref())
@@ -235,7 +236,9 @@ impl Transport {
         if network::foreign(&self.own, &message).is_none() {
             return Err(denied());
         }
-        self.request(message, body(r)?, cancel)
+        let reply = self.request(message, body(r)?, cancel);
+        self.cookies.forget();
+        reply
     }
 }
 
@@ -511,7 +514,8 @@ impl ResourcePolicy for Lock {
     }
     fn resource_request(&self, r: &ResourceRequest) -> ResourceDecision {
         if r.mode == RequestMode::WebSocket {
-            return if self.child.is_none() && network::socket(&self.initial, &r.url).is_some() {
+            let page = self.child.as_ref().unwrap_or(&self.initial);
+            return if network::socket(page, &r.url).is_some() {
                 ResourceDecision::Allow
             } else {
                 ResourceDecision::Block

@@ -396,8 +396,8 @@ pub enum Message {
         /// or `null`. From the broker to the service only.
         posted: Option<String>,
     },
-    /// A subresource of another origin, without cookies. Answered like `Fetch`. Only a script
-    /// request may have a body (the payload), another method than GET and HEAD, or more headers
+    /// A subresource of another origin, without cookies unless the broker adds them for one of the
+    /// same site. Answered like `Fetch`. Only a script request may have a body (the payload), another method than GET and HEAD, or more headers
     /// than the few that everything has; the service then asks that server first.
     Foreign {
         id: u32,
@@ -406,9 +406,11 @@ pub enum Message {
         method: Method,
         headers: Vec<(String, String)>,
         content_type: Option<String>,
-        /// Whether the page asked for cookies. None are sent, but the server's leave must then
-        /// be for a request that has them.
+        /// Whether the page asked for cookies. The server's leave must then be for a request that
+        /// has them, whether or not any are sent.
         credentials: bool,
+        /// The `Cookie` header, from the broker to the service only.
+        cookie: Option<String>,
         sender: Sender,
         /// The `Referer`: the page's own origin, or none.
         referrer: Option<String>,
@@ -781,6 +783,7 @@ fn only_script_requests_to_other_origins_carry_a_body_and_many_headers() {
         headers,
         content_type: None,
         credentials: false,
+        cookie: None,
         sender: Sender::Own,
         referrer: None,
     };
