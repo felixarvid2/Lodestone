@@ -30,10 +30,21 @@ pub(super) struct Registry {
     report: Option<NodeId>,
     pub(super) associated: crate::NodeMap<Vec<(String, String)>>,
     association_revision: u64,
+    /// See [`Document::take_stale_owners`].
+    stale_owners: bool,
     states: crate::NodeMap<HashSet<String>>,
 }
 
 impl Registry {
+    pub(super) fn owners_changed(&mut self) {
+        self.stale_owners = true;
+    }
+    pub(super) fn owners_stale(&self) -> bool {
+        self.stale_owners && !self.associated.is_empty()
+    }
+    pub(super) fn take_stale_owners(&mut self) -> bool {
+        std::mem::take(&mut self.stale_owners) && !self.associated.is_empty()
+    }
     pub(super) fn forget(&mut self, n: NodeId) {
         self.errors.remove(&n);
         self.touched.remove(&n);
@@ -73,6 +84,7 @@ impl Document {
             self.validation.associated.entry(id)
         {
             slot.insert(Vec::new());
+            self.validation.stale_owners = true;
             self.validation.association_revision =
                 self.validation.association_revision.wrapping_add(1);
         }

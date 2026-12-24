@@ -85,6 +85,7 @@ impl Document {
         if changed {
             from.association_revision = from.association_revision.wrapping_add(1);
             to.association_revision = to.association_revision.wrapping_add(1);
+            to.stale_owners = true;
         }
         true
     }

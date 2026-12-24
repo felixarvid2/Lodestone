@@ -93,6 +93,15 @@ fn take(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsArray::from_iter(records, ctx).into())
 }
 
+/// Whether the form owners and disabled states of form-associated elements have to be compared.
+fn stale_owners(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let mut stale = false;
+    for s in targets(ctx) {
+        stale |= s.doc_mut()?.take_stale_owners();
+    }
+    Ok(stale.into())
+}
+
 pub(super) fn flush(ctx: &mut Context) -> JsResult<()> {
     if pending(ctx) {
         let driver = ctx.global_object().get(js_string!("__lodeCustom"), ctx)?;
@@ -116,7 +125,7 @@ pub(super) fn form_controls(ctx: &Context) -> JsResult<JsObject> {
 
 pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("custom.js"),
-    hooks: &[watch, name, take, super::shadow::inside],
+    hooks: &[watch, name, take, super::shadow::inside, stale_owners],
 };
 
 pub(super) static VALIDATION: super::lazy::Binding = super::lazy::Binding {
