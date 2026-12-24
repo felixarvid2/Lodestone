@@ -3049,6 +3049,22 @@ pub(crate) fn parse_selector_list(prelude: &[Token]) -> Result<Vec<Selector>, St
     parse_selector_list_with(prelude, &Namespaces::default())
 }
 
+/// Whether `prelude` is a valid nested style-rule selector list (CSS Nesting 1 §3):
+/// relative selectors and the nesting selector `&` are allowed. Used by the CSSOM, which
+/// validates a nested rule without knowing its parent selector.
+pub(crate) fn valid_nested_selector_list_with(prelude: &[Token], ns: &Namespaces) -> bool {
+    if prelude.iter().all(|t| *t == Token::Whitespace) {
+        return false;
+    }
+    let Ok(own) = parse_complex(&[Token::Delim('*')], ns) else {
+        return false;
+    };
+    let parent = NestParent::new(&[own]);
+    parent
+        .parse_list(prelude, ns)
+        .is_ok_and(|(selectors, _)| !selectors.is_empty())
+}
+
 /// [`parse_selector_list`] with the stylesheet's `@namespace` declarations.
 pub(crate) fn parse_selector_list_with(
     prelude: &[Token],

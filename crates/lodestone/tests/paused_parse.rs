@@ -7,7 +7,7 @@ use lode_net::ReferrerPolicy;
 use lodestone::View;
 
 use crate::deferred_scripts::{
-    GREEN, RED, RED_BOX, color, finished, load_page, pump_for, pump_until, title,
+    GREEN, RED, RED_BOX, color, finished, load_page, load_page_paced, pump_for, pump_until, title,
 };
 
 const BOX: &str = "<body style='margin:0'><div id=box style='height:40px;background:green'></div>x";
@@ -68,10 +68,13 @@ fn scripts_that_take_long_let_the_page_be_shown() {
         &format!("{BOX}<b id=late></b><script>note('b'); {RED_BOX}</script>"),
     );
     assert_eq!(title(&view), "- a");
+    assert!(view.loading());
     assert!(view.pump(Instant::now()).wants_frame);
     assert_eq!(color(&mut view), GREEN);
     pump_until(&mut view, "- a b dcl:interactive load");
     assert_eq!(color(&mut view), RED);
+    pump_for(&mut view, Duration::from_millis(5));
+    assert!(finished(&mut view) && !view.loading());
 }
 
 #[test]
@@ -84,9 +87,17 @@ fn a_script_that_arrives_wakes_the_embedder() {
     }));
     pump_for(&mut view, Duration::from_millis(20));
     while rx.try_recv().is_ok() {}
+    assert!(view.awaits_wake());
     net.answer("a.js", Some("note('a')"));
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(view.awaits_wake(), "it came after the last pump");
     pump_until(&mut view, "- a dcl:interactive load");
+    // The thread that fetched ends its job a moment after it has woken.
+    let end = Instant::now() + Duration::from_secs(5);
+    while view.awaits_wake() && Instant::now() < end {
+        view.pump(Instant::now());
+    }
+    assert!(!view.awaits_wake());
 }
 
 #[test]
@@ -148,6 +159,7 @@ fn a_stopped_load_ends_the_parse() {
     pump_for(&mut view, Duration::from_millis(20));
     view.stop();
     pump_until(&mut view, "- dcl:interactive load");
+    assert!(!view.loading());
     assert_eq!(string(&mut view, HAS_LATE), "null");
     assert!(finished(&mut view));
     assert_eq!(view.pending_subresources(), 0);
@@ -314,4 +326,30 @@ fn the_document_is_the_same_whenever_the_scripts_come() {
             None => seen = Some(html),
         }
     }
+}
+
+#[test]
+fn a_page_is_loading_until_its_load_event() {
+    // A timer that keeps changing the page puts off the rendering update that the event follows.
+    let body = "<script>setInterval(() => box.style.height = Math.random() + 'px')</script>";
+    let (mut view, net) = load_page_paced(
+        "<script defer src=a.js></script>",
+        &format!("{BOX}{body}"),
+        true,
+    );
+    pump_for(&mut view, Duration::from_millis(20));
+    net.answer("a.js", Some("note('a')"));
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut between = 0;
+    loop {
+        view.pump(Instant::now());
+        if finished(&mut view) {
+            break;
+        }
+        assert!(view.loading() && Instant::now() < end);
+        between += usize::from(view.pending_subresources() == 0);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(between > 0, "nothing on its way and no event yet");
+    assert_eq!(title(&view), "- a dcl:interactive load");
 }

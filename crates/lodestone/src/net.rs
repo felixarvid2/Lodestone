@@ -275,6 +275,11 @@ impl WorkerPool {
         self.shared.changed.notify_one();
         Ok(())
     }
+
+    /// Whether a job runs or waits.
+    fn busy(&self) -> bool {
+        (self.shared.state.lock()).is_ok_and(|s| s.idle < s.threads || !s.queue.is_empty())
+    }
 }
 
 /// Why [`WorkerPool::try_submit`] refused a job.
@@ -551,6 +556,14 @@ impl WakeHub {
     pub(crate) fn rearm(&self) {
         self.sent.store(false, Ordering::Release);
     }
+
+    /// Whether the waker was called since the last `pump()`, or something may call it that is
+    /// not a job of the pool.
+    fn expects(&self) -> bool {
+        self.sent.load(Ordering::Acquire)
+            || self.sockets.load(Ordering::Acquire) > 0
+            || self.workers.live() > 0
+    }
 }
 
 /// The least of a document that is looked at while the rest arrives: enough for the search for
@@ -803,6 +816,11 @@ impl NetState {
     /// The next image result a worker queued, if any.
     pub(crate) fn try_recv_image(&self) -> Option<crate::images::ImageResult> {
         self.image_rx.try_recv().ok()
+    }
+
+    /// See [`crate::View::awaits_wake`]. A job wakes before it ends, so the pool is asked first.
+    pub(crate) fn awaits_wake(&self) -> bool {
+        self.pool.busy() || self.hub.expects()
     }
 
     pub(crate) fn set_waker(&self, waker: Waker) {

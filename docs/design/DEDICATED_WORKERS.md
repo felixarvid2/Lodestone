@@ -131,9 +131,9 @@ budgets do not replace the renderer sandbox required by D12.
    the script destination, need a successful status and a JavaScript MIME type, and their bytes go
    to the worker's parser only: the page's script never sees such a response.
 4. A `blob:` URL is resolved at startup through the creator's exact `BlobStore` using the recorded
-   origin. Never derive authority from the embedded URL text. Check the JavaScript MIME type and the
-   source budget before decoding or compiling. Revocation before startup prevents execution. After
-   a successful load the source is independent of its URL.
+   origin. Never derive authority from the embedded URL text. Check the source budget before decoding
+   or compiling; the type may be any, HTML asks for a JavaScript one only over HTTP. Revocation
+   before startup prevents execution. After a successful load the source is independent of its URL.
 5. A revoked, forged, foreign or blocked URL produces one asynchronous error at a live owner. Do not
    expose source text or distinguish what failed. Terminated owners receive nothing.
 6. `eval` is off if the creator's policy disallows it or requires Trusted Types. In the latter case

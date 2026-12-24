@@ -263,7 +263,7 @@ demo = "paint"
 [[category.feature]]
 name = "CSS Nesting"
 status = "supported"
-note = "Nested style rules with `&` in any position, relative selectors (`.b`, `> .b`, `+ .b`, `~ .b`), selector lists, declarations after nested rules in cascade order, and nested `@media`, `@supports`, `@container`, `@layer {}`; `&` is `:is(parent list)`; nested `@starting-style`; other nested at-rules are dropped; capped at 16 levels, 512 compounds and 8 `:is()` levels per selector; no nested `@scope`"
+note = "Nested style rules with `&` in any position, relative selectors (`.b`, `> .b`, `+ .b`, `~ .b`), selector lists, declarations after nested rules in cascade order, and nested `@media`, `@supports`, `@container`, `@layer {}`; `&` is `:is(parent list)`; nested `@starting-style`; other nested at-rules are dropped; capped at 16 levels, 512 compounds and 8 `:is()` levels per selector. CSSOM: `CSSStyleRule` is a `CSSGroupingRule` whose `cssRules` holds nested rules and `CSSNestedDeclarations` rules for declaration runs after nested rules (and declarations in nested group rules), with `style`, `cssText`, `insertRule`/`deleteRule`, relative-selector absolutization and the 16-level/32768-rule/2 MiB limits; no nested `@scope`"
 demo = "nesting"
 
 [[category.feature]]

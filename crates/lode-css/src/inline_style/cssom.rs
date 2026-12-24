@@ -44,6 +44,64 @@ pub fn cssom_prelude(source: &str) -> Option<String> {
     selector_text(source, &crate::selector::Namespaces::default())
 }
 
+/// The public spelling of a nested style-rule selector: relative selectors get their
+/// implied nesting selector (`> .foo` becomes `& > .foo`, `.b` becomes `& .b`), as CSS
+/// Nesting 1 §6 requires. `None` when the selector is not valid.
+pub(crate) fn nested_selector_text(
+    source: &str,
+    ns: &crate::selector::Namespaces,
+) -> Option<String> {
+    if source.len() > MAX_RULE_LIST_BYTES {
+        return None;
+    }
+    let mut ends = vec![0];
+    let (tokens, chars) = tokenizer::tokenize_with_ends(source, |n| ends.push(n));
+    if !crate::selector::valid_nested_selector_list_with(&tokens, ns) {
+        return None;
+    }
+    let mut pieces = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, t) in tokens.iter().enumerate() {
+        match t {
+            Token::LParen | Token::Function(_) | Token::LBracket => depth += 1,
+            Token::RParen | Token::RBracket => depth = depth.saturating_sub(1),
+            Token::Comma if depth == 0 => {
+                pieces.push((start, i));
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    pieces.push((start, tokens.len()));
+    let mut out = String::new();
+    for (mut a, mut b) in pieces {
+        while a < b && tokens[a] == Token::Whitespace {
+            a += 1;
+        }
+        while b > a && tokens[b - 1] == Token::Whitespace {
+            b -= 1;
+        }
+        if a >= b {
+            return None;
+        }
+        let piece: String = chars[ends[a]..ends[b]].iter().collect();
+        let has_nesting = tokens[a..b].contains(&Token::Delim('&'));
+        let text = selector_text(&piece, ns)?;
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        if !has_nesting {
+            out.push_str("& ");
+        }
+        out.push_str(&text);
+        if out.len() > MAX_RULE_LIST_BYTES {
+            return None;
+        }
+    }
+    Some(out)
+}
+
 pub(crate) fn selector_text(source: &str, ns: &crate::selector::Namespaces) -> Option<String> {
     if source.len() > MAX_RULE_LIST_BYTES {
         return None;

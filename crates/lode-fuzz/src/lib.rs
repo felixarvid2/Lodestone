@@ -364,6 +364,16 @@ pub fn fuzz_css(data: &[u8]) {
         assert!(queries.len() <= 64);
         assert!(queries.join(", ").len() <= lode_css::MAX_RULE_LIST_BYTES);
     }
+    if let Some((parts, _)) = lode_css::split_nested_body(&text) {
+        assert!(parts.len() <= lode_css::MAX_RULES_PER_LIST || parts.len() < 65536);
+        for part in parts {
+            if let lode_css::NestedPart::Declarations(d) = part {
+                assert!(d.len() <= lode_css::MAX_RULE_LIST_BYTES);
+            }
+        }
+    }
+    let _ = lode_css::valid_nested_selector(&text);
+    let _ = lode_css::nested_selector_text(&text);
     if let Some((rules, _)) = lode_css::split_rule_text(&text) {
         let mut namespaces = lode_css::RuleNamespaces::default();
         for rule in rules {

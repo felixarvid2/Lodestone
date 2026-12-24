@@ -9,8 +9,8 @@ use crate::{
 use std::collections::HashMap;
 
 mod cssom;
-pub(crate) use cssom::selector_text;
 pub use cssom::{CssomBlock, cssom_prelude};
+pub(crate) use cssom::{nested_selector_text, selector_text};
 
 const MAX_DECLARATIONS: usize = 4096;
 

@@ -1,7 +1,7 @@
 //! Source-preserving CSSOM rule boundaries. Use the tokenizer so braces
 //! inside strings, comments, escaped identifiers and functions are inert.
 use crate::{
-    parser::{opens_block, parse_scope_prelude, skip_block},
+    parser::{find_semicolon, opens_block, parse_scope_prelude, skip_block},
     selector::Namespaces,
     tokenizer::{Token, tokenize_with_ends},
 };
@@ -143,6 +143,149 @@ pub(crate) fn is_ended(prelude: &str) -> bool {
     i + 1 == t.len()
 }
 
+/// One item of a nested style rule's block (CSS Nesting 1 §5): a run of declarations (the
+/// nested declarations rule's contents) or a nested rule.
+#[derive(Debug)]
+pub enum NestedPart {
+    Declarations(String),
+    Rule(RuleText),
+}
+
+/// Splits the body of a style rule, or of a group rule nested in one, into declaration runs
+/// and nested rules, in source order. `None` for too long a text or too many items; the flag
+/// is false when trailing text does not make an item (as CSS syntax recovers).
+pub fn split_nested_body(source: &str) -> Option<(Vec<NestedPart>, bool)> {
+    if source.len() > MAX_RULE_LIST_BYTES {
+        return None;
+    }
+    let mut ends = vec![0];
+    let (t, chars) = tokenize_with_ends(source, |n| ends.push(n));
+    let part = |i: usize, j: usize| -> String {
+        let mut s = &chars[ends[i]..ends[j]];
+        while s.first().is_some_and(|c| c.is_whitespace()) {
+            s = &s[1..];
+        }
+        while s.last().is_some_and(|c| c.is_whitespace()) {
+            s = &s[..s.len() - 1];
+        }
+        s.iter().collect()
+    };
+    let mut parts: Vec<NestedPart> = Vec::new();
+    let mut run_start: Option<usize> = None;
+    let mut run_end = 0usize;
+    let flush = |parts: &mut Vec<NestedPart>, run_start: &mut Option<usize>, run_end: usize| {
+        if let Some(start) = run_start.take() {
+            let text: String = chars[ends[start]..run_end].iter().collect();
+            parts.push(NestedPart::Declarations(text.trim().to_owned()));
+        }
+    };
+    let mut i = 0usize;
+    while i < t.len() {
+        match &t[i] {
+            Token::Whitespace | Token::Semicolon => {
+                i += 1;
+                continue;
+            }
+            Token::AtKeyword(_) => {
+                flush(&mut parts, &mut run_start, run_end);
+                if parts.len() >= MAX_RULES_PER_LIST {
+                    return None;
+                }
+                let kind = match &t[i] {
+                    Token::AtKeyword(name) => name.to_ascii_lowercase(),
+                    _ => String::new(),
+                };
+                let first = i;
+                let mut j = i + 1;
+                while j < t.len() && !matches!(t[j], Token::LBrace | Token::Semicolon) {
+                    j = if opens_block(&t[j]) {
+                        skip_block(&t, j).0
+                    } else {
+                        j + 1
+                    };
+                }
+                let prelude = part(first, j);
+                let (body, next) = match t.get(j) {
+                    Some(Token::LBrace) => {
+                        let (end, closed) = skip_block(&t, j);
+                        let mut body = part(j + 1, end - usize::from(closed));
+                        if !closed && !close(&mut body, &t[j + 1..]) {
+                            return Some((parts, false));
+                        }
+                        (Some(body), end)
+                    }
+                    Some(Token::Semicolon) => (None, j + 1),
+                    None => {
+                        if kind.is_empty() || !is_ended(&prelude) {
+                            return Some((parts, false));
+                        }
+                        (None, j)
+                    }
+                    _ => (None, j + 1),
+                };
+                parts.push(NestedPart::Rule(RuleText {
+                    prelude,
+                    body,
+                    kind,
+                }));
+                i = next;
+            }
+            _ => {
+                let custom = matches!(&t[i], Token::Ident(n) if n.starts_with("--"));
+                let mut brace = None;
+                if !custom {
+                    let mut j = i;
+                    while j < t.len() {
+                        match &t[j] {
+                            Token::Semicolon | Token::RBrace => break,
+                            Token::LBrace => {
+                                brace = Some(j);
+                                break;
+                            }
+                            tt if opens_block(tt) => j = skip_block(&t, j).0,
+                            _ => j += 1,
+                        }
+                    }
+                }
+                if let Some(j) = brace {
+                    flush(&mut parts, &mut run_start, run_end);
+                    if parts.len() >= MAX_RULES_PER_LIST {
+                        return None;
+                    }
+                    let prelude = part(i, j);
+                    let (end, closed) = skip_block(&t, j);
+                    let mut body = part(j + 1, end - usize::from(closed));
+                    if !closed && !close(&mut body, &t[j + 1..]) {
+                        return Some((parts, false));
+                    }
+                    parts.push(NestedPart::Rule(RuleText {
+                        prelude,
+                        body: Some(body),
+                        kind: String::new(),
+                    }));
+                    i = end;
+                } else {
+                    let end = find_semicolon(&t, i);
+                    if run_start.is_none() {
+                        run_start = Some(i);
+                    }
+                    run_end = if end < t.len() {
+                        ends[end + 1]
+                    } else {
+                        chars.len()
+                    };
+                    i = end + 1;
+                    if end >= t.len() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    flush(&mut parts, &mut run_start, run_end);
+    Some((parts, true))
+}
+
 /// A stylesheet's CSSOM selector context. A document query or the
 /// selector of a different sheet never uses these bindings.
 #[derive(Clone, Debug, Default)]
@@ -194,6 +337,20 @@ impl RuleNamespaces {
         crate::inline_style::selector_text(text, &self.bindings)
     }
 
+    /// Whether `text` is a valid nested style-rule selector list (relative selectors and `&`).
+    pub fn valid_nested_selector(&self, text: &str) -> bool {
+        if text.len() > MAX_RULE_LIST_BYTES {
+            return false;
+        }
+        let tokens = crate::tokenizer::tokenize(text);
+        crate::selector::valid_nested_selector_list_with(&tokens, &self.bindings)
+    }
+
+    /// The public spelling of a nested selector, with implied `&` insertions.
+    pub fn nested_selector_text(&self, text: &str) -> Option<String> {
+        crate::inline_style::nested_selector_text(text, &self.bindings)
+    }
+
     /// Like scope_parts, with the declarations of the enclosing sheet.
     pub fn scope_parts(
         &self,
@@ -202,6 +359,16 @@ impl RuleNamespaces {
     ) -> Option<(Option<String>, Option<String>)> {
         scope_parts_with(text, nested, &self.bindings)
     }
+}
+
+/// Whether `text` is a valid nested style-rule selector list without a namespace context.
+pub fn valid_nested_selector(text: &str) -> bool {
+    RuleNamespaces::default().valid_nested_selector(text)
+}
+
+/// The public spelling of a nested selector without a namespace context.
+pub fn nested_selector_text(text: &str) -> Option<String> {
+    RuleNamespaces::default().nested_selector_text(text)
 }
 
 /// Splits and validates an `@scope` prelude: `[(<scope-start>)] [to (<scope-end>)]`. Returns
@@ -350,6 +517,53 @@ mod tests {
         assert_eq!(split("a{b:c /* d"), ["|a|b:c"]);
         assert_eq!(split("a{b:'c"), ["|a|b:'c'"]);
         assert_eq!(split("@import 'c"), ["import|@import 'c'|-"]);
+    }
+
+    #[test]
+    fn nested_bodies_split_declarations_and_rules() {
+        let (parts, whole) = split_nested_body(
+            "color: red; & .b { color: blue } color:green; @media x { --y: {a} }",
+        )
+        .unwrap();
+        assert!(whole);
+        let mut out = Vec::new();
+        for p in parts {
+            match p {
+                NestedPart::Declarations(d) => out.push(format!("d:{d}")),
+                NestedPart::Rule(r) => out.push(format!(
+                    "r:{}:{}:{}",
+                    r.kind,
+                    r.prelude,
+                    r.body.unwrap_or_default()
+                )),
+            }
+        }
+        assert_eq!(
+            out,
+            [
+                "d:color: red;",
+                "r::& .b:color: blue",
+                "d:color:green;",
+                "r:media:@media x:--y: {a}",
+            ]
+        );
+        // A custom property's braces are part of its value, not a nested rule.
+        let (parts, whole) = split_nested_body("--x: {a;b}; color: red").unwrap();
+        assert!(whole && parts.len() == 1);
+        // Hostile input is bounded and never panics.
+        let long = "& { ".repeat(100_000);
+        let _ = split_nested_body(&long);
+        let _ = split_nested_body(&"a{".repeat(MAX_RULE_LIST_BYTES / 2 + 1));
+        assert!(split_nested_body("a".repeat(MAX_RULE_LIST_BYTES + 1).as_str()).is_none());
+        let _ = valid_nested_selector("> .a, & + &, :is(& .b)");
+        assert!(valid_nested_selector("& .b"));
+        assert!(!valid_nested_selector("%"));
+        assert!(!valid_nested_selector(""));
+        assert_eq!(
+            nested_selector_text("> .foo, .bar, &.baz").as_deref(),
+            Some("& > .foo, & .bar, &.baz")
+        );
+        assert_eq!(nested_selector_text("%"), None);
     }
 
     #[test]

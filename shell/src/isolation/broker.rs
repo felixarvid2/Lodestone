@@ -68,6 +68,8 @@ type Packet = (Message, Vec<u8>);
 const MAX_HOPS: usize = 20;
 /// How long the renderer waits here for a request before its page goes on.
 const POLL: Duration = Duration::from_millis(10);
+/// How often a page of a site is asked at least, however little it has to do.
+const REST: Duration = Duration::from_secs(1);
 /// Time that a command keeps when requests have used up the rest.
 const RESERVE: Duration = Duration::from_secs(10);
 /// The same while the page itself is awaited: without it there is nothing to keep time for.
@@ -801,9 +803,6 @@ impl Session {
         // This is a presentation hint only. The broker always validates the
         // reply, runs its timers and applies all changes to session state.
         self.quiet = quiet
-            && !self.settings.remote
-            && !pending
-            && !self.pending
             && link.is_none()
             && self.source.url == current
             && self.title == title
@@ -861,6 +860,7 @@ impl Session {
                 &self.settings,
                 scale,
             )?;
+            self.quiet &= !self.children.changed;
         }
         let title = clean(&title);
         if self.title != title && !title.is_empty() {
@@ -874,11 +874,8 @@ impl Session {
         }
         self.next = next_ms.map(|n| Duration::from_millis(n.clamp(1, 60000).into()));
         if self.source.local.is_none() {
-            self.next = Some(
-                self.next
-                    .unwrap_or(Duration::MAX)
-                    .min(Duration::from_millis(50)),
-            );
+            let next = self.next.into_iter().chain(self.children.next);
+            self.next = Some(next.fold(REST, Duration::min));
         }
         Ok(())
     }
