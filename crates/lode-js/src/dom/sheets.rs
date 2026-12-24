@@ -3,7 +3,13 @@
 //! origin-clean for this document (`LayoutHost::link_sheet_text`). Any other external sheet
 //! throws `SecurityError` on `cssRules`, `insertRule` and `deleteRule`.
 use super::{events, illegal, this_document, this_element};
-use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArray};
+use boa_engine::{Context, JsObject, JsResult, JsString, JsValue, object::builtins::JsArray};
+use std::sync::Arc;
+
+/// Longest text of a sheet or of a part of one, as `cap` in `sheets.js`.
+const MAX_TEXT: usize = lode_css::MAX_RULE_LIST_BYTES;
+/// Longest text of all the sheets that a document adopts.
+const MAX_ADOPTED_TEXT: usize = 8 * 1024 * 1024;
 
 fn quota(ctx: &Context) -> boa_engine::JsError {
     events::shared_of(ctx).map_or_else(
@@ -17,7 +23,7 @@ fn key_text(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         .first()
         .and_then(JsValue::as_string)
         .ok_or_else(illegal)?;
-    if source.len() > 262144 {
+    if source.len() > 262_144 {
         return Err(quota(ctx));
     }
     let text = source.to_std_string_lossy();
@@ -34,7 +40,7 @@ fn import_fields(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<J
         .first()
         .and_then(JsValue::as_string)
         .ok_or_else(illegal)?;
-    if s.len() > 262144 {
+    if s.len() > MAX_TEXT {
         return Err(quota(ctx));
     }
     let Some((href, layer)) = lode_css::import_fields(&s.to_std_string_lossy()) else {
@@ -48,24 +54,24 @@ fn import_fields(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<J
     Ok(JsArray::from_iter([JsValue::from(JsString::from(href)), name], ctx).into())
 }
 
+/// The rules of a list. The second argument asks for an error when something in the text does
+/// not make a rule.
 fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let s = args
         .first()
         .and_then(JsValue::as_string)
         .ok_or_else(illegal)?;
-    if s.len() > 262144 {
+    if s.len() > MAX_TEXT {
         return Err(quota(ctx));
     }
-    let source = s.to_std_string_lossy();
-    if source.len() > 262144 {
-        return Err(quota(ctx));
+    let strict = args.get(1).is_some_and(JsValue::to_boolean);
+    let (rules, whole) =
+        lode_css::split_rule_text(&s.to_std_string_lossy()).ok_or_else(|| quota(ctx))?;
+    if strict && !whole {
+        return Err(
+            events::shared_of(ctx).map_or_else(|e| e, |s| s.exc("SyntaxError", "Not a CSS rule"))
+        );
     }
-    let rules = lode_css::split_rule_text(&source).ok_or_else(|| {
-        events::shared_of(ctx).map_or_else(
-            |e| e,
-            |s| s.exc("SyntaxError", "Invalid or oversized CSS rule list"),
-        )
-    })?;
     let mut list = Vec::new();
     for rule in rules {
         let valid = !rule.kind.is_empty() || lode_css::SelectorList::parse(&rule.prelude).is_ok();
@@ -82,7 +88,7 @@ fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
 
 fn page_parts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let s = args[0].as_string().ok_or_else(illegal)?;
-    if s.len() > 262144 {
+    if s.len() > MAX_TEXT {
         return Err(quota(ctx));
     }
     let (d, r) = lode_css::page_parts(&s.to_std_string_lossy());
@@ -96,7 +102,7 @@ fn scope_parts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
         .first()
         .and_then(JsValue::as_string)
         .ok_or_else(illegal)?;
-    if s.len() > 262144 {
+    if s.len() > MAX_TEXT {
         return Err(quota(ctx));
     }
     let nested = args.get(1).is_some_and(JsValue::to_boolean);
@@ -125,12 +131,12 @@ fn adopt(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     let mut sheets = Vec::new();
     for i in 0..n {
         let value = list.get(i as u32, ctx)?.as_string().ok_or_else(illegal)?;
-        if value.len() > 262144 {
+        if value.len() > MAX_TEXT {
             return Err(quota(ctx));
         }
         let value = value.to_std_string_lossy();
         total += value.len();
-        if value.len() > 262144 || total > 1048576 {
+        if value.len() > MAX_TEXT || total > MAX_ADOPTED_TEXT {
             return Err(quota(ctx));
         }
         sheets.push(value)
@@ -138,13 +144,124 @@ fn adopt(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     shared.doc_mut()?.set_adopted_styles(sheets);
     Ok(JsValue::undefined())
 }
-/// The origin-clean text of a `<link>` sheet, or `null` (pending, failed, not clean, no host).
-fn link_text(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+/// The text of a `<link>` sheet that [`link_text`] gave.
+#[derive(boa_engine::JsData, boa_gc::Trace, boa_gc::Finalize)]
+struct Given(#[unsafe_ignore_trace] Arc<str>);
+
+/// The origin-clean text of a `<link>` sheet and a mark for it, or `null` (pending, failed, not
+/// clean, no host). `true` when it is the text of the mark that is the second argument.
+fn link_text(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (id, shared) = this_element(args.first().ok_or_else(illegal)?)?;
     let text = super::cssom::query(&shared, |host, doc| host.link_sheet_text(doc, id))
         .ok()
         .flatten();
-    Ok(text.map_or_else(JsValue::null, |t| JsString::from(t).into()))
+    let Some(text) = text else {
+        return Ok(JsValue::null());
+    };
+    let mark = args.get(1).and_then(JsValue::as_object);
+    let same = mark
+        .as_ref()
+        .and_then(JsObject::downcast_ref::<Given>)
+        .is_some_and(|g| Arc::ptr_eq(&g.0, &text));
+    if same {
+        return Ok(true.into());
+    }
+    let value = JsString::from(&*text).into();
+    let mark = JsObject::from_proto_and_data(None, Given(text));
+    Ok(JsArray::from_iter([value, mark.into()], ctx).into())
+}
+
+/// The number of the sheet that a `<style>` element has now, or `null`.
+fn style_stamp(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = this_element(args.first().ok_or_else(illegal)?)?;
+    let stamp = shared.doc_mut()?.style_sheet_stamp(id);
+    Ok(stamp.map_or_else(JsValue::null, |n| (n as f64).into()))
+}
+
+/// The whole number `args[i]`, if it is one.
+fn count(args: &[JsValue], i: usize) -> Option<usize> {
+    let n = args.get(i).and_then(JsValue::as_number)?;
+    Some(n as usize)
+}
+
+/// The texts of the rules in the internal array `list`.
+fn rule_texts(list: Option<&JsValue>, ctx: &mut Context) -> JsResult<Vec<Arc<str>>> {
+    let list = JsArray::from_object(list.and_then(JsValue::as_object).ok_or_else(illegal)?)?;
+    let n = list.length(ctx)?;
+    if n > lode_dom::MAX_STYLE_RULES as u64 {
+        return Err(quota(ctx));
+    }
+    let mut rules = Vec::with_capacity(n as usize);
+    let mut bytes = 0;
+    for i in 0..n {
+        let rule = list.get(i as u32, ctx)?.as_string().ok_or_else(illegal)?;
+        bytes += rule.len();
+        if bytes > MAX_TEXT {
+            return Err(quota(ctx));
+        }
+        rules.push(Arc::from(rule.to_std_string_lossy()));
+    }
+    Ok(rules)
+}
+
+/// The texts of the rules of a constructed sheet or that of a `<link>`.
+#[derive(Default, boa_engine::JsData, boa_gc::Trace, boa_gc::Finalize)]
+struct RuleTexts(#[unsafe_ignore_trace] std::cell::RefCell<Vec<Arc<str>>>);
+
+/// `joinTexts(texts, at, gone, rules)`: puts `rules` in the place of `gone` texts from `at` on
+/// (`null`: of all of them, and `texts` may be `null`). An array of the changed `texts` and the
+/// text of the sheet.
+fn join_texts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (at, gone, rules) = (
+        count(args, 1),
+        count(args, 2),
+        rule_texts(args.get(3), ctx)?,
+    );
+    let kept = args.first().and_then(JsValue::as_object);
+    let kept = kept.unwrap_or_else(|| JsObject::from_proto_and_data(None, RuleTexts::default()));
+    let css = {
+        let data = kept.downcast_ref::<RuleTexts>().ok_or_else(illegal)?;
+        let mut texts = data.0.borrow_mut();
+        let range = match gone {
+            None => 0..texts.len(),
+            Some(n) => at.unwrap_or(0)..at.unwrap_or(0).saturating_add(n),
+        };
+        if range.end > texts.len() {
+            return Err(illegal());
+        }
+        texts.splice(range, rules);
+        let bytes: usize = texts.iter().map(|t| t.len() + 1).sum();
+        if bytes > MAX_TEXT {
+            return Err(quota(ctx));
+        }
+        texts.join("\n")
+    };
+    let css = JsString::from(css).into();
+    Ok(JsArray::from_iter([kept.into(), css], ctx).into())
+}
+
+/// Changes the rules of a `<style>` element's sheet: the element, the sheet's number, the first
+/// rule, how many go (`null` for all) and the texts of those that come. `false` when the element
+/// has another sheet now.
+fn change_style(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = this_element(args.first().ok_or_else(illegal)?)?;
+    let (at, gone, rules) = (
+        count(args, 2),
+        count(args, 3),
+        rule_texts(args.get(4), ctx)?,
+    );
+    let done = shared.doc_mut()?.change_style_rules(
+        id,
+        count(args, 1).unwrap_or(0) as u64,
+        at.unwrap_or(0),
+        gone,
+        rules,
+    );
+    match done {
+        Ok(()) => Ok(true.into()),
+        Err(lode_dom::StyleRulesError::Gone) => Ok(false.into()),
+        Err(lode_dom::StyleRulesError::TooLarge) => Err(quota(ctx)),
+    }
 }
 
 /// Gives a clean `<link>` sheet new text after a CSSOM mutation; `false` when the core refuses.
@@ -154,7 +271,7 @@ fn set_link_text(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsV
         .get(1)
         .and_then(JsValue::as_string)
         .ok_or_else(illegal)?;
-    if text.len() > 262144 {
+    if text.len() > MAX_TEXT {
         return Ok(false.into());
     }
     let text = text.to_std_string_lossy();
@@ -208,6 +325,9 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         super::shadow::sheet_text,
         import_fields,
         scope_parts,
+        style_stamp,
+        change_style,
+        join_texts,
     ],
 };
 
@@ -305,7 +425,7 @@ fn property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         }
         let source = format!("@property {name}{{{body}}}");
         if entries.len() >= lode_css::MAX_REGISTRATIONS
-            || entries.iter().map(|(_, rule)| rule.len()).sum::<usize>() + source.len() > 262144
+            || entries.iter().map(|(_, rule)| rule.len()).sum::<usize>() + source.len() > 262_144
         {
             return Err(quota(ctx));
         }

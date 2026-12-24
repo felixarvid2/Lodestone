@@ -113,11 +113,11 @@ fn near(v: LengthPercentageAuto, want: f32) {
 fn ch_and_ex_follow_the_font_family_and_weight() {
     // (decl, 1ch / 1em, 1ex / 1em) of the bundled face the declaration selects.
     let cases = [
-        ("", 1139.0 / 2048.0, 1082.0 / 2048.0),
+        ("", 1024.0 / 2048.0, 940.0 / 2048.0),
         ("font-family: sans-serif", 1139.0 / 2048.0, 1082.0 / 2048.0),
         ("font-family: serif", 1024.0 / 2048.0, 940.0 / 2048.0),
         ("font-family: monospace", 1233.0 / 2048.0, 1120.0 / 2048.0),
-        ("font-weight: bold", 1139.0 / 2048.0, 1082.0 / 2048.0),
+        ("font-weight: bold", 1024.0 / 2048.0, 940.0 / 2048.0),
         (
             "font-family: serif; font-weight: 700",
             1024.0 / 2048.0,

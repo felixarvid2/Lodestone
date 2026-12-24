@@ -343,7 +343,7 @@ fn fingerprint(doc: &Document) -> u64 {
             (&a.name, &a.value).hash(&mut hash);
         }
         if el.name == "style" {
-            doc.text_content(node).hash(&mut hash);
+            doc.style_sheet_text(node).hash(&mut hash);
         }
     }
     doc.adopted_styles().hash(&mut hash);

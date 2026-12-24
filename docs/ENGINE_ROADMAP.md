@@ -3304,6 +3304,8 @@ Next, in order (the milestone each item serves in brackets):
 - An inline script that script inserts runs inside the insertion, as in browsers.
 - Percentage heights work beside loose text (Bootstrap's progress bars) and in the cells of a
   table or a cell with a height (`td { height: 1px }`). A page can load 1024 modules.
+- `insertRule()` in a `<style>` element leaves the element's text alone and costs the same with
+  thousands of rules in the sheet, for the CSS-in-JS libraries (Emotion, styled-components).
 - `translate`, `rotate` and `scale` (`lode-css/src/individual.rs`), in 2D and 3D: they come before
   the functions of `transform`, animate and transition each on its own, and any value but `none`
   makes a stacking context and places fixed boxes. An animation of them runs on the main thread.

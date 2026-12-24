@@ -30,7 +30,7 @@ fn page(decl: &str) -> Frame {
     render_sized(
         &format!(
             "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
-             p{{margin:10px;font-size:40px;color:#fff;{decl}}}</style><p>HHHHHH</p>"
+             p{{margin:10px;font:40px sans-serif;color:#fff;{decl}}}</style><p>HHHHHH</p>"
         ),
         W,
     )

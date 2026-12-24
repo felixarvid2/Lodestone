@@ -31,10 +31,10 @@ fn system_fonts_are_off_by_default() {
 
 #[test]
 fn off_names_map_to_the_bundled_faces() {
-    // An unknown family and the generic one render alike, and rendering is repeatable.
+    // An unknown family renders as the initial font, and rendering is repeatable.
     let generic = render(false, "sans-serif");
     assert_eq!(render(false, "'No Such Family Zz', sans-serif"), generic);
-    assert_eq!(render(false, "'No Such Family Zz'"), generic);
+    assert_eq!(render(false, "'No Such Family Zz'"), render(false, "serif"));
     assert_eq!(render(false, "sans-serif"), generic);
     // A name outside the bundle is ignored even on systems that have the face.
     assert_eq!(render(false, "'Noto Sans', sans-serif"), generic);

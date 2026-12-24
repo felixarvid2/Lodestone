@@ -3602,46 +3602,84 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
     Some(())
 }
 
-const MONO_FAMILIES: &[&str] = &[
-    "courier",
-    "courier new",
-    "consolas",
-    "menlo",
-    "monaco",
-    "dejavu sans mono",
-    "liberation mono",
-    "lucida console",
-    "andale mono",
-    "ubuntu mono",
-    "fira code",
-    "fira mono",
-    "source code pro",
-    "sf mono",
-    "roboto mono",
-    "noto sans mono",
-    "cascadia code",
-    "cascadia mono",
-    "jetbrains mono",
-    "inconsolata",
+/// Families that everyone has under some name: the bundled fonts stand for them.
+const KNOWN_FAMILIES: &[(GenericFamily, &[&str])] = &[
+    (
+        GenericFamily::Monospace,
+        &[
+            "courier",
+            "courier new",
+            "liberation mono",
+            "dejavu sans mono",
+        ],
+    ),
+    (
+        GenericFamily::Serif,
+        &[
+            "times",
+            "times new roman",
+            "liberation serif",
+            "dejavu serif",
+        ],
+    ),
+    (
+        GenericFamily::SansSerif,
+        &["arial", "helvetica", "liberation sans", "dejavu sans"],
+    ),
 ];
 
-const SERIF_FAMILIES: &[&str] = &[
-    "times",
-    "times new roman",
-    "georgia",
-    "dejavu serif",
-    "liberation serif",
-    "palatino",
-    "palatino linotype",
-    "garamond",
-    "book antiqua",
-    "cambria",
-    "noto serif",
-    "baskerville",
-    "bookman",
-    "century schoolbook",
-    "droid serif",
-    "source serif pro",
+/// What other families look like, for a list with nothing else to go by. The rest are taken for
+/// the initial font.
+const LIKE_FAMILIES: &[(GenericFamily, &[&str])] = &[
+    (
+        GenericFamily::Monospace,
+        &[
+            "ui-monospace",
+            "consolas",
+            "menlo",
+            "monaco",
+            "lucida console",
+            "andale mono",
+            "ubuntu mono",
+            "fira code",
+            "fira mono",
+            "source code pro",
+            "sf mono",
+            "sfmono-regular",
+            "roboto mono",
+            "noto sans mono",
+            "cascadia code",
+            "cascadia mono",
+            "jetbrains mono",
+            "inconsolata",
+        ],
+    ),
+    (
+        GenericFamily::SansSerif,
+        &[
+            "system-ui",
+            "ui-sans-serif",
+            "ui-rounded",
+            "-apple-system",
+            "blinkmacsystemfont",
+            "segoe ui",
+            "helvetica neue",
+            "roboto",
+            "verdana",
+            "tahoma",
+            "geneva",
+            "trebuchet ms",
+            "lucida grande",
+            "lucida sans unicode",
+            "calibri",
+            "candara",
+            "open sans",
+            "noto sans",
+            "ubuntu",
+            "cantarell",
+            "inter",
+        ],
+    ),
 ];
 
 /// The most named families kept from one `font-family` list, and the longest name kept (bytes).
@@ -3649,11 +3687,16 @@ const SERIF_FAMILIES: &[&str] = &[
 pub(crate) const MAX_FAMILY_NAMES: usize = 16;
 const MAX_FAMILY_NAME_LEN: usize = 128;
 
-/// The generic family a list resolves to (the first entry we can classify, as before), and the
+/// The generic family a list resolves to (the first entry that names a font we have), and the
 /// named families before the first generic keyword, in their original case.
 fn parse_font_family(toks: &[Token]) -> Option<(GenericFamily, Arc<[String]>, Arc<str>)> {
     let mut list = String::new();
     let mut found: Option<GenericFamily> = None;
+    let mut like: Option<GenericFamily> = None;
+    let mut classify = |name: &str| {
+        like = like.or_else(|| classify_named(name, LIKE_FAMILIES));
+        classify_named(name, KNOWN_FAMILIES)
+    };
     let mut names: Vec<String> = Vec::new();
     let mut generic_seen = false;
     for entry in toks.split(|t| matches!(t, Token::Comma)) {
@@ -3670,7 +3713,7 @@ fn parse_font_family(toks: &[Token]) -> Option<(GenericFamily, Arc<[String]>, Ar
                 } else {
                     list.push_str(&crate::computed_value::family_name(s));
                 }
-                classify_named(&s.to_ascii_lowercase())
+                classify(&s.to_ascii_lowercase())
             }
             idents => {
                 let mut words = Vec::new();
@@ -3706,12 +3749,12 @@ fn parse_font_family(toks: &[Token]) -> Option<(GenericFamily, Arc<[String]>, Ar
                         }
                         _ => {
                             named = Some(original.join(" "));
-                            classify_named(single)
+                            classify(single)
                         }
                     }
                 } else {
                     named = Some(original.join(" "));
-                    classify_named(&words.join(" "))
+                    classify(&words.join(" "))
                 }
             }
         };
@@ -3726,9 +3769,9 @@ fn parse_font_family(toks: &[Token]) -> Option<(GenericFamily, Arc<[String]>, Ar
             found = family;
         }
     }
-    // Lists with only unknown names fall back to the initial family.
+    // Lists with only unknown names fall back to what they look like, else the initial family.
     Some((
-        found.unwrap_or(GenericFamily::SansSerif),
+        found.or(like).unwrap_or(GenericFamily::Serif),
         names.into(),
         list.into(),
     ))
@@ -3752,14 +3795,10 @@ const GENERIC_NAMES: [&str; 13] = [
     "ui-rounded",
 ];
 
-fn classify_named(name: &str) -> Option<GenericFamily> {
-    if MONO_FAMILIES.contains(&name) {
-        Some(GenericFamily::Monospace)
-    } else if SERIF_FAMILIES.contains(&name) {
-        Some(GenericFamily::Serif)
-    } else {
-        None
-    }
+fn classify_named(name: &str, families: &[(GenericFamily, &[&str])]) -> Option<GenericFamily> {
+    let mut all = families.iter();
+    all.find(|(_, names)| names.contains(&name))
+        .map(|(family, _)| *family)
 }
 
 /// `max-width` / `max-height`: `none` (stored as `Auto`, meaning no limit), a length, a
