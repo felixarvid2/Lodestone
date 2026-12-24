@@ -5,6 +5,7 @@ use std::{cell::RefCell, collections::HashSet, fmt::Write, rc::Rc};
 
 mod batch;
 mod form;
+mod pattern;
 
 use lode_dom::Document;
 use lode_js::{EventLoop, Limits, LoopLimits, Value};
@@ -405,6 +406,21 @@ const PROBES: &[&str] = &[
         return copy!==dt&&copy.ownerDocument===dst&&dst.isEqualNode(src)&&src.doctype===dt
             &&new XMLSerializer().serializeToString(copy)==='<!DOCTYPE R PUBLIC "public'+n+'" "urn:'+m+'">';
     "#,
+    r#"
+        const parse=s=>new DOMParser().parseFromString(s,"application/xml");
+        const p="p"+n,uri="urn:one"+m, attr="urn:key"+m;
+        const x=parse('<r xmlns:'+p+'="'+uri+'" xmlns:q="'+attr+'"><'+p+':E q:k="v"/></r>');
+        const e=x.documentElement.firstChild;
+        const dst=document.implementation.createDocument("urn:other",p+":Other");
+        const copy=m&1?dst.adoptNode(e):dst.importNode(e,true);
+        dst.documentElement.append(copy);
+        copy.setAttributeNS("urn:extra",m&2?p+":extra":"extra","x");
+        const result=new XMLSerializer().serializeToString(m&4?copy:dst);
+        const root=parse(result).documentElement,child=m&4?root:root.firstChild;
+        return copy.namespaceURI===uri&&child.namespaceURI===uri
+            &&child.getAttributeNS(attr,"k")==="v"&&child.getAttributeNS("urn:extra","extra")==="x"
+            &&(m&1?copy===e:copy!==e);
+    "#,
 ];
 
 fn check_binding(page: &mut EventLoop, op: u8, arg: u8) {
@@ -465,6 +481,11 @@ fn run(data: &[u8]) {
         && !rest.is_empty()
     {
         batch::check(&mut page, rest);
+    }
+    if data.first().is_some_and(|b| b & 31 == 18) {
+        pattern::check(&mut page, data);
+    } else if data.first().is_some_and(|b| b & 31 == 19) {
+        pattern::paths(&mut page, data);
     }
     // Exercise body parsing on a subset of pages, preserving pages
     // without a Fetch host and the full DOM sequence on both paths.

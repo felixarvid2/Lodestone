@@ -734,7 +734,9 @@ pub(crate) enum Flow {
     /// centre it (§10.3.3 with that width).
     Table { width: f32 },
     /// A table cell: `width` is the used border-box width (the column width); margins are 0.
-    Cell { width: f32 },
+    /// `base`, once the rows have their heights, is the content height that percentage heights
+    /// in the cell are of; the cell itself stays as tall as its content.
+    Cell { width: f32, base: Option<f32> },
 }
 
 /// The box model of one block, resolved before its content is laid out.
@@ -1077,7 +1079,10 @@ fn geometry(
         min_h_kw: k.min_height.clone(),
         max_h_kw: k.max_height.clone(),
         keyword_block,
-        cb_height: cb.height,
+        cb_height: match flow {
+            Flow::Cell { base, .. } => base,
+            _ => cb.height,
+        },
         stretch_margins: smt + smb,
         box_sizing: style.box_sizing,
         specified_height: None,
@@ -1165,6 +1170,19 @@ fn geometry(
     };
     g.takes_fixed = transformed && !matches!(flow, Flow::Root);
     g
+}
+
+/// What percentage heights in `b` are of: its content height when that is definite. An anonymous
+/// block is passed over, its containing block counts (CSS 2.1 §9.2.1.1), but not the box with the
+/// content of a `fieldset`, which is lower than the fieldset by its legend. A table cell says
+/// itself (see [`Flow::Cell`]).
+fn percent_base(b: &BoxNode, g: &Geometry) -> Option<f32> {
+    let passed = match b.style.display {
+        Display::Inline => b.kind == crate::BoxKind::AnonymousBlock,
+        Display::TableCell => true,
+        _ => false,
+    };
+    g.specified_height.or(g.cb_height.filter(|_| passed))
 }
 
 /// `aspect-ratio` with an auto height (CSS Box Sizing 4 §7, see [`crate::aspect`]): the height
@@ -2597,7 +2615,7 @@ fn horizontal(
             margin: (ml, resolve_margin(&style.margin.right, cbw).unwrap_or(0.0)),
         };
     }
-    if let Flow::Cell { width } = flow {
+    if let Flow::Cell { width, .. } = flow {
         let pl = resolve_lp(&style.padding.left, cbw);
         let pr = resolve_lp(&style.padding.right, cbw);
         let bl = non_negative(style.border_width.left);
@@ -3761,7 +3779,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let child_cb = ContainingBlock {
             x: g.h.content_x,
             width: g.h.width,
-            height: g.specified_height,
+            height: percent_base(b, g),
             rtl: self.style_of(b).direction == lode_css::Direction::Rtl,
             trim_start: false,
             trim_end: false,
@@ -4389,7 +4407,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         ContainingBlock {
             x: g.h.content_x,
             width: g.h.width,
-            height: g.specified_height,
+            height: percent_base(b, g),
             rtl: self.style_of(b).direction == lode_css::Direction::Rtl,
             trim_start: false,
             trim_end: false,
@@ -4445,7 +4463,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             ellipsis,
             self,
             (g.h.content_x, start, g.h.width),
-            g.specified_height,
+            percent_base(b, g),
         );
         self.take_lines(b, g, st, start, *flow, floats);
     }

@@ -178,6 +178,8 @@ In place or being built:
     `inline-flex` boxes and inline-blocks measure each subtree once. The test whether a stretched
     item needs a re-layout for a percentage height below it looks at no more than 64 descendant
     boxes (`PCT_WALK_BUDGET`, `lode_layout::flex`) per item and layout.
+    Table cells with percentage heights in them are laid out again for the final height of their
+    rows (only when the cell or the table has a height), and count against both budgets.
   - Grid (`lode_css`, `lode_layout::grid`): at most 1000 tracks in `grid-template-columns/rows`
     (`MAX_GRID_TEMPLATE_TRACKS`, also after `repeat()` expansion) and in `grid-auto-*`
     (`MAX_GRID_AUTO_TRACKS`); line numbers clamp to ±10 000 (`MAX_GRID_LINE`) and spans to 1000
@@ -2193,14 +2195,14 @@ and caps; until it is loaded it has no text (`SecurityError`). The base these sh
 against follows the frame's `<base>`. Before each query the host drops the
 replacement text of links that left the document or name another sheet now, as the page's
 collection does. A mutation the host takes makes the frame collect its author sheets again. The caps below
-(per-sheet text, 1024 links, 4 MiB) apply to each frame document separately. A mutation of a clean link sheet hands the sheet's new text to
+(per-sheet text, 1024 links, 8 MiB) apply to each frame document separately. A mutation of a clean link sheet hands the sheet's new text to
 the core (`LayoutHost::set_link_sheet_text`), which checks again that the sheet
-is readable as above and caps the text at 256 KiB
+is readable as above and caps the text at 2 MiB
 (`stylesheets::MAX_LINK_OVERRIDE_BYTES`); the text replaces the fetched text in
 the cascade while the link names the same URL and CORS mode, and is dropped when
 it names another or is no longer in the document (each collection of the sheets
 keeps only the text of the links it saw). A page holds replacement text for at
-most 256 links and 4 MiB together (`MAX_LINK_OVERRIDE_TOTAL_BYTES`). A mutation
+most 1024 links and 8 MiB together (`MAX_LINK_OVERRIDE_TOTAL_BYTES`). A mutation
 of the sheet of a removed link is refused: the CSSOM keeps the sheet object, but
 its rules apply to nothing. Reads of that sheet still answer with the clean
 fetched text, which the document could read anyway. A refused mutation throws `SecurityError` and is rolled back
@@ -2209,8 +2211,15 @@ imported sheet's rules are never exposed, whatever its origin; `href` is the
 request URL, not the final URL. Inline and constructed rules are readable. The
 host checks a constructed sheet as a nonce-less inline
 style under the document CSP. It cannot load imports. Each CSSOM sheet is
-limited to 256 KiB and each rule list to 1024 rules with 16 levels of nesting.
-A document adopts up to 64 sheets totaling 1 MiB.
+limited to 2 MiB and each rule list to 32 768 rules with 16 levels of nesting
+(`lode_css::rule_text`). A document adopts up to 64 sheets totaling 8 MiB.
+
+The rules that script puts in the sheet of a `<style>` element are kept in the document beside
+the element's text (`lode_dom::style_sheets`), at most 2 MiB for an element and 8 MiB for the
+document. They go when the text changes or the element leaves the document. The CSP decides about
+the element by its nonce; as in browsers, what an allowed script puts in the sheet is not
+checked. A rule is taken as one rule: what the end of its text leaves open is closed,
+and a rule with an open string is refused, so that no rule takes in the one after it.
 
 ### CSS animations
 
@@ -2692,10 +2701,16 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
 - URLPattern allows 4096 UTF-16 units across pattern components after canonicalization.
   Individual URL inputs, generated expressions and match components have a limit of
   8192 units. Each expression allows 32 captures, nesting 24 and a 64 KiB compiled
-  size limit in regex-lite.
+  size limit in regex-lite. Local named groups are validated and converted to
+  non-capturing groups (at most 32 per custom expression). ASCII set operations use
+  128-bit masks, at most 24 levels and the same 8192-unit expression limit after
+  expansion. Page-supplied expressions never run in the JavaScript regexp engine.
 - Script XML uses the 1 MiB markup input and 1 MiB serialization budgets. It accepts
   4096 XML nodes, depth 128, 128 attributes per element including new namespace declarations,
-  1024-byte names and 4096-byte namespace URIs on creation. Up to 16 inert documents share
+  1024-byte names and 4096-byte namespace URIs. The parser permits at most 1 MiB
+  of namespace URIs stored on expanded element and attribute names per document,
+  counting repeated references to inherited bindings. Generated declarations count
+  towards the serialization limit. Up to 16 inert documents share
   the parser registry. DTDs are disabled. The XML parser has no resolver or scripting hook.
 - ARIA references accept 256 targets or IDs per property. Detached ID lookup walks at most
   8192 elements per ID. Internals defaults allow 4096 UTF-16 units per string.
@@ -3262,10 +3277,10 @@ these facts:
   permits JSON (application/json, text/json or a +json suffix) or CSS (text/css).
   The module cache separates types. JSON is parsed as data. CSS uses the constructed
   sheet parser with its 262144-byte cap and no @import fetches. Only HTTP(S) URLs resolve, and `blob:` URLs of the document's own
-  store (see "`blob:` URLs"; no `data:` or `file:`). Caps: 256 modules per page, 16 fetches in flight, 256 requests per module, the
+  store (see "`blob:` URLs"; no `data:` or `file:`). Caps: 1024 modules per page, 16 fetches in flight, 256 requests per module, the
   page's script byte budget (a module or `fetch()` the full worker queue refuses is tried again
   when a worker is free, inside the same caps and timeouts), a 10 s timeout per fetch and a shared wait for deferred
-  graphs (`ScriptLimits::fetch_wait`: 10 s, 20 s in the sandboxed renderer). A document can submit up to 256 uncached dynamic import requests, including
+  graphs (`ScriptLimits::fetch_wait`: 10 s, 20 s in the sandboxed renderer). A document can submit up to 1024 uncached dynamic import requests, including
   concurrent waiters. Suspended jobs resume on the script thread and count against the
   microtask limits. Inline import maps share 256 KiB of input and 4096 entries. After
   4096 recorded resolutions or 1 MiB of normalized specifiers and referrer URLs, further

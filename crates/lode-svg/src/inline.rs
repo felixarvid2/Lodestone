@@ -495,16 +495,17 @@ fn computed(
     let family = |s: &ComputedStyle| (s.font_family, s.font_family_names.first().cloned());
     if above.is_none_or(|p| family(p) != family(s)) {
         // One name: the drawing has the bundled fonts, which answer to generic names.
+        let generic = match s.font_family {
+            GenericFamily::SansSerif => "sans-serif",
+            GenericFamily::Serif => "serif",
+            GenericFamily::Monospace => "monospace",
+        };
         let name = s.font_family_names.first().map(String::as_str);
         let name = name
             .filter(|n| n.chars().all(|c| c.is_alphanumeric() || " -_".contains(c)))
             .filter(|_| s.font_family == GenericFamily::SansSerif)
-            .unwrap_or(match s.font_family {
-                GenericFamily::SansSerif => "sans-serif",
-                GenericFamily::Serif => "serif",
-                GenericFamily::Monospace => "monospace",
-            });
-        let _ = write!(css, "font-family:{name};");
+            .unwrap_or(generic);
+        let _ = write!(css, "font-family:{name},{generic};");
     }
     if above.is_none_or(|p| p.font_weight != s.font_weight) {
         let bold = if s.font_weight >= 600 {

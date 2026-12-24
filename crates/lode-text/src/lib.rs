@@ -1296,7 +1296,7 @@ impl FontContext {
                     (false, true) => OPEN_SANS_ITALIC,
                     (true, true) => OPEN_SANS_BOLD_ITALIC,
                 }
-            } else if is(&["Arial", "Helvetica", "Liberation Sans", "Verdana", "Roboto"]) {
+            } else if is(&["Arial", "Helvetica", "Liberation Sans"]) {
                 liberation_sans(query)
             } else if is(&["Times New Roman", "Times", "Liberation Serif"]) {
                 liberation_serif(query)

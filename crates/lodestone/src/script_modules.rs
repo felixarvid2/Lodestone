@@ -40,7 +40,7 @@ use crate::{
 };
 
 /// Modules fetched per page (inline module scripts are not counted); later ones fail.
-pub(crate) const MAX_MODULES_PER_PAGE: usize = 256;
+pub(crate) const MAX_MODULES_PER_PAGE: usize = lode_js::modules::MAX_MODULES;
 /// Module fetches in flight at once; the rest wait their turn.
 const MAX_IN_FLIGHT: usize = 16;
 

@@ -634,7 +634,8 @@ fn attribute_namespace_forms_parse_and_need_declared_prefixes() {
     assert!(css_supports("selector([|a])", None));
     assert!(!css_supports("selector([x|a])", None));
     // The rule text (CSSOM prelude serialization) keeps the attribute namespace name.
-    let rules = split_rule_text("@namespace x \"urn:x\"; [x|a=b i] { width: 1px }").expect("rules");
+    let rules = split_rule_text("@namespace x \"urn:x\"; [x|a=b i] { width: 1px }");
+    let (rules, _) = rules.expect("rules");
     assert_eq!(rules.len(), 2);
     assert_eq!(rules[1].prelude, "[x|a=b i]");
     assert_eq!(rules[1].body.as_deref(), Some("width: 1px"));
@@ -1165,4 +1166,38 @@ fn adding_an_xmlns_declaration_restyles_attribute_selectors() {
         styled.get(item).unwrap().width,
         full.get(item).unwrap().width
     );
+}
+
+#[test]
+fn explicit_xml_namespaces_survive_reparenting_and_an_explicit_null_stays_null() {
+    let mut doc = Document::new();
+    let root = doc.root();
+    let host = el_in(
+        &mut doc,
+        root,
+        Namespace::Xml,
+        "host",
+        vec![
+            Attribute::new("xmlns", "urn:parent"),
+            Attribute::adjusted(Some("xmlns"), "p", "urn:parent"),
+        ],
+    );
+    let item = doc.create_xml_element("p:Item", "urn:original", vec![]);
+    let plain = doc.create_xml_element("Plain", "", vec![]);
+    let lexical = doc.create_element_in("p:Item", Namespace::Xml, vec![]);
+    for n in [item, plain, lexical] {
+        doc.append_child(host, n).unwrap();
+    }
+    let rules = r#"@namespace x "urn:original"; @namespace y "urn:parent";
+        x|Item { width: 10px } y|Item { width: 20px } |Plain { width: 30px }"#;
+    assert_eq!(
+        width(&doc, rules, &[item, plain, lexical]),
+        [Some(10.), Some(30.), Some(20.)]
+    );
+    doc.detach(item);
+    doc.append_child(plain, item).unwrap();
+    assert_eq!(width(&doc, rules, &[item]), [Some(10.)]);
+    doc.detach(item);
+    doc.collect();
+    assert!(doc.xml_namespace(item).is_none());
 }

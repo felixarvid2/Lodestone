@@ -27,10 +27,14 @@ pub mod numeric;
 mod observations;
 pub mod positions;
 mod shadow;
+mod style_sheets;
 pub use node_map::{NodeHasher, NodeHashing, NodeMap, NodeSet};
 pub use observations::Observation;
 pub use shadow::{
     FlatChildren, FlatDescendants, MAX_SHADOW_SHEET_BYTES, MAX_SHADOW_SHEETS, ShadowInit,
+};
+pub use style_sheets::{
+    MAX_STYLE_RULE_BYTES, MAX_STYLE_RULE_TOTAL_BYTES, MAX_STYLE_RULES, StyleRulesError,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -106,8 +110,8 @@ pub struct Attribute {
     pub prefix: Option<String>,
     pub name: String,
     pub value: String,
-    /// The namespace script gave the attribute (`setAttributeNS`) when neither the prefix nor
-    /// the element implies it. The engine's own lookups ([`ElementData::attr`]) never see such
+    /// The namespace from the XML parser or supplied by script (`setAttributeNS`) when
+    /// not implicit. The engine's own lookups ([`ElementData::attr`]) never see such
     /// an attribute under its bare name.
     pub namespace: Option<Box<str>>,
     /// Script wrote this `style` attribute through the element's `style` object, which a
@@ -613,6 +617,9 @@ pub struct Document {
     pins: NodeMap<u32>,
     // Weak ids in creation order. Never root an image merely to load it.
     script_images: Vec<NodeId>,
+    // Only namespace-aware XML nodes use this table. Keep HTML arena slots
+    // the same size even when no XML has ever been created.
+    xml_namespaces: NodeMap<Box<str>>,
     canvases: NodeMap<canvas::Canvas>,
     validation: validation::Registry,
     edit_range: Option<positions::PositionHandle>,
@@ -652,6 +659,10 @@ pub struct Document {
     named: named::NameIndex,
     registered_properties: Vec<(String, String)>,
     adopted_styles: Vec<String>,
+    /// The sheets of `<style>` elements that script has seen.
+    style_sheets: NodeMap<style_sheets::StyleSheet>,
+    /// How many of them there have been.
+    style_sheet_stamps: u64,
     quirks_mode: bool,
     /// Whether there ever was a `<base>` in the document.
     had_base: bool,
@@ -695,6 +706,7 @@ impl Document {
             prune_at: MIN_CANDIDATE_PRUNE,
             pins: NodeMap::default(),
             script_images: Vec::new(),
+            xml_namespaces: NodeMap::default(),
             canvases: NodeMap::default(),
             validation: Default::default(),
             edit_range: None,
@@ -723,6 +735,8 @@ impl Document {
             named: named::NameIndex::default(),
             registered_properties: Vec::new(),
             adopted_styles: Vec::new(),
+            style_sheets: NodeMap::default(),
+            style_sheet_stamps: 0,
             quirks_mode: false,
             had_base: false,
             had_images: false,
@@ -1222,6 +1236,8 @@ impl Document {
         freed.extend(self.descendants(root));
         for &id in &freed[from..] {
             self.motion.remove(&id);
+            self.style_sheets.remove(&id);
+            self.xml_namespaces.remove(&id);
             self.canvases.remove(&id);
             self.validation.forget(id);
             self.canvas_epochs.remove(&id);
@@ -1293,6 +1309,7 @@ impl Document {
             || self.log.observations.is_some()
             || self.custom.is_some()
             || self.has_shadow_roots()
+            || !self.style_sheets.is_empty()
     }
 
     fn record(&mut self, m: Mutation) {
@@ -1348,6 +1365,7 @@ impl Document {
         ) {
             self.tree_revision = self.tree_revision.wrapping_add(1);
         }
+        self.forget_style_sheets(&m);
         self.shadow_change(&m);
         self.react(&m, old);
         self.observe_change(&m, old, previous, next);
@@ -1838,6 +1856,26 @@ impl Document {
         let element = ElementData::new_in(namespace, name, attrs);
         self.enter_element(&element);
         self.push(NodeData::Element(element))
+    }
+
+    /// Create an inert XML element with a namespace fixed at creation time.
+    /// The empty URI represents an explicit null namespace.
+    pub fn create_xml_element(
+        &mut self,
+        name: impl Into<String>,
+        uri: &str,
+        attrs: Vec<Attribute>,
+    ) -> NodeId {
+        let id = self.create_element_in(name, Namespace::Xml, attrs);
+        self.xml_namespaces.insert(id, uri.into());
+        id
+    }
+
+    /// The namespace passed to [`Self::create_xml_element`], including an
+    /// empty URI. Low-level trees built from lexical names and declarations
+    /// alone have no entry and can still use in-scope bindings.
+    pub fn xml_namespace(&self, id: NodeId) -> Option<&str> {
+        self.xml_namespaces.get(&id).map(AsRef::as_ref)
     }
 
     fn enter_element(&mut self, element: &ElementData) {

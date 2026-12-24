@@ -354,7 +354,7 @@ impl LayoutHost for FrameLayout {
         &mut self,
         doc: &mut Document,
         node: NodeId,
-    ) -> Result<Option<String>, LayoutError> {
+    ) -> Result<Option<std::sync::Arc<str>>, LayoutError> {
         let mut sheets = self.sheets.try_borrow_mut().map_err(|_| gone())?;
         Ok(sheets.link_text(doc, node))
     }

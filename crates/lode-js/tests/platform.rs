@@ -104,7 +104,7 @@ fn cssom_rule_boundaries_and_errors() {
     ok(list[2].cssRules.length===2 && list[1].style.getPropertyValue("font-family")==="X","descriptors");
     throws("SyntaxError",()=>s.insertRule("a{}b{}"));
     throws("IndexSizeError",()=>s.deleteRule(3));
-    throws("QuotaExceededError",()=>s.replaceSync("x".repeat(262145)));"###,
+    throws("QuotaExceededError",()=>s.replaceSync("x".repeat(2097153)));"###,
     );
 }
 
@@ -493,7 +493,9 @@ fn a_reconnected_stylesheet_owner_is_held_again_after_a_sweep() {
                 const other=document.createElement('style');document.head.append(other);other.sheet;
             }
             document.head.append(node);
-            if(node.sheet.mark!==23)throw Error('identity');
+            // Inserted again, the element has a new sheet, as in browsers.
+            if(node.sheet.mark!==undefined)throw Error('identity');
+            node.sheet.mark=23;
             return true;
         })()"#,
             )

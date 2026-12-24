@@ -92,11 +92,14 @@ impl FrameSheets {
     }
 
     /// The CSSOM's read of the `<link>` sheet of `node` in `doc`, the frame's own document.
-    pub(crate) fn link_text(&mut self, doc: &Document, node: NodeId) -> Option<String> {
+    pub(crate) fn link_text(
+        &mut self,
+        doc: &Document,
+        node: NodeId,
+    ) -> Option<std::sync::Arc<str>> {
         self.cache.prune_overrides(doc, &self.base);
         self.cache
             .readable_link_text(doc, node, &self.base, &self.origin)
-            .map(|t| t.to_string())
     }
 
     /// The CSSOM's replacement of that text; `false`: refused.

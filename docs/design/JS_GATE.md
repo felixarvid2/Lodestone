@@ -1185,7 +1185,7 @@ Graphs share a module map keyed by type and URL without the fragment.
   a text/css response supplies a constructed CSSStyleSheet for adoptedStyleSheets.
   The sheet parser skips @import. Adoption uses the existing document-relative CSS URL
   handling. No automatic application or separate stylesheet fetch occurs.
-- The host fetches up to 256 modules per page with 16 in flight. Per-source requests are
+- The host fetches up to 1024 modules per page with 16 in flight. Per-source requests are
   bounded at 256. The page script byte budget and 10 s fetch timeout apply. Deferred
   graphs share one 10 s wait budget per page.
 - A classic script with `nomodule` does not run. Module workers are unsupported.
@@ -1203,8 +1203,15 @@ Standalone and page contexts expose `atob` and `btoa` for byte strings, `TextEnc
 (UTF-8 including `encodeInto`), and streaming `TextDecoder` for the HTML encodings other
 than replacement. The decoder accepts buffers and views, respects offsets and supports
 `fatal` and `ignoreBOM`. `URL` uses the URL crate's web setters. Its `searchParams`
-object stays live across changes to `search` and `href`. `URLSearchParams` preserves
-duplicates and sorts stably by UTF-16 name. `structuredClone` shares the history and
+object stays live across changes to `search` and `href`. Opaque paths preserve a
+final space before a query or fragment as `%20`. Non-special hostless paths retain
+their leading empty segments when assigning a host. The `/.` disambiguator appears
+only in serialization. File URL drive letters, repeated initial slashes and IDNA
+validation still follow the underlying URL crate. No binding here starts a load.
+`URLSearchParams` preserves duplicates in sequences and sorts stably by UTF-16 name.
+Record keys that coincide after USVString conversion share the first position and
+use the last value. Iterators check their receiver at creation, follow mutations
+until exhaustion and stay done after later appends. `structuredClone` shares the history and
 message graph copier for primitives including BigInt, arrays, plain objects, boxed
 primitives, Map, Set, Date, RegExp, Error types, ArrayBuffer and its typed and
 DataView views, Blob and File. Cycles and shared buffers survive. Functions,
@@ -1627,12 +1634,19 @@ and derived outputs use whole bytes. PBKDF2 runs synchronously under its work ca
 The binding reads each JWK member once and checks a bounded copy of `key_ops`.
 Algorithm and usage snapshots are frozen. JWK export returns its own usage array.
 
-URLPattern supports URL and dictionary inputs, named, optional, repeated and wildcard
-groups, case folding and bounded regular expressions in the regex-lite subset. The URL
-constructor canonicalizes URL inputs. Fixed parts of patterns and dictionary inputs use
-URL component encoding, including IDNA hosts, numeric ports and path normalization.
-Parameter names and regular expressions keep their spelling. Full canonicalization of
-opaque URLs and JavaScript regular expression extensions remain outside this subset.
+URLPattern supports URL and dictionary inputs, Unicode identifier names, optional
+and repeated parts, IPv6 patterns and opaque paths. Parsing distinguishes separators
+from modifiers, bracketed addresses and expression or brace contents. Component
+getters serialize the parsed parts with grouping where needed to preserve their
+boundaries. Only fixed text goes through URL component encoding, including IDNA hosts,
+numeric ports and special-scheme path normalization. Protocol expressions that can
+match a special scheme use the special pathname grammar.
+
+Matching uses bounded regex-lite expressions. Non-capturing groups and nested
+named captures are local to the expression. Only the enclosing URLPattern group
+appears in the result. Finite positive ASCII sets support intersection and
+subtraction. Lookaround, backreferences and general Unicode set operations remain
+outside the subset. URLPattern parses and compares strings without starting a load.
 
 DOMParser builds inert XMLDocument trees for XML, XHTML and SVG MIME types.
 DOMImplementation.createDocument selects the MIME type from the namespace even for an
@@ -1642,8 +1656,14 @@ public and system identifiers. XMLSerializer writes those identifiers within the
 serialization budget. The XML parser still rejects DTDs and never resolves external
 identifiers. The child insertion methods check the receiving document's root and
 doctype order before detaching a foreign node or emptying a foreign fragment.
-Node namespace queries use the current document element or element ancestry.
-Fragments and doctypes have no namespace context.
+Element and attribute namespaces are fixed when XML is parsed or created. Moves,
+clones, import and adoption retain those names, including a null namespace.
+Live collections and CSS namespace selectors use the same stored URI. Namespace
+lookups also consider declarations in the current ancestry. Fragments and doctypes
+have no namespace context. XMLSerializer reconstructs missing bindings on detached
+subtrees, resets the default namespace as needed, and generates prefixes for
+namespaced attributes that cannot use their original prefix. These declarations
+exist only in the output. The HTML fragment serializer is unchanged.
 
 ARIA strings reflect
 nullable attributes. Reference lists use the same tree and internals provide separate defaults.

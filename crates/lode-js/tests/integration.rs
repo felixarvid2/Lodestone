@@ -61,6 +61,8 @@ mod teardown;
 mod traversal;
 #[path = "trusted_types.rs"]
 mod trusted_types;
+#[path = "url_patterns.rs"]
+mod url_patterns;
 #[path = "web_globals.rs"]
 mod web_globals;
 #[path = "web_platform24.rs"]
