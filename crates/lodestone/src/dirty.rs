@@ -229,10 +229,10 @@ impl DirtySet {
                 continue;
             };
             if let NodeData::Element(e) = node.data()
-                && matches!(e.name.as_str(), "base" | "style" | "link")
+                && matches!(e.name.as_str(), "base" | "style" | "link" | "meta")
             {
-                if doc.is_element(n, "base") {
-                    // Every URL can depend on it.
+                if doc.is_element(n, "base") || lode_css::color_scheme_meta(doc, n).is_some() {
+                    // Every URL can depend on it, and every colour.
                     self.everything();
                 }
                 self.sheets |= is_sheet_source(doc, n);
@@ -266,7 +266,11 @@ impl DirtySet {
                         continue;
                     }
                     self.sheets |= is_sheet_source(doc, *node);
-                    if doc.is_element(*node, "base") {
+                    let scheme = || {
+                        lode_css::color_scheme_meta(doc, *node).is_some()
+                            || name == "name" && doc.is_element(*node, "meta")
+                    };
+                    if doc.is_element(*node, "base") || scheme() {
                         self.everything();
                     } else {
                         let mut bits = if name == "style" {

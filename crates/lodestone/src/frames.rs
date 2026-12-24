@@ -3777,13 +3777,11 @@ impl FrameDoc {
     /// document that paints none lets the page show through (CSS Color Adjust 1 §2.2), unless
     /// its own scheme is the other one: its text would not stand out from the page.
     fn canvas(&self, dark: bool) -> lode_css::Color {
-        let own = self
-            .document
-            .document_element()
+        let own = (self.document.document_element())
             .and_then(|root| self.styles.get(root))
-            .is_some_and(|s| s.color_scheme.uses_dark());
+            .map_or_else(Default::default, |s| s.color_scheme);
         match self.list.background {
-            c if c.is_transparent() && own != dark => lode_css::Color::WHITE,
+            c if c.is_transparent() && own.uses_dark() != dark => own.canvas(),
             c => c,
         }
     }

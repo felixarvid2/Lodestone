@@ -108,7 +108,7 @@ mod zoom;
 use crate::properties::Prop;
 pub use aspect::{MAX_ASPECT_RATIO, MIN_ASPECT_RATIO};
 pub use bidi::{MAX_AUTO_DIR_VISITS, first_strong};
-pub use cascade::{MAX_FONT_SIZE, blockified};
+pub use cascade::{MAX_FONT_SIZE, blockified, color_scheme_meta};
 
 /// Largest `zoom` (and effective zoom): larger factors are clamped (a guard against huge
 /// lengths and layout coordinates; documented in `docs/SECURITY_MODEL.md`).
@@ -2360,6 +2360,20 @@ impl ColorScheme {
     /// (the environment's scheme) and dark otherwise; `only` takes the first scheme.
     pub fn uses_dark(self) -> bool {
         matches!(self, ColorScheme::Dark | ColorScheme::OnlyDark)
+    }
+
+    /// The system colour `Canvas` in this scheme, which is under a page that paints nothing.
+    pub fn canvas(self) -> Color {
+        if self.uses_dark() {
+            Color {
+                r: 0x12,
+                g: 0x12,
+                b: 0x12,
+                a: 255,
+            }
+        } else {
+            Color::WHITE
+        }
     }
 }
 

@@ -206,7 +206,7 @@ fn the_page_shows_through_a_frame_without_a_background() {
         )
     };
     let html = format!(
-        "<!DOCTYPE html><style>body{{margin:0;background:#00f}}</style>{}{}{}{}{}{}",
+        "<!DOCTYPE html><style>body{{margin:0;background:#00f}}</style>{}{}{}{}{}{}{}",
         frame("normal", ""),
         frame("normal", "html{background:rgba(255,255,255,.5)}"),
         frame(
@@ -217,6 +217,7 @@ fn the_page_shows_through_a_frame_without_a_background() {
         // The text of a light document would not show on a dark page, nor the other way.
         frame("dark", ""),
         frame("dark", ":root{color-scheme:dark}"),
+        frame("normal", ":root{color-scheme:dark}"),
     );
     let f = page(&html, 200, 100).render();
     let at = |frame: u32| px(&f, frame * 20 + 10, 25);
@@ -227,7 +228,9 @@ fn the_page_shows_through_a_frame_without_a_background() {
         at(1)
     );
     assert!(matches!(at(2), [0, 0, 127 | 128, 255]), "{:?}", at(2));
-    assert_eq!([at(3), at(4), at(5), at(6)], [BLUE, WHITE, BLUE, BLUE]);
+    let dark = [0x12, 0x12, 0x12, 255];
+    assert_eq!([3, 4, 5, 6].map(at), [BLUE, WHITE, BLUE, dark]);
+    assert_eq!(at(7), BLUE);
 }
 
 #[test]

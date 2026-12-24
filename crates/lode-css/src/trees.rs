@@ -570,10 +570,11 @@ impl<'a> Views<'_, 'a> {
         pseudo: Option<PseudoElement>,
         starting: bool,
     ) -> Vec<Hit> {
-        let mut hits = Vec::new();
         let Some(el) = self.own.path.last() else {
-            return hits;
+            return Vec::new();
         };
+        // An element is matched by some 10 to 20 rules, a generated box mostly by none.
+        let mut hits = Vec::with_capacity(if pseudo.is_none() && !starting { 24 } else { 0 });
         let mut add = |v: &View<'_, 'a>, r: &RuleIndex<'a>| {
             r.matching(el, v, budget, pseudo, starting, &mut hits);
         };

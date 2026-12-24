@@ -1507,6 +1507,12 @@ impl Page {
                 None => list.items.push(item),
             }
         }
+        let scheme = (self.document.document_element())
+            .and_then(|root| self.styles.get(root))
+            .map_or_else(Default::default, |s| s.color_scheme);
+        if scheme.uses_dark() {
+            list.background = over(list.background, scheme.canvas());
+        }
         self.display_list = Arc::new(list);
         self.hit_map = hits;
         // The old bars went with the old list.
@@ -6135,6 +6141,18 @@ impl Page {
         self.styles.container_sizes().is_some()
             || self.styles.has_scroll_timelines(&self.document)
             || !self.transitions.scroll_overrides().is_empty()
+    }
+}
+
+/// `top` over an opaque colour.
+fn over(top: lode_css::Color, under: lode_css::Color) -> lode_css::Color {
+    let a = u32::from(top.a);
+    let mix = |t: u8, u: u8| ((u32::from(t) * a + u32::from(u) * (255 - a) + 127) / 255) as u8;
+    lode_css::Color {
+        r: mix(top.r, under.r),
+        g: mix(top.g, under.g),
+        b: mix(top.b, under.b),
+        a: 255,
     }
 }
 

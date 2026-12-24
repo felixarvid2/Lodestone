@@ -3136,6 +3136,7 @@ fn compute_element_into(
     let dark = s.color_scheme.uses_dark();
     s.color = match act(cascaded, Prop::Color) {
         Act::Inherit | Act::Value(Value::Color(ColorValue::CurrentColor)) => parent.color,
+        Act::Initial if dark => Color::WHITE,
         Act::Initial => Color::BLACK,
         Act::Value(Value::Color(c)) => c.resolve(parent.color, dark),
         Act::Value(_) => parent.color,
@@ -5309,6 +5310,32 @@ fn is_block_container(d: Display) -> bool {
 ///
 /// Returned as the CSS text of the declarations (parsed by [`presentational_hints`]): style
 /// sharing compares it byte for byte.
+/// The root element has the text colour of its colour scheme, and the scheme that the first
+/// `<meta name="color-scheme">` with a valid one names (CSS Color Adjust 1 §2.1).
+fn root_hints(doc: &lode_dom::Document, root: lode_dom::NodeId, css: &mut String) {
+    css.push_str("color:initial;");
+    let head = doc.children(root).find(|&n| doc.is_element(n, "head"));
+    let schemes = head.into_iter().flat_map(|h| doc.children(h));
+    let scheme = schemes.filter_map(|n| color_scheme_meta(doc, n)).find(|v| {
+        // Nothing but the names of schemes comes into the declarations.
+        v.len() <= 256
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b" \t\n\r\x0c-_".contains(&b))
+            && !presentational_hints(&format!("color-scheme:{v}")).is_empty()
+    });
+    if let Some(scheme) = scheme {
+        css.push_str(&format!("color-scheme:{scheme};"));
+    }
+}
+
+/// The `content` of `node` if it is a `<meta name="color-scheme">`.
+pub fn color_scheme_meta(doc: &lode_dom::Document, node: lode_dom::NodeId) -> Option<&str> {
+    let e = doc.element(node).filter(|e| e.name == "meta")?;
+    let name = e.attr("name")?;
+    (doc.is_element(node, "meta") && name.trim_ascii().eq_ignore_ascii_case("color-scheme"))
+        .then(|| e.attr("content").unwrap_or_default())
+}
+
 fn presentational_hint_css(
     doc: &lode_dom::Document,
     el: lode_dom::NodeId,
@@ -7055,6 +7082,9 @@ impl<'a, 'o> Pass<'a, 'o> {
         let shareable = shareable && no_first_line;
         let inline_css = doc.style_attribute(data);
         let mut hint_css = presentational_hint_css(doc, el, data);
+        if Some(el) == *root_el {
+            root_hints(doc, el, &mut hint_css);
+        }
         // Resolve once, before logical declarations are mapped to physical sides.
         // An author direction still wins over this HTML hint.
         if crate::bidi::is_auto(data) {

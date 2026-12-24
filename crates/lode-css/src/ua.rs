@@ -83,7 +83,7 @@ i, em, cite, var, dfn, address { font-style: italic }
 mark { background-color: yellow; color: black }
 sub { vertical-align: sub; font-size: smaller }
 sup { vertical-align: super; font-size: smaller }
-a[href] { color: #0000EE; text-decoration: underline; cursor: pointer }
+a[href] { color: light-dark(#0000EE, #9E9EFF); text-decoration: underline; cursor: pointer }
 /* `auto` paints the focus ring: two pixels in the UA focus colour, whatever the width and
    colour; the width and colour here keep the run after an author rule that only replaces the
    style. */
