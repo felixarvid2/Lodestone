@@ -1234,6 +1234,9 @@ struct Page {
     find_marked: bool,
     /// The form control whose fragments carry a selection highlight (see the `forms` module).
     field_marked: Option<lode_dom::NodeId>,
+    /// The hovered option row of a list box and the row whose fragments carry its highlight.
+    hover_option: Option<lode_dom::NodeId>,
+    hover_option_marked: Option<lode_dom::NodeId>,
     /// A control whose caret must be scrolled into view at the next layout (see `forms`).
     reveal: Option<lode_dom::NodeId>,
     /// Whether scrollbars are on and the viewport's size (see [`scrollbar`]).
@@ -1407,6 +1410,9 @@ impl Page {
         self.apply_selection_marks();
         self.apply_find_marks();
         self.apply_field_marks();
+        let mut hover_marked = self.hover_option_marked;
+        crate::forms::mark_option_hover(&mut self.layout, self.hover_option, &mut hover_marked);
+        self.hover_option_marked = hover_marked;
         // Sticky boxes and scroll containers are left to the rasterizer when the layout allows
         // it and no caret (which is placed by the tree, outside their paint) can be inside one
         // unseen: a text field's caret in a sticky box moves with it (see below), the focused
@@ -2898,7 +2904,7 @@ impl View {
             return Err("edits are waiting for a rendering update".into());
         }
         self.debug_check_styles(page)?;
-        let expected = lode_layout::layout_with_images(
+        let mut expected = lode_layout::layout_with_images(
             &page.document,
             &page.styles,
             &page.fonts.ctx,
@@ -2907,6 +2913,7 @@ impl View {
             &page.images.by_node,
         )
         .0;
+        crate::forms::mark_option_hover(&mut expected, page.hover_option, &mut None);
         if page.layout != expected {
             return Err(format!(
                 "the kept layout differs from a layout from scratch: {}",
@@ -5473,6 +5480,8 @@ impl View {
             find_local: None,
             find_marked: false,
             field_marked: None,
+            hover_option: None,
+            hover_option_marked: None,
             reveal: None,
             scroll_x: 0.,
             bar_env: scrollbar::BarEnv {

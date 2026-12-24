@@ -884,6 +884,10 @@ pub(crate) struct FrameDoc {
     /// Some fragment of `layout` carries a selection mark that must be cleared.
     selection_marked: bool,
     field_marked: Option<NodeId>,
+    /// The hovered option row of a list-box in the frame's document, and the row whose
+    /// fragments carry its hover highlight.
+    hover_option: Option<NodeId>,
+    hover_option_marked: Option<NodeId>,
     reveal_field: bool,
     /// The frame's share of the page's find (see the `find` module): its matches and the
     /// active one.
@@ -4579,6 +4583,8 @@ impl FrameDoc {
             selection: None,
             selection_marked: false,
             field_marked: None,
+            hover_option: None,
+            hover_option_marked: None,
             reveal_field: false,
             find: None,
             find_marked: false,
@@ -4596,15 +4602,24 @@ impl FrameDoc {
     /// Sets `:hover` or `:active` to `node`, when an author sheet mentions it. Returns
     /// whether the document changed (it must then be restyled).
     fn set_pointer(&mut self, state: PointerKind, node: Option<NodeId>) -> bool {
-        if !self.pointer_rules {
-            return false;
+        let mut changed = false;
+        if state == PointerKind::Hover {
+            let row = node.filter(|&n| crate::forms::is_list_box_option(&self.document, n));
+            if self.hover_option != row {
+                self.hover_option = row;
+                self.stale = true;
+                changed = true;
+            }
         }
-        let changed = match state {
-            PointerKind::Hover => self.document.set_hover(node),
-            PointerKind::Active => self.document.set_active(node),
-        };
-        if changed {
-            self.restyle = true;
+        if self.pointer_rules {
+            let restyled = match state {
+                PointerKind::Hover => self.document.set_hover(node),
+                PointerKind::Active => self.document.set_active(node),
+            };
+            if restyled {
+                self.restyle = true;
+                changed = true;
+            }
         }
         changed
     }
@@ -5116,6 +5131,7 @@ impl FrameDoc {
         if self.field_marked.is_some() {
             crate::forms::mark_field(&self.document, &self.styles, &mut expected, &mut None);
         }
+        crate::forms::mark_option_hover(&mut expected, self.hover_option, &mut None);
         if self.layout != expected {
             return Err(format!(
                 "the kept layout differs from a layout from scratch: {}",
@@ -5223,6 +5239,9 @@ impl FrameDoc {
             &mut self.layout,
             &mut self.field_marked,
         );
+        let mut hover_marked = self.hover_option_marked;
+        crate::forms::mark_option_hover(&mut self.layout, self.hover_option, &mut hover_marked);
+        self.hover_option_marked = hover_marked;
         self.apply_find_marks();
         // Scrolled containers first (their content moves), then the sticky boxes, whose
         // scrollport is the frame's viewport at its own scroll offset. The containers that are

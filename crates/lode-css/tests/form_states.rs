@@ -406,3 +406,56 @@ fn indeterminate_matches_a_progress_without_a_usable_value() {
     assert!(matches(&d, junk, ":indeterminate"));
     assert!(!matches(&d, some, ":indeterminate"));
 }
+
+#[test]
+fn author_rules_style_list_box_options_and_groups() {
+    let (mut d, b) = body();
+    let list = el(&mut d, b, "select", &[("size", "4")]);
+    let option = el(&mut d, list, "option", &[("class", "row")]);
+    let group = el(&mut d, list, "optgroup", &[("class", "group")]);
+    let in_group = el(&mut d, group, "option", &[("class", "row")]);
+    let sheet = parse_stylesheet(
+        ".row { background-color: rgb(255, 0, 0); color: rgb(0, 0, 255); \
+                font-size: 20px; padding: 2px 4px } \
+         .group { background-color: rgb(0, 255, 0); padding: 1px 3px }",
+        Origin::Author,
+    );
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    let s = st.get(option).unwrap();
+    assert_eq!(s.display, Display::Block);
+    assert_eq!(s.background_color, Color::rgb(255, 0, 0));
+    assert_eq!(s.color, Color::rgb(0, 0, 255));
+    assert_eq!(s.font_size, 20.0);
+    assert_eq!(s.padding.top, LengthPercentage::Px(2.0));
+    assert_eq!(s.padding.left, LengthPercentage::Px(4.0));
+    let g = st.get(group).unwrap();
+    assert_eq!(g.display, Display::Block);
+    assert_eq!(g.background_color, Color::rgb(0, 255, 0));
+    assert_eq!(g.padding.left, LengthPercentage::Px(3.0));
+    // The option inherits the group's font unless it sets its own (the class sets one here).
+    assert_eq!(st.get(in_group).unwrap().font_size, 20.0);
+}
+
+#[test]
+fn disabled_options_are_greyed_and_can_be_styled() {
+    let (mut d, b) = body();
+    let list = el(&mut d, b, "select", &[("size", "4")]);
+    let normal = el(&mut d, list, "option", &[]);
+    let disabled = el(&mut d, list, "option", &[("disabled", "")]);
+    let group = el(&mut d, list, "optgroup", &[("disabled", "")]);
+    let in_group = el(&mut d, group, "option", &[]);
+    let sheet = parse_stylesheet("option:disabled { color: rgb(1, 2, 3) }", Origin::Author);
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    // An author rule wins over the UA disabled colour.
+    assert_eq!(st.get(disabled).unwrap().color, Color::rgb(1, 2, 3));
+    assert_eq!(st.get(in_group).unwrap().color, Color::rgb(1, 2, 3));
+    assert_ne!(st.get(normal).unwrap().color, Color::rgb(1, 2, 3));
+    // Without an author rule the UA colours a disabled option (and one in a disabled group)
+    // grey.
+    let ua = compute_styles(&d, &[user_agent_stylesheet()]);
+    let grey = ua.get(disabled).unwrap().color;
+    assert!(grey.r == grey.g && grey.g == grey.b);
+    assert!((0x50..=0x90).contains(&grey.r), "{}", grey.r);
+    assert_eq!(ua.get(in_group).unwrap().color, grey);
+    assert_ne!(ua.get(normal).unwrap().color, grey);
+}

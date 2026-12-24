@@ -41,6 +41,48 @@ fn layout_control(
     get_any(&t, n).clone()
 }
 
+/// The lines of `b` and of every box below it, in tree order (a list box holds one block box
+/// per option row).
+fn all_line_texts(b: &LayoutBox) -> Vec<String> {
+    fn walk(b: &LayoutBox, out: &mut Vec<String>) {
+        for l in &b.lines {
+            out.push(l.fragments.iter().map(|f| f.text.as_ref()).collect());
+        }
+        for c in &b.children {
+            walk(c, out);
+        }
+        for l in &b.lines {
+            for a in &l.atomics {
+                walk(&a.layout, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(b, &mut out);
+    out
+}
+
+/// Whether each text fragment of `b` and the boxes below it is a selected option row, in
+/// tree order.
+fn all_option_selected(b: &LayoutBox) -> Vec<bool> {
+    fn walk(b: &LayoutBox, out: &mut Vec<bool>) {
+        for l in &b.lines {
+            out.extend(l.fragments.iter().map(|f| f.option_selected));
+        }
+        for c in &b.children {
+            walk(c, out);
+        }
+        for l in &b.lines {
+            for a in &l.atomics {
+                walk(&a.layout, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(b, &mut out);
+    out
+}
+
 #[test]
 fn text_input_paints_its_value_on_one_line() {
     let b = layout_control(
@@ -300,7 +342,7 @@ fn select_shows_the_selected_option_or_the_first() {
         s.white_space_collapse = lode_css::WhiteSpaceCollapse::Preserve;
     };
     let b = layout_control("select", &[("multiple", "")], list_style, opts(None));
-    assert_eq!(line_texts(&b), ["One", "Two", "Three"]);
+    assert_eq!(all_line_texts(&b), ["One", "Two", "Three"]);
     assert!(b.replaced.is_none());
     // With no options a list box is still one line high (a no-break space).
     let b = layout_control("select", &[("multiple", "")], list_style, |_, _| {});
@@ -326,13 +368,8 @@ fn list_box_highlights_selected_option_rows() {
         }
     };
     let b = layout_control("select", &[("size", "3")], list_style, opts(Some(1)));
-    assert_eq!(line_texts(&b), ["One", "Two", "Three"]);
-    let selected: Vec<bool> = b
-        .lines
-        .iter()
-        .map(|l| l.fragments[0].option_selected)
-        .collect();
-    assert_eq!(selected, [false, true, false]);
+    assert_eq!(all_line_texts(&b), ["One", "Two", "Three"]);
+    assert_eq!(all_option_selected(&b), [false, true, false]);
     // A list box without `multiple` highlights at most one option (the last selected).
     let two = |d: &mut Doc, n: NodeId| {
         for label in ["One", "Two"] {
@@ -347,20 +384,10 @@ fn list_box_highlights_selected_option_rows() {
         }
     };
     let b = layout_control("select", &[("size", "3")], list_style, two);
-    let selected: Vec<bool> = b
-        .lines
-        .iter()
-        .map(|l| l.fragments[0].option_selected)
-        .collect();
-    assert_eq!(selected, [false, true]);
+    assert_eq!(all_option_selected(&b), [false, true]);
     // With `multiple` every selected option is highlighted.
     let b = layout_control("select", &[("multiple", "")], list_style, two);
-    let selected: Vec<bool> = b
-        .lines
-        .iter()
-        .map(|l| l.fragments[0].option_selected)
-        .collect();
-    assert_eq!(selected, [true, true]);
+    assert_eq!(all_option_selected(&b), [true, true]);
     // A drop-down still shows only the last selected option's label, not a row.
     let b = layout_control("select", &[], |_| {}, two);
     assert_eq!(line_texts(&b), ["Two"]);
@@ -376,7 +403,7 @@ fn list_box_highlights_selected_option_rows() {
             d.text(o, label);
         }
     });
-    assert_eq!(line_texts(&b), ["One", "Three"]);
+    assert_eq!(all_line_texts(&b), ["One", "Three"]);
     let b = layout_control("select", &[("size", "3")], list_style, |d, n| {
         let hidden_group = ComputedStyle {
             display: Display::None,
@@ -386,7 +413,78 @@ fn list_box_highlights_selected_option_rows() {
         let o = control(d, g, "option", &[], ComputedStyle::default());
         d.text(o, "One");
     });
-    assert_eq!(line_texts(&b), ["\u{a0}"]);
+    assert_eq!(all_line_texts(&b), ["\u{a0}"]);
+}
+
+#[test]
+fn list_box_option_and_group_styles_shape_the_rows() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(400.0));
+    let mut select_style = ib();
+    select_style.white_space_collapse = lode_css::WhiteSpaceCollapse::Preserve;
+    let select = control(&mut d, p, "select", &[("size", "3")], select_style);
+    let mut row_style = ComputedStyle {
+        display: Display::Block,
+        ..ComputedStyle::default()
+    };
+    row_style.background_color = Color::rgb(255, 0, 0);
+    row_style.color = Color::rgb(0, 0, 255);
+    row_style.font_size = 20.0;
+    row_style.line_height = LineHeight::Px(10.0);
+    row_style.padding = Edges {
+        top: LP::Px(3.0),
+        right: LP::Px(5.0),
+        bottom: LP::Px(3.0),
+        left: LP::Px(7.0),
+    };
+    let option = control(&mut d, select, "option", &[], row_style);
+    d.text(option, "One");
+    let mut group_style = ComputedStyle {
+        display: Display::Block,
+        ..ComputedStyle::default()
+    };
+    group_style.background_color = Color::rgb(0, 255, 0);
+    group_style.padding = Edges {
+        top: LP::Px(1.0),
+        right: LP::Px(2.0),
+        bottom: LP::Px(1.0),
+        left: LP::Px(2.0),
+    };
+    let group = control(&mut d, select, "optgroup", &[], group_style);
+    let mut inner_style = ComputedStyle {
+        display: Display::Block,
+        ..ComputedStyle::default()
+    };
+    inner_style.color = Color::rgb(0, 255, 0);
+    inner_style.line_height = LineHeight::Px(10.0);
+    let inner = control(&mut d, group, "option", &[], inner_style);
+    d.text(inner, "Two");
+    let t = d.layout();
+    let sb = get_any(&t, select);
+    let ob = get_any(&t, option);
+    assert_eq!(ob.style.background_color, Color::rgb(255, 0, 0));
+    // The option's padding moves its text and makes the row 10 + 3 + 3 = 16 px high.
+    let s_origin = crate::content_origin(sb, crate::Point::default());
+    let o_origin = crate::content_origin(ob, crate::Point::default());
+    assert_eq!(o_origin.x - s_origin.x, 7.0);
+    assert_eq!(o_origin.y - s_origin.y, 3.0);
+    assert_eq!(ob.dimensions.border_box().height, 16.0);
+    let f = &ob.lines[0].fragments[0];
+    assert_eq!(f.color, Color::rgb(0, 0, 255));
+    assert_eq!(f.font_size, 20.0);
+    // The group's own background and padding hold its options.
+    let gb = get_any(&t, group);
+    assert_eq!(gb.style.background_color, Color::rgb(0, 255, 0));
+    let g_origin = crate::content_origin(gb, crate::Point::default());
+    assert_eq!(g_origin.x - s_origin.x, 2.0);
+    assert_eq!(g_origin.y - s_origin.y, 16.0 + 1.0);
+    let ib = get_any(&t, inner);
+    let i_origin = crate::content_origin(ib, crate::Point::default());
+    assert_eq!(i_origin.x - g_origin.x, 0.0);
+    assert_eq!(i_origin.y - g_origin.y, 0.0);
+    let f = &ib.lines[0].fragments[0];
+    assert_eq!(f.color, Color::rgb(0, 255, 0));
 }
 
 #[test]
