@@ -88,11 +88,11 @@ impl View {
         was_focused: bool,
     ) {
         let path = &point.path;
-        let node = point.node;
         let Some(frame) = self.page.as_ref().and_then(|p| p.subframes.frame_at(path)) else {
             return;
         };
         let doc = frame.document();
+        let node = resolve_list_option(doc, point.node).unwrap_or(point.node);
         if doc.focus() != Some(node) {
             return;
         }

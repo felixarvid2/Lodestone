@@ -307,6 +307,9 @@ pub struct TextFragment {
     /// `size` above 1): the painter draws the selection highlight behind the row (set by
     /// layout, independent of the engine's document and field selection marks).
     pub option_selected: bool,
+    /// The row of the hovered option in a list box: the painter draws the hover highlight
+    /// behind the row (set by the engine before painting; layout leaves it `false`).
+    pub option_hovered: bool,
     /// How the fragment is painted when it is in a vertical writing mode (`None` for horizontal
     /// text).
     pub vertical: Option<VerticalText>,
@@ -350,6 +353,14 @@ pub const LIST_BOX_HIGHLIGHT: Color = Color {
     g: 0x90,
     b: 0xFF,
     a: 0x66,
+};
+
+/// The highlight behind the hovered option row in a list box: the same blue at alpha 0.2.
+pub const LIST_BOX_HOVER: Color = Color {
+    r: 0x33,
+    g: 0x90,
+    b: 0xFF,
+    a: 0x33,
 };
 
 /// The selected span of a [`TextFragment`]: a horizontal interval of the fragment and the

@@ -1498,6 +1498,7 @@ mod tests {
             find: Vec::new(),
             custom: None,
             option_selected: false,
+            option_hovered: false,
             vertical: None,
         }
     }

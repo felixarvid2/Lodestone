@@ -976,12 +976,20 @@ impl View {
     }
 
     /// Moves `:hover` to `element` (or off the document); restyles only when a rule needs it.
+    /// A list-box option row always takes the hover highlight, so its change repaints.
     fn set_hover(&mut self, element: Option<NodeId>) {
         let Some(page) = self.page.as_mut() else {
             return;
         };
         self.pointer.hover = element;
-        if page.pointer_rules && page.document.set_hover(element) {
+        let row = element.filter(|&n| crate::forms::is_list_box_option(&page.document, n));
+        let row_changed = page.hover_option != row;
+        if row_changed {
+            page.hover_option = row;
+            page.paint_stale = true;
+        }
+        let restyled = page.pointer_rules && page.document.set_hover(element);
+        if row_changed || restyled {
             self.frame_wanted = true;
             self.events.push_back(ViewEvent::FrameInvalidated);
         }
