@@ -59,6 +59,13 @@ fn in_steps(html: &str, seen: &[(String, String)], whole: &Document) {
 }
 
 #[test]
+fn white_space_among_text_that_a_column_group_drops_stays() {
+    let (_, doc) = run("<template><col>x y  z</template><script></script>");
+    let tree = serialize_html5lib(&doc);
+    assert!(tree.contains("<col>\n|         \"   \"\n"), "{tree}");
+}
+
+#[test]
 fn text_that_comes_in_parts_is_there_as_far_as_it_goes() {
     let mut doc = Document::new();
     let mut parser = Parser::open(ON);

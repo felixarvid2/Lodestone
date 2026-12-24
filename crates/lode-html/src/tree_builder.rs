@@ -3331,6 +3331,10 @@ impl TreeBuilder {
         }
         if !self.current_is(&["colgroup"]) {
             self.err("unexpected-token-in-colgroup");
+            // In a template each character is on its own: the white space stays.
+            if let Token::Character(text) = tok {
+                self.insert_text(only_ws(&text));
+            }
             return None;
         }
         self.pop();
