@@ -2084,6 +2084,7 @@ impl TreeBuilder {
                     force_quirks,
                 );
                 self.doc.set_quirks_mode(self.quirks == QuirksMode::Quirks);
+                (self.doc).set_limited_quirks(self.quirks == QuirksMode::LimitedQuirks);
                 let d = self.doc.create_doctype(
                     &name,
                     &public_id.unwrap_or_default(),

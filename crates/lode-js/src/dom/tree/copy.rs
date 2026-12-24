@@ -99,6 +99,7 @@ pub(super) fn clone_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) ->
     let mut other = document.then(Document::new);
     if let Some(copy) = &mut other {
         copy.set_quirks_mode(doc.quirks_mode());
+        copy.set_limited_quirks(doc.line_height_quirk() && !doc.quirks_mode());
     }
     let mut ids = Vec::with_capacity(nodes.len());
     let mut scripts = shared.scripts.borrow_mut();

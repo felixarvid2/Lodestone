@@ -1834,9 +1834,7 @@ impl Builder<'_> {
                 }
                 Display::Inline => {
                     let a = alpha * cs.opacity.clamp(0.0, 1.0);
-                    // An empty element with its own line height or font size still
-                    // influences the line it is in (CSS 2.1 §10.8.1), and scripts read where it is.
-                    let boxed = has_inline_box(cs) || no_text_or_element(self.doc, c);
+                    let boxed = element_has_box(self.doc, c, cs, parent_style);
                     if boxed {
                         self.push_open(c, cs, a, out);
                     }
@@ -3071,7 +3069,7 @@ impl Builder<'_> {
                     let alpha = cur.2 * ccs.opacity.clamp(0.0, 1.0);
                     // As `collect_element` decides it for an inline element (the same terms, the
                     // DOM lookup last).
-                    let boxed = has_inline_box(ccs) || no_text_or_element(self.doc, ch);
+                    let boxed = element_has_box(self.doc, ch, ccs, cur.1);
                     if boxed {
                         match items.next() {
                             Some(InlineItem::Open(o))
@@ -3780,6 +3778,20 @@ pub(crate) fn has_inline_box(s: &ComputedStyle) -> bool {
         || !zero_lp(&s.padding.bottom)
         || !zero_m(&s.margin.left)
         || !zero_m(&s.margin.right)
+}
+
+/// Whether the inline element `el` with style `cs`, in an element with style `parent`, gets an
+/// inline box: also without looks of its own ([`has_inline_box`]) when it is empty, or when its
+/// line height or font is not its parent's and other elements are in it, as it counts for the
+/// height of its lines where none of its own text is (CSS 2.1 §10.8.1).
+fn element_has_box(doc: &Document, el: NodeId, cs: &ComputedStyle, parent: &ComputedStyle) -> bool {
+    has_inline_box(cs)
+        || no_text_or_element(doc, el)
+        || ((cs.font_size != parent.font_size
+            || cs.line_height != parent.line_height
+            || cs.font_family != parent.font_family
+            || cs.font_family_names != parent.font_family_names)
+            && (doc.flat_children(el)).any(|c| matches!(doc.data(c), NodeData::Element(_))))
 }
 
 /// Whether nothing but white space and comments is in `el`, so that no text or box tells where
