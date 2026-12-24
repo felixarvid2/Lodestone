@@ -226,3 +226,54 @@ fn cssom_text_is_a_view_of_the_rule_and_reading_it_does_not_change_the_sheet() {
         ],
     );
 }
+
+#[test]
+fn cssom_namespaces_select_the_same_elements_as_the_cascade() {
+    check(
+        "<style>@namespace n 'http://www.w3.org/1999/xhtml'; @namespace n 'http://www.w3.org/2000/svg';</style><p>one</p>",
+        &[
+            (
+                "const s=$('style').sheet;s.insertRule('n|p{color:red}',2);return c('p')",
+                "rgb(0, 0, 0)",
+            ),
+            (
+                "const s=$('style').sheet;s.deleteRule(2);s.deleteRule(1);s.insertRule('n|p{color:red}',1);return c('p')",
+                "rgb(255, 0, 0)",
+            ),
+            (
+                "const s=$('style').sheet;s.cssRules[1].selectorText='unknown|p';return s.cssRules[1].selectorText+' '+c('p')",
+                "n|p rgb(255, 0, 0)",
+            ),
+            (
+                "const s=$('style').sheet;s.cssRules[1].selectorText='n|b';return c('p')",
+                "rgb(0, 0, 0)",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn cssom_media_list_writes_restyle_the_original_sheet() {
+    check(
+        "<style>@media print {p{color:red}}</style><p>one</p>",
+        &[
+            ("return c('p')", "rgb(0, 0, 0)"),
+            (
+                "const r=$('style').sheet.cssRules[0];r.media.appendMedium('SCREEN');return c('p')",
+                "rgb(255, 0, 0)",
+            ),
+            (
+                "const r=$('style').sheet.cssRules[0];r.media.deleteMedium('screen');return c('p')",
+                "rgb(0, 0, 0)",
+            ),
+            (
+                "const r=$('style').sheet.cssRules[0];r.media='(min-width: 200px)';return c('p')",
+                "rgb(255, 0, 0)",
+            ),
+            (
+                "const r=$('style').sheet.cssRules[0];r.media='bad$';return r.conditionText+' '+c('p')",
+                "not all rgb(0, 0, 0)",
+            ),
+        ],
+    );
+}

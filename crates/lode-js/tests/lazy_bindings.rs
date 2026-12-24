@@ -124,7 +124,7 @@ const NAMES: &str = r#"(() => {
         "ImageBitmap", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "CSSGroupingRule",
         "CSSSupportsRule", "CSSLayerBlockRule", "CSSLayerStatementRule", "CSSContainerRule",
         "CSSPageRule", "CSSStartingStyleRule", "CSSScopeRule", "CSSRule", "CSSRuleList",
-        "StyleSheetList", "CSSStyleSheet", "CSSStyleRule", "CSSMediaRule", "CSSImportRule",
+        "StyleSheetList", "CSSStyleSheet", "CSSStyleRule", "CSSMediaRule", "CSSImportRule", "CSSNamespaceRule",
         "CSSFontFaceRule", "CSSKeyframesRule", "CSSKeyframeRule", "MediaList", "IDBKeyRange", "IDBFactory",
         "IDBVersionChangeEvent", "IDBDatabase", "IDBTransaction", "IDBObjectStore", "IDBIndex",
         "IDBRequest", "IDBOpenDBRequest", "IDBCursor", "IDBCursorWithValue", "IDBRecord", "URLPattern",

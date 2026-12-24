@@ -574,6 +574,7 @@ impl RuleParser<'_> {
         let mut saw_import = false;
         // `@namespace` must follow all `@import` rules and precede all other rules.
         let mut namespaces_ok = top;
+        let mut saw_namespace = false;
         let mut i = 0;
         while i < toks.len() {
             if !matches!(&toks[i], Token::Whitespace | Token::Cdo | Token::Cdc)
@@ -588,7 +589,9 @@ impl RuleParser<'_> {
                 && !matches!(&toks[i], Token::AtKeyword(n)
                     if n.eq_ignore_ascii_case("import")
                         || n.eq_ignore_ascii_case("charset")
-                        || n.eq_ignore_ascii_case("namespace"))
+                        || n.eq_ignore_ascii_case("namespace")
+                        || (!saw_namespace && !saw_import && n.eq_ignore_ascii_case("layer")
+                            && toks.get(skip_at_rule(toks,i).saturating_sub(1))==Some(&Token::Semicolon)))
             {
                 namespaces_ok = false;
             }
@@ -610,6 +613,7 @@ impl RuleParser<'_> {
                     i = end;
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("namespace") => {
+                    saw_namespace = true;
                     i = self.parse_namespace(toks, i, namespaces_ok);
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("media") => {
@@ -2091,7 +2095,9 @@ pub(crate) fn parse_scope_prelude(
 /// Parses an `@namespace` prelude: `<namespace-prefix>? <url>`, where `<url>` is a string,
 /// an unquoted `url(...)` token or `url(<string>)`. Returns the prefix (`None` for the
 /// default namespace) and the namespace URI as written.
-fn parse_namespace_prelude(prelude: &[Token]) -> Result<(Option<String>, String), String> {
+pub(crate) fn parse_namespace_prelude(
+    prelude: &[Token],
+) -> Result<(Option<String>, String), String> {
     let t = trim_whitespace(prelude);
     if t.is_empty() {
         return Err("expected a URL".into());

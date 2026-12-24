@@ -18,6 +18,11 @@ fn quota(ctx: &Context) -> boa_engine::JsError {
     )
 }
 
+// A table belongs to a single parsed rule list. Its nested rules refer
+// to the same immutable table. Replacing the list does not change it.
+#[derive(boa_engine::JsData, boa_gc::Trace, boa_gc::Finalize)]
+struct NamespaceTable(#[unsafe_ignore_trace] lode_css::RuleNamespaces);
+
 /// The spelling exposed to scripts. No call here changes the rules held
 /// by the document or resolves an external resource.
 fn cssom_text(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -35,7 +40,14 @@ fn cssom_text(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     let kind = read(0)?;
     let source = read(1)?;
     let result = match kind.as_str() {
-        "prelude" => lode_css::cssom_prelude(&source),
+        "prelude" => match args.get(2).and_then(JsValue::as_object) {
+            Some(o) => o
+                .downcast_ref::<NamespaceTable>()
+                .ok_or_else(illegal)?
+                .0
+                .selector_text(&source),
+            None => lode_css::cssom_prelude(&source),
+        },
         "group" | "frames" | "pageRules" => {
             let mut out = source;
             out.push_str(" {");
@@ -77,6 +89,56 @@ fn cssom_text(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
         .filter(|s| s.len() <= MAX_TEXT)
         .ok_or_else(|| quota(ctx))?;
     Ok(JsString::from(result).into())
+}
+
+/// A dense private array with the serialized list at index zero and
+/// one item per query after that. A mutation returns null for a no-op.
+fn media_list(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let parse = |index: usize| -> JsResult<Vec<String>> {
+        let text = args
+            .get(index)
+            .and_then(JsValue::as_string)
+            .ok_or_else(illegal)?;
+        if text.len() > MAX_TEXT {
+            return Err(quota(ctx));
+        }
+        lode_css::MediaCondition::cssom_queries(&text.to_std_string_lossy())
+            .ok_or_else(|| quota(ctx))
+    };
+    let mut queries = parse(0)?;
+    if args.len() > 1 {
+        let mut item = parse(1)?;
+        if item.len() != 1 {
+            return Ok(JsValue::null());
+        }
+        let single = item.pop().ok_or_else(illegal)?;
+        if args.get(2).is_some_and(JsValue::to_boolean) {
+            let before = queries.len();
+            queries.retain(|q| *q != single);
+            if queries.len() == before {
+                return Err(events::shared_of(ctx)
+                    .map_or_else(|e| e, |s| s.exc("NotFoundError", "No matching media query")));
+            }
+        } else {
+            if queries.contains(&single) {
+                return Ok(JsValue::null());
+            }
+            queries.push(single);
+        }
+    }
+    let text = queries.join(", ");
+    if text.len() > MAX_TEXT {
+        return Err(quota(ctx));
+    }
+    if args.len() > 1 {
+        // Recheck aggregate bounds before calling the sheet's write path.
+        lode_css::MediaCondition::cssom_queries(&text).ok_or_else(|| quota(ctx))?;
+        return Ok(JsString::from(text).into());
+    }
+    let values = std::iter::once(text)
+        .chain(queries)
+        .map(|s| JsValue::from(JsString::from(s)));
+    Ok(JsArray::from_iter(values, ctx).into())
 }
 
 fn key_text(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -133,6 +195,12 @@ fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
             events::shared_of(ctx).map_or_else(|e| e, |s| s.exc("SyntaxError", "Not a CSS rule"))
         );
     }
+    let inherited = args.get(3).and_then(JsValue::as_object);
+    let nested = args.get(4).is_some_and(JsValue::to_boolean);
+    let mut fresh = lode_css::RuleNamespaces::default();
+    let mut declared = false;
+    let mut allow_namespaces = !nested;
+    let mut allow_layer = true;
     let mut list = Vec::with_capacity(rules.len() * 4);
     // Bulk parsing may carry a run of identical style rules across the
     // bridge once. Each still consumes a slot and gets its own CSSRule,
@@ -152,11 +220,50 @@ fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
                 copies += 1;
             }
         }
-        let valid = !rule.kind.is_empty() || lode_css::SelectorList::parse(&rule.prelude).is_ok();
-        let marker = if valid && copies > 1 {
+        let marker: JsValue = match rule.kind.as_str() {
+            "namespace" => {
+                allow_layer = false;
+                let fields = if allow_namespaces && rule.body.is_none() {
+                    fresh.declare(&rule.prelude)
+                } else {
+                    None
+                };
+                if let Some((prefix, uri, text)) = fields {
+                    declared = true;
+                    JsArray::from_iter(
+                        [prefix, uri, text].map(|s| JsValue::from(JsString::from(s))),
+                        ctx,
+                    )
+                    .into()
+                } else {
+                    false.into()
+                }
+            }
+            "charset" => true.into(),
+            "import" => {
+                allow_layer = false;
+                true.into()
+            }
+            "layer" if allow_layer && rule.body.is_none() => true.into(),
+            _ => {
+                allow_namespaces = false;
+                if !rule.kind.is_empty() {
+                    true.into()
+                } else if let Some(o) = &inherited {
+                    o.downcast_ref::<NamespaceTable>()
+                        .ok_or_else(illegal)?
+                        .0
+                        .valid_selector(&rule.prelude)
+                        .into()
+                } else {
+                    fresh.valid_selector(&rule.prelude).into()
+                }
+            }
+        };
+        let marker = if copies > 1 && marker.to_boolean() {
             JsValue::from(copies)
         } else {
-            JsValue::from(valid)
+            marker
         };
         list.extend([
             JsValue::from(JsString::from(rule.kind)),
@@ -166,7 +273,13 @@ fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
             marker,
         ]);
     }
-    Ok(JsArray::from_iter(list, ctx).into())
+    let table = if declared {
+        JsObject::from_proto_and_data(None, NamespaceTable(fresh)).into()
+    } else {
+        inherited.map_or_else(JsValue::null, JsValue::from)
+    };
+    let parts = JsArray::from_iter(list, ctx);
+    Ok(JsArray::from_iter([JsValue::from(parts), table], ctx).into())
 }
 
 fn page_parts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -189,7 +302,16 @@ fn scope_parts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
         return Err(quota(ctx));
     }
     let nested = args.get(1).is_some_and(JsValue::to_boolean);
-    let Some((start, end)) = lode_css::scope_parts(&s.to_std_string_lossy(), nested) else {
+    let source = s.to_std_string_lossy();
+    let parts = match args.get(2).and_then(JsValue::as_object) {
+        Some(o) => o
+            .downcast_ref::<NamespaceTable>()
+            .ok_or_else(illegal)?
+            .0
+            .scope_parts(&source, nested),
+        None => lode_css::scope_parts(&source, nested),
+    };
+    let Some((start, end)) = parts else {
         return Ok(JsValue::null());
     };
     let value = |v: Option<String>| match v {
@@ -224,7 +346,21 @@ fn adopt(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         }
         sheets.push(value)
     }
-    shared.doc_mut()?.set_adopted_styles(sheets);
+    // A single sheet may be shared by the document and shadow roots.
+    // Apply the fallible shadow update only after validating the whole
+    // document list. Neither owner changes on a quota error.
+    let mut doc = shared.doc_mut()?;
+    if let Some(number) = args.get(2).and_then(JsValue::as_number) {
+        let text = args
+            .get(3)
+            .and_then(JsValue::as_string)
+            .ok_or_else(illegal)?;
+        if !doc.set_shadow_sheet(number as u32, &text.to_std_string_lossy()) {
+            drop(doc);
+            return Err(quota(ctx));
+        }
+    }
+    doc.set_adopted_styles(sheets);
     Ok(JsValue::undefined())
 }
 /// The text of a `<link>` sheet that [`link_text`] gave.
@@ -412,6 +548,7 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         change_style,
         join_texts,
         cssom_text,
+        media_list,
     ],
 };
 
@@ -456,6 +593,7 @@ pub(super) fn install(
             (&global, "CSSStyleRule", super::lazy::HIDDEN),
             (&global, "CSSMediaRule", super::lazy::HIDDEN),
             (&global, "CSSImportRule", super::lazy::HIDDEN),
+            (&global, "CSSNamespaceRule", super::lazy::HIDDEN),
             (&global, "CSSFontFaceRule", super::lazy::HIDDEN),
             (&global, "CSSKeyframesRule", super::lazy::HIDDEN),
             (&global, "CSSKeyframeRule", super::lazy::HIDDEN),

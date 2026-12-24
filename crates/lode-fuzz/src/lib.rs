@@ -360,8 +360,19 @@ pub fn fuzz_woff2(data: &[u8]) {
 pub fn fuzz_css(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
     let _ = lode_css::parse_stylesheet(&text, Origin::Author);
+    if let Some(queries) = lode_css::MediaCondition::cssom_queries(&text) {
+        assert!(queries.len() <= 64);
+        assert!(queries.join(", ").len() <= lode_css::MAX_RULE_LIST_BYTES);
+    }
     if let Some((rules, _)) = lode_css::split_rule_text(&text) {
+        let mut namespaces = lode_css::RuleNamespaces::default();
         for rule in rules {
+            if rule.kind == "namespace" && rule.body.is_none() {
+                let _ = namespaces.declare(&rule.prelude);
+            }
+            if rule.kind.is_empty() && namespaces.valid_selector(&rule.prelude) {
+                let _ = namespaces.selector_text(&rule.prelude);
+            }
             if let Some(head) = lode_css::cssom_prelude(&rule.prelude) {
                 assert!(head.len() <= lode_css::MAX_RULE_LIST_BYTES);
             }
