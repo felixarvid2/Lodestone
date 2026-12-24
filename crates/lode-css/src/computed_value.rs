@@ -257,7 +257,31 @@ fn term_text(op: crate::TermOp, args: Vec<String>) -> String {
             [a, b, ..] => nl_text(op, a, b),
             [] => String::new(),
         },
+        crate::TermOp::Math(op) => math_text(op, args),
     }
+}
+
+/// The numbers among the arguments are written as the lengths they are counted in.
+fn math_text(op: crate::MathOp, args: Vec<String>) -> String {
+    use crate::MathOp;
+    let name = match op {
+        MathOp::Mul => return format!("({})", args.join(" * ")),
+        MathOp::Div => return format!("({})", args.join(" / ")),
+        MathOp::Sign => "sign",
+        MathOp::Progress => "progress",
+        MathOp::Sin => "sin",
+        MathOp::Cos => "cos",
+        MathOp::Tan => "tan",
+        MathOp::Asin => "asin",
+        MathOp::Acos => "acos",
+        MathOp::Atan => "atan",
+        MathOp::Atan2 => "atan2",
+        MathOp::Pow => "pow",
+        MathOp::Sqrt => "sqrt",
+        MathOp::Log => "log",
+        MathOp::Exp => "exp",
+    };
+    format!("{name}({})", args.join(", "))
 }
 
 /// A computed `calc()` without a `calc()` around it, and whether it is one function call.

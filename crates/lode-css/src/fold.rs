@@ -113,6 +113,7 @@ fn single(toks: &[Token], fit: Fit) -> Option<Token> {
             ));
         }
         CalcValue::Dim(c) => c,
+        CalcValue::Later(..) => return None,
     };
     if !c.is_plain() {
         return None;

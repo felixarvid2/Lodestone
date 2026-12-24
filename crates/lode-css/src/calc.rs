@@ -24,11 +24,16 @@
 //! arguments must be plain linear combinations (no nested `min()`, `round()` ...), otherwise the
 //! declaration is invalid. All-number arguments (including the constants `e`, `pi`, `infinity`,
 //! `-infinity` and `NaN`) are folded while parsing, as are length arguments that are all px.
-//! `sign()` of a length is only accepted when the argument is a single unit (its sign is then
-//! known); NaN and infinite numbers survive until a value is used.
+//! NaN and infinite numbers survive until a value is used.
+//!
+//! Typed arithmetic (CSS Values 4 §10.11): lengths may be multiplied and divided by each other,
+//! as in `(100vw - 20rem) / (80rem - 20rem) * 1rem`. A number, an angle or a power of a length
+//! that depends on units is a [`CalcValue::Later`]: an expression as above that counts in px
+//! what the type counts in its own unit. Once it is a length again it is a value like any other.
+//! Properties that take a number or an angle do not take one that is known later.
 //!
 //! The exponential functions (CSS Values 4 §10.5): `pow()`, `sqrt()`, `log()` (one or two
-//! arguments) and `exp()` take numbers only and fold while parsing, with infectious NaN and
+//! arguments) and `exp()` take numbers only and fold when they are known, with infectious NaN and
 //! the spec's infinity rules. `hypot()` takes numbers or length-percentages (mixed types are
 //! invalid). Collinear non-negative length combinations fold while parsing; otherwise the
 //! value is kept as one extra term `value + k * hypot(args...)` ([`SHypot`]), evaluated after
@@ -41,7 +46,7 @@
 
 use crate::tokenizer::Token;
 use crate::values::unit_lin;
-use crate::{NlOp, TermOp};
+use crate::{MathOp, NlOp, TermOp};
 
 pub(crate) const MAX_DEPTH: usize = 16;
 pub(crate) const MAX_TERMS: usize = 64;
@@ -444,6 +449,116 @@ pub(crate) enum CalcValue {
     Angle(f64),
     Number(f64),
     Dim(SCalc),
+    /// A number, an angle or a power of a length that is known once its units are, such as
+    /// `1em / 1px`. The expression counts in px what the type counts in its own unit.
+    Later(SCalc, Kind),
+}
+
+/// The type of a [`CalcValue::Later`] (CSS Values 4 §10.11).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// Degrees.
+    Angle,
+    /// A length to this power; 0 is a number.
+    Length(i8),
+}
+
+/// The largest power of a length inside an expression.
+const MAX_POWER: i8 = 4;
+
+fn constant(v: f64) -> SCalc {
+    SCalc::plain(Lin {
+        px: v,
+        ..Lin::default()
+    })
+}
+
+/// `v` as an expression and its type.
+fn lift(v: CalcValue) -> (SCalc, Kind) {
+    match v {
+        CalcValue::Angle(d) => (constant(sane(d)), Kind::Angle),
+        CalcValue::Number(n) => (constant(sane(n)), Kind::Length(0)),
+        CalcValue::Dim(c) => (c, Kind::Length(1)),
+        CalcValue::Later(c, kind) => (c, kind),
+    }
+}
+
+/// The value of an expression that has the type `kind`.
+fn typed(c: SCalc, kind: Kind) -> CalcValue {
+    let known = c.is_plain() && only_px(&c.value);
+    match kind {
+        Kind::Length(1) => CalcValue::Dim(c),
+        Kind::Length(0) if known => CalcValue::Number(c.value.px),
+        Kind::Angle if known => CalcValue::Angle(c.value.px),
+        kind => CalcValue::Later(c, kind),
+    }
+}
+
+/// `op(args...)`, folded when every argument is known.
+fn math(op: MathOp, args: Vec<SCalc>, kind: Kind) -> Option<CalcValue> {
+    let op = TermOp::Math(op);
+    if args.iter().all(|a| a.is_plain() && only_px(&a.value)) {
+        let v = op.of(args.iter().map(|a| a.value.px));
+        return Some(typed(constant(v), kind));
+    }
+    Some(typed(SCalc::of_term(op, args)?, kind))
+}
+
+/// Calls `f` with arguments that all have one type; the ones that are known later as lengths.
+fn same_type(
+    args: Vec<CalcValue>,
+    f: impl FnOnce(Vec<CalcValue>) -> Option<CalcValue>,
+) -> Option<CalcValue> {
+    if !args.iter().any(|a| matches!(a, CalcValue::Later(..))) {
+        return f(args);
+    }
+    let mut kinds = Vec::with_capacity(args.len());
+    let mut lengths = Vec::with_capacity(args.len());
+    for a in args {
+        let (c, kind) = lift(a);
+        kinds.push(kind);
+        lengths.push(CalcValue::Dim(c));
+    }
+    let kind = *kinds.first()?;
+    if kinds.iter().any(|k| *k != kind) {
+        return None;
+    }
+    match f(lengths)? {
+        CalcValue::Dim(c) => Some(typed(c, kind)),
+        other => Some(other),
+    }
+}
+
+/// `a * b` or `a / b` where the types are not a number and something known.
+fn product_of(a: CalcValue, b: CalcValue, divide: bool) -> Option<CalcValue> {
+    use Kind::{Angle, Length};
+    if divide
+        && let (CalcValue::Dim(x), CalcValue::Dim(y)) = (&a, &b)
+        && let (Some((i, x)), Some((j, y))) = (x.single_unit(), y.single_unit())
+        && i == j
+        && y != 0.0
+    {
+        return Some(CalcValue::Number(x / y));
+    }
+    let ((a, ka), (b, kb)) = (lift(a), lift(b));
+    let kind = match (ka, kb) {
+        (Length(i), Length(j)) => Length(if divide { i - j } else { i + j }),
+        (Angle, Length(0)) => Angle,
+        (Length(0), Angle) if !divide => Angle,
+        (Angle, Angle) if divide => Length(0),
+        _ => return None,
+    };
+    if matches!(kind, Length(p) if p.abs() > MAX_POWER) {
+        return None;
+    }
+    let known = |c: &SCalc| (c.is_plain() && only_px(&c.value)).then_some(c.value.px);
+    match (known(&a), known(&b)) {
+        (_, Some(k)) if divide && k != 0.0 => Some(typed(a.scale(1.0 / k), kind)),
+        (_, Some(k)) if !divide => Some(typed(a.scale(k), kind)),
+        (Some(k), _) if !divide => Some(typed(b.scale(k), kind)),
+        _ if divide => math(MathOp::Div, vec![a, b], kind),
+        _ => math(MathOp::Mul, vec![a, b], kind),
+    }
 }
 
 /// Keeps the minimal elements (`keep_small`) or the maximal ones, dropping dominated lines.
@@ -487,7 +602,7 @@ fn min_max(is_min: bool, args: Vec<CalcValue>) -> Option<CalcValue> {
     if args.iter().all(|a| matches!(a, CalcValue::Number(_))) {
         let it = args.iter().filter_map(|a| match a {
             CalcValue::Number(n) => Some(*n),
-            CalcValue::Angle(_) | CalcValue::Dim(_) => None,
+            _ => None,
         });
         let n = if is_min {
             it.fold(f64::INFINITY, |a, b| nan_or(a, b, f64::min))
@@ -500,7 +615,7 @@ fn min_max(is_min: bool, args: Vec<CalcValue>) -> Option<CalcValue> {
     for a in args {
         match a {
             CalcValue::Dim(c) => dims.push(c),
-            CalcValue::Number(_) | CalcValue::Angle(_) => return None,
+            _ => return None,
         }
     }
     let op = if is_min { TermOp::Min } else { TermOp::Max };
@@ -558,7 +673,7 @@ pub(crate) fn scalar(t: &Token) -> Option<(String, f64)> {
 /// `progress(<value>, <start>, <end>)` of CSS Values 5: a number in 0..1, or 0 when the
 /// range is empty. Number arguments are folded here; length-percentage arguments are folded
 /// when the value is a scalar multiple of the range in the unit space (all px, all `em`, ...).
-/// A mix whose ratio is only known once the units resolve is invalid at parse time.
+/// A mix of units is a [`CalcValue::Later`]; percentages do not mix with lengths.
 fn progress_fn(args: Vec<CalcValue>) -> Option<CalcValue> {
     let [value, start, end] = <[CalcValue; 3]>::try_from(args).ok()?;
     let progress = |v: f64, s: f64, e: f64| -> f64 {
@@ -575,10 +690,18 @@ fn progress_fn(args: Vec<CalcValue>) -> Option<CalcValue> {
             Some(CalcValue::Number(progress(v, s, e)))
         }
         (CalcValue::Dim(v), CalcValue::Dim(s), CalcValue::Dim(e)) => {
-            if !v.is_plain() || !s.is_plain() || !e.is_plain() {
+            if v.is_plain()
+                && s.is_plain()
+                && e.is_plain()
+                && let Some(k) = ratio_progress(&v.value, &s.value, &e.value)
+            {
+                return Some(CalcValue::Number(k));
+            }
+            let args = vec![v, s, e];
+            if args.iter().any(SCalc::has_percent) {
                 return None;
             }
-            ratio_progress(&v.value, &s.value, &e.value).map(CalcValue::Number)
+            math(MathOp::Progress, args, Kind::Length(0))
         }
         _ => None,
     }
@@ -732,6 +855,36 @@ pub(crate) fn eval_nl(op: NlOp, a: f64, b: f64) -> f64 {
     }
 }
 
+/// `op(a, b, c)`; angles are degrees.
+pub(crate) fn eval_math(op: MathOp, a: f64, b: Option<f64>, c: Option<f64>) -> f64 {
+    let second = b.unwrap_or(0.0);
+    match op {
+        MathOp::Mul => a * second,
+        MathOp::Div => a / second,
+        MathOp::Sign if a == 0.0 => 0.0,
+        MathOp::Sign => a.signum(),
+        MathOp::Progress => {
+            let range = c.unwrap_or(0.0) - second;
+            if range == 0.0 {
+                0.0
+            } else {
+                ((a - second) / range).clamp(0.0, 1.0)
+            }
+        }
+        MathOp::Sin => a.to_radians().sin(),
+        MathOp::Cos => a.to_radians().cos(),
+        MathOp::Tan => a.to_radians().tan(),
+        MathOp::Asin => a.asin().to_degrees(),
+        MathOp::Acos => a.acos().to_degrees(),
+        MathOp::Atan => a.atan().to_degrees(),
+        MathOp::Atan2 => a.atan2(second).to_degrees(),
+        MathOp::Pow => css_pow(a, second),
+        MathOp::Sqrt => css_sqrt(a),
+        MathOp::Log => css_log(a, b),
+        MathOp::Exp => css_exp(a),
+    }
+}
+
 /// `sqrt(sum(a_i^2))` for css-values-4 section 10.5: NaN is infectious, any infinity gives
 /// +infinity, and the sum is scaled to avoid overflow.
 pub(crate) fn hypot_f64(args: &[f64]) -> f64 {
@@ -848,12 +1001,29 @@ fn css_exp(a: f64) -> f64 {
 fn number_arg(v: CalcValue) -> Option<f64> {
     match v {
         CalcValue::Number(n) => Some(n),
-        CalcValue::Dim(_) | CalcValue::Angle(_) => None,
+        _ => None,
     }
 }
 
-/// `pow()`, `sqrt()`, `log()` and `exp()`: numbers only, folded at parse time.
+/// `pow()`, `sqrt()`, `log()` and `exp()`: numbers only, folded when they are known.
 fn exp_function(name: &str, args: Vec<CalcValue>) -> Option<CalcValue> {
+    if args.iter().any(|a| matches!(a, CalcValue::Later(..))) {
+        let op = match (name, args.len()) {
+            ("pow", 2) => MathOp::Pow,
+            ("sqrt", 1) => MathOp::Sqrt,
+            ("exp", 1) => MathOp::Exp,
+            ("log", 1 | 2) => MathOp::Log,
+            _ => return None,
+        };
+        let numbers = args
+            .into_iter()
+            .map(|a| match lift(a) {
+                (c, Kind::Length(0)) => Some(c),
+                _ => None,
+            })
+            .collect::<Option<_>>()?;
+        return math(op, numbers, Kind::Length(0));
+    }
     match name {
         "pow" if args.len() == 2 => {
             let [a, b] = <[CalcValue; 2]>::try_from(args).ok()?;
@@ -963,7 +1133,7 @@ fn hypot_function(args: Vec<CalcValue>) -> Option<CalcValue> {
         for a in args {
             match a {
                 CalcValue::Number(n) => nums.push(n),
-                CalcValue::Dim(_) | CalcValue::Angle(_) => return None,
+                _ => return None,
             }
         }
         return Some(CalcValue::Number(hypot_f64(&nums)));
@@ -1029,6 +1199,9 @@ fn two_args(op: NlOp, a: CalcValue, b: CalcValue) -> Option<CalcValue> {
 // already charges each argument against the same term and depth budgets.
 fn scientific(name: &str, args: &[CalcValue]) -> Option<CalcValue> {
     use CalcValue::{Angle, Dim, Number};
+    if let Some(v) = scientific_later(name, args) {
+        return v;
+    }
     Some(match (name, args) {
         ("sin" | "cos" | "tan", [Number(x) | Angle(x)]) => {
             let rad = if matches!(args[0], Angle(_)) {
@@ -1088,6 +1261,69 @@ fn scientific(name: &str, args: &[CalcValue]) -> Option<CalcValue> {
     })
 }
 
+/// A trigonometric function of arguments that are known later; `None` when they all are known.
+fn scientific_later(name: &str, args: &[CalcValue]) -> Option<Option<CalcValue>> {
+    let apart = |a: &CalcValue, b: &CalcValue| match (a, b) {
+        (CalcValue::Dim(a), CalcValue::Dim(b)) => {
+            let unit = |c: &SCalc| c.single_unit().map(|(unit, _)| unit);
+            unit(a).is_none() || unit(a) != unit(b)
+        }
+        _ => false,
+    };
+    let later = args.iter().any(|a| matches!(a, CalcValue::Later(..)));
+    if !later && !(name == "atan2" && args.len() == 2 && apart(&args[0], &args[1])) {
+        return None;
+    }
+    let number = Kind::Length(0);
+    let args: Vec<_> = args.iter().cloned().map(lift).collect();
+    Some(match (name, &args[..]) {
+        ("sin" | "cos" | "tan", [(c, kind)]) => {
+            // `tan(atan2(y, x))` is `y / x`, the way to divide lengths before typed division.
+            if name == "tan"
+                && *kind == Kind::Angle
+                && let Some(t) = &c.term
+                && t.op == TermOp::Math(MathOp::Atan2)
+                && *c
+                    == (SCalc {
+                        term: Some(t.clone()),
+                        ..constant(0.0)
+                    })
+                && t.k == 1.0
+                && let [y, x] = &t.args[..]
+            {
+                return Some(product_of(
+                    CalcValue::Dim(y.clone()),
+                    CalcValue::Dim(x.clone()),
+                    true,
+                ));
+            }
+            let degrees = match kind {
+                Kind::Angle => c.clone(),
+                Kind::Length(0) => c.scale(180.0 / std::f64::consts::PI),
+                Kind::Length(_) => return Some(None),
+            };
+            let op = match name {
+                "sin" => MathOp::Sin,
+                "cos" => MathOp::Cos,
+                _ => MathOp::Tan,
+            };
+            math(op, vec![degrees], number)
+        }
+        ("asin" | "acos" | "atan", [(c, Kind::Length(0))]) => {
+            let op = match name {
+                "asin" => MathOp::Asin,
+                "acos" => MathOp::Acos,
+                _ => MathOp::Atan,
+            };
+            math(op, vec![c.clone()], Kind::Angle)
+        }
+        ("atan2", [(y, a), (x, b)]) if a == b => {
+            math(MathOp::Atan2, vec![y.clone(), x.clone()], Kind::Angle)
+        }
+        _ => None,
+    })
+}
+
 fn nl_function(name: &str, strategy: Option<NlOp>, mut args: Vec<CalcValue>) -> Option<CalcValue> {
     match name {
         "abs" | "sign" if args.len() == 1 && strategy.is_none() => match args.pop()? {
@@ -1100,9 +1336,11 @@ fn nl_function(name: &str, strategy: Option<NlOp>, mut args: Vec<CalcValue>) -> 
             })),
             CalcValue::Dim(c) if c.is_plain() => {
                 if name == "sign" {
-                    // Known only for a single unit (every unit is a non-negative quantity).
-                    let (_, v) = c.single_unit()?;
-                    return Some(CalcValue::Number(if v == 0.0 { v } else { v.signum() }));
+                    // Known for a single unit (every unit is a non-negative quantity).
+                    if let Some((_, v)) = c.single_unit() {
+                        return Some(CalcValue::Number(if v == 0.0 { v } else { v.signum() }));
+                    }
+                    return math(MathOp::Sign, vec![c], Kind::Length(0));
                 }
                 if only_px(&c.value) {
                     return Some(CalcValue::Dim(SCalc::plain(Lin {
@@ -1125,7 +1363,8 @@ fn nl_function(name: &str, strategy: Option<NlOp>, mut args: Vec<CalcValue>) -> 
             CalcValue::Dim(c) if name == "abs" => {
                 SCalc::of_term(TermOp::Nl(NlOp::Abs), vec![c]).map(CalcValue::Dim)
             }
-            CalcValue::Dim(_) => None,
+            CalcValue::Dim(c) => math(MathOp::Sign, vec![c], Kind::Length(0)),
+            CalcValue::Later(..) => None,
         },
         "mod" | "rem" if args.len() == 2 && strategy.is_none() => {
             let b = args.pop()?;
@@ -1135,8 +1374,6 @@ fn nl_function(name: &str, strategy: Option<NlOp>, mut args: Vec<CalcValue>) -> 
         "round" => {
             let op = strategy.unwrap_or(NlOp::RoundNearest);
             match args.len() {
-                // `round(A)`: the step defaults to 1, which only a number can have.
-                1 => two_args(op, args.pop()?, CalcValue::Number(1.0)),
                 2 => {
                     let b = args.pop()?;
                     let a = args.pop()?;
@@ -1182,7 +1419,13 @@ impl Parser<'_> {
                 (CalcValue::Dim(a), CalcValue::Dim(b)) => {
                     CalcValue::Dim(a.add(&if negate { b.neg() } else { b })?)
                 }
-                _ => return None,
+                (a, b) => {
+                    let ((a, kind), (b, other)) = (lift(a), lift(b));
+                    if kind != other {
+                        return None;
+                    }
+                    typed(a.add(&if negate { b.neg() } else { b })?, kind)
+                }
             };
         }
     }
@@ -1219,7 +1462,8 @@ impl Parser<'_> {
                     }
                 }
                 (CalcValue::Number(a), CalcValue::Dim(b)) if !divide => CalcValue::Dim(b.scale(a)),
-                _ => return None,
+                (_, CalcValue::Number(b)) if divide && b == 0.0 => return None,
+                (a, b) => product_of(a, b, divide)?,
             };
         }
     }
@@ -1316,16 +1560,22 @@ impl Parser<'_> {
                 self.expect_rparen()?;
                 match name.as_str() {
                     "calc" | "-webkit-calc" if args.len() == 1 => args.pop(),
-                    "min" => min_max(true, args),
-                    "max" => min_max(false, args),
-                    "clamp" => clamp_fn(args),
-                    "round" | "mod" | "rem" | "abs" | "sign" => nl_function(&name, strategy, args),
+                    "min" => same_type(args, |args| min_max(true, args)),
+                    "max" => same_type(args, |args| min_max(false, args)),
+                    "clamp" => same_type(args, clamp_fn),
+                    "round" | "mod" | "rem" | "abs" | "sign" => {
+                        // The step of `round(A)` is the number 1.
+                        if name == "round" && args.len() == 1 {
+                            args.push(CalcValue::Number(1.0));
+                        }
+                        same_type(args, |args| nl_function(&name, strategy, args))
+                    }
                     "pow" | "sqrt" | "log" | "exp" => exp_function(&name, args),
                     "hypot" if args.iter().any(|a| matches!(a, CalcValue::Angle(_))) => {
                         scientific(&name, &args)
                     }
-                    "hypot" => hypot_function(args),
-                    "progress" => progress_fn(args),
+                    "hypot" => same_type(args, hypot_function),
+                    "progress" => same_type(args, progress_fn),
                     "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" => {
                         scientific(&name, &args)
                     }
@@ -1380,7 +1630,7 @@ pub(crate) fn parse_calc_size_sum(toks: &[Token]) -> Option<SCalc> {
     }
     match v {
         CalcValue::Dim(c) => Some(c),
-        CalcValue::Angle(_) | CalcValue::Number(_) => None,
+        _ => None,
     }
 }
 

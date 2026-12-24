@@ -574,6 +574,31 @@ pub enum TermOp {
     Max,
     /// Of two arguments; `abs()` has one.
     Nl(NlOp),
+    /// The arguments and the result may be numbers and angles, counted in px.
+    Math(MathOp),
+}
+
+/// The functions whose arguments and result differ in type (CSS Values 4 §10.4-10.6, 10.11).
+/// Angles are degrees.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MathOp {
+    Mul,
+    Div,
+    Sign,
+    /// Of a value, a start and an end.
+    Progress,
+    Sin,
+    Cos,
+    Tan,
+    Asin,
+    Acos,
+    Atan,
+    Atan2,
+    Pow,
+    Sqrt,
+    /// With an optional base.
+    Log,
+    Exp,
 }
 
 impl TermOp {
@@ -586,6 +611,10 @@ impl TermOp {
             TermOp::Nl(op) => {
                 let (a, b) = (args.next().unwrap_or(0.0), args.next().unwrap_or(0.0));
                 calc::sane(calc::eval_nl(op, a, b))
+            }
+            TermOp::Math(op) => {
+                let a = args.next().unwrap_or(0.0);
+                calc::sane(calc::eval_math(op, a, args.next(), args.next()))
             }
         }
     }
@@ -601,7 +630,7 @@ pub struct Term {
 
 impl Term {
     fn at(&self, base: f32) -> f32 {
-        let args = self.args.iter().map(|a| f64::from(a.resolve(base)));
+        let args = self.args.iter().map(|a| a.unclamped(base));
         (self.op.of(args) * f64::from(self.k)) as f32
     }
 }
@@ -673,6 +702,12 @@ impl Calc {
 
     /// The value in px for a percentage basis of `base` px, clamped to `±1e7`; never NaN.
     pub fn resolve(&self, base: f32) -> f32 {
+        let max = f64::from(cascade::MAX_LENGTH);
+        self.unclamped(base).clamp(-max, max) as f32
+    }
+
+    /// The value for `resolve()`, which a power of a length can take beyond the largest length.
+    fn unclamped(&self, base: f32) -> f64 {
         let mut v = self.value.at(base)
             + self.nl.map_or(0.0, |n| n.at(base))
             + self.hypot.as_deref().map_or(0.0, |h| h.at(base))
@@ -683,11 +718,7 @@ impl Calc {
         for l in self.lo.iter().flatten() {
             v = v.max(l.at(base));
         }
-        if v.is_nan() {
-            0.0
-        } else {
-            v.clamp(-cascade::MAX_LENGTH, cascade::MAX_LENGTH)
-        }
+        if v.is_nan() { 0.0 } else { f64::from(v) }
     }
 }
 

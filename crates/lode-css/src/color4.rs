@@ -754,7 +754,7 @@ fn fold_math(inner: &[Token]) -> Option<Option<Vec<Token>>> {
                     is_int: false,
                 },
                 CalcValue::Dim(c) => Token::Percentage(finite(c.percentage()?)),
-                CalcValue::Angle(_) => return None,
+                _ => return None,
             });
         } else {
             out.extend_from_slice(item);
@@ -977,7 +977,7 @@ impl Channel<'_> {
                     CalcValue::Dim(c) if self.hue && c.is_plain() && !c.has_percent() => c.value.px,
                     CalcValue::Dim(c) if !self.hue => c.percentage()? / 100.0 * self.pct_ref,
                     CalcValue::Angle(a) if self.hue => a,
-                    CalcValue::Dim(_) | CalcValue::Angle(_) => return None,
+                    _ => return None,
                 }
             }
             _ => return None,
