@@ -2937,7 +2937,10 @@ Setting document.domain always raises SecurityError.
 Each readable byte stream has separate 2 MiB budgets for queued chunks
 and pending reads. Both queues are limited to 1,024 entries. A subview
 charges the full backing buffer. This includes caller-supplied buffers
-and automatic allocation. Transferring a buffer detaches the old view.
+and automatic allocation. A source request retained after reader release
+continues to count against both pending limits. Requeuing copies only its
+filled prefix. A tee forwards only the producer's written bytes from a BYOB
+request to the other branch. Transferring a buffer detaches the old view.
 Each tee branch has its own queue limits. Overflow errors the branches
 and cancels the source. Text decoding accepts at most 1 MiB per input.
 The decoder retains the encoding's incremental state across chunks.
