@@ -40,7 +40,7 @@ fn unchanged_text_blocks_survive_a_sibling_edit() {
 /// Kept boxes of plain text blocks (`lode_layout` box reuse): edits that change what a block's box
 /// would be, mostly without changing the block's own style (pseudo-elements, a parent's
 /// `::first-letter`, counters, a run-in, element and text children), each followed by the
-/// full-layout oracle. A sheet with `::first-line` rules restyles the whole document on every
+/// full-layout oracle. An element with a `::first-line` restyles the whole document on every
 /// edit, so those rules get their own document, where the styles are all new after a restyle.
 #[test]
 fn kept_text_block_boxes_follow_edits_around_them() {
@@ -2480,7 +2480,7 @@ fn style_edit_sheet(first_line: bool) -> String {
         div[data-clamp] p { line-clamp: 2 }",
     );
     if first_line {
-        // Any `::first-line` rule makes every restyle a full one.
+        // An element with a `::first-line` makes every restyle a full one.
         html.push_str(
             "
         .fline p::first-line { color: blue; font-size: 17px; letter-spacing: 1px }
@@ -2841,12 +2841,12 @@ fn style_edits_match_a_full_restyle_and_layout() {
 
 #[test]
 fn style_edits_with_first_line_rules_match_a_full_layout() {
-    // A `::first-line` rule makes every restyle a full one: all styles are new allocations,
-    // compared field by field, while the block cache keeps its entries. Only a text edit that
-    // no style reads takes the incremental path, which recomputes nothing for it.
+    // While an element has a `::first-line` every restyle is a full one: all styles are new
+    // allocations, compared field by field, while the block cache keeps its entries. The edits
+    // give elements one and take it away again.
     let run = style_edit_seeds(true, &[7, 8], 60);
-    assert!(run.incremental_restyles <= run.text_edits, "{run:?}");
-    assert!(run.full_restyles > 50, "{run:?}");
+    assert!(run.incremental_restyles > run.text_edits, "{run:?}");
+    assert!(run.full_restyles > 20, "{run:?}");
     assert!(run.reused > 100, "{run:?}");
 }
 

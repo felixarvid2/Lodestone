@@ -709,6 +709,23 @@ fn incremental_equals_full_with_every_way_to_reach_an_element() {
     assert_all_kept(&stats, &[]);
 }
 
+/// The styles of a first line can only be kept while no element has one.
+#[test]
+fn incremental_equals_full_with_first_lines_that_come_and_go() {
+    let mut stats = Stats::default();
+    for seed in 780..=805 {
+        stats.add(&run(
+            seed,
+            ".a.b::first-line { color: #f00 } span::first-line, [data-y=on] p:first-line { top: 1px } \
+             .c > #i1::first-line { letter-spacing: 1px } .a { color: #00f } .b { margin: 3px } \
+             .d span { font-size: 20px } .c::before { content: 'x' }",
+            20,
+            40,
+        ));
+    }
+    assert!(stats.incremental > 300 && stats.fallback > 100, "{stats:?}");
+}
+
 #[test]
 fn incremental_equals_full_with_subjects_a_few_levels_below_a_name() {
     let mut stats = Stats::default();

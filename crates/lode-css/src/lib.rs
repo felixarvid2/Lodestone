@@ -6746,6 +6746,21 @@ impl StyledDocument {
                 let shown = [self, other].map(|s| format!("{:#?}", s.pseudos(el)));
                 return Some((el, "pseudo-element styles", shown));
             }
+            let first_line = |s: &StyledDocument| {
+                [
+                    None,
+                    Some(PseudoElement::Before),
+                    Some(PseudoElement::After),
+                ]
+                .map(|w| match w {
+                    None => s.first_line.get(&el).cloned(),
+                    Some(w) => s.first_line_pseudo.get(&(el, w)).cloned(),
+                })
+            };
+            let [a, b] = [self, other].map(first_line);
+            if a != b || self.has_first_line(el) != other.has_first_line(el) {
+                return Some((el, "first-line styles", [a, b].map(|s| format!("{s:#?}"))));
+            }
         }
         None
     }

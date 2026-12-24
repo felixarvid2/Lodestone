@@ -1309,6 +1309,9 @@ pub(crate) struct Budget {
     pub(crate) map_inserts: u64,
     /// Trie nodes created or copied for custom property maps.
     pub(crate) map_nodes: u64,
+    /// The last map in which every property that does not inherit was unset or initial
+    /// ([`reset_non_inherited`]). Most elements share their parent's.
+    settled: Option<VarMap>,
 }
 
 impl Budget {
@@ -1323,6 +1326,7 @@ impl Budget {
             tokens_copied: 0,
             map_inserts: 0,
             map_nodes: 0,
+            settled: None,
         }
     }
 
@@ -1825,15 +1829,24 @@ pub(crate) fn reset_non_inherited(
     hasher: &RandomState,
     budget: &mut Budget,
 ) -> VarMap {
+    if budget.settled.as_ref().is_some_and(|m| m.ptr_eq(parent)) {
+        return parent.clone();
+    }
     let mut map = parent.clone();
+    let mut settled = true;
     for name in rc.reg.non_inheriting() {
         let hash = hasher.hash_one(&**name);
         let initial = rc.initial(name);
-        if matches!(parent.get(hash, name), Some(s) if *s != initial) && budget.charge(INSERT_COST)
-        {
-            budget.map_inserts += 1;
-            map.insert(hash, name.clone(), initial, &mut budget.map_nodes);
+        if matches!(parent.get(hash, name), Some(s) if *s != initial) {
+            settled = false;
+            if budget.charge(INSERT_COST) {
+                budget.map_inserts += 1;
+                map.insert(hash, name.clone(), initial, &mut budget.map_nodes);
+            }
         }
+    }
+    if settled {
+        budget.settled = Some(map.clone());
     }
     map
 }

@@ -52,7 +52,7 @@
 //!
 //! # What falls back to a full restyle (`None`)
 //!
-//! Complex or over-budget `@scope` boundaries, `::first-line` rules, a `style` attribute that is the first to use container query
+//! Complex or over-budget `@scope` boundaries, an element that has a `::first-line` or gets one, a `style` attribute that is the first to use container query
 //! units, sheets that came or went and do more than match elements (see `sheet_roots`), a change
 //! of the root element's `font-size` (every `rem`), a viewport that differs from the one the
 //! styles were computed for, more than [`MAX_RESTYLE_ROOTS`] roots, and any walk that spends a
@@ -1194,9 +1194,6 @@ fn restyle_from(
         KeptSets::build(doc, &list, vp, env, Some(&inc.sets))
     };
     let sets = RuleSets::of(&list, kept.clone());
-    if sets.has_first_line {
-        return None;
-    }
     let containers = inc.sizes.clone().unwrap_or_default();
     let mut out_changes: Vec<(NodeId, ChangeKind)> = Vec::new();
     let mut painted = Vec::new();
@@ -1316,7 +1313,7 @@ fn restyle_from(
                 influence: v.influence,
                 shown: (shown || (v.shown && starting)) && !v.hidden,
             });
-            if pass.rem_changed || pass.capped() {
+            if pass.rem_changed || pass.first_lines || pass.capped() {
                 return None;
             }
         }
