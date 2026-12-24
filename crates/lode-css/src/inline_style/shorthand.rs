@@ -254,6 +254,9 @@ pub(super) fn read_from(name: &str) -> Vec<String> {
     if name == "flex" {
         return own(&FLEX);
     }
+    if name == "border" {
+        return own(&SIDES);
+    }
     any_order(name).map_or_else(Vec::new, |all| all.into_iter().map(|(n, _)| n).collect())
 }
 
@@ -261,6 +264,10 @@ pub(super) fn read_from(name: &str) -> Vec<String> {
 pub(super) fn join(name: &str, mut values: Vec<String>) -> String {
     if name != "flex" && values.windows(2).all(|v| v[0] == v[1]) {
         return values.swap_remove(0);
+    }
+    // `border` has no text for sides that differ.
+    if name == "border" {
+        return String::new();
     }
     if let Some(all) = any_order(name) {
         let said = values

@@ -76,7 +76,9 @@ fn a_shorthand_covers_its_longhands() {
         s.borderWidth='';out.push(s.borderTopWidth+'.'+s.borderTopStyle);
         s.cssText='margin: 0; margin-left: 1px';s.margin='5px';out.push(s.marginLeft,s.cssText);
         s.marginLeft='';out.push(s.margin+'.'+s.marginTop,s.length);
+        s.marginTop=undefined;s.setProperty('margin-top',undefined);out.push(s.marginTop);
+        s.marginTop=null;out.push('['+s.marginTop+']');
     "#,
-        "[]|[]|1px|red|1px solid red|.solid|5px|margin: 5px;|.5px|3",
+        "[]|[]|1px|red|1px solid red|.solid|5px|margin: 5px;|.5px|3|5px|[]",
     );
 }

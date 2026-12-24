@@ -269,11 +269,12 @@ impl InlineStyle {
         let mut texts = Vec::with_capacity(parts.len());
         let mut important = None;
         for part in parts {
-            let (entry, text) = self.winner(&part)?;
-            if important.is_some_and(|i| i != entry.important) {
+            // A part of `border` is a shorthand too.
+            let (text, own) = self.read(&part)?;
+            if important.is_some_and(|i| i != own) {
                 return None;
             }
-            important = Some(entry.important);
+            important = Some(own);
             texts.push(text.into_owned());
         }
         Some((
@@ -548,6 +549,31 @@ mod tests {
             (&["border: 1px solid red"], "border-left-color", "red"),
             (&["border: 1px solid red"], "border-top", "1px solid red"),
             (&["border: 1px solid red"], "border-width", "1px"),
+            (
+                &["border: 1px solid red", "border-left: 2px dotted blue"],
+                "border",
+                "",
+            ),
+            (
+                &["border: 1px solid red", "border-left: 2px dotted blue"],
+                "border-width",
+                "1px 1px 1px 2px",
+            ),
+            (
+                &["border: 1px solid red", "border-left: 1px solid red"],
+                "border",
+                "1px solid red",
+            ),
+            (
+                &[
+                    "border-width: 1px",
+                    "border-style: solid",
+                    "border-color: red",
+                ],
+                "border",
+                "1px solid red",
+            ),
+            (&["border-left: 1px solid"], "border", ""),
             (&["border: solid"], "border-top-width", "medium"),
             (&["border: solid"], "border-top", "solid"),
             (&["flex: 1", "flex-basis: 10px"], "flex", "1 1 10px"),

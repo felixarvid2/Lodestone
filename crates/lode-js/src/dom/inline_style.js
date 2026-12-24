@@ -13,6 +13,8 @@
     const get=bind(WeakMap.prototype.get), put=bind(WeakMap.prototype.set);
     const create=Object.create, ProxyCtor=Proxy, ErrorCtor=TypeError;
     const rules=new WeakMap(), proto=CSSStyleDeclaration.prototype;
+    // `undefined` is a text like any other, and seldom a value: it changes nothing.
+    const written=v=>v===null?"":v===undefined?"undefined":v;
     function run(style,op,name="",value="",priority="") {
         const rule=get(rules,style);
         if(!rule)return apply(operation,style,[op,name,value]);
@@ -42,7 +44,7 @@
         getPropertyPriority(name){property(arguments.length);return run(this,"priority",name);},
         setProperty(name,value,priority=""){
             if(arguments.length<2)throw new ErrorCtor("Expected a property and a value");
-            return run(this,"set",name,value===null?"":value,priority??"");
+            return run(this,"set",name,written(value),priority??"");
         },
         removeProperty(name){property(arguments.length);return run(this,"remove",name);},
     };
@@ -80,7 +82,7 @@
         set(t,k,v,r){
             if(k==="cssText"){run(r,"replace",v);return true;}
             if(typeof k!=="string"||index(k)||has(api,k))return false;
-            run(r,"set",cssName(k),v===null?"":v);
+            run(r,"set",cssName(k),written(v));
             return true;
         }
     });
