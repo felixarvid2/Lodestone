@@ -108,7 +108,7 @@ fn the_end_of_the_text_closes_a_value() {
     for (name, value) in [
         ("width", "calc(100% - (4px)"),
         ("width", "fit-content(1px"),
-        ("width", "calc-size(50px, size * 2"),
+        ("width", "calc-size(min-content, size * 2"),
         ("width", "anchor-size(--foo width, 10px"),
         ("top", "anchor(--a top, 10px"),
         ("filter", "blur(1px"),
@@ -118,7 +118,7 @@ fn the_end_of_the_text_closes_a_value() {
         ("color", "color-mix(in srgb, red, rgb(0, 0, 255)"),
         ("background-image", "linear-gradient(red, rgb(1,2,3)"),
         ("font-family", "\"abc"),
-        ("padding-top", "env(safe-area-inset-top, 3px"),
+        ("padding-top", "env(nothing, 3px"),
     ] {
         let end = if value.contains('(') { ")" } else { "\"" };
         let of = |value: &str| format!("{:?}", one(&format!("{name}: {value}")));
@@ -10276,13 +10276,7 @@ fn math_script_percentages_are_absolute_and_invert_when_exiting_scripts() {
         fn math_script_percentages(&self, _: &ComputedStyle) -> Option<(u8, u8)> {
             Some((80, 55))
         }
-        fn unit_ratios(
-            &self,
-            _: GenericFamily,
-            _: &[String],
-            _: u16,
-            _: bool,
-        ) -> Option<FontUnitRatios> {
+        fn unit_ratios(&self, _: &ComputedStyle) -> Option<FontUnitRatios> {
             None
         }
     }

@@ -132,6 +132,8 @@ fn files_are_fetched_once_and_report() {
         [
             ("f.woff2".to_owned(), Destination::Font),
             ("i.png".to_owned(), Destination::Image),
+            // For the scan ahead of the parser and for the link: a failure is not kept.
+            ("missing.png".to_owned(), Destination::Image),
             ("missing.png".to_owned(), Destination::Image),
             ("s.js".to_owned(), Destination::Script),
         ]

@@ -89,22 +89,31 @@ use url::Url;
 /// x-height and the advance of "0" of the first available face of an element's `font-family`,
 /// as parts of the font size. A generic family answers `None`, so the
 /// constants of [`lode_css::font_unit_ratios`] stay in force; a face without a usable `x` or
-/// `0` glyph gives 0.5 em. Answers are cached per (families, generic, weight, style) for the
+/// `0` glyph gives 0.5 em. Answers are cached per families and [`Key`] for the
 /// life of one style pass, so resolving many lengths measures a face once.
 pub(crate) struct FontUnits<'a> {
     ctx: &'a FontContext,
     cache: std::cell::RefCell<UnitCache>,
 }
 
-/// By (generic, weight, italic), then by families: the cascade asks twice per element, so a
+/// By [`Key`], then by families: the cascade asks twice per element, so a
 /// hit must not copy the family list to make a key.
 #[derive(Default)]
 struct UnitCache {
-    answers: std::collections::HashMap<(u8, u16, bool), FamilyAnswers>,
+    answers: std::collections::HashMap<Key, FamilyAnswers>,
     len: usize,
 }
 
-type FamilyAnswers = std::collections::HashMap<Vec<String>, Option<lode_css::FontUnitRatios>>;
+/// Generic family, weight, italic, and the bits of the optical size (0 for faces without one).
+type Key = (u8, u16, bool, u32);
+type FamilyAnswers = std::collections::HashMap<Vec<String>, Answer>;
+
+#[derive(Copy, Clone)]
+enum Answer {
+    Ratios(Option<lode_css::FontUnitRatios>),
+    /// The face has another shape at every size: the answers are kept by size.
+    Optical,
+}
 
 /// The `Accept` header of a request for a font.
 pub(crate) const ACCEPT: &str = "font/woff2,font/woff,font/ttf,font/otf,*/*;q=0.5";
@@ -122,19 +131,33 @@ impl<'a> FontUnits<'a> {
 }
 
 impl FontUnits<'_> {
-    fn primary_face(&self, style: &lode_css::ComputedStyle) -> lode_text::FontId {
+    fn query(style: &lode_css::ComputedStyle) -> FontQuery {
         let family = match style.font_family {
             lode_css::GenericFamily::SansSerif => Family::SansSerif,
             lode_css::GenericFamily::Serif => Family::Serif,
             lode_css::GenericFamily::Monospace => Family::Monospace,
         };
-        let query = FontQuery {
+        FontQuery {
             family,
             weight: style.font_weight.clamp(100, 900),
             italic: style.font_style != lode_css::FontStyle::Normal,
-        };
-        self.ctx.select_styled(
-            &query,
+        }
+    }
+
+    /// Bounded by the distinct `font-family` lists of the document; a hostile page cannot grow it
+    /// past the cap (past it nothing more is cached).
+    fn keep(&self, key: Key, names: &[String], answer: Answer) {
+        let mut cache = self.cache.borrow_mut();
+        if cache.len < 4096 {
+            cache.len += 1;
+            let families = cache.answers.entry(key).or_default();
+            families.insert(names.to_vec(), answer);
+        }
+    }
+
+    fn primary_face(&self, style: &lode_css::ComputedStyle) -> lode_text::FontId {
+        let font = self.ctx.select_styled(
+            &Self::query(style),
             &style.font_family_names,
             &lode_text::FaceStyle {
                 weight: style.font_weight,
@@ -142,7 +165,8 @@ impl FontUnits<'_> {
                 slant: style.font_style.slant(),
                 synthesize_bold: style.font_synthesis_weight,
             },
-        )
+        );
+        self.ctx.vary_font(font, &[(*b"opsz", optical_size(style))])
     }
 }
 impl lode_css::FontMetricsSource for FontUnits<'_> {
@@ -171,41 +195,52 @@ impl lode_css::FontMetricsSource for FontUnits<'_> {
         };
         value / MEASURE_PX
     }
-    fn unit_ratios(
-        &self,
-        family: lode_css::GenericFamily,
-        names: &[String],
-        weight: u16,
-        italic: bool,
-    ) -> Option<lode_css::FontUnitRatios> {
+    fn unit_ratios(&self, style: &lode_css::ComputedStyle) -> Option<lode_css::FontUnitRatios> {
+        let names = &style.font_family_names[..];
         // A named face can be bundled even with system and web fonts disabled.
         if names.is_empty() {
             return None;
         }
-        let generic = match family {
-            lode_css::GenericFamily::SansSerif => Family::SansSerif,
-            lode_css::GenericFamily::Serif => Family::Serif,
-            lode_css::GenericFamily::Monospace => Family::Monospace,
+        let query = Self::query(style);
+        let mut key = (query.family as u8, style.font_weight, query.italic, 0);
+        let answer = |key| {
+            let cache = self.cache.borrow();
+            let families: &FamilyAnswers = cache.answers.get(&key)?;
+            families.get(names).copied()
         };
-        let key = (generic as u8, weight, italic);
-        if let Some(hit) = (self.cache.borrow().answers.get(&key)).and_then(|m| m.get(names)) {
-            return *hit;
+        let optical = match answer(key) {
+            Some(Answer::Ratios(hit)) => return hit,
+            Some(Answer::Optical) => true,
+            None => {
+                let face = self.ctx.first_available_face(&query, names);
+                let optical = face.is_some_and(|font| self.ctx.has_axis(font, *b"opsz"));
+                if optical {
+                    self.keep(key, names, Answer::Optical);
+                }
+                optical
+            }
+        };
+        if optical {
+            key.3 = optical_size(style).to_bits();
+            if let Some(Answer::Ratios(hit)) = answer(key) {
+                return hit;
+            }
         }
-        let query = FontQuery {
-            family: generic,
-            weight: weight.clamp(100, 900),
-            italic,
-        };
-        let ratios = if let Some(font) = self.ctx.first_available_face(&query, names) {
-            // A variable web face is measured at the weight it is used with.
+        let ratios = self.ctx.first_available_face(&query, names).map(|font| {
+            // A variable web face is measured at the weight and the size it is used with.
             let font = if self.ctx.is_web(font) {
-                let style = lode_text::FaceStyle {
-                    weight,
+                let at = lode_text::FaceStyle {
+                    weight: style.font_weight,
                     width: 100.0,
                     slant: 0.0,
                     synthesize_bold: false,
                 };
-                self.ctx.select_styled(&query, names, &style)
+                let font = self.ctx.select_styled(&query, names, &at);
+                if optical {
+                    (self.ctx).vary_font(font, &[(*b"opsz", optical_size(style))])
+                } else {
+                    font
+                }
             } else {
                 font
             };
@@ -213,22 +248,23 @@ impl lode_css::FontMetricsSource for FontUnits<'_> {
                 let r = v / MEASURE_PX;
                 if r.is_finite() && r >= 0.0 { r } else { 0.5 }
             };
-            Some(lode_css::FontUnitRatios {
+            lode_css::FontUnitRatios {
                 ch: ratio(self.ctx.zero_advance(font, MEASURE_PX)),
                 ex: ratio(self.ctx.x_height(font, MEASURE_PX)),
-            })
-        } else {
-            None
-        };
-        // Bounded by the distinct `font-family` lists of the document; a hostile page cannot
-        // grow it past the cap (past it nothing more is cached).
-        let mut cache = self.cache.borrow_mut();
-        if cache.len < 4096 {
-            cache.len += 1;
-            let families = cache.answers.entry(key).or_default();
-            families.insert(names.to_vec(), ratios);
-        }
+            }
+        });
+        self.keep(key, names, Answer::Ratios(ratios));
         ratios
+    }
+}
+
+/// The `opsz` that the text of `style` is drawn with.
+fn optical_size(style: &lode_css::ComputedStyle) -> f32 {
+    let own = style.font_variation_settings.iter();
+    match own.rev().find(|v| v.tag == *b"opsz") {
+        Some(v) => v.value,
+        None if style.font_optical_sizing == lode_css::FontOpticalSizing::Auto => style.font_size,
+        None => f32::NAN,
     }
 }
 

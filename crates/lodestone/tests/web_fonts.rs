@@ -1124,3 +1124,34 @@ fn only_the_faces_that_the_text_needs_are_fetched() {
         )
     );
 }
+
+/// `ch` is the advance of "0" at the optical size of the text: 600 units at `opsz` 8, 700 at 72.
+#[test]
+fn ch_follows_the_optical_size() {
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let width = |style: &str| {
+        let mut v = view(&engine, None, None);
+        let html = format!(
+            "<!DOCTYPE html><style>@font-face{{font-family:Opsz;src:url({})}}\
+             div{{font-family:Opsz;width:10ch;{style}}}</style><div></div>",
+            data_url(OPSZ)
+        );
+        v.load_html(&html, u("https://example.test/"));
+        assert_eq!(v.font_stats().loaded, 1);
+        let script = "getComputedStyle(document.querySelector('div')).width";
+        let width = v.evaluate_script_string(script).unwrap();
+        width.trim_end_matches("px").parse::<f32>().unwrap()
+    };
+    let close = |a: f32, b: f32| assert!((a - b).abs() < 0.5, "{a} {b}");
+    close(width("font-size:8px"), 48.);
+    close(width("font-size:40px"), 260.);
+    close(width("font-size:100px"), 700.);
+    close(width("font-size:100px;font-optical-sizing:none"), 600.);
+    close(
+        width("font-size:8px;font-variation-settings:'opsz' 72"),
+        56.,
+    );
+}

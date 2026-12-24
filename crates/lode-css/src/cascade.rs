@@ -2674,12 +2674,7 @@ fn unit_ratios(
     style: &ComputedStyle,
 ) -> crate::FontUnitRatios {
     fonts
-        .unit_ratios(
-            style.font_family,
-            &style.font_family_names,
-            style.font_weight,
-            style.font_style != crate::FontStyle::Normal,
-        )
+        .unit_ratios(style)
         .unwrap_or_else(|| crate::font_unit_ratios(style.font_family, style.font_weight))
 }
 

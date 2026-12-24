@@ -1090,6 +1090,13 @@ impl FontContext {
             .is_some_and(|base| base.0 >= WEB_FONT_ID_BASE)
     }
 
+    /// Whether the file of `font` has the variation axis `tag`.
+    pub fn has_axis(&self, font: FontId, tag: [u8; 4]) -> bool {
+        let base = self.variation_base(font).unwrap_or(font);
+        (self.face(base))
+            .is_some_and(|f| f.font.axes().get_by_tag(skrifa::Tag::new(&tag)).is_some())
+    }
+
     /// The normalized variation coordinates active for `font` (empty for a non-variable face or
     /// the default instance). Used for diagnostics and tests of `font-variation-settings` and
     /// `font-optical-sizing`.

@@ -7733,12 +7733,7 @@ pub trait FontMetricsSource {
             FontAspect::IcWidth | FontAspect::IcHeight => 1.,
             _ => {
                 let ratios = self
-                    .unit_ratios(
-                        style.font_family,
-                        &style.font_family_names,
-                        style.font_weight,
-                        style.font_style != FontStyle::Normal,
-                    )
+                    .unit_ratios(style)
                     .unwrap_or_else(|| font_unit_ratios(style.font_family, style.font_weight));
                 if metric == FontAspect::ExHeight {
                     ratios.ex
@@ -7750,15 +7745,9 @@ pub trait FontMetricsSource {
     }
     /// `ch` (advance of "0") and `ex` (x-height) as parts of the font size, for the face the
     /// text system picks for these named families (before the first generic keyword), the
-    /// generic family, weight and style. `None` when it has no better answer than the bundled
+    /// generic family, weight, style and optical size of `style`. `None` when it has no better answer than the bundled
     /// constants of [`font_unit_ratios`]. Called for every element: implementations cache.
-    fn unit_ratios(
-        &self,
-        family: GenericFamily,
-        names: &[String],
-        weight: u16,
-        italic: bool,
-    ) -> Option<FontUnitRatios>;
+    fn unit_ratios(&self, style: &ComputedStyle) -> Option<FontUnitRatios>;
 }
 
 /// The [`FontMetricsSource`] that knows nothing: the bundled-face constants apply.
@@ -7766,13 +7755,7 @@ pub trait FontMetricsSource {
 pub struct NoFontMetrics;
 
 impl FontMetricsSource for NoFontMetrics {
-    fn unit_ratios(
-        &self,
-        _: GenericFamily,
-        _: &[String],
-        _: u16,
-        _: bool,
-    ) -> Option<FontUnitRatios> {
+    fn unit_ratios(&self, _: &ComputedStyle) -> Option<FontUnitRatios> {
         None
     }
 }
