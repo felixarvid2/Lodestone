@@ -75,6 +75,9 @@ fn host_selectors_match_the_host_of_their_own_tree() {
     assert_eq!(own(":host-context(.light){z-index:1}"), None);
     assert_eq!(own(":is(:host, p){z-index:1}"), Some(1));
     assert_eq!(own(":host:not(:host(.y)){z-index:1}"), Some(1));
+    assert_eq!(own(":not(:host(.y), .x){z-index:1}"), Some(1));
+    assert_eq!(own(":host:not(:is(.y, :host(.y))){z-index:1}"), Some(1));
+    assert_eq!(own(":host:not(:not(:host(.x))){z-index:1}"), Some(1));
     assert_eq!(own(":host:has(b){z-index:1}"), Some(1));
     assert_eq!(own(":host:has(i){z-index:1}"), None);
     // The host has no other features from inside, and `:host` means nothing outside.
@@ -87,6 +90,14 @@ fn host_selectors_match_the_host_of_their_own_tree() {
         ":root",
         ":not(.y)",
         "main :host",
+        // Chromium agrees on all of these.
+        ":host:not(.y)",
+        ":host:not(:defined)",
+        ":host:defined",
+        ":host:not(*)",
+        ":host:not(:not(.y))",
+        ":host:not(:not(:host(.y)))",
+        ":host:not(:host(.x))",
     ] {
         assert_eq!(own(&format!("{css}{{z-index:1}}")), None, "{css}");
     }

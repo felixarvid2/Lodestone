@@ -4286,6 +4286,24 @@ fn dom_left(parts: &[Part], idx: usize, cur: &ElementInfo<'_>, m: &Meter) -> Out
     }
 }
 
+/// Whether the subject of `s` is made of what a host has inside its tree (see [`matches_host`]).
+fn can_match_host(s: &Complex) -> bool {
+    s.last().is_some_and(|part| {
+        let c = &part.compound;
+        c.tag.is_none()
+            && !c.root
+            && c.ids.is_empty()
+            && c.classes.is_empty()
+            && c.attrs.is_empty()
+            && (c.scope != 0 || !c.pseudos.is_empty())
+            && c.pseudos.iter().all(|p| match p {
+                Pseudo::Host(_) | Pseudo::HostContext(_) | Pseudo::Has(_) => true,
+                Pseudo::Logical(_, args) => args.iter().any(can_match_host),
+                _ => false,
+            })
+    })
+}
+
 /// Whether the host `el`, seen from inside its tree, matches `c`: only what is made of `:host`,
 /// `:host()`, `:host-context()` and `:scope`, also inside `:is()`, `:where()` and `:not()`, and
 /// narrowed by `:has()`.
@@ -4322,7 +4340,12 @@ fn matches_host(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
                     .take_while(|_| spend_ancestor(m))
                     .any(|a| outside(args, a))
             }
-            Pseudo::Logical(Logical::Not, args) => !args.iter().any(|a| matches_complex(a, el, m)),
+            // What says nothing of a featureless element does not match it inside `:not()`
+            // either: `:host:not(.a)`, `:host:not(:defined)`.
+            Pseudo::Logical(Logical::Not, args) => {
+                named = true;
+                args.iter().any(can_match_host) && !args.iter().any(|a| matches_complex(a, el, m))
+            }
             Pseudo::Logical(_, args) => {
                 named = true;
                 args.iter().any(|a| matches_complex(a, el, m))
