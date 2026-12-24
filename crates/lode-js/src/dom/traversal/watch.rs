@@ -271,7 +271,24 @@ pub(super) fn watch(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<
 
 /// A new detached Attr of `owner` (see `traversal::detached`). `root` only fills the saved
 /// element ID, which means nothing while detached.
-pub(super) fn detached(owner: Rc<Shared>, root: NodeId, name: &str, proto: &JsObject) -> JsObject {
+pub(super) fn detached(
+    owner: Rc<Shared>,
+    root: NodeId,
+    name: &str,
+    proto: &JsObject,
+    source: Option<&AttrNode>,
+) -> JsResult<JsValue> {
+    let (value, namespace, start) = match source {
+        Some(attr) => {
+            if name.len() > crate::dom::MAX_ATTR_NAME_BYTES {
+                return Err(owner.exc("QuotaExceededError", "Attribute name too long"));
+            }
+            let value = attr.value()?;
+            crate::dom::node::check_attribute_size(&value)?;
+            (value, attr.namespace.clone(), attr.start)
+        }
+        None => (String::new(), None, 0),
+    };
     let next = &owner.protos.attributes.next_serial;
     let serial = next.get();
     next.set(serial.wrapping_add(1));
@@ -284,18 +301,18 @@ pub(super) fn detached(owner: Rc<Shared>, root: NodeId, name: &str, proto: &JsOb
         Attr {
             node: AttrNode {
                 owner,
-                handle: Value::Detached(Rc::from("")),
-                namespace: None,
+                handle: Value::Detached(value.into()),
+                namespace,
                 serial,
                 element: root,
-                start: 0,
+                start,
                 name: Rc::from(name),
             },
             cell: cell.clone(),
         },
     );
     *cell.obj.borrow_mut() = Some(attr.clone());
-    attr
+    Ok(attr.into())
 }
 
 /// Makes the detached `attr` the wrapper of the attribute `name` of `element` (whose value the

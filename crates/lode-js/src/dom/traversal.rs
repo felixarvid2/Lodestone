@@ -54,10 +54,37 @@ fn remove(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::undefined())
 }
 
-/// `createAttribute`: a detached Attr of the document (the first argument) named by the second
-/// (case-folded in an HTML document), with the third argument as its prototype.
+/// Use the same private wrapper factory as createAttribute. A copy takes
+/// the source's qualified name verbatim, even in an HTML document.
+pub(super) fn copy_attribute(
+    doc: &JsValue,
+    source: &JsValue,
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let (_, owner) = this_document(doc)?;
+    let api = owner
+        .protos
+        .attributes
+        .ensure
+        .call(&JsValue::undefined(), &[], ctx)?;
+    let make = api
+        .as_object()
+        .ok_or_else(illegal)?
+        .get(boa_engine::js_string!("makeDetached"), ctx)?
+        .as_callable()
+        .ok_or_else(illegal)?;
+    make.call(&JsValue::undefined(), &[doc.clone(), source.clone()], ctx)
+}
+
 fn detached(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let (root, owner) = this_document(args.first().ok_or_else(illegal)?)?;
+    let proto = args
+        .get(2)
+        .and_then(JsValue::as_object)
+        .ok_or_else(illegal)?;
+    if let Some(source) = args.get(1).and_then(AttrNode::from_value) {
+        return watch::detached(owner, root, &source.name, &proto, Some(&source));
+    }
     let name = args
         .get(1)
         .and_then(JsValue::as_string)
@@ -69,11 +96,7 @@ fn detached(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue>
     } else {
         name.to_ascii_lowercase()
     };
-    let proto = args
-        .get(2)
-        .and_then(JsValue::as_object)
-        .ok_or_else(illegal)?;
-    Ok(watch::detached(owner, root, &name, &proto).into())
+    watch::detached(owner, root, &name, &proto, None)
 }
 
 /// `setAttributeNode`: sets the attribute of the element (the first argument) from a detached

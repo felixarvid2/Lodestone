@@ -3572,3 +3572,52 @@ fn foreign_batches_check_depth_before_draining_a_fragment() {
     "###,
     );
 }
+
+#[test]
+fn attribute_copies_keep_names_values_and_the_destination_document() {
+    check(
+        r###"
+        const x=d.implementation.createDocument("urn:root","root");
+        const e=x.documentElement;
+        e.setAttributeNS("urn:a","å:Key","first");
+        const src=e.getAttributeNodeNS("urn:a","Key");
+        const imported=d.importNode(src,true), cloned=src.cloneNode();
+        ok(imported!==src&&cloned!==src&&imported!==cloned,"new wrappers");
+        ok(imported.ownerDocument===d&&cloned.ownerDocument===x,"document");
+        for(const v of [imported,cloned]){
+            ok(v instanceof Attr && v.ownerElement===null && v.parentNode===null,"detached");
+            ok(v.namespaceURI==="urn:a"&&v.localName==="Key"&&v.prefix==="å"&&v.name==="å:Key","name");
+            ok(v.value==="first"&&v.nodeValue==="first"&&v.textContent==="first","value");
+        }
+        imported.value="copy";
+        e.removeAttributeNS("urn:a","Key");
+        ok(src.value==="first"&&cloned.value==="first","independent");
+        const fromRemoved=d.importNode(src);
+        ok(fromRemoved.value==="first"&&fromRemoved.prefix==="å","removed source");
+        throws("NotSupportedError",()=>a.setAttributeNodeNS(imported));
+        ok(imported.ownerElement===null&&imported.value==="copy","attachment guard");
+    "###,
+    );
+}
+
+#[test]
+fn attribute_copies_use_private_state_and_keep_the_plain_name() {
+    check(
+        r###"
+        const x=d.implementation.createHTMLDocument();
+        const src=x.createAttribute("P:KEY");
+        src.value="before";
+        customElements.define("x-attr-test",class extends HTMLElement {});
+        for(const name of ["name","prefix","value","namespaceURI","ownerDocument"])
+            Object.defineProperty(src,name,{get(){throw Error(name)}});
+        const copy=Node.prototype.cloneNode.call(src,true);
+        const imported=d.importNode(copy);
+        ok(copy.name==="p:key"&&copy.localName==="p:key"&&copy.prefix===null&&copy.namespaceURI===null,"literal colon");
+        ok(copy.ownerDocument===x&&imported.ownerDocument===d,"owner");
+        ok(a.setAttributeNode(imported)===null&&imported.ownerElement===a,"attach");
+        imported.value="after";
+        ok(a.getAttribute("p:key")==="after"&&copy.value==="before","independent");
+        throws("TypeError",()=>d.importNode(Object.create(Attr.prototype)));
+    "###,
+    );
+}
