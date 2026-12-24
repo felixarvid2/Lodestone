@@ -140,3 +140,21 @@ fn attributes_lose_to_rules_and_change_with_the_attribute() {
         ]
     );
 }
+
+/// Only a missing URL attribute gives nothing: an empty one is the address of the document.
+#[test]
+fn an_empty_url_attribute_is_the_address_of_the_document() {
+    let mut v = view(
+        "<script>const wrong=[];
+        for(const pair of ['a href','area href','img src','img longDesc','img lowsrc','script src',
+            'iframe src','iframe longDesc','frame src','embed src','object data','object codeBase',
+            'video src','video poster','audio src','source src','track src','input src','link href',
+            'blockquote cite','q cite','ins cite']){
+            const [tag,key]=pair.split(' '),e=document.createElement(tag),before=e[key];
+            e.setAttribute(key,'');
+            if(before!==''||e[key]!==document.URL)wrong.push(pair+' '+e[key]);
+        }
+        console.log(document.URL+wrong.join())</script>",
+    );
+    assert_eq!(log(&mut v), ["https://example.test/"]);
+}

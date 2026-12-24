@@ -22,10 +22,10 @@
     for(let i=0;i<keys.length;i++){
         const key=keys[i],name=lower(key);
         prop(key,el=>{
-            const s=get(el,name)??"";
+            const own=get(el,name),s=own??"";
             if(key==="loading")return lower(s)==="lazy"?"lazy":"eager";
             if(key==="decoding")return lower(s)==="sync"?"sync":lower(s)==="async"?"async":"auto";
-            if(key==="src"&&s)try{return C.href(new C.URL(s,C.base(el)))}catch{}
+            if(key==="src"&&own!==null)try{return C.href(new C.URL(s,C.base(el)))}catch{}
             return s;
         },(el,v)=>set(el,name,v));
     }

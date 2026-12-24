@@ -275,6 +275,7 @@ macro_rules! reflect {
                 if $attr == "crossorigin" && value.is_none() {
                     return Ok(JsValue::null());
                 }
+                let given = value.is_some();
                 let mut value = value.unwrap_or_default();
                 if $attr == "crossorigin" {
                     value = if value.eq_ignore_ascii_case("use-credentials") {
@@ -299,7 +300,8 @@ macro_rules! reflect {
                         value.clear();
                     }
                 }
-                if matches!($attr, "src" | "href") && !value.is_empty() {
+                // An empty URL is that of the document.
+                if matches!($attr, "src" | "href") && given {
                     let (_, shared) = resource(this, $tag)?;
                     if let Ok(url) = navigation::request_url(&shared, &value) {
                         value = url.into();
