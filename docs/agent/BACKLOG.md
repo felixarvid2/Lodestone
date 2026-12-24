@@ -5671,10 +5671,18 @@ that grows past about 800 changed lines.
   `MAX_AUTO_SIZES_LAYOUTS` (4) passes; a missing box keeps the last width. Tests in
   `lode-css/src/sizes.rs`, `lodestone/src/responsive.rs`, `tests/responsive_images.rs` (data
   URLs and `MockFetcher`, resize, missing box) and `tests/lazy_images.rs`.
-- [ ] `font-feature-settings` character ranges (CSS Fonts 4)
+- [x] `font-feature-settings` character ranges (CSS Fonts 4)
   Parse range values (`"tag" <start> <end>`) with the spec's limits, carry them into
   `ComputedStyle::font_features` and apply them per character range in `lode-text` shaping;
   parsing, robustness and shaping tests, with the existing 32-entry cap.
+  Done: `FontFeatureSetting::range` holds an optional inclusive Unicode code point range
+  (`"tag" [value] <start> <end>`, endpoints 0..=0x10FFFF with `start <= end`, counted in the
+  32-entry cap, serialized in computed values); `ComputedStyle::font_features` returns the
+  ranged settings and layout passes them to the new `lode_text::FontContext::shape_features_ranged`,
+  which splits text at range boundaries (at most `MAX_RANGE_RUNS` 4096 runs) and shapes each run
+  with its active features, keeping clusters and emoji-expansion mapping intact. The `@font-face`
+  descriptor rejects ranged entries (documented). Tests in `lode-css/tests/font_features.rs`,
+  `lode-layout/src/tests/font_features.rs` and `lode-text/src/lib.rs`.
 - [ ] Author styles and disabled/hover states for list-box `option` and `optgroup`
   Let author rules style option and optgroup rows in a list box (background, colour, font,
   padding), paint a disabled option greyed and a hovered row with a hover highlight without

@@ -2,7 +2,8 @@
 //! use deterministic fake metrics. Production code uses [`FontContext`].
 
 use lode_css::{
-    ComputedStyle, FontSizeAdjust, FontStyle, FontVariantEmoji, GenericFamily, MAX_FONT_SIZE,
+    ComputedStyle, FontFeatureSetting, FontSizeAdjust, FontStyle, FontVariantEmoji, GenericFamily,
+    MAX_FONT_SIZE,
 };
 use lode_text::{
     BreakOpportunity, DecorationMetrics, EmojiVariant, Family, FontContext, FontId, FontMetrics,
@@ -137,6 +138,20 @@ pub(crate) trait TextSystem {
         let _ = emoji;
         self.shape_features(font, size_px, text, rtl, features)
     }
+    /// Shapes one bidi run with OpenType `features` that may carry inclusive Unicode code point
+    /// ranges. The default flattens the ranges and calls [`Self::shape_features_emoji`].
+    fn shape_features_ranged(
+        &self,
+        font: FontId,
+        size_px: f32,
+        text: &str,
+        rtl: bool,
+        features: &[FontFeatureSetting],
+        emoji: EmojiVariant,
+    ) -> ShapedRun {
+        let flat: Vec<([u8; 4], u32)> = features.iter().map(|f| (f.tag, f.value)).collect();
+        self.shape_features_emoji(font, size_px, text, rtl, &flat, emoji)
+    }
     fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity>;
     /// Opportunities under `word-break: break-all` (letters and digits break like ideographs).
     fn break_opportunities_break_all(&self, text: &str) -> Vec<BreakOpportunity> {
@@ -253,6 +268,25 @@ impl TextSystem for FontContext {
     ) -> ShapedRun {
         FontContext::shape_features_emoji(self, font, size_px, text, rtl, features, emoji)
     }
+    fn shape_features_ranged(
+        &self,
+        font: FontId,
+        size_px: f32,
+        text: &str,
+        rtl: bool,
+        features: &[FontFeatureSetting],
+        emoji: EmojiVariant,
+    ) -> ShapedRun {
+        let ranged: Vec<lode_text::ShapingFeature> = features
+            .iter()
+            .map(|f| lode_text::ShapingFeature {
+                tag: f.tag,
+                value: f.value,
+                range: f.range,
+            })
+            .collect();
+        FontContext::shape_features_ranged(self, font, size_px, text, rtl, &ranged, emoji)
+    }
     fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity> {
         lode_text::break_opportunities(text)
     }
@@ -359,7 +393,7 @@ pub(crate) fn position_shift<T: TextSystem + ?Sized>(
         .font_feature_settings
         .iter()
         .rev()
-        .find(|f| f.tag == tag)
+        .find(|f| f.tag == tag && f.range.is_none())
         .is_some_and(|f| f.value == 0)
         || text.has_substitution(font, tag)
     {
@@ -460,7 +494,7 @@ fn kerns(c: char) -> bool {
 pub(crate) fn seam_kern<T: TextSystem>(
     text: &T,
     (font, size): (FontId, f32),
-    features: &[([u8; 4], u32)],
+    features: &[FontFeatureSetting],
     emoji: EmojiVariant,
     (before, after): (&str, &str),
 ) -> f32 {
@@ -499,7 +533,7 @@ pub(crate) fn shape_spaced<T: TextSystem>(
     s: &str,
     spacing: (f32, f32),
     rtl: bool,
-    features: &[([u8; 4], u32)],
+    features: &[FontFeatureSetting],
     emoji: EmojiVariant,
 ) -> ShapedRun {
     let mut run = {
@@ -507,7 +541,7 @@ pub(crate) fn shape_spaced<T: TextSystem>(
         if features.is_empty() && !matches!(emoji, EmojiVariant::Text | EmojiVariant::Emoji) {
             text.shape_dir(font, size_px, s, rtl)
         } else {
-            text.shape_features_emoji(font, size_px, s, rtl, features, emoji)
+            text.shape_features_ranged(font, size_px, s, rtl, features, emoji)
         }
     };
     let (spacing, word) = (finite(spacing.0), finite(spacing.1));

@@ -14,7 +14,8 @@
 //! face's outlines, advances and all its metrics, the metric overrides included),
 //! `font-feature-settings` and `font-variation-settings` (the properties' values, used as
 //! defaults for the face unless an element property sets the same feature or axis; CSS Fonts 4
-//! §7.2). Other descriptors are dropped with a diagnostic.
+//! §7.2; ranged `font-feature-settings` entries are not supported in the descriptor and make it
+//! invalid). Other descriptors are dropped with a diagnostic.
 //!
 //! A descriptor with an invalid value is dropped and the default stays, except `font-family`
 //! and `src`, which make the rule invalid. `@font-face` follows `@media` and `@supports` (the
@@ -544,9 +545,11 @@ pub(crate) fn parse_font_face_rule(
             "font-stretch" | "font-width" => parse_stretch(v)
                 .map(|s| (rule.stretch, rule.auto.stretch) = (s, is_auto(v)))
                 .is_some(),
-            "font-feature-settings" => crate::font_features::parse_feature_settings(v)
-                .map(|f| rule.features = f)
-                .is_some(),
+            "font-feature-settings" => {
+                crate::font_features::parse_feature_settings_allowing_ranges(v, false)
+                    .map(|f| rule.features = f)
+                    .is_some()
+            }
             "font-variation-settings" => crate::font_features::parse_variation_settings(v)
                 .map(|f| rule.variations = f)
                 .is_some(),
@@ -829,11 +832,13 @@ mod tests {
             [
                 FontFeatureSetting {
                     tag: *b"liga",
-                    value: 0
+                    value: 0,
+                    range: None
                 },
                 FontFeatureSetting {
                     tag: *b"dlig",
-                    value: 1
+                    value: 1,
+                    range: None
                 }
             ]
         );
@@ -890,7 +895,15 @@ mod tests {
             assert_eq!(r[0].variations.len(), 1, "{bad}");
             assert_eq!(r[0].variations[0].value, 30.0, "{bad}");
         }
-        for bad in ["", "normal 1", "'liga' 1.5", "'ligas' 0", "'liga' -1", "1"] {
+        for bad in [
+            "",
+            "normal 1",
+            "'liga' 1.5",
+            "'ligas' 0",
+            "'liga' -1",
+            "1",
+            "'liga' 65 90",
+        ] {
             let r = rules(&format!(
                 "@font-face{{font-family:x;src:url(a);\
                  font-feature-settings:'liga' 0;font-feature-settings:{bad}}}"
