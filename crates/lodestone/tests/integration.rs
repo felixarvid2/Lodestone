@@ -377,6 +377,8 @@ mod scrollbar_gutter;
 mod scrollbars;
 #[path = "selection.rs"]
 mod selection;
+#[path = "self_alignment.rs"]
+mod self_alignment;
 #[path = "shadow_dom.rs"]
 mod shadow_dom;
 #[path = "shape_outside.rs"]

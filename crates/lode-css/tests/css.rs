@@ -4854,7 +4854,7 @@ fn invalid_flex_values_are_dropped() {
         JustifyContent::Center
     );
     assert_eq!(
-        one("align-items: center; align-items: self-start").align_items,
+        one("align-items: center; align-items: left").align_items,
         AlignItems::Center
     );
     assert_eq!(
@@ -6088,6 +6088,10 @@ fn justify_items_and_self() {
         ("baseline", Baseline),
         ("first baseline", Baseline),
         ("last baseline", LastBaseline),
+        ("left", Left),
+        ("safe right", Right),
+        ("self-start", SelfStart),
+        ("self-end", SelfEnd),
     ] {
         let s = one(&format!(
             "justify-items: {keyword}; justify-self: {keyword}"
@@ -6097,7 +6101,7 @@ fn justify_items_and_self() {
             (expected, Some(expected))
         );
     }
-    for bad in ["legacy", "left", "self-start", "foo"] {
+    for bad in ["legacy", "left right", "self start", "foo"] {
         let s = one(&format!("justify-items: {bad}; justify-self: {bad}"));
         assert_eq!((s.justify_items, s.justify_self), (Stretch, None), "{bad}");
     }

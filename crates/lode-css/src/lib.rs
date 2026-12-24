@@ -1198,7 +1198,7 @@ impl JustifyContent {
 
 /// `align-items` / `align-self` (CSS Box Alignment 3 §4.2; `normal` computes to `Stretch`).
 /// `Baseline` is `baseline` and `first baseline` (which compute to `baseline`);
-/// `LastBaseline` is `last baseline`. `self-start` and `self-end` are not supported (invalid).
+/// `LastBaseline` is `last baseline`.
 /// `FlowStart` / `FlowEnd` (CSS Grid 3, grid-lanes) are the
 /// start and end of the placement direction: outside a grid-lanes container they act as
 /// `Start` / `End` (`lode-layout` resolves them with the container's direction).
@@ -1224,9 +1224,28 @@ pub enum AlignItems {
     SafeCenter,
     SafeEnd,
     SafeFlexEnd,
+    /// The start and end of the item's own direction, and (`justify-items` and `justify-self`
+    /// only) the left and right side: see [`Self::in_direction`].
+    SelfStart,
+    SelfEnd,
+    Left,
+    Right,
 }
 
 impl AlignItems {
+    /// The alignment in a horizontal axis with the sides that depend on a direction as `start` or
+    /// `end`: `item` and `container` say whether those are right to left.
+    pub fn in_direction(self, item: bool, container: bool) -> Self {
+        let end = match self {
+            Self::SelfStart => item != container,
+            Self::SelfEnd => item == container,
+            Self::Left => container,
+            Self::Right => !container,
+            a => return a,
+        };
+        if end { Self::End } else { Self::Start }
+    }
+
     /// The alignment with `free` px left over (negative: the content overflows).
     pub fn with_room(self, free: f32) -> Self {
         match self {

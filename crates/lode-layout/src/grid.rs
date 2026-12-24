@@ -2334,14 +2334,19 @@ fn lanes_align_shift(align: AlignItems, free: f32, fill_reverse: bool) -> f32 {
     match align.with_room(free) {
         AlignItems::FlowEnd => free,
         AlignItems::AnchorCenter | AlignItems::Center | AlignItems::SafeCenter => free / 2.0,
-        AlignItems::Start | AlignItems::FlexStart => {
+        AlignItems::Start | AlignItems::FlexStart | AlignItems::SelfStart | AlignItems::Left => {
             if fill_reverse {
                 free
             } else {
                 0.0
             }
         }
-        AlignItems::End | AlignItems::FlexEnd | AlignItems::SafeEnd | AlignItems::SafeFlexEnd => {
+        AlignItems::End
+        | AlignItems::FlexEnd
+        | AlignItems::SafeEnd
+        | AlignItems::SafeFlexEnd
+        | AlignItems::SelfEnd
+        | AlignItems::Right => {
             if fill_reverse {
                 0.0
             } else {
@@ -2569,6 +2574,13 @@ fn lanes_used(sizes: &[f32], start: usize, span: usize) -> f32 {
         .map_or(0.0, |s| s.iter().sum())
 }
 
+/// The alignment of an item in the inline axis, `left` and the like as `start` or `end`.
+fn own_justify(item: &ComputedStyle, container: &ComputedStyle) -> AlignItems {
+    let rtl = |s: &ComputedStyle| s.direction == lode_css::Direction::Rtl;
+    let own = item.justify_self.unwrap_or(container.justify_items);
+    own.in_direction(rtl(item), rtl(container))
+}
+
 /// `flow-start` / `flow-end` resolved against a direction: they are the start and end of the
 /// placement direction, so with `reverse` (the lanes run from the inline end) the two swap.
 /// Without one they act as `start` / `end`.
@@ -2644,7 +2656,9 @@ fn align_axis(a: AlignItems, free: f32, start: Option<f32>, end: Option<f32>) ->
     } else {
         let offset = match a.with_room(free) {
             AlignItems::AnchorCenter | AlignItems::Center => free / 2.0,
-            AlignItems::End | AlignItems::FlexEnd | AlignItems::FlowEnd => free,
+            AlignItems::End | AlignItems::FlexEnd | AlignItems::FlowEnd | AlignItems::SelfEnd => {
+                free
+            }
             _ => 0.0,
         };
         (finite(offset), start.unwrap_or(0.0), end.unwrap_or(0.0))
@@ -3006,10 +3020,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             // `flow-start` / `flow-end` follow the placement direction in the lanes; the
             // stacking axis resolves them with the fill direction (see `lanes_align_shift`).
             let st = &it.node.style;
-            it.justify = flow_relative(
-                st.justify_self.unwrap_or(cs.justify_items),
-                dir.track_reverse,
-            );
+            it.justify = flow_relative(own_justify(st, cs), dir.track_reverse);
             it.align = AlignItems::Start;
             it.pct_height = false;
             aligns.push(st.align_self.unwrap_or(cs.align_items));
@@ -3532,7 +3543,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let st = &it.node.style;
             it.align = flow_relative(st.align_self.unwrap_or(cs.align_items), dir.track_reverse);
             it.justify = AlignItems::Start;
-            justifies.push(st.justify_self.unwrap_or(cs.justify_items));
+            justifies.push(own_justify(st, cs));
             // `dense` backtracks into a space the layout skipped, if one matches; the
             // openings it splits already moved the running positions.
             let mut moved = false;
@@ -4096,7 +4107,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             intr,
             col: column_contribution(self.scrolls_content(node), st, intr, ph, m),
             row: Contrib::default(),
-            justify: flow_relative(st.justify_self.unwrap_or(cs.justify_items), false),
+            justify: flow_relative(own_justify(st, cs), false),
             align: flow_relative(st.align_self.unwrap_or(cs.align_items), false),
             width: 0.0,
             pct_height: is_pct(st.height.clone())

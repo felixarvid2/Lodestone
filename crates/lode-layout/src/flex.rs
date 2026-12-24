@@ -186,10 +186,7 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
     // Whether the cross-start of a column is its left side (the vertical cross axis always
     // starts at the top).
     let start_left = if wrap_reverse { rtl } else { !rtl };
-    let cross = match own_align(child, container)
-        .unwrap_or(container.align_items)
-        .with_room(0.0)
-    {
+    let cross = match cross_align(child, container, row).with_room(0.0) {
         AlignItems::AnchorCenter | AlignItems::Center | AlignItems::SafeCenter => 0.5,
         AlignItems::FlexEnd => {
             if row {
@@ -220,7 +217,7 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
         }
         // A flex container has no placement direction of its own: `flow-start` / `flow-end`
         // act as `start` / `end`.
-        AlignItems::FlowStart => {
+        AlignItems::FlowStart | AlignItems::SelfStart | AlignItems::Left => {
             if row {
                 0.0
             } else if rtl {
@@ -229,7 +226,11 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
                 0.0
             }
         }
-        AlignItems::FlowEnd | AlignItems::SafeEnd | AlignItems::SafeFlexEnd => {
+        AlignItems::FlowEnd
+        | AlignItems::SafeEnd
+        | AlignItems::SafeFlexEnd
+        | AlignItems::SelfEnd
+        | AlignItems::Right => {
             if row {
                 1.0
             } else if rtl {
@@ -334,6 +335,14 @@ pub(crate) struct ItemSize {
 /// The item's own alignment. The items of a `-webkit-box` have none.
 fn own_align(item: &ComputedStyle, container: &ComputedStyle) -> Option<AlignItems> {
     item.align_self.filter(|_| !container.webkit_box)
+}
+
+/// The alignment of an item in the cross axis. That of a column is horizontal: `self-start` and
+/// `self-end` follow the direction of the item there.
+fn cross_align(item: &ComputedStyle, container: &ComputedStyle, row: bool) -> AlignItems {
+    let rtl = |s: &ComputedStyle| s.direction == lode_css::Direction::Rtl;
+    let own = own_align(item, container).unwrap_or(container.align_items);
+    own.in_direction(!row && rtl(item), !row && rtl(container))
 }
 
 /// An item's box address, content width, containing block width and containing block height
@@ -851,8 +860,8 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
                     cross_offset = free_cross;
                 }
             }
-            AlignItems::Start => {}
-            AlignItems::End => cross_offset = free_cross,
+            AlignItems::Start | AlignItems::SelfStart | AlignItems::Left => {}
+            AlignItems::End | AlignItems::SelfEnd | AlignItems::Right => cross_offset = free_cross,
             // A flex container has no placement direction of its own: `flow-start` /
             // `flow-end` act as `start` / `end`.
             AlignItems::FlowStart => {}
@@ -1681,7 +1690,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             Margins { ms, me, cs, ce }
         };
         let (main_pb, cross_pb) = if axis.row { (ph, pv) } else { (pv, ph) };
-        let align = own_align(st, container).unwrap_or(container.align_items);
+        let align = cross_align(st, container, axis.row);
 
         // Column: the cross size (width) needs no layout.
         let mut cross = 0.0;

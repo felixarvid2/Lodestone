@@ -644,6 +644,10 @@ fn align_items(a: AlignItems) -> &'static str {
         AlignItems::SafeFlexEnd => "safe flex-end",
         AlignItems::Start => "start",
         AlignItems::End => "end",
+        AlignItems::SelfStart => "self-start",
+        AlignItems::SelfEnd => "self-end",
+        AlignItems::Left => "left",
+        AlignItems::Right => "right",
         AlignItems::FlowStart => "flow-start",
         AlignItems::FlowEnd => "flow-end",
     }

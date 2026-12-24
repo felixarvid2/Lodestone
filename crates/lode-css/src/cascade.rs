@@ -2858,6 +2858,10 @@ fn apply_try_tactic(s: &mut ComputedStyle, t: PositionTryTactic) {
                 AlignItems::FlexEnd => AlignItems::FlexStart,
                 AlignItems::FlowStart => AlignItems::FlowEnd,
                 AlignItems::FlowEnd => AlignItems::FlowStart,
+                AlignItems::SelfStart => AlignItems::SelfEnd,
+                AlignItems::SelfEnd => AlignItems::SelfStart,
+                AlignItems::Left => AlignItems::Right,
+                AlignItems::Right => AlignItems::Left,
                 other => other,
             };
         }

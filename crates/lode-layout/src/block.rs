@@ -630,10 +630,21 @@ impl StaticAlign {
         use lode_css::AlignItems as A;
         match align {
             A::AnchorCenter | A::Center | A::SafeCenter => 0.5,
-            A::SafeEnd | A::SafeFlexEnd | A::End | A::FlexEnd | A::FlowEnd => 1.0,
-            A::Stretch | A::FlexStart | A::Start | A::Baseline | A::LastBaseline | A::FlowStart => {
-                0.0
-            }
+            A::SafeEnd
+            | A::SafeFlexEnd
+            | A::End
+            | A::FlexEnd
+            | A::FlowEnd
+            | A::SelfEnd
+            | A::Right => 1.0,
+            A::Stretch
+            | A::FlexStart
+            | A::Start
+            | A::Baseline
+            | A::LastBaseline
+            | A::FlowStart
+            | A::SelfStart
+            | A::Left => 0.0,
         }
     }
 }
@@ -1986,6 +1997,8 @@ fn self_alignment(a: Option<AlignItems>, table: bool) -> Option<f32> {
             | AlignItems::FlowEnd
             | AlignItems::SafeEnd
             | AlignItems::SafeFlexEnd
+            | AlignItems::SelfEnd
+            | AlignItems::Right
             | AlignItems::LastBaseline,
         ) => Some(1.0),
         Some(_) => Some(0.0),
@@ -2348,6 +2361,12 @@ fn area_align_axis(
         style.align_self
     };
     if let Some(a) = user {
+        let rtl = |d| d == Direction::Rtl;
+        let a = if axis == inline_axis {
+            a.in_direction(rtl(style.direction), rtl(cb_mode.1))
+        } else {
+            a
+        };
         return match a {
             AlignItems::AnchorCenter => AreaAlign::AnchorCenter(anchor_center),
             AlignItems::Stretch => AreaAlign::Stretch,
@@ -2355,11 +2374,15 @@ fn area_align_axis(
             AlignItems::Start
             | AlignItems::FlexStart
             | AlignItems::FlowStart
+            | AlignItems::SelfStart
+            | AlignItems::Left
             | AlignItems::Baseline
             | AlignItems::LastBaseline => AreaAlign::Fraction(start_fraction),
             AlignItems::End
             | AlignItems::FlexEnd
             | AlignItems::FlowEnd
+            | AlignItems::SelfEnd
+            | AlignItems::Right
             | AlignItems::SafeEnd
             | AlignItems::SafeFlexEnd => AreaAlign::Fraction(1.0 - start_fraction),
         };
@@ -3718,7 +3741,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let mut x = if self.style_of(b).direction == lode_css::Direction::Rtl {
                 0.0
             } else {
-                StaticAlign::fraction(s.justify_self.unwrap_or(self.style_of(b).justify_items))
+                let own = s.justify_self.unwrap_or(self.style_of(b).justify_items);
+                let rtl = s.direction == lode_css::Direction::Rtl;
+                StaticAlign::fraction(own.in_direction(rtl, false))
             };
             let mut y = StaticAlign::fraction(s.align_self.unwrap_or(self.style_of(b).align_items));
             // A `grid-lanes` container puts its out-of-flow children at the start of its
@@ -6033,7 +6058,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let upright = pa.is_none() && !cb_style.is_some_and(|s| s.writing_mode.is_vertical());
         let is_table = matches!(style.display, Display::Table | Display::InlineTable);
         let own_h = (left.is_some() && right.is_some() && upright)
-            .then(|| self_alignment(style.justify_self, is_table))
+            .then(|| {
+                let own = style.direction == lode_css::Direction::Rtl;
+                let a = style.justify_self.map(|a| a.in_direction(own, rtl));
+                self_alignment(a, is_table)
+            })
             .flatten();
         let own_v = (top.is_some() && bottom.is_some() && upright)
             .then(|| self_alignment(style.align_self, is_table))

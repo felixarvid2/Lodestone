@@ -4779,7 +4779,15 @@ fn overflow_position(toks: &[Token]) -> Option<(bool, &[Token])> {
     };
     matches!(
         kw(t)?.as_str(),
-        "center" | "start" | "end" | "flex-start" | "flex-end" | "left" | "right"
+        "center"
+            | "start"
+            | "end"
+            | "self-start"
+            | "self-end"
+            | "flex-start"
+            | "flex-end"
+            | "left"
+            | "right"
     )
     .then_some((safe, rest))
 }
@@ -4803,10 +4811,21 @@ fn align_keyword(toks: &[Token]) -> Option<AlignItems> {
         ["last", "baseline"] => AlignItems::LastBaseline,
         ["start"] => AlignItems::Start,
         ["end"] => AlignItems::End,
+        ["self-start"] => AlignItems::SelfStart,
+        ["self-end"] => AlignItems::SelfEnd,
         ["flow-start"] => AlignItems::FlowStart,
         ["flow-end"] => AlignItems::FlowEnd,
         _ => return None,
     })
+}
+
+/// `justify-items` / `justify-self` keyword: those of [`align_keyword`], `left` and `right`.
+fn justify_keyword(toks: &[Token]) -> Option<AlignItems> {
+    match overflow_position(toks)?.1 {
+        [t] if kw(t).as_deref() == Some("left") => Some(AlignItems::Left),
+        [t] if kw(t).as_deref() == Some("right") => Some(AlignItems::Right),
+        _ => align_keyword(toks),
+    }
 }
 
 /// `flex-basis`: `auto`, `content` (`None`), or a non-negative length-percentage.
@@ -7843,13 +7862,13 @@ fn parse_specified(
             spec(out, Prop::AlignSelf, Value::AlignSelf(a));
         }
         "justify-items" => {
-            let a = align_keyword(toks)?;
+            let a = justify_keyword(toks)?;
             spec(out, Prop::JustifyItems, Value::AlignItems(a));
         }
         "justify-self" => {
             let a = match toks {
                 [t] if kw(t).as_deref() == Some("auto") => None,
-                _ => Some(align_keyword(toks)?),
+                _ => Some(justify_keyword(toks)?),
             };
             spec(out, Prop::JustifySelf, Value::JustifySelf(a));
         }
