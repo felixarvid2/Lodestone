@@ -135,3 +135,28 @@ fn a_generated_box_is_placed_by_the_inline_element_around_it() {
     assert!(red(15, 36), "beside the link");
     assert!(!red(5, 5), "not at the corner of the positioned block");
 }
+
+/// A control is a block or an atomic inline whatever part of a table or list item its style says
+/// (a search field with `display: table-cell` and a width of 100% fills its line).
+#[test]
+fn controls_are_no_table_parts() {
+    let got = sizes(
+        "<style>.q{height:20px}</style><div class=w><input class=q style='display:table-cell;width:100%'></div>
+        <div class=w><button class=q style='display:table-row;width:50%'></button></div>
+        <div class=w>x<select class=q style='display:table-column;width:50%'></select>y</div>
+        <div class=w>x<textarea class=q style='display:table;width:50%'></textarea>y</div>
+        <script>const o=[];for(const t of ['input','button','textarea','select','meter','progress','img','fieldset','div'])
+        {const e=document.createElement(t);document.body.append(e);const r=[];
+        for(const d of ['inline','inline-table','table','table-cell','table-caption','list-item','flex','inline-flex','contents'])
+        {e.style.display=d;const c=getComputedStyle(e).display;if(c!==d)r.push(c)}o.push(t+' '+r)}
+        console.log(o.join('\\n'))</script>",
+    );
+    let control = "inline-block,inline-block,block,inline-block,inline-block,block";
+    let computed: Vec<String> = ["input", "button", "textarea", "select", "meter", "progress"]
+        .iter()
+        .map(|t| format!("{t} {control}{}", if *t == "button" { "" } else { ",none" }))
+        .chain(["img none", "fieldset ", "div "].map(String::from))
+        .collect();
+    assert_eq!(got[0], computed.join("\n"));
+    assert_eq!(got[1..], ["300 20", "150 20", "150 20", "150 20"]);
+}
