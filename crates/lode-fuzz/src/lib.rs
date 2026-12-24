@@ -367,6 +367,18 @@ pub fn fuzz_css(data: &[u8]) {
     if let Some((rules, _)) = lode_css::split_rule_text(&text) {
         let mut namespaces = lode_css::RuleNamespaces::default();
         for rule in rules {
+            if rule.kind == "import"
+                && let Some(import) = lode_css::ImportText::parse(&rule.prelude)
+            {
+                assert!(import.css_text.len() <= lode_css::MAX_RULE_LIST_BYTES);
+            }
+            if let Some(parts) = rule.container_conditions() {
+                assert!(!parts.is_empty() && parts.len() <= 64);
+                assert!(
+                    parts.iter().map(|(a, b)| a.len() + b.len()).sum::<usize>()
+                        <= lode_css::MAX_RULE_LIST_BYTES
+                );
+            }
             if rule.kind == "namespace" && rule.body.is_none() {
                 let _ = namespaces.declare(&rule.prelude);
             }
@@ -385,6 +397,13 @@ pub fn fuzz_css(data: &[u8]) {
                         let _ = style.css_text();
                         style.remove("padding");
                     }
+                }
+                if rule.kind == "font-feature-values"
+                    && let Some(values) =
+                        lode_css::FontFeatureValues::from_rule_text(&rule.prelude, &body)
+                {
+                    assert!(values.name_count() <= lode_css::MAX_FEATURE_NAMES);
+                    assert!(lode_css::FontFeatureValues::family_text(&values.families).is_some());
                 }
                 if rule.kind == "counter-style" {
                     let _ = lode_css::CounterRuleText::parse(&rule.prelude, &body, None);

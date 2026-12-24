@@ -855,7 +855,7 @@ ok(def.prefix==="" && def.namespaceURI==="urn:root" && def.cssText==='@namespace
 ok(n.prefix==="ns:odd" && n.namespaceURI==="urn:x" && n.cssText===String.raw`@namespace ns\:odd url("urn:x");`,n.cssText);
 ok(group.cssRules[0].selectorText===String.raw`ns\:odd|e[ns\:odd|v]`,"binding");
 throws("SyntaxError",()=>other.insertRule(String.raw`ns\:odd|e {}`));
-throws("SyntaxError",()=>group.insertRule("@namespace q 'urn:q';"));
+throws("HierarchyRequestError",()=>group.insertRule("@namespace q 'urn:q';"));
 throws("SyntaxError",()=>s.insertRule("@namespace a url(x) b;"));
 throws("HierarchyRequestError",()=>s.insertRule("p{}"));
 throws("InvalidStateError",()=>s.insertRule("@namespace q 'urn:q';",1));
@@ -1059,5 +1059,303 @@ ok(p.cssRules.length===63 && p.cssRules[3].name==="top-right-corner","delete");
 p.insertRule("@top-left{color:green}",3);
 ok(p.cssRules[3].style.color==="green","recover");
 "#,
+    );
+}
+
+#[test]
+fn detached_rule_trees_keep_their_own_children_and_namespaces() {
+    check(
+        r#"
+const sheet=new CSSStyleSheet(),list=sheet.cssRules;
+sheet.replaceSync("@namespace s 'urn:svg'; @media all { @supports(display:flex) { s|rect{color:red} } }");
+const m=list[1],g=m.cssRules[0],p=g.cssRules[0],style=p.style;
+m.deleteRule(0);
+ok(m.parentStyleSheet===sheet && m.cssRules.length===0,"owner");
+ok(g.parentStyleSheet===null && g.parentRule===null && p.parentRule===g && p.parentStyleSheet===null,"detached");
+const before=m.cssText;
+style.color="blue";
+g.insertRule("s|circle{}",1);
+ok(g.cssText.includes("blue") && g.cssRules[1].parentStyleSheet===null && g.cssRules[1].parentRule===g,"local changes");
+ok(m.cssText===before && list===sheet.rules,"sheet unaffected");
+m.insertRule({toString(){sheet.deleteRule(1);return "s|text{}"}});
+ok(!m.parentStyleSheet && !m.cssRules[0].parentStyleSheet && list.length===1,"conversion removed group");
+sheet.deleteRule(0);
+sheet.replaceSync("@page :left{@bottom-center{color:red}} @keyframes a{to{color:green}}");
+const page=list[0],margin=page.cssRules[0],keys=list[1],to=keys.findRule("to");
+sheet.deleteRule(0);
+ok(!page.parentStyleSheet && !margin.parentStyleSheet && margin.parentRule===page,"page");
+keys.deleteRule("100%");
+ok(!to.parentStyleSheet && !to.parentRule && keys.cssRules.length===0,"keyframe");
+"#,
+    );
+}
+
+#[test]
+fn replacing_a_sheet_updates_the_list_and_disconnects_old_rules_only_on_success() {
+    check(
+        r#"
+const s=new CSSStyleSheet(),list=s.cssRules;
+s.replaceSync("@media screen {a{}}");
+const old=list[0],child=old.cssRules[0];
+d.adoptedStyleSheets=Array(64).fill(s);
+let error="";
+try{await s.replace("p{--x:"+"z".repeat(132000)+"}")}catch(e){error=e.name;}
+ok(error==="QuotaExceededError" && old===list[0] && old.parentStyleSheet===s && child.parentStyleSheet===s,"rollback");
+ok((await s.replace("@import 'no.css'; p{color:red}"))===s && s.cssRules===list && list.length===1 && list[0].selectorText==="p","async");
+ok(old.parentStyleSheet===null && child.parentStyleSheet===null && child.parentRule===old,"nested");
+const p=list[0];let inner;
+s.replaceSync({toString(){s.replaceSync("em{}");inner=list[0];return "b{}"}});
+ok(!p.parentStyleSheet && !inner.parentStyleSheet && list[0].selectorText==="b","conversion");
+const el=d.createElement("style");el.textContent="a{}";d.head.appendChild(el);
+error="";
+try{await el.sheet.replace("i{}")}catch(e){error=e.name;}
+ok(error==="NotAllowedError" && el.sheet.cssRules[0].selectorText==="a","owner sheet");
+throws("TypeError",()=>s.replaceSync());
+let second;
+Object.defineProperty(s,"then",{get(){if(!second){second=true;second=s.replace("span{}");}return undefined;}});
+await s.replace("i{}");
+await second;
+ok(list[0].selectorText==="span","thenable");
+"#,
+    );
+}
+
+#[test]
+fn cssom_indexed_rules_are_live_and_keyframe_names_round_trip() {
+    check(
+        r##"
+const s=new CSSStyleSheet();s.replaceSync('@keyframes "none"{from{opacity:0}to{opacity:1}}');
+const list=s.cssRules,k=list[0];
+ok(k.name==="none" && k.cssText.startsWith('@keyframes "none"'),k.cssText);
+for(const value of ["initial","revert-layer","inherit","default","none","unset",""]){
+    k.name=value;
+    ok(k.name===value && k.cssText.startsWith('@keyframes "' +value+'"'),k.cssText);
+}
+ok(k[0]===k.cssRules[0] && k[1].keyText==="100%" && k[2]===undefined,"indexed");
+ok(Object.keys(k).join()==="0,1" && Object.keys(list).join()==="0","enumerate");
+ok(!Reflect.set(k,"1",42)&&!Reflect.defineProperty(list,"0",{value:null}),"readonly");
+k.extra=5;
+const from=k[0];k.deleteRule("from");
+ok(k.length===1 && !(1 in k) && !from.parentRule && !from.parentStyleSheet && k.extra===5,"live");
+ok(k[0]===k.cssRules.item(0) && !Reflect.deleteProperty(k,"0"),"identity");
+throws("TypeError",()=>list.item());
+const next=list.item({valueOf(){s.replaceSync("em{}");return 0}});
+ok(next===list[0] && next.selectorText==="em","convert then read");
+ok(!k.parentStyleSheet && k[0].parentRule===k && !k[0].parentStyleSheet,"subtree");
+"##,
+    );
+}
+
+#[test]
+fn cssom_feature_maps_update_independently_and_release_detached_rules() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync("@font-feature-values 'Test Family',X { @annotation { a: 2; } @styleset { x: 1 4; y: 7; x:3 2 } } @font-feature-values X{@styleset{x:3}}");
+const [r,other]=s.rules,m=r.styleset;
+ok(r instanceof CSSFontFeatureValuesRule && r.type===CSSRule.FONT_FEATURE_VALUES_RULE,"class");
+ok(r.fontFamily==='"Test Family", X' && r.annotation.get("a")[0]===2,r.cssText);
+ok(r.swash.size===0 && r.characterVariant.size===0 && r.ornaments.size===0 && r.stylistic.size===0,"all maps");
+ok(m===r.styleset && m.size===2 && m.get("x").join()==="3,2" && !m.has("X"),"initial");
+const copy=m.get("x");copy[0]=20;
+ok(m.get("x")[0]===3,"copy");
+m.set("x",43);
+m.set("z",new Uint16Array([3,5]));
+ok(Array.from(m.keys()).join()==="x,y,z" && Array.from(m.values())[2].join()==="3,5","order");
+ok([...m][0][1].join()==="43" && other.styleset.get("x")[0]===3,"distinct");
+const seen=[];
+m.forEach((v,k,map)=>{seen.push(k);if(k==="x"){map.delete(k);map.set("last",4)}});
+ok(seen.join()==="x,y,z,last"&&!m.delete("none"),"iteration across edits");
+r.fontFamily="New Font, Bar";
+ok(r.fontFamily==='"New Font", Bar' && r.cssText.includes("last: 4;"),r.cssText);
+s.deleteRule(0);
+m.clear();
+ok(!r.parentStyleSheet && !m.size && !r.cssText.includes("@styleset") && other.styleset.has("x"),"detached");
+"##,
+    );
+}
+
+#[test]
+fn cssom_feature_map_proposals_are_bounded_and_escaped_before_writing() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync("@font-feature-values A {}");
+const r=s.rules[0],m=r.styleset;
+let closed=false;
+function* many(){try{for(let i=0;i<17;i++)yield i;}finally{closed=true;}}
+throws("QuotaExceededError",()=>m.set("tooMany",many()));
+ok(closed && !m.size,"iterator close");
+throws("QuotaExceededError",()=>m.set("x".repeat(257),1));
+throws("QuotaExceededError",()=>{r.fontFamily=Array(65).fill("a").join(",");});
+throws("TypeError",()=>m.set("x"));
+throws("SyntaxError",()=>s.insertRule("@font-feature-values serif{}"));
+m.set("a; } } p { color: red", [1,2]);
+r.fontFamily='X"} p {color:red}';
+const other=new CSSStyleSheet();
+other.replaceSync(s.rules[0].cssText);
+ok(other.rules.length===1 && other.rules[0].styleset.size===1,"escape family and key");
+let reads=0;
+m.set("x",{get [Symbol.iterator](){reads++;m.set("inner",0);return function*(){yield 4;yield -1;}}});
+ok(reads===1 && m.has("inner") && m.get("x").join()==="4,4294967295","conversion");
+const names=Array.from({length:256},(_,i)=>"a"+i+":1;").join("");
+s.replaceSync("@font-feature-values A{@styleset{"+names+"}}");
+const big=s.rules[0],saved=big.cssText;
+throws("QuotaExceededError",()=>big.swash.set("x",1));
+ok(big.cssText===saved && big.styleset.size===256,"rollback");
+big.styleset.delete("a0");big.swash.set("x",1);
+ok(big.swash.get("x")[0]===1,"recovery");
+"##,
+    );
+}
+
+#[test]
+fn cssom_condition_text_is_shared_and_reads_the_internal_rule() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync("@media SCREEN { @supports(display:block) {} } @container card (width>400px) {} @layer x {}");
+const [media,card,layer]=s.cssRules,supports=media.cssRules[0];
+const read=Object.getOwnPropertyDescriptor(CSSConditionRule.prototype,"conditionText").get;
+for(const r of [media,supports,card]){
+    ok(r instanceof CSSConditionRule && r instanceof CSSGroupingRule,"condition inheritance");
+    ok(!Object.hasOwn(r.constructor.prototype,"conditionText"),"inherited getter");
+}
+ok(!(layer instanceof CSSConditionRule),"unconditional layer");
+throws("TypeError",()=>read.call(layer));
+throws("TypeError",()=>new CSSConditionRule());
+ok(read.call(media)==="screen" && read.call(supports)==="(display:block)","text");
+media.media.appendMedium("print");
+ok(read.call(media)==="screen, print","live media");
+ok(card.containerName==="card" && card.conditionText==="card (width > 400px)",card.cssText);
+for(const key of ["containerName","conditionText"])Object.defineProperty(card,key,{get(){throw Error(key)}});
+ok(card.containerQuery==="(width > 400px)","no public getter");
+s.replaceSync("@container foo\\ bar (width>30px) {} @container \\31 a (height<1px) {} @container NOT (width) {} @container title/**/(WIDTH > 2PX) {}");
+const [a,b,c,d]=s.rules;
+ok(a.containerName==="foo\\ bar"&&a.containerQuery==="(width > 30px)",a.conditionText);
+ok(b.containerName==="\\31 a"&&b.containerQuery==="(height < 1px)",b.conditionText);
+ok(c.containerName===""&&c.containerQuery==="not (width)",c.conditionText);
+ok(d.containerName==="title"&&d.containerQuery==="(width > 2px)",d.conditionText);
+ok(!card.parentStyleSheet && read.call(card)==="card (width > 400px)","detached");
+"##,
+    );
+}
+
+#[test]
+fn cssom_group_insertion_separates_hierarchy_from_invalid_syntax() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync("@media screen { @import 'never'; @namespace n url(urn:n); n|x {} [|lang] {} }");
+const group=s.rules[0], saved=group.cssText, list=group.cssRules;
+ok(list.length===1 && list[0].selectorText==="[lang]",saved);
+for(const v of ['@namespace url("urn:x");','@import url("a");','@namespace n "urn:n";'])
+    throws("HierarchyRequestError",()=>group.insertRule(v));
+for(const v of ['@import x;','@namespace;','@charset "utf-8";','@unknown{}','@import "a"; b{}'])
+    throws("SyntaxError",()=>group.insertRule(v));
+throws("IndexSizeError",()=>group.insertRule('@import "x";',2));
+throws("SyntaxError",()=>s.insertRule('@import "x";'));
+ok(group.cssText===saved && group.cssRules===list,"atomic");
+throws("SyntaxError",()=>group.insertRule("n|x{}"));
+ok(group.insertRule("@layer a;")===0 && group.insertRule("div{}")===0,"allowed rules");
+const r=list[0];
+r.selectorText="|a[|lang|=sv][*|foo]:not([|alt])";
+ok(r.selectorText==='|a[lang|="sv"][*|foo]:not([alt])',r.selectorText);
+"##,
+    );
+}
+
+#[test]
+fn cssom_container_conditions_are_bounded_and_do_not_alias_script_dictionaries() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync("@container name {} @container card/**/not (width) {} @container (width > 3px), Box (height < 10em) {}");
+const [single,negated,multi]=s.rules;
+ok(single.containerName==="name" && single.containerQuery==="","name only");
+const f=negated.conditions;
+ok(f===negated.conditions && Object.isFrozen(f) && f.length===1,"frozen list");
+ok(f[0].name==="card" && f[0].query==="not (width)",negated.conditionText);
+f[0].name="else"; f[0].query="(height)";
+ok(negated.containerName==="card" && negated.containerQuery==="not (width)" && negated.conditionText==="card not (width)","isolated");
+ok(multi.conditions.length===2 && !multi.containerName && !multi.containerQuery,"list");
+ok(multi.conditions[0].name==="" && multi.conditions[1].name==="Box" && multi.conditions[1].query==="(height < 10em)",multi.conditionText);
+s.replaceSync("@container style(--theme: a, b) {}");
+ok(s.rules[0].conditions.length===1 && s.rules[0].containerQuery==="style(--theme: a, b)","nested comma");
+s.replaceSync("@container "+Array(64).fill("a").join(",")+" {}");
+ok(s.rules[0].conditions.length===64,"at cap");
+for(const v of ["none (width)", "not", "b,", "a,,b", "a".repeat(257), Array(65).fill("a").join(",")])
+    throws("SyntaxError",()=>s.insertRule("@container "+v+"{}"));
+ok(s.rules.length===1,"atomic");
+"##,
+    );
+}
+
+#[test]
+fn cssom_bulk_moves_keep_rule_identity_and_never_use_replaced_array_methods() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync("a{--symbol:'😊'} b{} c{} d{} e{}");
+const [a,b,c,d,e]=s.rules;
+let calls=0;
+const proto=Array.prototype, copy=proto.copyWithin;
+proto.copyWithin=function(){calls++;throw Error("observable copy");};
+try{
+    s.insertRule("x{}",0);
+    s.insertRule("y{}",2);
+    s.insertRule("z{}",s.rules.length);
+    ok(s.rules[1]===a && s.rules[3]===b && s.rules[4]===c && s.rules[5]===d && s.rules[6]===e,"insert");
+    s.deleteRule(2);
+    s.deleteRule(s.rules.length-1);
+    s.deleteRule(0);
+    ok(s.rules[0]===a && s.rules[1]===b && s.rules[2]===c && s.rules[3]===d && s.rules[4]===e,"remove");
+    s.deleteRule(3);
+    ok(s.rules[3]===e && d.parentStyleSheet===null,"middle");
+    ok(calls===0,"private move");
+}finally{proto.copyWithin=copy;}
+ok(a.cssText.includes("😊"),"utf8");
+"##,
+    );
+}
+
+#[test]
+fn cssom_font_face_descriptor_aliases_read_only_specified_values() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync('@font-face{font-family:Test;src:url("font;1.woff");font-weight:500; font-weight:700; font-display:swap;} @font-face{}');
+const [face,empty]=s.cssRules, f=face.style;
+ok(f===face.style && f.src==='url("font;1.woff")' && f.fontFamily==="Test",f.cssText);
+ok(f["font-family"]===f.fontFamily && f.fontWeight==="700" && f.fontDisplay==="swap","aliases");
+ok("unicode-range" in empty.style && empty.style.unicodeRange==="","absent descriptor");
+ok(f.src===f.getPropertyValue("SRC") && f.sizeAdjust==="" && f.unicodeRange===f["unicode-range"],"reader");
+ok(!Reflect.set(f,"fontFamily","Other") && !Reflect.deleteProperty(f,"src"),"read only");
+throws("NoModificationAllowedError",()=>f.removeProperty("src"));
+s.deleteRule(0);
+ok(!face.parentStyleSheet && f.fontFamily==="Test" && f.src===f.getPropertyValue("src"),"detached");
+"##,
+    );
+}
+
+#[test]
+fn cssom_import_media_does_not_confuse_layer_functions_in_conditions() {
+    check(
+        r##"
+const style=d.createElement("style");
+style.textContent='@import "data:text/css," layer(a.b) supports((font-family: layer)) screen,print; @import url("a;b") supports((color:layer(red))); @import "no" layer() screen, print;';
+d.body.append(style);
+const list=style.sheet.cssRules, [a,b,c]=list;
+ok(list.length===3 && a.layerName==="a.b" && a.styleSheet===null,"layer only at start");
+ok(a.media===a.media && a.media instanceof MediaList && a.media.mediaText==="screen, print","media list");
+ok(a.cssText==='@import url("data:text/css,") layer(a.b) supports((font-family: layer)) screen, print;',a.cssText);
+ok(b.href==="a;b" && b.layerName===null && b.media.length===0,"nested layer");
+ok(c.layerName===null && c.media.mediaText==="not all, print",c.cssText);
+const before=style.textContent;
+throws("NoModificationAllowedError",()=>a.media.appendMedium("all"));
+ok(before===style.textContent && a.media.length===2,"read-only");
+style.sheet.deleteRule(0);
+ok(!a.parentStyleSheet && a.media[0]==="screen","detached");
+"##,
     );
 }

@@ -1697,9 +1697,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if it.natural.is_none() && it.intrinsic.is_none() && wants_content {
             it.intrinsic = Some(self.content_intrinsic(it.node));
         }
-        // An `<svg>` clips what is in it (`overflow: hidden` in the UA sheet of browsers), so it
-        // has no automatic minimum. One without a width of its own is as wide as there is room.
-        let svg = it.node.replaced().is_some_and(|r| r.svg.is_some());
+        // An `<svg>` without a width of its own is as wide as there is room. (It has no automatic
+        // minimum: `overflow: hidden` in the UA sheet.)
         if axis.row && it.natural.is_none() && fills_line(it.node) {
             it.natural = Some(non_negative(
                 area.width
@@ -1719,7 +1718,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let content_min = it.natural.or(it.intrinsic.map(least)).unwrap_or(0.0);
         let base = non_negative(finite(basis.or(ratio_base).unwrap_or(content_max)));
         let min = if min_auto {
-            if !svg && !scrolls {
+            if !scrolls {
                 // Content-based minimum (§4.5).
                 let suggestion = main_size.map_or(content_min, |s| s.min(content_min));
                 suggestion.min(max)

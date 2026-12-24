@@ -313,6 +313,8 @@ pub enum Message {
     },
     Ready {
         landlock: bool,
+        // The kernel limits the renderer's threads.
+        threads: bool,
     },
     Open {
         zoom: f32,

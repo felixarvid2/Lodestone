@@ -70,13 +70,12 @@ impl From<url::Origin> for Origin {
 
 /// A (schemeful) site.
 ///
-/// **Documented simplification:** there is no public suffix list in the tree yet, so the
-/// registrable domain cannot be computed. A site is `scheme` plus the **full host** (ports are
-/// ignored, as for sites). This is the safe direction: it can only split sites that browsers
+/// **Documented simplification:** a site is `scheme` plus the **full host** (ports are ignored, as
+/// for sites), not the registrable domain. This is the safe direction: it can only split sites that browsers
 /// would merge (`a.example.com` and `b.example.com` are different sites here), never merge sites
 /// that are separate (`a.github.io` and `b.github.io`). Anything that uses sites for isolation
 /// stays correct; anything that uses them to *relax* a rule (cookies, same-site checks) must
-/// treat the result as "same-host" until a public suffix list lands.
+/// treat the result as "same-host".
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Site {
     Tuple { scheme: String, host: String },

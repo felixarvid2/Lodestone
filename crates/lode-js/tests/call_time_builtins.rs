@@ -878,7 +878,7 @@ fn cssom_uses_the_receiving_interface_before_mutating_a_sheet() {
           ()=>insert.call(rule,"c{}",0),
           ()=>CSSStyleSheet.prototype.insertRule.call(media,"div{}"),
           ()=>Object.getOwnPropertyDescriptor(CSSStyleRule.prototype,"selectorText").set.call(media,"d"),
-          ()=>Object.getOwnPropertyDescriptor(CSSMediaRule.prototype,"conditionText").get.call(rule),
+          ()=>Object.getOwnPropertyDescriptor(CSSConditionRule.prototype,"conditionText").get.call(rule),
           ()=>Object.getOwnPropertyDescriptor(CSSRule.prototype,"cssText").get.call(s),
           ()=>CSSRuleList.prototype.item.call(document.styleSheets,0),
           ()=>CSSGroupingRule.prototype.deleteRule.call(s,0)
@@ -1945,5 +1945,31 @@ fn trusted_type_sink_checks_and_the_default_policy_use_captured_intrinsics() {
         let leaks = text(page.js_mut(), &format!("__rec.leaks({PUBLIC})"));
         assert_eq!(leaks, "", "internal objects reached page functions");
         assert_eq!(got, want);
+    });
+}
+
+#[test]
+fn feature_maps_never_pass_a_private_list_to_patched_builtins() {
+    on_big_stack(|| {
+        let (mut el, _) = context();
+        let c = el.js_mut();
+        let result = text(
+            c,
+            r###"(()=>{
+            const s=new CSSStyleSheet();
+            s.replaceSync("@font-feature-values A{@styleset{a:1 2}}");
+            const m=s.cssRules[0].styleset;
+            const trap=()=>{throw new Error("private operation reached a hook")};
+            WeakMap.prototype.get=WeakMap.prototype.set=Map.prototype.get=Map.prototype.set=trap;
+            Array.prototype[Symbol.iterator]=Array.prototype.push=Array.prototype.map=trap;
+            Object.defineProperty(Array.prototype,"0",{get:trap,set:trap,configurable:true});
+            const copy=m.get("a");
+            m.set("b",3);
+            let sum=0;
+            m.forEach(values=>{sum+=values[0]});
+            return copy[1]+":"+sum+":"+m.size;
+        })()"###,
+        );
+        assert_eq!(result, "2:4:2");
     });
 }

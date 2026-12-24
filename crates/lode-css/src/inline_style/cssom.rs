@@ -68,6 +68,16 @@ pub(crate) fn selector_text(source: &str, ns: &crate::selector::Namespaces) -> O
             space = true;
             continue;
         }
+        // An unprefixed attribute already means no namespace. Keep the
+        // type selector prefix, wildcard namespace and dash-match operator.
+        if selector
+            && attr
+            && prev == Some(&LBracket)
+            && *t == Delim('|')
+            && matches!(tokens.get(i), Some(Ident(_)))
+        {
+            continue;
+        }
         // A named type prefix whose URI is the default is redundant.
         // Unprefixed attributes never inherit the default namespace.
         if selector
@@ -106,6 +116,15 @@ pub(crate) fn selector_text(source: &str, ns: &crate::selector::Namespaces) -> O
             i += 3;
             continue;
         }
+        // A comment can separate a container name from the query
+        // without a whitespace token. Do not join the name to a function.
+        if at == "container"
+            && matches!(prev, Some(Ident(_)))
+            && (matches!(t, LParen | Function(_))
+                || matches!(t, Ident(v) if v.eq_ignore_ascii_case("not")))
+        {
+            space = true;
+        }
         let combinator = selector && !attr && matches!(t, Delim('>' | '+' | '~'));
         let comparison = query && matches!(t, Delim('>' | '<' | '=' | '/'));
         let equals = comparison && t == &Delim('=') && matches!(prev, Some(Delim('<' | '>')));
@@ -128,6 +147,27 @@ pub(crate) fn selector_text(source: &str, ns: &crate::selector::Namespaces) -> O
             Ident(v) if at == "page" && matches!(prev, Some(Colon)) => {
                 out.push_str(&ident(&v.to_ascii_lowercase()))
             }
+            Ident(v)
+                if at == "container"
+                    && matches!(v.to_ascii_lowercase().as_str(), "and" | "or" | "not") =>
+            {
+                out.push_str(&v.to_ascii_lowercase())
+            }
+            Ident(v)
+                if at == "container"
+                    && matches!(prev, Some(LParen))
+                    && matches!(
+                        v.to_ascii_lowercase().as_str(),
+                        "width"
+                            | "height"
+                            | "inline-size"
+                            | "block-size"
+                            | "orientation"
+                            | "aspect-ratio"
+                    ) =>
+            {
+                out.push_str(&v.to_ascii_lowercase())
+            }
             Ident(v) if at == "media" && !v.starts_with("--") => {
                 out.push_str(&ident(&v.to_ascii_lowercase()))
             }
@@ -144,7 +184,7 @@ pub(crate) fn selector_text(source: &str, ns: &crate::selector::Namespaces) -> O
                 out.push('#');
                 out.push_str(&ident(value));
             }
-            String(v) if at == "keyframes" && !v.is_empty() => out.push_str(&ident(v)),
+            String(v) if at == "keyframes" => out.push_str(&crate::serialize_keyframes_name(v)?),
             Function(name)
                 if selector
                     && matches!(

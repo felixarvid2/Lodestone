@@ -21,6 +21,8 @@ workspace = true
 url.workspace = true
 # Random version 4 UUIDs of `blob:` URLs (the OS source, as in `lode-js`).
 getrandom = "0.4"
+# The public suffix list, for `Domain` cookies (D10).
+psl = "2"
 
 [features]
 default = []
