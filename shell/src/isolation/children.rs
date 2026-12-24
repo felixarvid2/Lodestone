@@ -30,6 +30,8 @@ pub(super) struct Children {
     ancestors: Vec<String>,
     /// The addresses the frames may be loaded from, besides what the owner's own URL says.
     pub(super) within: Option<AddressSpace>,
+    /// Where a frame sends the tab.
+    pub(super) tab: Option<Source>,
     /// The last [`Children::sync`] found that what the frames show has changed.
     pub(super) changed: bool,
     /// When a frame, or its owner because of one, has something to do.
@@ -52,6 +54,8 @@ struct Child {
     target: Url,
     /// Where it goes in another origin, with the body of a form.
     leaving: Option<Leaving>,
+    /// The user has clicked or typed in it since it came to its origin.
+    activated: bool,
     site: Option<Site>,
     exposed: Vec<bool>,
     stride: usize,
@@ -130,6 +134,42 @@ impl Child {
         }
         Ok((site, leave.map(|leave| (leave, body))))
     }
+    /// Where it sends the tab, if it may: into the page's own origin from there, else only after the
+    /// user has clicked or typed in it, and from a sandbox only with the flag for it.
+    fn sends(&self, (leave, body): Leaving, settings: &Settings) -> Option<Source> {
+        let url = Url::parse(&leave.url).ok()?;
+        let top = self.children.ancestors.first()?;
+        let own = self.target.origin().ascii_serialization();
+        let flag = |name: &str| {
+            let flags = self.surface.sandbox.as_deref().unwrap_or_default();
+            (flags.split_ascii_whitespace()).any(|f| f.eq_ignore_ascii_case(name))
+        };
+        let may = if self.surface.sandbox.is_some() {
+            flag("allow-top-navigation")
+                || (self.activated && flag("allow-top-navigation-by-user-activation"))
+        } else {
+            self.activated || own == *top
+        };
+        if !may || !network::can_navigate(&self.target, &url) {
+            return None;
+        }
+        let mut source = Source::remote(url, settings.network).ok()?;
+        source.foreign = !network::same_site(&self.target, &source.url);
+        source.within = Some(network::reach(&self.target, self.children.within));
+        let boxed = self.site.as_ref().is_some_and(|s| s.boxed);
+        source.foreign |= boxed;
+        let named = leave.named && !(boxed && leave.post.is_some());
+        source.referrer = named
+            .then(|| network::introduce(&self.target, &source.url))
+            .flatten();
+        if let Some(kind) = leave.post {
+            // The page's own origin is no other one to name, but the form is from there.
+            let home = !boxed && self.target.origin() == source.url.origin();
+            let from = (source.referrer.clone()).or_else(|| home.then(|| format!("{own}/")));
+            source.post = Some(Post::new(kind, body, from)?);
+        }
+        Some(source)
+    }
     /// Goes on to another origin, where its document asked to go: a new renderer and new services
     /// take the place of the old ones, with nothing of them. Its owner learns the origin, and can refuse it.
     fn leave(
@@ -183,7 +223,7 @@ impl Child {
             ancestors: std::mem::take(&mut self.children.ancestors),
             ..Default::default()
         };
-        self.loaded = false;
+        (self.loaded, self.activated) = (false, false);
         let above = self.children.ancestors.len().saturating_sub(1);
         let above = &self.children.ancestors[..above];
         let (site, leaving) = Self::open(owner, settings, &self.surface, &source, above)?;
@@ -223,7 +263,11 @@ impl Child {
         settings: &Settings,
     ) -> io::Result<(bool, Option<Duration>)> {
         if let Some(leaving) = self.leaving.take() {
-            self.leave(leaving, owner, parent, settings)?;
+            if leaving.0.top {
+                self.children.tab = self.sends(leaving, settings);
+            } else {
+                self.leave(leaving, owner, parent, settings)?;
+            }
             return Ok((false, Some(Duration::ZERO)));
         }
         let id = self.surface.id;
@@ -445,6 +489,7 @@ impl Children {
                 Child {
                     target,
                     leaving,
+                    activated: false,
                     site,
                     surface: s,
                     exposed: vec![],
@@ -492,6 +537,8 @@ impl Children {
             {
                 child.disable();
             }
+            // The frames inside it have the same tab.
+            self.tab = child.children.tab.take().or(self.tab.take());
             self.changed |= child.children.changed || child.alive != child.site.is_some();
             child.alive = child.site.is_some();
             self.next = self.next.into_iter().chain(child.children.next).min();
@@ -806,6 +853,10 @@ impl Child {
         let Some(site) = self.site.as_mut() else {
             return;
         };
+        self.activated |= matches!(
+            input,
+            Input::Button { down: true, .. } | Input::Key { pressed: true, .. }
+        );
         let routed = self.children.route(site, &self.target, &input);
         if routed.is_err()
             || (matches!(routed, Ok(false)) && self.command(Message::Input(input)).is_err())

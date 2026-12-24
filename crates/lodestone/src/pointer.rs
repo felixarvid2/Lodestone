@@ -835,6 +835,13 @@ impl View {
         // `None`: the view itself.
         let dest: Option<Vec<NodeId>> = match keyword.as_deref() {
             Some("_top") => None,
+            // The page around it can be the inert one of a frame in another process.
+            Some("_parent")
+                if path.len() <= 1
+                    && (page.frame_env.outer_origins.as_ref()).is_some_and(|o| !o.is_empty()) =>
+            {
+                return None;
+            }
             Some("_parent") if path.len() <= 1 => None,
             Some("_parent") => Some(path[..path.len() - 1].to_vec()),
             Some("_self" | "") | None => Some(path.to_vec()),

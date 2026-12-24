@@ -875,8 +875,9 @@ impl View {
     }
 
     /// Whether a script of the frame at `path` may navigate the view without user activation: a
-    /// sandboxed frame only with plain `allow-top-navigation`, an unsandboxed one only when it is
-    /// same-origin with the page (no frame-busting by a cross-origin frame's script).
+    /// sandboxed frame only with plain `allow-top-navigation`, an unsandboxed one when it is
+    /// same-origin with the page at the top, or when the user went into it and clicked or typed
+    /// there: a cross-origin frame takes nobody along unasked.
     pub(crate) fn frame_script_reaches_view(&self, path: &[NodeId]) -> bool {
         let Some(page) = self.page.as_ref() else {
             return false;
@@ -886,7 +887,9 @@ impl View {
             if sandbox.active {
                 sandbox.allows_scripted_top_navigation()
             } else {
-                frame.origin().same_origin(&page.origin)
+                let above = page.frame_env.outer_origins.iter().flatten().next();
+                frame.origin().same_origin(above.unwrap_or(&page.origin))
+                    || (frame.window()).is_some_and(|w| self.windows.borrow().used(w))
             }
         })
     }

@@ -426,6 +426,7 @@ impl Fetcher for Transport {
                     link: false,
                     replaces: false,
                     post,
+                    top: false,
                 };
                 *self.leave.lock().unwrap() = Some((leave, body));
             }
@@ -482,15 +483,23 @@ struct Lock {
     /// Where the frame goes in another origin, until it is asked for.
     going: Arc<Mutex<Option<Url>>>,
 }
+impl Lock {
+    /// Whether the frame that this renderer is for goes to another origin.
+    fn left(&self) -> bool {
+        let leave = self.leave.lock().unwrap();
+        self.child.is_some() && leave.as_ref().is_some_and(|(leave, _)| !leave.top)
+    }
+}
 impl EmbedderDelegate for Lock {
     fn navigation_request(&self, r: &NavigationRequest) -> NavigationDecision {
         if r.cause == NavigationCause::Embedder && r.url == self.initial {
             return NavigationDecision::Allow;
         }
-        if self.child.is_some() {
-            return NavigationDecision::Deny;
-        }
-        if network::allowed(&r.url) && r.url.origin() == self.initial.origin() {
+        // What navigates the inert page around a frame is the frame, and means the tab.
+        if self.child.is_none()
+            && network::allowed(&r.url)
+            && r.url.origin() == self.initial.origin()
+        {
             return NavigationDecision::Allow;
         }
         let link = r.cause == NavigationCause::LinkClick;
@@ -511,6 +520,7 @@ impl EmbedderDelegate for Lock {
                 named: r.referrer.is_some(),
                 link,
                 replaces: r.replaces,
+                top: self.child.is_some(),
                 post: post.map(|p| p.content_type.clone()),
             };
             let body = post.map(|p| p.body.clone()).unwrap_or_default();
@@ -831,7 +841,7 @@ impl Page {
             };
         }
         // The first answer can lead elsewhere: then the broker hears that, and nothing is shown.
-        let left = lock.child.is_some() && lock.leave.lock().unwrap().is_some();
+        let left = lock.left();
         let embedded = lock
             .child
             .as_ref()
@@ -861,7 +871,7 @@ impl Page {
         // Never reuse the previous window's mailbox on a navigation.
         // Leave the broker's tuple and synthetic ancestor chain unchanged.
         // A frame that has gone to another origin has nothing more to say or to hear.
-        self.left |= self.lock.child.is_some() && self.lock.leave.lock().unwrap().is_some();
+        self.left |= self.lock.left();
         if self.left {
             match cmd {
                 Message::Exchange { .. } => {
@@ -1065,9 +1075,9 @@ impl Page {
         let leave = if copying {
             None
         } else {
+            self.left |= self.lock.left();
             self.lock.leave.lock().unwrap().take()
         };
-        self.left |= self.lock.child.is_some() && leave.is_some();
         let mut download = None;
         let mut events = if reading {
             format!("reading zoom: {}\n", self.view.zoom())

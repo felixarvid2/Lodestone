@@ -496,6 +496,25 @@ and `Referer` are the owner's origin, or nothing if the Referrer Policy says so 
 origin in the owner's process led there. `form-action` holds for the address of the form and for the
 redirects within the owner's origin, not for those that come after.
 
+### A frame that sends the tab elsewhere
+
+The last step of a payment or a login is often a link, form or script in the frame with the target
+`_top`, or `top.location` (D28). In the frame's renderer the inert page around it stands for the tab.
+The renderer names the address to the parent, and it is the parent that decides:
+
+1. A frame without a sandbox may do it if it has the origin of the page in the tab, or after a press or
+   key that the parent itself sent into it since it came to its origin. No message of the renderer
+   counts as one.
+2. A frame with a sandbox needs `allow-top-navigation`, or `allow-top-navigation-by-user-activation`
+   and such a press or key.
+3. The address is checked as for a link of the frame's origin that leaves a page.
+
+The tab then goes there as from a page of the frame's origin: that origin at most in `Referer` and
+`Origin`, no `SameSite=Strict` cookies if the page is of another site than the frame, and the address
+space the frame could reach. If the page leaves at the same time, the page's own way counts. The
+page itself is not asked, as in other browsers; Back leads to it. `_parent` reaches only a tab that is
+the frame's parent, never a frame in between.
+
 ## Presentation and security review
 
 Isolated windows use wgpu by default. Pass `--cpu` for direct CPU display.
@@ -712,8 +731,6 @@ The service stops reading a socket when 1 MiB waits for the page, and goes on as
 renderer that breaks one of these rules is ended. When it ends, so do its sockets.
 
 ## Remaining work
-
-A frame that has its own renderer cannot navigate the tab.
 
 Perspective transforms, partial coverage and blending, touch capture,
 cross-process restoration of script state, and ports and Blobs in messages remain open. Script

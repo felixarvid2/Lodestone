@@ -4317,6 +4317,113 @@ fn a_page_sends_its_frame_to_another_origin_by_form_script_link_and_redirect() {
     );
 }
 
+/// A frame of another origin sends the tab elsewhere: into the origin of the page from there, else
+/// only once the user has clicked in it. The page's server hears whose form it is.
+#[test]
+fn a_frame_sends_the_tab_on_from_its_own_origin_or_after_a_click() {
+    static URLS: std::sync::OnceLock<[String; 2]> = std::sync::OnceLock::new();
+    fn url(i: usize) -> &'static str {
+        &URLS.get().unwrap()[i]
+    }
+    let shop = Accounts::new("127.0.0.1", |request, _| match request {
+        "GET /back" => page(
+            "",
+            "<form method=post action=/done target=_top><input name=a value=1></form>
+             <script>document.forms[0].submit()</script>",
+        ),
+        "GET /thanks" | "POST /done" => page(
+            "",
+            "<script>document.title=location.pathname+' from '+document.referrer</script>",
+        ),
+        // `/show?bank/click` has a frame with that page of the bank.
+        request => page(
+            "",
+            &embed(
+                &lodestone::Url::parse(url(1))
+                    .unwrap()
+                    .join(request.split_once('?').unwrap().1)
+                    .unwrap(),
+                if request.contains("boxed") {
+                    "sandbox=allow-scripts"
+                } else {
+                    ""
+                },
+            ),
+        ),
+    });
+    let bank = Accounts::new("localhost", |request, _| {
+        let to = url(0);
+        page(
+            "",
+            &match request {
+                // Home, and from there to the top.
+                "GET /home" => format!("<script>location='{to}back'</script>"),
+                "GET /unasked" => format!(
+                    "<script>top.location='{to}thanks';
+                     onclick=()=>parent.location.href='{to}thanks'</script>"
+                ),
+                "GET /boxed" => {
+                    format!("<script>onclick=()=>top.location='{to}thanks'</script>")
+                }
+                _ => format!(
+                    "<body style='margin:0'><a href='{to}thanks' target=_top \
+                     style='display:block;height:50px'>x</a>"
+                ),
+            },
+        )
+    });
+    URLS.set([&shop.url, &bank.url].map(ToString::to_string))
+        .unwrap();
+    let jar = lode_net::CookieJar::new();
+    jar.store_response(&shop.url, &["strict=1; SameSite=Strict", "lax=1"]);
+    let open = |path: &str| {
+        let mut settings = cookie_settings(&jar);
+        settings.remote = true;
+        let url = shop.url.join(&format!("/show?{path}")).unwrap();
+        let source = broker::Source::remote(url, true).unwrap();
+        broker::Session::new(source, settings).unwrap()
+    };
+    let own = shop.url.as_str().trim_end_matches('/');
+    let mut s = open("home");
+    until(&mut s, "/done from");
+    let cookies = "lax=1; strict=1";
+    let form = "application/x-www-form-urlencoded | - | a=1";
+    let posted = shop.seen("POST /done");
+    assert!(
+        posted == [format!("POST /done | {cookies} | {own} | {form}")]
+            || posted == [format!("POST /done | strict=1; lax=1 | {own} | {form}")],
+        "{posted:?}"
+    );
+    // Back is the page with the frame, which sends the form again.
+    s.traverse(false).unwrap();
+    assert!(s.address().contains("/show?home"), "{}", s.address());
+    for path in ["unasked", "link"] {
+        let before = shop.seen("GET /thanks").len();
+        let mut s = open(path);
+        for _ in 0..20 {
+            advance(&mut s);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(shop.seen("GET /thanks").len(), before, "{path}");
+        s.frame().unwrap();
+        click(&mut s, 30., 30.);
+        until(&mut s, &format!("/thanks from {}", bank.url));
+        // Another site led here.
+        let seen = shop.seen("GET /thanks").pop().unwrap();
+        assert_eq!(seen, "GET /thanks | lax=1 | - | - | - | ", "{path}");
+    }
+    // A sandbox without the flag for it holds the frame.
+    let before = shop.seen("GET /thanks").len();
+    let mut s = open("boxed");
+    advance(&mut s);
+    s.frame().unwrap();
+    click(&mut s, 30., 30.);
+    for _ in 0..10 {
+        advance(&mut s);
+    }
+    assert_eq!(shop.seen("GET /thanks").len(), before);
+}
+
 /// A form of a sandboxed frame says neither in `Origin` nor in `Referer` where it was.
 #[test]
 fn a_form_of_a_sandboxed_frame_goes_on_nameless() {

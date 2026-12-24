@@ -1040,6 +1040,9 @@ impl Session {
                 scale,
             )?;
             self.quiet &= !self.children.changed;
+            // The page's own way elsewhere comes first.
+            let tab = self.children.tab.take().map(|target| (target, false));
+            leaving = leaving.or(tab);
         }
         let title = clean(&title);
         if self.title != title && !title.is_empty() {

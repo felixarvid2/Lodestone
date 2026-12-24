@@ -261,7 +261,8 @@ pub struct Cookie {
     pub same_site: char,
 }
 
-/// A navigation of the page to another origin. This renderer ends then.
+/// A navigation of the page or frame to another origin, or of the tab by a frame. This renderer
+/// ends then.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Leave {
@@ -274,6 +275,9 @@ pub struct Leave {
     pub replaces: bool,
     /// The content type of a form's POST.
     pub post: Option<String>,
+    /// A frame that sends the tab elsewhere, not itself.
+    #[serde(default)]
+    pub top: bool,
 }
 
 /// Bytes of the JSON [`Content`] in the payload of [`Message::Content`].

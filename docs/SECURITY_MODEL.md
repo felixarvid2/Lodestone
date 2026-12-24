@@ -11,7 +11,9 @@ Last updated: 2026-12-22
   by default. With `--remote-frames --allow-network`, a compromised unsandboxed renderer
   can request frames at permitted origins. Each has a separate renderer and network services, and
   cookies only when it is of the page's site (D25). One that goes on to another origin gets new ones there,
-  if the CSP of its owner lets a redirect lead to that origin (D27).
+  if the CSP of its owner lets a redirect lead to that origin (D27). Such a frame sends the
+  tab elsewhere only from the page's own origin or after a press or key that the parent sent into it, and
+  from a sandbox by its flags (D28).
   The broker limits the tree to eight slots and 48 starts, supplies the outer origin
   chain and refuses delegation through sandboxed slots. Messages between a frame and its parent are
   at most 1 MiB each, 256 and 4 MiB per exchange. The receiving renderer checks the graph of each
@@ -1694,9 +1696,10 @@ site sends and stores no cookies, even towards its own site. The navigations a f
 for (`location`, `link.click()`, `form.submit()`, `requestSubmit()`; the last one counts) are
 carried out by the view at the next pump, under the rules of the frame's links and forms and
 through every check of a frame navigation, as without user activation: the view only from a
-sandboxed frame with plain `allow-top-navigation` or from an unsandboxed frame that is same-origin
-with the page (a cross-origin frame's script cannot navigate the view this way), never a new view,
-and no download. `location` set to a `javascript:` URL throws, and a frame has no history to go back in.
+sandboxed frame with plain `allow-top-navigation`, or from an unsandboxed frame that is same-origin
+with the page or that the user has used (D28: put the focus in it with a press or Tab, and pressed or
+typed there; a key that lands there because a script took the focus does not count), never a new view,
+and no download. `top.location` and `parent.location` can be set under the same rules. `location` set to a `javascript:` URL throws, and a frame has no history to go back in.
 Frame scripts never run inside a page script: a frame built during a forced layout runs its
 scripts at the next `View::pump`. A script a frame inserts later (from a timer, a listener or a
 promise job) is prepared after that run or event in the frame, with the page's checks (CSP and
@@ -2018,7 +2021,7 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   shared by both): the frame itself and its descendants, a same-origin ancestor or a
   same-origin frame by name (a sandboxed frame only itself and its descendants), the view only with
   `allow-top-navigation` (or `-by-user-activation` for a click or key; a script's submission has
-  no activation: plain `allow-top-navigation`, or for an unsandboxed frame the page's origin),
+  no activation: plain `allow-top-navigation`, or for an unsandboxed frame the page's origin or earlier use, D28),
   and `_blank` only with `allow-popups` and `allow-popups-to-escape-sandbox`, where
   it navigates the view under the `_top` rule (no new view). Anything else does nothing. A frame
   fires no `invalid` events (an invalid form just does not submit), and a `submit` while the

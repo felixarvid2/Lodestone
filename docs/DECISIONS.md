@@ -696,3 +696,23 @@ a path holds for the address the owner gives, not for where the frame goes later
 A page back at the owner's origin is still in another process, so the two reach each other by messages only.
 The owner may also send its frame there with a form, a link or a script, as a shop opens the bank's
 question about a card, and by a redirect of its own server.
+
+## D28: A frame may send the tab elsewhere after the user has used it
+
+Date: 2026-12-24
+
+**Context.** A payment or login in a frame ends with the whole tab at the shop's receipt, by a link or
+form with the target `_top` or by `top.location`. In the sandbox a frame in its own process could not
+do that at all, and `top.location` and `parent.location` did nothing in any mode.
+
+**Decision.** A frame without a sandbox may do it from the origin of the page in the tab, or once the
+user has gone into it with a press or Tab and pressed or typed there. In a sandbox its flags decide.
+In the process sandbox the parent process decides, from the input that it sent itself.
+
+**Alternatives.** Only within five seconds of a click: the bank's page often waits longer for its
+server. Always, as the standard has it for a frame without a sandbox: an advertisement could then take
+the reader away unasked, which other browsers stop too.
+
+**Consequences.** A frame that the user has clicked in can take the tab to any address that a link in
+it could. The address bar shows where. A key that lands in a frame because a script in it took the
+focus does not count.

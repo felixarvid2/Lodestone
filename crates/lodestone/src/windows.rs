@@ -95,6 +95,8 @@ struct Entry {
     /// `sticky` tells those two apart.
     activated_at: Option<Instant>,
     sticky: bool,
+    /// The user has put the focus in this document, with a press or Tab.
+    entered: bool,
 }
 
 /// How long an activation stays transient (HTML "transient activation duration"). The same
@@ -210,6 +212,7 @@ impl WindowTree {
                 url,
                 activated_at: None,
                 sticky: false,
+                entered: false,
             },
         );
         if parent.is_none() {
@@ -338,6 +341,18 @@ impl WindowTree {
             .get(&id)
             .and_then(|e| e.activated_at)
             .is_some_and(|at| now.saturating_duration_since(at) < TRANSIENT_ACTIVATION)
+    }
+
+    pub(crate) fn enter(&mut self, id: WindowId) {
+        if let Some(e) = self.windows.get_mut(&id) {
+            e.entered = true;
+        }
+    }
+
+    /// Whether the user went into the document of `id` and did something there: a key that lands
+    /// in it because its script took the focus is not that.
+    pub(crate) fn used(&self, id: WindowId) -> bool {
+        (self.windows.get(&id)).is_some_and(|e| e.entered && e.sticky)
     }
 
     /// Whether the window `id` has sticky activation (`hasBeenActive`).
@@ -813,6 +828,16 @@ impl WindowTree {
             });
         }
         Some(output)
+    }
+}
+
+impl crate::Page {
+    /// The user has put the focus in the frame document that has it now, if one has.
+    pub(crate) fn user_enters(&self, windows: &Tree) {
+        let frame = (self.focused_frame.as_ref()).and_then(|p| self.subframes.frame_at(p));
+        if let Some(window) = frame.and_then(|f| f.window()) {
+            windows.borrow_mut().enter(window);
+        }
     }
 }
 

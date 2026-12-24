@@ -695,6 +695,7 @@ impl View {
         changed |= set.focus_in(&stop.path, stop.node, FocusBy::Keyboard);
         page.subframes = set;
         page.user_frame_focus = page.subframes.focused_position();
+        page.user_enters(&self.windows);
         if changed {
             page.paint_stale = true;
             self.invalidate_frame();
@@ -788,6 +789,7 @@ impl View {
         };
         page.subframes = set;
         page.user_frame_focus = page.subframes.focused_position();
+        page.user_enters(&self.windows);
         if frame_changed {
             page.paint_stale = true;
         }

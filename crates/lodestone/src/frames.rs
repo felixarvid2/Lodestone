@@ -3536,6 +3536,11 @@ impl FrameDoc {
         self.sandbox
     }
 
+    /// Its window, when the page runs scripts.
+    pub(crate) fn window(&self) -> Option<lode_js::dom::windows::WindowId> {
+        self.window.as_ref().map(crate::windows::WindowHandle::id)
+    }
+
     /// The document's origin.
     pub(crate) fn origin(&self) -> &lode_net::Origin {
         &self.origin

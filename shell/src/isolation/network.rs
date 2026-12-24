@@ -302,10 +302,15 @@ pub(super) fn form_type(content_type: &str) -> bool {
         }
 }
 
-/// The `Origin` header of a form that another origin sent here, from what the broker says of it.
+/// The `Origin` header of a form that a page in another process sent here, from what the broker says
+/// of it. A renderer that says it itself is ended.
 pub(super) fn sender(root: &Url, posted: &str) -> Option<Origin> {
     if posted == "null" {
         return Some(Origin::opaque());
+    }
+    // A frame of the page's own origin in a process of its own.
+    if posted.strip_suffix('/') == Some(&root.origin().ascii_serialization()) {
+        return Some(Origin::of(root));
     }
     names(root, posted).then(|| Url::parse(posted).ok().map(|u| Origin::of(&u)))?
 }
@@ -509,7 +514,11 @@ mod tests {
         assert!(posted(own, page, post, "null", None));
         assert!(posted(own, Kind::Frame, post, other, None));
         assert!(!posted(own, Kind::Image, post, other, None));
-        assert!(!posted(own, page, post, "https://a.example/", None));
+        // A frame of this origin in another process: the broker knows it for one.
+        assert!(posted(own, page, post, "https://a.example/", None));
+        assert!(!posted(own, page, post, "https://a.example/x", None));
+        assert!(!posted(own, page, post, "https://a.example", None));
+        assert!(!posted(own, page, post, "https://a.example/", Some(other)));
         assert!(!posted(own, page, post, "https://b.example/x", None));
         assert!(!posted(own, page, post, other, Some("https://c.example/")));
         assert!(!posted(own, page, Method::Get, other, None));

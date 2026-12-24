@@ -3085,7 +3085,7 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         13 if rng.below(2) == 0 => {
             return br#"{"Update":{"zoom":1,"title":"","events":"","pending":false,"leave":
                 {"url":"https://other.test/","named":true,"link":false,"replaces":true,
-                "post":"text/plain"},"url":"https://owner.example/"}}"#
+                "top":true,"post":"text/plain"},"url":"https://owner.example/"}}"#
                 .to_vec();
         }
         13 if rng.below(2) == 0 => (

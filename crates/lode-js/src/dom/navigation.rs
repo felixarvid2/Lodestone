@@ -58,6 +58,11 @@ pub enum Request {
         iframe: NodeId,
         url: Url,
     },
+    /// The same of `window.top`, or of `window.parent` where that is another.
+    Above {
+        top: bool,
+        url: Url,
+    },
     /// A link a script clicked (`a.click()`) or `window.open()`.
     Follow(Follow),
     /// A script clicked this link, whose URL is a `javascript:` one.
@@ -300,10 +305,18 @@ fn href(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (_, n) = location(this, ctx)?;
     Ok(string(n.borrow().url.as_str()))
 }
-/// Navigates the window of `iframe`, an element of this document, for `location` of its stub.
-pub(super) fn navigate_frame(
+/// Another window that a script can send elsewhere with `location`.
+pub(super) enum Other {
+    /// The window of an iframe of this document.
+    Frame(NodeId),
+    Top,
+    Parent,
+}
+
+/// Navigates the window `other`, for `location` of its stub.
+pub(super) fn navigate_other(
     shared: &Shared,
-    iframe: Option<NodeId>,
+    other: Option<Other>,
     url: &JsValue,
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
@@ -312,11 +325,14 @@ pub(super) fn navigate_frame(
     let mut n = handle.borrow_mut();
     let url = resolve(shared, &n, &input)?;
     check_url(shared, &url)?;
-    match iframe {
-        Some(iframe) => n.request(shared, Request::Frame { iframe, url }),
-        // A window this document does not show: an ancestor, or a frame of a frame.
-        None => Ok(JsValue::undefined()),
-    }
+    let request = match other {
+        Some(Other::Frame(iframe)) => Request::Frame { iframe, url },
+        Some(Other::Top) => Request::Above { top: true, url },
+        Some(Other::Parent) => Request::Above { top: false, url },
+        // Another ancestor, or a frame that this document does not show.
+        None => return Ok(JsValue::undefined()),
+    };
+    n.request(shared, request)
 }
 
 /// The nodes searched for a `<base target>`.
