@@ -475,3 +475,245 @@ try{await reader.next()}catch(e){message=e.name}
 check(message==="QuotaExceededError","queue cap");
 "#);
 }
+
+#[test]
+fn cancelling_partial_byob_reads_discards_the_bytes_and_invalidates_requests() {
+    run(r#"
+let ctrl,seen;
+const s=new ReadableStream({type:"bytes",start(c){ctrl=c},cancel(v){seen=v}});
+const r=s.getReader({mode:"byob"});
+const pending=r.read(new Uint16Array(2)),more=r.read(new DataView(new ArrayBuffer(8)));
+const first=ctrl.byobRequest;
+first.view[0]=42;first.respond(1);
+const req=ctrl.byobRequest;
+await r.cancel("stop");
+for(const result of [await pending,await more]){
+    check(result.done&&result.value===undefined,"cancel exposes no bytes");
+}
+check(seen==="stop"&&ctrl.byobRequest===null&&req.view===null,"cancel state");
+let invalid=false;try{req.respond(0)}catch(e){invalid=e instanceof TypeError}
+check(invalid,"stale request");await r.closed;
+"#);
+}
+
+#[test]
+fn released_pull_preserves_partial_data_for_default_and_byob_readers() {
+    run(r#"
+for(const useView of [false,true]){
+    let c;
+    const s=new ReadableStream({type:"bytes",start(ctrl){c=ctrl}});
+    const first=s.getReader({mode:"byob"});
+    const old=first.read(new Uint16Array(new ArrayBuffer(12),4,3),{min:2});
+    const old2=first.read(new Uint8Array(4));
+    let req=c.byobRequest;
+    req.view[0]=11;req.respond(1);
+    req=c.byobRequest;
+    first.releaseLock();
+    await rejects(old,TypeError);await rejects(old2,TypeError);
+    check(req===c.byobRequest&&req.view.byteOffset===5,"source still owns the request");
+    const next=s.getReader(useView?{mode:"byob"}:undefined);
+    const read=useView?next.read(new Uint8Array(8)):null;
+    req.view[0]=22;
+    req.respond(1);
+    check(req.view===null,"source request answered once");
+    const part=await (read??next.read());
+    check(!part.done&&part.value.join()==="11,22","ordered prefix");
+    c.enqueue(Uint8Array.of(33));c.close();
+    check((await next.read(new Uint8Array(8))).value[0]===33,"next chunk");
+    check((await next.read(new Uint8Array(8))).done,"end");
+}
+"#);
+}
+
+#[test]
+fn enqueue_after_release_queues_a_copy_before_the_new_chunk() {
+    run(r#"
+let c;
+const s=new ReadableStream({type:"bytes",start(controller){c=controller}});
+const r=s.getReader({mode:"byob"}),p=r.read(new Uint8Array(8),{min:5});
+c.enqueue(Uint8Array.of(2,4));
+const req=c.byobRequest,buffer=req.view.buffer;
+r.releaseLock();await rejects(p,TypeError);
+c.enqueue(Uint8Array.of(6,8));
+check(!buffer.byteLength&&req.view===null&&c.desiredSize===-4,"all bytes charged");
+c.close();
+const next=s.getReader();
+const a=await next.read(),b=await next.read();
+check(a.value.join()==="2,4"&&a.value.buffer.byteLength===2&&b.value.join()==="6,8","chunks in order");
+check((await next.read()).done,"end");
+"#);
+}
+
+#[test]
+fn byob_close_waits_for_the_source_to_return_the_pending_buffer() {
+    run(r#"
+for(const replacement of [false,true]){
+    let c;
+    const s=new ReadableStream({type:"bytes",start(k){c=k}});
+    const r=s.getReader({mode:"byob"});
+    const p=r.read(new Uint16Array(new ArrayBuffer(12),2,3),{min:2});
+    let settled=false;p.then(()=>settled=true);
+    const first=c.byobRequest;
+    let zero=false;try{first.respond(0)}catch(e){zero=e instanceof TypeError}
+    check(zero,"open zero");
+    first.view[0]=7;first.view[1]=8;first.respond(2);
+    const req=c.byobRequest,view=req.view;
+    c.close();await r.closed;await Promise.resolve();
+    check(!settled&&req===c.byobRequest&&req.view===view,"source must respond");
+    const final=r.read(new Uint8Array(3));
+    let nonzero=false;try{req.respond(1)}catch(e){nonzero=e instanceof TypeError}
+    check(nonzero,"positive bytes after close");
+    if(replacement)req.respondWithNewView(view.subarray(0,0));else req.respond(0);
+    const last=await p;
+    check(last.done&&last.value.byteLength===2&&last.value.byteOffset===2,"short final view");
+    check(new Uint8Array(last.value.buffer,2,2).join()==="7,8","prefix");
+    check((await final).done&&(await final).value.byteLength===0,"other reads");
+    check(!view.buffer.byteLength&&req.view===null&&c.byobRequest===null,"invalidated");
+}
+"#);
+}
+
+#[test]
+fn automatic_reads_and_internal_byte_sources_finish_without_lost_eof() {
+    run(r#"
+let c;
+const s=new ReadableStream({type:"bytes",autoAllocateChunkSize:20,start(k){c=k}});
+const r=s.getReader(),p=r.read(),req=c.byobRequest;
+c.close();
+check((await p).done&&req.view.length===20,"automatic close");
+req.respond(0);
+check(req.view===null,"automatic ack");
+for(const src of [new Blob([]).stream(),new Blob(["hi"]).stream()]){
+    const reader=src.getReader({mode:"byob"});
+    const last=await reader.read(new Uint8Array(8),{min:5});
+    check(last.done&&(last.value.byteLength===0||last.value.join()==="104,105"),"blob close");
+}
+"#);
+}
+
+#[test]
+fn queued_byte_reads_span_chunks_and_leave_only_the_unaligned_tail() {
+    run(r#"
+let c;
+const s=new ReadableStream({type:{toString(){return "bytes"}},start(k){c=k}},{highWaterMark:8});
+for(const chunk of [[1],[2,3],[4,5,6],[7]])c.enqueue(Uint8Array.from(chunk));
+const r=s.getReader({mode:"byob"});
+const v=await r.read(new Uint16Array(4));
+check(!v.done&&v.value.length===3&&c.desiredSize===7,"queued bytes");
+check(new Uint8Array(v.value.buffer,0,6).join()==="1,2,3,4,5,6","cross-chunk contents");
+check((await r.read(new Uint8Array(4))).value.join()==="7","tail");
+c.close();
+for(const [source,strategy,kind] of [
+    [{type:"bytes",autoAllocateChunkSize:0},{},TypeError],
+    [{type:"bytes"},{size(){return 1}},RangeError],
+    [{type:Symbol()},{},TypeError]
+]){
+    let thrown=false;try{new ReadableStream(source,strategy)}catch(e){thrown=e instanceof kind}
+    check(thrown,"invalid byte stream options");
+}
+"#);
+}
+
+#[test]
+fn a_released_source_response_fills_the_next_auto_allocated_buffer() {
+    run(r#"
+let c;
+const s=new ReadableStream({type:"bytes",autoAllocateChunkSize:4,start(k){c=k}});
+const a=s.getReader(),p=a.read(),req=c.byobRequest;
+a.releaseLock();await rejects(p,TypeError);
+const b=s.getReader(),q=b.read();
+req.view[0]=23;req.respond(1);
+const result=await q;
+check(result.value[0]===23&&result.value.length===1&&result.value.buffer.byteLength===4,"auto allocation");
+const next=b.read();c.enqueue(Uint8Array.of(1,2,3,4,5,6));
+check((await next).value.length===6,"enqueue bypasses allocation");
+c.close();
+"#);
+}
+
+#[test]
+fn released_descriptors_remain_charged_until_the_source_returns_them() {
+    run(r#"
+let c;
+const s=new ReadableStream({type:"bytes",start(k){c=k}});
+const a=s.getReader({mode:"byob"}),limit=2097152;
+const p=a.read(new Uint8Array(new ArrayBuffer(limit),0,1));
+const req=c.byobRequest;
+a.releaseLock();await rejects(p,TypeError);
+const b=s.getReader({mode:"byob"}),v=new Uint8Array(1);
+let over=false;try{await b.read(v)}catch(e){over=e.name==="QuotaExceededError"}
+check(over&&v.byteLength===1&&req.view!==null,"retained buffer is still charged");
+req.view[0]=7;req.respond(1);
+const copy=await b.read(v);
+check(copy.value.join()==="7","release budget");
+c.close();
+"#);
+}
+
+#[test]
+fn byob_tee_resumes_the_unfilled_reader_and_copies_only_supplied_bytes() {
+    run(r#"
+let ctrl,pulls=0;
+const src=new ReadableStream({type:"bytes",start(c){ctrl=c},pull(){pulls++}});
+const [left,right]=src.tee();
+const a=left.getReader({mode:"byob"}),b=right.getReader();
+await Promise.resolve();
+const p=a.read(Uint8Array.of(42,43,44),{min:3}),q=b.read();
+const req=ctrl.byobRequest;
+check(req.view.join()==="42,43,44","source receives the requested view contents");
+req.view[0]=1;req.respond(1);
+const result=await q;
+check(result.value.join()==="1"&&result.value.buffer.byteLength===1,"unwritten bytes private");
+check(pulls===2,"second pull");
+const more=ctrl.byobRequest;
+check(more.view.join()==="43,44","remaining destination");
+more.view.set([2,3]);more.respond(2);ctrl.close();
+check((await p).value.join()==="1,2,3","minimum");
+check((await b.read()).value.join()==="2,3","remaining chunk");
+"#);
+}
+
+#[test]
+fn default_byte_tee_transfers_the_first_subview_and_clones_the_second() {
+    run(r#"
+const src=new ReadableStream({type:"bytes",start(c){
+  c.enqueue(Uint8Array.of(4,5,6).subarray(2));c.close();
+}});
+const [a,b]=src.tee(),first=await a.getReader().read(),second=await b.getReader().read();
+check(first.value.byteOffset===2&&new Uint8Array(first.value.buffer).join()==="4,5,6","transfer");
+check(second.value.byteOffset===0&&second.value.buffer.byteLength===1&&second.value[0]===6,"clone");
+"#);
+}
+
+#[test]
+fn byob_publishes_all_filled_views_together_and_keeps_source_errors() {
+    run(r#"
+let c,seen=false,early=false;
+const s=new ReadableStream({type:"bytes",start(k){c=k}}),r=s.getReader({mode:"byob"});
+const p=r.read(new Uint8Array(2)),q=r.read(new Uint8Array(2));
+Object.defineProperty(Object.prototype,"then",{configurable:true,get(){
+    seen=true;if(c.byobRequest!==null)early=true;
+}});
+try{c.enqueue(Uint8Array.of(1,2,3,4))}finally{delete Object.prototype.then}
+check(seen&&!early,"partial publication");
+check((await p).value.join()==="1,2"&&(await q).value.join()==="3,4","both complete");
+const z=r.read(new Uint8Array(1)),buf=c.byobRequest.view.buffer;
+structuredClone(buf,{transfer:[buf]});
+let invalid=false;try{c.enqueue(Uint8Array.of(0))}catch(e){invalid=e instanceof TypeError}
+check(invalid,"detached destination");
+const reason={};c.error(reason);await rejects(z,reason);await rejects(r.closed,reason);
+"#);
+}
+
+#[test]
+fn unaligned_eof_on_one_tee_branch_still_closes_the_other() {
+    run(r#"
+for(const index of [0,1]){
+    const src=new ReadableStream({type:"bytes",start(c){c.enqueue(Uint8Array.of(9));c.close()}});
+    const pair=src.tee(),a=pair[index].getReader({mode:"byob"}),b=pair[1-index].getReader();
+    const partial=a.read(new Uint16Array(2)),first=b.read(),last=b.read();
+    await rejects(partial,TypeError);await rejects(a.closed,TypeError);
+    check((await first).value.join()==="9"&&(await last).done,"sibling completes");await b.closed;
+}
+"#);
+}
