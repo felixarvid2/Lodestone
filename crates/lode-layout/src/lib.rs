@@ -744,7 +744,7 @@ pub struct LayoutTree {
     /// content overflow it.
     pub document_width: f32,
     /// Canvas background, propagated from the root element or `<body>` per CSS
-    /// Backgrounds 3 §2.11.2 (white when neither sets one, or when the root
+    /// Backgrounds 3 §2.11.2 (transparent when neither sets one, or when the root
     /// generates no box). The box whose background was propagated (the root box,
     /// or the `<body>` box when the root is a transparent `html`) has its
     /// `style.background_color` set to transparent in this tree when it has no
@@ -981,8 +981,7 @@ pub(crate) fn layout_images<T: TextSystem>(
             .document_element()
             .and_then(|r| styles.get(r))
             .map(|s| s.background_color)
-            .filter(|c| !c.is_transparent())
-            .unwrap_or(Color::WHITE),
+            .unwrap_or(Color::TRANSPARENT),
     };
     // A definite root height (often 100%) can be shorter than its contents.
     // Preserve the root margin box as well as visible overflow from normal flow.
@@ -1199,7 +1198,7 @@ fn propagate_background(
         !s.background_color.is_transparent() || lode_css::paints_background_image(s)
     };
     let Some(root) = doc.document_element() else {
-        return Color::WHITE;
+        return Color::TRANSPARENT;
     };
     if visible(root).is_some_and(has_background) {
         let c = root_box.style.background_color;
@@ -1210,7 +1209,7 @@ fn propagate_background(
         if !lode_css::paints_background_image(&root_box.style) {
             root_box.style.background_color = Color::TRANSPARENT;
         }
-        return if c.is_transparent() { Color::WHITE } else { c };
+        return c;
     }
     if doc.is_element(root, "html")
         && let Some(body) = doc.body()
@@ -1228,7 +1227,7 @@ fn propagate_background(
         if lode_css::paints_background_image(&root_box.style) {
             root_box.style.background_color = c;
         }
-        return if c.is_transparent() { Color::WHITE } else { c };
+        return c;
     }
-    Color::WHITE
+    Color::TRANSPARENT
 }

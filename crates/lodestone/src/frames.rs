@@ -584,6 +584,8 @@ struct Slot {
     inset: (f32, f32),
     /// The iframe has a box in the owner's layout.
     rendered: bool,
+    /// The iframe's used colour scheme is dark.
+    dark: bool,
     /// A link click navigated this frame: the source replaces the attributes' until they change.
     nav: Option<Nav>,
     /// The `src`/`srcdoc` of the iframe as the last synchronisation saw them.
@@ -615,6 +617,7 @@ impl Slot {
             doc: None,
             inset,
             rendered: true,
+            dark: false,
             nav: None,
             attr_seen: None,
             attrs_hash: 0,
@@ -1446,7 +1449,7 @@ impl FrameSet {
                 .keep_frames(window, |n| doc.contains(n) && connected(doc, n));
         }
         // The size of the content box and its offset in the border box (`None` without a box).
-        type Wanted = (NodeId, Size, Option<(f32, f32)>);
+        type Wanted = (NodeId, Size, Option<(f32, f32)>, bool);
         let mut wanted: Vec<Wanted> = Vec::new();
         layout.for_each_box(|b, frame| {
             if b.replaced.as_ref().and_then(|r| r.control) == Some(ControlMark::Frame)
@@ -1461,6 +1464,7 @@ impl FrameSet {
                         height: d.content.height.max(0.0),
                     },
                     Some((d.content.x - border.x, d.content.y - border.y)),
+                    b.style.color_scheme.uses_dark(),
                 ));
             }
         });
@@ -1471,7 +1475,7 @@ impl FrameSet {
                     .is_some_and(|v| v.eq_ignore_ascii_case("lazy"))
             };
             if self.slots.contains_key(&node) || !doc.element(node).is_some_and(lazy) {
-                wanted.push((node, Size::default(), None));
+                wanted.push((node, Size::default(), None, false));
             }
         }
         let before = self.slots.len();
@@ -1488,7 +1492,7 @@ impl FrameSet {
         // A frame that went away takes its matches with it (the page searches again).
         self.laid_out |= self.slots.len() != before;
         changed |= self.slots.len() != before;
-        for (node, size, inset) in wanted {
+        for (node, size, inset, dark) in wanted {
             let Some(el) = doc.element(node) else {
                 self.slots.remove(&node);
                 continue;
@@ -1500,6 +1504,7 @@ impl FrameSet {
                 Slot::new((0.0, 0.0))
             });
             slot.inset = inset.unwrap_or_default();
+            slot.dark = dark;
             if std::mem::replace(&mut slot.rendered, inset.is_some()) != inset.is_some() {
                 changed = true;
                 self.laid_out = true;
@@ -2537,7 +2542,7 @@ impl FrameSet {
                     *node,
                     lode_paint::FrameContent {
                         items: d.list.items.clone(),
-                        background: d.list.background,
+                        background: d.canvas(slot.dark),
                         scroll_x: d.scroll_x,
                         scroll_y: d.scroll_y,
                         overlay: d.overlay,
@@ -3752,6 +3757,21 @@ impl FrameDoc {
         Some(to)
     }
 
+    /// The colour under the document in an iframe whose used colour scheme is dark or not. A
+    /// document that paints none lets the page show through (CSS Color Adjust 1 §2.2), unless
+    /// its own scheme is the other one: its text would not stand out from the page.
+    fn canvas(&self, dark: bool) -> lode_css::Color {
+        let own = self
+            .document
+            .document_element()
+            .and_then(|root| self.styles.get(root))
+            .is_some_and(|s| s.color_scheme.uses_dark());
+        match self.list.background {
+            c if c.is_transparent() && own != dark => lode_css::Color::WHITE,
+            c => c,
+        }
+    }
+
     /// The px the frame viewport's optimal viewing region is inset by: the root element's
     /// `scroll-padding` (percentages of the frame viewport's width and height).
     fn viewport_padding(&self) -> Edges<f32> {
@@ -4444,7 +4464,7 @@ impl FrameDoc {
             scroll_order: Vec::new(),
             offsets: Default::default(),
             list: lode_paint::DisplayList {
-                background: lode_css::Color::WHITE,
+                background: lode_css::Color::TRANSPARENT,
                 items: Vec::new(),
             },
             hits: lode_paint::HitMap::default(),
