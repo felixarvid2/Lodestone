@@ -1318,3 +1318,22 @@ ok(a.cssText.includes("😊"),"utf8");
 "##,
     );
 }
+
+#[test]
+fn cssom_font_face_descriptor_aliases_read_only_specified_values() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync('@font-face{font-family:Test;src:url("font;1.woff");font-weight:500; font-weight:700; font-display:swap;} @font-face{}');
+const [face,empty]=s.cssRules, f=face.style;
+ok(f===face.style && f.src==='url("font;1.woff")' && f.fontFamily==="Test",f.cssText);
+ok(f["font-family"]===f.fontFamily && f.fontWeight==="700" && f.fontDisplay==="swap","aliases");
+ok("unicode-range" in empty.style && empty.style.unicodeRange==="","absent descriptor");
+ok(f.src===f.getPropertyValue("SRC") && f.sizeAdjust==="" && f.unicodeRange===f["unicode-range"],"reader");
+ok(!Reflect.set(f,"fontFamily","Other") && !Reflect.deleteProperty(f,"src"),"read only");
+throws("NoModificationAllowedError",()=>f.removeProperty("src"));
+s.deleteRule(0);
+ok(!face.parentStyleSheet && f.fontFamily==="Test" && f.src===f.getPropertyValue("src"),"detached");
+"##,
+    );
+}

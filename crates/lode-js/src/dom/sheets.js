@@ -425,14 +425,33 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
         get layerName(){return state(this,CSSImportRule).fields[1];}
         get styleSheet(){state(this,CSSImportRule);return null;}
     }
+    // Font descriptors are read-only here. Keep direct access on the
+    // same specified-value path as getPropertyValue, including URLs.
+    const fontNames=[
+        ["src","src"],["font-family","fontFamily"],["font-display","fontDisplay"],
+        ["font-weight","fontWeight"],["font-style","fontStyle"],["font-stretch","fontStretch"],
+        ["unicode-range","unicodeRange"],["font-feature-settings","fontFeatureSettings"],
+        ["font-variation-settings","fontVariationSettings"],["font-variant","fontVariant"],
+        ["size-adjust","sizeAdjust"],["ascent-override","ascentOverride"],
+        ["descent-override","descentOverride"],["line-gap-override","lineGapOverride"]
+    ];
     class CSSFontFaceRule extends CSSRule {
         get style(){
-            const s=state(this,CSSFontFaceRule),body=s.body;
-            if(!s.descriptors)s.descriptors=P.freeze({
+            const s=state(this,CSSFontFaceRule);
+            if(s.descriptors)return s.descriptors;
+            const body=s.body;
+            const style={
                 cssText:declarations(s),getPropertyValue(k){
                     return cssomText("font",body,cap(str(k)));
                 },setProperty(){fail("NoModificationAllowedError");},removeProperty(){fail("NoModificationAllowedError");}
-            });
+            };
+            for(let i=0;i<fontNames.length;i++){
+                const name=fontNames[i][0],alias=fontNames[i][1];
+                const d={__proto__:null,enumerable:true,get:()=>cssomText("font",body,name)};
+                define(style,name,d);
+                if(alias!==name)define(style,alias,d);
+            }
+            s.descriptors=P.freeze(style);
             return s.descriptors;
         }
     }
