@@ -3346,9 +3346,19 @@ these facts:
 - **`document.write()`.** Text written by a script the parser waits for becomes the parser's next
   input, before the rest of the source. Scripts in it pass the same CSP, Trusted Types, count, byte
   and time limits as any other parser-inserted script. One document can write 4 MiB
-  (`MAX_WRITTEN`). Outside that point (a deferred, async, module or inserted script, a timer, a
-  loaded document, a frame) nothing is written, and a document is never replaced. Written text
-  has no position in the source, so it does not move the lines of later errors.
+  (`MAX_WRITTEN`). Written text has no position in the source, so it does not move the lines of
+  later errors. A loaded document is only replaced after `document.open()`, or when a script of
+  another document of its origin writes to a frame: a parser of its own then takes what is
+  written, under the same bound and the node cap. Its inline scripts pass the gate of inserted
+  ones and run in the document's own context, the others are the host's to load. The document
+  keeps its origin and every policy observed so far. Everywhere else (a deferred, async, module or
+  inserted script, a timer, the scripts of a frame that is parsed) `write()` does nothing.
+- **A frame that script just inserted.** The empty document of a frame without a source is made when a
+  script of its origin first asks for it (`frames::early`), with what the page would give it when it
+  takes the frame in: the origin, the sandbox, the policy in force, the referrer and the storage of
+  the document it is in, and the caps on depth and on documents that run scripts. An opaque origin,
+  or a sandbox without `allow-scripts` and `allow-same-origin`, gets none. Such a document has no
+  layout, and it goes with its frame.
 - **Links and windows from script.** `a.click()` and `window.open()` go through
   `View::follow_link`, the path of a user's click, with cause `Script`, so the delegate, the URL
   policy, the `blob:` rule and the download rule apply; `javascript:` is refused before that. A new

@@ -994,7 +994,8 @@ plain objects. The members of `window` and `document` that say the same for ever
 
 `innerText` reads the text as rendered (`crates/lodestone/src/inner_text.rs`); an element that is
 not rendered, and every element in a frame, gives its `textContent`. `document.write()` works for the script the
-parser waits for, in the top-level document; elsewhere it does nothing.
+parser waits for, in the top-level document, and for a document that `document.open()` opened, as
+does writing to a loaded frame (`written.rs`); elsewhere it does nothing.
 
 ### HTML from script
 
@@ -1991,7 +1992,7 @@ finish before dispatch. Fetch policy, CORS, forbidden headers and transport stay
 
 ### What does not exist
 
-The document of a frame before it has loaded, `MessageEvent` as an interface
+The document of a frame before what it loads is there, `MessageEvent` as an interface
 (a `message` event is an `Event` with its members), indexed `window[0]`, `setAttributeNode`,
 string timer handlers (they throw), a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).

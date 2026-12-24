@@ -1015,7 +1015,7 @@ mod tests {
         // A failed load reads as one of another origin.
         assert!(!top.closed(id) && top.url_of(id).is_none());
         // Taken out of the document the frame is gone, and another one when put back.
-        f.tree.borrow_mut().keep_frames(f.top.id(), |n| n != node);
+        WindowTree::keep_frames(&f.tree, f.top.id(), |n| n != node);
         assert!(top.closed(id));
         assert_ne!(top.content_window(node), Some(id));
     }

@@ -375,6 +375,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::JsContext;
     use crate::Limits;
 
     type Log = Rc<RefCell<Vec<(ConsoleLevel, String)>>>;

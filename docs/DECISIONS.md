@@ -632,4 +632,6 @@ tree: no globals or built-ins of the frame, and two wrappers for a node.
 **Consequences.** Documents of one origin in a page have to stay in one process. A document that does
 not run scripts (`sandbox=allow-same-origin`) has no context, so its `contentDocument` is `null`.
 A frame's function that the page calls runs on the page's time limit, and the other way round.
-A frame that has not loaded yet has no document to reach. `document.domain` stays without effect.
+`document.domain` stays without effect. A frame without a source has its empty document from the
+moment a script asks for it, so its context can be made inside a call (`frames::early`); a frame that
+loads something has none until that is there. `document.write()` writes the document of a frame.

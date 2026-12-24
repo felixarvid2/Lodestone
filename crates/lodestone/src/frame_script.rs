@@ -11,7 +11,8 @@
 //! A frame document is built while the page's frames are synchronised, which can happen in the
 //! middle of a page script (a forced layout). A script must never run inside another one, so the
 //! frame is parsed with the scripting flag on (its `noscript` content is not rendered) and the
-//! parser only records its `script` elements. The first [`crate::View::pump`] after the build
+//! parser only records its `script` elements. (A frame without a source has nothing to parse: its
+//! document and context are made when a script asks for them, see `frames::early`.) The first [`crate::View::pump`] after the build
 //! runs them in document order, each as if the parser had just reached it (parser-blocking
 //! external scripts are waited for, `defer` scripts and modules run after them), then dispatches
 //! `DOMContentLoaded` and, once its scripts, sheets, images and fonts settle, `load` at the frame's
