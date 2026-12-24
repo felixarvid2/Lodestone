@@ -1290,3 +1290,31 @@ ok(s.rules.length===1,"atomic");
 "##,
     );
 }
+
+#[test]
+fn cssom_bulk_moves_keep_rule_identity_and_never_use_replaced_array_methods() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync("a{--symbol:'😊'} b{} c{} d{} e{}");
+const [a,b,c,d,e]=s.rules;
+let calls=0;
+const proto=Array.prototype, copy=proto.copyWithin;
+proto.copyWithin=function(){calls++;throw Error("observable copy");};
+try{
+    s.insertRule("x{}",0);
+    s.insertRule("y{}",2);
+    s.insertRule("z{}",s.rules.length);
+    ok(s.rules[1]===a && s.rules[3]===b && s.rules[4]===c && s.rules[5]===d && s.rules[6]===e,"insert");
+    s.deleteRule(2);
+    s.deleteRule(s.rules.length-1);
+    s.deleteRule(0);
+    ok(s.rules[0]===a && s.rules[1]===b && s.rules[2]===c && s.rules[3]===d && s.rules[4]===e,"remove");
+    s.deleteRule(3);
+    ok(s.rules[3]===e && d.parentStyleSheet===null,"middle");
+    ok(calls===0,"private move");
+}finally{proto.copyWithin=copy;}
+ok(a.cssText.includes("😊"),"utf8");
+"##,
+    );
+}

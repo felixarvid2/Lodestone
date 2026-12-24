@@ -39,8 +39,19 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
     // page code. They are changed only by index (push, insertAt, removeAt).
     const array=()=>setProto([],null);
     const push=(a,v)=>{a[a.length]=v;};
-    function insertAt(a,i,v){for(let j=a.length;j>i;j--)a[j]=a[j-1];a[i]=v;}
-    function removeAt(a,i){const v=a[i];for(let j=i;j+1<a.length;j++)a[j]=a[j+1];a.length=a.length-1;return v;}
+    // A dense private array with a null prototype cannot run an indexed
+    // getter or a species constructor during the overlap-safe move.
+    function insertAt(a,i,v){
+        const n=a.length;
+        if(i<n){a[n]=a[n-1];if(i+1<n)P.arrayCopyWithin(a,i+1,i,n-1);}
+        a[i]=v;
+    }
+    function removeAt(a,i){
+        const v=a[i],n=a.length;
+        if(i+1<n)P.arrayCopyWithin(a,i,i+1);
+        a.length=n-1;
+        return v;
+    }
     function includes(a,v){for(let i=0;i<a.length;i++)if(a[i]===v)return true;return false;}
     // A rule object, made without running a constructor: `super(...)` in a derived class
     // calls whatever the page made its parent, which must not get the state record.

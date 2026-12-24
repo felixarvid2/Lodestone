@@ -3,6 +3,7 @@
 //! origin-clean for this document (`LayoutHost::link_sheet_text`). Any other external sheet
 //! throws `SecurityError` on `cssRules`, `insertRule` and `deleteRule`.
 mod feature_values;
+mod rule_source;
 use super::{events, illegal, this_document, this_element};
 use boa_engine::{Context, JsObject, JsResult, JsString, JsValue, object::builtins::JsArray};
 use std::sync::Arc;
@@ -574,7 +575,7 @@ fn rule_texts(list: Option<&JsValue>, ctx: &mut Context) -> JsResult<Vec<Arc<str
 
 /// The texts of the rules of a constructed sheet or that of a `<link>`.
 #[derive(Default, boa_engine::JsData, boa_gc::Trace, boa_gc::Finalize)]
-struct RuleTexts(#[unsafe_ignore_trace] std::cell::RefCell<Vec<Arc<str>>>);
+struct RuleTexts(#[unsafe_ignore_trace] std::cell::RefCell<rule_source::RuleSource>);
 
 /// `joinTexts(texts, at, gone, rules)`: puts `rules` in the place of `gone` texts from `at` on
 /// (`null`: of all of them, and `texts` may be `null`). An array of the changed `texts` and the
@@ -597,14 +598,9 @@ fn join_texts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
         if range.end > texts.len() {
             return Err(illegal());
         }
-        texts.splice(range, rules);
-        let bytes: usize = texts.iter().map(|t| t.len() + 1).sum();
-        if bytes > MAX_TEXT {
-            return Err(quota(ctx));
-        }
-        texts.join("\n")
+        let source = texts.replace(range, &rules).ok_or_else(|| quota(ctx))?;
+        JsValue::from(JsString::from(source))
     };
-    let css = JsString::from(css).into();
     Ok(JsArray::from_iter([kept.into(), css], ctx).into())
 }
 
