@@ -2,7 +2,7 @@
 //! blocks and the loop filters need.
 
 use crate::Error;
-use crate::headers::{FrameHeader, SequenceHeader};
+use crate::headers::{FrameHeader, RESTORE_NONE, SequenceHeader};
 
 /// One plane of samples. It covers whole superblocks, so it is usually a little larger than the
 /// picture.
@@ -89,10 +89,13 @@ impl Frame {
             .next_multiple_of(128);
         let height = (hdr.mi_rows * 4).next_multiple_of(128);
         let mi_count = hdr.mi_cols * hdr.mi_rows;
-        // Three copies of the planes can exist at once (filtering), plus the block information.
+        // Filtering copies the planes: once for CDEF, two times more for loop restoration. The
+        // block information comes on top.
         let samples = (width * height) as u64
             + 2 * u64::from(num_planes == 3) * ((width >> ss_x) * (height >> ss_y)) as u64;
-        let needed = samples * 2 * 3 + (mi_count * (size_of::<Mi>() + 8)) as u64;
+        let restores = hdr.lr_type.iter().any(|&t| t != RESTORE_NONE);
+        let copies = if restores { 4 } else { 2 };
+        let needed = samples * 2 * copies + (mi_count * (size_of::<Mi>() + 8)) as u64;
         if needed > max_alloc {
             return Err(Error::TooLarge(hdr.upscaled_width, hdr.frame_height));
         }

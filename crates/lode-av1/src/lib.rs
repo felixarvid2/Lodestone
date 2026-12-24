@@ -32,6 +32,7 @@ mod tables;
 mod tile;
 
 use std::fmt;
+use std::rc::Rc;
 
 use bits::{Bits, leb128};
 use cdf::Cdfs;
@@ -139,7 +140,8 @@ pub fn decode(data: &[u8], limits: &Limits) -> Result<Picture, Error> {
     let mut rest = data;
     let mut seq: Option<SequenceHeader> = None;
     let mut pending: Option<Pending> = None;
-    let mut slots: [Option<Box<Picture>>; 8] = Default::default();
+    // Frames that are kept to be shown later share one copy.
+    let mut slots: [Option<Rc<Picture>>; 8] = Default::default();
     let mut frames = 0;
     for _ in 0..MAX_OBUS {
         let Some((&first, after)) = rest.split_first() else {
@@ -205,7 +207,7 @@ pub fn decode(data: &[u8], limits: &Limits) -> Result<Picture, Error> {
                     let slot = header.frame_to_show as usize & 7;
                     return slots[slot]
                         .take()
-                        .map(|p| *p)
+                        .map(Rc::unwrap_or_clone)
                         .ok_or(Error::Invalid("shown frame does not exist"));
                 }
                 frames += 1;
@@ -235,9 +237,10 @@ pub fn decode(data: &[u8], limits: &Limits) -> Result<Picture, Error> {
             if show {
                 return Ok(picture);
             }
+            let picture = Rc::new(picture);
             for (i, slot) in slots.iter_mut().enumerate() {
                 if refresh & (1 << i) != 0 {
-                    *slot = Some(Box::new(picture.clone()));
+                    *slot = Some(Rc::clone(&picture));
                 }
             }
         }

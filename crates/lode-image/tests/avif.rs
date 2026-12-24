@@ -3,9 +3,10 @@
 use lode_image::{ImageError, ImageLimits, decode, probe};
 
 type Sample = (u32, u32, [u8; 4]);
+type File = (&'static str, (u32, u32), usize, &'static [Sample]);
 
 /// (name, size, bytes, premultiplied pixels of libavif).
-const FILES: &[(&str, (u32, u32), usize, &[Sample])] = &[
+const FILES: &[File] = &[
     (
         "photo-420",
         (120, 80),

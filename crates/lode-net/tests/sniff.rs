@@ -209,12 +209,20 @@ fn only_the_head_of_the_body_is_sniffed() {
 
 #[test]
 fn image_signatures() {
-    let cases: [(&[u8], ImageKind); 7] = [
+    let cases: [(&[u8], ImageKind); 9] = [
         (b"\x89PNG\r\n\x1a\n....", ImageKind::Png),
         (b"\xff\xd8\xff\xe0\x00\x10JFIF", ImageKind::Jpeg),
         (b"GIF87a....", ImageKind::Gif),
         (b"GIF89a....", ImageKind::Gif),
         (b"RIFF\x24\x00\x00\x00WEBPVP8 ", ImageKind::Webp),
+        (
+            b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00avifmif1miaf",
+            ImageKind::Avif,
+        ),
+        (
+            b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1avif",
+            ImageKind::Avif,
+        ),
         (b"BM\x36\x00\x00\x00", ImageKind::Bmp),
         (b"\xff\xd8\xff", ImageKind::Jpeg),
     ];
@@ -236,6 +244,11 @@ fn non_images_are_rejected() {
         None
     );
     assert_eq!(sniff_image(None, false, b"GIF86a"), None);
+    // Another ISO media file: its version is not a brand.
+    assert_eq!(
+        sniff_image(None, false, b"\x00\x00\x00\x14ftypisomavifmp41"),
+        None
+    );
 }
 
 #[test]
