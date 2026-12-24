@@ -208,15 +208,12 @@ pub fn split_nested_body(source: &str) -> Option<(Vec<NestedPart>, bool)> {
                 let (body, next) = match t.get(j) {
                     Some(Token::LBrace) => {
                         let (end, closed) = skip_block(&t, j);
-                        let mut body = part(j + 1, end - usize::from(closed));
-                        if !closed && !close(&mut body, &t[j + 1..]) {
-                            return Some((parts, false));
-                        }
+                        let body = part(j + 1, end - usize::from(closed));
                         (Some(body), end)
                     }
                     Some(Token::Semicolon) => (None, j + 1),
                     None => {
-                        if kind.is_empty() || !is_ended(&prelude) {
+                        if kind.is_empty() {
                             return Some((parts, false));
                         }
                         (None, j)
@@ -254,10 +251,7 @@ pub fn split_nested_body(source: &str) -> Option<(Vec<NestedPart>, bool)> {
                     }
                     let prelude = part(i, j);
                     let (end, closed) = skip_block(&t, j);
-                    let mut body = part(j + 1, end - usize::from(closed));
-                    if !closed && !close(&mut body, &t[j + 1..]) {
-                        return Some((parts, false));
-                    }
+                    let body = part(j + 1, end - usize::from(closed));
                     parts.push(NestedPart::Rule(RuleText {
                         prelude,
                         body: Some(body),
