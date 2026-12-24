@@ -501,6 +501,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 break;
             }
         }
+        // In quirks mode the root element is as high as the window, and percentages go by what is
+        // around boxes with an `auto` height.
+        let quirks = self.doc.quirks_mode();
+        if quirks
+            && matches!(height, Height::Auto)
+            && at == self.doc.document_element()
+            && let Some(root) = chain.last()
+        {
+            height = Height::Px(non_negative(
+                self.icb_height - crate::block::outer_edges(root),
+            ));
+        }
+        let body = self.doc.body().filter(|_| quirks);
+        let body = body.and_then(|b| crate::zoom::shared(self.styles, b));
         // The outermost one counts.
         let old = self.heights_from.get();
         if old.is_none() || !self.is_around(old, at) {
@@ -512,6 +526,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             height = match (own_height(inner, None), height) {
                 (Height::Percent, Height::Px(h)) => own_height(inner, Some(h)),
                 (Height::Percent, h) => h,
+                (Height::Auto, Height::Px(h))
+                    if quirks && crate::block::lets_percentages_out(inner) =>
+                {
+                    let at_body = body.as_ref().is_some_and(|b| SharedStyle::ptr_eq(b, inner));
+                    let edges = if at_body {
+                        crate::block::outer_edges(inner)
+                    } else {
+                        0.0
+                    };
+                    Height::Px(non_negative(h - edges))
+                }
                 (Height::Auto, Height::Px(h)) => stretched(inner, &outer, h),
                 (h, _) => h,
             };

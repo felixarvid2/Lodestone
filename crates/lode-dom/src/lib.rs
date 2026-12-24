@@ -664,6 +664,7 @@ pub struct Document {
     /// How many of them there have been.
     style_sheet_stamps: u64,
     quirks_mode: bool,
+    limited_quirks: bool,
     /// Whether there ever was a `<base>` in the document.
     had_base: bool,
     /// Whether there ever was an element that [`shows_images`] holds for.
@@ -738,6 +739,7 @@ impl Document {
             style_sheets: NodeMap::default(),
             style_sheet_stamps: 0,
             quirks_mode: false,
+            limited_quirks: false,
             had_base: false,
             had_images: false,
             had_cq: false,
@@ -811,6 +813,16 @@ impl Document {
     }
     pub fn set_quirks_mode(&mut self, quirks: bool) {
         self.quirks_mode = quirks
+    }
+
+    /// Whether the lines of the document are laid out by the line height quirk
+    /// (<https://quirks.spec.whatwg.org/#the-line-height-calculation-quirk>), which holds in
+    /// limited-quirks mode too.
+    pub fn line_height_quirk(&self) -> bool {
+        self.quirks_mode || self.limited_quirks
+    }
+    pub fn set_limited_quirks(&mut self, limited: bool) {
+        self.limited_quirks = limited
     }
 
     /// The `style` attribute of `e` as far as it counts for styling: `None` if

@@ -791,3 +791,20 @@ fn bmp_rejects_bad_headers_limits_and_malformed_runs() {
         assert!(decode(&bitmap(8, 1, 1, bytes), &caps).is_err());
     }
 }
+
+#[test]
+fn a_gif_without_a_color_table_is_black_where_it_is_not_transparent() {
+    // The pixels are of the colours 1 and 0; the first image makes 1 transparent.
+    let gif = |control: &[u8], data: &[u8]| {
+        let mut b = b"GIF89a\x01\0\x01\0\0\0\0".to_vec();
+        b.extend_from_slice(control);
+        b.extend_from_slice(b"\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02");
+        b.extend_from_slice(data);
+        b.extend_from_slice(b"\0;");
+        decode(&b, &ImageLimits::default()).unwrap()
+    };
+    let clear = b"\x21\xf9\x04\x01\x0a\0\x01\0";
+    assert_eq!(gif(clear, b"\x4c\x01").rgba()[..], [0; 4]);
+    assert_eq!(gif(clear, b"\x44\x01").rgba()[..], [0, 0, 0, 255]);
+    assert_eq!(gif(b"", b"\x4c\x01").rgba()[..], [0, 0, 0, 255]);
+}

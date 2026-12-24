@@ -311,6 +311,8 @@ mod preload_scan;
 mod property_rule;
 #[path = "pump_mutation.rs"]
 mod pump_mutation;
+#[path = "quirks_mode.rs"]
+mod quirks_mode;
 #[path = "raster_counters.rs"]
 mod raster_counters;
 #[path = "redirects.rs"]
