@@ -5618,12 +5618,20 @@ that grows past about 800 changed lines.
   press when the control already had focus and move the caret to the pressed grapheme boundary,
   leaving plain clicks and presses that move focus unchanged; tests in
   `lodestone/tests/form_selection.rs` and `iframe_input.rs`.
-- [ ] `visibility: collapse` on flex items (CSS Flexbox 1 §4.4)
+- [x] `visibility: collapse` on flex items (CSS Flexbox 1 §4.4)
   Collapsed items are removed from the main axis and from rendering but leave a strut that
   preserves the original cross size of their flex line, computed by the spec's two-pass layout
   (lay the items out uncollapsed, then replace collapsed items with struts). Tests for a single
   line's cross size, wrapping, main-axis alignment, `visibility: visible` descendants and nested
   flex containers; the cost stays inside the existing flex layout caps.
+  Done: `lode-layout/src/flex.rs` runs a first round uncollapsed to record each collapsed item's
+  line cross size as its strut, then a second round where collapsed items are collected with zero
+  main size and no gap, ignored by flex distribution, alignment, baselines and placement, and
+  leave no box in the layout tree (so visible descendants paint nothing); each line's cross size
+  is floored by its struts before `align-content: stretch`. The second round is charged to the
+  existing flex re-layout count and work budgets (falling back to the first round when spent).
+  Unit tests in `lode-layout/src/tests.rs` and painted tests in
+  `lodestone/tests/flex_collapse.rs`.
 - [ ] `CSSNestedDeclarations` in CSSOM
   Expose declarations that follow nested rules in a style rule as `CSSNestedDeclarations` rules
   with `style` and `cssText` (CSS Nesting 1 §2.2), including script reads, insertion limits and

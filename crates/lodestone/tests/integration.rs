@@ -119,6 +119,8 @@ mod first_letter;
 mod first_line;
 #[path = "fixed_position.rs"]
 mod fixed_position;
+#[path = "flex_collapse.rs"]
+mod flex_collapse;
 #[path = "flex_paint.rs"]
 mod flex_paint;
 #[path = "float_lines.rs"]
