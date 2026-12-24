@@ -1802,3 +1802,133 @@ fn a_hostile_frame_document_scrolls_without_panicking() {
     v.hit_test(5.0, 5.0);
     v.render();
 }
+
+/// A frame document scrolls under its fixed boxes and `fixed` backgrounds, which are painted
+/// and hit where they are in the frame's viewport.
+#[test]
+fn a_frame_scrolls_under_what_is_fixed_in_it() {
+    // Red and blue halves of the frame's viewport, `fixed` on the canvas and on a box.
+    let halves = "linear-gradient(red 50%,blue 0) fixed";
+    let bar = "position:fixed;left:0;top:10px;width:30px;height:10px;background:#0f0";
+    let docs = [
+        // On its own, and in boxes that clip and fade.
+        format!("<a href='https://x.test/bar' style='{bar}'></a><p>text</p>"),
+        format!(
+            "<div style='overflow:hidden;height:5px'><div style='overflow:hidden;height:4px'>\
+             <a href='https://x.test/bar' style='{bar}'></a></div></div>"
+        ),
+        format!(
+            "<div style='opacity:.999'><a href='https://x.test/bar' style='{bar};\
+             box-shadow:0 0 2px #0f0;clip-path:inset(0)'></a></div>"
+        ),
+    ];
+    for doc in docs {
+        for (canvas, scrolls_sideways) in [(true, false), (false, false), (false, true)] {
+            let background = if canvas {
+                format!("html{{background:{halves}}}")
+            } else {
+                format!("#b{{background:{halves}}}")
+            };
+            let width = if scrolls_sideways { "300px" } else { "auto" };
+            let srcdoc = esc(&format!(
+                "<style>body{{margin:0}}#b{{width:{width};height:900px}}{background}</style>\
+                 {doc}<div id=b></div>"
+            ));
+            let mut v = page(
+                &html_doc(&format!(
+                    "<div style='height:20px'></div><iframe style='border:0;width:100px;\
+                     height:100px;display:block' srcdoc=\"{srcdoc}\"></iframe>\
+                     <div style='height:1000px'></div>"
+                )),
+                200,
+                200,
+            );
+            for page_y in [0u32, 15] {
+                v.scroll_page_to(page_y as f32);
+                for dy in [0.0, 130.0, 100.0] {
+                    v.send_input(InputEvent::WheelAt {
+                        x: 50.0,
+                        y: 50.0,
+                        delta_x: if scrolls_sideways { 20.0 } else { 0.0 },
+                        delta_y: dy,
+                    });
+                    let f = v.render();
+                    let top = 20 - page_y;
+                    let what = format!("{srcdoc} page {page_y} by {dy}");
+                    assert_eq!(px(&f, 5, top + 15), [0, 255, 0, 255], "{what}");
+                    let frame = frame_of(&v, 60.0, 60.0).expect("the frame");
+                    if frame.scroll_y > 60.0 {
+                        assert_eq!(px(&f, 5, top + 25), RED, "{what}");
+                        assert_eq!(px(&f, 60, top + 45), RED, "{what}");
+                        assert_eq!(px(&f, 60, top + 55), BLUE, "{what}");
+                    }
+                    let link =
+                        |v: &View, y: u32| v.hit_test(5.0, y as f32).and_then(|h| h.frame?.link);
+                    assert!(link(&v, top + 15).is_some(), "{what}");
+                    assert!(link(&v, top + 25).is_none(), "{what}");
+                }
+                v.send_input(InputEvent::WheelAt {
+                    x: 50.0,
+                    y: 50.0,
+                    delta_x: -500.0,
+                    delta_y: -230.0,
+                });
+            }
+        }
+    }
+}
+
+/// A wheel over a frame that could not use it is the page's, for a compositor to scroll.
+#[test]
+fn a_frame_with_nothing_to_scroll_is_no_wheel_region() {
+    let big_stack = |f: fn()| {
+        let t = std::thread::Builder::new().stack_size(16 << 20).spawn(f);
+        t.unwrap().join().unwrap();
+    };
+    big_stack(|| {
+        for (what, doc, regions) in [
+            ("nothing", "<p>x</p>", 0),
+            ("its own scroll", "<div style='height:900px'></div>", 1),
+            (
+                "a box in it",
+                "<div style='overflow:auto;height:30px'><p>x<p>x<p>x</div>",
+                1,
+            ),
+            (
+                "a listener",
+                "<p>x</p><script>document.querySelector('p').addEventListener('wheel',e=>{})\
+                 </script>",
+                1,
+            ),
+            (
+                "a passive listener",
+                "<p>x</p><script>addEventListener('wheel',e=>{})</script>",
+                0,
+            ),
+            (
+                "a frame in it",
+                "<iframe srcdoc='<div style=height:900px></div>'></iframe>",
+                1,
+            ),
+        ] {
+            let engine = Engine::new(EngineConfig {
+                scripting: true,
+                ..EngineConfig::default()
+            });
+            let mut v = engine.create_view(config(400, 300), Box::new(AllowAll));
+            v.load_html(
+                &html_doc(&format!(
+                    "<iframe style='width:350px;height:250px' srcdoc=\"{}\"></iframe>\
+                     <div style='height:1000px'></div>",
+                    esc(doc)
+                )),
+                Url::parse("https://a.test/").unwrap(),
+            );
+            v.pump(Instant::now());
+            let s = v.paint_snapshot().expect("a page");
+            assert!(s.scroll_limit.is_some(), "{what}");
+            // A frame that is a scroll layer is a region as well.
+            assert_eq!(s.wheel_regions.len(), regions, "{what}");
+        }
+    });
+}

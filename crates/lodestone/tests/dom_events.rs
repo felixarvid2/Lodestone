@@ -744,6 +744,64 @@ fn a_wheel_the_compositor_scrolled_for_reaches_passive_listeners() {
 }
 
 #[test]
+fn a_listener_that_may_cancel_a_wheel_keeps_only_its_element_off_the_compositor() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<style>body{margin:0} div{position:absolute} p{height:1000px;margin:0}</style>
+          <p>text</p>
+          <div id=a style="left:50px;top:40px;width:100px;height:30px">
+            <div style="left:120px;top:-5px;width:20px;height:10px"></div>
+            <div style="left:300px;top:0;width:20px;height:10px;visibility:hidden"></div></div>
+          <div id=b style="position:fixed;left:10px;top:200px;width:40px;height:20px"
+            onwheel="return false"></div>
+          <div id=c style="display:none">gone</div>
+          <div id=d style="left:0;top:400px;width:60px;height:10px;transform:translate(5px,7px)">
+          </div>
+          <div id=s style="left:200px;top:500px;width:80px;height:50px;overflow:auto">
+            <p id=e>scrolls</p></div>
+          <script>for (const id of 'acde')
+            document.getElementById(id).addEventListener('wheel', e => {}, {passive: false});
+          </script>"#,
+        );
+        let s = v.paint_snapshot().expect("a page");
+        assert!(s.scroll_limit.is_some());
+        let sides = |r: &lodestone::Rect| [r.x, r.y, r.width, r.height].map(|v| v as i32);
+        let mut regions: Vec<_> = s.wheel_regions.iter().map(sides).collect();
+        regions.sort_by_key(|r| r[1]);
+        regions.dedup();
+        assert_eq!(
+            regions,
+            [[50, 35, 140, 35], [5, 407, 60, 10], [200, 500, 80, 50]]
+        );
+        let fixed: Vec<_> = s.viewport_wheel_regions.iter().map(sides).collect();
+        assert_eq!(fixed, [[10, 200, 40, 20]]);
+        // The box around a listener is no scroll layer: it would scroll before the listener.
+        let layers = |s: &lodestone::PaintSnapshot| {
+            let scroll = |i: &&lode_paint::DisplayItem| {
+                matches!(i, lode_paint::DisplayItem::PushScroll { .. })
+            };
+            s.list.items.iter().filter(scroll).count()
+        };
+        assert_eq!(layers(&s), 0);
+        // One the last paint does not know keeps the page on the view until the next paint.
+        let add = "document.querySelector('p').addEventListener('wheel',e=>{},{passive:false})";
+        v.evaluate_script(add);
+        assert_eq!(v.paint_snapshot().expect("a page").scroll_limit, None);
+        v.evaluate_script("document.getElementById('a').style.width='90px'");
+        v.pump(std::time::Instant::now());
+        let s = v.paint_snapshot().expect("a page");
+        assert!(s.scroll_limit.is_some());
+        assert!(s.wheel_regions.iter().any(|r| r.height == 1000.0));
+        // One on the document element sees every wheel.
+        v.evaluate_script(
+            "document.documentElement.addEventListener('wheel',e=>{},{passive:false})",
+        );
+        assert_eq!(v.paint_snapshot().expect("a page").scroll_limit, None);
+    });
+}
+
+#[test]
 fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
     big_stack(|| {
         let long = "<div style='height:1000px'></div>";

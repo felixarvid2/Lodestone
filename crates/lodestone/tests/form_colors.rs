@@ -191,6 +191,42 @@ fn scripted_view(body: &str) -> View {
 }
 
 #[test]
+fn the_caret_of_a_field_in_a_fixed_box_stays_with_it() {
+    let field = "<input id=a style='width:120px;color:#00f;caret-color:#f00;outline:0'>";
+    for (what, css, moves) in [
+        ("fixed", "position:fixed;top:0;left:0", 0),
+        (
+            "fixed in a box that holds it",
+            "position:fixed;top:0;left:0;width:150px",
+            30,
+        ),
+    ] {
+        let hold = if moves > 0 {
+            "transform:translateX(0)"
+        } else {
+            ""
+        };
+        let mut v = view(&format!(
+            "<div style='{hold}'><div style='{css}'>{field}</div></div>\
+             <div style='height:2000px'></div>"
+        ));
+        click(&mut v, 20.0, 10.0);
+        let rows = |f: &Frame| {
+            let n = f.rgba.chunks(4).position(|p| p == [255, 0, 0, 255]);
+            n.map(|i| (i as u32 / f.width) as i32)
+        };
+        let before = rows(&v.render()).expect("a caret");
+        v.scroll_page_to(moves.max(3) as f32);
+        let after = rows(&v.render());
+        if moves == 0 {
+            assert_eq!(after, Some(before), "{what}");
+        } else {
+            assert_ne!(after, Some(before), "{what}");
+        }
+    }
+}
+
+#[test]
 fn caret_color_colours_the_editing_caret() {
     big_stack(|| {
         // A contenteditable host: red caret beside the blue text.

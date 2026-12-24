@@ -108,7 +108,8 @@ pub enum MainThreadReason {
     /// A `background-attachment: fixed` layer.
     FixedBackground,
     /// A `mix-blend-mode` or `backdrop-filter` group above a fixed, sticky or scroll layer that
-    /// can paint under it, or inside a transform or one of those layers.
+    /// can paint under it, or inside a projective transform or one of those layers (a scroll
+    /// layer with one is content instead).
     BlendAcrossLayers,
     /// Groups that do not open and close in order.
     Unbalanced,
@@ -466,15 +467,14 @@ fn plan_prefix(
                         && !stack.iter().any(|&(g, _)| g == Group::Scroll)
                     {
                         live = true;
-                    } else if stack.iter().any(|&(g, _)| {
-                        matches!(
-                            g,
-                            Group::Transform | Group::Fixed | Group::Sticky | Group::Scroll
-                        )
-                    }) {
-                        return Ok(main_thread(list, MainThreadReason::BlendAcrossLayers));
+                    } else if !chain.is_empty() {
+                        // In a scroll layer it moves over what it reads: the boxes are painted
+                        // as content, in the document layer.
+                        return Err(chain.iter().filter_map(|&j| node(j)).collect());
+                    } else if let Some(bounds) = on_page(list, &stack, bounds) {
+                        segment_backdrops.extend(bounds);
                     } else {
-                        segment_backdrops.push(bounds);
+                        return Ok(main_thread(list, MainThreadReason::BlendAcrossLayers));
                     }
                 }
                 // A scroll group becomes a layer only with nothing but clips and scroll layers
@@ -818,8 +818,8 @@ fn plan_prefix(
 /// Whether no layer that moves on its own ever paints under a [`Layer::backdrop`] of a layer
 /// above it: then what is behind such a group is only the document layers below, which
 /// `Scene::raster` paints in. A fixed layer can be anywhere down the page and right of where
-/// it is in the viewport (the page scrolls to `x >= 0`), a sticky one anywhere down its
-/// column, a scroll layer's content anywhere in the scrollport of the outermost box it is in. A CSS and a device pixel of
+/// it is in the viewport (the page scrolls to `x >= 0`), a sticky one anywhere its box
+/// can stick, a scroll layer's content anywhere in the scrollport of the outermost box it is in. A CSS and a device pixel of
 /// slack on every side cover the rounding to device pixels (`Scene::backdrop_regions`).
 fn backdrops_clear(list: &DisplayList, layers: &[Layer], scale: f32) -> bool {
     let slack = 1.0 + 1.0 / scale.max(1.0 / 64.0);
@@ -843,7 +843,14 @@ fn backdrops_clear(list: &DisplayList, layers: &[Layer], scale: f32) -> bool {
                         }
                     }
                     LayerKind::Sticky => match bounds(below.items.clone()) {
-                        Some(b) => !empty(&b) && b.left < right && left < b.right,
+                        Some(b) => {
+                            let (up, down) = sticky_reach(list, &below.stickies);
+                            !empty(&b)
+                                && b.left < right
+                                && left < b.right
+                                && b.top + up < bottom
+                                && top < b.bottom + down
+                        }
                         None => true,
                     },
                     // The outermost box it is in bounds where it can be.
@@ -867,6 +874,71 @@ fn backdrops_clear(list: &DisplayList, layers: &[Layer], scale: f32) -> bool {
         }
     }
     true
+}
+
+/// Where `r`, inside the open groups `stack` of a document layer, is on the page: cut to the
+/// clips, moved by the scroll groups (painted at their offsets there) and transforms.
+/// `Some(None)` when nothing of it shows; `None` when a group moves with the page's scroll or
+/// has no affine matrix.
+fn on_page(
+    list: &DisplayList,
+    stack: &[(Group, usize)],
+    r: lode_layout::Rect,
+) -> Option<Option<lode_layout::Rect>> {
+    let (mut x0, mut y0, mut x1, mut y1) = (r.x, r.y, r.x + r.width, r.y + r.height);
+    for &(group, i) in stack.iter().rev() {
+        match (group, list.items.get(i)?) {
+            (Group::Clip, DisplayItem::PushClip { rect }) => {
+                (x0, x1) = (x0.max(rect.x), x1.min(rect.x + rect.width));
+                (y0, y1) = (y0.max(rect.y), y1.min(rect.y + rect.height));
+                if x0 >= x1 || y0 >= y1 {
+                    return Some(None);
+                }
+            }
+            (Group::Scroll, DisplayItem::PushScroll { scroll }) => {
+                (x0, x1) = (x0 - scroll.offset.x, x1 - scroll.offset.x);
+                (y0, y1) = (y0 - scroll.offset.y, y1 - scroll.offset.y);
+            }
+            (Group::Transform, DisplayItem::PushTransform { matrix, .. }) => {
+                let [a, b, c, d, e, f] = *matrix;
+                let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
+                    .map(|(x, y)| (a * x + c * y + e, b * x + d * y + f));
+                (x0, x1) = extent(corners.map(|p| p.0));
+                (y0, y1) = extent(corners.map(|p| p.1));
+            }
+            (Group::Transform | Group::Fixed | Group::Sticky, _) => return None,
+            _ => {}
+        }
+    }
+    let finite = [x0, y0, x1, y1].iter().all(|v| v.is_finite());
+    finite.then_some(Some(lode_layout::Rect {
+        x: x0,
+        y: y0,
+        width: x1 - x0,
+        height: y1 - y0,
+    }))
+}
+
+/// The least and the greatest of `v`.
+fn extent(v: [f32; 4]) -> (f32, f32) {
+    v.iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &x| {
+            (lo.min(x), hi.max(x))
+        })
+}
+
+/// How far up and down a sticky layer can be from its place in flow: the ranges of the boxes
+/// it is in, each of which moves relative to the ones around it.
+fn sticky_reach(list: &DisplayList, stickies: &[usize]) -> (f32, f32) {
+    stickies
+        .iter()
+        .fold((0.0, 0.0), |(up, down), &i| match list.items.get(i) {
+            Some(DisplayItem::PushSticky { shift }) => (
+                up + shift.lo.min(shift.hi).min(0.0),
+                down + shift.lo.max(shift.hi).max(0.0),
+            ),
+            _ => (f32::NEG_INFINITY, f32::INFINITY),
+        })
 }
 
 /// The bounds of a group that reads what is painted behind it: a backdrop filter, or a blend
@@ -1579,21 +1651,98 @@ mod tests {
         let p = plan(&list(items.clone()), false);
         assert_eq!(p.mode, Mode::Threaded);
         assert!(p.layers.iter().all(|l| l.backdrop.is_empty()));
-        // In a transform the group is not where the bounds say.
-        let mut turned = fixed_at(20.0).to_vec();
-        turned.extend([
-            DisplayItem::PushTransform {
-                bounds: at(0.0),
-                matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            },
-            blend(0.0),
-            DisplayItem::PopBlend,
-            DisplayItem::PopTransform,
-        ]);
+        // In a transform the group is where the matrix puts its bounds: turned a quarter here,
+        // and then moved.
+        let turned = |x: f32| {
+            let mut items = fixed_at(20.0).to_vec();
+            items.extend([
+                DisplayItem::PushTransform {
+                    bounds: at(0.0),
+                    matrix: [0.0, 1.0, -1.0, 0.0, x, 40.0],
+                },
+                blend(3.0),
+                DisplayItem::PopBlend,
+                DisplayItem::PopTransform,
+            ]);
+            plan(&list(items), false)
+        };
+        let (at, turned_at) = (at(3.0), turned(12.0));
+        assert_eq!(turned_at.mode, Mode::Threaded);
+        let moved = Rect {
+            x: 12.0 - at.y - at.height,
+            y: 40.0 + at.x,
+            width: at.height,
+            height: at.width,
+        };
+        assert_eq!(turned_at.layers[2].backdrop, vec![moved]);
         assert_eq!(
-            plan(&list(turned), false).mode,
+            turned(60.0).mode,
             Mode::MainThread(MainThreadReason::BlendAcrossLayers)
         );
+    }
+
+    #[test]
+    fn a_blend_in_a_scroll_box_makes_it_content() {
+        // The box is scrolled 20 px down: the blend is that much higher on the page, and cut to
+        // the box's clip.
+        let items = vec![
+            rect(),
+            clip(),
+            scroll(),
+            DisplayItem::PushBlend {
+                bounds: Rect {
+                    x: 1.0,
+                    y: 18.0,
+                    width: 30.0,
+                    height: 6.0,
+                },
+                mode: lode_css::BlendMode::Multiply,
+            },
+            rect(),
+            DisplayItem::PopBlend,
+            DisplayItem::PopScroll,
+            DisplayItem::PopClip,
+        ];
+        let p = plan(&list(items.clone()), false);
+        assert_eq!(p.mode, Mode::Threaded);
+        assert_eq!(p.layers.len(), 1);
+        // Above a fixed layer the document layers below are painted into its tiles.
+        let mut above = fixed_at(20.0).to_vec();
+        above.extend(items);
+        let p = plan(&list(above), false);
+        assert_eq!(p.mode, Mode::Threaded);
+        assert!(p.layers.iter().all(|l| l.kind != LayerKind::Scroll));
+        assert_eq!(
+            p.layers[2].backdrop,
+            vec![Rect {
+                x: 1.0,
+                y: 0.0,
+                width: 4.0,
+                height: 4.0,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_blend_away_from_where_a_sticky_box_can_be_is_clear_of_it() {
+        // The sticky box is at 0 to 10 px and can be up to 100 px lower.
+        let page = |y: f32| {
+            let r = Rect { y, ..at(0.0) };
+            let mode = lode_css::BlendMode::Multiply;
+            list(vec![
+                sticky(),
+                rect(),
+                DisplayItem::PopSticky,
+                DisplayItem::PushBlend { bounds: r, mode },
+                rect(),
+                DisplayItem::PopBlend,
+            ])
+        };
+        assert_eq!(
+            plan(&page(105.0), false).mode,
+            Mode::MainThread(MainThreadReason::BlendAcrossLayers)
+        );
+        assert_eq!(plan(&page(115.0), false).mode, Mode::Threaded);
     }
 
     #[test]

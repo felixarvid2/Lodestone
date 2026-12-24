@@ -232,6 +232,10 @@ pub(crate) mod host {
         events::blocks(shared, types, passive_too)
     }
 
+    pub(crate) fn blocking_nodes(shared: &Shared, types: &[&str]) -> Option<Vec<lode_dom::NodeId>> {
+        events::blocking_nodes(shared, types)
+    }
+
     pub(crate) fn listener_total(shared: &Shared) -> usize {
         shared.events.total()
     }
