@@ -180,6 +180,44 @@ fn aspect_ratio_property_replaces_the_natural_ratio() {
     assert_eq!(size_of(&b), (30.0, 15.0));
 }
 
+/// The expected sizes are Chromium's.
+#[test]
+fn size_containment_hides_the_natural_size() {
+    let contained = |f: &dyn Fn(&mut ComputedStyle)| {
+        size_of(&img_box(Some((40, 10)), |s| {
+            s.contain = lode_css::Contain::SIZE;
+            f(s);
+        }))
+    };
+    let intrinsic = |s: &mut ComputedStyle| {
+        s.contain_intrinsic_width.length = Some(30.0);
+        s.contain_intrinsic_height.length = Some(20.0);
+    };
+    assert_eq!(contained(&|_| ()), (0.0, 0.0));
+    assert_eq!(contained(&intrinsic), (30.0, 20.0));
+    let wide = contained(&|s| {
+        intrinsic(s);
+        s.width = LPA::Px(60.0);
+    });
+    assert_eq!(wide, (60.0, 20.0));
+    let hinted = contained(&|s| {
+        s.width = LPA::Px(100.0);
+        s.aspect_ratio = Some(2.5);
+        s.aspect_ratio_auto = true;
+    });
+    assert_eq!(hinted, (100.0, 40.0));
+}
+
+#[test]
+fn an_automatic_aspect_ratio_yields_to_the_natural_ratio() {
+    let ratio = |s: &mut ComputedStyle| {
+        s.aspect_ratio = Some(1.0);
+        s.aspect_ratio_auto = true;
+        s.width = LPA::Px(60.0);
+    };
+    assert_eq!(size_of(&img_box(Some((30, 20)), ratio)), (60.0, 40.0));
+}
+
 #[test]
 fn box_sizing_border_box_counts_padding_and_border() {
     let b = img_box(Some((30, 20)), |s| {

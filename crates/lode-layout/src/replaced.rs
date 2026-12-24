@@ -373,7 +373,10 @@ impl ReplacedContent {
     /// With size containment it is the `contain-intrinsic-size`, or nothing (CSS Containment 2
     /// §3.3.1), and there is no natural ratio.
     pub(crate) fn natural(&self, style: &ComputedStyle) -> Option<Natural> {
-        let contained = style.has_size_containment();
+        // Replaced elements are atomic: `display: inline` does not keep containment off.
+        let both = style.contain.has(lode_css::Contain::SIZE);
+        let inline = both || style.contain.has(lode_css::Contain::INLINE_SIZE);
+        let contained = (inline, both);
         let natural = self.own_natural(style);
         if !contained.0 || self.control.is_some_and(|c| c != ControlMark::Frame) {
             return natural;
