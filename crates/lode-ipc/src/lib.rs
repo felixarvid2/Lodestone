@@ -89,7 +89,13 @@ pub struct Surface {
     pub y: i32,
     pub size: Size,
 }
-pub const MAX_SURFACES: usize = 4;
+/// Frames in other processes that one document shows.
+pub const MAX_SURFACES: usize = 16;
+/// Documents above one in another process.
+pub const MAX_ANCESTORS: usize = 4;
+/// Messages, and bytes of them, between a document and a frame in another process in one exchange.
+pub const MAX_MAIL: usize = 256;
+pub const MAX_MAIL_BYTES: usize = 4 << 20;
 impl Surface {
     /// Inverse of the affine mapping used for both sampling and hit testing.
     pub fn local(&self, x: f64, y: f64) -> (f64, f64) {
@@ -327,14 +333,13 @@ pub enum Message {
     },
     Surfaces(Vec<Surface>),
     Mask(u64),
+    /// The payload of this and of the answer is the mail ([`join_mail`]).
     Exchange {
         id: u64,
         loaded: bool,
-        mail: Vec<String>,
     },
     Letters {
         loaded: bool,
-        mail: Vec<String>,
     },
     Ready {
         landlock: bool,
@@ -521,7 +526,7 @@ impl Message {
                     || (container.is_some() && *zoom != 1.)
                     || (*remote && *local)
                     || (!ancestors.is_empty() && container.is_none())
-                    || ancestors.len() >= MAX_SURFACES
+                    || ancestors.len() >= MAX_ANCESTORS
                     || (referrer.is_some() && (*local || container.is_some()))
                     || ancestors.iter().chain(referrer).any(|a| a.len() > MAX_URL)
                     || container
@@ -570,6 +575,8 @@ impl Message {
                         | Self::Fetch { .. }
                         | Self::Foreign { .. }
                         | Self::Socket { .. }
+                        | Self::Exchange { .. }
+                        | Self::Letters { .. }
                 ) =>
             {
                 return Err(bad());
@@ -611,11 +618,7 @@ impl Message {
             {
                 return Err(bad());
             }
-            Self::Exchange { mail, .. } | Self::Letters { mail, .. }
-                if mail.len() > 16
-                    || mail.iter().any(|s| s.len() > 4096)
-                    || mail.iter().map(String::len).sum::<usize>() > 8192 =>
-            {
+            Self::Exchange { .. } | Self::Letters { .. } if len > MAX_MAIL_BYTES => {
                 return Err(bad());
             }
             Self::Input(input) => {
@@ -908,6 +911,27 @@ fn socket_messages_are_bounded_and_text_is_utf8() {
     }
 }
 
+/// Messages as the payload of one packet: a line each. A message is JSON on one line.
+pub fn join_mail(mail: &[String]) -> Vec<u8> {
+    mail.join("\n").into_bytes()
+}
+
+pub fn split_mail(body: &[u8]) -> io::Result<Vec<String>> {
+    if body.is_empty() {
+        return Ok(vec![]);
+    }
+    let text = std::str::from_utf8(body).map_err(|_| bad())?;
+    let mail: Vec<String> = text
+        .split('\n')
+        .take(MAX_MAIL + 1)
+        .map(str::to_owned)
+        .collect();
+    if mail.len() > MAX_MAIL {
+        return Err(bad());
+    }
+    Ok(mail)
+}
+
 fn check_text(msg: &Message, body: &[u8]) -> io::Result<()> {
     if let Message::Socket {
         act: Socket::Text, ..
@@ -1037,8 +1061,8 @@ mod tests {
             events: false,
             window: false,
         };
-        assert!(open(MAX_SURFACES - 1).check(0).is_ok());
-        assert!(open(MAX_SURFACES).check(0).is_err());
+        assert!(open(MAX_ANCESTORS - 1).check(0).is_ok());
+        assert!(open(MAX_ANCESTORS).check(0).is_err());
         s.size.width += 1;
         assert!(!s.valid());
         s.size.width = 1;
@@ -1050,21 +1074,18 @@ mod tests {
         assert_eq!(s.local(-10., 12.), (12., 10.));
         s.x = i32::MIN;
         assert!(!s.valid());
-        for mail in [
-            vec![String::new(); 17],
-            vec!["x".repeat(4097)],
-            vec!["x".repeat(4096); 3],
-        ] {
-            assert!(
-                Message::Exchange {
-                    id: 1,
-                    loaded: false,
-                    mail
-                }
-                .check(0)
-                .is_err()
-            );
+        let exchange = Message::Exchange {
+            id: 1,
+            loaded: false,
+        };
+        assert!(exchange.check(MAX_MAIL_BYTES).is_ok());
+        assert!(exchange.check(MAX_MAIL_BYTES + 1).is_err());
+        for count in [0, 1, 2, MAX_MAIL] {
+            let mail = vec![r#"{"root":"a\nb"}"#.to_owned(); count];
+            assert_eq!(split_mail(&join_mail(&mail)).unwrap(), mail);
         }
+        assert!(split_mail(&[b'\n'; MAX_MAIL]).is_err());
+        assert!(split_mail(&[0xff]).is_err());
     }
 
     #[test]

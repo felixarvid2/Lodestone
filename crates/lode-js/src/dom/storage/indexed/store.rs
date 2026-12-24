@@ -545,7 +545,7 @@ mod tests {
     use super::*;
 
     fn row() -> Row {
-        let one = HistoryState::from_remote("1").unwrap();
+        let one = HistoryState::from_remote(r#"{"root":1}"#).unwrap();
         Row {
             key: one.clone(),
             value: one,
@@ -577,7 +577,8 @@ mod tests {
     #[test]
     fn a_commit_after_another_one_conflicts() {
         let mut databases = BTreeMap::new();
-        let schema = HistoryState::from_remote("[]").unwrap();
+        let schema =
+            HistoryState::from_remote(r#"{"root":["ref",0],"nodes":[{"length":0}]}"#).unwrap();
         let live = [(1, BTreeSet::new())].into();
         let mut commit = |t: Transaction, revision| {
             let schema = schema.clone();

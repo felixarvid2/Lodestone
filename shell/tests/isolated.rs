@@ -969,7 +969,7 @@ fn inert_or_pointer_transparent_frames_show_pixels_but_do_not_get_clicks() {
 #[test]
 fn global_slot_budget_and_sandbox_block_descendants_before_network() {
     for (depth, attrs) in [
-        (lode_ipc::MAX_SURFACES, ""),
+        (lode_ipc::MAX_ANCESTORS, ""),
         (1, "sandbox='allow-scripts allow-same-origin'"),
     ] {
         let blocked = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3914,6 +3914,63 @@ fn a_link_to_another_origin_names_the_page_it_was_on() {
     assert!(asked.contains(&format!("GET /next | {own}own?a=1")));
     assert!(asked.contains(&format!("GET /out | {own}through?a=1")));
     assert!(asked.contains(&format!("GET /out-private | {own}private?a=1")));
+}
+
+/// The messages between a page and a frame in another process are whole structured clones, also
+/// when they are long or many.
+#[test]
+fn messages_to_a_frame_of_another_origin_are_structured_clones() {
+    let child = fixture(
+        r#"<script>
+        onmessage = e => {
+            if (e.data === 'many') for (let i = 0; i < 600; i++) parent.postMessage({i}, '*');
+            else parent.postMessage({echo: e.data}, '*');
+        }</script>"#
+            .into(),
+    );
+    let script = r#"<script>
+        const sent = {undef: undefined, nan: NaN, big: -255n, when: new Date(5), rx: /a+/gi,
+            map: new Map([['k', new Set([1])]]), bytes: new Uint8Array([1, 2, 255]).subarray(1),
+            lone: '\ud800', err: new TypeError('no'), long: 'å\n"'.repeat(60000), hole: [, 1]};
+        sent.me = sent;
+        sent.twice = sent.map;
+        slot.onload = () => {
+            slot.contentWindow.postMessage(sent, '*');
+            slot.contentWindow.postMessage('many', '*');
+        };
+        let first, next = 0;
+        onmessage = ({data}) => {
+            if (data.echo) {
+                const d = data.echo;
+                first = ['undef' in d, d.nan, d.big, d.when.getTime(), d.rx, d.map.get('k').has(1),
+                    d.bytes.join(), d.bytes.constructor.name, d.lone === '\ud800',
+                    d.err instanceof TypeError, d.err.message, d.long === sent.long, 0 in d.hole,
+                    d.hole.length, d.me === d, d.twice === d.map].join(' ');
+            } else if (data.i === next && ++next === 600) document.title = first;
+        }</script>"#;
+    let mut s = remote(fixture(format!("{}{script}", embed(&child, ""))));
+    until(
+        &mut s,
+        "true NaN -255 5 /a+/gi true 2,255 Uint8Array true true no true false 2 true true",
+    );
+}
+
+/// A page shows eight frames in processes of their own at a time.
+#[test]
+fn eight_frames_of_other_origins_are_shown() {
+    let frame = |_| {
+        let child = fixture("<script>parent.postMessage('in', '*')</script>".into());
+        format!("<iframe style='width:20px;height:9px' src='{child}'></iframe>")
+    };
+    let frames: String = (0..9).map(frame).collect();
+    let mut s = remote(fixture(format!(
+        "{frames}<script>let n = 0; onmessage = () => document.title = ++n</script>"
+    )));
+    until(&mut s, "8");
+    for _ in 0..5 {
+        advance(&mut s);
+    }
+    assert_eq!(s.title, "8");
 }
 
 #[test]

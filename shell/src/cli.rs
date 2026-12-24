@@ -30,7 +30,7 @@ Options:
                   on stdin and stdout, with the tools a person at the window has
                   (docs/MCP.md). The file or URL is optional
   --remote-frames With --isolated --allow-network, run nested cross-origin HTTP(S)
-                  frames in separate renderers (up to four)
+                  frames in separate renderers (up to eight)
   --download-dir <DIR>  Offer downloads in an existing folder after confirmation
                   (isolated network windows only, off by default)
   --window        Open a window (default when --png is not given)

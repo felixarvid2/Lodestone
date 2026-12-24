@@ -30,6 +30,13 @@ use url::Url;
 
 /// Messages (and iframe `load` events) that can wait for delivery; more are dropped.
 pub(crate) const MAX_QUEUED: usize = 4096;
+/// Messages, and bytes of them, that one exchange with a frame in another process carries
+/// (`lode_ipc::MAX_MAIL` and `MAX_MAIL_BYTES`).
+const MAX_MAIL: usize = 256;
+const MAX_MAIL_BYTES: usize = 4 << 20;
+/// Messages, and bytes of them, that wait for a frame in another process. More are dropped.
+const MAX_WAITING: usize = 1024;
+const MAX_WAITING_BYTES: usize = 8 << 20;
 
 /// The most that the queued messages may charge together.
 const MAX_QUEUED_BYTES: usize = 64 << 20;
@@ -761,23 +768,29 @@ impl WindowTree {
             return false;
         };
         if init.source == Some(*peer)
-            && out.len() < 16
+            && out.len() < MAX_WAITING
             && let Some(data) = init.data.to_remote()
-            && out.iter().map(String::len).sum::<usize>() + data.len() <= 8192
+            && out.iter().map(String::len).sum::<usize>() + data.len() <= MAX_WAITING_BYTES
         {
             out.push(data);
         }
         true
     }
+    /// Takes in `input` and gives what waits for the other side, as much as goes at once (see
+    /// [`MAX_MAIL`]). The rest goes with the next exchange.
     pub(crate) fn exchange(&mut self, proxy: WindowId, input: &[String]) -> Option<Vec<String>> {
         let (target, out) = self.remote.get_mut(&proxy)?;
         let target = *target;
-        let output = std::mem::take(out);
+        let mut left = MAX_MAIL_BYTES;
+        let fits = |text: &&String| {
+            left = left.saturating_sub(text.len() + 1);
+            left > 0
+        };
+        let count = out.iter().take(MAX_MAIL).take_while(fits).count();
+        let output = out.drain(..count).collect();
         let origin = self.windows.get(&proxy)?.origin.clone();
-        let mut left = 8192usize;
-        for text in input.iter().take(16) {
-            left = left.checked_sub(text.len())?;
-            let data = Message::from_remote(text)?;
+        // The other side checks what it writes, so one that is no message was not written by a page.
+        for data in input.iter().filter_map(|text| Message::from_remote(text)) {
             self.push(Work::Message {
                 target,
                 target_origin: TargetOrigin::Any,
@@ -878,7 +891,7 @@ mod tests {
             (top.parent_of(id), top.frame_of(id)),
             (Some(f.top.id()), Some(node))
         );
-        let message = || Message::from_remote("1").expect("a number");
+        let message = || Message::from_remote(r#"{"root":1}"#).expect("a number");
         top.post(id, TargetOrigin::Any, message());
         assert!(f.tree.borrow().has_work());
         let b = || at(origin("https://b.test/"));

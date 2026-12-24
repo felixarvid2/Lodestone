@@ -212,7 +212,7 @@ and highlighting does not change it.
 - The default shell and library run in a single process. On Linux, try
   `lode-shell --isolated --events --png page.png example.html` for a separate CPU renderer,
   a mandatory syscall filter and origin-restricted networking. With `--allow-network`,
-  add `--remote-frames` for nested cross-origin iframes in separate processes (four slots total).
+  add `--remote-frames` for nested cross-origin iframes in separate processes (eight slots total).
   Isolated windows use wgpu in the parent with CPU fallback. Use `--cpu` for CPU display
   or `--gpu` to request GPU readback for an isolated PNG. `--mcp` lets an AI agent use the window
   as a person does ([MCP server](docs/MCP.md)). See the

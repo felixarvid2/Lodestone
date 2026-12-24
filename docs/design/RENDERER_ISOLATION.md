@@ -417,7 +417,7 @@ revokes the earlier delegation. The broker
 retires removed slots and rejects changes of URL or sandbox under a live ID.
 A failed child leaves an empty slot. It does not get an automatic restart.
 
-- Up to four simultaneous slots and 16 start attempts across the whole tree
+- Up to eight simultaneous slots and 48 start attempts across the whole tree
   per top renderer including failures. Depth is also capped at four delegated
   edges. A child cannot obtain a fresh budget by requesting grandchildren.
   Each has at most 1,048,576 pixels (4 MiB), coordinates
@@ -452,12 +452,17 @@ A failed child leaves an empty slot. It does not get an automatic restart.
   window registration. Opaque frames require a wildcard and report "null".
   The broker pairs pipes by slot. A remote message carries no origin, window
   handle or graph index. Delivery follows the pump and can be delayed.
-- The wire subset covers null, booleans, finite numbers, Unicode strings,
-  plain objects and dense arrays. Limit depth to 24, graphs to 1024 nodes
-  and outgoing graph charge to 32768 bytes. Each direction carries up to
-  16 messages per exchange, 4096 bytes each and 8192 in total before outer
-  IPC encoding. Unsupported or excessive messages are dropped. Cycles,
-  repeated references, ports and transfers are unsupported.
+- A message is a structured clone, written as the JSON text of its graph:
+  Map, Set, Date, RegExp, BigInt, errors, buffers and their views, holes,
+  repeated references and cycles arrive as they were. Ports and Blobs do
+  not cross, and a message that holds one is dropped. The text comes from
+  another renderer, so the receiver takes only a graph that a page could
+  have made: indices within the nodes, and for each kind the fields that
+  the codec writes. Other text is skipped.
+- A message is at most 1 MiB of text. The payload of a packet carries the
+  mail, one message per line, at most 256 messages and 4 MiB in each
+  direction per exchange. The rest waits for the next exchange, up to 1024
+  messages and 8 MiB for each frame. More are dropped.
 
 ## Presentation and security review
 

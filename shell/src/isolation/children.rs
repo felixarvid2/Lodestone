@@ -11,7 +11,9 @@ use std::sync::{
 };
 use std::time::Duration;
 
-const MAX_STARTS: usize = 16;
+/// Frames in processes of their own at a time, in the whole page.
+const MAX_FRAMES: usize = 8;
+const MAX_STARTS: usize = 48;
 
 #[derive(Default)]
 pub(super) struct Children {
@@ -52,6 +54,8 @@ struct Child {
     children: Children,
     /// Its owner knows that it has loaded.
     loaded: bool,
+    /// Mail for it that its owner gave with the answer to its own.
+    inbox: Vec<u8>,
     /// It had a renderer at the last [`Children::sync`].
     alive: bool,
 }
@@ -60,10 +64,10 @@ fn letters(
     url: &Url,
     id: u64,
     loaded: bool,
-    mail: Vec<String>,
-) -> io::Result<(bool, Vec<String>)> {
-    let (Message::Letters { loaded, mail }, _) =
-        site.request(url, (Message::Exchange { id, loaded, mail }, vec![]))?
+    mail: Vec<u8>,
+) -> io::Result<(bool, Vec<u8>)> {
+    let (Message::Letters { loaded }, mail) =
+        site.request(url, (Message::Exchange { id, loaded }, mail))?
     else {
         return Err(invalid());
     };
@@ -135,22 +139,29 @@ impl Child {
     }
     fn pump(&mut self, owner: &Url, parent: &mut Site) -> io::Result<(bool, Option<Duration>)> {
         let id = self.surface.id;
-        let (_, mail) = letters(parent, owner, id, false, vec![])?;
-        let before = self.answer(owner, parent, mail)?;
+        if self.inbox.is_empty() {
+            (_, self.inbox) = letters(parent, owner, id, false, vec![])?;
+        }
+        let before = self.answer(owner, parent)?;
         let (quiet, next) = self.command(Message::Tick)?;
         // What it wrote in that turn, its owner reads in its next one.
-        let wrote = self.answer(owner, parent, vec![])? || before;
+        let late = !self.inbox.is_empty();
+        let wrote = self.answer(owner, parent)? || before;
         let next = next.map(|n| n.max(PACE));
-        Ok((quiet, if wrote { Some(Duration::ZERO) } else { next }))
+        let more = wrote || late || !self.inbox.is_empty();
+        Ok((quiet, if more { Some(Duration::ZERO) } else { next }))
     }
     /// Gives it its mail and its owner what it wrote before. Whether there was something.
-    fn answer(&mut self, owner: &Url, parent: &mut Site, mail: Vec<String>) -> io::Result<bool> {
+    fn answer(&mut self, owner: &Url, parent: &mut Site) -> io::Result<bool> {
         let site = self.site.as_mut().ok_or_else(invalid)?;
-        let (loaded, reply) = letters(site, &self.target, 0, false, mail)?;
+        let (loaded, reply) = {
+            let mail = std::mem::take(&mut self.inbox);
+            letters(site, &self.target, 0, false, mail)?
+        };
         let news = (loaded && !self.loaded) || !reply.is_empty();
         if news {
             self.loaded |= loaded;
-            letters(parent, owner, self.surface.id, loaded, reply)?;
+            (_, self.inbox) = letters(parent, owner, self.surface.id, loaded, reply)?;
         }
         Ok(news)
     }
@@ -315,7 +326,7 @@ impl Children {
                 c
             } else {
                 if self.starts.load(Ordering::Relaxed) >= MAX_STARTS
-                    || Arc::strong_count(&self.starts) > lode_ipc::MAX_SURFACES
+                    || Arc::strong_count(&self.starts) > MAX_FRAMES
                 {
                     continue;
                 }
@@ -348,6 +359,7 @@ impl Children {
                         ..Default::default()
                     },
                     loaded: false,
+                    inbox: vec![],
                     alive: false,
                 }
             };
@@ -363,7 +375,7 @@ impl Children {
             // The broker supplies the real ancestor chain, never a renderer.
             // A sandboxed host cannot export a descendant with weaker flags.
             if child.surface.sandbox.is_none()
-                && child.children.ancestors.len() < lode_ipc::MAX_SURFACES
+                && child.children.ancestors.len() < lode_ipc::MAX_ANCESTORS
                 && let Some(site) = child.site.as_mut()
                 && child
                     .children

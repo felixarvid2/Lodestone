@@ -653,3 +653,22 @@ site follow a reader over all pages that embed it.
 **Consequences.** What the methods reach is what the frame's own server can do itself: no cookies go along
 from another site, a third server is asked first, and the local network stays closed. A
 site that is embedded in another of its own hosts knows its user, as in every browser.
+
+## D26: Eight frames of other origins at a time, and whole structured clones between them
+
+Date: 2026-12-24
+
+**Context.** A page in the sandbox showed four frames of other origins; a fifth was empty. Between
+processes a message was plain JSON of at most 4096 bytes, and others vanished without an error. A
+payment form, a map or a login widget sends `undefined`, dates, buffers and longer texts.
+
+**Decision.** Eight frames at a time and 48 starts per page. A message is any structured clone without
+ports and Blobs, up to 1 MiB. What does not fit in one exchange goes with the next.
+
+**Alternatives.** A frame per origin without a limit: each is a process with its services, and a page
+could take the machine's memory. A binary format for the clones: faster for large buffers, but one
+more parser that reads what a compromised renderer wrote.
+
+**Consequences.** A page may hold up to eight renderers beside its own. The reader of a message checks
+every index and field, so a compromised frame can send only what a script there could have sent. Ports
+(`MessageChannel`) to a frame of another origin remain a gap.

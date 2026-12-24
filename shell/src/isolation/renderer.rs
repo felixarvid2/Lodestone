@@ -851,13 +851,7 @@ impl Page {
                     .ok_or("replacement denied")?,
             );
             if let Message::Exchange { id: 0, .. } = cmd {
-                return Ok((
-                    Message::Letters {
-                        loaded: false,
-                        mail: vec![],
-                    },
-                    vec![],
-                ));
+                return Ok((Message::Letters { loaded: false }, vec![]));
             }
         }
         let copying = matches!(cmd, Message::Copy);
@@ -934,7 +928,8 @@ impl Page {
                 let frame = self.view.remote_mask(id).ok_or("stale frame")?;
                 return Ok((Message::Frame(self.size), frame.rgba));
             }
-            Message::Exchange { id, loaded, mail } => {
+            Message::Exchange { id, loaded } => {
+                let mail = lode_ipc::split_mail(&body).map_err(|e| e.to_string())?;
                 let (loaded, mail) = if let Some(token) = self.embedded.filter(|_| id == 0) {
                     self.view
                         .embedded_messages(token, &mail)
@@ -949,7 +944,7 @@ impl Page {
                 } else {
                     return Err("no proxy".into());
                 };
-                return Ok((Message::Letters { loaded, mail }, vec![]));
+                return Ok((Message::Letters { loaded }, lode_ipc::join_mail(&mail)));
             }
             Message::Read { whole } if self.embedded.is_none() => {
                 let mut page = content(&mut self.view, whole);

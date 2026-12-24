@@ -3093,9 +3093,8 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
             Message::Exchange {
                 id: 2,
                 loaded: true,
-                mail: vec![r#"{"a":[1,2,"b"]}"#.into()],
             },
-            vec![],
+            br#"{"root":["ref",0],"nodes":[{"properties":[["a",1]]}]}"#.to_vec(),
         ),
         6 => (Message::Mask(1), vec![]),
         0 => (Message::Frame(size), vec![0; 16]),
