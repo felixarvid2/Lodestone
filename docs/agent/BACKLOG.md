@@ -5683,11 +5683,18 @@ that grows past about 800 changed lines.
   with its active features, keeping clusters and emoji-expansion mapping intact. The `@font-face`
   descriptor rejects ranged entries (documented). Tests in `lode-css/tests/font_features.rs`,
   `lode-layout/src/tests/font_features.rs` and `lode-text/src/lib.rs`.
-- [ ] Author styles and disabled/hover states for list-box `option` and `optgroup`
+- [x] Author styles and disabled/hover states for list-box `option` and `optgroup`
   Let author rules style option and optgroup rows in a list box (background, colour, font,
   padding), paint a disabled option greyed and a hovered row with a hover highlight without
   changing the selection; pointer and keyboard selection stay as they are; tests in
   `lode-css`, `lode-layout` and `lodestone`.
+  Done: list-box rows are block boxes styled by the option's computed style (and `optgroup`s
+  wrap their options in a box of their own), so author background, colour, font, padding,
+  borders and margins apply; the UA greys `option:disabled` (including a disabled group's
+  options), and a hovered row paints `LIST_BOX_HOVER` without changing the selection. Pointer
+  hit testing and frame clicks resolve the row's option to its list box. Tests in
+  `lode-css/tests/form_states.rs`, `lode-layout/src/tests/forms.rs` and
+  `lodestone/tests/form_list_box_style.rs`.
 - [ ] `container-type: scroll-state` and `@container scroll-state()` queries
   Accept `scroll-state` as a `container-type` and evaluate `stuck`, `snapped` and `scrollable`
   features against the nearest ancestor scroll container (CSS Containment 3 §5.2), reusing the

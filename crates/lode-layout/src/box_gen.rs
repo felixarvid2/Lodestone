@@ -1091,39 +1091,7 @@ impl Builder<'_> {
                 && d.name == "select"
                 && lode_dom::forms::select_is_list_box(d)
         }) {
-            let rows: Vec<_> = lode_dom::forms::list_box_rows(self.doc, el)
-                .into_iter()
-                .filter(|row| self.option_shown(row.option))
-                .collect();
-            let text_style = shared_text_style(style, 1.0);
-            if rows.is_empty() {
-                out.push(Child::Inline(InlineItem::Text {
-                    node: el,
-                    style: text_style,
-                    generated: Some(Arc::from("\u{A0}")),
-                    first_line: None,
-                    option_selected: false,
-                }));
-                return true;
-            }
-            let last = rows.len() - 1;
-            for (i, row) in rows.into_iter().enumerate() {
-                let mut text = if row.text.is_empty() {
-                    "\u{A0}".to_owned()
-                } else {
-                    row.text
-                };
-                if i < last {
-                    text.push('\n');
-                }
-                out.push(Child::Inline(InlineItem::Text {
-                    node: el,
-                    style: text_style.clone(),
-                    generated: Some(Arc::from(text)),
-                    first_line: None,
-                    option_selected: row.selected,
-                }));
-            }
+            self.list_box_children(el, style, out);
             return true;
         }
         let Some(ct) = lode_dom::forms::control_text(self.doc, el) else {
@@ -1184,6 +1152,131 @@ impl Builder<'_> {
             }
         }
         true
+    }
+
+    /// The rows of a list box `select` `el`: one block box per shown `option` (the labels from
+    /// [`lode_dom::forms::list_box_rows`], styled with the option's computed style), grouped in
+    /// a block box per shown `optgroup` (styled with the group's computed style). An author
+    /// rule styles an option or group like any block (background, colour, font, padding,
+    /// borders and margins); `display: none` hides it. A list box without shown rows holds a
+    /// single no-break space so it keeps one line.
+    #[inline(never)]
+    fn list_box_children(&self, el: NodeId, style: &SharedStyle, out: &mut Vec<Child>) {
+        let is = |n: NodeId, name: &str| {
+            self.doc
+                .element(n)
+                .is_some_and(|e| e.namespace == lode_dom::Namespace::Html && e.name == name)
+        };
+        let rows = lode_dom::forms::list_box_rows(self.doc, el);
+        let mut by_option: HashMap<NodeId, &lode_dom::forms::ListBoxRow> =
+            HashMap::with_capacity(rows.len());
+        for row in &rows {
+            by_option.insert(row.option, row);
+        }
+        let mut any = false;
+        for c in self.doc.children(el) {
+            if is(c, "option") {
+                if let Some(row) = by_option.get(&c)
+                    && self.option_shown(c)
+                {
+                    out.push(Child::Block(self.list_row(c, row, style)));
+                    any = true;
+                }
+            } else if is(c, "optgroup") {
+                let hidden = self
+                    .styles
+                    .shared(c)
+                    .is_some_and(|s| s.display == Display::None);
+                if hidden {
+                    continue;
+                }
+                let mut group = Vec::new();
+                for o in self.doc.children(c) {
+                    if is(o, "option")
+                        && let Some(row) = by_option.get(&o)
+                        && self.option_shown(o)
+                    {
+                        group.push(self.list_row(o, row, style));
+                    }
+                }
+                if !group.is_empty() {
+                    out.push(Child::Block(self.list_group(c, group, style)));
+                    any = true;
+                }
+            }
+        }
+        if !any {
+            out.push(Child::Inline(InlineItem::Text {
+                node: el,
+                style: shared_text_style(style, 1.0),
+                generated: Some(Arc::from("\u{A0}")),
+                first_line: None,
+                option_selected: false,
+            }));
+        }
+    }
+
+    /// The derived style of a list-box row box `node`: its computed style with `display: block`
+    /// (a row is always a block), or the select's style when the element has none.
+    fn list_row_style(&self, node: NodeId, fallback: &SharedStyle, key: u64) -> SharedStyle {
+        match self.styles.shared(node) {
+            Some(s) if s.display == Display::Block => s.clone(),
+            Some(s) => SharedStyle::derived(s, key, |s| {
+                let mut s = s.clone();
+                s.display = Display::Block;
+                s
+            }),
+            None => fallback.clone(),
+        }
+    }
+
+    /// One option row of a list box.
+    fn list_row(
+        &self,
+        option: NodeId,
+        row: &lode_dom::forms::ListBoxRow,
+        parent: &SharedStyle,
+    ) -> BoxNode {
+        let style = self.list_row_style(option, parent, derive::LIST_ROW);
+        let text = if row.text.is_empty() {
+            Arc::from("\u{A0}")
+        } else {
+            Arc::from(row.text.as_str())
+        };
+        let item = InlineItem::Text {
+            node: option,
+            style: shared_text_style(&style, 1.0),
+            generated: Some(text),
+            first_line: None,
+            option_selected: row.selected,
+        };
+        BoxNode {
+            kind: BoxKind::Block,
+            node: Some(option),
+            order: self.order(option),
+            style,
+            content: BoxContent::Inline(vec![item]),
+            extra: None,
+            abs: Vec::new(),
+            inline_relative: None,
+            first_line: None,
+        }
+    }
+
+    /// An `optgroup` box of a list box, around its option rows.
+    fn list_group(&self, group: NodeId, rows: Vec<BoxNode>, parent: &SharedStyle) -> BoxNode {
+        let style = self.list_row_style(group, parent, derive::LIST_GROUP);
+        BoxNode {
+            kind: BoxKind::Block,
+            node: Some(group),
+            order: self.order(group),
+            style,
+            content: BoxContent::Blocks(rows),
+            extra: None,
+            abs: Vec::new(),
+            inline_relative: None,
+            first_line: None,
+        }
     }
 
     /// Whether an `option` of a list box paints a row: neither it nor its `optgroup` parent is
@@ -4335,6 +4428,10 @@ pub(crate) mod derive {
     pub(crate) const CONTINUED: u64 = 12 << 32;
     /// The text of a `<wbr>`.
     pub(crate) const WORD_BREAK: u64 = 13 << 32;
+    /// An option row of a list box.
+    pub(crate) const LIST_ROW: u64 = 14 << 32;
+    /// An `optgroup` box of a list box.
+    pub(crate) const LIST_GROUP: u64 = 15 << 32;
 }
 
 /// The room for the arrow of a drop-down after its label, and that before and around the label,

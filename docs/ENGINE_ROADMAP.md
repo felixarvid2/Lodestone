@@ -3066,20 +3066,23 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (partial). A list box is N rows high (`size` when positive, else 4 with `multiple`, capped at
   `MAX_SELECT_ROWS` 1000), with presentational hints `line-height: 1.2`,
   `height: calc(N * 1.2em + 2px)` (the 1px border on each side, with the UA `border-box`) and
-  `padding: 0 4px` (no arrow room, and no arrow). It shows one generated line per option
+  `padding: 0 4px` (no arrow room, and no arrow). Each shown option is a block box of its own
   (`lode_dom::forms::list_box_rows`: options in tree order, including those of `optgroup`s,
   each label capped at `MAX_CONTROL_CHARS`, at most `MAX_SCAN_NODES` options and
-  `MAX_LIST_BOX_CHARS` 64 KiB of labels per list box), white space preserved and clipped to
-  its rows; a selected option's row is painted with the selection highlight
-  (`LIST_BOX_HIGHLIGHT`, `#3390FF` at alpha 0.4) behind it, on the whole line. Options and
-  `optgroup`s inside a list box get a lowest-priority `display: block` hint (so options show,
-  and an author `display: none` on either hides the option or the group's options). A list
-  box has no implicit first selection (only `multiple` keeps several selected options); a
-  click on a row selects it (a plain click replaces the selection, Ctrl/Cmd + click toggles a
-  row in a `multiple` list box, Shift + click selects the range from the anchor), and
-  ArrowUp/ArrowDown move the selection (skipping disabled options; Shift extends a `multiple`
-  selection from the anchor). Not done: option hover and disabled styling, author styles on
-  `option` / `optgroup`, the
+  `MAX_LIST_BOX_CHARS` 64 KiB of labels per list box), styled by the option's computed style
+  (author background, colour, font, padding, borders and margins; `optgroup`s wrap their
+  options in a box of their own), white space preserved and clipped to the rows; a selected
+  option's row is painted with the selection highlight (`LIST_BOX_HIGHLIGHT`, `#3390FF` at
+  alpha 0.4) behind the row. A disabled option (also through its `optgroup`) is greyed by the
+  UA sheet (`option:disabled`, which author rules override), and a hovered row gets a hover
+  highlight (`LIST_BOX_HOVER`) without changing the selection; author `:hover` rules on the
+  option apply. Options and `optgroup`s inside a list box get a lowest-priority
+  `display: block` hint (so options show, and an author `display: none` on either hides the
+  option or the group's options). A list box has no implicit first selection (only `multiple`
+  keeps several selected options); a click on a row selects it (a plain click replaces the
+  selection, Ctrl/Cmd + click toggles a row in a `multiple` list box, Shift + click selects
+  the range from the anchor), and ArrowUp/ArrowDown move the selection (skipping disabled
+  options; Shift extends a `multiple` selection from the anchor). Not done: the
   drop-down pop-up, `<optgroup>` labels, `<label>`, `<fieldset>` / `<legend>`
   borders beyond the generic block UA style, `<datalist>`, the `form` attribute,
   `:valid` / `:invalid` / `:in-range`, `:user-valid`. `field-sizing: fixed | content` (CSS UI 4, not
