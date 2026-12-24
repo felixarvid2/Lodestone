@@ -1432,6 +1432,29 @@ fn a_page_sees_the_times_of_its_own_load() {
 }
 
 #[test]
+fn a_background_image_is_a_contentful_paint_and_a_gradient_is_none() {
+    const DOT: &str =
+        "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAAAAAAALAAAAAABAAEAAAIBRAA7";
+    big_stack(|| {
+        for (image, paints) in [
+            ("linear-gradient(red, blue)".to_owned(), "first-paint"),
+            (format!("url({DOT})"), "first-paint,first-contentful-paint"),
+        ] {
+            let (mut v, _) = setup(&format!(
+                "<div style='height: 50px; background: {image}'></div><script>console.log(1)</script>"
+            ));
+            assert_eq!(wait(&mut v, 1), ["1"]);
+            let _ = v.render();
+            let logs = run(
+                &mut v,
+                "console.log(performance.getEntriesByType('paint').map(e => e.name).join())",
+            );
+            assert_eq!(logs, [paints], "{image}");
+        }
+    });
+}
+
+#[test]
 fn timeline_filters_cross_origin_sizes_and_delivers_buffered_entries() {
     big_stack(|| {
         let (mut v, m) = setup("<p>visible</p><script>console.log('ready')</script>");

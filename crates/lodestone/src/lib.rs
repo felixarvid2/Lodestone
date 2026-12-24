@@ -3612,12 +3612,16 @@ impl View {
             .is_some_and(|p| !p.unpainted() && Self::contentful(&p.display_list))
     }
 
+    /// Paint Timing's contentful: text, an image, or a background or border image that is a file
+    /// (a gradient is none).
     fn contentful(list: &lode_paint::DisplayList) -> bool {
         list.items.iter().any(|d| {
             matches!(
                 d,
                 lode_paint::DisplayItem::Image { .. }
                     | lode_paint::DisplayItem::ImageView { .. }
+                    | lode_paint::DisplayItem::BackgroundImage { .. }
+                    | lode_paint::DisplayItem::BorderImageUrl { .. }
                     | lode_paint::DisplayItem::Text { .. }
             )
         })
