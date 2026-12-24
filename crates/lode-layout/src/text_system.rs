@@ -442,6 +442,49 @@ pub(crate) fn is_spacing_separator(c: char) -> bool {
     )
 }
 
+/// Whether `c` can kern with a neighbour in another element: a letter, digit or mark of
+/// punctuation of a script that is written left to right and whose letters do not join.
+fn kerns(c: char) -> bool {
+    match c {
+        '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' => false,
+        '!'..='~' | '\u{a1}'..='\u{58f}' => c != '\u{ad}',
+        '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205e}' => true,
+        '\u{1e00}'..='\u{1fff}' | '\u{20a0}'..='\u{20bf}' => true,
+        _ => false,
+    }
+}
+
+/// What kerning adds between the last character of `before` and the first of `after`, which are
+/// shaped apart because they are in different elements with the same font (CSS Text 3 §7.3: such
+/// a boundary does not break shaping).
+pub(crate) fn seam_kern<T: TextSystem>(
+    text: &T,
+    (font, size): (FontId, f32),
+    features: &[([u8; 4], u32)],
+    emoji: EmojiVariant,
+    (before, after): (&str, &str),
+) -> f32 {
+    let (Some(a), Some(b)) = (before.chars().next_back(), after.chars().next()) else {
+        return 0.0;
+    };
+    if !kerns(a) || !kerns(b) {
+        return 0.0;
+    }
+    let mut buf = [0u8; 8];
+    let first = a.encode_utf8(&mut buf).len();
+    let len = first + b.encode_utf8(&mut buf[first..]).len();
+    let Ok(pair) = std::str::from_utf8(&buf[..len]) else {
+        return 0.0;
+    };
+    let shape = |s| shape_spaced(text, font, size, s, (0.0, 0.0), false, features, emoji);
+    let both = shape(pair);
+    // Two glyphs of one face: neither a ligature nor another face for one of them.
+    if both.glyphs.len() != 2 || both.glyphs[0].font != both.glyphs[1].font {
+        return 0.0;
+    }
+    finite(both.width - shape(&pair[..first]).width - shape(&pair[first..]).width)
+}
+
 /// Shapes `s` and adds `spacing` px (`letter-spacing`) after every cluster, i.e. to the advance of
 /// the last glyph of each run of glyphs sharing a cluster, and to the run's width. Painted glyph
 /// positions accumulate those advances, so measured and painted text agree. Spacing is added

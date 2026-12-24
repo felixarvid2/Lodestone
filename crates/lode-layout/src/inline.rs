@@ -6,8 +6,9 @@
 //!   policy applies; at a boundary between two runs a break is allowed when
 //!   either side allows wrapping (an approximation of "the nearest common
 //!   ancestor decides").
-//! - Every segment is shaped per run separately, so kerning and ligatures across
-//!   break opportunities and run boundaries are lost.
+//! - Every segment is shaped per run separately, so ligatures across run boundaries and
+//!   kerning across break opportunities are lost. Text of two elements with the same font and
+//!   nothing between them is kerned where they meet (`kern_seams`).
 //! - Lines are filled greedily against the available width. A segment that does
 //!   not fit on an empty line is placed alone and overflows. Collapsible spaces
 //!   at the end of a line are removed and do not count towards fitting.
@@ -140,7 +141,7 @@ use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
 use crate::cache::ShapeKey;
 use crate::ellipsis::{Ellipsis, apply_ellipsis};
 use crate::text_system::{
-    MAX_COORD, TextSystem, emoji_code, emoji_variant, finite, non_negative, select_font,
+    MAX_COORD, TextSystem, emoji_code, emoji_variant, finite, non_negative, seam_kern, select_font,
     shape_spaced, used_font_size,
 };
 use crate::whitespace::{
@@ -1104,7 +1105,8 @@ struct Piece {
     /// A space at the end of a segment that does not count towards fitting at the end of a line.
     hang: bool,
     /// With `hang`: preserved (`pre-wrap`), so it stays on the line, only excluded from
-    /// alignment; otherwise a collapsible space, removed at the end of a line.
+    /// alignment; otherwise a collapsible space, removed at the end of a line. For an edge: the
+    /// element has a `vertical-align`, which keeps the text on both sides of the edge apart.
     keep: bool,
     /// A preserved space hanging at the end of the line (set when the line is finished): it is
     /// not part of alignment and gets no justification.
@@ -2500,7 +2502,67 @@ impl<T: TextSystem> InlineContext<'_, T> {
             pieces.push(self.edge_piece(item, open, offset));
         }
         self.space_runs = spaces;
+        if pieces.len() > 1 {
+            self.kern_seams(&p.text, &mut pieces);
+        }
         pieces
+    }
+
+    /// Kerns the text pieces of a segment with the next one in another element, when both have
+    /// the same font and nothing is between them (see [`seam_kern`]).
+    fn kern_seams(&mut self, para: &str, pieces: &mut [Piece]) {
+        let mut before: Option<usize> = None;
+        for i in 0..pieces.len() {
+            let piece = &pieces[i];
+            if piece.edge != Edge::None {
+                if piece.width != 0.0 || piece.keep {
+                    before = None;
+                }
+                continue;
+            }
+            let plain = matches!(piece.text, PieceText::Para(_))
+                && !piece.hang
+                && piece.combine.is_none()
+                && piece.level.is_multiple_of(2);
+            let from = std::mem::replace(&mut before, plain.then_some(i));
+            let Some(from) = from.filter(|_| plain) else {
+                continue;
+            };
+            let (a, b) = (&pieces[from], &pieces[i]);
+            if a.item == b.item || a.small != b.small || a.level != b.level {
+                continue;
+            }
+            let (texts, items) = ((a.text.get(para), b.text.get(para)), (a.item, b.item));
+            let (one, two) = (self.item_font(items.0), self.item_font(items.1));
+            if (one.font, one.size) != (two.font, two.size) {
+                continue;
+            }
+            let emoji = self.item_emoji(items.1);
+            self.load_features(items.0);
+            self.load_features(items.1);
+            let features = self.item_features(items.1);
+            let spacing =
+                |i| (self.item_style(i)).map_or((0.0, 0.0), |s| (s.letter_spacing, s.word_spacing));
+            if self.item_features(items.0) != features
+                || self.item_emoji(items.0) != emoji
+                || spacing(items.0) != spacing(items.1)
+            {
+                continue;
+            }
+            let size = if b.small {
+                two.size * SMALL_CAPS_SCALE
+            } else {
+                two.size
+            };
+            let kern = seam_kern(self.text, (two.font, size), &features, emoji, texts);
+            if kern != 0.0 {
+                let a = &mut pieces[from];
+                if let Some(last) = a.glyphs.last_mut() {
+                    last.x_advance = finite(last.x_advance + kern);
+                    a.width = non_negative(a.width + kern);
+                }
+            }
+        }
     }
 
     /// The glyphs and width of [`shape_spaced`] through the page's [`LayoutCache`], which is
@@ -2536,7 +2598,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
     /// At an odd bidi level the edges swap sides: the start edge (the first one in logical
     /// order) is then the element's physical right one.
     fn edge_piece(&mut self, item: usize, open: bool, offset: usize) -> Piece {
-        let (level, width) = if open {
+        let aligned = |s: &ComputedStyle| s.vertical_align != VerticalAlign::Baseline;
+        let (level, width, keep) = if open {
             let level = self.open_edge_level(item, offset);
             if let Some(slot) = self.open_levels.get_mut(item) {
                 *slot = level;
@@ -2545,16 +2608,15 @@ impl<T: TextSystem> InlineContext<'_, T> {
             let width = self
                 .open_style(item)
                 .map_or(0.0, |s| edge_widths(s, self.width, level % 2 == 1).0);
-            (level, width)
+            (level, width, self.open_style(item).is_some_and(aligned))
         } else {
             let opener = self.shaping_open.pop();
             let level = opener
                 .and_then(|i| self.open_levels.get(i).copied())
                 .unwrap_or_else(|| self.base_level());
-            let width = opener
-                .and_then(|i| self.open_style(i))
-                .map_or(0.0, |s| edge_widths(s, self.width, level % 2 == 1).1);
-            (level, width)
+            let style = opener.and_then(|i| self.open_style(i));
+            let width = style.map_or(0.0, |s| edge_widths(s, self.width, level % 2 == 1).1);
+            (level, width, style.is_some_and(aligned))
         };
         Piece {
             edge: if open { Edge::Open } else { Edge::Close },
@@ -2564,7 +2626,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             width,
             small: false,
             hang: false,
-            keep: false,
+            keep,
             hung: false,
             level,
             combine: None,

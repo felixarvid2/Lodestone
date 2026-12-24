@@ -871,6 +871,25 @@ impl Builder<'_> {
         })
     }
 
+    /// The text of a `<wbr>`: a zero width space, where a line can break (HTML §15.3.6).
+    #[inline(never)]
+    fn word_break(el: NodeId, style: &SharedStyle) -> Child {
+        // It is a place to break even in `nowrap` text, and gets no letter spacing.
+        let style = SharedStyle::derived(style, derive::WORD_BREAK, |s| {
+            let mut s = text_style(s, 1.0);
+            s.text_wrap_mode = lode_css::TextWrapMode::Wrap;
+            s.letter_spacing = 0.0;
+            s
+        });
+        Child::Inline(InlineItem::Text {
+            node: el,
+            style,
+            generated: Some(Arc::from("\u{200B}")),
+            first_line: None,
+            option_selected: false,
+        })
+    }
+
     /// The box of a broken image with nonempty alternative text.
     #[inline(never)]
     fn alt_box(&self, kind: BoxKind, el: NodeId, style: &SharedStyle, alt: Arc<str>) -> BoxNode {
@@ -1822,6 +1841,9 @@ impl Builder<'_> {
                         self.push_open(c, cs, a, out);
                     }
                     self.collect(c, cs, a, depth + 1, out);
+                    if e.name == "wbr" && e.namespace == lode_dom::Namespace::Html {
+                        out.push(Self::word_break(c, cs));
+                    }
                     if boxed {
                         out.push(Child::Inline(InlineItem::Close));
                     }
@@ -3096,7 +3118,8 @@ impl Builder<'_> {
             && cs.display == Display::Inline
             && !matches!(
                 e.name.as_str(),
-                "br" | "img"
+                "br" | "wbr"
+                    | "img"
                     | "video"
                     | "canvas"
                     | "input"
@@ -3149,7 +3172,12 @@ impl Builder<'_> {
         let Some(content) = ps.content.as_ref() else {
             return Some(None);
         };
-        if ps.display == Display::None || self.doc.element(el).is_some_and(|e| e.name == "br") {
+        if ps.display == Display::None
+            || self
+                .doc
+                .element(el)
+                .is_some_and(|e| matches!(e.name.as_str(), "br" | "wbr"))
+        {
             return Some(None);
         }
         if ps.display != Display::Inline || self.styles.first_line_pseudo(el, which).is_some() {
@@ -3327,6 +3355,7 @@ impl Builder<'_> {
             && !matches!(
                 e.name.as_str(),
                 "img"
+                    | "wbr"
                     | "canvas"
                     | "video"
                     | "input"
@@ -3463,7 +3492,9 @@ impl Builder<'_> {
         };
         // `<br>` has no content to put the box in.
         let element = self.doc.element(el);
-        if ps.display == Display::None || element.is_some_and(|e| e.name == "br") {
+        if ps.display == Display::None
+            || element.is_some_and(|e| matches!(e.name.as_str(), "br" | "wbr"))
+        {
             return;
         }
         if let Some(kept) = self.kept
@@ -3829,6 +3860,8 @@ pub(crate) mod derive {
     pub(crate) const FIELDSET_CONTENT: u64 = 11 << 32;
     /// An inline element after a block inside it.
     pub(crate) const CONTINUED: u64 = 12 << 32;
+    /// The text of a `<wbr>`.
+    pub(crate) const WORD_BREAK: u64 = 13 << 32;
 }
 
 /// The room for the arrow of a drop-down after its label, and that before and around the label,
