@@ -314,11 +314,9 @@ impl InlineSvgs {
         let mut bytes = MAX_INLINE_SVG_BYTES;
         let mut work = MAX_INLINE_SVG_WORK;
         let mut old = std::mem::take(&mut self.drawn);
-        // The same icon many times is one image.
-        let mut same: HashMap<Arc<SvgSnapshot>, Option<Arc<DecodedImage>>> = old
-            .values()
-            .map(|d| (d.of.clone(), d.image.clone()))
-            .collect();
+        // The same icon many times is one image. Made when the first drawing is not what its
+        // element had: it reads all of them.
+        let mut same: Option<HashMap<Arc<SvgSnapshot>, Option<Arc<DecodedImage>>>> = None;
         let mut kept = 0;
         let mut drawn = NodeMap::with_capacity_and_hasher(boxes.len(), Default::default());
         let sprites = &self.sprites;
@@ -339,8 +337,15 @@ impl InlineSvgs {
             ) else {
                 continue;
             };
-            let of = Arc::new(SvgSnapshot { xml, size });
+            let of = SvgSnapshot { xml, size };
+            if old.get(&node).is_some_and(|d| *d.of == of) {
+                drawn.extend(old.remove_entry(&node));
+                continue;
+            }
+            let of = Arc::new(of);
+            let known = |d: &DrawnSvg| (d.of.clone(), d.image.clone());
             let image = same
+                .get_or_insert_with(|| old.values().chain(drawn.values()).map(known).collect())
                 .entry(of.clone())
                 .or_insert_with(|| {
                     let limits = decode_limits(decoded_bytes + kept);
