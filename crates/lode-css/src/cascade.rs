@@ -7762,7 +7762,10 @@ impl<'a, 'o> Pass<'a, 'o> {
                 out.set_anim_base(el, base);
             }
         }
-        if let (Some(cascaded), Some(parent)) = (cascaded.as_ref(), math_parent.as_ref()) {
+        // An animated size is the one that was written.
+        if let (Some(cascaded), Some(parent)) = (cascaded.as_ref(), math_parent.as_ref())
+            && !(animated.into_iter().flatten()).any(|(p, _)| *p == Prop::FontSize)
+        {
             recompute_math_font_size(
                 &mut style, &extra, cascaded, parent, rem, vp, cq_units, fonts,
             );

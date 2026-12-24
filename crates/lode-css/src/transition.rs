@@ -4743,6 +4743,50 @@ mod tests {
     }
 
     #[test]
+    fn an_animated_font_size_wins_over_font_size_math() {
+        let sheet = crate::parse_stylesheet(
+            "body { font-size: 16px } .a { font-size: math; transition: font-size 1s linear } .b { font-size: 40px }",
+            crate::Origin::Author,
+        );
+        let (mut doc, els) = divs(1);
+        doc.set_attribute(els[0], "class", "a b");
+        let vp = crate::Viewport {
+            width: 800.0,
+            height: 600.0,
+            device_pixel_ratio: 1.0,
+        };
+        let style = |doc: &Document, tr: &Transitions, old: Option<&mut StyledDocument>| {
+            let mut s = crate::compute_styles_animated(
+                doc,
+                &[crate::user_agent_stylesheet(), &sheet],
+                vp,
+                &crate::ContainerSizes::default(),
+                &crate::NoFontMetrics,
+                tr.overrides(),
+            );
+            if let Some(old) = old {
+                s.keep_before_change(old);
+            }
+            s
+        };
+        let mut tr = Transitions::new();
+        let t0 = Instant::now();
+        let mut styles = style(&doc, &tr, None);
+        assert!(close(styles.get(els[0]).unwrap().font_size, 40.0));
+        tr.after_style(&doc, &mut styles, Some(t0));
+        doc.set_attribute(els[0], "class", "a");
+        let mut next = style(&doc, &tr, Some(&mut styles));
+        assert_eq!(tr.after_style(&doc, &mut next, Some(t0)), els);
+        styles = next;
+        let at = t0 + std::time::Duration::from_millis(500);
+        tr.tick(at);
+        let mut next = style(&doc, &tr, Some(&mut styles));
+        let _ = tr.after_style(&doc, &mut next, Some(at));
+        styles = next;
+        assert!(close(styles.get(els[0]).unwrap().font_size, 28.0));
+    }
+
+    #[test]
     fn a_math_depth_transition_rescales_font_size_math() {
         let sheet = crate::parse_stylesheet(
             "body { font-size: 16px }              .a { font-size: math; math-depth: 0; transition: math-depth 1s linear }              .b { math-depth: 2 }",
