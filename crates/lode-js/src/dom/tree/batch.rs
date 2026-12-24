@@ -269,7 +269,7 @@ fn preflight_foreign(
                 for child in from.descendants(n) {
                     if transferring.insert((arena, child)) {
                         remaining = remaining.checked_sub(1).ok_or_else(quota)?;
-                        bytes += copy::bytes(from.data(child));
+                        bytes += copy::bytes(&from, child);
                         if bytes > MAX_TEXT_BYTES {
                             return Err(shared.exc(
                                 "QuotaExceededError",

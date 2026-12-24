@@ -106,8 +106,8 @@ pub struct Attribute {
     pub prefix: Option<String>,
     pub name: String,
     pub value: String,
-    /// The namespace script gave the attribute (`setAttributeNS`) when neither the prefix nor
-    /// the element implies it. The engine's own lookups ([`ElementData::attr`]) never see such
+    /// The namespace from the XML parser or supplied by script (`setAttributeNS`) when
+    /// not implicit. The engine's own lookups ([`ElementData::attr`]) never see such
     /// an attribute under its bare name.
     pub namespace: Option<Box<str>>,
     /// Script wrote this `style` attribute through the element's `style` object, which a
@@ -613,6 +613,9 @@ pub struct Document {
     pins: NodeMap<u32>,
     // Weak ids in creation order. Never root an image merely to load it.
     script_images: Vec<NodeId>,
+    // Only namespace-aware XML nodes use this table. Keep HTML arena slots
+    // the same size even when no XML has ever been created.
+    xml_namespaces: NodeMap<Box<str>>,
     canvases: NodeMap<canvas::Canvas>,
     validation: validation::Registry,
     edit_range: Option<positions::PositionHandle>,
@@ -695,6 +698,7 @@ impl Document {
             prune_at: MIN_CANDIDATE_PRUNE,
             pins: NodeMap::default(),
             script_images: Vec::new(),
+            xml_namespaces: NodeMap::default(),
             canvases: NodeMap::default(),
             validation: Default::default(),
             edit_range: None,
@@ -1222,6 +1226,7 @@ impl Document {
         freed.extend(self.descendants(root));
         for &id in &freed[from..] {
             self.motion.remove(&id);
+            self.xml_namespaces.remove(&id);
             self.canvases.remove(&id);
             self.validation.forget(id);
             self.canvas_epochs.remove(&id);
@@ -1838,6 +1843,26 @@ impl Document {
         let element = ElementData::new_in(namespace, name, attrs);
         self.enter_element(&element);
         self.push(NodeData::Element(element))
+    }
+
+    /// Create an inert XML element with a namespace fixed at creation time.
+    /// The empty URI represents an explicit null namespace.
+    pub fn create_xml_element(
+        &mut self,
+        name: impl Into<String>,
+        uri: &str,
+        attrs: Vec<Attribute>,
+    ) -> NodeId {
+        let id = self.create_element_in(name, Namespace::Xml, attrs);
+        self.xml_namespaces.insert(id, uri.into());
+        id
+    }
+
+    /// The namespace passed to [`Self::create_xml_element`], including an
+    /// empty URI. Low-level trees built from lexical names and declarations
+    /// alone have no entry and can still use in-scope bindings.
+    pub fn xml_namespace(&self, id: NodeId) -> Option<&str> {
+        self.xml_namespaces.get(&id).map(AsRef::as_ref)
     }
 
     fn enter_element(&mut self, element: &ElementData) {
