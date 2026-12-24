@@ -377,17 +377,18 @@ pub(super) fn install(
         return Ok(());
     };
     let detached = mark.0.clone();
-    p.set_prototype_of(Some(event_target.clone()), ctx)?;
+    // The members are on `Performance.prototype`, which extends `EventTarget`.
+    let proto = p.get_prototype_of(ctx)?.ok_or_else(super::illegal)?;
+    proto.set_prototype_of(Some(event_target.clone()), ctx)?;
+    let constructor = |ctx: &mut Context, o: &boa_engine::JsObject| {
+        o.get(boa_engine::js_string!("constructor"), ctx)?
+            .as_object()
+            .ok_or_else(super::illegal)
+    };
+    let parent = constructor(ctx, event_target)?;
+    constructor(ctx, &proto)?.set_prototype_of(Some(parent), ctx)?;
     ctx.insert_data(Timeline::default());
-    let original = lazy::capture(
-        ctx,
-        r#"detached=>Object.freeze({__proto__:null,detached,
-        p:performance,mark:performance.mark,measure:performance.measure,user:performance.getEntries,
-        min:Math.min,max:Math.max,
-        each:Function.call.bind(Map.prototype.forEach),
-        size:Function.call.bind(Object.getOwnPropertyDescriptor(Map.prototype,"size").get)
-    })"#,
-    )?;
+    let original = lazy::capture(ctx, include_str!("timeline_capture.js"))?;
     let original = original.as_callable().ok_or_else(super::illegal)?.call(
         &JsValue::undefined(),
         &[detached],
@@ -405,17 +406,17 @@ pub(super) fn install(
             (&g, "PerformanceResourceTiming", HIDDEN),
             (&g, "PerformanceNavigationTiming", HIDDEN),
             (&g, "PerformancePaintTiming", HIDDEN),
-            (&p, "addEventListener", READ_ONLY),
-            (&p, "removeEventListener", READ_ONLY),
-            (&p, "dispatchEvent", READ_ONLY),
-            (&p, "onresourcetimingbufferfull", HIDDEN),
-            (&p, "mark", METHOD),
-            (&p, "measure", METHOD),
-            (&p, "getEntries", METHOD),
-            (&p, "getEntriesByType", METHOD),
-            (&p, "getEntriesByName", METHOD),
-            (&p, "setResourceTimingBufferSize", METHOD),
-            (&p, "clearResourceTimings", METHOD),
+            (&proto, "addEventListener", READ_ONLY),
+            (&proto, "removeEventListener", READ_ONLY),
+            (&proto, "dispatchEvent", READ_ONLY),
+            (&proto, "onresourcetimingbufferfull", HIDDEN),
+            (&proto, "mark", METHOD),
+            (&proto, "measure", METHOD),
+            (&proto, "getEntries", METHOD),
+            (&proto, "getEntriesByType", METHOD),
+            (&proto, "getEntriesByName", METHOD),
+            (&proto, "setResourceTimingBufferSize", METHOD),
+            (&proto, "clearResourceTimings", METHOD),
         ],
         Some(original),
     )?;

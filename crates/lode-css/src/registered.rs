@@ -43,8 +43,9 @@
 //! - Syntax components other than those above, including keywords and `<transform-list>`.
 //! - `calc()` in `<percentage>`, `<angle>` and `<integer>` values, and `calc()` with a
 //!   percentage in `<length-percentage>`: such a value does not match.
-//! - The `em` of a registered property on an element whose `font-size` is set with `var()`
-//!   resolves against the parent's font size, and `ch` / `ex` use the parent's font family.
+//! - `ch` / `ex` in a registered property use the parent's font family.
+//! - A registered property in `em` that the element's own `font-size` depends on makes the
+//!   `font-size` invalid, as it should be, but keeps a value of its own (in the parent's `em`).
 
 use std::collections::HashMap;
 use std::sync::Arc;

@@ -169,8 +169,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Paged media (parser only). Stylesheets keep named and pseudo-class page selectors, `size`,
   page margins and margin boxes. Screen layout ignores them. There is no print path.
 - Colour font palettes. `font-palette` computes and inherits. `@font-palette-values` stores
-  family names, the base palette and colour overrides. `lode-text` does not draw COLR layers,
-  so these settings have no visible effect.
+  family names, the base palette and colour overrides. `lode-text` draws COLR v0 layers
+  with them (COLR v1 is not drawn) and embedded colour bitmaps (CBDT, sbix), which ignore them.
 
 - CSS Syntax 3 tokenizer and parser: **Implemented** (minimal scope)
 - CSS Writing Modes 4 `writing-mode` and `text-orientation` (`lode-css`): **Partial**. Both are parsed,
@@ -509,39 +509,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   other length properties. Caps: nesting 8, the usual 16-level and 64-term calculation limits;
   values clamp to ±1e7 px ([SECURITY_MODEL.md](SECURITY_MODEL.md)).
 - CSS keyframe animations and scroll-driven timelines (`lode_css::animation`, CSS Animations 1,
-  CSS Scroll-driven Animations 1): **partial** (not inherited). `@keyframes` rules (from / to /
-  percentage selectors, capped at 256 rules per sheet, 256 frames per rule and 64 declarations
-  per frame) are stored on the stylesheet; `animation-name`, `-duration`, `-timing-function`,
-  `-delay`, `-iteration-count`, `-direction`, `-fill-mode`, `-play-state`, `-timeline`
-  (`auto | none | scroll(<scroller>? <axis>?) | view(<axis>? <view-timeline-inset>?) |
-  <dashed-ident>`) and the `animation` shorthand parse, compute and serialize;
-  `scroll-timeline-name`, `scroll-timeline-axis` and the `scroll-timeline` shorthand describe
-  named scroll timelines on scroll containers, while `view-timeline-name`, `view-timeline-axis`,
-  `view-timeline-inset` and the `view-timeline` shorthand describe named view timelines on
-  subjects. `animation-range-start`, `animation-range-end` and the `animation-range` shorthand
-  take `normal`, percentages and the named ranges `cover`, `contain`, `entry`, `exit`,
-  `entry-crossing` and `exit-crossing` with optional percentages. The runtime evaluates scroll
-  timelines for elements with a matching `@keyframes` rule: it resolves `root`, `nearest`,
-  `self`, `closest` or a named ancestor scroller, maps its x/y offset over its range to progress
-  0..1, applies iteration count, direction, keyframe easing/interpolation through the transition
-  interpolator and installs the values as cascade overrides (under transitions); view timelines
-  use the subject's border box and nearest scrollport (`ViewTimelineState`, built from
-  `lode_layout::box_frames`) and map the scroll offset through the `cover`, `entry`, `contain`
-  (when the subject fits) or `exit` ranges selected by `animation-range`, with optional axis and
-  px/percentage insets.
-  Root viewport scrolls and inner scroller offsets (including `set_scroll_offset_of`) recompute
-  the overrides in the rendering update, which restyles and lays out in at most four passes.
-  Keyframes animate colours, opacity, sizing/margin/padding/inset lengths and percentages,
-  transform functions, visibility, numbers and integers. An inactive timeline (zero range,
-  `none`, no scroller, or time-based `auto`) leaves the un-animated style. Caps: 32 animation
-  list items, 16 animations per element, 16 scroll timeline names, 65 536 elements evaluated per
-  pass. Not supported: the document timeline (`animation-timeline: auto` is inactive),
-  `animation-delay` / `animation-fill-mode` / `animation-play-state` effects, animation events,
-  WAAPI / `getAnimations()`, keyframe declarations with `var()`/`env()` or outside the supported
-  animatable properties, media-gated keyframes, relative units or `calc()` in view-timeline
-  insets, length offsets and the three/four-value forms of the `animation-range` shorthand, the
-  `contain` range when the subject is larger than its scrollport, and animations in frame
-  documents.
+  CSS Scroll-driven Animations 1): **partial** (not inherited). The `animation-*` longhands and
+  shorthand, `animation-composition` (also in keyframes), `animation-timeline` (`auto | none |
+  scroll() | view() | <dashed-ident>`),
+  `animation-range` (`normal`, `<length-percentage>`, or a named range with an optional offset),
+  `scroll-timeline-*` and `view-timeline-*` parse, compute and serialize. Every animation is
+  resolved against its element's computed style and sampled in `lode_css::Transitions`; a
+  scroll-driven one takes its progress from the timeline (`Transitions::set_timelines`, after
+  each layout and scroll) instead of the clock, so `var()`, custom properties, pseudo-elements,
+  fill modes, events and `getAnimations()` work for both. Not supported: the `ScrollTimeline`
+  and `ViewTimeline` APIs (`getAnimations()` reports scroll-driven ones as running at time 0),
+  timeline range names in keyframe selectors, `view()` on pseudo-elements, relative units in
+  view-timeline insets, the `contain` range when the subject is larger than its scrollport, and
+  active timelines in frame documents.
 - Custom properties and `var()`: **Implemented**. Cascade and inheritance, fallback, cycle detection
   (Tarjan; every property in a cycle is guaranteed-invalid), invalid at computed-value time,
   `initial`, `inherit`, `unset`, and `var()` inside calc and shorthands. In custom properties `revert`
@@ -926,16 +906,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   disjunctive-eta exception). Deviations: no final-sigma rule, no other language-specific rules
   (Turkish, Lithuanian, Dutch `ij`, Irish), a composed-with-tonos sequence of base letter and U+0301
   is not rewritten.
-- `letter-spacing`: **Implemented** (inherited). `normal` (0) or a length, also in `calc()`
-  without percentages; computed as an absolute px length; negative values are allowed. The spacing
+- `letter-spacing`: **Implemented** (inherited). `normal` (0), a length or a
+  percentage of the font size; computed as an absolute px length; negative values are allowed. The spacing
   is added after every cluster (including the last one of a run) in layout widths, intrinsic
   widths and the painted glyph advances. Deviation: ligatures are not disabled for non-zero spacing.
-- `word-spacing`: **Implemented** (inherited). `normal` (0) or a length, also in `calc()` without
-  percentages; computed as an absolute px length; negative values are allowed. Added after every
+- `word-spacing`: **Implemented** (inherited). `normal` (0), a length or a percentage of the
+  font size; computed as an absolute px length; negative values are allowed. Added after every
   word-separator cluster (U+0020, U+00A0, U+1361, U+10100, U+10101, U+1039F, U+1091F) in line
   breaking, intrinsic widths and painted glyph advances, also for preserved spaces in `pre`;
-  collapsed-away spaces get none. `text-align: justify` adds on top. Percentages are invalid
-  (not implemented).
+  collapsed-away spaces get none. `text-align: justify` adds on top.
 - `text-indent`: **Implemented** (inherited). `[ <length-percentage> ] && hanging? && each-line?`,
   in any order; a length or percentage (of the block container's content width), also in `calc()`,
   and negative values are allowed. Without the keywords it indents the first line of each block
@@ -1832,8 +1811,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     the chosen URL ever is) and the old image shows until the new one arrives; a choice is
     revisited only by a resize, an attribute / child-list mutation or a layout that changes an
     auto-sizes width, so there is no refetch loop. Not supported: `<source width/height>`,
-    `h`-based sizing, `type` of other formats (AVIF, SVG are not decodable), and the
-    `contain-intrinsic-size` that `sizes="auto"` implies in the HTML Rendering section.
+    `h`-based sizing, `type` of other formats. AVIF images are decoded but not
+    offered: the `Accept` header does not name
+    `image/avif` and `type="image/avif"` does not match, so a site that also has WebP or JPEG
+    goes on sending those, which decode faster. Sites that send AVIF regardless (Contentful,
+    Webflow, linear.app) are shown.
+  - AVIF: `lode-av1`, our own decoder of AV1 intra frames written from the specification, and
+    the HEIF container in `lode-image`. rav1d needs `unsafe` code behind a C API, re_rav1d has
+    not been maintained since 2024 and the other decoders are AGPL (D9). Shown: the primary
+    item or grid, alpha, `clap`, `irot`, `imir`, nclx colour; 8, 10 and 12 bits, reduced to 8.
+    Not supported: animation (`avis` shows its primary item), layered images (the first frame
+    that is shown), `iovl`, ICC profiles, HDR transfer functions.
   - `object-fit` (`fill`, `contain`, `cover`, `none`, `scale-down`) and `object-position` (the
     `background-position` syntax: keywords, percentages, lengths, edge offsets) place the image
     in the content box, which clips it (also with `border-radius`). `image-rendering: auto |
@@ -3305,6 +3293,13 @@ Next, in order (the milestone each item serves in brackets):
 6. Ferrite integration (phase 8, D14) as an opt-in engine, once approved (M6).
 
 ### Web platform part 28
+
+- Scripts have the SVG DOM: `node.transform.baseVal.consolidate()`, `svg.createSVGPoint()` with
+  `getScreenCTM().inverse()`, `a.href.baseVal`, `viewBox.baseVal`, `points` and the other lists
+  and animated values reflect the attributes, on the interfaces of SVG 2 (not SMIL, text metrics
+  per character or hit tests against fills and strokes; see `features.toml`).
+- `iframe.sandbox`, `link.sizes`, `blocking`, `form.relList` and `element.part` are token lists,
+  and `IDBVersionChangeEvent` has `oldVersion` and `newVersion` on its prototype.
 
 - Form controls have the size, baseline and look of Chromium's. A field is as wide as its `size` in
   average characters and one of the widest, a `textarea` keeps room for a scroll bar, a drop-down

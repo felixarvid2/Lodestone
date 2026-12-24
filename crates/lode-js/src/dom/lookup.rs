@@ -15,6 +15,8 @@ use super::{
     Builder, MAX_SELECTOR_BYTES, Shared, arg_string, arg_string_required, collections, method,
     read, this_element, this_parent_node, wrap_opt,
 };
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 // Conversions can move a fragment or element between document arenas.
@@ -102,7 +104,18 @@ fn query(
     Ok((shared, found))
 }
 
-fn parse(shared: &Shared, text: &str) -> JsResult<SelectorList> {
+/// The selectors that scripts have asked for: they ask for the same ones again and again.
+#[derive(Default)]
+pub(super) struct Selectors(RefCell<HashMap<String, Rc<SelectorList>>>);
+
+/// How many selectors [`Selectors`] keeps, and the longest.
+const KEPT: usize = 256;
+const LONGEST_KEPT: usize = 256;
+
+fn parse(shared: &Shared, text: &str) -> JsResult<Rc<SelectorList>> {
+    if let Some(known) = shared.selectors.0.borrow().get(text) {
+        return Ok(Rc::clone(known));
+    }
     let shown: String = text.chars().take(80).collect();
     let ellipsis = if shown.len() < text.len() { "..." } else { "" };
     let syntax = |why: &str| {
@@ -114,7 +127,15 @@ fn parse(shared: &Shared, text: &str) -> JsResult<SelectorList> {
     if text.len() > MAX_SELECTOR_BYTES {
         return Err(syntax("it is too long"));
     }
-    SelectorList::parse(text).map_err(|why| syntax(&why))
+    let list = Rc::new(SelectorList::parse(text).map_err(|why| syntax(&why))?);
+    if text.len() <= LONGEST_KEPT {
+        let mut known = shared.selectors.0.borrow_mut();
+        if known.len() >= KEPT {
+            known.clear();
+        }
+        known.insert(text.to_owned(), Rc::clone(&list));
+    }
+    Ok(list)
 }
 
 fn closest(

@@ -4,9 +4,7 @@
 // instead of defining it. Nothing here reads a global, a prototype or a property that page code could have
 // changed: only the record, null-prototype objects, own elements of arrays made by the host and
 // own properties of the descriptors the binding makes.
-// `later(f)` (host) calls `f` from a promise job: after the current script, at its microtask
-// checkpoint.
-(function (P, run, later) {
+(function (P, run) {
     "use strict";
     const def = P.defineProperty, own = P.getOwnPropertyDescriptor, proto = P.setPrototypeOf;
     const has = P.hasOwn, rget = P.reflectGet, rset = P.reflectSet, T = P.TypeError;
@@ -60,24 +58,23 @@
     }
     // `targets[i]` and `keys[i]` name the properties of binding `id`, in the order the binding
     // defines them, `flags[i]` how (1: enumerable, 2: a read-only data property, 4: a method on
-    // an object other than the global, 16: on a prototype of the language). Eager (`now`): install at once. Otherwise put a
+    // an object other than the global, 16: Web IDL's [Replaceable], 32: on a prototype of the
+    // language). Eager (`now`): install at once. Otherwise put a
     // placeholder accessor on each, which installs the binding on first get or set and then
     // forwards to the real property. A read-only property's placeholder has no setter: an
     // assignment fails as on the eager property, without installing. A method's placeholder is a
     // writable, configurable data property holding a stand-in function, which installs the
     // binding when called and forwards the call; the install then stores the real function in
-    // the same property. Boa's inline caches keep the slot a property had on a prototype, keyed on
-    // the shape of the receiver: an accessor replaced by a data property there would leave them
-    // reading a slot that no longer holds what they expect, so a placeholder on an object other
-    // than the global never changes kind.
+    // the same property. An assignment to a replaceable property makes it an ordinary one with that
+    // value, without installing; the binding need not know.
     // `record` is the primordials record the binding gets (this one or one extending it), `extra`
     // (when `hasExtra`) a value captured for it by trusted code. Returns `ensure`, which installs
     // the binding and returns what it returned: for trusted code only (the host keeps it).
     return function defer(id, targets, keys, flags, now, record, hasExtra, extra) {
         const n = targets.length, stubs = { __proto__: null };
         // The members of an interface are enumerable. Not all on the global are (classes), and
-        // none of the language's prototypes (16).
-        const shown = (i) => targets[i] === G ? !!(flags[i] & 1) : !(flags[i] & 16);
+        // none of the language's prototypes (32).
+        const shown = (i) => targets[i] === G ? !!(flags[i] & 1) : !(flags[i] & 32);
         const member = (target) => {
             for (let i = 0; i < n; i++) if (targets[i] === target) return target !== G && shown(i);
             return false;
@@ -99,28 +96,23 @@
             if (flags[i] & 4) return d.value === stubs[i];
             return d.get === getters[i] && (!accessor(i) || d.set === setters[i]);
         }
-        // Definitions waiting for `flush`: the properties on the object whose placeholder
-        // triggered the install, and those on the global object. Boa's inline caches record the
-        // shape an object has after a get or set with the slot found before it, so an install must
-        // not change the layout of an object a get or set is in progress on: the one whose
-        // placeholder is being used, or the global, which a page getter calling a stand-in or a
-        // trusted `ensure` may be running for. These placeholders serve the definitions (as `kept`
-        // ones do) until a promise job replaces them.
-        const waiting = { __proto__: null };
-        let pending = false;
-        function flush() {
-            pending = false;
-            for (let j = 0; j < n; j++) {
-                const d = waiting[j];
-                if (d === undefined) continue;
-                waiting[j] = undefined;
-                // A placeholder the page deleted or replaced meanwhile keeps the page's choice.
-                if (ours(j) && current(targets[j], keys[j]).configurable) def(targets[j], keys[j], d);
-                else if (ours(j)) kept[j] = d;
-            }
+        // The setter of a replaceable property.
+        function replace(i) {
+            return function (value) {
+                def(targets[i], keys[i], {
+                    __proto__: null, value, writable: true, enumerable: true, configurable: true,
+                });
+            };
         }
-        // `holder`: the object a placeholder of which is being got or set, or `undefined`.
-        function install(holder) {
+        function replaceable(j, d) {
+            const value = d.value;
+            return {
+                __proto__: null, get: has(d, "get") ? d.get : function () { return value; },
+                set: setters[j], enumerable: true, configurable: true,
+            };
+        }
+        for (let i = 0; i < n; i++) if (flags[i] & 16) setters[i] = replace(i);
+        function install() {
             if (done) return;
             const t = { __proto__: null }, k = { __proto__: null }, d = { __proto__: null };
             let c = 0;
@@ -135,6 +127,11 @@
             exports = result;
             for (let i = 0; i < c; i++) {
                 name(t[i], k[i], d[i]);
+                for (let j = 0; j < n; j++) {
+                    if ((flags[j] & 16) && targets[j] === t[i] && keys[j] === k[i]) {
+                        d[i] = replaceable(j, d[i]);
+                    }
+                }
                 if (now) { def(t[i], k[i], d[i]); continue; }
                 for (let j = 0; j < n; j++) {
                     if (targets[j] !== t[i] || keys[j] !== k[i]) continue;
@@ -152,28 +149,19 @@
                             def(t[i], k[i], d[i]);
                         }
                     } else if (!cur.configurable) kept[j] = d[i];
-                    // Defensive: an accessor placeholder off the global whose definition is a
-                    // data property is never converted (see above); it serves the definition.
-                    else if (t[i] !== G && has(d[i], "value")) kept[j] = d[i];
-                    else if (t[i] === holder || t[i] === G) { waiting[j] = d[i]; pending = true; }
                     else def(t[i], k[i], d[i]);
                     break;
                 }
             }
-            if (pending) later(flush);
-        }
-        function served(i) {
-            const d = waiting[i];
-            return d === undefined ? kept[i] : d;
         }
         function read(i, receiver) {
-            const d = served(i);
+            const d = kept[i];
             if (d === undefined) throw new T("binding did not define " + keys[i]);
             if (has(d, "value")) return d.value;
             return d.get === undefined ? undefined : apply(d.get, receiver, []);
         }
         function write(i, receiver, value) {
-            const d = served(i);
+            const d = kept[i];
             if (d === undefined) throw new T("binding did not define " + keys[i]);
             if (!has(d, "value")) { if (d.set !== undefined) apply(d.set, receiver, [value]); }
             else if (!d.writable || frozen(targets[i])) return;
@@ -182,13 +170,13 @@
                 __proto__: null, value, writable: true, enumerable: true, configurable: true,
             });
         }
-        function ensure() { install(undefined); return exports; }
-        if (now) { install(undefined); return ensure; }
+        function ensure() { install(); return exports; }
+        if (now) { install(); return ensure; }
         for (let i = 0; i < n; i++) {
             const target = targets[i], key = keys[i];
             if (flags[i] & 4) {
                 const stub = { __proto__: null, [key](...args) {
-                    install(undefined);
+                    install();
                     const d = kept[i];
                     if (d === undefined || !has(d, "value")) {
                         throw new T("binding did not define " + key);
@@ -203,17 +191,17 @@
                 continue;
             }
             const get = function () {
-                install(target);
+                install();
                 if (accessor(i) || ours(i)) return read(i, this);
                 return rget(target, key, this);
             };
             const set = function (value) {
-                install(target);
+                install();
                 if (accessor(i) || ours(i)) return write(i, this, value);
                 rset(target, key, value, this);
             };
             getters[i] = get;
-            if (!(flags[i] & 2)) setters[i] = set;
+            if (!(flags[i] & 18)) setters[i] = set;
             def(target, key, {
                 __proto__: null, get, set: setters[i],
                 enumerable: shown(i), configurable: !(flags[i] & 8),

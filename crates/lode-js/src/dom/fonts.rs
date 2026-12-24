@@ -73,8 +73,15 @@ impl Set {
         self.changed |= first;
         self.committed |= committed;
         let mut live = vec![false; self.faces.len()];
+        // The rules mostly come in the order of the faces.
+        let mut next = 0;
         for r in rules.take(self.max_faces) {
-            if let Some(i) = self.faces.iter().position(|f| f.css && f.rule == *r) {
+            let same = |f: &Face| f.css && f.rule == *r;
+            let known = (self.faces.get(next).is_some_and(same))
+                .then_some(next)
+                .or_else(|| self.faces.iter().position(same));
+            next = known.unwrap_or(next) + 1;
+            if let Some(i) = known {
                 live[i] = true;
             } else if first
                 && let Some((i, f)) = self.faces.iter_mut().enumerate().find(|(i, f)| {
@@ -309,21 +316,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
         .get(boa_engine::js_string!("document"), ctx)?
         .as_object()
         .ok_or_else(illegal)?;
-    let captured = lazy::capture(
-        ctx,
-        r#"(function(){
-        const bind=f=>Function.call.bind(f);
-        const S=Set.prototype;
-        return Object.freeze({__proto__:null,Set,Promise,construct:Reflect.construct,max:Math.max,
-            setHas:bind(S.has),setAdd:bind(S.add),setDelete:bind(S.delete),
-            setSize:bind(Object.getOwnPropertyDescriptor(S,"size").get),
-            setValues:bind(S.values),setEntries:bind(S.entries),
-            setNext:bind(Object.getPrototypeOf(new Set().values()).next),
-            isView:ArrayBuffer.isView,hex:bind(Number.prototype.toString),
-            point:bind(String.prototype.codePointAt)
-        });
-    })()"#,
-    )?;
+    let captured = lazy::capture(ctx, include_str!("fonts_capture.js"))?;
     let ensure = lazy.defer_with(
         ctx,
         &BINDING,

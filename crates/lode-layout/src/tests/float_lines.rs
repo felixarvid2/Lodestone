@@ -464,7 +464,7 @@ fn negative_margins_on_floats_stay_sane() {
 
 #[test]
 fn many_floats_and_many_lines_finish_quickly() {
-    // 128 floats (the cap) on both sides, then 10 000 lines of text.
+    // As many floats as are kept, on both sides, then 10 000 lines of text.
     let mut d = Doc::new();
     let (_, body) = d.html_body();
     for i in 0..crate::block::MAX_FLOATS {

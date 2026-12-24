@@ -180,13 +180,7 @@ fn finish(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
 }
 
 pub(in crate::dom) fn install_request_submit(ctx: &mut Context, proto: &JsObject) -> JsResult<()> {
-    let driver = r#"(function(begin, finish, dispatch) {
-        "use strict";
-        return function requestSubmit() {
-            const button = arguments[0];
-            if (begin(this, button) && dispatch()) finish(this, button);
-        };
-    })"#;
+    let driver = include_str!("request_submit.js");
     let maker = Script::parse(Source::from_bytes(driver), None, ctx)?.evaluate(ctx)?;
     let args = [
         NativeFunction::from_fn_ptr(begin)

@@ -185,21 +185,9 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &Protos) -> JsRes
     )?;
     // Host dispatch also runs for unrelated input and page lifecycle
     // events. Do not initialize the binding for those events.
-    lazy::capture(
-        ctx,
-        r#"(function(ensure){
-        const def=(key,value)=>Object.defineProperty(globalThis,key,{__proto__:null,value});
-        def("__lodeDetails",()=>ensure().details());
-        def("__lodeSubmitEvent",e=>ensure().submitEvent(e));
-        def("__lodeLayerDefault",(target,e)=>{
-            if(e.type==="click"||e.type==="submit"||(e.type==="keydown"&&e.key==="Escape"))
-                return ensure().handle(target,e);
-            return true;
-        });
-    })"#,
-    )?
-    .as_callable()
-    .ok_or_else(illegal)?
-    .call(&JsValue::undefined(), &[ensure.into()], ctx)?;
+    lazy::capture(ctx, include_str!("layers_ensure.js"))?
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(&JsValue::undefined(), &[ensure.into()], ctx)?;
     Ok(())
 }

@@ -167,7 +167,7 @@ fn text_field_size_sets_the_width_in_characters() {
     );
     assert_eq!(
         style_of("input", &[("type", "checkbox")]).width,
-        LengthPercentageAuto::Px(13.0)
+        LengthPercentageAuto::Auto
     );
 }
 

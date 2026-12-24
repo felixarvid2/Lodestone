@@ -2,8 +2,8 @@
 //! Convert arguments outside the arena borrow, then resolve the receiver
 //! again. A conversion can edit the text or adopt it into another document.
 use super::*;
-use crate::dom::{accessor, getter, illegal, read};
-use boa_engine::JsString;
+use crate::dom::{Native, accessor_with, getter, illegal, quick_function, read};
+use boa_engine::{JsString, NativeFunction};
 
 fn data(doc: &Document, id: NodeId) -> Option<&str> {
     match doc.data(id) {
@@ -15,9 +15,7 @@ fn data(doc: &Document, id: NodeId) -> Option<&str> {
 
 fn character(this: &JsValue) -> JsResult<(NodeId, Rc<Shared>)> {
     let (id, s) = this_wrapper(this)?;
-    if !read(&s, id, |d| {
-        matches!(d.data(id), NodeData::Text(_) | NodeData::Comment(_))
-    })? {
+    if !read(&s, id, |d| data(d, id).is_some())? {
         return Err(illegal());
     }
     Ok((id, s))
@@ -208,7 +206,11 @@ fn split(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         // before consuming a node slot or changing any live range.
         validate(&doc, parent, id, next, false).map_err(|e| fail(&s, e))?;
     }
-    let sibling = doc.create_text(tail);
+    let sibling = if doc.is_cdata_section(id) {
+        doc.create_cdata_section(tail)
+    } else {
+        doc.create_text(tail)
+    };
     if let Some(parent) = parent {
         doc.insert_before(parent, sibling, next)
             .map_err(|e| dom_error(&s, e))?;
@@ -220,12 +222,24 @@ fn split(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     wrap(&s, sibling)
 }
 
+/// An accessor of a node's text, which is read without a script context where the node has one.
+fn data_accessor(b: &mut Builder<'_>, name: &'static str, get: Native, set: Native) {
+    let get = quick_function(
+        NativeFunction::from_fn_ptr(get),
+        |node, doc, reply| match doc.data(node.id) {
+            NodeData::Text(text) | NodeData::Comment(text) => reply.text(text),
+            _ => None,
+        },
+    );
+    accessor_with(b, name, get, set);
+}
+
 pub(super) fn node_members(b: &mut Builder<'_>) {
-    accessor(b, "nodeValue", node_value, set_value);
+    data_accessor(b, "nodeValue", node_value, set_value);
 }
 
 pub(in crate::dom) fn members(b: &mut Builder<'_>) {
-    accessor(
+    data_accessor(
         b,
         "data",
         |this, args, ctx| {
@@ -264,4 +278,25 @@ pub(in crate::dom) fn members(b: &mut Builder<'_>) {
 pub(in crate::dom) fn text_members(b: &mut Builder<'_>) {
     getter(b, "wholeText", whole_text);
     method(b, "splitText", 1, split);
+}
+
+/// `ProcessingInstruction.prototype`. No instruction applies a style sheet through `sheet`.
+pub(in crate::dom) fn instruction_members(b: &mut Builder<'_>) {
+    getter(b, "target", |this, _, _| {
+        let (id, s) = this_wrapper(this)?;
+        let target = read(&s, id, |d| match d.data(id) {
+            NodeData::ProcessingInstruction { target, .. } => Some(JsString::from(target.as_str())),
+            _ => None,
+        })?;
+        target.map(JsValue::from).ok_or_else(illegal)
+    });
+    getter(b, "sheet", |this, _, _| {
+        let (id, s) = this_wrapper(this)?;
+        if !read(&s, id, |d| {
+            matches!(d.data(id), NodeData::ProcessingInstruction { .. })
+        })? {
+            return Err(illegal());
+        }
+        Ok(JsValue::null())
+    });
 }

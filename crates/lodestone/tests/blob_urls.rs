@@ -769,7 +769,7 @@ fn frames_do_not_apply_blob_stylesheets_of_their_parent() {
             const mine=URL.createObjectURL(new Blob(["#a{background:blue}body{background:blue}"],{type:"text/css"}));
             const l=document.createElement("link");l.setAttribute("rel","stylesheet");l.setAttribute("href",mine);
             document.head.append(l);
-            for(const [left,style] of [[0,""],[100,"body{background:blue}"]]){
+            for(const [left,style] of [[0,"html{background:white}body{height:100px}"],[100,"body{background:blue}"]]){
                 const f=document.createElement("iframe");f.style.left=left+"px";
                 f.setAttribute("srcdoc",`<link rel=stylesheet href="${mine}"><style>body{margin:0}${style}</style><p>frame`);
                 document.body.append(f);

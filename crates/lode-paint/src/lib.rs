@@ -102,6 +102,7 @@ mod background;
 mod background_image;
 mod border_image;
 mod clip_path;
+mod color_bitmap;
 mod controls;
 mod damage;
 mod filter;
@@ -932,7 +933,7 @@ struct ListBuilder {
     /// The viewport at the origin, the positioning area of `background-attachment: fixed`.
     viewport: Rect,
     /// The scroll offsets of the scrolled containers ([`lode_layout::LayoutTree::scroll_offsets`]).
-    scrolled: HashMap<lode_dom::NodeId, (f32, f32)>,
+    scrolled: lode_dom::NodeMap<(f32, f32)>,
     /// Open stacking contexts with a `transform` or `filter` (the box and its descendants are
     /// inside): a `fixed` background layer is a `scroll` one there.
     no_fixed: usize,
@@ -945,9 +946,9 @@ struct ListBuilder {
     /// ancestor reaches it.)
     fixed_blocked: usize,
     /// The vertical shifts of the sticky boxes the rasterizer places, by node.
-    sticky: HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
+    sticky: lode_dom::NodeMap<lode_layout::StickyShift>,
     /// The scroll containers whose content the rasterizer moves, by node.
-    scrollers: HashMap<lode_dom::NodeId, ScrollLayer>,
+    scrollers: lode_dom::NodeMap<ScrollLayer>,
 }
 
 /// Most outline rings painted for inline element fragments (one per line fragment of an inline
@@ -2265,9 +2266,9 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
         false,
         None,
         &BackgroundImages::new(),
-        &FrameMap::new(),
-        &HashMap::new(),
-        &HashMap::new(),
+        &FrameMap::default(),
+        &Default::default(),
+        &Default::default(),
     )
     .0
 }
@@ -2312,14 +2313,14 @@ pub struct FrameContent {
 }
 
 /// The nested documents to paint into `<iframe>` boxes, by the iframe element.
-pub type FrameMap = HashMap<lode_dom::NodeId, FrameContent>;
+pub type FrameMap = lode_dom::NodeMap<FrameContent>;
 
 /// [`build_display_list_with_hits`] with the images of `url()` background layers.
 pub fn build_display_list_with_images(
     tree: &lode_layout::LayoutTree,
     images: &BackgroundImages,
 ) -> (DisplayList, HitMap) {
-    build_display_list_with_frames(tree, None, images, &FrameMap::new())
+    build_display_list_with_frames(tree, None, images, &FrameMap::default())
 }
 
 /// [`build_display_list_with_images`] that also paints nested documents into the content boxes
@@ -2339,7 +2340,7 @@ pub fn build_display_list_with_frames(
     images: &BackgroundImages,
     frames: &FrameMap,
 ) -> (DisplayList, HitMap) {
-    build_display_list_with_sticky(tree, doc, images, frames, &HashMap::new())
+    build_display_list_with_sticky(tree, doc, images, frames, &Default::default())
 }
 
 /// [`build_display_list_with_frames`] for a tree from [`lode_layout::viewport_for_compositor`]:
@@ -2351,9 +2352,16 @@ pub fn build_display_list_with_sticky(
     doc: Option<&lode_dom::Document>,
     images: &BackgroundImages,
     frames: &FrameMap,
-    sticky: &HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
+    sticky: &lode_dom::NodeMap<lode_layout::StickyShift>,
 ) -> (DisplayList, HitMap) {
-    build_display_list_with_layers(tree, doc, images, frames, sticky, &HashMap::new())
+    build_display_list_with_layers(
+        tree,
+        doc,
+        images,
+        frames,
+        sticky,
+        &lode_dom::NodeMap::default(),
+    )
 }
 
 /// [`build_display_list_with_sticky`] that also paints the content of each container in
@@ -2365,8 +2373,8 @@ pub fn build_display_list_with_layers(
     doc: Option<&lode_dom::Document>,
     images: &BackgroundImages,
     frames: &FrameMap,
-    sticky: &HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
-    scrollers: &HashMap<lode_dom::NodeId, ScrollLayer>,
+    sticky: &lode_dom::NodeMap<lode_layout::StickyShift>,
+    scrollers: &lode_dom::NodeMap<ScrollLayer>,
 ) -> (DisplayList, HitMap) {
     let (list, hits) = build_lists(tree, true, doc, images, frames, sticky, scrollers);
     (list, hits.unwrap_or_default())
@@ -2378,8 +2386,8 @@ fn build_lists(
     doc: Option<&lode_dom::Document>,
     images: &BackgroundImages,
     frames: &FrameMap,
-    sticky: &HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
-    scrollers: &HashMap<lode_dom::NodeId, ScrollLayer>,
+    sticky: &lode_dom::NodeMap<lode_layout::StickyShift>,
+    scrollers: &lode_dom::NodeMap<ScrollLayer>,
 ) -> (DisplayList, Option<HitMap>) {
     let mut motion = Vec::new();
     let mut out = ListBuilder {
@@ -3074,7 +3082,7 @@ fn paint_head<'a>(
             },
             Extent::of_rect(rect),
         );
-    } else if has_area {
+    } else if has_area && !controls::covers_background(b) {
         paint_backgrounds(out, b, frame, canvas, images, (&dims, rect, radii));
     }
     if shadows {
@@ -7471,6 +7479,7 @@ fn blend_mode(m: lode_css::BlendMode) -> tiny_skia::BlendMode {
         M::Saturation => B::Saturation,
         M::Color => B::Color,
         M::Luminosity => B::Luminosity,
+        M::PlusLighter => B::Plus,
     }
 }
 
@@ -7947,7 +7956,21 @@ fn draw_text_shadow(
         .pre_translate(dx, dy);
     let run = sh.run;
     let mut pen = 0.0f32;
+    // Bitmap glyphs cast the shadow of their alpha, gathered here first.
+    let mut bitmaps: Option<Pixmap> = None;
     for (index, g) in run.glyphs.iter().enumerate() {
+        if fonts.has_glyph_bitmap(g.font, g.glyph_id) {
+            if bitmaps.is_none() {
+                bitmaps = Pixmap::new(pw as u32, ph as u32);
+            }
+            if let Some(surface) = bitmaps.as_mut() {
+                let mut draw = run.bitmap(ts, g, pen, index, fonts);
+                draw.opacity = 1.0;
+                draw.draw(surface, fonts);
+            }
+            pen += g.x_advance;
+            continue;
+        }
         for glyph in outline_ids(fonts, g) {
             let Some(path) = cached_glyph_path(cache, fonts, g.font, glyph, run.size, run.skew)
             else {
@@ -7968,6 +7991,9 @@ fn draw_text_shadow(
             }
         }
         pen += g.x_advance;
+    }
+    if let Some(surface) = &bitmaps {
+        color_bitmap::add_alpha(mask.data_mut(), surface);
     }
     for l in sh.lines {
         if let Some(r) = tiny_skia::Rect::from_xywh(l.x, l.y, l.width, l.height) {
@@ -8427,6 +8453,12 @@ impl GlyphRun<'_> {
                     continue;
                 }
             }
+            // A colour bitmap glyph: the image, faded by the text colour's alpha.
+            let bitmap = self.bitmap(ts, g, pen, i, fonts);
+            if bitmap.draw(target, fonts) {
+                pen += g.x_advance;
+                continue;
+            }
             let path = cached_glyph_path(cache, fonts, g.font, g.glyph_id, self.size, self.skew);
             let Some(path) = path else {
                 pen += g.x_advance;
@@ -8527,6 +8559,25 @@ impl GlyphRun<'_> {
         mut draw: impl FnMut(&mut Pixmap, &Path, Transform),
     ) {
         draw(target, path, self.glyph_transform(ts, g, pen, index, fonts));
+    }
+
+    /// The bitmap draw of glyph `g` (`index` in the run) at its pen position.
+    fn bitmap(
+        &self,
+        ts: Transform,
+        g: &ShapedGlyph,
+        pen: f32,
+        index: usize,
+        fonts: &lode_text::FontContext,
+    ) -> color_bitmap::BitmapDraw {
+        color_bitmap::BitmapDraw {
+            font: g.font,
+            glyph: g.glyph_id,
+            size: self.size,
+            skew: self.skew,
+            ts: self.glyph_transform(ts, g, pen, index, fonts),
+            opacity: f32::from(self.tint.a) / 255.0,
+        }
     }
 
     fn glyph_transform(
@@ -14775,6 +14826,8 @@ mod stacking_tests;
 #[cfg(test)]
 mod filter_tests;
 
+#[cfg(test)]
+mod bitmap_glyph_tests;
 #[cfg(test)]
 mod blend_tests;
 #[cfg(test)]

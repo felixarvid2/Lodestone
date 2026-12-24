@@ -11,8 +11,8 @@ use std::{
 use lode_net::MockFetcher;
 use lodestone::{
     AllowAll, CancelToken, CredentialsMode, Destination, Engine, EngineConfig, FetchError,
-    FetchRequest, FetchResponse, Fetcher, LoadMode, RequestMode, View, ViewConfig, ViewEvent,
-    ViewServices,
+    FetchRequest, FetchResponse, Fetcher, LoadMode, RequestMode, ScriptLimits, View, ViewConfig,
+    ViewEvent, ViewServices,
 };
 
 const PAGE: &str = "https://a.test/app/page";
@@ -59,12 +59,17 @@ pub(super) fn run(mock: Arc<MockFetcher>) -> Vec<ViewEvent> {
 }
 
 pub(super) fn start(fetcher: Arc<dyn Fetcher>) -> View {
-    start_in(LoadMode::Immediate, fetcher)
+    start_in(LoadMode::Immediate, fetcher, ScriptLimits::default())
 }
 
-pub(super) fn start_in(mode: LoadMode, fetcher: Arc<dyn Fetcher>) -> View {
+pub(super) fn start_in(
+    mode: LoadMode,
+    fetcher: Arc<dyn Fetcher>,
+    script_limits: ScriptLimits,
+) -> View {
     let e = Engine::new(EngineConfig {
         scripting: true,
+        script_limits,
         ..Default::default()
     });
     let mut v: View = e.create_view_with(
@@ -80,7 +85,7 @@ pub(super) fn start_in(mode: LoadMode, fetcher: Arc<dyn Fetcher>) -> View {
     v
 }
 
-fn settle(v: &mut View) -> Vec<ViewEvent> {
+pub(super) fn settle(v: &mut View) -> Vec<ViewEvent> {
     let deadline = Instant::now() + Duration::from_secs(8);
     while v.pending_subresources() > 0 {
         assert!(Instant::now() < deadline, "module still pending");
@@ -483,11 +488,14 @@ fn modules_never_fetch_non_http_urls() {
         let mock = page(
             r#"<script type=module>
               import('file:///etc/passwd').catch(e => console.log('file', e.name));
+              import('data:text/javascript,import "file:///etc/passwd"').catch(e => console.log('inner', e.name));
             </script>"#,
             "",
         );
         let events = run(mock.clone());
-        assert_eq!(console(&events), ["file TypeError"]);
+        let mut lines = console(&events);
+        lines.sort_unstable();
+        assert_eq!(lines, ["file TypeError", "inner TypeError"]);
         assert_eq!(mock.calls().len(), 1);
     });
 }
@@ -650,9 +658,9 @@ fn the_module_count_and_byte_budget_are_capped_per_page() {
             js(
                 &mock,
                 &format!("/app/group{g}.js"),
-                &imports(&format!("n{g}-"), 250),
+                &imports(&format!("n{g}-"), 1000),
             );
-            for i in 0..250 {
+            for i in 0..1000 {
                 js(&mock, &format!("/app/n{g}-{i}.js"), "");
             }
         }
@@ -666,7 +674,7 @@ fn the_module_count_and_byte_budget_are_capped_per_page() {
             ["and the next", "first", "over the count"],
             "{events:?}"
         );
-        assert!(mock.calls().len() <= 1 + 1024);
+        assert!(mock.calls().len() <= 1 + 4096);
 
         // Five sources of 900 KB go over the page's 4 MiB of script.
         let pad = format!("/*{}*/", "x".repeat(900_000));
@@ -1167,7 +1175,7 @@ fn dynamic_graph_keeps_csp_across_redirects_and_typed_reexports() {
 #[test]
 fn module_graph_limits_and_rejected_attributes_fail_before_fetch() {
     big_stack(|| {
-        let imports = (0..257)
+        let imports = (0..4097)
             .map(|i| format!("import './{i}';"))
             .collect::<String>();
         let mock = page(

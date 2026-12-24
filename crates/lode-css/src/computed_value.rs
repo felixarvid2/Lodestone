@@ -252,7 +252,36 @@ fn term_text(op: crate::TermOp, args: Vec<String>) -> String {
         crate::TermOp::Min => format!("min({})", args.join(", ")),
         crate::TermOp::Max => format!("max({})", args.join(", ")),
         crate::TermOp::Sum => format!("({})", args.join(" + ")),
+        crate::TermOp::Nl(op) => match &args[..] {
+            [a] => nl_text(op, a, ""),
+            [a, b, ..] => nl_text(op, a, b),
+            [] => String::new(),
+        },
+        crate::TermOp::Math(op) => math_text(op, args),
     }
+}
+
+/// The numbers among the arguments are written as the lengths they are counted in.
+fn math_text(op: crate::MathOp, args: Vec<String>) -> String {
+    use crate::MathOp;
+    let name = match op {
+        MathOp::Mul => return format!("({})", args.join(" * ")),
+        MathOp::Div => return format!("({})", args.join(" / ")),
+        MathOp::Sign => "sign",
+        MathOp::Progress => "progress",
+        MathOp::Sin => "sin",
+        MathOp::Cos => "cos",
+        MathOp::Tan => "tan",
+        MathOp::Asin => "asin",
+        MathOp::Acos => "acos",
+        MathOp::Atan => "atan",
+        MathOp::Atan2 => "atan2",
+        MathOp::Pow => "pow",
+        MathOp::Sqrt => "sqrt",
+        MathOp::Log => "log",
+        MathOp::Exp => "exp",
+    };
+    format!("{name}({})", args.join(", "))
 }
 
 /// A computed `calc()` without a `calc()` around it, and whether it is one function call.
@@ -305,7 +334,7 @@ fn calc_text(c: &crate::Calc) -> String {
     }
 }
 
-fn lp(v: LengthPercentage) -> String {
+pub(crate) fn lp(v: LengthPercentage) -> String {
     match v {
         LengthPercentage::Px(p) => px(p),
         LengthPercentage::Percent(p) => percent(p),
@@ -644,6 +673,10 @@ fn align_items(a: AlignItems) -> &'static str {
         AlignItems::SafeFlexEnd => "safe flex-end",
         AlignItems::Start => "start",
         AlignItems::End => "end",
+        AlignItems::SelfStart => "self-start",
+        AlignItems::SelfEnd => "self-end",
+        AlignItems::Left => "left",
+        AlignItems::Right => "right",
         AlignItems::FlowStart => "flow-start",
         AlignItems::FlowEnd => "flow-end",
     }
@@ -708,6 +741,7 @@ fn blend(b: BlendMode) -> &'static str {
         BlendMode::Saturation => "saturation",
         BlendMode::Color => "color",
         BlendMode::Luminosity => "luminosity",
+        BlendMode::PlusLighter => "plus-lighter",
     }
 }
 
@@ -1130,6 +1164,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             AlignContent::SafeEnd => "safe end",
             AlignContent::SafeFlexEnd => "safe flex-end",
             AlignContent::Start => "start",
+            AlignContent::Baseline => "baseline",
             AlignContent::End => "end",
         }
         .into()
@@ -1169,6 +1204,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
                     .join(", ")
             }
         }
+    }),
+    ("animation-composition", |s, _| {
+        crate::animation::serialize_animation_composition(s)
     }),
     ("animation-delay", |s, _| crate::animation::serialize(s, 3)),
     ("animation-direction", |s, _| {
@@ -1356,6 +1394,8 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             Clear::Left => "left",
             Clear::Right => "right",
             Clear::Both => "both",
+            Clear::InlineStart => "inline-start",
+            Clear::InlineEnd => "inline-end",
         }
         .into()
     }),
@@ -2221,7 +2261,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
                 TextOverflowSide::String(s) => string(s),
             }
         }
-        match &s.text_overflow {
+        match &*s.text_overflow {
             TextOverflow::Clip => "clip".into(),
             TextOverflow::Ellipsis => "ellipsis".into(),
             TextOverflow::String(s) => string(s),
@@ -2281,10 +2321,11 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
-    ("top", |s, u| inset(s, u, 0)),
-    ("touch-action", |s, _| {
-        if s.touch_none { "none" } else { "auto" }.into()
+    ("timeline-scope", |s, _| {
+        crate::animation::serialize_timeline_scope(s)
     }),
+    ("top", |s, u| inset(s, u, 0)),
+    ("touch-action", |s, _| s.touch_action.to_css()),
     ("transform", |s, u| transform(s, u)),
     ("transform-origin", |s, u| transform_origin(s, u)),
     ("transform-style", |s, _| s.transform_style.to_css().into()),
@@ -2691,6 +2732,7 @@ mod tests {
             ("-webkit-text-stroke-width", "0px"),
             ("paint-order", "normal"),
             ("accent-color", "auto"),
+            ("animation-composition", "replace"),
             ("animation-delay", "0s"),
             ("animation-direction", "normal"),
             ("animation-duration", "0s"),
@@ -2858,6 +2900,7 @@ mod tests {
             ("border-top-color", "rgb(0, 0, 0)"),
             ("box-sizing", "content-box"),
             ("field-sizing", "fixed"),
+            ("timeline-scope", "none"),
             ("top", "auto"),
             ("z-index", "auto"),
             ("zoom", "1"),

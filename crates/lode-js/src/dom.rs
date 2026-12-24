@@ -21,6 +21,8 @@
 //! is to a small traced cell that the wrapper owns and that points back at the wrapper; the cycle
 //! is collectable.)
 //!
+//! A wrapper that script has changed is kept with its node's tree: see [`changed`].
+//!
 //! # Pins
 //!
 //! Creating a wrapper takes one [`Document::pin`] on its node, so [`Document::collect`] keeps the
@@ -81,6 +83,7 @@
 mod aria;
 mod canvas;
 mod capture;
+mod changed;
 mod collections;
 pub mod cssom;
 pub(crate) mod custom;
@@ -141,6 +144,7 @@ mod shadow;
 mod sheets;
 pub(crate) use sheets::module_sheet;
 pub mod storage;
+mod svg;
 mod traversal;
 mod tree;
 pub(crate) mod trusted;
@@ -156,13 +160,14 @@ use std::cell::{Ref, RefCell, RefMut};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
+use boa_engine::native_function::{Replied, Reply};
 use boa_engine::object::ConstructorBuilder;
 use boa_engine::property::Attribute;
 use boa_engine::{
     Context, JsData, JsError, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction,
     js_string,
 };
-use boa_gc::{Finalize, Gc, GcRefCell, Trace, WeakGc};
+use boa_gc::{Finalize, Gc, GcRefCell, Trace, Tracer, WeakGc};
 use lode_dom::{Document, Namespace, NodeData, NodeId};
 
 pub(crate) use errors::describe as describe_exception;
@@ -192,9 +197,14 @@ pub const MAX_TREE_DEPTH: usize = 512;
 pub const MAX_SELECTOR_BYTES: usize = 1 << 16;
 /// Maximum UTF-8 input to one HTML fragment insertion or `DOMParser` call. Templating code on
 /// real sites inserts well over 16 KiB at once; node, depth and expanded-data caps still apply.
-pub const MAX_MARKUP_BYTES: usize = 1 << 20;
-/// Maximum bytes in one serialized HTML string or the expanded data of one fragment.
-pub const MAX_FRAGMENT_BYTES: usize = 1 << 20;
+pub const MAX_MARKUP_BYTES: usize = 4 << 20;
+/// Maximum bytes in the expanded data of one fragment.
+pub const MAX_FRAGMENT_BYTES: usize = 4 << 20;
+/// Maximum bytes of namespace URIs on the names of one XML document.
+pub const MAX_NAMESPACE_BYTES: usize = 1 << 20;
+/// Maximum bytes in one serialized HTML string: scripts read the markup of a whole page, which
+/// is several MiB on a news site's front page.
+pub const MAX_SERIALIZED_BYTES: usize = MAX_TEXT_BYTES;
 /// Maximum live documents created by DOMParser in one realm.
 pub const MAX_PARSED_DOCUMENTS: usize = 256;
 /// The live documents that DOMParser may have created in one realm whatever their size. With
@@ -293,6 +303,7 @@ struct Protos {
     node: JsObject,
     element: JsObject,
     svg_element: JsObject,
+    mathml_element: JsObject,
     html_element: JsObject,
     extra_html: HashMap<&'static str, JsObject>,
     /// The interfaces of the SVG elements that have one of their own.
@@ -315,6 +326,8 @@ struct Protos {
     iframe: JsObject,
     text: JsObject,
     comment: JsObject,
+    cdata_section: JsObject,
+    processing_instruction: JsObject,
     document: JsObject,
     xml_document: JsObject,
     html_document: JsObject,
@@ -343,12 +356,14 @@ pub(crate) struct Shared {
     referrer: RefCell<String>,
     doc: Rc<RefCell<Document>>,
     map: RefCell<lode_dom::NodeMap<WeakGc<WrapCell>>>,
+    changed: changed::Changed,
     /// Static lists can follow an adopted node before its first wrapper exists.
     snapshots: collections::snapshot::Pins,
     cursors: positions::Cursors,
     controls: collections::controls::Controls,
     members: collections::members::Members,
     tokens: reflection::TokenCache,
+    selectors: lookup::Selectors,
     insertion: RefCell<legacy::InsertionPoint>,
     /// Nodes whose wrapper (or collection) was finalized and whose pin is still held.
     released: RefCell<Vec<NodeId>>,
@@ -390,11 +405,13 @@ impl Shared {
             referrer: RefCell::default(),
             doc,
             map: RefCell::new(Default::default()),
+            changed: Default::default(),
             snapshots: Default::default(),
             cursors: Default::default(),
             controls: Default::default(),
             members: Default::default(),
             tokens: Default::default(),
+            selectors: Default::default(),
             insertion: Default::default(),
             released: RefCell::new(Vec::new()),
             scripts: RefCell::default(),
@@ -516,17 +533,64 @@ impl Shared {
 }
 
 /// The native data of a node wrapper.
-#[derive(Trace, JsData)]
+#[derive(JsData)]
 struct NodeWrapper {
-    #[unsafe_ignore_trace]
     id: NodeId,
-    #[unsafe_ignore_trace]
     shared: Rc<Shared>,
     // Weak attribute wrappers, allocated on first use.
     attributes: Option<Box<traversal::Watched>>,
+    // The objects that stand for parts of the element, made on first use.
+    parts: Option<Box<Parts>>,
     /// Keeps the weak map's target alive exactly as long as the wrapper.
     #[allow(dead_code)]
     cell: Gc<WrapCell>,
+}
+
+/// What an element's wrapper hands out again and again. Each object holds the wrapper in turn; the
+/// collector sees both ways.
+#[derive(Default, Trace, Finalize)]
+struct Parts {
+    style: Option<JsObject>,
+    /// By `reflection::ATTRIBUTES`.
+    tokens: [Option<JsObject>; 7],
+    dataset: Option<JsObject>,
+    children: Option<JsObject>,
+    child_nodes: Option<JsObject>,
+}
+
+/// The part `which` of the element with the wrapper `this`, made by `make` the first time.
+fn part(
+    this: &JsValue,
+    ctx: &mut Context,
+    which: impl Fn(&mut Parts) -> &mut Option<JsObject>,
+    make: impl FnOnce(&mut Context) -> JsResult<JsObject>,
+) -> JsResult<JsValue> {
+    let element = this.object().ok_or_else(illegal)?;
+    let wrapper = || element.downcast_mut::<NodeWrapper>().ok_or_else(illegal);
+    if let Some(parts) = &mut wrapper()?.parts
+        && let Some(known) = which(parts)
+    {
+        return Ok(known.clone().into());
+    }
+    let made = make(ctx)?;
+    *which(wrapper()?.parts.get_or_insert_default()) = Some(made.clone());
+    Ok(made.into())
+}
+
+impl Trace for NodeWrapper {
+    fn trace(&self, tracer: &mut Tracer<'_, '_>) {
+        self.attributes.trace(tracer);
+        self.parts.trace(tracer);
+        self.cell.trace(tracer);
+        self.shared.reach_changed(self.id, tracer);
+    }
+
+    fn run_finalizer(&self) {
+        self.finalize();
+        self.attributes.run_finalizer();
+        self.parts.run_finalizer();
+        self.cell.run_finalizer();
+    }
 }
 
 impl Finalize for NodeWrapper {
@@ -552,7 +616,7 @@ fn invalid_character(shared: &Shared, what: &str) -> JsError {
 
 /// The node and shared state of a wrapper `this`.
 fn this_wrapper(this: &JsValue) -> JsResult<(NodeId, Rc<Shared>)> {
-    let obj = this.as_object().ok_or_else(illegal)?;
+    let obj = this.object().ok_or_else(illegal)?;
     let w = obj.downcast_ref::<NodeWrapper>().ok_or_else(illegal)?;
     Ok((w.id, w.shared.clone()))
 }
@@ -600,7 +664,7 @@ fn this_parent_node(this: &JsValue) -> JsResult<(NodeId, Rc<Shared>)> {
 /// node) or `WrongDocumentError` (a node of another document).
 fn arg_node(shared: &Rc<Shared>, v: &JsValue, what: &str) -> JsResult<NodeId> {
     let obj = v
-        .as_object()
+        .object()
         .ok_or_else(|| type_error(format!("{what} is not of type 'Node'")))?;
     let w = obj
         .downcast_ref::<NodeWrapper>()
@@ -671,13 +735,15 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
             Some(NodeData::Element(e)) if e.namespace == Namespace::Svg => {
                 p.extra_svg.get(e.name.as_str()).unwrap_or(&p.svg_element)
             }
+            Some(NodeData::Element(e)) if e.namespace == Namespace::MathMl => &p.mathml_element,
             Some(NodeData::Element(_)) => &p.element,
+            Some(NodeData::Text(_)) if doc.is_cdata_section(id) => &p.cdata_section,
             Some(NodeData::Text(_)) => &p.text,
             Some(NodeData::Comment(_)) => &p.comment,
             Some(NodeData::Document) if shared.xml.get().is_some() => &p.xml_document,
             Some(NodeData::Document) => &p.html_document,
             Some(NodeData::Doctype { .. }) => &p.doctype,
-            Some(NodeData::ProcessingInstruction { .. }) => &p.node,
+            Some(NodeData::ProcessingInstruction { .. }) => &p.processing_instruction,
             Some(NodeData::TemplateContents) => &p.fragment,
             Some(NodeData::ShadowRoot(_)) => &p.shadow_root,
         }
@@ -694,6 +760,7 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
             id,
             shared: shared.clone(),
             attributes: None,
+            parts: None,
             cell: cell.clone(),
         },
     );
@@ -788,9 +855,66 @@ fn getter(b: &mut Builder<'_>, name: &'static str, get: Native) {
     );
 }
 
+/// [`getter`] with an answer for a node that needs no script context: `None` leaves it to `get`,
+/// which must answer the same.
+fn quick_getter(
+    b: &mut Builder<'_>,
+    name: &'static str,
+    get: NativeFunction,
+    quick: impl Fn(&NodeWrapper, &Document, Reply<'_, '_>) -> Option<Replied> + Copy + 'static,
+) {
+    let get = quick_function(get, quick).to_js_function(b.context().realm());
+    let flags = Attribute::CONFIGURABLE | Attribute::ENUMERABLE;
+    b.accessor(JsString::from(name), Some(get), None, flags);
+}
+
+/// `get` asking `quick` first, as [`quick_getter`] says.
+fn quick_function(
+    get: NativeFunction,
+    quick: impl Fn(&NodeWrapper, &Document, Reply<'_, '_>) -> Option<Replied> + Copy + 'static,
+) -> NativeFunction {
+    get.with_quick(move |this, reply| {
+        let wrapper = this.downcast_ref::<NodeWrapper>()?;
+        let doc = wrapper.shared.doc.try_borrow().ok()?;
+        doc.get(wrapper.id)?;
+        quick(&wrapper, &doc, reply)
+    })
+}
+
+/// Answers with the wrapper of a node, or null: only a node that has one already.
+fn quick_wrap(shared: &Shared, id: Option<NodeId>, reply: Reply<'_, '_>) -> Option<Replied> {
+    let Some(id) = id else {
+        return Some(reply.null());
+    };
+    let cell = shared.map.borrow().get(&id)?.upgrade()?;
+    let wrapper = cell.obj.borrow();
+    reply.object(wrapper.as_ref()?)
+}
+
+/// Finds a node from another.
+type Pick = dyn Fn(&Document, NodeId) -> Option<NodeId>;
+
+/// A getter of the node that `pick` finds, or null. `get` is the one for what is no node, or has
+/// no wrapper yet.
+fn link_getter(
+    b: &mut Builder<'_>,
+    name: &'static str,
+    get: fn(&JsValue, &Pick) -> JsResult<JsValue>,
+    pick: impl Fn(&Document, NodeId) -> Option<NodeId> + Copy + 'static,
+) {
+    let slow = NativeFunction::from_copy_closure(move |this, _, _| get(this, &pick));
+    quick_getter(b, name, slow, move |node, doc, reply| {
+        quick_wrap(&node.shared, pick(doc, node.id), reply)
+    });
+}
+
 /// Adds a read-write accessor to the interface's prototype.
 fn accessor(b: &mut Builder<'_>, name: &'static str, get: Native, set: Native) {
-    let g = NativeFunction::from_fn_ptr(get).to_js_function(b.context().realm());
+    accessor_with(b, name, NativeFunction::from_fn_ptr(get), set);
+}
+
+fn accessor_with(b: &mut Builder<'_>, name: &'static str, get: NativeFunction, set: Native) {
+    let g = get.to_js_function(b.context().realm());
     let s = observer::native(set).to_js_function(b.context().realm());
     b.accessor(
         JsString::from(name),

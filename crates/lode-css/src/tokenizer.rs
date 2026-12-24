@@ -119,7 +119,7 @@ impl Tokenizer {
             self.i += 2;
             loop {
                 match self.at(0) {
-                    None => return,
+                    None => return self.close("*/"),
                     Some('*') if self.at(1) == Some('/') => {
                         self.i += 2;
                         break;
@@ -130,10 +130,19 @@ impl Tokenizer {
         }
     }
 
+    /// Writes what ends the token that the end of the input is in.
+    fn close(&mut self, with: &str) {
+        self.c.extend(with.chars());
+        self.i = self.c.len();
+    }
+
     /// Called with the backslash already consumed.
     fn consume_escape(&mut self) -> char {
         match self.at(0) {
-            None => '\u{FFFD}',
+            None => {
+                self.close("\u{FFFD}");
+                '\u{FFFD}'
+            }
             Some(c) if c.is_ascii_hexdigit() => {
                 let mut v: u32 = 0;
                 let mut n = 0;
@@ -247,7 +256,10 @@ impl Tokenizer {
         let mut s = String::new();
         loop {
             match self.at(0) {
-                None => return Token::String(s),
+                None => {
+                    self.close(if ending == '"' { "\"" } else { "'" });
+                    return Token::String(s);
+                }
                 Some(c) if c == ending => {
                     self.i += 1;
                     return Token::String(s);
@@ -256,7 +268,11 @@ impl Tokenizer {
                 Some('\\') => {
                     self.i += 1;
                     match self.at(0) {
-                        None => {}
+                        // It stands for nothing, and would take the quote that is added.
+                        None => {
+                            self.c.pop();
+                            self.i = self.c.len();
+                        }
                         Some('\n') => self.i += 1,
                         Some(_) => s.push(self.consume_escape()),
                     }
@@ -293,7 +309,10 @@ impl Tokenizer {
         let mut s = String::new();
         loop {
             match self.at(0) {
-                None => return Token::Url(s),
+                None => {
+                    self.close(")");
+                    return Token::Url(s);
+                }
                 Some(')') => {
                     self.i += 1;
                     return Token::Url(s);
@@ -303,7 +322,10 @@ impl Tokenizer {
                         self.i += 1;
                     }
                     match self.at(0) {
-                        None => return Token::Url(s),
+                        None => {
+                            self.close(")");
+                            return Token::Url(s);
+                        }
                         Some(')') => {
                             self.i += 1;
                             return Token::Url(s);
@@ -496,6 +518,10 @@ pub(crate) fn tokenize(input: &str) -> Vec<Token> {
 
 /// Token end positions in the preprocessed character buffer let CSSOM keep
 /// the original spelling, including escapes and quoted semicolons.
+///
+/// The end of the input ends every string, comment, function and block that is open (CSS Syntax 3
+/// §5.4.7 to §5.4.9): `calc(100% - 4px` is a value. What ends them is added to the tokens and to
+/// the buffer.
 pub(crate) fn tokenize_with_ends(
     input: &str,
     mut save: impl FnMut(usize),
@@ -506,14 +532,29 @@ pub(crate) fn tokenize_with_ends(
         unicode_range: false,
     };
     let mut out = Vec::new();
+    let mut open = Vec::new();
     while let Some(tok) = t.next_token() {
         match &tok {
             Token::Ident(n) if n.eq_ignore_ascii_case("unicode-range") => t.unicode_range = true,
             Token::Semicolon | Token::LBrace | Token::RBrace => t.unicode_range = false,
             _ => {}
         }
+        match &tok {
+            Token::Function(_) | Token::LParen => open.push((")", Token::RParen)),
+            Token::LBracket => open.push(("]", Token::RBracket)),
+            Token::LBrace => open.push(("}", Token::RBrace)),
+            Token::RParen | Token::RBracket | Token::RBrace => {
+                open.pop_if(|(_, end)| *end == tok);
+            }
+            _ => {}
+        }
         save(t.i);
         out.push(tok);
+    }
+    while let Some((text, end)) = open.pop() {
+        t.close(text);
+        save(t.i);
+        out.push(end);
     }
     (out, t.c)
 }
@@ -601,6 +642,33 @@ mod tests {
                 Token::String(String::new())
             ]
         );
+    }
+
+    #[test]
+    fn the_end_of_the_input_ends_what_is_open() {
+        for (source, whole) in [
+            ("calc(100% - (4px", "calc(100% - (4px))"),
+            ("a([{b", "a([{b}])"),
+            ("a(]", "a(])"),
+            ("a{b:c(d}", "a{b:c(d})}"),
+            ("url( x.png", "url( x.png)"),
+            ("url(x ", "url(x )"),
+            ("url(\"x", "url(\"x\")"),
+            ("f('a", "f('a')"),
+            ("f(a /* b", "f(a /* b*/)"),
+            ("'a\\", "'a'"),
+            ("a\\", "a\\\u{FFFD}"),
+            ("a)", "a)"),
+        ] {
+            let mut ends = Vec::new();
+            let (tokens, chars) = tokenize_with_ends(source, |end| ends.push(end));
+            assert_eq!(chars.iter().collect::<String>(), whole, "{source}");
+            assert_eq!(tokens, tokenize(whole), "{source}");
+            assert_eq!(
+                (tokens.len(), ends.last()),
+                (ends.len(), Some(&chars.len()))
+            );
+        }
     }
 
     #[test]

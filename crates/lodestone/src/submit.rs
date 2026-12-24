@@ -71,7 +71,7 @@
 //!   (`enctype=text/plain`) or `multipart/form-data`, sent with the matching `Content-Type`
 //!   (with its `boundary` for multipart); the navigation carries an `Origin` header (`null` for
 //!   `load_html` documents). The body is at most [`lode_net::limits::MAX_REQUEST_BODY_BYTES`]
-//!   (1 MiB) and at most 10 000 controls are submitted; larger forms are refused. A `GET` query
+//!   (16 MiB) and at most 10 000 controls are submitted; larger forms are refused. A `GET` query
 //!   is capped by the same byte limit.
 //! - **Multipart** (HTML §4.10.21.8): the entry list keeps the `input type=file` controls in tree
 //!   order. A control contributes one file part per selected file (name, type and bytes), or,
@@ -84,7 +84,7 @@
 //!   sent as file parts. The body is encoded by `lode_js::dom::fetch::encode_form_data`, the
 //!   script Fetch encoder: `"`, CR and LF in names and file names become `%22`, `%0D`, `%0A`
 //!   (after names' newlines become CRLF), the boundary is random, and at most 1,024 parts and
-//!   1 MiB of encoded body are allowed (refused with `TooManyEntries` / `TooLarge` before
+//!   16 MiB of encoded body are allowed (refused with `TooManyEntries` / `TooLarge` before
 //!   anything is sent). Files are read under the same budget, so reading stops early.
 //! - **Redirects** after a `POST`: 301 and 302 become `GET`, 303 becomes `GET`, 307 and 308 keep
 //!   `POST` and the body (the redirect driver of `lode-net`); the body is dropped with the method.
@@ -451,7 +451,7 @@ fn frame_form_valid(doc: &Document, form: NodeId, submitter: Option<NodeId>) -> 
 /// one part per selected file, or one empty part (`filename=""`, `application/octet-stream`)
 /// without a selection. Encoded by the script Fetch encoder, which escapes `"`, CR and LF in
 /// names and file names, picks a random boundary, and refuses more than
-/// [`MAX_FORM_PARTS`] parts or more than 1 MiB of body (framing included) before it allocates it.
+/// [`MAX_FORM_PARTS`] parts or more than 16 MiB of body (framing included) before it allocates it.
 fn multipart(
     doc: &Document,
     form_node: NodeId,

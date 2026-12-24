@@ -137,6 +137,9 @@ use crate::{
 
 /// Most items in one `transition-*` list; a longer list is invalid.
 pub const MAX_TRANSITION_LIST: usize = 256;
+/// Most points of a `linear()` easing. Animation libraries sample a spring or a curve of their own
+/// every 10 ms: 2000 points for 20 s.
+const MAX_LINEAR_POINTS: usize = 8192;
 /// Most running transitions on one element, and on each of its generated boxes
 /// ([`TRANSITION_PSEUDOS`]).
 pub const MAX_RUNNING_PER_ELEMENT: usize = 64;
@@ -285,22 +288,17 @@ fn linear_points(points: &[(f32, f32)], x: f32) -> f32 {
         return x;
     };
     let last = points[points.len() - 1];
-    if x <= first.0 {
+    if x < first.0 {
         return first.1;
     }
-    if x >= last.0 {
+    // Not a number too.
+    if x.partial_cmp(&last.0) != Some(std::cmp::Ordering::Less) {
         return last.1;
     }
-    for w in points.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        if x >= a.0 && x <= b.0 {
-            if b.0 <= a.0 {
-                return b.1;
-            }
-            return a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0);
-        }
-    }
-    last.1
+    // The first point after `x`, and the last one that is not.
+    let i = points.partition_point(|p| p.0 <= x);
+    let (a, b) = (points[i - 1], points[i]);
+    a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0)
 }
 
 /// One item of `transition-property`.
@@ -656,7 +654,7 @@ pub(crate) fn parse_timing(c: &[Token]) -> Option<TimingFunction> {
 /// `linear(<number> <percentage>{0,2}, ...)` (CSS Easing 2 §3.1), with the missing inputs
 /// filled in as the specification says.
 fn parse_linear(a: &[&[Token]]) -> Option<TimingFunction> {
-    if a.len() > MAX_TRANSITION_LIST {
+    if a.len() > MAX_LINEAR_POINTS {
         return None;
     }
     let mut pts: Vec<(Option<f32>, f32)> = Vec::new();
@@ -856,7 +854,7 @@ pub(crate) fn parse(name: &str, toks: &[Token]) -> Option<Vec<(Prop, TransitionV
 // ---- values ----
 
 /// The properties that interpolate (see the module documentation).
-pub const ANIMATABLE_COUNT: usize = 46;
+pub const ANIMATABLE_COUNT: usize = 74;
 pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Color,
     Prop::BackgroundColor,
@@ -901,20 +899,50 @@ pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::ZIndex,
     Prop::Visibility,
     Prop::ClipPath,
+    Prop::ShapeOutside,
     Prop::Clip,
+    Prop::BorderTopLeftRadius,
+    Prop::BorderTopRightRadius,
+    Prop::BorderBottomRightRadius,
+    Prop::BorderBottomLeftRadius,
+    Prop::FontSize,
+    Prop::FontWeight,
+    Prop::LineHeight,
+    Prop::RowGap,
+    Prop::ColumnGap,
+    Prop::BackgroundPositionX,
+    Prop::BackgroundPositionY,
+    Prop::TransformOrigin,
+    Prop::PerspectiveOrigin,
+    Prop::CaretColor,
+    Prop::ColumnRuleColor,
+    Prop::Fill,
+    Prop::Stroke,
+    Prop::FillOpacity,
+    Prop::StrokeOpacity,
+    Prop::StrokeWidth,
+    Prop::StrokeDasharray,
+    Prop::StrokeDashoffset,
+    Prop::FlexBasis,
+    Prop::VerticalAlign,
     // Discrete: only with `allow-discrete` (see `Run::value`).
     Prop::Display,
     Prop::ContentVisibility,
+    Prop::PointerEvents,
+    Prop::OverflowX,
+    Prop::OverflowY,
 ];
 // Transforms, filters and shadows are animatable too; kept out of the array above so the array's
 // length stays a simple constant to check.
-const ANIMATABLE_LISTS: [Prop; 6] = [
+const ANIMATABLE_LISTS: [Prop; 8] = [
     Prop::Transform,
     Prop::Translate,
     Prop::Rotate,
     Prop::Scale,
     Prop::Filter,
     Prop::BoxShadow,
+    Prop::TextShadow,
+    Prop::BackdropFilter,
 ];
 
 pub(crate) fn is_animatable(p: Prop) -> bool {
@@ -974,7 +1002,37 @@ fn prop_name(p: Prop) -> &'static str {
         Prop::Scale => "scale",
         Prop::BoxShadow => "box-shadow",
         Prop::ClipPath => "clip-path",
+        Prop::ShapeOutside => "shape-outside",
         Prop::Clip => "clip",
+        Prop::BorderTopLeftRadius => "border-top-left-radius",
+        Prop::BorderTopRightRadius => "border-top-right-radius",
+        Prop::BorderBottomRightRadius => "border-bottom-right-radius",
+        Prop::BorderBottomLeftRadius => "border-bottom-left-radius",
+        Prop::FontSize => "font-size",
+        Prop::FontWeight => "font-weight",
+        Prop::LineHeight => "line-height",
+        Prop::RowGap => "row-gap",
+        Prop::ColumnGap => "column-gap",
+        Prop::BackgroundPositionX => "background-position-x",
+        Prop::BackgroundPositionY => "background-position-y",
+        Prop::TransformOrigin => "transform-origin",
+        Prop::PerspectiveOrigin => "perspective-origin",
+        Prop::CaretColor => "caret-color",
+        Prop::ColumnRuleColor => "column-rule-color",
+        Prop::Fill => "fill",
+        Prop::Stroke => "stroke",
+        Prop::FillOpacity => "fill-opacity",
+        Prop::StrokeOpacity => "stroke-opacity",
+        Prop::StrokeWidth => "stroke-width",
+        Prop::StrokeDasharray => "stroke-dasharray",
+        Prop::StrokeDashoffset => "stroke-dashoffset",
+        Prop::FlexBasis => "flex-basis",
+        Prop::VerticalAlign => "vertical-align",
+        Prop::PointerEvents => "pointer-events",
+        Prop::OverflowX => "overflow-x",
+        Prop::OverflowY => "overflow-y",
+        Prop::TextShadow => "text-shadow",
+        Prop::BackdropFilter => "backdrop-filter",
         _ => "",
     }
 }
@@ -1004,7 +1062,65 @@ pub enum AnimValue {
     Scale(Option<[f32; 3]>),
     Shadows(Vec<BoxShadow>),
     ClipPath(Option<Arc<crate::ClipPath>>),
+    ShapeOutside(Option<Arc<crate::ShapeOutside>>),
     Clip(Option<[Option<f32>; 4]>),
+    /// One corner of `border-radius`.
+    Radius(LengthPercentage, LengthPercentage),
+    LineHeight(crate::LineHeight),
+    Gap(crate::Gap),
+    /// `transform-origin`, `perspective-origin`.
+    Origin(crate::TransformOrigin),
+    /// One axis of `background-position`: percentage and px of each layer.
+    Positions(Vec<(f32, f32)>),
+    /// `fill`, `stroke`.
+    Paint(crate::svg::SvgPaint),
+    Dashes(Arc<[LengthPercentage]>),
+    PointerEvents(crate::PointerEvents),
+    Overflow(crate::Overflow),
+    /// `caret-color`; `None` is `auto`.
+    CaretColor(Option<Color>),
+    FlexBasis(crate::FlexBasis),
+    VerticalAlign(crate::VerticalAlign),
+}
+
+/// `filter` / `backdrop-filter` with `currentcolor` shadows resolved against `color`.
+fn read_filters(list: &[crate::FilterFunction], color: Color) -> Vec<crate::FilterFunction> {
+    list.iter()
+        .map(|f| match *f {
+            crate::FilterFunction::DropShadow {
+                offset_x,
+                offset_y,
+                blur,
+                color: None,
+            } => crate::FilterFunction::DropShadow {
+                offset_x,
+                offset_y,
+                blur,
+                color: Some(color),
+            },
+            other => other,
+        })
+        .collect()
+}
+
+fn svg_style(s: &ComputedStyle) -> &crate::svg::SvgStyle {
+    s.svg.as_deref().unwrap_or(crate::svg::SvgStyle::initial())
+}
+
+fn set_svg(s: &mut ComputedStyle, set: impl FnOnce(&mut crate::svg::SvgStyle)) {
+    let mut style = svg_style(s).clone();
+    set(&mut style);
+    s.svg = Some(Arc::new(style));
+}
+
+/// The corner of `border-radius` that `p` names.
+fn corner(r: &mut crate::BorderRadius, p: Prop) -> &mut crate::CornerRadius {
+    match p {
+        Prop::BorderTopLeftRadius => &mut r.top_left,
+        Prop::BorderTopRightRadius => &mut r.top_right,
+        Prop::BorderBottomRightRadius => &mut r.bottom_right,
+        _ => &mut r.bottom_left,
+    }
 }
 
 /// A computed sizing value (see [`AnimValue::Size`]).
@@ -1117,22 +1233,60 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
         Prop::Display => V::Display(s.display),
         Prop::ContentVisibility => V::ContentVisibility(s.content_visibility),
         Prop::Transform => V::Transform(s.transform.clone()),
-        Prop::Filter => V::Filters(
-            s.filter
+        Prop::Filter => V::Filters(read_filters(&s.filter, s.color)),
+        Prop::BackdropFilter => V::Filters(read_filters(&s.backdrop_filter, s.color)),
+        Prop::BorderTopLeftRadius
+        | Prop::BorderTopRightRadius
+        | Prop::BorderBottomRightRadius
+        | Prop::BorderBottomLeftRadius => {
+            let c = corner(&mut s.border_radius.clone(), p).clone();
+            V::Radius(c.horizontal, c.vertical)
+        }
+        Prop::FontSize => V::Number(s.font_size),
+        Prop::FontWeight => V::Number(f32::from(s.font_weight)),
+        Prop::LineHeight => V::LineHeight(s.line_height),
+        Prop::RowGap => V::Gap(s.row_gap.clone()),
+        Prop::ColumnGap => V::Gap(s.column_gap.clone()),
+        Prop::BackgroundPositionX => V::Positions(
+            s.background_layers
                 .iter()
-                .map(|f| match *f {
-                    crate::FilterFunction::DropShadow {
-                        offset_x,
-                        offset_y,
-                        blur,
-                        color: None,
-                    } => crate::FilterFunction::DropShadow {
-                        offset_x,
-                        offset_y,
-                        blur,
-                        color: Some(s.color),
-                    },
-                    other => other,
+                .map(|l| (l.position.x_percent, l.position.x_px))
+                .collect(),
+        ),
+        Prop::BackgroundPositionY => V::Positions(
+            s.background_layers
+                .iter()
+                .map(|l| (l.position.y_percent, l.position.y_px))
+                .collect(),
+        ),
+        Prop::TransformOrigin => V::Origin(s.transform_origin.clone()),
+        Prop::PerspectiveOrigin => V::Origin(s.perspective_origin.clone()),
+        Prop::CaretColor => V::CaretColor(s.caret_color),
+        Prop::ColumnRuleColor => V::Color(s.column_rule_color),
+        // `currentcolor` stays: a change of `color` is not a change of these.
+        Prop::Fill => V::Paint(svg_style(s).fill.clone()),
+        Prop::Stroke => V::Paint(svg_style(s).stroke.clone()),
+        Prop::FillOpacity => V::Number(svg_style(s).fill_opacity),
+        Prop::StrokeOpacity => V::Number(svg_style(s).stroke_opacity),
+        Prop::StrokeWidth => V::Lp(svg_style(s).stroke_width.clone()),
+        Prop::StrokeDasharray => V::Dashes(svg_style(s).stroke_dasharray.clone()),
+        Prop::StrokeDashoffset => V::Lp(svg_style(s).stroke_dashoffset.clone()),
+        Prop::PointerEvents => V::PointerEvents(s.pointer_events),
+        Prop::FlexBasis => V::FlexBasis(s.flex_basis.clone()),
+        Prop::VerticalAlign => V::VerticalAlign(s.vertical_align.clone()),
+        Prop::OverflowX => V::Overflow(s.overflow_x),
+        Prop::OverflowY => V::Overflow(s.overflow_y),
+        // A text shadow is a box shadow without spread.
+        Prop::TextShadow => V::Shadows(
+            s.text_shadow
+                .iter()
+                .map(|t| BoxShadow {
+                    offset_x: t.offset_x,
+                    offset_y: t.offset_y,
+                    blur: t.blur,
+                    spread: 0.,
+                    color: Some(t.color.unwrap_or(s.color)),
+                    inset: false,
                 })
                 .collect(),
         ),
@@ -1140,6 +1294,7 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
         Prop::Rotate => V::Rotate(s.rotate()),
         Prop::Scale => V::Scale(s.scale()),
         Prop::ClipPath => V::ClipPath(s.clip_path.clone()),
+        Prop::ShapeOutside => V::ShapeOutside(s.shape_outside.clone()),
         Prop::Clip => V::Clip(s.clip),
         Prop::BoxShadow => V::Shadows(
             s.box_shadow
@@ -1271,7 +1426,26 @@ fn sanitize(v: &AnimValue) -> AnimValue {
                 .collect(),
         ),
         V::ClipPath(c) => V::ClipPath(c.as_ref().map(|c| Arc::new(fin_clip_path(c)))),
+        V::ShapeOutside(s) => V::ShapeOutside(s.as_ref().map(|s| {
+            Arc::new(crate::ShapeOutside {
+                shape: s.shape.as_ref().map(fin_shape),
+                ..(**s).clone()
+            })
+        })),
         V::Clip(c) => V::Clip(c.map(|c| c.map(|v| v.map(fin)))),
+        V::Radius(x, y) => V::Radius(fin_lp(x), fin_lp(y)),
+        V::LineHeight(crate::LineHeight::Px(v)) => V::LineHeight(crate::LineHeight::Px(fin(*v))),
+        V::Gap(crate::Gap::Size(v)) => V::Gap(crate::Gap::Size(fin_lp(v))),
+        V::Origin(o) => V::Origin(crate::TransformOrigin {
+            x: fin_lp(&o.x),
+            y: fin_lp(&o.y),
+        }),
+        V::Positions(list) => V::Positions(list.iter().map(|&(a, b)| (fin(a), fin(b))).collect()),
+        V::Dashes(list) => V::Dashes(list.iter().map(fin_lp).collect()),
+        V::FlexBasis(crate::FlexBasis::Size(v)) => V::FlexBasis(crate::FlexBasis::Size(fin_lp(v))),
+        V::VerticalAlign(crate::VerticalAlign::Length(v)) => {
+            V::VerticalAlign(crate::VerticalAlign::Length(fin_lp(v)))
+        }
         o => o.clone(),
     }
 }
@@ -1297,32 +1471,44 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
         (Prop::Width, V::Size(v)) => {
             let (l, k) = size_parts(v);
             s.width = l;
-            s.size_keywords.width = k;
+            if s.size_keywords.width != k {
+                s.size_keywords.width = k;
+            }
         }
         (Prop::Height, V::Size(v)) => {
             let (l, k) = size_parts(v);
             s.height = l;
-            s.size_keywords.height = k;
+            if s.size_keywords.height != k {
+                s.size_keywords.height = k;
+            }
         }
         (Prop::MinWidth, V::Size(v)) => {
             let (l, k) = size_parts(v);
             s.min_width = l;
-            s.size_keywords.min_width = k;
+            if s.size_keywords.min_width != k {
+                s.size_keywords.min_width = k;
+            }
         }
         (Prop::MinHeight, V::Size(v)) => {
             let (l, k) = size_parts(v);
             s.min_height = l;
-            s.size_keywords.min_height = k;
+            if s.size_keywords.min_height != k {
+                s.size_keywords.min_height = k;
+            }
         }
         (Prop::MaxWidth, V::Size(v)) => {
             let (l, k) = size_parts(v);
             s.max_width = l;
-            s.size_keywords.max_width = k;
+            if s.size_keywords.max_width != k {
+                s.size_keywords.max_width = k;
+            }
         }
         (Prop::MaxHeight, V::Size(v)) => {
             let (l, k) = size_parts(v);
             s.max_height = l;
-            s.size_keywords.max_height = k;
+            if s.size_keywords.max_height != k {
+                s.size_keywords.max_height = k;
+            }
         }
         (
             Prop::MarginTop | Prop::MarginRight | Prop::MarginBottom | Prop::MarginLeft,
@@ -1366,7 +1552,7 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
         (Prop::Display, V::Display(d)) => s.display = *d,
         (Prop::ContentVisibility, V::ContentVisibility(c)) => s.content_visibility = *c,
         (Prop::Transform, V::Transform(t)) => s.transform = t.clone(),
-        (Prop::Filter, V::Filters(fs)) => s.filter = fs.clone(),
+        (Prop::Filter, V::Filters(fs)) => s.filter = fs.clone().into(),
         (Prop::Translate, V::Translate(t)) => s.set_individual(|i| i.translate = t.clone()),
         (Prop::Rotate, V::Rotate(r)) => s.set_individual(|i| i.rotate = *r),
         (Prop::Scale, V::Scale(v)) => s.set_individual(|i| i.scale = *v),
@@ -1380,7 +1566,66 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
                 .collect()
         }
         (Prop::ClipPath, V::ClipPath(c)) => s.clip_path = c.clone(),
+        (Prop::ShapeOutside, V::ShapeOutside(o)) => s.shape_outside = o.clone(),
         (Prop::Clip, V::Clip(c)) => s.clip = *c,
+        (
+            Prop::BorderTopLeftRadius
+            | Prop::BorderTopRightRadius
+            | Prop::BorderBottomRightRadius
+            | Prop::BorderBottomLeftRadius,
+            V::Radius(x, y),
+        ) => {
+            *corner(&mut s.border_radius, p) = crate::CornerRadius {
+                horizontal: x.clone(),
+                vertical: y.clone(),
+            }
+        }
+        (Prop::FontSize, V::Number(n)) => s.font_size = n.max(0.),
+        (Prop::FontWeight, V::Number(n)) => s.font_weight = n.clamp(1., 1000.).round() as u16,
+        (Prop::LineHeight, V::LineHeight(h)) => s.line_height = *h,
+        (Prop::RowGap, V::Gap(g)) => s.row_gap = g.clone(),
+        (Prop::ColumnGap, V::Gap(g)) => s.column_gap = g.clone(),
+        (Prop::BackgroundPositionX | Prop::BackgroundPositionY, V::Positions(list))
+            if !list.is_empty() =>
+        {
+            for (layer, &(percent, px)) in s.background_layers.iter_mut().zip(list.iter().cycle()) {
+                if p == Prop::BackgroundPositionX {
+                    (layer.position.x_percent, layer.position.x_px) = (percent, px);
+                } else {
+                    (layer.position.y_percent, layer.position.y_px) = (percent, px);
+                }
+            }
+        }
+        (Prop::TransformOrigin, V::Origin(o)) => s.transform_origin = o.clone(),
+        (Prop::PerspectiveOrigin, V::Origin(o)) => s.perspective_origin = o.clone(),
+        (Prop::CaretColor, V::CaretColor(c)) => s.caret_color = *c,
+        (Prop::ColumnRuleColor, V::Color(c)) => s.column_rule_color = *c,
+        (Prop::Fill, V::Paint(v)) => set_svg(s, |svg| svg.fill = v.clone()),
+        (Prop::Stroke, V::Paint(v)) => set_svg(s, |svg| svg.stroke = v.clone()),
+        (Prop::FillOpacity, V::Number(n)) => set_svg(s, |svg| svg.fill_opacity = n.clamp(0., 1.)),
+        (Prop::StrokeOpacity, V::Number(n)) => {
+            set_svg(s, |svg| svg.stroke_opacity = n.clamp(0., 1.))
+        }
+        (Prop::StrokeWidth, V::Lp(v)) => set_svg(s, |svg| svg.stroke_width = v.clone()),
+        (Prop::StrokeDasharray, V::Dashes(v)) => set_svg(s, |svg| svg.stroke_dasharray = v.clone()),
+        (Prop::StrokeDashoffset, V::Lp(v)) => set_svg(s, |svg| svg.stroke_dashoffset = v.clone()),
+        (Prop::PointerEvents, V::PointerEvents(v)) => s.pointer_events = *v,
+        (Prop::FlexBasis, V::FlexBasis(v)) => s.flex_basis = v.clone(),
+        (Prop::VerticalAlign, V::VerticalAlign(v)) => s.vertical_align = v.clone(),
+        (Prop::OverflowX, V::Overflow(v)) => s.overflow_x = *v,
+        (Prop::OverflowY, V::Overflow(v)) => s.overflow_y = *v,
+        (Prop::BackdropFilter, V::Filters(f)) => *s.backdrop_filter = f.clone(),
+        (Prop::TextShadow, V::Shadows(list)) => {
+            s.text_shadow = list
+                .iter()
+                .map(|b| crate::TextShadow {
+                    offset_x: b.offset_x,
+                    offset_y: b.offset_y,
+                    blur: b.blur.max(0.),
+                    color: b.color,
+                })
+                .collect()
+        }
         _ => {}
     }
 }
@@ -1399,8 +1644,8 @@ fn lerp_integer(a: i32, b: i32, p: f32) -> i32 {
         .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
 }
 
-/// `clip-path`: interpolates two `shape()` shapes when their command lists match; anything else
-/// is not interpolable (discrete).
+/// `clip-path`: two basic shapes against the same reference box (CSS Shapes 1 "Interpolation
+/// of Basic Shapes"); anything else is not interpolable (discrete).
 fn interpolate_clip_path(
     a: &Option<Arc<crate::ClipPath>>,
     b: &Option<Arc<crate::ClipPath>>,
@@ -1410,7 +1655,7 @@ fn interpolate_clip_path(
         (None, None) => Some(None),
         (Some(x), Some(y)) if x.geometry_box == y.geometry_box => {
             let shape = match (&x.shape, &y.shape) {
-                (Some(sx), Some(sy)) => interpolate_basic_shape(sx, sy, p)?,
+                (Some(sx), Some(sy)) => Some(interpolate_basic_shape(sx, sy, p)?),
                 (None, None) => None,
                 _ => return None,
             };
@@ -1421,6 +1666,124 @@ fn interpolate_clip_path(
         }
         _ => None,
     }
+}
+
+/// `shape-outside`: as `clip-path`; an image is discrete.
+fn interpolate_shape_outside(
+    a: &Option<Arc<crate::ShapeOutside>>,
+    b: &Option<Arc<crate::ShapeOutside>>,
+    p: f32,
+) -> Option<Option<Arc<crate::ShapeOutside>>> {
+    match (a, b) {
+        (None, None) => Some(None),
+        (Some(x), Some(y))
+            if x.reference_box == y.reference_box && x.image.is_none() && y.image.is_none() =>
+        {
+            let shape = match (&x.shape, &y.shape) {
+                (Some(sx), Some(sy)) => Some(interpolate_basic_shape(sx, sy, p)?),
+                (None, None) => None,
+                _ => return None,
+            };
+            Some(Some(Arc::new(crate::ShapeOutside {
+                shape,
+                reference_box: x.reference_box,
+                image: None,
+            })))
+        }
+        _ => None,
+    }
+}
+
+/// `circle()`, `ellipse()` and `polygon()`: positions, radii and vertices by computed value.
+/// A keyword radius needs the box, so it does not interpolate.
+fn interpolate_round_or_polygon(
+    a: &crate::BasicShape,
+    b: &crate::BasicShape,
+    p: f32,
+) -> Option<crate::BasicShape> {
+    use crate::{BasicShape as B, ShapeRadius as R};
+    let radius = |a: &R, b: &R| match (a, b) {
+        (R::Length(a), R::Length(b)) => Some(R::Length(lerp_non_negative(a, b, p)?)),
+        _ => None,
+    };
+    Some(match (a, b) {
+        (
+            B::Circle {
+                radius: ra,
+                x: xa,
+                y: ya,
+            },
+            B::Circle {
+                radius: rb,
+                x: xb,
+                y: yb,
+            },
+        ) => B::Circle {
+            radius: radius(ra, rb)?,
+            x: lerp_lp(xa, xb, p)?,
+            y: lerp_lp(ya, yb, p)?,
+        },
+        (
+            B::Ellipse {
+                rx: ra,
+                ry: sa,
+                x: xa,
+                y: ya,
+            },
+            B::Ellipse {
+                rx: rb,
+                ry: sb,
+                x: xb,
+                y: yb,
+            },
+        ) => B::Ellipse {
+            rx: radius(ra, rb)?,
+            ry: radius(sa, sb)?,
+            x: lerp_lp(xa, xb, p)?,
+            y: lerp_lp(ya, yb, p)?,
+        },
+        (
+            B::Polygon {
+                evenodd: ea,
+                points: a,
+            },
+            B::Polygon {
+                evenodd: eb,
+                points: b,
+            },
+        ) if ea == eb && a.len() == b.len() => B::Polygon {
+            evenodd: *ea,
+            points: a
+                .iter()
+                .zip(b)
+                .map(|(a, b)| Some((lerp_lp(&a.0, &b.0, p)?, lerp_lp(&a.1, &b.1, p)?)))
+                .collect::<Option<_>>()?,
+        },
+        _ => return None,
+    })
+}
+
+/// The length two repeatable lists interpolate at: their least common multiple, bounded.
+fn repeated_len(a: usize, b: usize) -> Option<usize> {
+    let (mut x, mut y) = (a, b);
+    while y != 0 {
+        (x, y) = (y, x % y);
+    }
+    let n = a.checked_div(x)?.checked_mul(b)?;
+    (1..=256).contains(&n).then_some(n)
+}
+
+/// A radius cannot go below zero when the easing overshoots.
+fn lerp_non_negative(
+    a: &LengthPercentage,
+    b: &LengthPercentage,
+    p: f32,
+) -> Option<LengthPercentage> {
+    Some(match lerp_lp(a, b, p)? {
+        LengthPercentage::Px(v) => LengthPercentage::Px(v.max(0.)),
+        LengthPercentage::Percent(v) => LengthPercentage::Percent(v.max(0.)),
+        calc => calc,
+    })
 }
 
 fn interpolate_control(
@@ -1438,12 +1801,63 @@ fn interpolate_control(
     })
 }
 
+fn interpolate_inset(
+    a: &crate::BasicShape,
+    b: &crate::BasicShape,
+    p: f32,
+) -> Option<crate::BasicShape> {
+    use crate::BasicShape::Inset;
+    let (
+        Inset {
+            top: ta,
+            right: ra,
+            bottom: ba,
+            left: la,
+            radius: ca,
+        },
+        Inset {
+            top: tb,
+            right: rb,
+            bottom: bb,
+            left: lb,
+            radius: cb,
+        },
+    ) = (a, b)
+    else {
+        return None;
+    };
+    let corner = |a: &crate::CornerRadius, b: &crate::CornerRadius| {
+        Some(crate::CornerRadius {
+            horizontal: lerp_non_negative(&a.horizontal, &b.horizontal, p)?,
+            vertical: lerp_non_negative(&a.vertical, &b.vertical, p)?,
+        })
+    };
+    Some(Inset {
+        top: lerp_lp(ta, tb, p)?,
+        right: lerp_lp(ra, rb, p)?,
+        bottom: lerp_lp(ba, bb, p)?,
+        left: lerp_lp(la, lb, p)?,
+        radius: Box::new(crate::BorderRadius {
+            top_left: corner(&ca.top_left, &cb.top_left)?,
+            top_right: corner(&ca.top_right, &cb.top_right)?,
+            bottom_right: corner(&ca.bottom_right, &cb.bottom_right)?,
+            bottom_left: corner(&ca.bottom_left, &cb.bottom_left)?,
+        }),
+    })
+}
+
 fn interpolate_basic_shape(
     a: &crate::BasicShape,
     b: &crate::BasicShape,
     p: f32,
-) -> Option<Option<crate::BasicShape>> {
+) -> Option<crate::BasicShape> {
+    use crate::BasicShape as B;
     use crate::ShapeCommand as C;
+    match (a, b) {
+        (B::Inset { .. }, B::Inset { .. }) => return interpolate_inset(a, b, p),
+        (B::Shape { .. }, B::Shape { .. }) => {}
+        _ => return interpolate_round_or_polygon(a, b, p),
+    }
     let (
         crate::BasicShape::Shape {
             evenodd: ea,
@@ -1591,116 +2005,117 @@ fn interpolate_basic_shape(
         };
         commands.push(cmd);
     }
-    Some(Some(crate::BasicShape::Shape {
+    Some(crate::BasicShape::Shape {
         evenodd: *ea,
         from: (lerp_lp(&fa.0, &fb.0, p)?, lerp_lp(&fa.1, &fb.1, p)?),
         commands,
-    }))
+    })
+}
+
+fn fin_shape(s: &crate::BasicShape) -> crate::BasicShape {
+    use crate::BasicShape as B;
+    use crate::ShapeCommand as C;
+    let cp = |c: &crate::ShapeControl| crate::ShapeControl {
+        x: fin_lp(&c.x),
+        y: fin_lp(&c.y),
+        from: c.from,
+    };
+    match s {
+        B::Inset {
+            top,
+            right,
+            bottom,
+            left,
+            radius,
+        } => B::Inset {
+            top: fin_lp(top),
+            right: fin_lp(right),
+            bottom: fin_lp(bottom),
+            left: fin_lp(left),
+            radius: radius.clone(),
+        },
+        B::Circle { radius, x, y } => B::Circle {
+            radius: radius.clone(),
+            x: fin_lp(x),
+            y: fin_lp(y),
+        },
+        B::Ellipse { rx, ry, x, y } => B::Ellipse {
+            rx: rx.clone(),
+            ry: ry.clone(),
+            x: fin_lp(x),
+            y: fin_lp(y),
+        },
+        B::Polygon { evenodd, points } => B::Polygon {
+            evenodd: *evenodd,
+            points: points.iter().map(|(x, y)| (fin_lp(x), fin_lp(y))).collect(),
+        },
+        B::Shape {
+            evenodd,
+            from,
+            commands,
+        } => B::Shape {
+            evenodd: *evenodd,
+            from: (fin_lp(&from.0), fin_lp(&from.1)),
+            commands: commands
+                .iter()
+                .map(|c| match c {
+                    C::Move { to, x, y } => C::Move {
+                        to: *to,
+                        x: fin_lp(x),
+                        y: fin_lp(y),
+                    },
+                    C::Line { to, x, y } => C::Line {
+                        to: *to,
+                        x: fin_lp(x),
+                        y: fin_lp(y),
+                    },
+                    C::HLine { to, x } => C::HLine {
+                        to: *to,
+                        x: fin_lp(x),
+                    },
+                    C::VLine { to, y } => C::VLine {
+                        to: *to,
+                        y: fin_lp(y),
+                    },
+                    C::Curve { to, x, y, controls } => C::Curve {
+                        to: *to,
+                        x: fin_lp(x),
+                        y: fin_lp(y),
+                        controls: controls.iter().map(cp).collect(),
+                    },
+                    C::Smooth { to, x, y, control } => C::Smooth {
+                        to: *to,
+                        x: fin_lp(x),
+                        y: fin_lp(y),
+                        control: control.as_ref().map(cp),
+                    },
+                    C::Arc {
+                        to,
+                        x,
+                        y,
+                        rx,
+                        ry,
+                        clockwise,
+                        large,
+                        rotate,
+                    } => C::Arc {
+                        to: *to,
+                        x: fin_lp(x),
+                        y: fin_lp(y),
+                        rx: fin_lp(rx),
+                        ry: fin_lp(ry),
+                        clockwise: *clockwise,
+                        large: *large,
+                        rotate: fin(*rotate),
+                    },
+                    C::Close => C::Close,
+                })
+                .collect(),
+        },
+    }
 }
 
 fn fin_clip_path(c: &crate::ClipPath) -> crate::ClipPath {
-    fn fin_shape(s: &crate::BasicShape) -> crate::BasicShape {
-        use crate::BasicShape as B;
-        use crate::ShapeCommand as C;
-        let cp = |c: &crate::ShapeControl| crate::ShapeControl {
-            x: fin_lp(&c.x),
-            y: fin_lp(&c.y),
-            from: c.from,
-        };
-        match s {
-            B::Inset {
-                top,
-                right,
-                bottom,
-                left,
-                radius,
-            } => B::Inset {
-                top: fin_lp(top),
-                right: fin_lp(right),
-                bottom: fin_lp(bottom),
-                left: fin_lp(left),
-                radius: radius.clone(),
-            },
-            B::Circle { radius, x, y } => B::Circle {
-                radius: radius.clone(),
-                x: fin_lp(x),
-                y: fin_lp(y),
-            },
-            B::Ellipse { rx, ry, x, y } => B::Ellipse {
-                rx: rx.clone(),
-                ry: ry.clone(),
-                x: fin_lp(x),
-                y: fin_lp(y),
-            },
-            B::Polygon { evenodd, points } => B::Polygon {
-                evenodd: *evenodd,
-                points: points.iter().map(|(x, y)| (fin_lp(x), fin_lp(y))).collect(),
-            },
-            B::Shape {
-                evenodd,
-                from,
-                commands,
-            } => B::Shape {
-                evenodd: *evenodd,
-                from: (fin_lp(&from.0), fin_lp(&from.1)),
-                commands: commands
-                    .iter()
-                    .map(|c| match c {
-                        C::Move { to, x, y } => C::Move {
-                            to: *to,
-                            x: fin_lp(x),
-                            y: fin_lp(y),
-                        },
-                        C::Line { to, x, y } => C::Line {
-                            to: *to,
-                            x: fin_lp(x),
-                            y: fin_lp(y),
-                        },
-                        C::HLine { to, x } => C::HLine {
-                            to: *to,
-                            x: fin_lp(x),
-                        },
-                        C::VLine { to, y } => C::VLine {
-                            to: *to,
-                            y: fin_lp(y),
-                        },
-                        C::Curve { to, x, y, controls } => C::Curve {
-                            to: *to,
-                            x: fin_lp(x),
-                            y: fin_lp(y),
-                            controls: controls.iter().map(cp).collect(),
-                        },
-                        C::Smooth { to, x, y, control } => C::Smooth {
-                            to: *to,
-                            x: fin_lp(x),
-                            y: fin_lp(y),
-                            control: control.as_ref().map(cp),
-                        },
-                        C::Arc {
-                            to,
-                            x,
-                            y,
-                            rx,
-                            ry,
-                            clockwise,
-                            large,
-                            rotate,
-                        } => C::Arc {
-                            to: *to,
-                            x: fin_lp(x),
-                            y: fin_lp(y),
-                            rx: fin_lp(rx),
-                            ry: fin_lp(ry),
-                            clockwise: *clockwise,
-                            large: *large,
-                            rotate: fin(*rotate),
-                        },
-                        C::Close => C::Close,
-                    })
-                    .collect(),
-            },
-        }
-    }
     crate::ClipPath {
         shape: c.shape.as_ref().map(fin_shape),
         geometry_box: c.geometry_box,
@@ -1976,6 +2391,61 @@ fn interpolate_with(
         }
         (V::Shadows(x), V::Shadows(y)) => V::Shadows(interpolate_shadows(x, y, p)?),
         (V::ClipPath(x), V::ClipPath(y)) => V::ClipPath(interpolate_clip_path(x, y, p)?),
+        (V::ShapeOutside(x), V::ShapeOutside(y)) => {
+            V::ShapeOutside(interpolate_shape_outside(x, y, p)?)
+        }
+        (V::CaretColor(Some(x)), V::CaretColor(Some(y))) => {
+            V::CaretColor(Some(interpolate_color(*x, *y, p)))
+        }
+        (V::Radius(xa, ya), V::Radius(xb, yb)) => {
+            V::Radius(lerp_non_negative(xa, xb, p)?, lerp_non_negative(ya, yb, p)?)
+        }
+        (V::LineHeight(crate::LineHeight::Px(x)), V::LineHeight(crate::LineHeight::Px(y))) => {
+            V::LineHeight(crate::LineHeight::Px(lerp(*x, *y, p).max(0.)))
+        }
+        (V::Gap(crate::Gap::Size(x)), V::Gap(crate::Gap::Size(y))) => {
+            V::Gap(crate::Gap::Size(lerp_non_negative(x, y, p)?))
+        }
+        (V::Origin(x), V::Origin(y)) => V::Origin(crate::TransformOrigin {
+            x: lerp_lp(&x.x, &y.x, p)?,
+            y: lerp_lp(&x.y, &y.y, p)?,
+        }),
+        (V::Positions(x), V::Positions(y)) => {
+            let n = repeated_len(x.len(), y.len())?;
+            V::Positions(
+                (0..n)
+                    .map(|i| {
+                        let (a, b) = (x[i % x.len()], y[i % y.len()]);
+                        (lerp(a.0, b.0, p), lerp(a.1, b.1, p))
+                    })
+                    .collect(),
+            )
+        }
+        (V::Paint(crate::svg::SvgPaint::Color(x)), V::Paint(crate::svg::SvgPaint::Color(y))) => {
+            use crate::svg::SvgColor;
+            // Mixing with `currentcolor` needs the element's colour: discrete.
+            let (SvgColor::Color(x), SvgColor::Color(y)) = (x, y) else {
+                return None;
+            };
+            V::Paint(crate::svg::SvgPaint::Color(SvgColor::Color(
+                interpolate_color(*x, *y, p),
+            )))
+        }
+        (V::Dashes(x), V::Dashes(y)) => {
+            let n = repeated_len(x.len(), y.len())?;
+            V::Dashes(
+                (0..n)
+                    .map(|i| lerp_non_negative(&x[i % x.len()], &y[i % y.len()], p))
+                    .collect::<Option<_>>()?,
+            )
+        }
+        (V::FlexBasis(crate::FlexBasis::Size(x)), V::FlexBasis(crate::FlexBasis::Size(y))) => {
+            V::FlexBasis(crate::FlexBasis::Size(lerp_non_negative(x, y, p)?))
+        }
+        (
+            V::VerticalAlign(crate::VerticalAlign::Length(x)),
+            V::VerticalAlign(crate::VerticalAlign::Length(y)),
+        ) => V::VerticalAlign(crate::VerticalAlign::Length(lerp_lp(x, y, p)?)),
         (V::Clip(Some(x)), V::Clip(Some(y))) => {
             let mut out = [None; 4];
             for (o, sides) in out.iter_mut().zip(x.iter().zip(y)) {
@@ -2322,6 +2792,11 @@ fn identity_like(f: &TransformFunction) -> TransformFunction {
 
 fn lerp_lp(a: &LengthPercentage, b: &LengthPercentage, p: f32) -> Option<LengthPercentage> {
     match interpolate(&AnimValue::Lp(a.clone()), &AnimValue::Lp(b.clone()), p)? {
+        // Between `0px` and a percentage only the percentage is left.
+        AnimValue::Lp(LengthPercentage::Calc(c)) => Some(match plain_calc(&c) {
+            Some((l, true)) if l.px == 0.0 => LengthPercentage::Percent(l.percent),
+            _ => LengthPercentage::Calc(c),
+        }),
         AnimValue::Lp(l) => Some(l),
         _ => None,
     }
@@ -2454,6 +2929,17 @@ fn recompose(d: [f32; 6]) -> [f32; 6] {
     ]
 }
 
+/// Accumulation of two lists that do not match function for function: as matrices, part by
+/// part (CSS Transforms 2).
+fn accumulate_matrices(a: &[TransformFunction], b: &[TransformFunction]) -> Option<[f32; 6]> {
+    let (a, b) = (decompose(to_matrix(a)?)?, decompose(to_matrix(b)?)?);
+    let mut d: [f32; 6] = std::array::from_fn(|i| a[i] + b[i]);
+    // A scale accumulates from 1.
+    d[3] -= 1.;
+    d[4] -= 1.;
+    Some(recompose(d))
+}
+
 fn interpolate_matrix(a: [f32; 6], b: [f32; 6], p: f32) -> Option<[f32; 6]> {
     let (mut x, y) = (decompose(a)?, decompose(b)?);
     // The shorter way round.
@@ -2583,7 +3069,7 @@ fn interpolate_shadows(a: &[BoxShadow], b: &[BoxShadow], p: f32) -> Option<Vec<B
 pub struct Overrides {
     pub(crate) variables: HashMap<Target, VariableSamples>,
     map: lode_dom::NodeMap<Vec<(Prop, AnimValue)>>,
-    pseudo: HashMap<(NodeId, PseudoElement), Vec<(Prop, AnimValue)>>,
+    pseudo: HashMap<(NodeId, PseudoElement), Vec<(Prop, AnimValue)>, lode_dom::NodeHashing>,
 }
 
 impl Overrides {
@@ -2648,42 +3134,6 @@ impl Overrides {
         })
     }
     /// Sets all animated properties of the element `el` (for animation modules).
-    pub(crate) fn set_plain(&mut self, el: NodeId, values: Vec<(Prop, AnimValue)>) {
-        self.set((el, None), Some(values));
-    }
-    /// Adds the entries of `other` on top of this map, merging property lists per element
-    /// (an entry of `other` replaces the same property, others are kept).
-    pub fn extend(&mut self, other: &Overrides) {
-        fn merge(
-            dest: &mut lode_dom::NodeMap<Vec<(Prop, AnimValue)>>,
-            src: &lode_dom::NodeMap<Vec<(Prop, AnimValue)>>,
-        ) {
-            for (el, vals) in src {
-                let list = dest.entry(*el).or_default();
-                for (p, v) in vals {
-                    if let Some(slot) = list.iter_mut().find(|(q, _)| q == p) {
-                        slot.1 = v.clone();
-                    } else {
-                        list.push((*p, v.clone()));
-                    }
-                }
-            }
-        }
-        merge(&mut self.map, &other.map);
-        for ((el, w), vals) in &other.pseudo {
-            let list = self.pseudo.entry((*el, *w)).or_default();
-            for (p, v) in vals {
-                if let Some(slot) = list.iter_mut().find(|(q, _)| q == p) {
-                    slot.1 = v.clone();
-                } else {
-                    list.push((*p, v.clone()));
-                }
-            }
-        }
-        for (t, vars) in &other.variables {
-            self.variables.insert(*t, vars.clone());
-        }
-    }
     fn set(&mut self, t: Target, values: Option<Vec<(Prop, AnimValue)>>) {
         match (t.1, values) {
             (None, Some(v)) => {
@@ -2996,11 +3446,8 @@ pub struct Transitions {
     /// By element, and by generated box.
     records: HashMap<Target, Rec>,
     animations: keyframes::Animations,
-    transition_values: Overrides,
-    /// Scroll-driven animation values, merged under the transition overrides.
-    scroll: Overrides,
-    /// `scroll` with `transition_values` merged on top, returned by [`Transitions::overrides`].
-    merged: Overrides,
+    /// The values that the running animations and transitions show now.
+    values: Overrides,
     running: usize,
     events: Vec<TransitionEvent>,
     /// Elements examined by the last `after_style`.
@@ -3023,43 +3470,66 @@ impl Transitions {
         Self::default()
     }
 
-    /// The current animated values (scroll-driven animations under transitions), for the
-    /// cascade.
+    /// The current animated values, for the cascade.
     pub fn overrides(&self) -> &Overrides {
-        &self.merged
+        &self.values
     }
 
-    /// The values of the scroll-driven animations alone.
-    pub fn scroll_overrides(&self) -> &Overrides {
-        &self.scroll
+    /// Whether an animation follows a scroll or view timeline, so layout and scrolling can
+    /// change its values.
+    pub fn has_scroll_timelines(&self) -> bool {
+        !self.animations.driven.is_empty()
     }
 
-    /// Rebuilds the merged overrides after either map changed.
-    fn rebuild_merged(&mut self) {
-        self.merged = self.scroll.clone();
-        self.merged.extend(&self.transition_values);
+    /// Whether such an animation started or changed since the last
+    /// [`Transitions::set_timelines`].
+    pub fn scroll_timelines_stale(&self) -> bool {
+        self.animations.unplaced
     }
 
-    /// Replaces the scroll-driven animation overrides; returns the elements for which they
-    /// changed, which must be restyled.
-    pub fn set_scroll_overrides(&mut self, scroll: Overrides) -> Vec<NodeId> {
-        if self.scroll == scroll {
-            return Vec::new();
+    /// The elements whose boxes the `view()` and named view timelines watch.
+    pub fn view_subjects(&self, doc: &Document, styles: &StyledDocument) -> Vec<NodeId> {
+        let mut out: Vec<NodeId> = self
+            .animations
+            .driven_effects()
+            .filter_map(|((el, pseudo), driven)| {
+                crate::animation::view_subject(doc, styles, (el, pseudo.is_some()), driven)
+            })
+            .collect();
+        out.sort_by_key(|n| (n.index(), n.generation()));
+        out.dedup();
+        out
+    }
+
+    /// Moves every scroll-driven animation to where its timeline is now, as `timelines` (the
+    /// scrollers) and `views` (the subjects of [`Transitions::view_subjects`]) give it. Returns
+    /// the elements whose animated values changed, which must be restyled.
+    pub fn set_timelines(
+        &mut self,
+        doc: &Document,
+        styles: &StyledDocument,
+        timelines: &[crate::ScrollTimelineState],
+        views: &[crate::ViewTimelineState],
+    ) -> Vec<NodeId> {
+        let changed =
+            self.animations
+                .place(self.last_frame, &mut self.events, |(el, pseudo), driven| {
+                    crate::animation::timeline_progress(
+                        doc,
+                        styles,
+                        (el, pseudo.is_some()),
+                        driven,
+                        timelines,
+                        views,
+                    )
+                });
+        for &t in &changed {
+            self.refresh_override(t);
         }
-        let old = std::mem::replace(&mut self.scroll, scroll);
-        self.rebuild_merged();
-        let new = &self.scroll;
-        let mut changed = HashSet::new();
-        for (a, b) in [(&old, new), (new, &old)] {
-            let map = a.map.iter().filter(|(n, v)| b.map.get(n) != Some(v));
-            let pseudo = a.pseudo.iter().filter(|(t, v)| b.pseudo.get(t) != Some(v));
-            let vars = a.variables.iter();
-            let vars = vars.filter(|(t, v)| b.variables.get(t) != Some(v));
-            changed.extend(map.map(|(n, _)| *n));
-            changed.extend(pseudo.map(|(t, _)| t.0));
-            changed.extend(vars.map(|(t, _)| t.0));
-        }
-        changed.into_iter().collect()
+        self.events.truncate(MAX_QUEUED_EVENTS);
+        let mut out: Vec<NodeId> = changed.into_iter().map(|t| t.0).collect();
+        out.dedup();
+        out
     }
 
     /// Running transitions and advancing animations, including their delays.
@@ -3132,8 +3602,7 @@ impl Transitions {
     pub fn clear_for_first_style(&mut self) {
         self.records.clear();
         self.animations = keyframes::Animations::default();
-        self.transition_values = Overrides::default();
-        self.rebuild_merged();
+        self.values = Overrides::default();
         self.running = 0;
         self.events.clear();
         self.scanned = 0;
@@ -3158,16 +3627,9 @@ impl Transitions {
         self.records.retain(|(id, _), _| doc.contains(*id));
         let after: usize = self.records.values().map(Rec::count).sum();
         self.running -= before - after;
-        self.transition_values
-            .variables
-            .retain(|(id, _), _| doc.contains(*id));
-        self.transition_values.map.retain(|id, _| doc.contains(*id));
-        self.transition_values
-            .pseudo
-            .retain(|(id, _), _| doc.contains(*id));
-        self.scroll.map.retain(|id, _| doc.contains(*id));
-        self.scroll.pseudo.retain(|(id, _), _| doc.contains(*id));
-        self.rebuild_merged();
+        self.values.variables.retain(|(id, _), _| doc.contains(*id));
+        self.values.map.retain(|id, _| doc.contains(*id));
+        self.values.pseudo.retain(|(id, _), _| doc.contains(*id));
         self.inserted.retain(|id| doc.contains(*id));
     }
 
@@ -3184,7 +3646,7 @@ impl Transitions {
             || styles.has_shown()
     }
 
-    /// Brings the values of `t` up to date. [`Transitions::rebuild_merged`] comes after the last.
+    /// Brings the values of `t` up to date.
     fn refresh_override(&mut self, t: Target) {
         let animations = self
             .animations
@@ -3200,11 +3662,9 @@ impl Transitions {
             .map(|v| (v.prop.0.clone(), v.current.clone()))
             .collect();
         if !animations.is_empty() || !transitions.is_empty() {
-            self.transition_values
-                .variables
-                .insert(t, (animations, transitions));
+            self.values.variables.insert(t, (animations, transitions));
         } else {
-            self.transition_values.variables.remove(&t);
+            self.values.variables.remove(&t);
         }
         let mut values = self
             .animations
@@ -3222,8 +3682,7 @@ impl Transitions {
                 }
             }
         }
-        self.transition_values
-            .set(t, (!values.is_empty()).then_some(values));
+        self.values.set(t, (!values.is_empty()).then_some(values));
     }
 
     /// Compares the after-change styles in `styles` with the last ones and starts, reverses or
@@ -3324,9 +3783,6 @@ impl Transitions {
                 }
             }
             self.refresh_override(t);
-        }
-        if !changed.is_empty() {
-            self.rebuild_merged();
         }
         self.events.truncate(MAX_QUEUED_EVENTS);
         let mut out: Vec<NodeId> = changed.into_iter().map(|t| t.0).collect();
@@ -3655,9 +4111,6 @@ impl Transitions {
         for &n in &changed {
             self.refresh_override((n, None));
         }
-        if !changed.is_empty() {
-            self.rebuild_merged();
-        }
         changed
     }
 
@@ -3719,9 +4172,6 @@ impl Transitions {
         self.events.truncate(MAX_QUEUED_EVENTS);
         for &t in &changed {
             self.refresh_override(t);
-        }
-        if !changed.is_empty() {
-            self.rebuild_merged();
         }
         // Elements in a deterministic order (events within an element keep their order).
         let mut out: Vec<NodeId> = changed.into_iter().map(|t| t.0).collect();
@@ -3865,6 +4315,22 @@ mod tests {
         assert!(close(t.apply(0.75), 0.25));
         assert!(close(t.apply(0.375), 0.125));
         assert!(close(t.apply(0.875), 0.625));
+        // The points of a sampled curve; one input with two outputs is a jump.
+        let sampled = |n: usize| {
+            let points: Vec<_> = (0..n).map(|i| format!("{}", i % 7)).collect();
+            parse_timing(components(&tokenize(&format!("linear({})", points.join(","))))[0])
+        };
+        let t = sampled(2001).unwrap();
+        for i in 0..2000 {
+            let (from, to) = ((i % 7) as f32, ((i + 1) % 7) as f32);
+            let at = t.apply((i as f32 + 0.25) / 2000.0);
+            assert!((at - (from + (to - from) * 0.25)).abs() < 0.01, "{i}: {at}");
+        }
+        assert!(sampled(MAX_LINEAR_POINTS + 1).is_none());
+        let t = parse_timing(components(&tokenize("linear(0, 0.2 50%, 0.8 50%, 1)"))[0]).unwrap();
+        assert!((t.apply(0.49) - 0.196).abs() < 1e-4 && (t.apply(0.51) - 0.804).abs() < 1e-4);
+        assert!((t.apply(0.5) - 0.8).abs() < 1e-4);
+        assert_eq!(t.apply(f32::NAN), 1.0);
         let t = parse_timing(components(&tokenize("linear(0, 0.5, 1)"))[0]).unwrap();
         assert!(close(t.apply(0.25), 0.25));
     }
@@ -4322,6 +4788,50 @@ mod tests {
     }
 
     #[test]
+    fn an_animated_font_size_wins_over_font_size_math() {
+        let sheet = crate::parse_stylesheet(
+            "body { font-size: 16px } .a { font-size: math; transition: font-size 1s linear } .b { font-size: 40px }",
+            crate::Origin::Author,
+        );
+        let (mut doc, els) = divs(1);
+        doc.set_attribute(els[0], "class", "a b");
+        let vp = crate::Viewport {
+            width: 800.0,
+            height: 600.0,
+            device_pixel_ratio: 1.0,
+        };
+        let style = |doc: &Document, tr: &Transitions, old: Option<&mut StyledDocument>| {
+            let mut s = crate::compute_styles_animated(
+                doc,
+                &[crate::user_agent_stylesheet(), &sheet],
+                vp,
+                &crate::ContainerSizes::default(),
+                &crate::NoFontMetrics,
+                tr.overrides(),
+            );
+            if let Some(old) = old {
+                s.keep_before_change(old);
+            }
+            s
+        };
+        let mut tr = Transitions::new();
+        let t0 = Instant::now();
+        let mut styles = style(&doc, &tr, None);
+        assert!(close(styles.get(els[0]).unwrap().font_size, 40.0));
+        tr.after_style(&doc, &mut styles, Some(t0));
+        doc.set_attribute(els[0], "class", "a");
+        let mut next = style(&doc, &tr, Some(&mut styles));
+        assert_eq!(tr.after_style(&doc, &mut next, Some(t0)), els);
+        styles = next;
+        let at = t0 + std::time::Duration::from_millis(500);
+        tr.tick(at);
+        let mut next = style(&doc, &tr, Some(&mut styles));
+        let _ = tr.after_style(&doc, &mut next, Some(at));
+        styles = next;
+        assert!(close(styles.get(els[0]).unwrap().font_size, 28.0));
+    }
+
+    #[test]
     fn a_math_depth_transition_rescales_font_size_math() {
         let sheet = crate::parse_stylesheet(
             "body { font-size: 16px }              .a { font-size: math; math-depth: 0; transition: math-depth 1s linear }              .b { math-depth: 2 }",
@@ -4650,6 +5160,81 @@ mod tests {
                 assert!(again.is_empty(), "{css} at {ms} ms");
             }
             assert_eq!(tr.running(), 0, "{css}");
+        }
+    }
+
+    /// An element whose generated box has a transition style is not computed again when nothing
+    /// changed for it, before and after its transition; and the transition runs from what it had.
+    #[test]
+    fn a_box_with_a_transition_style_keeps_it_until_something_changes() {
+        let vp = crate::Viewport {
+            width: 800.0,
+            height: 600.0,
+            device_pixel_ratio: 1.0,
+        };
+        let sheet = crate::parse_stylesheet(
+            "div::before { content: 'x'; color: rgb(0, 0, 0); transition: color 1s linear }\
+             .to::before { color: rgb(200, 0, 0) }",
+            crate::Origin::Author,
+        );
+        let sheets = [crate::user_agent_stylesheet(), &sheet];
+        let (mut doc, els) = divs(1);
+        let el = els[0];
+        let mut tr = Transitions::new();
+        let t0 = Instant::now();
+        let mut styles = crate::compute_styles_animated(
+            &doc,
+            &sheets,
+            vp,
+            &crate::ContainerSizes::default(),
+            &crate::NoFontMetrics,
+            tr.overrides(),
+        );
+        tr.after_style(&doc, &mut styles, Some(t0));
+        for (ms, class, color, running, kept) in [
+            (0, "a", 0, 0, true),
+            (0, "a to", 0, 1, false),
+            (500, "a to", 100, 1, false),
+            (1000, "a to", 200, 0, false),
+            (1000, "a to", 200, 0, true),
+            (1000, "a", 200, 1, false),
+            (1500, "a", 100, 1, false),
+            (2000, "a", 0, 0, false),
+            (2000, "a", 0, 0, true),
+        ] {
+            let at = t0 + std::time::Duration::from_millis(ms);
+            let mut roots: Vec<_> = tr
+                .tick(at)
+                .into_iter()
+                .map(|n| crate::DirtyRoot::new(n).with(crate::DirtyKind::Animated))
+                .collect();
+            doc.set_attribute(el, "class", class);
+            roots.push(crate::DirtyRoot::new(el));
+            // The second round is for what the transitions say after the first.
+            for round in 0..2 {
+                let out = crate::restyle_animated_with_environment(
+                    &doc,
+                    &sheets,
+                    vp,
+                    &mut styles,
+                    &roots,
+                    &crate::NoFontMetrics,
+                    tr.overrides(),
+                    &crate::Environment::default(),
+                )
+                .unwrap();
+                if round == 0 {
+                    assert_eq!(out.kept == out.recomputed, kept, "{class} at {ms} ms");
+                }
+                roots = tr
+                    .after_style(&doc, &mut styles, Some(at))
+                    .into_iter()
+                    .map(|n| crate::DirtyRoot::new(n).with(crate::DirtyKind::Animated))
+                    .collect();
+            }
+            let before = styles.pseudo(el, PseudoElement::Before).unwrap();
+            assert_eq!(before.color.r, color, "{class} at {ms} ms");
+            assert_eq!(tr.running(), running, "{class} at {ms} ms");
         }
     }
 

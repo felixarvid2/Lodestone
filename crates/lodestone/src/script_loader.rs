@@ -7,7 +7,7 @@
 //! that request over, instead of making its own only once the scripts before it have run.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lode_dom::{Document, NodeId};
+use lode_dom::{Document, NodeId, NodeMap};
 use lode_html::Encoding;
 use lode_js::prepare::{CodePartition, Preparation, PreparedScript};
 use lode_net::blob::SharedBlobStore;
@@ -273,18 +273,17 @@ impl Request {
         }
     }
 
-    /// A `blob:` script, resolved now in the document's own store `blobs` for the document's
+    /// A script that needs no network ([`is_local`]): the bytes of a `data:` URL, or those a
+    /// `blob:` URL has now in the document's own store `blobs` for the document's
     /// origin: a URL of another document or origin, or one revoked, fails like a network
-    /// error. For a module also a `data:` URL, which holds its source and its type (the caller
-    /// bounds its length). CSP (only an explicit `blob:` or `data:`, or a nonce: `'self'` and `*`
-    /// do not match them), the embedder's policy, the source cap, the type rule of the network
-    /// path (a classic script may have no type, a module needs its declared type) and SRI apply.
-    /// The script is same-origin with the document (never muted).
+    /// error. CSP (`data:` and `blob:` only by an explicit scheme source: `'self'` and `*` do
+    /// not match them), the embedder's policy, the source cap, the type rule of the network path
+    /// (a classic script may have no type, a module needs its declared type) and SRI apply. The
+    /// script is same-origin with the document (never muted).
     pub(crate) fn local(&self, url: &Url, blobs: Option<&SharedBlobStore>) -> Outcome {
         let mut url = url.clone();
         url.set_fragment(None);
-        let data = url.scheme() == "data" && self.module.is_some();
-        if !data && url.as_str().len() > lode_js::dom::navigation::MAX_URL_BYTES
+        if !is_local(&url)
             || self.origin.is_opaque()
             || !self.origin.same_origin(&Origin::of(&self.document))
         {
@@ -293,38 +292,72 @@ impl Request {
         if !self.permitted(&url, false) {
             return Outcome::Blocked(url);
         }
-        let (decoded, stored);
-        let (bytes, content_type): (&[u8], &str) = if data {
-            let Ok(d) = lode_net::data_url::decode_data_url(&url, self.max_bytes as u64) else {
+        if url.scheme() == "data" {
+            let Ok(data) = lode_net::data_url::decode_data_url(&url, self.max_bytes as u64) else {
                 return Outcome::Failed;
             };
-            decoded = (d.body, d.mime.to_string());
-            (&decoded.0, &decoded.1)
-        } else {
-            let Some(entry) = blobs
-                .and_then(|store| store.lock().ok()?.resolve(&url, &self.origin))
-                .filter(|e| e.bytes.len() <= self.max_bytes)
-            else {
-                return Outcome::Failed;
-            };
-            stored = entry;
-            (&stored.bytes, &stored.content_type)
+            // `data:,code` has the type `text/plain`, which stands for none.
+            let essence = data.mime.essence();
+            let untyped = self.module.is_none() && essence == "text/plain";
+            let content_type = data.mime.to_string();
+            return self.loaded_here(
+                shown(url),
+                &data.body,
+                (!untyped).then_some(content_type.as_str()),
+            );
+        }
+        let Some(entry) = blobs
+            .and_then(|store| store.lock().ok()?.resolve(&url, &self.origin))
+            .filter(|e| e.bytes.len() <= self.max_bytes)
+        else {
+            return Outcome::Failed;
         };
-        let typed = if content_type.is_empty() {
-            self.module.is_none()
-        } else {
-            mime_essence(content_type).is_some_and(|s| self.accepts(&s))
+        self.loaded_here(
+            url,
+            &entry.bytes,
+            (!entry.content_type.is_empty()).then_some(entry.content_type.as_str()),
+        )
+    }
+
+    fn loaded_here(&self, url: Url, bytes: &[u8], content_type: Option<&str>) -> Outcome {
+        let typed = match content_type {
+            None => self.module.is_none(),
+            Some(t) => mime_essence(t).is_some_and(|s| self.accepts(&s)),
         };
         if !typed || !script_integrity::matches(&self.hashes, bytes) {
             return Outcome::Failed;
         }
         Outcome::Loaded {
-            source: self.source(bytes, (!content_type.is_empty()).then_some(content_type)),
+            source: self.source(bytes, content_type),
             muted: false,
             url,
             timing: None,
             prepared: None,
         }
+    }
+}
+
+/// Most bytes of the `data:` URL of a classic script. Optimizers of web sites put whole scripts
+/// into such URLs.
+const MAX_DATA_URL_BYTES: usize = 2 << 20;
+
+/// Whether a script at `url` is read without the network: a `blob:` or `data:` URL of bounded
+/// length.
+pub(crate) fn is_local(url: &Url) -> bool {
+    match url.scheme() {
+        "blob" => url.as_str().len() <= lode_js::dom::navigation::MAX_URL_BYTES,
+        "data" => url.as_str().len() <= MAX_DATA_URL_BYTES,
+        _ => false,
+    }
+}
+
+/// The `data:` URL that the positions of a script name: its start when it is long, since every
+/// line of a stack repeats it.
+fn shown(url: Url) -> Url {
+    const SHOWN: usize = 256;
+    match url.as_str().get(..SHOWN) {
+        Some(start) if url.as_str().len() > SHOWN => Url::parse(start).unwrap_or(url),
+        _ => url,
     }
 }
 
@@ -356,7 +389,7 @@ pub(crate) struct Loader {
     rx: Receiver<(Ticket, Outcome)>,
     /// See [`Loader::preload`].
     early: Vec<Early>,
-    waiting: HashMap<NodeId, Pending>,
+    waiting: NodeMap<Pending>,
     /// Asynchronous scripts started while `MAX_PENDING` others were waiting: their fetch is
     /// submitted when one of those is taken. They count toward `ScriptLimits::fetches`.
     queued: VecDeque<Box<Queued>>,
@@ -409,7 +442,7 @@ impl Loader {
             tx,
             rx,
             early: Vec::new(),
-            waiting: HashMap::new(),
+            waiting: Default::default(),
             queued: VecDeque::new(),
             refusal: None,
             retry_at: None,
@@ -466,15 +499,15 @@ impl Loader {
         let ordered = inserted == Some(false) && el.attr("async").is_none();
         let defer = el.attr("defer").is_some();
         request.soon = asynchronous || defer;
-        let blob = req.url.scheme() == "blob";
+        let local = is_local(&req.url);
         self.started += 1;
         doc.pin(id);
         if ordered {
             self.ordered.push_back(id);
         }
-        if blob {
-            // A `blob:` script resolves now, on this thread (the store is the document's); it
-            // then waits, runs and orders like a fetched one.
+        if local {
+            // A `blob:` script resolves now, on this thread (the store is the document's), and a
+            // `data:` script as well; it then waits, runs and orders like a fetched one.
             let outcome = request.local(&req.url, self.blobs.as_ref());
             self.waiting.insert(
                 id,
@@ -513,6 +546,11 @@ impl Loader {
         Ok(false)
     }
 
+    /// Whether what is fetched ahead stays in the fetcher's cache.
+    pub(crate) fn keeps_responses(&self) -> bool {
+        self.fetcher.keeps_responses()
+    }
+
     /// What the script element `id` asks for.
     fn request(
         &self,
@@ -526,7 +564,15 @@ impl Loader {
         }
         let el = doc.element(id)?;
         let src = el.attr("src")?.trim();
-        if src.is_empty() || src.len() > lode_js::dom::navigation::MAX_URL_BYTES {
+        let data = src
+            .get(..5)
+            .is_some_and(|s| s.eq_ignore_ascii_case("data:"));
+        let most = if data {
+            MAX_DATA_URL_BYTES
+        } else {
+            lode_js::dom::navigation::MAX_URL_BYTES
+        };
+        if src.is_empty() || src.len() > most {
             return None;
         }
         let mut url = document_base(doc, document).join(src).ok()?;

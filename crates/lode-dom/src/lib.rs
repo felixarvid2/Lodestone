@@ -17,7 +17,9 @@ pub use aria::MAX_ARIA_REFERENCES;
 pub use attribute_handles::AttributeHandle;
 pub mod canvas;
 pub mod custom;
+pub mod date_fields;
 mod layers;
+mod name_filter;
 mod named;
 mod node_map;
 pub mod validation;
@@ -28,6 +30,7 @@ mod observations;
 pub mod positions;
 mod shadow;
 mod style_sheets;
+pub use name_filter::NameFilter;
 pub use node_map::{NodeHasher, NodeHashing, NodeMap, NodeSet};
 pub use observations::Observation;
 pub use shadow::{
@@ -343,6 +346,8 @@ pub struct Node {
     generation: u32,
     /// False for a freed slot (its data is gone, its links are cleared).
     live: bool,
+    /// Of `data`: see [`Document::names_of`].
+    names: NameFilter,
     data: NodeData,
     parent: Option<NodeId>,
     first_child: Option<NodeId>,
@@ -397,6 +402,41 @@ impl fmt::Display for DomError {
 
 impl std::error::Error for DomError {}
 
+/// Which interaction states of an element a [`Mutation::State`] is about.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct States(u8);
+
+impl States {
+    pub const HOVER: States = States(1);
+    pub const ACTIVE: States = States(2);
+    /// `:focus`, `:focus-visible` and `:focus-within`.
+    pub const FOCUS: States = States(4);
+    /// `:target` and `:target-within`.
+    pub const TARGET: States = States(8);
+    /// The caret or the selection of a control: no selector reads it.
+    pub const CARET: States = States(16);
+    /// Any other, such as `:checked`, `:valid` and `:defined`.
+    pub const OTHER: States = States(32);
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn contains(self, other: States) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub fn intersects(self, other: States) -> bool {
+        self.0 & other.0 != 0
+    }
+}
+
+impl std::ops::BitOrAssign for States {
+    fn bitor_assign(&mut self, other: States) {
+        self.0 |= other.0;
+    }
+}
+
 /// One recorded change to a document's tree or data, see [`Document::take_mutations`].
 ///
 /// Records name nodes, not rules: deciding what a change invalidates is the consumer's job
@@ -450,6 +490,8 @@ pub enum Mutation {
     /// that match those pseudo-classes changes.
     State {
         node: NodeId,
+        /// Which of them can have changed.
+        what: States,
     },
     /// `added` were inserted into, and `removed` were taken out of, the children of `parent`.
     /// Moving a node produces one record for the old parent and one for the new one.
@@ -457,6 +499,9 @@ pub enum Mutation {
         parent: NodeId,
         added: Vec<NodeId>,
         removed: Vec<NodeId>,
+        /// Where elements were taken out: for each of them the next element after it then, or
+        /// `None` after the last. Nothing for other nodes.
+        gaps: Vec<Option<NodeId>>,
     },
 }
 
@@ -542,6 +587,8 @@ pub struct WebAnimation {
     pub end_delay: f64,
     pub edited: bool,
     pub transition: bool,
+    /// Readback only: a scroll or view timeline drives it, not the clock.
+    pub scroll: bool,
     /// Readback only: offset, property name, computed value, easing.
     pub computed: Vec<(f32, String, String, String)>,
 }
@@ -556,16 +603,15 @@ impl Document {
             return false;
         }
         if let Some(v) = &value {
-            if v.frames.len() > 128 || v.frames.iter().map(|(_, s)| s.len()).sum::<usize>() > 65536
+            if v.frames.len() > 128
+                || v.frames.iter().map(|(_, s)| s.len()).sum::<usize>() > MAX_WEB_ANIMATION_BYTES
             {
                 return false;
             }
-            let mut count = 0;
-            for list in self.motion.values() {
-                count += list.len();
-            }
-            if !self.web_animations(el).iter().any(|a| a.id == id)
-                && (count >= 256 || self.web_animations(el).len() >= 32)
+            let own = self.web_animations(el);
+            if !own.iter().any(|a| a.id == id)
+                && (own.len() >= 32
+                    || self.motion.values().map(Vec::len).sum::<usize>() >= MAX_WEB_ANIMATIONS)
             {
                 return false;
             }
@@ -585,7 +631,7 @@ impl Document {
         } else {
             return true;
         }
-        self.record(Mutation::Motion { node: self.root() });
+        self.record(Mutation::Motion { node: el });
         true
     }
 }
@@ -621,6 +667,9 @@ pub struct Document {
     // the same size even when no XML has ever been created.
     xml_namespaces: NodeMap<Box<str>>,
     canvases: NodeMap<canvas::Canvas>,
+    /// The `Text` nodes that are CDATA sections. Only XML documents and script make them, so
+    /// they are kept beside the arena: text nodes are many and stay as they are.
+    cdata_sections: NodeMap<()>,
     validation: validation::Registry,
     edit_range: Option<positions::PositionHandle>,
     highlights: Vec<(std::sync::Arc<str>, positions::HighlightRange)>,
@@ -678,6 +727,10 @@ pub struct Document {
     attribute_start_count: usize,
 }
 
+/// Most effects of `Element.animate()` in a document.
+const MAX_WEB_ANIMATIONS: usize = 4096;
+/// Most bytes of the keyframes of one such effect, as declarations.
+pub const MAX_WEB_ANIMATION_BYTES: usize = 1 << 20;
 /// Most attribute value positions a document keeps ([`Document::note_attribute_start`]).
 pub const MAX_ATTRIBUTE_STARTS: usize = 1 << 16;
 
@@ -709,6 +762,7 @@ impl Document {
             script_images: Vec::new(),
             xml_namespaces: NodeMap::default(),
             canvases: NodeMap::default(),
+            cdata_sections: NodeMap::default(),
             validation: Default::default(),
             edit_range: None,
             highlights: vec![],
@@ -853,6 +907,7 @@ impl Document {
         Node {
             generation,
             live: true,
+            names: NameFilter::of(&data),
             data,
             parent: None,
             first_child: None,
@@ -957,13 +1012,13 @@ impl Document {
     /// [`Mutation::State`].
     pub fn set_hover(&mut self, node: Option<NodeId>) -> bool {
         let old = std::mem::replace(&mut self.hover, node);
-        self.log_state_change(old, node)
+        self.log_state_change(old, node, States::HOVER)
     }
 
     /// Sets the `:active` target, like [`Document::set_hover`].
     pub fn set_active(&mut self, node: Option<NodeId>) -> bool {
         let old = std::mem::replace(&mut self.active, node);
-        self.log_state_change(old, node)
+        self.log_state_change(old, node, States::ACTIVE)
     }
 
     /// The document's target element: the one the URL fragment names. It matches `:target`, and
@@ -978,7 +1033,7 @@ impl Document {
     /// chains) is logged as [`Mutation::State`], like [`Document::set_hover`].
     pub fn set_target(&mut self, node: Option<NodeId>) -> bool {
         let old = std::mem::replace(&mut self.target, node);
-        self.log_state_change(old, node)
+        self.log_state_change(old, node, States::TARGET)
     }
 
     /// The focused element (`:focus`; it and its ancestors match `:focus-within`).
@@ -1031,13 +1086,16 @@ impl Document {
         let visible = visible && node.is_some();
         let old = std::mem::replace(&mut self.focus, node);
         let old_visible = std::mem::replace(&mut self.focus_visible, visible);
-        if self.log_state_change(old, node) {
+        if self.log_state_change(old, node, States::FOCUS) {
             return true;
         }
         if old_visible != visible
             && let Some(n) = node
         {
-            self.record(Mutation::State { node: n });
+            self.record(Mutation::State {
+                node: n,
+                what: States::FOCUS,
+            });
             return true;
         }
         false
@@ -1057,25 +1115,34 @@ impl Document {
 
     /// The `:hover`, `:active`, `:focus` and `:target` elements that `subtree` contains (itself
     /// or a descendant): moving such a subtree changes the targets' ancestor chains.
-    fn targets_in(&self, subtree: NodeId) -> [Option<NodeId>; 4] {
-        [self.hover, self.active, self.focus, self.target].map(|t| {
+    fn targets_in(&self, subtree: NodeId) -> [Option<(NodeId, States)>; 4] {
+        [
+            (self.hover, States::HOVER),
+            (self.active, States::ACTIVE),
+            (self.focus, States::FOCUS),
+            (self.target, States::TARGET),
+        ]
+        .map(|(t, what)| {
             let t = t?;
-            self.is_inclusive_ancestor(subtree, t).then_some(t)
+            self.is_inclusive_ancestor(subtree, t).then_some((t, what))
         })
     }
 
     /// Records a [`Mutation::State`] for `node` and each of its ancestors: a move of the
     /// hover, active or focus target can change which ancestors match `:hover`, `:active`
     /// and `:focus-within`, so the subtrees of the chains it leaves and enters are restyled.
-    fn log_state_chain(&mut self, node: Option<NodeId>) {
-        let mut cur = node.filter(|&n| self.get(n).is_some());
+    fn log_state_chain(&mut self, target: Option<(NodeId, States)>) {
+        let Some((node, what)) = target else {
+            return;
+        };
+        let mut cur = Some(node).filter(|&n| self.get(n).is_some());
         while let Some(c) = cur {
-            self.record(Mutation::State { node: c });
+            self.record(Mutation::State { node: c, what });
             cur = self.get(c).and_then(|n| n.parent());
         }
     }
 
-    fn log_state_change(&mut self, old: Option<NodeId>, new: Option<NodeId>) -> bool {
+    fn log_state_change(&mut self, old: Option<NodeId>, new: Option<NodeId>, what: States) -> bool {
         if old == new {
             return false;
         }
@@ -1089,11 +1156,15 @@ impl Document {
             v
         };
         let (a, b) = (chain(self, old), chain(self, new));
-        for n in a.iter().filter(|n| !b.contains(n)) {
-            self.record(Mutation::State { node: *n });
+        // An element that is in both chains matches what looks below it all the same, but only
+        // one of the two is the focused element or the target itself.
+        let itself = what.intersects(States::FOCUS) || what.intersects(States::TARGET);
+        let ends = |n: &NodeId| itself && (Some(*n) == old || Some(*n) == new);
+        for n in a.iter().filter(|n| !b.contains(n) || ends(n)) {
+            self.record(Mutation::State { node: *n, what });
         }
         for n in b.iter().filter(|n| !a.contains(n)) {
-            self.record(Mutation::State { node: *n });
+            self.record(Mutation::State { node: *n, what });
         }
         true
     }
@@ -1177,7 +1248,7 @@ impl Document {
     /// before read as absent) and the slot goes on the free list for `create_*` to reuse; a slot
     /// whose generation would wrap is retired instead. Kept: the document tree, components with
     /// a [`Document::pin`]ned node, components holding a node of `keep` (the caller's roots for
-    /// this call) and components holding the hover, active or focused element.
+    /// this call) and components holding the hover, active, focused or target element.
     ///
     /// Call it at a point where no pass is walking the tree, with no id of a freed node still
     /// needed: ids that the caller holds across the call and must keep go in `keep`. A call
@@ -1206,7 +1277,11 @@ impl Document {
             .copied()
             .chain(keep.iter().copied())
             .chain(self.positions.held())
-            .chain([self.hover, self.active, self.focus].into_iter().flatten());
+            .chain(
+                [self.hover, self.active, self.focus, self.target]
+                    .into_iter()
+                    .flatten(),
+            );
         for h in held {
             if self.get(h).is_none() {
                 continue;
@@ -1251,6 +1326,7 @@ impl Document {
             self.style_sheets.remove(&id);
             self.xml_namespaces.remove(&id);
             self.canvases.remove(&id);
+            self.cdata_sections.remove(&id);
             self.validation.forget(id);
             self.canvas_epochs.remove(&id);
             self.forget_invoker(id);
@@ -1263,6 +1339,7 @@ impl Document {
             }
             let n = &mut self.nodes[id.index()];
             n.data = NodeData::Comment(String::new());
+            n.names = NameFilter::default();
             n.parent = None;
             n.first_child = None;
             n.last_child = None;
@@ -1335,10 +1412,15 @@ impl Document {
         previous: Option<NodeId>,
         next: Option<NodeId>,
     ) {
-        if let Mutation::Attribute { node, name } = &m
-            && matches!(name.as_str(), "id" | "name")
-        {
-            self.enter_names(*node);
+        if let Mutation::Attribute { node, name } = &m {
+            // Another value of an attribute that stays names nothing new (and see
+            // `remove_matching_attribute`).
+            if old.is_none() || name.ends_with("class") {
+                self.names_changed(*node);
+            }
+            if matches!(name.as_str(), "id" | "name") {
+                self.enter_names(*node);
+            }
         }
         if let Mutation::Attribute { node, name } = &m
             && name == "open"
@@ -1413,9 +1495,11 @@ impl Document {
     /// is then, so what is left does not have to keep their order. A batch that still holds more
     /// than four times [`Document::mutation_log_cap`] overflows.
     pub fn compact_mutations(&self, batch: &mut MutationBatch) {
-        type Seen = std::collections::HashSet<(NodeId, std::mem::Discriminant<Mutation>)>;
+        type Seen =
+            std::collections::HashSet<(NodeId, std::mem::Discriminant<Mutation>), NodeHashing>;
         let mut seen = Seen::default();
         let mut attributes: NodeMap<Vec<String>> = Default::default();
+        let mut states: NodeMap<States> = Default::default();
         // Where the children of a node are in `kept`, and how many records that was.
         let mut parents: NodeMap<(usize, usize)> = Default::default();
         let mut kept: Vec<Mutation> = Vec::new();
@@ -1433,25 +1517,33 @@ impl Document {
                     parent,
                     added,
                     removed,
+                    gaps,
                 } if !(added.is_empty() && removed.is_empty()) => {
                     let (at, records) = parents.entry(*parent).or_insert((kept.len(), 0));
                     *records += 1;
                     if let Some(Mutation::Children {
                         added: all_added,
                         removed: all_removed,
+                        gaps: all_gaps,
                         ..
                     }) = kept.get_mut(*at)
                     {
                         all_added.extend(added);
                         all_removed.extend(removed);
+                        all_gaps.extend(gaps);
                         continue;
                     }
                     true
                 }
+                Mutation::State { node, what } => {
+                    let known = states.entry(*node).or_default();
+                    let new = !known.contains(*what);
+                    *known |= *what;
+                    new
+                }
                 // Without nodes: that the children are shown elsewhere.
                 Mutation::Children { parent: node, .. }
                 | Mutation::Text { node }
-                | Mutation::State { node }
                 | Mutation::Editing { node }
                 | Mutation::DesignMode { node }
                 | Mutation::Fonts { node }
@@ -1466,11 +1558,23 @@ impl Document {
         }
         let mut once = NodeSet::default();
         for (at, _) in parents.into_values().filter(|&(_, records)| records > 1) {
-            if let Mutation::Children { added, removed, .. } = &mut kept[at] {
+            if let Mutation::Children {
+                added,
+                removed,
+                gaps,
+                ..
+            } = &mut kept[at]
+            {
                 for list in [added, removed] {
                     once.clear();
                     list.retain(|&n| once.insert(n));
                 }
+                once.clear();
+                let mut at_end = false;
+                gaps.retain(|gap| match gap {
+                    Some(n) => once.insert(*n),
+                    None => !std::mem::replace(&mut at_end, true),
+                });
             }
         }
         batch.records = kept;
@@ -1694,6 +1798,7 @@ impl Document {
         match e.attrs.iter().position(|a| matches(a, e.namespace)) {
             Some(i) => {
                 let removed = e.attrs.remove(i);
+                self.names_changed(id);
                 self.clear_invoker_attribute(id, &removed.name);
                 self.forget_attribute_start(id, &removed.name);
                 self.aria.clear(id, &removed.name, false);
@@ -1746,7 +1851,7 @@ impl Document {
         true
     }
 
-    /// Replaces the character data of a text or comment node. Returns false
+    /// Replaces the character data of a text, comment or processing instruction node. Returns false
     /// and changes nothing for any other node kind.
     ///
     /// Setting identical text is observable but needs no restyle.
@@ -1765,7 +1870,11 @@ impl Document {
     ) -> bool {
         self.text_changed(id, offset, count, added);
         let text = text.into();
-        let Some(NodeData::Text(t) | NodeData::Comment(t)) = self.get_mut(id).map(|n| &mut n.data)
+        let Some(
+            NodeData::Text(t)
+            | NodeData::Comment(t)
+            | NodeData::ProcessingInstruction { data: t, .. },
+        ) = self.get_mut(id).map(|n| &mut n.data)
         else {
             return false;
         };
@@ -1780,8 +1889,11 @@ impl Document {
     }
 
     /// Appends to the character data of a text node. Returns false and changes
-    /// nothing if `id` is not a text node.
+    /// nothing if `id` is not a text node, or is a CDATA section (which stays as it was written).
     pub fn append_text_data(&mut self, id: NodeId, text: &str) -> bool {
+        if self.is_cdata_section(id) {
+            return false;
+        }
         match self.get_mut(id).map(|n| &mut n.data) {
             Some(NodeData::Text(t)) => {
                 if !text.is_empty() {
@@ -1820,6 +1932,7 @@ impl Document {
     fn push(&mut self, data: NodeData) -> NodeId {
         let id = if let Some(index) = self.free.pop() {
             let n = &mut self.nodes[index as usize];
+            n.names = NameFilter::of(&data);
             n.data = data;
             n.live = true;
             NodeId {
@@ -1927,7 +2040,12 @@ impl Document {
         if let NodeData::Element(element) = &data {
             self.enter_element(element);
         }
-        Some(self.push(data))
+        let cdata = source.cdata_sections.remove(&from).is_some();
+        let id = self.push(data);
+        if cdata {
+            self.cdata_sections.insert(id, ());
+        }
+        Some(id)
     }
 
     /// The namespace of the element `id` (HTML for non-elements).
@@ -1944,6 +2062,20 @@ impl Document {
     /// Creates a detached text node.
     pub fn create_text(&mut self, text: impl Into<String>) -> NodeId {
         self.push(NodeData::Text(text.into()))
+    }
+
+    /// Creates a detached CDATA section: a text node that is marked as one, so everything that
+    /// reads text reads it.
+    pub fn create_cdata_section(&mut self, text: impl Into<String>) -> NodeId {
+        let id = self.create_text(text);
+        self.cdata_sections.insert(id, ());
+        id
+    }
+
+    /// Whether the text node `id` is a CDATA section.
+    #[inline]
+    pub fn is_cdata_section(&self, id: NodeId) -> bool {
+        !self.cdata_sections.is_empty() && self.cdata_sections.contains_key(&id)
     }
 
     /// Creates a detached comment node.
@@ -2044,11 +2176,20 @@ impl Document {
         n.parent = None;
         n.prev_sibling = None;
         n.next_sibling = None;
+        let mut gaps = Vec::new();
+        if self.element(id).is_some() {
+            let mut after = next;
+            while let Some(n) = after.filter(|&n| self.element(n).is_none()) {
+                after = self.nodes[n.index()].next_sibling;
+            }
+            gaps.push(after);
+        }
         self.record_detail(
             Mutation::Children {
                 parent,
                 added: Vec::new(),
                 removed: vec![id],
+                gaps,
             },
             None,
             prev,
@@ -2166,6 +2307,7 @@ impl Document {
                     parent,
                     added: vec![child],
                     removed: Vec::new(),
+                    gaps: Vec::new(),
                 },
                 None,
                 prev,
@@ -2205,6 +2347,7 @@ impl Document {
                 parent,
                 added: vec![child],
                 removed: Vec::new(),
+                gaps: Vec::new(),
             });
         }
     }
@@ -2688,15 +2831,28 @@ mod tests {
     fn set_text_rejects_other_kinds() {
         let mut d = Document::new();
         let e = el(&mut d, "p");
-        let pi = d.create_processing_instruction("t", "d");
         let dt = d.create_doctype("html", "", "");
         let root = d.root();
-        for n in [e, pi, dt, root] {
+        for n in [e, dt, root] {
             let before = d.data(n).clone();
             assert!(!d.set_text(n, "x"));
             assert!(!d.append_text_data(n, "x"));
             assert_eq!(d.data(n), &before);
         }
+    }
+
+    #[test]
+    fn cdata_sections_are_marked_text_and_keep_their_data_apart() {
+        let mut d = Document::new();
+        let c = d.create_cdata_section("a");
+        assert!(d.is_cdata_section(c));
+        assert!(!d.append_text_data(c, "b"));
+        assert!(d.set_text(c, "b"));
+        let mut other = Document::new();
+        let moved = other.take_node(&mut d, c).unwrap();
+        assert!(other.is_cdata_section(moved) && !d.is_cdata_section(c));
+        let pi = d.create_processing_instruction("t", "d");
+        assert!(d.set_text(pi, "x") && !d.is_cdata_section(pi));
     }
 
     #[test]
@@ -2766,18 +2922,21 @@ mod tests {
                 Mutation::Children {
                     parent: p,
                     added: vec![t],
-                    removed: vec![]
+                    removed: vec![],
+                    gaps: vec![],
                 },
                 Mutation::Text { node: t },
                 Mutation::Children {
                     parent: body,
                     added: vec![],
-                    removed: vec![p]
+                    removed: vec![p],
+                    gaps: vec![None],
                 },
                 Mutation::Children {
                     parent: body,
                     added: vec![p],
-                    removed: vec![]
+                    removed: vec![],
+                    gaps: vec![],
                 },
             ]
         );
@@ -2796,12 +2955,14 @@ mod tests {
                 Mutation::Children {
                     parent: body,
                     added: vec![],
-                    removed: vec![p]
+                    removed: vec![p],
+                    gaps: vec![None],
                 },
                 Mutation::Children {
                     parent: html,
                     added: vec![p],
-                    removed: vec![]
+                    removed: vec![],
+                    gaps: vec![],
                 },
             ]
         );
@@ -2851,6 +3012,8 @@ mod tests {
             parent,
             added: added.to_vec(),
             removed: removed.to_vec(),
+            // It is the last each time.
+            gaps: removed.iter().map(|_| None).collect(),
         };
         assert_eq!(b.records.len(), 4, "{:?}", b.records);
         assert!(b.records.contains(&name("data-i")));
@@ -2865,6 +3028,15 @@ mod tests {
         let same = b.clone();
         d.compact_mutations(&mut b);
         assert_eq!(b, same);
+        // Nor does one state say what another does.
+        let state = |what| Mutation::State { node: p, what };
+        let (hover, focus) = (state(States::HOVER), state(States::FOCUS));
+        let mut b = MutationBatch {
+            records: vec![hover.clone(), focus.clone(), hover.clone(), focus.clone()],
+            overflowed: false,
+        };
+        d.compact_mutations(&mut b);
+        assert_eq!(b.records, [hover, focus]);
     }
 
     #[test]
@@ -3060,11 +3232,26 @@ mod tests {
         assert_eq!(
             b.records,
             vec![
-                Mutation::State { node: x },
-                Mutation::State { node: p },
-                Mutation::State { node: body },
-                Mutation::State { node: html },
-                Mutation::State { node: d.root() },
+                Mutation::State {
+                    node: x,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: p,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: body,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: html,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: d.root(),
+                    what: States::HOVER
+                },
             ]
         );
         // Moving the hovered node under `html` logs the chain it leaves and the one it
@@ -3074,24 +3261,50 @@ mod tests {
         assert_eq!(
             b.records,
             vec![
-                Mutation::State { node: x },
-                Mutation::State { node: p },
-                Mutation::State { node: body },
-                Mutation::State { node: html },
-                Mutation::State { node: d.root() },
+                Mutation::State {
+                    node: x,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: p,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: body,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: html,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: d.root(),
+                    what: States::HOVER
+                },
                 Mutation::Children {
                     parent: p,
                     added: vec![],
-                    removed: vec![x]
+                    removed: vec![x],
+                    gaps: vec![None],
                 },
                 Mutation::Children {
                     parent: html,
                     added: vec![x],
                     removed: vec![],
+                    gaps: vec![],
                 },
-                Mutation::State { node: x },
-                Mutation::State { node: html },
-                Mutation::State { node: d.root() },
+                Mutation::State {
+                    node: x,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: html,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: d.root(),
+                    what: States::HOVER
+                },
             ]
         );
         // Detaching it logs the chain it leaves too.
@@ -3100,13 +3313,23 @@ mod tests {
         assert_eq!(
             b.records,
             vec![
-                Mutation::State { node: x },
-                Mutation::State { node: html },
-                Mutation::State { node: d.root() },
+                Mutation::State {
+                    node: x,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: html,
+                    what: States::HOVER
+                },
+                Mutation::State {
+                    node: d.root(),
+                    what: States::HOVER
+                },
                 Mutation::Children {
                     parent: html,
                     added: vec![],
-                    removed: vec![x]
+                    removed: vec![x],
+                    gaps: vec![None],
                 },
             ]
         );

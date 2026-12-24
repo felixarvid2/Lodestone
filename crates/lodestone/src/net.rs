@@ -643,6 +643,10 @@ impl Fetcher for NoReferrer {
         self.0.asks_first()
     }
 
+    fn keeps_responses(&self) -> bool {
+        self.0.keeps_responses()
+    }
+
     fn open_socket(
         &self,
         req: &FetchRequest,

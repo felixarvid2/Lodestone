@@ -65,7 +65,7 @@ use lode_css::{
     LengthPercentage, LengthPercentageAuto, Overflow, Position, PositionArea, PositionAreaAxis,
     SharedStyle, SizeKeyword, StyledDocument, WritingMode,
 };
-use lode_dom::{Document, NodeId};
+use lode_dom::{Document, NodeId, NodeMap};
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -164,7 +164,7 @@ pub(crate) struct ContainingBlock {
 
 /// Most out-of-flow boxes laid out per document; further ones generate no box. Each box is laid
 /// out once, so this bounds the work they cause (see docs/SECURITY_MODEL.md).
-pub(crate) const MAX_ABS_BOXES: usize = 10_000;
+pub(crate) const MAX_ABS_BOXES: usize = 200_000;
 
 /// Most fallback layouts tried for `position-try-fallbacks` per document (each is one more
 /// layout of the positioned box; see docs/SECURITY_MODEL.md). Past it the base layout is used.
@@ -188,10 +188,10 @@ const MAX_ANCHOR_CHAIN: usize = 256;
 /// descendant.
 const MAX_ANCHOR_DOM: usize = 1_024;
 
-/// Most floats laid out in one block's flow. A float is placed by scanning the floats laid out
-/// before it, so the further ones are laid out in flow like a block instead (see
+/// Most floats laid out in one block's flow. A float is placed by scanning those before it that
+/// have not ended above it, so the further ones are laid out in flow like a block instead (see
 /// docs/SECURITY_MODEL.md).
-pub(crate) const MAX_FLOATS: usize = 128;
+pub(crate) const MAX_FLOATS: usize = 4096;
 
 /// Most boxes [`BlockLayout::margins_after`] looks at. Past them a float before the first content of
 /// its parent is placed by the margins found so far.
@@ -199,9 +199,9 @@ const MAX_MARGINS_AHEAD: usize = 64;
 
 /// Most times per layout pass a float that follows text is laid out ahead and the text before
 /// it laid out a second time so that the float sits beside the text's last line (see
-/// [`BlockLayout::flow_blocks`]); further floats go below that text. Bounds the repeated work
-/// (docs/SECURITY_MODEL.md).
-pub(crate) const MAX_FLOAT_RELAYOUTS: usize = 256;
+/// [`BlockLayout::flow_blocks`]); further floats go below that text. What it lays out counts
+/// against the work of the flex items too (docs/SECURITY_MODEL.md).
+pub(crate) const MAX_FLOAT_RELAYOUTS: usize = 16_384;
 
 /// The margin box of a float laid out in a block formatting context, in absolute px.
 #[derive(Clone, Debug, PartialEq)]
@@ -273,11 +273,33 @@ impl FloatRect {
 /// The floats laid out so far in a block formatting context, in tree order (CSS 2.1 §9.5.1),
 /// in absolute coordinates. The boxes of the context that do not establish a block formatting
 /// context themselves share it (see [`BlockLayout::floats`]), so a float reaches the lines and
-/// blocks that follow it in nested blocks too. Every query is a scan of at most [`MAX_FLOATS`]
-/// rectangles.
+/// blocks that follow it in nested blocks too. A query scans the floats from the first that
+/// reaches down to where it looks: a page can have thousands, but few beside one another.
 #[derive(Default, Clone, PartialEq)]
 pub(crate) struct Floats {
     rects: Vec<FloatRect>,
+    /// For each float, how far it and those before it go.
+    reach: Vec<Reach>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+struct Reach {
+    /// The lowest top.
+    top: f32,
+    /// The lowest bottom of the left and of the right floats.
+    left: f32,
+    right: f32,
+    /// The lowest bottom of a margin box or of a shape.
+    area: f32,
+}
+
+impl Reach {
+    const NONE: Self = Self {
+        top: f32::NEG_INFINITY,
+        left: f32::NEG_INFINITY,
+        right: f32::NEG_INFINITY,
+        area: f32::NEG_INFINITY,
+    };
 }
 
 impl Floats {
@@ -289,13 +311,34 @@ impl Floats {
         self.rects.len()
     }
 
+    fn push(&mut self, f: FloatRect) {
+        let mut reach = self.reach();
+        reach.top = reach.top.max(f.top);
+        reach.area = reach.area.max(f.bottom).max(f.area_bottom());
+        match f.side {
+            Float::Right => reach.right = reach.right.max(f.bottom),
+            _ => reach.left = reach.left.max(f.bottom),
+        }
+        self.rects.push(f);
+        self.reach.push(reach);
+    }
+
+    fn reach(&self) -> Reach {
+        self.reach.last().copied().unwrap_or(Reach::NONE)
+    }
+
+    /// The floats without those at the start that all end above `y`.
+    fn from(&self, y: f32) -> &[FloatRect] {
+        &self.rects[self.reach.partition_point(|r| r.area < y)..]
+    }
+
     /// The horizontal range `(left, right)` left for content in the vertical extent
     /// `y .. y + h` of a containing block spanning `left ..= right`: inside the margin boxes of
     /// the left floats and the right floats that intersect the extent (CSS 2.1 §9.5). Never
     /// negative in width (`right >= left`).
     pub(crate) fn range(&self, y: f32, h: f32, left: f32, right: f32) -> (f32, f32) {
         let (mut l, mut r) = (finite(left), finite(right));
-        for f in &self.rects {
+        for f in self.from(y) {
             if let Some(shape) = &f.shape {
                 if let Some(edge) = shape.edge(f.side, y, h) {
                     match f.side {
@@ -319,7 +362,7 @@ impl Floats {
     /// The lowest margin edge among the floats nearest below `y` that intersect `y .. y + h`:
     /// where a line that does not fit beside them moves to. Always below `y`.
     pub(crate) fn next_bottom(&self, y: f32, h: f32) -> Option<f32> {
-        self.rects
+        self.from(y)
             .iter()
             .filter(|f| f.area_intersects(y, h))
             .map(|f| f.area_bottom())
@@ -336,7 +379,7 @@ impl Floats {
         }
         let w = non_negative(finite(w));
         let y = finite(y);
-        self.rects.push(FloatRect {
+        self.push(FloatRect {
             side: Float::Left,
             x: finite(x),
             width: w,
@@ -349,7 +392,8 @@ impl Floats {
     /// The bottom margin edge of the lowest float: the height a block formatting context grows
     /// to include (CSS 2.1 §10.6.7). `None` without floats.
     pub(crate) fn lowest_bottom(&self) -> Option<f32> {
-        self.rects.iter().map(|f| f.bottom).reduce(f32::max)
+        let reach = self.reach.last()?;
+        Some(reach.left.max(reach.right))
     }
 
     /// Places a `side` float with a `w` x `h` margin box at the flow position `y` (the top of
@@ -380,19 +424,14 @@ impl Floats {
         let (w, h) = (finite(w), non_negative(h));
         // Rule 5: not above the top of an earlier float (every float of the context precedes
         // this one in the source).
-        let earlier = self
-            .rects
-            .iter()
-            .map(|f| f.top)
-            .fold(f32::NEG_INFINITY, f32::max);
-        let mut top = finite(y).max(earlier);
+        let mut top = finite(y).max(self.reach().top);
         for _ in 0..=self.rects.len() {
             let mut left = finite(cb_x);
             let mut right = finite(cb_x + cbw);
             // The edges of the floats beside it, which may lie outside the containing block.
             let (mut left_f, mut right_f): (Option<f32>, Option<f32>) = (None, None);
             let mut lowest: Option<f32> = None;
-            for f in &self.rects {
+            for f in self.from(top) {
                 // A float without height still sits beside the floats that cover its top edge.
                 if f.bottom <= top || (f.top > top && f.top >= top + h) {
                     continue;
@@ -455,13 +494,13 @@ impl Floats {
     /// Whether the float `f` would go below `y` whatever its width: below the floats it clears, or
     /// level with an earlier float that is lower (CSS 2.1 §9.5.1, rule 5).
     pub(crate) fn pushes_down(&self, f: &LineFloat, y: f32) -> bool {
-        self.clearance(f.clear, y) > 0.0 || self.rects.iter().any(|r| r.top > y)
+        self.clearance(f.clear, y) > 0.0 || self.reach().top > y
     }
 
     /// Records a float placed in a line (see [`Self::place_in_line`]).
     fn add(&mut self, f: FloatRect) {
         if self.rects.len() < MAX_FLOATS {
-            self.rects.push(f);
+            self.push(f);
         }
     }
 
@@ -496,7 +535,7 @@ impl Floats {
         if let Some(s) = &mut shape {
             s.shift(finite(x), finite(top));
         }
-        self.rects.push(FloatRect {
+        self.push(FloatRect {
             side,
             x,
             width: non_negative(w),
@@ -517,19 +556,23 @@ impl Floats {
     /// top margin still collapses with the preceding margins above the clearance.
     pub(crate) fn clearance(&self, clear: Clear, border_edge: f32) -> f32 {
         let border_edge = finite(border_edge);
-        let mut lowest = border_edge;
-        for f in &self.rects {
-            let cleared = match clear {
-                Clear::None => false,
-                Clear::Left => f.side == Float::Left,
-                Clear::Right => f.side == Float::Right,
-                Clear::Both => true,
-            };
-            if cleared {
-                lowest = lowest.max(finite(f.bottom));
-            }
-        }
+        let Reach { left, right, .. } = self.reach();
+        let lowest = match clear {
+            Clear::None => border_edge,
+            Clear::Left | Clear::InlineStart => border_edge.max(left),
+            Clear::Right | Clear::InlineEnd => border_edge.max(right),
+            Clear::Both => border_edge.max(left).max(right),
+        };
         non_negative(finite(lowest - border_edge))
+    }
+}
+
+/// `clear` with its logical sides mapped to physical ones, as [`float_side`].
+pub(crate) fn clear_side(c: Clear, rtl: bool) -> Clear {
+    match (c, rtl) {
+        (Clear::InlineStart, false) | (Clear::InlineEnd, true) => Clear::Left,
+        (Clear::InlineStart, true) | (Clear::InlineEnd, false) => Clear::Right,
+        _ => c,
     }
 }
 
@@ -598,10 +641,21 @@ impl StaticAlign {
         use lode_css::AlignItems as A;
         match align {
             A::AnchorCenter | A::Center | A::SafeCenter => 0.5,
-            A::SafeEnd | A::SafeFlexEnd | A::End | A::FlexEnd | A::FlowEnd => 1.0,
-            A::Stretch | A::FlexStart | A::Start | A::Baseline | A::LastBaseline | A::FlowStart => {
-                0.0
-            }
+            A::SafeEnd
+            | A::SafeFlexEnd
+            | A::End
+            | A::FlexEnd
+            | A::FlowEnd
+            | A::SelfEnd
+            | A::Right => 1.0,
+            A::Stretch
+            | A::FlexStart
+            | A::Start
+            | A::Baseline
+            | A::LastBaseline
+            | A::FlowStart
+            | A::SelfStart
+            | A::Left => 0.0,
         }
     }
 }
@@ -652,8 +706,11 @@ pub(crate) struct AbsVertical {
     bottom: Option<f32>,
     cb_y: f32,
     cb_height: f32,
-    /// Used top and bottom margins.
+    /// Used top and bottom margins; zero for one that is still `auto`.
     margins: (f32, f32),
+    /// Between two offsets the `auto` ones of the margins take what the height leaves: `true`
+    /// for each of them when the height is only known after the layout.
+    auto_margins: Option<(bool, bool)>,
     /// Vertical padding and borders.
     vedges: f32,
     align: Option<StaticAlign>,
@@ -664,6 +721,17 @@ pub(crate) struct AbsVertical {
 }
 
 impl AbsVertical {
+    /// The used margins of a box between two offsets whose height without them leaves `free`
+    /// (`None`: an `auto` margin).
+    fn solve_margins(free: f32, mt: Option<f32>, mb: Option<f32>) -> (f32, f32) {
+        match (mt, mb) {
+            (None, None) => (free / 2.0, free / 2.0),
+            (None, Some(mb)) => (free - mb, mb),
+            (Some(mt), None) => (mt, free - mt),
+            (Some(mt), Some(mb)) => (mt, mb),
+        }
+    }
+
     /// Top of the margin box, relative to the containing block's top padding edge, for a
     /// content height `h`.
     fn margin_top(&self, h: f32) -> f32 {
@@ -1176,18 +1244,7 @@ fn geometry(
     g.bfc = bfc;
     g.separated_top = bfc || pt > 0.0 || bt > 0.0;
     g.separated_bottom = bfc || pb > 0.0 || bb > 0.0;
-    // A `filter` (Filter Effects 1 §2) or `backdrop-filter` (Filter Effects 2 §3) also makes
-    // the box the containing block of absolute and fixed descendants.
-    // Layout containment keeps positioned descendants inside an auto subtree.
-    // `will-change` creates the same containing block when it names one of those properties
-    // (CSS Will Change 1 §2.1).
-    let transformed = style.has_transform()
-        || !style.filter.is_empty()
-        || !style.backdrop_filter.is_empty()
-        || style.perspective.is_some()
-        || style.has_layout_containment()
-        || style.content_visibility != lode_css::ContentVisibility::Visible
-        || style.will_change_containing_block();
+    let transformed = contains_positioned(style);
     g.claims = match flow {
         // The root element is a containing block when it is positioned (CSS 2.1 §10.1).
         Flow::Root
@@ -1203,6 +1260,20 @@ fn geometry(
     };
     g.takes_fixed = transformed && !matches!(flow, Flow::Root);
     g
+}
+
+/// Whether something other than `position` makes the box the containing block of its absolute and
+/// fixed descendants: a transform, a `filter` (Filter Effects 1 §2), a `backdrop-filter` (Filter
+/// Effects 2 §3), layout containment (it keeps positioned descendants inside an auto subtree), or
+/// a `will-change` that names one of those properties (CSS Will Change 1 §2.1).
+pub(crate) fn contains_positioned(style: &ComputedStyle) -> bool {
+    style.has_transform()
+        || !style.filter.is_empty()
+        || !style.backdrop_filter.is_empty()
+        || style.perspective.is_some()
+        || style.has_layout_containment()
+        || style.content_visibility != lode_css::ContentVisibility::Visible
+        || style.will_change_containing_block()
 }
 
 /// A box with a rule of its own in quirks mode.
@@ -1309,8 +1380,8 @@ fn apply_ratio_height(style: &ComputedStyle, g: &mut Geometry, ratio: f32) {
         crate::aspect::ratio_box(style),
     );
     g.specified_height = Some(g.clamp_h(h));
-    g.ratio_grow = matches!(style.min_height, LengthPercentageAuto::Auto)
-        && style.overflow_y == Overflow::Visible;
+    g.ratio_grow =
+        matches!(style.min_height, LengthPercentageAuto::Auto) && !style.overflow_y.is_scrollable();
 }
 
 /// The automatic minimum size of a box whose height came from `aspect-ratio` (§7.2): at least
@@ -1608,7 +1679,7 @@ struct AnchorEntry {
 pub(crate) struct AnchorIndex {
     ancestors: Vec<Anc>,
     entries: Vec<AnchorEntry>,
-    by_node: HashMap<NodeId, usize>,
+    by_node: NodeMap<usize>,
     /// The ancestor entry of the containing block's own box (the parent of boxes
     /// appended to it).
     root_anc: Option<usize>,
@@ -1648,7 +1719,7 @@ impl AnchorIndex {
                 {
                     let e = idx.entries.len();
                     idx.entries.push(AnchorEntry {
-                        names: b.style.anchor_name.clone(),
+                        names: b.style.anchor_name.to_vec(),
                         rect: b.dimensions.border_box(),
                         anc: i,
                         node,
@@ -1691,7 +1762,7 @@ impl AnchorIndex {
                 {
                     let e = self.entries.len();
                     self.entries.push(AnchorEntry {
-                        names: b.style.anchor_name.clone(),
+                        names: b.style.anchor_name.to_vec(),
                         rect: b.dimensions.border_box(),
                         anc: i,
                         node,
@@ -1937,6 +2008,8 @@ fn self_alignment(a: Option<AlignItems>, table: bool) -> Option<f32> {
             | AlignItems::FlowEnd
             | AlignItems::SafeEnd
             | AlignItems::SafeFlexEnd
+            | AlignItems::SelfEnd
+            | AlignItems::Right
             | AlignItems::LastBaseline,
         ) => Some(1.0),
         Some(_) => Some(0.0),
@@ -1948,12 +2021,23 @@ fn in_flow_align(style: &ComputedStyle) -> Option<AlignItems> {
     style.justify_self.filter(|&a| a != AlignItems::Stretch)
 }
 
-/// Moves an out-of-flow box placed with a `bottom` offset and an auto height once its
-/// height is known.
+/// Moves an out-of-flow box placed with a `bottom` offset or `auto` margins and an auto height
+/// once its height is known.
 fn adjust_abs_y(r: &mut BlockResult<'_>, known_y: Option<f32>, vertical: &AbsVertical) {
     if known_y.is_none() {
         // `bottom` with an auto height: the height is known only now.
         let h = r.layout.dimensions.content.height;
+        if let Some((top, bottom)) = vertical.auto_margins {
+            let edges = vertical.top.unwrap_or(0.0) + vertical.bottom.unwrap_or(0.0);
+            let free = vertical.cb_height - edges - vertical.vedges - h;
+            let (mt, mb) = AbsVertical::solve_margins(
+                free,
+                (!top).then_some(vertical.margins.0),
+                (!bottom).then_some(vertical.margins.1),
+            );
+            let margin = &mut r.layout.dimensions.margin;
+            (margin.top, margin.bottom) = (finite(mt), finite(mb));
+        }
         let dy =
             finite(vertical.cb_y + vertical.margin_top(h) - r.layout.dimensions.margin_box().y);
         if dy != 0.0 {
@@ -2293,6 +2377,12 @@ fn area_align_axis(
         style.align_self
     };
     if let Some(a) = user {
+        let rtl = |d| d == Direction::Rtl;
+        let a = if axis == inline_axis {
+            a.in_direction(rtl(style.direction), rtl(cb_mode.1))
+        } else {
+            a
+        };
         return match a {
             AlignItems::AnchorCenter => AreaAlign::AnchorCenter(anchor_center),
             AlignItems::Stretch => AreaAlign::Stretch,
@@ -2300,11 +2390,15 @@ fn area_align_axis(
             AlignItems::Start
             | AlignItems::FlexStart
             | AlignItems::FlowStart
+            | AlignItems::SelfStart
+            | AlignItems::Left
             | AlignItems::Baseline
             | AlignItems::LastBaseline => AreaAlign::Fraction(start_fraction),
             AlignItems::End
             | AlignItems::FlexEnd
             | AlignItems::FlowEnd
+            | AlignItems::SelfEnd
+            | AlignItems::Right
             | AlignItems::SafeEnd
             | AlignItems::SafeFlexEnd => AreaAlign::Fraction(1.0 - start_fraction),
         };
@@ -2871,8 +2965,8 @@ fn side_bit(side: Float, rtl: bool) -> u8 {
 fn clear_bits(clear: Clear) -> u8 {
     match clear {
         Clear::None => 0,
-        Clear::Left => 1,
-        Clear::Right => 2,
+        Clear::Left | Clear::InlineStart => 1,
+        Clear::Right | Clear::InlineEnd => 2,
         Clear::Both => 3,
     }
 }
@@ -3690,7 +3784,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let mut x = if self.style_of(b).direction == lode_css::Direction::Rtl {
                 0.0
             } else {
-                StaticAlign::fraction(s.justify_self.unwrap_or(self.style_of(b).justify_items))
+                let own = s.justify_self.unwrap_or(self.style_of(b).justify_items);
+                let rtl = s.direction == lode_css::Direction::Rtl;
+                StaticAlign::fraction(own.in_direction(rtl, false))
             };
             let mut y = StaticAlign::fraction(s.align_self.unwrap_or(self.style_of(b).align_items));
             // A `grid-lanes` container puts its out-of-flow children at the start of its
@@ -4011,7 +4107,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let top = finite(st.cursor + above.resolve());
         // A float's margins do not collapse with the preceding ones in flow, and its margin edge
         // is what goes below the floats it clears (CSS 2.1 §9.5.2, rule 10).
-        let clearance = self.clearance_at(child, top);
+        let clearance = self.clearance_at(child, top, child_cb.rtl);
         let early = match ready.take() {
             Some((j, r)) if j == i => Some(r),
             _ => None,
@@ -4056,7 +4152,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 continue;
             }
             let s = &child.style;
-            if clear_bits(s.clear) & *adjoining != 0 {
+            if clear_bits(clear_side(s.clear, cb.rtl)) & *adjoining != 0 {
                 return (set, MarginEnd::Cleared);
             }
             if left == 0 {
@@ -4105,11 +4201,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     }
 
     /// How far `clear` on `child` moves it down from the hypothetical top border edge `edge`.
-    fn clearance_at(&self, child: &BoxNode, edge: f32) -> f32 {
-        if child.style.clear == Clear::None {
-            0.0
-        } else {
-            self.floats.borrow().clearance(child.style.clear, edge)
+    /// `rtl` is the direction of the containing block.
+    fn clearance_at(&self, child: &BoxNode, edge: f32, rtl: bool) -> f32 {
+        match clear_side(child.style.clear, rtl) {
+            Clear::None => 0.0,
+            clear => self.floats.borrow().clearance(clear, edge),
         }
     }
 
@@ -4132,7 +4228,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // the preceding margins in flow.
         let mt = resolve_margin(&child.style.margin.top, child_cb.width).unwrap_or(0.0);
         let hypothetical = finite(st.cursor + st.pending.join(mt).resolve());
-        let mut clearance = self.clearance_at(child, hypothetical);
+        let mut clearance = self.clearance_at(child, hypothetical, child_cb.rtl);
         // A block that establishes a block formatting context does not overlap the floats
         // beside it (CSS 2.1 §9.5): it is narrowed to the space beside them or moved below.
         let mut cb = child_cb;
@@ -4146,9 +4242,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
         let adjoining = self.adjoining.get();
         let top = finite(st.cursor + st.pending.resolve());
-        let below = match clear_bits(child.style.clear) & adjoining {
+        let below = match clear_bits(clear_side(child.style.clear, cb.rtl)) & adjoining {
             0 => 0.0,
-            _ => self.clearance_at(child, top),
+            _ => self.clearance_at(child, top, cb.rtl),
         };
         let mut cleared = below > 0.0;
         if cleared {
@@ -4240,6 +4336,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let child = &boxes[i];
         if place.avoiding
             && self.float_relayouts.get() > 0
+            && self.flex_relayout_work.get() > 0
             && let Some((cb2, clearance2)) = self.replace_beside_floats(
                 &mut r,
                 child,
@@ -4317,6 +4414,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             || next.style.clear != Clear::None
             || self.floats.borrow().len() >= MAX_FLOATS
             || self.float_relayouts.get() == 0
+            || self.flex_relayout_work.get() == 0
         {
             return None;
         }
@@ -4324,8 +4422,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // The float fits beside the last line of the text: place it there, and lay the text out
         // again around it.
         self.float_relayouts.set(self.float_relayouts.get() - 1);
+        let before = self.block_layouts.get();
         let fr = self.layout_float(next, parent_cb, line_y);
         *r = *self.layout_block(child, cb, y, pending, flow);
+        self.charge_relayout(before);
         Some(Box::new(fr))
     }
 
@@ -4486,7 +4586,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         self.float_relayouts.set(self.float_relayouts.get() - 1);
         let flow = self.child_flow(child, cb2);
         let y = finite(cursor + clearance2);
+        let before = self.block_layouts.get();
         *r = *self.layout_block_adjoining(child, cb2, y, pending, flow, adjoin);
+        self.charge_relayout(before);
         Some((cb2, clearance2))
     }
 
@@ -4549,7 +4651,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let f = LineFloat {
             abs: 0,
             side: float_side(child.style.float, cb.rtl),
-            clear: child.style.clear,
+            clear: clear_side(child.style.clear, cb.rtl),
             width: m.width,
             height: m.height,
             shape,
@@ -4975,12 +5077,21 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let rows = match e.name.as_str() {
             "textarea" => Some(2.0),
             "input" => match lode_dom::forms::input_type(e)? {
+                _ if lode_dom::date_fields::Kind::of(e).is_some() => {
+                    return self.date_field_size(b.node?, &style);
+                }
                 t if t.is_text_field() => None,
                 lode_dom::forms::InputType::File => {
                     // Room for 34 digits (Chromium).
                     let font = crate::inline::vertical_metrics(self.text, &style);
                     let digit = self.label_width("0", &font, &style);
                     return Some((finite((34.0 * digit).ceil()), None));
+                }
+                lode_dom::forms::InputType::Checkbox | lode_dom::forms::InputType::Radio
+                    if style.appearance.draws_native() =>
+                {
+                    let size = finite(non_negative(13.0 * style.effective_zoom));
+                    return Some((size, Some(size)));
                 }
                 _ => return None,
             },
@@ -5009,6 +5120,30 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             (average * columns).ceil() + SCROLLBAR
         };
         Some((finite(width), height))
+    }
+
+    /// The content size of the date or time input `node`: its fields at their longest, and its
+    /// sign (Chromium's sums).
+    fn date_field_size(&self, node: NodeId, style: &ComputedStyle) -> Option<(f32, Option<f32>)> {
+        use lode_dom::date_fields::{Kind, date_fields};
+        let fields = date_fields(self.doc, node)?;
+        let font = crate::inline::vertical_metrics(self.text, style);
+        let zoom = style.effective_zoom;
+        let pad = 2.0 * crate::box_gen::DATE_FIELD_PADDING * zoom;
+        let sum = |pieces: Vec<lode_dom::date_fields::Piece>| {
+            pieces.iter().fold(0.0, |sum, p| {
+                let text = self.label_width(&p.text, &font, style);
+                sum + text + if p.field.is_some() { pad } else { 0.0 }
+            })
+        };
+        let text = sum(fields.widest()).max(sum(fields.pieces())).ceil();
+        let (width, height) = if fields.kind == Kind::Time {
+            (28.0 * zoom, 20.0 * zoom)
+        } else {
+            (20.0 * zoom + font.size, 4.0 * zoom + font.size)
+        };
+        let height = height.max(font.line_height + pad);
+        Some((finite(text + width), Some(finite(height))))
     }
 
     /// The width of `label` on one line in the control style `style`, whose font is `font`.
@@ -5087,6 +5222,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         match e.name.as_str() {
             "button" => r.baseline.or(Some(content)),
             "input" => match lode_dom::forms::input_type(e)? {
+                T::Checkbox | T::Radio if !self.style_of(b).appearance.draws_native() => r.baseline,
                 T::Checkbox | T::Radio | T::Range => {
                     let b = d.border_box();
                     Some(finite(b.y + b.height))
@@ -5145,7 +5281,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             safe: true,
         };
         match style.align_content {
-            A::Start | A::FlexStart | A::SpaceBetween => return ContentAlign::START,
+            A::Start | A::FlexStart | A::SpaceBetween | A::Baseline => return ContentAlign::START,
             A::Center | A::SafeCenter | A::SpaceAround | A::SpaceEvenly => return safe(0.5),
             A::End | A::FlexEnd | A::SafeEnd | A::SafeFlexEnd => return safe(1.0),
             A::Stretch => {}
@@ -5966,7 +6102,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let upright = pa.is_none() && !cb_style.is_some_and(|s| s.writing_mode.is_vertical());
         let is_table = matches!(style.display, Display::Table | Display::InlineTable);
         let own_h = (left.is_some() && right.is_some() && upright)
-            .then(|| self_alignment(style.justify_self, is_table))
+            .then(|| {
+                let own = style.direction == lode_css::Direction::Rtl;
+                let a = style.justify_self.map(|a| a.in_direction(own, rtl));
+                self_alignment(a, is_table)
+            })
             .flatten();
         let own_v = (top.is_some() && bottom.is_some() && upright)
             .then(|| self_alignment(style.align_self, is_table))
@@ -6064,10 +6204,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 (Some(l), Some(w), Some(_)) => (l, w, ml, mr),
             }
         };
-        let ratio_width = if width_value.is_none() && !(left.is_some() && right.is_some()) {
-            crate::aspect::abs_width_from_height(style, hedges, vedges, cbh)
-        } else {
+        // An `auto` height is stretched between two offsets, but not that of a box with an
+        // `aspect-ratio`, whose height follows from its width: unless the width is `auto` and not
+        // stretched itself.
+        let has_ratio = style.aspect_ratio.is_some() && !is_table;
+        let inset_v = top.is_some() && bottom.is_some();
+        let height_leads = !(left.is_some() && right.is_some());
+        let height_leads = width_value.is_none() && height_leads && inset_v;
+        let ratio_width = if width_value.is_some() || !has_ratio {
             None
+        } else {
+            let offsets = top.unwrap_or(0.0) + bottom.unwrap_or(0.0);
+            let rest = offsets + mt.unwrap_or(0.0) + mb.unwrap_or(0.0) + vedges;
+            let room = height_leads.then(|| non_negative(cbh - rest));
+            crate::aspect::abs_width_from_height(style, hedges, vedges, cbh, room)
         };
         // An out-of-flow replaced box takes its width as an inline replaced box does
         // (CSS 2.2 §10.3.8 step 1, §10.3.2), not from the equation of §10.3.7: an `auto`
@@ -6078,7 +6228,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             // `auto` width stretches or shrinks between the offsets, and one without an
             // intrinsic width would otherwise collapse to nothing.
             r.control.is_none().then(|| {
-                crate::replaced::used_size(style, r.natural(style), Some(cbw), Some(cbh)).0
+                let (nat, room) = (r.natural(style), Some(keyword_avail()));
+                crate::replaced::used_size_in(style, nat, Some(cbw), Some(cbh), room).0
             })
         });
         let fit_width = ((pa.is_some() && !stretch_h || own_h.is_some()) && width_value.is_none())
@@ -6159,31 +6310,30 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             ));
         }
         // An auto height that is not stretched between two offsets follows from the used width.
-        if height.is_none() && !height_kw && !(top.is_some() && bottom.is_some()) {
+        if height.is_none() && !height_kw && !height_leads {
             height =
                 crate::aspect::abs_height_from_width(style, width, hedges, vedges).map(clamp_h);
         }
-        let (mt, mb) = match (top, height, bottom) {
-            (Some(t), Some(hgt), Some(bt)) => {
-                let free = cbh - t - bt - hgt - vedges;
-                match (mt, mb) {
-                    (None, None) => (free / 2.0, free / 2.0),
-                    (None, Some(mb)) => (free - mb, mb),
-                    (Some(mt), None) => (mt, free - mt),
-                    (Some(mt), Some(mb)) => (mt, mb),
-                }
-            }
-            _ => (mt.unwrap_or(0.0), mb.unwrap_or(0.0)),
-        };
         if let (None, Some(t), Some(bt)) = (height, top, bottom)
             && !height_kw
+            && !is_table
             && own_v.is_none()
             && (pa.is_none() || stretch_v)
         {
             // Auto height between two offsets stretches to fill the containing block
             // (or the position-area with `align-self: stretch`).
-            height = Some(clamp_h(non_negative(cbh - t - bt - mt - mb - vedges)));
+            let rest = t + bt + mt.unwrap_or(0.0) + mb.unwrap_or(0.0) + vedges;
+            height = Some(clamp_h(non_negative(cbh - rest)));
         }
+        let between = top.is_some() && bottom.is_some();
+        let late =
+            (between && auto_margins.1 && height.is_none()).then_some((mt.is_none(), mb.is_none()));
+        let (mt, mb) = match (top, height, bottom) {
+            (Some(t), Some(hgt), Some(bt)) => {
+                AbsVertical::solve_margins(cbh - t - bt - hgt - vedges, mt, mb)
+            }
+            _ => (mt.unwrap_or(0.0), mb.unwrap_or(0.0)),
+        };
         let own_area = own_v.filter(|_| !auto_margins.1).map(AreaAlign::Fraction);
         let vertical = AbsVertical {
             top,
@@ -6191,6 +6341,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             cb_y: cb.y,
             cb_height: cbh,
             margins: (mt, mb),
+            auto_margins: late,
             vedges,
             align: p.align,
             area: cy
@@ -6200,7 +6351,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             static_y: p.y,
         };
         let needs_height = p.align.is_some_and(|a| a.y != 0.0) && top.is_none() && bottom.is_none();
-        let known = (pa.is_none() && own_v.is_none() && cy.is_none() || height.is_some())
+        let known = late.is_none()
+            && (pa.is_none() && own_v.is_none() && cy.is_none() || height.is_some())
             && (top.is_some() || bottom.is_none() || height.is_some())
             && (height.is_some() || !needs_height);
         let known_y = known.then(|| finite(cb.y + vertical.margin_top(height.unwrap_or(0.0))));

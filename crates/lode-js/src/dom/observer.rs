@@ -20,9 +20,12 @@ use super::{
     this_wrapper, type_error, wrap, wrap_opt,
 };
 
-const MAX_TARGETS: usize = 256;
-const MAX_RECORDS: usize = 1024;
-const MAX_BYTES: usize = 2 << 20;
+const MAX_TARGETS: usize = 4096;
+/// An observer from the head of a page sees all of it being parsed.
+const MAX_RECORDS: usize = 65_536;
+const MAX_BYTES: usize = 64 << 20;
+/// Deliveries of one checkpoint: observers that change what they observe go on for ever.
+const MAX_ROUNDS: usize = 1024;
 const MAX_FILTER: usize = 64;
 
 #[derive(JsData, Trace, Finalize)]
@@ -428,7 +431,7 @@ fn notify(ctx: &mut Context) -> JsResult<JsValue> {
 
 pub(crate) fn checkpoint(ctx: &mut Context) -> JsResult<()> {
     if let Some(state) = ctx.get_data::<Rc<State>>() {
-        state.remaining.set(MAX_RECORDS);
+        state.remaining.set(MAX_ROUNDS);
     }
     super::shadow::signal(ctx)?;
     harvest(ctx)
@@ -442,7 +445,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
         documents: RefCell::default(),
         pending: RefCell::default(),
         scheduled: Cell::new(false),
-        remaining: Cell::new(MAX_RECORDS),
+        remaining: Cell::new(MAX_ROUNDS),
     }));
     let mut b = ConstructorBuilder::new(ctx, NativeFunction::from_fn_ptr(construct));
     b.name("MutationObserver").length(1);

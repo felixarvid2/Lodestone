@@ -4,13 +4,14 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use lode_net::{CachingFetcher, CookieJar, MockFetcher, SiteContext};
 use lodestone::{
     AllowAll, CancelToken, Engine, EngineConfig, FetchError, FetchRequest, FetchResponse, Fetcher,
-    Origin, StorageBackend, StorageChange, StorageConfig, StorageEntry, StorageError, Url, View,
-    ViewConfig, ViewEvent, ViewServices,
+    Origin, ScriptLimits, StorageBackend, StorageChange, StorageConfig, StorageEntry, StorageError,
+    Url, View, ViewConfig, ViewEvent, ViewServices,
 };
 
 const PAGE: &str = "https://a.test/dir/page";
@@ -671,35 +672,25 @@ fn indexeddb_upgrades_indexes_cursors_abort_and_origin_lifetime() {
     });
 }
 #[test]
-fn an_indexeddb_record_holds_a_mebibyte() {
-    big_stack(|| {
-        let e = engine(StorageConfig {
-            quota_bytes: 4 << 20,
-            ..Default::default()
-        });
-        let mut v = view(&e, pages(&[PAGE]));
-        v.load_url(PAGE);
-        let lines = run(
-            &mut v,
-            r#"
+fn an_indexeddb_record_holds_sixteen_mebibytes() {
+    check_handles(
+        r#"
 const q=indexedDB.open("large");
 q.onupgradeneeded=()=>q.result.createObjectStore("s");
 q.onsuccess=()=>{
   const t=q.result.transaction("s","readwrite"),s=t.objectStore("s");
-  s.put(new ArrayBuffer((1<<20)-1024),"k");
-  try{s.put("a".repeat(1<<19),"long")}catch(e){console.log(e.name)}
-  try{structuredClone("a".repeat(40000))}catch(e){console.log(e.name)}
+  const data=new ArrayBuffer((16<<20)-64);
+  s.put(data,"k");
+  // The key counts too.
+  s.put(data,"k".repeat(100)).onerror=e=>{console.log(e.target.error.name);e.preventDefault()};
+  console.log(attempt(()=>s.put(new ArrayBuffer(16<<20),"over")));
   t.oncomplete=()=>q.result.transaction("s").objectStore("s").getAll().onsuccess=
     e=>console.log(e.target.result.map(b=>b.byteLength).join());
 };
 q.onerror=()=>console.log(q.error.name);
- "#,
-        );
-        assert_eq!(
-            lines,
-            ["QuotaExceededError", "QuotaExceededError", "1047552"]
-        );
-    });
+"#,
+        &["QuotaExceededError", "QuotaExceededError", "16777152"],
+    );
 }
 
 #[test]
@@ -886,8 +877,24 @@ fn indexeddb_false_from_a_normal_listener_does_not_cancel_the_default_abort() {
 }
 
 fn check_handles(source: &'static str, expected: &'static [&'static str]) {
+    check_handles_within(ScriptLimits::default().task_deadline, source, expected);
+}
+
+fn check_handles_within(
+    task_deadline: Duration,
+    source: &'static str,
+    expected: &'static [&'static str],
+) {
     big_stack(move || {
-        let engine = engine(StorageConfig::default());
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            script_limits: ScriptLimits {
+                task_deadline,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .with_web_storage(StorageConfig::default());
         let mut page = view(&engine, pages(&[PAGE]));
         page.load_url(PAGE);
         let script = format!(
@@ -1343,7 +1350,7 @@ function add(){
 add();
 "#,
         &[
-            "limit 64 QuotaExceededError",
+            "limit 256 QuotaExceededError",
             "blocked 1 null",
             "deleted 1 null",
             "fresh 0 1",
@@ -1486,4 +1493,336 @@ fn indexeddb_records_hold_distinct_values_from_the_read_snapshot() {
         }"#,
         &["2 a b true 7 3 1", "2"],
     );
+}
+
+#[test]
+fn indexeddb_native_key_order_agrees_with_cmp() {
+    check_handles(
+        r#"
+const units=[0,1,0x7e,0x7f,0x80,0x3ffe,0x3fff,0xd7ff,0xd800,0xdc00,0xffff,97];
+const numbers=[-Infinity,-1e300,-256,-1.5,-1,-5e-324,-0,0,5e-324,.5,1,2,255,256,1e300,Infinity];
+let seed=1;
+const rnd=n=>{seed=(seed*48271)%2147483647;return seed%n};
+function key(depth){
+  switch(rnd(depth<3?5:4)){
+    case 0:return numbers[rnd(numbers.length)];
+    case 1:return new Date([-1e12,-1,0,1,1e12][rnd(5)]);
+    case 2:return String.fromCharCode(...Array.from({length:rnd(4)},()=>units[rnd(units.length)]));
+    case 3:return new Uint8Array(Array.from({length:rnd(4)},()=>[0,1,127,128,255][rnd(5)])).buffer;
+    default:return Array.from({length:rnd(4)},()=>key(depth+1));
+  }
+}
+const made=Array.from({length:1500},()=>key(0));
+const sorted=made.slice().sort((a,b)=>indexedDB.cmp(a,b));
+const distinct=sorted.filter((k,i)=>!i||indexedDB.cmp(sorted[i-1],k));
+const q=indexedDB.open("order");
+q.onupgradeneeded=()=>{
+  const s=q.result.createObjectStore("s");
+  s.createIndex("i","k");
+  for(const k of made)s.put({k},k);
+};
+q.onsuccess=()=>{
+  const s=q.result.transaction("s").objectStore("s");
+  const agree=found=>found.length===distinct.length&&found.every((k,i)=>!indexedDB.cmp(k,distinct[i]));
+  s.getAllKeys().onsuccess=e=>console.log(distinct.length>300,agree(e.target.result));
+  s.index("i").getAllRecords().onsuccess=e=>console.log(agree(e.target.result.map(r=>r.key)));
+};
+q.onerror=()=>console.log(q.error.name);
+"#,
+        &["true true", "true"],
+    );
+}
+
+#[test]
+fn indexeddb_transactions_read_their_changes_over_the_database() {
+    check_handles(
+        r#"
+const q=indexedDB.open("overlay");
+q.onupgradeneeded=()=>{
+  const s=q.result.createObjectStore("s");
+  s.createIndex("tag","tag",{unique:true});
+  for(const k of [1,3,5,7])s.put({tag:"t"+k},k);
+};
+const all=(s,line,then)=>s.getAllKeys().onsuccess=e=>{
+  const keys=e.target.result.join();
+  s.index("tag").getAllKeys().onsuccess=f=>{console.log(line,keys,"|",f.target.result.join());then&&then()};
+};
+q.onsuccess=()=>{
+  const db=q.result,t=db.transaction("s","readwrite"),s=t.objectStore("s");
+  s.delete(3);s.put({tag:"t0"},0);s.put({tag:"a5"},5);
+  // A unique key is free again once its record is gone or changed.
+  s.put({tag:"t3"},8);s.add({tag:"t5"},9);
+  s.add({tag:"t8"},10);
+  s.add({tag:"t0"},11).onerror=e=>{console.log(e.target.error.name);e.preventDefault()};
+  all(s,"changed");
+  s.count(IDBKeyRange.bound(1,8,true,true)).onsuccess=e=>console.log(e.target.result);
+  t.oncomplete=()=>{
+    const u=db.transaction("s","readwrite"),r=u.objectStore("s");
+    r.clear();r.put({tag:"t1"},2);r.put({tag:"t0"},4);
+    all(r,"cleared",()=>u.abort());
+    u.onabort=()=>all(db.transaction("s").objectStore("s"),"aborted",walk);
+  };
+  // A cursor sees what is written and deleted ahead of it, in both directions.
+  function walk(){
+    const u=db.transaction("s","readwrite"),r=u.objectStore("s");
+    const seen=[],back=[];
+    r.openCursor().onsuccess=e=>{
+      const c=e.target.result;
+      if(!c){
+        console.log(seen.join());
+        r.openCursor(null,"prev").onsuccess=f=>{
+          const p=f.target.result;
+          if(!p){console.log(back.join());return}
+          back.push(p.key);
+          if(p.key===9){r.delete(8);r.put({tag:"t6"},6)}
+          p.continue();
+        };
+        return;
+      }
+      seen.push(c.key);
+      if(c.key===1){r.delete(5);r.put({tag:"t2"},2);r.put({tag:"tx"},-1)}
+      c.continue();
+    };
+  }
+};
+"#,
+        &[
+            "ConstraintError",
+            "2",
+            "changed 0,1,5,7,8,9,10 | 5,0,1,8,9,7,10",
+            "cleared 2,4 | 4,2",
+            "aborted 0,1,5,7,8,9,10 | 5,0,1,8,9,7,10",
+            "0,1,2,7,8,9,10",
+            "10,9,7,6,2,1,0,-1",
+        ],
+    );
+}
+
+#[test]
+fn indexeddb_upgrades_change_stores_and_indexes_that_hold_records() {
+    check_handles(
+        r#"
+const long="x".repeat(5000);
+const q=indexedDB.open("upgrade",1);
+q.onupgradeneeded=()=>{
+  const s=q.result.createObjectStore("s");
+  s.put({a:1,b:"same",c:long},1);s.put({a:2,b:"same"},2);
+  q.result.createObjectStore("gone").put("x",1);
+};
+q.onsuccess=()=>{
+  q.result.close();
+  const up=indexedDB.open("upgrade",2);
+  up.onupgradeneeded=()=>{
+    const db=up.result,s=up.transaction.objectStore("s");
+    const a=s.createIndex("a","a",{unique:true});
+    console.log(attempt(()=>s.createIndex("b","b",{unique:true})),
+                attempt(()=>s.createIndex("c","c",{unique:true})),s.indexNames.length);
+    // Keys over a limit fail the index that would hold them, not the record.
+    s.createIndex("c","c");
+    const gone=up.transaction.objectStore("gone"),queued=gone.getAll();
+    queued.onsuccess=()=>console.log(queued.result.join());
+    db.deleteObjectStore("gone");
+    s.put({a:3,b:"new"},3);
+    const before=a.getAllKeys();
+    before.onsuccess=()=>console.log(before.result.join());
+    s.deleteIndex("a");
+    s.createIndex("a","b");
+  };
+  up.onsuccess=()=>{
+    const s=up.result.transaction("s","readwrite").objectStore("s");
+    s.index("a").getAllKeys().onsuccess=e=>console.log(e.target.result.join());
+    s.index("c").count().onerror=e=>{console.log(e.target.error.name);e.preventDefault()};
+    s.delete(1);
+    s.index("c").count().onsuccess=e=>console.log(e.target.result,up.result.objectStoreNames.length);
+  };
+};
+"#,
+        &[
+            "ConstraintError QuotaExceededError 1",
+            "x",
+            "1,2,3",
+            "3,1,2",
+            "QuotaExceededError",
+            "0 1",
+        ],
+    );
+}
+
+#[test]
+fn indexeddb_bounds_databases_queued_transactions_and_requests() {
+    // Some 8,000 requests in one task: half of the default deadline in a debug build.
+    check_handles_within(
+        Duration::from_secs(20),
+        r#"
+let made=0;
+(function next(){
+  const q=indexedDB.open("db"+made);
+  q.onsuccess=()=>{
+    q.result.close();
+    if(++made<32)return next();
+    const over=indexedDB.open("over");
+    over.onerror=()=>console.log(made,over.error.name,queue());
+  };
+})();
+function queue(){
+  const q=indexedDB.open("db0",2);
+  q.onupgradeneeded=()=>{
+    const s=q.result.createObjectStore("s");
+    for(let i=0;i<4096;i++)s.get(i);
+    console.log(attempt(()=>s.get(0)));
+  };
+  q.onsuccess=()=>{
+    const db=q.result;
+    let done=0;
+    const count=()=>{if(++done===4095)console.log("all")};
+    // The open request holds one of the 4,096 jobs until this handler returns.
+    for(let i=0;i<4095;i++)db.transaction("s").oncomplete=count;
+    console.log(attempt(()=>db.transaction("s")));
+  };
+  return "";
+}
+"#,
+        &[
+            "32 QuotaExceededError ",
+            "QuotaExceededError",
+            "QuotaExceededError",
+            "all",
+        ],
+    );
+}
+
+#[test]
+fn indexeddb_bounds_the_results_of_one_read() {
+    big_stack(|| {
+        let mut v = view(&engine(StorageConfig::default()), pages(&[PAGE]));
+        v.load_url(PAGE);
+        // 2,048 records with 32 keys each, and one more, give over 65,536 results. Each script
+        // has its own deadline.
+        run(
+            &mut v,
+            r#"
+globalThis.open=indexedDB.open("wide");
+open.onupgradeneeded=()=>open.result.createObjectStore("s").createIndex("i","k",{multiEntry:true});
+"#,
+        );
+        for part in 0..5 {
+            run(
+                &mut v,
+                &format!(
+                    r#"{{
+const s=open.result.transaction("s","readwrite").objectStore("s");
+const k=Array.from({{length:32}},(_,i)=>i);
+for(let n={part}*512;n<Math.min(2049,({part}+1)*512);n++)s.put({{k}},n);
+}}"#
+                ),
+            );
+        }
+        let few = run(
+            &mut v,
+            r#"{
+const i=open.result.transaction("s").objectStore("s").index("i");
+i.getAllKeys(null,2).onsuccess=e=>console.log(e.target.result.join());
+i.get(IDBKeyRange.lowerBound(0)).onsuccess=e=>console.log(e.target.result.k.length);
+i.count().onsuccess=e=>console.log(e.target.result);
+}"#,
+        );
+        assert_eq!(few, ["0,1", "32", "65568"]);
+        let all = run(
+            &mut v,
+            r#"{
+const i=open.result.transaction("s").objectStore("s").index("i");
+i.getAllKeys().onerror=e=>{console.log(e.target.error.name);e.preventDefault()};
+}"#,
+        );
+        assert_eq!(all, ["QuotaExceededError"]);
+    });
+}
+
+#[test]
+fn indexeddb_bounds_the_bytes_of_an_origin() {
+    big_stack(|| {
+        let mut v = view(&engine(StorageConfig::default()), pages(&[PAGE]));
+        v.load_url(PAGE);
+        run(
+            &mut v,
+            r#"
+globalThis.open=indexedDB.open("big");
+open.onupgradeneeded=()=>open.result.createObjectStore("s");
+"#,
+        );
+        // Four records of 15 MiB fit in 64 MiB; a fifth does not.
+        let lines: Vec<_> = (0..5)
+            .flat_map(|n| {
+                run(
+                    &mut v,
+                    &format!(
+                        r#"{{
+const t=open.result.transaction("s","readwrite");
+t.objectStore("s").put(new ArrayBuffer(15<<20),{n});
+t.oncomplete=()=>console.log("fits");
+t.onabort=()=>console.log(t.error.name);
+}}"#
+                    ),
+                )
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            ["fits", "fits", "fits", "fits", "QuotaExceededError"]
+        );
+    });
+}
+
+#[test]
+fn indexeddb_stays_quick_with_thousands_of_records_and_hundreds_of_transactions() {
+    big_stack(|| {
+        let mut v = view(&engine(StorageConfig::default()), pages(&[PAGE]));
+        v.load_url(PAGE);
+        let start = std::time::Instant::now();
+        let lines = run(
+            &mut v,
+            r#"
+const q=indexedDB.open("many");
+q.onupgradeneeded=()=>q.result.createObjectStore("s",{keyPath:"id"}).createIndex("group","group");
+q.onsuccess=()=>{
+  const db=q.result,fill=db.transaction("s","readwrite"),s=fill.objectStore("s");
+  let n=0;
+  (function batch(){
+    let last;
+    for(let i=0;i<1000;i++,n++)last=s.put({id:n,group:n%10,text:"record "+n});
+    if(n<5000)last.onsuccess=batch;
+  })();
+  fill.oncomplete=()=>{
+    const r=db.transaction("s").objectStore("s");
+    let got=0;
+    for(let i=0;i<1000;i++)r.get(i*5).onsuccess=e=>{got+=e.target.result.id===i*5};
+    r.transaction.oncomplete=()=>{
+      console.log(got);
+      let done=0;
+      for(let i=0;i<300;i++){
+        const t=db.transaction("s",i%3?"readonly":"readwrite");
+        t.objectStore("s").get(i);
+        t.oncomplete=()=>{if(++done===300)walk()};
+      }
+    };
+  };
+  function walk(){
+    console.log("opened");
+    let seen=0;
+    db.transaction("s").objectStore("s").index("group").openCursor().onsuccess=e=>{
+      const c=e.target.result;
+      if(!c){console.log(seen);return}
+      seen++;c.continue();
+    };
+  }
+};
+q.onerror=()=>console.log(q.error.name);
+"#,
+        );
+        println!(
+            "5000 records, 1000 reads, 300 transactions: {:?}",
+            start.elapsed()
+        );
+        assert_eq!(lines, ["1000", "opened", "5000"]);
+    });
 }

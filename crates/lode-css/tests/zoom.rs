@@ -152,7 +152,8 @@ fn computed_values_and_serialization_are_unscaled() {
     assert_eq!(scaled.margin.left, LengthPercentageAuto::Px(6.0));
     assert_eq!(scaled.text_indent, LengthPercentage::Percent(10.0));
     assert_eq!(scaled.border_width.top, 4.0);
-    // A calc mixing a percentage and a length is scaled as a whole.
+    // Only the length scales: the percentage is of a length that is zoomed too. Chromium
+    // resolves `calc(100% - 40px)` of 500px to 460px at every zoom.
     let mut calc_style = with_width.clone();
     calc_style.width = LengthPercentageAuto::calc(Calc {
         value: Linear {
@@ -171,7 +172,7 @@ fn computed_values_and_serialization_are_unscaled() {
         LengthPercentageAuto::calc(Calc {
             value: Linear {
                 px: 20.0,
-                percent: 100.0,
+                percent: 50.0,
             },
             lo: [None; 2],
             hi: [None; 2],
@@ -272,4 +273,29 @@ fn effective_zoom_resets_to_one_inside_svg() {
     assert_eq!(get(html_child).effective_zoom, 1.0);
     // The computed value of `zoom` stays as specified.
     assert_eq!(get(rect).zoom, Zoom::Factor(2.0));
+}
+
+/// The widths Chromium gives in a parent of 500 px at `zoom: 2`, whose zoomed width is 1000 px.
+#[test]
+fn functions_of_percentages_zoom_with_their_basis() {
+    for (text, expected) in [
+        ("calc(100% - 40px)", 460.0),
+        ("min(100%, 300px)", 300.0),
+        ("round(100%, 30px)", 510.0),
+        ("calc(min(100%, 300px) + min(50%, 200px))", 500.0),
+        ("max(50%, 10px)", 250.0),
+        ("clamp(10px, 50%, 100px)", 100.0),
+        ("calc(1px * (100% - 40px) / 1px)", 460.0),
+    ] {
+        let (mut d, _, body) = skeleton();
+        let style = format!("zoom: 2; width: {text}");
+        let div = el(&mut d, body, "div", &[("style", style.as_str())]);
+        let st = styles(&d, "");
+        let scaled = st.get(div).unwrap().scaled_for_zoom(2.0);
+        let LengthPercentageAuto::Calc(c) = &scaled.width else {
+            panic!("{text}: {:?}", scaled.width);
+        };
+        let got = c.resolve(1000.0) / 2.0;
+        assert!((got - expected).abs() < 0.01, "{text}: {got}");
+    }
 }

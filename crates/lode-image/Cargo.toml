@@ -1,6 +1,6 @@
 [package]
 name = "lode-image"
-description = "Lodestone: bounded image decoding (BMP, PNG, JPEG, GIF, WebP) to premultiplied RGBA8."
+description = "Lodestone: bounded image decoding (BMP, PNG, JPEG, GIF, WebP, AVIF) to premultiplied RGBA8."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 image.workspace = true
+lode-av1.workspace = true
 
 [dev-dependencies]
 gif = "0.14"

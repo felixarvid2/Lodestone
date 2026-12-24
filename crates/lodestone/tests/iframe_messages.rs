@@ -316,7 +316,9 @@ fn post_message_copies_plain_data_and_checks_its_arguments() {
         assert_eq!(
             console(&events),
             [
-                "DataCloneError DataCloneError DataCloneError SyntaxError ok",
+                // A copy reads accessors (HTML 2.7.3, StructuredSerializeInternal).
+                "DataCloneError DataCloneError ok SyntaxError ok",
+                r#"self got {"x":1} true true"#,
                 // The second message (the options form) is a string.
                 "self got \"x\" true true",
                 r#"self got {"n":1} true true"#,
@@ -330,7 +332,7 @@ fn post_message_copies_plain_data_and_checks_its_arguments() {
 fn a_flood_of_messages_is_capped() {
     big_stack(|| {
         let frame = srcdoc(
-            r#"<script>for (let i = 0; i < 1000; i++) parent.postMessage(i, '*');
+            r#"<script>for (let i = 0; i < 5000; i++) parent.postMessage(i, '*');
             parent.postMessage('done', '*')</script>"#,
         );
         let mut v = view(page(&format!(
@@ -350,7 +352,7 @@ fn a_flood_of_messages_is_capped() {
         )));
         let events = run_until(&mut v, 1);
         assert!(errors(&events).is_empty(), "{events:?}");
-        assert_eq!(console(&events), ["received 256"], "{events:?}");
+        assert_eq!(console(&events), ["received 4096"], "{events:?}");
     });
 }
 

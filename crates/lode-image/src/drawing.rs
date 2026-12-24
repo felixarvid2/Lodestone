@@ -12,7 +12,7 @@ pub trait Drawing: Send + Sync {
     fn draw(&self, size: (f32, f32), pixels: (u32, u32), work: &mut u64) -> Option<DecodedImage>;
 
     /// The file it is drawn from.
-    fn source(&self) -> Option<&[u8]> {
+    fn source(&self) -> Option<&Arc<[u8]>> {
         None
     }
 }
@@ -138,7 +138,7 @@ impl Vector {
         }
     }
 
-    pub(crate) fn source(&self) -> Option<&[u8]> {
+    pub(crate) fn source(&self) -> Option<&Arc<[u8]>> {
         self.drawing.source()
     }
 

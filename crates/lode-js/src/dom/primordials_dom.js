@@ -29,6 +29,7 @@
     record.DocumentPrototype = Document.prototype;
     record.ElementPrototype = Element.prototype;
     record.ShadowRootPrototype = ShadowRoot.prototype;
+    record.shadowHost = base.uncurry(base.getOwnPropertyDescriptor(ShadowRoot.prototype, "host").get);
     record.ownerDocument = base.uncurry(base.getOwnPropertyDescriptor(Node.prototype, "ownerDocument").get);
     record.Document = Document;
     record.page = document;
@@ -66,5 +67,8 @@
     record.computedSize = base.uncurry(base.getOwnPropertyDescriptor(declaration, "length").get);
     record.ruleStyle = ruleStyle;
     record.styleOf = base.uncurry(base.getOwnPropertyDescriptor(Element.prototype, "style").get);
+    // What structured clones need of the lazy bindings: how to install them, and their classes
+    // once they are.
+    record.clones = {__proto__: null};
     return base.freeze(record);
 })

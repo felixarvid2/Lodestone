@@ -138,7 +138,7 @@ fn caps_do_not_commit_partial_changes() {
         r#"
         const u=new URL('https://a.test/?x=ok'), p=u.searchParams;
         const out=[];
-        for (const f of [()=>p.append('b','%'.repeat(8000)),()=>u.search='x'.repeat(20000),()=>new TextEncoder().encode('x'.repeat(524289)+'x'.repeat(524289)),()=>structuredClone('x'.repeat(65536))]){
+        for (const f of [()=>p.append('b','%'.repeat(8000)),()=>u.search='x'.repeat(20000),()=>new TextEncoder().encode('x'.repeat(16777217)),()=>structuredClone('x'.repeat(8388608))]){
             try{f()}catch(e){out.push(e.name)}
         }
         out.push(u.href,String(p));out.join('|')
@@ -182,13 +182,58 @@ fn clone_builtins_preserves_shared_buffers_cycles_and_file_identity() {
         "true|true|true|12|2|true|no|true|gi|0|82|true|true|2|f|a/b|9|true|8",
     );
 }
+
+/// What an object is goes by the data it holds, not by its prototype.
+#[test]
+fn clone_sees_through_subclasses_and_changed_prototypes() {
+    check(
+        r#"
+    const out=[], copy=v=>{try{return structuredClone(v)}catch(e){return {failed:e.name}}};
+    class MyError extends RangeError{constructor(m){super(m);this.name="MyError";this.code=7}}
+    const e=copy(new MyError("m"));
+    out.push(e.constructor===Error,e.message,e.name,"code" in e,/clone|eval|:/.test(e.stack)&&typeof e.stack);
+    const named=new Error("n",{cause:1});named.name="TypeError";
+    const n=copy(named);out.push(n instanceof TypeError,n.cause,n.stack===named.stack);
+    class M extends Map{} class L extends Array{} class U extends Uint8Array{}
+    const m=copy(new M([[1,2]])),l=copy(L.of(1,2)),u=copy(new U([3,4]));
+    out.push(m.constructor===Map&&m.get(1),l.constructor===Array&&l.length,u.constructor===Uint8Array&&u[1]);
+    const d=Object.setPrototypeOf(new Date(5),null);out.push(copy(d).getTime());
+    out.push(JSON.stringify(copy(Object.setPrototypeOf({a:1},Map.prototype))),copy(Object.create(Error.prototype)).constructor===Object);
+    const x=copy(new DOMException("why","AbortError"));out.push(x instanceof DOMException,x.name,x.message,x.code);
+    class P{constructor(){this.y=1}get z(){return 2}} const p=copy(new P());out.push(p.constructor===Object,JSON.stringify(p));
+    out.push(copy(Object.create(null)).constructor===Object,copy(Object("s")).length);
+    for(const v of [Promise.resolve(),new WeakSet(),new Proxy({},{}),new URL("https://a/"),new TextEncoder(),RegExp.prototype])
+        out.push(copy(v).failed);
+    out.join("|")
+    "#,
+        "true|m|Error|false|string|true|1|true|2|2|4|5|{\"a\":1}|true|true|AbortError|why|20|\
+            true|{\"y\":1}|true|1|DataCloneError|DataCloneError|DataCloneError|DataCloneError|DataCloneError|",
+    );
+}
+
+#[test]
+fn a_clone_reads_accessors_once_in_key_order() {
+    check(
+        r#"
+    const log=[], o={a:1,get b(){log.push("b");delete this.c;return {n:2}},get c(){log.push("c")},
+        get d(){log.push("d");return this.a}};
+    Object.defineProperty(o,"hidden",{get(){log.push("hidden")}});
+    const c=structuredClone(o);
+    let thrown;
+    try{structuredClone({get x(){throw new RangeError("mine")}})}catch(e){thrown=e.message}
+    [JSON.stringify(c),log.join(""),Object.getOwnPropertyDescriptor(c,"b").value.n,thrown].join("|")
+    "#,
+        r#"{"a":1,"b":{"n":2},"d":1}|bd|2|mine"#,
+    );
+}
+
 #[test]
 fn clone_limits_are_shared_by_containers() {
     check(
         r#"
     let n={},out=[];
     for(let i=0;i<65;i++)n=new Set([n]);
-    for(const v of [n,new Uint8Array(66000),new Map([[1,()=>1]])]){
+    for(const v of [n,new Uint8Array(16777217),new Map([[1,()=>1]])]){
         try{structuredClone(v)}catch(e){out.push(e.name)}
     }
     out.join()
@@ -332,6 +377,26 @@ fn sort_with_a_comparator_that_is_no_total_order_does_not_panic() {
          a.length + b.length + t.length",
     );
     assert_eq!(r, Ok(lode_js::Value::Number(900.0)));
+}
+
+#[test]
+fn a_sort_that_never_ends_stops_at_the_deadline() {
+    for sort in ["a.sort(f)", "a.toSorted(f)", "new Float64Array(a).sort(f)"] {
+        let mut c = lode_js::JsContext::new(lode_js::Limits {
+            deadline: Some(std::time::Duration::from_millis(100)),
+            ..Default::default()
+        });
+        let start = std::time::Instant::now();
+        let r = c.eval(&format!(
+            "const a = Array.from({{length: 100000}}, (_, i) => i * 7919 % 100003);\
+             const f = (x, y) => x - y; for (;;) {sort}"
+        ));
+        assert!(
+            matches!(r, Err(lode_js::JsError::DeadlineExceeded)),
+            "{sort}: {r:?}"
+        );
+        assert!(start.elapsed().as_secs() < 20, "{sort}");
+    }
 }
 
 #[test]

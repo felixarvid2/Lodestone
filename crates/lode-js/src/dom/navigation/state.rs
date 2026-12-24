@@ -8,7 +8,7 @@ use boa_engine::{
     property::PropertyKey,
 };
 
-use super::super::{errors::exception, illegal};
+use super::super::{errors::exception, illegal, storage::indexed::Key};
 use boa_engine::{
     JsBigInt, Script, Source,
     object::builtins::{JsArrayBuffer, JsProxy},
@@ -27,15 +27,48 @@ pub(in crate::dom) fn install_copier(ctx: &mut Context, blob: JsValue) -> JsResu
     Ok(())
 }
 
-fn codec(ctx: &mut Context, args: &[JsValue]) -> JsResult<JsValue> {
+/// The record of what the lazy bindings add to the codec (`clones` in `primordials_dom.js`).
+struct Lent(JsObject);
+
+/// Lets the codec copy `ImageData`, whose class the canvas binding defines when `ensure` runs.
+pub(in crate::dom) fn clone_images(
+    ctx: &mut Context,
+    record: &JsObject,
+    ensure: JsObject,
+) -> JsResult<()> {
+    let lent = record
+        .get(js_string!("clones"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    lent.set(js_string!("canvas"), ensure, true, ctx)?;
+    ctx.insert_data(Lent(lent));
+    Ok(())
+}
+
+/// Calls the codec with `args` and what the lazy bindings lent it.
+fn codec<const N: usize>(ctx: &mut Context, args: [JsValue; N]) -> JsResult<JsValue> {
     let f = ctx.get_data::<Codec>().ok_or_else(illegal)?.0.clone();
-    f.call(&JsValue::undefined(), args, ctx)
+    let lent = ctx.get_data::<Lent>().map(|l| l.0.clone());
+    let mut all = Vec::with_capacity(N + 1);
+    all.push(lent.map_or_else(JsValue::null, JsValue::from));
+    all.extend(args);
+    f.call(&JsValue::undefined(), &all, ctx)
+}
+
+/// Whether `o` is a plain object by its prototype too, so that no codec has to look at it.
+fn plain(o: &JsObject, ctx: &mut Context) -> JsResult<bool> {
+    let Some(proto) = o.get_prototype_of(ctx)? else {
+        return Ok(true);
+    };
+    let object = ctx.intrinsics().constructors().object().prototype();
+    Ok(JsObject::equals(&proto, &object))
 }
 
 pub const MAX_STATE_BYTES: usize = 64 * 1024;
-/// The most a copy may charge that a worker or an IndexedDB record gets.
-pub(in crate::dom) const MAX_DATA_BYTES: usize = 1 << 20;
-const MAX_ITEMS: usize = 2048;
+/// The most a copy may charge that script gets back or sends: `structuredClone` and messages.
+pub(in crate::dom) const MAX_DATA_BYTES: usize = 16 << 20;
+/// The most properties and entries in one copy.
+const MAX_ITEMS: usize = 1 << 18;
 
 #[derive(Clone, Debug)]
 pub struct HistoryState(Arc<Graph>);
@@ -156,8 +189,9 @@ impl Writer<'_> {
                 ..Default::default()
             });
         }
-        if !o.is_array() {
-            let info = codec(ctx, &[0.into(), o.clone().into()])?;
+        let ordinary = o.is_ordinary();
+        if !o.is_array() && !(ordinary && plain(o, ctx)?) {
+            let info = codec(ctx, [0.into(), o.clone().into(), ordinary.into()])?;
             if let Some(obj) = info.as_object() {
                 let a = JsArray::from_object(obj)?;
                 let kind = a
@@ -184,7 +218,7 @@ impl Writer<'_> {
                     ..Default::default()
                 });
             }
-            if !o.is_ordinary() {
+            if !ordinary {
                 return Err(exception(
                     self.proto,
                     "DataCloneError",
@@ -232,14 +266,15 @@ impl Writer<'_> {
             if descriptor.enumerable() != Some(true) {
                 continue;
             }
-            let v = descriptor.value().ok_or_else(|| {
-                exception(self.proto, "DataCloneError", "accessors are not plain data")
-            })?;
+            let v = match descriptor.value() {
+                Some(v) => v.clone(),
+                None => o.get(key.clone(), ctx)?,
+            };
             let k = match key {
                 PropertyKey::String(s) => self.text(&s)?,
                 _ => self.text(&JsString::from(key.to_string()))?,
             };
-            properties.push((k, self.value(v)?));
+            properties.push((k, self.value(&v)?));
         }
         Ok(Node {
             length,
@@ -255,16 +290,7 @@ impl HistoryState {
         proto: &JsObject,
         ctx: &mut Context,
     ) -> JsResult<Self> {
-        Self::copy_with_ports(value, proto, ctx, &[])
-    }
-
-    pub(in crate::dom) fn copy_with_ports(
-        value: &JsValue,
-        proto: &JsObject,
-        ctx: &mut Context,
-        ports: &[JsObject],
-    ) -> JsResult<Self> {
-        Self::bounded_copy(value, proto, ctx, ports, MAX_STATE_BYTES)
+        Self::bounded_copy(value, proto, ctx, &[], MAX_STATE_BYTES)
     }
 
     pub(in crate::dom) fn bounded_copy(
@@ -357,7 +383,7 @@ impl HistoryState {
                     JsArray::from_iter(node.fields.iter().map(|v| decode(v, &objects)), ctx);
                 let out = codec(
                     ctx,
-                    &[
+                    [
                         mode.into(),
                         objects[i].clone().into(),
                         JsString::from(node.kind.as_str()).into(),
@@ -379,6 +405,68 @@ impl HistoryState {
             }
         }
         Ok(decode(&self.0.root, &objects))
+    }
+}
+
+// IndexedDB keys, between a copy and the form that the database orders.
+impl HistoryState {
+    /// The key that a copy of a validated key holds.
+    pub(in crate::dom) fn to_key(&self) -> Option<Key> {
+        fn key(g: &Graph, v: &Value, depth: usize) -> Option<Key> {
+            Some(match v {
+                Value::Number(n) => Key::Number(*n),
+                Value::Text(s) => Key::Text(s.clone()),
+                Value::Ref(index) if depth < 16 => {
+                    let n = g.nodes.get(*index)?;
+                    if let Some(bytes) = &n.bytes {
+                        Key::Binary(bytes.clone())
+                    } else if n.length.is_some() {
+                        let items = n.properties.iter();
+                        let items = items.map(|(_, v)| key(g, v, depth + 1));
+                        Key::Array(items.collect::<Option<_>>()?)
+                    } else {
+                        match (n.kind.as_str(), n.fields.first()) {
+                            ("Date", Some(Value::Number(time))) => Key::Date(*time),
+                            _ => return None,
+                        }
+                    }
+                }
+                _ => return None,
+            })
+        }
+        key(&self.0, &self.0.root, 0)
+    }
+
+    /// A copy that reads as `key`.
+    pub(in crate::dom) fn from_key(key: Key) -> Self {
+        fn value(key: Key, nodes: &mut Vec<Node>) -> Value {
+            let mut node = Node::default();
+            match key {
+                Key::Number(n) => return Value::Number(n),
+                Key::Text(s) => return Value::Text(s),
+                Key::Date(time) => {
+                    node.kind = "Date".into();
+                    node.fields = vec![Value::Number(time)];
+                }
+                Key::Binary(bytes) => node.bytes = Some(bytes),
+                Key::Array(items) => {
+                    node.length = Some(items.len() as u32);
+                    for (i, item) in items.into_iter().enumerate() {
+                        let name = i.to_string().encode_utf16().collect();
+                        node.properties.push((name, value(item, nodes)));
+                    }
+                }
+            }
+            nodes.push(node);
+            Value::Ref(nodes.len() - 1)
+        }
+        let mut nodes = Vec::new();
+        let root = value(key, &mut nodes);
+        Self(Arc::new(Graph {
+            root,
+            nodes,
+            charge: 0,
+        }))
     }
 }
 

@@ -10,7 +10,7 @@
 //! case-sensitive, so an XHTML element with an upper-case letter in its name is unknown too.
 //!
 //! # Supported
-//! * CDATA sections (as text), the five predefined entities, numeric character references,
+//! * CDATA sections (text nodes marked as such, see [`mark_cdata`]), the five predefined entities, numeric character references,
 //!   internal DTD entities (with `roxmltree`'s loop and expansion limits), attributes with
 //!   prefixes (`xml:lang`, `xlink:href`), `template` contents, a DOCTYPE node.
 //! * Comments and processing instructions are kept as DOM nodes (a processing instruction keeps
@@ -161,9 +161,86 @@ pub fn is_xhtml_document(text: &str) -> bool {
 /// Parses an XHTML document. See the module docs. On a well-formedness error nothing is built.
 pub fn parse_xhtml(input: &str) -> Result<ParseOutput, XmlError> {
     let doctype = doctype_of(input);
-    with_tree(input, |tree| build(tree, doctype.as_ref())).map(|document| ParseOutput {
-        document,
-        errors: Vec::new(),
+    let parse = |text: &str, marker: Option<&str>| {
+        with_tree(text, |tree| build(tree, doctype.as_ref(), marker))
+    };
+    // Should the marked text not parse, the document as written gives the error (or, at the
+    // node limit, the tree without its CDATA sections apart).
+    mark_cdata(input)
+        .and_then(|m| parse(&m.text, Some(&m.target)).ok())
+        .map_or_else(|| parse(input, None), Ok)
+        .map(|document| ParseOutput {
+            document,
+            errors: Vec::new(),
+        })
+}
+
+/// A document's text with a processing instruction before and after every CDATA section.
+#[derive(Debug)]
+pub struct MarkedCdata {
+    pub text: String,
+    /// The target of those instructions, which the document itself does not use.
+    pub target: String,
+    /// How many sections there are.
+    pub sections: usize,
+}
+
+/// `roxmltree` gives a CDATA section and the text around it as one text node, while the DOM keeps
+/// them apart. An instruction at each end of a section separates them; the converter of the tree
+/// reads the instructions of [`MarkedCdata::target`] as those ends. `None` without a section.
+pub fn mark_cdata(input: &str) -> Option<MarkedCdata> {
+    const OPEN: &str = "<![CDATA[";
+    if !input.contains(OPEN) {
+        return None;
+    }
+    // One of a few names: a document that uses them all keeps its sections as plain text.
+    let target = (0..16)
+        .map(|n| format!("lode-cdata-{n}-"))
+        .find(|name| !input.contains(name))?;
+    let marker = format!("<?{target}?>");
+    let b = input.as_bytes();
+    // The position after the next `end` at or after `from`.
+    let after = |from: usize, end: &str| input[from..].find(end).map(|at| from + at + end.len());
+    let mut text = String::new();
+    let (mut i, mut copied, mut sections) = (0, 0, 0);
+    while i < b.len() {
+        if b[i] != b'<' {
+            i += 1;
+        } else if b[i..].starts_with(OPEN.as_bytes()) {
+            let end = after(i + OPEN.len(), "]]>")?;
+            text.push_str(&input[copied..i]);
+            text.push_str(&marker);
+            text.push_str(&input[i..end]);
+            text.push_str(&marker);
+            (i, copied) = (end, end);
+            sections += 1;
+        } else if b[i..].starts_with(b"<!--") {
+            i = after(i + 4, "-->")?;
+        } else if b[i..].starts_with(b"<?") {
+            i = after(i + 2, "?>")?;
+        } else {
+            // A tag or the DOCTYPE: to the `>` outside brackets and quotes.
+            let (mut brackets, mut quote) = (0usize, None::<u8>);
+            i += 1;
+            while i < b.len() {
+                match (quote, b[i]) {
+                    (Some(q), c) if c == q => quote = None,
+                    (Some(_), _) => {}
+                    (None, c @ (b'"' | b'\'')) => quote = Some(c),
+                    (None, b'[') => brackets += 1,
+                    (None, b']') => brackets = brackets.saturating_sub(1),
+                    (None, b'>') if brackets == 0 => break,
+                    _ => {}
+                }
+                i += 1;
+            }
+        }
+    }
+    text.push_str(&input[copied..]);
+    (sections > 0).then_some(MarkedCdata {
+        text,
+        target,
+        sections,
     })
 }
 
@@ -201,7 +278,13 @@ fn with_tree<T>(
     }
 }
 
-fn build(tree: &roxmltree::Document<'_>, doctype: Option<&Doctype>) -> Result<Document, XmlError> {
+fn build(
+    tree: &roxmltree::Document<'_>,
+    doctype: Option<&Doctype>,
+    marker: Option<&str>,
+) -> Result<Document, XmlError> {
+    // Inside a CDATA section: whether its text has been met.
+    let mut cdata = None;
     let mut doc = Document::new();
     let root = doc.root();
     if let Some(dt) = doctype {
@@ -259,7 +342,14 @@ fn build(tree: &roxmltree::Document<'_>, doctype: Option<&Doctype>) -> Result<Do
                 });
             }
             roxmltree::NodeType::Text => {
-                if let Some(text) = node.text() {
+                let Some(text) = node.text() else {
+                    continue;
+                };
+                if let Some(met) = &mut cdata {
+                    let section = doc.create_cdata_section(text);
+                    let _ = doc.append_child(parent_target, section);
+                    *met = true;
+                } else {
                     doc.append_text(parent_target, text);
                 }
             }
@@ -268,7 +358,19 @@ fn build(tree: &roxmltree::Document<'_>, doctype: Option<&Doctype>) -> Result<Do
                 let _ = doc.append_child(parent_target, c);
             }
             roxmltree::NodeType::PI => {
-                if let Some(pi) = node.pi() {
+                if let Some(pi) = node.pi()
+                    && Some(pi.target) == marker
+                {
+                    match cdata.take() {
+                        None => cdata = Some(false),
+                        // An empty section has no text node of its own.
+                        Some(false) => {
+                            let section = doc.create_cdata_section("");
+                            let _ = doc.append_child(parent_target, section);
+                        }
+                        Some(true) => {}
+                    }
+                } else if let Some(pi) = node.pi() {
                     let p = doc.create_processing_instruction(pi.target, pi.value.unwrap_or(""));
                     let _ = doc.append_child(parent_target, p);
                 }
@@ -573,11 +675,15 @@ mod tests {
     }
 
     #[test]
-    fn cdata_is_text_and_merges() {
+    fn cdata_sections_are_text_nodes_of_their_own() {
         let doc = parse(&html("<style>a<![CDATA[ p > b { color: red } ]]>c</style>"));
         let style = el(&doc, "style");
         assert_eq!(doc.text_content(style), "a p > b { color: red } c");
-        assert_eq!(doc.children(style).count(), 1);
+        let kinds: Vec<bool> = doc
+            .children(style)
+            .map(|c| doc.is_cdata_section(c))
+            .collect();
+        assert_eq!(kinds, [false, true, false]);
     }
 
     #[test]

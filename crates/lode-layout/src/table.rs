@@ -1390,9 +1390,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let column = ctx.cell_columns(cell);
             let r = self.layout_cell(cell.node, column, laid.rows[cell.row].top, Some(base));
             laid.replace(k, r, cell, column);
-            let spent = self.block_layouts.get().saturating_sub(before);
-            let left = self.flex_relayout_work.get().saturating_sub(spent);
-            self.flex_relayout_work.set(left);
+            self.charge_relayout(before);
         }
     }
 }
@@ -1470,8 +1468,8 @@ fn cell_base(
     definite: bool,
 ) -> Option<f32> {
     let counts = definite || matches!(cell.node.style.height, LengthPercentageAuto::Px(_));
-    let mut budget = crate::flex::PCT_WALK_BUDGET;
-    if !counts || !crate::flex::percent_height_below(cell.node, &mut budget) {
+    let mut budget = crate::flex::HEIGHT_READERS;
+    if !counts || !crate::flex::height_read_below(cell.node, &mut budget) {
         return None;
     }
     let rows = visible_tracks(&ctx.rowc, cell.row, cell.rowspan);

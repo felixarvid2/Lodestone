@@ -27,8 +27,8 @@
 //! - A handler that returns `false` cancels the event (not for events where HTML says otherwise:
 //!   `error`, `beforeunload`, `mouseover`, none of which is dispatched here).
 //!
-//! Events with a handler attribute: [`HANDLER_EVENTS`]. `<body>` reflects `load`, `focus` and
-//! `blur` to `window`, as HTML says. Setting or removing a content attribute with `setAttribute`
+//! Events with a handler attribute: [`HANDLER_EVENTS`]. `<body>` reflects those of
+//! [`BODY_EVENTS`] to `window`, as HTML says. Setting or removing a content attribute with `setAttribute`
 //! or `removeAttribute` replaces or clears the handler ([`attribute_changed`]).
 
 use std::cell::Cell;
@@ -223,6 +223,10 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "volumechange",
     "cuechange",
     "selectstart",
+    "pointercancel",
+    "storage",
+    "languagechange",
+    "messageerror",
 ];
 
 /// The handler attributes of `<body>` that belong to `window`.
@@ -238,6 +242,17 @@ const BODY_EVENTS: &[&str] = &[
     "hashchange",
     "message",
     "resize",
+    "storage",
+    "languagechange",
+    "messageerror",
+    "error",
+    "scroll",
+    "online",
+    "offline",
+    "afterprint",
+    "beforeprint",
+    "rejectionhandled",
+    "unhandledrejection",
 ];
 
 /// Whether `name` (lower case) is the content attribute of an event handler, for example
@@ -766,6 +781,11 @@ fn write_handler(
     Ok(JsValue::undefined())
 }
 
+/// Whether the attribute of `ty` is left out: that of a touch event without a touch screen.
+fn hidden(ctx: &Context, ty: &str) -> bool {
+    ty.starts_with("touch") && !super::platform::exposes_touch(ctx)
+}
+
 /// The `on*` accessors of `HTMLElement.prototype` and `Document.prototype`.
 pub(super) fn handler_members(b: &mut Builder<'_>) {
     members(b, HANDLER_EVENTS);
@@ -775,6 +795,9 @@ pub(super) fn handler_members(b: &mut Builder<'_>) {
 pub(super) fn members(b: &mut Builder<'_>, events: &'static [&'static str]) {
     let realm = b.context().realm().clone();
     for ty in events.iter().copied() {
+        if hidden(b.context(), ty) {
+            continue;
+        }
         let get = NativeFunction::from_copy_closure(move |this, _, ctx| handler_get(ty, this, ctx))
             .to_js_function(&realm);
         let set = NativeFunction::from_copy_closure(move |this, args, ctx| {
@@ -794,6 +817,9 @@ pub(super) fn members(b: &mut Builder<'_>, events: &'static [&'static str]) {
 pub(super) fn install_window(ctx: &mut Context, global: &JsObject) -> JsResult<()> {
     let realm = ctx.realm().clone();
     for ty in HANDLER_EVENTS.iter().copied() {
+        if hidden(ctx, ty) {
+            continue;
+        }
         let get = NativeFunction::from_copy_closure(move |this, _, ctx| handler_get(ty, this, ctx))
             .to_js_function(&realm);
         let set = NativeFunction::from_copy_closure(move |this, args, ctx| {

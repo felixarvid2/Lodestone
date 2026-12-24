@@ -9,11 +9,11 @@ use lode_dom::{Document, NodeId};
 use std::collections::HashMap;
 
 /// Messages that wait in the ports of one worker; more are dropped, as in windows.
-const MAX_QUEUED: usize = 256;
+const MAX_QUEUED: usize = 4096;
 /// Ports of one worker, both ends of a channel counted.
 const MAX_PORTS: usize = 128;
 /// Requests of one worker without an answer.
-const MAX_PENDING: usize = 128;
+const MAX_PENDING: usize = 4096;
 /// The numbers of ports made in a worker, clear of the page's.
 const FIRST_PORT: u64 = 1 << 48;
 
@@ -164,9 +164,6 @@ impl WindowsHost for Host {
             self.0.pipe.send(Out::ClosePort(id));
         }
     }
-    fn peer(&self, id: u64) -> Option<u64> {
-        self.0.ends.borrow().get(&id)?.peer
-    }
     fn send_port(&self, id: u64, message: Message) {
         let peer = match self.0.ends.borrow().get(&id) {
             Some(end) => end.peer,
@@ -243,8 +240,19 @@ pub(super) enum Use {
     Fetch(u64),
     /// The script of `importScripts` that this ticket waits for.
     Import(u64),
+    /// A module that this ticket waits for.
+    Module(u64),
     /// The worker's own script.
     Main,
+}
+
+fn imported(done: Completion) -> Option<super::pipe::Imported> {
+    let r = done.result.ok()?;
+    let bytes = r.body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&r.body);
+    Some(super::pipe::Imported {
+        text: String::from_utf8_lossy(bytes).into_owned(),
+        url: Url::parse(&r.url).ok()?,
+    })
 }
 
 /// The answer to a request of the page for one of its workers. Gives back any other.
@@ -260,16 +268,8 @@ pub(in crate::dom) fn fetched(ctx: &Context, mut done: Completion) -> Option<Com
             done.id = id;
             route.pipe.push(Item::Fetched(done));
         }
-        Use::Import(ticket) => route.pipe.imported(
-            ticket,
-            done.result.ok().and_then(|r| {
-                let bytes = r.body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&r.body);
-                Some(super::pipe::Imported {
-                    text: String::from_utf8_lossy(bytes).into_owned(),
-                    url: Url::parse(&r.url).ok()?,
-                })
-            }),
-        ),
+        Use::Import(ticket) => route.pipe.imported(ticket, imported(done)),
+        Use::Module(ticket) => route.pipe.push(Item::Module(ticket, imported(done))),
         Use::Main => {
             if let Some((start, _)) = &mut route.start {
                 *start = Start::Loaded(done.result.ok());

@@ -140,3 +140,129 @@ fn attributes_lose_to_rules_and_change_with_the_attribute() {
         ]
     );
 }
+
+/// Only a missing URL attribute gives nothing: an empty one is the address of the document.
+#[test]
+fn an_empty_url_attribute_is_the_address_of_the_document() {
+    let mut v = view(
+        "<script>const wrong=[];
+        for(const pair of ['a href','area href','img src','img longDesc','img lowsrc','script src',
+            'iframe src','iframe longDesc','frame src','embed src','object data','object codeBase',
+            'video src','video poster','audio src','source src','track src','input src','link href',
+            'blockquote cite','q cite','ins cite']){
+            const [tag,key]=pair.split(' '),e=document.createElement(tag),before=e[key];
+            e.setAttribute(key,'');
+            if(before!==''||e[key]!==document.URL)wrong.push(pair+' '+e[key]);
+        }
+        console.log(document.URL+wrong.join())</script>",
+    );
+    assert_eq!(log(&mut v), ["https://example.test/"]);
+}
+
+/// The text of a broken image in a line has the size of a text, whatever ratio the image is given;
+/// any other broken image keeps the place of the image, and grows with its text.
+#[test]
+fn the_ratio_of_an_image_does_not_size_its_alternative_text() {
+    let mut v = view(
+        "<style>img{width:100px;height:auto}</style>
+        <div><img src=data:image/png,x width=400 height=300 alt='Some text'></div>
+        <div><img src=data:image/png,x alt='Some text' style='aspect-ratio:2'></div>
+        <div><img src=data:image/png,x width=400 height=300 alt=''></div>
+        <div><img src=data:image/png,x width=400 height=300></div>
+        <div><img src=data:image/png,x width=400 height=300 alt='Some text' style='display:block'></div>
+        <div style='display:flex'><img src=data:image/png,x width=400 height=300 alt='Some text'></div>
+        <div><img src=data:image/png,x width=400 height=40 alt='Some text'
+          style='display:inline-block;width:20px'></div>
+        <div><img src=data:image/png,x width=400 height=40 alt='Some text'
+          style='display:block;width:20px;overflow:hidden'></div>
+        <script>console.log([...document.images].map(i => i.offsetHeight).join())</script>",
+    );
+    assert_eq!(log(&mut v), ["20,20,75,75,75,75,56,2"]);
+}
+
+/// Elements with the same rules share a style, but not what follows from their names: a `<br>` has
+/// no box with `display: contents`, a `<span>` keeps its text.
+#[test]
+fn what_a_name_makes_of_a_style_is_not_shared() {
+    let mut v = view(
+        "<style>.c{display:contents} .t{display:table-cell} .l{display:list-item;padding:3px}</style>
+        <p><br class=c>a<span class=c>b</span><img class=c><b class=c>c</b></p>
+        <p><meter class=t></meter><span class=t></span><button class=l></button><i class=l></i></p>
+        <p><input class=l type=checkbox><input class=l><u class=l></u></p>
+        <script>const seen = [...document.querySelectorAll('.c, .t, .l')].map(e =>
+            getComputedStyle(e).display);
+        console.log(seen.join());
+        console.log(document.querySelector('p').innerText.trim());
+        console.log([...document.querySelectorAll('.l')].map(e => getComputedStyle(e).paddingTop).join())
+        </script>",
+    );
+    assert_eq!(
+        log(&mut v),
+        [
+            "none,contents,none,contents,inline-block,table-cell,block,list-item,block,block,list-item",
+            "abc",
+            "3px,3px,0px,3px,3px"
+        ]
+    );
+}
+
+/// Selectors 4 §3.6.4: a `::-webkit-` pseudo-element that a browser does not know is valid and
+/// matches nothing, so the rest of the list counts. So do the newer ones without a box here.
+/// What Chromium answers is expected.
+#[test]
+fn a_pseudo_element_without_a_box_keeps_its_rule() {
+    let mut v = view(
+        "<style id=t></style><p class=a>x</p><p id=out></p><script>
+        const a = document.querySelector('.a'), seen = [];
+        const css = s => { t.textContent = s + '{color:rgb(1,2,3)}';
+            return t.sheet.cssRules.length + (getComputedStyle(a).color == 'rgb(1, 2, 3)' ? '+' : '-') };
+        for (const s of ['.a, .b::-webkit-scrollbar', '.a, .b::-webkit-foo', '.a, .b::-WEBKIT-Bar',
+            '.a, .b::-webkit-scrollbar-thumb:hover', '.a, .b::-webkit-scrollbar-button:start:increment',
+            '.a, .b::-webkit-scrollbar:not(:hover)', '.a, .b::file-selector-button:hover',
+            '.a, .b::cue(b)', '.a, .b::view-transition-old(x)', '.a, &::-webkit-scrollbar',
+            '.a, .b:-webkit-autofill', '.a:not(:autofill)', '.a:not(:open)', '.a:-webkit-any(b, .a)',
+            '.a:is(.b::-webkit-foo, .a)', '.a:is(.b::before, .a)', '.a::-webkit-foo'])
+            seen.push(css(s));
+        seen.push('|');
+        for (const s of ['.a, .b::-moz-selection', '.a, .b::-ms-clear', '.a, .b::-webkit-foo(2)',
+            '.a, .b::-webkit-foo .c', '.a, .b::-webkit-foo.c', '.a, .b::-webkit-foo::before',
+            '.a, .b::-webkit-foo:bogus', '.a:not(::-webkit-foo)', '.a:has(::-webkit-foo)',
+            '.a:-webkit-any(:bogus, .a)'])
+            seen.push(css(s));
+        seen.push('|', CSS.supports('selector(::-webkit-foo)'), CSS.supports('selector(:open)'),
+            a.matches('::-webkit-foo'));
+        console.log(seen.join(' '));
+        </script>",
+    );
+    assert_eq!(
+        log(&mut v)[0],
+        "1+ 1+ 1+ 1+ 1+ 1+ 1+ 1+ 1+ 1+ 1+ 1+ 1+ 1+ 1+ 1+ 1- | \
+         0- 0- 0- 0- 0- 0- 0- 0- 0- 0- | false true false"
+    );
+}
+
+#[test]
+fn open_range_and_media_pseudo_classes() {
+    let mut v = view(
+        "<style>:open { --o: 1 } :in-range { --r: in } :out-of-range { --r: out }
+        details:not(:open) + i { --n: closed }</style>
+        <input id=i type=number min=1 max=5 value=9><input id=j type=number min=1 value=3>
+        <input id=k type=number value=3><input id=l type=range><input id=m type=number min=1 readonly>
+        <input id=n type=date max=2020-01-01 value=2021-01-01><input id=o type=number min=x>
+        <video id=v muted></video><audio id=w></audio><a id=x href=y>q</a>
+        <details id=d open><summary>s</summary></details><i id=e></i><dialog id=g>z</dialog>
+        <p id=out></p><script>
+        const all = s => [...document.querySelectorAll(s)].map(e => e.id).join('');
+        const own = (e, p) => getComputedStyle(e).getPropertyValue(p) || '-';
+        const now = () => [all(':open'), own(d, '--o'), own(e, '--n'), own(g, '--o')].join();
+        const seen = [all(':in-range'), all(':out-of-range'), all(':muted'), all(':paused'),
+            all(':playing') + '.', all(':-webkit-any-link'), own(i, '--r'), own(k, '--r'), now()];
+        g.show(); d.open = false; i.value = 4; j.min = 4; seen.push(now(), own(i, '--r'), own(j, '--r'));
+        g.close(); d.open = true; seen.push(now());
+        console.log(seen.join(' '));</script>",
+    );
+    assert_eq!(
+        log(&mut v)[0],
+        "jl in v vw . x out - d,1,-,- g,-,closed,1 in out d,1,-,-"
+    );
+}

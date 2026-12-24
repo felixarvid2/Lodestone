@@ -207,3 +207,46 @@ fn events_alone_paint_nothing() {
     assert!((28..=31).contains(&seen), "{seen}");
     assert!(builds <= 4, "{builds}");
 }
+
+/// `translate`, `transform-origin` and `clip-path` are painted without a layout, too, and a
+/// shadow can come to reach into view.
+#[test]
+fn every_change_that_moves_what_is_shown_counts() {
+    let mut v = load(&format!(
+        "<style>{FADE} #a {{margin-top: 0}} #b {{translate: 0 0}}
+         #c {{width: 20px; transform: rotate(180deg)}}</style>
+         <div id=a></div><div id=b></div><div id=c></div>
+         <script>const seen = [];
+         const at = new IntersectionObserver(l => seen.push(l.map(e =>
+             e.target.id + ' ' + e.isIntersecting).join()));
+         at.observe(b); at.observe(c)</script>"
+    ));
+    let mut now = Instant::now();
+    let mut step = |v: &mut View, script: &str| {
+        eval(v, &format!("{script}; ''"));
+        now += ms(100);
+        run(v, now, ms(100));
+        now += ms(100);
+        eval(v, "seen.splice(0).join()")
+    };
+    assert_eq!(step(&mut v, ""), "b true,c true");
+    assert_eq!(step(&mut v, "b.style.translate = '900px 0'"), "b false");
+    assert_eq!(step(&mut v, "b.style.translate = '1px 0'"), "b true");
+    assert_eq!(
+        step(&mut v, "c.style.transformOrigin = '900px 0'"),
+        "c false"
+    );
+
+    // Out of view it rests, until its shadow reaches far.
+    let mut v = load(&format!(
+        "<style>{FADE} #a {{box-shadow: 0 1px red}}</style><div id=a></div>"
+    ));
+    let t0 = Instant::now();
+    run(&mut v, t0, ms(200));
+    let pumps = run(&mut v, t0 + ms(201), ms(500));
+    assert!(pumps <= 3, "{pumps}");
+    eval(&mut v, "a.style.boxShadow = '0 -1900px red'; ''");
+    run(&mut v, t0 + ms(702), ms(400));
+    let pumps = run(&mut v, t0 + ms(1103), ms(500));
+    assert!(pumps >= 25, "{pumps}");
+}

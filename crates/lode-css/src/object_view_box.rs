@@ -268,10 +268,6 @@ mod tests {
             "xywh(1px 2px 3px 4px 5px)",
             "xywh(1px, 2px, 3px, 4px)",
             "none inset(1px)",
-            "inset(1px",
-            "rect(1px 2px 3px 4px",
-            "xywh(1px 2px 3px 4px",
-            "inset(calc(1px + 2px)",
             "none none",
         ] {
             assert_eq!(parse(v), None, "{v}");

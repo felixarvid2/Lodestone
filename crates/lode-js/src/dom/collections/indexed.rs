@@ -30,7 +30,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
 }
 
 pub(super) fn handler(ctx: &mut Context) -> JsResult<JsObject> {
-    let handler = JsObject::with_null_proto();
+    let handler = ctx.host_handler(std::rc::Rc::new(super::Fast))?;
     for (name, f, arity) in [
         ("get", trap_get as Native, 3),
         ("has", trap_has, 2),
@@ -102,7 +102,7 @@ fn describe(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     let obj = target(args)?;
     let key = property(args, ctx)?;
     let entry = if let PropertyKey::Index(i) = key {
-        let Some(node) = item_value(&obj, i.get() as usize)? else {
+        let Some(node) = item_value(obj.downcast_ref(), i.get() as usize)? else {
             return Ok(JsValue::undefined());
         };
         Some((node, true))

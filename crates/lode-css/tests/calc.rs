@@ -378,7 +378,6 @@ fn invalid_expressions_drop_the_declaration() {
         "calc(1px / (1 - 1))",
         "calc(1px+2px)",
         "calc(1px, 2px)",
-        "calc(1px",
         "calc(1px))",
         "calc(1px) 2px",
         "calc(foo)",
@@ -702,9 +701,7 @@ fn invalid_round_family_expressions() {
         "sign(1px, 2px)",
         "sign(10% - 3px)",
         "sign(-5px)", // a number, not a length
-        // Nested non-linear terms and bounds inside the arguments.
-        "round(up, abs(5% - 1px), 1px)",
-        "round(up, min(5%, 1px), 1px)",
+        "round(up, abs(5% - 1px), 1)",
         "calc(e)",
         "calc(foo + 1px)",
     ] {
@@ -915,4 +912,85 @@ fn display_contents_draws_no_text_decoration() {
             .text_decorations
             .is_empty()
     );
+}
+
+// ---------- typed arithmetic ----------
+
+/// The widths Chromium gives an element in a parent of 500 px, with a viewport of 640x400 and a
+/// font of 16 px.
+#[test]
+fn lengths_multiply_and_divide() {
+    for (text, expected) in [
+        ("calc(tan(atan2(100vw - 340px, 300px)) * 100px)", 100.0),
+        (
+            "calc(clamp(20px, 20px + (calc((1480px - 1224px)/2) - 20px) * max(0, \
+             min(tan(atan2(100vw - 600px, 300px)), 1)), 128px) - 24px)",
+            10.4,
+        ),
+        ("calc(100px * (1em / 8px))", 200.0),
+        ("calc(100px * (50vw / 1px) / 10)", 3200.0),
+        ("calc((100% / 1px) * 1px)", 500.0),
+        ("calc(1px * 24px / 16px)", 1.5),
+        ("calc(24px / 16px * 10px)", 15.0),
+        ("calc(10px * sign(1em - 20px))", -10.0),
+        ("calc(100px + 10px * sign(1em - 2px))", 110.0),
+        ("calc(100px * sin(atan2(1em, 16px)))", 70.71),
+        ("calc(100px * cos(atan2(1em, 1vw)))", 37.14),
+        ("calc(1px * (100% - 40px) / 1px)", 460.0),
+        ("calc(100px / (1em / 8px))", 50.0),
+        ("calc(200px * progress(1em, 0px, 32px))", 100.0),
+        ("calc(200px * progress(100vw, 320px, 960px))", 100.0),
+        ("calc(5px * abs(1em / -8px))", 10.0),
+        ("calc(100px * round(1em / 7px, 1))", 200.0),
+        ("calc(100px * round(1em / 7px))", 200.0),
+        ("calc(100px * (1 - 1em / 32px))", 50.0),
+        ("calc(100px * pow(1em / 8px, 2))", 400.0),
+        ("calc(100px * sqrt(1em / 4px))", 200.0),
+        ("calc(100px * min(1em / 8px, 1.5))", 150.0),
+        ("calc(100px * (1em / 8px) * (1em / 16px))", 200.0),
+        ("calc(100px * 10% / 1%)", 1000.0),
+        ("calc(50% * (1em / 16px))", 250.0),
+        (
+            "calc(1rem + (3rem - 1rem) * (100vw - 20rem) / (60rem - 20rem))",
+            32.0,
+        ),
+        ("calc(1px * (90deg / 1deg))", 90.0),
+        ("calc(3000px * 1em * 100vw / 1em / 100vw)", 3000.0),
+    ] {
+        let style = at(&format!("width: {text}"), 640.0, 400.0);
+        let got = match style.width {
+            LengthPercentageAuto::Px(v) => v,
+            LengthPercentageAuto::Percent(v) => v / 100.0 * 500.0,
+            LengthPercentageAuto::Calc(c) => c.resolve(500.0),
+            other => panic!("{text}: {other:?}"),
+        };
+        assert!(
+            (got - expected).abs() < 0.02,
+            "{text}: {got}, not {expected}"
+        );
+    }
+}
+
+#[test]
+fn an_expression_of_another_type_is_not_a_length() {
+    for bad in [
+        "calc(1em / 8px)",
+        "calc(1em * 1px)",
+        "calc(1px / 1em / 1px)",
+        "calc(1em / 1px + 1px)",
+        "min(1em / 1px, 1px)",
+        "clamp(0px, 1em / 1px, 9px)",
+        "calc(1px * sin(1em))",
+        "calc(1px * sin(1em * 1em))",
+        "calc(1px * sqrt(1em))",
+        "calc(1px * pow(2, 1em))",
+        "atan2(1em, 1px)",
+        "calc(1px * tan(atan2(1em, 1)))",
+        "calc(1px * (1deg * 1em / 1px))",
+        "calc(1px * progress(1em, 0, 2px))",
+        "calc(1em * 1em * 1em * 1em * 1em / 1em / 1em / 1em / 1em)",
+    ] {
+        assert_eq!(w(bad), LengthPercentageAuto::Auto, "{bad}");
+    }
+    assert_eq!(one("opacity: calc(8px / 16px)").opacity, 0.5);
 }

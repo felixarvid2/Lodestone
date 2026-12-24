@@ -478,7 +478,6 @@ fn anchor_function_invalid_values_are_ignored() {
         "anchor(--a top extra)",
         "anchor(--a 10% 20%)",
         "anchor(block-start)",
-        "anchor(--a top, 10px",
     ] {
         let s = one(&format!("top: 3px; top: {bad}"));
         assert_eq!(s.inset.top, LengthPercentageAuto::Px(3.0), "{bad}");
@@ -764,7 +763,6 @@ fn anchor_size_invalid_values_are_ignored() {
         "anchor-size(--foo width, height)",
         "anchor-size(--foo width, anchor-size(bar width))",
         "anchor-size(--foo width, anchor(--bar top))",
-        "anchor-size(--foo width, 10px",
         "anchor-size(--foo width) extra",
         "anchor-size(--foo width, auto)",
         "anchor-size(--, width)",

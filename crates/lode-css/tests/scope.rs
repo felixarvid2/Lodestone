@@ -116,11 +116,15 @@ fn cssom_parts_split_and_validate_the_prelude() {
         "(.a::before)",
         "(.a:unknown-link-state)",
         ".a",
-        "(.a",
         "(.a;",
     ] {
         assert_eq!(scope_parts(bad, false), None, "{bad}");
     }
+}
+
+#[test]
+fn the_end_of_the_text_closes_the_prelude() {
+    assert_eq!(scope_parts("(.a", false), Some((Some(".a".into()), None)));
 }
 
 #[test]
@@ -577,12 +581,18 @@ fn incremental_scope_rebuilds_boundary_paths_and_skips_unrelated_siblings() {
 
 #[test]
 fn incremental_scope_keeps_full_fallback_for_complex_or_excessive_boundaries() {
+    // Each `p.a` spends one test for each of the starts, and there are too many for all.
+    let excessive = vec![".a:not(.a)"; 500].join(",");
     let (mut d, body) = skeleton();
     d.enable_mutation_log();
     let p = el(&mut d, body, "p", "");
+    for _ in 0..200 {
+        el(&mut d, body, "p", "a");
+    }
     for css in [
         "@scope (.a + .b) { p { color:red } }".to_owned(),
-        "@scope (.a) to (.b) { p {color:red} }".repeat(4),
+        "@scope (:nth-child(2 of .a)) { p { color:red } }".to_owned(),
+        format!("@scope ({excessive}) {{ p {{color:red}} }}").repeat(2),
     ] {
         let sheet = parse_stylesheet(&css, Origin::Author);
         let mut st = compute_styles(&d, &[&sheet]);

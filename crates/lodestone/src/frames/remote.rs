@@ -89,8 +89,8 @@ impl super::FrameSet {
         &self,
         doc: &lode_dom::Document,
         layout: &lode_layout::LayoutTree,
-        boxes: &std::collections::HashMap<NodeId, lode_layout::ScrollFrame>,
-        spaces: &std::collections::HashMap<NodeId, Option<crate::scroll::PaintSpace>>,
+        boxes: &lode_dom::NodeMap<lode_layout::ScrollFrame>,
+        spaces: &lode_dom::NodeMap<Option<crate::scroll::PaintSpace>>,
         offset: impl Fn(NodeId) -> (f32, f32),
     ) -> Vec<RemoteFrame> {
         let mut frames = Vec::new();

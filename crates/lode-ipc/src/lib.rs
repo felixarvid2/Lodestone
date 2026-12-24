@@ -137,7 +137,7 @@ pub const MAX_QUERY: usize = 256;
 pub type FindCount = (u16, u16);
 
 /// Bytes of a request body.
-pub const MAX_REQUEST: usize = 1 << 20;
+pub const MAX_REQUEST: usize = 16 << 20;
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Method {
     Get,

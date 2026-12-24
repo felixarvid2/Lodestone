@@ -61,9 +61,7 @@
 //! document, and selection in a frame's document (Ctrl or Meta + A selects all of it, + C
 //! copies it).
 
-use std::collections::{HashMap, HashSet};
-
-use lode_dom::{Document, FocusBy, NodeId};
+use lode_dom::{Document, FocusBy, NodeId, NodeMap, NodeSet};
 use lode_layout::{LayoutBox, Point, Rect};
 
 use crate::frames::TabStop;
@@ -223,13 +221,7 @@ fn union(a: Rect, b: Rect) -> Rect {
 }
 
 /// Adds `rect` to `node` and every ancestor that is in `wanted`.
-fn add_rect(
-    doc: &Document,
-    wanted: &HashSet<NodeId>,
-    out: &mut HashMap<NodeId, Rect>,
-    node: NodeId,
-    rect: Rect,
-) {
+fn add_rect(doc: &Document, wanted: &NodeSet, out: &mut NodeMap<Rect>, node: NodeId, rect: Rect) {
     if !(rect.width > 0.0 && rect.height > 0.0) {
         return;
     }
@@ -247,12 +239,7 @@ fn add_rect(
 /// The document-px rects of the boxes, fragments and inline fragments of the tree (layout
 /// coordinates are parent-relative: the walk accumulates the offsets of the boxes above). The
 /// rects of one node are unioned, so the visiting order does not matter.
-fn collect_rects(
-    doc: &Document,
-    wanted: &HashSet<NodeId>,
-    out: &mut HashMap<NodeId, Rect>,
-    root: &LayoutBox,
-) {
+fn collect_rects(doc: &Document, wanted: &NodeSet, out: &mut NodeMap<Rect>, root: &LayoutBox) {
     // (box, document position of its parent's content-box origin)
     let mut stack: Vec<(&LayoutBox, Point)> = vec![(root, Point::default())];
     while let Some((b, frame)) = stack.pop() {
@@ -292,12 +279,8 @@ fn collect_rects(
 
 /// The document-space union of the boxes, line fragments and text of each element of `wanted`
 /// (and of its descendants) in `doc`, laid out by `root`; elements without any are absent.
-pub(crate) fn element_rects(
-    doc: &Document,
-    wanted: &HashSet<NodeId>,
-    root: &LayoutBox,
-) -> HashMap<NodeId, Rect> {
-    let mut out = HashMap::new();
+pub(crate) fn element_rects(doc: &Document, wanted: &NodeSet, root: &LayoutBox) -> NodeMap<Rect> {
+    let mut out = NodeMap::default();
     collect_rects(doc, wanted, &mut out, root);
     out
 }
@@ -330,10 +313,10 @@ pub(crate) fn tab_candidate(
 impl Page {
     /// The document-space union of the boxes, line fragments and text of each element of
     /// `wanted` (and of its descendants); elements without any are absent.
-    pub(crate) fn element_rects(&self, wanted: &HashSet<NodeId>) -> HashMap<NodeId, Rect> {
+    pub(crate) fn element_rects(&self, wanted: &NodeSet) -> NodeMap<Rect> {
         match &self.layout.root {
             Some(root) => element_rects(&self.document, wanted, root),
-            None => HashMap::new(),
+            None => Default::default(),
         }
     }
 }
@@ -725,7 +708,7 @@ impl View {
                 return;
             }
             page.paint_stale = true;
-            page.element_rects(&HashSet::from([outer]))
+            page.element_rects(&FromIterator::from_iter([outer]))
                 .get(&outer)
                 .copied()
                 .map(|rect| page.subframes.content_rect(outer, rect))

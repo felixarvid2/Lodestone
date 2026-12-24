@@ -419,7 +419,8 @@ fn a_line_break_with_a_counter_is_not_reused() {
             s.counter_increment = vec![lode_css::CounterOp {
                 name: "n".into(),
                 value: 3,
-            }];
+            }]
+            .into();
         }),
     );
     assert_eq!(reused(&d, &cache), 1);
@@ -756,7 +757,8 @@ fn changed_generated_content_is_not_reused() {
             s.counter_increment = vec![lode_css::CounterOp {
                 name: "n".into(),
                 value: 1,
-            }];
+            }]
+            .into();
             d.styles.set_pseudo(p, PseudoElement::Before, s);
         }),
         ("display: block", |d, [_, em]| {
@@ -816,7 +818,7 @@ fn paragraphs_with_counters_and_attributes(d: &mut Doc) -> (NodeId, [NodeId; 3])
     d.styles.set(
         body,
         ComputedStyle {
-            counter_reset: op("n", 0),
+            counter_reset: op("n", 0).into(),
             ..block()
         },
     );
@@ -824,7 +826,7 @@ fn paragraphs_with_counters_and_attributes(d: &mut Doc) -> (NodeId, [NodeId; 3])
         body,
         "p",
         ComputedStyle {
-            counter_increment: op("n", 1),
+            counter_increment: op("n", 1).into(),
             ..block()
         },
     );
@@ -865,7 +867,7 @@ fn generated_counters_and_attributes_are_kept_and_computed_anew() {
     d.styles.set(
         first,
         ComputedStyle {
-            counter_increment: op("n", 3),
+            counter_increment: op("n", 3).into(),
             ..block()
         },
     );
@@ -923,7 +925,8 @@ fn generated_counters_out_of_scope_are_not_reused() {
                     name: "m".into(),
                     value: 7,
                 },
-            ],
+            ]
+            .into(),
             ..block()
         },
     );
@@ -991,7 +994,7 @@ fn generated_quotes_are_kept_on_their_own_and_computed_anew() {
 /// way to number headings.
 fn numbered(name: &str) -> ComputedStyle {
     ComputedStyle {
-        counter_increment: op(name, 1),
+        counter_increment: op(name, 1).into(),
         ..generated(vec![counter(name), string(". ")])
     }
 }
@@ -1003,7 +1006,7 @@ fn numbered_headings(d: &mut Doc) -> (NodeId, Vec<NodeId>, Vec<NodeId>) {
     d.styles.set(
         body,
         ComputedStyle {
-            counter_reset: op("h", 0),
+            counter_reset: op("h", 0).into(),
             ..block()
         },
     );
@@ -1055,7 +1058,7 @@ fn pseudo_element_counter_properties_are_applied_anew() {
         h,
         PseudoElement::Before,
         ComputedStyle {
-            counter_set: op("h", 10),
+            counter_set: op("h", 10).into(),
             ..numbered("h")
         },
     );
@@ -1096,7 +1099,7 @@ fn pseudo_element_counter_resets_end_with_their_element() {
         ps[1],
         PseudoElement::Before,
         ComputedStyle {
-            counter_reset: op("m", 5),
+            counter_reset: op("m", 5).into(),
             ..numbered("m")
         },
     );
@@ -1125,7 +1128,7 @@ fn pseudo_element_counter_resets_end_with_their_element() {
         em,
         PseudoElement::Before,
         ComputedStyle {
-            counter_reset: op("k", 1),
+            counter_reset: op("k", 1).into(),
             ..generated(vec![counter("k")])
         },
     );
@@ -1216,7 +1219,7 @@ fn containers_with_generated_counters_are_kept_whole_and_with_quotes_are_not() {
     d.styles.set(
         body,
         ComputedStyle {
-            counter_reset: op("n", 4),
+            counter_reset: op("n", 4).into(),
             ..block()
         },
     );
@@ -1310,7 +1313,8 @@ fn changed_images_are_not_reused() {
                     s.counter_increment = vec![lode_css::CounterOp {
                         name: "n".into(),
                         value: 1,
-                    }];
+                    }]
+                    .into();
                 }),
             );
         }),
@@ -1458,7 +1462,8 @@ fn changed_list_items_are_not_reused() {
                         s.counter_reset = vec![lode_css::CounterOp {
                             name: "list-item".into(),
                             value: 6,
-                        }];
+                        }]
+                        .into();
                     }),
                 );
             },
@@ -1525,7 +1530,7 @@ fn containers_with_their_own_generated_content_are_kept_whole() {
     d.styles.set(
         body,
         ComputedStyle {
-            counter_reset: op("n", 0),
+            counter_reset: op("n", 0).into(),
             ..block()
         },
     );
@@ -1533,7 +1538,7 @@ fn containers_with_their_own_generated_content_are_kept_whole() {
         body,
         "p",
         ComputedStyle {
-            counter_increment: op("n", 1),
+            counter_increment: op("n", 1).into(),
             ..block()
         },
     );
@@ -1568,7 +1573,7 @@ fn containers_with_their_own_generated_content_are_kept_whole() {
     d.styles.set(
         first,
         ComputedStyle {
-            counter_increment: op("n", 4),
+            counter_increment: op("n", 4).into(),
             ..block()
         },
     );
@@ -1626,7 +1631,7 @@ fn boxed_generated_content_and_nested_counter_scopes_survive_reuse() {
             el,
             PseudoElement::Before,
             ComputedStyle {
-                counter_reset: op("i", value),
+                counter_reset: op("i", value).into(),
                 background_color: Color::rgb(10, 20, 30),
                 ..generated(vec![counter("i")])
             },

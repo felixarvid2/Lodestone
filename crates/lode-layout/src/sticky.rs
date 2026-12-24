@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 
 use lode_css::{LengthPercentageAuto, Position};
-use lode_dom::NodeId;
+use lode_dom::{NodeId, NodeMap};
 
 use crate::block::resolve_inset;
 use crate::edits::{Edits, Slot, inside};
@@ -226,7 +226,7 @@ pub fn apply_sticky(tree: &LayoutTree, scroll: Point) -> LayoutTree {
 pub fn stuck_states(
     tree: &LayoutTree,
     scroll: Point,
-    offsets: &HashMap<NodeId, (f32, f32)>,
+    offsets: &NodeMap<(f32, f32)>,
 ) -> HashMap<NodeId, u8> {
     let scrolled = (!offsets.is_empty()).then(|| apply_scroll(tree, offsets));
     let t = scrolled.as_ref().unwrap_or(tree);
@@ -392,7 +392,7 @@ pub fn viewport_for_compositor(
     tree: &LayoutTree,
     scroll: Point,
     placed_outside: &dyn Fn(NodeId) -> bool,
-) -> Option<(LayoutTree, HashMap<NodeId, StickyShift>)> {
+) -> Option<(LayoutTree, NodeMap<StickyShift>)> {
     if !compositor_sticky(tree, placed_outside) {
         return None;
     }
@@ -410,11 +410,11 @@ pub fn viewport_for_compositor_in(
     scroll: Point,
     placed_outside: &dyn Fn(NodeId) -> bool,
     layered: &dyn Fn(NodeId) -> bool,
-) -> Option<(LayoutTree, HashMap<NodeId, StickyShift>)> {
+) -> Option<(LayoutTree, NodeMap<StickyShift>)> {
     if !compositor_sticky(tree, placed_outside) {
         return None;
     }
-    let mut shifts = HashMap::new();
+    let mut shifts = NodeMap::default();
     let out = project(tree, scroll, false, Some(&mut shifts), layered, None);
     Some((out, shifts))
 }
@@ -587,7 +587,7 @@ fn project(
     tree: &LayoutTree,
     scroll: Point,
     paint: bool,
-    mut defer: Option<&mut HashMap<NodeId, StickyShift>>,
+    mut defer: Option<&mut NodeMap<StickyShift>>,
     layered: &dyn Fn(NodeId) -> bool,
     mut stuck: Option<&mut HashMap<NodeId, u8>>,
 ) -> LayoutTree {

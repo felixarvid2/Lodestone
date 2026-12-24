@@ -91,6 +91,7 @@ mod smooth;
 mod touch;
 pub use script::ScriptLimits;
 pub use touch::TouchPhase;
+mod link_preload;
 mod reading;
 mod referrer;
 mod refresh;
@@ -1088,10 +1089,7 @@ pub struct ScrollThumb {
 }
 
 /// See `Page::near_seen`.
-type NearSeen = (
-    (u64, [u32; 2]),
-    std::collections::HashMap<lode_dom::NodeId, (f32, f32)>,
-);
+type NearSeen = ((u64, [u32; 2]), lode_dom::NodeMap<(f32, f32)>);
 
 /// A loaded page: the full pipeline output.
 struct Page {
@@ -1185,23 +1183,23 @@ struct Page {
     painted_x: f32,
     /// The shifts of the sticky boxes the rasterizer places (empty unless
     /// `sticky_on_raster`), by element.
-    sticky_shifts: std::collections::HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
+    sticky_shifts: lode_dom::NodeMap<lode_layout::StickyShift>,
     /// For the scroll containers and `<iframe>` boxes under a transform or in a fixed box:
     /// where they are painted ([`scroll::paint_spaces`]).
-    region_spaces: std::collections::HashMap<lode_dom::NodeId, Option<scroll::PaintSpace>>,
+    region_spaces: lode_dom::NodeMap<Option<scroll::PaintSpace>>,
     /// Where script listeners may cancel a wheel.
     wheel_blockers: wheel_blockers::WheelBlockers,
     /// The scroll containers the last paint left unscrolled for the rasterizer to move
     /// (`Page::scroll_layers`), by element.
-    scroll_layers: std::collections::HashMap<lode_dom::NodeId, lode_paint::ScrollLayer>,
+    scroll_layers: lode_dom::NodeMap<lode_paint::ScrollLayer>,
     /// The scroll containers of `layout` by element, see [`scroll`].
     smooth: smooth::Scrolls,
-    scrollers: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollContainer>,
+    scrollers: lode_dom::NodeMap<lode_layout::ScrollContainer>,
     /// The snap positions of the scroll containers and the viewport, see [`scroll`].
     snaps: scroll::SnapData,
     /// The scroll offset of each scrolled container (never zero, never past its maximum), kept
     /// across restyles and relayouts and dropped with the page on navigation.
-    offsets: std::collections::HashMap<lode_dom::NodeId, (f32, f32)>,
+    offsets: lode_dom::NodeMap<(f32, f32)>,
     /// An author sheet has a rule that mentions `:hover` or `:active`: only then is the pointer's
     /// position stored in the document (and restyles the page).
     pointer_rules: bool,
@@ -1250,9 +1248,9 @@ struct Page {
     bars: Vec<scrollbar::Bar>,
     bar_items: usize,
     /// Where the scroll containers are in the painted (scrolled) tree, for their scrollbars.
-    frames: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollFrame>,
+    frames: lode_dom::NodeMap<lode_layout::ScrollFrame>,
     /// Where each `<iframe>` with a box is (border box), for a compositor's wheel regions.
-    frame_boxes: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollFrame>,
+    frame_boxes: lode_dom::NodeMap<lode_layout::ScrollFrame>,
     /// The scroll containers in tree order.
     scroll_order: Vec<lode_dom::NodeId>,
     /// Only the first valid directive of a committed document can schedule a refresh.
@@ -1425,7 +1423,7 @@ impl Page {
                 .document
                 .focus()
                 .is_some_and(|f| self.document.edit_host(f).is_some());
-        let frames: std::collections::HashSet<lode_dom::NodeId> = self.subframes.nodes().collect();
+        let frames: lode_dom::NodeSet = self.subframes.nodes().collect();
         let listened = self.note_wheel_listeners();
         self.scroll_layers = if deferrable {
             self.scroll_layers(&frames)
@@ -1445,16 +1443,15 @@ impl Page {
         // Scrolled containers first (their content moves), then the sticky boxes, whose
         // scrollports are the (stationary) padding boxes. The content of a scroll layer stays
         // where it is unscrolled.
-        let offsets: std::collections::HashMap<lode_dom::NodeId, (f32, f32)> =
-            if self.scroll_layers.is_empty() {
-                self.offsets.clone()
-            } else {
-                self.offsets
-                    .iter()
-                    .filter(|(n, _)| !self.scroll_layers.contains_key(n))
-                    .map(|(n, o)| (*n, *o))
-                    .collect()
-            };
+        let offsets: lode_dom::NodeMap<(f32, f32)> = if self.scroll_layers.is_empty() {
+            self.offsets.clone()
+        } else {
+            self.offsets
+                .iter()
+                .filter(|(n, _)| !self.scroll_layers.contains_key(n))
+                .map(|(n, o)| (*n, *o))
+                .collect()
+        };
         let scrolled =
             (!offsets.is_empty()).then(|| lode_layout::apply_scroll(&self.layout, &offsets));
         let tree = scrolled.as_ref().unwrap_or(&self.layout);
@@ -1501,7 +1498,7 @@ impl Page {
                 .place(lode_layout::box_frames(tree, &listened));
         }
         // Where the transformed and fixed boxes among them are painted.
-        let moved: std::collections::HashSet<lode_dom::NodeId> = self
+        let moved: lode_dom::NodeSet = self
             .frames
             .iter()
             .chain(&self.frame_boxes)
@@ -1541,6 +1538,12 @@ impl Page {
                 ]),
                 None => list.items.push(item),
             }
+        }
+        let scheme = (self.document.document_element())
+            .and_then(|root| self.styles.get(root))
+            .map_or_else(Default::default, |s| s.color_scheme);
+        if scheme.uses_dark() {
+            list.background = over(list.background, scheme.canvas());
         }
         self.display_list = Arc::new(list);
         self.hit_map = hits;
@@ -2942,7 +2945,7 @@ impl View {
             }
         }
         // The content of the scroll layers is painted unscrolled.
-        let offsets: std::collections::HashMap<lode_dom::NodeId, (f32, f32)> = page
+        let offsets: lode_dom::NodeMap<(f32, f32)> = page
             .offsets
             .iter()
             .filter(|(n, _)| !page.scroll_layers.contains_key(n))
@@ -2968,7 +2971,7 @@ impl View {
             )
             .0
         };
-        let none = std::collections::HashMap::new();
+        let none = lode_dom::NodeMap::default();
         let at = lode_layout::Point {
             x: page.scroll_x,
             y: self.scroll_y,
@@ -3198,6 +3201,7 @@ impl View {
             }
             page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
         }
+        page.images_of_layout(viewport.css_size());
         for _ in 0..images::MAX_AUTO_SIZES_LAYOUTS {
             if !page.images.update_auto_sizes(&page.document, &page.layout) {
                 break;
@@ -3321,6 +3325,7 @@ impl View {
                     },
                 );
             }
+            page.images_of_layout(size);
             for _ in 0..images::MAX_AUTO_SIZES_LAYOUTS {
                 if !page.images.update_auto_sizes(&page.document, &page.layout) {
                     break;
@@ -5483,10 +5488,10 @@ impl View {
             has_viewport_effects,
             sticky_on_raster: false,
             painted_x: 0.0,
-            sticky_shifts: std::collections::HashMap::new(),
-            region_spaces: std::collections::HashMap::new(),
+            sticky_shifts: Default::default(),
+            region_spaces: Default::default(),
             wheel_blockers: Default::default(),
-            scroll_layers: std::collections::HashMap::new(),
+            scroll_layers: Default::default(),
             scrollers: Default::default(),
             snaps: Default::default(),
             smooth: Default::default(),
@@ -6159,6 +6164,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
             let repaint = o.kind != lode_css::ChangeKind::None;
             if !repaint && !shown && !redraw {
                 // The styles came out as they were: nothing to lay out or paint.
+                page.place_new_scroll_animations(env);
                 return;
             }
             if !repaint
@@ -6176,13 +6182,10 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                         None => page.styles.get(*node),
                         Some(which) => page.styles.pseudo(*node, *which),
                     };
-                    new.is_none_or(|new| {
-                        old.transform != new.transform
-                            || old.svg != new.svg
-                            || old.svg_own != new.svg_own
-                    })
+                    new.is_none_or(|new| transitions::moves(old, new))
                 });
                 page.moves += u64::from(shown || redraw || moved);
+                page.place_new_scroll_animations(env);
                 return;
             }
         }
@@ -6341,11 +6344,48 @@ impl Page {
         self.layout_waits && self.dirty.styles_hold() && !self.new_sheets
     }
 
+    /// A scroll-driven animation that started in an update without a new layout: nothing else
+    /// would place it on its timeline.
+    fn place_new_scroll_animations(&mut self, env: &FlushEnv) {
+        if self.transitions.scroll_timelines_stale() {
+            self.refresh_scroll_animations(env.scroll_y, env.viewport.css_size());
+        }
+    }
+
     /// Whether a layout can change the styles: container queries and scroll-driven animations.
     fn styles_need_layout(&self) -> bool {
-        self.styles.container_sizes().is_some()
-            || self.styles.has_scroll_timelines(&self.document)
-            || !self.transitions.scroll_overrides().is_empty()
+        self.styles.container_sizes().is_some() || self.transitions.has_scroll_timelines()
+    }
+}
+
+/// `top` over an opaque colour.
+fn over(top: lode_css::Color, under: lode_css::Color) -> lode_css::Color {
+    let a = u32::from(top.a);
+    let mix = |t: u8, u: u8| ((u32::from(t) * a + u32::from(u) * (255 - a) + 127) / 255) as u8;
+    lode_css::Color {
+        r: mix(top.r, under.r),
+        g: mix(top.g, under.g),
+        b: mix(top.b, under.b),
+        a: 255,
+    }
+}
+
+impl Page {
+    /// After every element was styled and laid out: loads the pictures that the styles name now,
+    /// and lays out again with those that `content` shows.
+    fn images_of_layout(&mut self, size: lode_layout::Size) {
+        self.images.touch_inline();
+        images::load_backgrounds(&mut self.images, &self.document, &self.layout);
+        if images::take_content(&mut self.images, &self.layout) {
+            (self.layout, _) = lode_layout::layout_with_images(
+                &self.document,
+                &self.styles,
+                &self.fonts.ctx,
+                size,
+                Some(&self.layout_cache),
+                &self.images.by_node,
+            );
+        }
     }
 }
 
@@ -6372,7 +6412,7 @@ fn layout_kept_styles(
 pub(crate) struct ScrollView<'a> {
     pub(crate) scroll_x: f32,
     pub(crate) scroll_y: f32,
-    pub(crate) offsets: Option<&'a std::collections::HashMap<lode_dom::NodeId, (f32, f32)>>,
+    pub(crate) offsets: Option<&'a lode_dom::NodeMap<(f32, f32)>>,
     pub(crate) snaps: Option<&'a crate::scroll::SnapData>,
 }
 
@@ -6408,7 +6448,7 @@ fn container_sizes(
     if !has_scroll_state {
         return sizes;
     }
-    let empty = std::collections::HashMap::new();
+    let empty = lode_dom::NodeMap::default();
     let offsets = view.offsets.unwrap_or(&empty);
     let scrollers: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollContainer> =
         lode_layout::scroll_containers(layout)

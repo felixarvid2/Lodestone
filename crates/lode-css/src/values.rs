@@ -437,7 +437,7 @@ pub(crate) fn parse_calc_lp(toks: &[Token], allow_percent: bool) -> Option<Lp> {
 pub(crate) fn parse_calc_number(toks: &[Token]) -> Option<f32> {
     match parse_math(toks)? {
         CalcValue::Number(n) => Some(finite(n as f32)),
-        CalcValue::Dim(_) | CalcValue::Angle(_) => None,
+        _ => None,
     }
 }
 

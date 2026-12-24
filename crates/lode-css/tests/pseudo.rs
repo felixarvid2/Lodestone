@@ -223,7 +223,7 @@ fn pseudo_element_selectors_do_not_style_elements() {
 
 #[test]
 fn unsupported_pseudo_element_rules_are_dropped() {
-    let s = author("p::cue { color: red } p::before b { color: red } p::before { content: 'a' }");
+    let s = author("p::cues { color: red } p::before b { color: red } p::before { content: 'a' }");
     assert_eq!(s.rule_count(), 1);
     assert_eq!(s.diagnostics().len(), 2, "{:?}", s.diagnostics());
 }

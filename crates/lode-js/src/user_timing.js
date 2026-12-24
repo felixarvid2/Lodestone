@@ -41,46 +41,96 @@
     const timing = new Set(names);
     const has = Function.call.bind(Set.prototype.has);
     const window = () => typeof document !== "undefined";
-    const originOf = Object.getOwnPropertyDescriptor(performance, "timeOrigin").get;
+    // The members of `performance` are its interface's.
+    const prototype = Object.getPrototypeOf(performance);
+    const originOf = Object.getOwnPropertyDescriptor(prototype, "timeOrigin").get;
+    const create = Object.create;
     const round = Math.round;
     // Navigation Timing Level 1 (`performance.timing`, `performance.navigation`), which sites
     // still read. `phase` gives the time of a phase on the page's clock, and nothing for one that
     // has not happened, whose attribute is 0.
     let legacyTiming, legacyNavigation;
+    const starts = Object.create(null);
+    // The time of the phase `name` since the epoch, in whole milliseconds.
+    function at(name) {
+        const since = phase(name);
+        return since === undefined ? 0 : starts.value + round(since);
+    }
+    class PerformanceTiming {
+        constructor() { throw new Invalid("Illegal constructor"); }
+        toJSON() {
+            if (this !== legacyTiming) throw new Invalid("Illegal invocation");
+            const all = {};
+            for (const name of names) all[name] = at(name);
+            return all;
+        }
+    }
+    // A class makes its methods not enumerable; an interface's are (Web IDL).
+    defineOne(PerformanceTiming.prototype, "toJSON", { __proto__: null, enumerable: true });
+    for (const name of names) defineOne(PerformanceTiming.prototype, name, {
+        __proto__: null, configurable: true, enumerable: true,
+        get() {
+            if (this !== legacyTiming) throw new Invalid("Illegal invocation");
+            return at(name);
+        },
+    });
+    const navigation = freeze({ type: 0, redirectCount: 0 });
+    class PerformanceNavigation {
+        constructor() { throw new Invalid("Illegal constructor"); }
+        toJSON() {
+            if (this !== legacyNavigation) throw new Invalid("Illegal invocation");
+            return { type: navigation.type, redirectCount: navigation.redirectCount };
+        }
+    }
+    defineOne(PerformanceNavigation.prototype, "toJSON", { __proto__: null, enumerable: true });
+    for (const name of ["type", "redirectCount"]) defineOne(PerformanceNavigation.prototype, name, {
+        __proto__: null, configurable: true, enumerable: true,
+        get() {
+            if (this !== legacyNavigation) throw new Invalid("Illegal invocation");
+            return navigation[name];
+        },
+    });
+    const kinds = ["TYPE_NAVIGATE", 0, "TYPE_RELOAD", 1, "TYPE_BACK_FORWARD", 2, "TYPE_RESERVED", 255];
+    for (let i = 0; i < kinds.length; i += 2) {
+        const constant = { __proto__: null, value: kinds[i + 1], enumerable: true };
+        defineOne(PerformanceNavigation, kinds[i], constant);
+        defineOne(PerformanceNavigation.prototype, kinds[i], constant);
+    }
+    for (const made of [PerformanceTiming, PerformanceNavigation]) {
+        defineOne(globalThis, made.name, { __proto__: null, value: made, writable: true,
+            configurable: true });
+    }
     function legacy() {
         if (!legacyTiming) {
-            const start = round(originOf.call(performance));
-            const values = Object.create(null);
-            const data = () => {
-                const all = {};
-                for (const name of names) all[name] = values[name];
-                return all;
-            };
-            for (const name of names) defineOne(values, name, { __proto__: null, enumerable: true, get() {
-                const at = phase(name);
-                return at === undefined ? 0 : start + round(at);
-            } });
-            legacyTiming = freeze(define(values, { toJSON: { value: data } }));
-            const nav = { type: 0, redirectCount: 0 };
-            legacyNavigation = freeze(define({ ...nav,
-                TYPE_NAVIGATE: 0, TYPE_RELOAD: 1, TYPE_BACK_FORWARD: 2, TYPE_RESERVED: 255 },
-                { toJSON: { value() { return { ...nav }; } } }));
+            starts.value = round(originOf.call(performance));
+            legacyTiming = freeze(create(PerformanceTiming.prototype));
+            legacyNavigation = freeze(create(PerformanceNavigation.prototype));
         }
         return legacyTiming;
     }
-    defineOne(performance, "timing", { __proto__: null, configurable: true, enumerable: true,
+    defineOne(prototype, "timing", { __proto__: null, configurable: true, enumerable: true,
         get() { return window() ? legacy() : undefined; } });
-    defineOne(performance, "navigation", { __proto__: null, configurable: true, enumerable: true,
+    defineOne(prototype, "navigation", { __proto__: null, configurable: true, enumerable: true,
         get() { return window() ? (legacy(), legacyNavigation) : undefined; } });
+    defineOne(prototype, "toJSON", { __proto__: null, configurable: true, enumerable: true,
+        writable: true, value: function toJSON() {
+            const origin = originOf.call(performance);
+            if (!window()) return { timeOrigin: origin };
+            const all = {};
+            for (const name of names) all[name] = (legacy(), at(name));
+            return { timeOrigin: origin, timing: all,
+                navigation: { type: navigation.type, redirectCount: navigation.redirectCount } };
+        } });
     function resolve(value) {
         if (typeof value === "number") return time(value);
         const name = string(value);
         if (has(timing, name)) {
             if (!window()) throw new Invalid("Navigation timing names need a window");
             if (name === "navigationStart") return 0;
-            const t = legacy();
-            if (t[name] === 0) throw new Exception(`${name} has no value`, "InvalidAccessError");
-            return t[name] - t.navigationStart;
+            legacy();
+            const value = at(name);
+            if (value === 0) throw new Exception(`${name} has no value`, "InvalidAccessError");
+            return value - at("navigationStart");
         }
         for (let i = entries.length - 1; i >= 0; --i) {
             const e = entries[i];
@@ -159,7 +209,8 @@
         clearMeasures(name) { select("measure", name, true); }
     };
     for (const key of Object.keys(methods))
-        define(performance, { [key]: {__proto__: null, value: methods[key], configurable: true, writable: true} });
+        define(prototype, { [key]: {__proto__: null, value: methods[key], configurable: true,
+            writable: true, enumerable: true} });
     // The DOM constructor uses the same conversions, limits and clone
     // operation but never records the result in the User Timing buffer.
     return (name, options) => {

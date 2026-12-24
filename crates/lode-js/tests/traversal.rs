@@ -13,6 +13,22 @@ fn check(src: &'static str, expected: &'static str) {
 }
 
 #[test]
+fn text_and_comment_nodes_have_constructors() {
+    check(
+        r#"
+        const x1=new Text('a'), c=new Comment(7), e=new Text(), n=new Comment(null);
+        const own=x=>x.ownerDocument===document && x.parentNode===null;
+        ;[x1 instanceof Text && x1.nodeType===3 && x1.data==='a' && own(x1),
+         c instanceof Comment && c.nodeType===8 && c.data==='7' && own(c),
+         e.data==='' && new Text(undefined).data==='' && n.data==='null',
+         (()=>{try{Text('a')}catch(x){return x instanceof TypeError}})(),
+         (()=>{try{new CharacterData()}catch(x){return x instanceof TypeError}})()].forEach(x=>out.push(x))
+    "#,
+        "true|true|true|true|true",
+    );
+}
+
+#[test]
 fn attributes_are_live_and_ordered() {
     check(
         r#"

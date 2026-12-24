@@ -181,6 +181,9 @@ pub(super) fn device(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<
     Ok(granted.into())
 }
 
+/// Most bytes of the files of one selection or drop, together.
+const MAX_SELECTED_BYTES: usize = 16 * 1024 * 1024;
+
 pub(super) fn file_list(
     s: &super::Shared,
     files: Vec<super::permissions::PickedFile>,
@@ -195,7 +198,7 @@ pub(super) fn file_list(
         || files
             .iter()
             .fold(0usize, |size, f| size.saturating_add(f.bytes.len()))
-            > 1048576
+            > MAX_SELECTED_BYTES
     {
         return Err(s.exc("QuotaExceededError", "Selected file limit"));
     }
@@ -227,15 +230,7 @@ pub(super) fn driver(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<Js
     use super::lazy::{self, ENUMERABLE, HIDDEN, METHOD};
     use boa_engine::js_string;
     let global = ctx.global_object();
-    let ops = lazy::capture(
-        ctx,
-        r#"(function(){
-        const bind=f=>Function.call.bind(f),desc=Object.getOwnPropertyDescriptor;
-        const input=HTMLInputElement.prototype,value=desc(input,"value");
-        return Object.freeze({__proto__:null,input,read:bind(value.get),write:bind(value.set),
-            name:bind(desc(File.prototype,"name").get),toggle:bind(Element.prototype.toggleAttribute)});
-    })()"#,
-    )?;
+    let ops = lazy::capture(ctx, include_str!("devices_capture.js"))?;
     let input = ops
         .as_object()
         .ok_or_else(illegal)?
@@ -261,16 +256,7 @@ pub(super) fn driver(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<Js
             .get(js_string!("navigator"), ctx)?
             .as_object()
             .ok_or_else(illegal)?;
-        let host = lazy::capture(
-            ctx,
-            r#"(function(){
-            const getter=(p,k)=>Function.call.bind(Object.getOwnPropertyDescriptor(p,k).get);
-            return Object.freeze({__proto__:null,nav:navigator,URL,
-                href:getter(URL.prototype,"href"),base:getter(Document.prototype,"URL"),
-                size:getter(Map.prototype,"size"),min:Math.min,max:Math.max,now:Date.now,
-                delay:globalThis.setTimeout,clear:globalThis.clearTimeout});
-        })()"#,
-        )?;
+        let host = lazy::capture(ctx, include_str!("devices_host_capture.js"))?;
         lazy.defer_with(
             ctx,
             &SECURE,
@@ -287,17 +273,8 @@ pub(super) fn driver(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<Js
     } else {
         JsValue::undefined()
     };
-    lazy::capture(
-        ctx,
-        r#"(function(picker,secure){
-        return function(cmd,el,id,type){
-            if(cmd==="picker")return picker().defaultPick(el);
-            if(cmd==="fileList")return picker().fileList(el);
-            if(secure)return secure()(id,type);
-        }
-    })"#,
-    )?
-    .as_callable()
-    .ok_or_else(illegal)?
-    .call(&JsValue::undefined(), &[pick.into(), secure], ctx)
+    lazy::capture(ctx, include_str!("clipboard_command.js"))?
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(&JsValue::undefined(), &[pick.into(), secure], ctx)
 }

@@ -26,9 +26,13 @@ pub const MAX_IMAGE_SIDE: u32 = 16384;
 pub const MAX_IMAGE_PIXELS: u64 = 1 << 25;
 /// Decoded images of one document together, bytes.
 pub const MAX_DECODED_IMAGES_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
-/// Request body of a `POST` (form submission), bytes. A larger body is refused before any
+/// Most bytes of one request body: as much as a `Blob` or a fetch response holds, so that a
+/// photo can be uploaded and a large JSON body sent. A larger body is refused before any
 /// request is made.
-pub const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
+pub const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024 * 1024;
+/// Most bytes of the request bodies that one document holds at once, from the request until the
+/// network has taken them. A request over it fails like one with a body that is too large.
+pub const MAX_PENDING_BODY_BYTES: usize = 64 * 1024 * 1024;
 /// Redirect hops before `TooManyRedirects` (used by the redirect driver, M3.3).
 pub const MAX_REDIRECTS: u32 = 20;
 /// The longest body of a redirect that is read, so that its connection can be used again, bytes.

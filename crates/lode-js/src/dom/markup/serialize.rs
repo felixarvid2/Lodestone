@@ -5,7 +5,7 @@ use std::fmt::{self, Write};
 
 use lode_dom::{Document, ElementData, Namespace, NodeData, NodeId};
 
-use super::MAX_FRAGMENT_BYTES;
+use crate::dom::MAX_SERIALIZED_BYTES;
 
 mod namespaces;
 
@@ -13,7 +13,7 @@ struct Output(String, bool);
 
 impl Write for Output {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        if s.len() > MAX_FRAGMENT_BYTES - self.0.len() {
+        if s.len() > MAX_SERIALIZED_BYTES - self.0.len() {
             return Err(fmt::Error);
         }
         self.0.push_str(s);
@@ -24,7 +24,7 @@ impl Write for Output {
 impl Output {
     fn escape(&mut self, s: &str, attribute: bool) -> fmt::Result {
         // Reject oversized text before scanning or constructing any expanded copy.
-        if s.len() > MAX_FRAGMENT_BYTES - self.0.len() {
+        if s.len() > MAX_SERIALIZED_BYTES - self.0.len() {
             return Err(fmt::Error);
         }
         let mut start = 0;
@@ -200,12 +200,15 @@ pub(super) fn write_tree(
                     stack.push(Step::Shadow(root));
                 }
             }
+            NodeData::Text(s) if xml && doc.is_cdata_section(n) => {
+                write!(out, "<![CDATA[{s}]]>")?;
+            }
             NodeData::Text(s) if !xml && raw_text(doc, n, scripting) => out.write_str(s)?,
             NodeData::Text(s) => out.escape(s, false)?,
             NodeData::Comment(s) => write!(out, "<!--{s}-->")?,
             NodeData::ProcessingInstruction { target, data } => {
                 write!(out, "<?{target}")?;
-                if !data.is_empty() {
+                if xml || !data.is_empty() {
                     write!(out, " {data}")?;
                 }
                 out.write_str("?>")?;

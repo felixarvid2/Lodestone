@@ -5,8 +5,8 @@
 //! with `inset()` (with an optional `round <border-radius>`), `circle()`, `ellipse()` and
 //! `polygon()`, `shape()`, and a box (`border-box`, `padding-box`, `content-box`, `margin-box`) before
 //! or after the shape. `clip-path` defaults to `border-box`, `shape-outside` to `margin-box`.
-//! Positions accept edge offsets. Rectangles lower to insets. Deliberate limits: `url()`, `path()`,
-//! the SVG boxes (`fill-box`, `stroke-box`, `view-box`) and the other shape functions are
+//! Positions accept edge offsets. Rectangles lower to insets. `path()` becomes the commands of
+//! `shape()`, and the SVG boxes the CSS boxes that stand for them. Deliberate limits: `url()` is
 //! invalid, and a polygon with more than [`MAX_CLIP_PATH_POINTS`] vertices is invalid.
 
 use crate::GeometryBox;
@@ -137,7 +137,8 @@ pub(crate) enum SpecShapeImage {
     Url(String),
 }
 
-fn geometry_box(part: &[Token]) -> Option<GeometryBox> {
+/// A `<shape-box>`: the boxes that `shape-outside` takes.
+fn shape_box(part: &[Token]) -> Option<GeometryBox> {
     let [Token::Ident(i)] = part else {
         return None;
     };
@@ -147,6 +148,19 @@ fn geometry_box(part: &[Token]) -> Option<GeometryBox> {
         "content-box" => GeometryBox::ContentBox,
         "margin-box" => GeometryBox::MarginBox,
         _ => return None,
+    })
+}
+
+/// A `<geometry-box>` of `clip-path`.
+fn geometry_box(part: &[Token]) -> Option<GeometryBox> {
+    let [Token::Ident(i)] = part else {
+        return None;
+    };
+    Some(match i.to_ascii_lowercase().as_str() {
+        // An element with a CSS box has no SVG boxes (CSS Masking 1 §5.1).
+        "fill-box" => GeometryBox::ContentBox,
+        "stroke-box" | "view-box" => GeometryBox::BorderBox,
+        _ => return shape_box(part),
     })
 }
 
@@ -607,6 +621,184 @@ fn parse_shape_function(inner: &[Token]) -> Option<SpecShape> {
     })
 }
 
+/// The numbers and flags of SVG path data.
+struct PathData<'a>(&'a [u8]);
+
+impl PathData<'_> {
+    /// Skips white space and, when `comma`, one comma.
+    fn separator(&mut self, comma: bool) {
+        let mut comma = comma;
+        while let Some(&b) = self.0.first() {
+            if !(matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0c) || (b == b',' && comma)) {
+                break;
+            }
+            comma &= b != b',';
+            self.0 = &self.0[1..];
+        }
+    }
+
+    /// The next number, `None` (and nothing consumed) when there is none.
+    fn number(&mut self) -> Option<f32> {
+        let b = self.0;
+        let digits = |mut i: usize| {
+            while b.get(i).is_some_and(u8::is_ascii_digit) {
+                i += 1;
+            }
+            i
+        };
+        let start = usize::from(matches!(b.first(), Some(b'+' | b'-')));
+        let mut end = digits(start);
+        let mut any = end > start;
+        if b.get(end) == Some(&b'.') {
+            let fraction = digits(end + 1);
+            if fraction > end + 1 {
+                any = true;
+                end = fraction;
+            }
+        }
+        if !any {
+            return None;
+        }
+        if matches!(b.get(end), Some(b'e' | b'E')) {
+            let sign = end + 1 + usize::from(matches!(b.get(end + 1), Some(b'+' | b'-')));
+            let exponent = digits(sign);
+            if exponent > sign {
+                end = exponent;
+            }
+        }
+        let v: f32 = std::str::from_utf8(&b[..end]).ok()?.parse().ok()?;
+        self.0 = &b[end..];
+        self.separator(true);
+        v.is_finite().then_some(v)
+    }
+
+    fn length(&mut self) -> Option<Lp> {
+        self.number().map(|v| Lp::Len(crate::values::Length::Px(v)))
+    }
+
+    fn point(&mut self) -> Option<(Lp, Lp)> {
+        Some((self.length()?, self.length()?))
+    }
+
+    fn flag(&mut self) -> Option<bool> {
+        let v = match self.0.first()? {
+            b'0' => false,
+            b'1' => true,
+            _ => return None,
+        };
+        self.0 = &self.0[1..];
+        self.separator(true);
+        Some(v)
+    }
+}
+
+/// `path()`: SVG path data as the commands of a `shape()`, in px. Data with an error is
+/// invalid (CSS Shapes 1 §3.1).
+fn path_shape(d: &str, evenodd: bool) -> Option<SpecShape> {
+    use SpecShapeCommand as C;
+    let mut data = PathData(d.as_bytes());
+    data.separator(false);
+    let mut from = None;
+    let mut commands = Vec::new();
+    while let Some((&letter, rest)) = data.0.split_first() {
+        data.0 = rest;
+        data.separator(false);
+        let to = letter.is_ascii_uppercase();
+        let anchor = if to {
+            SpecControlFrom::Absolute
+        } else {
+            SpecControlFrom::FromStart
+        };
+        let mut first = true;
+        loop {
+            let before = data.0.len();
+            let control = |(x, y): (Lp, Lp)| (x, y, anchor);
+            let command = match letter.to_ascii_lowercase() {
+                b'm' => {
+                    let (x, y) = data.point()?;
+                    if from.is_none() {
+                        from = Some((x, y));
+                        None
+                    } else if first {
+                        Some(C::Move { to, x, y })
+                    } else {
+                        Some(C::Line { to, x, y })
+                    }
+                }
+                _ if from.is_none() => return None,
+                b'z' => Some(C::Close),
+                b'l' => {
+                    let (x, y) = data.point()?;
+                    Some(C::Line { to, x, y })
+                }
+                b'h' => Some(C::HLine {
+                    to,
+                    x: data.length()?,
+                }),
+                b'v' => Some(C::VLine {
+                    to,
+                    y: data.length()?,
+                }),
+                b'c' | b'q' => {
+                    let mut controls = vec![control(data.point()?)];
+                    if letter.eq_ignore_ascii_case(&b'c') {
+                        controls.push(control(data.point()?));
+                    }
+                    let (x, y) = data.point()?;
+                    Some(C::Curve { to, x, y, controls })
+                }
+                b's' | b't' => {
+                    let smooth = if letter.eq_ignore_ascii_case(&b's') {
+                        Some(control(data.point()?))
+                    } else {
+                        None
+                    };
+                    let (x, y) = data.point()?;
+                    Some(C::Smooth {
+                        to,
+                        x,
+                        y,
+                        control: smooth,
+                    })
+                }
+                b'a' => {
+                    let (rx, ry) = (data.number()?.abs(), data.number()?.abs());
+                    let rotate = data.number()?;
+                    let (large, clockwise) = (data.flag()?, data.flag()?);
+                    let (x, y) = data.point()?;
+                    let px = |v| Lp::Len(crate::values::Length::Px(v));
+                    Some(C::Arc {
+                        to,
+                        x,
+                        y,
+                        rx: px(rx),
+                        ry: px(ry),
+                        clockwise,
+                        large,
+                        rotate,
+                    })
+                }
+                _ => return None,
+            };
+            commands.extend(command);
+            if commands.len() > MAX_SHAPE_COMMANDS {
+                return None;
+            }
+            first = false;
+            let more = matches!(data.0.first(), Some(b'0'..=b'9' | b'.' | b'+' | b'-'));
+            // `z` takes no numbers, and every other command consumed some.
+            if !more || data.0.len() == before {
+                break;
+            }
+        }
+    }
+    Some(SpecShape::Shape {
+        evenodd,
+        from: from?,
+        commands,
+    })
+}
+
 fn parse_shape(name: &str, inner: &[Token]) -> Option<SpecShape> {
     match name {
         "rect" => rectangle(inner, false),
@@ -630,6 +822,14 @@ fn parse_shape(name: &str, inner: &[Token]) -> Option<SpecShape> {
             Some(SpecShape::Ellipse { radii, at })
         }
         "shape" => parse_shape_function(inner),
+        "path" => match inner {
+            [Token::String(d)] => path_shape(d, false),
+            [Token::Ident(rule), Token::Comma, Token::String(d)] => {
+                let evenodd = rule.eq_ignore_ascii_case("evenodd");
+                (evenodd || rule.eq_ignore_ascii_case("nonzero")).then(|| path_shape(d, evenodd))?
+            }
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -709,7 +909,7 @@ pub(crate) fn parse_shape_outside(toks: &[Token]) -> Option<Option<SpecShapeOuts
             if gbox.is_some() {
                 return None;
             }
-            gbox = Some(geometry_box(part)?);
+            gbox = Some(shape_box(part)?);
         }
     }
     Some(Some(SpecShapeOutside {
@@ -762,15 +962,38 @@ mod tests {
     }
 
     #[test]
+    fn svg_path_data_is_a_shape() {
+        let path = parse("path('M1 2 3 4h5v-6.5.5zm1-1Q1 2 3 4t5 6A7 8 9 01 10 11')");
+        let shape = parse(
+            "shape(from 1px 2px, line to 3px 4px, hline by 5px, vline by -6.5px, vline by 0.5px, \
+             close, move by 1px -1px, curve to 3px 4px with 1px 2px, smooth by 5px 6px, \
+             arc to 10px 11px of 7px 8px cw small rotate 9deg)",
+        );
+        assert!(shape.is_some());
+        assert_eq!(path, shape);
+        assert_eq!(
+            parse("path(evenodd, 'M0 0h1')"),
+            parse("shape(evenodd from 0px 0px, hline by 1px)")
+        );
+        assert_eq!(
+            parse("circle(5px) fill-box"),
+            parse("circle(5px) content-box")
+        );
+        assert_eq!(parse("view-box"), parse("border-box"));
+    }
+
+    #[test]
     fn rejected_values() {
         for v in [
             "url(#a)",
             "url(x.svg) border-box",
-            "path('M0 0 L10 10')",
-            "fill-box",
-            "stroke-box",
-            "view-box",
-            "circle(5px) fill-box",
+            "path()",
+            "path('')",
+            "path('L10 10')",
+            "path('M0 0 L10')",
+            "path('M0 0 X1')",
+            "path('M0 0 A5 5 0 2 1 9 9')",
+            "path(odd, 'M0 0')",
             "border-box content-box",
             "circle(5px) circle(6px)",
             "none border-box",
@@ -802,7 +1025,6 @@ mod tests {
             "polygon(0)",
             "polygon(evenodd 0 0)",
             "polygon(0 0, 1px)",
-            "circle(5px",
         ] {
             assert_eq!(parse(v), None, "{v}");
         }

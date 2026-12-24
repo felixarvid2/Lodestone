@@ -751,45 +751,16 @@ the page never sees it. Invariants, tested in `crates/lode-js/tests/lazy_binding
   turns it into a data property holding `undefined`, where an eager install would keep the class;
   until its first call a method on a prototype holds a stand-in (a different function object, with
   another `name`, `length` and source text, not a constructor), which a page that kept it can still
-  call after the install; and the binding's properties on the global object, and on the object
-  whose placeholder was used first, stay accessors serving the definitions until the microtask
-  checkpoint after the script (see the inline caches). `typeof`, `in`, `Object.keys`, `for`-`in`
+  call after the install. `typeof`, `in`, `Object.keys`, `for`-`in`
   and the property order are the same.
-- **Boa's inline caches.** Boa 0.22 records, after a property get, the shape the object has then
-  together with the slot it found the property in before the get, and for a property found on the
-  prototype it keys the entry on the receiver's shape. A placeholder getter that redefines the
-  object it was found on therefore leaves an entry whose slot is wrong. It showed as
-  `class constructor cannot be invoked without 'new'` for `new ImageData` in a loop, as the wrong
-  property's value, and as a panic in Boa (index out of bounds in `vm/opcode/get/property.rs`).
-  Two rules avoid it. The installer does not redefine the placeholders of the object whose
-  placeholder is being read or written, nor those on the global object (a page getter on the
-  global may be running when a stand-in or a trusted `ensure` installs); it serves the definitions
-  from them and redefines them from a promise job (`later`, a native that queues a `PromiseJob`),
-  when no access is in progress. And a placeholder on an object other than the global never
-  changes between accessor and data property: a prototype's entries are keyed on the receivers'
-  shapes, which do not change when the prototype does. Methods on prototypes therefore have a data
-  placeholder holding a stand-in, whose value the install replaces (only the value changes), and
-  accessor placeholders on prototypes are replaced by accessors. The first lazy canvas had the problem:
-  after the script that installed the binding, `f = () => typeof c.getContext` read `"object"`.
-  The tests reuse a site that installed a binding in the same script (loops), in later scripts,
-  and from a page getter on the global; replacing at once instead of serving, converting a prototype's
-  placeholder to a data property, or converting the global's placeholders during an install that
-  a stand-in started, fails them (the last two with a panic in Boa). Not solved: an object whose
-  prototype is the global (`Object.create(window)`) caches the global's placeholder slot under its
-  own shape, so after the checkpoint `o.ImageData` reads a stale slot (`class constructor cannot be
-  invoked without 'new'`); the first lazy canvas and style sheets, which redefined at
-  once, had the same problem. It is an instance of a
-  Boa 0.22 bug that needs no lazy binding: page code that turns a prototype's accessor into a data
-  property after a site cached it reads a stale slot, and with enough properties on the prototype
-  panics (index out of bounds in `vm/opcode/get/property.rs`), so a page can already panic the
-  engine; it needs a fix in Boa (checking the prototype's shape in the prototype cache entry).
-  `lodestone` therefore catches a panic at every entry into a context (`ScriptHost::guarded`,
-  see "Engine panics stay inside the page" in `docs/SECURITY_MODEL.md`): the context is dropped,
-  scripting ends for that document only, and the view keeps running. Keeping the global's
-  placeholders as accessors for good would remove the lazy bindings' share of the trigger, but
-  not the bug, and the globals would then differ from an eager install in kind after their first
-  use (`Object.getOwnPropertyDescriptor(window, "ImageData").value` would stay `undefined`); not
-  done.
+- **Inline caches.** Boa 0.22 filled its inline caches after the getter had run, so a placeholder
+  that redefined its own object left an entry with a wrong slot; the installer therefore served
+  the definitions from the placeholders until a promise job replaced them. Lodestone's engine fills
+  a cache before it calls the getter, and a change to a prototype clears the entries that lead
+  through it. The install now replaces every placeholder at once, so a script that uses a lazy
+  property first, and then a million times, does not pay for the detour. The tests reuse a site
+  that installed a binding in the same script (loops), in later scripts, and from a page getter on
+  the global.
 - **All or nothing, and again after a failure.** Nothing shared changes until the binding has run
   to its end. An install that throws (the recursion limit, reached because the first use was deep
   in the page's calls) leaves the placeholders, and the next access installs again.
@@ -1087,7 +1058,7 @@ method, mode, credentials, headers, an abort signal and a string, `URLSearchPara
 XHR copy the source view's byte range and leave untyped bytes without an inferred MIME type.
 The core entry for multipart text and file parts is `lode_js::dom::fetch::encode_form_data`.
 A plain Blob part has the default filename `blob`. A filename argument overrides the name of
-a Blob or File part. The script Fetch host refuses any body over 1 MiB before transport.
+a Blob or File part. The script Fetch host refuses any body over 16 MiB (the limit of a `Blob`, for uploads) before transport.
 The supported methods are GET, HEAD, POST, PUT, PATCH and DELETE. Headers are ASCII and
 the host reserves credential and protocol fields. `Headers` accepts records and pairs,
 sorts and combines names for iteration, and makes received headers immutable.
@@ -1188,7 +1159,7 @@ Graphs share a module map keyed by type and URL without the fragment.
 - The host fetches up to 1024 modules per page with 16 in flight. Per-source requests are
   bounded at 256. The page script byte budget and 10 s fetch timeout apply. Deferred
   graphs share one 10 s wait budget per page.
-- A classic script with `nomodule` does not run. Module workers are unsupported.
+- A classic script with `nomodule` does not run. Module workers: see [Dedicated workers](DEDICATED_WORKERS.md).
   Top-level await on a timer finishes in a later task.
 
 Module bodies run under the loop-iteration, recursion and stack limits of classic scripts and
@@ -1693,7 +1664,9 @@ IndexedDB is in memory only. Versions, upgrades, key paths, auto-increment, inde
 ranges, cursors and scoped transactions use the part 22 structured clone codec. Work is
 serialized in the realm's microtask queue. Returning false from a request's onerror
 handler cancels the error's default abort action. An abort rolls back schema and record edits.
-Concurrent writes from different realms use revision checks and the stale writer aborts.
+Concurrent writes from different realms use revision checks: after another realm commits, the
+older transaction's reads and writes abort. Records stay native, ordered by an encoding of their
+keys, and a transaction holds only its own changes.
 In one realm, upgrades and deletions dispatch `versionchange` to open connections.
 If connections remain, the request fires `blocked` once. It resumes after they close and
 pending transactions finish. Requests for the same database keep their order. Other

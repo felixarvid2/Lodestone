@@ -363,6 +363,7 @@ impl Document {
                 parent: host,
                 added: vec![],
                 removed: vec![],
+                gaps: vec![],
             });
         }
     }
@@ -377,6 +378,7 @@ impl Document {
                 parent,
                 added,
                 removed,
+                ..
             } => {
                 if let Some(root) = self.shadow_root(*parent) {
                     self.slots_changed(root, false);

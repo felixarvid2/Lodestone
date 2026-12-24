@@ -33,12 +33,12 @@ fn send(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         for i in (0..len as u32).step_by(2) {
             let offset = frames.get(i, ctx)?.as_number().ok_or_else(illegal)? as f32;
             let css = frames.get(i + 1, ctx)?.as_string().ok_or_else(illegal)?;
-            if css.len() > 65536 {
+            if css.len() > lode_dom::MAX_WEB_ANIMATION_BYTES {
                 return Err(quota());
             }
             let css = css.to_std_string_lossy();
             bytes += css.len();
-            if bytes > 65536 {
+            if bytes > lode_dom::MAX_WEB_ANIMATION_BYTES {
                 return Err(quota());
             }
             blocks.push((offset, css));
@@ -74,6 +74,7 @@ fn send(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             end_delay: num(17)? / 1000.,
             edited: a[18].to_boolean(),
             transition: a[19].to_boolean(),
+            scroll: false,
             computed: Vec::new(),
         })
     };
@@ -89,6 +90,8 @@ fn list(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let target = a.first().ok_or_else(illegal)?;
     let root = if this_document(target).is_ok() {
         None
+    } else if let Ok((id, ..)) = super::shadow::this_shadow(target) {
+        Some(id)
     } else {
         Some(this_element(target)?.0)
     };
@@ -131,6 +134,15 @@ fn list(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             JsString::from(v.easing).into(),
             v.transition.into(),
             JsArray::from_iter(points, ctx).into(),
+            v.scroll.into(),
+            v.default_op.into(),
+            JsArray::from_iter(
+                v.composition
+                    .iter()
+                    .flat_map(|&(offset, op)| [f64::from(offset).into(), op.into()]),
+                ctx,
+            )
+            .into(),
         ]);
     }
     Ok(JsArray::from_iter(out, ctx).into())
@@ -192,6 +204,11 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &super::Protos) -
             ),
             (&p.element, "animate", lazy::METHOD | lazy::ENUMERABLE),
             (&p.element, "getAnimations", lazy::METHOD | lazy::ENUMERABLE),
+            (
+                &p.shadow_root,
+                "getAnimations",
+                lazy::METHOD | lazy::ENUMERABLE,
+            ),
         ],
     )?;
     Ok(())

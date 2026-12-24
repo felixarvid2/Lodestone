@@ -136,7 +136,7 @@ fn text_styles_derived_from_display_contents_are_held_only_when_simple() {
         complex,
         "span",
         ComputedStyle {
-            container_name: vec!["big".into()],
+            container_name: vec!["big".into()].into(),
             ..contents()
         },
     );
@@ -899,7 +899,8 @@ fn text_blocks_with_inline_boxes_are_reused_in_place() {
             counter_reset: vec![lode_css::CounterOp {
                 name: "n".into(),
                 value: 0,
-            }],
+            }]
+            .into(),
             ..boxed()
         },
     );
@@ -971,7 +972,8 @@ fn inline_box_keys_hold_the_element_its_opacity_and_its_end() {
             counter_reset: vec![lode_css::CounterOp {
                 name: "n".into(),
                 value: 0,
-            }],
+            }]
+            .into(),
             ..boxed()
         },
     );
@@ -1540,7 +1542,7 @@ fn clipping_containers_are_reused_whole() {
         s.overflow_x = o;
         s.overflow_y = o;
         s.height = LPA::Px(40.);
-        s.text_overflow = lode_css::TextOverflow::Ellipsis;
+        s.text_overflow = lode_css::TextOverflow::Ellipsis.into();
         s.text_wrap_mode = lode_css::TextWrapMode::Nowrap;
         s
     };
@@ -1598,7 +1600,7 @@ fn clipping_containers_are_reused_whole() {
         // `scroll` ones (their content overflows them below, until they stop clipping), clamped
         // to the scrollable area as the embedder clamps them, are applied to the laid-out tree:
         // the scrolled trees and their scroll frames are equal too.
-        let offsets: std::collections::HashMap<_, _> = scrolled
+        let offsets: lode_dom::NodeMap<_> = scrolled
             .iter()
             .filter(|c| roots.contains(&c.node))
             .map(|c| {
@@ -1693,7 +1695,8 @@ fn containers_with_list_items_are_reused_with_their_markers() {
         counter_reset: vec![lode_css::CounterOp {
             name: "list-item".into(),
             value,
-        }],
+        }]
+        .into(),
         ..block()
     };
     let mut d = Doc::new();

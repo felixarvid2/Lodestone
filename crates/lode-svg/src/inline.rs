@@ -27,6 +27,54 @@ struct Styled<'a> {
     outside: &'a dyn Fn(Link<'_>) -> Option<Outside>,
     /// What comes from other files.
     parts: Vec<Arc<Part>>,
+    /// In what a `<use>` shows elsewhere, where custom properties are those of the `<use>`.
+    shared: bool,
+    /// The custom properties that is asked for there.
+    variables: Vec<String>,
+    /// The `<use>` elements, and where in the text their computed values end.
+    uses: Vec<(usize, NodeId)>,
+}
+
+/// Most custom properties that go with a snapshot.
+const MAX_VARIABLES: usize = 64;
+
+/// Adds the names of the custom properties in the `var()` of `text` to `names`.
+fn variables(text: &str, names: &mut Vec<String>) {
+    for (at, _) in text.match_indices("var(") {
+        let rest = text[at + 4..].trim_start();
+        let end = |c: char| !(c.is_alphanumeric() || c == '-' || c == '_');
+        let name = &rest[..rest.find(end).unwrap_or(rest.len())];
+        if name.starts_with("--")
+            && names.len() < MAX_VARIABLES
+            && !names.iter().any(|known| known == name)
+        {
+            names.push(name.to_owned());
+        }
+    }
+}
+
+/// Adds the declarations of `e` that are a `var()` to `css`, over the computed values: those hold
+/// where the element is, not where a `<use>` shows it.
+fn open_values(e: &ElementData, style: Option<&str>, css: &mut String) {
+    let mut add = |key: &str, value: &str| {
+        if crate::style::is_computed(key)
+            && !key.starts_with("stop-")
+            && !value.contains(';')
+            && crate::style::variable(value).is_some()
+        {
+            let _ = write!(css, "{key}:{};", value.trim());
+        }
+    };
+    let own = style.unwrap_or("").split(';').filter_map(|d| {
+        let (key, value) = d.split_once(':')?;
+        Some((key.trim(), value))
+    });
+    for a in e.attrs.iter().filter(|a| a.namespace.is_none()) {
+        if a.value.contains("var(") && !own.clone().any(|(key, _)| key == a.name) {
+            add(&a.name, &a.value);
+        }
+    }
+    own.for_each(|(key, value)| add(key, value));
 }
 
 #[derive(Debug)]
@@ -134,7 +182,16 @@ impl Writer<'_> {
                     self.push(&mark)?;
                 }
                 let mut link = None;
+                let mut outer = false;
                 if let Some(styled) = &mut self.styled {
+                    outer = styled.shared;
+                    match e.name.as_str() {
+                        "symbol" => styled.shared = true,
+                        // These have the custom properties of the place where they are.
+                        "mask" | "clipPath" | "pattern" | "linearGradient" | "radialGradient"
+                        | "marker" | "filter" => styled.shared = false,
+                        _ => {}
+                    }
                     if let Some(outside) = outside_link(e) {
                         link = Some(match (styled.outside)(outside) {
                             Some(Outside::Document(id)) => {
@@ -165,7 +222,13 @@ impl Writer<'_> {
                         let above = (depth > 0)
                             .then(|| d.node(id).parent().and_then(|p| styled.styles.get(p)))
                             .flatten();
-                        let css = computed(e, s, above, depth == 0);
+                        let mut css = computed(e, s, above, depth == 0);
+                        if styled.shared {
+                            let from = css.len();
+                            open_values(e, d.style_attribute(e), &mut css);
+                            variables(&css[from..], &mut styled.variables);
+                        }
+                        let used = e.name == "use" && !styled.shared;
                         for paint in s.svg.iter().flat_map(|s| [&s.fill, &s.stroke]) {
                             if let SvgPaint::Url(u, _) = paint {
                                 styled.want(u.strip_prefix('#'));
@@ -175,6 +238,9 @@ impl Writer<'_> {
                         self.push(COMPUTED)?;
                         self.push("=\"")?;
                         self.escape(&css)?;
+                        if used && let Some(styled) = &mut self.styled {
+                            styled.uses.push((self.xml.len(), id));
+                        }
                         self.push("\"")?;
                     }
                 }
@@ -215,6 +281,9 @@ impl Writer<'_> {
                     for c in d.children(id) {
                         self.visit(d, c, depth + 1, false)?;
                     }
+                }
+                if let Some(styled) = &mut self.styled {
+                    styled.shared = outer;
                 }
                 self.push("</")?;
                 self.push(&e.name)?;
@@ -311,6 +380,9 @@ fn snapshot<'a>(
             wanted: Vec::new(),
             outside,
             parts: Vec::new(),
+            shared: false,
+            variables: Vec::new(),
+            uses: Vec::new(),
         }),
         marks,
         xml: String::new(),
@@ -319,7 +391,8 @@ fn snapshot<'a>(
     };
     let ok = w
         .visit(d, id, 0, false)
-        .and_then(|()| w.references(d, id, by_id));
+        .and_then(|()| w.references(d, id, by_id))
+        .and_then(|()| w.custom_properties());
     *budget -= bytes - w.bytes;
     ok.map(|()| (w.xml, w.marks))
 }
@@ -353,6 +426,9 @@ impl Writer<'_> {
                 self.push("<defs>")?;
                 open = true;
             }
+            if let Some(s) = &mut self.styled {
+                s.shared = true;
+            }
             self.visit(d, target, 1, false)?;
         }
         let parts = self.styled.as_mut().map(|s| std::mem::take(&mut s.parts));
@@ -363,10 +439,35 @@ impl Writer<'_> {
                 open = true;
             }
             self.push(&part.xml)?;
+            if let Some(s) = &mut self.styled {
+                variables(&part.xml, &mut s.variables);
+            }
         }
         if open {
             self.push("</defs>")?;
             self.xml.push_str(&end);
+        }
+        Some(())
+    }
+}
+
+impl Writer<'_> {
+    /// Gives every `<use>` the custom properties that what is shown asks for.
+    fn custom_properties(&mut self) -> Option<()> {
+        let Some(styled) = self.styled.take().filter(|s| !s.variables.is_empty()) else {
+            return Some(());
+        };
+        for &(at, id) in styled.uses.iter().rev() {
+            let mut css = String::new();
+            for name in &styled.variables {
+                let value = styled.styles.custom_property(id, name);
+                if let Some(value) = value.filter(|v| !v.contains(';')) {
+                    let _ = write!(css, "{name}:{value};");
+                }
+            }
+            let mut text = String::new();
+            escape(&mut text, &mut self.bytes, &css)?;
+            self.xml.insert_str(at, &text);
         }
         Some(())
     }

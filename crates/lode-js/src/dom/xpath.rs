@@ -222,15 +222,7 @@ pub(super) static BINDING: Binding = Binding {
 // Capture the final document and XML accessors, including those installed by
 // custom elements. Pass XPath the walker operations and the private Attr cache.
 // Ordinary child and sibling steps need not install NamedNodeMap.
-const CAPTURE: &str = r#"(function(tree,base,attributes){
-    "use strict";
-    const bind=f=>Function.call.bind(f),getter=(p,k)=>bind(Object.getOwnPropertyDescriptor(p,k).get);
-    const D=Document.prototype, E=Element.prototype;
-    return Object.freeze({__proto__:null,tree,base,attributes,
-        byId:bind(D.getElementById),mime:getter(D,"contentType"),element:getter(D,"documentElement"),
-        local:getter(E,"localName"),uri:getter(E,"namespaceURI"),
-        contains:bind(Node.prototype.contains),text:getter(Node.prototype,"textContent")});
-})"#;
+const CAPTURE: &str = include_str!("xpath_capture.js");
 
 pub(super) fn install(ctx: &mut Context, lazy: &Lazy, p: &Protos, nodes: JsValue) -> JsResult<()> {
     let g = ctx.global_object();

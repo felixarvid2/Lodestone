@@ -12,14 +12,13 @@
             super();
             if (!arguments.length) throw new P.TypeError("Expected a worker URL");
             const {type, credentials, name} = options ?? {__proto__: null};
-            if (type !== undefined && type !== "classic") {
-                if (type !== "module") throw new P.TypeError("Invalid worker type");
-                throw new P.DOMException("Module workers are not supported", "NotSupportedError");
-            }
+            if (type !== undefined && type !== "classic" && type !== "module")
+                throw new P.TypeError("Invalid worker type");
             // Only modules use the credentials mode.
             if (credentials !== undefined && credentials !== "same-origin" && credentials !== "omit" &&
                 credentials !== "include") throw new P.TypeError("Invalid credentials mode");
-            const key = start(url, name === undefined ? "" : P.String(name));
+            const key = start(url, name === undefined ? "" : P.String(name), type === "module",
+                credentials ?? "same-origin");
             P.weakMapSet(ids, this, key);
             P.mapSet(active, key, this);
         }

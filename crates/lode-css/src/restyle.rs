@@ -52,15 +52,16 @@
 //!
 //! # What falls back to a full restyle (`None`)
 //!
-//! Complex or over-budget `@scope` boundaries, an element that a `::first-line` rule matches, a
-//! `style` attribute that is the first to use container query units, sheets that came or went and
-//! do more than match elements (see `sheet_roots`), a change of the root element's `font-size`
-//! (every `rem`), a viewport that differs from the one the styles were computed for, more than
-//! [`MAX_RESTYLE_ROOTS`] roots, and any walk that spends a match, custom property, generated
-//! content or `dir=auto` budget (their results depend on the
+//! `@scope` boundaries that more than the element itself tells, or that spent their budget, an
+//! element that a `::first-line` rule matches, a `style` attribute that is the first to use
+//! container query units, sheets that came or went and do more than match elements (see
+//! `sheet_roots`), a change of the root element's `font-size` (every `rem`), a viewport that
+//! differs from the one the styles were computed for, more than [`MAX_RESTYLE_ROOTS`] roots, and
+//! any walk that spends a match, custom property, generated content or `dir=auto` budget (their
+//! results depend on the
 //! order of the walk).
 
-use lode_dom::{Document, Mutation, MutationBatch, NodeId};
+use lode_dom::{Document, Mutation, MutationBatch, NodeId, States};
 
 use crate::cascade::{IncState, LayerKeys, MAX_INDEXED_SELECTORS, Pass, candidates, layer_keys};
 use crate::has::Reach;
@@ -75,7 +76,7 @@ use crate::{
 /// Most dirty roots one [`restyle`] call plans for; more makes it return `None`.
 pub const MAX_RESTYLE_ROOTS: usize = 4096;
 /// Most attribute names recorded for one root before it becomes a whole-subtree root.
-const MAX_ATTRS_PER_ROOT: usize = 16;
+const MAX_ATTRS_PER_ROOT: usize = 128;
 
 /// What changed at one element, as recorded in the mutation log.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,14 +85,16 @@ pub struct DirtyRoot {
     pub node: NodeId,
     /// Lower-case names of attributes that changed on the element (`style` included).
     pub attrs: Vec<String>,
-    /// The `:hover`, `:active` or focus state of the element changed.
-    pub state: bool,
+    /// The states of the element that changed.
+    pub state: States,
     /// The element must be recomputed with everything below it.
     pub subtree: bool,
     /// Children were inserted: these, or some of them were (they may be gone again).
     pub added: Vec<NodeId>,
     /// Children were removed.
     pub removed: bool,
+    /// Where elements among them were: the next element after each then, `None` after the last.
+    pub gaps: Vec<Option<NodeId>>,
     /// The text inside the element changed (a text node child, not the element's attributes).
     pub text: bool,
     /// The element's own style must be recomputed whatever else is recorded: its animated
@@ -127,10 +130,11 @@ impl DirtyRoot {
         DirtyRoot {
             node,
             attrs: Vec::new(),
-            state: false,
+            state: States::default(),
             subtree: false,
             added: Vec::new(),
             removed: false,
+            gaps: Vec::new(),
             text: false,
             own: false,
             animated: false,
@@ -158,7 +162,7 @@ impl DirtyRoot {
     pub fn with(mut self, kind: DirtyKind) -> DirtyRoot {
         match kind {
             DirtyKind::Attribute => {}
-            DirtyKind::State => self.state = true,
+            DirtyKind::State => self.state |= States::OTHER,
             DirtyKind::Subtree => self.subtree = true,
             DirtyKind::Text => self.text = true,
             DirtyKind::Own => self.own = true,
@@ -167,12 +171,14 @@ impl DirtyRoot {
         self
     }
 
-    /// Records that the children `added` came and `removed` went. Neither: that the children are
-    /// shown in other places (the slots of a shadow tree).
-    pub fn add_children(&mut self, added: &[NodeId], removed: &[NodeId]) {
+    /// Records that the children `added` came and `removed` went, and where the elements among
+    /// these were (see [`DirtyRoot::gaps`]). Neither: that the children are shown in other places
+    /// (the slots of a shadow tree).
+    pub fn add_children(&mut self, added: &[NodeId], removed: &[NodeId], gaps: &[Option<NodeId>]) {
         self.subtree |= added.is_empty() && removed.is_empty();
         self.added.extend_from_slice(added);
         self.removed |= !removed.is_empty();
+        self.gaps.extend_from_slice(gaps);
     }
 
     /// Whether children came or went.
@@ -184,7 +190,7 @@ impl DirtyRoot {
     fn text_only(&self) -> bool {
         self.text
             && self.attrs.is_empty()
-            && !self.state
+            && self.state.is_empty()
             && !self.children()
             && !self.own
             && !self.animated
@@ -194,7 +200,7 @@ impl DirtyRoot {
     fn only_animated(&self) -> bool {
         self.animated
             && self.attrs.is_empty()
-            && !self.state
+            && self.state.is_empty()
             && !self.children()
             && !self.own
             && !self.text
@@ -216,6 +222,7 @@ impl DirtyRoot {
         self.subtree |= other.subtree;
         self.added.extend_from_slice(&other.added);
         self.removed |= other.removed;
+        self.gaps.extend_from_slice(&other.gaps);
         self.text |= other.text;
         self.own |= other.own;
         self.animated |= other.animated;
@@ -273,9 +280,13 @@ pub fn roots_from_mutations(doc: &Document, batch: &MutationBatch) -> Option<Vec
                 root.add_attr(name);
                 root.form |= form;
             }
-            Mutation::State { node } if connected(doc, *node) => {
+            Mutation::State {
+                what: States::CARET,
+                ..
+            } => {}
+            Mutation::State { node, what } if connected(doc, *node) => {
                 let root = roots.entry(*node).or_insert_with(|| DirtyRoot::new(*node));
-                root.state = true;
+                root.state |= *what;
                 root.form |= form;
             }
             Mutation::Text { node } if connected(doc, *node) => {
@@ -289,16 +300,22 @@ pub fn roots_from_mutations(doc: &Document, batch: &MutationBatch) -> Option<Vec
                 parent,
                 added,
                 removed,
+                gaps,
             } if connected(doc, *parent) => {
                 let root = roots
                     .entry(*parent)
                     .or_insert_with(|| DirtyRoot::new(*parent));
-                root.add_children(added, removed);
+                root.add_children(added, removed, gaps);
                 root.form |= form;
+            }
+            Mutation::Motion { node } if connected(doc, *node) => {
+                let root = roots.entry(*node).or_insert_with(|| DirtyRoot::new(*node));
+                root.own = true;
             }
             Mutation::Attribute { .. }
             | Mutation::State { .. }
             | Mutation::Text { .. }
+            | Mutation::Motion { .. }
             | Mutation::Children { .. } => {}
             // `Mutation` is non_exhaustive: an unknown kind is "anything changed".
             _ => return None,
@@ -352,19 +369,20 @@ pub fn changes_form_state(doc: &Document, m: &Mutation) -> bool {
     };
     match m {
         Mutation::Attribute { node, name } => is_form_attribute(name) && of_form(*node),
-        // Not what the pointer and the focus do to a `<button>` or a `<form>`; see
-        // `Features::user_validity`.
-        Mutation::State { node } => {
-            doc.is_associated(*node)
-                || doc
-                    .element(*node)
-                    .is_some_and(|e| matches!(e.name.as_str(), "input" | "select" | "textarea"))
+        // Not of a `<button>` or a `<form>`; see `Features::user_validity`.
+        Mutation::State { node, what } => {
+            what.intersects(States::OTHER)
+                && (doc.is_associated(*node)
+                    || doc.element(*node).is_some_and(|e| {
+                        matches!(e.name.as_str(), "input" | "select" | "textarea")
+                    }))
         }
         Mutation::Text { node } => holds_value(doc.get(*node).and_then(|n| n.parent())),
         Mutation::Children {
             parent,
             added,
             removed,
+            ..
         } => {
             holds_value(Some(*parent))
                 || added
@@ -477,7 +495,7 @@ impl Plan<'_> {
         }
         // The children of a host are somewhere below it, in slots.
         let to = match self.doc.has_shadow_roots() {
-            true => to.at_any_level(),
+            true => to.in_flat_tree(),
             false => to,
         };
         let node = match self.doc.shadow_init(node) {
@@ -526,7 +544,7 @@ impl Plan<'_> {
             doc,
             node,
             &added,
-            r.removed,
+            &r.gaps,
             |c| own.push(c),
             |c, to| others.push((c, to.clone())),
         );
@@ -955,6 +973,7 @@ fn restyle_from(
             vp: inc.vp,
             env: inc.env,
             generated_bytes: inc.generated_bytes,
+            scope_tests: inc.scope_tests,
             features: inc.features.clone(),
             sheets: Vec::new(),
             sets: inc.sets.clone(),
@@ -983,12 +1002,16 @@ fn restyle_from(
     // An element that only shows other animated values matches the same selectors as before, and
     // so does every other: what `:has()` and the form states depend on does not matter then.
     let matching = |r: &DirtyRoot| {
-        !r.attrs.is_empty() || r.state || r.children() || r.text || !(r.own || r.animated)
+        !r.attrs.is_empty()
+            || !r.state.is_empty()
+            || r.children()
+            || r.text
+            || !(r.own || r.animated)
     };
     let features = &*inc.features;
     let form = |r: &DirtyRoot| {
         r.form
-            || (r.state
+            || (r.state.intersects(States::OTHER)
                 && features.user_validity
                 && doc.element(r.node).is_some_and(|e| {
                     matches!(e.name.as_str(), "button" | "object" | "output" | "fieldset")
@@ -1050,7 +1073,10 @@ fn restyle_from(
         if r.only_animated() {
             continue;
         }
-        if !r.text_only() || features.text {
+        // The document, a shadow root and the contents of a template have no style and no state
+        // of their own. (The document is above what has the focus, and is recorded with the rest.)
+        let element = doc.element(node).is_some();
+        if element && (!r.text_only() || features.text) {
             plan.add(node, Scope::SelfOnly);
         }
         let classes = match r.attrs.iter().any(|a| a == "class") {
@@ -1079,9 +1105,9 @@ fn restyle_from(
             (Some(all), Some(c)) => all.extend(c),
             (all, _) => *all = None,
         }
-        if r.state && !new {
-            plan.add_below(node, features.anc.to_all.clone());
-            plan.add_beside(node, features.sib.to_all.clone());
+        if !r.state.is_empty() && element && !new {
+            plan.add_below(node, features.anc.state_targets(r.state));
+            plan.add_beside(node, features.sib.state_targets(r.state));
         }
         // With an element inside that was there before, it was not empty and is not now.
         let stays_full = || {
@@ -1190,7 +1216,7 @@ fn restyle_from(
     let mut kind = ChangeKind::None;
     let (mut recomputed, mut reanimated, mut kept_styles) = (0usize, 0usize, 0usize);
     let (rem, hasher, generated) = (inc.rem, inc.hasher.clone(), inc.generated_bytes);
-    let (final_rem, final_generated, ok) = {
+    let (final_rem, final_generated, final_scope_tests, ok) = {
         let mut pass = Pass::new(
             doc,
             &list,
@@ -1203,7 +1229,8 @@ fn restyle_from(
             sets,
             env,
         )
-        .with_animations(anim);
+        .with_animations(anim)
+        .with_scope_tests(inc.scope_tests);
         struct Frame<'d> {
             kids: lode_dom::FlatChildren<'d>,
             all: bool,
@@ -1308,6 +1335,7 @@ fn restyle_from(
                 return None;
             }
         }
+        let scope_tests = pass.scope_tests();
         let (_, capped, rem, generated, _) = pass.finish();
         // Classify after the walk: the pass holds the styled document.
         let ok = !capped;
@@ -1334,7 +1362,7 @@ fn restyle_from(
                 }
             }
         }
-        (rem, generated, ok)
+        (rem, generated, scope_tests, ok)
     };
     if !ok {
         return None;
@@ -1343,6 +1371,7 @@ fn restyle_from(
         inc.rem = final_rem;
         inc.sets = kept;
         inc.generated_bytes = final_generated;
+        inc.scope_tests = final_scope_tests;
     }
     Some(RestyleOutcome {
         changes: out_changes,

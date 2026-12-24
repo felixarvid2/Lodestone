@@ -597,7 +597,7 @@ fn clip_path_moves_with_a_transform() {
 #[test]
 fn clip_path_clips_the_filtered_result() {
     let mut b = shaped(circle(ShapeRadius::ClosestSide, pct(50.0), pct(50.0)));
-    b.style.filter = vec![F::Invert(1.0)];
+    b.style.filter = vec![F::Invert(1.0)].into();
     let l = list_of(vec![b]);
     assert_eq!(kinds(&l), ["pushC", "pushF", "rect", "popF", "popC"]);
     let img = render_list(&l);
@@ -614,7 +614,7 @@ fn a_blurred_clipped_box_does_not_bleed_outside_the_shape() {
         px(10.0),
         BorderRadius::ZERO,
     ));
-    b.style.filter = vec![F::Blur(4.0)];
+    b.style.filter = vec![F::Blur(4.0)].into();
     let img = render(vec![b]);
     let (x0, y0, x1, y1) = painted_bounds(&img).unwrap();
     assert!(

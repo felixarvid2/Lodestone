@@ -10,14 +10,13 @@ mod alias;
 mod animation;
 mod aspect;
 mod background;
+pub(crate) use animation::AnimationValue;
 pub use animation::{
-    AnimationDirection, AnimationFillMode, AnimationPlayState, AnimationRange, AnimationRangeName,
-    AnimationStyle, AnimationTimeline, AnimationValue, Keyframe, KeyframesRule, MAX_ANIMATION_LIST,
-    MAX_ANIMATIONS_PER_ELEMENT, MAX_KEYFRAMES_DECLS, MAX_KEYFRAMES_FRAMES, MAX_KEYFRAMES_RULES,
-    MAX_SCROLL_TIMELINE_NAMES, ScrollAxis, ScrollScroller, ScrollTimelineState,
-    ScrollTimelineStyle, ViewTimelineInset, ViewTimelineInsetValue, ViewTimelineState,
-    ViewTimelineStyle, keyframe_selector, keyframes_name, scroll_animation_overrides,
-    scroll_animation_overrides_with_views, serialize_keyframes_name,
+    AnimationRange, AnimationRangeName, AnimationStyle, AnimationTimeline, MAX_ANIMATION_LIST,
+    MAX_ANIMATIONS_PER_ELEMENT, MAX_SCROLL_TIMELINE_NAMES, ScrollAxis, ScrollScroller,
+    ScrollTimelineState, ScrollTimelineStyle, TimelineScope, ViewTimelineInset,
+    ViewTimelineInsetValue, ViewTimelineState, ViewTimelineStyle, keyframe_selector,
+    keyframes_name, serialize_keyframes_name,
 };
 mod bidi;
 mod border_image;
@@ -110,18 +109,21 @@ mod zoom;
 use crate::properties::Prop;
 pub use aspect::{MAX_ASPECT_RATIO, MIN_ASPECT_RATIO};
 pub use bidi::{MAX_AUTO_DIR_VISITS, first_strong};
-pub use cascade::{MAX_FONT_SIZE, blockified};
+pub use cascade::{MAX_FONT_SIZE, blockified, color_scheme_meta};
 
 /// Largest `zoom` (and effective zoom): larger factors are clamped (a guard against huge
 /// lengths and layout coordinates; documented in `docs/SECURITY_MODEL.md`).
 pub const MAX_ZOOM: f32 = 1e6;
 pub use alias::{prefixed_names, standard_name};
-pub use change::{ChangeKind, PAINT_ONLY_PROPERTIES, classify, paints_background_image};
+pub use change::{
+    ChangeKind, PAINT_ONLY_PROPERTIES, classify, copy_surface, paints_background_image,
+    surface_is_paint,
+};
 pub use clip_path::{MAX_CLIP_PATH_POINTS, MAX_SHAPE_COMMANDS};
 pub use computed_value::{
-    PROPERTIES as COMPUTED_PROPERTIES, UsedValues, camel_case, computed_property_names,
-    computed_property_value, computed_shorthand_names, has_no_box, resolves_with_layout,
-    used_grid_tracks,
+    PROPERTIES as COMPUTED_PROPERTIES, UsedValues, camel_case, color as color_text,
+    computed_property_names, computed_property_value, computed_shorthand_names, has_no_box,
+    resolves_with_layout, used_grid_tracks,
 };
 pub use content::{
     ContentItem, CounterOp, MAX_CONTENT_ITEMS, MAX_COUNTER_ENTRIES, MAX_QUOTE_BYTES,
@@ -514,6 +516,13 @@ impl SizeKeywords {
             || self.min_width != SizeKeyword::None
             || self.max_width != SizeKeyword::None
     }
+
+    /// Whether any height property is a keyword.
+    pub fn any_height(&self) -> bool {
+        self.height != SizeKeyword::None
+            || self.min_height != SizeKeyword::None
+            || self.max_height != SizeKeyword::None
+    }
 }
 
 /// `px + percent% of the basis`, the computed form of a `calc()` without a function.
@@ -563,15 +572,50 @@ pub enum TermOp {
     Sum,
     Min,
     Max,
+    /// Of two arguments; `abs()` has one.
+    Nl(NlOp),
+    /// The arguments and the result may be numbers and angles, counted in px.
+    Math(MathOp),
+}
+
+/// The functions whose arguments and result differ in type (CSS Values 4 §10.4-10.6, 10.11).
+/// Angles are degrees.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MathOp {
+    Mul,
+    Div,
+    Sign,
+    /// Of a value, a start and an end.
+    Progress,
+    Sin,
+    Cos,
+    Tan,
+    Asin,
+    Acos,
+    Atan,
+    Atan2,
+    Pow,
+    Sqrt,
+    /// With an optional base.
+    Log,
+    Exp,
 }
 
 impl TermOp {
     pub(crate) fn of(self, args: impl IntoIterator<Item = f64>) -> f64 {
-        let args = args.into_iter();
+        let mut args = args.into_iter();
         match self {
             TermOp::Sum => args.sum(),
             TermOp::Min => args.reduce(f64::min).unwrap_or(0.0),
             TermOp::Max => args.reduce(f64::max).unwrap_or(0.0),
+            TermOp::Nl(op) => {
+                let (a, b) = (args.next().unwrap_or(0.0), args.next().unwrap_or(0.0));
+                calc::sane(calc::eval_nl(op, a, b))
+            }
+            TermOp::Math(op) => {
+                let a = args.next().unwrap_or(0.0);
+                calc::sane(calc::eval_math(op, a, args.next(), args.next()))
+            }
         }
     }
 }
@@ -586,7 +630,7 @@ pub struct Term {
 
 impl Term {
     fn at(&self, base: f32) -> f32 {
-        let args = self.args.iter().map(|a| f64::from(a.resolve(base)));
+        let args = self.args.iter().map(|a| a.unclamped(base));
         (self.op.of(args) * f64::from(self.k)) as f32
     }
 }
@@ -658,6 +702,12 @@ impl Calc {
 
     /// The value in px for a percentage basis of `base` px, clamped to `±1e7`; never NaN.
     pub fn resolve(&self, base: f32) -> f32 {
+        let max = f64::from(cascade::MAX_LENGTH);
+        self.unclamped(base).clamp(-max, max) as f32
+    }
+
+    /// The value for `resolve()`, which a power of a length can take beyond the largest length.
+    fn unclamped(&self, base: f32) -> f64 {
         let mut v = self.value.at(base)
             + self.nl.map_or(0.0, |n| n.at(base))
             + self.hypot.as_deref().map_or(0.0, |h| h.at(base))
@@ -668,11 +718,7 @@ impl Calc {
         for l in self.lo.iter().flatten() {
             v = v.max(l.at(base));
         }
-        if v.is_nan() {
-            0.0
-        } else {
-            v.clamp(-cascade::MAX_LENGTH, cascade::MAX_LENGTH)
-        }
+        if v.is_nan() { 0.0 } else { f64::from(v) }
     }
 }
 
@@ -835,6 +881,8 @@ pub enum AlignContent {
     SafeCenter,
     SafeEnd,
     SafeFlexEnd,
+    /// `[first] baseline`; no baselines are shared, so it falls back to the start (§4.3).
+    Baseline,
 }
 
 impl AlignContent {
@@ -1197,7 +1245,7 @@ impl JustifyContent {
 
 /// `align-items` / `align-self` (CSS Box Alignment 3 §4.2; `normal` computes to `Stretch`).
 /// `Baseline` is `baseline` and `first baseline` (which compute to `baseline`);
-/// `LastBaseline` is `last baseline`. `self-start` and `self-end` are not supported (invalid).
+/// `LastBaseline` is `last baseline`.
 /// `FlowStart` / `FlowEnd` (CSS Grid 3, grid-lanes) are the
 /// start and end of the placement direction: outside a grid-lanes container they act as
 /// `Start` / `End` (`lode-layout` resolves them with the container's direction).
@@ -1223,9 +1271,28 @@ pub enum AlignItems {
     SafeCenter,
     SafeEnd,
     SafeFlexEnd,
+    /// The start and end of the item's own direction, and (`justify-items` and `justify-self`
+    /// only) the left and right side: see [`Self::in_direction`].
+    SelfStart,
+    SelfEnd,
+    Left,
+    Right,
 }
 
 impl AlignItems {
+    /// The alignment in a horizontal axis with the sides that depend on a direction as `start` or
+    /// `end`: `item` and `container` say whether those are right to left.
+    pub fn in_direction(self, item: bool, container: bool) -> Self {
+        let end = match self {
+            Self::SelfStart => item != container,
+            Self::SelfEnd => item == container,
+            Self::Left => container,
+            Self::Right => !container,
+            a => return a,
+        };
+        if end { Self::End } else { Self::Start }
+    }
+
     /// The alignment with `free` px left over (negative: the content overflows).
     pub fn with_room(self, free: f32) -> Self {
         match self {
@@ -1442,7 +1509,7 @@ impl ContainerSizes {
 }
 
 /// `mix-blend-mode` (Compositing and Blending 1 §3.1): how an element's group is blended with
-/// what is behind it. `plus-lighter` is not supported (the parser rejects it).
+/// what is behind it.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum BlendMode {
     #[default]
@@ -1462,6 +1529,8 @@ pub enum BlendMode {
     Saturation,
     Color,
     Luminosity,
+    /// `plus-lighter` (Compositing 2 §9.2): the sum of both premultiplied colours.
+    PlusLighter,
 }
 
 impl BlendMode {
@@ -2062,6 +2131,75 @@ pub enum Clear {
     Left,
     Right,
     Both,
+    /// The start and end side of the containing block's inline axis.
+    InlineStart,
+    InlineEnd,
+}
+
+/// `touch-action` (Pointer Events 3 §7): what a touch may do besides sending events.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct TouchAction(u8);
+
+impl TouchAction {
+    pub const NONE: Self = Self(0);
+    pub const MANIPULATION: Self = Self(0x1f);
+    pub const AUTO: Self = Self(0x3f);
+    const NAMES: [(&'static str, u8); 7] = [
+        ("pan-x", 0x03),
+        ("pan-left", 0x01),
+        ("pan-right", 0x02),
+        ("pan-y", 0x0c),
+        ("pan-up", 0x04),
+        ("pan-down", 0x08),
+        ("pinch-zoom", 0x10),
+    ];
+
+    /// Whether the touch may scroll along the x and the y axis.
+    pub fn pans(self) -> (bool, bool) {
+        (self.0 & 0x03 != 0, self.0 & 0x0c != 0)
+    }
+
+    /// `auto | none | manipulation | [[pan-x | pan-left | pan-right] || [pan-y | pan-up |
+    /// pan-down] || pinch-zoom]` of lower-case keywords.
+    pub(crate) fn parse(words: &[String]) -> Option<Self> {
+        if let [word] = words {
+            match word.as_str() {
+                "auto" => return Some(Self::AUTO),
+                "none" => return Some(Self::NONE),
+                "manipulation" => return Some(Self::MANIPULATION),
+                _ => {}
+            }
+        }
+        let mut bits = 0;
+        for word in words {
+            let (_, bit) = Self::NAMES.into_iter().find(|(name, _)| name == word)?;
+            // One word for each group.
+            let group = [0x03, 0x0c, 0x10].into_iter().find(|g| bit & g != 0)?;
+            if bits & group != 0 {
+                return None;
+            }
+            bits |= bit;
+        }
+        (bits != 0).then_some(Self(bits))
+    }
+
+    pub(crate) fn to_css(self) -> String {
+        match self {
+            Self::AUTO => return "auto".into(),
+            Self::NONE => return "none".into(),
+            Self::MANIPULATION => return "manipulation".into(),
+            _ => {}
+        }
+        let mut rest = self.0;
+        let mut words = Vec::new();
+        for (name, bits) in Self::NAMES {
+            if rest & bits == bits {
+                rest &= !bits;
+                words.push(name);
+            }
+        }
+        words.join(" ")
+    }
 }
 
 /// `position`. `sticky` boxes are laid out in flow like `relative` without an offset; the offset
@@ -2454,6 +2592,20 @@ impl ColorScheme {
     /// (the environment's scheme) and dark otherwise; `only` takes the first scheme.
     pub fn uses_dark(self) -> bool {
         matches!(self, ColorScheme::Dark | ColorScheme::OnlyDark)
+    }
+
+    /// The system colour `Canvas` in this scheme, which is under a page that paints nothing.
+    pub fn canvas(self) -> Color {
+        if self.uses_dark() {
+            Color {
+                r: 0x12,
+                g: 0x12,
+                b: 0x12,
+                a: 255,
+            }
+        } else {
+            Color::WHITE
+        }
     }
 }
 
@@ -3491,6 +3643,8 @@ pub enum GradientDirection {
     /// `to <corner>`: the gradient line is perpendicular to the diagonal through the other two
     /// corners ("magic corners", CSS Images 3 §3.1.1), so the 50% line passes through them.
     Corner { right: bool, bottom: bool },
+    /// From one corner straight to the opposite one, as `-webkit-gradient()` draws it.
+    Diagonal { right: bool, bottom: bool },
 }
 
 /// A point of a gradient (`at <position>`) as `percent * size + px` on each axis, relative to
@@ -4000,6 +4154,61 @@ impl<T: StaticDefault> From<T> for StyleGroup<T> {
     }
 }
 
+impl<T: Clone + PartialEq + 'static> StaticDefault for Vec<T> {
+    fn static_default() -> &'static Self {
+        const { &Vec::new() }
+    }
+}
+
+impl<T: Clone + PartialEq + 'static> StaticDefault for Option<T> {
+    fn static_default() -> &'static Self {
+        const { &None }
+    }
+}
+
+impl StaticDefault for TextOverflow {
+    fn static_default() -> &'static Self {
+        const { &TextOverflow::Clip }
+    }
+}
+
+impl StaticDefault for SizeKeywords {
+    fn static_default() -> &'static Self {
+        const {
+            &SizeKeywords {
+                width: SizeKeyword::None,
+                min_width: SizeKeyword::None,
+                max_width: SizeKeyword::None,
+                height: SizeKeyword::None,
+                min_height: SizeKeyword::None,
+                max_height: SizeKeyword::None,
+            }
+        }
+    }
+}
+
+impl StaticDefault for FontVariantAlternates {
+    fn static_default() -> &'static Self {
+        const {
+            &FontVariantAlternates {
+                historical_forms: false,
+                stylistic: None,
+                styleset: Vec::new(),
+                character_variant: Vec::new(),
+                swash: None,
+                ornaments: None,
+                annotation: None,
+            }
+        }
+    }
+}
+
+impl StaticDefault for MaskBorder {
+    fn static_default() -> &'static Self {
+        &INITIAL_MASK_BORDER
+    }
+}
+
 impl<T: StaticDefault> std::ops::Deref for StyleGroup<T> {
     type Target = T;
     fn deref(&self) -> &T {
@@ -4022,6 +4231,12 @@ impl<T: StaticDefault> std::ops::DerefMut for StyleGroup<T> {
 impl<T: StaticDefault> PartialEq for StyleGroup<T> {
     fn eq(&self, other: &Self) -> bool {
         Self::ptr_eq(self, other) || **self == **other
+    }
+}
+
+impl<T: StaticDefault> PartialEq<T> for StyleGroup<T> {
+    fn eq(&self, other: &T) -> bool {
+        **self == *other
     }
 }
 
@@ -4137,7 +4352,7 @@ pub struct ComputedStyle {
     pub visibility: Visibility,
     /// Inherited. `none` makes the element transparent to hit testing.
     pub pointer_events: PointerEvents,
-    pub touch_none: bool,
+    pub touch_action: TouchAction,
     pub smooth_scroll: bool,
     /// Inherited.
     pub cursor: Cursor,
@@ -4157,7 +4372,7 @@ pub struct ComputedStyle {
     pub font_variant_caps: FontVariantCaps,
     /// Inherited. `font-variant-alternates` (CSS Fonts 4 §6.8): the names as specified. See
     /// [`ComputedStyle::font_variant_alternates_resolved`] for the features they make.
-    pub font_variant_alternates: FontVariantAlternates,
+    pub font_variant_alternates: StyleGroup<FontVariantAlternates>,
     /// The OpenType features `font_variant_alternates` resolves to for this element's
     /// `font-family` through the `@font-feature-values` rules (at most
     /// [`MAX_ALTERNATE_FEATURES`]). Appended to [`ComputedStyle::font_features`] before
@@ -4331,7 +4546,7 @@ pub struct ComputedStyle {
     /// `auto` means 0 (no minimum).
     pub min_width: LengthPercentageAuto,
     /// Intrinsic sizing keywords for `width`, `min-width` and `max-width`.
-    pub size_keywords: SizeKeywords,
+    pub size_keywords: StyleGroup<SizeKeywords>,
     /// `interpolate-size` (inherited; CSS Values 5 §10.4). Transitions to and from sizing
     /// keywords are not implemented, so this only parses, computes and inherits.
     pub interpolate_size: InterpolateSize,
@@ -4525,12 +4740,12 @@ pub struct ComputedStyle {
     pub perspective_origin: TransformOrigin,
     /// `filter` (Filter Effects 1) as a list of functions applied in order; empty for `none`
     /// (not inherited). At most [`MAX_FILTER_FUNCTIONS`] entries.
-    pub filter: Vec<FilterFunction>,
+    pub filter: StyleGroup<Vec<FilterFunction>>,
     /// `backdrop-filter` (Filter Effects 2) as a list of filter functions applied in order
     /// (the same functions as `filter`); empty for `none` (not inherited). At most
     /// [`MAX_FILTER_FUNCTIONS`] entries. Spatial functions sample the backdrop with the
     /// mirror edge mode at the border box.
-    pub backdrop_filter: Vec<FilterFunction>,
+    pub backdrop_filter: StyleGroup<Vec<FilterFunction>>,
     /// `clip-path` (CSS Masking 1 §5); `None` for `none` (not inherited).
     pub clip_path: Option<Arc<ClipPath>>,
     /// `clip: rect(top, right, bottom, left)` in px from the top left corner of the border box; a
@@ -4546,10 +4761,10 @@ pub struct ComputedStyle {
     pub shape_margin: LengthPercentage,
     /// The mask layers, top-most first (CSS Masking 1 §6); empty when no layer has an image
     /// (`mask-image: none`, the initial value). Not inherited.
-    pub mask: Vec<MaskLayerStyle>,
+    pub mask: StyleGroup<Vec<MaskLayerStyle>>,
     /// `mask-border-*` (CSS Masking 1 §8): a nine-slice image mask in the box's border area. Not
     /// inherited.
-    pub mask_border: MaskBorder,
+    pub mask_border: StyleGroup<MaskBorder>,
     /// `mix-blend-mode` (not inherited).
     pub mix_blend_mode: BlendMode,
     /// `isolation: isolate` (not inherited).
@@ -4561,11 +4776,11 @@ pub struct ComputedStyle {
     /// `will-change` (CSS Will Change 1 §2, not inherited): the properties the element
     /// expects to animate or change soon; empty for `auto`, else the named features
     /// (`scroll-position`, `contents` or a property name) in declared order.
-    pub will_change: Vec<Arc<str>>,
+    pub will_change: StyleGroup<Vec<Arc<str>>>,
     /// `container-type` (not inherited).
     pub container_type: ContainerType,
     /// `container-name`: the names of the container; empty for `none` (not inherited).
-    pub container_name: Vec<Arc<str>>,
+    pub container_name: StyleGroup<Vec<Arc<str>>>,
     /// `object-fit` (not inherited).
     pub object_fit: ObjectFit,
     /// `object-position` (not inherited): where the image sits in the content box, as
@@ -4573,7 +4788,7 @@ pub struct ComputedStyle {
     pub object_position: GradientPoint,
     /// `object-view-box` (not inherited): the view box of an image (CSS Images 5 §5.1),
     /// which replaces its natural size and ratio; `None` is `none`.
-    pub object_view_box: Option<ObjectViewBox>,
+    pub object_view_box: StyleGroup<Option<ObjectViewBox>>,
     /// `image-rendering` (inherited).
     pub image_rendering: ImageRendering,
     /// `image-orientation` (inherited): whether a content image's EXIF orientation is applied;
@@ -4596,13 +4811,13 @@ pub struct ComputedStyle {
     pub content: Option<Arc<[ContentItem]>>,
     /// `counter-reset`, `counter-increment` and `counter-set` (not inherited): applied in that
     /// order by box generation, which evaluates counters in document order.
-    pub counter_reset: Vec<CounterOp>,
-    pub counter_increment: Vec<CounterOp>,
-    pub counter_set: Vec<CounterOp>,
+    pub counter_reset: StyleGroup<Vec<CounterOp>>,
+    pub counter_increment: StyleGroup<Vec<CounterOp>>,
+    pub counter_set: StyleGroup<Vec<CounterOp>>,
     /// `quotes` (inherited).
     pub quotes: Quotes,
     /// `text-overflow` (not inherited).
-    pub text_overflow: TextOverflow,
+    pub text_overflow: StyleGroup<TextOverflow>,
     /// `scrollbar-width` (not inherited).
     pub scrollbar_width: ScrollbarWidth,
     /// `scrollbar-gutter` (not inherited): the gutter reserved on a scroll container (and, on
@@ -4628,7 +4843,7 @@ pub struct ComputedStyle {
     /// `anchor-name` (CSS Anchor Positioning 1 §3.1, not inherited): the names this box
     /// offers as an anchor position; empty for `none`. Layout looks up named anchors for
     /// `anchor()` on absolutely positioned boxes; at most [`MAX_ANCHOR_NAMES`] names.
-    pub anchor_name: Vec<Arc<str>>,
+    pub anchor_name: StyleGroup<Vec<Arc<str>>>,
     /// `position-anchor` (CSS Anchor Positioning 1 §3.2, not inherited): the anchor name a
     /// positioned box queries by default; `None` for `auto` (no default anchor element:
     /// the engine has no implicit anchor elements). `anchor()` without a name uses it.
@@ -4641,7 +4856,7 @@ pub struct ComputedStyle {
     pub position_area: PositionArea,
     /// `position-try-fallbacks` (CSS Anchor Positioning 1 §4.1, not inherited): the position
     /// try fallback options, in source order. Empty for `none`.
-    pub position_try_fallbacks: Vec<PositionTryFallback>,
+    pub position_try_fallbacks: StyleGroup<Vec<PositionTryFallback>>,
     /// `position-try-order` (CSS Anchor Positioning 1 §4.4, not inherited).
     pub position_try_order: PositionTryOrder,
 }
@@ -4852,7 +5067,7 @@ impl Default for ComputedStyle {
             webkit_box_vertical: false,
             visibility: Visibility::Visible,
             pointer_events: PointerEvents::Auto,
-            touch_none: false,
+            touch_action: TouchAction::AUTO,
             smooth_scroll: false,
             cursor: Cursor::Auto,
             cursor_images: Default::default(),
@@ -4862,7 +5077,7 @@ impl Default for ComputedStyle {
             font_palette: FontPalette::Normal,
             font_palette_resolved: ResolvedFontPalette::default(),
             font_variant_caps: FontVariantCaps::Normal,
-            font_variant_alternates: FontVariantAlternates::default(),
+            font_variant_alternates: StyleGroup::default(),
             font_variant_alternates_resolved: Arc::from([]),
             font_variant_ligatures: FontVariantLigatures::default(),
             font_variant_numeric: FontVariantNumeric::default(),
@@ -4937,7 +5152,7 @@ impl Default for ComputedStyle {
             width: LengthPercentageAuto::Auto,
             height: LengthPercentageAuto::Auto,
             min_width: LengthPercentageAuto::Auto,
-            size_keywords: SizeKeywords::default(),
+            size_keywords: StyleGroup::default(),
             interpolate_size: InterpolateSize::NumericOnly,
             max_width: LengthPercentageAuto::Auto,
             min_height: LengthPercentageAuto::Auto,
@@ -5024,8 +5239,8 @@ impl Default for ComputedStyle {
             transform_origin: TransformOrigin::CENTER,
             perspective: None,
             perspective_origin: TransformOrigin::CENTER,
-            filter: Vec::new(),
-            backdrop_filter: Vec::new(),
+            filter: StyleGroup::default(),
+            backdrop_filter: StyleGroup::default(),
             clip_path: None,
             clip: None,
             shape_outside: None,
@@ -5035,25 +5250,25 @@ impl Default for ComputedStyle {
             isolate: false,
             backface_hidden: false,
             transform_style: TransformStyle::Flat,
-            will_change: Vec::new(),
+            will_change: StyleGroup::default(),
             container_type: ContainerType::Normal,
-            container_name: Vec::new(),
-            mask: Vec::new(),
-            mask_border: MaskBorder::default(),
+            container_name: StyleGroup::default(),
+            mask: StyleGroup::default(),
+            mask_border: StyleGroup::default(),
             aspect_ratio: None,
             aspect_ratio_auto: false,
             aspect_ratio_terms: [0.0, 1.0],
             object_fit: ObjectFit::Fill,
             object_position: GradientPoint::CENTER,
-            object_view_box: None,
+            object_view_box: StyleGroup::default(),
             image_rendering: ImageRendering::Auto,
             image_orientation: ImageOrientation::FromImage,
             content: None,
-            counter_reset: Vec::new(),
-            counter_increment: Vec::new(),
-            counter_set: Vec::new(),
+            counter_reset: StyleGroup::default(),
+            counter_increment: StyleGroup::default(),
+            counter_set: StyleGroup::default(),
             quotes: Quotes::Auto,
-            text_overflow: TextOverflow::Clip,
+            text_overflow: StyleGroup::default(),
             scrollbar_width: ScrollbarWidth::Auto,
             scrollbar_gutter: ScrollbarGutter::Auto,
             scrollbar_color: ScrollbarColor::Auto,
@@ -5062,11 +5277,11 @@ impl Default for ComputedStyle {
             svg: None,
             svg_own: None,
             appearance: Appearance::None,
-            anchor_name: Vec::new(),
+            anchor_name: StyleGroup::default(),
             position_anchor: None,
             anchor_scope: AnchorScope::None,
             position_area: PositionArea::None,
-            position_try_fallbacks: Vec::new(),
+            position_try_fallbacks: StyleGroup::default(),
             position_try_order: PositionTryOrder::Normal,
         }
     }
@@ -5563,7 +5778,8 @@ pub struct StyledDocument {
     anim_base: lode_dom::NodeMap<Vec<(properties::Prop, AnimValue)>>,
     /// The same for the generated boxes (`::before`, `::after`, `::marker`) with running
     /// transitions.
-    pseudo_anim_base: HashMap<(NodeId, PseudoElement), Vec<(properties::Prop, AnimValue)>>,
+    pseudo_anim_base:
+        HashMap<(NodeId, PseudoElement), Vec<(properties::Prop, AnimValue)>, lode_dom::NodeHashing>,
     /// Some element or generated box got a non-initial `transition-*` style.
     has_transitions: bool,
     /// The styles elements with a `transition-*` style had before they were restyled, until
@@ -5802,7 +6018,7 @@ impl StyledDocument {
             try_styles: Vec::new(),
             inc: None,
             anim_base: Default::default(),
-            pseudo_anim_base: HashMap::new(),
+            pseudo_anim_base: Default::default(),
             has_transitions: false,
             before_change: Default::default(),
             first_styles: Default::default(),
@@ -5836,6 +6052,16 @@ impl StyledDocument {
         style: SharedStyle,
     ) {
         self.pseudo_before_change.insert((el, which), style);
+    }
+    /// Notes the before-change style of a generated box that stays as it is; returns whether it
+    /// has a transition style.
+    pub(crate) fn keeps_moving_pseudo(&mut self, el: NodeId, which: PseudoElement) -> bool {
+        let style = self.pseudo.get(&(el, which)).filter(|s| s.has_motion());
+        let Some(style) = style.cloned() else {
+            return false;
+        };
+        self.set_pseudo_before_change(el, which, style);
+        true
     }
     /// Forgets what the elements restyled so far had before the update: another one starts.
     pub(crate) fn clear_first_styles(&mut self) {
@@ -6525,17 +6751,6 @@ impl StyledDocument {
             .collect()
     }
 
-    /// Whether an element has an animation that follows a scroll or view timeline.
-    pub fn has_scroll_timelines(&self, doc: &Document) -> bool {
-        let follows =
-            |t: &AnimationTimeline| !matches!(t, AnimationTimeline::Auto | AnimationTimeline::None);
-        self.has_transitions
-            && doc
-                .descendants(doc.root())
-                .filter_map(|n| self.get(n)?.animation.as_deref())
-                .any(|a| a.timeline.iter().any(follows))
-    }
-
     /// Records whether the style of `id` was computed from a `ch` or `ex`.
     pub(crate) fn note_font_units(&mut self, id: NodeId, uses: bool) {
         if uses {
@@ -6841,6 +7056,21 @@ impl StyledDocument {
             if self.pseudos(el) != other.pseudos(el) {
                 let shown = [self, other].map(|s| format!("{:#?}", s.pseudos(el)));
                 return Some((el, "pseudo-element styles", shown));
+            }
+            let first_line = |s: &StyledDocument| {
+                [
+                    None,
+                    Some(PseudoElement::Before),
+                    Some(PseudoElement::After),
+                ]
+                .map(|w| match w {
+                    None => s.first_line.get(&el).cloned(),
+                    Some(w) => s.first_line_pseudo.get(&(el, w)).cloned(),
+                })
+            };
+            let [a, b] = [self, other].map(first_line);
+            if a != b || self.has_first_line(el) != other.has_first_line(el) {
+                return Some((el, "first-line styles", [a, b].map(|s| format!("{s:#?}"))));
             }
         }
         None
@@ -7758,12 +7988,7 @@ pub trait FontMetricsSource {
             FontAspect::IcWidth | FontAspect::IcHeight => 1.,
             _ => {
                 let ratios = self
-                    .unit_ratios(
-                        style.font_family,
-                        &style.font_family_names,
-                        style.font_weight,
-                        style.font_style != FontStyle::Normal,
-                    )
+                    .unit_ratios(style)
                     .unwrap_or_else(|| font_unit_ratios(style.font_family, style.font_weight));
                 if metric == FontAspect::ExHeight {
                     ratios.ex
@@ -7775,15 +8000,9 @@ pub trait FontMetricsSource {
     }
     /// `ch` (advance of "0") and `ex` (x-height) as parts of the font size, for the face the
     /// text system picks for these named families (before the first generic keyword), the
-    /// generic family, weight and style. `None` when it has no better answer than the bundled
+    /// generic family, weight, style and optical size of `style`. `None` when it has no better answer than the bundled
     /// constants of [`font_unit_ratios`]. Called for every element: implementations cache.
-    fn unit_ratios(
-        &self,
-        family: GenericFamily,
-        names: &[String],
-        weight: u16,
-        italic: bool,
-    ) -> Option<FontUnitRatios>;
+    fn unit_ratios(&self, style: &ComputedStyle) -> Option<FontUnitRatios>;
 }
 
 /// The [`FontMetricsSource`] that knows nothing: the bundled-face constants apply.
@@ -7791,13 +8010,7 @@ pub trait FontMetricsSource {
 pub struct NoFontMetrics;
 
 impl FontMetricsSource for NoFontMetrics {
-    fn unit_ratios(
-        &self,
-        _: GenericFamily,
-        _: &[String],
-        _: u16,
-        _: bool,
-    ) -> Option<FontUnitRatios> {
+    fn unit_ratios(&self, _: &ComputedStyle) -> Option<FontUnitRatios> {
         None
     }
 }
@@ -7828,7 +8041,9 @@ pub fn canvas_color(text: &str) -> Option<Color> {
     if text.len() > 1024 {
         return None;
     }
-    values::parse_single_color(&tokenizer::tokenize(text)).map(|c| c.resolve(Color::BLACK, false))
+    // As for a declaration, whose value comes without its white space.
+    let toks = sizes::without_ws(&tokenizer::tokenize(text));
+    values::parse_single_color(&toks).map(|c| c.resolve(Color::BLACK, false))
 }
 
 /// Parse the Canvas 2D filter state with the same bounded grammar as CSS.
@@ -7851,7 +8066,7 @@ pub fn canvas_filter(text: &str, font_size: f32) -> Option<Vec<FilterFunction>> 
         },
     };
     Some(
-        filter::parse_filter(&tokenizer::tokenize(text))?
+        filter::parse_filter(&sizes::without_ws(&tokenizer::tokenize(text)))?
             .iter()
             .map(|f| match f {
                 SpecFilter::Plain(f) => *f,

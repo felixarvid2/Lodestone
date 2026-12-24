@@ -1,18 +1,16 @@
 // These DOM operations must work before the registry is used. Even references
 // saved before the first definition take part in subsequent upgrades.
-(function(local,controls){
+(function(controls){
     "use strict";
     const bind=f=>Function.call.bind(f), def=Object.defineProperty, desc=Object.getOwnPropertyDescriptor;
     const setProto=Object.setPrototypeOf;
     const N=Node.prototype,E=Element.prototype,D=Document.prototype,H=globalThis.HTMLElement;
     const getter=(p,k)=>bind(desc(p,k).get);
-    const owner=getter(N,"ownerDocument"),nodeName=getter(N,"nodeName");
+    const owner=getter(N,"ownerDocument");
     const create=bind(D.createElement), clone=bind(N.cloneNode), copy=bind(D.importNode), adopt=bind(D.adoptNode);
     const page=document, Type=TypeError;
     let active;
     function method(p,k,value){def(p,k,{__proto__:null,value,writable:true,configurable:true,enumerable:true})}
-    def(E,"localName",{__proto__:null,get(){return local(this,true)},enumerable:true,configurable:true});
-    def(E,"tagName",{__proto__:null,get(){return nodeName(this)},enumerable:true,configurable:true});
 
     function HTMLElement(){
         if(!active)throw new Type("Illegal constructor");

@@ -29,6 +29,11 @@ fn url() -> Url {
 /// Loads `html` (a page with a zero margin; every element of the tests is a 50 px high block, so
 /// the n-th one is at y = 50 * n) and returns the view and the events of the load.
 fn load(scripting: bool, html: &str) -> (View, Vec<ViewEvent>) {
+    load_on(0, scripting, html)
+}
+
+/// [`load`] on a screen with `touch_points` contacts.
+fn load_on(touch_points: u8, scripting: bool, html: &str) -> (View, Vec<ViewEvent>) {
     let engine = Engine::new(EngineConfig {
         scripting,
         ..Default::default()
@@ -41,6 +46,7 @@ fn load(scripting: bool, html: &str) -> (View, Vec<ViewEvent>) {
         },
         Box::new(AllowAll),
     );
+    v.set_max_touch_points(touch_points);
     v.load_html(
         &format!(
             "<!DOCTYPE html><style>body{{margin:0}} a,div,input,button,form{{display:block;\
@@ -1817,11 +1823,36 @@ fn inline_svg_is_an_atomic_image_and_redraws() {
     })
 }
 
+/// Pages (python.org's menu, Modernizr) take the attributes for a touch screen. Checked against
+/// Chromium without one.
+#[test]
+fn touch_handler_attributes_need_a_touch_screen() {
+    big_stack(|| {
+        for (points, expected) in [
+            (0, "false false false false function NotSupportedError"),
+            (1, "true true true true function TouchEvent"),
+        ] {
+            let (_, events) = load_on(
+                points,
+                true,
+                r#"<div id=d></div><script>
+                let made;
+                try { made = document.createEvent("TouchEvent").constructor.name } catch (e) { made = e.name }
+                console.log("ontouchstart" in window, "ontouchmove" in document, "ontouchend" in d,
+                    "ontouchcancel" in SVGElement.prototype, typeof TouchEvent, made);
+                </script>"#,
+            );
+            assert_eq!(messages(&events), [expected]);
+        }
+    });
+}
+
 #[test]
 fn touches_preserve_target_cancel_defaults_and_replay_only_taps() {
     use lodestone::TouchPhase::*;
     big_stack(|| {
-        let (mut v, events) = load(
+        let (mut v, events) = load_on(
+            2,
             true,
             r#"<div id=d style="touch-action:none"></div><section style="height:1200px"></section>
         <script>
@@ -1834,8 +1865,7 @@ fn touches_preserve_target_cancel_defaults_and_replay_only_taps() {
         d.onclick=()=>console.log("clicked");
         </script>"#,
         );
-        assert_eq!(messages(&events), ["0"], "{events:?}");
-        v.set_max_touch_points(2);
+        assert_eq!(messages(&events), ["2"], "{events:?}");
         v.evaluate_script("console.log(navigator.maxTouchPoints)");
         v.send_touch(Start, 7, 10., 35.);
         v.send_touch(End, 7, 10., 35.);
@@ -2573,7 +2603,7 @@ fn picker_denial_cancel_reset_and_caps() {
                         name: "a".into(),
                         content_type: String::new(),
                         last_modified: 0,
-                        bytes: vec![0; if n == 1 { 1048577 } else { 0 }],
+                        bytes: vec![0; if n == 1 { 16777217 } else { 0 }],
                     }])
                 }
             }
@@ -4127,7 +4157,8 @@ fn freezing_transfer_items_does_not_break_copy_or_reopen_a_closed_item() {
 fn physical_touches_keep_their_coordinates_and_identity_after_page_replacements() {
     use lodestone::TouchPhase::*;
     big_stack(|| {
-        let (mut v, events) = load(
+        let (mut v, events) = load_on(
+            2,
             true,
             r#"<div id=d style="touch-action:none"></div>
         <script>
@@ -4145,7 +4176,6 @@ fn physical_touches_keep_their_coordinates_and_identity_after_page_replacements(
         </script>"#,
         );
         assert!(messages(&events).is_empty(), "{events:?}");
-        v.set_max_touch_points(2);
         v.send_touch(Start, 7, 10., 35.);
         v.send_touch(Start, 8, 15., 36.);
         let events = settle(&mut v);
@@ -4451,6 +4481,74 @@ fn errors_of_a_clicked_handler_attribute_have_its_place_in_the_document() {
         assert!(
             got[0].ends_with("at anonymous (unknown at :3:5)"),
             "{got:?}"
+        );
+    });
+}
+
+/// Heights, positions and margins are Chromium's.
+#[test]
+fn auto_margins_centre_a_box_whose_height_is_its_contents() {
+    big_stack(|| {
+        let (_, events) = load(
+            true,
+            r#"<style>.w{position:relative;height:200px;width:200px}
+            .w>*{position:absolute;inset:0;margin:auto;width:50px;height:fit-content}
+            i{display:block;height:40px}</style>
+            <section class=w><p><i></i></section>
+            <section class=w><p style="margin-top:10px"><i></i></section>
+            <section class=w><p style="margin-bottom:10px"><i></i></section>
+            <section class=w><p style="top:30px;padding:5px"><i></i></section>
+            <section class=w><p style="max-height:20px"><i></i></section>
+            <section class=w><p><i style="height:300px"></i></section>
+            <section class=w><p style="align-self:end"><i></i></section>
+            <section class=w><p style="height:max-content;bottom:auto"><i></i></section>
+            <section class=w><p style="height:auto;max-height:50px"><i></i></section>
+            <section class=w><p style="height:auto"><i></i></section>
+            <section class=w><p style="height:auto;aspect-ratio:1"><i></i></section>
+            <section class=w><p style="height:auto;width:auto;aspect-ratio:2;margin:0"><i></i></section>
+            <section class=w><p style="height:50px;width:auto;aspect-ratio:1;margin:0"><i></i></section>
+            <section class=w><p style="height:auto;width:auto;aspect-ratio:2;margin:0;right:auto"><i></i></section>
+            <section class=w><p><i></i><b style="position:absolute;bottom:0;right:0;height:9px"></b></section>
+            <script>console.log([...document.querySelectorAll(".w>*")].map(e => {
+                const r = e.getBoundingClientRect(), p = e.parentNode.getBoundingClientRect();
+                const c = getComputedStyle(e), b = e.querySelector("b");
+                return [r.y - p.y, r.height, r.width, parseInt(c.marginTop), parseInt(c.bottom)]
+                    .concat(b ? b.getBoundingClientRect().bottom - p.y : []).join()}).join(" "))</script>"#,
+        );
+        assert_eq!(
+            messages(&events),
+            [
+                "80,40,50,80,0 10,40,50,10,0 150,40,50,150,0 90,50,60,60,0 90,20,50,90,0 \
+                 -50,300,50,-50,0 80,40,50,80,0 0,40,50,0,160 75,50,50,75,0 0,200,50,0,0 \
+                 75,50,50,75,0 0,100,200,0,100 0,50,50,0,150 0,200,400,0,0 80,40,50,80,0,120"
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_modal_dialog_and_a_popover_are_centred_and_stay_in_the_view() {
+    big_stack(|| {
+        let (_, events) = load(
+            true,
+            r#"<dialog id=a>a</dialog><dialog id=b><p style="width:900px;height:900px"></dialog>
+            <section id=c popover>c</section><script>
+            const show = e => { const r = e.getBoundingClientRect(), c = getComputedStyle(e);
+                console.log(innerWidth - r.width - 2 * r.x, innerHeight - r.height - 2 * r.y, r.y > 16,
+                    c.maxHeight, c.overflow, innerWidth - r.width) };
+            a.showModal(); show(a); a.close(); b.showModal(); show(b); b.close();
+            c.showPopover(); show(c)</script>"#,
+        );
+        assert!(
+            messages(&events)
+                .iter()
+                .map(|m| m.rsplit_once(' ').unwrap().0)
+                .eq([
+                    "0 0 true calc(100% - 38px) auto",
+                    "0 0 false calc(100% - 38px) auto",
+                    "0 0 true none auto"
+                ]),
+            "{events:?}"
         );
     });
 }

@@ -60,7 +60,7 @@ use lode_css::{
     Direction, Edges, LengthPercentageAuto, OverscrollBehavior, ScrollSnapAlign, ScrollSnapStop,
     ScrollSnapStrictness, ScrollSnapType, SnapAlign, StyledDocument,
 };
-use lode_dom::{Document, NodeId};
+use lode_dom::{Document, NodeId, NodeMap, NodeSet};
 use lode_layout::{LayoutBox, LayoutTree, Point, Rect, ScrollContainer};
 
 use crate::{NodeHandle, Page, View};
@@ -136,7 +136,7 @@ fn inset_region(p: &Edges<LengthPercentageAuto>, w: f32, h: f32) -> Rect {
     }
 }
 
-fn add_box(out: &mut HashMap<NodeId, Rect>, node: NodeId, r: Rect) {
+fn add_box(out: &mut NodeMap<Rect>, node: NodeId, r: Rect) {
     if !(r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite()) {
         return;
     }
@@ -162,8 +162,8 @@ fn add_box(out: &mut HashMap<NodeId, Rect>, node: NodeId, r: Rect) {
 
 /// The border boxes of the elements in `wanted` (their own boxes and inline fragments,
 /// not their descendants'), in document px.
-fn target_boxes(root: &LayoutBox, wanted: &HashSet<NodeId>) -> HashMap<NodeId, Rect> {
-    let mut out = HashMap::new();
+fn target_boxes(root: &LayoutBox, wanted: &NodeSet) -> NodeMap<Rect> {
+    let mut out = NodeMap::default();
     let mut stack: Vec<(&LayoutBox, Point)> = vec![(root, Point::default())];
     while let Some((b, frame)) = stack.pop() {
         let own = lode_layout::content_origin(b, frame);
@@ -221,7 +221,7 @@ pub(crate) fn build_snaps(
     styles: &StyledDocument,
     document: &Document,
     layout: &LayoutTree,
-    scrollers: &HashMap<NodeId, ScrollContainer>,
+    scrollers: &NodeMap<ScrollContainer>,
     viewport: (f32, f32),
     viewport_x: bool,
 ) -> SnapData {
@@ -324,14 +324,14 @@ pub(crate) fn build_snaps(
             targets: HashMap::new(),
         };
     }
-    let wanted: HashSet<NodeId> = targets.iter().map(|t| t.node).collect();
+    let wanted: NodeSet = targets.iter().map(|t| t.node).collect();
     let mut boxes = match &layout.root {
         Some(root_box) => target_boxes(root_box, &wanted),
-        None => HashMap::new(),
+        None => Default::default(),
     };
     // An inline element without a box or painted fragment falls back to the union of
     // its content (see `keyboard::element_rects`).
-    let missing: HashSet<NodeId> = wanted
+    let missing: NodeSet = wanted
         .iter()
         .copied()
         .filter(|n| !boxes.contains_key(n))
@@ -476,7 +476,7 @@ impl SnapData {
     pub(crate) fn snapped_states(
         &self,
         viewport: (f32, f32),
-        offsets: &HashMap<NodeId, (f32, f32)>,
+        offsets: &NodeMap<(f32, f32)>,
     ) -> HashMap<NodeId, u8> {
         use lode_css::ScrollState;
         let mut out: HashMap<NodeId, u8> = HashMap::new();
@@ -564,9 +564,9 @@ impl SnapData {
 /// since `before`; returns whether an offset changed. `scrollers` clamps the result.
 pub(crate) fn snap_offsets(
     snaps: &SnapData,
-    scrollers: &HashMap<NodeId, ScrollContainer>,
-    offsets: &mut HashMap<NodeId, (f32, f32)>,
-    before: &HashMap<NodeId, (f32, f32)>,
+    scrollers: &NodeMap<ScrollContainer>,
+    offsets: &mut NodeMap<(f32, f32)>,
+    before: &NodeMap<(f32, f32)>,
     directional: bool,
 ) -> bool {
     let mut updates: Vec<(NodeId, (f32, f32))> = Vec::new();
@@ -882,10 +882,7 @@ impl Page {
     /// (`FrameSet::scroll_layer`), when no container around one takes wheels: the paint puts
     /// their documents in scroll groups, and [`View::scroll_layer_to`](crate::View::scroll_layer_to)
     /// scrolls the document.
-    pub(crate) fn scroll_layers(
-        &self,
-        frames: &HashSet<NodeId>,
-    ) -> HashMap<NodeId, lode_paint::ScrollLayer> {
+    pub(crate) fn scroll_layers(&self, frames: &NodeSet) -> NodeMap<lode_paint::ScrollLayer> {
         let scrolls =
             |c: &ScrollContainer| (c.user_x && c.max_x() > 0.0) || (c.user_y && c.max_y() > 0.0);
         let takes_wheels = |c: &ScrollContainer| {
@@ -896,7 +893,7 @@ impl Page {
         };
         // A frame whose document a compositor can scroll, in no box that takes the wheels it
         // passes on (the compositor passes them to the page).
-        let mut out: HashMap<NodeId, lode_paint::ScrollLayer> = frames
+        let mut out: NodeMap<lode_paint::ScrollLayer> = frames
             .iter()
             .filter(|&&n| {
                 !self
@@ -988,7 +985,7 @@ impl Page {
             }
         }
         // A compositor scrolls without snapping.
-        let snapping: HashSet<NodeId> = self.snaps.container_nodes().collect();
+        let snapping: NodeSet = self.snaps.container_nodes().collect();
         let local = |node: NodeId| {
             self.styles.get(node).is_none_or(|style| {
                 style
@@ -1189,9 +1186,7 @@ impl Page {
         scroll_y: f32,
         viewport: lode_layout::Size,
     ) -> bool {
-        if !self.styles.has_scroll_timelines(&self.document)
-            && self.transitions.scroll_overrides().is_empty()
-        {
+        if !self.transitions.has_scroll_timelines() {
             return false;
         }
         let max_x = (self.layout.document_width - viewport.width).max(0.0);
@@ -1214,35 +1209,9 @@ impl Page {
                 range_y: c.max_y(),
             });
         }
-        // Geometry for view() timelines and named view timelines: the subjects are the elements
-        // with an animation whose timeline is view()/named, or with a view-timeline-name.
-        let mut candidates: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
-        let mut subjects: Vec<NodeId> = Vec::new();
-        for n in self.document.descendants(self.document.root()) {
-            if self.document.element(n).is_none() {
-                continue;
-            }
-            let Some(st) = self.styles.get(n) else {
-                continue;
-            };
-            let wants_view = st.animation.as_deref().is_some_and(|a| {
-                a.timeline.iter().any(|t| {
-                    matches!(
-                        t,
-                        lode_css::AnimationTimeline::View { .. }
-                            | lode_css::AnimationTimeline::Named(_)
-                    )
-                })
-            });
-            let names_view = st
-                .view_timeline
-                .as_ref()
-                .is_some_and(|t| !t.names.is_empty());
-            if (wants_view || names_view) && subjects.len() < (1 << 16) {
-                candidates.insert(n);
-                subjects.push(n);
-            }
-        }
+        // Geometry for view() timelines and named view timelines.
+        let subjects = self.transitions.view_subjects(&self.document, &self.styles);
+        let candidates: NodeSet = subjects.iter().copied().collect();
         let frames = lode_layout::box_frames(&self.layout, &candidates);
         let mut views = Vec::with_capacity(subjects.len());
         for subject in subjects {
@@ -1307,16 +1276,9 @@ impl Page {
                 subject_height: r.height,
             });
         }
-        let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
-        sheets.extend(self.author.iter());
-        let overrides = lode_css::scroll_animation_overrides_with_views(
-            &self.document,
-            &self.styles,
-            &sheets,
-            &timelines,
-            &views,
-        );
-        let changed = self.transitions.set_scroll_overrides(overrides);
+        let changed =
+            self.transitions
+                .set_timelines(&self.document, &self.styles, &timelines, &views);
         for &node in &changed {
             self.dirty.animate_element(&self.document, node);
         }
@@ -1327,7 +1289,7 @@ impl Page {
     /// an offset changed. The caller rebuilds painting.
     pub(crate) fn snap_containers(
         &mut self,
-        before: &HashMap<NodeId, (f32, f32)>,
+        before: &NodeMap<(f32, f32)>,
         directional: bool,
     ) -> bool {
         snap_offsets(
@@ -1391,12 +1353,9 @@ pub(crate) type PaintSpace = (lode_paint::Matrix, bool);
 
 /// The [`PaintSpace`] of the box of each of `nodes` in `tree` (the last box of an element with
 /// several), `None` for one under a transform that cannot be painted.
-pub(crate) fn paint_spaces(
-    tree: &LayoutTree,
-    nodes: &HashSet<NodeId>,
-) -> HashMap<NodeId, Option<PaintSpace>> {
+pub(crate) fn paint_spaces(tree: &LayoutTree, nodes: &NodeSet) -> NodeMap<Option<PaintSpace>> {
     use lode_paint::Matrix;
-    let mut out = HashMap::new();
+    let mut out = NodeMap::default();
     // (box, document position of its parent's content-box origin, the parent's space, whether a
     // box around it holds the fixed boxes in it)
     let mut stack: Vec<(&LayoutBox, Point, Option<PaintSpace>, bool)> = tree
@@ -1588,11 +1547,7 @@ impl View {
     /// Snaps the containers and the viewport whose offset changed since `before` (the
     /// viewport from `before_y`), stopping at `scroll-snap-stop: always` positions crossed
     /// in the direction of the scroll. Rebuilds painting when an offset changed.
-    pub(crate) fn snap_after_scroll(
-        &mut self,
-        before: &HashMap<NodeId, (f32, f32)>,
-        before_y: f32,
-    ) {
+    pub(crate) fn snap_after_scroll(&mut self, before: &NodeMap<(f32, f32)>, before_y: f32) {
         let Some(page) = self.page.as_mut() else {
             return;
         };
@@ -1908,11 +1863,11 @@ pub(crate) fn delta(start: f32, len: f32, p_start: f32, p_len: f32, align_start:
 pub(crate) struct BarTree<'a> {
     pub document: &'a lode_dom::Document,
     pub styles: &'a lode_css::StyledDocument,
-    pub scrollers: &'a HashMap<NodeId, ScrollContainer>,
+    pub scrollers: &'a NodeMap<ScrollContainer>,
     /// The containers' ports and clips in the tree that is painted.
-    pub frames: &'a HashMap<NodeId, lode_layout::ScrollFrame>,
+    pub frames: &'a NodeMap<lode_layout::ScrollFrame>,
     /// The containers painted in scroll groups.
-    pub layers: &'a HashMap<NodeId, lode_paint::ScrollLayer>,
+    pub layers: &'a NodeMap<lode_paint::ScrollLayer>,
 }
 
 impl BarTree<'_> {

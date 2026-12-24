@@ -1,9 +1,10 @@
-//! Classic dedicated workers. Every bridge belongs to exactly one document
+//! Dedicated workers, classic and module. Every bridge belongs to exactly one document
 //! context and disappears with it. No page object is sent to another thread.
 //!
 //! A worker's context has the bindings of a page over an empty document, less what only windows
 //! have (`workers/scope.js`). What it needs from outside its thread, its page does for it: see
 //! `docs/design/DEDICATED_WORKERS.md`.
+mod graph;
 mod pipe;
 mod realm;
 mod runtime;
@@ -47,6 +48,10 @@ struct Route {
     id: u32,
     name: String,
     start: Option<(Start, Slot)>,
+    /// The module map key of a module worker's script: its URL without the fragment.
+    module: Option<String>,
+    /// The credentials mode of its module requests.
+    credentials: &'static str,
     pipe: Arc<Pipe>,
 }
 
@@ -75,6 +80,12 @@ struct Owner {
 }
 
 impl Owner {
+    fn credentials(&self, id: u32) -> String {
+        let routes = self.routes.borrow();
+        let found = routes.iter().find(|r| r.id == id);
+        found.map_or("same-origin", |r| r.credentials).into()
+    }
+
     fn pipe(&self, id: u32) -> Option<Arc<Pipe>> {
         let routes = self.routes.borrow();
         routes.iter().find(|r| r.id == id).map(|r| r.pipe.clone())
@@ -138,6 +149,13 @@ fn start(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         None => value.to_string(ctx)?,
     };
     let name = args.get(1).and_then(JsValue::as_string).unwrap_or_default();
+    let module = args.get(2).is_some_and(JsValue::to_boolean);
+    let credentials = args.get(3).and_then(JsValue::as_string);
+    let credentials = match credentials.map(|s| s.to_std_string_lossy()).as_deref() {
+        Some("include") => "include",
+        Some("omit") => "omit",
+        _ => "same-origin",
+    };
     let proto = web::exception_proto(ctx)?;
     let limit = navigation::MAX_URL_BYTES;
     if raw.len() > limit || name.len() > MAX_NAME {
@@ -156,6 +174,17 @@ fn start(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
                 .map_err(|_| exception(&proto, "SyntaxError", "Invalid worker URL"))?,
         )
     };
+    let module = module.then(|| {
+        let parsed = match &first {
+            Start::Blob(url) => Url::parse(url).ok(),
+            Start::Network(url) => Some(url.clone()),
+            _ => None,
+        };
+        parsed.map_or_else(String::new, |mut url| {
+            url.set_fragment(None);
+            url.into()
+        })
+    });
     let owner = owner(ctx)?;
     let id = owner
         .next
@@ -170,6 +199,8 @@ fn start(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         id,
         name: name.to_std_string_lossy(),
         start: Some((first, slot)),
+        module,
+        credentials,
         pipe: Arc::new(Pipe::new(owner.budget.clone(), owner.wake.clone())),
     });
     owner.next.set(id);
@@ -208,11 +239,6 @@ fn terminate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     owner.routes.borrow_mut().retain(|r| r.id != id);
     owner.retire(id, ctx);
     Ok(JsValue::undefined())
-}
-
-/// Whether a worker of this window holds `port`.
-pub(super) fn holds(ctx: &Context, port: u64) -> bool {
-    owner(ctx).is_ok_and(|o| o.ports.borrow().contains_key(&port))
 }
 
 /// A message for a port of this window that a worker holds.
@@ -260,6 +286,7 @@ fn request(s: &Shared, ctx: &Context, id: u32, mut request: fetch::Request, purp
             timing: None,
         })),
         Use::Import(ticket) => route.pipe.imported(ticket, None),
+        Use::Module(ticket) => route.pipe.push(Item::Module(ticket, None)),
         Use::Main => {
             if let Some((start, _)) = &mut route.start {
                 *start = Start::Loaded(None)
@@ -342,8 +369,17 @@ fn take(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             request(&s, ctx, id, wanted, Use::Import(ticket));
             return Ok(JsValue::undefined());
         }
+        Delivery::Out(id, Out::Module(ticket, url)) => {
+            // A module is read by the worker's script, so another origin has to allow it.
+            let mut wanted = script(url, fetch::WorkerScript::Import);
+            wanted.mode = "cors".into();
+            wanted.credentials = owner.credentials(id);
+            request(&s, ctx, id, wanted, Use::Module(ticket));
+            return Ok(JsValue::undefined());
+        }
         Delivery::Load(id, url) => {
-            let wanted = script(url, fetch::WorkerScript::Main);
+            let mut wanted = script(url, fetch::WorkerScript::Main);
+            wanted.credentials = owner.credentials(id);
             request(&s, ctx, id, wanted, Use::Main);
             return Ok(JsValue::undefined());
         }
@@ -389,8 +425,9 @@ pub(super) static BINDING: lazy::Binding = lazy::Binding {
 /// The script of a worker, for the host to admit.
 #[derive(Debug)]
 pub enum Script {
-    /// The `blob:` URL that the page gave.
-    Blob(String),
+    /// The `blob:` URL that the page gave, and whether it is run as a module, which has to say that
+    /// it is JavaScript.
+    Blob(String, bool),
     /// The response to a request with [`fetch::Request::script`].
     Fetched(fetch::Response),
 }
@@ -399,7 +436,7 @@ pub enum Script {
 /// creator's policy.
 #[derive(Debug)]
 pub struct Source {
-    /// The decoded classic script.
+    /// The decoded script.
     pub text: String,
     /// The script's URL, after redirects.
     pub url: Url,
@@ -409,6 +446,8 @@ pub struct Source {
     pub eval: bool,
     /// Whether `importScripts` takes strings: not under a policy that requires Trusted Types.
     pub imports: bool,
+    /// Bytes of module source the worker may load (`import` and a module worker's script).
+    pub module_bytes: usize,
     /// The host's checks of a request.
     pub guards: fetch::Guards,
 }
@@ -506,7 +545,7 @@ impl crate::JsContext {
             };
             if let Some((start, slot)) = r.start.take() {
                 let script = match start {
-                    Start::Blob(url) => Some(Script::Blob(url)),
+                    Start::Blob(url) => Some(Script::Blob(url, r.module.is_some())),
                     Start::Loaded(response) => response.map(Script::Fetched),
                     Start::Loading => {
                         r.start = Some((Start::Loading, slot));
@@ -521,11 +560,13 @@ impl crate::JsContext {
                     }
                 };
                 let (pipe, name) = (r.pipe.clone(), r.name.clone());
+                let module = r.module.clone();
                 o.routes.borrow_mut().push_back(r);
                 pipe.start();
                 if let Some(source) = script.and_then(load) {
                     let setup = runtime::Setup {
                         name,
+                        module,
                         limits: self.limits,
                         secure: web::secure(&self.ctx),
                         agent: super::platform::user_agent(&self.ctx),

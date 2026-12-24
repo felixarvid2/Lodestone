@@ -46,8 +46,8 @@ pub(crate) fn folded(name: &str) -> u32 {
     feature_hash(Feature::Attr, name)
 }
 
-/// Elements around a changed one, by a tag, id, class or attribute name they have, or by how far
-/// below they are.
+/// Elements around a changed one, by a tag, id, class or attribute name they have, by how far
+/// below they are, or by how far below one with such a name they are.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Targets {
     /// Hashes of which an element has one.
@@ -55,6 +55,9 @@ pub(crate) struct Targets {
     /// Every element less than this many levels below the changed one is meant: 1 for its
     /// siblings, 2 for its children. 0: none.
     levels: u8,
+    /// Every element at most this many levels below one with this name is meant: `.items` 1 for
+    /// `.a .items > :first-child`.
+    under: HashMap32<u8>,
 }
 
 const ALL_LEVELS: u8 = u8::MAX;
@@ -62,21 +65,26 @@ const ALL_LEVELS: u8 = u8::MAX;
 impl Targets {
     pub(crate) fn everything() -> Targets {
         Targets {
-            names: HashSet32::default(),
             levels: ALL_LEVELS,
+            ..Targets::default()
         }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.levels == 0 && self.names.is_empty()
+        self.levels == 0 && self.names.is_empty() && self.under.is_empty()
     }
 
     pub(crate) fn add(&mut self, other: &Targets) {
         self.levels = self.levels.max(other.levels);
         if self.levels == ALL_LEVELS {
             self.names.clear();
+            self.under.clear();
         } else {
             self.names.extend(&other.names);
+            for (&name, &levels) in &other.under {
+                let most = self.under.entry(name).or_default();
+                *most = levels.max(*most);
+            }
         }
     }
 
@@ -97,7 +105,7 @@ impl Targets {
         self
     }
 
-    /// Without counting levels, for where the flat tree has others than the selectors see.
+    /// Without counting levels from the changed element, which is not where the selector says.
     pub(crate) fn at_any_level(mut self) -> Targets {
         if self.levels != 0 {
             self.levels = ALL_LEVELS;
@@ -105,16 +113,23 @@ impl Targets {
         self
     }
 
-    /// The subject of a selector, `level` levels below what changes (`None`: any number).
-    fn subject(c: &Compound, level: Option<u8>) -> Targets {
+    /// Without counting any levels, for a flat tree that has others than the selectors see.
+    pub(crate) fn in_flat_tree(self) -> Targets {
+        let mut to = self.at_any_level();
+        to.under.values_mut().for_each(|l| *l = ALL_LEVELS);
+        to
+    }
+
+    /// The subject of a selector, any number of levels below what changes.
+    fn subject(c: &Compound) -> Targets {
         let mut names = HashSet32::default();
         if add_names(c, &mut names) {
-            Targets { names, levels: 0 }
-        } else {
             Targets {
-                names: HashSet32::default(),
-                levels: level.map_or(ALL_LEVELS, |l| l.saturating_add(1)),
+                names,
+                ..Targets::default()
             }
+        } else {
+            Targets::everything()
         }
     }
 
@@ -123,14 +138,35 @@ impl Targets {
         let Some(last) = parts.last() else {
             return Vec::new();
         };
-        let named = Targets::subject(&last.compound, None);
+        let named = Targets::subject(&last.compound);
         if named.levels == 0 {
             return vec![named; parts.len()];
         }
         let mut level = Some(0u8);
         let mut out = vec![named; parts.len()];
+        // The nearest above the subject that has a name, and how far above it is.
+        let mut under: Option<HashMap32<u8>> = None;
         for i in (0..parts.len()).rev() {
-            out[i].levels = level.map_or(ALL_LEVELS, |l| l.saturating_add(1));
+            out[i] = match (level, &under) {
+                (Some(l), _) => Targets {
+                    levels: l.saturating_add(1),
+                    ..Targets::default()
+                },
+                (None, Some(under)) => Targets {
+                    under: under.clone(),
+                    ..Targets::default()
+                },
+                (None, None) => Targets::everything(),
+            };
+            let above = parts
+                .get(i + 1)
+                .is_some_and(|p| p.combinator == Combinator::Child);
+            if let (Some(l), None, true) = (level, &under, above) {
+                let mut names = HashSet32::default();
+                if add_names(&parts[i].compound, &mut names) {
+                    under = Some(names.into_iter().map(|n| (n, l)).collect());
+                }
+            }
             level = match parts[i].combinator {
                 Combinator::Child => level.map(|l| l.saturating_add(1)),
                 Combinator::NextSibling | Combinator::SubsequentSibling => level,
@@ -149,7 +185,22 @@ impl Targets {
 
     /// Whether an element more than `level` levels below can be meant.
     fn reaches_below(&self, level: u8) -> bool {
-        !self.names.is_empty() || level.saturating_add(1) < self.levels
+        !self.names.is_empty() || !self.under.is_empty() || level.saturating_add(1) < self.levels
+    }
+
+    /// Whether looking for these below an element finds all that `other` means below one in it.
+    fn covers(&self, other: &Targets) -> bool {
+        let under = |(n, levels): (&u32, &u8)| self.under.get(n).is_some_and(|l| l >= levels);
+        other.levels == 0 && other.names.is_subset(&self.names) && other.under.iter().all(under)
+    }
+
+    /// How many levels below an element with these names are meant for them.
+    fn levels_under(&self, names: &[u32]) -> u8 {
+        if self.under.is_empty() {
+            return 0;
+        }
+        let under = names.iter().filter_map(|n| self.under.get(n));
+        under.copied().max().unwrap_or(0)
     }
 }
 
@@ -227,20 +278,125 @@ fn kinds(nth: &Nth) -> u8 {
     }
 }
 
-/// What the place among its siblings can change for an element: its own style, for the `own`
-/// kinds of places, and that of others, for the `others` kinds.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What a selector asks of the parent of an element (`child`), or of something above it: one of
+/// these names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Above {
+    child: bool,
+    names: Vec<u32>,
+}
+
+impl Above {
+    /// What the selector `parts` asks above the element its part `i` matches.
+    fn of(parts: &[Part], i: usize) -> Option<Above> {
+        // What is beside it has the same parent.
+        let beside = |c| matches!(c, Combinator::NextSibling | Combinator::SubsequentSibling);
+        let first = (0..=i).rev().find(|&i| !beside(parts[i].combinator))?;
+        let child = match parts[first].combinator {
+            Combinator::Child => true,
+            Combinator::Descendant => false,
+            _ => return None,
+        };
+        let mut names = HashSet32::default();
+        if !add_names(&parts[first.checked_sub(1)?].compound, &mut names) {
+            return None;
+        }
+        let mut names: Vec<u32> = names.into_iter().collect();
+        names.sort_unstable();
+        Some(Above { child, names })
+    }
+}
+
+/// The names of the parent of some elements, and of all that is above them.
+struct Parents<'d> {
+    doc: &'d Document,
+    parent: NodeId,
+    names: Vec<u32>,
+    above: std::cell::OnceCell<HashSet32>,
+}
+
+impl<'d> Parents<'d> {
+    fn new(doc: &'d Document, parent: NodeId) -> Self {
+        let mut names = Vec::new();
+        if let Some(data) = doc.element(parent) {
+            names_of(data, &mut names);
+        }
+        Parents {
+            doc,
+            parent,
+            names,
+            above: Default::default(),
+        }
+    }
+
+    fn have(&self, asked: Option<&Above>) -> bool {
+        let Some(asked) = asked else {
+            return true;
+        };
+        if asked.child {
+            return asked.names.iter().any(|n| self.names.contains(n));
+        }
+        let above = self.above.get_or_init(|| {
+            let mut all = HashSet32::default();
+            let mut names = Vec::new();
+            let mut cur = Some(self.parent);
+            while let Some(n) = cur {
+                if let Some(data) = self.doc.element(n) {
+                    names_of(data, &mut names);
+                    all.extend(&names);
+                }
+                cur = self.doc.node(n).parent();
+            }
+            all
+        });
+        asked.names.iter().any(|n| above.contains(n))
+    }
+}
+
+/// What a place of the kinds `asks` among its siblings can change for an element with `above` it:
+/// its own style, and that of others.
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Place {
-    own: u8,
-    others: u8,
+    asks: u8,
+    above: Option<Above>,
+    own: bool,
     to: Targets,
+}
+
+/// Most places told apart for one name. The rest count as one.
+const MAX_PLACES: usize = 128;
+
+fn put(places: &mut Vec<Place>, asks: u8, above: Option<&Above>, to: Option<&Targets>) {
+    let same = |p: &Place| p.asks == asks && p.above.as_ref() == above;
+    let i = match places.iter().position(same) {
+        Some(i) => i,
+        None if places.len() < MAX_PLACES => {
+            places.push(Place {
+                asks,
+                above: above.cloned(),
+                own: false,
+                to: Targets::default(),
+            });
+            places.len() - 1
+        }
+        None => MAX_PLACES - 1,
+    };
+    let place = &mut places[i];
+    if !same(place) {
+        place.asks |= asks;
+        place.above = None;
+    }
+    match to {
+        None => place.own = true,
+        Some(to) => place.to.add(to),
+    }
 }
 
 /// What depends on the place of an element among its siblings, by a name of the element.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Places {
-    named: HashMap32<Place>,
-    unnamed: Place,
+    named: HashMap32<Vec<Place>>,
+    unnamed: Vec<Place>,
     /// The kinds of places anything asks for.
     asked: u8,
     /// A compound to the left of a sibling combinator asks for its place from the end: what is
@@ -251,28 +407,22 @@ pub(crate) struct Places {
 impl Places {
     /// `c` asks for a place of the kinds `asks`. It matches the subject of its selector (`to`:
     /// `None`), or something that `to` is below or beside.
-    fn add(&mut self, c: &Compound, asks: u8, to: Option<&Targets>) {
+    fn add(&mut self, c: &Compound, asks: u8, above: Option<&Above>, to: Option<&Targets>) {
         self.asked |= asks;
         let mut names = HashSet32::default();
-        let put = |place: &mut Place| match to {
-            None => place.own |= asks,
-            Some(to) => {
-                place.others |= asks;
-                place.to.add(to);
-            }
-        };
         if add_names(c, &mut names) {
             for n in names {
-                put(self.named.entry(n).or_default());
+                put(self.named.entry(n).or_default(), asks, above, to);
             }
         } else {
-            put(&mut self.unnamed);
+            put(&mut self.unnamed, asks, above, to);
         }
     }
 
-    /// Records what `c` asks for with its pseudo-classes and as what follows a `+` or `~`
-    /// (`follows`), at `pos` in its selector.
-    pub(crate) fn scan(&mut self, c: &Compound, follows: bool, pos: Pos, to: &Targets) {
+    /// Records what the part `i` of a selector asks for with its pseudo-classes and as what
+    /// follows a `+` or `~` (`follows`), at `pos` in the whole.
+    pub(crate) fn scan(&mut self, parts: &[Part], i: usize, follows: bool, pos: Pos, to: &Targets) {
+        let c = &parts[i].compound;
         let mut asks = if follows { FROM_START } else { 0 };
         for p in &c.pseudos {
             asks |= match p {
@@ -286,28 +436,30 @@ impl Places {
         if asks == 0 {
             return;
         }
+        let above = Above::of(parts, i);
+        let above = above.as_ref();
         match pos {
-            Pos::Own => self.add(c, asks, None),
-            Pos::Anc => self.add(c, asks, Some(to)),
+            Pos::Own => self.add(c, asks, above, None),
+            Pos::Anc => self.add(c, asks, above, Some(to)),
             // What it is beside follows it, or counts it, and is recorded for that.
             Pos::Sib | Pos::Both => {
                 self.from_end_beside |= asks & (LAST | LAST_OF_TYPE | FROM_END | ANY) != 0;
                 if pos == Pos::Both {
-                    self.add(c, asks, Some(to));
+                    self.add(c, asks, above, Some(to));
                 }
             }
         }
     }
 
     /// Calls `own` for the children of `parent` whose own style can have changed when `added`
-    /// came, and maybe others went (`removed`), and `others` with what is to be looked for below
-    /// and beside a child. Not for the added ones.
+    /// came and others went (`gaps`, see [`crate::DirtyRoot::gaps`]), and `others` with what is to
+    /// be looked for below and beside a child. Not for the added ones.
     pub(crate) fn changed(
         &self,
         doc: &Document,
         parent: NodeId,
         added: &lode_dom::NodeSet,
-        removed: bool,
+        gaps: &[Option<NodeId>],
         mut own: impl FnMut(NodeId),
         mut others: impl FnMut(NodeId, &Targets),
     ) {
@@ -320,41 +472,70 @@ impl Places {
             .collect();
         let is_new = |i: usize| added.contains(&kids[i].0);
         let new = || (0..kids.len()).filter(|&i| is_new(i));
-        let (Some(from), Some(to)) = (match removed {
-            true => (Some(0), Some(kids.len())),
-            false => (new().next(), new().next_back()),
-        }) else {
-            // Only text came.
-            return;
+        // Every old child after something that went is from here on, and every one before it is
+        // below the end: what followed it then is still there, or came, or went and has a gap of
+        // its own (it can be both: moved).
+        let mut gone: Option<(usize, usize)> = None;
+        if !gaps.is_empty() {
+            let mut follows: lode_dom::NodeSet = gaps.iter().copied().flatten().collect();
+            let mut see = |i: usize| {
+                let (from, end) = gone.unwrap_or((i, i));
+                gone = Some((from.min(i), end.max(i)));
+            };
+            for (i, (kid, _)) in kids.iter().enumerate() {
+                if follows.is_empty() {
+                    break;
+                }
+                if follows.remove(kid) {
+                    see(i);
+                }
+            }
+            if gaps.contains(&None) {
+                see(kids.len());
+            }
+            gone = gone.or(Some((0, kids.len())));
+        }
+        let came = new().next().zip(new().next_back());
+        let (from, end) = match (gone, came) {
+            (Some((from, end)), Some((first, last))) => (from.min(first), end.max(last)),
+            (Some(gone), None) => gone,
+            (None, Some(came)) => came,
+            // Only text came or went.
+            (None, None) => return,
         };
         let mut places = vec![ANY; kids.len()];
         for (i, place) in places.iter_mut().enumerate() {
             if i >= from || self.from_end_beside {
                 *place |= FROM_START;
             }
-            if i <= to {
+            if i < end {
                 *place |= FROM_END;
             }
         }
         // Another one than before is the first if a new one is, and then the first that is not
-        // new was the first; or if the first went. So for each type, and at the end.
+        // new was the first; or if one before it went. So for each type, and at the end.
         let mut ends = |order: &mut dyn Iterator<Item = usize>, one: u8, of_type: u8| {
+            let went = |i: usize| match (gone, one) {
+                (Some((from, _)), FIRST) => from <= i,
+                (Some((_, end)), _) => i < end,
+                (None, _) => false,
+            };
             // What was seen: anything, and one that is not new.
             let mut any = [false; 2];
             let mut types: HashMap<&str, [bool; 2]> = HashMap::new();
-            let see = |seen: &mut [bool; 2], old: bool| {
-                let moved = old && !seen[1] && (seen[0] || removed);
+            let see = |seen: &mut [bool; 2], i: usize, old: bool| {
+                let moved = old && !seen[1] && (seen[0] || went(i));
                 *seen = [true, seen[1] || old];
                 moved
             };
             for i in order {
                 let old = !is_new(i);
-                if see(&mut any, old) {
+                if see(&mut any, i, old) {
                     places[i] |= one;
                 }
                 if self.asked & of_type != 0 {
                     let name = kids[i].1.name.as_str();
-                    if see(types.entry(name).or_default(), old) {
+                    if see(types.entry(name).or_default(), i, old) {
                         places[i] |= of_type;
                     }
                 } else if any[1] {
@@ -364,6 +545,9 @@ impl Places {
         };
         ends(&mut (0..kids.len()), FIRST, FIRST_OF_TYPE);
         ends(&mut (0..kids.len()).rev(), LAST, LAST_OF_TYPE);
+        let parents = Parents::new(doc, parent);
+        let unnamed = self.unnamed.iter();
+        let unnamed: Vec<&Place> = unnamed.filter(|p| parents.have(p.above.as_ref())).collect();
         let mut names = Vec::new();
         for (i, &(node, data)) in kids.iter().enumerate() {
             let place = places[i];
@@ -371,26 +555,29 @@ impl Places {
                 continue;
             }
             let mut look = |p: &Place| {
-                if p.own & place != 0 {
+                if p.own {
                     own(node);
                 }
-                if p.others & place != 0 {
+                if !p.to.is_empty() {
                     others(node, &p.to);
                 }
             };
-            look(&self.unnamed);
+            let asks = |p: &&Place| p.asks & place != 0;
+            unnamed.iter().copied().filter(asks).for_each(&mut look);
             if !self.named.is_empty() {
                 names_of(data, &mut names);
-                for p in names.iter().filter_map(|n| self.named.get(n)) {
-                    look(p);
-                }
+                let named = names.iter().filter_map(|n| self.named.get(n)).flatten();
+                named
+                    .filter(asks)
+                    .filter(|p| parents.have(p.above.as_ref()))
+                    .for_each(look);
             }
         }
     }
 }
 
 /// Most sets of targets looked for at once, before everything below counts as meant.
-const MAX_ACTIVE: usize = 8;
+const MAX_ACTIVE: usize = 24;
 
 /// The elements that the targets of `starts` mean, each looked for below its key in the flat
 /// tree, and those with too many things to look for below them, which stand for everything there.
@@ -419,11 +606,12 @@ pub(crate) fn find(
         }
         active.clear();
         active.push((targets, 0));
-        // The children to visit, and how much was looked for above them.
-        let mut stack = vec![(doc.flat_children(start), 0)];
+        // The children to visit, how much was looked for above them, and how many levels are
+        // meant from there on, whatever is in them.
+        let mut stack = vec![(doc.flat_children(start), 0, 0u8)];
         loop {
             let depth = stack.len();
-            let Some((kids, before)) = stack.last_mut() else {
+            let Some((kids, before, meant)) = stack.last_mut() else {
                 break;
             };
             let Some(n) = kids.next() else {
@@ -431,30 +619,41 @@ pub(crate) fn find(
                 stack.pop();
                 continue;
             };
+            let meant = *meant;
+            let mut meant_below = match meant {
+                ALL_LEVELS => ALL_LEVELS,
+                n => n.saturating_sub(1),
+            };
             let level = |from: usize| u8::try_from(depth - from).unwrap_or(ALL_LEVELS - 1);
             if let Some(data) = doc.element(n) {
                 if skip(n) {
                     continue;
                 }
                 names_of(data, &mut names);
-                if active.iter().any(|&(t, from)| t.hit(level(from), &names)) {
+                if meant > 0 || active.iter().any(|&(t, from)| t.hit(level(from), &names)) {
                     found.push(n);
+                }
+                for (t, _) in &active {
+                    meant_below = meant_below.max(t.levels_under(&names));
                 }
             }
             let more = starts.get(&n);
-            let below = more.is_some()
+            let below = meant_below > 0
+                || more.is_some()
                 || above.contains(&n)
                 || active.iter().any(|&(t, from)| t.reaches_below(level(from)));
             if !below {
                 continue;
             }
+            // Anchors of `:has()` in each other ask for the same.
+            let more = more.filter(|m| !active.iter().any(|(t, _)| t.covers(m)));
             if active.len() == MAX_ACTIVE && more.is_some() {
                 everything.push(n);
                 continue;
             }
             let before = active.len();
             active.extend(more.map(|t| (t, depth)));
-            stack.push((doc.flat_children(n), before));
+            stack.push((doc.flat_children(n), before, meant_below));
         }
     }
     (found, everything)

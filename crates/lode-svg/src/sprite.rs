@@ -51,7 +51,7 @@ fn taken(
     }
     let file = File {
         by_id,
-        rules: rules(root)?,
+        rules: rules(root, None)?,
         prefix,
     };
     let one = |id: &&str| {

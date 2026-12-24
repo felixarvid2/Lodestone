@@ -65,7 +65,7 @@
             const dynamic = fixed === undefined && get(priorities,signal) ? signal : null;
             const p = priority(fixed === undefined ? get(priorities,signal) ?? "user-visible" : fixed);
             if (signal != null && reason(signal) !== undefined) throw reason(signal);
-            if (size(jobs) >= 256) throw quota();
+            if (size(jobs) >= 4096) throw quota();
             const j = {__proto__:null,dynamic,id:0};
             const unwatch = signal == null ? null : watch(signal, why => {
                 if (del(jobs,j)) { schedule(j.id,-1); fail(why) }
@@ -86,7 +86,14 @@
     if (C.timed) {
         value("TaskController",TaskController);
         value("TaskSignal",TaskSignal);
-        value("scheduler",{postTask,yield(){return postTask(()=>undefined)}});
+        const only = {__proto__:null};
+        class Scheduler {
+            constructor(k) {if (k !== only) throw new Type("Illegal constructor")}
+            postTask(callback, options = null) {return postTask(callback, options)}
+            yield() {return postTask(()=>undefined)}
+        }
+        value("Scheduler",Scheduler);
+        value("scheduler",new Scheduler(only));
     }
 
     const pending = new C.Set(), held = new C.Set(), data = new P.WeakMap(), token = {__proto__:null};
@@ -161,13 +168,13 @@
                 if (name[0] === "-" || steal && (check || mode !== "exclusive") || signal && (steal || check))
                     throw new Exception("Invalid lock options","NotSupportedError");
                 if (signal != null && reason(signal) !== undefined) throw stop();
-                if (size(pending) >= 128) throw quota();
+                if (size(pending) >= 1024) throw quota();
                 const j = {__proto__:null,name,mode,signal,callback,resolve:accept,reject,active:true,unwatch:null};
                 if (steal) {
                     each(held,h => {
                         if (h.name === name) {del(held,h);h.active=false;h.reject(stop())}
                     });
-                    if (size(held) >= 128) throw quota();
+                    if (size(held) >= 1024) throw quota();
                     grant(j);
                     return;
                 }

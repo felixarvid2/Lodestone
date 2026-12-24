@@ -529,6 +529,8 @@ impl CssomBlock {
             .trim()
             .to_owned();
         Some(Entry {
+            wide: false,
+            sets: Default::default(),
             name,
             value,
             important: false,

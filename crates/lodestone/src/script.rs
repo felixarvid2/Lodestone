@@ -66,7 +66,7 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use lode_dom::{Document, NodeData, NodeId};
+use lode_dom::{Document, NodeData, NodeId, NodeMap};
 use lode_html::ScriptStart;
 use lode_js::console::{MAX_MESSAGE_BYTES, truncate_message};
 use lode_js::dom::{HostEvent, HostTarget};
@@ -330,7 +330,7 @@ pub(crate) struct ScriptHost {
     /// spec's script text slot), until it is prepared: a script that changed since needs a
     /// trusted source under Trusted Types (`ScriptHost::trusted_parsed`).
     /// With it, where the parser saw the script's text start in the document's source.
-    parsed_sources: std::collections::HashMap<NodeId, (ScriptSource, Option<ScriptStart>)>,
+    parsed_sources: NodeMap<(ScriptSource, Option<ScriptStart>)>,
     /// See [`ScriptHost::take_written`].
     written: Option<String>,
     /// The parser waits for the script it finished.
@@ -1451,6 +1451,9 @@ impl ScriptHost {
             el.js_mut().set_user_agent(lode_net::DEFAULT_USER_AGENT);
             el.configure_view(self.hidden, self.max_touch);
             el.js_mut().set_online(self.online);
+            if self.loader.as_ref().is_some_and(Loader::keeps_responses) {
+                el.js_mut().set_preloads();
+            }
             if let Some(modules) = &self.modules {
                 el.js_mut().set_code_partition(modules.partition.clone());
             }
@@ -2267,7 +2270,9 @@ mod tests {
         run_source(
             &mut host,
             &mut doc,
-            "var e = document.getElementById('a'); e.setAttribute('x','1'); e = null;",
+            // Enough for the collection at the end to be worthwhile.
+            "var e = document.getElementById('a'); e.setAttribute('x','1'); e = null;
+             var all = []; for (var i = 0; i < 100000; i++) all.push({i}); all = null;",
         );
         let a = doc
             .descendants(doc.root())

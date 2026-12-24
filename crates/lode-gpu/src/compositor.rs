@@ -389,7 +389,7 @@ impl Compositor {
             frame: 0,
             budget: DEFAULT_TILE_BUDGET,
             stats: CompositorStats::default(),
-            boxes: BoxScroll::new(),
+            boxes: BoxScroll::default(),
             history: VecDeque::new(),
             stale: HashMap::new(),
             stale_thumb: None,
@@ -1377,7 +1377,8 @@ mod tests {
             scroll_y: 0,
         };
         let h = vp.height as i32;
-        let keys = |offsets, budget| scroll_keys(&scene, vp, &BoxScroll::new(), 0, offsets, budget);
+        let keys =
+            |offsets, budget| scroll_keys(&scene, vp, &BoxScroll::default(), 0, offsets, budget);
         let normal = keys([h, h], 256);
         assert_eq!(normal.len(), 48);
         assert_eq!(keys([h, 2 * h], 0), normal);

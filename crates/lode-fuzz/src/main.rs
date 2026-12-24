@@ -48,6 +48,8 @@ const IMAGE_SEEDS: &[&str] = &[
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
     "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
     "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==",
+    // AVIF with an alpha item.
+    "AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAGGbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAOcGl0bQAAAAAAAQAAACxpbG9jAAAAAEQAAAIAAQAAAAEAAAG/AAAAJQACAAAAAQAAAa4AAAARAAAAQmlpbmYAAAAAAAIAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAABppbmZlAgAAAAACAABhdjAxQWxwaGEAAAAAGmlyZWYAAAAAAAAADmF1eGwAAgABAAEAAADDaXBycAAAAJ1pcGNvAAAAFGlzcGUAAAAAAAAACAAAAAgAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOBAAwAAAAAE2NvbHJuY2x4AAEADQAGgAAAAA5waXhpAAAAAAEIAAAADGF2MUOBABwAAAAAOGF1eEMAAAAAdXJuOm1wZWc6bXBlZ0I6Y2ljcDpzeXN0ZW1zOmF1eGlsaWFyeTphbHBoYQAAAAAeaXBtYQAAAAAAAAACAAEEAQKDBAACBAEFhgcAAAA+bWRhdBIACgUYCL9lUDIGGAAAARAPEgAKCBgIv2yAhoNCMhcZR4eGIYAAaAAAAJBAyRxhSIewuhzxEQ==",
 ];
 
 /// Targets `all` leaves out: `frames` builds a page with up to a dozen script contexts per input,
@@ -250,12 +252,13 @@ fn generated(target: &str, rng: &mut Rng, max_len: usize) -> Vec<u8> {
         "image_decode" => {
             // A format signature (or none) followed by random bytes: each decoder is chosen by
             // the real format sniffing and fed noise.
-            const MAGIC: [&[u8]; 6] = [
+            const MAGIC: [&[u8]; 7] = [
                 b"BM",
                 b"\x89PNG\r\n\x1a\n",
                 b"GIF89a",
                 b"RIFF\0\0\0\0WEBPVP8L",
                 b"\xff\xd8\xff\xe0\0\x10JFIF\0",
+                b"\0\0\0\x14ftypavif\0\0\0\0avif",
                 b"",
             ];
             let mut v = MAGIC[rng.below(MAGIC.len() as u32) as usize].to_vec();

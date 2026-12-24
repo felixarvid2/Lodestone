@@ -5,7 +5,7 @@ use crate::dom::{
     traversal::{AttrNode, copy_attribute},
 };
 
-fn allocate(d: &mut Document, data: NodeData, namespace: Option<&str>) -> NodeId {
+fn allocate(d: &mut Document, data: NodeData, namespace: Option<&str>, cdata: bool) -> NodeId {
     match data {
         NodeData::Document => d.root(),
         NodeData::Element(e) => match namespace {
@@ -14,6 +14,7 @@ fn allocate(d: &mut Document, data: NodeData, namespace: Option<&str>) -> NodeId
         },
         NodeData::TemplateContents => d.create_template_contents(),
         NodeData::ShadowRoot(init) => d.create_shadow_root(init),
+        NodeData::Text(t) if cdata => d.create_cdata_section(t),
         NodeData::Text(t) => d.create_text(t),
         NodeData::Comment(c) => d.create_comment(c),
         NodeData::Doctype {
@@ -113,9 +114,10 @@ pub(super) fn clone_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) ->
     for (n, parent, _) in nodes {
         let data = doc.data(n).clone();
         let namespace = doc.xml_namespace(n).map(str::to_owned);
+        let cdata = doc.is_cdata_section(n);
         let own = other.is_none();
         let dest = other.as_mut().unwrap_or(&mut doc);
-        let copy = allocate(dest, data, namespace.as_deref());
+        let copy = allocate(dest, data, namespace.as_deref(), cdata);
         if own {
             scripts.copied(dest, n, copy);
         }
@@ -145,7 +147,10 @@ pub(super) fn normalize(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsRes
         let mut len = 0;
         for child in visible_children(&d, p).map(Some).chain([None]) {
             if let Some(n) = child {
-                if let NodeData::Text(s) = d.data(n) {
+                // CDATA sections are not "exclusive Text nodes": they stay, and end a run.
+                if let NodeData::Text(s) = d.data(n)
+                    && !d.is_cdata_section(n)
+                {
                     len += s.len();
                     if len > MAX_TEXT_BYTES {
                         return Err(shared.exc("QuotaExceededError", "normalized text is too long"));
@@ -320,7 +325,12 @@ pub(super) fn transfer(
     };
     let mut ids = Vec::with_capacity(nodes.len());
     for &(n, parent, _) in &nodes {
-        let copy = allocate(&mut to, from.data(n).clone(), from.xml_namespace(n));
+        let copy = allocate(
+            &mut to,
+            from.data(n).clone(),
+            from.xml_namespace(n),
+            from.is_cdata_section(n),
+        );
         if let Some(p) = parent {
             to.graft(ids[p], copy);
         }

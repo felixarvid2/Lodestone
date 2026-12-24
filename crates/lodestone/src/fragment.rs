@@ -20,10 +20,9 @@
 //!   restore it (clamped to the document), after the page was rebuilt or between fragment
 //!   entries. Reload and new navigations start at the top (or the fragment's target).
 
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use lode_dom::NodeId;
+use lode_dom::{NodeId, NodeMap, NodeSet};
 use lode_layout::{LayoutBox, Rect};
 
 use crate::{
@@ -177,7 +176,7 @@ pub(crate) fn indicated_element(doc: &lode_dom::Document, fragment: &str) -> Opt
 /// Smallest y of every node that has a box, a line, a text run or an inline fragment, in
 /// document px. Layout coordinates are parent-relative, so the walk accumulates the offsets of
 /// the boxes above on an explicit stack.
-fn collect_positions(root: &LayoutBox, out: &mut HashMap<NodeId, f32>) {
+fn collect_positions(root: &LayoutBox, out: &mut NodeMap<f32>) {
     let mut put = |n: NodeId, y: f32| {
         let e = out.entry(n).or_insert(y);
         *e = e.min(y);
@@ -220,7 +219,7 @@ pub(crate) fn fragment_target(
     }
     let target = indicated_element(doc, fragment)?;
     let root = layout.root.as_ref()?;
-    let mut positions = HashMap::new();
+    let mut positions = NodeMap::default();
     collect_positions(root, &mut positions);
     let found = doc
         .descendants(doc.root())
@@ -496,7 +495,7 @@ impl View {
         let Some(page) = self.page.as_ref() else {
             return false;
         };
-        let mut positions = HashMap::new();
+        let mut positions = NodeMap::default();
         if let Some(root) = page.layout.root.as_ref() {
             collect_positions(root, &mut positions)
         }
@@ -525,7 +524,7 @@ impl View {
         let Some(node) = node else {
             return y;
         };
-        let mut wanted = HashSet::new();
+        let mut wanted = NodeSet::default();
         wanted.insert(node);
         let rect = page.element_rects(&wanted).get(&node).copied();
         let rect = Rect {

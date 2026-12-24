@@ -271,9 +271,9 @@ pub(crate) const MAX_GRID_WORK: usize = 4_000_000;
 /// whose subtrees are laid out again and again.
 pub(crate) const MAX_GRID_TRACK_BUDGET: usize = 2_000_000;
 /// Layout work (boxes laid out plus text, over the whole subtree) that the re-layouts of
-/// stretched grid items may spend per layout pass, besides the flex budget of 1024 re-layouts.
+/// stretched grid items may spend per layout pass, besides the flex budget of re-layouts.
 /// The count alone does not bound the time: each re-layout lays out a whole subtree.
-pub(crate) const MAX_GRID_RELAYOUT_WORK: usize = 20_000;
+pub(crate) const MAX_GRID_RELAYOUT_WORK: usize = 600_000;
 /// Tracks per axis of a grid once the pass's track budget is spent (items beyond overlap).
 pub(crate) const FALLBACK_TRACKS: usize = 32;
 /// Items of nested subgrids that one grid layout looks at while it sizes its columns, all
@@ -1410,7 +1410,10 @@ fn distribute_of_justify(cs: &ComputedStyle) -> Distribute {
 
 fn distribute_of_align(a: AlignContent) -> Distribute {
     match a {
-        AlignContent::Stretch | AlignContent::FlexStart | AlignContent::Start => Distribute::Start,
+        AlignContent::Stretch
+        | AlignContent::FlexStart
+        | AlignContent::Start
+        | AlignContent::Baseline => Distribute::Start,
         AlignContent::FlexEnd | AlignContent::End => Distribute::End,
         AlignContent::Center => Distribute::Center,
         AlignContent::SafeCenter => Distribute::SafeCenter,
@@ -2161,6 +2164,9 @@ struct GItem<'b> {
     row: Contrib,
     justify: AlignItems,
     align: AlignItems,
+    /// The item is a subgrid of a grid in the inline and in the block axis: it fills its area
+    /// there whatever its own alignment, size and `auto` margins say (CSS Grid 2 §9).
+    fills: (bool, bool),
     /// Used content width.
     width: f32,
     /// A percentage `height` / `min-height` / `max-height`: it needs its area's height.
@@ -2334,14 +2340,19 @@ fn lanes_align_shift(align: AlignItems, free: f32, fill_reverse: bool) -> f32 {
     match align.with_room(free) {
         AlignItems::FlowEnd => free,
         AlignItems::AnchorCenter | AlignItems::Center | AlignItems::SafeCenter => free / 2.0,
-        AlignItems::Start | AlignItems::FlexStart => {
+        AlignItems::Start | AlignItems::FlexStart | AlignItems::SelfStart | AlignItems::Left => {
             if fill_reverse {
                 free
             } else {
                 0.0
             }
         }
-        AlignItems::End | AlignItems::FlexEnd | AlignItems::SafeEnd | AlignItems::SafeFlexEnd => {
+        AlignItems::End
+        | AlignItems::FlexEnd
+        | AlignItems::SafeEnd
+        | AlignItems::SafeFlexEnd
+        | AlignItems::SelfEnd
+        | AlignItems::Right => {
             if fill_reverse {
                 0.0
             } else {
@@ -2569,6 +2580,13 @@ fn lanes_used(sizes: &[f32], start: usize, span: usize) -> f32 {
         .map_or(0.0, |s| s.iter().sum())
 }
 
+/// The alignment of an item in the inline axis, `left` and the like as `start` or `end`.
+fn own_justify(item: &ComputedStyle, container: &ComputedStyle) -> AlignItems {
+    let rtl = |s: &ComputedStyle| s.direction == lode_css::Direction::Rtl;
+    let own = item.justify_self.unwrap_or(container.justify_items);
+    own.in_direction(rtl(item), rtl(container))
+}
+
 /// `flow-start` / `flow-end` resolved against a direction: they are the start and end of the
 /// placement direction, so with `reverse` (the lanes run from the inline end) the two swap.
 /// Without one they act as `start` / `end`.
@@ -2644,7 +2662,9 @@ fn align_axis(a: AlignItems, free: f32, start: Option<f32>, end: Option<f32>) ->
     } else {
         let offset = match a.with_room(free) {
             AlignItems::AnchorCenter | AlignItems::Center => free / 2.0,
-            AlignItems::End | AlignItems::FlexEnd | AlignItems::FlowEnd => free,
+            AlignItems::End | AlignItems::FlexEnd | AlignItems::FlowEnd | AlignItems::SelfEnd => {
+                free
+            }
             _ => 0.0,
         };
         (finite(offset), start.unwrap_or(0.0), end.unwrap_or(0.0))
@@ -2666,6 +2686,9 @@ fn used_width(it: &GItem, area_w: f32) -> f32 {
         return crate::replaced::used_size(st, natural, Some(area_w), None).0;
     }
     let avail = non_negative(area_w - it.ph - it.margin_sum(1, 3));
+    if it.fills.0 {
+        return avail;
+    }
     let keywords = st.size_keywords.any().then_some(it.intr);
     let sizes = width_sizes(st, Some(area_w), it.ph, Some(avail), keywords);
     let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
@@ -2702,6 +2725,9 @@ fn own_size(node: &BoxNode) -> Option<Option<crate::replaced::Natural>> {
 /// makes the height its content's block size (see [`crate::block::Geometry`]'s block-axis
 /// keywords), so it is not stretched.
 fn stretched_height(it: &GItem, area_h: f32) -> Option<f32> {
+    if it.fills.1 {
+        return Some(non_negative(area_h - it.margin_sum(0, 2) - it.pv));
+    }
     let st = &it.node.style;
     let stretched = it.align == AlignItems::Stretch
         && (st.align_self == Some(AlignItems::Stretch) || own_size(it.node).is_none())
@@ -3006,10 +3032,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             // `flow-start` / `flow-end` follow the placement direction in the lanes; the
             // stacking axis resolves them with the fill direction (see `lanes_align_shift`).
             let st = &it.node.style;
-            it.justify = flow_relative(
-                st.justify_self.unwrap_or(cs.justify_items),
-                dir.track_reverse,
-            );
+            it.justify = flow_relative(own_justify(st, cs), dir.track_reverse);
             it.align = AlignItems::Start;
             it.pct_height = false;
             aligns.push(st.align_self.unwrap_or(cs.align_items));
@@ -3532,7 +3555,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let st = &it.node.style;
             it.align = flow_relative(st.align_self.unwrap_or(cs.align_items), dir.track_reverse);
             it.justify = AlignItems::Start;
-            justifies.push(st.justify_self.unwrap_or(cs.justify_items));
+            justifies.push(own_justify(st, cs));
             // `dense` backtracks into a space the layout skipped, if one matches; the
             // openings it splits already moved the running positions.
             let mut moved = false;
@@ -4068,11 +4091,18 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         cbw: f32,
     ) -> GItem<'b> {
         let st = &node.style;
+        let of_grid = matches!(cs.display, Display::Grid | Display::InlineGrid);
+        let fills = (
+            of_grid && is_column_subgrid(node),
+            of_grid && is_row_subgrid(node),
+        );
+        let margin =
+            |m: &LengthPercentageAuto, fills: bool| resolve_margin(m, cbw).or(fills.then_some(0.0));
         let margins = [
-            resolve_margin(&st.margin.top, cbw),
-            resolve_margin(&st.margin.right, cbw),
-            resolve_margin(&st.margin.bottom, cbw),
-            resolve_margin(&st.margin.left, cbw),
+            margin(&st.margin.top, fills.1),
+            margin(&st.margin.right, fills.0),
+            margin(&st.margin.bottom, fills.1),
+            margin(&st.margin.left, fills.0),
         ];
         let ph = horizontal_edges(st, cbw);
         let pv = vertical_edges(st, cbw);
@@ -4096,8 +4126,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             intr,
             col: column_contribution(self.scrolls_content(node), st, intr, ph, m),
             row: Contrib::default(),
-            justify: flow_relative(st.justify_self.unwrap_or(cs.justify_items), false),
-            align: flow_relative(st.align_self.unwrap_or(cs.align_items), false),
+            justify: match fills.0 {
+                true => AlignItems::Stretch,
+                false => flow_relative(own_justify(st, cs), false),
+            },
+            align: match fills.1 {
+                true => AlignItems::Stretch,
+                false => flow_relative(st.align_self.unwrap_or(cs.align_items), false),
+            },
+            fills,
             width: 0.0,
             pct_height: is_pct(st.height.clone())
                 || is_pct(st.min_height.clone())
@@ -4792,6 +4829,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         for it in items.iter_mut() {
             let (cx, aw) = extent(col_sizes, col_pos, it.area.col, it.area.cols);
             let (ry, ah) = extent(row_sizes, row_pos, it.area.row, it.area.rows);
+            if it.pct_height
+                && it.node.style.justify_self != Some(AlignItems::Stretch)
+                && let Some(natural) = own_size(it.node)
+            {
+                // The height of the area decides the width of a picture through its ratio.
+                let st = &it.node.style;
+                it.width = crate::replaced::used_size(st, natural, Some(aw), Some(ah)).0;
+            }
             // Columns are laid out from the inline-start edge; in an `rtl` grid that is the
             // right one, so the item's start margin is its right margin and its place is
             // mirrored below.
@@ -4917,7 +4962,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     ) -> Box<Measured<'b>> {
         let height_differs = forced.is_some_and(|h| (it.natural - h).abs() > 0.01);
         let pct = it.pct_height && area_h.is_some();
-        if height_differs || pct || rerun {
+        let relayout = height_differs && (it.measured.is_none() || !self.ignores_height(it.node));
+        if relayout || pct || rerun {
             let budget = self.flex_budget.get();
             let work = self.grid_relayout_work.get();
             if budget > 0 && work > 0 {

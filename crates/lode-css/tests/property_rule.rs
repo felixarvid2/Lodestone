@@ -353,6 +353,33 @@ fn colour_number_and_other_types() {
     assert_eq!(dp(&css).1.width, w(1.0));
 }
 
+/// The widths and font sizes are Chromium's (archive.org sizes its menu this way).
+#[test]
+fn em_is_the_elements_own_font_size_when_that_uses_var() {
+    let pre = format!(
+        "{}{} body {{ font-size: 10px }} div {{ width: var(--u) }}",
+        reg("--u", "<length>", true, "1px"),
+        reg("--w", "<length>", true, "1px")
+    );
+    for (decls, size, width) in [
+        ("font-size: var(--n, 20px); --u: 1em", 20., 20.),
+        (
+            "--k: 30px; font: var(--k)/1 serif; --u: calc(1em / 2)",
+            30.,
+            15.,
+        ),
+        ("--k: 2em; font-size: var(--k); --u: 1em", 20., 20.),
+        ("font-size: var(--w); --w: 25px; --u: 2em", 25., 50.),
+        ("font-size: var(--n); --u: 3em", 10., 30.),
+    ] {
+        let s = dp(&format!("{pre} div {{ {decls} }}")).0;
+        assert_eq!((s.font_size, s.width), (size, w(width)), "{decls}");
+    }
+    // A font size that depends on its own `em` is invalid: the parent's.
+    let s = dp(&format!("{pre} div {{ font-size: var(--w); --w: 2em }}")).0;
+    assert_eq!(s.font_size, 10.);
+}
+
 #[test]
 fn robustness() {
     // More rules than the cap: the surplus is dropped with a diagnostic.

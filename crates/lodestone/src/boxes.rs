@@ -7,24 +7,23 @@
 //! tree with their containers scrolled and their sticky boxes placed.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 
-use lode_dom::NodeId;
+use lode_dom::{NodeId, NodeMap};
 use lode_layout::{LayoutBox, LayoutTree};
 
 /// The index of one layout, empty until something is asked of it.
 #[derive(Default)]
 pub(crate) struct Boxes {
     boxes: OnceCell<Vec<Place>>,
-    of_node: OnceCell<HashMap<NodeId, Span>>,
-    lines: OnceCell<HashMap<NodeId, Vec<Line>>>,
+    of_node: OnceCell<NodeMap<Span>>,
+    lines: OnceCell<NodeMap<Vec<Line>>>,
     /// Where the elements in an inline `<svg>` are, by the outermost one.
-    pub(crate) svgs: RefCell<HashMap<NodeId, Rc<Shapes>>>,
+    pub(crate) svgs: RefCell<NodeMap<Rc<Shapes>>>,
 }
 
 /// Where the rendered elements in an inline `<svg>` are.
-pub(crate) type Shapes = HashMap<NodeId, lode_svg::bounds::Place>;
+pub(crate) type Shapes = NodeMap<lode_svg::bounds::Place>;
 
 /// Which box of its parent a box is.
 #[derive(Clone, Copy)]
@@ -63,7 +62,7 @@ impl Boxes {
     fn places(&self, tree: &LayoutTree) -> &[Place] {
         self.boxes.get_or_init(|| {
             let mut places: Vec<Place> = Vec::new();
-            let mut of_node: HashMap<NodeId, Span> = HashMap::new();
+            let mut of_node: NodeMap<Span> = Default::default();
             let mut stack: Vec<(&LayoutBox, u32, Slot)> =
                 tree.root.iter().map(|b| (b, 0, Slot::Root)).collect();
             while let Some((b, parent, slot)) = stack.pop() {
@@ -156,7 +155,7 @@ impl Boxes {
     /// The lines with text or an inline box of `node` in them.
     pub(crate) fn lines(&self, tree: &LayoutTree, node: NodeId) -> &[Line] {
         let lines = self.lines.get_or_init(|| {
-            let mut lines: HashMap<NodeId, Vec<Line>> = HashMap::new();
+            let mut lines: NodeMap<Vec<Line>> = Default::default();
             for holder in 0..self.places(tree).len() as u32 {
                 let Some(b) = self.path(tree, holder).last() else {
                     continue;

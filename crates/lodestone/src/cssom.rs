@@ -71,7 +71,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use lode_css::{ComputedStyle, Display, Position, StyledDocument, UsedValues};
-use lode_dom::{Document, NodeId};
+use lode_dom::{Document, NodeId, NodeMap};
 use lode_js::dom::cssom::{CaretQuery, CaretUnit};
 use lode_js::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo, VisiblePart};
 use lode_layout::{LayoutBox, LayoutTree, Point, Rect};
@@ -238,11 +238,22 @@ impl Snapshot<'_> {
             border_box: (inv(bb.width), inv(bb.height)),
             margin: {
                 let mut margin = edges(d.margin).map(inv);
-                // A rendered legend is moved over the border with its margin.
-                if let (true, lode_css::LengthPercentageAuto::Px(own)) =
-                    (self.doc.is_element(node, "legend"), &style.margin.top)
+                let own = &style.margin;
+                // A length is itself. Layout gives the margin at the end of an over-constrained
+                // block what is left of the line, and a rendered legend's the way to the border.
+                for (used, own) in
+                    margin
+                        .iter_mut()
+                        .zip([&own.top, &own.right, &own.bottom, &own.left])
                 {
-                    margin[0] = inv(*own);
+                    if let lode_css::LengthPercentageAuto::Px(own) = own {
+                        *used = *own;
+                    }
+                }
+                if let lode_css::LengthPercentageAuto::Percent(own) = own.right
+                    && matches!(style.position, Position::Static | Position::Relative)
+                {
+                    margin[1] = inv(f.parent_content.width * own / 100.0);
                 }
                 margin
             },
@@ -2105,7 +2116,7 @@ pub(crate) struct ScrollState {
     pub(crate) smooth: crate::smooth::Scrolls,
     pub(crate) x: f32,
     pub(crate) y: f32,
-    pub(crate) offsets: std::collections::HashMap<NodeId, (f32, f32)>,
+    pub(crate) offsets: NodeMap<(f32, f32)>,
 }
 
 impl ScrollState {

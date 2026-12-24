@@ -104,6 +104,31 @@ fn unknown_at_rules_and_blocks_are_skipped() {
 }
 
 #[test]
+fn the_end_of_the_text_closes_a_value() {
+    for (name, value) in [
+        ("width", "calc(100% - (4px)"),
+        ("width", "fit-content(1px"),
+        ("width", "calc-size(min-content, size * 2"),
+        ("width", "anchor-size(--foo width, 10px"),
+        ("top", "anchor(--a top, 10px"),
+        ("filter", "blur(1px"),
+        ("clip-path", "circle(5px"),
+        ("object-view-box", "inset(calc(1px + 2px)"),
+        ("math-depth", "add(1"),
+        ("color", "color-mix(in srgb, red, rgb(0, 0, 255)"),
+        ("background-image", "linear-gradient(red, rgb(1,2,3)"),
+        ("font-family", "\"abc"),
+        ("padding-top", "env(nothing, 3px"),
+    ] {
+        let end = if value.contains('(') { ")" } else { "\"" };
+        let of = |value: &str| format!("{:?}", one(&format!("{name}: {value}")));
+        let open = of(value);
+        assert_eq!(open, of(&format!("{value}{end}")), "{value}");
+        assert_ne!(open, of("unset"), "{value}");
+    }
+}
+
+#[test]
 fn unclosed_blocks_still_yield_rule() {
     let css = "p { color: red; margin-left: 5px";
     let (mut d, _, _, body) = skeleton("");
@@ -370,7 +395,7 @@ fn root_and_first_child() {
 fn invalid_selector_drops_whole_rule() {
     for bad in [
         "p, a:unknown-link-state { color: red }",
-        "p::cue { color: red }",
+        "p::cues { color: red }",
         "p + { color: red }",
         "p ~ { color: red }",
         "+ p { color: red }",
@@ -3125,7 +3150,14 @@ fn letter_spacing_values() {
     let inner = el(&mut d, outer, "p", &[("style", "font-size: 30px")]);
     let st = styled_only_style(&d);
     assert_eq!(st.get(inner).unwrap().letter_spacing, 10.0);
-    for bad in ["5%", "calc(10% + 1px)", "red", "1px 2px", "1", "auto"] {
+    // A percentage is of the font size (values from Chromium).
+    assert_eq!(
+        one("font-size: 20px; letter-spacing: 10%").letter_spacing,
+        2.0
+    );
+    let calc = "font-size: 20px; letter-spacing: calc(10% + 1px)";
+    assert_eq!(one(calc).letter_spacing, 3.0);
+    for bad in ["red", "1px 2px", "1", "auto"] {
         assert_eq!(
             one(&format!("letter-spacing: 7px; letter-spacing: {bad}")).letter_spacing,
             7.0,
@@ -3164,8 +3196,11 @@ fn word_spacing_values() {
     let st = styled_only_style(&d);
     assert_eq!(st.get(inner).unwrap().word_spacing, 10.0);
     assert_eq!(st.get(reset).unwrap().word_spacing, 0.0);
-    // Percentages are not implemented, so they are invalid, like every other bad value.
-    for bad in ["5%", "calc(10% + 1px)", "red", "1px 2px", "1", "auto", "-"] {
+    assert_eq!(
+        one("font-size: 20px; word-spacing: 100%").word_spacing,
+        20.0
+    );
+    for bad in ["red", "1px 2px", "1", "auto", "-"] {
         assert_eq!(
             one(&format!("word-spacing: 7px; word-spacing: {bad}")).word_spacing,
             7.0,
@@ -4829,7 +4864,7 @@ fn invalid_flex_values_are_dropped() {
         JustifyContent::Center
     );
     assert_eq!(
-        one("align-items: center; align-items: self-start").align_items,
+        one("align-items: center; align-items: left").align_items,
         AlignItems::Center
     );
     assert_eq!(
@@ -4987,6 +5022,8 @@ fn align_content_order_and_gap_parse() {
         ("end", AlignContent::End),
         ("safe center", AlignContent::SafeCenter),
         ("unsafe center", AlignContent::Center),
+        ("baseline", AlignContent::Baseline),
+        ("first baseline", AlignContent::Baseline),
     ] {
         assert_eq!(
             one(&format!("align-content: {v}")).align_content,
@@ -4994,7 +5031,7 @@ fn align_content_order_and_gap_parse() {
             "{v}"
         );
     }
-    for bad in ["baseline", "left", "safe left", "safe", "auto"] {
+    for bad in ["last baseline", "left", "safe left", "safe", "auto"] {
         assert_eq!(
             one(&format!("align-content: center; align-content: {bad}")).align_content,
             AlignContent::Center,
@@ -5448,7 +5485,7 @@ fn ua_stylesheet_styles_table_elements() {
 // ---------- filter ----------
 
 fn filt(decl: &str) -> Vec<FilterFunction> {
-    one(&format!("filter: {decl}")).filter
+    one(&format!("filter: {decl}")).filter.to_vec()
 }
 
 #[test]
@@ -5575,7 +5612,6 @@ fn filter_invalid_values_keep_the_previous_declaration() {
         "blur(1px) none",
         "sharpen(1)",
         "blur",
-        "blur(1px",
         "",
         "1px",
     ] {
@@ -5598,7 +5634,9 @@ fn filter_function_count_is_capped() {
 // ---------- backdrop-filter ----------
 
 fn backdrop(decl: &str) -> Vec<FilterFunction> {
-    one(&format!("backdrop-filter: {decl}")).backdrop_filter
+    one(&format!("backdrop-filter: {decl}"))
+        .backdrop_filter
+        .to_vec()
 }
 
 #[test]
@@ -5683,7 +5721,6 @@ fn backdrop_filter_rejects_invalid_values() {
         "gray",
         "none grayscale(1)",
         "grayscale(1), invert(1)",
-        "grayscale(1",
         "",
     ] {
         let decl = format!("backdrop-filter: invert(1); backdrop-filter: {bad}");
@@ -6063,6 +6100,10 @@ fn justify_items_and_self() {
         ("baseline", Baseline),
         ("first baseline", Baseline),
         ("last baseline", LastBaseline),
+        ("left", Left),
+        ("safe right", Right),
+        ("self-start", SelfStart),
+        ("self-end", SelfEnd),
     ] {
         let s = one(&format!(
             "justify-items: {keyword}; justify-self: {keyword}"
@@ -6072,7 +6113,7 @@ fn justify_items_and_self() {
             (expected, Some(expected))
         );
     }
-    for bad in ["legacy", "left", "self-start", "foo"] {
+    for bad in ["legacy", "left right", "self start", "foo"] {
         let s = one(&format!("justify-items: {bad}; justify-self: {bad}"));
         assert_eq!((s.justify_items, s.justify_self), (Stretch, None), "{bad}");
     }
@@ -6151,7 +6192,6 @@ fn mix_blend_mode_keywords_parse_and_invalid_values_are_rejected() {
     }
     // Invalid declarations are dropped: the earlier one stays.
     for bad in [
-        "plus-lighter",
         "plus-darker",
         "bogus",
         "multiply screen",
@@ -6218,7 +6258,7 @@ fn blend_properties_are_true_in_supports_except_plus_lighter() {
     assert!(red("(mix-blend-mode: normal)"));
     assert!(red("(isolation: isolate)"));
     assert!(red("(isolation: auto)"));
-    assert!(!red("(mix-blend-mode: plus-lighter)"));
+    assert!(red("(mix-blend-mode: plus-lighter)"));
     assert!(!red("(isolation: nope)"));
 }
 
@@ -6295,9 +6335,9 @@ fn size_keywords_parse_on_width_min_width_and_max_width() {
     let k = |p: &str, v: &str| {
         let s = one(&format!("{p}: {v}"));
         match p {
-            "width" => (s.width, s.size_keywords.width),
-            "min-width" => (s.min_width, s.size_keywords.min_width),
-            _ => (s.max_width, s.size_keywords.max_width),
+            "width" => (s.width, s.size_keywords.width.clone()),
+            "min-width" => (s.min_width, s.size_keywords.min_width.clone()),
+            _ => (s.max_width, s.size_keywords.max_width.clone()),
         }
     };
     for p in ["width", "min-width", "max-width"] {
@@ -6344,7 +6384,6 @@ fn size_keywords_reject_invalid_input() {
         "fit-content(min-content)",
         "fit-content(-5px)",
         "fit-content(1px 2px)",
-        "fit-content(1px",
         "fit-content(1px, 2px)",
         "fit-content 10px",
         "min-content 10px",
@@ -6375,9 +6414,9 @@ fn size_keywords_are_stored_on_the_block_axis() {
     let k = |p: &str, v: &str| {
         let s = one(&format!("{p}: {v}"));
         match p {
-            "height" => (s.height, s.size_keywords.height),
-            "min-height" => (s.min_height, s.size_keywords.min_height),
-            _ => (s.max_height, s.size_keywords.max_height),
+            "height" => (s.height, s.size_keywords.height.clone()),
+            "min-height" => (s.min_height, s.size_keywords.min_height.clone()),
+            _ => (s.max_height, s.size_keywords.max_height.clone()),
         }
     };
     for p in ["height", "min-height", "max-height"] {
@@ -6463,9 +6502,9 @@ fn stretch_parses_on_the_block_axis() {
     let k = |p: &str, v: &str| {
         let s = one(&format!("{p}: {v}"));
         match p {
-            "height" => (s.height, s.size_keywords.height),
-            "min-height" => (s.min_height, s.size_keywords.min_height),
-            _ => (s.max_height, s.size_keywords.max_height),
+            "height" => (s.height, s.size_keywords.height.clone()),
+            "min-height" => (s.min_height, s.size_keywords.min_height.clone()),
+            _ => (s.max_height, s.size_keywords.max_height.clone()),
         }
     };
     for p in ["height", "min-height", "max-height"] {
@@ -6517,9 +6556,9 @@ fn stretch_on_the_inline_axis_and_its_invalid_forms() {
         for v in ["stretch(10px)", "stretch(25%)"] {
             let s = one(&format!("{p}: 7px; {p}: {v}"));
             let stored = match p {
-                "width" | "inline-size" => (s.width, s.size_keywords.width),
-                "min-width" => (s.min_width, s.size_keywords.min_width),
-                _ => (s.max_width, s.size_keywords.max_width),
+                "width" | "inline-size" => (s.width, s.size_keywords.width.clone()),
+                "min-width" => (s.min_width, s.size_keywords.min_width.clone()),
+                _ => (s.max_width, s.size_keywords.max_width.clone()),
             };
             assert_eq!(
                 stored,
@@ -6534,7 +6573,6 @@ fn stretch_on_the_inline_axis_and_its_invalid_forms() {
         "stretch(min-content)",
         "stretch(-5px)",
         "stretch(1px 2px)",
-        "stretch(1px",
         "stretch(1px, 2px)",
         "stretch, 10px",
         "-webkit-stretch",
@@ -6666,14 +6704,15 @@ fn clip_path_is_reported_by_supports() {
         "polygon(0 0, 10px 0, 5px 10px)",
         "border-box",
         "circle(5px) content-box",
+        "path('M0 0')",
+        "fill-box",
+        "view-box",
     ] {
         assert!(red(&format!("(clip-path: {f})")), "{f}");
     }
     for f in [
         "url(#a)",
-        "path('M0 0')",
-        "fill-box",
-        "view-box",
+        "path('L0 0')",
         "polygon()",
         "shape(from 0 0)",
         "shape(from 0 0, line 1px 1px)",
@@ -8110,11 +8149,8 @@ fn mask_invalid_values_are_rejected() {
         "mask-composite: plus-lighter",
         "mask-mode: bogus",
         "mask-mode: alpha luminance",
-        "mask-clip: fill-box",
-        "mask-clip: stroke-box",
         "mask-clip: margin-box",
         "mask-origin: no-clip",
-        "mask-origin: view-box",
         "mask-size: -1px",
         "mask-size: 1px 2px 3px",
         "mask-repeat: sideways",
@@ -8491,13 +8527,11 @@ fn import_layer_and_supports_must_be_in_order_and_valid() {
     // A false supports() drops the import even when it names a layer.
     let s = author("@import 'a.css' layer(x) supports(not (display: grid));");
     assert!(s.imports().is_empty(), "{:?}", s.diagnostics());
-    // An unclosed layer() drops the import.
+    // The end of the text closes it, with the `;` inside.
     let s = author("@import 'a.css' layer(unclosed;");
     assert!(s.imports().is_empty(), "{:?}", s.diagnostics());
     assert!(
-        s.diagnostics()
-            .iter()
-            .any(|d| d.contains("unclosed layer()")),
+        s.diagnostics().iter().any(|d| d.contains("layer()")),
         "{:?}",
         s.diagnostics()
     );
@@ -9033,14 +9067,14 @@ fn animation_rule_and_list_limits_are_enforced() {
 #[test]
 fn animation_effect_count_is_bounded_even_for_empty_keyframes() {
     let (mut d, _, _, body) = skeleton("div{animation:x 1s infinite}@keyframes x{}");
-    for _ in 0..1030 {
+    for _ in 0..4100 {
         el(&mut d, body, "div", &[]);
     }
     let mut styles = styled(&d);
     let mut timeline = Transitions::new();
     timeline.after_style(&d, &mut styles, None);
-    assert_eq!(timeline.running(), 1024);
-    assert_eq!(timeline.take_events().len(), 1024);
+    assert_eq!(timeline.running(), 4096);
+    assert_eq!(timeline.take_events().len(), 4096);
 }
 
 // ---------- 3D transform functions and backface-visibility ----------
@@ -9889,7 +9923,6 @@ fn math_depth_parses_computes_and_is_inherited() {
         "add(1, 2)",
         "add(1) add(1)",
         "add(add(1))",
-        "add(1",
         "1.5",
         "1e2",
         "1px",
@@ -10256,13 +10289,7 @@ fn math_script_percentages_are_absolute_and_invert_when_exiting_scripts() {
         fn math_script_percentages(&self, _: &ComputedStyle) -> Option<(u8, u8)> {
             Some((80, 55))
         }
-        fn unit_ratios(
-            &self,
-            _: GenericFamily,
-            _: &[String],
-            _: u16,
-            _: bool,
-        ) -> Option<FontUnitRatios> {
+        fn unit_ratios(&self, _: &ComputedStyle) -> Option<FontUnitRatios> {
             None
         }
     }

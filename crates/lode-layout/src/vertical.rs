@@ -91,7 +91,7 @@ use std::collections::HashMap;
 use lode_css::{
     BoxSizing, ComputedStyle, ContainerType, ContentVisibility, Direction, Display, Edges, Float,
     InitialLetter, LengthPercentage, LengthPercentageAuto, Position, SharedStyle, SizeKeyword,
-    TextOrientation, TextOverflow, WritingMode,
+    TextOrientation, WritingMode,
 };
 use lode_dom::{Document, NodeData};
 use lode_text::ShapedGlyph;
@@ -929,7 +929,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         s.aspect_ratio = None;
         s.line_clamp = None;
         s.line_clamp_auto = false;
-        s.text_overflow = TextOverflow::Clip;
+        s.text_overflow = Default::default();
         s.content_visibility = ContentVisibility::Visible;
         s.container_type = ContainerType::Normal;
         s.contain = lode_css::Contain::NONE;
@@ -1039,7 +1039,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         s.aspect_ratio = None;
         s.line_clamp = None;
         s.line_clamp_auto = false;
-        s.text_overflow = TextOverflow::Clip;
+        s.text_overflow = Default::default();
         s.content_visibility = ContentVisibility::Visible;
         s.container_type = ContainerType::Normal;
         s.contain = lode_css::Contain::NONE;

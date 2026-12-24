@@ -169,12 +169,12 @@ fn realm_cap_survives_flood_and_resets_after_take() {
         r#"
         const mo=new MutationObserver(rs=>out.push(rs.length,rs[0].oldValue));
         mo.observe(p,{attributeOldValue:true});
-        for (let i=0;i<1100;i++) p.id=String(i);
+        for (let i=0;i<65600;i++) p.id=String(i);
         const records=mo.takeRecords();
-        out.push(records.length,records[0].oldValue,records[1023].oldValue);
+        out.push(records.length,records[0].oldValue,records[65535].oldValue);
         p.id='final';
     "#,
-        "1024|p|1022|1|1099",
+        "65536|p|65534|1|65599",
     );
 }
 
@@ -202,12 +202,12 @@ fn old_value_budget_is_shared_by_observers_and_recovers_on_disconnect() {
         r#"
         const a=new MutationObserver(()=>{}), b=new MutationObserver(()=>{});
         a.observe(t,{characterDataOldValue:true}); b.observe(t,{characterDataOldValue:true});
-        const data='x'.repeat(262144);
+        const data='x'.repeat(8388608);
         for(let i=0;i<12;i++) t.data=data;
         out.push(a.takeRecords().length+b.takeRecords().length);
         a.disconnect();t.data='small';out.push(b.takeRecords()[0].oldValue.length);
     "#,
-        "9|262144",
+        "9|8388608",
     );
 }
 

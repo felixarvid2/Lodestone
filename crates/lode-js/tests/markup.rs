@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 use lode_dom::{Document, Mutation, NodeId};
 use lode_js::{
     JsContext, Limits, Value,
-    dom::{MAX_FRAGMENT_BYTES, MAX_MARKUP_BYTES},
+    dom::{MAX_MARKUP_BYTES, MAX_SERIALIZED_BYTES},
 };
 
 fn page(run: impl FnOnce(&mut JsContext, Rc<RefCell<Document>>, NodeId) + Send + 'static) {
@@ -399,7 +399,7 @@ fn document_body_replacement_checks_the_element_before_detaching() {
 fn escaping_counts_towards_the_serialization_cap() {
     page(|c, doc, id| {
         doc.borrow_mut()
-            .append_text(id, &"&".repeat(MAX_FRAGMENT_BYTES / 5 + 1));
+            .append_text(id, &"&".repeat(MAX_SERIALIZED_BYTES / 5 + 1));
         exception(c, "m.innerHTML", "QuotaExceededError");
         exception(c, "m.outerHTML", "QuotaExceededError");
     });
@@ -553,6 +553,49 @@ fn dropped_parsed_documents_do_not_count() {
             "let n = 0; for (let i = 0; i < 100; i++) \
              n += new DOMParser().parseFromString('<p>' + i, 'text/html').body.children.length; String(n)",
             "100",
+        );
+    });
+}
+
+#[test]
+fn an_element_created_in_the_html_namespace_is_an_html_element() {
+    page(|c, _, _| {
+        c.eval(
+            "const X = 'http://www.w3.org/1999/xhtml', S = 'http://www.w3.org/2000/svg'; \
+             customElements.define('x-y', class extends HTMLElement { get made() { return 'yes' } }); \
+             const e = document.createElementNS(X, 'div');",
+        )
+        .unwrap();
+        is(
+            c,
+            "e.dataset.a = 1; e.style.color = 'red'; m.replaceChildren(e); \
+             [e.tagName, e.prefix, e.namespaceURI === X, e instanceof HTMLDivElement, m.innerHTML].join()",
+            "DIV,,true,true,<div data-a=\"1\" style=\"color: red;\"></div>",
+        );
+        is(c, "document.createElementNS(X, 'x-y').made", "yes");
+        is(
+            c,
+            "document.createElementNS('http://www.w3.org/1998/Math/MathML', 'mi').cloneNode().namespaceURI",
+            "http://www.w3.org/1998/Math/MathML",
+        );
+        is(
+            c,
+            "document.createElementNS(X, 'h:div').prefix + document.createElementNS(X, 'DIV').localName",
+            "hDIV",
+        );
+        exception(
+            c,
+            "document.createElementNS(X, 'a b')",
+            "InvalidCharacterError",
+        );
+        exception(c, "document.createElementNS(X, 'xmlns')", "NamespaceError");
+        is(
+            c,
+            "const v = document.createElementNS(S, 'svg'); m.append(v); let log = v.tabIndex + ' '; \
+             v.onfocus = v.onblur = e => log += e.type + ' '; v.focus(); v.tabIndex = 0; v.focus({ preventScroll: true }); \
+             log += (document.activeElement === v) + ' '; v.blur(); v.nonce = 'n'; \
+             log + v.outerHTML",
+            "-1 focus true blur <svg tabindex=\"0\" nonce=\"n\"></svg>",
         );
     });
 }

@@ -2103,7 +2103,7 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
 
 /// Rules for the restyle target that look at more than an element and its ancestors: `:has()`
 /// around the classes and ids its edits use, and the states of form controls.
-pub const RESTYLE_DEPENDENT_RULES: [&str; 31] = [
+pub const RESTYLE_DEPENDENT_RULES: [&str; 32] = [
     ":has(.a) { color: red }",
     ".a { --s: on } .b { --s: off } @container style(--s: on) { div { top: 7px } .c::before { content: 'c' } }",
     "@property --t { syntax: '<number>'; inherits: false; initial-value: 0 } .b { --t: 1; container-name: s } #a { container-name: s } @container s style(--t: 1) { div, .c { left: 9px } }",
@@ -2114,6 +2114,7 @@ pub const RESTYLE_DEPENDENT_RULES: [&str; 31] = [
     "#a:has(:is(.b .c)) { opacity: 0.4 }",
     ":nth-child(odd of :has(div)) { top: 5px }",
     ".b:has(:hover) div { left: 6px }",
+    ".a:focus-within .b, :focus + div { left: 7px } :target div, div:active .a { top: 2px }",
     ":host(:has(.a)) { color: lime }",
     ":dir(rtl) > * { color: tan } .a:dir(ltr) + div { top: 1px }",
     ".b:has(:dir(rtl)) { left: 1px }",

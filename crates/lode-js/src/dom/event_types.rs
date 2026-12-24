@@ -1123,6 +1123,12 @@ pub(super) fn create_event(
         "focusevent" => Kind::Focus,
         // These interfaces are defined in script: the page's own constructor makes the object. A
         // name without an interface here gives a plain event.
+        "touchevent" if !super::platform::exposes_touch(ctx) => {
+            return Err(shared.exc(
+                "NotSupportedError",
+                "The provided event type ('touchevent') is invalid.",
+            ));
+        }
         "beforeunloadevent"
         | "compositionevent"
         | "devicemotionevent"

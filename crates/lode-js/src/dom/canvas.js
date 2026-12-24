@@ -462,7 +462,10 @@
     const listed=P.keys(options);
     for(let i=0;i<plain.length+listed.length;i++){
         const name=i<plain.length?plain[i]:listed[i-plain.length];
-        def(CanvasRenderingContext2D.prototype,name,{__proto__:null,configurable:true,get(){return state(this).d[name]},set(value){
+        def(CanvasRenderingContext2D.prototype,name,{__proto__:null,configurable:true,get(){
+            const v=state(this).d[name];
+            return typeof v==="string"&&(name==="fillStyle"||name==="strokeStyle"||name==="shadowColor")?valid(v,"text"):v;
+        },set(value){
             if(options[name]){if(!oneOf(value,options[name]))return}
             else if(name==="filter"){value=str(value);if(!valid(value,true))return}
             else if(name==="shadowColor"){value=str(value);if(!valid(value))return}
@@ -473,7 +476,9 @@
                 value=+value;if(!finite(value)||(name==="shadowBlur"&&value<0))return;
             }
             else if(name==="font"){value=str(value);if(value.length>1024||P.regexpExec(/[\d]px\s+/i,value)===null)return}
-            else if(name==="fillStyle"||name==="strokeStyle"){if(!get(gradients,value)&&!get(patterns,value)&&!valid(value))return}
+            else if(name==="fillStyle"||name==="strokeStyle"){
+                if(!get(gradients,value)&&!get(patterns,value)){value=str(value);if(!valid(value))return}
+            }
             else {
                 value=+value;
                 if(!finite(value)||(name==="globalAlpha"?(value<0||value>1):name!=="lineDashOffset"&&value<=0))return;
@@ -554,6 +559,7 @@
     const drawing=["moveTo","lineTo","closePath","quadraticCurveTo","bezierCurveTo","arc","arcTo","ellipse","rect","roundRect"];
     for(let i=0;i<drawing.length;i++)
         def(Path2D.prototype,drawing[i],{__proto__:null,value:CanvasRenderingContext2D.prototype[drawing[i]],writable:true,configurable:true});
+    P.clones.ImageData=ImageData;
     const ctors=[OffscreenCanvas,OffscreenCanvasRenderingContext2D,CanvasRenderingContext2D,ImageData,CanvasGradient,Path2D,CanvasPattern,ImageBitmap,createImageBitmap,TextMetrics];
     const names=["OffscreenCanvas","OffscreenCanvasRenderingContext2D","CanvasRenderingContext2D","ImageData","CanvasGradient","Path2D","CanvasPattern","ImageBitmap","createImageBitmap","TextMetrics"];
     for(let i=0;i<ctors.length;i++)

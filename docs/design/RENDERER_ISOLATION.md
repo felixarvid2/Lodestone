@@ -509,7 +509,9 @@ sandbox audit.
 
 The page's own renderer can navigate with GET and POST and use `fetch()` with GET, HEAD, POST,
 PUT, PATCH and DELETE, all to its own origin only. Images, styles, fonts and scripts are always
-GET. A body is at most 1 MiB. The renderer may name up to 64 request headers of 16 KiB together.
+GET. A body is at most 16 MiB, as much as a `Blob` holds, so that a photo can be uploaded, and the
+broker holds at most 64 MiB of bodies of one renderer's unfinished requests; a request over it is
+refused. The renderer may name up to 64 request headers of 16 KiB together.
 The parent and the service each refuse Fetch's forbidden names, `User-Agent`
 and values with control characters. The service adds its own `User-Agent`, the framing and, on a
 request with a body, `Origin` with the origin it is locked to. `Authorization` is a header like any other here, since the server
@@ -581,7 +583,7 @@ cookies.
   else before that server has agreed. So a compromised renderer cannot skip it, as it could if it
   made the preflight and only reported the result. The rule is stricter than the web's: a simple
   POST and one in `no-cors` mode are asked about too, so a server that does not know CORS never
-  gets one. Each redirect hop is asked about again. The body is at most 1 MiB. A request that needs cookies is allowed only by
+  gets one. Each redirect hop is asked about again. The body is at most 16 MiB. A request that needs cookies is allowed only by
   an answer that allows cookies, though none are sent. There is no preflight cache. An upload
   listener of `XMLHttpRequest` forces no preflight for a GET or HEAD here. The parent refuses all
   of this, and HEAD, from a frame of another origin.

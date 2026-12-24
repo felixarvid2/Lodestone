@@ -351,7 +351,7 @@ fn var_substitution_sets_the_longhands_and_the_shorthand() {
 
 #[test]
 fn adversarial_input_is_rejected_without_heavy_work() {
-    // A huge token list, deep calc nesting, an unclosed function and very long identifiers.
+    // A huge token list, deep calc nesting, a function that the end closes and very long identifiers.
     let many = "1px ".repeat(2000);
     let s = one(&format!(
         "-webkit-text-stroke-width: 3px; -webkit-text-stroke-width: {many}"
@@ -369,7 +369,7 @@ fn adversarial_input_is_rejected_without_heavy_work() {
     ));
     assert_eq!(s.webkit_text_stroke_width, 4.0);
     let s = one("-webkit-text-stroke-width: calc(1px + 2px");
-    assert_eq!(s.webkit_text_stroke_width, 0.0);
+    assert_eq!(s.webkit_text_stroke_width, 3.0);
     let huge = "a".repeat(100_000);
     let s = one(&format!("-webkit-text-stroke: {huge}"));
     assert_eq!(s.webkit_text_stroke_width, 0.0);

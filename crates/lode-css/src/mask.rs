@@ -79,7 +79,28 @@ pub(crate) fn parse_clip(toks: &[Token]) -> Option<Vec<Option<BackgroundBox>>> {
         .into_iter()
         .map(|l| match l {
             [t] if ident_lc(t).as_deref() == Some("no-clip") => Some(None),
-            [t] => box_keyword(t).map(Some),
+            [t] => mask_box(t).map(Some),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A box of a mask layer. An element with a CSS box has no SVG boxes: `fill-box` is its content
+/// box, `stroke-box` and `view-box` its border box (CSS Masking 1 §7.6).
+fn mask_box(t: &Token) -> Option<BackgroundBox> {
+    Some(match ident_lc(t)?.as_str() {
+        "fill-box" => BackgroundBox::ContentBox,
+        "stroke-box" | "view-box" => BackgroundBox::BorderBox,
+        _ => return box_keyword(t),
+    })
+}
+
+/// `mask-origin`: a list of boxes.
+pub(crate) fn parse_origin(toks: &[Token]) -> Option<Vec<BackgroundBox>> {
+    layers_of(toks)?
+        .into_iter()
+        .map(|l| match l {
+            [t] => mask_box(t),
             _ => None,
         })
         .collect()
@@ -196,11 +217,11 @@ fn parse_layer(toks: &[Token]) -> Option<Layer> {
                 repeat = Some(parse_repeat_layer(&toks[i..end])?);
                 i = end;
             }
-            _ if box_keyword(t).is_some() => {
+            _ if mask_box(t).is_some() => {
                 if boxes.len() == 2 || no_clip {
                     return None;
                 }
-                boxes.extend(box_keyword(t));
+                boxes.extend(mask_box(t));
                 i += 1;
             }
             _ if background::position_end(toks, i) > i => {

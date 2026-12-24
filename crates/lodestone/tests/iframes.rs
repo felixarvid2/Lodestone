@@ -187,14 +187,69 @@ fn no_source_and_about_blank_are_empty_documents() {
         );
         let mut v = page(&html, 100, 100);
         let f = v.render();
-        // A white canvas inside the frame, the page around it.
-        assert_px(&f, 10, 10, WHITE);
-        assert_px(&f, 49, 49, WHITE);
+        // Nothing is painted in the frame: the page shows through.
+        assert_px(&f, 10, 10, BLUE);
+        assert_px(&f, 49, 49, BLUE);
         assert_px(&f, 60, 10, BLUE);
         let hit = frame_of(&v, 10.0, 10.0).expect("the blank frame is hit");
         assert_eq!(hit.url.as_str(), "about:blank", "{attrs}");
         assert_eq!(hit.depth, 1);
     }
+}
+
+#[test]
+fn the_page_shows_through_a_frame_without_a_background() {
+    let frame = |scheme: &str, css: &str| {
+        format!(
+            "<iframe style='border:0;width:20px;height:50px;float:left;color-scheme:{scheme}' \
+             srcdoc='<style>{css}</style><div></div>'></iframe>"
+        )
+    };
+    let html = format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#00f}}</style>{}{}{}{}{}{}{}",
+        frame("normal", ""),
+        frame("normal", "html{background:rgba(255,255,255,.5)}"),
+        frame(
+            "light",
+            "div{position:fixed;inset:0;background:rgb(0 0 0/50%)}"
+        ),
+        frame("normal", ":root{color-scheme:light}"),
+        // The text of a light document would not show on a dark page, nor the other way.
+        frame("dark", ""),
+        frame("dark", ":root{color-scheme:dark}"),
+        frame("normal", ":root{color-scheme:dark}"),
+    );
+    let f = page(&html, 200, 100).render();
+    let at = |frame: u32| px(&f, frame * 20 + 10, 25);
+    assert_eq!(at(0), BLUE);
+    assert!(
+        matches!(at(1), [127 | 128, 127 | 128, 255, 255]),
+        "{:?}",
+        at(1)
+    );
+    assert!(matches!(at(2), [0, 0, 127 | 128, 255]), "{:?}", at(2));
+    let dark = [0x12, 0x12, 0x12, 255];
+    assert_eq!([3, 4, 5, 6].map(at), [BLUE, WHITE, BLUE, dark]);
+    assert_eq!(at(7), BLUE);
+}
+
+#[test]
+fn a_srcdoc_document_without_a_doctype_is_not_in_quirks_mode() {
+    let at = |source: &str| {
+        let html = format!(
+            "<!DOCTYPE html><style>body{{margin:0;background:#00f}}</style>\
+             <iframe style='border:0;width:50px;height:50px;display:block' {source}></iframe>"
+        );
+        // In quirks mode the first paragraph of a body has no margin above it.
+        let f = page(&html, 100, 60).render();
+        (0..50).find(|&y| px(&f, 20, y) == [255, 0, 0, 255])
+    };
+    let text = "<p><b style=display:block;width:30px;height:9px;background:red></b>";
+    let strict = Some(16);
+    assert_eq!(at(&format!("srcdoc='<!DOCTYPE html>{text}'")), strict);
+    assert_eq!(at(&format!("srcdoc='{text}'")), strict);
+    let old = "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 3.2 Final//EN\">";
+    assert_eq!(at(&format!("srcdoc='{old}{text}'")), strict);
 }
 
 #[test]

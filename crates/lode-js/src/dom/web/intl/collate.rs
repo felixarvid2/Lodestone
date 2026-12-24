@@ -1,6 +1,7 @@
 //! Comparing strings the way a language orders them: CLDR's root order for the common scripts,
 //! with the letters each Latin alphabet adds in their own places. Chinese characters keep the
 //! order of their code points, where CLDR would sort them by reading.
+use boa_engine::JsStr;
 use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
 use std::cmp::Ordering;
 
@@ -20,6 +21,9 @@ pub struct Collator {
     own: std::ops::RangeInclusive<char>,
     /// A letter (or letters that count as one) and the place it has.
     tailored: Vec<(&'static str, u32, u32)>,
+    /// The place of each ASCII character; 0 for one that does not count. None where the alphabet
+    /// moves ASCII letters or reads several of them as one.
+    ascii: Option<Box<[u32; 128]>>,
 }
 
 /// Letters after the first of each group sort after it as letters of their own; `=` joins
@@ -130,14 +134,26 @@ impl Collator {
         }
         // The longest spelling wins: `dzs` before `dz`.
         tailored.sort_by_key(|t| std::cmp::Reverse(t.0.len()));
-        Self {
+        let mut collator = Self {
             sensitivity,
             numeric,
             upper_first,
             ignore_punctuation,
             own,
             tailored,
+            ascii: None,
+        };
+        let moved = |t: &(&str, u32, u32)| t.0.starts_with(|c: char| c.is_ascii());
+        if !collator.tailored.iter().any(moved) {
+            let mut places = Box::new([0; 128]);
+            for (c, place) in (0u8..).zip(places.iter_mut()) {
+                let mut key = Key::default();
+                collator.push(&mut key, c.to_ascii_lowercase().into(), false);
+                *place = key.primary.first().copied().unwrap_or(0);
+            }
+            collator.ascii = Some(places);
         }
+        collator
     }
 
     fn key(&self, s: &str) -> Key {
@@ -149,9 +165,23 @@ impl Collator {
                 c.to_lowercase().map(move |l| (l, upper))
             })
             .collect();
-        let mut key = Key::default();
+        let mut key = Key {
+            primary: Vec::with_capacity(lower.len()),
+            accents: Vec::with_capacity(lower.len()),
+            cases: Vec::with_capacity(lower.len()),
+        };
         let mut i = 0;
         'next: while i < lower.len() {
+            if let Some(places) = &self.ascii
+                && let Some(&place) = places.get(lower[i].0 as usize)
+                && !(self.numeric && lower[i].0.is_ascii_digit())
+            {
+                if place != 0 {
+                    key.push(place, 0, lower[i].1);
+                }
+                i += 1;
+                continue;
+            }
             for (spelling, place, variant) in &self.tailored {
                 let n = spelling.chars().count();
                 let here = lower[i..].iter().map(|c| c.0).take(n);
@@ -240,7 +270,51 @@ impl Collator {
         }
     }
 
-    pub fn compare(&self, a: &str, b: &str) -> Ordering {
+    pub fn compare(&self, a: JsStr<'_>, b: JsStr<'_>) -> Ordering {
+        self.compare_ascii(a, b).unwrap_or_else(|| {
+            let text = |s: JsStr<'_>| {
+                let units = char::decode_utf16(s.iter());
+                units.map(|c| c.unwrap_or('\u{fffd}')).collect::<String>()
+            };
+            self.compare_keys(&text(a), &text(b))
+        })
+    }
+
+    /// The order of two strings whose ASCII characters decide it, without making their keys: a
+    /// sort of a long list compares each string many times. None when more has to be read.
+    fn compare_ascii(&self, a: JsStr<'_>, b: JsStr<'_>) -> Option<Ordering> {
+        let places = self.ascii.as_deref()?;
+        let mut sides = [Ascii::new(places, a), Ascii::new(places, b)];
+        let mut case = Ordering::Equal;
+        loop {
+            let [x, y] = sides.each_mut().map(Ascii::next);
+            // What follows an ASCII letter may be a mark that makes it another letter.
+            let (x, y) = (x?, y?);
+            let ((p, upper), (q, other)) = match (x, y) {
+                (None, None) => break,
+                (None, Some(_)) => return Some(Ordering::Less),
+                (Some(_), None) => return Some(Ordering::Greater),
+                (Some(x), Some(y)) => (x, y),
+            };
+            // A number is compared as a whole.
+            let digit = |p: u32| self.numeric && (DIGIT..DIGIT + 10).contains(&p);
+            if digit(p) && digit(q) {
+                return None;
+            }
+            if p != q {
+                return Some(p.cmp(&q));
+            }
+            case = case.then(upper.cmp(&other));
+        }
+        let cased = matches!(self.sensitivity, Sensitivity::Case | Sensitivity::Variant);
+        Some(match case {
+            _ if !cased => Ordering::Equal,
+            case if self.upper_first => case.reverse(),
+            case => case,
+        })
+    }
+
+    fn compare_keys(&self, a: &str, b: &str) -> Ordering {
         let (a, b) = (self.key(a), self.key(b));
         let mut order = a.primary.cmp(&b.primary);
         if matches!(self.sensitivity, Sensitivity::Accent | Sensitivity::Variant) {
@@ -255,6 +329,40 @@ impl Collator {
             });
         }
         order
+    }
+}
+
+/// The characters of a string that count, with their places, up to the last one that ASCII alone
+/// decides.
+struct Ascii<'a> {
+    places: &'a [u32; 128],
+    text: JsStr<'a>,
+    at: usize,
+}
+
+impl<'a> Ascii<'a> {
+    fn new(places: &'a [u32; 128], text: JsStr<'a>) -> Self {
+        Self {
+            places,
+            text,
+            at: 0,
+        }
+    }
+
+    /// The next place, and whether the letter is upper case; `Some(None)` at the end of the
+    /// string, and None where a character that is not ASCII is, or follows.
+    fn next(&mut self) -> Option<Option<(u32, bool)>> {
+        while let Some(unit) = self.text.get(self.at) {
+            let place = *self.places.get(usize::from(unit))?;
+            if self.text.get(self.at + 1).is_some_and(|next| next > 127) {
+                return None;
+            }
+            self.at += 1;
+            if place != 0 {
+                return Some(Some((place, (65..=90).contains(&unit))));
+            }
+        }
+        Some(None)
     }
 }
 
@@ -279,10 +387,15 @@ fn accent(c: char) -> Option<u32> {
 mod tests {
     use super::*;
 
+    fn compare(c: &Collator, a: &str, b: &str) -> Ordering {
+        let units = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+        c.compare(JsStr::Utf16(&units(a)), JsStr::Utf16(&units(b)))
+    }
+
     fn sorted(language: &str, words: &str) -> String {
         let c = Collator::new(language, Sensitivity::Variant, false, false, false);
         let mut list: Vec<&str> = words.split(' ').collect();
-        list.sort_by(|a, b| c.compare(a, b));
+        list.sort_by(|a, b| compare(&c, a, b));
         list.join(" ")
     }
 
@@ -309,18 +422,73 @@ mod tests {
     #[test]
     fn levels_decide_in_turn() {
         let c = |s| Collator::new("en", s, true, false, false);
-        assert_eq!(c(Sensitivity::Base).compare("Ä", "a"), Ordering::Equal);
-        assert_eq!(c(Sensitivity::Accent).compare("A", "a"), Ordering::Equal);
-        assert_eq!(c(Sensitivity::Accent).compare("ä", "a"), Ordering::Greater);
-        assert_eq!(c(Sensitivity::Case).compare("ä", "a"), Ordering::Equal);
-        assert_eq!(c(Sensitivity::Case).compare("A", "a"), Ordering::Greater);
+        assert_eq!(compare(&c(Sensitivity::Base), "Ä", "a"), Ordering::Equal);
+        assert_eq!(compare(&c(Sensitivity::Accent), "A", "a"), Ordering::Equal);
         assert_eq!(
-            c(Sensitivity::Variant).compare("a 10", "a 9"),
+            compare(&c(Sensitivity::Accent), "ä", "a"),
+            Ordering::Greater
+        );
+        assert_eq!(compare(&c(Sensitivity::Case), "ä", "a"), Ordering::Equal);
+        assert_eq!(compare(&c(Sensitivity::Case), "A", "a"), Ordering::Greater);
+        assert_eq!(
+            compare(&c(Sensitivity::Variant), "a 10", "a 9"),
             Ordering::Greater
         );
         assert_eq!(
-            c(Sensitivity::Variant).compare("a 010", "a 10"),
+            compare(&c(Sensitivity::Variant), "a 010", "a 10"),
             Ordering::Equal
         );
+    }
+
+    #[test]
+    fn strings_compare_the_same_with_and_without_their_keys() {
+        let mut seed = 7u32;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as usize % n
+        };
+        let letters: Vec<char> = "aAbBzZ019 -_.$~\u{1}\u{7f}åÅé\u{30a}\u{301}ßб漢😀"
+            .chars()
+            .collect();
+        let (mut decided, mut differ) = (0, 0);
+        for language in ["en", "sv", "da", "cs", "az", "ru"] {
+            for (flags, sensitivity) in [
+                Sensitivity::Base,
+                Sensitivity::Accent,
+                Sensitivity::Case,
+                Sensitivity::Variant,
+            ]
+            .into_iter()
+            .cycle()
+            .take(16)
+            .enumerate()
+            {
+                let flag = |bit: usize| (flags / 4) & bit != 0;
+                let c = Collator::new(language, sensitivity, flag(1), flag(2), flags % 3 == 0);
+                for _ in 0..300 {
+                    // Mostly ASCII, and with a shared start, as the lists of a page are.
+                    let mut word = |start: &str| {
+                        let mut s = start.to_owned();
+                        for _ in 0..next(5) {
+                            let most = if next(3) == 0 { letters.len() } else { 17 };
+                            s.push(letters[next(most)]);
+                        }
+                        s
+                    };
+                    let start = word("");
+                    let (a, b) = (word(&start), word(&start));
+                    let keys = c.compare_keys(&a, &b);
+                    assert_eq!(compare(&c, &a, &b), keys, "{language} {flags} {a:?} {b:?}");
+                    let units: Vec<u16> = a.encode_utf16().collect();
+                    let other: Vec<u16> = b.encode_utf16().collect();
+                    decided += usize::from(
+                        c.compare_ascii(JsStr::Utf16(&units), JsStr::Utf16(&other))
+                            .is_some(),
+                    );
+                    differ += usize::from(keys != Ordering::Equal);
+                }
+            }
+        }
+        assert!(decided > 5_000 && differ > 5_000, "{decided} {differ}");
     }
 }

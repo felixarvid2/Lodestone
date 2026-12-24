@@ -325,11 +325,11 @@ fn responses_that_fail_cors_report_no_head_size_or_upload_completion() {
 #[test]
 fn oversized_responses_report_no_head_or_progress() {
     big_stack(|| {
-        // Declared over the 2 MiB cap: refused before the head is announced.
+        // Declared over the 16 MiB cap: refused before the head is announced.
         let served = Served::new(|_, _| {
             Some(FetchResponse::new(
                 200,
-                vec![("Content-Length".into(), (3 << 20).to_string())],
+                vec![("Content-Length".into(), (17 << 20).to_string())],
                 Box::new(Cursor::new(vec![b'x'; 1000])),
             ))
         });

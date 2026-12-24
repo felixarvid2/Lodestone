@@ -5,6 +5,8 @@
 
 #[path = "call_time_builtins.rs"]
 mod call_time_builtins;
+#[path = "custom_elements.rs"]
+mod custom_elements;
 #[path = "dom_core.rs"]
 mod dom_core;
 #[path = "dom_cssom.rs"]
@@ -27,6 +29,8 @@ mod function_origins;
 mod inherited_traps;
 #[path = "inline_style.rs"]
 mod inline_style;
+#[path = "interface_objects.rs"]
+mod interface_objects;
 #[path = "interfaces.rs"]
 mod interfaces;
 #[path = "intl.rs"]

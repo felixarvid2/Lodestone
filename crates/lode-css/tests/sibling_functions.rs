@@ -133,6 +133,27 @@ fn sibling_functions_reject_bad_syntax_and_keep_the_previous_value() {
     let _ = &mut styles;
 }
 
+/// Elements with the same inputs have one style between them, not copies of it.
+#[test]
+fn siblings_with_the_same_rules_share_their_style() {
+    let (d, _body, _list, kids) = list("");
+    for display in [
+        "block",
+        "inline",
+        "list-item",
+        "table-cell",
+        "contents",
+        "none",
+    ] {
+        let css = format!("#list > div {{ display: {display}; color: red }}");
+        let sheet = parse_stylesheet(&css, Origin::Author);
+        let styles = compute_styles(&d, &[&sheet]);
+        let of = |i: usize| styles.shared(kids[i]).unwrap();
+        assert!(SharedStyle::ptr_eq(of(0), of(1)), "{display}");
+        assert!(SharedStyle::ptr_eq(of(0), of(2)), "{display}");
+    }
+}
+
 #[test]
 fn sibling_functions_are_never_style_shared() {
     let (d, _body, _list, kids) = list("");

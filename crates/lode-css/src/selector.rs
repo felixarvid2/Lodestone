@@ -172,7 +172,7 @@
 use crate::PseudoElement;
 use crate::invalidation::{HashMap32, Places, Targets, folded};
 use crate::tokenizer::Token;
-use lode_dom::{Attribute, Document, ElementData, NodeId};
+use lode_dom::{Attribute, Document, ElementData, NameFilter, NodeId, States};
 use std::cell::Cell;
 
 /// Selectors with more compounds than this are rejected. This bounds the recursion depth
@@ -408,6 +408,18 @@ pub(crate) enum State {
     /// No element or non-empty text children (including whitespace).
     Empty,
     Defined,
+    /// A `details` or `dialog` that is open (Selectors 4 §12.1). A picker shown for a control
+    /// belongs to the shell.
+    Open,
+    /// `:paused`: a media element, as none plays.
+    Paused,
+    /// `:muted`: a media element with the attribute.
+    Muted,
+    /// A pseudo-class of something that does not happen here, such as `:autofill`.
+    Never,
+    /// A pseudo-element that other browsers know and that has no box here. Its selector is valid
+    /// and matches nothing, so the others in its list count.
+    Unrendered,
     Modal,
     PopoverOpen,
     Fullscreen,
@@ -432,6 +444,19 @@ pub(crate) enum State {
     Form(FormState),
 }
 
+impl State {
+    /// The [`lode_dom::Mutation::State`] that says that it changed.
+    fn changes_with(self) -> States {
+        match self {
+            State::Hover => States::HOVER,
+            State::Active => States::ACTIVE,
+            State::Focus | State::FocusVisible | State::FocusWithin => States::FOCUS,
+            State::Target | State::TargetWithin => States::TARGET,
+            _ => States::OTHER,
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FormState {
     Checked,
@@ -444,6 +469,8 @@ pub(crate) enum FormState {
     ReadWrite,
     Required,
     Validity(bool, bool),
+    /// `:in-range` or `:out-of-range`.
+    InRange(bool),
     Optional,
 }
 
@@ -547,7 +574,62 @@ pub(crate) struct Compound {
     pub pseudos: Vec<Pseudo>,
 }
 
+impl AttrSelector {
+    /// Whether the value of the attribute is as asked.
+    fn accepts(&self, v: &str) -> bool {
+        let ci = self.case_insensitive;
+        let eq = |p: &str, q: &str| {
+            if ci {
+                p.eq_ignore_ascii_case(q)
+            } else {
+                p == q
+            }
+        };
+        match &self.op {
+            AttrOp::Exists => true,
+            AttrOp::Equals(x) => eq(v, x),
+            AttrOp::Includes(x) => {
+                !x.is_empty()
+                    && !x.contains(|c: char| c.is_ascii_whitespace())
+                    && v.split_ascii_whitespace().any(|w| eq(w, x))
+            }
+            AttrOp::DashMatch(x) => {
+                eq(v, x)
+                    || (v.len() > x.len()
+                        && v.as_bytes()[x.len()] == b'-'
+                        && v.is_char_boundary(x.len())
+                        && eq(&v[..x.len()], x))
+            }
+            AttrOp::Prefix(x) => {
+                !x.is_empty()
+                    && v.len() >= x.len()
+                    && v.is_char_boundary(x.len())
+                    && eq(&v[..x.len()], x)
+            }
+            AttrOp::Suffix(x) => {
+                !x.is_empty()
+                    && v.len() >= x.len()
+                    && v.is_char_boundary(v.len() - x.len())
+                    && eq(&v[v.len() - x.len()..], x)
+            }
+            AttrOp::Substring(x) => {
+                !x.is_empty()
+                    && if ci {
+                        v.to_ascii_lowercase().contains(&x.to_ascii_lowercase())
+                    } else {
+                        v.contains(x.as_str())
+                    }
+            }
+        }
+    }
+}
+
 impl Compound {
+    /// Whether it is of a pseudo-element that has no box here.
+    fn is_unrendered(&self) -> bool {
+        self.pseudos.contains(&Pseudo::State(State::Unrendered))
+    }
+
     /// Whether a match can depend on the `xmlns` declarations on the element and its ancestors.
     fn resolves_a_prefix(&self) -> bool {
         self.namespace != NsConstraint::Any
@@ -562,9 +644,53 @@ impl Compound {
         !self.resolves_a_prefix() && self.pseudos.iter().all(spends_nothing)
     }
 
+    /// Whether nothing but the element's own name and attributes decides a match, so that
+    /// [`Compound::matches_plain`] can.
+    pub(crate) fn is_plain(&self) -> bool {
+        self.namespace == NsConstraint::Any
+            && !self.root
+            && self.scope == 0
+            && self.pseudos.is_empty()
+            // Some `xmlns` attributes are in a namespace without having a prefix.
+            && self.attrs.iter().all(|a| {
+                !matches!(a.namespace, NsConstraint::Uri(_)) && !a.name.eq_ignore_ascii_case("xmlns")
+            })
+    }
+
+    /// [`matches_compound`] for a compound that [`Compound::is_plain`].
+    pub(crate) fn matches_plain(&self, data: &ElementData) -> bool {
+        debug_assert!(self.is_plain());
+        self.tag.as_ref().is_none_or(|tag| {
+            let local = element_local_name(data);
+            match data.namespace {
+                lode_dom::Namespace::Xml => local == tag,
+                _ => local.eq_ignore_ascii_case(tag),
+            }
+        }) && self.ids.iter().all(|id| data.id() == Some(id.as_str()))
+            && self.classes.iter().all(|c| data.has_class(c))
+            && self.attrs.iter().all(|a| {
+                let any = a.namespace == NsConstraint::Any;
+                let mut named = data.attrs.iter().filter(|attr| {
+                    attr.name.eq_ignore_ascii_case(&a.name) && (any || attr.is_plain())
+                });
+                named.next().is_some_and(|attr| a.accepts(&attr.value))
+            })
+    }
+
     /// An id that the element must have.
     pub(crate) fn first_id(&self) -> Option<&str> {
         self.ids.first().map(String::as_str)
+    }
+
+    /// The names that an element must have.
+    pub(crate) fn asked_names(&self) -> NameFilter {
+        let mut asked = NameFilter::default();
+        if let Some(tag) = &self.tag {
+            asked.add_type(tag);
+        }
+        self.classes.iter().for_each(|c| asked.add_class(c));
+        self.attrs.iter().for_each(|a| asked.add_attribute(&a.name));
+        asked
     }
 
     /// Whether an element has the names the compound asks for: necessary for a match, and found
@@ -716,7 +842,24 @@ fn parse_compound(
     }
     let mut c = Compound::default();
     let mut any = parse_type_selector(toks, pos, ns, &mut c)?;
+    // Whether one of the first `seen` is a pseudo-element without a box: each is looked at once,
+    // as there may be many.
+    let (mut unrendered, mut seen) = (false, 0);
     loop {
+        unrendered |= c.pseudos[seen..].contains(&Pseudo::State(State::Unrendered));
+        seen = c.pseudos.len();
+        if unrendered
+            && match toks.get(*pos) {
+                Some(Token::Colon) => {
+                    toks.get(*pos + 1) == Some(&Token::Colon)
+                        || pseudo_element_at(toks, *pos).is_some()
+                }
+                Some(Token::Hash { .. } | Token::Delim('.' | '&') | Token::LBracket) => true,
+                _ => false,
+            }
+        {
+            return Err("only pseudo-classes may follow a pseudo-element".into());
+        }
         match toks.get(*pos) {
             Some(Token::Hash { value, is_id }) => {
                 if !is_id {
@@ -774,7 +917,43 @@ fn parse_compound(
                         "last-of-type" => Some(Pseudo::Nth(Nth::single(true, true))),
                         "only-of-type" => Some(Pseudo::Only { of_type: true }),
                         "modal" => Some(Pseudo::State(State::Modal)),
-                        "fullscreen" => Some(Pseudo::State(State::Fullscreen)),
+                        "open" => Some(Pseudo::State(State::Open)),
+                        "paused" => Some(Pseudo::State(State::Paused)),
+                        "muted" => Some(Pseudo::State(State::Muted)),
+                        // No form is filled in, no media plays, no view transition runs, and
+                        // nothing of a scroll bar is an element.
+                        "autofill"
+                        | "-webkit-autofill"
+                        | "playing"
+                        | "seeking"
+                        | "buffering"
+                        | "stalled"
+                        | "volume-locked"
+                        | "picture-in-picture"
+                        | "current"
+                        | "past"
+                        | "future"
+                        | "target-current"
+                        | "active-view-transition"
+                        | "-webkit-drag"
+                        | "horizontal"
+                        | "vertical"
+                        | "decrement"
+                        | "increment"
+                        | "start"
+                        | "end"
+                        | "double-button"
+                        | "single-button"
+                        | "no-button"
+                        | "corner-present"
+                        | "window-inactive" => Some(Pseudo::State(State::Never)),
+                        "in-range" => Some(Pseudo::State(State::Form(FormState::InRange(true)))),
+                        "out-of-range" => {
+                            Some(Pseudo::State(State::Form(FormState::InRange(false))))
+                        }
+                        "fullscreen" | "-webkit-full-screen" => {
+                            Some(Pseudo::State(State::Fullscreen))
+                        }
                         "popover-open" => Some(Pseudo::State(State::PopoverOpen)),
                         "defined" => Some(Pseudo::State(State::Defined)),
                         "hover" => Some(Pseudo::State(State::Hover)),
@@ -782,7 +961,9 @@ fn parse_compound(
                         "target" => Some(Pseudo::State(State::Target)),
                         "target-within" => Some(Pseudo::State(State::TargetWithin)),
                         "visited" => Some(Pseudo::State(State::Visited)),
-                        "link" | "any-link" => Some(Pseudo::State(State::Link)),
+                        "link" | "any-link" | "-webkit-any-link" => {
+                            Some(Pseudo::State(State::Link))
+                        }
                         "focus" => Some(Pseudo::State(State::Focus)),
                         "focus-visible" => Some(Pseudo::State(State::FocusVisible)),
                         "focus-within" => Some(Pseudo::State(State::FocusWithin)),
@@ -829,7 +1010,7 @@ fn parse_compound(
                         "nth-last-of-type" => {
                             parse_nth_arg(toks, pos, true, true, depth, nodes, ns)?
                         }
-                        "not" | "is" | "where" => {
+                        "not" | "is" | "where" | "-webkit-any" => {
                             if depth >= MAX_NESTING {
                                 return Err(format!(
                                     "`:{name}()` nested deeper than {MAX_NESTING} levels"
@@ -837,10 +1018,10 @@ fn parse_compound(
                             }
                             let kind = match name.as_str() {
                                 "not" => Logical::Not,
-                                "is" => Logical::Is,
-                                _ => Logical::Where,
+                                "where" => Logical::Where,
+                                _ => Logical::Is,
                             };
-                            let forgiving = kind != Logical::Not;
+                            let forgiving = matches!(name.as_str(), "is" | "where");
                             Pseudo::Logical(
                                 kind,
                                 parse_logical_list(
@@ -909,7 +1090,13 @@ fn parse_compound(
                     };
                     c.pseudos.push(pseudo);
                 }
-                Some(Token::Colon) => return Err("pseudo-elements are not supported".into()),
+                Some(Token::Colon) => match unrendered_at(toks, *pos) {
+                    Some(len) if depth == 0 => {
+                        c.pseudos.push(Pseudo::State(State::Unrendered));
+                        *pos += len;
+                    }
+                    _ => return Err("unsupported pseudo-element".into()),
+                },
                 _ => return Err("unsupported pseudo-class syntax".into()),
             },
             _ => break,
@@ -1019,6 +1206,11 @@ fn pseudo_element_at(toks: &[Token], pos: usize) -> Option<(PseudoElement, usize
         "backdrop" if len == 3 => Some((PseudoElement::Backdrop, len)),
         "selection" if len == 3 => Some((PseudoElement::Selection, len)),
         // `::placeholder` (CSS Pseudo-Elements 4 §3.4): only the double-colon form.
+        "placeholder" | "-webkit-input-placeholder"
+            if len == 3 && toks.get(pos + 3) != Some(&Token::Colon) =>
+        {
+            Some((PseudoElement::Placeholder, len))
+        }
         "placeholder" if len == 3 => Some((PseudoElement::Placeholder, len)),
         // `::details-content` (CSS Pseudo-Elements 4 §3.3): the content slot of `<details>`.
         "details-content" if len == 3 => Some((PseudoElement::DetailsContent, len)),
@@ -1026,11 +1218,62 @@ fn pseudo_element_at(toks: &[Token], pos: usize) -> Option<(PseudoElement, usize
     }
 }
 
-/// Errors that a forgiving selector list never drops: pseudo-elements and resource limits.
+/// The number of tokens of a pseudo-element at `toks[pos]` that other browsers know and that has
+/// no box here ([`State::Unrendered`]): any `::-webkit-` name (Selectors 4 §3.6.4) and those of
+/// newer standards.
+fn unrendered_at(toks: &[Token], pos: usize) -> Option<usize> {
+    let (name, len) = match (toks.get(pos + 1), toks.get(pos + 2)) {
+        (Some(Token::Colon), Some(Token::Ident(n))) => (n, 3),
+        (Some(Token::Colon), Some(Token::Function(n))) => {
+            let known = matches!(
+                n.to_ascii_lowercase().as_str(),
+                "cue"
+                    | "picker"
+                    | "scroll-button"
+                    | "view-transition-group"
+                    | "view-transition-image-pair"
+                    | "view-transition-new"
+                    | "view-transition-old"
+            );
+            return known
+                .then(|| closing_paren(toks, pos + 3))
+                .flatten()
+                .map(|end| end + 1 - pos);
+        }
+        _ => return None,
+    };
+    let name = name.to_ascii_lowercase();
+    (name.starts_with("-webkit-")
+        || matches!(
+            name.as_str(),
+            "checkmark"
+                | "column"
+                | "cue"
+                | "file-selector-button"
+                | "grammar-error"
+                | "picker-icon"
+                | "scroll-marker"
+                | "scroll-marker-group"
+                | "search-text"
+                | "spelling-error"
+                | "target-text"
+                | "view-transition"
+        ))
+    .then_some(len)
+}
+
+/// Whether a pseudo-element in `toks` is valid but has no box here.
+pub(crate) fn has_unrendered(toks: &[Token]) -> bool {
+    (0..toks.len()).any(|i| {
+        toks[i] == Token::Colon
+            && pseudo_element_at(toks, i).is_none()
+            && unrendered_at(toks, i).is_some()
+    })
+}
+
+/// Errors that a forgiving selector list never drops: resource limits.
 fn is_unforgivable(err: &str) -> bool {
-    err.starts_with("pseudo-elements are not")
-        || err.contains("nested deeper than")
-        || err == "selector too complex"
+    err.contains("nested deeper than") || err == "selector too complex"
 }
 
 /// Index of the `)` closing the function whose arguments start at `start`.
@@ -1236,7 +1479,15 @@ pub(crate) struct Names {
     /// attribute that is not known to have nothing to do with one.
     pub all: bool,
     pub to_all: Targets,
+    /// The states among [`TRACKED_STATES`] that matter in this position, and to which elements
+    /// each does.
+    states: States,
+    to_states: [Targets; TRACKED_STATES.len()],
 }
+
+/// The states that change as the user points and types, told apart so that one of them concerns
+/// only what the sheets say about it.
+const TRACKED_STATES: [States; 4] = [States::HOVER, States::ACTIVE, States::FOCUS, States::TARGET];
 
 impl Names {
     fn add(&mut self, other: Names) {
@@ -1248,6 +1499,10 @@ impl Names {
         self.to_ids.add(&other.to_ids);
         self.all |= other.all;
         self.to_all.add(&other.to_all);
+        self.states |= other.states;
+        for (to, more) in self.to_states.iter_mut().zip(&other.to_states) {
+            to.add(more);
+        }
         for (name, to) in other.attrs {
             self.attrs.entry(name).or_default().add(&to);
         }
@@ -1258,9 +1513,38 @@ impl Names {
     }
 
     /// Records that a state matters in this position.
-    fn add_state(&mut self, to: &Targets) {
+    fn add_state(&mut self, what: States, to: &Targets) {
         self.all = true;
         self.to_all.add(to);
+        self.states |= what;
+        for (state, targets) in TRACKED_STATES.into_iter().zip(&mut self.to_states) {
+            if what.intersects(state) {
+                targets.add(to);
+            }
+        }
+    }
+
+    /// Whether a change of the states `what` of an element can change what its descendants (or
+    /// siblings) match.
+    pub(crate) fn state_matters(&self, what: States) -> bool {
+        match what.intersects(States::OTHER) {
+            true => self.all,
+            false => self.states.intersects(what),
+        }
+    }
+
+    /// Which elements a change of the states `what` matters to.
+    pub(crate) fn state_targets(&self, what: States) -> Targets {
+        if what.intersects(States::OTHER) {
+            return self.to_all.clone();
+        }
+        let mut to = Targets::default();
+        for (state, targets) in TRACKED_STATES.into_iter().zip(&self.to_states) {
+            if what.intersects(state) {
+                to.add(targets);
+            }
+        }
+        to
     }
 
     /// Records that the checkedness or validity of a form control matters in this position.
@@ -1386,6 +1670,10 @@ pub(crate) struct HasRule {
     pub text: bool,
     /// An argument starts with `+` or `~`.
     pub sibling: bool,
+    /// Set when only the names of elements that come or go decide whether they can matter: the
+    /// arguments look at names and states, not at places (`:has(p:empty)`) or at any element
+    /// (`:has(> *)`).
+    subjects: Option<Subjects>,
 }
 
 impl HasRule {
@@ -1397,6 +1685,133 @@ impl HasRule {
             Pos::Sib | Pos::Both => Some(crate::has::Reach::Siblings),
         }
     }
+
+    /// Whether an answer that is `known` stays when elements with `names` are inserted, and
+    /// others removed if `removed`.
+    pub(crate) fn stays(&self, known: bool, names: &NamesOfNew, removed: bool) -> bool {
+        self.subjects.as_ref().is_some_and(|s| {
+            // Without sibling combinators a match only ends with an element of it. With them,
+            // an element that goes can also make one, and one that comes can end one.
+            (s.down || (!known && !removed))
+                && match known {
+                    true => !removed,
+                    false => !s.any_of.iter().any(|n| names.0.contains(n)),
+                }
+        })
+    }
+}
+
+/// What the last element of a match of an argument of `:has()` has: one of these.
+#[derive(Clone, Debug, PartialEq)]
+struct Subjects {
+    any_of: Vec<Name>,
+    /// The combinators are only descendant and child ones.
+    down: bool,
+}
+
+/// A name that an element has, the hash of it without its case (see [`folded`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+enum Name {
+    Tag(u32),
+    Class(u32),
+    Id(u32),
+    Attr(u32),
+}
+
+/// The names that inserted elements have.
+#[derive(Debug, Default)]
+pub(crate) struct NamesOfNew(std::collections::HashSet<Name>);
+
+impl NamesOfNew {
+    /// Of the elements `added` and those below them; `None` when they are more than `most`.
+    pub(crate) fn of(
+        doc: &Document,
+        added: impl Iterator<Item = NodeId>,
+        most: usize,
+    ) -> Option<NamesOfNew> {
+        let mut names = std::collections::HashSet::new();
+        let mut seen = 0;
+        for top in added {
+            for n in std::iter::once(top).chain(doc.descendants(top)) {
+                seen += 1;
+                if seen > most {
+                    return None;
+                }
+                let Some(e) = doc.element(n) else { continue };
+                names.insert(Name::Tag(folded(element_local_name(e))));
+                names.extend(e.classes().map(|c| Name::Class(folded(c))));
+                names.extend(e.id().map(|id| Name::Id(folded(id))));
+                names.extend(e.attrs.iter().map(|a| Name::Attr(folded(&a.name))));
+            }
+        }
+        Some(NamesOfNew(names))
+    }
+}
+
+/// See [`HasRule::subjects`].
+fn subjects_of(args: &[Relative]) -> Option<Subjects> {
+    let down = |c: Combinator| matches!(c, Combinator::Child | Combinator::Descendant);
+    let mut subjects = Subjects {
+        any_of: Vec::new(),
+        down: true,
+    };
+    for r in args {
+        if !r.parts.iter().all(|p| only_names_and_states(&p.compound)) {
+            return None;
+        }
+        subjects.down &= down(r.lead) && r.parts.iter().skip(1).all(|p| down(p.combinator));
+        name_of(&r.parts.last()?.compound, &mut subjects.any_of)?;
+    }
+    Some(subjects)
+}
+
+/// Adds names of which every element that `c` matches has one; `None` when it asks for none.
+fn name_of(c: &Compound, any_of: &mut Vec<Name>) -> Option<()> {
+    if let Some(id) = c.ids.first() {
+        any_of.push(Name::Id(folded(id)));
+    } else if let Some(class) = c.classes.first() {
+        any_of.push(Name::Class(folded(class)));
+    } else if let Some(a) = c.attrs.first() {
+        any_of.push(Name::Attr(folded(&a.name)));
+    } else if let Some(tag) = &c.tag {
+        any_of.push(Name::Tag(folded(tag)));
+    } else {
+        let args = c.pseudos.iter().find_map(|p| match p {
+            Pseudo::Logical(Logical::Is | Logical::Where, args) => Some(args),
+            _ => None,
+        })?;
+        for a in args {
+            name_of(&a.last()?.compound, any_of)?;
+        }
+    }
+    Some(())
+}
+
+/// Whether what `c` matches depends on nothing but the element itself: not on its place, what
+/// is in it or around it.
+fn only_names_and_states(c: &Compound) -> bool {
+    !c.root
+        && c.scope == 0
+        && !c.resolves_a_prefix()
+        && c.pseudos.iter().all(|p| match p {
+            Pseudo::State(s) => matches!(
+                s,
+                State::Defined
+                    | State::Hover
+                    | State::Active
+                    | State::Target
+                    | State::Link
+                    | State::Visited
+                    | State::Never
+                    | State::Unrendered
+                    | State::Focus
+                    | State::FocusVisible
+            ),
+            Pseudo::Logical(_, args) => args
+                .iter()
+                .all(|a| a.len() == 1 && only_names_and_states(&a[0].compound)),
+            _ => false,
+        })
 }
 
 /// Something every anchor of a `:has()` has.
@@ -1573,7 +1988,7 @@ fn scan_part(
                 Combinator::NextSibling | Combinator::SubsequentSibling
             );
         let anchor = if i + 1 == n { anchor } else { None };
-        f.places.scan(&p.compound, follows, pos, to);
+        f.places.scan(parts, i, follows, pos, to);
         scan_compound(&p.compound, pos, anchor, to, f);
     }
 }
@@ -1629,7 +2044,7 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
     for p in &c.pseudos {
         match p {
             Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Nesting => {}
-            Pseudo::CustomState(_) => mark(f, pos, |n| n.add_state(to)),
+            Pseudo::CustomState(_) => mark(f, pos, |n| n.add_state(States::OTHER, to)),
             Pseudo::Lang(_) => {
                 // The nearest `lang` attribute at or above an element gives its language
                 // (HTML §3.2.6.2), so a change to it can change the element and
@@ -1669,7 +2084,9 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                     scan_complex(a, Pos::Own, Some(&anchor), &to, f);
                 }
             }
-            Pseudo::State(State::Visited) => {}
+            Pseudo::State(State::Visited | State::Never | State::Unrendered | State::Paused) => {}
+            Pseudo::State(State::Open) => mark(f, pos, |n| n.add_attr("open", to)),
+            Pseudo::State(State::Muted) => mark(f, pos, |n| n.add_attr("muted", to)),
             Pseudo::State(State::Empty) => {
                 f.text = true;
                 f.empty_sibling |= matches!(pos, Pos::Sib | Pos::Both);
@@ -1711,6 +2128,7 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                             Combinator::NextSibling | Combinator::SubsequentSibling
                         )
                     }),
+                    subjects: subjects_of(rels),
                 };
                 f.global |= !f.has.add(rule, to);
             }
@@ -1727,11 +2145,15 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                     for name in ["disabled", "contenteditable", "readonly"] {
                         f.anc.add_attr(name, &below);
                     }
-                    mark(f, pos, |n| n.add_state(to));
+                    mark(f, pos, |n| n.add_state(States::OTHER, to));
                 }
                 FormState::Validity(_, user) => {
                     f.form = true;
                     f.user_validity |= user;
+                    mark(f, pos, |n| n.form_state(to));
+                }
+                FormState::InRange(_) => {
+                    f.form = true;
                     mark(f, pos, |n| n.form_state(to));
                 }
                 FormState::Required | FormState::Optional => mark(f, pos, |n| {
@@ -1748,7 +2170,7 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                     });
                 }
             },
-            Pseudo::State(_) => mark(f, pos, |n| n.add_state(to)),
+            Pseudo::State(s) => mark(f, pos, |n| n.add_state(s.changes_with(), to)),
         }
     }
 }
@@ -1912,10 +2334,6 @@ fn parse_nth_arg(
         }
         let (a, b) = parse_an_plus_b(&toks[arg_start..of_at])
             .ok_or_else(|| String::from("invalid an+b expression"))?;
-        // `of` must be followed by whitespace, then the selector list.
-        if toks.get(of_at + 1) != Some(&Token::Whitespace) {
-            return Err("expected whitespace after `of`".into());
-        }
         let mut p = of_at + 1;
         // S is a list of complex selectors, parsed like the unforgiving `:not()` list (one
         // invalid selector, or an empty one, invalidates the whole selector). The list stops
@@ -2226,6 +2644,9 @@ fn parse_complex_parts(
         compound: parse_compound(toks, &mut pos, depth, nodes, ns)?,
     }];
     while pos < toks.len() && toks[pos] != Token::Colon {
+        if parts.last().is_some_and(|p| p.compound.is_unrendered()) {
+            return Err("a pseudo-element must end the selector".into());
+        }
         let ws = skip_ws(toks, &mut pos);
         let explicit = match toks.get(pos) {
             Some(Token::Delim('>')) => Some(Combinator::Child),
@@ -2350,6 +2771,21 @@ fn parse_complex_counted(
             highlight_name = Some(std::sync::Arc::from(name.as_str()));
         }
         pos += len;
+        // Nothing but a few states may follow, so whatever the forgiving `:is()` and `:where()`
+        // hold is dropped: `p::after:where(.x)` is `p::after:where()`, which selects nothing.
+        while let (Some(Token::Colon), Some(Token::Function(name))) =
+            (toks.get(pos), toks.get(pos + 1))
+            && (name.eq_ignore_ascii_case("is") || name.eq_ignore_ascii_case("where"))
+        {
+            let (end, closed) = crate::parser::skip_block(toks, pos + 1);
+            if !closed {
+                break;
+            }
+            pos = end;
+            if let Some(last) = parts.last_mut() {
+                last.compound.pseudos.push(Pseudo::State(State::Never));
+            }
+        }
         if pos < toks.len() {
             return Err("a pseudo-element must end the selector".into());
         }
@@ -2709,7 +3145,7 @@ fn compound_contains_scope(c: &Compound) -> bool {
         })
 }
 
-fn complex_contains_scope(parts: &[Part]) -> bool {
+pub(crate) fn complex_contains_scope(parts: &[Part]) -> bool {
     parts.iter().any(|p| compound_contains_scope(&p.compound))
 }
 
@@ -2839,6 +3275,7 @@ const FILTER_MASK: u32 = (1 << FILTER_SLOT_BITS) - 1;
 /// Counting Bloom filter (4096 counters, two slots per hash) of the features of the
 /// current element's ancestors. Insert on entering an element, remove on leaving it.
 /// Counters saturate and then stay put, which can only add false positives.
+/// An [`AncestorFilter::open`] one has no counters, and says that everything may be there.
 #[derive(Clone, Debug)]
 pub(crate) struct AncestorFilter {
     counters: Vec<u32>,
@@ -2853,6 +3290,13 @@ impl Default for AncestorFilter {
 }
 
 impl AncestorFilter {
+    /// For few questions, which are not worth filling a filter for.
+    pub(crate) fn open() -> Self {
+        AncestorFilter {
+            counters: Vec::new(),
+        }
+    }
+
     fn slots(h: u32) -> [usize; 2] {
         [
             (h & FILTER_MASK) as usize,
@@ -2860,6 +3304,9 @@ impl AncestorFilter {
         ]
     }
     pub(crate) fn insert_all(&mut self, hashes: &[u32]) {
+        if self.counters.is_empty() {
+            return;
+        }
         for &h in hashes {
             for s in Self::slots(h) {
                 self.counters[s] = self.counters[s].saturating_add(1);
@@ -2867,6 +3314,9 @@ impl AncestorFilter {
         }
     }
     pub(crate) fn remove_all(&mut self, hashes: &[u32]) {
+        if self.counters.is_empty() {
+            return;
+        }
         for &h in hashes {
             for s in Self::slots(h) {
                 let c = &mut self.counters[s];
@@ -2878,7 +3328,7 @@ impl AncestorFilter {
     }
     /// `false` means no ancestor has the feature; `true` means one may have it.
     pub(crate) fn might_contain(&self, h: u32) -> bool {
-        Self::slots(h).iter().all(|&s| self.counters[s] != 0)
+        self.counters.is_empty() || Self::slots(h).iter().all(|&s| self.counters[s] != 0)
     }
 }
 
@@ -2971,7 +3421,7 @@ impl Need {
                         State::FocusWithin => FOCUS_WITHIN,
                         State::Target => TARGET,
                         State::Fullscreen | State::Modal | State::PopoverOpen => LAYER,
-                        State::Visited => NEVER,
+                        State::Visited | State::Never | State::Unrendered => NEVER,
                         _ => 0,
                     };
                 }
@@ -3243,6 +3693,7 @@ pub(crate) struct ElementInfo<'a> {
     doc: &'a Document,
     sibling_index: &'a SiblingIndex,
     data: &'a ElementData,
+    /// `None` for light elements: looked up when a selector asks (see [`ElementInfo::has_id`]).
     id: Option<&'a str>,
     /// Sorted, without duplicates. Empty (and unused) for light elements.
     classes: Vec<&'a str>,
@@ -3315,6 +3766,7 @@ impl<'a> ElementInfo<'a> {
         ElementInfo {
             host: true,
             is_root: false,
+            id: self.data.id(),
             lang: self.lang,
             light: self.light,
             ..self.light(self.node, self.data)
@@ -3328,7 +3780,7 @@ impl<'a> ElementInfo<'a> {
             doc: self.doc,
             sibling_index: self.sibling_index,
             data,
-            id: data.id(),
+            id: None,
             classes: Vec::new(),
             lang: None,
             light: true,
@@ -3462,7 +3914,11 @@ impl<'a> ElementInfo<'a> {
         Ok(None)
     }
     pub(crate) fn id(&self) -> Option<&'a str> {
-        self.id
+        if self.light { self.data.id() } else { self.id }
+    }
+
+    fn has_id(&self, id: &str) -> bool {
+        self.id() == Some(id)
     }
     /// The distinct classes, sorted.
     pub(crate) fn classes(&self) -> &[&'a str] {
@@ -3688,6 +4144,11 @@ impl MatchBudget {
     }
 }
 
+fn is_media(el: &ElementInfo<'_>) -> bool {
+    el.data.namespace == lode_dom::Namespace::Html
+        && matches!(el.data.name.as_str(), "audio" | "video")
+}
+
 fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
     match p {
         Pseudo::Nth(n) => {
@@ -3744,11 +4205,19 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
                     el.data.namespace == lode_dom::Namespace::Html && !form::is_read_write(doc, n)
                 }
                 FormState::Validity(valid, user) => doc.matches_validity(n, *valid, *user),
+                FormState::InRange(inside) => doc.in_range(n) == Some(*inside),
                 FormState::Required => form::matches_required(doc, n, true),
                 FormState::Optional => form::matches_required(doc, n, false),
             }
         }
-        Pseudo::State(State::Visited) => false,
+        Pseudo::State(State::Visited | State::Never | State::Unrendered) => false,
+        Pseudo::State(State::Open) => {
+            el.data.namespace == lode_dom::Namespace::Html
+                && matches!(el.data.name.as_str(), "details" | "dialog")
+                && el.data.attr("open").is_some()
+        }
+        Pseudo::State(State::Paused) => is_media(el),
+        Pseudo::State(State::Muted) => is_media(el) && el.data.attr("muted").is_some(),
         Pseudo::State(State::Link) => match el.namespace_uri(m) {
             Ok(Some(XHTML_NS)) => {
                 matches!(el.data.name.as_str(), "a" | "area" | "link")
@@ -4006,6 +4475,24 @@ fn dom_left(parts: &[Part], idx: usize, cur: &ElementInfo<'_>, m: &Meter) -> Out
     }
 }
 
+/// Whether the subject of `s` is made of what a host has inside its tree (see [`matches_host`]).
+fn can_match_host(s: &Complex) -> bool {
+    s.last().is_some_and(|part| {
+        let c = &part.compound;
+        c.tag.is_none()
+            && !c.root
+            && c.ids.is_empty()
+            && c.classes.is_empty()
+            && c.attrs.is_empty()
+            && (c.scope != 0 || !c.pseudos.is_empty())
+            && c.pseudos.iter().all(|p| match p {
+                Pseudo::Host(_) | Pseudo::HostContext(_) | Pseudo::Has(_) => true,
+                Pseudo::Logical(_, args) => args.iter().any(can_match_host),
+                _ => false,
+            })
+    })
+}
+
 /// Whether the host `el`, seen from inside its tree, matches `c`: only what is made of `:host`,
 /// `:host()`, `:host-context()` and `:scope`, also inside `:is()`, `:where()` and `:not()`, and
 /// narrowed by `:has()`.
@@ -4042,7 +4529,12 @@ fn matches_host(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
                     .take_while(|_| spend_ancestor(m))
                     .any(|a| outside(args, a))
             }
-            Pseudo::Logical(Logical::Not, args) => !args.iter().any(|a| matches_complex(a, el, m)),
+            // What says nothing of a featureless element does not match it inside `:not()`
+            // either: `:host:not(.a)`, `:host:not(:defined)`.
+            Pseudo::Logical(Logical::Not, args) => {
+                named = true;
+                args.iter().any(can_match_host) && !args.iter().any(|a| matches_complex(a, el, m))
+            }
             Pseudo::Logical(_, args) => {
                 named = true;
                 args.iter().any(|a| matches_complex(a, el, m))
@@ -4073,7 +4565,7 @@ fn matches_compound(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
             return false;
         }
     }
-    if !c.ids.iter().all(|id| el.id == Some(id.as_str())) {
+    if !c.ids.iter().all(|id| el.has_id(id)) {
         return false;
     }
     if !c.classes.iter().all(|cl| el.has_class(cl)) {
@@ -4107,50 +4599,7 @@ fn matches_compound(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
         let Some(v) = value else {
             return false;
         };
-        let ci = a.case_insensitive;
-        let eq = |p: &str, q: &str| {
-            if ci {
-                p.eq_ignore_ascii_case(q)
-            } else {
-                p == q
-            }
-        };
-        let ok = match &a.op {
-            AttrOp::Exists => true,
-            AttrOp::Equals(x) => eq(v, x),
-            AttrOp::Includes(x) => {
-                !x.is_empty()
-                    && !x.contains(|c: char| c.is_ascii_whitespace())
-                    && v.split_ascii_whitespace().any(|w| eq(w, x))
-            }
-            AttrOp::DashMatch(x) => {
-                eq(v, x)
-                    || (v.len() > x.len()
-                        && v.as_bytes()[x.len()] == b'-'
-                        && v.is_char_boundary(x.len())
-                        && eq(&v[..x.len()], x))
-            }
-            AttrOp::Prefix(x) => {
-                !x.is_empty()
-                    && v.len() >= x.len()
-                    && v.is_char_boundary(x.len())
-                    && eq(&v[..x.len()], x)
-            }
-            AttrOp::Suffix(x) => {
-                !x.is_empty()
-                    && v.len() >= x.len()
-                    && v.is_char_boundary(v.len() - x.len())
-                    && eq(&v[v.len() - x.len()..], x)
-            }
-            AttrOp::Substring(x) => {
-                !x.is_empty()
-                    && if ci {
-                        v.to_ascii_lowercase().contains(&x.to_ascii_lowercase())
-                    } else {
-                        v.contains(x.as_str())
-                    }
-            }
-        };
+        let ok = a.accepts(v);
         if !ok {
             return false;
         }
@@ -4991,7 +5440,6 @@ mod tests {
         assert!(parse(":nth-last-of-type(odd of li)").is_err());
         assert!(parse(":first-child(2)").is_err());
         assert!(parse(":nth-col(2)").is_err());
-        assert!(parse(":nth-child(2n+1").is_err());
         assert!(parse(":nth-child(2n+1) > ").is_err());
         let err = parse(":nth-of-type(2 of .x)").unwrap_err();
         assert!(err.contains("of S"), "{err}");
@@ -5079,7 +5527,6 @@ mod tests {
             "li::marker b",
             "li::marker.x",
             ":not(::marker)",
-            ":is(li::marker)",
             "p::unknown-pseudo-element",
             "p::after(1)",
             "p::",
@@ -5093,7 +5540,6 @@ mod tests {
             "p::placeholder.x",
             "p::placeholder[a]",
             ":not(::placeholder)",
-            ":is(input::placeholder)",
             "p::placeholder(1)",
             "p::first-letter b",
             "p::first-letter > b",
@@ -5107,7 +5553,6 @@ mod tests {
             "p::first-letters",
             "p::first-letter(1)",
             ":not(::first-letter)",
-            ":is(p:first-letter)",
             "p::first-line span",
             "p::first-line > span",
             "p::first-line + p",
@@ -5124,12 +5569,8 @@ mod tests {
             "p::first-lines",
             "p::first-line(1)",
             ":not(::first-line)",
-            ":is(p:first-line)",
-            ":where(p::first-line)",
             ":not(::before)",
             ":not(p::before)",
-            ":is(p::after)",
-            ":where(:before)",
             "p:nth-child(1 of a::before)",
             "p:nth-child(1 of ::before)",
         ] {
@@ -5153,18 +5594,36 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_the_text_closes_what_is_open() {
+        for s in [
+            ":is(",
+            ":is(a",
+            ":where(a b",
+            ":not(a",
+            ":not(a b",
+            ":has(p",
+            "p:has(> a",
+            "[a=b",
+            "[a=b i",
+            "[a='b",
+            ":lang(en",
+            ":nth-child(2n+1",
+            ":nth-child(2n+1 of .x",
+        ] {
+            assert!(parse(s).is_ok(), "{s}");
+        }
+    }
+
+    #[test]
     fn invalid_logical_pseudo_classes_are_rejected() {
         for s in [
             ":not()",
             ":not(,)",
             ":not(a,)",
-            ":is(",
             ":not(",
-            ":not(a",
-            ":is(a b",
             ":not(::before)",
             ":not(:unknown-link-state)",
-            ":is(::before)",
+            ":has(::before)",
             ":has(:has(a))",
             ":not(a) :bogus",
             ":not(1)",
@@ -5318,8 +5777,6 @@ mod tests {
             "[a*b]",
             "[a$b]",
             "[a!=b]",
-            "[a=b",
-            "[a=b i",
             "[=b]",
             "[a=1]",
             "[a=b i c]",
@@ -5464,7 +5921,6 @@ mod tests {
             ":nth-child(2n+1 of ,.x)",
             ":nth-child(2n+1of .x)",
             ":nth-child(foo of .x)",
-            ":nth-child(2n+1 of .x",
             ":nth-of-type(2n+1 of .x)",
             ":nth-last-of-type(1 of p)",
             ":nth-child(2n+1 of ::before)",
@@ -5726,7 +6182,6 @@ mod tests {
             ":lang(, en)",
             ":lang(2)",
             ":lang(.x)",
-            ":lang(en",
             ":lang(en fr)",
             ":lang(en; fr)",
         ] {
@@ -6058,9 +6513,6 @@ mod tests {
         assert_eq!(logical_args(":is([a=], .ok)"), 1);
         // The rest of the selector is unaffected.
         assert!(parse("p:is(:unknown) .x, q").is_ok());
-        // Unclosed parentheses are not forgiven.
-        assert!(parse(":is(a").is_err());
-        assert!(parse(":where(a b").is_err());
     }
 
     #[test]
@@ -6075,7 +6527,6 @@ mod tests {
             ":not(a b, :unknown-link-state)",
             ":not(:unknown-link-state, a)",
             ":not(a b:unknown)",
-            ":not(a b",
             ":not(a > > b)",
             ":not(1)",
             "x:not(a, :unknown-link-state)",
@@ -6089,17 +6540,21 @@ mod tests {
 
     #[test]
     fn pseudo_elements_and_limits_in_arguments_stay_invalid() {
-        for s in [
-            ":is(a b::before)",
-            ":is(a, ::after)",
-            ":where(a > b:before)",
-            ":not(a b::before)",
-            ":is(a b::first-line)",
-            ":is(:is(a ::before) b)",
-            ":is(a::before b)",
+        // As in browsers, a forgiving list drops such an argument like any other invalid one
+        // (Selectors 4 §4.2, §18).
+        for (s, left) in [
+            (":is(a b::before)", 0),
+            (":is(a, ::after)", 1),
+            (":where(a > b:before)", 0),
+            (":is(p:first-line)", 0),
+            (":is(p:first-letter)", 0),
+            (":is(input::placeholder)", 0),
+            (":is(li::marker, b::-webkit-foo)", 0),
+            (":is(a::before b)", 0),
         ] {
-            assert!(parse(s).is_err(), "{s}");
+            assert_eq!(logical_args(s), left, "{s}");
         }
+        assert!(parse(":not(a b::before)").is_err());
         // A forgiven argument does not hide a limit: nesting deeper than 8 is still invalid.
         let mut s = String::from("a b");
         for _ in 0..=MAX_NESTING {
@@ -6426,9 +6881,7 @@ mod tests {
             ":has(a::marker)",
             ":has(:unknown)",
             ":has(a, :unknown-link-state)",
-            ":has(p",
             ":has(a b >)",
-            "p:has(> a",
         ] {
             assert!(parse(s).is_err(), "{s} should be invalid");
         }
@@ -6451,7 +6904,7 @@ mod tests {
         // Not forgiving: an invalid argument invalidates the pseudo-class; inside a forgiving
         // `:is()` the whole `:has()` argument is dropped, but the rule stays valid.
         assert!(parse(":is(:has(), b)").is_ok());
-        assert!(parse(":is(:has(::before))").is_err());
+        assert!(parse(":is(:has(::before))").is_ok());
     }
 
     #[test]

@@ -127,7 +127,7 @@ pub(super) fn transfer(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
         .and_then(JsValue::as_object)
         .ok_or_else(illegal)?;
     let buffer = JsArrayBuffer::from_object(obj)?;
-    if buffer.byte_length(ctx) > 2 * MAX_BYTES {
+    if buffer.byte_length(ctx) > MAX_BYTES {
         return Err(limit());
     }
     let bytes = buffer.to_vec(ctx).ok_or_else(illegal)?;

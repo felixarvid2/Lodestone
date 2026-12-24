@@ -11,13 +11,15 @@
         "SharedArrayBuffer", "Atomics", "requestAnimationFrame", "cancelAnimationFrame",
     ]) keep.delete(name);
     for (const name of [
-        "self", "isSecureContext", "crossOriginIsolated", "origin", "navigator", "performance", "reportError", "console",
+        "self", "isSecureContext", "crossOriginIsolated", "origin", "navigator", "performance", "Performance", "reportError", "console",
         "onmessage", "onerror", "onrejectionhandled", "onunhandledrejection", "onoffline", "ononline",
         "EventTarget", "Event", "ErrorEvent", "CustomEvent", "CloseEvent", "MessageEvent", "ProgressEvent",
         "PromiseRejectionEvent", "MessagePort", "MessageChannel",
         "DOMMatrixReadOnly", "DOMMatrix", "DOMPointReadOnly", "DOMPoint", "DOMRectReadOnly", "DOMRect", "DOMQuad",
+        "ImageData", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "CanvasGradient",
+        "CanvasPattern", "Path2D", "TextMetrics", "ImageBitmap", "createImageBitmap",
         "FileList", "FileReader", "CryptoKey", "SubtleCrypto", "AbortController", "AbortSignal",
-        "TaskController", "TaskSignal", "scheduler",
+        "TaskController", "TaskSignal", "Scheduler", "scheduler",
         "Headers", "FormData", "Request", "Response", "fetch",
         "XMLHttpRequest", "XMLHttpRequestEventTarget", "XMLHttpRequestUpload",
         "PerformanceObserver", "PerformanceObserverEntryList", "PerformanceEntry", "PerformanceMark",

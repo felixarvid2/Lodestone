@@ -668,10 +668,10 @@ pub(super) fn set_text_content(
             }
             doc.finish_replacement(start, id, None, None);
         }
-        Kind::Text | Kind::Comment => {
+        Kind::Text | Kind::Comment | Kind::ProcessingInstruction => {
             doc.set_text(id, text);
         }
-        Kind::Document | Kind::Doctype | Kind::ProcessingInstruction => {}
+        Kind::Document | Kind::Doctype => {}
     }
     Ok(JsValue::undefined())
 }
@@ -782,6 +782,41 @@ fn create_comment(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
     create(&shared, |d| d.create_comment(data))
 }
 
+fn create_cdata_section(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (_, shared) = this_document(this)?;
+    let data = character::initial_data(&shared, args, ctx)?;
+    check_text_size(&shared, &data)?;
+    if shared.xml.get().is_none() {
+        return Err(shared.exc(
+            "NotSupportedError",
+            "An HTML document has no CDATA sections",
+        ));
+    }
+    if data.contains("]]>") {
+        return Err(invalid_character(&shared, "the data contains ']]>'"));
+    }
+    create(&shared, |d| d.create_cdata_section(data))
+}
+
+fn create_processing_instruction(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let (_, shared) = this_document(this)?;
+    let target = arg_string_required(args, 0, ctx, "createProcessingInstruction")?;
+    let data = arg_string_required(args, 1, ctx, "createProcessingInstruction")?;
+    check_text_size(&shared, &data)?;
+    // A target is an XML name, as an element's name is.
+    if valid_element_name(&target).is_err() {
+        return Err(invalid_character(&shared, "the target is not a valid name"));
+    }
+    if data.contains("?>") {
+        return Err(invalid_character(&shared, "the data contains '?>'"));
+    }
+    create(&shared, |d| d.create_processing_instruction(target, data))
+}
+
 /// `Document.prototype`: the factory methods.
 pub(super) fn document_members(b: &mut Builder<'_>) {
     method(b, "adoptNode", 1, |t, a, c| copy::transfer(t, a, c, true));
@@ -790,6 +825,13 @@ pub(super) fn document_members(b: &mut Builder<'_>) {
     method(b, "createEvent", 1, super::event_types::create_event);
     method(b, "createTextNode", 1, create_text_node);
     method(b, "createComment", 1, create_comment);
+    method(b, "createCDATASection", 1, create_cdata_section);
+    method(
+        b,
+        "createProcessingInstruction",
+        2,
+        create_processing_instruction,
+    );
     method(b, "createDocumentFragment", 0, |this, _, _| {
         let (_, shared) = this_document(this)?;
         create(&shared, Document::create_template_contents)
@@ -808,6 +850,30 @@ pub(super) fn construct_fragment(
         &super::events::shared_of(ctx)?,
         Document::create_template_contents,
     )
+}
+/// `new Text(data)` and `new Comment(data)`: a node of the global's document.
+fn construct_data(
+    new_target: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+    make: fn(&mut Document, String) -> NodeId,
+) -> JsResult<JsValue> {
+    if new_target.is_undefined() {
+        return Err(super::illegal());
+    }
+    let shared = super::events::shared_of(ctx)?;
+    let data = match args.first() {
+        Some(v) if !v.is_undefined() => character::initial_data(&shared, args, ctx)?,
+        _ => String::new(),
+    };
+    check_text_size(&shared, &data)?;
+    create(&shared, |d| make(d, data))
+}
+pub(super) fn construct_text(t: &JsValue, a: &[JsValue], c: &mut Context) -> JsResult<JsValue> {
+    construct_data(t, a, c, |d, s| d.create_text(s))
+}
+pub(super) fn construct_comment(t: &JsValue, a: &[JsValue], c: &mut Context) -> JsResult<JsValue> {
+    construct_data(t, a, c, |d, s| d.create_comment(s))
 }
 pub(super) fn template_content(
     this: &JsValue,

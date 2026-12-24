@@ -90,7 +90,9 @@ fn range_capacity() {
     check(
         r###"
     let live=[];for(let i=0;i<256;i++)live.push(new Range());
-    throws("QuotaExceededError",()=>new Range());"###,
+    throws("QuotaExceededError",()=>new Range());
+    live.length=0;for(let i=0;i<2000;i++)document.createRange().selectNode(document.body);
+    for(let i=0;i<2000;i++)document.createNodeIterator(document.body).nextNode();"###,
     );
 }
 
@@ -160,12 +162,38 @@ fn blob_file_and_reader() {
 }
 
 #[test]
+fn data_of_several_megabytes_is_read_streamed_and_cloned() {
+    check(
+        r###"globalThis.asyncResult=false;(async()=>{
+        const text="0123456789abcdef".repeat(200000), blob=new Blob([text]);
+        const n=text.length;
+        ok(blob.size===n&&(await blob.text())===text,"blob");
+        ok(atob(btoa(text))===text,"base64");
+        ok(new TextDecoder().decode(new TextEncoder().encode(text))===text,"encoding");
+        const read=async stream=>{
+            const reader=stream.getReader();let size=0,parts=0;
+            for(;;){const p=await reader.read();if(p.done)break;size+=p.value.length;++parts;
+                ok(p.value[0]===48,"starts at a multiple of 16")}
+            ok(parts>1,"in parts");return size;
+        };
+        ok(await read(blob.stream())===n,"blob stream");
+        ok(structuredClone(text)===text,"cloned text");
+        const rows=Array.from({length:20000},(_,i)=>({id:i,name:"row "+i})), same=structuredClone({rows,blob});
+        ok(same.rows.length===20000&&same.rows[19999].name==="row 19999","cloned rows");
+        ok(same.blob.size===n,"cloned blob");
+        ok(structuredClone(new Map(rows.map(r=>[r.id,r]))).get(7).name==="row 7","cloned map");
+        globalThis.asyncResult=true;
+    })().catch(e=>globalThis.asyncResult=e.message);"###,
+    );
+}
+
+#[test]
 fn blob_budget_limits() {
     check(
         r###"
-    const block=new ArrayBuffer(1048576);
+    const block=new ArrayBuffer(16777216);
     throws("QuotaExceededError",()=>new Blob([block,"a"]));
-    const hold=[];for(let i=0;i<16;i++)hold.push(new Blob([block]));
+    const hold=[];for(let i=0;i<4;i++)hold.push(new Blob([block]));
     throws("QuotaExceededError",()=>new Blob(["a"]));"###,
     );
 }
@@ -236,9 +264,9 @@ fn reaction_and_idle_limits() {
     customElements.define("x-recursive",Recursive);
     const el=d.createElement("x-recursive");
     el.setAttribute("level","0");
-    ok(count>1&&count<=12,"reaction depth");
+    ok(count>12&&count<=100,"reaction depth");
     const id=requestIdleCallback(()=>{});
-    for(let i=1;i<128;i++)requestIdleCallback(()=>{});
+    for(let i=1;i<4096;i++)requestIdleCallback(()=>{});
     throws("QuotaExceededError",()=>requestIdleCallback(()=>{}));
     cancelIdleCallback(id);requestIdleCallback(()=>{});"###,
     );
@@ -362,7 +390,12 @@ fn canvas_paths_and_clips_keep_their_points_and_their_state() {
     c.beginPath();c.arcTo(10,10,20,20,5);c.lineTo(40,10);c.lineTo(40,40);c.fill();
     ok(alpha(35,20)===255,"arcTo");
     ok(c.isPointInPath(35,20) && !c.isPointInPath(200,20),"point in path");
-    throws("QuotaExceededError",()=>{for(let i=0;i<8193;i++)c.lineTo(i,i)});
+    // A grid of dots is one path of many arcs.
+    c.beginPath();
+    for(let i=0;i<3000;i++){const x=2+i%60*5,y=2+(i/60|0)*3;c.moveTo(x+1,y);c.arc(x,y,1,0,7)}
+    clear();c.fill();ok(alpha(2,2)>100 && alpha(297,149)>100 && !alpha(4,2),"dots");
+    let whole=new Path2D;whole.rect(0,0,1,1);
+    throws("QuotaExceededError",()=>{for(let i=0;i<16;i++)whole.addPath(whole)});
     "###,
     );
 }
@@ -3089,9 +3122,9 @@ fn adopt_validation_preflights_combined_custom_entry_bytes_before_moving_anythin
       const first=m.firstChild,second=m.lastChild, remote=new DOMParser().parseFromString("<p></p>","text/html");
       const a1=first.firstChild, b1=second.firstChild;
       // One named entry costs its UTF-8 strings plus 16 bytes in the native registry.
-      a1.i.setFormValue("a".repeat(500).repeat(1000));
+      a1.i.setFormValue("é".repeat(1000).repeat(4000));
       remote.adoptNode(first);
-      b1.i.setFormValue("b".repeat(550).repeat(1000));
+      b1.i.setFormValue("é".repeat(1000).repeat(4500));
       throws("QuotaExceededError",()=>remote.adoptNode(second));
       ok(second.parentNode===m && second.ownerDocument===d,"atomic root");
       ok(b1.ownerDocument===d && b1.i.form===second && second.elements[0]===b1,"atomic children");
@@ -3133,7 +3166,7 @@ fn transfer_file_limits_are_atomic_and_use_real_file_metadata() {
     check(
         r#"
         const t=new DataTransfer(), items=t.items;
-        const file=new File([new Uint8Array(1048576)],"big",{type:"image/gif"});
+        const file=new File([new Uint8Array(16777216)],"big",{type:"image/gif"});
         const small=new File(["x"],"small"), zero=new File([],"empty");
         const trap=()=>{throw Error("public file operation")};
         for(const key of ["name","size","type"])Object.defineProperty(file,key,{get:trap});
@@ -3279,9 +3312,17 @@ fn motion_keyframes_timing_handles_and_limits() {
     throws("TypeError",()=>e.updateTiming({duration:-1}));
     throws("TypeError",()=>a.animate([{offset:.8},{offset:.2}],20));
     throws("QuotaExceededError",()=>a.animate(Array(129),20));
-    throws("QuotaExceededError",()=>a.animate({"--word":Array(70).fill("a".repeat(1000))},20));
+    throws("QuotaExceededError",()=>a.animate({"--word":Array(70).fill("a".repeat(16000))},20));
     throws("InvalidStateError",()=>new Animation(new KeyframeEffect(a,null,{duration:10,iterations:Infinity})).finish());
     ok(d.getAnimations().length===0,"no leak");
+    // Motion samples its springs every 10 ms, and a grid moves all of its cells.
+    const easing="linear("+Array.from({length:2000},(_,i)=>(i/1999).toFixed(4)).join(", ")+")";
+    const long=a.animate({opacity:[0,1]},{duration:20000,easing});
+    ok(long.effect.getTiming().easing===easing,"sampled easing");
+    const cells=Array.from({length:600},()=>m.appendChild(d.createElement("p")).animate({opacity:[0,1]},20));
+    ok(m.getAnimations({subtree:true}).length===601,"many");
+    long.cancel();cells.forEach(x=>x.cancel());
+    ok(d.getAnimations().length===0,"all gone");
     "###,
     );
 }

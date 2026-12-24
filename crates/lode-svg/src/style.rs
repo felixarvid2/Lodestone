@@ -4,16 +4,64 @@ use crate::{N, length, path};
 use std::collections::HashMap;
 use tiny_skia::{self as sk, Point, Transform};
 
+/// The declared values of an element, its custom properties too, and whether one of them may have a
+/// `var()` still.
 #[derive(Default, Clone)]
-pub struct Style<'a>(HashMap<&'a str, &'a str>);
+pub struct Style<'a>(HashMap<&'a str, &'a str>, bool);
+/// The properties that an element does not take from its parent.
+const OWN: [&str; 16] = [
+    "opacity",
+    "clip-path",
+    "mask",
+    "filter",
+    "flood-color",
+    "flood-opacity",
+    "mask-type",
+    "display",
+    "transform",
+    "transform-box",
+    "transform-origin",
+    "vector-effect",
+    "stop-color",
+    "stop-opacity",
+    "width",
+    "height",
+];
+/// How many `var()` one leads to, by its value and by its fallback.
+const MAX_VARIABLES: usize = 8;
+
+/// The name and the fallback of a value that is one `var()`.
+pub(crate) fn variable(value: &str) -> Option<(&str, Option<&str>)> {
+    let inner = value.trim().strip_prefix("var(")?.strip_suffix(')')?;
+    let mut open = 0usize;
+    for b in inner.bytes() {
+        match b {
+            b'(' => open += 1,
+            // A `)` that ends the `var()` before the end of the value.
+            b')' => open = open.checked_sub(1)?,
+            _ => {}
+        }
+    }
+    let (name, fallback) = match inner.split_once(',') {
+        Some((name, fallback)) => (name, Some(fallback.trim())),
+        None => (inner, None),
+    };
+    let name = name.trim();
+    (open == 0 && name.starts_with("--")).then_some((name, fallback))
+}
 pub struct Rule<'a> {
     selector: &'a str,
     body: &'a str,
+    /// For an image file the fragment of its URL, which `:target` is about; `None` for a
+    /// snapshot of an inline element, whose document has the root and the target.
+    file: Option<&'a str>,
 }
 /// Most rules of the sheets of an image that are used.
 const MAX_RULES: usize = 512;
 
-pub fn rules<'a>(root: N<'a>) -> Option<Vec<Rule<'a>>> {
+/// The rules of the `<style>` elements in `root`, the later and more specific ones last. `file` is
+/// [`Rule::file`].
+pub fn rules<'a>(root: N<'a>, file: Option<&'a str>) -> Option<Vec<Rule<'a>>> {
     let mut rules = vec![];
     let mut total = 0;
     for n in root.descendants().filter(|n| n.has_tag_name("style")) {
@@ -38,7 +86,11 @@ pub fn rules<'a>(root: N<'a>) -> Option<Vec<Rule<'a>>> {
                 if rules.len() == MAX_RULES {
                     break;
                 }
-                rules.push(Rule { selector, body });
+                rules.push(Rule {
+                    selector,
+                    body,
+                    file,
+                });
             }
         }
     }
@@ -46,13 +98,14 @@ pub fn rules<'a>(root: N<'a>) -> Option<Vec<Rule<'a>>> {
     Some(rules)
 }
 /// Whether `n` matches `selector`: compounds of a type, ids and classes or `type:nth-of-type(n)`,
-/// with descendant and child combinators. `budget` pays for the elements looked at.
-fn matches(n: N<'_>, selector: &str, budget: &mut usize) -> Option<bool> {
+/// and in a file (see [`Rule::file`]) `:root`, `:target` and `:not()`, with descendant and child
+/// combinators. `budget` pays for the elements looked at.
+fn matches(n: N<'_>, selector: &str, file: Option<&str>, budget: &mut usize) -> Option<bool> {
     let (before, last) = match selector.rfind([' ', '\t', '\n', '\r', '\x0c', '>']) {
         Some(at) => (selector[..=at].trim_end(), &selector[at + 1..]),
         None => ("", selector),
     };
-    if !is(n, last) {
+    if !is(n, last, file) {
         return Some(false);
     }
     if before.is_empty() {
@@ -62,7 +115,7 @@ fn matches(n: N<'_>, selector: &str, budget: &mut usize) -> Option<bool> {
         return match n.parent_element() {
             Some(parent) => {
                 *budget = budget.checked_sub(selector.len())?;
-                matches(parent, before.trim_end(), budget)
+                matches(parent, before.trim_end(), file, budget)
             }
             None => Some(false),
         };
@@ -70,7 +123,7 @@ fn matches(n: N<'_>, selector: &str, budget: &mut usize) -> Option<bool> {
     let mut above = n.parent_element();
     while let Some(parent) = above {
         *budget = budget.checked_sub(selector.len())?;
-        if matches(parent, before, budget)? {
+        if matches(parent, before, file, budget)? {
             return Some(true);
         }
         above = parent.parent_element();
@@ -79,7 +132,7 @@ fn matches(n: N<'_>, selector: &str, budget: &mut usize) -> Option<bool> {
 }
 
 /// Whether `n` is what the compound selector `s` names.
-fn is(n: N<'_>, s: &str) -> bool {
+fn is(n: N<'_>, s: &str, file: Option<&str>) -> bool {
     if let Some((tag, idx)) = s.split_once(":nth-of-type(") {
         let Some(i) = idx
             .strip_suffix(')')
@@ -96,15 +149,36 @@ fn is(n: N<'_>, s: &str) -> bool {
                 .count()
                 == i;
     }
-    let end = s.find(['.', '#']).unwrap_or(s.len());
+    let end = s.find(['.', '#', ':']).unwrap_or(s.len());
     let (tag, mut rest) = s.split_at(end);
     if s.is_empty() || (tag != "*" && !tag.is_empty() && tag != n.tag_name().name()) {
         return false;
     }
     while let Some(kind) = rest.chars().next() {
-        let end = rest[1..].find(['.', '#']).map_or(rest.len(), |i| i + 1);
+        if let Some((inner, after)) = rest
+            .strip_prefix(":not(")
+            .filter(|_| file.is_some())
+            .and_then(|r| r.split_once(')'))
+        {
+            // An argument that is not known here leaves the rule out, as if it were alone.
+            let known = !inner.contains(':') || matches!(inner.trim(), ":root" | ":target");
+            if !known || is(n, inner.trim(), file) {
+                return false;
+            }
+            rest = after;
+            continue;
+        }
+        let end = rest[1..]
+            .find(['.', '#', ':'])
+            .map_or(rest.len(), |i| i + 1);
         let name = &rest[1..end];
-        let has = if kind == '#' {
+        let has = if kind == ':' {
+            match (name, file) {
+                ("root", Some(_)) => n == n.document().root_element(),
+                ("target", Some(id)) => !id.is_empty() && n.attribute("id") == Some(id),
+                _ => false,
+            }
+        } else if kind == '#' {
             n.attribute("id") == Some(name)
         } else {
             n.attribute("class")
@@ -160,7 +234,7 @@ fn stroke_first(value: &str) -> Option<bool> {
 }
 
 /// What an element with its computed values takes only from those (see [`crate::inline`]).
-fn is_computed(key: &str) -> bool {
+pub(crate) fn is_computed(key: &str) -> bool {
     matches!(
         key,
         "fill"
@@ -194,6 +268,14 @@ fn is_computed(key: &str) -> bool {
     )
 }
 
+/// The value of a declaration without its `!important`, and whether it had that.
+fn without_important(value: &str) -> (&str, bool) {
+    match value.rsplit_once('!') {
+        Some((v, mark)) if mark.trim().eq_ignore_ascii_case("important") => (v, true),
+        _ => (value, false),
+    }
+}
+
 impl<'a> Style<'a> {
     pub fn paint_order(&self) -> [&'static str; 2] {
         if stroke_first(self.get("paint-order")) == Some(true) {
@@ -210,7 +292,8 @@ impl<'a> Style<'a> {
         if v.len() > 4096 || v == "inherit" {
             return;
         }
-        if (k == "paint-order" && stroke_first(v).is_some())
+        if (k == "paint-order" && (stroke_first(v).is_some() || variable(v).is_some()))
+            || k.starts_with("--")
             || matches!(
                 k,
                 "fill"
@@ -254,11 +337,15 @@ impl<'a> Style<'a> {
             )
         {
             self.0.insert(k, v);
+            self.1 |= v.contains("var(");
         }
     }
-    fn declarations(&mut self, s: &'a str, computed: bool) {
+    /// Takes the declarations of `s` that are `!important`, or those that are not.
+    fn declarations(&mut self, s: &'a str, computed: bool, important: bool) {
         for d in s.split(';') {
             if let Some((key, value)) = d.split_once(':')
+                && let (value, marked) = without_important(value)
+                && marked == important
                 && !(computed
                     && (is_computed(key.trim())
                         // The attribute of that name is no declaration here.
@@ -270,24 +357,7 @@ impl<'a> Style<'a> {
     }
     pub fn cascade(&self, n: N<'a>, rules: &[Rule<'a>], budget: &mut usize) -> Option<Self> {
         let mut st = self.clone();
-        for k in [
-            "opacity",
-            "clip-path",
-            "mask",
-            "filter",
-            "flood-color",
-            "flood-opacity",
-            "mask-type",
-            "display",
-            "transform",
-            "transform-box",
-            "transform-origin",
-            "vector-effect",
-            "stop-color",
-            "stop-opacity",
-            "width",
-            "height",
-        ] {
+        for k in OWN {
             st.0.remove(k);
         }
         let values = n.attribute(crate::inline::COMPUTED);
@@ -301,20 +371,76 @@ impl<'a> Style<'a> {
             st.insert("white-space", "pre");
         }
         let class_cost = n.attribute("class").map_or(0, str::len);
+        let mut important = Vec::new();
         for rule in rules {
             *budget = budget.checked_sub(class_cost + rule.selector.len())?;
-            if matches(n, rule.selector, budget)? {
+            if matches(n, rule.selector, rule.file, budget)? {
                 *budget = budget.checked_sub(rule.body.len())?;
-                st.declarations(rule.body, computed)
+                st.declarations(rule.body, computed, false);
+                if rule.body.contains('!') {
+                    important.push(rule.body);
+                }
             }
         }
         if let Some(s) = n.attribute("style") {
-            st.declarations(s, computed)
+            st.declarations(s, computed, false);
+            important.push(s);
+        }
+        for s in important {
+            st.declarations(s, computed, true)
         }
         if let Some(s) = values {
-            st.declarations(s, false)
+            st.declarations(s, false, false)
+        }
+        if std::mem::take(&mut st.1) {
+            st.substitute(self, budget)?;
         }
         Some(st)
+    }
+
+    /// Gives every value that is a `var()` what it stands for. One that stands for nothing leaves
+    /// the property as if it was not declared, below `parent`.
+    #[inline(never)]
+    fn substitute(&mut self, parent: &Self, budget: &mut usize) -> Option<()> {
+        let mut open: Vec<_> = self.0.iter().map(|(&k, &v)| (k, v)).collect();
+        open.retain(|(_, v)| v.contains("var("));
+        let mut found = Vec::with_capacity(open.len());
+        for (key, value) in open {
+            let value = self.value(value, MAX_VARIABLES, budget)?;
+            let kept = || (!OWN.contains(&key)).then(|| parent.0.get(key).copied());
+            found.push((key, value.or_else(|| kept().flatten())));
+        }
+        for (key, value) in found {
+            match value {
+                Some(value) if key == "paint-order" && stroke_first(value).is_none() => {
+                    self.0.remove(key)
+                }
+                Some(value) => self.0.insert(key, value),
+                None => self.0.remove(key),
+            };
+        }
+        Some(())
+    }
+
+    /// What `value` stands for: `Some(None)` for nothing. A `var()` in the middle of a value is
+    /// not looked at. `None` when the budget is spent.
+    fn value(&self, value: &'a str, left: usize, budget: &mut usize) -> Option<Option<&'a str>> {
+        *budget = budget.checked_sub(value.len())?;
+        if !value.contains("var(") {
+            return Some(Some(value));
+        }
+        let (Some((name, fallback)), Some(left)) = (variable(value), left.checked_sub(1)) else {
+            return Some(None);
+        };
+        if let Some(value) = self.0.get(name)
+            && let Some(value) = self.value(value, left, budget)?
+        {
+            return Some(Some(value));
+        }
+        match fallback {
+            Some(fallback) => self.value(fallback, left, budget),
+            None => Some(None),
+        }
     }
     /// The declarations of `rules` for `n`, then those of its `style`.
     pub fn declared(n: N<'a>, rules: &[Rule<'a>], budget: &mut usize) -> Option<String> {
@@ -323,7 +449,7 @@ impl<'a> Style<'a> {
         let class_cost = n.attribute("class").map_or(0, str::len);
         for rule in rules {
             *budget = budget.checked_sub(class_cost + rule.selector.len())?;
-            if matches(n, rule.selector, budget)? {
+            if matches(n, rule.selector, rule.file, budget)? {
                 out.push_str(rule.body);
                 out.push(';');
             }

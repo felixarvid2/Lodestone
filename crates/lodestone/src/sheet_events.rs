@@ -9,15 +9,14 @@
 //! the events after the rendering update that applied the sheet and before the window's `load`,
 //! never inside a script.
 //!
-//! Only `as=style` is preloaded: any other `<link rel=preload>` loads nothing and gets no event.
-//! Its `media` attribute is ignored.
+//! The `media` attribute of an `as=style` preload is ignored. The `link_preload` module has the
+//! other kinds of preload, whose events come the same way.
 
-use std::collections::HashMap;
-
-use lode_dom::NodeId;
+use lode_dom::{NodeId, NodeMap};
 use url::Url;
 
 use crate::crossorigin::CrossOrigin;
+use crate::link_preload::PreloadKey;
 
 /// Most `<link rel=preload as=style>` elements of a document that load.
 pub(crate) const MAX_STYLE_PRELOADS: usize = 64;
@@ -29,6 +28,8 @@ pub(crate) enum Source {
     Link(Url, CrossOrigin),
     /// The sheet a `<link rel=preload as=style>` fetches without applying it.
     Preload(Url, CrossOrigin),
+    /// The file another `<link rel=preload>` fetches.
+    File(PreloadKey),
     /// The text of a `<style>`, as a hash.
     Style(u64),
 }
@@ -42,7 +43,7 @@ pub(crate) struct SheetEvents {
     /// Whether the document runs scripts: without them nothing is recorded.
     enabled: bool,
     /// The elements of the last collection, with whether the event of their load was queued.
-    seen: HashMap<NodeId, (Source, bool)>,
+    seen: NodeMap<(Source, bool)>,
     /// Events not dispatched yet: the element, and `load` or `error`.
     ready: Vec<(NodeId, bool)>,
 }
@@ -74,11 +75,11 @@ impl SheetEvents {
         }
     }
 
-    /// A sheet that is only preloaded arrived (or failed) between two collections.
-    pub(crate) fn preloaded(&mut self, url: &Url, cors: CrossOrigin, ok: bool) {
+    /// What is only preloaded arrived (or failed) between two collections.
+    pub(crate) fn preloaded(&mut self, what: &Source, ok: bool) {
         let mut nodes: Vec<NodeId> = Vec::new();
         for (node, (source, queued)) in &mut self.seen {
-            if !*queued && matches!(source, Source::Preload(u, c) if u == url && *c == cors) {
+            if !*queued && source == what {
                 *queued = true;
                 nodes.push(*node);
             }
@@ -143,11 +144,11 @@ mod tests {
     fn a_preload_reports_when_it_arrives_and_not_again_when_collected() {
         let (a, b) = nodes();
         let url = Url::parse("https://a.test/x").unwrap();
-        let preload = Source::Preload(url.clone(), CrossOrigin::None);
+        let preload = Source::Preload(url, CrossOrigin::None);
         let mut events = SheetEvents::default();
         events.enable();
         events.collected(vec![(a, preload.clone(), None), (b, link("x"), None)]);
-        events.preloaded(&url, CrossOrigin::None, true);
+        events.preloaded(&preload, true);
         assert_eq!(events.take(), [(a, true)], "not the link that applies it");
         events.collected(vec![(a, preload, Some(true)), (b, link("x"), Some(true))]);
         assert_eq!(events.take(), [(b, true)]);
