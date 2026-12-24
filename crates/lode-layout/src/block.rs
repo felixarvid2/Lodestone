@@ -1369,8 +1369,8 @@ fn apply_ratio_height(style: &ComputedStyle, g: &mut Geometry, ratio: f32) {
         crate::aspect::ratio_box(style),
     );
     g.specified_height = Some(g.clamp_h(h));
-    g.ratio_grow = matches!(style.min_height, LengthPercentageAuto::Auto)
-        && style.overflow_y == Overflow::Visible;
+    g.ratio_grow =
+        matches!(style.min_height, LengthPercentageAuto::Auto) && !style.overflow_y.is_scrollable();
 }
 
 /// The automatic minimum size of a box whose height came from `aspect-ratio` (§7.2): at least

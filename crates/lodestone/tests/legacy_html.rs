@@ -160,7 +160,7 @@ fn an_empty_url_attribute_is_the_address_of_the_document() {
 }
 
 /// The text of a broken image in a line has the size of a text, whatever ratio the image is given;
-/// any other broken image keeps the place of the image.
+/// any other broken image keeps the place of the image, and grows with its text.
 #[test]
 fn the_ratio_of_an_image_does_not_size_its_alternative_text() {
     let mut v = view(
@@ -171,7 +171,11 @@ fn the_ratio_of_an_image_does_not_size_its_alternative_text() {
         <div><img src=data:image/png,x width=400 height=300></div>
         <div><img src=data:image/png,x width=400 height=300 alt='Some text' style='display:block'></div>
         <div style='display:flex'><img src=data:image/png,x width=400 height=300 alt='Some text'></div>
+        <div><img src=data:image/png,x width=400 height=40 alt='Some text'
+          style='display:inline-block;width:20px'></div>
+        <div><img src=data:image/png,x width=400 height=40 alt='Some text'
+          style='display:block;width:20px;overflow:hidden'></div>
         <script>console.log([...document.images].map(i => i.offsetHeight).join())</script>",
     );
-    assert_eq!(log(&mut v), ["20,20,75,75,75,75"]);
+    assert_eq!(log(&mut v), ["20,20,75,75,75,75,56,2"]);
 }

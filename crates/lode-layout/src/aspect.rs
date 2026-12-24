@@ -14,7 +14,7 @@
 //!   that case (§7: the ratio only supplies the *missing* size, and `auto` width of a block
 //!   resolves from the containing block).
 //! - When the height came from the ratio, `min-height: auto` is the automatic minimum size
-//!   (§7.2): the box grows to fit its content unless `overflow-y` is not `visible`, but never
+//!   (§7.2): the box grows to fit its content unless it is a scroll container, but never
 //!   beyond `max-height` (see `block::ratio_grown_height`).
 //!
 //! Flex and grid items use it too: a box laid out by [`crate::flex`] with an auto cross size
