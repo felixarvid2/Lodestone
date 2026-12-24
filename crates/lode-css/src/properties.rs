@@ -2101,12 +2101,30 @@ fn parse_position_try_shorthand(
     Some((fallbacks, order))
 }
 
-/// `container-type`: `normal | size | inline-size`. (`scroll-state` is not supported.)
-fn parse_container_type(tok: &Token) -> Option<crate::ContainerType> {
-    Some(match kw(tok)?.as_str() {
-        "normal" => crate::ContainerType::Normal,
-        "size" => crate::ContainerType::Size,
-        "inline-size" => crate::ContainerType::InlineSize,
+/// `container-type`: `normal | [ [ size | inline-size ] || scroll-state ]` (CSS Conditional Rules
+/// 5 §5.1). `size` and `inline-size` are mutually exclusive and no keyword may repeat.
+fn parse_container_type(toks: &[Token]) -> Option<crate::ContainerType> {
+    if toks.is_empty() {
+        return None;
+    }
+    if toks.len() == 1 && kw(&toks[0])?.as_str() == "normal" {
+        return Some(crate::ContainerType::Normal);
+    }
+    let (mut size, mut inline, mut scroll) = (false, false, false);
+    for tok in toks {
+        match kw(tok)?.as_str() {
+            "size" if !size && !inline => size = true,
+            "inline-size" if !size && !inline => inline = true,
+            "scroll-state" if !scroll => scroll = true,
+            _ => return None,
+        }
+    }
+    Some(match (size, inline, scroll) {
+        (true, false, true) => crate::ContainerType::SizeScrollState,
+        (false, true, true) => crate::ContainerType::InlineSizeScrollState,
+        (true, false, false) => crate::ContainerType::Size,
+        (false, true, false) => crate::ContainerType::InlineSize,
+        (false, false, true) => crate::ContainerType::ScrollState,
         _ => return None,
     })
 }
@@ -7044,7 +7062,7 @@ fn parse_specified(
         "container-type" => spec(
             out,
             Prop::ContainerType,
-            Value::ContainerType(parse_container_type(one()?)?),
+            Value::ContainerType(parse_container_type(toks)?),
         ),
         "container-name" => spec(
             out,
@@ -7054,10 +7072,13 @@ fn parse_specified(
         "container" => {
             // `<container-name> [ / <container-type> ]`; an omitted type is `normal`.
             let (names, ty) = match toks.iter().position(|t| *t == Token::Delim('/')) {
-                Some(i) => match &toks[i + 1..] {
-                    [t] => (&toks[..i], parse_container_type(t)?),
-                    _ => return None,
-                },
+                Some(i) => {
+                    let ty = &toks[i + 1..];
+                    if ty.is_empty() {
+                        return None;
+                    }
+                    (&toks[..i], parse_container_type(ty)?)
+                }
                 None => (toks, crate::ContainerType::Normal),
             };
             spec(

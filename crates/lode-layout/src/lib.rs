@@ -130,8 +130,8 @@ pub use scroll::{
 pub use sticky::{
     MAX_STICKY_DEPTH, ScrollerSticky, StickyShift, StickyStep, apply_sticky, compositor_sticky,
     has_sticky, has_viewport_effects, holds_fixed, scroller_stickies, sideways_sticky,
-    skips_auto_contents, sticky_nodes, viewport_for_compositor, viewport_for_compositor_in,
-    viewport_for_paint,
+    skips_auto_contents, sticky_nodes, stuck_states, viewport_for_compositor,
+    viewport_for_compositor_in, viewport_for_paint,
 };
 
 use block::{BlockLayout, CollapsedMargin, ContainingBlock, Flow};
@@ -1020,8 +1020,8 @@ pub(crate) fn layout_images<T: TextSystem>(
     }
 }
 
-/// The content-box size `(node, width, height)` of every query container (`container-type`
-/// other than `normal`) that generated a box, in tree order. Feed it to
+/// The content-box size `(node, width, height)` of every size query container (`container-type`
+/// with `size` or `inline-size`) that generated a box, in tree order. Feed it to
 /// [`lode_css::ContainerSizes`] for the next style pass (CSS Containment 3 §5). The height of an
 /// `inline-size` container is 0, so that styles that only its height tells apart are the same.
 /// Iterative.
@@ -1031,12 +1031,12 @@ pub fn container_sizes(tree: &LayoutTree) -> Vec<(NodeId, f32, f32)> {
     let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
     while let Some(b) = stack.pop() {
         if let Some(n) = b.node
-            && b.style.container_type != lode_css::ContainerType::Normal
+            && b.style.container_type.has_size_query()
             && seen.insert(n)
         {
             let c = b.dimensions.content;
             // Nothing can ask an `inline-size` container for its height.
-            let size = b.style.container_type == lode_css::ContainerType::Size;
+            let size = b.style.container_type.has_full_size();
             out.push((n, c.width, if size { c.height } else { 0.0 }));
         }
         for line in &b.lines {

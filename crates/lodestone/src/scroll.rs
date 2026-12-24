@@ -79,6 +79,15 @@ pub(crate) struct SnapData {
     /// Keyed by the container's element; `None` is the viewport (the root element's
     /// `scroll-snap-type`). Only containers whose `scroll-snap-type` is not `none` are present.
     groups: HashMap<Option<NodeId>, SnapGroup>,
+    /// Each snap target's snap position per axis and the scroll snap container it belongs to.
+    targets: HashMap<NodeId, TargetSnap>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TargetSnap {
+    owner: Option<NodeId>,
+    x: Option<f32>,
+    y: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,6 +103,8 @@ struct SnapGroup {
     max_y: f32,
     /// The container's `direction`: `start` / `end` swap on the horizontal axis.
     rtl: bool,
+    /// The scroll snap container's writing mode is vertical (its block axis is horizontal).
+    vertical: bool,
 }
 
 fn finite_nonneg(v: f32) -> f32 {
@@ -234,6 +245,7 @@ pub(crate) fn build_snaps(
                         max_x: finite_nonneg(layout.document_width - w),
                         max_y: finite_nonneg(layout.document_height - h),
                         rtl: s.direction == Direction::Rtl,
+                        vertical: s.writing_mode.is_vertical(),
                     },
                 );
             }
@@ -263,11 +275,15 @@ pub(crate) fn build_snaps(
                 max_x: finite_nonneg(c.max_x()),
                 max_y: finite_nonneg(c.max_y()),
                 rtl: s.direction == Direction::Rtl,
+                vertical: s.writing_mode.is_vertical(),
             },
         );
     }
     if groups.is_empty() {
-        return SnapData { groups };
+        return SnapData {
+            groups,
+            targets: HashMap::new(),
+        };
     }
 
     struct Info {
@@ -303,7 +319,10 @@ pub(crate) fn build_snaps(
         stack.extend(kids.into_iter().rev().map(|c| (c, next)));
     }
     if targets.is_empty() {
-        return SnapData { groups };
+        return SnapData {
+            groups,
+            targets: HashMap::new(),
+        };
     }
     let wanted: NodeSet = targets.iter().map(|t| t.node).collect();
     let mut boxes = match &layout.root {
@@ -322,6 +341,7 @@ pub(crate) fn build_snaps(
     {
         boxes.extend(crate::keyboard::element_rects(document, &missing, root_box));
     }
+    let mut target_map: HashMap<NodeId, TargetSnap> = HashMap::new();
     for t in targets {
         let Some(&rect) = boxes.get(&t.node) else {
             continue;
@@ -330,18 +350,28 @@ pub(crate) fn build_snaps(
             continue;
         };
         let area = snap_area(styles, t.node, rect);
+        let entry = target_map.entry(t.node).or_insert(TargetSnap {
+            owner: t.owner,
+            x: None,
+            y: None,
+        });
         if g.strict_y.is_some() && t.align.block != SnapAlign::None {
             let pos = align_position(t.align.block, area, g.region, false, false);
             let pos = clamp_offset(pos, g.max_y);
             g.y.push((pos, t.stop));
+            entry.y = Some(pos);
         }
         if g.strict_x.is_some() && t.align.inline != SnapAlign::None {
             let pos = align_position(t.align.inline, area, g.region, true, g.rtl);
             let pos = clamp_offset(pos, g.max_x);
             g.x.push((pos, t.stop));
+            entry.x = Some(pos);
         }
     }
-    SnapData { groups }
+    SnapData {
+        groups,
+        targets: target_map,
+    }
 }
 
 fn snap_axis(
@@ -437,6 +467,58 @@ impl SnapData {
     /// The elements that own a snap container (not the viewport).
     pub(crate) fn container_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.groups.keys().filter_map(|k| *k)
+    }
+
+    /// The snap axes each target is snapped on (CSS Conditional Rules 5 §6.3.3): physical X/Y
+    /// and the block/inline axes of its scroll snap container. `viewport` is the viewport's
+    /// offset `(scroll_x, scroll_y)`. Bounded by the targets recorded when the snap positions
+    /// were built.
+    pub(crate) fn snapped_states(
+        &self,
+        viewport: (f32, f32),
+        offsets: &NodeMap<(f32, f32)>,
+    ) -> HashMap<NodeId, u8> {
+        use lode_css::ScrollState;
+        let mut out: HashMap<NodeId, u8> = HashMap::new();
+        if self.targets.is_empty() {
+            return out;
+        }
+        // A target is snapped on an axis when the container's current offset is its snap
+        // position there (the settled state the scroll snap positions define).
+        let mut current: HashMap<Option<NodeId>, ((f32, f32), bool)> = HashMap::new();
+        for (&owner, g) in &self.groups {
+            let cur = match owner {
+                Some(n) => offsets.get(&n).copied().unwrap_or((0.0, 0.0)),
+                None => viewport,
+            };
+            current.insert(owner, (cur, g.vertical));
+        }
+        for (&node, t) in &self.targets {
+            let Some(&(cur, vertical)) = current.get(&t.owner) else {
+                continue;
+            };
+            let x = t.x.is_some_and(|p| (p - cur.0).abs() <= 1e-3);
+            let y = t.y.is_some_and(|p| (p - cur.1).abs() <= 1e-3);
+            if !x && !y {
+                continue;
+            }
+            let mut bits = 0u8;
+            if x {
+                bits |= ScrollState::SNAPPED_X;
+            }
+            if y {
+                bits |= ScrollState::SNAPPED_Y;
+            }
+            let (block, inline) = if vertical { (x, y) } else { (y, x) };
+            if block {
+                bits |= ScrollState::SNAPPED_BLOCK;
+            }
+            if inline {
+                bits |= ScrollState::SNAPPED_INLINE;
+            }
+            *out.entry(node).or_insert(0) |= bits;
+        }
+        out
     }
 
     /// The offset of `key`'s container (or of the viewport for `None`) after snapping from
@@ -1053,7 +1135,8 @@ impl Page {
     }
 
     /// Refresh containers, sticky state and snap positions, then clamp surviving offsets.
-    pub(crate) fn refresh_scroll(&mut self) {
+    /// `scroll_y` is the viewport's vertical offset, for scroll-state queries.
+    pub(crate) fn refresh_scroll(&mut self, scroll_y: f32) {
         self.scroll_x = clamp_offset(self.scroll_x, self.max_scroll_x());
         self.has_viewport_effects = lode_layout::has_viewport_effects(&self.layout);
         let list = lode_layout::scroll_containers(&self.layout);
@@ -1077,6 +1160,22 @@ impl Page {
         );
         self.apply_reveal();
         self.refresh_find();
+        if self.author.iter().any(|s| s.has_scroll_state_queries()) {
+            let view = crate::ScrollView {
+                scroll_x: self.scroll_x,
+                scroll_y,
+                offsets: Some(&self.offsets),
+                snaps: Some(&self.snaps),
+            };
+            let current = crate::container_sizes(&self.document, &self.styles, &self.layout, view);
+            if self
+                .styles
+                .container_sizes()
+                .is_none_or(|old| *old != current)
+            {
+                self.dirty.restyle_all();
+            }
+        }
     }
 
     /// Recomputes the scroll-driven animation overrides from the current layout, scrollers and
@@ -1345,12 +1444,17 @@ impl View {
         let scroll_y = self.scroll_y;
         let size = self.viewport.css_size();
         let mut anim_changed = false;
+        let mut state_changed = false;
         if let Some(page) = self.page.as_mut() {
             anim_changed = page.refresh_scroll_animations(scroll_y, size);
+            if page.author.iter().any(|s| s.has_scroll_state_queries()) {
+                page.dirty.restyle_all();
+                state_changed = true;
+            }
             page.rebuild_paint(scroll_y);
             self.counters.display_list_builds += 1;
         }
-        if anim_changed {
+        if anim_changed || state_changed {
             self.flush_rendering(false);
         }
         self.invalidate_frame();

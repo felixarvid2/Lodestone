@@ -1996,6 +1996,7 @@ impl ParseHost {
                 self.viewport.css_size(),
                 None,
                 (&self.blocks, &lode_layout::ImageMap::new()),
+                crate::ScrollView::none(),
             );
             (styles, layout)
         });
@@ -2101,7 +2102,7 @@ fn update(
             Some(blocks),
             &lode_layout::ImageMap::new(),
         );
-        if !crate::container_sizes_hold(&styles, &layout) {
+        if !crate::container_sizes_hold(doc, &styles, &layout, crate::ScrollView::none()) {
             return None;
         }
     }

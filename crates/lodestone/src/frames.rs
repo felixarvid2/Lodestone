@@ -4717,6 +4717,22 @@ impl FrameDoc {
             (self.size.width, self.size.height),
             true,
         );
+        if self.author.iter().any(|s| s.has_scroll_state_queries()) {
+            let view = crate::ScrollView {
+                scroll_x: self.scroll_x,
+                scroll_y: self.scroll_y,
+                offsets: Some(&self.offsets),
+                snaps: Some(&self.snaps),
+            };
+            let current = crate::container_sizes(&self.document, &self.styles, &self.layout, view);
+            if self
+                .styles
+                .container_sizes()
+                .is_none_or(|old| *old != current)
+            {
+                self.dirty.restyle_all();
+            }
+        }
     }
 
     fn offset(&self, node: NodeId) -> (f32, f32) {
@@ -5020,6 +5036,12 @@ impl FrameDoc {
             let holds = crate::settle_container_sizes(
                 &inputs,
                 self.transitions.overrides(),
+                crate::ScrollView {
+                    scroll_x: self.scroll_x,
+                    scroll_y: self.scroll_y,
+                    offsets: Some(&self.offsets),
+                    snaps: Some(&self.snaps),
+                },
                 (&mut self.styles, &mut self.layout, o),
                 |styles| {
                     lode_layout::layout_with_images(
@@ -5116,7 +5138,17 @@ impl FrameDoc {
         drop(sheets);
         if !laid_out {
             self.relayout();
-            if !crate::container_sizes_hold(&self.styles, &self.layout) {
+            if !crate::container_sizes_hold(
+                &self.document,
+                &self.styles,
+                &self.layout,
+                crate::ScrollView {
+                    scroll_x: self.scroll_x,
+                    scroll_y: self.scroll_y,
+                    offsets: Some(&self.offsets),
+                    snaps: Some(&self.snaps),
+                },
+            ) {
                 self.restyle_all(cx);
             }
         }
@@ -6032,6 +6064,7 @@ fn style_with_fonts(
             size,
             None,
             (cache, images),
+            crate::ScrollView::none(),
             crate::Anim::Live {
                 transitions,
                 now,

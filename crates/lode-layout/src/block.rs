@@ -1017,9 +1017,9 @@ pub(crate) fn size_containment(style: &ComputedStyle) -> (bool, bool) {
     if style.content_visibility == lode_css::ContentVisibility::Hidden {
         return (true, true);
     }
-    let both = style.container_type == lode_css::ContainerType::Size
-        || style.has_containment(lode_css::Contain::SIZE);
-    let inline = style.container_type == lode_css::ContainerType::InlineSize
+    let both =
+        style.container_type.has_full_size() || style.has_containment(lode_css::Contain::SIZE);
+    let inline = style.container_type.has_inline_size()
         || style.has_containment(lode_css::Contain::INLINE_SIZE);
     (both || inline, both)
 }
@@ -1036,7 +1036,7 @@ pub(crate) fn establishes_bfc(style: &ComputedStyle) -> bool {
     matches!(style.display, Display::FlowRoot | Display::FlowRootListItem)
         || style.float != Float::None
         || style.has_layout_containment()
-        || style.container_type != lode_css::ContainerType::Normal
+        || style.container_type.has_size_query()
         || style.content_visibility != lode_css::ContentVisibility::Visible
         || scrolls(style.overflow_x)
         || scrolls(style.overflow_y)
