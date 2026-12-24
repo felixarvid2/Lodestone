@@ -2360,7 +2360,7 @@ mod tests {
         };
         let used = (imgs.stats.decoded_bytes, imgs.encoded_total);
         let mut show = |imgs: &mut PageImages, red| {
-            doc.set_attribute(gone, "src", &tiny(red, 0, 0));
+            doc.set_attribute(gone, "src", tiny(red, 0, 0));
             imgs.sync(&doc);
         };
         show(&mut imgs, 3);
