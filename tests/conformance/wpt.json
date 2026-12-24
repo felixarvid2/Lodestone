@@ -281,7 +281,7 @@
     "/dom/ranges/Range-attributes.html": ["OK", 1, 1],
     "/dom/ranges/Range-cloneContents-around-shadow.html": ["OK", 25, 25],
     "/dom/ranges/Range-cloneContents-in-ShadowRoot.html": ["OK", 4, 4],
-    "/dom/ranges/Range-cloneContents.html": ["ERROR", 0, 0],
+    "/dom/ranges/Range-cloneContents.html": ["TIMEOUT", 0, 0],
     "/dom/ranges/Range-cloneRange.html": ["ERROR", 0, 0],
     "/dom/ranges/Range-collapse.html": ["ERROR", 0, 0],
     "/dom/ranges/Range-commonAncestorContainer-2.html": ["OK", 6, 6],
