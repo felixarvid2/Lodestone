@@ -139,7 +139,7 @@
     }
     function rel(p,tag){
         reflect(p,"relList",tag,o=>{
-            const list=makeList(o,"rel");
+            const list=makeList(o,2);
             if(tag==="link")save(resourceLinks,list,true);
             return list;
         },(o,v)=>set(o,"rel",v));
