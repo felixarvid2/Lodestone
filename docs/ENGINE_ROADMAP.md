@@ -1555,8 +1555,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   painted at any `View::scroll_y`; selection and find highlights are display items inside the
   group and follow it. A fixed box inside a `transform`ed or `filter`ed ancestor (its containing
   block, CSS Transforms 1 §2) scrolls with that ancestor and is not grouped, as is a fixed box
-  inside another fixed box (one group). Deviations: a fixed box inside an `<iframe>` document
-  scrolls with that frame's document, not with the frame's viewport; `will-change` naming a
+  inside another fixed box (one group). A fixed box inside an `<iframe>` document
+  stays in the frame's viewport (`lode_paint::frame_fixed`). Deviations: `will-change` naming a
   containing-block property makes a containing block, as does `contain: layout` or `contain: paint`;
   pointer selection that is
   not over text (nearest-fragment mode) and scrolling a find match into view use document

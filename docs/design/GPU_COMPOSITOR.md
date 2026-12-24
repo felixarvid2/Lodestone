@@ -32,7 +32,8 @@ View::paint_snapshot()  ->  Scene (plan + index)  ->  Scene::raster (CPU, main t
     content, only where its items paint, and drawn lower by the box's shift.
   - Anything else that depends on the scroll offset is painted on the main thread for each
     offset, as one viewport layer. That covers a scroll-dependent list, a fixed group nested in
-    another group, a `background-attachment: fixed` layer, unbalanced groups, more than 32
+    another group, a `background-attachment: fixed` layer of a box (one of the canvas is a
+    fixed group of its own), unbalanced groups, more than 32
     layers, and a `mix-blend-mode` or `backdrop-filter` group in a document layer above a
     fixed, sticky or scroll layer that can pass under it (see "Backdrops across layers").
 - **Tiles** are painted with a 16 px margin that is then dropped (`RASTER_MARGIN`). tiny-skia
@@ -103,7 +104,8 @@ of M5.
   outside the page's scrollable boxes can only scroll the page. That means no script listener that
   may cancel `wheel` (see below), no box the user can scroll or `<iframe>` that the compositor
   cannot locate (see "Scrollable boxes"), no viewport scroll snapping, and nothing painted for the
-  current offset except the page's own scrollbar thumb. Otherwise the wheel goes to the view as
+  current offset except the page's own scrollbar thumb (its track and a horizontal bar are a
+  fixed group). Otherwise the wheel goes to the view as
   before and the compositor shows the offset the view commits.
 - **Scrollable boxes**: `PaintSnapshot::wheel_regions` lists the visible padding box (document
   CSS px, clipped by the ancestors) of each box the user can scroll (`overflow: auto` or
@@ -113,8 +115,8 @@ of M5.
   each wheel (`CompositorThread::wheel_at`) against them at its own offset. Over a box it
   hands the wheel back (`CompositorEvent::Wheel` with `taken: false`)
   and the shell gives it to the view, after the offset, so the box scrolls or chains to the page
-  as before. An `<iframe>`'s visible border box is a region too: its document takes the wheel
-  first. A box in a sticky box the rasterizer places is lower by that box's shift (see "Sticky
+  as before. An `<iframe>`'s visible border box is a region too when its document, which takes the
+  wheel first, has something to scroll or a listener that may cancel one. A box in a sticky box the rasterizer places is lower by that box's shift (see "Sticky
   boxes"). One in a `position: fixed` box is a viewport region
   (`PaintSnapshot::viewport_wheel_regions`), which stays where it is when the page scrolls, and
   one under a transform is given by the bounds of its transformed padding box (`paint_spaces`,
@@ -123,11 +125,18 @@ of M5.
   out). Its bars, painted after the page, are drawn
   in a fixed group of their own. A transform that cannot be painted, or more than 256 regions,
   keep all wheels on the view. Keys go to the view while a frame's document has focus.
+- **Latching**: a wheel within 500 ms and 10 px of one that scrolled the page scrolls the page
+  too while it can move, whatever has come under the pointer (`WHEEL_LATCH`), as in Chromium. A
+  code box that passes during a long scroll does not catch it.
 - **Scripts**: a `wheel` or `mousewheel` listener on a node or `window` holds the wheel back unless
-  it is passive; event handlers (`onwheel`, also as a content attribute whose handler was not
+  it is passive. One on an element holds back only the wheels over that element: the place of its
+  box and of the boxes in it is a wheel region (`crates/lodestone/src/wheel_blockers.rs`), and a
+  scrollable box in or around it is no scroll layer. One on `window`, the document, its root
+  element or its body keeps all wheels on the view, as does one added since the last paint; event handlers (`onwheel`, also as a content attribute whose handler was not
   created yet) are never passive. Listeners that leave `passive` out on `window`, the document,
   its root element or its body are passive, the DOM Standard's default passive value (also for
-  `touchstart` and `touchmove`). `JsContext::has_blocking_wheel_listener` answers for the
+  `touchstart` and `touchmove`). `JsContext::has_blocking_wheel_listener` and
+  `blocking_wheel_nodes` answer for the
   listener store, and the page checks the document for `onwheel` attributes. Passive listeners
   still see the wheel: the shell posts it to the view after the compositor scrolled
   (`View::wheel_scrolled_at`, coalesced while the worker is busy), then the offset, so `scroll`
@@ -239,7 +248,8 @@ thread for every offset. Now the rasterizer places most of them, and the composi
   `top` inset at least, the scroll plus the room left above the `bottom` inset at most, limited
   by the containing block. Horizontal offsets and sticky boxes in scroll containers (which do not
   follow the page) are applied as before. `compositor_sticky` says when the tree can be painted
-  this way: not for a sticky box inside a transformed, filtered or fixed box, nested more than
+  this way: not for a sticky box inside a transformed or filtered box (one in a box fixed to the
+  viewport does not move at all), nested more than
   `MAX_STICKY_DEPTH` (4) deep, the root or an element with several boxes. A sticky box inside
   another moves with it: its shift holds the outer boxes' steps too (`StickyShift::outer`), and
   its offset is its own step at the scroll less what they moved, added to theirs. The layout also takes a test for boxes the
@@ -293,13 +303,14 @@ or scroll layer, part of it is in the layers below. The planner records the boun
 group of a document layer (`Layer::backdrop`; not the groups inside another offscreen group,
 which read that group's surface) and checks that no layer below that moves on its own can paint
 there at any offset: a fixed layer reaches every row and anything right of its place in the
-viewport, a sticky layer its whole column, a scroll layer its scrollport. Then what is behind
+viewport, a sticky layer its column as far as its shift goes, a scroll layer its scrollport. Then what is behind
 the group is only the document layers below, which do not move relative to it. A tile of the
 layer that meets one of the rectangles is painted over those layers (`Scene::raster`,
 `lode_paint::rasterize_layer_over`): inside the rectangles it holds the whole page up to the
 layer, opaque, as one frame would paint it, and elsewhere only the layer. Damage in a document
 layer below reaches the tiles of the layer above where it meets the rectangles
-(`Scene::damage_from`). A group inside a transform, or in a fixed, sticky or scroll layer,
+(`Scene::damage_from`). A scrollable box with such a group in it is painted as content, and the
+view scrolls it. A group inside a transform, or in a fixed or sticky layer,
 and a page where a moving layer can pass under a group of a document layer, are still painted
 on the main thread; so is a page with motion layers (`Scene::with_motion` leaves it alone). A
 blurring backdrop is read within its tile's surface, margin included, as for one in the bottom
@@ -386,7 +397,9 @@ the compositor thread scrolls most of them itself.
   keeps a scroll group that paints nothing when a box inside can be hit (an empty wrapper used
   to drop the hits of everything in it).
 - **Frames**: an `<iframe>` whose document can scroll is a scroll layer too
-  (`FrameSet::scroll_layer`): a local document with no snapping, no
+  (`FrameSet::scroll_layer`): a local document with no snapping, no listener that may cancel a
+  wheel, no `fixed` background, fixed boxes only when it does not scroll sideways (they are painted
+  in sticky groups that follow the scroll, `lode_paint::frame_fixed`), no
   `content-visibility: auto` box and only sticky boxes the compositor can move (below), whose boxes and frames that take wheels can each be a scroll
   layer inside it (`FrameDoc::inner_layers`: no box keeps a wheel it cannot use, has a `local`
   background, holds the focused element or scrolls around a frame, with scrollbars on every
@@ -419,7 +432,7 @@ the compositor thread scrolls most of them itself.
   it, nested too deep, placed sideways in a box that scrolls sideways, or around a container,
   whose bars and wheel regions are placed for the page's offset). The rasterizer and the hit map place a sticky group inside
   a scroll group for that group's offset, less what the sticky groups around it inside it
-  moved (`sticky_base`, `HitMap::hit_sticky`), not the page's. The plan cuts such a group out
+  moved (`sticky_base`), not the page's. The plan cuts such a group out
   of its scroll layer as a scroll layer of its own whose `stickies` name it: the compositor
   moves it by the box's offset less the group's shift for that offset (`box_sticky_shift`).
   Only translations, clips that span every row and sticky groups may be open between the
@@ -551,6 +564,11 @@ stand in. A separate TILE line records pending tiles, including those with a sta
 how far behind schedule the wheel was sent. Timing and coverage are independent measures.
 For a separate stress test, set `LODE_SCROLL_BURST=4` to combine four wheel deltas on every
 eighth frame (allowed range 1–8, default 1). Keep stress results separate from the exit test.
+
+**The size of the second row, found on December 24:** until then the test took `390x844@3` as
+device px, so every row below for that size is a page 130 CSS px wide in a frame of 390 × 844
+device px, not a phone's. A phone's frame is 1170 × 2532 device px, nine times as many. The test now
+takes CSS px. The 1280 × 800 rows are right; the phone size has to be measured again on a GPU.
 
 Results on December 21, 2026, from a 4-core cloud machine with no GPU: wgpu on Mesa's lavapipe,
 which runs the GPU's work on the same cores as the raster threads, plus a read-back of every

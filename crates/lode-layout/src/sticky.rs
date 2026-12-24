@@ -444,7 +444,8 @@ pub fn scroller_stickies(tree: &LayoutTree) -> Vec<ScrollerSticky> {
         let (scroller, blocked, depth) = if is_scroll_container(b) {
             (b.node, false, 0)
         } else {
-            (scroller, blocked || blocks_deferral(b), depth)
+            let fixed = b.style.position == Position::Fixed;
+            (scroller, blocked || fixed || blocks_deferral(b), depth)
         };
         stack.extend(b.children.iter().map(|c| (c, scroller, blocked, depth)));
         stack.extend(
@@ -459,20 +460,23 @@ pub fn scroller_stickies(tree: &LayoutTree) -> Vec<ScrollerSticky> {
 
 /// Whether [`viewport_for_compositor`] can paint `tree`: every sticky box that moves with the
 /// viewport's vertical scroll is an element box (one box per element), not the root, inside at
-/// most [`MAX_STICKY_DEPTH`] such boxes (itself included) and outside transformed, filtered and
-/// fixed boxes (which would move it in a space of their own). Nor may one hold a box the
+/// most [`MAX_STICKY_DEPTH`] such boxes (itself included) and outside transformed and filtered
+/// boxes (which would move it in a space of their own). One in a box fixed to the viewport stays
+/// where it is with that box. Nor may one hold a box the
 /// embedder places by the tree apart from the box's paint, which `placed_outside` names (the box
 /// of a scrollbar it paints after the page, a wheel region, an `<iframe>`).
 pub fn compositor_sticky(tree: &LayoutTree, placed_outside: &dyn Fn(NodeId) -> bool) -> bool {
+    /// Whether the scrollport is the viewport, a box around stops deferral, and one holds the
+    /// fixed boxes in it.
+    type Around = (bool, bool, bool);
     let mut seen = std::collections::HashSet::new();
-    // (box, scrollport is the viewport, inside a box that stops deferral, deferred boxes it is
-    // inside of, is the root)
-    let mut stack: Vec<(&LayoutBox, bool, bool, usize, bool)> = tree
+    // (box, what is around it, deferred boxes it is inside of, is the root)
+    let mut stack: Vec<(&LayoutBox, Around, usize, bool)> = tree
         .root
         .iter()
-        .map(|r| (r, true, false, 0, true))
+        .map(|r| (r, (true, false, false), 0, true))
         .collect();
-    while let Some((b, on_viewport, blocked, depth, root)) = stack.pop() {
+    while let Some((b, (on_viewport, blocked, held), depth, root)) = stack.pop() {
         let defers = is_sticky(b) && on_viewport && has_vertical_inset(b);
         if defers
             && (blocked
@@ -486,18 +490,19 @@ pub fn compositor_sticky(tree: &LayoutTree, placed_outside: &dyn Fn(NodeId) -> b
         if depth > 0 && b.node.is_some_and(placed_outside) {
             return false;
         }
-        let on_viewport = on_viewport && !is_scroll_container(b);
-        let blocked = blocked || blocks_deferral(b);
-        stack.extend(
-            b.children
-                .iter()
-                .map(|c| (c, on_viewport, blocked, depth, false)),
+        let fixed = b.style.position == Position::Fixed && !held;
+        let on_viewport = on_viewport && !is_scroll_container(b) && !fixed;
+        let flags = (
+            on_viewport,
+            blocked || blocks_deferral(b),
+            held || holds_fixed(b),
         );
+        stack.extend(b.children.iter().map(|c| (c, flags, depth, false)));
         stack.extend(
             b.lines
                 .iter()
                 .flat_map(|l| l.atomics.iter())
-                .map(|a| (&a.layout, on_viewport, blocked, depth, false)),
+                .map(|a| (&a.layout, flags, depth, false)),
         );
     }
     true
@@ -509,15 +514,22 @@ fn has_vertical_inset(b: &LayoutBox) -> bool {
 }
 
 /// A box whose descendants are not placed in the page's own space (a transform or filter
-/// group, or a fixed group, paints them in one of its own).
+/// group paints them in one of its own).
 fn blocks_deferral(b: &LayoutBox) -> bool {
+    b.style.has_transform()
+        || !b.style.filter.is_empty()
+        || !b.style.backdrop_filter.is_empty()
+        || b.style.perspective.is_some()
+}
+
+/// Whether `b` is the containing block of the fixed boxes in it, so that they move with it.
+fn holds_fixed(b: &LayoutBox) -> bool {
     b.style.has_transform()
         || !b.style.filter.is_empty()
         || !b.style.backdrop_filter.is_empty()
         || b.style.perspective.is_some()
         || b.style.has_layout_containment()
         || b.style.will_change_containing_block()
-        || b.style.position == Position::Fixed
 }
 
 /// The containing block a scroll container gives the sticky boxes it holds: its scrollable
@@ -564,16 +576,22 @@ fn project(
         width: tree.viewport.width,
         height: tree.viewport.height,
     };
+    let still = Rect {
+        x: 0.0,
+        y: 0.0,
+        ..viewport
+    };
     // (box, containing block content box, scrollport, document position of the parent's
     // content-box origin, after the moves above it, whether the scrollport is the viewport or
-    // a layered container's, and the shift of the innermost deferred sticky box around it in
-    // that scrollport); all in document px. The number of the box is with it.
+    // a layered container's and whether a box holds the fixed ones in it, and the shift of the
+    // innermost deferred sticky box around it in that scrollport); all in document px, or in
+    // viewport px in a box fixed to the viewport. The number of the box is with it.
     type Entry<'a> = (
         (&'a LayoutBox, u32),
         Rect,
         Rect,
         Point,
-        (bool, bool),
+        (bool, bool, Option<bool>),
         Option<StickyShift>,
     );
     let mut edits = Edits::new();
@@ -584,12 +602,20 @@ fn project(
             viewport,
             viewport,
             Point::default(),
-            (true, false),
+            (true, false, Some(false)),
             None,
         ));
     }
     while let Some(((b, at), cb, port, mut frame, flags, mut around)) = stack.pop() {
-        let (on_viewport, in_layer) = flags;
+        let (on_viewport, in_layer, held) = flags;
+        // A box fixed to the viewport is laid out where it is in it, and no scroll moves what
+        // is in it.
+        let (held, port) = match held {
+            Some(false) if b.style.position == Position::Fixed => (None, still),
+            _ => (held, port),
+        };
+        let on_viewport = on_viewport && held.is_some();
+        let seen = if held.is_none() { still } else { viewport };
         if is_sticky(b) {
             let d = placed(b, frame);
             let insets = insets_of(b, port);
@@ -628,7 +654,7 @@ fn project(
                 (frame.x, frame.y) = (finite(frame.x + dx), finite(frame.y + dy));
             }
         }
-        if paint && skips_auto_contents(b, frame, viewport) {
+        if paint && skips_auto_contents(b, frame, seen) {
             edits.to(at, Edit::Skip);
             continue;
         }
@@ -650,7 +676,7 @@ fn project(
             true => (b.node.is_some_and(layered), None),
             false => (in_layer, around),
         };
-        let flags = (on_viewport, in_layer);
+        let flags = (on_viewport, in_layer, held.map(|h| h || holds_fixed(b)));
         for (slot, c) in inside(b) {
             let c = (c, edits.enter(at, slot));
             stack.push((c, content, port, own, flags, around));
