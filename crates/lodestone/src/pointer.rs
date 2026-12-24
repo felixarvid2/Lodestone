@@ -491,6 +491,22 @@ impl View {
             self.report_pointer(target.as_ref());
             return;
         }
+        // Shift + click in a text control extends the selection only when that control already
+        // has focus (a press that moves focus is a plain click there).
+        let field_was_focused = match (button, target.as_ref()) {
+            (PointerButton::Primary, Some(t)) => match &t.frame {
+                Some(f) => self
+                    .page
+                    .as_ref()
+                    .and_then(|p| p.subframes.frame_at(&f.path))
+                    .is_some_and(|frame| frame.document().focus() == Some(f.node)),
+                None => self
+                    .page
+                    .as_ref()
+                    .is_some_and(|p| p.document.focus() == Some(t.element)),
+            },
+            _ => false,
+        };
         if pressed {
             let extend = modifiers.shift
                 && target
@@ -519,12 +535,18 @@ impl View {
             );
             if pressed {
                 if let Some(point) = target.as_ref().and_then(|t| t.frame.as_ref()) {
-                    self.frame_field_press(point, modifiers);
+                    self.frame_field_press(point, modifiers, field_was_focused);
                 } else {
                     self.edit_place(x, y, false);
                 }
             }
-            self.forms_press(target.as_ref().map(|t| t.element), x, y, modifiers);
+            self.forms_press(
+                target.as_ref().map(|t| t.element),
+                x,
+                y,
+                modifiers,
+                field_was_focused,
+            );
             self.pointer.frame_button_press = self.frame_button_at(target.as_ref());
             self.details_press(x, y);
             self.pointer.image_press = target.as_ref().map(|t| t.element);

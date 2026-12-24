@@ -5598,3 +5598,56 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   images load through the image loader in CORS anonymous mode and are hashed into subtree layout
   caches. Tests: `lode-css/tests/css.rs`, `lode-css/src/computed_value/specified.rs`,
   `lode-layout/src/tests/shape_outside.rs` and `lodestone/tests/shape_outside.rs`.
+
+## CSS, forms and layout, part 33
+
+Eight tasks for the DeepSeek agent drawn from the gaps recorded in `docs/ENGINE_ROADMAP.md` (the
+feature status entries and next steps). The rules of part 28 apply: parsing and computed-value
+tests in `lode-css`, layout or pixel tests where the feature draws, a robustness test for every
+new parser path, bounded work with caps in `docs/SECURITY_MODEL.md`, an entry in
+`docs/features.toml`, and a plain note of what is not supported instead of a stub. Split a task
+that grows past about 800 changed lines.
+
+- [x] Shift + click extends the selection in text fields and textareas
+  A primary press with Shift in a text field or textarea that already has focus keeps the
+  selection anchor (the caret when nothing is selected) and moves the caret to the pressed
+  grapheme boundary, in the page and in frame documents; a press that moves focus, and a plain
+  click, put the caret at the pointer and collapse the selection. Tests for single-line and
+  multiline fields, a keyboard selection, a read-only field and a frame document.
+  Done: `forms_press` and `frame_field_press` keep the control's selection anchor on a Shift
+  press when the control already had focus and move the caret to the pressed grapheme boundary,
+  leaving plain clicks and presses that move focus unchanged; tests in
+  `lodestone/tests/form_selection.rs` and `iframe_input.rs`.
+- [ ] `visibility: collapse` on flex items (CSS Flexbox 1 §4.4)
+  Collapsed items are removed from the main axis and from rendering but leave a strut that
+  preserves the original cross size of their flex line, computed by the spec's two-pass layout
+  (lay the items out uncollapsed, then replace collapsed items with struts). Tests for a single
+  line's cross size, wrapping, main-axis alignment, `visibility: visible` descendants and nested
+  flex containers; the cost stays inside the existing flex layout caps.
+- [ ] `CSSNestedDeclarations` in CSSOM
+  Expose declarations that follow nested rules in a style rule as `CSSNestedDeclarations` rules
+  with `style` and `cssText` (CSS Nesting 1 §2.2), including script reads, insertion limits and
+  serialization; tests in `lode-js` and `lodestone`.
+- [ ] `::details-content` pseudo-element
+  Generate the details content wrapper as a pseudo-element for the non-summary children of an
+  open or closed `<details>`, style it through the cascade (display, background, margins,
+  custom properties, inherited styles) and keep the generated summary, toggling and find paths
+  working; tests in `lode-css`, `lode-layout` and `lodestone`.
+- [ ] `sizes="auto"` on `<img srcset>`
+  Support `sizes="auto"` with `loading=lazy` (HTML §4.8.4.3.4): choose the source from the
+  image's laid-out width after layout, keep the selection stable until a re-layout changes it
+  and fall back to `100vw` when the width is unavailable; tests in `responsive.rs` and through
+  `View` with a mocked image loader.
+- [ ] `font-feature-settings` character ranges (CSS Fonts 4)
+  Parse range values (`"tag" <start> <end>`) with the spec's limits, carry them into
+  `ComputedStyle::font_features` and apply them per character range in `lode-text` shaping;
+  parsing, robustness and shaping tests, with the existing 32-entry cap.
+- [ ] Author styles and disabled/hover states for list-box `option` and `optgroup`
+  Let author rules style option and optgroup rows in a list box (background, colour, font,
+  padding), paint a disabled option greyed and a hovered row with a hover highlight without
+  changing the selection; pointer and keyboard selection stay as they are; tests in
+  `lode-css`, `lode-layout` and `lodestone`.
+- [ ] `container-type: scroll-state` and `@container scroll-state()` queries
+  Accept `scroll-state` as a `container-type` and evaluate `stuck`, `snapped` and `scrollable`
+  features against the nearest ancestor scroll container (CSS Containment 3 §5.2), reusing the
+  container pass machinery with bounded iterations; tests for each feature and invalid forms.

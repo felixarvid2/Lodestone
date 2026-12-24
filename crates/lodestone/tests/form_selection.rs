@@ -1,6 +1,6 @@
 //! Form controls part 4, end to end through `View`: the caret from the click position, selection
-//! inside fields (Shift + keys, drag, double click, Ctrl + A / C / X, typing over it), the
-//! highlight, exclusivity with the document selection, and scrolling of long values.
+//! inside fields (Shift + keys, Shift + click, drag, double click, Ctrl + A / C / X, typing over
+//! it), the highlight, exclusivity with the document selection, and scrolling of long values.
 
 use lodestone::{
     AllowAll, Engine, EngineConfig, Frame, InputEvent, Key, Modifiers, NodeHandle, PointerButton,
@@ -85,6 +85,21 @@ fn release(v: &mut View, x: f32, y: f32) {
         button: PointerButton::Primary,
         modifiers: Modifiers::default(),
     });
+}
+
+/// A primary press at `(x, y)` with Shift held.
+fn shift_press(v: &mut View, x: f32, y: f32) {
+    v.send_input(InputEvent::PointerDown {
+        x,
+        y,
+        button: PointerButton::Primary,
+        modifiers: mods(false, true),
+    });
+}
+
+fn shift_click(v: &mut View, x: f32, y: f32) {
+    shift_press(v, x, y);
+    release(v, x, y);
 }
 
 fn mv(v: &mut View, x: f32, y: f32) {
@@ -555,4 +570,62 @@ fn caret_placement_in_a_read_only_field_selects_but_does_not_edit() {
     type_text(&mut v, "Q");
     key(&mut v, Key::Backspace);
     assert_eq!(v.form_value(r).unwrap(), "fixed");
+}
+
+#[test]
+fn shift_click_extends_the_selection_from_the_anchor() {
+    let mut v = view("<input id=a style='width:200px' value=abcdef>");
+    let a = node(&mut v, "a");
+    click(&mut v, bx(2.0), 15.0);
+    assert!(!v.has_selection());
+    shift_click(&mut v, bx(5.0), 15.0);
+    assert_eq!(v.selected_text(), "cde");
+    assert_eq!(v.focused_id().as_deref(), Some("a"));
+    // The anchor stays where the selection began; a Shift + click on the other side moves only
+    // the caret.
+    shift_click(&mut v, bx(1.0), 15.0);
+    assert_eq!(v.selected_text(), "b");
+    type_text(&mut v, "_");
+    assert_eq!(v.form_value(a).unwrap(), "a_cdef");
+    assert!(!v.has_selection());
+}
+
+#[test]
+fn shift_click_extends_a_keyboard_selection_across_textarea_lines() {
+    let mut v = view("<textarea id=t rows=3 style='width:200px'>ab\ncde\nfgh</textarea>");
+    let t = node(&mut v, "t");
+    click(&mut v, bx(1.0), 4.0 + 12.0);
+    shift(&mut v, Key::ArrowRight);
+    assert_eq!(v.selected_text(), "b");
+    shift_click(&mut v, bx(2.0), 4.0 + 24.0 + 12.0);
+    assert_eq!(v.selected_text(), "b\ncd");
+    shift_click(&mut v, bx(0.0), 4.0 + 12.0);
+    assert_eq!(v.selected_text(), "a");
+    // A plain click collapses the selection.
+    click(&mut v, bx(2.0), 4.0 + 48.0 + 12.0);
+    assert!(!v.has_selection());
+    type_text(&mut v, "X");
+    assert_eq!(v.form_value(t).unwrap(), "ab\ncde\nfgXh");
+}
+
+#[test]
+fn shift_click_that_moves_focus_is_a_plain_click() {
+    let mut v = view("<input id=a style='width:200px' value=abcdef>");
+    let a = node(&mut v, "a");
+    shift_click(&mut v, bx(3.0), 15.0);
+    assert!(!v.has_selection());
+    assert_eq!(v.focused_id().as_deref(), Some("a"));
+    type_text(&mut v, "X");
+    assert_eq!(v.form_value(a).unwrap(), "abcXdef");
+}
+
+#[test]
+fn a_read_only_field_selects_with_shift_click() {
+    let mut v = view("<input id=a readonly style='width:200px' value=abcdef>");
+    let a = node(&mut v, "a");
+    click(&mut v, bx(1.0), 15.0);
+    shift_click(&mut v, bx(4.0), 15.0);
+    assert_eq!(v.selected_text(), "bcd");
+    type_text(&mut v, "X");
+    assert_eq!(v.form_value(a).unwrap(), "abcdef");
 }
