@@ -316,6 +316,19 @@ impl Buckets {
             && self.by_tag.is_empty()
             && self.universal.is_empty()
     }
+    /// The class with the fewest selectors so far. Style sheets with a common class in every
+    /// selector (`.dir.x1`, `.dir.x2` and so on) would have them all in one list by the first.
+    fn rarest<'c>(&self, classes: &'c [String]) -> Option<&'c str> {
+        match classes {
+            [] => None,
+            [only] => Some(only),
+            _ => classes
+                .iter()
+                .min_by_key(|c| self.by_class.get(c.as_str()).map_or(0, Vec::len))
+                .map(String::as_str),
+        }
+    }
+
     fn insert(&mut self, sel: &Selector, entry: Entry) {
         let c = sel.rightmost();
         let e = Candidate {
@@ -324,8 +337,8 @@ impl Buckets {
         };
         let (map, kind, name) = if let Some(id) = c.ids.first() {
             (&mut self.by_id, Feature::Id, id.as_str())
-        } else if let Some(cl) = c.classes.first() {
-            (&mut self.by_class, Feature::Class, cl.as_str())
+        } else if let Some(cl) = self.rarest(&c.classes) {
+            (&mut self.by_class, Feature::Class, cl)
         } else if let Some(t) = &c.tag {
             // Tags are bucketed in lower case; inert XML names match case-sensitively in
             // `matches_compound`, so a shared bucket is only a false positive there.
@@ -8843,4 +8856,30 @@ fn run_with_budget(
         ok,
     });
     (out, var_budget, tried, hits)
+}
+
+#[cfg(test)]
+mod bucket_tests {
+    use super::*;
+
+    #[test]
+    fn a_class_that_every_selector_has_does_not_gather_them() {
+        let css: String = (0..100)
+            .map(|i| format!(".dir.x{i}, .x{i}.dir.y {{ color: red }}"))
+            .collect();
+        let sheet = crate::parse_stylesheet(&css, Origin::Author);
+        let mut b = Buckets::default();
+        for sel in sheet.rules.iter().flat_map(|r| &r.selectors) {
+            b.insert(
+                sel,
+                Entry {
+                    sheet: 0,
+                    rule: 0,
+                    sel: 0,
+                },
+            );
+        }
+        assert_eq!(b.by_class.values().map(Vec::len).sum::<usize>(), 200);
+        assert!(b.by_class.values().all(|list| list.len() <= 3));
+    }
 }

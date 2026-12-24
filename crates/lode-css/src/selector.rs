@@ -625,6 +625,13 @@ impl AttrSelector {
 }
 
 impl Compound {
+    /// The class that says most about the elements it matches: the longest, as the one that many
+    /// have is mostly a short prefix (`.dir.x1b2c3`, `.btn.btn-primary`).
+    pub(crate) fn telling_class(&self) -> Option<&str> {
+        let longest = self.classes.iter().max_by_key(|c| c.len());
+        longest.map(String::as_str)
+    }
+
     /// Whether it is of a pseudo-element that has no box here.
     fn is_unrendered(&self) -> bool {
         self.pseudos.contains(&Pseudo::State(State::Unrendered))
@@ -1769,7 +1776,7 @@ fn subjects_of(args: &[Relative]) -> Option<Subjects> {
 fn name_of(c: &Compound, any_of: &mut Vec<Name>) -> Option<()> {
     if let Some(id) = c.ids.first() {
         any_of.push(Name::Id(folded(id)));
-    } else if let Some(class) = c.classes.first() {
+    } else if let Some(class) = c.telling_class() {
         any_of.push(Name::Class(folded(class)));
     } else if let Some(a) = c.attrs.first() {
         any_of.push(Name::Attr(folded(&a.name)));
@@ -2009,8 +2016,8 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
             AnchorKey::Any
         } else if let Some(id) = c.ids.first() {
             AnchorKey::Id(id.clone())
-        } else if let Some(class) = c.classes.first() {
-            AnchorKey::Class(class.clone())
+        } else if let Some(class) = c.telling_class() {
+            AnchorKey::Class(class.to_string())
         } else if let Some(o) = outer.filter(|o| o.key != AnchorKey::Any) {
             o.key.clone()
         } else {
