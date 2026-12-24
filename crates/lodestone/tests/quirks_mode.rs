@@ -111,14 +111,15 @@ fn lengths_need_no_unit_and_colors_no_hash() {
                 const s=document.querySelector('s').style;s.left=7;s.color='12';
                 console.log(c('a').width,c('a').color,c('a').marginLeft,
                 c('b').width,c('b').lineHeight,c('b').paddingLeft,s.left,c('s').color,
-                CSS.supports('width','50'))</script>";
+                CSS.supports('width','50'),
+                document.styleSheets[0].cssRules[0].style.width)</script>";
     assert_eq!(
         said(page),
-        "50px rgb(171, 205, 239) 2px auto 32px 0px 7px rgb(0, 0, 18) false"
+        "50px rgb(171, 205, 239) 2px auto 32px 0px 7px rgb(0, 0, 18) false 50px"
     );
     assert_eq!(
         said(&format!("{STANDARD}{page}")),
-        "auto rgb(0, 0, 0) 0px auto 32px 0px  rgb(0, 0, 0) false"
+        "auto rgb(0, 0, 0) 0px auto 32px 0px  rgb(0, 0, 0) false "
     );
 }
 

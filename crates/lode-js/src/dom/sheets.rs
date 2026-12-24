@@ -69,7 +69,8 @@ fn cssom_text(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
                 _ => return Err(illegal()),
             };
             let name = if args.len() > 2 { Some(read(2)?) } else { None };
-            block.serialize(&source, name.as_deref())
+            let quirks = events::shared_of(ctx)?.doc()?.quirks_mode();
+            block.serialize(&source, name.as_deref(), quirks)
         }
     };
     let result = result
