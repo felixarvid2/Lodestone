@@ -5027,7 +5027,8 @@ impl View {
                     let blobs = host.fetch.as_ref().map(|f| f.blob_store());
                     sheets.cache.blobs = blobs.map(|b| (b, origin.clone()));
                     if matches!(sheets.mode, stylesheets::FetchMode::Async) {
-                        sheets.images = Some(self.preload_images(&url, &scan, &sheets));
+                        let images = self.preload_images(&url, &scan, &sheets);
+                        sheets.images = Some((images, self.net.image_rx.clone()));
                     }
                     let sheets = Rc::new(RefCell::new(sheets));
                     host.parse_sheets = Some(sheets.clone());
@@ -5180,7 +5181,7 @@ impl View {
             .map(|f| (f.blob_store(), origin.clone()));
         let seed = self.image_seed.take();
         let mut images = match early_images.flatten() {
-            Some(mut images) if seed.is_none() => {
+            Some((mut images, _)) if seed.is_none() => {
                 while let Some(image) = self.net.try_recv_image() {
                     images.apply(image);
                 }

@@ -13,7 +13,9 @@
 //! layout that it asks for has them.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use lode_css::Stylesheet;
@@ -22,6 +24,7 @@ use lode_html::{TextState, Token, Tokenizer};
 use lode_net::{Csp, Fetcher, ReferrerPolicy};
 use url::Url;
 
+use crate::images::{ImageResult, PageImages};
 use crate::stylesheets::{self, FetchMode, SheetCache, SheetServices};
 use crate::{Encoding, ResourcePolicy, base_url, csp, referrer, script};
 
@@ -31,6 +34,8 @@ const MAX_SCAN_BYTES: usize = 8 << 20;
 const MAX_ELEMENTS: usize = 1024;
 /// Most images among them: those at the top of the page.
 const MAX_IMAGES: usize = 24;
+/// Most sources of one `<picture>` that are looked at.
+const MAX_SOURCES: usize = 16;
 const CSP: &str = "content-security-policy";
 
 /// What the source of a page names.
@@ -101,6 +106,60 @@ fn is(attrs: &[(String, String)], name: &str, value: &str) -> bool {
     attrs.iter().any(value_of)
 }
 
+/// Whether an `<img>` or `<source>` has an image to request. A `data:` image, often the
+/// placeholder of a script's lazy loader, needs none and must not take the place of one that does.
+fn names_image(attrs: &[(String, String)]) -> bool {
+    let data = |v: &str| {
+        let scheme = v.trim_start().get(..5);
+        scheme.is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+    };
+    attrs
+        .iter()
+        .any(|(n, v)| (n == "src" || n == "srcset") && !data(v))
+}
+
+/// The `<source>` and `<img>` that choose what `<link rel=preload as=image>` asks for.
+fn preloaded_image(attrs: &[(String, String)]) -> Option<(Attrs, Attrs)> {
+    let get = |name: &str| attrs.iter().find(|(n, _)| n == name).map(|(_, v)| v);
+    if !is(attrs, "rel", "preload") || !is(attrs, "as", "image") {
+        return None;
+    }
+    let set = match get("imagesrcset").filter(|v| !v.is_empty()) {
+        Some(set) => set.clone(),
+        // In a `srcset` a space or a comma at the end is not the URL's.
+        None => {
+            let url = get("href")?.trim();
+            if url.contains(char::is_whitespace) || url.ends_with(',') {
+                return None;
+            }
+            url.to_owned()
+        }
+    };
+    let mut source = vec![("srcset".to_owned(), set)];
+    for (from, to) in [
+        ("imagesizes", "sizes"),
+        ("media", "media"),
+        ("type", "type"),
+    ] {
+        source.extend(get(from).map(|v| (to.to_owned(), v.clone())));
+    }
+    let kept = |(n, _): &&(String, String)| n == "crossorigin" || n == "referrerpolicy";
+    let image = attrs.iter().filter(kept).cloned().collect();
+    names_image(&source).then_some((source, image))
+}
+
+/// The file of an SVG `<use>` that takes a part of another file. Only files of the page's own
+/// origin are used, so a link with a host is left to the page.
+fn sprite_file(attrs: &[(String, String)]) -> Option<&str> {
+    let get = |name: &str| attrs.iter().find(|(n, _)| n == name);
+    let (_, link) = get("href").or_else(|| get("xlink:href"))?;
+    let (file, _) = link.trim().split_once('#')?;
+    let own = !file.starts_with("//") && !file.contains([':', '\\']);
+    (own && !file.is_empty()).then_some(file)
+}
+
+type Attrs = Vec<(String, String)>;
+
 /// Whether a loader or a URL depends on the element.
 fn matters(name: &str, attrs: &[(String, String)]) -> bool {
     let has = |name: &str| attrs.iter().any(|(n, _)| n == name);
@@ -108,17 +167,7 @@ fn matters(name: &str, attrs: &[(String, String)]) -> bool {
         "base" => has("href"),
         "meta" => is(attrs, "name", "referrer") || is(attrs, "http-equiv", CSP),
         "script" => has("src"),
-        // A `data:` image (often the placeholder of a script's lazy loader) needs no request and
-        // must not take the place of one that does.
-        "img" => {
-            let data = |v: &str| {
-                v.trim_start()
-                    .get(..5)
-                    .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
-            };
-            let src = attrs.iter().any(|(n, v)| n == "src" && !data(v));
-            (src || has("srcset")) && !is(attrs, "loading", "lazy")
-        }
+        "img" => names_image(attrs) && !is(attrs, "loading", "lazy"),
         "link" => {
             let rels = ["stylesheet", "modulepreload", "preload"];
             has("href") && rels.iter().any(|rel| is(attrs, "rel", rel))
@@ -127,10 +176,36 @@ fn matters(name: &str, attrs: &[(String, String)]) -> bool {
     }
 }
 
+/// Adds an element to `parent`: in a `<picture>` if there are `sources` for it.
+fn add(
+    document: &mut Document,
+    parent: NodeId,
+    name: &str,
+    attrs: Attrs,
+    sources: Vec<Attrs>,
+) -> Option<()> {
+    let mut parent = parent;
+    let mut append = |parent: NodeId, name: &str, attrs: Attrs| {
+        let attrs = (attrs.into_iter())
+            .map(|(name, value)| Attribute::new(&name, value))
+            .collect();
+        let element = document.create_element(name, attrs);
+        document.append_child(parent, element).ok()?;
+        Some(element)
+    };
+    if !sources.is_empty() {
+        parent = append(parent, "picture", Vec::new())?;
+    }
+    for source in sources {
+        append(parent, "source", source)?;
+    }
+    append(parent, name, attrs).map(drop)
+}
+
 /// The elements of `html`, a page with scripting, that name what it loads or say how, as children
 /// of a `<head>`: the loaders read them as they read the real ones. Nothing is seen inside
-/// `<template>`, `<noscript>`, `<svg>` and `<math>`. An image of a `<picture>` is left out: its
-/// sources are more than the element.
+/// `<template>`, `<noscript>`, `<svg>` and `<math>`, but the files of `<use>`. An image of a `<picture>` comes in one with
+/// its sources, and so does the image of a `<link rel=preload>`.
 fn read(html: &str) -> Document {
     let mut found = Document::new();
     let html_element = found.create_element("html", Vec::new());
@@ -144,7 +219,10 @@ fn read(html: &str) -> Document {
     let mut tokens = Tokenizer::new(html);
     let mut left = MAX_ELEMENTS;
     let mut images = MAX_IMAGES;
-    let mut picture = false;
+    // The sources so far of the `<picture>` that the scan is in.
+    let mut picture: Option<Vec<Attrs>> = None;
+    // The files that the `<use>` elements so far take parts of.
+    let mut files: Vec<String> = Vec::new();
     // How deep the scan is in elements whose contents are not the page's.
     let (mut templates, mut foreign) = (0usize, 0usize);
     while left > 0 {
@@ -158,10 +236,24 @@ fn read(html: &str) -> Document {
                     "template" => templates += 1,
                     "svg" | "math" if !self_closing => foreign += 1,
                     "plaintext" => break,
-                    "picture" => picture = true,
+                    "picture" => picture = Some(Vec::new()),
                     _ => {}
                 }
                 if foreign > 0 {
+                    if name == "use"
+                        && templates == 0
+                        && images > 0
+                        && let Some(file) = sprite_file(&attrs)
+                        && !files.iter().any(|f| f == file)
+                    {
+                        files.push(file.to_owned());
+                        images -= 1;
+                        left -= 1;
+                        let image = vec![("src".to_owned(), file.to_owned())];
+                        if add(&mut found, head, "img", image, Vec::new()).is_none() {
+                            break;
+                        }
+                    }
                     continue;
                 }
                 tokens.set_state(match name.as_str() {
@@ -172,26 +264,46 @@ fn read(html: &str) -> Document {
                     "script" => TextState::Script,
                     _ => TextState::Data,
                 });
-                if templates == 0
-                    && matters(&name, &attrs)
-                    && (name != "img" || (!picture && images > 0))
-                {
-                    images -= usize::from(name == "img");
-                    let attrs = attrs
-                        .into_iter()
-                        .map(|(name, value)| Attribute::new(&name, value))
-                        .collect();
-                    let element = found.create_element(&name, attrs);
-                    if found.append_child(head, element).is_err() {
-                        break;
+                if templates > 0 {
+                    continue;
+                }
+                if let Some(sources) = &mut picture {
+                    if name == "source" && names_image(&attrs) && sources.len() < MAX_SOURCES {
+                        sources.push(attrs);
+                        continue;
                     }
+                }
+                let found = if name == "link"
+                    && images > 0
+                    && let Some((source, image)) = preloaded_image(&attrs)
+                {
+                    images -= 1;
                     left -= 1;
+                    add(&mut found, head, "img", image, vec![source])
+                } else if name == "img" {
+                    let sources = picture.as_mut().map(std::mem::take).unwrap_or_default();
+                    let wanted = matters(&name, &attrs)
+                        || !sources.is_empty() && !is(&attrs, "loading", "lazy");
+                    if !wanted || images == 0 {
+                        continue;
+                    }
+                    images -= 1;
+                    left -= 1;
+                    add(&mut found, head, "img", attrs, sources)
+                } else if matters(&name, &attrs) {
+                    left -= 1;
+                    add(&mut found, head, &name, attrs, Vec::new())
+                } else {
+                    continue;
+                };
+                if found.is_none() {
+                    break;
                 }
             }
             Token::EndTag { name } => match name.as_str() {
                 "template" => templates = templates.saturating_sub(1),
                 "svg" | "math" => foreign = foreign.saturating_sub(1),
-                "picture" => picture = false,
+                "picture" => picture = None,
                 _ => {}
             },
             Token::Eof => break,
@@ -246,8 +358,8 @@ impl Ahead {
 /// The style sheets of a page that is being parsed.
 pub(crate) struct ParseSheets {
     pub(crate) cache: SheetCache,
-    /// The images that were requested ahead.
-    pub(crate) images: Option<crate::images::PageImages>,
+    /// The images that were requested ahead, and where they arrive.
+    pub(crate) images: Option<(PageImages, Rc<Receiver<ImageResult>>)>,
     /// The fonts that were requested ahead.
     pub(crate) fonts: crate::fonts::FontPreloads,
     pub(crate) url: Url,
@@ -310,8 +422,14 @@ impl ParseSheets {
         )
     }
 
-    /// Before a script runs: waits for the sheets of the links that the parser has seen.
+    /// Before a script runs: waits for the sheets of the links that the parser has seen. The
+    /// images that arrived meanwhile make room for the next ones.
     pub(crate) fn wait(&mut self, doc: &Document) {
+        if let Some((images, arrived)) = &mut self.images {
+            while let Ok(image) = arrived.try_recv() {
+                images.apply(image);
+            }
+        }
         // Sheets that are fetched on this thread have to be here before the script: its time
         // is limited, and the layout that it asks for would spend it on the network.
         if matches!(self.mode, FetchMode::Inline(_)) {
@@ -387,7 +505,9 @@ mod tests {
             .filter_map(|n| doc.element(n))
             .filter(|e| e.name != "html" && e.name != "head")
             .map(|e| {
-                let value = ["src", "href", "content"].iter().find_map(|a| e.attr(a));
+                let value = ["src", "href", "content", "srcset"]
+                    .iter()
+                    .find_map(|a| e.attr(a));
                 format!("{} {}", e.name, value.unwrap_or(""))
             })
             .collect()
@@ -410,9 +530,48 @@ mod tests {
                 "link m.js",
                 "script x.js?a=1&b=2",
                 "img p.png",
+                "picture ",
+                "source s.png",
+                "img q.png",
                 "script y.js"
             ]
         );
+    }
+
+    #[test]
+    fn it_finds_the_images_of_pictures_and_preload_links() {
+        let html = "<link rel=preload as=image href=a.png media=print crossorigin>\
+            <link rel=preload as=image href=b.png imagesrcset='c.png 2x' imagesizes=9px>\
+            <link rel=preload as=image href='d e.png'><link rel=preload as=image href=data:,>\
+            <picture><source srcset=1.png type=image/webp><source srcset=2.png>\
+            <img src=data:,></picture><img src=3.png>\
+            <picture><source srcset=4.png><img src=5.png loading=lazy></picture>";
+        let found = found(html);
+        let wanted = [
+            "picture ",
+            "source a.png",
+            "img ",
+            "picture ",
+            "source c.png 2x",
+            "img ",
+            "link d e.png",
+            "link data:,",
+            "picture ",
+            "source 1.png",
+            "source 2.png",
+            "img data:,",
+            "img 3.png",
+        ];
+        assert_eq!(found, wanted);
+    }
+
+    #[test]
+    fn it_finds_the_files_of_icons_once() {
+        let html = "<svg><use xlink:href='/i.svg#a'/><use href='/i.svg#b'></use></svg>\
+            <svg><use href='#c'/><use href='//b.test/j.svg#a'/><use href='https://b.test/#a'/>\
+            <use href=k.svg /><use href=l.svg?1#a /></svg><template><svg><use href=m.svg#a /></svg>\
+            </template>";
+        assert_eq!(found(html), ["img /i.svg", "img l.svg?1"]);
     }
 
     #[test]
