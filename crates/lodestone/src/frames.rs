@@ -1014,6 +1014,22 @@ impl FrameSet {
         })
     }
 
+    /// Whether the element with the focus, in a frame's document, is one that cannot keep it
+    /// (see [`crate::keyboard::keeps_focus`]).
+    pub(crate) fn hides_focus(&self) -> bool {
+        self.slots
+            .values()
+            .filter_map(|slot| slot.doc.as_ref())
+            .any(|f| match f.document.focus() {
+                Some(n) => {
+                    !f.restyle
+                        && f.dirty.is_clean()
+                        && !crate::keyboard::keeps_focus(&f.document, &f.styles, n)
+                }
+                None => f.frames.hides_focus(),
+            })
+    }
+
     /// The focused element of a frame's document (the innermost has it) and the iframes from
     /// the page down to that document.
     pub(crate) fn focused_position(&self) -> Option<(Vec<NodeId>, NodeId)> {

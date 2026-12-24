@@ -110,7 +110,7 @@
         save(previous,el,C.active(page));
         if(modal)layer(el,1);
         set(el,"open","");
-        focus(find(el,"[autofocus]")||find(el,"button:not(:disabled),input:not(:disabled),select,textarea,[tabindex]")||el);
+        focus(layer(el,12)??el);
         fire(el,"toggle",true,source);
     }
     function close(el,value,request,source=null){

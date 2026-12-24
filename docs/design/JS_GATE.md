@@ -1890,7 +1890,12 @@ Byte sources can supply a BYOB request, enqueue a view, or use automatic
 allocation for default readers. Blob and Response streams expose already
 buffered bytes. ReadableStream.from accepts iterables. Iterator cancellation,
 pipe propagation and abort signals honor the corresponding options. Each
-branch of a byte tee receives its own storage.
+branch of a byte tee receives its own storage. A pending BYOB read can span
+queued chunks. Releasing the lock rejects its reads while a producer can
+still finish the first request. Its data precedes a later enqueue. Cancellation
+discards pending bytes. When a byte source closes with a pending BYOB read
+it returns the buffer with `respond(0)` or an empty replacement view. Internal
+Blob, Response and tee producers do this as part of closing.
 
 TextDecoder uses the core label table, supports fatal decoding and BOM
 handling, and retains split sequences in streaming mode. TextEncoder.encodeInto

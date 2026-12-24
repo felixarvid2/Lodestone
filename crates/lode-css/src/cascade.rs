@@ -5603,6 +5603,8 @@ struct Priority {
     props: Vec<Prop>,
     // Preserve the underlying values for implicit keyframe endpoints.
     base: Option<VarMap>,
+    /// Whether the user agent's `margin-top` and `margin-bottom` won.
+    ua_margins: (bool, bool),
 }
 /// Sorts the declarations that apply to one element (or generated box) by cascade order and
 /// returns the winning value of every longhand plus the computed custom properties.
@@ -5630,9 +5632,13 @@ fn cascade_declarations(
         + hints.len()
         + attr_decls.len();
     let mut applicable: Vec<(CascadeKey, &Declaration, i64)> = Vec::with_capacity(count);
+    let quirks = env.doc.quirks_mode();
     for &(si, ri, spec, prox, rank) in matched {
         let sheet = sheets[si];
         for (di, d) in sheet.rules[ri].declarations.iter().enumerate() {
+            if d.quirk && !quirks {
+                continue;
+            }
             let level = tree_level(sheet.origin, d.important, rank);
             let key = match sheet.rules[ri].layer {
                 Some(l) => layer_keys[si]
@@ -5671,6 +5677,9 @@ fn cascade_declarations(
         ));
     }
     for (di, d) in attr_decls.iter().enumerate() {
+        if d.quirk && !quirks {
+            continue;
+        }
         let level = tree_level(Origin::Author, d.important, OWN_RANK);
         let max = (u32::MAX, u32::MAX, u32::MAX);
         applicable.push((
@@ -5759,6 +5768,14 @@ fn cascade_declarations(
                     winners[*p as usize] = won;
                     set[*p as usize / 64] |= 1 << (*p as usize % 64);
                     hint_winners[*p as usize] = from_hint;
+                    if quirks {
+                        let ua = matches!(key.0 >> 8, 0 | 3) && !key.1;
+                        match p {
+                            Prop::MarginTop => important.ua_margins.0 = ua,
+                            Prop::MarginBottom => important.ua_margins.1 = ua,
+                            _ => {}
+                        }
+                    }
                 }
                 DeclKind::Custom(..) | DeclKind::Logical(_) => {}
             }
@@ -6044,6 +6061,47 @@ fn animate_pseudo(
         out.set_pseudo_anim_base(el, which, base);
     }
     has_transition
+}
+
+/// `d` as it is computed for elements that have no choice of an inner display type. A form control
+/// is a block or an atomic inline whatever table part or list item its style makes it, as in
+/// browsers, and what has no contents to show has no box with `contents` (CSS Display 3 §2.5.1).
+fn own_display(doc: &Document, el: lode_dom::NodeId, d: Display) -> Display {
+    let part = d.is_table_internal();
+    if !part
+        && !matches!(
+            d,
+            Display::Inline
+                | Display::Table
+                | Display::InlineTable
+                | Display::ListItem
+                | Display::Contents
+        )
+    {
+        return d;
+    }
+    let name = if doc.is_html_element(el) {
+        doc.element(el).map_or("", |e| e.name.as_str())
+    } else {
+        ""
+    };
+    let button = name == "button";
+    let control = matches!(name, "input" | "textarea" | "select" | "meter" | "progress") || button;
+    match d {
+        Display::Contents
+            if control && !button
+                || matches!(
+                    name,
+                    "img" | "br" | "video" | "canvas" | "iframe" | "object"
+                ) =>
+        {
+            Display::None
+        }
+        Display::Table | Display::ListItem if control => Display::Block,
+        Display::Inline | Display::InlineTable if control => Display::InlineBlock,
+        _ if control && part => Display::InlineBlock,
+        _ => d,
+    }
 }
 
 /// `d` blockified (CSS Display 3 §2.7): the computed `display` of a flex or grid item.
@@ -7229,6 +7287,10 @@ impl<'a, 'o> Pass<'a, 'o> {
                     false,
                     inside_svg,
                 );
+                if doc.quirks_mode() && doc.is_html_element(el) {
+                    style.quirky_margins =
+                        crate::quirks::quirky_margins(&data.name, important.ua_margins);
+                }
                 // As in other browsers, what places the table does not place what is in it.
                 if data.name == "table" && style.text_align.block_side().is_some() {
                     style.text_align = TextAlign::Start;
@@ -7281,6 +7343,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             )
         }))
         .then(|| parent.clone());
+        style.display = own_display(doc, el, style.display);
         if Some(el) == *root_el {
             style.display = root_display(style.display);
             if previous_rem != style.font_size {
@@ -7488,6 +7551,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 );
                 // The root's box is blockified in its starting style too (the other display
                 // fix-ups, of floats and out-of-flow boxes, are in `compute_element_into`).
+                ss.display = own_display(doc, el, ss.display);
                 if Some(el) == *root_el {
                     ss.display = root_display(ss.display);
                 }

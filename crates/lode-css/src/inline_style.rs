@@ -8,6 +8,10 @@ use crate::{
 };
 use std::collections::HashMap;
 
+mod cssom;
+pub(crate) use cssom::selector_text;
+pub use cssom::{CssomBlock, cssom_prelude};
+
 const MAX_DECLARATIONS: usize = 4096;
 
 #[derive(Clone, Debug)]
@@ -17,9 +21,10 @@ struct Entry {
     important: bool,
 }
 
-/// An editable, ordered list of specified declarations.
+/// An editable, ordered list of specified declarations, and whether they are those of a document
+/// in quirks mode.
 #[derive(Clone, Debug, Default)]
-pub struct InlineStyle(Vec<Entry>);
+pub struct InlineStyle(Vec<Entry>, bool);
 
 fn canonical(name: &str) -> String {
     if name.starts_with("--") {
@@ -29,12 +34,13 @@ fn canonical(name: &str) -> String {
     }
 }
 
-fn parse_entry(tokens: &[Token], ends: &[usize], chars: &[char]) -> Option<Entry> {
+fn parse_entry(tokens: &[Token], ends: &[usize], chars: &[char], quirks: bool) -> Option<Entry> {
     let Token::Ident(name) = tokens.first()? else {
         return None;
     };
     let mut parsed = Vec::new();
-    parser::parse_one_declaration(tokens, &mut Vec::new(), &mut parsed);
+    parser::parse_with_quirks(tokens, &mut Vec::new(), &mut parsed);
+    parsed.retain(|d| quirks || !d.quirk);
     let important = parsed.first()?.important;
     let colon = tokens.iter().position(|t| *t == Token::Colon)?;
     let mut end = tokens.len();
@@ -51,8 +57,12 @@ fn parse_entry(tokens: &[Token], ends: &[usize], chars: &[char]) -> Option<Entry
             .get(ends[colon]..ends[colon + 1 + last])?
             .iter()
             .collect::<String>();
-        raw.trim_matches(|c: char| c.is_ascii_whitespace())
-            .to_owned()
+        let raw = raw.trim_matches(|c: char| c.is_ascii_whitespace());
+        if parsed.iter().any(|d| d.quirk) {
+            crate::quirks::plain_text(&canonical(name), body).unwrap_or_else(|| raw.to_owned())
+        } else {
+            raw.to_owned()
+        }
     };
     Some(Entry {
         name: canonical(name),
@@ -130,6 +140,12 @@ impl InlineStyle {
     /// Ignore invalid declarations and keep the last declaration of a name
     /// at the winning priority. None signals the per-block limit.
     pub fn parse(source: &str) -> Option<Self> {
+        Self::parse_in(source, false)
+    }
+
+    /// [`Self::parse`] for a document that is in quirks mode when `quirks` says so: lengths
+    /// without a unit and colours without a `#` are kept, spelled out.
+    pub fn parse_in(source: &str, quirks: bool) -> Option<Self> {
         let mut ends = Vec::new();
         let (tokens, chars) = tokenizer::tokenize_with_ends(source, |end| ends.push(end));
         let mut positions = HashMap::<String, usize>::new();
@@ -148,7 +164,7 @@ impl InlineStyle {
                 _ => {}
             }
             let end = parser::find_semicolon(&tokens, i);
-            if let Some(entry) = parse_entry(&tokens[i..end], &ends[i..end], &chars) {
+            if let Some(entry) = parse_entry(&tokens[i..end], &ends[i..end], &chars, quirks) {
                 if let Some(&j) = positions.get(&entry.name) {
                     if !entries[j].important || entry.important {
                         entries[j] = entry
@@ -163,7 +179,12 @@ impl InlineStyle {
             }
             i = end + 1;
         }
-        Some(Self(entries))
+        Some(Self(entries, quirks))
+    }
+
+    /// Whether these are declarations of a document in quirks mode.
+    pub fn quirks(&self) -> bool {
+        self.1
     }
 
     pub fn len(&self) -> usize {
@@ -212,7 +233,7 @@ impl InlineStyle {
         if parser::find_semicolon(tokens, 0) != tokens.len() {
             return false;
         }
-        let Some(mut entry) = parse_entry(tokens, &ends, &chars) else {
+        let Some(mut entry) = parse_entry(tokens, &ends, &chars, self.1) else {
             return false;
         };
         if entry.important || entry.name != canonical(name) {

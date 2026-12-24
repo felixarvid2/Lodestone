@@ -30,9 +30,11 @@ pub use color4::GradientInterpolation;
 mod computed_value;
 mod inline_style;
 mod rule_text;
-pub use inline_style::InlineStyle;
+pub use inline_style::{CssomBlock, InlineStyle, cssom_prelude};
 pub use known_sheets::{KnownSheets, ParsedSheet, SheetContext};
-pub use rule_text::{MAX_RULE_LIST_BYTES, RuleText, page_parts, scope_parts, split_rule_text};
+pub use rule_text::{
+    MAX_RULE_LIST_BYTES, RuleNamespaces, RuleText, page_parts, scope_parts, split_rule_text,
+};
 mod attr;
 mod container;
 mod content;
@@ -69,6 +71,7 @@ mod object_view_box;
 mod parser;
 mod properties;
 mod query;
+mod quirks;
 mod registered;
 mod restyle;
 mod scope;
@@ -4253,6 +4256,9 @@ pub struct ComputedStyle {
     pub text_decoration_skip_ink: TextDecorationSkipInk,
     /// `hanging-punctuation` (inherited).
     pub hanging_punctuation: HangingPunctuation,
+    /// The top and bottom margin are those of the user agent for an element whose margins do not
+    /// count at the start and end of a table cell in quirks mode (never set outside it).
+    pub quirky_margins: (bool, bool),
     /// `initial-letter` (CSS Inline Layout 3 §3.1) on `::first-letter`, not inherited.
     pub initial_letter: InitialLetter,
     /// Inherited. `text-emphasis-style`.
@@ -4837,6 +4843,7 @@ impl Default for ComputedStyle {
             text_underline_position: TextUnderlinePosition::Auto,
             text_decoration_skip_ink: TextDecorationSkipInk::Auto,
             hanging_punctuation: HangingPunctuation::default(),
+            quirky_margins: (false, false),
             initial_letter: InitialLetter::Normal,
             text_emphasis_style: TextEmphasisStyle::None,
             text_emphasis_color: None,
@@ -7186,7 +7193,9 @@ pub struct DeclarationBlock {
 /// Parses a declaration list such as the value of a `style` attribute.
 pub fn parse_declaration_list(source: &str) -> DeclarationBlock {
     let mut diagnostics = Vec::new();
-    let declarations = parser::parse_declarations(&tokenizer::tokenize(source), &mut diagnostics);
+    let mut declarations =
+        parser::parse_declarations(&tokenizer::tokenize(source), &mut diagnostics);
+    declarations.retain(|d| !d.quirk);
     DeclarationBlock {
         declarations,
         diagnostics,
@@ -7199,6 +7208,12 @@ pub fn parse_declaration_list(source: &str) -> DeclarationBlock {
 pub struct MediaCondition(pub(crate) media::MediaQueryList);
 
 impl MediaCondition {
+    /// Serialize a MediaList in input order. Invalid items become "not all".
+    /// None signals the same list or token cap as the style parser.
+    pub fn cssom_queries(text: &str) -> Option<Vec<String>> {
+        media::cssom_queries(text)
+    }
+
     /// Parses a media query list such as `screen and (min-width: 600px)`. Malformed queries
     /// never match (`not all`), as in `@media`; a list over the query caps never matches. The
     /// empty text matches everything.

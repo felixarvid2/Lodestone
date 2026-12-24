@@ -378,6 +378,16 @@ impl LayoutHost for FrameLayout {
     ) -> Result<Option<(NodeId, usize)>, LayoutError> {
         self.with_fresh(doc, |h| h.snapshot().caret(request))
     }
+    fn focus_shown(
+        &mut self,
+        doc: &mut Document,
+        nodes: &[NodeId],
+    ) -> Result<Vec<bool>, LayoutError> {
+        self.with_fresh(doc, |h| {
+            let s = h.snapshot();
+            nodes.iter().map(|&n| s.focus_shown(n)).collect()
+        })
+    }
     fn rendered_text(
         &mut self,
         doc: &mut Document,

@@ -197,3 +197,83 @@ fn the_policy_is_about_the_element_and_not_the_rules_of_scripts() {
         console.log(getComputedStyle(u).left+getComputedStyle(u).color)</script>";
     assert_eq!(said(html), ["1pxrgb(1, 2, 3)"]);
 }
+
+#[test]
+fn cssom_text_is_a_view_of_the_rule_and_reading_it_does_not_change_the_sheet() {
+    check(
+        "<style>p,b{color:#369;--gap: 9px;margin-left:var(--gap)}</style><p>one</p><b>two</b>",
+        &[
+            (
+                "const r=$('style').sheet.cssRules[0];return r.cssText",
+                "p, b { color: rgb(51, 102, 153); --gap: 9px; margin-left: var(--gap); }",
+            ),
+            (
+                "const r=$('style').sheet.cssRules[0];void r.style;return c('p')+' '+c('p','marginLeft')",
+                "rgb(51, 102, 153) 9px",
+            ),
+            (
+                "const r=$('style').sheet.cssRules[0];r.selectorText='p';return c('p')+' '+c('b')",
+                "rgb(51, 102, 153) rgb(0, 0, 0)",
+            ),
+            (
+                "const r=$('style').sheet.cssRules[0];r.style='margin: 0;color:green';return r.cssText+' '+c('p')",
+                "p { margin: 0px; color: green; } rgb(0, 128, 0)",
+            ),
+            (
+                "return $('style').textContent",
+                "p,b{color:#369;--gap: 9px;margin-left:var(--gap)}",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn cssom_namespaces_select_the_same_elements_as_the_cascade() {
+    check(
+        "<style>@namespace n 'http://www.w3.org/1999/xhtml'; @namespace n 'http://www.w3.org/2000/svg';</style><p>one</p>",
+        &[
+            (
+                "const s=$('style').sheet;s.insertRule('n|p{color:red}',2);return c('p')",
+                "rgb(0, 0, 0)",
+            ),
+            (
+                "const s=$('style').sheet;s.deleteRule(2);s.deleteRule(1);s.insertRule('n|p{color:red}',1);return c('p')",
+                "rgb(255, 0, 0)",
+            ),
+            (
+                "const s=$('style').sheet;s.cssRules[1].selectorText='unknown|p';return s.cssRules[1].selectorText+' '+c('p')",
+                "n|p rgb(255, 0, 0)",
+            ),
+            (
+                "const s=$('style').sheet;s.cssRules[1].selectorText='n|b';return c('p')",
+                "rgb(0, 0, 0)",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn cssom_media_list_writes_restyle_the_original_sheet() {
+    check(
+        "<style>@media print {p{color:red}}</style><p>one</p>",
+        &[
+            ("return c('p')", "rgb(0, 0, 0)"),
+            (
+                "const r=$('style').sheet.cssRules[0];r.media.appendMedium('SCREEN');return c('p')",
+                "rgb(255, 0, 0)",
+            ),
+            (
+                "const r=$('style').sheet.cssRules[0];r.media.deleteMedium('screen');return c('p')",
+                "rgb(0, 0, 0)",
+            ),
+            (
+                "const r=$('style').sheet.cssRules[0];r.media='(min-width: 200px)';return c('p')",
+                "rgb(255, 0, 0)",
+            ),
+            (
+                "const r=$('style').sheet.cssRules[0];r.media='bad$';return r.conditionText+' '+c('p')",
+                "not all rgb(0, 0, 0)",
+            ),
+        ],
+    );
+}

@@ -73,7 +73,8 @@
         const mark=strategy?.highWaterMark;
         const high=mark===undefined?(byte?0:1):+mark,size=strategy?.size;
         if(high<0||high!==high)throw new Range("Invalid highWaterMark");
-        if(size!==undefined&&(byte||typeof size!=="function"))throw err();
+        if(size!==undefined&&typeof size!=="function")throw err();
+        if(byte&&size!==undefined)throw new Range("Byte streams use byte lengths");
         const s={__proto__:null,byte,readBytes:0,high,size,bytes:0,weight:0,count:0,queue:bare([],null),reads:bare([],null),status:"open",lock:null};
         remember(o,kind,s);return s;
     }
@@ -152,7 +153,9 @@
         s.status="error";s.reason=reason;
         s.lock?.closed.no(reason);updateReady(s);
         s.queue=bare([],null);s.bytes=s.weight=s.count=0;
-        while(s.reads.length){const d=shift(s.reads);if(d.handle)d.handle.pending=null;d.no(reason)}s.readBytes=0;
+        discardReleased(s);
+        while(s.reads.length){const d=shift(s.reads);invalidate(d);d.no(reason)}
+        s.readBytes=0;
     }
     function demand(s){
         if(!s.started||s.status!=="open"||(!s.reads.length&&s.high<=s.weight)||!s.source.pull)return;
@@ -193,7 +196,16 @@
         s.disturbed=true;
         if(s.status==="error")throw s.reason;
         if(s.status==="closed")return;
-        s.queue=bare([],null);s.count=s.bytes=s.weight=0;done(s);
+        s.queue=bare([],null);s.count=s.bytes=s.weight=0;
+        // A cancelled read gets no view, including when part of an
+        // element was already filled. No source acknowledgement follows.
+        discardReleased(s);
+        s.status="closed";s.lock?.closed.yes();
+        while(s.reads.length){
+            const d=shift(s.reads);invalidate(d);
+            d.yes(readResult(s,undefined,true));
+        }
+        s.readBytes=0;
         await s.source.cancel?.(reason);
     }
     class ReadableStreamDefaultReader{
@@ -214,7 +226,7 @@
                 if(!s.queue.length&&s.status==="closing")done(s);else demand(s);
                 return resolve(readResult(s,item.value,false));
             }
-            if(s.reads.length>=1024)return reject(limit());
+            if(s.reads.length+(s.released?1:0)>=1024)return reject(limit());
             if(s.auto){
                 if(s.readBytes+s.auto>cap)return reject(limit());
                 return pullInto(s,describe(new Bytes(s.auto)),1,true);
@@ -233,41 +245,86 @@
     const viewOffset=record.dataViewOffset,viewLen=record.dataViewLength;
     const writeBytes=record.typedSet,DV=C.DataView;
     const kinds=C.typedKinds;
-    function describe(v){
+    function describe(v,empty=false){
         if(!view(v))throw err();
         const ctor=kinds[typeOf(v)]??DV;
         const buffer=ctor===DV?dataBacking(v):backing(v);
         const offset=ctor===DV?viewOffset(v):offsetOf(v);
         const capacity=ctor===DV?viewLen(v):len(v),total=byteLength(buffer);
-        if(!capacity||!total)throw err();
+        if(!capacity&&!empty)throw err();
+        if(!total)new Bytes(buffer,0,0); // Distinguish an empty buffer from a detached one.
         if(total>cap)throw limit();
         return {__proto__:null,ctor,buffer,offset,capacity,total,unit:ctor===DV?1:ctor.BYTES_PER_ELEMENT};
     }
-    function finishRead(s,closed){
+    function invalidate(d){
+        const h=d.handle;
+        if(h){
+            h.pending=h.view=h.stream=null;
+            d.handle=null;
+        }
+    }
+    // A released reader loses its promises. A source may still own the
+    // first buffer and the bytes it has already supplied. Keep just that
+    // descriptor, charged to the pending-read budget until it is returned.
+    function retainFirst(s,d){
+        if(!s.released&&d.buffer){
+            s.released=d;
+            d.promise=d.yes=d.no=null;
+        }else invalidate(d);
+    }
+    function discardReleased(s){
+        const d=s.released;
+        if(!d)return;
+        s.released=null;s.readBytes-=d.total;
+        invalidate(d);
+    }
+    function requeue(s){
+        const d=s.released;
+        discardReleased(s);
+        if(d.filled){
+            const prefix=new Bytes(d.filled);
+            writeBytes(prefix,new Bytes(d.buffer,d.offset,d.filled));
+            push(s.queue,reserve(s,prefix));
+        }
+    }
+    function finishRead(s,closed,ready=undefined){
         const d=shift(s.reads);
         if(!d.buffer){d.yes(readResult(s,undefined,closed));return}
         s.readBytes-=d.total;
-        if(d.handle){d.handle.closed=closed;d.handle.pending=null}
+        invalidate(d);
         if(d.filled%d.unit){const e=err();d.no(e);fail(s,e);return}
         try{
             const b=move(d.buffer);
             const value=closed&&d.auto&&!d.filled?undefined:new d.ctor(b,d.offset,d.filled/d.unit);
-            d.yes(readResult(s,value,closed&&d.filled===0));
+            const result=readResult(s,value,closed);
+            if(ready)push(ready,{__proto__:null,d,result});
+            else d.yes(result);
         }catch(e){d.no(e);fail(s,e)}
     }
-    function fill(s){
+    function fill(s,reply=false){
+        // Resolving a public read result can run a page-defined "then"
+        // getter. Commit all filled views before publishing the first.
+        const ready=bare([],null);
         while(s.queue.length&&s.reads.length){
             const item=s.queue[0],d=s.reads[0],v=item.value;
-            if(!d.buffer){
-                shift(s.queue);release(s,item);shift(s.reads).yes(readResult(s,v,false));continue;
-            }
             if(d.handle){
-                d.handle.pending=null;d.handle=null;
                 d.buffer=move(d.buffer);
+                invalidate(d);
+            }
+            // autoAllocateChunkSize is only for a source using the request.
+            // enqueue() gives a default reader the complete supplied view.
+            if(!d.buffer||(d.auto&&!reply)){
+                if(d.auto)s.readBytes-=d.total;
+                shift(s.queue);release(s,item);
+                push(ready,{__proto__:null,d:shift(s.reads),result:readResult(s,v,false)});
+                continue;
             }
             const n=len(v);
-            let take=min(n,d.capacity-d.filled);
-            if(take+d.filled>=d.minimum)take-=(take+d.filled)%d.unit;
+            // Determine the aligned target over the entire queue. A
+            // multi-byte element can span several enqueued chunks.
+            const available=min(d.capacity,s.weight+d.filled);
+            const target=available>=d.minimum?available-available%d.unit:available;
+            const take=min(n,target-d.filled);
             const source=new Bytes(backing(v),offsetOf(v),take);
             writeBytes(new Bytes(d.buffer,d.offset+d.filled,take),source);
             d.filled+=take;
@@ -276,29 +333,41 @@
                 item.value=new Bytes(backing(v),offsetOf(v)+take,n-take);
                 item.weight-=take;s.weight-=take;
             }
-            if(d.filled>=d.minimum)finishRead(s,false);
+            if(d.filled>=d.minimum&&d.filled===target){finishRead(s,false,ready);reply=false}
         }
-        if(!s.queue.length&&s.status==="closing")done(s);
-        else demand(s);
+        for(let i=0;i<ready.length;i++)ready[i].d.yes(ready[i].result);
+        if(!s.queue.length&&s.status==="closing"){
+            if(s.reads[0]?.filled)fail(s,err());
+            else done(s);
+        }else demand(s);
     }
     function pullInto(s,description,minimum,auto=false){
-        if(s.reads.length>=1024||s.readBytes+description.total>cap)return reject(limit());
+        if(s.reads.length+(s.released?1:0)>=1024||s.readBytes+description.total>cap)return reject(limit());
         if(s.status==="error")return reject(s.reason);
-        const d=deferred();
+        const d=deferred(),promise=d.promise;
         d.buffer=move(description.buffer);d.auto=auto;
         d.offset=description.offset;d.total=description.total;d.unit=description.unit;
         d.capacity=description.capacity;d.ctor=description.ctor;d.minimum=minimum;d.filled=0;
         s.disturbed=true;s.readBytes+=d.total;push(s.reads,d);
-        if(s.status==="closed")finishRead(s,true);else fill(s);
-        return d.promise;
+        if(s.status==="closed"){
+            if(!s.released&&s.reads.length===1)finishRead(s,true);
+        }else fill(s);
+        return promise;
     }
     function respond(h,n,replacement){
-        if(!h.pending){if(h.closed&&n===0){h.closed=false;return}throw err()}
         const d=h.pending,s=h.stream;
-        if(s.reads[0]!==d||!integer(n)||n<=0||n>d.capacity-d.filled)throw new Range("Invalid byte count");
+        if(!d||!finite(n)||n<0)throw err();
+        n-=n%1;
+        if((s.status==="closed")!==(n===0))throw err();
+        if(n>d.capacity-d.filled)throw new Range("Invalid byte count");
         if(replacement&&(replacement.offset!==d.offset+d.filled||replacement.total!==d.total))throw new Range("Wrong view");
         d.buffer=move(replacement?replacement.buffer:d.buffer);
-        d.filled+=n;h.pending=null;d.handle=null;
+        d.filled+=n;invalidate(d);
+        if(s.status==="closed"){discardReleased(s);done(s);return}
+        if(d===s.released){
+            try{requeue(s);fill(s,true)}catch(e){fail(s,e);throw e}
+            return;
+        }
         if(d.filled>=d.minimum){
             const rest=d.filled%d.unit;
             if(rest){
@@ -315,12 +384,12 @@
         constructor(){throw err()}
         get view(){const h=state(this,ReadableStreamBYOBRequest);return h.pending?h.view:null}
         respond(n){respond(state(this,ReadableStreamBYOBRequest),+n)}
-        respondWithNewView(v){const next=describe(v);respond(state(this,ReadableStreamBYOBRequest),next.capacity,next)}
+        respondWithNewView(v){const next=describe(v,true);respond(state(this,ReadableStreamBYOBRequest),next.capacity,next)}
     }
     class ReadableByteStreamController {
         constructor(t,s){if(t!==token)throw err();remember(this,ReadableByteStreamController,s)}
         get byobRequest(){
-            const s=state(this,ReadableByteStreamController),d=s.reads[0];
+            const s=state(this,ReadableByteStreamController),d=s.released??s.reads[0];
             if(!d?.buffer)return null;
             if(!d.handle){
                 const object=makeObject(ReadableStreamBYOBRequest.prototype);
@@ -334,8 +403,16 @@
         enqueue(value){
             const s=state(this,ReadableByteStreamController);if(s.status!=="open")throw err();
             const v=describe(value);
+            const b=new Bytes(move(v.buffer),v.offset,v.capacity);
+            const pending=s.released??s.reads[0];
+            // Reject a detached destination without consuming the request
+            // or replacing a later explicit controller.error(reason).
+            if(pending?.buffer&&!byteLength(pending.buffer))throw err();
             try{
-                const b=new Bytes(move(v.buffer),v.offset,v.capacity);
+                if(s.released){
+                    s.released.buffer=move(s.released.buffer);
+                    requeue(s);
+                }
                 push(s.queue,reserve(s,b));
                 fill(s);
             }catch(e){fail(s,e);throw e}
@@ -343,9 +420,18 @@
         close(){
             const s=state(this,ReadableByteStreamController);if(s.status!=="open")throw err();
             if(s.queue.length){s.status="closing";return}
-            const d=s.reads[0];
+            const d=s.released??s.reads[0];
             if(d?.buffer&&d.filled%d.unit){const e=err();fail(s,e);throw e}
-            done(s);
+            // A BYOB source still owns its buffer until respond(0).
+            // Default reads, including auto-allocated ones, close now.
+            s.status="closed";s.lock?.closed.yes();
+            while(s.reads.length&&(!s.reads[0].buffer||s.reads[0].auto)){
+                const read=shift(s.reads);
+                read.yes(readResult(s,undefined,true));
+                retainFirst(s,read);
+            }
+            s.readBytes=s.released?.total??0;
+            for(let i=0;i<s.reads.length;i++)s.readBytes+=s.reads[i].total;
         }
         error(e){fail(state(this,ReadableByteStreamController),e)}
     }
@@ -356,10 +442,12 @@
         }
         get closed(){return lockPromise(this,ReadableStreamBYOBReader,"closed")}
         async read(v,options={}){
-            const s=state(this,ReadableStreamBYOBReader),n=+(options?.min??1);
-            if(lookup(this,ReadableStreamBYOBReader)!==s)throw err();
+            const s=state(this,ReadableStreamBYOBReader);
+            if(options!=null&&typeof options!=="object"&&typeof options!=="function")throw err();
+            const minimum=options?.min,raw=minimum===undefined?1:+minimum,n=raw-raw%1;
+            if(lookup(this,ReadableStreamBYOBReader)!==s||!integer(n)||n<=0)throw err();
             const d=describe(v);
-            if(!integer(n)||n<=0||n*d.unit>d.capacity)throw new Range("Invalid minimum");
+            if(n*d.unit>d.capacity)throw new Range("Invalid minimum");
             return await owned(pullInto(s,d,n*d.unit));
         }
         releaseLock(){unlock(this,ReadableStreamBYOBReader)}
@@ -368,16 +456,22 @@
     function unlock(reader,kind){
         const v=slot(reader,kind),s=v.data;if(!s)return;
         while(s.reads.length){
-            const d=shift(s.reads);if(d.handle)d.handle.pending=null;
-            d.no(err());
+            const d=shift(s.reads);d.no(err());
+            retainFirst(s,d);
         }
-        s.readBytes=0;s.privateResults=false;detach(v);
+        s.readBytes=s.released?.total??0;s.privateResults=false;detach(v);
     }
     // Trusted producers (tee, Blob, text, compression and the transform
     // algorithm) must not call a page replacement with a private controller.
     const defaultProto=ReadableStreamDefaultController.prototype, byteProto=ReadableByteStreamController.prototype;
     const enqueueDefault=bind(defaultProto.enqueue), enqueueByte=bind(byteProto.enqueue);
-    const finishDefault=bind(defaultProto.close), finishByte=bind(byteProto.close);
+    const finishDefault=bind(defaultProto.close), closeByte=bind(byteProto.close);
+    function finishByte(controller){
+        // Internal producers own no live user request and supply EOF here.
+        closeByte(controller);
+        const s=state(controller,ReadableByteStreamController);
+        if(s.status==="closed"){discardReleased(s);done(s)}
+    }
     const failDefault=bind(defaultProto.error), failByte=bind(byteProto.error);
     const desired=bind(C.getOwnPropertyDescriptor(defaultProto,"desiredSize").get);
     const inputRead=bind(ReadableStreamDefaultReader.prototype.read);
@@ -416,13 +510,13 @@
             const callbacks=algorithms(source,["cancel","pull","start"]);
             const kind=source?.type;
             source=callbacks;
-            if(kind!==undefined&&kind!=="bytes")throw new Range("Invalid stream type");
-            const byte=kind==="bytes";
+            const byte=kind!==undefined;
+            if(byte&&(typeof kind==="symbol"||record.String(kind)!=="bytes"))throw err();
             const s=create(this,ReadableStream,strategy,byte);s.source=source;s.stream=this;
             if(byte){
                 if(auto!==undefined){
-                    const n=+auto;
-                    if(!integer(n)||n<=0)throw new Range("Invalid automatic allocation");
+                    const raw=+auto,n=raw-raw%1;
+                    if(!integer(n)||n<=0)throw err();
                     if(n>cap)throw limit();
                     s.auto=n;
                 }
@@ -467,26 +561,53 @@
             // A tee with a BYOB consumer needs to pass read demand to
             // pull-only byte sources. Use fresh storage so neither branch
             // can hold the other branch's buffer across cancellation.
-            function read(i){
-                const d=state(controllers[i],byte?ReadableByteStreamController:ReadableStreamDefaultController).reads[0];
-                if(byte&&d?.buffer&&!original.queue.length)
-                    return pullInto(original,describe(new Bytes(d.capacity-d.filled)),1);
-                return inputRead(r);
-            }
             let pending,ended=false;
-            function forward(item){
+            function startPull(i){
+                if(ended||pending)return pending;
+                const d=byte&&state(controllers[i],ReadableByteStreamController).reads[0];
+                const into=!!d?.buffer&&!original.queue.length;
+                // Set the gate before calling the source, which can read
+                // the other branch from inside pull().
+                const gate=deferred();
+                pending=owned(gate.promise);
+                let read;
+                try{
+                    if(into){
+                        const copy=new Bytes(d.capacity-d.filled);
+                        writeBytes(copy,new Bytes(d.buffer,d.offset+d.filled,len(copy)));
+                        read=pullInto(original,describe(copy),1);
+                    }else read=inputRead(r);
+                }catch(e){read=reject(e)}
+                const sent=owned(then(owned(read),item=>forward(item,into)));
+                then(owned(then(sent,undefined,abortBranches)),gate.yes,gate.no);
+                return pending;
+            }
+            function forward(item,into){
                 pending=null;
                 if(ended)return;
                 ended=item.done;
                 if(ended)cancelledTogether.yes();
-                let second;
+                let first=item.value,second;
+                if(into&&!ended&&len(first)!==byteLength(backing(first))){
+                    // Never forward the unused portion of a BYOB buffer.
+                    const part=new Bytes(len(first));writeBytes(part,first);first=part;
+                }
                 if(!ended&&!cancelled[0]&&!cancelled[1]){
-                    if(byte){second=new Bytes(len(item.value));writeBytes(second,item.value)}
-                    else if(cloneChunk)second=cloneChunk(item.value);
+                    if(byte){second=new Bytes(len(first));writeBytes(second,first)}
+                    else if(cloneChunk)second=cloneChunk(first);
                 }
                 for(let j=0;j<2;j++)if(!cancelled[j]){
-                    if(ended)finish(controllers[j]);
-                    else enqueue(controllers[j],j&&second?second:item.value);
+                    if(ended){
+                        // One branch can end partway through a typed element.
+                        // Its alignment error must not strand the other reader.
+                        try{finish(controllers[j])}catch(e){error(controllers[j],e)}
+                    }else enqueue(controllers[j],j&&second?second:first);
+                }
+                // A branch can still be waiting for its minimum fill.
+                // Resume before the sibling's read promise is observed.
+                if(byte&&!ended)for(let j=0;j<2;j++)if(!cancelled[j]){
+                    const branch=state(controllers[j],ReadableByteStreamController);
+                    if(branch.reads.length){startPull(j);break}
                 }
             }
             function failBranches(e){
@@ -504,14 +625,7 @@
             then(owned(original.lock.closed.promise),undefined,failBranches);
             const source=i=>({__proto__:null,type:byte?"bytes":undefined,
                 start(c){controllers[i]=c},
-                pull(){
-                    if(ended)return;
-                    if(!pending){
-                        const sent=owned(then(owned(read(i)),forward));
-                        pending=owned(then(sent,undefined,abortBranches));
-                    }
-                    return pending;
-                },
+                pull(){return startPull(i)},
                 cancel(e){
                     cancelled[i]=true;reasons[i]=e;
                     // The first branch waits for its sibling or for EOF.

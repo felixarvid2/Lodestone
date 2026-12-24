@@ -4,7 +4,7 @@
     "use strict";
     const define = P.defineProperty, round = P.mathRound, number = C.Number;
     const proto = P.ElementPrototype, window = P.global;
-    const rect = node => C.rectData(C.rect(node)), parent = C.parent, root = C.root;
+    const rect = node => C.rectData(C.rect(node)), parent = C.parent, root = C.root, mode = C.mode;
     function property(obj, name, get, set) {
         expose(obj, name, {__proto__:null,get, set, configurable: true, enumerable: true});
     }
@@ -141,16 +141,18 @@
         const inline=align(dict?.inline,"nearest");
         if (!fragments(this).length) return;
         const html = root(P.page);
+        // In quirks mode the page's scroll position is not that of the root element.
+        const view = mode(P.page) === "BackCompat" ? null : html;
         // Work from the inside out. Each move changes the rect relative to
         // the next scrollport, even when clamping consumed only part of it.
         // What is around a fixed box does not move it.
         let g = metrics(this);
         for (let p = parent(this); p && !g[21]; p = parent(p)) {
-            g = metrics(p);
+            g = metrics(p === html ? view : p);
             if (p !== html && !g[17] && !g[18]) continue;
             const port = p === html ? {__proto__:null,x: 0, y: 0} : rect(p);
             const r = rect(this);
-            scroll(p, g[4] + delta(r.x-port.x-g[0], r.width, g[2], inline),
+            scroll(p === html ? view : p, g[4] + delta(r.x-port.x-g[0], r.width, g[2], inline),
                       g[5] + delta(r.y-port.y-g[1], r.height, g[3], block),behavior);
             if(container==="nearest")break;
         }

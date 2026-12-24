@@ -517,7 +517,7 @@ fn blob_stylesheets_apply_from_the_own_store_under_csp() {
         assert_eq!(pixel(&mut v, 10, 70), BLUE, "@import");
         // Same-origin with the document: script reads the rules.
         assert!(v.evaluate_script(r#"console.log(first.sheet.cssRules[0].cssText)"#));
-        assert_eq!(wait(&mut v, 1), ["#a { background:blue }"]);
+        assert_eq!(wait(&mut v, 1), ["#a { background: blue; }"]);
         // Revoked: the link that loaded it keeps its sheet through a new collection, a new
         // link of the same URL gets nothing.
         assert!(v.evaluate_script(

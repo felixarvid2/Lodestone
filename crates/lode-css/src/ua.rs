@@ -55,8 +55,12 @@ q::after { content: close-quote }
 
 body { margin: 8px }
 
-p, dl, ul, ol, menu, dir, pre, listing, plaintext, xmp { margin-top: 1em; margin-bottom: 1em }
-blockquote, figure { margin: 1em 40px }
+/* Kinds with other margins in quirks mode (see `quirks::quirky_margins`) have a rule each, since
+   elements that match the same rules share a style. */
+p, pre, listing, plaintext, xmp { margin-top: 1em; margin-bottom: 1em }
+dl, ul, ol, menu, dir { margin-top: 1em; margin-bottom: 1em }
+blockquote { margin: 1em 40px }
+figure { margin: 1em 40px }
 dd { margin-left: 40px }
 ul, ol, menu, dir { padding-inline-start: 40px }
 :is(ul, ol, menu, dir) :is(ul, ol, menu, dir) { margin-top: 0; margin-bottom: 0 }
@@ -201,4 +205,12 @@ m|munder > m|*:not(:first-child), m|mover > m|*:not(:first-child),
 m|munderover > m|*:not(:first-child) { math-depth: add(1); math-style: compact }
 m|mfrac > m|* { math-depth: auto-add; math-style: compact }
 m|mroot > m|*:not(:first-child) { math-depth: add(2); math-style: compact }
+
+/* Quirks mode (HTML §15.3). */
+table { -internal-quirk-font-size: medium; -internal-quirk-font-style: normal;
+  -internal-quirk-font-variant: normal; -internal-quirk-font-weight: normal;
+  -internal-quirk-line-height: normal; -internal-quirk-white-space: normal;
+  -internal-quirk-text-align: start }
+input:not([type=image i]), textarea { -internal-quirk-box-sizing: border-box }
+form { -internal-quirk-margin-bottom: 1em }
 "#;

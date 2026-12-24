@@ -46,12 +46,13 @@ impl Declarations {
             let e = d.element(id).ok_or_else(|| s.stale())?;
             // Text that the page's policy blocks is not in the element's declarations.
             let text = d.style_attribute(e).unwrap_or("");
+            let quirks = d.quirks_mode();
             let mut slot = self.parsed.borrow_mut();
             match &mut *slot {
-                Some(parsed) if parsed.text == text => f(parsed),
+                Some(parsed) if parsed.text == text && parsed.style.quirks() == quirks => f(parsed),
                 slot => f(slot.insert(Parsed {
                     text: text.to_owned(),
-                    style: InlineStyle::parse(text).ok_or_else(|| limit(&s))?,
+                    style: InlineStyle::parse_in(text, quirks).ok_or_else(|| limit(&s))?,
                 })),
             }
         };
@@ -223,7 +224,8 @@ fn operation(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
 /// Makes the declarations of `text` those of the element `owner`.
 fn replace(owner: &JsValue, text: &str) -> JsResult<()> {
     let (id, s) = this_element(owner)?;
-    let style = InlineStyle::parse(text).ok_or_else(|| limit(&s))?;
+    let quirks = s.doc()?.quirks_mode();
+    let style = InlineStyle::parse_in(text, quirks).ok_or_else(|| limit(&s))?;
     node::set_cssom_style(&s, id, &style.css_text())
 }
 

@@ -127,6 +127,8 @@ mod float_lines;
 mod float_paint_order;
 #[path = "float_placement.rs"]
 mod float_placement;
+#[path = "focus_hidden.rs"]
+mod focus_hidden;
 #[path = "font_fallback.rs"]
 mod font_fallback;
 #[path = "font_features.rs"]
@@ -209,6 +211,8 @@ mod iframes_scrollbars;
 mod iframes_selection;
 #[path = "image_documents.rs"]
 mod image_documents;
+#[path = "image_maps.rs"]
+mod image_maps;
 #[path = "image_orientation.rs"]
 mod image_orientation;
 #[path = "image_url_sources.rs"]
@@ -311,6 +315,8 @@ mod preload_scan;
 mod property_rule;
 #[path = "pump_mutation.rs"]
 mod pump_mutation;
+#[path = "quirks_mode.rs"]
+mod quirks_mode;
 #[path = "raster_counters.rs"]
 mod raster_counters;
 #[path = "redirects.rs"]
@@ -455,6 +461,8 @@ mod web_fonts;
 mod white_space_trim;
 #[path = "will_change.rs"]
 mod will_change;
+#[path = "word_breaks.rs"]
+mod word_breaks;
 #[path = "wpt_css.rs"]
 mod wpt_css;
 #[path = "xhtml.rs"]

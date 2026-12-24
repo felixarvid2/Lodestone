@@ -840,9 +840,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 | u64::from(adjoin.bottom) << 4,
         );
         h.float(y);
-        let (positive, negative) = incoming.parts();
+        let (positive, negative, quirky, quirky_start) = incoming.parts();
         h.float(positive);
         h.float(negative);
+        h.float(quirky);
+        h.word(u64::from(quirky_start));
         match flow {
             Flow::Normal => h.word(1),
             Flow::Root => h.word(2),

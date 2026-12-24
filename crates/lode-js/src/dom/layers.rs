@@ -64,6 +64,10 @@ fn layer(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
             }
             return Ok(args[0].clone());
         }
+        if action == 12. {
+            let area = super::forms::focus_area(&s, id, true)?;
+            return super::wrap_opt(&s, area);
+        }
         if action == 9. {
             let doc = s.doc()?;
             return Ok(lode_dom::forms::is_disabled(&doc, id).into());

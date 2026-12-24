@@ -148,8 +148,10 @@ fn root_fallback_and_bounds() {
     assert_eq!(at(&v, 100.0, 10.0), "body");
     let r = v.hit_test(30.0, 40.0).unwrap();
     assert_eq!((r.x, r.y), (30.0, 40.0));
+    // The body fills an empty page, which is in quirks mode, but for its margins.
     v.load_html("", Url::parse("about:blank").unwrap());
-    assert_eq!(at(&v, 10.0, 10.0), "html");
+    assert_eq!(at(&v, 7.0, 10.0), "html");
+    assert_eq!(at(&v, 10.0, 10.0), "body");
 }
 
 #[test]

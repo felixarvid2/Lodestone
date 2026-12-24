@@ -222,7 +222,7 @@ ok(l.cssRules[0] instanceof CSSSupportsRule);
 ok(c instanceof CSSContainerRule&&c.containerName==="card"&&c.containerQuery==="(width > 30px)");
 ok(p instanceof CSSPageRule&&p.selectorText===":left"&&p.cssRules.length===1,p.cssText);
 p.insertRule('@bottom-left{content:"y"}');p.deleteRule(1);
-ok(p.cssRules.length===1&&p.cssText.includes("margin:2px"));
+ok(p.cssRules.length===1&&p.cssText.includes("margin: 2px;"));
 "#,
     );
 }
@@ -762,5 +762,216 @@ fn imports_use_tokenized_urls_and_predeclared_layers() {
         throws("SyntaxError",()=>sheet.insertRule('@import url("bad" other);',0));
         ok(sheet.cssRules.length===5);
     "#,
+    );
+}
+
+#[test]
+fn cssom_text_of_nested_rules_stays_live() {
+    check(
+        r##"
+const source="@media screen and (min-width:400px){a,b>c{opacity:.5;color:#369}b{}@supports (opacity:0){a{color:red}}}";
+const el=d.createElement("style");el.textContent=source;d.body.append(el);
+const media=el.sheet.cssRules[0],rule=media.cssRules[0];
+const head="@media screen and (min-width: 400px) {\n  ";
+const tail="\n  b { }\n  @supports (opacity:0) {\n  a { color: red; }\n}\n}";
+const first="a, b > c { opacity: 0.5; color: rgb(51, 102, 153); }";
+ok(media.cssText===head+first+tail,media.cssText);
+ok(media.conditionText===media.media.mediaText && media.conditionText==="screen and (min-width: 400px)","media");
+ok(rule.selectorText==="a, b > c" && rule.cssText===first,"selector");
+const st=rule.style;
+ok(st.cssText==="opacity: 0.5; color: rgb(51, 102, 153);" && st.parentRule===rule,"declaration");
+ok(media.cssText===head+first+tail && el.textContent===source,"read");
+st.setProperty("opacity","0.25","important");
+rule.selectorText=".x,.y+strong";
+const second=".x, .y + strong { color: rgb(51, 102, 153); opacity: 0.25 !important; }";
+ok(media.cssText===head+second+tail && rule.cssText===second,media.cssText);
+media.deleteRule(2);
+media.media.mediaText="(width>=20em),print";
+ok(media.cssText==="@media (width >= 20em), print {\n  "+second+"\n  b { }\n}",media.cssText);
+ok(el.textContent===source,"original text node");
+ok(rule.STYLE_RULE===CSSRule.STYLE_RULE && media.type===rule.MEDIA_RULE,"constants");
+rule.style="margin: 1px";
+ok(rule.style===st && st.margin==="1px" && st.cssText==="margin: 1px;","PutForwards");
+"##,
+    );
+}
+
+#[test]
+fn cssom_text_keeps_quoted_separators_and_important_winners() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync(String.raw`[a=value] [b ~= 'x' i], .a\,b:has(>a,+b) {
+    COLOR:red !important; --Case:  'A;B'  ; margin:0 2PX 0 2px; opacity:.5; bogus:foo; color:green
+} @font-face { font-family: 'Font Name';src:local('Font Name'),url("x;y.woff") format('woff'); }
+@layer one,two;@page :left { size:A4; margin:2px; @top-left{content:'hi'} }
+@keyframes test {from,to{opacity:0}50%{opacity:1}}`);
+const [r,f,l,p,k]=s.cssRules;
+ok(r.selectorText===String.raw`[a="value"] [b~="x" i], .a\,b:has(> a, + b)`,r.selectorText);
+ok(r.style.cssText==="--Case: 'A;B'; margin: 0px 2px; opacity: 0.5; color: red !important;",r.style.cssText);
+ok(r.cssText===r.selectorText+" { "+r.style.cssText+" }","consistent");
+const src='local("Font Name"), url("x;y.woff") format("woff")';
+ok(f.style.getPropertyValue("SRC")===src,f.style.getPropertyValue("src"));
+ok(f.cssText==='@font-face { font-family: "Font Name"; src: '+src+'; }',f.cssText);
+throws("NoModificationAllowedError",()=>f.style.setProperty("src","url(x)"));
+ok(l.cssText==="@layer one, two;",l.cssText);
+ok(p.cssText==='@page :left { size: a4; margin: 2px; @top-left { content: "hi"; } }',p.cssText);
+ok(k.cssText==="@keyframes test { \n  0%, 100% { opacity: 0; }\n  50% { opacity: 1; }\n}",k.cssText);
+"##,
+    );
+}
+
+#[test]
+fn cssom_text_of_repeated_rules_preserves_distinct_objects_and_indices() {
+    check(
+        r#"
+const s=new CSSStyleSheet();
+s.replaceSync('@media all {'+'a{color:red}'.repeat(4)+'b{color:green}'+'a{color:red}'.repeat(3)+'}');
+const group=s.cssRules[0], children=group.cssRules;
+ok(children.length===8 && children[4].selectorText==="b","count");
+const first=children[0],second=children[1],last=children[7];
+ok(first!==second && first.style!==second.style && first.parentRule===group,"identity");
+second.selectorText="p";second.style.color="blue";
+ok(first.cssText==="a { color: red; }" && last.cssText===first.cssText,"separate");
+ok(second.cssText==="p { color: blue; }" && group.cssText.includes(second.cssText),"mutated");
+group.deleteRule(0);
+ok(children[0]===second && children[6]===last,"indices");
+throws("SyntaxError",()=>s.insertRule("a{}a{}"));
+second.selectorText="a{}a";
+ok(second.selectorText==="p","single rule");
+"#,
+    );
+}
+
+#[test]
+fn cssom_namespace_bindings_are_local_live_and_transactional() {
+    check(
+        r##"
+const s=new CSSStyleSheet(), other=new CSSStyleSheet();
+s.replaceSync(String.raw`@namespace 'urn:root';@namespace ns\:odd url("urn:x"); @media screen{ns\:odd|e[ns\:odd|v] {color:red}}`);
+const [def,n,group]=s.cssRules;
+ok(n instanceof CSSNamespaceRule&&n.type===CSSRule.NAMESPACE_RULE,"type");
+ok(def.prefix==="" && def.namespaceURI==="urn:root" && def.cssText==='@namespace url("urn:root");',def.cssText);
+ok(n.prefix==="ns:odd" && n.namespaceURI==="urn:x" && n.cssText===String.raw`@namespace ns\:odd url("urn:x");`,n.cssText);
+ok(group.cssRules[0].selectorText===String.raw`ns\:odd|e[ns\:odd|v]`,"binding");
+throws("SyntaxError",()=>other.insertRule(String.raw`ns\:odd|e {}`));
+throws("SyntaxError",()=>group.insertRule("@namespace q 'urn:q';"));
+throws("SyntaxError",()=>s.insertRule("@namespace a url(x) b;"));
+throws("HierarchyRequestError",()=>s.insertRule("p{}"));
+throws("InvalidStateError",()=>s.insertRule("@namespace q 'urn:q';",1));
+throws("InvalidStateError",()=>s.deleteRule(0));
+ok(s.cssRules.length===3&&s.cssRules[1]===n,"no partial writes");
+group.insertRule(String.raw`ns\:odd|*.x {}`,1);
+const rule=group.cssRules[1];
+rule.selectorText="bad|e";
+ok(rule.selectorText===String.raw`ns\:odd|*.x`,"unknown prefix");
+rule.selectorText="*|*.y";
+ok(rule.selectorText==="*|*.y","wildcard is significant");
+s.replaceSync("*|*.y{}");
+ok(s.cssRules[0].selectorText===".y"&&rule.selectorText==="*|*.y","retained rule context");
+s.deleteRule(0);
+s.insertRule("@namespace x 'urn:x';");
+s.insertRule("x|e{}",1);
+throws("InvalidStateError",()=>s.deleteRule(0));
+s.deleteRule(1);s.deleteRule(0);
+throws("SyntaxError",()=>s.insertRule("x|e{}"));
+s.replaceSync("@media screen {@namespace x url(a); x|e {} b{}}");
+ok(s.cssRules[0].cssRules.length===1 && s.cssRules[0].cssRules[0].selectorText==="b","nested");
+"##,
+    );
+}
+
+#[test]
+fn media_list_is_live_normalized_and_edited_by_single_queries() {
+    check(
+        r#"
+const sheet=new CSSStyleSheet({media:"SCREEN, print"});
+const media=sheet.media;
+ok(media instanceof MediaList && media.length===2 && media.toString()==="screen, print","constructed");
+sheet.media="PRINT";
+ok(media===sheet.media && media[0]==="print" && media[1]===undefined,"forwards");
+sheet.replaceSync("@media SCREEN and (min-width:480PX),print,screen and (min-width: 480px) { p{} }");
+const r=sheet.cssRules[0], list=r.media;
+ok(list.length===3 && list.item(0)==="screen and (min-width: 480px)" && list[2]===list[0],list.mediaText);
+ok(list.item(3)===null && list[3]===undefined && !(3 in list) && (0 in list),"bounds");
+ok(Object.keys(list).join()==="0,1,2" && !Reflect.deleteProperty(list,"0"),"indexed");
+ok(!Reflect.set(list,"0","speech")&&!Reflect.defineProperty(list,"1",{value:"all"}),"readonly");
+list.deleteMedium("screen and (min-width:480px)");
+ok(list.length===1 && list[0]==="print","all matches");
+list.appendMedium("PrInT");
+list.appendMedium("screen, speech");
+list.deleteMedium("print,print");
+ok(list.mediaText==="print","single query and duplicates");
+list.appendMedium("bad$");
+ok(list.mediaText==="print, not all",list.mediaText);
+list.deleteMedium("still$");
+throws("NotFoundError",()=>list.deleteMedium("screen"));
+throws("TypeError",()=>list.appendMedium());
+throws("TypeError",()=>list.deleteMedium());
+throws("TypeError",()=>list.item());
+r.media="(width>=20em),print";
+ok(list===r.media && list.mediaText==="(width >= 20em), print" && r.conditionText===list.mediaText,r.cssText);
+ok(r.cssText==="@media (width >= 20em), print {\n  p { }\n}",r.cssText);
+list.mediaText=null;
+ok(list.length===0 && list.mediaText==="" && r.cssText==="@media  {\n  p { }\n}","empty");
+list.mediaText="foo(bar,baz), (unknown: 'a,b')";
+ok(list.length===2 && list[0]==="foo(bar,baz)" && list[1]==="(unknown: 'a,b')","nested comma");
+"#,
+    );
+}
+
+#[test]
+fn media_list_reentrant_edits_and_limits_preserve_current_state() {
+    check(
+        r#"
+const s=new CSSStyleSheet();
+s.replaceSync("@media screen {a{}}");
+const r=s.cssRules[0],list=r.media;
+list.appendMedium({toString(){list.mediaText="print";return "speech"}});
+ok(list.mediaText==="print, speech","reentrant");
+list.mediaText=Array(64).fill("screen").join(",");
+const text=r.cssText;
+throws("QuotaExceededError",()=>list.appendMedium("print"));
+throws("QuotaExceededError",()=>{list.mediaText="screen,".repeat(64)+"print"});
+ok(list.length===64 && r.cssText===text,"rollback");
+list.deleteMedium("screen");
+ok(list.length===0,"recover");
+list.mediaText="screen) {p{color:red}} @media print";
+ok(list.mediaText==="not all" && s.cssRules.length===1 && r.cssRules.length===1,"invalid");
+const el=d.createElement("style");el.media="screen";d.head.appendChild(el);
+const ownerList=el.sheet.media;
+el.setAttribute("media","PRINT, screen");
+ok(ownerList.length===2 && ownerList.item(0)==="print","live attribute");
+ownerList.deleteMedium("print");
+ok(el.getAttribute("media")==="screen","owner write");
+"#,
+    );
+}
+
+#[test]
+fn refused_media_and_rule_edits_restore_the_text_used_by_future_adoptions() {
+    check(
+        r#"
+const s=new CSSStyleSheet();
+s.replaceSync("p{color:red}");
+const root=d.createElement("div").attachShadow({mode:"open"});
+root.adoptedStyleSheets=[s];
+const sheets=Array(64).fill(s),large="z".repeat(132000);
+d.adoptedStyleSheets=sheets;
+throws("QuotaExceededError",()=>{s.media.mediaText=large;});
+ok(s.media.mediaText==="","media rollback");
+d.adoptedStyleSheets=sheets;
+throws("QuotaExceededError",()=>s.insertRule("a{--x:"+large+"}",1));
+ok(s.cssRules.length===1,"rule rollback");
+d.adoptedStyleSheets=sheets;
+s.media="screen";
+ok(root.adoptedStyleSheets[0].media.mediaText==="screen","recovery");
+s.disabled=true;
+s.media=large;
+throws("QuotaExceededError",()=>{s.disabled=false;});
+ok(s.disabled,"disabled rollback");
+s.media="";
+s.disabled=false;
+"#,
     );
 }

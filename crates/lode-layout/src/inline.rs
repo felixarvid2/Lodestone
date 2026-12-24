@@ -6,8 +6,9 @@
 //!   policy applies; at a boundary between two runs a break is allowed when
 //!   either side allows wrapping (an approximation of "the nearest common
 //!   ancestor decides").
-//! - Every segment is shaped per run separately, so kerning and ligatures across
-//!   break opportunities and run boundaries are lost.
+//! - Every segment is shaped per run separately, so ligatures across run boundaries and
+//!   kerning across break opportunities are lost. Text of two elements with the same font and
+//!   nothing between them is kerned where they meet (`kern_seams`).
 //! - Lines are filled greedily against the available width. A segment that does
 //!   not fit on an empty line is placed alone and overflows. Collapsible spaces
 //!   at the end of a line are removed and do not count towards fitting.
@@ -140,7 +141,7 @@ use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
 use crate::cache::ShapeKey;
 use crate::ellipsis::{Ellipsis, apply_ellipsis};
 use crate::text_system::{
-    MAX_COORD, TextSystem, emoji_code, emoji_variant, finite, non_negative, select_font,
+    MAX_COORD, TextSystem, emoji_code, emoji_variant, finite, non_negative, seam_kern, select_font,
     shape_spaced, used_font_size,
 };
 use crate::whitespace::{
@@ -334,6 +335,7 @@ fn layout_lines<T: TextSystem>(
             open: Vec::new(),
             carry: Vec::new(),
             strut: vertical_metrics(engine.text, block_style),
+            line_height_quirk: engine.doc.line_height_quirk(),
             first_strut: first_line.map(|f| vertical_metrics(engine.text, &f.style)),
             first_line,
             probe,
@@ -357,6 +359,7 @@ fn layout_lines<T: TextSystem>(
             indent_each_line: block_style.text_indent_each_line,
             para_after_break: false,
             forced_end: false,
+            line_break: false,
             line_first_of_para: true,
             lines: Vec::new(),
             box_budget: &engine.inline_box_budget,
@@ -1104,7 +1107,8 @@ struct Piece {
     /// A space at the end of a segment that does not count towards fitting at the end of a line.
     hang: bool,
     /// With `hang`: preserved (`pre-wrap`), so it stays on the line, only excluded from
-    /// alignment; otherwise a collapsible space, removed at the end of a line.
+    /// alignment; otherwise a collapsible space, removed at the end of a line. For an edge: the
+    /// element has a `vertical-align`, which keeps the text on both sides of the edge apart.
     keep: bool,
     /// A preserved space hanging at the end of the line (set when the line is finished): it is
     /// not part of alignment and gets no justification.
@@ -1269,6 +1273,8 @@ struct InlineContext<'a, T> {
     /// [`Self::finish_line`]), for the next paragraph when the line ended its paragraph.
     carry: Vec<Piece>,
     strut: ItemFont,
+    /// The document has the line height quirk (`Document::line_height_quirk`).
+    line_height_quirk: bool,
     /// The first-line style of the block (see the module docs) and the strut it gives the
     /// first line.
     first_line: Option<&'a FirstLine>,
@@ -1311,6 +1317,8 @@ struct InlineContext<'a, T> {
     para_after_break: bool,
     /// The line [`Self::finish_line`] is called for ends at a forced break.
     forced_end: bool,
+    /// The line being finished ends at a forced break.
+    line_break: bool,
     /// The line being built is the first line of its paragraph.
     line_first_of_para: bool,
     lines: Vec<LineBox>,
@@ -2500,7 +2508,67 @@ impl<T: TextSystem> InlineContext<'_, T> {
             pieces.push(self.edge_piece(item, open, offset));
         }
         self.space_runs = spaces;
+        if pieces.len() > 1 {
+            self.kern_seams(&p.text, &mut pieces);
+        }
         pieces
+    }
+
+    /// Kerns the text pieces of a segment with the next one in another element, when both have
+    /// the same font and nothing is between them (see [`seam_kern`]).
+    fn kern_seams(&mut self, para: &str, pieces: &mut [Piece]) {
+        let mut before: Option<usize> = None;
+        for i in 0..pieces.len() {
+            let piece = &pieces[i];
+            if piece.edge != Edge::None {
+                if piece.width != 0.0 || piece.keep {
+                    before = None;
+                }
+                continue;
+            }
+            let plain = matches!(piece.text, PieceText::Para(_))
+                && !piece.hang
+                && piece.combine.is_none()
+                && piece.level.is_multiple_of(2);
+            let from = std::mem::replace(&mut before, plain.then_some(i));
+            let Some(from) = from.filter(|_| plain) else {
+                continue;
+            };
+            let (a, b) = (&pieces[from], &pieces[i]);
+            if a.item == b.item || a.small != b.small || a.level != b.level {
+                continue;
+            }
+            let (texts, items) = ((a.text.get(para), b.text.get(para)), (a.item, b.item));
+            let (one, two) = (self.item_font(items.0), self.item_font(items.1));
+            if (one.font, one.size) != (two.font, two.size) {
+                continue;
+            }
+            let emoji = self.item_emoji(items.1);
+            self.load_features(items.0);
+            self.load_features(items.1);
+            let features = self.item_features(items.1);
+            let spacing =
+                |i| (self.item_style(i)).map_or((0.0, 0.0), |s| (s.letter_spacing, s.word_spacing));
+            if self.item_features(items.0) != features
+                || self.item_emoji(items.0) != emoji
+                || spacing(items.0) != spacing(items.1)
+            {
+                continue;
+            }
+            let size = if b.small {
+                two.size * SMALL_CAPS_SCALE
+            } else {
+                two.size
+            };
+            let kern = seam_kern(self.text, (two.font, size), &features, emoji, texts);
+            if kern != 0.0 {
+                let a = &mut pieces[from];
+                if let Some(last) = a.glyphs.last_mut() {
+                    last.x_advance = finite(last.x_advance + kern);
+                    a.width = non_negative(a.width + kern);
+                }
+            }
+        }
     }
 
     /// The glyphs and width of [`shape_spaced`] through the page's [`LayoutCache`], which is
@@ -2536,7 +2604,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
     /// At an odd bidi level the edges swap sides: the start edge (the first one in logical
     /// order) is then the element's physical right one.
     fn edge_piece(&mut self, item: usize, open: bool, offset: usize) -> Piece {
-        let (level, width) = if open {
+        let aligned = |s: &ComputedStyle| s.vertical_align != VerticalAlign::Baseline;
+        let (level, width, keep) = if open {
             let level = self.open_edge_level(item, offset);
             if let Some(slot) = self.open_levels.get_mut(item) {
                 *slot = level;
@@ -2545,16 +2614,15 @@ impl<T: TextSystem> InlineContext<'_, T> {
             let width = self
                 .open_style(item)
                 .map_or(0.0, |s| edge_widths(s, self.width, level % 2 == 1).0);
-            (level, width)
+            (level, width, self.open_style(item).is_some_and(aligned))
         } else {
             let opener = self.shaping_open.pop();
             let level = opener
                 .and_then(|i| self.open_levels.get(i).copied())
                 .unwrap_or_else(|| self.base_level());
-            let width = opener
-                .and_then(|i| self.open_style(i))
-                .map_or(0.0, |s| edge_widths(s, self.width, level % 2 == 1).1);
-            (level, width)
+            let style = opener.and_then(|i| self.open_style(i));
+            let width = style.map_or(0.0, |s| edge_widths(s, self.width, level % 2 == 1).1);
+            (level, width, style.is_some_and(aligned))
         };
         Piece {
             edge: if open { Edge::Open } else { Edge::Close },
@@ -2564,7 +2632,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             width,
             small: false,
             hang: false,
-            keep: false,
+            keep,
             hung: false,
             level,
             combine: None,
@@ -2783,32 +2851,45 @@ impl<T: TextSystem> InlineContext<'_, T> {
         frames.clear();
         start.clear();
         placed_runs.clear();
+        let quirk = self.line_height_quirk;
+        let list_item = matches!(
+            self.block.display,
+            lode_css::Display::ListItem | lode_css::Display::FlowRootListItem
+        );
         frames.push(Frame {
             top_bottom: None,
-            extent: Some((strut.above, strut.below)),
+            extent: (!quirk || list_item).then_some((strut.above, strut.below)),
             baseline: 0.0,
         });
         let root_dominant = dominant_metric(self.block, self.vertical.is_some());
         let mut stack: Vec<OpenEntry> = Vec::new();
         // The box of an inline element (CSS 2.1 §10.8.1: its `line-height` and font, even with
-        // nothing in it) counts on a line that has content; one with only edges is left to the
-        // strut.
-        let has_content = runs.iter().any(|r| {
-            !matches!(
-                self.items.get(self.real(r.0)),
-                Some(InlineItem::Open(_) | InlineItem::Close)
-            ) || r.3 > 0.0
-        });
-        let grow = |frames: &mut Vec<Frame>, (own, frame, dy): (ItemFont, usize, f32)| {
-            if has_content && let Some(f) = frames.get_mut(frame) {
-                let (a, b) = (own.above - dy, own.below + dy);
-                f.extent = Some(f.extent.map_or((a, b), |(x, y)| (x.max(a), y.max(b))));
-            }
-        };
+        // nothing in it) counts on a line that has content or a forced break; one with only edges
+        // is left to the strut.
+        let has_content = self.line_break
+            || runs.iter().any(|r| {
+                !matches!(
+                    self.items.get(self.real(r.0)),
+                    Some(InlineItem::Open(_) | InlineItem::Close)
+                ) || r.3 > 0.0
+            });
+        let mut last = None;
+        let mut grow =
+            |frames: &mut Vec<Frame>, counts: bool, (own, frame, dy): (ItemFont, usize, f32)| {
+                last = Some(own);
+                if counts && let Some(f) = frames.get_mut(frame) {
+                    let (a, b) = (own.above - dy, own.below + dy);
+                    f.extent = Some(f.extent.map_or((a, b), |(x, y)| (x.max(a), y.max(b))));
+                }
+            };
         for i in 0..self.open.len() {
             let item = self.open[i];
             let placed = self.enter_element(item, &stack, &mut frames, root_dominant);
-            grow(&mut frames, placed.parent());
+            grow(
+                &mut frames,
+                self.counts_on_line(item, has_content),
+                placed.parent(),
+            );
             start.push((placed.frame, placed.dy));
             stack.push(placed);
         }
@@ -2817,7 +2898,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
             let (frame, dy) = match self.items.get(self.real(*item)) {
                 Some(InlineItem::Open(_)) => {
                     let placed = self.enter_element(*item, &stack, &mut frames, root_dominant);
-                    grow(&mut frames, placed.parent());
+                    grow(
+                        &mut frames,
+                        self.counts_on_line(*item, has_content),
+                        placed.parent(),
+                    );
                     stack.push(placed);
                     (placed.frame, placed.dy)
                 }
@@ -2880,7 +2965,14 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
         // The line fits everything in the root frame, then grows to the tallest aligned box
         // (the extra goes below the baseline).
-        let (above, below) = frames[0].extent.unwrap_or((strut.above, strut.below));
+        let (above, below) = match frames[0].extent {
+            Some(extent) => extent,
+            None if self.line_break && frames[1..].iter().all(|f| f.extent.is_none()) => {
+                let font = last.unwrap_or(strut);
+                (font.above, font.below)
+            }
+            None => (0.0, 0.0),
+        };
         let mut height = finite(above + below);
         for f in &frames[1..] {
             if let Some((a, b)) = f.extent {
@@ -2902,6 +2994,20 @@ impl<T: TextSystem> InlineContext<'_, T> {
             start,
             runs: placed_runs,
         }
+    }
+
+    /// Whether the box of the inline element of `item` counts for the height of a line, which has
+    /// content or not. With the line height quirk the block and the elements on the line count
+    /// only where their own text is, and an element with a border or padding at its sides.
+    fn counts_on_line(&self, item: usize, has_content: bool) -> bool {
+        if !self.line_height_quirk {
+            return has_content;
+        }
+        self.open_style(item).is_some_and(|s| {
+            let padding =
+                resolve_lp(&s.padding.left, self.width) + resolve_lp(&s.padding.right, self.width);
+            s.border_width.left + s.border_width.right + padding > 0.0
+        })
     }
 
     /// Enters the inline element opened by item `item` inside `stack`'s top: its font and the
@@ -3074,6 +3180,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             );
         }
         let forced = std::mem::take(&mut self.forced_end);
+        self.line_break = forced;
         let no_line = !self.probe && !forced && self.makes_no_line(&pieces);
         // `box-decoration-break: clone`: elements continuing from an earlier line get their own
         // start and end edges on this one, which take part in alignment and justification.

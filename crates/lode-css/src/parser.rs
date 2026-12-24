@@ -238,7 +238,21 @@ pub(crate) fn find_semicolon(toks: &[Token], mut i: usize) -> usize {
     toks.len()
 }
 
+/// Appends the declarations of the one declaration `toks`, without the quirks of quirks mode.
 pub(crate) fn parse_one_declaration(
+    toks: &[Token],
+    diags: &mut Vec<String>,
+    out: &mut Vec<Declaration>,
+) {
+    let first = out.len();
+    parse_with_quirks(toks, diags, out);
+    if out[first..].iter().any(|d| d.quirk) {
+        out.truncate(first);
+    }
+}
+
+/// [`parse_one_declaration`] that keeps a declaration valid in quirks mode only, marked.
+pub(crate) fn parse_with_quirks(
     toks: &[Token],
     diags: &mut Vec<String>,
     out: &mut Vec<Declaration>,
@@ -251,6 +265,10 @@ pub(crate) fn parse_one_declaration(
         return;
     }
     let written = raw_name.to_ascii_lowercase();
+    let (written, mut quirk) = match written.strip_prefix(crate::quirks::PREFIX) {
+        Some(name) => (name.to_owned(), true),
+        None => (written, false),
+    };
     let name = crate::standard_name(&written);
     let mut rest: Vec<Token> = toks[1..]
         .iter()
@@ -273,10 +291,22 @@ pub(crate) fn parse_one_declaration(
         crate::mask::standard_composite(&mut rest);
     }
     match crate::logical::expand(name, &rest) {
-        None => match physical_declarations(name, &rest, important, None) {
-            Ok(decls) => out.extend(decls),
-            Err(e) => diags.push(e),
-        },
+        Some(_) if quirk => diags.push(format!("declaration `{written}`: unknown property")),
+        None => {
+            let mut parsed = physical_declarations(name, &rest, important, None);
+            if parsed.is_err()
+                && let Some(plain) = crate::quirks::plain_value(name, &rest)
+                && let Ok(decls) = physical_declarations(name, &plain, important, None)
+            {
+                diags.push(format!("declaration `{name}`: valid in quirks mode only"));
+                quirk = true;
+                parsed = Ok(decls);
+            }
+            match parsed {
+                Ok(decls) => out.extend(decls.into_iter().map(|d| Declaration { quirk, ..d })),
+                Err(e) => diags.push(e),
+            }
+        }
         Some(Err(e)) => diags.push(e),
         Some(Ok(subs)) => match logical_declarations(&subs, important) {
             Ok(decls) => out.extend(decls),
@@ -325,6 +355,7 @@ fn physical_declarations(
                     .map(|p| Declaration {
                         kind: DeclKind::Pending(p, pending.clone()),
                         important,
+                        quirk: false,
                     })
                     .collect())
             }
@@ -339,6 +370,7 @@ fn physical_declarations(
         .map(|(prop, value)| Declaration {
             kind: DeclKind::Longhand(prop, value),
             important,
+            quirk: false,
         })
         .collect())
 }
@@ -390,6 +422,7 @@ fn logical_declarations(
             all.push(Declaration {
                 kind: DeclKind::Logical(Box::new(kinds)),
                 important,
+                quirk: false,
             });
         }
     }
@@ -425,6 +458,7 @@ fn parse_custom_declaration(
         Ok(v) => out.push(Declaration {
             kind: DeclKind::Custom(Arc::from(name), v),
             important,
+            quirk: false,
         }),
         Err(e) => diags.push(format!("invalid value for `{name}`: {e}")),
     }
@@ -443,7 +477,7 @@ pub(crate) fn parse_declarations(toks: &[Token], diags: &mut Vec<String>) -> Vec
             }
             Token::Ident(_) => {
                 let end = find_semicolon(toks, i);
-                parse_one_declaration(&toks[i..end], diags, &mut out);
+                parse_with_quirks(&toks[i..end], diags, &mut out);
                 i = end + 1;
             }
             _ => {
@@ -540,6 +574,7 @@ impl RuleParser<'_> {
         let mut saw_import = false;
         // `@namespace` must follow all `@import` rules and precede all other rules.
         let mut namespaces_ok = top;
+        let mut saw_namespace = false;
         let mut i = 0;
         while i < toks.len() {
             if !matches!(&toks[i], Token::Whitespace | Token::Cdo | Token::Cdc)
@@ -554,7 +589,9 @@ impl RuleParser<'_> {
                 && !matches!(&toks[i], Token::AtKeyword(n)
                     if n.eq_ignore_ascii_case("import")
                         || n.eq_ignore_ascii_case("charset")
-                        || n.eq_ignore_ascii_case("namespace"))
+                        || n.eq_ignore_ascii_case("namespace")
+                        || (!saw_namespace && !saw_import && n.eq_ignore_ascii_case("layer")
+                            && toks.get(skip_at_rule(toks,i).saturating_sub(1))==Some(&Token::Semicolon)))
             {
                 namespaces_ok = false;
             }
@@ -576,6 +613,7 @@ impl RuleParser<'_> {
                     i = end;
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("namespace") => {
+                    saw_namespace = true;
                     i = self.parse_namespace(toks, i, namespaces_ok);
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("media") => {
@@ -912,7 +950,7 @@ impl RuleParser<'_> {
                     } else {
                         let end = find_semicolon(toks, i);
                         if matches!(t, Token::Ident(_)) {
-                            parse_one_declaration(&toks[i..end], self.diags, &mut cur);
+                            parse_with_quirks(&toks[i..end], self.diags, &mut cur);
                         } else {
                             self.diags.push("invalid declaration dropped".into());
                         }
@@ -1333,7 +1371,8 @@ impl RuleParser<'_> {
             return end;
         }
         let body = &toks[j + 1..if closed { end - 1 } else { end }];
-        let declarations = parse_declarations(body, self.diags);
+        let mut declarations = parse_declarations(body, self.diags);
+        declarations.retain(|d| !d.quirk);
         self.position_tries.push(SheetPositionTry {
             name,
             declarations,
@@ -2056,7 +2095,9 @@ pub(crate) fn parse_scope_prelude(
 /// Parses an `@namespace` prelude: `<namespace-prefix>? <url>`, where `<url>` is a string,
 /// an unquoted `url(...)` token or `url(<string>)`. Returns the prefix (`None` for the
 /// default namespace) and the namespace URI as written.
-fn parse_namespace_prelude(prelude: &[Token]) -> Result<(Option<String>, String), String> {
+pub(crate) fn parse_namespace_prelude(
+    prelude: &[Token],
+) -> Result<(Option<String>, String), String> {
     let t = trim_whitespace(prelude);
     if t.is_empty() {
         return Err("expected a URL".into());
