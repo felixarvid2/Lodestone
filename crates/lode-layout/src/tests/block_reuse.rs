@@ -720,6 +720,7 @@ fn text_blocks_with_inline_elements_and_empty_blocks_are_reused_in_place() {
             font_feature_settings: vec![lode_css::FontFeatureSetting {
                 tag: *b"kern",
                 value: 0,
+                range: None,
             }],
             ..inline()
         },

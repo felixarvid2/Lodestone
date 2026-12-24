@@ -20,6 +20,7 @@ type Features = Vec<([u8; 4], u32)>;
 struct Recorder {
     calls: RefCell<Vec<Features>>,
     emoji: RefCell<Vec<lode_text::EmojiVariant>>,
+    ranged: RefCell<Vec<Vec<FontFeatureSetting>>>,
 }
 
 impl Recorder {
@@ -27,6 +28,7 @@ impl Recorder {
         Recorder {
             calls: RefCell::new(Vec::new()),
             emoji: RefCell::new(Vec::new()),
+            ranged: RefCell::new(Vec::new()),
         }
     }
 }
@@ -75,6 +77,19 @@ impl TextSystem for Recorder {
     ) -> ShapedRun {
         self.emoji.borrow_mut().push(emoji);
         self.shape_features(font, size, text, rtl, features)
+    }
+    fn shape_features_ranged(
+        &self,
+        font: FontId,
+        size: f32,
+        text: &str,
+        rtl: bool,
+        features: &[FontFeatureSetting],
+        emoji: lode_text::EmojiVariant,
+    ) -> ShapedRun {
+        self.ranged.borrow_mut().push(features.to_vec());
+        let flat: Vec<([u8; 4], u32)> = features.iter().map(|f| (f.tag, f.value)).collect();
+        self.shape_features_emoji(font, size, text, rtl, &flat, emoji)
     }
     fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity> {
         FakeText.break_opportunities(text)
@@ -141,6 +156,7 @@ fn font_kerning_comes_first_so_settings_win() {
         s.font_feature_settings = vec![FontFeatureSetting {
             tag: *b"kern",
             value: 1,
+            range: None,
         }];
     });
     let rec = Recorder::new();
@@ -160,6 +176,7 @@ fn feature_settings_apply_after_the_variants_and_win() {
         s.font_feature_settings = vec![FontFeatureSetting {
             tag: *b"tnum",
             value: 0,
+            range: None,
         }];
     });
     let rec = Recorder::new();
@@ -200,17 +217,22 @@ fn features_are_part_of_the_shaping_cache_key() {
 #[test]
 fn feature_keys_separate_lists() {
     let cache = crate::LayoutCache::new();
-    let features_key = |f: &[([u8; 4], u32)]| cache.features_key(f);
-    let a = [(*b"liga", 0)];
-    let b = [(*b"liga", 1)];
-    let c = [(*b"liga", 0), (*b"clig", 0)];
-    let swapped = [(*b"clig", 0), (*b"liga", 0)];
+    let features_key = |f: &[FontFeatureSetting]| cache.features_key(f);
+    let s = |tag, value, range| FontFeatureSetting { tag, value, range };
+    let a = [s(*b"liga", 0, None)];
+    let b = [s(*b"liga", 1, None)];
+    let c = [s(*b"liga", 0, None), s(*b"clig", 0, None)];
+    let swapped = [s(*b"clig", 0, None), s(*b"liga", 0, None)];
+    let ranged = [s(*b"liga", 0, Some((65, 90)))];
+    let ranged2 = [s(*b"liga", 0, Some((65, 91)))];
     assert_eq!(features_key(&[]), 0);
     let keys = [
         features_key(&a),
         features_key(&b),
         features_key(&c),
         features_key(&swapped),
+        features_key(&ranged),
+        features_key(&ranged2),
     ];
     for i in 0..keys.len() {
         assert_ne!(keys[i], 0);
@@ -275,6 +297,7 @@ fn each_position_keyword_maps_to_its_feature_before_settings() {
             s.font_feature_settings = vec![FontFeatureSetting {
                 tag: *b"subs",
                 value: 0,
+                range: None,
             }];
         });
         let rec = Recorder::new();
@@ -351,4 +374,23 @@ fn font_variant_emoji_reaches_the_shaper_and_is_part_of_the_cache_key() {
     assert_eq!(first_width(&d, p, &rec), 8.0 * 8.0);
     assert!(rec.calls.borrow().is_empty());
     assert!(rec.emoji.borrow().is_empty());
+}
+
+#[test]
+fn feature_ranges_reach_the_shaper() {
+    let (d, p) = page(|s| {
+        s.font_feature_settings = vec![FontFeatureSetting {
+            tag: *b"ss01",
+            value: 1,
+            range: Some((48, 57)),
+        }];
+    });
+    let rec = Recorder::new();
+    assert_eq!(first_width(&d, p, &rec), 8.0 * 8.0);
+    let calls = rec.ranged.borrow();
+    assert!(!calls.is_empty());
+    assert!(calls.iter().all(|c| c.len() == 1
+        && c[0].tag == *b"ss01"
+        && c[0].value == 1
+        && c[0].range == Some((48, 57))));
 }
