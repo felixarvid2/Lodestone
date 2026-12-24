@@ -2330,23 +2330,16 @@ and events are dropped and the starting styles are computed again.
 
 ### CSS keyframe animations and scroll-driven timelines (`lode-css::animation`)
 
-`@keyframes` parsing keeps at most 256 rules per stylesheet (`MAX_KEYFRAMES_RULES`), 256
-keyframe frames per rule (`MAX_KEYFRAMES_FRAMES`) and 64 declarations per frame
-(`MAX_KEYFRAMES_DECLS`); further frames or declarations are dropped. Animation, scroll-timeline
-and view-timeline lists hold at most 32 items (`MAX_ANIMATION_LIST`; longer values are invalid)
-and `scroll-timeline-name` / `view-timeline-name` at most 16 names
-(`MAX_SCROLL_TIMELINE_NAMES`); animation and timeline names are at most 256 bytes, and
-view-timeline insets are clamped to ±1e7 px or percent units. One style pass evaluates at most
-65 536 elements and at most 16 animations per element (`MAX_ANIMATIONS_PER_ELEMENT`), each
-looking up a keyframes rule in the bounded stylesheet list (or at most 16 animations per
-element, each with at most 256 frames * 64 declarations * 32 evaluated properties); the
-evaluated values are stored as cascade overrides per element and property. The view-timeline
-geometry list holds at most 65 536 subjects, each reduced in one pass to eight floats from
-`box_frames` against the existing layout box caps. Scroll-driven animation values are recomputed only during a
-rendering update or idle scroll change, and the page update runs at most 4 style/layout passes
-(`flush_page`) to settle layout-dependent scroll ranges, so a page cannot make the update loop
-without bound. Timed transitions and scroll overrides are merged per property with at most the
-same animatable property set; an inactive timeline adds no overrides.
+A `@keyframes` rule keeps at most 128 selectors and 512 declarations; a longer one is dropped.
+Animation, scroll-timeline and view-timeline lists hold at most 32 items (longer values are
+invalid) and `scroll-timeline-name` / `view-timeline-name` at most 16 names
+(`MAX_SCROLL_TIMELINE_NAMES`); view-timeline insets are clamped to ±1e7 px or percent units.
+At most 16 animations of one element are scroll-driven (`MAX_ANIMATIONS_PER_ELEMENT`), and they
+run under the same per-document effect cap as time-driven ones. A scroll visits only the
+elements with such an animation, and walks at most 4096 ancestors for each timeline. Values are
+recomputed only during a rendering update or a scroll, and the page update runs at most 4
+style/layout passes (`flush_page`) to settle layout-dependent scroll ranges, so a page cannot
+make the update loop without bound. An inactive timeline has no effect.
 
 ### DOM positions and device information
 

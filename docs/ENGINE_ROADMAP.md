@@ -509,39 +509,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   other length properties. Caps: nesting 8, the usual 16-level and 64-term calculation limits;
   values clamp to ±1e7 px ([SECURITY_MODEL.md](SECURITY_MODEL.md)).
 - CSS keyframe animations and scroll-driven timelines (`lode_css::animation`, CSS Animations 1,
-  CSS Scroll-driven Animations 1): **partial** (not inherited). `@keyframes` rules (from / to /
-  percentage selectors, capped at 256 rules per sheet, 256 frames per rule and 64 declarations
-  per frame) are stored on the stylesheet; `animation-name`, `-duration`, `-timing-function`,
-  `-delay`, `-iteration-count`, `-direction`, `-fill-mode`, `-play-state`, `-timeline`
-  (`auto | none | scroll(<scroller>? <axis>?) | view(<axis>? <view-timeline-inset>?) |
-  <dashed-ident>`) and the `animation` shorthand parse, compute and serialize;
-  `scroll-timeline-name`, `scroll-timeline-axis` and the `scroll-timeline` shorthand describe
-  named scroll timelines on scroll containers, while `view-timeline-name`, `view-timeline-axis`,
-  `view-timeline-inset` and the `view-timeline` shorthand describe named view timelines on
-  subjects. `animation-range-start`, `animation-range-end` and the `animation-range` shorthand
-  take `normal`, percentages and the named ranges `cover`, `contain`, `entry`, `exit`,
-  `entry-crossing` and `exit-crossing` with optional percentages. The runtime evaluates scroll
-  timelines for elements with a matching `@keyframes` rule: it resolves `root`, `nearest`,
-  `self`, `closest` or a named ancestor scroller, maps its x/y offset over its range to progress
-  0..1, applies iteration count, direction, keyframe easing/interpolation through the transition
-  interpolator and installs the values as cascade overrides (under transitions); view timelines
-  use the subject's border box and nearest scrollport (`ViewTimelineState`, built from
-  `lode_layout::box_frames`) and map the scroll offset through the `cover`, `entry`, `contain`
-  (when the subject fits) or `exit` ranges selected by `animation-range`, with optional axis and
-  px/percentage insets.
-  Root viewport scrolls and inner scroller offsets (including `set_scroll_offset_of`) recompute
-  the overrides in the rendering update, which restyles and lays out in at most four passes.
-  Keyframes animate colours, opacity, sizing/margin/padding/inset lengths and percentages,
-  transform functions, visibility, numbers and integers. An inactive timeline (zero range,
-  `none`, no scroller, or time-based `auto`) leaves the un-animated style. Caps: 32 animation
-  list items, 16 animations per element, 16 scroll timeline names, 65 536 elements evaluated per
-  pass. Not supported: the document timeline (`animation-timeline: auto` is inactive),
-  `animation-delay` / `animation-fill-mode` / `animation-play-state` effects, animation events,
-  WAAPI / `getAnimations()`, keyframe declarations with `var()`/`env()` or outside the supported
-  animatable properties, media-gated keyframes, relative units or `calc()` in view-timeline
-  insets, length offsets and the three/four-value forms of the `animation-range` shorthand, the
-  `contain` range when the subject is larger than its scrollport, and animations in frame
-  documents.
+  CSS Scroll-driven Animations 1): **partial** (not inherited). The `animation-*` longhands and
+  shorthand, `animation-timeline` (`auto | none | scroll() | view() | <dashed-ident>`),
+  `animation-range` (`normal`, `<length-percentage>`, or a named range with an optional offset),
+  `scroll-timeline-*` and `view-timeline-*` parse, compute and serialize. Every animation is
+  resolved against its element's computed style and sampled in `lode_css::Transitions`; a
+  scroll-driven one takes its progress from the timeline (`Transitions::set_timelines`, after
+  each layout and scroll) instead of the clock, so `var()`, custom properties, pseudo-elements,
+  fill modes, events and `getAnimations()` work for both. Not supported: the `ScrollTimeline`
+  and `ViewTimeline` APIs (`getAnimations()` reports scroll-driven ones as running at time 0),
+  timeline range names in keyframe selectors, `view()` on pseudo-elements, relative units in
+  view-timeline insets, the `contain` range when the subject is larger than its scrollport, and
+  active timelines in frame documents.
 - Custom properties and `var()`: **Implemented**. Cascade and inheritance, fallback, cycle detection
   (Tarjan; every property in a cycle is guaranteed-invalid), invalid at computed-value time,
   `initial`, `inherit`, `unset`, and `var()` inside calc and shorthands. In custom properties `revert`

@@ -305,7 +305,7 @@ fn calc_text(c: &crate::Calc) -> String {
     }
 }
 
-fn lp(v: LengthPercentage) -> String {
+pub(crate) fn lp(v: LengthPercentage) -> String {
     match v {
         LengthPercentage::Px(p) => px(p),
         LengthPercentage::Percent(p) => percent(p),

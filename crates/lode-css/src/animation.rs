@@ -1,12 +1,11 @@
 //! CSS Animations 1. Keep lists independent until matching them to animation-name.
 pub(crate) mod variables;
 use crate::AnimValue;
-use crate::properties::{self, DeclKind, DeclValue, Value};
+use crate::LengthPercentage;
 use crate::properties::{Declaration, Prop};
 use crate::tokenizer::Token;
-use crate::transition::{AnimSize, TimingFunction, components, parse_seconds, parse_timing};
-use crate::values::{ColorValue, Length, Lp, Lpa};
-use crate::{Color, LengthPercentage, LengthPercentageAuto, TransformFunction};
+use crate::transition::{TimingFunction, components, parse_seconds, parse_timing};
+use crate::values::{Length, Lp};
 use std::sync::Arc;
 
 pub(crate) const PROPS: [Prop; 8] = [
@@ -272,6 +271,15 @@ pub(crate) struct Effect {
     pub paused: bool,
     pub tracks: Arc<[Track]>,
     pub variables: Arc<[variables::VariableTrack]>,
+    /// Set when a scroll or view timeline, not the clock, drives the effect.
+    pub scroll: Option<Arc<ScrollDriven>>,
+}
+/// Where the progress of one scroll-driven animation comes from.
+#[derive(Debug, PartialEq)]
+pub(crate) struct ScrollDriven {
+    pub timeline: AnimationTimeline,
+    pub range_start: AnimationRange,
+    pub range_end: AnimationRange,
 }
 /// Computed lists plus the keyframes resolved for this element.
 #[derive(Clone, Debug, PartialEq)]
@@ -303,6 +311,17 @@ impl AnimationStyle {
             .map(|l| l[j % l.len()].clone())
             .unwrap_or_else(|| initial(i))
     }
+    fn scroll_driven(&self, j: usize) -> Option<Arc<ScrollDriven>> {
+        let pick = |v: &[AnimationRange]| v.get(j % v.len().max(1)).cloned().unwrap_or_default();
+        let timeline = self.timeline.get(j % self.timeline.len().max(1))?;
+        (*timeline != AnimationTimeline::Auto).then(|| {
+            Arc::new(ScrollDriven {
+                timeline: timeline.clone(),
+                range_start: pick(&self.range_start),
+                range_end: pick(&self.range_end),
+            })
+        })
+    }
     pub(crate) fn specs(&self) -> impl Iterator<Item = Effect> + '_ {
         (0..self.lists[0].as_ref().map_or(0, |l| l.len())).filter_map(|j| {
             let Part::Name(Some(name)) = self.item(0, j) else {
@@ -328,7 +347,12 @@ impl AnimationStyle {
             let Part::Count(iterations) = self.item(4, j) else {
                 return None;
             };
+            let scroll = self.scroll_driven(j);
+            if scroll.is_some() && j >= MAX_ANIMATIONS_PER_ELEMENT {
+                return None;
+            }
             Some(Effect {
+                scroll,
                 control: None,
                 slot: j,
                 end_delay: 0.,
@@ -458,6 +482,7 @@ pub(crate) fn web_effect(a: &lode_dom::WebAnimation) -> (Effect, Keyframes) {
         paused: false,
         direction: "normal",
         fill: "none",
+        scroll: None,
         tracks: Arc::default(),
         variables: Arc::default(),
     };
@@ -487,40 +512,12 @@ pub(crate) fn web_effect(a: &lode_dom::WebAnimation) -> (Effect, Keyframes) {
 
 // ===== scroll-driven animations and timelines =====
 
-/// Most items in one `animation-*` or `scroll-timeline-*` list; a longer value is invalid.
-pub const MAX_KEYFRAMES_RULES: usize = 256;
-pub const MAX_KEYFRAMES_FRAMES: usize = 256;
-pub const MAX_KEYFRAMES_DECLS: usize = 64;
+/// Most items in one `animation-*` list of the scroll-driven longhands.
 pub const MAX_ANIMATION_LIST: usize = 32;
 /// Most scroll timeline names in one `scroll-timeline-name` value.
 pub const MAX_SCROLL_TIMELINE_NAMES: usize = 16;
-/// Most animations evaluated for one element.
+/// Most scroll-driven animations of one element.
 pub const MAX_ANIMATIONS_PER_ELEMENT: usize = 16;
-
-/// `animation-direction` (CSS Animations 1 §4.2).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum AnimationDirection {
-    Normal,
-    Reverse,
-    Alternate,
-    AlternateReverse,
-}
-
-/// `animation-fill-mode` (CSS Animations 1 §4.3).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum AnimationFillMode {
-    None,
-    Forwards,
-    Backwards,
-    Both,
-}
-
-/// `animation-play-state` (CSS Animations 1 §4.4).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum AnimationPlayState {
-    Running,
-    Paused,
-}
 
 /// A scroll axis of a scroll timeline.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -627,36 +624,44 @@ impl AnimationRangeName {
     }
 }
 
-/// One `animation-range-start` / `animation-range-end` value.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum AnimationRange {
+/// One `animation-range-start` / `animation-range-end` value. `T` is the length-percentage as
+/// specified or, by default, as computed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum AnimationRange<T = LengthPercentage> {
     /// The initial value: start of `cover` for a range start, end of `cover` for a range end.
     #[default]
     Normal,
-    /// A named range, optionally at a percentage between its start and end.
+    /// A named range, optionally at an offset from its start.
     Named {
         name: AnimationRangeName,
-        percent: Option<f32>,
+        offset: Option<T>,
     },
-    /// A bare percentage of the `cover` range.
-    Percent(f32),
+    /// An offset into the whole timeline (the `cover` range).
+    Offset(T),
+}
+
+impl<T> AnimationRange<T> {
+    pub(crate) fn map<U>(&self, f: impl Fn(&T) -> U) -> AnimationRange<U> {
+        match self {
+            AnimationRange::Normal => AnimationRange::Normal,
+            AnimationRange::Named { name, offset } => AnimationRange::Named {
+                name: *name,
+                offset: offset.as_ref().map(f),
+            },
+            AnimationRange::Offset(v) => AnimationRange::Offset(f(v)),
+        }
+    }
 }
 
 impl AnimationRange {
     fn css(&self) -> String {
         match self {
             AnimationRange::Normal => "normal".into(),
-            AnimationRange::Named { name, percent } => match percent {
-                Some(p) => format!(
-                    "{} {}%",
-                    name.css(),
-                    crate::computed_value::number(f64::from(*p))
-                ),
+            AnimationRange::Named { name, offset } => match offset {
+                Some(v) => format!("{} {}", name.css(), crate::computed_value::lp(v.clone())),
                 None => name.css().into(),
             },
-            AnimationRange::Percent(p) => {
-                format!("{}%", crate::computed_value::number(f64::from(*p)))
-            }
+            AnimationRange::Offset(v) => crate::computed_value::lp(v.clone()),
         }
     }
 }
@@ -664,7 +669,7 @@ impl AnimationRange {
 /// `animation-timeline` (CSS Scroll-driven Animations 1 §3).
 #[derive(Clone, Debug, PartialEq)]
 pub enum AnimationTimeline {
-    /// The document timeline (time-based animations are not implemented).
+    /// The document timeline: the animation follows the clock.
     Auto,
     /// No timeline: the animation is inactive.
     None,
@@ -681,21 +686,12 @@ pub enum AnimationTimeline {
     Named(Arc<str>),
 }
 
-/// The specified value of one `animation-*` longhand.
+/// The specified value of one scroll-driven animation or timeline longhand.
 #[derive(Clone, Debug, PartialEq)]
-pub enum AnimationValue {
-    Name(Vec<Option<Arc<str>>>),
-    /// Seconds.
-    Times(Vec<f32>),
-    Timing(Vec<TimingFunction>),
-    /// Positive repetition counts, or infinite.
-    Iterations(Vec<f32>),
-    Direction(Vec<AnimationDirection>),
-    Fill(Vec<AnimationFillMode>),
-    PlayState(Vec<AnimationPlayState>),
+pub(crate) enum AnimationValue {
     Timeline(Vec<AnimationTimeline>),
-    RangeStart(Vec<AnimationRange>),
-    RangeEnd(Vec<AnimationRange>),
+    RangeStart(Vec<AnimationRange<Lp>>),
+    RangeEnd(Vec<AnimationRange<Lp>>),
     /// `scroll-timeline-name` (not an animation longhand; kept in this value enum for parsing).
     ScrollNames(Vec<Arc<str>>),
     /// `scroll-timeline-axis`.
@@ -708,27 +704,8 @@ pub enum AnimationValue {
     ViewInsets(Vec<ViewTimelineInset>),
 }
 
-/// One keyframe of a [`KeyframesRule`].
-#[derive(Clone, Debug, PartialEq)]
-pub struct Keyframe {
-    /// Offset in 0..=1.
-    pub offset: f32,
-    /// `animation-timing-function` of this keyframe, if given.
-    pub easing: Option<TimingFunction>,
-    /// The declarations of this frame.
-    pub(crate) decls: Vec<(Prop, AnimValue)>,
-}
-
-/// A parsed `@keyframes` rule.
-#[derive(Clone, Debug, PartialEq)]
-pub struct KeyframesRule {
-    pub name: Arc<str>,
-    /// Frames sorted by offset (stable).
-    pub frames: Vec<Keyframe>,
-}
-
-/// A scroller's timeline state passed to [`scroll_animation_overrides`]. `node: None` is the
-/// viewport (root) scroller.
+/// A scroller's timeline state passed to [`crate::Transitions::set_timelines`]. `node: None` is
+/// the viewport (root) scroller.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ScrollTimelineState {
     pub node: Option<crate::NodeId>,
@@ -812,67 +789,6 @@ fn trim(mut toks: &[Token]) -> &[Token] {
         toks = rest;
     }
     toks
-}
-
-#[allow(dead_code)]
-fn parse_time(c: &[Token]) -> Option<f32> {
-    let c = trim(c);
-    match c {
-        [Token::Dimension { value, unit, .. }] if value.is_finite() => {
-            let v = match unit.to_ascii_lowercase().as_str() {
-                "s" => *value,
-                "ms" => *value / 1000.0,
-                _ => return None,
-            };
-            Some((v as f32).clamp(-1.0e7, 1.0e7))
-        }
-        _ => None,
-    }
-}
-
-#[allow(dead_code)]
-fn parse_iteration(c: &[Token]) -> Option<f32> {
-    let c = trim(c);
-    if ident_of(c).as_deref() == Some("infinite") {
-        return Some(f32::INFINITY);
-    }
-    match c {
-        [Token::Number { value, .. }] if value.is_finite() && *value >= 0.0 => {
-            Some((*value as f32).min(1.0e6))
-        }
-        _ => None,
-    }
-}
-
-#[allow(dead_code)]
-fn parse_direction(s: &str) -> Option<AnimationDirection> {
-    Some(match s {
-        "normal" => AnimationDirection::Normal,
-        "reverse" => AnimationDirection::Reverse,
-        "alternate" => AnimationDirection::Alternate,
-        "alternate-reverse" => AnimationDirection::AlternateReverse,
-        _ => return None,
-    })
-}
-
-#[allow(dead_code)]
-fn parse_fill(s: &str) -> Option<AnimationFillMode> {
-    Some(match s {
-        "none" => AnimationFillMode::None,
-        "forwards" => AnimationFillMode::Forwards,
-        "backwards" => AnimationFillMode::Backwards,
-        "both" => AnimationFillMode::Both,
-        _ => return None,
-    })
-}
-
-#[allow(dead_code)]
-fn parse_play(s: &str) -> Option<AnimationPlayState> {
-    Some(match s {
-        "running" => AnimationPlayState::Running,
-        "paused" => AnimationPlayState::Paused,
-        _ => return None,
-    })
 }
 
 fn parse_axis_word(s: &str) -> Option<ScrollAxis> {
@@ -985,77 +901,51 @@ fn parse_timeline(c: &[Token]) -> Option<AnimationTimeline> {
     None
 }
 
-fn parse_range_tokens(
+/// `[ normal | <length-percentage> | <timeline-range-name> <length-percentage>? ]`, once, or
+/// twice for the shorthand.
+fn parse_range_item(
     toks: &[Token],
-    one_only: bool,
-) -> Option<(AnimationRange, Option<AnimationRange>)> {
-    let mut i = 0;
-    let whitespace = |i: &mut usize| {
-        while toks.get(*i) == Some(&Token::Whitespace) {
-            *i += 1;
+    most: usize,
+) -> Option<(AnimationRange<Lp>, Option<AnimationRange<Lp>>)> {
+    let parts = crate::values::components(toks)?;
+    let mut parts = parts.into_iter().peekable();
+    let mut ranges = Vec::new();
+    while let Some(part) = parts.next() {
+        if ranges.len() == most {
+            return None;
         }
-    };
-    let comp = |i: &mut usize| -> Option<AnimationRange> {
-        whitespace(i);
-        match toks.get(*i)? {
-            Token::Ident(s) if s.eq_ignore_ascii_case("normal") => {
-                *i += 1;
-                Some(AnimationRange::Normal)
-            }
-            Token::Ident(s) => {
+        let range = match part {
+            [Token::Ident(s)] if s.eq_ignore_ascii_case("normal") => AnimationRange::Normal,
+            [Token::Ident(s)] => {
                 let name = AnimationRangeName::parse(&s.to_ascii_lowercase())?;
-                *i += 1;
-                whitespace(i);
-                let percent = match toks.get(*i) {
-                    Some(Token::Percentage(p)) if p.is_finite() => {
-                        *i += 1;
-                        Some((*p as f32).clamp(-1.0e7, 1.0e7))
-                    }
-                    _ => None,
-                };
-                Some(AnimationRange::Named { name, percent })
+                let offset = parts.peek().and_then(|p| crate::values::parse_lp(p, true));
+                if offset.is_some() {
+                    parts.next();
+                }
+                AnimationRange::Named { name, offset }
             }
-            Token::Percentage(p) if p.is_finite() => {
-                *i += 1;
-                Some(AnimationRange::Percent((*p as f32).clamp(-1.0e7, 1.0e7)))
-            }
-            _ => None,
-        }
-    };
-    let start = comp(&mut i)?;
-    let end = if one_only {
-        None
-    } else {
-        let save = i;
-        whitespace(&mut i);
-        if i >= toks.len() {
-            None
-        } else {
-            i = save;
-            Some(comp(&mut i)?)
-        }
-    };
-    whitespace(&mut i);
-    if i != toks.len() {
-        return None;
+            part => AnimationRange::Offset(crate::values::parse_lp(part, true)?),
+        };
+        ranges.push(range);
     }
-    Some((start, end))
+    let mut ranges = ranges.into_iter();
+    Some((ranges.next()?, ranges.next()))
 }
 
-fn parse_range_list(toks: &[Token], one_only: bool) -> Option<Vec<AnimationRange>> {
+fn parse_range_list(toks: &[Token]) -> Option<Vec<AnimationRange<Lp>>> {
     let items = crate::gradient::split_commas(toks);
     if items.is_empty() || items.len() > MAX_ANIMATION_LIST {
         return None;
     }
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let (start, _) = parse_range_tokens(trim(item), one_only)?;
-        out.push(start);
-    }
-    Some(out)
+    items
+        .into_iter()
+        .map(|item| Some(parse_range_item(trim(item), 1)?.0))
+        .collect()
 }
 
-fn parse_range_shorthand(toks: &[Token]) -> Option<(Vec<AnimationRange>, Vec<AnimationRange>)> {
+type RangeLists = (Vec<AnimationRange<Lp>>, Vec<AnimationRange<Lp>>);
+
+fn parse_range_shorthand(toks: &[Token]) -> Option<RangeLists> {
     let items = crate::gradient::split_commas(toks);
     if items.is_empty() || items.len() > MAX_ANIMATION_LIST {
         return None;
@@ -1063,17 +953,18 @@ fn parse_range_shorthand(toks: &[Token]) -> Option<(Vec<AnimationRange>, Vec<Ani
     let mut starts = Vec::with_capacity(items.len());
     let mut ends = Vec::with_capacity(items.len());
     for item in items {
-        let (start, end) = parse_range_tokens(trim(item), false)?;
-        starts.push(start);
-        ends.push(end.unwrap_or(match start {
-            // A single named range in the shorthand sets both longhands to that range
-            // (100% for the end); a single percentage or `normal` leaves the end `normal`.
+        let (start, end) = parse_range_item(trim(item), 2)?;
+        let end = end.unwrap_or(match &start {
+            // A single named range sets the end to the end of the same range; anything else
+            // leaves it `normal`.
             AnimationRange::Named { name, .. } => AnimationRange::Named {
-                name,
-                percent: None,
+                name: *name,
+                offset: None,
             },
             _ => AnimationRange::Normal,
-        }));
+        });
+        starts.push(start);
+        ends.push(end);
     }
     Some((starts, ends))
 }
@@ -1086,62 +977,6 @@ fn parse_timeline_list(toks: &[Token]) -> Option<Vec<AnimationTimeline>> {
     items.iter().map(|i| parse_timeline(i)).collect()
 }
 
-#[allow(dead_code)]
-fn parse_name(toks: &[Token]) -> Option<Vec<Option<Arc<str>>>> {
-    let items = crate::gradient::split_commas(toks);
-    if items.is_empty() || items.len() > MAX_ANIMATION_LIST {
-        return None;
-    }
-    items
-        .iter()
-        .map(|i| {
-            let t = trim(i);
-            let s = match t {
-                [Token::Ident(s)] => s.as_str(),
-                _ => return None,
-            };
-            if s.eq_ignore_ascii_case("none") {
-                Some(None)
-            } else if matches!(
-                s.to_ascii_lowercase().as_str(),
-                "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "default"
-            ) || s.len() > 256
-            {
-                None
-            } else {
-                Some(Some(Arc::from(s)))
-            }
-        })
-        .collect()
-}
-
-#[allow(dead_code)]
-fn parse_time_list(toks: &[Token], nonnegative: bool) -> Option<Vec<f32>> {
-    let items = crate::gradient::split_commas(toks);
-    if items.is_empty() || items.len() > MAX_ANIMATION_LIST {
-        return None;
-    }
-    items
-        .iter()
-        .map(|i| {
-            let t = parse_time(i)?;
-            if nonnegative && t < 0.0 {
-                return None;
-            }
-            Some(t)
-        })
-        .collect()
-}
-
-#[allow(dead_code)]
-fn parse_keyword_list<T: Copy>(toks: &[Token], pick: fn(&str) -> Option<T>) -> Option<Vec<T>> {
-    let items = crate::gradient::split_commas(toks);
-    if items.is_empty() || items.len() > MAX_ANIMATION_LIST {
-        return None;
-    }
-    items.iter().map(|i| pick(&ident_of(trim(i))?)).collect()
-}
-
 pub(crate) fn parse_scroll(name: &str, toks: &[Token]) -> Option<Vec<(Prop, AnimationValue)>> {
     let v = match name {
         "animation-timeline" => vec![(
@@ -1150,11 +985,11 @@ pub(crate) fn parse_scroll(name: &str, toks: &[Token]) -> Option<Vec<(Prop, Anim
         )],
         "animation-range-start" => vec![(
             Prop::AnimationRangeStart,
-            AnimationValue::RangeStart(parse_range_list(toks, true)?),
+            AnimationValue::RangeStart(parse_range_list(toks)?),
         )],
         "animation-range-end" => vec![(
             Prop::AnimationRangeEnd,
-            AnimationValue::RangeEnd(parse_range_list(toks, true)?),
+            AnimationValue::RangeEnd(parse_range_list(toks)?),
         )],
         "animation-range" => {
             let (start, end) = parse_range_shorthand(toks)?;
@@ -1369,11 +1204,6 @@ fn list<T>(v: &[T], f: impl Fn(&T) -> String) -> String {
     v.iter().map(f).collect::<Vec<_>>().join(", ")
 }
 
-#[allow(dead_code)]
-fn time(t: f32) -> String {
-    format!("{}s", crate::computed_value::number(f64::from(t)))
-}
-
 fn axis_css(a: ScrollAxis) -> &'static str {
     match a {
         ScrollAxis::X => "x",
@@ -1432,6 +1262,35 @@ pub(crate) fn serialize_animation_range(s: &crate::ComputedStyle, which: usize) 
         &a.range_end
     };
     list_items(list, AnimationRange::css)
+}
+
+/// `animation-range` leaves out an end that the start already implies.
+pub(crate) fn serialize_animation_range_shorthand(s: &crate::ComputedStyle) -> String {
+    let d = AnimationStyle::default();
+    let a = s.animation.as_deref().unwrap_or(&d);
+    let n = a.range_start.len();
+    if n != a.range_end.len() {
+        return String::new();
+    }
+    let items = a.range_start.iter().zip(&a.range_end).map(|(start, end)| {
+        let implied = match (start, end) {
+            (_, AnimationRange::Normal) => true,
+            (
+                AnimationRange::Named { name, .. },
+                AnimationRange::Named {
+                    name: end,
+                    offset: None,
+                },
+            ) => name == end,
+            _ => false,
+        };
+        if implied {
+            start.css()
+        } else {
+            format!("{} {}", start.css(), end.css())
+        }
+    });
+    items.collect::<Vec<_>>().join(", ")
 }
 
 fn list_items<T>(v: &[T], f: impl Fn(&T) -> String) -> String {
@@ -1511,183 +1370,6 @@ pub(crate) fn serialize_scroll_timeline_shorthand(s: &computed_style::ComputedSt
     out.join(", ")
 }
 
-fn resolve_len(l: &Length) -> Option<f32> {
-    Some(match l {
-        Length::Px(v) => *v,
-        Length::Em(v) | Length::Rem(v) => *v * 16.0,
-        Length::Ch(v) | Length::Ex(v) => *v * 8.0,
-        Length::Lh(v) => *v * 18.0,
-        _ => return None,
-    })
-}
-
-fn lp_value(l: &Lp) -> Option<LengthPercentage> {
-    Some(match l {
-        Lp::Len(l) => LengthPercentage::Px(resolve_len(l)?),
-        Lp::Percent(p) => LengthPercentage::Percent(*p),
-        Lp::Calc(_) => return None,
-    })
-}
-
-fn lpa_value(l: &Lpa) -> Option<LengthPercentageAuto> {
-    Some(match l {
-        Lpa::Len(l) => LengthPercentageAuto::Px(resolve_len(l)?),
-        Lpa::Percent(p) => LengthPercentageAuto::Percent(*p),
-        Lpa::Calc(_) => return None,
-        Lpa::Auto => LengthPercentageAuto::Auto,
-    })
-}
-
-fn value_to_anim(p: Prop, v: &Value) -> Option<AnimValue> {
-    let color = |c: &ColorValue| {
-        c.resolve(
-            Color {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: 255,
-            },
-            false,
-        )
-    };
-    Some(match (p, v) {
-        (
-            Prop::Color
-            | Prop::BackgroundColor
-            | Prop::BorderTopColor
-            | Prop::BorderRightColor
-            | Prop::BorderBottomColor
-            | Prop::BorderLeftColor
-            | Prop::OutlineColor
-            | Prop::TextDecorationColor,
-            Value::Color(c),
-        ) => AnimValue::Color(color(c)),
-        (Prop::Opacity, Value::Opacity(f)) => AnimValue::Number(*f),
-        (
-            Prop::Width
-            | Prop::Height
-            | Prop::MinWidth
-            | Prop::MinHeight
-            | Prop::MaxWidth
-            | Prop::MaxHeight,
-            Value::Lpa(l),
-        ) => AnimValue::Size(AnimSize::Length(lpa_value(l)?)),
-        (
-            Prop::Width
-            | Prop::Height
-            | Prop::MinWidth
-            | Prop::MinHeight
-            | Prop::MaxWidth
-            | Prop::MaxHeight,
-            Value::Size(s),
-        ) => AnimValue::Size(match s {
-            properties::SpecSize::MinContent => AnimSize::Keyword(crate::SizeKeyword::MinContent),
-            properties::SpecSize::MaxContent => AnimSize::Keyword(crate::SizeKeyword::MaxContent),
-            properties::SpecSize::Stretch => AnimSize::Keyword(crate::SizeKeyword::Stretch),
-            properties::SpecSize::FitContent => AnimSize::Keyword(crate::SizeKeyword::FitContent),
-            properties::SpecSize::FitContentLp(l) => {
-                AnimSize::Keyword(crate::SizeKeyword::FitContentLp(lp_value(l)?))
-            }
-            properties::SpecSize::StretchLp(l) => {
-                AnimSize::Keyword(crate::SizeKeyword::StretchLp(lp_value(l)?))
-            }
-        }),
-        (
-            Prop::MarginTop
-            | Prop::MarginRight
-            | Prop::MarginBottom
-            | Prop::MarginLeft
-            | Prop::Top
-            | Prop::Right
-            | Prop::Bottom
-            | Prop::Left,
-            Value::Lpa(l),
-        ) => AnimValue::Lpa(lpa_value(l)?),
-        (
-            Prop::PaddingTop | Prop::PaddingRight | Prop::PaddingBottom | Prop::PaddingLeft,
-            Value::Lp(l),
-        ) => AnimValue::Lp(lp_value(l)?),
-        (Prop::TextIndent, Value::TextIndent(l, h, e)) => {
-            AnimValue::TextIndent(lp_value(l)?, *h, *e)
-        }
-        (
-            Prop::BorderTopWidth
-            | Prop::BorderRightWidth
-            | Prop::BorderBottomWidth
-            | Prop::BorderLeftWidth
-            | Prop::OutlineWidth
-            | Prop::OutlineOffset
-            | Prop::LetterSpacing
-            | Prop::WordSpacing,
-            Value::BorderWidth(l) | Value::Lp(l),
-        ) => {
-            let lp = lp_value(l)?;
-            AnimValue::Number(match lp {
-                LengthPercentage::Px(v) => v,
-                LengthPercentage::Percent(p) => p,
-                LengthPercentage::Calc(_) => return None,
-            })
-        }
-        (Prop::FlexGrow | Prop::FlexShrink, Value::Number(n)) => AnimValue::Number(*n),
-        (Prop::Order, Value::Order(n)) => AnimValue::Integer(*n),
-        (Prop::ZIndex, Value::ZIndex(z)) => AnimValue::ZIndex(*z),
-        (Prop::Visibility, Value::Visibility(v)) => AnimValue::Visibility(*v),
-        (Prop::Filter, Value::Filter(list)) => {
-            use crate::{FilterFunction as F, filter::SpecFilter};
-            let px = |l: &Lp| match lp_value(l)? {
-                LengthPercentage::Px(v) => Some(v),
-                _ => None,
-            };
-            AnimValue::Filters(
-                list.iter()
-                    .map(|f| {
-                        Some(match f {
-                            SpecFilter::Plain(f) => *f,
-                            SpecFilter::Blur(l) => F::Blur(px(l)?.max(0.)),
-                            SpecFilter::DropShadow {
-                                color: c,
-                                x,
-                                y,
-                                blur,
-                            } => F::DropShadow {
-                                offset_x: px(x)?,
-                                offset_y: px(y)?,
-                                blur: px(blur)?.max(0.),
-                                color: Some(color(c)),
-                            },
-                        })
-                    })
-                    .collect::<Option<_>>()?,
-            )
-        }
-        (Prop::Translate, Value::Translate(t)) => AnimValue::Translate(match t {
-            Some(t) => Some(crate::Translate {
-                x: lp_value(&t.0)?,
-                y: lp_value(&t.1)?,
-                z: resolve_len(&t.2)?,
-            }),
-            None => None,
-        }),
-        (Prop::Rotate, Value::Rotate(r)) => AnimValue::Rotate(*r),
-        (Prop::Scale, Value::Scale(v)) => AnimValue::Scale(*v),
-        (Prop::Transform, Value::Transform(list)) => AnimValue::Transform(
-            list.iter()
-                .map(|f| match f {
-                    crate::transform::SpecFn::Matrix(m) => Some(TransformFunction::Matrix(*m)),
-                    crate::transform::SpecFn::Translate(x, y) => {
-                        Some(TransformFunction::Translate(lp_value(x)?, lp_value(y)?))
-                    }
-                    crate::transform::SpecFn::Scale(x, y) => Some(TransformFunction::Scale(*x, *y)),
-                    crate::transform::SpecFn::Rotate(a) => Some(TransformFunction::Rotate(*a)),
-                    crate::transform::SpecFn::Skew(x, y) => Some(TransformFunction::Skew(*x, *y)),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()?,
-        ),
-        _ => return None,
-    })
-}
-
 fn writing_axis(style: &crate::ComputedStyle, axis: Option<ScrollAxis>) -> usize {
     match axis.unwrap_or(ScrollAxis::Block) {
         ScrollAxis::X => 0,
@@ -1705,7 +1387,6 @@ fn writing_axis(style: &crate::ComputedStyle, axis: Option<ScrollAxis>) -> usize
 
 fn timeline_for_scroller(
     doc: &crate::Document,
-    _styles: &crate::StyledDocument,
     target: crate::NodeId,
     scroller: ScrollScroller,
     timelines: &[ScrollTimelineState],
@@ -1870,38 +1551,50 @@ fn finite_add(a: f32, b: f32) -> f32 {
     if v.is_finite() { v } else { 0.0 }
 }
 
-fn range_point(range: AnimationRange, is_end: bool, spans: ViewSpans) -> Option<f32> {
-    let pct = |a: f32, b: f32, p: f32| a + p / 100.0 * (b - a);
+fn range_point(range: &AnimationRange, is_end: bool, spans: ViewSpans) -> Option<f32> {
+    let along = |(a, b): (f32, f32), v: &LengthPercentage| {
+        let length = b - a;
+        a + match v {
+            LengthPercentage::Px(p) => *p,
+            LengthPercentage::Percent(p) => p / 100.0 * length,
+            LengthPercentage::Calc(c) => c.resolve(length),
+        }
+    };
     match range {
         AnimationRange::Normal => Some(if is_end { spans.cover.1 } else { spans.cover.0 }),
-        AnimationRange::Percent(p) => Some(pct(spans.cover.0, spans.cover.1, p)),
-        AnimationRange::Named { name, percent } => {
-            let (a, b) = match name {
+        AnimationRange::Offset(v) => Some(along(spans.cover, v)),
+        AnimationRange::Named { name, offset } => {
+            let span = match name {
                 AnimationRangeName::Cover => spans.cover,
                 AnimationRangeName::Contain => spans.contain?,
                 AnimationRangeName::Entry | AnimationRangeName::EntryCrossing => spans.entry,
                 AnimationRangeName::Exit | AnimationRangeName::ExitCrossing => spans.exit,
             };
-            match percent {
-                Some(p) => Some(pct(a, b, p)),
-                None => Some(if is_end { b } else { a }),
+            match offset {
+                Some(v) => Some(along(span, v)),
+                None => Some(if is_end { span.1 } else { span.0 }),
             }
         }
     }
 }
 
-fn range_progress(
-    offset: f32,
-    spans: ViewSpans,
-    start: AnimationRange,
-    end: AnimationRange,
-) -> Option<f32> {
-    let s = range_point(start, false, spans)?;
-    let e = range_point(end, true, spans)?;
-    if e <= s || !offset.is_finite() || s.is_nan() || e.is_nan() {
+/// How far `offset` is through the range, below 0 before it and above 1 after it.
+fn range_progress(offset: f32, spans: ViewSpans, driven: &ScrollDriven) -> Option<f64> {
+    let s = range_point(&driven.range_start, false, spans)?;
+    let e = range_point(&driven.range_end, true, spans)?;
+    if !(e > s && offset.is_finite()) {
         return None;
     }
-    Some(((offset - s) / (e - s)).clamp(0.0, 1.0))
+    let t = f64::from(offset - s) / f64::from(e - s);
+    // The ends of the range belong to it, also after rounding.
+    let t = if t.abs() < 1e-6 {
+        0.
+    } else if (t - 1.).abs() < 1e-6 {
+        1.
+    } else {
+        t
+    };
+    t.is_finite().then_some(t)
 }
 
 fn named_view_timeline(
@@ -1931,326 +1624,88 @@ fn named_view_timeline(
     None
 }
 
-fn sample_property(
-    rule: &KeyframesRule,
-    prop: Prop,
-    progress: f32,
-    base: Option<&AnimValue>,
-    default_timing: &TimingFunction,
-) -> Option<AnimValue> {
-    let mut pts: Vec<(f32, AnimValue, Option<TimingFunction>)> = Vec::new();
-    for f in &rule.frames {
-        if let Some((_, v)) = f.decls.iter().find(|(p, _)| *p == prop) {
-            pts.push((f.offset, v.clone(), f.easing.clone()));
-        }
-    }
-    if pts.is_empty() {
-        return None;
-    }
-    if pts[0].0 > 0.0 {
-        let v = base?.clone();
-        pts.insert(0, (0.0, v, None));
-    }
-    if pts.last().is_some_and(|p| p.0 < 1.0) {
-        let v = base?.clone();
-        pts.push((1.0, v, None));
-    }
-    if progress <= pts[0].0 {
-        return Some(pts[0].1.clone());
-    }
-    if progress >= pts.last().unwrap().0 {
-        return Some(pts.last().unwrap().1.clone());
-    }
-    for w in pts.windows(2) {
-        let (o0, v0, e0) = &w[0];
-        let (o1, v1, _) = &w[1];
-        if progress >= *o0 && progress <= *o1 {
-            let span = (*o1 - *o0).max(f32::EPSILON);
-            let mut t = ((progress - *o0) / span).clamp(0.0, 1.0);
-            let easing = e0.as_ref().unwrap_or(default_timing);
-            let eased = easing.apply(t);
-            if eased.is_finite() {
-                t = eased.clamp(-1e6, 1e6);
-            } else {
-                t = 0.0;
-            }
-            if let Some(v) = crate::transition::interpolate(v0, v1, t) {
-                return Some(v);
-            }
-            return Some(if t < 0.5 { v0.clone() } else { v1.clone() });
-        }
-    }
-    None
-}
-
-/// Converts one upstream `@keyframes` rule into the frame form the scroll-driven evaluator
-/// samples: declarations are reduced to animatable values at parse time, as in the branch's
-/// original engine. Rules whose declarations use `var()` or unsupported properties keep those
-/// properties out of the scroll evaluation.
-fn scroll_keyframes(rule: &Keyframes) -> KeyframesRule {
-    let mut frames: Vec<Keyframe> = Vec::new();
-    for (offset, decls) in &rule.frames {
-        let mut easing = None;
-        let mut vals: Vec<(Prop, AnimValue)> = Vec::new();
-        for d in decls.iter() {
-            let DeclKind::Longhand(p, DeclValue::Specified(v)) = &d.kind else {
-                continue;
-            };
-            if *p == Prop::AnimationTimingFunction {
-                if let Value::Animation(parts) = v
-                    && let Some(Part::Timing(t)) = parts.first()
-                {
-                    easing = Some(t.clone());
-                }
-                continue;
-            }
-            if vals.len() >= MAX_KEYFRAMES_DECLS {
-                break;
-            }
-            if let Some(av) = value_to_anim(*p, v) {
-                if let Some(slot) = vals.iter_mut().find(|(q, _)| q == p) {
-                    slot.1 = av;
-                } else {
-                    vals.push((*p, av));
-                }
-            }
-        }
-        frames.push(Keyframe {
-            offset: *offset,
-            easing,
-            decls: vals,
-        });
-    }
-    frames.sort_by(|a, b| a.offset.total_cmp(&b.offset));
-    KeyframesRule {
-        name: rule.name.clone(),
-        frames,
-    }
-}
-
-fn find_keyframes(
-    sheets: &[&crate::Stylesheet],
-    name: &str,
-    cache: &mut Vec<(Arc<str>, KeyframesRule)>,
-) -> Option<KeyframesRule> {
-    let mut found = None;
-    for sheet in sheets {
-        for rule in &sheet.keyframes {
-            if rule.name.as_ref() == name {
-                found = Some(rule);
-            }
-        }
-    }
-    let rule = found?;
-    if !cache.iter().any(|(n, _)| n.as_ref() == name) {
-        cache.push((rule.name.clone(), scroll_keyframes(rule)));
-    }
-    cache
-        .iter()
-        .find(|(n, _)| n.as_ref() == name)
-        .map(|(_, r)| r.clone())
-}
-
-/// Computes the animated values of every scroll-driven animation in the document at the given
-/// scroller offsets. An inactive timeline (`none`, `auto` or no scroller or no range) adds no
-/// overrides for that animation.
-pub fn scroll_animation_overrides(
+/// The progress of one scroll-driven animation of `el` (or its generated box `pseudo`) through
+/// its range, `None` while its timeline is inactive.
+pub(crate) fn timeline_progress(
     doc: &crate::Document,
     styles: &crate::StyledDocument,
-    sheets: &[&crate::Stylesheet],
-    timelines: &[ScrollTimelineState],
-) -> crate::Overrides {
-    scroll_animation_overrides_with_views(doc, styles, sheets, timelines, &[])
-}
-
-/// [`scroll_animation_overrides`] with the geometry for `view()` and named view timelines.
-pub fn scroll_animation_overrides_with_views(
-    doc: &crate::Document,
-    styles: &crate::StyledDocument,
-    sheets: &[&crate::Stylesheet],
+    (el, pseudo): (crate::NodeId, bool),
+    driven: &ScrollDriven,
     timelines: &[ScrollTimelineState],
     views: &[ViewTimelineState],
-) -> crate::Overrides {
-    let mut out = crate::Overrides::default();
-    let mut elements: Vec<crate::NodeId> = doc
-        .descendants(doc.root())
-        .filter(|&n| doc.element(n).is_some())
-        .collect();
-    elements.truncate(1 << 16);
-    let mut keyframe_cache: Vec<(Arc<str>, KeyframesRule)> = Vec::new();
-    for el in elements {
-        let Some(style) = styles.get(el) else {
-            continue;
+) -> Option<f64> {
+    let style = styles.get(el)?;
+    let scrolled = |state: ScrollTimelineState, axis: Option<ScrollAxis>| {
+        let (off, range) = if writing_axis(style, axis) == 0 {
+            (state.offset_x, state.range_x)
+        } else {
+            (state.offset_y, state.range_y)
         };
-        let Some(anim) = style.animation.as_deref() else {
-            continue;
+        range_progress(off, scroll_spans(range)?, driven)
+    };
+    let viewed = |state: ViewTimelineState, axis, inset| {
+        let ax = writing_axis(style, axis);
+        let off = if ax == 0 {
+            state.offset_x
+        } else {
+            state.offset_y
         };
-        let specs: Vec<Effect> = anim.specs().take(MAX_ANIMATIONS_PER_ELEMENT).collect();
-        if specs.is_empty() {
-            continue;
+        range_progress(off, view_spans(&state, ax, inset)?, driven)
+    };
+    match &driven.timeline {
+        // The geometry is that of elements, not of their generated boxes.
+        AnimationTimeline::View { axis, inset } if !pseudo => {
+            let state = views.iter().copied().find(|v| v.subject == el)?;
+            viewed(state, *axis, *inset)
         }
-        let mut values: Vec<(Prop, AnimValue)> = Vec::new();
-        for spec in specs {
-            let i = spec.slot;
-            let timeline = anim
-                .timeline
-                .get(i % anim.timeline.len().max(1))
-                .cloned()
-                .unwrap_or(AnimationTimeline::Auto);
-            let range_start = anim
-                .range_start
-                .get(i % anim.range_start.len().max(1))
-                .copied()
-                .unwrap_or(AnimationRange::Normal);
-            let range_end = anim
-                .range_end
-                .get(i % anim.range_end.len().max(1))
-                .copied()
-                .unwrap_or(AnimationRange::Normal);
-            let Some(rule) = find_keyframes(sheets, &spec.name, &mut keyframe_cache) else {
-                continue;
-            };
-            match timeline {
-                AnimationTimeline::View { axis, inset } => {
-                    let Some(state) = views.iter().copied().find(|v| v.subject == el) else {
-                        continue;
-                    };
-                    let ax = writing_axis(style, axis);
-                    let Some(spans) = view_spans(&state, ax, inset) else {
-                        continue;
-                    };
-                    let off = if ax == 0 {
-                        state.offset_x
-                    } else {
-                        state.offset_y
-                    };
-                    let Some(progress) = range_progress(off, spans, range_start, range_end) else {
-                        continue;
-                    };
-                    apply_animation(&mut values, &rule, style, &spec, i, progress);
-                }
-                AnimationTimeline::Named(name) => {
-                    if let Some((state, axis, inset)) =
-                        named_view_timeline(doc, styles, el, &name, views)
-                    {
-                        let ax = writing_axis(style, Some(axis));
-                        let Some(spans) = view_spans(&state, ax, inset) else {
-                            continue;
-                        };
-                        let off = if ax == 0 {
-                            state.offset_x
-                        } else {
-                            state.offset_y
-                        };
-                        let Some(progress) = range_progress(off, spans, range_start, range_end)
-                        else {
-                            continue;
-                        };
-                        apply_animation(&mut values, &rule, style, &spec, i, progress);
-                        continue;
-                    }
-                    let Some(state) = named_timeline(doc, styles, el, &name, timelines) else {
-                        continue;
-                    };
-                    let axis = styles
-                        .get(state.node.unwrap_or(el))
-                        .and_then(|s| s.scroll_timeline.as_ref())
-                        .and_then(|t| t.axes.first().copied());
-                    let ax = writing_axis(style, axis);
-                    let (off, range) = if ax == 0 {
-                        (state.offset_x, state.range_x)
-                    } else {
-                        (state.offset_y, state.range_y)
-                    };
-                    let Some(spans) = scroll_spans(range) else {
-                        continue;
-                    };
-                    let Some(progress) = range_progress(off, spans, range_start, range_end) else {
-                        continue;
-                    };
-                    apply_animation(&mut values, &rule, style, &spec, i, progress);
-                }
-                AnimationTimeline::Scroll { scroller, axis } => {
-                    let Some(state) = timeline_for_scroller(doc, styles, el, scroller, timelines)
-                    else {
-                        continue;
-                    };
-                    let ax = writing_axis(style, axis);
-                    let (off, range) = if ax == 0 {
-                        (state.offset_x, state.range_x)
-                    } else {
-                        (state.offset_y, state.range_y)
-                    };
-                    let Some(spans) = scroll_spans(range) else {
-                        continue;
-                    };
-                    let Some(progress) = range_progress(off, spans, range_start, range_end) else {
-                        continue;
-                    };
-                    apply_animation(&mut values, &rule, style, &spec, i, progress);
-                }
-                _ => continue,
+        AnimationTimeline::Named(name) => {
+            if let Some((state, axis, inset)) = named_view_timeline(doc, styles, el, name, views) {
+                return viewed(state, Some(axis), inset);
             }
+            let state = named_timeline(doc, styles, el, name, timelines)?;
+            let axis = styles
+                .get(state.node.unwrap_or(el))
+                .and_then(|s| s.scroll_timeline.as_ref())
+                .and_then(|t| t.axes.first().copied());
+            scrolled(state, axis)
         }
-        if !values.is_empty() {
-            out.set_plain(el, values);
+        AnimationTimeline::Scroll { scroller, axis } => {
+            // `nearest` means an ancestor, which for a generated box includes its element.
+            let from = match scroller {
+                ScrollScroller::Nearest | ScrollScroller::Closest if !pseudo => {
+                    doc.flat_parent(el).unwrap_or(el)
+                }
+                ScrollScroller::SelfScroller if pseudo => return None,
+                _ => el,
+            };
+            scrolled(
+                timeline_for_scroller(doc, from, *scroller, timelines)?,
+                *axis,
+            )
         }
+        _ => None,
     }
-    out
 }
 
-fn apply_animation(
-    values: &mut Vec<(Prop, AnimValue)>,
-    rule: &KeyframesRule,
-    style: &crate::ComputedStyle,
-    spec: &Effect,
-    i: usize,
-    timeline_progress: f32,
-) {
-    let timing = spec.timing.clone();
-    let iterations = if spec.iterations.is_finite() {
-        (spec.iterations as f32).max(0.0)
-    } else {
-        1.0
-    };
-    if iterations <= 0.0 {
-        return;
+/// The element whose box a `view()` or named view timeline of `el` watches.
+pub(crate) fn view_subject(
+    doc: &crate::Document,
+    styles: &crate::StyledDocument,
+    (el, pseudo): (crate::NodeId, bool),
+    driven: &ScrollDriven,
+) -> Option<crate::NodeId> {
+    match &driven.timeline {
+        AnimationTimeline::View { .. } => (!pseudo).then_some(el),
+        AnimationTimeline::Named(name) => std::iter::successors(Some(el), |&n| doc.flat_parent(n))
+            .take(4096)
+            .find(|&n| {
+                styles
+                    .get(n)
+                    .and_then(|s| s.view_timeline.as_deref())
+                    .is_some_and(|t| t.names.iter().any(|x| x == name))
+            }),
+        _ => None,
     }
-    let total = timeline_progress * iterations;
-    let idx = total.floor().min((iterations - 1.0).max(0.0));
-    let mut local = (total - idx).clamp(0.0, 1.0);
-    let reverse = match spec.direction {
-        "reverse" => true,
-        "alternate" => (idx as i64) % 2 == 1,
-        "alternate-reverse" => (idx as i64) % 2 == 0,
-        _ => false,
-    };
-    if reverse {
-        local = 1.0 - local;
-    }
-    let props: Vec<Prop> = {
-        let mut ps = Vec::new();
-        for f in &rule.frames {
-            for (p, _) in &f.decls {
-                if !ps.contains(p) {
-                    ps.push(*p);
-                }
-            }
-        }
-        ps
-    };
-    for p in props {
-        let base = crate::transition::read(style, p);
-        let Some(v) = sample_property(rule, p, local, base.as_ref(), &timing) else {
-            continue;
-        };
-        if let Some(slot) = values.iter_mut().find(|(q, _)| *q == p) {
-            slot.1 = v;
-        } else {
-            values.push((p, v));
-        }
-    }
-    let _ = i;
 }
 
 // Small module alias so the serialization signatures above stay short.

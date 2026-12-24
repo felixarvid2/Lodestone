@@ -223,7 +223,8 @@
         const max=end(params(s));
         return s.rate<0?(t<0?0:t):(t>max?max:t);
     }
-    function finished(s){const t=current(s);return !s.paused&&t!==null&&(s.rate<0?t<=0:s.rate>0&&t>=end(params(s)));}
+    // A scroll-driven animation runs on no clock here, so it never ends by itself.
+    function finished(s){const t=current(s);return !s.scroll&&!s.paused&&t!==null&&(s.rate<0?t<=0:s.rate>0&&t>=end(params(s)));}
     let next=0,pending=false;
     function remember(s){
         if(s.tracked)return;
@@ -256,7 +257,7 @@
             s.last=node;
         }
         remember(s);
-        if(!s.paused&&s.rate&&s.timeline)wake();
+        if(!s.scroll&&!s.paused&&s.rate&&s.timeline)wake();
     }
     function seek(s,time){
         s.hold=time;
@@ -291,7 +292,7 @@
     function tick(){
         pending=false;
         for(let i=live.length-1;i>=0;i--){
-            const s=live[i];if(!s||s.paused||!s.rate||!s.timeline)continue;
+            const s=live[i];if(!s||s.scroll||s.paused||!s.rate||!s.timeline)continue;
             if(finished(s))complete(s);else wake();
         }
     }
@@ -325,7 +326,7 @@
         constructor(e=null,tl=timeline){
             super();
             if(tl!==null&&get(origins,tl)===undefined)invalid();
-            const s={__proto__:null,obj:this,id:++next,revision:0,css:null,transition:false,slot:0,effect:null,timeline:tl,last:null,
+            const s={__proto__:null,obj:this,id:++next,revision:0,css:null,transition:false,scroll:false,slot:0,effect:null,timeline:tl,last:null,
                 waiting:false,accept:null,refuse:null,rate:1,paused:false,hold:null,start:null,tracked:false,done:false,promise:null,ready:null,resolve:null,reject:null,
                 onfinish:null,oncancel:null,onremove:null,replaceState:"active"};
             set(state,this,s);prop(this,"id","");attach(s,e);
@@ -453,7 +454,7 @@
     }
     function animations(root,subtree){
         const rows=list(root,subtree),result=[];
-        for(let i=0;i<rows.length;i+=14){
+        for(let i=0;i<rows.length;i+=15){
             let found=null;
             for(let j=0;j<live.length;j++){
                 const s=live[j];
@@ -464,9 +465,9 @@
                     direction:rows[i+9],fill:rows[i+10],easing:rows[i+11]});
                 const a=P.setPrototypeOf(new Animation(e),rows[i+12]?CSSTransition.prototype:CSSAnimation.prototype);
                 found=anim(a);found.transition=rows[i+12];found.css=rows[i+1];found.slot=rows[i+2];found.last=rows[i];
-                found.hold=rows[i+3];found.rate=rows[i+4];found.paused=rows[i+5];
-                if(!found.paused&&found.rate)found.start=now(found)-found.hold/found.rate;
-                remember(found);if(!found.paused)wake();
+                found.hold=rows[i+3];found.rate=rows[i+4];found.paused=rows[i+5];found.scroll=rows[i+14];
+                if(!found.scroll&&!found.paused&&found.rate)found.start=now(found)-found.hold/found.rate;
+                remember(found);if(!found.scroll&&!found.paused)wake();
             }
             if(found.effect){
                 const e=effect(found.effect);

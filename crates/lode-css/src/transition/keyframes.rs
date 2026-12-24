@@ -1,7 +1,7 @@
 //! CSS Animations 1, using the same clock, event queue and style overlay as transitions.
 use super::*;
-use crate::animation::Effect;
 use crate::animation::variables;
+use crate::animation::{Effect, ScrollDriven};
 
 const MAX_EFFECTS: usize = 1024;
 #[derive(Default, Debug)]
@@ -9,6 +9,10 @@ pub(super) struct Animations {
     pub(super) targets: HashMap<Target, Stack>,
     count: usize,
     pub(super) running: usize,
+    /// The targets with a scroll-driven effect, so that scrolling looks at nothing else.
+    pub(super) driven: HashSet<Target>,
+    /// One of those started or changed and has not been placed on its timeline.
+    pub(super) unplaced: bool,
 }
 
 #[derive(Clone, Default, Debug)]
@@ -26,6 +30,9 @@ struct Playing {
     anchor: Option<Instant>,
     phase: Phase,
     iteration: f64,
+    /// Where a scroll-driven effect's timeline is, as a fraction of its range. `None` while
+    /// the timeline is inactive or not yet known.
+    position: Option<f64>,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -37,7 +44,8 @@ enum Phase {
 
 impl Playing {
     fn advancing(&self) -> bool {
-        !self.effect.paused
+        self.effect.scroll.is_none()
+            && !self.effect.paused
             && if self.effect.rate() < 0. {
                 self.held > 0.
             } else {
@@ -72,7 +80,12 @@ impl Playing {
                 animation_name: Some(self.effect.name.clone()),
                 custom_property: None,
                 property: "",
-                elapsed: elapsed.clamp(0., f64::from(f32::MAX)) as f32,
+                // A timeline has no seconds to report.
+                elapsed: if self.effect.scroll.is_some() {
+                    0.
+                } else {
+                    elapsed.clamp(0., f64::from(f32::MAX)) as f32
+                },
             });
         }
     }
@@ -96,42 +109,78 @@ impl Playing {
     ) {
         use TransitionEventKind::*;
         let e = &self.effect;
+        let driven = e.scroll.is_some();
+        // The time, and the effect's own times in the same unit: seconds, or for a timeline
+        // fractions of its range.
+        let (local, one, delay, end_delay) = if driven {
+            let Some(position) = self.position else {
+                return;
+            };
+            let total = e.delay + e.duration * e.iterations + e.end_delay;
+            if e.duration == 0. {
+                // `auto`: the iterations fill the range, and delays in seconds mean nothing.
+                let one = if e.iterations > 0. {
+                    1. / e.iterations
+                } else {
+                    0.
+                };
+                (position, one, 0., 0.)
+            } else if total > 0. && total.is_finite() {
+                (
+                    position,
+                    e.duration / total,
+                    e.delay / total,
+                    e.end_delay / total,
+                )
+            } else {
+                (position, 0., 0., 0.)
+            }
+        } else {
+            (self.local(at), e.duration, e.delay, e.end_delay)
+        };
         // Align exact millisecond boundaries despite decimal rounding in
         // repeated durations (e.g. 3 * 100ms versus a pump at 300ms).
-        let local = self.local(at);
-        if e.rate() < 0. && local <= 0. && !e.paused {
+        let backwards = !driven && e.rate() < 0.;
+        if backwards && local <= 0. && !e.paused {
             self.anchor = None;
             self.held = 0.;
         }
-        let elapsed = if e.rate() < 0. { local.max(0.) } else { local } - e.delay;
+        let elapsed = if backwards { local.max(0.) } else { local } - delay;
         let elapsed = if elapsed.abs() < 1e-12 { 0. } else { elapsed };
-        let duration = self.duration();
-        let end = (duration + e.delay + e.end_delay).max(0.);
-        let reverse_edge = e.rate() < 0.;
-        let before_bound = e.delay.min(end).max(0.);
-        let after_bound = (e.delay + duration).min(end).max(0.);
-        let phase = if local < before_bound || (reverse_edge && local == before_bound) {
+        let duration = if one == 0. { 0. } else { one * e.iterations };
+        let end = (duration + delay + end_delay).max(0.);
+        let before_bound = delay.min(end).max(0.);
+        let after_bound = (delay + duration).min(end).max(0.);
+        // A clock has passed a boundary that it has reached; the ends of a timeline's range
+        // belong to the effect.
+        let phase = if driven {
+            if local < before_bound - 1e-9 {
+                Phase::Before
+            } else if local > after_bound + 1e-9 || (duration == 0. && local >= after_bound) {
+                Phase::After
+            } else {
+                Phase::Active
+            }
+        } else if local < before_bound || (backwards && local == before_bound) {
             Phase::Before
-        } else if local > after_bound || (!reverse_edge && (after_bound - local).abs() < 1e-12) {
+        } else if local > after_bound || (!backwards && (after_bound - local).abs() < 1e-12) {
             Phase::After
         } else {
             Phase::Active
         };
         let overall = match phase {
-            Phase::Before if e.duration > 0. => {
-                ((local - e.delay) / e.duration).clamp(0., e.iterations)
-            }
+            Phase::Before if one > 0. => ((local - delay) / one).clamp(0., e.iterations),
             Phase::Before => 0.,
             Phase::Active => {
-                let t = elapsed / e.duration;
+                let t = elapsed / one;
                 if (t - t.round()).abs() < 1e-12 {
                     t.round()
                 } else {
                     t
                 }
             }
-            Phase::After if e.duration > 0. && e.end_delay < 0. => {
-                ((local.min(end) - e.delay) / e.duration).clamp(0., e.iterations)
+            Phase::After if one > 0. && end_delay < 0. => {
+                ((local.min(end) - delay) / one).clamp(0., e.iterations)
             }
             Phase::After if e.iterations.is_infinite() => 1.,
             Phase::After => e.iterations,
@@ -141,7 +190,7 @@ impl Playing {
             && e.iterations > 0.
             && overall > 0.
             && overall.fract() == 0.
-            && (e.duration == 0. || elapsed >= duration - 1e-12)
+            && (one == 0. || elapsed >= duration - 1e-9)
         {
             (overall - 1., 1.)
         } else {
@@ -149,14 +198,14 @@ impl Playing {
         };
         match (self.phase, phase) {
             (Phase::Before, Phase::Active | Phase::After) => {
-                self.emit(key, events, AnimationStart, (-e.delay).clamp(0., duration))
+                self.emit(key, events, AnimationStart, (-delay).clamp(0., duration))
             }
             (Phase::After, Phase::Active | Phase::Before) => {
                 self.emit(key, events, AnimationStart, duration)
             }
             // Coalesce skipped iterations, even after a huge clock jump.
             (Phase::Active, Phase::Active) if iteration != self.iteration => {
-                self.emit(key, events, AnimationIteration, iteration * e.duration)
+                self.emit(key, events, AnimationIteration, iteration * one)
             }
             _ => {}
         }
@@ -165,7 +214,7 @@ impl Playing {
                 self.emit(key, events, AnimationEnd, duration);
             }
             if phase == Phase::Before {
-                self.emit(key, events, AnimationEnd, (-e.delay).clamp(0., duration));
+                self.emit(key, events, AnimationEnd, (-delay).clamp(0., duration));
             }
         }
         self.phase = phase;
@@ -281,6 +330,42 @@ impl Animations {
             self.running -= s.running();
             false
         });
+        self.driven.retain(|(id, _)| doc.contains(*id));
+    }
+    /// The scroll-driven effects of every target.
+    pub(super) fn driven_effects(&self) -> impl Iterator<Item = (Target, &ScrollDriven)> {
+        self.driven.iter().flat_map(|&key| {
+            let runs = self.targets.get(&key).map_or(&[][..], |s| &s.runs);
+            runs.iter()
+                .filter_map(move |r| Some((key, r.effect.scroll.as_deref()?)))
+        })
+    }
+    /// Puts every scroll-driven effect where `progress` has its timeline and samples the
+    /// targets again; returns those whose values changed.
+    pub(super) fn place(
+        &mut self,
+        at: Option<Instant>,
+        events: &mut Vec<TransitionEvent>,
+        progress: impl Fn(Target, &ScrollDriven) -> Option<f64>,
+    ) -> Vec<Target> {
+        self.unplaced = false;
+        let mut keys: Vec<_> = self.driven.iter().copied().collect();
+        keys.sort_by_key(target_order);
+        keys.retain(|&key| {
+            let Some(stack) = self.targets.get_mut(&key) else {
+                return false;
+            };
+            for run in &mut stack.runs {
+                if let Some(driven) = run.effect.scroll.clone()
+                    // A paused one stays where it was.
+                    && !(run.effect.paused && run.position.is_some())
+                {
+                    run.position = progress(key, &driven);
+                }
+            }
+            stack.sample(key, at, events)
+        });
+        keys
     }
     pub(super) fn update(
         &mut self,
@@ -304,10 +389,12 @@ impl Animations {
         let mut old = std::mem::take(&mut stack.runs);
         // CSS Animations §3.10: match repeated names from the end without restarting.
         for effect in effects.iter().take(MAX_EFFECTS - self.count).rev() {
+            let mut known = false;
             let mut run = if (!fresh || effect.script())
                 && let Some(i) = old.iter().rposition(|r| {
                     r.effect.name == effect.name && r.effect.script() == effect.script()
                 }) {
+                known = old[i].effect.scroll == effect.scroll;
                 old.remove(i)
             } else {
                 Playing {
@@ -316,8 +403,10 @@ impl Animations {
                     anchor: None,
                     phase: Phase::Before,
                     iteration: 0.,
+                    position: None,
                 }
             };
+            self.unplaced |= effect.scroll.is_some() && !known;
             if let Some(c) = &effect.control
                 && run.effect.control.as_ref() != Some(c)
             {
@@ -338,6 +427,11 @@ impl Animations {
             r.cancel(key, at, events);
         }
         let changed = stack.sample(key, at, events);
+        if stack.runs.iter().any(|r| r.effect.scroll.is_some()) {
+            self.driven.insert(key);
+        } else {
+            self.driven.remove(&key);
+        }
         if !stack.runs.is_empty() {
             self.count += stack.runs.len();
             self.running += stack.running();
@@ -427,9 +521,14 @@ impl Transitions {
             }
             for run in &stack.runs {
                 let e = &run.effect;
-                if e.script()
-                    || (run.phase == Phase::After && !matches!(e.fill, "forwards" | "both"))
-                {
+                let scroll = e.scroll.is_some();
+                // A scroll-driven one is listed while its timeline is active, wherever that is.
+                let gone = if scroll {
+                    run.position.is_none()
+                } else {
+                    run.phase == Phase::After && !matches!(e.fill, "forwards" | "both")
+                };
+                if e.script() || gone {
                     continue;
                 }
                 if rows.len() >= 256 {
@@ -441,7 +540,12 @@ impl Transitions {
                         id: e.control.as_ref().map_or(0, |c| c.id),
                         revision: 0,
                         css: Some((e.name.to_string(), e.slot)),
-                        time: run.local(self.last_frame),
+                        time: if scroll {
+                            0.
+                        } else {
+                            run.local(self.last_frame)
+                        },
+                        scroll,
                         rate: e.rate(),
                         paused: e.paused,
                         cancelled: false,

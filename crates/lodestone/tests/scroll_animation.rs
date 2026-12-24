@@ -1,10 +1,14 @@
 //! End to end scroll-driven animations: `animation-timeline: scroll(...)`, named
 //! `scroll-timeline` and an inactive timeline.
 
-use lodestone::{AllowAll, Engine, EngineConfig, Frame, Url, View, ViewConfig};
+use lodestone::{AllowAll, Engine, EngineConfig, Frame, Url, View, ViewConfig, ViewEvent};
+use std::time::{Duration, Instant};
 
 fn view(html: &str) -> View {
-    let engine = Engine::new(EngineConfig::default());
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
     let mut view = engine.create_view(
         ViewConfig {
             width: 200,
@@ -220,4 +224,136 @@ fn named_view_timeline_on_an_inner_scroller_follows_the_subject() {
     v.set_scroll_offset_of(s, 0.0, 100.0);
     let f = v.render();
     assert_tint(&f, 50, 25, 100.0 / 150.0);
+}
+
+fn console(v: &mut View) -> Vec<String> {
+    v.drain_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            ViewEvent::Console { message, .. } => Some(message),
+            ViewEvent::ScriptError { message } => Some(format!("error: {message}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The announcement bar of linear.app: the frame clips its own padding away while the page is
+/// at the top, so that the bar behind it shows.
+const ANNOUNCEMENT: &str = "<!DOCTYPE html><style>\
+    @property --overscroll{syntax:'<length>';inherits:true;initial-value:0px}\
+    html,body{margin:0;background:#fff} body{height:700px}\
+    :root{--height:64px;--inset:8px;--radius:12px}\
+    #bar{position:absolute;left:0;top:0;width:200px;height:64px;background:red}\
+    .frame{--corner:calc(var(--radius) + var(--overscroll) / 4);\
+      --gutter:calc(var(--inset) + var(--overscroll) / 4);\
+      animation:linear backwards settle;animation-timeline:scroll(root);\
+      animation-range:0 var(--height);position:relative;padding-top:var(--height);\
+      height:400px;background:blue}\
+    @keyframes settle{0%{clip-path:inset(var(--height) var(--gutter) 0 round var(--corner) var(--corner) 0 0)}\
+      to{clip-path:inset(var(--height) 0 0 round 0)}}\
+    </style><div id=bar></div><div class=frame id=frame></div>";
+
+#[test]
+fn a_length_range_clips_the_frame_so_that_the_bar_above_shows() {
+    let mut v = view(ANNOUNCEMENT);
+    let f = v.render();
+    assert!(near(px(&f, 100, 30), RED, 3), "{:?}", px(&f, 100, 30));
+    assert!(near(px(&f, 3, 100), WHITE, 3), "{:?}", px(&f, 3, 100));
+    assert!(near(px(&f, 100, 100), BLUE, 3), "{:?}", px(&f, 100, 100));
+
+    // Half way the gutter is 4px; past the range there is no clip path left.
+    v.scroll_page_to(32.0);
+    let f = v.render();
+    assert!(near(px(&f, 2, 100), WHITE, 3), "{:?}", px(&f, 2, 100));
+    assert!(near(px(&f, 6, 100), BLUE, 3), "{:?}", px(&f, 6, 100));
+    v.scroll_page_to(100.0);
+    let f = v.render();
+    assert!(near(px(&f, 2, 100), BLUE, 3), "{:?}", px(&f, 2, 100));
+}
+
+#[test]
+fn scripts_see_the_computed_value_and_the_animation() {
+    let mut v = view(&format!(
+        "{ANNOUNCEMENT}<script>setTimeout(()=>{{\
+         const f=document.getElementById('frame'),s=getComputedStyle(f);\
+         console.log(s.clipPath);console.log(s.animationRange);\
+         const a=f.getAnimations();\
+         console.log(a.length+' '+a[0].animationName+' '+a[0].playState);\
+         console.log(a[0].effect.getKeyframes().length);\
+         }},0)</script>"
+    ));
+    v.render();
+    let t = Instant::now();
+    v.pump(t);
+    v.pump(t + Duration::from_millis(20));
+    assert_eq!(
+        console(&mut v),
+        [
+            "inset(64px 8px 0px round 12px 12px 0px 0px)",
+            "0px 64px",
+            "1 settle running",
+            "2"
+        ]
+    );
+}
+
+#[test]
+fn pseudo_elements_and_custom_properties_follow_the_timeline() {
+    let html = "<!DOCTYPE html><style>\
+        html,body{margin:0;background:#fff} body{height:400px}\
+        @keyframes tint{from{--c:rgb(0,0,255)} to{--c:rgb(255,0,0)}}\
+        @keyframes grow{from{width:var(--from)} to{width:var(--to)}}\
+        @property --c{syntax:'<color>';inherits:false;initial-value:black}\
+        #box{position:fixed;left:0;top:0}\
+        #box::before{content:'';display:block;height:50px;width:10px;background:var(--c);\
+          --from:40px;--to:160px;animation:tint linear,grow linear;\
+          animation-timeline:scroll(root);animation-range:0 var(--end,200px)}\
+        </style><div id=box></div>";
+    let mut v = view(html);
+    let f = v.render();
+    assert!(near(px(&f, 30, 25), BLUE, 3), "{:?}", px(&f, 30, 25));
+    assert!(near(px(&f, 50, 25), WHITE, 3), "{:?}", px(&f, 50, 25));
+    v.scroll_page_to(100.0);
+    let f = v.render();
+    assert_tint(&f, 90, 25, 0.5);
+    assert!(near(px(&f, 110, 25), WHITE, 3), "{:?}", px(&f, 110, 25));
+}
+
+#[test]
+fn an_animation_that_only_starts_to_repaint_is_placed_at_once() {
+    let html = "<!DOCTYPE html><style>\
+        html,body{margin:0;background:#fff} body{height:600px}\
+        @keyframes red{from,to{background-color:red}}\
+        #box{position:fixed;left:0;top:0;width:100px;height:100px;background:blue}\
+        #box.go{animation:red linear;animation-timeline:scroll(root)}\
+        </style><div id=box></div>";
+    let mut v = view(html);
+    v.render();
+    v.mutate(|e| {
+        let b = e.element_by_id("box").unwrap();
+        e.set_attribute(b, "class", "go")
+    });
+    v.render();
+    let f = v.render();
+    assert!(near(px(&f, 50, 50), RED, 3), "{:?}", px(&f, 50, 50));
+}
+
+#[test]
+fn scrolling_outside_the_range_restyles_nothing() {
+    let html = "<!DOCTYPE html><style>\
+        html,body{margin:0;background:#fff} body{height:900px}\
+        @keyframes fade{from{opacity:0} to{opacity:1}}\
+        #box{width:100px;height:100px;background:red;animation:fade linear;\
+        animation-timeline:scroll(root);animation-range:0 100px}\
+        </style><div id=box></div>";
+    let mut v = view(html);
+    v.render();
+    v.scroll_page_to(200.0);
+    v.render();
+    let before = v.debug_counters().incremental_restyles;
+    for y in [300.0, 400.0, 500.0] {
+        v.scroll_page_to(y);
+        v.render();
+    }
+    assert_eq!(v.debug_counters().incremental_restyles, before);
 }

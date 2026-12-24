@@ -74,6 +74,7 @@ fn send(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             end_delay: num(17)? / 1000.,
             edited: a[18].to_boolean(),
             transition: a[19].to_boolean(),
+            scroll: false,
             computed: Vec::new(),
         })
     };
@@ -133,6 +134,7 @@ fn list(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             JsString::from(v.easing).into(),
             v.transition.into(),
             JsArray::from_iter(points, ctx).into(),
+            v.scroll.into(),
         ]);
     }
     Ok(JsArray::from_iter(out, ctx).into())

@@ -6020,6 +6020,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
             let repaint = o.kind != lode_css::ChangeKind::None;
             if !repaint && !shown && !redraw {
                 // The styles came out as they were: nothing to lay out or paint.
+                page.place_new_scroll_animations(env);
                 return;
             }
             if !repaint
@@ -6032,6 +6033,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
             {
                 env.counters.paint_only_updates += 1;
                 page.paint_stale = true;
+                page.place_new_scroll_animations(env);
                 return;
             }
         }
@@ -6160,11 +6162,17 @@ impl Page {
         self.layout_waits && self.dirty.styles_hold() && !self.new_sheets
     }
 
+    /// A scroll-driven animation that started in an update without a new layout: nothing else
+    /// would place it on its timeline.
+    fn place_new_scroll_animations(&mut self, env: &FlushEnv) {
+        if self.transitions.scroll_timelines_stale() {
+            self.refresh_scroll_animations(env.scroll_y, env.viewport.css_size());
+        }
+    }
+
     /// Whether a layout can change the styles: container queries and scroll-driven animations.
     fn styles_need_layout(&self) -> bool {
-        self.styles.container_sizes().is_some()
-            || self.styles.has_scroll_timelines(&self.document)
-            || !self.transitions.scroll_overrides().is_empty()
+        self.styles.container_sizes().is_some() || self.transitions.has_scroll_timelines()
     }
 }
 

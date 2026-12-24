@@ -1305,6 +1305,7 @@ fn resolve_animations(
 fn compute_animation(
     cascaded: &[Option<DeclValue>; PROP_COUNT],
     parent: &ComputedStyle,
+    ctx: &Ctx,
 ) -> Option<Arc<crate::AnimationStyle>> {
     let mut out: Option<crate::AnimationStyle> = None;
     for (i, p) in crate::animation::PROPS.into_iter().enumerate() {
@@ -1331,7 +1332,8 @@ fn compute_animation(
     }
     match act(cascaded, Prop::AnimationRangeStart) {
         Act::Value(Value::ScrollAnimation(crate::AnimationValue::RangeStart(v))) => {
-            out.get_or_insert_with(Default::default).range_start = v.clone();
+            out.get_or_insert_with(Default::default).range_start =
+                v.iter().map(|r| r.map(|v| resolve_lp(v, ctx))).collect();
         }
         Act::Inherit => {
             if let Some(a) = &parent.animation {
@@ -1342,7 +1344,8 @@ fn compute_animation(
     }
     match act(cascaded, Prop::AnimationRangeEnd) {
         Act::Value(Value::ScrollAnimation(crate::AnimationValue::RangeEnd(v))) => {
-            out.get_or_insert_with(Default::default).range_end = v.clone();
+            out.get_or_insert_with(Default::default).range_end =
+                v.iter().map(|r| r.map(|v| resolve_lp(v, ctx))).collect();
         }
         Act::Inherit => {
             if let Some(a) = &parent.animation {
@@ -3926,7 +3929,7 @@ fn compute_element_into(
         crate::InitialLetter::Normal
     };
     s.transition = compute_transition(cascaded, parent);
-    s.animation = compute_animation(cascaded, parent);
+    s.animation = compute_animation(cascaded, parent, &ctx);
     s.scroll_timeline = compute_scroll_timeline(cascaded, parent);
     s.view_timeline = compute_view_timeline(cascaded, parent);
     s.opacity = match act(cascaded, Prop::Opacity) {

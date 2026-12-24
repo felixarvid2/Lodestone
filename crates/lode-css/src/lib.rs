@@ -10,14 +10,13 @@ mod alias;
 mod animation;
 mod aspect;
 mod background;
+pub(crate) use animation::AnimationValue;
 pub use animation::{
-    AnimationDirection, AnimationFillMode, AnimationPlayState, AnimationRange, AnimationRangeName,
-    AnimationStyle, AnimationTimeline, AnimationValue, Keyframe, KeyframesRule, MAX_ANIMATION_LIST,
-    MAX_ANIMATIONS_PER_ELEMENT, MAX_KEYFRAMES_DECLS, MAX_KEYFRAMES_FRAMES, MAX_KEYFRAMES_RULES,
-    MAX_SCROLL_TIMELINE_NAMES, ScrollAxis, ScrollScroller, ScrollTimelineState,
-    ScrollTimelineStyle, ViewTimelineInset, ViewTimelineInsetValue, ViewTimelineState,
-    ViewTimelineStyle, keyframe_selector, keyframes_name, scroll_animation_overrides,
-    scroll_animation_overrides_with_views, serialize_keyframes_name,
+    AnimationRange, AnimationRangeName, AnimationStyle, AnimationTimeline, MAX_ANIMATION_LIST,
+    MAX_ANIMATIONS_PER_ELEMENT, MAX_SCROLL_TIMELINE_NAMES, ScrollAxis, ScrollScroller,
+    ScrollTimelineState, ScrollTimelineStyle, ViewTimelineInset, ViewTimelineInsetValue,
+    ViewTimelineState, ViewTimelineStyle, keyframe_selector, keyframes_name,
+    serialize_keyframes_name,
 };
 mod bidi;
 mod border_image;
@@ -6530,17 +6529,6 @@ impl StyledDocument {
             .filter(|&n| self.get(n).is_some_and(|s| s.animation.is_some()))
             .chain(boxes.filter(|&n| doc.contains(n)))
             .collect()
-    }
-
-    /// Whether an element has an animation that follows a scroll or view timeline.
-    pub fn has_scroll_timelines(&self, doc: &Document) -> bool {
-        let follows =
-            |t: &AnimationTimeline| !matches!(t, AnimationTimeline::Auto | AnimationTimeline::None);
-        self.has_transitions
-            && doc
-                .descendants(doc.root())
-                .filter_map(|n| self.get(n)?.animation.as_deref())
-                .any(|a| a.timeline.iter().any(follows))
     }
 
     /// Records whether the style of `id` was computed from a `ch` or `ex`.

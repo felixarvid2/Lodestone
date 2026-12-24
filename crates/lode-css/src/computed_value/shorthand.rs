@@ -259,15 +259,7 @@ pub(super) static SHORTHANDS: &[(&str, Serialize)] = &[
     ("animation", |s, _| crate::animation::shorthand(s)),
     ("margin", |s, u| sides(s, u, margin)),
     ("animation-range", |s, _| {
-        let a = crate::animation::serialize_animation_range(s, 0);
-        let b = crate::animation::serialize_animation_range(s, 1);
-        if a == "normal" && b == "normal" {
-            "normal".into()
-        } else if b == "normal" {
-            a
-        } else {
-            format!("{a} {b}")
-        }
+        crate::animation::serialize_animation_range_shorthand(s)
     }),
     ("scroll-timeline", |s, _| {
         crate::animation::serialize_scroll_timeline_shorthand(s)

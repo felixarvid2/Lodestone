@@ -1450,12 +1450,60 @@ fn interpolate_control(
     })
 }
 
+fn interpolate_inset(
+    a: &crate::BasicShape,
+    b: &crate::BasicShape,
+    p: f32,
+) -> Option<crate::BasicShape> {
+    use crate::BasicShape::Inset;
+    let (
+        Inset {
+            top: ta,
+            right: ra,
+            bottom: ba,
+            left: la,
+            radius: ca,
+        },
+        Inset {
+            top: tb,
+            right: rb,
+            bottom: bb,
+            left: lb,
+            radius: cb,
+        },
+    ) = (a, b)
+    else {
+        return None;
+    };
+    let corner = |a: &crate::CornerRadius, b: &crate::CornerRadius| {
+        Some(crate::CornerRadius {
+            horizontal: lerp_lp(&a.horizontal, &b.horizontal, p)?,
+            vertical: lerp_lp(&a.vertical, &b.vertical, p)?,
+        })
+    };
+    Some(Inset {
+        top: lerp_lp(ta, tb, p)?,
+        right: lerp_lp(ra, rb, p)?,
+        bottom: lerp_lp(ba, bb, p)?,
+        left: lerp_lp(la, lb, p)?,
+        radius: Box::new(crate::BorderRadius {
+            top_left: corner(&ca.top_left, &cb.top_left)?,
+            top_right: corner(&ca.top_right, &cb.top_right)?,
+            bottom_right: corner(&ca.bottom_right, &cb.bottom_right)?,
+            bottom_left: corner(&ca.bottom_left, &cb.bottom_left)?,
+        }),
+    })
+}
+
 fn interpolate_basic_shape(
     a: &crate::BasicShape,
     b: &crate::BasicShape,
     p: f32,
 ) -> Option<Option<crate::BasicShape>> {
     use crate::ShapeCommand as C;
+    if let (crate::BasicShape::Inset { .. }, crate::BasicShape::Inset { .. }) = (a, b) {
+        return interpolate_inset(a, b, p).map(Some);
+    }
     let (
         crate::BasicShape::Shape {
             evenodd: ea,
@@ -2660,42 +2708,6 @@ impl Overrides {
         })
     }
     /// Sets all animated properties of the element `el` (for animation modules).
-    pub(crate) fn set_plain(&mut self, el: NodeId, values: Vec<(Prop, AnimValue)>) {
-        self.set((el, None), Some(values));
-    }
-    /// Adds the entries of `other` on top of this map, merging property lists per element
-    /// (an entry of `other` replaces the same property, others are kept).
-    pub fn extend(&mut self, other: &Overrides) {
-        fn merge(
-            dest: &mut lode_dom::NodeMap<Vec<(Prop, AnimValue)>>,
-            src: &lode_dom::NodeMap<Vec<(Prop, AnimValue)>>,
-        ) {
-            for (el, vals) in src {
-                let list = dest.entry(*el).or_default();
-                for (p, v) in vals {
-                    if let Some(slot) = list.iter_mut().find(|(q, _)| q == p) {
-                        slot.1 = v.clone();
-                    } else {
-                        list.push((*p, v.clone()));
-                    }
-                }
-            }
-        }
-        merge(&mut self.map, &other.map);
-        for ((el, w), vals) in &other.pseudo {
-            let list = self.pseudo.entry((*el, *w)).or_default();
-            for (p, v) in vals {
-                if let Some(slot) = list.iter_mut().find(|(q, _)| q == p) {
-                    slot.1 = v.clone();
-                } else {
-                    list.push((*p, v.clone()));
-                }
-            }
-        }
-        for (t, vars) in &other.variables {
-            self.variables.insert(*t, vars.clone());
-        }
-    }
     fn set(&mut self, t: Target, values: Option<Vec<(Prop, AnimValue)>>) {
         match (t.1, values) {
             (None, Some(v)) => {
@@ -3008,11 +3020,8 @@ pub struct Transitions {
     /// By element, and by generated box.
     records: HashMap<Target, Rec>,
     animations: keyframes::Animations,
-    transition_values: Overrides,
-    /// Scroll-driven animation values, merged under the transition overrides.
-    scroll: Overrides,
-    /// `scroll` with `transition_values` merged on top, returned by [`Transitions::overrides`].
-    merged: Overrides,
+    /// The values that the running animations and transitions show now.
+    values: Overrides,
     running: usize,
     events: Vec<TransitionEvent>,
     /// Elements examined by the last `after_style`.
@@ -3035,43 +3044,66 @@ impl Transitions {
         Self::default()
     }
 
-    /// The current animated values (scroll-driven animations under transitions), for the
-    /// cascade.
+    /// The current animated values, for the cascade.
     pub fn overrides(&self) -> &Overrides {
-        &self.merged
+        &self.values
     }
 
-    /// The values of the scroll-driven animations alone.
-    pub fn scroll_overrides(&self) -> &Overrides {
-        &self.scroll
+    /// Whether an animation follows a scroll or view timeline, so layout and scrolling can
+    /// change its values.
+    pub fn has_scroll_timelines(&self) -> bool {
+        !self.animations.driven.is_empty()
     }
 
-    /// Rebuilds the merged overrides after either map changed.
-    fn rebuild_merged(&mut self) {
-        self.merged = self.scroll.clone();
-        self.merged.extend(&self.transition_values);
+    /// Whether such an animation started or changed since the last
+    /// [`Transitions::set_timelines`].
+    pub fn scroll_timelines_stale(&self) -> bool {
+        self.animations.unplaced
     }
 
-    /// Replaces the scroll-driven animation overrides; returns the elements for which they
-    /// changed, which must be restyled.
-    pub fn set_scroll_overrides(&mut self, scroll: Overrides) -> Vec<NodeId> {
-        if self.scroll == scroll {
-            return Vec::new();
+    /// The elements whose boxes the `view()` and named view timelines watch.
+    pub fn view_subjects(&self, doc: &Document, styles: &StyledDocument) -> Vec<NodeId> {
+        let mut out: Vec<NodeId> = self
+            .animations
+            .driven_effects()
+            .filter_map(|((el, pseudo), driven)| {
+                crate::animation::view_subject(doc, styles, (el, pseudo.is_some()), driven)
+            })
+            .collect();
+        out.sort_by_key(|n| (n.index(), n.generation()));
+        out.dedup();
+        out
+    }
+
+    /// Moves every scroll-driven animation to where its timeline is now, as `timelines` (the
+    /// scrollers) and `views` (the subjects of [`Transitions::view_subjects`]) give it. Returns
+    /// the elements whose animated values changed, which must be restyled.
+    pub fn set_timelines(
+        &mut self,
+        doc: &Document,
+        styles: &StyledDocument,
+        timelines: &[crate::ScrollTimelineState],
+        views: &[crate::ViewTimelineState],
+    ) -> Vec<NodeId> {
+        let changed =
+            self.animations
+                .place(self.last_frame, &mut self.events, |(el, pseudo), driven| {
+                    crate::animation::timeline_progress(
+                        doc,
+                        styles,
+                        (el, pseudo.is_some()),
+                        driven,
+                        timelines,
+                        views,
+                    )
+                });
+        for &t in &changed {
+            self.refresh_override(t);
         }
-        let old = std::mem::replace(&mut self.scroll, scroll);
-        self.rebuild_merged();
-        let new = &self.scroll;
-        let mut changed = HashSet::new();
-        for (a, b) in [(&old, new), (new, &old)] {
-            let map = a.map.iter().filter(|(n, v)| b.map.get(n) != Some(v));
-            let pseudo = a.pseudo.iter().filter(|(t, v)| b.pseudo.get(t) != Some(v));
-            let vars = a.variables.iter();
-            let vars = vars.filter(|(t, v)| b.variables.get(t) != Some(v));
-            changed.extend(map.map(|(n, _)| *n));
-            changed.extend(pseudo.map(|(t, _)| t.0));
-            changed.extend(vars.map(|(t, _)| t.0));
-        }
-        changed.into_iter().collect()
+        self.events.truncate(MAX_QUEUED_EVENTS);
+        let mut out: Vec<NodeId> = changed.into_iter().map(|t| t.0).collect();
+        out.dedup();
+        out
     }
 
     /// Running transitions and advancing animations, including their delays.
@@ -3144,8 +3176,7 @@ impl Transitions {
     pub fn clear_for_first_style(&mut self) {
         self.records.clear();
         self.animations = keyframes::Animations::default();
-        self.transition_values = Overrides::default();
-        self.rebuild_merged();
+        self.values = Overrides::default();
         self.running = 0;
         self.events.clear();
         self.scanned = 0;
@@ -3170,16 +3201,9 @@ impl Transitions {
         self.records.retain(|(id, _), _| doc.contains(*id));
         let after: usize = self.records.values().map(Rec::count).sum();
         self.running -= before - after;
-        self.transition_values
-            .variables
-            .retain(|(id, _), _| doc.contains(*id));
-        self.transition_values.map.retain(|id, _| doc.contains(*id));
-        self.transition_values
-            .pseudo
-            .retain(|(id, _), _| doc.contains(*id));
-        self.scroll.map.retain(|id, _| doc.contains(*id));
-        self.scroll.pseudo.retain(|(id, _), _| doc.contains(*id));
-        self.rebuild_merged();
+        self.values.variables.retain(|(id, _), _| doc.contains(*id));
+        self.values.map.retain(|id, _| doc.contains(*id));
+        self.values.pseudo.retain(|(id, _), _| doc.contains(*id));
         self.inserted.retain(|id| doc.contains(*id));
     }
 
@@ -3196,7 +3220,7 @@ impl Transitions {
             || styles.has_shown()
     }
 
-    /// Brings the values of `t` up to date. [`Transitions::rebuild_merged`] comes after the last.
+    /// Brings the values of `t` up to date.
     fn refresh_override(&mut self, t: Target) {
         let animations = self
             .animations
@@ -3212,11 +3236,9 @@ impl Transitions {
             .map(|v| (v.prop.0.clone(), v.current.clone()))
             .collect();
         if !animations.is_empty() || !transitions.is_empty() {
-            self.transition_values
-                .variables
-                .insert(t, (animations, transitions));
+            self.values.variables.insert(t, (animations, transitions));
         } else {
-            self.transition_values.variables.remove(&t);
+            self.values.variables.remove(&t);
         }
         let mut values = self
             .animations
@@ -3234,8 +3256,7 @@ impl Transitions {
                 }
             }
         }
-        self.transition_values
-            .set(t, (!values.is_empty()).then_some(values));
+        self.values.set(t, (!values.is_empty()).then_some(values));
     }
 
     /// Compares the after-change styles in `styles` with the last ones and starts, reverses or
@@ -3336,9 +3357,6 @@ impl Transitions {
                 }
             }
             self.refresh_override(t);
-        }
-        if !changed.is_empty() {
-            self.rebuild_merged();
         }
         self.events.truncate(MAX_QUEUED_EVENTS);
         let mut out: Vec<NodeId> = changed.into_iter().map(|t| t.0).collect();
@@ -3704,9 +3722,6 @@ impl Transitions {
         self.events.truncate(MAX_QUEUED_EVENTS);
         for &t in &changed {
             self.refresh_override(t);
-        }
-        if !changed.is_empty() {
-            self.rebuild_merged();
         }
         // Elements in a deterministic order (events within an element keep their order).
         let mut out: Vec<NodeId> = changed.into_iter().map(|t| t.0).collect();

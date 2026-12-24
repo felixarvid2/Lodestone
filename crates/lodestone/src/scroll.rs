@@ -1074,9 +1074,7 @@ impl Page {
         scroll_y: f32,
         viewport: lode_layout::Size,
     ) -> bool {
-        if !self.styles.has_scroll_timelines(&self.document)
-            && self.transitions.scroll_overrides().is_empty()
-        {
+        if !self.transitions.has_scroll_timelines() {
             return false;
         }
         let max_x = (self.layout.document_width - viewport.width).max(0.0);
@@ -1099,35 +1097,9 @@ impl Page {
                 range_y: c.max_y(),
             });
         }
-        // Geometry for view() timelines and named view timelines: the subjects are the elements
-        // with an animation whose timeline is view()/named, or with a view-timeline-name.
-        let mut candidates: NodeSet = Default::default();
-        let mut subjects: Vec<NodeId> = Vec::new();
-        for n in self.document.descendants(self.document.root()) {
-            if self.document.element(n).is_none() {
-                continue;
-            }
-            let Some(st) = self.styles.get(n) else {
-                continue;
-            };
-            let wants_view = st.animation.as_deref().is_some_and(|a| {
-                a.timeline.iter().any(|t| {
-                    matches!(
-                        t,
-                        lode_css::AnimationTimeline::View { .. }
-                            | lode_css::AnimationTimeline::Named(_)
-                    )
-                })
-            });
-            let names_view = st
-                .view_timeline
-                .as_ref()
-                .is_some_and(|t| !t.names.is_empty());
-            if (wants_view || names_view) && subjects.len() < (1 << 16) {
-                candidates.insert(n);
-                subjects.push(n);
-            }
-        }
+        // Geometry for view() timelines and named view timelines.
+        let subjects = self.transitions.view_subjects(&self.document, &self.styles);
+        let candidates: NodeSet = subjects.iter().copied().collect();
         let frames = lode_layout::box_frames(&self.layout, &candidates);
         let mut views = Vec::with_capacity(subjects.len());
         for subject in subjects {
@@ -1192,16 +1164,9 @@ impl Page {
                 subject_height: r.height,
             });
         }
-        let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
-        sheets.extend(self.author.iter());
-        let overrides = lode_css::scroll_animation_overrides_with_views(
-            &self.document,
-            &self.styles,
-            &sheets,
-            &timelines,
-            &views,
-        );
-        let changed = self.transitions.set_scroll_overrides(overrides);
+        let changed =
+            self.transitions
+                .set_timelines(&self.document, &self.styles, &timelines, &views);
         for &node in &changed {
             self.dirty.animate_element(&self.document, node);
         }

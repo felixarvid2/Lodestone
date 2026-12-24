@@ -586,6 +586,8 @@ pub struct WebAnimation {
     pub end_delay: f64,
     pub edited: bool,
     pub transition: bool,
+    /// Readback only: a scroll or view timeline drives it, not the clock.
+    pub scroll: bool,
     /// Readback only: offset, property name, computed value, easing.
     pub computed: Vec<(f32, String, String, String)>,
 }

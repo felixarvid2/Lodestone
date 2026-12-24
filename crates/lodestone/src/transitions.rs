@@ -46,7 +46,15 @@
 //! synchronisation that drops or replaces its document.
 //!
 //! `getComputedStyle` reads the styles of the last rendering update, so it returns the animated
-//! value. `Element.getAnimations()` and the Web Animations API are not implemented.
+//! value.
+//!
+//! # Scroll-driven animations
+//!
+//! An animation on a `scroll()` or `view()` timeline is one of these animations with the
+//! timeline's progress in place of the clock: the same keyframes, fill and events. After a
+//! layout or a scroll, `Page::refresh_scroll_animations` tells `Transitions::set_timelines`
+//! where the scrollers and subjects are. Frame documents do not do that yet, so theirs are
+//! inactive.
 
 use std::time::Instant;
 
