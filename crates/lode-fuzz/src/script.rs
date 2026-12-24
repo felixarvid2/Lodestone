@@ -4,6 +4,7 @@
 use std::{cell::RefCell, collections::HashSet, fmt::Write, rc::Rc};
 
 mod batch;
+mod byte_stream;
 mod form;
 mod pattern;
 
@@ -476,6 +477,9 @@ fn run(data: &[u8]) {
         limits,
     );
     page.js_mut().attach_document(doc.clone()).unwrap();
+    if data.first().is_some_and(|b| b & 31 == 21) {
+        byte_stream::check(&mut page, data);
+    }
     if let Some((&first, rest)) = data.split_first()
         && first & 15 == 12
         && !rest.is_empty()
