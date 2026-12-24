@@ -661,3 +661,5 @@ A frame's function that the page calls runs on the page's time limit, and the ot
 `document.domain` stays without effect. A frame without a source has its empty document from the
 moment a script asks for it, so its context can be made inside a call (`frames::early`); a frame that
 loads something has none until that is there. `document.write()` writes the document of a frame.
+The parser of a frame stops at its scripts, as the page's does, so a frame script no longer sees the
+whole frame document as D18 says.

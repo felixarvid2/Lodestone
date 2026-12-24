@@ -884,7 +884,7 @@ name = "Browser platform"
 [[category.feature]]
 name = "WebAssembly"
 status = "partial"
-note = "`WebAssembly` with modules, instances, memories, tables, globals, streaming compilation and `'wasm-unsafe-eval'`, in pages and workers. Version 2.0 without vectors (SIMD), plus extended constant expressions; no threads, exceptions, tail calls or garbage collection, which validation says. An interpreter (D23). A `WebAssembly.Module` cannot be posted to a worker"
+note = "`WebAssembly` with modules, instances, memories, tables, globals, streaming compilation and `'wasm-unsafe-eval'`, in pages and workers. Version 2.0 without vectors (SIMD), plus extended constant expressions; no threads, exceptions, tail calls or garbage collection, which validation says. An interpreter (D23). A `WebAssembly.Module` can be posted within its origin, not stored"
 
 [[category.feature]]
 name = "Renderer process isolation"
@@ -993,7 +993,7 @@ note = "`attachShadow` (open and closed, `delegatesFocus`, manual slot assignmen
 [[category.feature]]
 name = "Element interfaces and legacy page scripts"
 status = "supported"
-note = "An interface for every HTML and SVG element with its plain reflecting attributes, `Symbol.toStringTag` on interface prototypes, `innerText` as rendered, `document.write()` from the script the parser waits for (not in frames), after `document.open()` and into a loaded frame (never replacing the page otherwise), `a.click()` and `window.open()` (a new view only with user activation, without a handle to it), `createEvent` and the `init*Event` methods, `window.event`, `setAttributeNS`, `createContextualFragment`, `indeterminate`, `label.control`, `RegExp.$1` and `Error.captureStackTrace`. `Intl` formats numbers, dates, lists, relative times and names in the 573 locales of CLDR, with the IANA time zones and the Gregorian calendar only. No `document.all`. Label control and form getters follow upgrades of form-associated custom elements. Command discovery lists editing commands without granting clipboard access."
+note = "An interface for every HTML and SVG element with its plain reflecting attributes, `Symbol.toStringTag` on interface prototypes, `innerText` as rendered, `document.write()` from the script the parser waits for, after `document.open()` and into a loaded frame (never replacing the page otherwise), `a.click()` and `window.open()` (a new view only with user activation, without a handle to it), `createEvent` and the `init*Event` methods, `window.event`, `setAttributeNS`, `createContextualFragment`, `indeterminate`, `label.control`, `RegExp.$1` and `Error.captureStackTrace`. `Intl` formats numbers, dates, lists, relative times and names in the 573 locales of CLDR, with the IANA time zones and the Gregorian calendar only. No `document.all`. Label control and form getters follow upgrades of form-associated custom elements. Command discovery lists editing commands without granting clipboard access."
 
 [[category.feature]]
 name = "Files and idle work in JavaScript"

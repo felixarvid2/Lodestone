@@ -994,7 +994,7 @@ plain objects. The members of `window` and `document` that say the same for ever
 
 `innerText` reads the text as rendered (`crates/lodestone/src/inner_text.rs`); an element that is
 not rendered, and every element in a frame, gives its `textContent`. `document.write()` works for the script the
-parser waits for, in the top-level document, and for a document that `document.open()` opened, as
+parser waits for, in the page and in frames, and for a document that `document.open()` opened, as
 does writing to a loaded frame (`written.rs`); elsewhere it does nothing.
 
 ### HTML from script
