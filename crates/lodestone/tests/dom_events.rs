@@ -29,6 +29,11 @@ fn url() -> Url {
 /// Loads `html` (a page with a zero margin; every element of the tests is a 50 px high block, so
 /// the n-th one is at y = 50 * n) and returns the view and the events of the load.
 fn load(scripting: bool, html: &str) -> (View, Vec<ViewEvent>) {
+    load_on(0, scripting, html)
+}
+
+/// [`load`] on a screen with `touch_points` contacts.
+fn load_on(touch_points: u8, scripting: bool, html: &str) -> (View, Vec<ViewEvent>) {
     let engine = Engine::new(EngineConfig {
         scripting,
         ..Default::default()
@@ -41,6 +46,7 @@ fn load(scripting: bool, html: &str) -> (View, Vec<ViewEvent>) {
         },
         Box::new(AllowAll),
     );
+    v.set_max_touch_points(touch_points);
     v.load_html(
         &format!(
             "<!DOCTYPE html><style>body{{margin:0}} a,div,input,button,form{{display:block;\
@@ -1759,11 +1765,36 @@ fn inline_svg_is_an_atomic_image_and_redraws() {
     })
 }
 
+/// Pages (python.org's menu, Modernizr) take the attributes for a touch screen. Checked against
+/// Chromium without one.
+#[test]
+fn touch_handler_attributes_need_a_touch_screen() {
+    big_stack(|| {
+        for (points, expected) in [
+            (0, "false false false false function NotSupportedError"),
+            (1, "true true true true function TouchEvent"),
+        ] {
+            let (_, events) = load_on(
+                points,
+                true,
+                r#"<div id=d></div><script>
+                let made;
+                try { made = document.createEvent("TouchEvent").constructor.name } catch (e) { made = e.name }
+                console.log("ontouchstart" in window, "ontouchmove" in document, "ontouchend" in d,
+                    "ontouchcancel" in SVGElement.prototype, typeof TouchEvent, made);
+                </script>"#,
+            );
+            assert_eq!(messages(&events), [expected]);
+        }
+    });
+}
+
 #[test]
 fn touches_preserve_target_cancel_defaults_and_replay_only_taps() {
     use lodestone::TouchPhase::*;
     big_stack(|| {
-        let (mut v, events) = load(
+        let (mut v, events) = load_on(
+            2,
             true,
             r#"<div id=d style="touch-action:none"></div><section style="height:1200px"></section>
         <script>
@@ -1776,8 +1807,7 @@ fn touches_preserve_target_cancel_defaults_and_replay_only_taps() {
         d.onclick=()=>console.log("clicked");
         </script>"#,
         );
-        assert_eq!(messages(&events), ["0"], "{events:?}");
-        v.set_max_touch_points(2);
+        assert_eq!(messages(&events), ["2"], "{events:?}");
         v.evaluate_script("console.log(navigator.maxTouchPoints)");
         v.send_touch(Start, 7, 10., 35.);
         v.send_touch(End, 7, 10., 35.);
@@ -4069,7 +4099,8 @@ fn freezing_transfer_items_does_not_break_copy_or_reopen_a_closed_item() {
 fn physical_touches_keep_their_coordinates_and_identity_after_page_replacements() {
     use lodestone::TouchPhase::*;
     big_stack(|| {
-        let (mut v, events) = load(
+        let (mut v, events) = load_on(
+            2,
             true,
             r#"<div id=d style="touch-action:none"></div>
         <script>
@@ -4087,7 +4118,6 @@ fn physical_touches_keep_their_coordinates_and_identity_after_page_replacements(
         </script>"#,
         );
         assert!(messages(&events).is_empty(), "{events:?}");
-        v.set_max_touch_points(2);
         v.send_touch(Start, 7, 10., 35.);
         v.send_touch(Start, 8, 15., 36.);
         let events = settle(&mut v);

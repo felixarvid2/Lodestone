@@ -24,6 +24,14 @@ impl crate::JsContext {
     }
 }
 
+/// Whether the view has touch hardware. Pages take the `ontouch…` attributes and
+/// `createEvent("TouchEvent")` for a touch screen, so Touch Events has them only there ("expose
+/// legacy touch event APIs"); the interfaces are always there. Settled when the document is
+/// attached.
+pub(super) fn exposes_touch(ctx: &Context) -> bool {
+    ctx.get_data::<ViewInfo>().is_some_and(|v| v.touches > 0)
+}
+
 /// The identity that the host set.
 pub(super) fn user_agent(ctx: &Context) -> Option<&'static str> {
     ctx.get_data::<Agent>().map(|a| a.0)

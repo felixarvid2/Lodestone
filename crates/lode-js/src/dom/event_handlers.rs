@@ -766,6 +766,11 @@ fn write_handler(
     Ok(JsValue::undefined())
 }
 
+/// Whether the attribute of `ty` is left out: that of a touch event without a touch screen.
+fn hidden(ctx: &Context, ty: &str) -> bool {
+    ty.starts_with("touch") && !super::platform::exposes_touch(ctx)
+}
+
 /// The `on*` accessors of `HTMLElement.prototype` and `Document.prototype`.
 pub(super) fn handler_members(b: &mut Builder<'_>) {
     members(b, HANDLER_EVENTS);
@@ -775,6 +780,9 @@ pub(super) fn handler_members(b: &mut Builder<'_>) {
 pub(super) fn members(b: &mut Builder<'_>, events: &'static [&'static str]) {
     let realm = b.context().realm().clone();
     for ty in events.iter().copied() {
+        if hidden(b.context(), ty) {
+            continue;
+        }
         let get = NativeFunction::from_copy_closure(move |this, _, ctx| handler_get(ty, this, ctx))
             .to_js_function(&realm);
         let set = NativeFunction::from_copy_closure(move |this, args, ctx| {
@@ -794,6 +802,9 @@ pub(super) fn members(b: &mut Builder<'_>, events: &'static [&'static str]) {
 pub(super) fn install_window(ctx: &mut Context, global: &JsObject) -> JsResult<()> {
     let realm = ctx.realm().clone();
     for ty in HANDLER_EVENTS.iter().copied() {
+        if hidden(ctx, ty) {
+            continue;
+        }
         let get = NativeFunction::from_copy_closure(move |this, _, ctx| handler_get(ty, this, ctx))
             .to_js_function(&realm);
         let set = NativeFunction::from_copy_closure(move |this, args, ctx| {
