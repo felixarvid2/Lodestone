@@ -93,6 +93,8 @@ mod csp_late_meta;
 mod cssom;
 #[path = "cssom_origin_clean.rs"]
 mod cssom_origin_clean;
+#[path = "date_inputs.rs"]
+mod date_inputs;
 #[path = "deferred_scripts.rs"]
 mod deferred_scripts;
 #[path = "details.rs"]

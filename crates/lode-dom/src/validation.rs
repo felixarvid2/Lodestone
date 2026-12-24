@@ -256,6 +256,8 @@ impl Document {
         let v = f::current_text(self, id);
         flag(MISSING, required && v.is_empty());
         if v.is_empty() {
+            let fields = crate::date_fields::date_fields(self, id);
+            flag(BAD, fields.is_some_and(|f| f.is_unfinished()));
             return flags;
         }
         let attr = |k: &str| e.attr(k);

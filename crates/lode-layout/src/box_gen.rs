@@ -860,6 +860,7 @@ impl Builder<'_> {
             extra: self
                 .select_arrow(el)
                 .or_else(|| self.check_mark(el).filter(|_| is_check))
+                .or_else(|| self.picker(el))
                 .map(|m| Box::new(BoxExtra::Decor(m))),
             abs,
             first_line,
@@ -1030,6 +1031,15 @@ impl Builder<'_> {
         }
     }
 
+    /// The sign of a date or time input that the user can change.
+    fn picker(&self, el: NodeId) -> Option<ControlMark> {
+        use lode_dom::date_fields::Kind;
+        let kind = Kind::of(self.doc.element(el)?)?;
+        lode_dom::forms::is_read_write(self.doc, el).then_some(ControlMark::Picker {
+            clock: kind == Kind::Time,
+        })
+    }
+
     /// Whether `el` is an `input`, a `textarea` or a `select`.
     fn is_field(&self, el: NodeId) -> bool {
         self.doc.element(el).is_some_and(|d| {
@@ -1151,6 +1161,27 @@ impl Builder<'_> {
                     first_line: None,
                     option_selected: row.selected,
                 }));
+            }
+            return true;
+        }
+        if let Some(fields) = lode_dom::date_fields::date_fields(self.doc, el) {
+            let text_style = shared_text_style(style, 1.0);
+            let field = SharedStyle::derived(style, derive::DATE_FIELD, date_field_style);
+            for piece in fields.pieces() {
+                let text = Child::Inline(InlineItem::Text {
+                    node: el,
+                    style: text_style.clone(),
+                    generated: Some(Arc::from(piece.text)),
+                    first_line: None,
+                    option_selected: false,
+                });
+                if piece.field.is_some() {
+                    out.push(Child::Inline(open_item(el, &field, 1.0, None)));
+                    out.push(text);
+                    out.push(Child::Inline(InlineItem::Close));
+                } else {
+                    out.push(text);
+                }
             }
             return true;
         }
@@ -3979,7 +4010,12 @@ pub(crate) mod derive {
     pub(crate) const CONTINUED: u64 = 12 << 32;
     /// The text of a `<wbr>`.
     pub(crate) const WORD_BREAK: u64 = 13 << 32;
+    /// The box of one field in a date or time input.
+    pub(crate) const DATE_FIELD: u64 = 14 << 32;
 }
+
+/// The space on each side of a field in a date or time input, in px.
+pub(crate) const DATE_FIELD_PADDING: f32 = 1.0;
 
 /// The room for the arrow of a drop-down after its label, and that before and around the label,
 /// in px: those of Chromium.
@@ -3989,6 +4025,15 @@ pub(crate) const MENU_PADDING: lode_css::Edges<f32> = lode_css::Edges {
     bottom: 1.0,
     left: 4.0,
 };
+
+/// The style of the box of one field in the date or time input with the style `s`.
+fn date_field_style(s: &ComputedStyle) -> ComputedStyle {
+    let mut b = ComputedStyle::inherit_from(s);
+    let side = lode_css::LengthPercentage::Px(DATE_FIELD_PADDING * s.effective_zoom);
+    b.padding.left = side.clone();
+    b.padding.right = side;
+    b
+}
 
 /// The style of the box around the label of the drop-down `s`. Its lines have the height of the
 /// font, whatever the `line-height` is.

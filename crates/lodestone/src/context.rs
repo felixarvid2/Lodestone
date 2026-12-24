@@ -151,7 +151,7 @@ impl View {
                 .element(el)
                 .is_some_and(|d| f::input_type(d) == Some(f::InputType::Password));
             if !password && let Some((s, e)) = doc.control_selection(el) {
-                let text: String = f::current_text(doc, el)
+                let text: String = forms::selectable_text(doc, el)
                     .chars()
                     .skip(s)
                     .take(e - s)

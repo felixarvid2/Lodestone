@@ -4944,6 +4944,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let rows = match e.name.as_str() {
             "textarea" => Some(2.0),
             "input" => match lode_dom::forms::input_type(e)? {
+                _ if lode_dom::date_fields::Kind::of(e).is_some() => {
+                    return self.date_field_size(b.node?, &style);
+                }
                 t if t.is_text_field() => None,
                 lode_dom::forms::InputType::File => {
                     // Room for 34 digits (Chromium).
@@ -4984,6 +4987,30 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             (average * columns).ceil() + SCROLLBAR
         };
         Some((finite(width), height))
+    }
+
+    /// The content size of the date or time input `node`: its fields at their longest, and its
+    /// sign (Chromium's sums).
+    fn date_field_size(&self, node: NodeId, style: &ComputedStyle) -> Option<(f32, Option<f32>)> {
+        use lode_dom::date_fields::{Kind, date_fields};
+        let fields = date_fields(self.doc, node)?;
+        let font = crate::inline::vertical_metrics(self.text, style);
+        let zoom = style.effective_zoom;
+        let pad = 2.0 * crate::box_gen::DATE_FIELD_PADDING * zoom;
+        let sum = |pieces: Vec<lode_dom::date_fields::Piece>| {
+            pieces.iter().fold(0.0, |sum, p| {
+                let text = self.label_width(&p.text, &font, style);
+                sum + text + if p.field.is_some() { pad } else { 0.0 }
+            })
+        };
+        let text = sum(fields.widest()).max(sum(fields.pieces())).ceil();
+        let (width, height) = if fields.kind == Kind::Time {
+            (28.0 * zoom, 20.0 * zoom)
+        } else {
+            (20.0 * zoom + font.size, 4.0 * zoom + font.size)
+        };
+        let height = height.max(font.line_height + pad);
+        Some((finite(text + width), Some(finite(height))))
     }
 
     /// The width of `label` on one line in the control style `style`, whose font is `font`.

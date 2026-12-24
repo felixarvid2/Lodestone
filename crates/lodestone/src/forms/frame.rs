@@ -136,6 +136,7 @@ impl View {
         self.update_frame_control(path, |d| {
             d.set_control_anchor(node, Some(anchor));
             d.set_control_caret(node, caret);
+            d.activate_date_field(node, boundary);
             true
         });
     }
@@ -168,7 +169,7 @@ impl View {
                 {
                     return true;
                 }
-                let text = f::current_text(doc, node)
+                let text = selectable_text(doc, node)
                     .chars()
                     .skip(start)
                     .take(end - start)
@@ -324,6 +325,8 @@ impl View {
             && result == Edited::Value
         {
             self.frame_dispatch(path, HostTarget::Node(node), &text_event(kind, data, false));
+        } else if result == Edited::Value {
+            self.frame_value_changed(path, node);
         }
         if extend {
             self.clear_selection();

@@ -67,7 +67,11 @@ pub(super) fn convert(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResul
         let Some(x) = scale.advance(current, x as i64) else {
             return Ok(JsValue::undefined());
         };
-        num::format(&t, x)
+        // A step past the last value of the type changes nothing.
+        let Some(v) = num::format(&t, x) else {
+            return Ok(JsValue::undefined());
+        };
+        Some(v)
     } else if is_date && t == "month" {
         num::format("date", x).map(|d| d[..d.len() - 3].to_owned())
     } else if is_date && t == "time" {

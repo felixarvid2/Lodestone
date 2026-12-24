@@ -315,6 +315,10 @@ pub enum ControlMark {
         permille: u16,
         disabled: bool,
     },
+    /// The sign at the end of a date or time input: a calendar or a clock.
+    Picker {
+        clock: bool,
+    },
     /// The swatch of an `input type=color` (the sanitized value's red, green and blue).
     Color {
         rgb: [u8; 3],

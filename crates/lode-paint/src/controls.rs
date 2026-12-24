@@ -182,6 +182,7 @@ pub(crate) fn items(
                 disc(inset(rect, rect.width.min(rect.height) * 0.19), accent);
             }
         }
+        ControlMark::Picker { .. } => {}
         ControlMark::Progress { permille } => {
             // A pill track; the fill (rounded ends too) grows from the left. Indeterminate: a
             // static partial bar in the middle (no animation).
@@ -352,6 +353,7 @@ pub(crate) fn shape(
             let line = [at(0.2, 0.5), at(0.4, 0.7), at(0.8, 0.2)];
             Some((stroke(line, content.height * 0.16), FACE))
         }
+        ControlMark::Picker { clock } => Some((picker(clock, content, style), style.color)),
         ControlMark::SelectArrow { .. } => {
             let x = if style.direction == lode_css::Direction::Rtl {
                 border.x + 8.0 * zoom
@@ -500,6 +502,72 @@ pub(crate) fn native_look(style: &ComputedStyle) -> Option<NativeLook> {
             2.0
         } * zoom,
     })
+}
+
+/// The sign of a date or time input with the content box `content`, near its end side: one line
+/// around the filled areas and, the other way, their holes.
+fn picker(clock: bool, content: Rect, style: &ComputedStyle) -> Vec<Point> {
+    let zoom = style.effective_zoom;
+    let (size, room) = if clock {
+        (14.0 * zoom, 3.0 * zoom)
+    } else {
+        (style.font_size, 2.0 * zoom)
+    };
+    let x = if style.direction == lode_css::Direction::Rtl {
+        content.x + room
+    } else {
+        content.x + content.width - room - size
+    };
+    let y = content.y + (content.height - size) / 2.0;
+    // In a square of 24 units.
+    let at = |(px, py): (f32, f32)| Point {
+        x: x + px * size / 24.0,
+        y: y + py * size / 24.0,
+    };
+    let shape: Vec<(f32, f32)> = if clock {
+        let ring = |r: f32, way: f32| {
+            (0..=32).map(move |i| {
+                let (s, c) = (way * i as f32 * std::f32::consts::TAU / 32.0).sin_cos();
+                (12.0 + r * s, 12.0 - r * c)
+            })
+        };
+        let hands = [
+            (12.0, 7.0),
+            (12.75, 7.0),
+            (12.75, 12.3),
+            (17.0, 14.9),
+            (16.2, 16.2),
+            (11.0, 13.0),
+            (11.0, 7.0),
+            (12.0, 7.0),
+        ];
+        (ring(10.0, 1.0).chain(ring(8.0, -1.0)))
+            .chain(hands)
+            .chain([(12.0, 4.0), (12.0, 2.0)])
+            .collect()
+    } else {
+        vec![
+            (2.0, 3.0),
+            (5.0, 3.0),
+            (5.0, 1.0),
+            (7.0, 1.0),
+            (7.0, 3.0),
+            (17.0, 3.0),
+            (17.0, 1.0),
+            (19.0, 1.0),
+            (19.0, 3.0),
+            (22.0, 3.0),
+            (22.0, 23.0),
+            (2.0, 23.0),
+            (2.0, 8.0),
+            (4.0, 8.0),
+            (4.0, 21.0),
+            (20.0, 21.0),
+            (20.0, 8.0),
+            (2.0, 8.0),
+        ]
+    };
+    shape.into_iter().map(at).collect()
 }
 
 /// Whether `appearance: none` removes `mark`: the marks of a checkbox, radio button, `range`,

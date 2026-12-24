@@ -130,6 +130,9 @@ input::placeholder, textarea::placeholder { color: light-dark(#757575, #b4b4b4) 
 textarea { overflow: hidden; white-space: pre-wrap; overflow-wrap: break-word;
   font-family: monospace; border: 1px solid light-dark(#767676, #858585); padding: 2px }
 input[type=search i] { box-sizing: border-box }
+input:is([type=date i], [type=time i], [type=datetime-local i], [type=month i], [type=week i]) {
+  font-family: monospace; padding: 0; padding-inline-start: 1px
+}
 /* The border and background of a control whose page sets neither are painted in its own look
    (lode-paint `controls::native_look`), which goes by the ones here. */
 select { box-sizing: border-box; background-color: light-dark(#efefef, #6b6b6b); border: 1px solid light-dark(#767676, #858585);

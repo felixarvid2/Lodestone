@@ -17,6 +17,7 @@ pub use aria::MAX_ARIA_REFERENCES;
 pub use attribute_handles::AttributeHandle;
 pub mod canvas;
 pub mod custom;
+pub mod date_fields;
 mod layers;
 mod name_filter;
 mod named;
