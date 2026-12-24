@@ -344,6 +344,7 @@ impl Engine {
             header_referrer_policy: lode_net::ReferrerPolicy::Default,
             header_csp: lode_net::Csp::default(),
             document_status: 0,
+            document_timing: None,
             next_is_xml: false,
             may_pause: false,
             image_seed: None,
@@ -2037,6 +2038,7 @@ pub struct View {
     /// `build_page` (see the `csp` module).
     header_csp: lode_net::Csp,
     document_status: u16,
+    document_timing: Option<lode_js::dom::ResourceTiming>,
     /// The document being committed can be shown before all of it is parsed (see the
     /// `script_parse` module), taken by `build_page`.
     may_pause: bool,
@@ -4593,6 +4595,7 @@ impl View {
                 self.header_referrer_policy = doc.referrer_policy;
                 self.header_csp = doc.csp.clone();
                 self.document_status = doc.status;
+                self.document_timing = doc.timing.clone();
                 self.next_is_xml = net::is_xml_kind(&doc.kind);
                 // A place to scroll to can be past what is there first.
                 self.may_pause = self.subresource_mode == LoadMode::Deferred
@@ -4938,6 +4941,7 @@ impl View {
         let referrer = self.document_referrer.take();
         let header_csp = std::mem::take(&mut self.header_csp);
         let status = std::mem::take(&mut self.document_status);
+        let timing = self.document_timing.take();
         // Scripts run while the page is parsed (HTML only; an XHTML document runs none).
         let (ahead, mut early_sheets) = (self.ahead.take())
             .filter(|a| a.is_for(&url, encoding, &header_csp, self.header_referrer_policy))
@@ -4954,6 +4958,7 @@ impl View {
         let parsed = match script.as_mut() {
             Some(host) => {
                 host.document_status = status;
+                host.document_timing = timing;
                 host.environment = self.environment;
                 host.set_viewport(self.viewport.style_viewport());
                 host.configure_view(self.hidden, self.max_touch);
