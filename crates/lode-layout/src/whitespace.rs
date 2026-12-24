@@ -1136,6 +1136,10 @@ pub(crate) fn process_with_trim(
                 // nearest ancestor that has one).
                 let greek =
                     style.text_transform == TextTransform::Uppercase && lang_is_greek(doc, *node);
+                // The place to break of a `<wbr>` does not keep the spaces around it apart.
+                let after_space = b.prev_space
+                    && generated.as_deref() == Some("\u{200B}")
+                    && doc.element(*node).is_some_and(|e| e.name == "wbr");
                 let mut base = 0;
                 loop {
                     let mut end = text.len();
@@ -1161,6 +1165,7 @@ pub(crate) fn process_with_trim(
                     base = end;
                     b.reach(index, base);
                 }
+                b.prev_space |= after_space;
             }
         }
     }

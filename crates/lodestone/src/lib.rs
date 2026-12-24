@@ -2326,7 +2326,8 @@ impl View {
         // What reads the layout (scroll-driven work, the observers) belongs to the update.
         let crossed = !deferred && self.refresh_boundaries();
         let loads_fired = self.fire_image_events() | self.fire_sheet_events();
-        if (!deferred && self.post_layout_scripts()) || crossed || loads_fired {
+        let blurred = !deferred && self.fix_focus();
+        if (!deferred && self.post_layout_scripts()) || crossed || loads_fired || blurred {
             // Callbacks can write styles, scroll, or schedule a task. Paint their
             // writes now and sample again on the next pump, never recursively.
             if !deferred && self.update_waits(now).is_none() {
