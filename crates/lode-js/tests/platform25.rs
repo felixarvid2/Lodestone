@@ -1061,3 +1061,87 @@ ok(p.cssRules[3].style.color==="green","recover");
 "#,
     );
 }
+
+#[test]
+fn detached_rule_trees_keep_their_own_children_and_namespaces() {
+    check(
+        r#"
+const sheet=new CSSStyleSheet(),list=sheet.cssRules;
+sheet.replaceSync("@namespace s 'urn:svg'; @media all { @supports(display:flex) { s|rect{color:red} } }");
+const m=list[1],g=m.cssRules[0],p=g.cssRules[0],style=p.style;
+m.deleteRule(0);
+ok(m.parentStyleSheet===sheet && m.cssRules.length===0,"owner");
+ok(g.parentStyleSheet===null && g.parentRule===null && p.parentRule===g && p.parentStyleSheet===null,"detached");
+const before=m.cssText;
+style.color="blue";
+g.insertRule("s|circle{}",1);
+ok(g.cssText.includes("blue") && g.cssRules[1].parentStyleSheet===null && g.cssRules[1].parentRule===g,"local changes");
+ok(m.cssText===before && list===sheet.rules,"sheet unaffected");
+m.insertRule({toString(){sheet.deleteRule(1);return "s|text{}"}});
+ok(!m.parentStyleSheet && !m.cssRules[0].parentStyleSheet && list.length===1,"conversion removed group");
+sheet.deleteRule(0);
+sheet.replaceSync("@page :left{@bottom-center{color:red}} @keyframes a{to{color:green}}");
+const page=list[0],margin=page.cssRules[0],keys=list[1],to=keys.findRule("to");
+sheet.deleteRule(0);
+ok(!page.parentStyleSheet && !margin.parentStyleSheet && margin.parentRule===page,"page");
+keys.deleteRule("100%");
+ok(!to.parentStyleSheet && !to.parentRule && keys.cssRules.length===0,"keyframe");
+"#,
+    );
+}
+
+#[test]
+fn replacing_a_sheet_updates_the_list_and_disconnects_old_rules_only_on_success() {
+    check(
+        r#"
+const s=new CSSStyleSheet(),list=s.cssRules;
+s.replaceSync("@media screen {a{}}");
+const old=list[0],child=old.cssRules[0];
+d.adoptedStyleSheets=Array(64).fill(s);
+let error="";
+try{await s.replace("p{--x:"+"z".repeat(132000)+"}")}catch(e){error=e.name;}
+ok(error==="QuotaExceededError" && old===list[0] && old.parentStyleSheet===s && child.parentStyleSheet===s,"rollback");
+ok((await s.replace("@import 'no.css'; p{color:red}"))===s && s.cssRules===list && list.length===1 && list[0].selectorText==="p","async");
+ok(old.parentStyleSheet===null && child.parentStyleSheet===null && child.parentRule===old,"nested");
+const p=list[0];let inner;
+s.replaceSync({toString(){s.replaceSync("em{}");inner=list[0];return "b{}"}});
+ok(!p.parentStyleSheet && !inner.parentStyleSheet && list[0].selectorText==="b","conversion");
+const el=d.createElement("style");el.textContent="a{}";d.head.appendChild(el);
+error="";
+try{await el.sheet.replace("i{}")}catch(e){error=e.name;}
+ok(error==="NotAllowedError" && el.sheet.cssRules[0].selectorText==="a","owner sheet");
+throws("TypeError",()=>s.replaceSync());
+let second;
+Object.defineProperty(s,"then",{get(){if(!second){second=true;second=s.replace("span{}");}return undefined;}});
+await s.replace("i{}");
+await second;
+ok(list[0].selectorText==="span","thenable");
+"#,
+    );
+}
+
+#[test]
+fn cssom_indexed_rules_are_live_and_keyframe_names_round_trip() {
+    check(
+        r##"
+const s=new CSSStyleSheet();s.replaceSync('@keyframes "none"{from{opacity:0}to{opacity:1}}');
+const list=s.cssRules,k=list[0];
+ok(k.name==="none" && k.cssText.startsWith('@keyframes "none"'),k.cssText);
+for(const value of ["initial","revert-layer","inherit","default","none","unset",""]){
+    k.name=value;
+    ok(k.name===value && k.cssText.startsWith('@keyframes "' +value+'"'),k.cssText);
+}
+ok(k[0]===k.cssRules[0] && k[1].keyText==="100%" && k[2]===undefined,"indexed");
+ok(Object.keys(k).join()==="0,1" && Object.keys(list).join()==="0","enumerate");
+ok(!Reflect.set(k,"1",42)&&!Reflect.defineProperty(list,"0",{value:null}),"readonly");
+k.extra=5;
+const from=k[0];k.deleteRule("from");
+ok(k.length===1 && !(1 in k) && !from.parentRule && !from.parentStyleSheet && k.extra===5,"live");
+ok(k[0]===k.cssRules.item(0) && !Reflect.deleteProperty(k,"0"),"identity");
+throws("TypeError",()=>list.item());
+const next=list.item({valueOf(){s.replaceSync("em{}");return 0}});
+ok(next===list[0] && next.selectorText==="em","convert then read");
+ok(!k.parentStyleSheet && k[0].parentRule===k && !k[0].parentStyleSheet,"subtree");
+"##,
+    );
+}
