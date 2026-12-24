@@ -144,7 +144,7 @@ pub(crate) fn selector_text(source: &str, ns: &crate::selector::Namespaces) -> O
                 out.push('#');
                 out.push_str(&ident(value));
             }
-            String(v) if at == "keyframes" && !v.is_empty() => out.push_str(&ident(v)),
+            String(v) if at == "keyframes" => out.push_str(&crate::serialize_keyframes_name(v)?),
             Function(name)
                 if selector
                     && matches!(

@@ -1061,3 +1061,150 @@ ok(p.cssRules[3].style.color==="green","recover");
 "#,
     );
 }
+
+#[test]
+fn detached_rule_trees_keep_their_own_children_and_namespaces() {
+    check(
+        r#"
+const sheet=new CSSStyleSheet(),list=sheet.cssRules;
+sheet.replaceSync("@namespace s 'urn:svg'; @media all { @supports(display:flex) { s|rect{color:red} } }");
+const m=list[1],g=m.cssRules[0],p=g.cssRules[0],style=p.style;
+m.deleteRule(0);
+ok(m.parentStyleSheet===sheet && m.cssRules.length===0,"owner");
+ok(g.parentStyleSheet===null && g.parentRule===null && p.parentRule===g && p.parentStyleSheet===null,"detached");
+const before=m.cssText;
+style.color="blue";
+g.insertRule("s|circle{}",1);
+ok(g.cssText.includes("blue") && g.cssRules[1].parentStyleSheet===null && g.cssRules[1].parentRule===g,"local changes");
+ok(m.cssText===before && list===sheet.rules,"sheet unaffected");
+m.insertRule({toString(){sheet.deleteRule(1);return "s|text{}"}});
+ok(!m.parentStyleSheet && !m.cssRules[0].parentStyleSheet && list.length===1,"conversion removed group");
+sheet.deleteRule(0);
+sheet.replaceSync("@page :left{@bottom-center{color:red}} @keyframes a{to{color:green}}");
+const page=list[0],margin=page.cssRules[0],keys=list[1],to=keys.findRule("to");
+sheet.deleteRule(0);
+ok(!page.parentStyleSheet && !margin.parentStyleSheet && margin.parentRule===page,"page");
+keys.deleteRule("100%");
+ok(!to.parentStyleSheet && !to.parentRule && keys.cssRules.length===0,"keyframe");
+"#,
+    );
+}
+
+#[test]
+fn replacing_a_sheet_updates_the_list_and_disconnects_old_rules_only_on_success() {
+    check(
+        r#"
+const s=new CSSStyleSheet(),list=s.cssRules;
+s.replaceSync("@media screen {a{}}");
+const old=list[0],child=old.cssRules[0];
+d.adoptedStyleSheets=Array(64).fill(s);
+let error="";
+try{await s.replace("p{--x:"+"z".repeat(132000)+"}")}catch(e){error=e.name;}
+ok(error==="QuotaExceededError" && old===list[0] && old.parentStyleSheet===s && child.parentStyleSheet===s,"rollback");
+ok((await s.replace("@import 'no.css'; p{color:red}"))===s && s.cssRules===list && list.length===1 && list[0].selectorText==="p","async");
+ok(old.parentStyleSheet===null && child.parentStyleSheet===null && child.parentRule===old,"nested");
+const p=list[0];let inner;
+s.replaceSync({toString(){s.replaceSync("em{}");inner=list[0];return "b{}"}});
+ok(!p.parentStyleSheet && !inner.parentStyleSheet && list[0].selectorText==="b","conversion");
+const el=d.createElement("style");el.textContent="a{}";d.head.appendChild(el);
+error="";
+try{await el.sheet.replace("i{}")}catch(e){error=e.name;}
+ok(error==="NotAllowedError" && el.sheet.cssRules[0].selectorText==="a","owner sheet");
+throws("TypeError",()=>s.replaceSync());
+let second;
+Object.defineProperty(s,"then",{get(){if(!second){second=true;second=s.replace("span{}");}return undefined;}});
+await s.replace("i{}");
+await second;
+ok(list[0].selectorText==="span","thenable");
+"#,
+    );
+}
+
+#[test]
+fn cssom_indexed_rules_are_live_and_keyframe_names_round_trip() {
+    check(
+        r##"
+const s=new CSSStyleSheet();s.replaceSync('@keyframes "none"{from{opacity:0}to{opacity:1}}');
+const list=s.cssRules,k=list[0];
+ok(k.name==="none" && k.cssText.startsWith('@keyframes "none"'),k.cssText);
+for(const value of ["initial","revert-layer","inherit","default","none","unset",""]){
+    k.name=value;
+    ok(k.name===value && k.cssText.startsWith('@keyframes "' +value+'"'),k.cssText);
+}
+ok(k[0]===k.cssRules[0] && k[1].keyText==="100%" && k[2]===undefined,"indexed");
+ok(Object.keys(k).join()==="0,1" && Object.keys(list).join()==="0","enumerate");
+ok(!Reflect.set(k,"1",42)&&!Reflect.defineProperty(list,"0",{value:null}),"readonly");
+k.extra=5;
+const from=k[0];k.deleteRule("from");
+ok(k.length===1 && !(1 in k) && !from.parentRule && !from.parentStyleSheet && k.extra===5,"live");
+ok(k[0]===k.cssRules.item(0) && !Reflect.deleteProperty(k,"0"),"identity");
+throws("TypeError",()=>list.item());
+const next=list.item({valueOf(){s.replaceSync("em{}");return 0}});
+ok(next===list[0] && next.selectorText==="em","convert then read");
+ok(!k.parentStyleSheet && k[0].parentRule===k && !k[0].parentStyleSheet,"subtree");
+"##,
+    );
+}
+
+#[test]
+fn cssom_feature_maps_update_independently_and_release_detached_rules() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync("@font-feature-values 'Test Family',X { @annotation { a: 2; } @styleset { x: 1 4; y: 7; x:3 2 } } @font-feature-values X{@styleset{x:3}}");
+const [r,other]=s.rules,m=r.styleset;
+ok(r instanceof CSSFontFeatureValuesRule && r.type===CSSRule.FONT_FEATURE_VALUES_RULE,"class");
+ok(r.fontFamily==='"Test Family", X' && r.annotation.get("a")[0]===2,r.cssText);
+ok(r.swash.size===0 && r.characterVariant.size===0 && r.ornaments.size===0 && r.stylistic.size===0,"all maps");
+ok(m===r.styleset && m.size===2 && m.get("x").join()==="3,2" && !m.has("X"),"initial");
+const copy=m.get("x");copy[0]=20;
+ok(m.get("x")[0]===3,"copy");
+m.set("x",43);
+m.set("z",new Uint16Array([3,5]));
+ok(Array.from(m.keys()).join()==="x,y,z" && Array.from(m.values())[2].join()==="3,5","order");
+ok([...m][0][1].join()==="43" && other.styleset.get("x")[0]===3,"distinct");
+const seen=[];
+m.forEach((v,k,map)=>{seen.push(k);if(k==="x"){map.delete(k);map.set("last",4)}});
+ok(seen.join()==="x,y,z,last"&&!m.delete("none"),"iteration across edits");
+r.fontFamily="New Font, Bar";
+ok(r.fontFamily==='"New Font", Bar' && r.cssText.includes("last: 4;"),r.cssText);
+s.deleteRule(0);
+m.clear();
+ok(!r.parentStyleSheet && !m.size && !r.cssText.includes("@styleset") && other.styleset.has("x"),"detached");
+"##,
+    );
+}
+
+#[test]
+fn cssom_feature_map_proposals_are_bounded_and_escaped_before_writing() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync("@font-feature-values A {}");
+const r=s.rules[0],m=r.styleset;
+let closed=false;
+function* many(){try{for(let i=0;i<17;i++)yield i;}finally{closed=true;}}
+throws("QuotaExceededError",()=>m.set("tooMany",many()));
+ok(closed && !m.size,"iterator close");
+throws("QuotaExceededError",()=>m.set("x".repeat(257),1));
+throws("QuotaExceededError",()=>{r.fontFamily=Array(65).fill("a").join(",");});
+throws("TypeError",()=>m.set("x"));
+throws("SyntaxError",()=>s.insertRule("@font-feature-values serif{}"));
+m.set("a; } } p { color: red", [1,2]);
+r.fontFamily='X"} p {color:red}';
+const other=new CSSStyleSheet();
+other.replaceSync(s.rules[0].cssText);
+ok(other.rules.length===1 && other.rules[0].styleset.size===1,"escape family and key");
+let reads=0;
+m.set("x",{get [Symbol.iterator](){reads++;m.set("inner",0);return function*(){yield 4;yield -1;}}});
+ok(reads===1 && m.has("inner") && m.get("x").join()==="4,4294967295","conversion");
+const names=Array.from({length:256},(_,i)=>"a"+i+":1;").join("");
+s.replaceSync("@font-feature-values A{@styleset{"+names+"}}");
+const big=s.rules[0],saved=big.cssText;
+throws("QuotaExceededError",()=>big.swash.set("x",1));
+ok(big.cssText===saved && big.styleset.size===256,"rollback");
+big.styleset.delete("a0");big.swash.set("x",1);
+ok(big.swash.get("x")[0]===1,"recovery");
+"##,
+    );
+}

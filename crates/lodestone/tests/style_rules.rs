@@ -297,3 +297,25 @@ fn cssom_counter_symbols_change_generated_content_on_the_next_layout() {
         ],
     );
 }
+
+#[test]
+fn replacing_a_constructed_sheet_keeps_the_live_list_and_restyles_its_host() {
+    assert_eq!(
+        said(
+            r#"<!doctype html><span>Should be green</span><script>
+            (async () => {
+                const sheet=new CSSStyleSheet(),rules=sheet.cssRules;
+                sheet.replaceSync("span{color:blue}");
+                const old=rules[0];
+                console.log(String(rules===sheet.cssRules));
+                const result=await sheet.replace("span{color:lime}");
+                console.log(String(result===sheet && rules===sheet.cssRules));
+                document.adoptedStyleSheets=[sheet];
+                old.style.color="red";
+                console.log(getComputedStyle(document.querySelector("span")).color);
+            })().catch(e=>console.log(e.name))
+        </script>"#
+        ),
+        ["true", "true", "rgb(0, 255, 0)"]
+    );
+}
