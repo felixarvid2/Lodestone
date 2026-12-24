@@ -346,7 +346,7 @@ demo = "lists"
 [[category.feature]]
 name = "CSS counters, `attr()` and quotes in `content`"
 status = "supported"
-note = "`counter-reset`, `counter-increment`, `counter-set`, `counter()`, `counters()`, `attr(name)` (string form), `open-quote` and friends, `quotes`; list markers use the `list-item` counter; counter styles: predefined styles and `@counter-style` (no `symbols()`, image symbols or the complex CJK/Ethiopic styles of §7). Typed attributes and fallbacks in content use computed substitution, including URL taint checks. Plain attr(name) reads at box generation. No reversed() counters."
+note = "`counter-reset`, `counter-increment`, `counter-set`, `counter()`, `counters()`, `attr(name)` (string form), `open-quote` and friends, `quotes`; list markers use the `list-item` counter; counter styles: predefined styles and `@counter-style` (no `symbols()`, image symbols or the complex CJK/Ethiopic styles of §7). Scripts can read and edit the name and descriptors of a CSSCounterStyleRule. A system edit can change parameters within the same algorithm. The speak-as descriptor is stored without speech output. Typed attributes and fallbacks in content use computed substitution, including URL taint checks. Plain attr(name) reads at box generation. No reversed() counters."
 demo = "tables"
 
 [[category.feature]]
