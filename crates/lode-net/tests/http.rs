@@ -140,6 +140,24 @@ fn serves_a_200_body_and_sends_the_expected_headers() {
 }
 
 #[test]
+fn the_request_for_a_frame_says_so_and_no_other_does() {
+    let (port, rx, server) = serve(2, |s| respond(s, "200 OK", &[], b""));
+    for (destination, says) in [(Destination::Frame, true), (Destination::Document, false)] {
+        let mut req = FetchRequest::new(u(&format!("http://127.0.0.1:{port}/")), destination);
+        req.headers.push(("Sec-Fetch-Dest".into(), "script".into()));
+        HttpFetcher::new().fetch(&req, &CancelToken::new()).unwrap();
+        let head = rx.recv().unwrap().to_ascii_lowercase();
+        assert_eq!(
+            head.contains("\r\nsec-fetch-dest: iframe\r\n"),
+            says,
+            "{head}"
+        );
+        assert_eq!(head.contains("sec-fetch-dest"), says, "{head}");
+    }
+    server.join().unwrap();
+}
+
+#[test]
 fn default_user_agent_has_the_form_of_a_browsers_and_names_this_one() {
     let (port, rx, server) = serve(1, |s| respond(s, "200 OK", &[], b""));
     fetch(&format!("http://127.0.0.1:{port}/")).unwrap();
@@ -645,6 +663,7 @@ fn forbidden_request_headers_are_dropped() {
         ("Accept-Encoding", "identity"),
         ("Referer", "http://evil.test/"),
         ("Cookie", "a=b"),
+        ("Sec-Fetch-Dest", "iframe"),
     ] {
         req.headers.push((n.into(), v.into()));
     }
@@ -661,6 +680,7 @@ fn forbidden_request_headers_are_dropped() {
         "keep-alive",
         "proxy-authorization",
         "cookie",
+        "sec-fetch-dest",
         "\r\nx-injected",
         "accept-encoding: identity",
     ] {

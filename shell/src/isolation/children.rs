@@ -69,12 +69,16 @@ impl Child {
     ) -> io::Result<Site> {
         let mut source = Source::remote(target.clone(), settings.network)?;
         source.within = Some(reach);
+        source.referrer = (surface.names_owner)
+            .then(|| network::introduce(owner, target))
+            .flatten();
         let mut site = Site::start(&source, settings, false)?;
         // Give the child only the embedding origin. The original path,
         // query, DOM and any parent capabilities stay in the top renderer.
         let msg = Message::Open {
             zoom: 1., // Already included in the child surface scale.
             url: format!("{}/", owner.origin().ascii_serialization()),
+            referrer: None,
             size: surface.size,
             local: false,
             remote: false,

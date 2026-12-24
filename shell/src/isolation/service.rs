@@ -125,6 +125,7 @@ fn get(
         referrer,
         credentials,
         cookie,
+        from,
         ..
     } = message
     else {
@@ -139,8 +140,8 @@ fn get(
     }
     req.headers = headers;
     req.content_type = content_type;
-    // Of this origin, as `request` has checked.
-    req.referrer = referrer.and_then(|r| Url::parse(&r).ok());
+    // An address of this origin or the name of another, as `request` has checked.
+    req.referrer = from.or(referrer).and_then(|r| Url::parse(&r).ok());
     req.cookie = cookie.filter(|_| credentials);
     let mut res = fetcher.fetch(&req, cancel).ok()?;
     let mut room = MAX_SET_COOKIE;
@@ -434,6 +435,7 @@ fn get_foreign(
         content_type,
         credentials,
         sender,
+        referrer,
         ..
     } = message
     else {
@@ -458,6 +460,8 @@ fn get_foreign(
         CredentialsMode::Omit
     };
     req.headers = headers.clone();
+    // Nothing but the page's origin, as `foreign` has checked.
+    req.referrer = referrer.as_ref().and_then(|r| Url::parse(r).ok());
     if *sender != Sender::Unnamed {
         req.mode = RequestMode::Cors;
         req.cors_tainting = true;

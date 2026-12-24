@@ -1,5 +1,6 @@
 //! Shared policy, applied independently by the broker and network service.
 use lode_ipc::{Kind, MAX_URL, Message, Method, Sender};
+use lode_net::referrer::{ReferrerPolicy, referrer_for_policy};
 use lode_net::websocket::request_url;
 use lode_net::{AddressSpace, Destination, Initiator, Url, Verdict, policy::check_request};
 use std::time::Duration;
@@ -72,6 +73,28 @@ pub(super) fn authorize(root: &Url, url: &str, kind: Kind) -> Option<Url> {
     .then_some(target)
 }
 
+/// How a page of `root`'s origin is named to `target` of another: its origin, whatever its Referrer
+/// Policy says, and nothing where an `https` page asks for something over `http`.
+pub(super) fn introduce(root: &Url, target: &Url) -> Option<String> {
+    (root.origin() != target.origin())
+        .then(|| referrer_for_policy(root, target, ReferrerPolicy::StrictOrigin))
+        .flatten()
+        .map(String::from)
+}
+
+/// The same for the next address after a redirect with `headers`, when `from` was named before it.
+/// The server that redirects can ask for silence, but not for more.
+pub(super) fn pass_on(from: &str, next: &Url, headers: &[(String, String)]) -> Option<String> {
+    let from = Url::parse(from).ok()?;
+    let policy = (headers.iter())
+        .filter(|(n, _)| n.eq_ignore_ascii_case("referrer-policy"))
+        .fold(ReferrerPolicy::Default, |p, (_, v)| {
+            ReferrerPolicy::parse_header(v).or(p)
+        });
+    referrer_for_policy(&from, next, policy)?;
+    referrer_for_policy(&from, next, ReferrerPolicy::StrictOrigin).map(String::from)
+}
+
 /// The headers that every request to another origin may have. They need no preflight.
 pub(super) fn simple_header(name: &str, value: &str) -> bool {
     ["accept", "accept-language"]
@@ -101,6 +124,7 @@ pub(super) fn foreign(root: &Url, message: &Message) -> Option<Url> {
         headers,
         content_type,
         sender,
+        referrer,
         ..
     } = message
     else {
@@ -115,6 +139,7 @@ pub(super) fn foreign(root: &Url, message: &Message) -> Option<Url> {
             && content_type.is_none()
     };
     (fits
+        && (referrer.is_none() || *referrer == introduce(root, &target))
         && !matches!(kind, Kind::Document | Kind::Frame)
         && can_borrow(root, &target, destination(*kind)))
     .then_some(target)
@@ -214,16 +239,24 @@ pub(super) fn header(name: &str, value: &str) -> bool {
 }
 
 /// Whether `referrer` is what a document of the origin of `root` may send as the `Referer` of a
-/// request of `kind`: an address there, without credentials and fragment. Navigations have none.
-fn sent_from(root: &Url, kind: Kind, referrer: &str) -> bool {
-    !matches!(kind, Kind::Document | Kind::Frame)
-        && Url::parse(referrer).is_ok_and(|r| {
-            r.as_str() == referrer
-                && r.origin() == root.origin()
-                && r.username().is_empty()
-                && r.password().is_none()
-                && r.fragment().is_none()
-        })
+/// request to that origin: an address there, without credentials and fragment.
+fn sent_from(root: &Url, referrer: &str) -> bool {
+    Url::parse(referrer).is_ok_and(|r| {
+        r.as_str() == referrer
+            && r.origin() == root.origin()
+            && r.username().is_empty()
+            && r.password().is_none()
+            && r.fragment().is_none()
+    })
+}
+
+/// Whether `from` is what the broker may say of who led to a page or frame of `root`'s origin, or
+/// embeds it: another origin and nothing more of an address.
+fn led_from(root: &Url, kind: Kind, method: Method, from: &str) -> bool {
+    matches!(kind, Kind::Document | Kind::Frame)
+        && method == Method::Get
+        && Url::parse(from)
+            .is_ok_and(|f| allowed(&f) && introduce(&f, root).as_deref() == Some(from))
 }
 
 /// A request that may go to the origin of `root`: its URL. Only documents, frames and script
@@ -236,18 +269,21 @@ pub(super) fn request(root: &Url, message: &Message) -> Option<Url> {
         headers,
         content_type,
         referrer,
+        from,
         ..
     } = message
     else {
         return None;
     };
+    let from = (from.as_ref()).is_none_or(|f| led_from(root, *kind, *method, f));
     let method = match kind {
         Kind::Connect => true,
         Kind::Document | Kind::Frame => matches!(method, Method::Get | Method::Post),
         _ => *method == Method::Get,
     };
     (method
-        && referrer.as_ref().is_none_or(|r| sent_from(root, *kind, r))
+        && from
+        && referrer.as_ref().is_none_or(|r| sent_from(root, r))
         && headers.iter().all(|(n, v)| header(n, v))
         && content_type.as_deref().is_none_or(printable))
     .then(|| authorize(root, url, *kind))
@@ -287,7 +323,9 @@ mod tests {
                     content_type: content_type.map(str::to_owned),
                     referrer: None,
                     credentials: true,
+                    discreet: false,
                     cookie: None,
+                    from: None,
                 },
             )
             .is_some()
@@ -321,10 +359,72 @@ mod tests {
             ("about:blank", false),
             ("", false),
         ] {
-            let sent = |kind| sent_from(&root, kind, referrer);
-            assert_eq!(sent(Kind::Style), ok, "{referrer}");
-            assert_eq!(sent(Kind::Connect), ok, "{referrer}");
-            assert!(!sent(Kind::Document) && !sent(Kind::Frame), "{referrer}");
+            assert_eq!(sent_from(&root, referrer), ok, "{referrer}");
+        }
+    }
+    #[test]
+    fn another_origin_learns_the_origin_of_a_page_and_no_more() {
+        let url = |s: &str| Url::parse(s).unwrap();
+        let root = url("https://a.example/shop?q=secret#x");
+        let named = Some("https://a.example/".to_owned());
+        assert_eq!(introduce(&root, &url("https://b.example/x")), named);
+        for target in ["http://b.example/", "https://a.example/y"] {
+            assert_eq!(introduce(&root, &url(target)), None, "{target}");
+        }
+        assert_eq!(
+            introduce(&url("file:///a"), &url("https://b.example/")),
+            None
+        );
+
+        let foreign = |referrer: &str| {
+            let message = Message::Foreign {
+                id: 1,
+                url: "https://b.example/a.png".into(),
+                kind: Kind::Image,
+                method: Method::Get,
+                headers: vec![],
+                content_type: None,
+                credentials: false,
+                sender: Sender::Unnamed,
+                referrer: Some(referrer.into()),
+            };
+            foreign(&root, &message).is_some()
+        };
+        assert!(foreign("https://a.example/"));
+        for referrer in [
+            "https://a.example/shop?q=secret",
+            "https://a.example",
+            "https://b.example/",
+            "https://a.example/\r\nCookie: a=b",
+            "",
+        ] {
+            assert!(!foreign(referrer), "{referrer}");
+        }
+
+        let led = |from, kind, method| led_from(&url("https://b.example/"), kind, method, from);
+        assert!(led("https://a.example/", Kind::Document, Method::Get));
+        assert!(led("https://a.example/", Kind::Frame, Method::Get));
+        assert!(!led("https://a.example/", Kind::Document, Method::Post));
+        assert!(!led("https://a.example/", Kind::Image, Method::Get));
+        for from in ["https://a.example/x", "https://b.example/", "file:///a", ""] {
+            assert!(!led(from, Kind::Document, Method::Get), "{from}");
+        }
+
+        let next = |to: &str, policy: &[&str]| {
+            let headers: Vec<_> = (policy.iter())
+                .map(|p| ("Referrer-Policy".to_owned(), (*p).to_owned()))
+                .collect();
+            pass_on("https://a.example/", &url(to), &headers)
+        };
+        assert_eq!(next("https://c.example/x", &[]), named);
+        assert_eq!(next("https://c.example/x", &["unsafe-url"]), named);
+        for (to, policy) in [
+            ("https://c.example/", &["no-referrer"][..]),
+            ("https://c.example/", &["no-referrer", "unknown"]),
+            ("https://c.example/", &["same-origin"]),
+            ("http://c.example/", &["unsafe-url"]),
+        ] {
+            assert_eq!(next(to, policy), None, "{to} {policy:?}");
         }
     }
     #[test]
@@ -363,6 +463,7 @@ mod tests {
                     content_type: content_type.map(str::to_owned),
                     credentials: false,
                     sender,
+                    referrer: None,
                 };
                 (foreign(&root, &message).is_some(), only_gets(&message))
             };
@@ -412,6 +513,7 @@ mod tests {
                     content_type: None,
                     credentials: false,
                     sender: Sender::Own,
+                    referrer: None,
                 },
             )
             .is_some()

@@ -631,6 +631,9 @@ pub enum NavigationCause {
 pub struct NavigationRequest {
     pub url: Url,
     pub cause: NavigationCause,
+    /// The `Referer` that goes with it, as the page's Referrer Policy says. `None` as well for a
+    /// question about where a redirect led.
+    pub referrer: Option<Url>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -2094,6 +2097,17 @@ impl View {
         self.request(NavigationCause::Embedder, target)
     }
 
+    /// [`Self::load_url`] for a page that a document of `referrer`'s origin led to, in another
+    /// view: the request and `document.referrer` name that origin, and nothing more of the URL.
+    pub fn load_url_from(&mut self, url: Url, referrer: Url) -> NavigationId {
+        let mut entry = HistoryEntry::new(url, Source::Url);
+        entry.referrer = Some(Box::new(referrer::NavReferrer {
+            source: referrer,
+            policy: lode_net::ReferrerPolicy::StrictOrigin,
+        }));
+        self.request(NavigationCause::Embedder, NavTarget::Push(entry))
+    }
+
     /// Loads `html` as a document whose URL is `base_url`. Returns the request's id; see
     /// [`LoadMode`].
     pub fn load_html(&mut self, html: &str, base_url: Url) -> NavigationId {
@@ -2501,13 +2515,13 @@ impl View {
         }
         page.paint_stale |= run.mutated;
         self.frame_events(run.events);
-        // Form submissions the frames' scripts asked for (never inside a script).
-        let mut forms = Vec::new();
+        // Navigations the frames' scripts asked for (never inside a script).
+        let mut actions = Vec::new();
         if let Some(page) = &self.page {
-            page.subframes.take_form_requests(&mut forms);
+            page.subframes.take_actions(&mut actions);
         }
-        for (path, plan) in forms {
-            self.apply_frame_form_plan(&path, plan, false);
+        for (path, action) in actions {
+            self.apply_frame_action(&path, action);
         }
         run.next_wakeup
     }
@@ -3914,6 +3928,7 @@ impl View {
                 self.delegate.navigation_request(&NavigationRequest {
                     url: doc.url.clone(),
                     cause,
+                    referrer: None,
                 })
             });
             if decision == NavigationDecision::Deny {
@@ -4439,6 +4454,8 @@ impl View {
         let request = NavigationRequest {
             url: url.clone(),
             cause,
+            referrer: (entry.referrer.as_ref())
+                .and_then(|r| lode_net::referrer::referrer_for_policy(&r.source, &url, r.policy)),
         };
         if self.delegate.navigation_request(&request) == NavigationDecision::Deny {
             return LoadOutcome::Failed(LoadError::Denied);
@@ -4569,6 +4586,7 @@ impl View {
                 self.delegate.navigation_request(&NavigationRequest {
                     url: doc.url.clone(),
                     cause,
+                    referrer: None,
                 })
             });
             if decision == NavigationDecision::Deny {
@@ -4643,6 +4661,7 @@ impl View {
         let request = NavigationRequest {
             url: url.clone(),
             cause,
+            referrer: None,
         };
         if self.delegate.navigation_request(&request) == NavigationDecision::Deny {
             return LoadOutcome::Failed(LoadError::Denied);
