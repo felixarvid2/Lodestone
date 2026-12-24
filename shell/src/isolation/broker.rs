@@ -60,6 +60,8 @@ pub(super) struct Settings {
     pub(super) full: bool,
     pub(super) window: bool,
     pub(super) network: bool,
+    /// Called when an answer or an event of a WebSocket has come, from another thread.
+    pub(super) wake: requests::Wake,
     /// Shared by the tabs of a window. No child process gets it.
     pub(super) cookies: Option<CookieJar>,
 }
@@ -222,6 +224,7 @@ impl Site {
                 settings.executable.clone(),
                 &source.url,
                 args,
+                settings.wake.clone(),
             ))
         } else {
             None

@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Cursor, Read, Write};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
     mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
 };
 use std::time::{Duration, Instant};
@@ -660,6 +660,8 @@ struct Page {
     engine: Engine,
     /// What the last failed submission said.
     tip: Option<Tip>,
+    /// How long until the next look for what other threads have.
+    look: Duration,
     embedded: Option<u64>,
     view: View,
     lock: Lock,
@@ -747,8 +749,7 @@ impl Page {
             fonts,
         );
         let mut view = engine.create_view_with(viewport(size), services);
-        // `View::awaits_wake` needs one.
-        view.set_waker(Arc::new(|| {}));
+        view.set_waker(Arc::new(|| NEWS.store(true, Ordering::Relaxed)));
         // The document is there when the load returns, its sheets and frames arrive together. In
         // the renderer of a frame that document is the frame itself, which is bound below.
         if lock.child.is_none() {
@@ -794,6 +795,7 @@ impl Page {
         Ok(Self {
             engine,
             tip: None,
+            look: FIRST_LOOK,
             embedded,
             view,
             lock,
@@ -1063,8 +1065,16 @@ impl Page {
             .take(256)
             .collect();
         let hide = self.tip.as_ref().map(|t| t.until);
-        // Nothing can wake the broker, so it looks for what comes from other threads.
-        let look = (self.view.awaits_wake()).then(|| Instant::now() + LOOK);
+        // Only an answer wakes the broker, so it looks for what comes from other threads: soon
+        // after something came, which often leads to more, then ever less often.
+        if NEWS.swap(false, Ordering::Relaxed) {
+            self.look = FIRST_LOOK;
+        }
+        let look = (self.view.awaits_wake()).then(|| {
+            let wait = self.look;
+            self.look = (wait * 2).min(LOOK);
+            Instant::now() + wait
+        });
         let next_ms = (status.next_wakeup.into_iter())
             .chain(hide)
             .chain(look)
@@ -1116,8 +1126,12 @@ fn heard(act: Socket, body: Vec<u8>) -> Option<SocketEvent> {
     })
 }
 
-/// How often a page looks whether something that it waits for has come.
+/// How often a page looks whether something that it waits for has come, at the least.
 const LOOK: Duration = Duration::from_millis(50);
+/// How soon it looks after something came.
+const FIRST_LOOK: Duration = Duration::from_millis(1);
+/// Whether an answer came or another thread had something for the page since its last turn.
+static NEWS: AtomicBool = AtomicBool::new(false);
 /// How long the page runs before the pipe's owner looks for answers to its requests.
 const PATIENCE: Duration = Duration::from_millis(2);
 /// How long the last requests of a page that leaves for another origin may take to come here.
@@ -1186,6 +1200,9 @@ impl Pending {
         self.settle(receive(input)?)
     }
     fn settle(&mut self, packet: Packet) -> io::Result<bool> {
+        if packet.0 != Message::Queued {
+            NEWS.store(true, Ordering::Relaxed);
+        }
         match packet.0 {
             Message::Queued => Ok(false),
             Message::Beginning { id, .. } => {

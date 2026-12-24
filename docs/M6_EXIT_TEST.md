@@ -132,6 +132,11 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-24, evening: gates 2 and 5, waiting in the sandbox. An answer from the network lay there
+  until the page's next look, up to 50 ms later, and only then could the next request leave. Now an
+  answer wakes the host, and a page looks again 1 ms after something came. A local page with 300
+  scripts loads in 0.2 s, before 3.3 s; with 100 ms for each answer 6.2 s, before 8.4 s. The
+  `load` event of discord.com/login came after 11.6 s, before 15.6 s (one run each).
 - 2026-12-24, afternoon: gate 3, idle pages with animations. IKEA's start page has some 150 endless
   fading placeholders below the fold, and each frame of theirs painted the page and had its layout
   observers measure every target: 68 % of a processor at rest, now 14 %. Animations that nobody sees

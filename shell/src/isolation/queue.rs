@@ -38,6 +38,8 @@ pub(super) struct Queue<T> {
     pending: Mutex<VecDeque<T>>,
     available: Condvar,
     closed: AtomicBool,
+    /// Whether there is news for the tab's page.
+    rung: AtomicBool,
 }
 
 fn supersedes(new: &Command, last: &Command) -> bool {
@@ -80,6 +82,7 @@ impl<T> Default for Queue<T> {
             pending: Mutex::default(),
             available: Condvar::new(),
             closed: AtomicBool::new(false),
+            rung: AtomicBool::new(false),
         }
     }
 }
@@ -120,27 +123,38 @@ impl Queue<Command> {
         true
     }
 
-    /// A live tab ticks on timeout. A stopped one sleeps until a host
-    /// command or shutdown. The single consumer always drops the guard
-    /// before executing the returned command.
-    pub(super) fn next(&self, interval: Option<Duration>) -> Option<Command> {
-        let pending = self.pending.lock().unwrap();
+    /// A live tab ticks after `wait`, or already after `least` if there is news for it. A stopped
+    /// one (`None`) sleeps until a host command or shutdown. The single consumer always drops the
+    /// guard before executing the returned command.
+    pub(super) fn next(&self, interval: Option<(Duration, Duration)>) -> Option<Command> {
+        let mut pending = self.pending.lock().unwrap();
         let idle = |q: &mut VecDeque<Command>| q.is_empty() && !self.closed();
-        let mut pending = match interval {
-            None => self.available.wait_while(pending, idle).unwrap(),
-            Some(wait) => {
-                self.available
-                    .wait_timeout_while(pending, wait, idle)
-                    .unwrap()
-                    .0
-            }
+        let Some((least, wait)) = interval else {
+            let mut pending = self.available.wait_while(pending, idle).unwrap();
+            return pending.pop_front();
         };
+        let quiet = |q: &mut VecDeque<Command>| idle(q) && !self.rung.load(Ordering::Relaxed);
+        pending = (self.available.wait_timeout_while(pending, least, idle))
+            .unwrap()
+            .0;
+        pending = (self.available)
+            .wait_timeout_while(pending, wait.saturating_sub(least), quiet)
+            .unwrap()
+            .0;
         if self.closed() {
             return None;
         }
-        pending
-            .pop_front()
-            .or_else(|| interval.map(|_| Command::Send(Message::Tick)))
+        pending.pop_front().or_else(|| {
+            self.rung.store(false, Ordering::Relaxed);
+            Some(Command::Send(Message::Tick))
+        })
+    }
+
+    /// There is news for the page: ends the wait for the next tick.
+    pub(super) fn ring(&self) {
+        let _pending = self.pending.lock().unwrap();
+        self.rung.store(true, Ordering::Relaxed);
+        self.available.notify_one();
     }
 }
 
@@ -186,7 +200,7 @@ mod tests {
         assert!(queue.push(motion(20.)));
         assert!(queue.push(Command::Send(Message::Input(Input::Text("x".into())))));
         assert!(queue.push(motion(30.)));
-        let next = || queue.next(Some(Duration::ZERO)).unwrap();
+        let next = || queue.next(Some((Duration::ZERO, Duration::ZERO))).unwrap();
         assert!(matches!(next(), Command::Pointer(Input::Move(999., _))));
         assert!(matches!(
             next(),
@@ -239,7 +253,7 @@ mod tests {
             assert!(q.push(barrier));
             assert!(q.next_input(Batch::Input).is_some());
             assert!(q.next_input(Batch::Input).is_none());
-            assert!(q.next(Some(Duration::ZERO)).is_some());
+            assert!(q.next(Some((Duration::ZERO, Duration::ZERO))).is_some());
         }
     }
     #[test]
@@ -273,6 +287,30 @@ mod tests {
         assert!(sender.push(motion(10.)));
         drop(sender);
         assert!(queue.next(None).is_none());
+    }
+    #[test]
+    fn news_ends_the_wait_for_one_tick() {
+        let q = Queue::default();
+        q.ring();
+        assert!(q.push(motion(1.)));
+        let next = |least, wait| {
+            let start = std::time::Instant::now();
+            let interval = (Duration::from_millis(least), Duration::from_millis(wait));
+            (q.next(Some(interval)).unwrap(), start.elapsed())
+        };
+        assert!(matches!(next(0, 0).0, Command::Pointer(_)));
+        // It keeps for the next tick, which still comes no sooner than it may.
+        let (tick, time) = next(20, 3_600_000);
+        assert!(matches!(tick, Command::Send(Message::Tick)));
+        assert!(time >= Duration::from_millis(20));
+        let (tick, time) = next(0, 20);
+        assert!(matches!(tick, Command::Send(Message::Tick)));
+        assert!(time >= Duration::from_millis(20));
+        std::thread::scope(|s| {
+            s.spawn(|| q.ring());
+            let (tick, _) = next(1, 3_600_000);
+            assert!(matches!(tick, Command::Send(Message::Tick)));
+        });
     }
     #[test]
     fn closing_wakes_a_stopped_worker() {

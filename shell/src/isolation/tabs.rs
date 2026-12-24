@@ -85,10 +85,12 @@ pub(super) struct Tab {
 impl Tab {
     fn spawn(
         source: Source,
-        settings: Settings,
+        mut settings: Settings,
         wake: EventLoopProxy<()>,
     ) -> std::io::Result<Self> {
         let (tx, rx) = queue::channel();
+        let bell = rx.clone();
+        settings.wake = Arc::new(move || bell.ring());
         let allow_batch = !settings.remote;
         let mailbox = Arc::new(Mailbox::default());
         let shared = mailbox.clone();
@@ -97,6 +99,7 @@ impl Tab {
             .spawn(move || {
                 let drive = |session: &mut Session| -> std::io::Result<()> {
                     let mut paint = true;
+                    let mut turn = std::time::Instant::now();
                     while !rx.closed() {
                         let background = shared.background.load(Ordering::Acquire);
                         if !background && paint {
@@ -121,11 +124,18 @@ impl Tab {
                         } else {
                             session.download = None;
                         }
-                        let wait = session
-                            .next
-                            .unwrap_or(Duration::from_secs(1))
-                            .max(Duration::from_millis(if background { 250 } else { 16 }));
-                        let Some(cmd) = rx.next(Some(wait)) else {
+                        // A page that paints has 60 turns a second. One that loads and shows
+                        // nothing new does not wait for the next of them.
+                        let least = if background {
+                            Duration::from_millis(250)
+                        } else if paint {
+                            Duration::from_millis(16).saturating_sub(turn.elapsed())
+                        } else {
+                            Duration::from_millis(1)
+                        };
+                        let wait = session.next.unwrap_or(Duration::from_secs(1)).max(least);
+                        let wait = Some((least, wait));
+                        let Some(cmd) = rx.next(wait) else {
                             break;
                         };
                         // Closing a tab discards queued input even during a slow load.
@@ -143,6 +153,7 @@ impl Tab {
                         };
                         let renderer = session.renderer_id();
                         let start = std::time::Instant::now();
+                        turn = start;
                         apply(session, cmd)?;
                         // Only skip a frame after an idle timer. User input,
                         // refresh on selection and initial paint always publish.

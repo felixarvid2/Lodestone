@@ -48,6 +48,7 @@ mod block_reuse;
 mod box_reuse;
 mod contain_intrinsic;
 mod coords;
+mod details_content;
 mod emphasis;
 mod flex_once;
 mod float_lines;

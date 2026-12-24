@@ -94,7 +94,9 @@ In place or being built:
   most 512 ancestors (`MAX_DEPTH`).
 - `<details>` (`details.rs`): the click target walk goes at most 256 ancestors up (`MAX_ANCESTORS`);
   a toggle and the load-time exclusivity pass walk the document once (O(nodes), no new cap); box
-  generation scans the children of a closed `details` once for its first `summary`.
+  generation scans each `details` element's children once to find its first `summary` and wrap the
+  rest in one `::details-content` box, which adds one nesting level to the existing `MAX_DEPTH`
+  box-generation cap and generates no children when its `content-visibility` is `hidden`.
 - Declarative refresh (`refresh.rs`): a delay over 24 h (`MAX_DELAY`, also any digit run that
   overflows) is ignored; after 20 consecutive delay-0 refreshes (`MAX_INSTANT_REFRESHES`) with no
   other navigation between them the next is dropped (loop guard); the target is checked like a link

@@ -5626,6 +5626,7 @@ impl PseudoSet {
         if old.before.is_some() != new.before.is_some()
             || old.after.is_some() != new.after.is_some()
             || old.marker.is_some() != new.marker.is_some()
+            || old.details_content.is_some() != new.details_content.is_some()
             || old.first_letter.is_some() != new.first_letter.is_some()
         {
             return ChangeKind::BoxTree;
@@ -5645,6 +5646,9 @@ impl PseudoSet {
         }
         same_selection.before.clone_from(&new.before);
         same_selection.after.clone_from(&new.after);
+        same_selection
+            .details_content
+            .clone_from(&new.details_content);
         if same_selection == *new {
             kind
         } else {
@@ -5659,6 +5663,7 @@ pub(crate) struct PseudoSet {
     before: Option<SharedStyle>,
     after: Option<SharedStyle>,
     marker: Option<SharedStyle>,
+    details_content: Option<SharedStyle>,
     backdrop: Option<SharedStyle>,
     first_letter: Option<Box<FirstLetterEntry>>,
     selection: Option<SelectionStyle>,
@@ -5672,6 +5677,7 @@ impl PseudoSet {
             && self.after.is_none()
             && self.backdrop.is_none()
             && self.marker.is_none()
+            && self.details_content.is_none()
             && self.only_boxes()
     }
     /// Whether there are styles of boxes only, none of a part of the text.
@@ -5687,6 +5693,7 @@ impl PseudoSet {
             PseudoElement::Before => self.before.as_ref(),
             PseudoElement::After => self.after.as_ref(),
             PseudoElement::Marker => self.marker.as_ref(),
+            PseudoElement::DetailsContent => self.details_content.as_ref(),
             PseudoElement::Backdrop => self.backdrop.as_ref(),
             PseudoElement::Placeholder => self.placeholder.as_ref(),
             _ => None,
@@ -5753,6 +5760,10 @@ pub enum PseudoElement {
     Before,
     After,
     Marker,
+    /// The content wrapper of a `<details>` element: the non-summary children as a block
+    /// container box (CSS Pseudo-Elements 4 §3.3; HTML §15.5.4). Present for every HTML
+    /// `details` element; `<details>`'s `::before` / `::after` remain its first and last boxes.
+    DetailsContent,
     /// The first letter of the first formatted line of a block container (CSS Pseudo-Elements 4
     /// §2.2). Its style only has the properties that apply to it (see
     /// [`StyledDocument::first_letter_style`], which is how layout reads it).
@@ -6783,6 +6794,7 @@ impl StyledDocument {
             before: take(&mut self.pseudo, &(i, PseudoElement::Before)),
             after: take(&mut self.pseudo, &(i, PseudoElement::After)),
             marker: take(&mut self.pseudo, &(i, PseudoElement::Marker)),
+            details_content: take(&mut self.pseudo, &(i, PseudoElement::DetailsContent)),
             backdrop: take(&mut self.pseudo, &(i, PseudoElement::Backdrop)),
             first_letter: take(&mut self.first_letter, &i),
             selection: take(&mut self.selection, &i),
@@ -6798,6 +6810,10 @@ impl StyledDocument {
             before: self.pseudo.get(&(i, PseudoElement::Before)).cloned(),
             after: self.pseudo.get(&(i, PseudoElement::After)).cloned(),
             marker: self.pseudo.get(&(i, PseudoElement::Marker)).cloned(),
+            details_content: self
+                .pseudo
+                .get(&(i, PseudoElement::DetailsContent))
+                .cloned(),
             backdrop: self.pseudo.get(&(i, PseudoElement::Backdrop)).cloned(),
             first_letter: self.first_letter.get(&i).cloned(),
             selection: self.selection.get(&i).cloned(),

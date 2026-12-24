@@ -148,6 +148,7 @@ pub(crate) struct IndexCore {
     before: Buckets,
     after: Buckets,
     marker: Buckets,
+    details_content: Buckets,
     first_letter: Buckets,
     first_line: Buckets,
     selection: Buckets,
@@ -375,6 +376,7 @@ impl<'a> RuleIndex<'a> {
             before: Buckets::default(),
             after: Buckets::default(),
             marker: Buckets::default(),
+            details_content: Buckets::default(),
             first_letter: Buckets::default(),
             first_line: Buckets::default(),
             selection: Buckets::default(),
@@ -439,6 +441,7 @@ impl<'a> RuleIndex<'a> {
                         Some(PseudoElement::Before) => &mut ix.before,
                         Some(PseudoElement::After) => &mut ix.after,
                         Some(PseudoElement::Marker) => &mut ix.marker,
+                        Some(PseudoElement::DetailsContent) => &mut ix.details_content,
                         Some(PseudoElement::FirstLetter) => &mut ix.first_letter,
                         Some(PseudoElement::Selection) => &mut ix.selection,
                         Some(PseudoElement::Placeholder) => &mut ix.placeholder,
@@ -544,6 +547,7 @@ impl<'a> RuleIndex<'a> {
             Some(PseudoElement::Before) => &self.before,
             Some(PseudoElement::After) => &self.after,
             Some(PseudoElement::Marker) => &self.marker,
+            Some(PseudoElement::DetailsContent) => &self.details_content,
             Some(PseudoElement::FirstLetter) => &self.first_letter,
             Some(PseudoElement::FirstLine) => &self.first_line,
             Some(PseudoElement::Selection) => &self.selection,
@@ -6616,6 +6620,7 @@ const PART_PLACEHOLDER: u8 = 4;
 const PART_FIRST_LETTER: u8 = 5;
 const PART_HIGHLIGHT: u8 = 6;
 const PART_SELECTION: u8 = 7;
+const PART_DETAILS_CONTENT: u8 = 8;
 
 /// What a later incremental restyle needs to know about the walk that built a
 /// [`StyledDocument`] (see [`crate::restyle`]).
@@ -7290,6 +7295,9 @@ impl<'a, 'o> Pass<'a, 'o> {
             add(PART_AFTER, PseudoElement::After);
             if style.display.is_list_item() {
                 add(PART_MARKER, PseudoElement::Marker);
+            }
+            if doc.is_details(el) {
+                add(PART_DETAILS_CONTENT, PseudoElement::DetailsContent);
             }
             if lode_dom::forms::text_control(doc, el).is_some() {
                 add(PART_PLACEHOLDER, PseudoElement::Placeholder);
@@ -8147,6 +8155,62 @@ impl<'a, 'o> Pass<'a, 'o> {
             );
             spare.give(pc);
             out.keep_pseudo(el, which, ps, pseudos_before.get(which));
+        }
+        // `::details-content` (CSS Pseudo-Elements 4 §3.3): the wrapper of a `details`
+        // element's non-summary children. It inherits from the details element and every
+        // property supported by the engine applies (display, background, margins, custom
+        // properties, ...). Present for every HTML `details`, closed or open; the UA sheet
+        // hides it while closed with `content-visibility`.
+        if doc.is_details(el) {
+            let mut matched = views.matching(&mut *budget, Some(PseudoElement::DetailsContent));
+            cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
+            parts.add(PART_DETAILS_CONTENT, &matched, &sets.sheet_ids);
+            plain &= !read_element_data(&matched);
+            if !matched.is_empty() {
+                let (pc, _, _) = cascade_declarations(
+                    sheets,
+                    &matched,
+                    &sets.layer_keys,
+                    (&[], &[]),
+                    false,
+                    &VarEnv {
+                        samples: None,
+                        vars: &vars,
+                        reg: &*registry,
+                        parent: &style,
+                        rem,
+                        vp,
+                        cq: cq.units(vp),
+                        fonts,
+                        env,
+                        doc,
+                        el,
+                        sibling_index,
+                    },
+                    &*hasher,
+                    &mut *var_budget,
+                    &mut *spare,
+                );
+                out.pseudo_inherits |= inherited_loners(&pc);
+                let (ps, _) = compute_element(
+                    &pc,
+                    &style,
+                    &extra,
+                    rem,
+                    vp,
+                    cq.units(vp),
+                    fonts,
+                    palette_rules,
+                );
+                spare.give(pc);
+                plain &= !ps.has_motion() && ps.animation.is_none();
+                out.keep_pseudo(
+                    el,
+                    PseudoElement::DetailsContent,
+                    ps,
+                    pseudos_before.get(PseudoElement::DetailsContent),
+                );
+            }
         }
         // The marker of a list item (CSS Lists 3 §3.1): only the properties that apply to
         // `::marker` are cascaded; it inherits from the list item.
