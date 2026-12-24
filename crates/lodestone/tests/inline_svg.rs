@@ -116,7 +116,7 @@ fn height_limits_and_stretched_heights_reach_the_width_through_the_ratio() {
         let mut page = String::from(
             "<!DOCTYPE html><style>.w{display:flex;width:500px}\
              svg{display:block}.h{height:60px}.c{flex-direction:column}.s{align-items:start}\
-             .i{display:inline-block;width:auto}</style>",
+             .i{display:inline-block;width:auto}.g{display:grid}</style>",
         );
         let cases = [
             ("", "", "500x250"),
@@ -134,6 +134,8 @@ fn height_limits_and_stretched_heights_reach_the_width_through_the_ratio() {
             ("h", "margin:10px", "80x40"),
             ("h", "margin:auto 0", "500x250"),
             ("i", "min-height:300px", "600x300"),
+            ("g", "max-height:50%", "250x125"),
+            ("g h", "max-height:100%", "120x60"),
         ];
         for (class, style, _) in cases {
             page += &format!(
