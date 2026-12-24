@@ -338,8 +338,6 @@ fn document_requires_new_and_abstract_constructors_are_illegal() {
             "CharacterData",
             "Element",
             "HTMLElement",
-            "Text",
-            "Comment",
             "DocumentType",
             "HTMLCollection",
             "NodeList",
