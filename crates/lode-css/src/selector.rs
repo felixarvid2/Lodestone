@@ -842,8 +842,13 @@ fn parse_compound(
     }
     let mut c = Compound::default();
     let mut any = parse_type_selector(toks, pos, ns, &mut c)?;
+    // Whether one of the first `seen` is a pseudo-element without a box: each is looked at once,
+    // as there may be many.
+    let (mut unrendered, mut seen) = (false, 0);
     loop {
-        if c.is_unrendered()
+        unrendered |= c.pseudos[seen..].contains(&Pseudo::State(State::Unrendered));
+        seen = c.pseudos.len();
+        if unrendered
             && match toks.get(*pos) {
                 Some(Token::Colon) => {
                     toks.get(*pos + 1) == Some(&Token::Colon)
