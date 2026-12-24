@@ -4426,3 +4426,71 @@ fn errors_of_a_clicked_handler_attribute_have_its_place_in_the_document() {
         );
     });
 }
+
+/// Heights, positions and margins are Chromium's.
+#[test]
+fn auto_margins_centre_a_box_whose_height_is_its_contents() {
+    big_stack(|| {
+        let (_, events) = load(
+            true,
+            r#"<style>.w{position:relative;height:200px;width:200px}
+            .w>*{position:absolute;inset:0;margin:auto;width:50px;height:fit-content}
+            i{display:block;height:40px}</style>
+            <section class=w><p><i></i></section>
+            <section class=w><p style="margin-top:10px"><i></i></section>
+            <section class=w><p style="margin-bottom:10px"><i></i></section>
+            <section class=w><p style="top:30px;padding:5px"><i></i></section>
+            <section class=w><p style="max-height:20px"><i></i></section>
+            <section class=w><p><i style="height:300px"></i></section>
+            <section class=w><p style="align-self:end"><i></i></section>
+            <section class=w><p style="height:max-content;bottom:auto"><i></i></section>
+            <section class=w><p style="height:auto;max-height:50px"><i></i></section>
+            <section class=w><p style="height:auto"><i></i></section>
+            <section class=w><p style="height:auto;aspect-ratio:1"><i></i></section>
+            <section class=w><p style="height:auto;width:auto;aspect-ratio:2;margin:0"><i></i></section>
+            <section class=w><p style="height:50px;width:auto;aspect-ratio:1;margin:0"><i></i></section>
+            <section class=w><p style="height:auto;width:auto;aspect-ratio:2;margin:0;right:auto"><i></i></section>
+            <section class=w><p><i></i><b style="position:absolute;bottom:0;right:0;height:9px"></b></section>
+            <script>console.log([...document.querySelectorAll(".w>*")].map(e => {
+                const r = e.getBoundingClientRect(), p = e.parentNode.getBoundingClientRect();
+                const c = getComputedStyle(e), b = e.querySelector("b");
+                return [r.y - p.y, r.height, r.width, parseInt(c.marginTop), parseInt(c.bottom)]
+                    .concat(b ? b.getBoundingClientRect().bottom - p.y : []).join()}).join(" "))</script>"#,
+        );
+        assert_eq!(
+            messages(&events),
+            [
+                "80,40,50,80,0 10,40,50,10,0 150,40,50,150,0 90,50,60,60,0 90,20,50,90,0 \
+                 -50,300,50,-50,0 80,40,50,80,0 0,40,50,0,160 75,50,50,75,0 0,200,50,0,0 \
+                 75,50,50,75,0 0,100,200,0,100 0,50,50,0,150 0,200,400,0,0 80,40,50,80,0,120"
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_modal_dialog_and_a_popover_are_centred_and_stay_in_the_view() {
+    big_stack(|| {
+        let (_, events) = load(
+            true,
+            r#"<dialog id=a>a</dialog><dialog id=b><p style="width:900px;height:900px"></dialog>
+            <section id=c popover>c</section><script>
+            const show = e => { const r = e.getBoundingClientRect(), c = getComputedStyle(e);
+                console.log(innerWidth - r.width - 2 * r.x, innerHeight - r.height - 2 * r.y, r.y > 16,
+                    c.maxHeight, c.overflow, innerWidth - r.width) };
+            a.showModal(); show(a); a.close(); b.showModal(); show(b); b.close();
+            c.showPopover(); show(c)</script>"#,
+        );
+        assert!(
+            messages(&events)
+                .iter()
+                .map(|m| m.rsplit_once(' ').unwrap().0)
+                .eq([
+                    "0 0 true calc(100% - 38px) auto",
+                    "0 0 false calc(100% - 38px) auto",
+                    "0 0 true none auto"
+                ]),
+            "{events:?}"
+        );
+    });
+}

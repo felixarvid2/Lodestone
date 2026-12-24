@@ -650,8 +650,11 @@ pub(crate) struct AbsVertical {
     bottom: Option<f32>,
     cb_y: f32,
     cb_height: f32,
-    /// Used top and bottom margins.
+    /// Used top and bottom margins; zero for one that is still `auto`.
     margins: (f32, f32),
+    /// Between two offsets the `auto` ones of the margins take what the height leaves: `true`
+    /// for each of them when the height is only known after the layout.
+    auto_margins: Option<(bool, bool)>,
     /// Vertical padding and borders.
     vedges: f32,
     align: Option<StaticAlign>,
@@ -662,6 +665,17 @@ pub(crate) struct AbsVertical {
 }
 
 impl AbsVertical {
+    /// The used margins of a box between two offsets whose height without them leaves `free`
+    /// (`None`: an `auto` margin).
+    fn solve_margins(free: f32, mt: Option<f32>, mb: Option<f32>) -> (f32, f32) {
+        match (mt, mb) {
+            (None, None) => (free / 2.0, free / 2.0),
+            (None, Some(mb)) => (free - mb, mb),
+            (Some(mt), None) => (mt, free - mt),
+            (Some(mt), Some(mb)) => (mt, mb),
+        }
+    }
+
     /// Top of the margin box, relative to the containing block's top padding edge, for a
     /// content height `h`.
     fn margin_top(&self, h: f32) -> f32 {
@@ -1944,12 +1958,23 @@ fn self_alignment(a: Option<AlignItems>, table: bool) -> Option<f32> {
     }
 }
 
-/// Moves an out-of-flow box placed with a `bottom` offset and an auto height once its
-/// height is known.
+/// Moves an out-of-flow box placed with a `bottom` offset or `auto` margins and an auto height
+/// once its height is known.
 fn adjust_abs_y(r: &mut BlockResult<'_>, known_y: Option<f32>, vertical: &AbsVertical) {
     if known_y.is_none() {
         // `bottom` with an auto height: the height is known only now.
         let h = r.layout.dimensions.content.height;
+        if let Some((top, bottom)) = vertical.auto_margins {
+            let edges = vertical.top.unwrap_or(0.0) + vertical.bottom.unwrap_or(0.0);
+            let free = vertical.cb_height - edges - vertical.vedges - h;
+            let (mt, mb) = AbsVertical::solve_margins(
+                free,
+                (!top).then_some(vertical.margins.0),
+                (!bottom).then_some(vertical.margins.1),
+            );
+            let margin = &mut r.layout.dimensions.margin;
+            (margin.top, margin.bottom) = (finite(mt), finite(mb));
+        }
         let dy =
             finite(vertical.cb_y + vertical.margin_top(h) - r.layout.dimensions.margin_box().y);
         if dy != 0.0 {
@@ -6066,10 +6091,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 (Some(l), Some(w), Some(_)) => (l, w, ml, mr),
             }
         };
-        let ratio_width = if width_value.is_none() && !(left.is_some() && right.is_some()) {
-            crate::aspect::abs_width_from_height(style, hedges, vedges, cbh)
-        } else {
+        // An `auto` height is stretched between two offsets, but not that of a box with an
+        // `aspect-ratio`, whose height follows from its width: unless the width is `auto` and not
+        // stretched itself.
+        let has_ratio = style.aspect_ratio.is_some() && !is_table;
+        let inset_v = top.is_some() && bottom.is_some();
+        let height_leads = !(left.is_some() && right.is_some());
+        let height_leads = width_value.is_none() && height_leads && inset_v;
+        let ratio_width = if width_value.is_some() || !has_ratio {
             None
+        } else {
+            let offsets = top.unwrap_or(0.0) + bottom.unwrap_or(0.0);
+            let rest = offsets + mt.unwrap_or(0.0) + mb.unwrap_or(0.0) + vedges;
+            let room = height_leads.then(|| non_negative(cbh - rest));
+            crate::aspect::abs_width_from_height(style, hedges, vedges, cbh, room)
         };
         // An out-of-flow replaced box takes its width as an inline replaced box does
         // (CSS 2.2 §10.3.8 step 1, §10.3.2), not from the equation of §10.3.7: an `auto`
@@ -6162,31 +6197,30 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             ));
         }
         // An auto height that is not stretched between two offsets follows from the used width.
-        if height.is_none() && !height_kw && !(top.is_some() && bottom.is_some()) {
+        if height.is_none() && !height_kw && !height_leads {
             height =
                 crate::aspect::abs_height_from_width(style, width, hedges, vedges).map(clamp_h);
         }
-        let (mt, mb) = match (top, height, bottom) {
-            (Some(t), Some(hgt), Some(bt)) => {
-                let free = cbh - t - bt - hgt - vedges;
-                match (mt, mb) {
-                    (None, None) => (free / 2.0, free / 2.0),
-                    (None, Some(mb)) => (free - mb, mb),
-                    (Some(mt), None) => (mt, free - mt),
-                    (Some(mt), Some(mb)) => (mt, mb),
-                }
-            }
-            _ => (mt.unwrap_or(0.0), mb.unwrap_or(0.0)),
-        };
         if let (None, Some(t), Some(bt)) = (height, top, bottom)
             && !height_kw
+            && !is_table
             && own_v.is_none()
             && (pa.is_none() || stretch_v)
         {
             // Auto height between two offsets stretches to fill the containing block
             // (or the position-area with `align-self: stretch`).
-            height = Some(clamp_h(non_negative(cbh - t - bt - mt - mb - vedges)));
+            let rest = t + bt + mt.unwrap_or(0.0) + mb.unwrap_or(0.0) + vedges;
+            height = Some(clamp_h(non_negative(cbh - rest)));
         }
+        let between = top.is_some() && bottom.is_some();
+        let late =
+            (between && auto_margins.1 && height.is_none()).then_some((mt.is_none(), mb.is_none()));
+        let (mt, mb) = match (top, height, bottom) {
+            (Some(t), Some(hgt), Some(bt)) => {
+                AbsVertical::solve_margins(cbh - t - bt - hgt - vedges, mt, mb)
+            }
+            _ => (mt.unwrap_or(0.0), mb.unwrap_or(0.0)),
+        };
         let own_area = own_v.filter(|_| !auto_margins.1).map(AreaAlign::Fraction);
         let vertical = AbsVertical {
             top,
@@ -6194,6 +6228,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             cb_y: cb.y,
             cb_height: cbh,
             margins: (mt, mb),
+            auto_margins: late,
             vedges,
             align: p.align,
             area: cy
@@ -6203,7 +6238,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             static_y: p.y,
         };
         let needs_height = p.align.is_some_and(|a| a.y != 0.0) && top.is_none() && bottom.is_none();
-        let known = (pa.is_none() && own_v.is_none() && cy.is_none() || height.is_some())
+        let known = late.is_none()
+            && (pa.is_none() && own_v.is_none() && cy.is_none() || height.is_some())
             && (top.is_some() || bottom.is_none() || height.is_some())
             && (height.is_some() || !needs_height);
         let known_y = known.then(|| finite(cb.y + vertical.margin_top(height.unwrap_or(0.0))));

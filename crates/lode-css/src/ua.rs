@@ -1,7 +1,5 @@
 //! The built-in user-agent stylesheet, modelled on the HTML standard's "Rendering" section.
 //!
-//! `dialog` is the non-modal one: `showModal`, the top layer and `::backdrop` need script and are not modelled.
-//!
 //! Limitations: `details` / `summary` rendering is partly in box generation (closed details); links use `a[href]` rather than `:any-link` (same match, no `:visited`);
 //! presentational attributes are mapped in `cascade.rs` and `legacy_html.rs`; `big`/`small` use `larger`/`smaller` (x1.2).
 //!
@@ -176,16 +174,19 @@ meter { width: 5em }
    border; the nested document is painted by lodestone `frames`. */
 iframe { border: 2px inset; }
 dialog:not([open]), [popover]:not(:popover-open) { display: none }
-dialog:modal { position: fixed; inset: 0 }
+dialog:modal {
+  position: fixed; inset: 0; overflow: auto;
+  max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em)
+}
 :fullscreen { position: fixed !important; inset: 0 !important; margin: 0 !important;
               width: 100% !important; height: 100% !important; box-sizing: border-box !important }
 :fullscreen::backdrop { background: black }
-dialog::backdrop { display: block; position: fixed; inset: 0; background-color: rgba(0,0,0,0.3) }
+dialog::backdrop { display: block; position: fixed; inset: 0; background-color: rgba(0,0,0,0.1) }
 [popover] { position: fixed; inset: 0; margin: auto; width: fit-content; height: fit-content;
- border: solid; padding: 0.25em; background-color: white; color: black }
+ overflow: auto; border: solid; padding: 0.25em; background-color: canvas; color: canvastext }
 dialog {
   position: absolute; inset-inline: 0; width: fit-content; height: fit-content; margin: auto;
-  border: solid; padding: 1em; background-color: #fff; color: #000
+  border: solid; padding: 1em; background-color: canvas; color: canvastext
 }
 option, optgroup { display: none }
 input:disabled, textarea:disabled { color: light-dark(#545454, #aaa); border-color: rgba(118,118,118,0.3);
