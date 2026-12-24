@@ -275,6 +275,8 @@ mod multicol;
 mod multipart_submission;
 #[path = "named_window.rs"]
 mod named_window;
+#[path = "nested_declarations.rs"]
+mod nested_declarations;
 #[path = "nesting.rs"]
 mod nesting;
 #[path = "net_security.rs"]

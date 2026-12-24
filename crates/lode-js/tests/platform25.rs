@@ -1361,3 +1361,55 @@ ok(!a.parentStyleSheet && a.media[0]==="screen","detached");
 "##,
     );
 }
+
+#[test]
+fn nested_declarations_cssom() {
+    check(
+        r#"
+const s=new CSSStyleSheet();
+s.replaceSync('.a { color: red; & .b { color: blue } color: green; @media screen { --x: 1; --y: 2; & .c { top: 1px } --z: 3 } --w: 4 }');
+ok(CSSStyleRule.__proto__===CSSGroupingRule,'CSSStyleRule is a CSSGroupingRule');
+const o=s.cssRules[0];
+ok(o.cssRules.length===4,'four child rules');
+const [b,d,m,w]=o.cssRules;
+ok(b instanceof CSSStyleRule&&b.selectorText==='& .b'&&b.cssText==='& .b { color: blue; }','nested style');
+ok(d instanceof CSSNestedDeclarations&&d.parentRule===o&&d.cssText==='color: green;'&&d.style.color==='green','nested declarations');
+ok(d.style.getPropertyValue('color')==='green'&&d.style.length===1,'style declaration');
+ok(m instanceof CSSMediaRule&&m.cssRules.length===3,'nested media children');
+ok(m.cssRules[0] instanceof CSSNestedDeclarations&&m.cssRules[0].cssText==='--x: 1; --y: 2;','media declarations');
+ok(m.cssRules[1].selectorText==='& .c'&&m.cssRules[2].cssText==='--z: 3;','media nested');
+ok(w instanceof CSSNestedDeclarations&&w.cssText==='--w: 4;','trailing declarations');
+ok(o.cssText==='.a {\n  color: red;\n  & .b { color: blue; }\n  color: green;\n  @media screen {\n  --x: 1; --y: 2;\n  & .c { top: 1px; }\n  --z: 3;\n}\n  --w: 4;\n}','style rule serialization');
+d.style.color='lime';
+ok(d.cssText==='color: lime;'&&o.cssText.includes('color: lime;'),'edit nested declarations');
+ok(o.style.cssText==='color: red;'&&o.style.color==='red','outer style only has its own declarations');
+o.insertRule('z-index: 3;');
+ok(o.cssRules.length===5&&o.cssRules[0] instanceof CSSNestedDeclarations&&o.cssRules[0].cssText==='z-index: 3;','insert declarations');
+throws('SyntaxError',()=>o.insertRule('nothing-here-invalid: 2;'));
+throws('SyntaxError',()=>o.insertRule(''));
+throws('SyntaxError',()=>o.insertRule('% {}'));
+ok(o.cssRules.length===5,'refused insertions change nothing');
+const styleSet=new CSSStyleSheet();
+styleSet.replaceSync('.a { & .b { } }');
+styleSet.cssRules[0].style='width: 1px; & .x { color: red }';
+ok(styleSet.cssRules[0].cssText==='.a {\n  width: 1px;\n  & .b { }\n}','style ignores nested rules');
+const rel=new CSSStyleSheet();
+rel.replaceSync('a { > b { color: red } c { color: blue } }');
+ok(rel.cssRules[0].cssRules[0].cssText==='& > b { color: red; }','absolute relative selector');
+ok(rel.cssRules[0].cssRules[1].cssText==='& c { color: blue; }','implied nesting selector');
+const media=new CSSStyleSheet();
+media.replaceSync('@media screen {}');
+throws('SyntaxError',()=>media.cssRules[0].insertRule('width: 1px;'));
+throws('SyntaxError',()=>media.insertRule('width: 1px;'));
+const deep=new CSSStyleSheet();
+let css='';
+for(let i=0;i<16;i++)css+='a{';
+for(let i=0;i<16;i++)css+='}';
+deep.replaceSync(css);
+let at=deep.cssRules[0];
+for(let i=1;i<16;i++)at=at.cssRules[0];
+ok(at instanceof CSSStyleRule,'16 nested style rules');
+throws('QuotaExceededError',()=>at.insertRule('b{}'));
+"#,
+    );
+}

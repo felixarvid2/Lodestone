@@ -5632,10 +5632,18 @@ that grows past about 800 changed lines.
   existing flex re-layout count and work budgets (falling back to the first round when spent).
   Unit tests in `lode-layout/src/tests.rs` and painted tests in
   `lodestone/tests/flex_collapse.rs`.
-- [ ] `CSSNestedDeclarations` in CSSOM
+- [x] `CSSNestedDeclarations` in CSSOM
   Expose declarations that follow nested rules in a style rule as `CSSNestedDeclarations` rules
   with `style` and `cssText` (CSS Nesting 1 §2.2), including script reads, insertion limits and
   serialization; tests in `lode-js` and `lodestone`.
+  Done: `CSSStyleRule` is a `CSSGroupingRule` with `cssRules`, `insertRule` and `deleteRule`;
+  declarations before the first nested rule stay in `style`, later runs become
+  `CSSNestedDeclarations` children (also inside nested group rules), with `style`, `cssText`,
+  `parentRule`, relative-selector serialization (`> .a` -> `& > .a`) and declaration insertion
+  as rules; invalid declaration insertions and invalid selectors throw `SyntaxError`, the
+  16-level/32768-rule/2 MiB limits apply. `lode-css::split_nested_body` splits mixed bodies;
+  tests in `lode-css`, `lode-js` (`platform25::nested_declarations_cssom`) and
+  `lodestone/tests/nested_declarations.rs`.
 - [ ] `::details-content` pseudo-element
   Generate the details content wrapper as a pseudo-element for the non-summary children of an
   open or closed `<details>`, style it through the cascade (display, background, margins,

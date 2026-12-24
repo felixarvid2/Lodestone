@@ -875,7 +875,7 @@ fn cssom_uses_the_receiving_interface_before_mutating_a_sheet() {
         const insert=CSSGroupingRule.prototype.insertRule;
         const checks=[
           ()=>insert.call(s,"b{}",0),
-          ()=>insert.call(rule,"c{}",0),
+          ()=>insert.call({},"c{}",0),
           ()=>CSSStyleSheet.prototype.insertRule.call(media,"div{}"),
           ()=>Object.getOwnPropertyDescriptor(CSSStyleRule.prototype,"selectorText").set.call(media,"d"),
           ()=>Object.getOwnPropertyDescriptor(CSSConditionRule.prototype,"conditionText").get.call(rule),

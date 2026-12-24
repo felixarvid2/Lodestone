@@ -664,8 +664,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Caps: 16 levels (shared with `@media`), `&` expansion limited to 512 compounds and 8 levels
   of `:is()` per selector and 262144 added compounds per sheet (see `SECURITY_MODEL.md`).
   `@starting-style` nests too (its declarations apply to the parent selector in starting
-  styles only). Not supported: `@scope` inside style rules, the CSSOM
-  (`CSSNestedDeclarations` objects).
+  styles only). In the CSSOM `CSSStyleRule` is a `CSSGroupingRule`: declarations before the
+  first nested rule are its `style`, later declaration runs and nested rules are its `cssRules`
+  (declarations after nested rules, and all declarations directly in a nested group rule, are
+  `CSSNestedDeclarations` rules with `style` and `cssText`). Nested selectors serialize
+  absolutized (`> .a` becomes `& > .a`), `insertRule` accepts nested rules and declaration
+  runs, and the 16-level, 32768-rule and 2 MiB limits apply. Not supported: `@scope` inside
+  style rules.
 - `contain-intrinsic-size`, `contain-intrinsic-width`, `contain-intrinsic-height` and the logical
   `contain-intrinsic-inline-size` / `-block-size` (CSS Sizing 4 §5.1): **Implemented**. Grammar
   `auto? [none | <length>]` (non-negative length or `calc()`, no percentage); the shorthand takes

@@ -73,6 +73,18 @@ fn cssom_text(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
             out.push_str(if page { " }" } else { "\n}" });
             Some(out)
         }
+        "nestedprelude" => {
+            let result = match args.get(2).and_then(JsValue::as_object) {
+                Some(o) => o
+                    .downcast_ref::<NamespaceTable>()
+                    .ok_or_else(illegal)?
+                    .0
+                    .nested_selector_text(&source),
+                None => lode_css::nested_selector_text(&source),
+            };
+            // Invalid nested selectors are kept as written, as CSSOM does.
+            result.or(Some(source))
+        }
         _ => {
             let block = match kind.as_str() {
                 "page" => CssomBlock::Page,
@@ -243,6 +255,7 @@ fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     let inherited = args.get(3).and_then(JsValue::as_object);
     let nested = args.get(4).is_some_and(JsValue::to_boolean);
     let page = args.get(5).is_some_and(JsValue::to_boolean);
+    let nesting = args.get(6).is_some_and(JsValue::to_boolean);
     let mut boxes = 0;
     let mut fresh = lode_css::RuleNamespaces::default();
     let mut declared = false;
@@ -324,6 +337,22 @@ fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
                 allow_namespaces = false;
                 if !rule.kind.is_empty() {
                     true.into()
+                } else if nesting {
+                    let valid = if let Some(o) = &inherited {
+                        o.downcast_ref::<NamespaceTable>()
+                            .ok_or_else(illegal)?
+                            .0
+                            .valid_nested_selector(&rule.prelude)
+                    } else {
+                        fresh.valid_nested_selector(&rule.prelude)
+                    };
+                    if valid {
+                        true.into()
+                    } else if rule.prelude.contains('&') {
+                        JsString::from("keep").into()
+                    } else {
+                        false.into()
+                    }
                 } else if let Some(o) = &inherited {
                     o.downcast_ref::<NamespaceTable>()
                         .ok_or_else(illegal)?
@@ -335,7 +364,7 @@ fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
                 }
             }
         };
-        let marker = if copies > 1 && marker.to_boolean() {
+        let marker = if copies > 1 && marker.as_boolean() == Some(true) {
             JsValue::from(copies)
         } else {
             marker
@@ -355,6 +384,67 @@ fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     };
     let parts = JsArray::from_iter(list, ctx);
     Ok(JsArray::from_iter([JsValue::from(parts), table], ctx).into())
+}
+
+/// Splits a style rule's (or nested group rule's) block into declaration runs and nested
+/// rules: `[whole, flat]` where each item is four entries, either
+/// `[0, declarations, null, null]` or `[1, kind, prelude, body-or-null]`.
+fn split_nested(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let s = args
+        .first()
+        .and_then(JsValue::as_string)
+        .ok_or_else(illegal)?;
+    if s.len() > MAX_TEXT {
+        return Err(quota(ctx));
+    }
+    let Some((parts, whole)) = lode_css::split_nested_body(&s.to_std_string_lossy()) else {
+        return Err(quota(ctx));
+    };
+    let mut list = Vec::with_capacity(parts.len() * 4);
+    for part in parts {
+        match part {
+            lode_css::NestedPart::Declarations(text) => {
+                list.extend([
+                    JsValue::from(0),
+                    JsValue::from(JsString::from(text)),
+                    JsValue::null(),
+                    JsValue::null(),
+                ]);
+            }
+            lode_css::NestedPart::Rule(rule) => {
+                list.extend([
+                    JsValue::from(1),
+                    JsValue::from(JsString::from(rule.kind)),
+                    JsValue::from(JsString::from(rule.prelude)),
+                    rule.body
+                        .map_or_else(JsValue::null, |b| JsValue::from(JsString::from(b))),
+                ]);
+            }
+        }
+    }
+    let flat = JsArray::from_iter(list, ctx);
+    Ok(JsArray::from_iter([JsValue::from(whole), flat.into()], ctx).into())
+}
+
+/// Whether the text is a valid nested style-rule selector list.
+fn nested_selector(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let s = args
+        .first()
+        .and_then(JsValue::as_string)
+        .ok_or_else(illegal)?;
+    if s.len() > MAX_TEXT {
+        return Err(quota(ctx));
+    }
+    let text = s.to_std_string_lossy();
+    let valid = match args.get(1).and_then(JsValue::as_object) {
+        Some(o) => o
+            .downcast_ref::<NamespaceTable>()
+            .ok_or_else(illegal)?
+            .0
+            .valid_nested_selector(&text),
+        None => lode_css::valid_nested_selector(&text),
+    };
+    Ok(valid.into())
 }
 
 // A page declaration is immutable while a rule points to it. Copy on
@@ -712,6 +802,8 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         counter_fields,
         page_style,
         feature_values::fields,
+        split_nested,
+        nested_selector,
     ],
 };
 
@@ -750,6 +842,7 @@ pub(super) fn install(
             (&global, "CSSPropertyRule", super::lazy::HIDDEN),
             (&global, "CSSStartingStyleRule", super::lazy::HIDDEN),
             (&global, "CSSScopeRule", super::lazy::HIDDEN),
+            (&global, "CSSNestedDeclarations", super::lazy::HIDDEN),
             (&css, "registerProperty", super::lazy::METHOD),
             (&global, "CSSRule", super::lazy::HIDDEN),
             (&global, "CSSRuleList", super::lazy::HIDDEN),
