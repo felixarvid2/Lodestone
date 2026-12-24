@@ -643,14 +643,15 @@ fn sizes_auto_selects_again_when_a_relayout_changes_the_width() {
         Url::parse("http://example.test/").unwrap(),
     );
     settle(&mut v);
-    // 50% of 200px = 100px: s.png at density 1.
-    is(measure(&v.render()), RED, 100, 100);
+    // 50% of 200px = 100px: s.png at density 1. The height is the 150px that `sizes=auto` gives
+    // an image without one (HTML §15.4.3), also in Chromium.
+    is(measure(&v.render()), RED, 100, 150);
     assert_eq!(count(&fetcher, "http://example.test/s.png"), 1);
     assert_eq!(count(&fetcher, "http://example.test/l.png"), 0);
-    // 50% of 600px = 300px: l.png at density 400/300, drawn 300x300.
+    // 50% of 600px = 300px: l.png at density 400/300, drawn 300x150.
     v.resize(config(600.0, 1.0));
     settle(&mut v);
-    is(measure(&v.render()), GREEN, 300, 300);
+    is(measure(&v.render()), GREEN, 300, 150);
     assert_eq!(count(&fetcher, "http://example.test/s.png"), 1);
     assert_eq!(count(&fetcher, "http://example.test/l.png"), 1);
     for _ in 0..5 {

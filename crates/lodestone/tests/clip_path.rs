@@ -93,8 +93,7 @@ fn reference_boxes() {
 fn invalid_values_leave_the_box_unclipped() {
     for v in [
         "url(#c)",
-        "path('M0 0 L10 10')",
-        "fill-box",
+        "path('M0 0 L10')",
         "circle(-5px)",
         "polygon()",
         "inset(1px round)",

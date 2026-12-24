@@ -889,16 +889,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   disjunctive-eta exception). Deviations: no final-sigma rule, no other language-specific rules
   (Turkish, Lithuanian, Dutch `ij`, Irish), a composed-with-tonos sequence of base letter and U+0301
   is not rewritten.
-- `letter-spacing`: **Implemented** (inherited). `normal` (0) or a length, also in `calc()`
-  without percentages; computed as an absolute px length; negative values are allowed. The spacing
+- `letter-spacing`: **Implemented** (inherited). `normal` (0), a length or a
+  percentage of the font size; computed as an absolute px length; negative values are allowed. The spacing
   is added after every cluster (including the last one of a run) in layout widths, intrinsic
   widths and the painted glyph advances. Deviation: ligatures are not disabled for non-zero spacing.
-- `word-spacing`: **Implemented** (inherited). `normal` (0) or a length, also in `calc()` without
-  percentages; computed as an absolute px length; negative values are allowed. Added after every
+- `word-spacing`: **Implemented** (inherited). `normal` (0), a length or a percentage of the
+  font size; computed as an absolute px length; negative values are allowed. Added after every
   word-separator cluster (U+0020, U+00A0, U+1361, U+10100, U+10101, U+1039F, U+1091F) in line
   breaking, intrinsic widths and painted glyph advances, also for preserved spaces in `pre`;
-  collapsed-away spaces get none. `text-align: justify` adds on top. Percentages are invalid
-  (not implemented).
+  collapsed-away spaces get none. `text-align: justify` adds on top.
 - `text-indent`: **Implemented** (inherited). `[ <length-percentage> ] && hanging? && each-line?`,
   in any order; a length or percentage (of the block container's content width), also in `calc()`,
   and negative values are allowed. Without the keywords it indents the first line of each block
@@ -1795,8 +1794,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     the chosen URL ever is) and the old image shows until the new one arrives; a choice is
     revisited only by a resize, an attribute / child-list mutation or a layout that changes an
     auto-sizes width, so there is no refetch loop. Not supported: `<source width/height>`,
-    `h`-based sizing, `type` of other formats, and the `contain-intrinsic-size` that
-    `sizes="auto"` implies in the HTML Rendering section. AVIF images are decoded but not
+    `h`-based sizing, `type` of other formats. AVIF images are decoded but not
     offered: the `Accept` header does not name
     `image/avif` and `type="image/avif"` does not match, so a site that also has WebP or JPEG
     goes on sending those, which decode faster. Sites that send AVIF regardless (Contentful,
