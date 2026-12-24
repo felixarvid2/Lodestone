@@ -4,13 +4,14 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use lode_net::{CachingFetcher, CookieJar, MockFetcher, SiteContext};
 use lodestone::{
     AllowAll, CancelToken, Engine, EngineConfig, FetchError, FetchRequest, FetchResponse, Fetcher,
-    Origin, StorageBackend, StorageChange, StorageConfig, StorageEntry, StorageError, Url, View,
-    ViewConfig, ViewEvent, ViewServices,
+    Origin, ScriptLimits, StorageBackend, StorageChange, StorageConfig, StorageEntry, StorageError,
+    Url, View, ViewConfig, ViewEvent, ViewServices,
 };
 
 const PAGE: &str = "https://a.test/dir/page";
@@ -876,8 +877,24 @@ fn indexeddb_false_from_a_normal_listener_does_not_cancel_the_default_abort() {
 }
 
 fn check_handles(source: &'static str, expected: &'static [&'static str]) {
+    check_handles_within(ScriptLimits::default().task_deadline, source, expected);
+}
+
+fn check_handles_within(
+    task_deadline: Duration,
+    source: &'static str,
+    expected: &'static [&'static str],
+) {
     big_stack(move || {
-        let engine = engine(StorageConfig::default());
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            script_limits: ScriptLimits {
+                task_deadline,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .with_web_storage(StorageConfig::default());
         let mut page = view(&engine, pages(&[PAGE]));
         page.load_url(PAGE);
         let script = format!(
@@ -1633,7 +1650,9 @@ q.onsuccess=()=>{
 
 #[test]
 fn indexeddb_bounds_databases_queued_transactions_and_requests() {
-    check_handles(
+    // Some 8,000 requests in one task: half of the default deadline in a debug build.
+    check_handles_within(
+        Duration::from_secs(20),
         r#"
 let made=0;
 (function next(){
