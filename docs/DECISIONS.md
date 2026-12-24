@@ -201,7 +201,8 @@ architecture: a `lode-net` crate with the URL policy, origins and limits, and an
 - Cookies, when phase 7 needs them: `cookie_store` with `psl` for the public suffix list,
   behind an embedder `CookieStore` trait so a browser can keep its own jar. (Update: the built-in
   `HttpFetcher` got a small hand-written in-memory `CookieJar` first, opt-in, with a public suffix
-  heuristic instead of `psl`; `document.cookie`, persistence and a full list remain for phase 7.)
+  heuristic instead of `psl`. Later: `psl` 2 (MIT OR Apache-2.0, with `psl-types`) replaced the
+  heuristic. It has the list built in as code, 3 s to compile. `cookie_store` is not used.)
 - System fonts and web fonts: `fontique` (same Linebender stack as skrifa and harfrust) for
   discovery; WOFF2 decoding is chosen when `@font-face` is built.
   Added (system fonts, opt-in): `fontique` 0.14 (Apache-2.0 OR MIT) with `default-features = false`
