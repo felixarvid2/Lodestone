@@ -4819,7 +4819,25 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
             let (ml, mr) = if rtl { (me, ms) } else { (ms, me) };
             let forced = stretched_height(it, ah);
-            let content_h = forced.unwrap_or(it.natural);
+            // A row subgrid needs the parent's rows, which are only known now; a column subgrid
+            // already had them while it was measured.
+            let ctx = self.item_subgrid_context(it, col_sizes, Some(row_sizes), env);
+            let row_subgrid = it
+                .node
+                .style
+                .grid_rows_extra
+                .as_deref()
+                .is_some_and(|e| e.subgrid);
+            let mut m = self.with_subgrid(ctx, || {
+                self.grid_final_item(it, forced, aw, Some(ah), row_subgrid)
+            });
+            // A percentage height has its area only now, and is what the item is aligned by.
+            let natural = if it.pct_height {
+                m.layout.dimensions.content.height
+            } else {
+                it.natural
+            };
+            let content_h = forced.unwrap_or(natural);
             let (mut oy, mt, mb) = align_axis(
                 it.align,
                 ah - (content_h + it.pv + it.margin_sum(0, 2)),
@@ -4833,18 +4851,6 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 let row_h = row_sizes.get(it.area.row).copied().unwrap_or(0.0);
                 oy = finite(row_h - it.last_group_after - b);
             }
-            // A row subgrid needs the parent's rows, which are only known now; a column subgrid
-            // already had them while it was measured.
-            let ctx = self.item_subgrid_context(it, col_sizes, Some(row_sizes), env);
-            let row_subgrid = it
-                .node
-                .style
-                .grid_rows_extra
-                .as_deref()
-                .is_some_and(|e| e.subgrid);
-            let mut m = self.with_subgrid(ctx, || {
-                self.grid_final_item(it, forced, aw, Some(ah), row_subgrid)
-            });
             let margin = crate::EdgeSizes {
                 top: mt,
                 right: mr,

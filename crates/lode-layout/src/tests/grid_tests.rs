@@ -1382,6 +1382,31 @@ fn a_percentage_height_item_resolves_against_its_area() {
     assert!(approx(bb(&t, n[0]).height, 40.0), "{:?}", bb(&t, n[0]));
 }
 
+#[test]
+fn an_item_is_aligned_by_its_percentage_height() {
+    let tall = |align: AlignItems, height: f32| {
+        it(move |s| {
+            s.align_self = Some(align);
+            s.height = LPA::Percent(height);
+        })
+    };
+    let (d, g, n) = grid_of(
+        gd(|s| s.grid_template_columns = vec![px(50.0); 4]),
+        vec![
+            item(50.0, 170.0),
+            tall(AlignItems::End, 100.0),
+            tall(AlignItems::Center, 50.0),
+            tall(AlignItems::End, 20.0),
+        ],
+    );
+    let t = d.layout();
+    let top = bb(&t, g).y;
+    for (node, y, height) in [(n[1], 0.0, 170.0), (n[2], 42.5, 85.0), (n[3], 136.0, 34.0)] {
+        let b = bb(&t, node);
+        assert!(approx(b.y - top, y) && approx(b.height, height), "{b:?}");
+    }
+}
+
 // --------------------------------------------------------------------------------- containers
 
 #[test]
