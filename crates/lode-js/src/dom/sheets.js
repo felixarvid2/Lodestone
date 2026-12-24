@@ -39,8 +39,19 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
     // page code. They are changed only by index (push, insertAt, removeAt).
     const array=()=>setProto([],null);
     const push=(a,v)=>{a[a.length]=v;};
-    function insertAt(a,i,v){for(let j=a.length;j>i;j--)a[j]=a[j-1];a[i]=v;}
-    function removeAt(a,i){const v=a[i];for(let j=i;j+1<a.length;j++)a[j]=a[j+1];a.length=a.length-1;return v;}
+    // A dense private array with a null prototype cannot run an indexed
+    // getter or a species constructor during the overlap-safe move.
+    function insertAt(a,i,v){
+        const n=a.length;
+        if(i<n){a[n]=a[n-1];if(i+1<n)P.arrayCopyWithin(a,i+1,i,n-1);}
+        a[i]=v;
+    }
+    function removeAt(a,i){
+        const v=a[i],n=a.length;
+        if(i+1<n)P.arrayCopyWithin(a,i,i+1);
+        a.length=n-1;
+        return v;
+    }
     function includes(a,v){for(let i=0;i<a.length;i++)if(a[i]===v)return true;return false;}
     // A rule object, made without running a constructor: `super(...)` in a derived class
     // calls whatever the page made its parent, which must not get the state record.
@@ -473,24 +484,41 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
         insertRule(rule,i=0){return insert(state(this,CSSGroupingRule).sheet,this,rule,i);}
         deleteRule(i){remove(state(this,CSSGroupingRule).sheet,this,i);}
     }
-    class CSSMediaRule extends CSSGroupingRule{
-        get conditionText(){return P.trim(P.cut(prelude(state(this,CSSMediaRule)),6))}
+    function condition(s){
+        if(s.kind===CSSMediaRule)return queries(s.media)[0];
+        if(s.kind===CSSSupportsRule)return P.trim(P.cut(prelude(s),9));
+        if(s.kind===CSSContainerRule)return P.trim(P.cut(prelude(s),10));
+        throw new Invalid("Incompatible CSS condition");
+    }
+    class CSSConditionRule extends CSSGroupingRule{
+        get conditionText(){return condition(state(this))}
+    }
+    class CSSMediaRule extends CSSConditionRule{
         get media(){return state(this,CSSMediaRule).media}
         set media(value){setMedia(state(this,CSSMediaRule).media,value);}
     }
-    class CSSSupportsRule extends CSSGroupingRule{
-        get conditionText(){return state(this,CSSSupportsRule).head.slice(9).trim()}
-    }
+    class CSSSupportsRule extends CSSConditionRule{}
     class CSSLayerBlockRule extends CSSGroupingRule{
         get name(){return state(this,CSSLayerBlockRule).head.slice(6).trim()}
     }
     class CSSLayerStatementRule extends CSSRule{
         get nameList(){return P.freeze(state(this,CSSLayerStatementRule).head.slice(6).split(",").map(x=>x.trim()))}
     }
-    class CSSContainerRule extends CSSGroupingRule{
-        get conditionText(){return P.trim(P.cut(prelude(state(this,CSSContainerRule)),10))}
-        get containerName(){return P.regexpExec(/^(?!not\s)([^\s(]+)\s+/i,this.conditionText)?.[1]??""}
-        get containerQuery(){return this.conditionText.slice(this.containerName.length).trim()}
+    class CSSContainerRule extends CSSConditionRule{
+        get containerName(){const f=state(this,CSSContainerRule).fields;return f.length===2?f[0]:""}
+        get containerQuery(){const f=state(this,CSSContainerRule).fields;return f.length===2?f[1]:""}
+        get conditions(){
+            const s=state(this,CSSContainerRule);
+            if(!s.conditions){
+                // Entries are ordinary mutable dictionaries. Only the list
+                // is frozen and neither is used to evaluate the query.
+                const a=[],f=s.fields;
+                for(let i=0;i<f.length;i+=2)P.defineProperty(a,i/2,{__proto__:null,
+                    value:{name:f[i],query:f[i+1]},enumerable:true,writable:true,configurable:true});
+                s.conditions=P.freeze(a);
+            }
+            return s.conditions;
+        }
     }
     class CSSStartingStyleRule extends CSSGroupingRule{}
     class CSSScopeRule extends CSSGroupingRule{
@@ -551,6 +579,9 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
                 }
                 continue;
             }
+            if(strict && parent && !margin && !keyframe && parts.length===4 &&
+                (name==="namespace" || (name==="import" && body===null && importFields(head)!==null)))
+                fail("HierarchyRequestError");
             if(name==="import" && (s.constructed||parent)){
                 if(strict)fail("SyntaxError");
                 continue;
@@ -558,7 +589,12 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
             const spec=margin?[CSSMarginRule,9]:keyframe?[CSSKeyframeRule,8]:name==="layer"&&body===null?
                 [CSSLayerStatementRule,0]:P.mapGet(classes,name)??[CSSRule,0];
             const Class=spec[0],type=spec[1];
+            if(Class===CSSRule && name!=="font-palette-values" && name!=="position-try" && name!=="-webkit-keyframes"){
+                if(strict)fail("SyntaxError");
+                continue;
+            }
             const info={__proto__:null,sheet:s,parent,type,head,body,depth,kind:Class,text:null,ns:out.ns};
+            if(Class===CSSContainerRule)info.fields=parts[i+3];
             if(margin){info.name=name;info.head="@"+name;}
             if(Class===CSSNamespaceRule)info.fields=parts[i+3];
             if(Class===CSSCounterStyleRule){
@@ -714,7 +750,7 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
         replaceSync(source){replaceRules(this,arguments);}
         async replace(source){replaceRules(this,arguments);return this;}
     }
-    const exposed=[CSSGroupingRule,CSSSupportsRule,CSSLayerBlockRule,CSSLayerStatementRule,CSSContainerRule,CSSPageRule,CSSMarginRule,CSSPropertyRule,CSSStartingStyleRule,CSSScopeRule,
+    const exposed=[CSSGroupingRule,CSSConditionRule,CSSSupportsRule,CSSLayerBlockRule,CSSLayerStatementRule,CSSContainerRule,CSSPageRule,CSSMarginRule,CSSPropertyRule,CSSStartingStyleRule,CSSScopeRule,
                     CSSRule,CSSRuleList,StyleSheetList,CSSStyleSheet,CSSStyleRule,CSSMediaRule,
                     CSSImportRule,CSSNamespaceRule,CSSCounterStyleRule,CSSFontFeatureValuesRule,CSSFontFaceRule,CSSKeyframesRule,CSSKeyframeRule,MediaList];
     for(let i=0;i<exposed.length;i++)expose(exposed[i].name,exposed[i]);

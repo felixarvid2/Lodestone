@@ -3,6 +3,7 @@
 //! origin-clean for this document (`LayoutHost::link_sheet_text`). Any other external sheet
 //! throws `SecurityError` on `cssRules`, `insertRule` and `deleteRule`.
 mod feature_values;
+mod rule_source;
 use super::{events, illegal, this_document, this_element};
 use boa_engine::{Context, JsObject, JsResult, JsString, JsValue, object::builtins::JsArray};
 use std::sync::Arc;
@@ -236,7 +237,9 @@ fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     let mut boxes = 0;
     let mut fresh = lode_css::RuleNamespaces::default();
     let mut declared = false;
-    let mut allow_namespaces = !nested;
+    // Strict insertion first distinguishes a malformed namespace from
+    // a valid one in a forbidden parent. A bulk parse still ignores it.
+    let mut allow_namespaces = !nested || strict;
     let mut allow_layer = true;
     let mut list = Vec::with_capacity(rules.len() * 4);
     // Bulk parsing may carry a run of identical style rules across the
@@ -291,7 +294,18 @@ fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
                     false.into()
                 }
             }
-            "charset" => true.into(),
+            "container" => {
+                allow_namespaces = false;
+                if let Some(conditions) = rule.container_conditions() {
+                    let fields = conditions.into_iter().flat_map(|(name, query)| {
+                        [name, query].map(|s| JsValue::from(JsString::from(s)))
+                    });
+                    JsArray::from_iter(fields, ctx).into()
+                } else {
+                    false.into()
+                }
+            }
+            "charset" => false.into(),
             "import" => {
                 allow_layer = false;
                 true.into()
@@ -561,7 +575,7 @@ fn rule_texts(list: Option<&JsValue>, ctx: &mut Context) -> JsResult<Vec<Arc<str
 
 /// The texts of the rules of a constructed sheet or that of a `<link>`.
 #[derive(Default, boa_engine::JsData, boa_gc::Trace, boa_gc::Finalize)]
-struct RuleTexts(#[unsafe_ignore_trace] std::cell::RefCell<Vec<Arc<str>>>);
+struct RuleTexts(#[unsafe_ignore_trace] std::cell::RefCell<rule_source::RuleSource>);
 
 /// `joinTexts(texts, at, gone, rules)`: puts `rules` in the place of `gone` texts from `at` on
 /// (`null`: of all of them, and `texts` may be `null`). An array of the changed `texts` and the
@@ -584,14 +598,9 @@ fn join_texts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
         if range.end > texts.len() {
             return Err(illegal());
         }
-        texts.splice(range, rules);
-        let bytes: usize = texts.iter().map(|t| t.len() + 1).sum();
-        if bytes > MAX_TEXT {
-            return Err(quota(ctx));
-        }
-        texts.join("\n")
+        let source = texts.replace(range, &rules).ok_or_else(|| quota(ctx))?;
+        JsValue::from(JsString::from(source))
     };
-    let css = JsString::from(css).into();
     Ok(JsArray::from_iter([kept.into(), css], ctx).into())
 }
 
@@ -722,6 +731,7 @@ pub(super) fn install(
             (shadow, "styleSheets", super::lazy::ENUMERABLE),
             (shadow, "adoptedStyleSheets", super::lazy::ENUMERABLE),
             (&global, "CSSGroupingRule", super::lazy::HIDDEN),
+            (&global, "CSSConditionRule", super::lazy::HIDDEN),
             (&global, "CSSSupportsRule", super::lazy::HIDDEN),
             (&global, "CSSLayerBlockRule", super::lazy::HIDDEN),
             (&global, "CSSLayerStatementRule", super::lazy::HIDDEN),
