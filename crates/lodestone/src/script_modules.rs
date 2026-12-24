@@ -184,23 +184,26 @@ pub(crate) struct Modules {
 }
 
 /// Resolves `specifier` from a module or document at `base` with `map`, as the engine and the
-/// fetcher both must: only HTTP(S) URLs without credentials, and without the fragment.
+/// fetcher both must: only HTTP(S) URLs without credentials, and `blob:` and `data:` URLs,
+/// without the fragment.
 fn resolve(map: &mut PageMap, specifier: &str, base: &str) -> Result<String, String> {
     let base = Url::parse(base).map_err(|_| format!("invalid base URL for {specifier:?}"))?;
     let mut url = map.resolve(specifier, &base)?;
     url.set_fragment(None);
-    if !valid_url(&url) && !is_blob(&url) {
+    if !valid_url(&url) && !is_local(&url) {
         return Err(format!(
-            "cannot import {url}: only http and https modules load"
+            "cannot import {url}: only http, https, blob and data modules load"
         ));
     }
     Ok(url.into())
 }
 
-/// A `blob:` URL of bounded length: it resolves in the document's own store at fetch (see
-/// `script_loader::Request::blob`), never on the network.
-fn is_blob(url: &Url) -> bool {
-    url.scheme() == "blob" && url.as_str().len() <= lode_js::dom::navigation::MAX_URL_BYTES
+/// A `blob:` or `data:` URL of bounded length: it is read at fetch (see
+/// `script_loader::Request::local`), never from the network. A module's URL is its key and the
+/// name of its code, so a `data:` URL is held to the length of any other here.
+fn is_local(url: &Url) -> bool {
+    crate::script_loader::is_local(url)
+        && url.as_str().len() <= lode_js::dom::navigation::MAX_URL_BYTES
 }
 
 impl Modules {
@@ -458,7 +461,7 @@ impl Modules {
     ) -> Result<(), ()> {
         let mut url = url;
         url.set_fragment(None);
-        if !valid_url(&url) && !is_blob(&url) {
+        if !valid_url(&url) && !is_local(&url) {
             return Err(());
         }
         let key: String = url.into();
@@ -661,9 +664,9 @@ impl Modules {
                 &self.partition,
             ),
         };
-        if requested.scheme() == "blob" {
-            // Resolved now in the document's own store, then settled like a fetch.
-            let outcome = request.blob(&requested, net.blobs.as_ref());
+        if is_local(&requested) {
+            // Read now, from the URL or the document's own store, then settled like a fetch.
+            let outcome = request.local(&requested, net.blobs.as_ref());
             self.in_flight += 1;
             self.entries.insert(
                 key.clone(),

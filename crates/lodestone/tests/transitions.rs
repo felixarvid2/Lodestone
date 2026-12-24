@@ -1825,6 +1825,33 @@ fn animation_api_seeks_controls_and_cancels_without_inline_mutations() {
 }
 
 #[test]
+fn a_shadow_root_gives_the_animations_of_its_own_tree() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>@keyframes g{to{width:9px}}#o{animation:g 1s}</style><div id=o></div><div id=h></div><script>
+ const root=h.attachShadow({mode:"open"});
+ root.innerHTML="<style>@keyframes k{to{width:9px}}b{animation:k 1s}</style><b></b><i></i><span></span>";
+ setTimeout(function(){
+ const inner=root.querySelector("span").attachShadow({mode:"open"});inner.innerHTML="<p></p>";
+ const a=root.querySelector("i").animate({width:["1px","2px"]},1000),b=inner.firstChild.animate({width:["1px","2px"]},1000);
+ const all=root.getAnimations();
+ console.log([all.length,all.includes(a),all.includes(b),inner.getAnimations()[0]===b,inner.getAnimations().length].join("/"));
+ try{ShadowRoot.prototype.getAnimations.call(document)}catch(e){console.log(e.name)}
+ try{ShadowRoot.prototype.getAnimations.call({})}catch(e){console.log(e.name)}
+ },0);</script>"#,
+            true,
+        );
+        let t = Instant::now();
+        let mut log = Vec::new();
+        for time in [0, 20] {
+            v.pump(t + ms(time));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(log, ["2/true/false/true/1", "TypeError", "TypeError"]);
+    });
+}
+
+#[test]
 fn animation_api_controls_css_and_runs_on_the_pump() {
     big_stack(|| {
         let mut v = load(

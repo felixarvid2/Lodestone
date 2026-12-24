@@ -886,7 +886,7 @@ impl JsContext {
                 Err(e) => Err(e),
             }
         };
-        self.set_current_script(None);
+        // `document.currentScript` is the script in the checkpoint that ends it, as well.
         // Promise reactions are script too, and the microtask checkpoint runs even when the
         // script threw. Under an event loop they are bounded in number and checked against the
         // deadline between jobs; otherwise only the loop and recursion limits apply (see the

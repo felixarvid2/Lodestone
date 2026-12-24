@@ -89,6 +89,8 @@ fn list(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let target = a.first().ok_or_else(illegal)?;
     let root = if this_document(target).is_ok() {
         None
+    } else if let Ok((id, ..)) = super::shadow::this_shadow(target) {
+        Some(id)
     } else {
         Some(this_element(target)?.0)
     };
@@ -192,6 +194,11 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &super::Protos) -
             ),
             (&p.element, "animate", lazy::METHOD | lazy::ENUMERABLE),
             (&p.element, "getAnimations", lazy::METHOD | lazy::ENUMERABLE),
+            (
+                &p.shadow_root,
+                "getAnimations",
+                lazy::METHOD | lazy::ENUMERABLE,
+            ),
         ],
     )?;
     Ok(())

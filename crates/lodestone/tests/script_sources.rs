@@ -577,6 +577,46 @@ fn lazily_installed_bindings_work_under_a_policy_without_unsafe_eval() {
 }
 
 #[test]
+fn a_classic_script_is_read_from_a_data_url() {
+    let long = "/".repeat(40_000);
+    let html = format!(
+        r#"<script id=a src="data:text/javascript;base64,Y29uc29sZS5sb2coImJhc2U2NCIp"></script>
+        <script id=b src="DATA:text/javascript,console.log(document.currentScript.id)" onload="console.log('load')"></script>
+        <script src="data:,console.log('no type')"></script>
+        <script src="data:text/html,console.log('wrong')" onerror="console.log('html')"></script>
+        <script src="data:text/javascript;charset=utf-8,console.log('%C3%A5'.length)"></script>
+        <script src="data:text/javascript,console.log('wrong')" integrity="sha256-AAAA" onerror="console.log('integrity')"></script>
+        <script src="data:text/javascript,/*{long}*/console.log(new Error().stack.length < 1000)"></script>
+        <script defer src="data:text/javascript,console.log('deferred', document.readyState)"></script>
+        <script>console.log('inline')</script>"#
+    );
+    big_stack(move || {
+        check(
+            setup(&html, ""),
+            &[
+                "base64",
+                "b",
+                "load",
+                "no type",
+                "html",
+                "1",
+                "integrity",
+                "true",
+                "inline",
+                "deferred interactive",
+            ],
+        );
+        let html = "<script src=\"data:text/javascript,console.log('data')\" \
+            onerror=\"console.log('blocked')\"></script>";
+        check(
+            setup(html, "script-src 'self' 'unsafe-inline' *"),
+            &["blocked"],
+        );
+        check(setup(html, "script-src 'unsafe-inline' data:"), &["data"]);
+    });
+}
+
+#[test]
 fn rejects_bad_status_mime_nosniff_oversize_and_non_network_sources() {
     big_stack(|| {
         let mock = setup(
@@ -584,7 +624,7 @@ fn rejects_bad_status_mime_nosniff_oversize_and_non_network_sources() {
             <script src=nosniff onerror="console.log('nosniff')"></script>
             <script src=html onerror="console.log('html')"></script>
             <script src=big onerror="console.log('big')"></script>
-            <script src="data:text/javascript,console.log('data')" onerror="console.log('data blocked')"></script>
+            <script src="ftp://a.test/x" onerror="console.log('ftp')"></script>
             <script src=code></script>"#,
             "",
         );
@@ -621,7 +661,7 @@ fn rejects_bad_status_mime_nosniff_oversize_and_non_network_sources() {
                 // An oversize body says why in the console.
                 "script not loaded: https://a.test/dir/big is over 1048576 bytes",
                 "big",
-                "data blocked",
+                "ftp",
                 "ok",
             ],
         );
@@ -629,15 +669,31 @@ fn rejects_bad_status_mime_nosniff_oversize_and_non_network_sources() {
     });
 }
 
+/// The checkpoint that ends a script is part of its run (HTML "execute the script element").
 #[test]
-fn current_script_is_scoped_to_the_element_and_cleared_before_jobs() {
+fn current_script_is_the_element_until_its_checkpoint_is_done() {
     big_stack(|| {
         let mock = setup(
-            r#"<script id=first>
-          console.log(document.currentScript===document.getElementById('first'));
-          Promise.resolve().then(()=>console.log(document.currentScript===null));
+            r#"<script>
+          const show = name => console.log(name, document.currentScript && document.currentScript.id);
+          const all = name => {
+            show(name);
+            queueMicrotask(() => { show(name + " job"); Promise.resolve().then(() => show(name + " next")) });
+            setTimeout(() => show(name + " timer"));
+          };
         </script>
-        <script src=code defer onload="console.log(document.currentScript===null)"></script>"#,
+        <script id=first>all("inline")</script>
+        <script id=broken>queueMicrotask(() => show("syntax"));null.x</script>
+        <script src=code defer id=ext onload="show('load')"></script>
+        <script type=module>all("module")</script>
+        <script id=outer>
+          addEventListener("load", () => {
+            const s = document.createElement("script");
+            s.id = "inner"; s.textContent = "all('inner')";
+            document.body.append(s);
+            show("after inner");
+          });
+        </script>"#,
             "",
         );
         mock.respond(
@@ -648,17 +704,48 @@ fn current_script_is_scoped_to_the_element_and_cleared_before_jobs() {
             let cur=document.currentScript;
             console.log(cur.src,cur.noModule,cur.defer,cur.async);
             cur.remove();
-            console.log(cur===document.currentScript)"#,
+            console.log(cur===document.currentScript);all("ext")"#,
         );
-        check(
-            mock,
-            &[
-                "true",
-                "true",
+        let mut v = view(mock, None);
+        let mut events = settle(&mut v);
+        v.pump(Instant::now() + Duration::from_secs(1));
+        events.extend(v.drain_events());
+        events.retain(|e| !matches!(e, ViewEvent::ScriptError { .. }));
+        // Timers run between the scripts, in an order the clock decides.
+        let (mut timers, rest): (Vec<_>, Vec<_>) = lines(&events)
+            .into_iter()
+            .partition(|l| l.contains("timer"));
+        timers.sort_unstable();
+        assert_eq!(
+            timers,
+            [
+                "ext timer null",
+                "inline timer null",
+                "inner timer null",
+                "module timer null"
+            ]
+        );
+        assert_eq!(
+            rest,
+            [
+                "inline first",
+                "inline job first",
+                "inline next first",
+                "syntax broken",
                 "https://a.test/dir/code false true false",
                 "true",
-                "true",
-            ],
+                "ext ext",
+                "ext job ext",
+                "ext next ext",
+                "load null",
+                "module null",
+                "module job null",
+                "module next null",
+                "inner inner",
+                "after inner null",
+                "inner job null",
+                "inner next null",
+            ]
         );
     });
 }

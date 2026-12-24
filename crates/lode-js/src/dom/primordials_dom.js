@@ -29,6 +29,7 @@
     record.DocumentPrototype = Document.prototype;
     record.ElementPrototype = Element.prototype;
     record.ShadowRootPrototype = ShadowRoot.prototype;
+    record.shadowHost = base.uncurry(base.getOwnPropertyDescriptor(ShadowRoot.prototype, "host").get);
     record.ownerDocument = base.uncurry(base.getOwnPropertyDescriptor(Node.prototype, "ownerDocument").get);
     record.Document = Document;
     record.page = document;

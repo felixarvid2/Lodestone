@@ -490,6 +490,7 @@
     method(P.ElementPrototype,"getAnimations",function getAnimations(options){valid(this);return animations(this,!!options?.subtree);});
     share(P.DocumentPrototype,"timeline",{__proto__:null,enumerable:true,configurable:true,get(){if(this!==page)invalid();return timeline;}});
     method(P.DocumentPrototype,"getAnimations",function getAnimations(){if(this!==page)invalid();return animations(this,true);});
+    method(P.ShadowRootPrototype,"getAnimations",function getAnimations(){P.shadowHost(this);return animations(this,true);});
     const classes=[Animation,AnimationEffect,KeyframeEffect,AnimationTimeline,DocumentTimeline,CSSAnimation,CSSTransition,AnimationPlaybackEvent];
     for(let i=0;i<classes.length;i++)share(P.global,classes[i].name,{__proto__:null,value:classes[i],writable:true,configurable:true});
 })

@@ -488,15 +488,69 @@ fn modules_never_fetch_non_http_urls() {
         let mock = page(
             r#"<script type=module>
               import('file:///etc/passwd').catch(e => console.log('file', e.name));
-              import('data:text/javascript,console.log(1)').catch(e => console.log('data', e.name));
+              import('data:text/javascript,import "file:///etc/passwd"').catch(e => console.log('inner', e.name));
             </script>"#,
             "",
         );
         let events = run(mock.clone());
         let mut lines = console(&events);
         lines.sort_unstable();
-        assert_eq!(lines, ["data TypeError", "file TypeError"]);
+        assert_eq!(lines, ["file TypeError", "inner TypeError"]);
         assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn a_module_is_read_from_a_data_url() {
+    let html = r#"<script type=module>
+        import n, {url} from "data:text/javascript;base64,ZXhwb3J0IGRlZmF1bHQgNztleHBvcnQgY29uc3QgdXJsPWltcG9ydC5tZXRhLnVybA==";
+        console.log(n, url.slice(0, 27), typeof import.meta.resolve);
+        const load = (name, url, options) => import(url, options).then(
+            m => console.log(name, JSON.stringify(m.default)), e => console.log(name, e.name));
+        await load("escaped", "data:text/javascript,export%20default%20%22a%20b%22");
+        await load("same", "data:text/javascript,globalThis.runs=(globalThis.runs||0)+1;export default runs");
+        await load("same", "data:text/javascript,globalThis.runs=(globalThis.runs||0)+1;export default runs");
+        await load("json", "data:application/json,[1]", {with: {type: "json"}});
+        await load("absolute", "data:text/javascript,export {default} from 'https://a.test/app/d.js'");
+        await load("relative", "data:text/javascript,export {default} from './d.js'");
+        await load("type", "data:text/plain,1");
+        await load("none", "data:,1");
+        await load("broken", "data:text/javascript;base64,?");
+        await load("long", "data:text/javascript," + "/".repeat(20000));
+        </script>"#;
+    big_stack(move || {
+        let mock = page(html, "");
+        mock.respond(
+            "https://a.test/app/d.js",
+            200,
+            &[("Content-Type", "text/javascript")],
+            b"export default 'd'",
+        );
+        assert_eq!(
+            console(&run(mock)),
+            [
+                "7 data:text/javascript;base64 function",
+                "escaped \"a b\"",
+                "same 1",
+                "same 1",
+                "json [1]",
+                "absolute \"d\"",
+                "relative TypeError",
+                "type TypeError",
+                "none TypeError",
+                "broken TypeError",
+                "long TypeError",
+            ]
+        );
+        // The policy must name the scheme.
+        for (csp, line) in [
+            ("script-src 'self' 'unsafe-inline' *", "TypeError"),
+            ("script-src 'unsafe-inline' data:", "loaded"),
+        ] {
+            let html = "<script type=module>import('data:text/javascript,1').then(\
+                () => console.log('loaded'), e => console.log(e.name))</script>";
+            assert_eq!(console(&run(page(html, csp))), [line], "{csp}");
+        }
     });
 }
 
