@@ -1580,13 +1580,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// The flex base sizes, the lines and the resolved flexible lengths. No layout.
     #[inline(never)]
     fn flex_resolve(&self, fl: &mut FlexState<'_>, area: FlexArea) {
-        let (axis, cbw) = (fl.axis, area.width);
+        let (axis, cbw, wrap) = (fl.axis, area.width, fl.wrap);
         for it in &mut fl.items {
             if it.collapsed {
                 it.target = 0.0;
                 continue;
             }
-            self.size_item(it, axis, area);
+            self.size_item(it, axis, area, wrap);
         }
 
         let clamp_height =
@@ -1722,7 +1722,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     cross_definite = true;
                     avail
                 }
-                None if fills_line(node) => avail,
+                None if fills_line(node) => fill_width(node, area, avail),
                 None if let Some(w) = width_from_percent_height(node, area) => w,
                 None => {
                     let i = self.content_intrinsic(node);
@@ -1762,7 +1762,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// The item's flex base size, min and max main sizes and hypothetical main size (§9.2
     /// step 3, §4.5). No layout (a column's content height was measured already).
     #[inline(never)]
-    fn size_item(&self, it: &mut Item, axis: Axis, area: FlexArea) {
+    fn size_item(&self, it: &mut Item, axis: Axis, area: FlexArea, wrap: bool) {
         let st = &it.node.style;
         let main_base = if axis.row {
             Some(area.width)
@@ -1865,18 +1865,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if it.natural.is_none() && it.intrinsic.is_none() && wants_content {
             it.intrinsic = Some(self.content_intrinsic(it.node));
         }
-        // An `<svg>` without a width of its own is as wide as there is room. (It has no automatic
-        // minimum: `overflow: hidden` in the UA sheet.)
-        if axis.row && it.natural.is_none() && fills_line(it.node) {
-            it.natural = Some(non_negative(
-                area.width
-                    - it.main_pb
-                    - it.margins.ms.unwrap_or(0.0)
-                    - it.margins.me.unwrap_or(0.0),
-            ));
-        }
         if axis.row && it.natural.is_none() {
-            it.natural = width_from_percent_height(it.node, area);
+            it.natural = replaced_main_size(it, area, wrap);
         }
         // The content size (max-content width in a row, height in a column) and its minimum.
         let content_max = it.natural.or(it.intrinsic.map(|i| i.max)).unwrap_or(0.0);
@@ -2054,6 +2044,63 @@ fn fills_line(node: &BoxNode) -> bool {
             .replaced()
             .and_then(|r| r.natural(st))
             .is_some_and(|n| n.fills)
+}
+
+/// The width of an item that [`fills_line`] where there is room for `avail`: `min-height` and
+/// `max-height` limit it through the ratio.
+fn fill_width(node: &BoxNode, area: FlexArea, avail: f32) -> f32 {
+    let st = &node.style;
+    let natural = node.replaced().and_then(|r| r.natural(st));
+    match crate::replaced::ratio_of(st, natural) {
+        Some(ratio) => {
+            let (lo, hi) = height_limits(st, area);
+            clamp_size(avail, (finite(lo * ratio), finite(hi * ratio)))
+        }
+        None => avail,
+    }
+}
+
+/// `min-height` and `max-height` of an item, for its content box.
+fn height_limits(st: &ComputedStyle, area: FlexArea) -> (f32, f32) {
+    size_limits(
+        st,
+        st.min_height.clone(),
+        st.max_height.clone(),
+        area.height,
+        vertical_edges(st, area.width),
+    )
+}
+
+/// The content width of a row's replaced item without a width of its own, where its height or
+/// the room decides it (§9.2 step 3B).
+#[inline(never)]
+fn replaced_main_size(it: &Item, area: FlexArea, wrap: bool) -> Option<f32> {
+    let st = &it.node.style;
+    let replaced = it.node.replaced()?;
+    let auto = |v: &LengthPercentageAuto| matches!(v, LengthPercentageAuto::Auto);
+    if !auto(&st.width) {
+        return None;
+    }
+    if !auto(&st.height) {
+        return width_from_percent_height(it.node, area);
+    }
+    let stretches = !wrap
+        && it.align == AlignItems::Stretch
+        && !it.auto_cross()
+        && !st.size_keywords.any()
+        && !st.size_keywords.any_height();
+    if stretches
+        && let Some(room) = area.height
+        && let Some(ratio) = crate::replaced::ratio_of(st, replaced.natural(st))
+    {
+        let height = room - it.cross_pb - it.cross_margins();
+        let height = clamp_size(height, height_limits(st, area));
+        return Some(non_negative(finite(height * ratio)));
+    }
+    fills_line(it.node).then(|| {
+        let around = it.main_pb + it.margins.ms.unwrap_or(0.0) + it.margins.me.unwrap_or(0.0);
+        fill_width(it.node, area, non_negative(area.width - around))
+    })
 }
 
 /// The width a replaced item without one gets from its percentage height and its ratio, when the

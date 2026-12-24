@@ -109,6 +109,48 @@ fn the_box_has_the_size_of_a_replaced_element() {
     });
 }
 
+/// A drawing with a ratio of 2 in a flex container of 500 px. The sizes are those of Chromium.
+#[test]
+fn height_limits_and_stretched_heights_reach_the_width_through_the_ratio() {
+    big_stack(|| {
+        let mut page = String::from(
+            "<!DOCTYPE html><style>.w{display:flex;width:500px}\
+             svg{display:block}.h{height:60px}.c{flex-direction:column}.s{align-items:start}\
+             .i{display:inline-block;width:auto}</style>",
+        );
+        let cases = [
+            ("", "", "500x250"),
+            ("", "max-height:40px", "80x40"),
+            ("", "max-height:40px;max-width:100%", "80x40"),
+            ("", "max-height:40px;min-width:120px", "120x40"),
+            ("", "max-height:40px;flex:1", "500x40"),
+            ("s", "max-height:40px", "80x40"),
+            ("c", "max-height:40px", "500x40"),
+            ("c s", "max-height:40px", "80x40"),
+            ("h", "", "120x60"),
+            ("h s", "", "500x250"),
+            ("h", "max-height:40px", "80x40"),
+            ("h", "max-height:50%", "60x30"),
+            ("h", "margin:10px", "80x40"),
+            ("h", "margin:auto 0", "500x250"),
+            ("i", "min-height:300px", "600x300"),
+        ];
+        for (class, style, _) in cases {
+            page += &format!(
+                "<div class='w {class}'><svg viewBox='0 0 200 100' style='{style}'></svg></div>"
+            );
+        }
+        page += "<script>for (const s of document.querySelectorAll('svg')) {
+            const r = s.getBoundingClientRect();
+            console.log(Math.round(r.width) + 'x' + Math.round(r.height));
+        }</script>";
+        let (_, sizes) = load_at(&page, 1.0);
+        for ((class, style, expected), got) in cases.into_iter().zip(sizes) {
+            assert_eq!(got, expected, "{class} | {style}");
+        }
+    });
+}
+
 const BOX: &str = "viewBox='0 0 10 10' style='width:100px;height:100px'";
 
 #[test]

@@ -455,7 +455,7 @@ impl ReplacedContent {
 
 /// The ratio (width / height) used for sizing: `aspect-ratio` if set, else the natural one. With
 /// `auto` beside a ratio the natural one goes first.
-fn ratio_of(style: &ComputedStyle, natural: Option<Natural>) -> Option<f32> {
+pub(crate) fn ratio_of(style: &ComputedStyle, natural: Option<Natural>) -> Option<f32> {
     let ok = |r: &f32| r.is_finite() && *r > 0.0;
     let own = natural
         .filter(|n| n.has_ratio && n.size.1 > 0.0)
@@ -545,7 +545,11 @@ pub(crate) fn used_size_in(
             Some((nw, nh)) if nat.is_some_and(|n| n.fills) => {
                 let r = ratio.unwrap_or(nw / nh);
                 let own = || cbw.map(|cbw| non_negative(cbw - hedges - margins(style, cbw)));
-                let w = room.or_else(own).unwrap_or(nw);
+                let mut w = room.or_else(own).unwrap_or(nw);
+                // Without room it is as wide as its least height makes it.
+                if w <= 0.0 {
+                    w = hl.0 * r;
+                }
                 constrain(w, finite(w / r), wl, hl)
             }
             Some((nw, nh)) => {
