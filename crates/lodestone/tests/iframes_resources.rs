@@ -529,7 +529,7 @@ fn a_frame_with_hundreds_of_faces_stays_bounded() {
     let mock = Arc::new(MockFetcher::new());
     let mut css = String::new();
     let mut body = String::new();
-    for i in 0..1100 {
+    for i in 0..4200 {
         css += &format!("@font-face{{font-family:F{i};src:url(/w{i}.ttf)}}");
         body += &format!("<span style='font-family:F{i}'>x</span>");
     }
@@ -548,13 +548,13 @@ fn a_frame_with_hundreds_of_faces_stays_bounded() {
     let mut v = view_with(Some(mock.clone()), None, LoadMode::Immediate, (200, 100));
     v.load_url("https://a.test/page");
     settle(&mut v);
-    // At most 1024 source attempts, every one failed (no such file).
+    // At most 4096 source attempts, every one failed (no such file).
     let fonts = mock
         .calls()
         .iter()
         .filter(|c| c.destination == Destination::Font)
         .count();
-    assert!(fonts <= 1024, "{fonts} font requests");
+    assert!(fonts <= 4096, "{fonts} font requests");
     assert!(fonts > 0);
 }
 
@@ -848,7 +848,7 @@ fn a_frame_with_thousands_of_images_stays_within_the_request_cap() {
         &[],
         &iframe("src='https://a.test/f'", 100, 60),
     );
-    let imgs: String = (0..1500)
+    let imgs: String = (0..4300)
         .map(|i| format!("<img src='/x{i}.png' width=1 height=1>"))
         .collect();
     page_in(&mock, "https://a.test/f", &[], &imgs);
@@ -860,7 +860,7 @@ fn a_frame_with_thousands_of_images_stays_within_the_request_cap() {
         .iter()
         .filter(|c| c.destination == Destination::Image)
         .count();
-    assert!(images > 0 && images <= 1024, "{images} image requests");
+    assert!(images > 0 && images <= 4096, "{images} image requests");
     v.render();
 }
 

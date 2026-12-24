@@ -16,7 +16,10 @@ use std::{
     sync::Arc,
 };
 
-const LIMITS: ImageLimits = ImageLimits::DEFAULT;
+const LIMITS: ImageLimits = ImageLimits {
+    max_side: 16384,
+    ..ImageLimits::DEFAULT
+};
 fn size(w: u32, h: u32, s: &Shared) -> JsResult<usize> {
     let area = u64::from(w) * u64::from(h);
     if area > LIMITS.max_pixels || w > LIMITS.max_side || h > LIMITS.max_side {

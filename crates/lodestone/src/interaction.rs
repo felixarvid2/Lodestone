@@ -454,6 +454,7 @@ impl View {
             } else if let Some(details) = crate::details::summary_details(doc, node) {
                 AccessAction::Details(details)
             } else {
+                self.click_link_script(&[], node, Modifiers::default());
                 return;
             }
         };

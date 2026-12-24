@@ -979,7 +979,7 @@ fn removing_the_src_or_the_node_drops_the_image() {
 fn page_caps_hold_across_mutations() {
     let (_e, mut v) = page_view("");
     // Each URL is distinct: a 1 x 1 PNG per colour.
-    let urls: Vec<String> = (0..1030u32)
+    let urls: Vec<String> = (0..4102u32)
         .map(|i| data_url(&solid(1, 1, [(i % 256) as u8, (i / 256) as u8, 9, 255])))
         .collect();
     for chunk in urls.chunks(400) {
@@ -994,8 +994,8 @@ fn page_caps_hold_across_mutations() {
         v.render();
     }
     let s = v.image_stats();
-    assert_eq!(s.elements, 1030);
-    assert_eq!(s.decoded, 1024, "no more than the request cap decodes");
+    assert_eq!(s.elements, 4102);
+    assert_eq!(s.decoded, 4096, "no more than the request cap decodes");
     assert_eq!(s.failed, 6);
     // Removing images frees nothing: the budget is for the life of the page.
     v.mutate(|d| {
@@ -1005,7 +1005,7 @@ fn page_caps_hold_across_mutations() {
     });
     v.render();
     let s = v.image_stats();
-    assert_eq!((s.elements, s.decoded), (0, 1024));
+    assert_eq!((s.elements, s.decoded), (0, 4096));
 }
 
 #[test]

@@ -152,10 +152,12 @@ fn rejected_urls_and_data_do_not_change_history_or_start_requests() {
             for (const data of [()=>{}, document, Symbol(), {get a(){throw 1}}, new Proxy({}, {})]) {
                 try { history.replaceState(data,""); } catch(e) { console.log(e.name ?? e); }
             }
-            for (const data of ["a".repeat(65536), Array(100000), Array(9000).fill(1)]) {
+            for (const data of ["a".repeat(600000), Array(300000).fill(0), Array(200000).fill(1)]) {
                 try { history.pushState(data,""); } catch(e) { console.log(e.name); }
             }
             console.log(history.length, history.state);
+            history.replaceState(["a".repeat(400000), Array(9000).fill(1)], "");
+            console.log(history.state[0].length, history.state[1].length);
         "#,
         );
         pump(&mut v);
@@ -164,7 +166,7 @@ fn rejected_urls_and_data_do_not_change_history_or_start_requests() {
         // What an accessor throws reaches the caller (HTML 2.7.3).
         expected.extend(["1", "DataCloneError"]);
         expected.extend(["QuotaExceededError"; 3]);
-        expected.push("1 null");
+        expected.extend(["1 null", "400000 9000"]);
         assert_eq!(messages(&mut v), expected);
         assert_eq!(url(&v), PAGE);
         assert!(mock.calls().is_empty());
@@ -1340,19 +1342,19 @@ fn last_scanned_option_is_the_same_for_script_validation_and_native_submission()
             &mut v,
             r#"
             const form=document.forms[0], s=form.firstChild, l=s.options;
-            l[510]=new Option("Red","red");
-            s.selectedIndex=510;
+            l[16382]=new Option("Red","red");
+            s.selectedIndex=16382;
             let blocked=0;
-            for (const change of [()=>s.length=512,()=>l[511]=new Option("Blue","blue"),
+            for (const change of [()=>s.length=16384,()=>l[16383]=new Option("Blue","blue"),
                                    ()=>s.add(new Option("Green","green"),0)]){
                 try{change()}catch(e){if(e.name==="QuotaExceededError")blocked++}
             }
-            console.log(blocked,s.length,s.selectedIndex,l[510].selected,s.value,
+            console.log(blocked,s.length,s.selectedIndex,l[16382].selected,s.value,
                 s.checkValidity(),new FormData(form).get("color"));
             form.requestSubmit();
             "#,
         );
-        assert_eq!(messages(&mut v), ["3 511 510 true red true red"]);
+        assert_eq!(messages(&mut v), ["3 16383 16382 true red true red"]);
         pump(&mut v);
         let requests = mock.calls();
         assert_eq!(requests.len(), 1);

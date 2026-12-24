@@ -391,11 +391,17 @@ fn inline_styles_need_unsafe_inline_or_a_matching_nonce() {
         )),
         [false, true, true]
     );
-    // A hash source is not supported: it never matches and also turns 'unsafe-inline' off for
-    // <style> elements, while the attribute stays allowed.
+    // A hash source turns 'unsafe-inline' off for <style> elements, while the attribute stays
+    // allowed, and allows the element whose text has that digest.
     assert_eq!(
         style_rows(Some("style-src 'unsafe-inline' 'sha256-AAAA'")),
         [true, false, false]
+    );
+    assert_eq!(
+        style_rows(Some(
+            "style-src 'sha256-Y5BV5SHP5zeeHx2EdIyC73iao2n2gInd8aijY1dNCkA='"
+        )),
+        [false, true, false]
     );
 }
 

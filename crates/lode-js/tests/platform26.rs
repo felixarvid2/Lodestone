@@ -244,10 +244,10 @@ fn byte_streams_fill_views_clone_branches_and_limit_slow_consumers() {
  }});
  const reader=split.getReader({mode:"byob"});
  ok((await reader.read(new Uint8Array(4),{min:3})).value.join()==="1,2,3","minimum");
- throws("QuotaExceededError",()=>new ReadableStream({type:"bytes",autoAllocateChunkSize:2097153}));
+ throws("QuotaExceededError",()=>new ReadableStream({type:"bytes",autoAllocateChunkSize:33554433}));
  const big=new ReadableStream({type:"bytes",pull(c){c.enqueue(new Uint8Array(1048576))}});
  const [fast,slow]=big.tee(),r=fast.getReader();
- await r.read();await r.read();await r.read();
+ for(let i=0;i<33;i++)await r.read();
  try{await r.read();throw Error("unbounded")}catch(e){ok(e.name==="QuotaExceededError","slow branch "+e.name)}
  try{await slow.getReader().read();throw Error("unbounded slow")}catch(e){ok(e.name==="QuotaExceededError","slow")}
 "###,
@@ -399,7 +399,7 @@ fn byte_tee_forwards_buffer_demand_and_counts_queued_bytes() {
  const r=s.getReader({mode:"byob"});
  await r.read(new Uint8Array(2));
  ok(c.desiredSize===5,"partial read");
- const old=new ArrayBuffer(2097153);
+ const old=new ArrayBuffer(33554433);
  Object.setPrototypeOf(old,null);
  throws("QuotaExceededError",()=>new ReadableStream({start(k){k.enqueue(old)}}));
 "###,

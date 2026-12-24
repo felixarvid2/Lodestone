@@ -541,6 +541,8 @@ impl View {
             }
             if let Some((n, url)) = link {
                 self.activate_link(n, url, PointerButton::Primary, modifiers);
+            } else {
+                self.click_link_script(&[], node, modifiers);
             }
             return;
         }
@@ -558,6 +560,21 @@ impl View {
                 return;
             }
             self.activate_frame_link(link, PointerButton::Primary, modifiers);
+        } else if let Some((path, node)) = page.subframes.focused_position()
+            && let Some(doc) = page.subframes.frame_at(&path).map(|f| f.document())
+            && doc.element(node).is_some_and(|e| {
+                matches!(e.name.as_str(), "a" | "area") && e.attr("href").is_some()
+            })
+            && self.dom_mouse_at(
+                &path,
+                "click",
+                node,
+                (0.0, 0.0),
+                PointerButton::Primary,
+                modifiers,
+            )
+        {
+            self.click_link_script(&path, node, modifiers);
         }
     }
 

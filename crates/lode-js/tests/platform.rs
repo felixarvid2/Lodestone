@@ -319,7 +319,7 @@ fn stream_cancel_error_limits_and_encoding() {
         const first=await r.read();await r.cancel("bye");
         let source;
         const limited=new ReadableStream({start(c){source=c}});
-        throws("QuotaExceededError",()=>source.enqueue(new Uint8Array(2097153)));
+        throws("QuotaExceededError",()=>source.enqueue(new Uint8Array(33554433)));
         const bytes=new ReadableStream({start(c){c.enqueue(new Uint8Array([0xc3]));c.enqueue(new Uint8Array([0xa9]));c.close()}});
         const encoded=bytes.pipeThrough(new TextDecoderStream()).pipeThrough(new TextEncoderStream());
         const piece=await encoded.getReader().read();

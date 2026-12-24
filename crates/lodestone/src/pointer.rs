@@ -31,7 +31,8 @@
 //!   that frame's document only (see the `dom_events` module).
 //!
 //! Followable links: `http`, `https` and `file` (the engine configuration and the delegate still
-//! decide whether the navigation runs). `javascript:`, `data:` (design D10: only the embedder may
+//! decide whether the navigation runs). A `javascript:` link navigates nowhere: it runs its script
+//! after its `click` (see `ScriptNavigation::click_link_script`). `data:` (design D10: only the embedder may
 //! navigate to a `data:` URL; the exception is a link with a `download` attribute, which starts a
 //! download, see the `download` module), `about:` and everything else are ignored: no click, no
 //! `HoveredLinkChanged`. The `href` is resolved against the document URL (`<base>` is not
