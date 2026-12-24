@@ -93,6 +93,20 @@ pub(crate) const MIN_PARSE_LAYOUT_NODES: usize = 1000;
 
 // ---- Answers from styles and layout ----
 
+/// The element whose client and scroll sizes are the viewport's (CSSOM View 1 §6.1): the root
+/// element, in quirks mode the `body`, unless that scrolls its own content.
+fn viewport_element(doc: &Document, styles: &StyledDocument) -> Option<NodeId> {
+    let root = doc.document_element();
+    if !doc.quirks_mode() {
+        return root;
+    }
+    let scrolls = |n: Option<NodeId>| {
+        n.and_then(|n| styles.get(n))
+            .is_some_and(|s| s.overflow_x != lode_css::Overflow::Visible)
+    };
+    doc.body().filter(|&b| !(scrolls(Some(b)) && scrolls(root)))
+}
+
 /// Up-to-date styles and layout of a document, and how the viewport is scrolled.
 pub(crate) struct Snapshot<'a> {
     pub(crate) doc: &'a Document,
@@ -637,6 +651,11 @@ impl Snapshot<'_> {
         }
         let parent = self.doc.flat_parent(node)?;
         if self.doc.is_element(node, "br")
+            && let Some(at) = self.break_place(node, viewport)
+        {
+            return Some(at);
+        }
+        if self.doc.is_element(node, "br")
             && let Some(before) = self.doc.flat_prev_sibling(node)
             && let Some([x, y, w, h]) = match self.doc.data(before) {
                 lode_dom::NodeData::Text(_) => self.text_end(before, viewport),
@@ -664,6 +683,49 @@ impl Snapshot<'_> {
             around = self.doc.flat_parent(n);
         }
         None
+    }
+
+    /// Where the `<br>` element `node` is that starts a line, being the first thing in its block
+    /// or after other breaks.
+    fn break_place(&self, node: NodeId, viewport: bool) -> Option<[f64; 4]> {
+        let mut breaks = 0;
+        let mut at = node;
+        // What is before it: breaks, then the last line of a text or the start of the block.
+        let (holder, line) = loop {
+            let Some(before) = self.doc.flat_prev_sibling(at) else {
+                let parent = self.doc.flat_parent(at)?;
+                if self.styles.get(parent)?.display == Display::Inline {
+                    at = parent;
+                    continue;
+                }
+                break (self.boxes.first(self.layout, parent)?, breaks);
+            };
+            at = before;
+            match self.doc.data(before) {
+                lode_dom::NodeData::Element(e) if e.name == "br" => breaks += 1,
+                lode_dom::NodeData::Element(_) => return None,
+                lode_dom::NodeData::Text(_) => match self.boxes.lines(self.layout, before).last() {
+                    Some(_) if breaks == 0 => return None,
+                    Some(l) => break (l.holder, l.line as usize + breaks),
+                    None => {}
+                },
+                _ => {}
+            }
+            if breaks > 1024 {
+                return None;
+            }
+        };
+        let p = self.place(holder, viewport)?;
+        let own = lode_layout::content_origin(p.b, p.frame);
+        let line = p.b.lines.get(line).filter(|l| !l.vertical)?;
+        let (above, below) = self.content_area(node);
+        let r = p.matrix.bounds_rect(Rect {
+            x: own.x + line.rect.x,
+            y: own.y + line.baseline - above,
+            width: 0.0,
+            height: above + below,
+        })?;
+        Some([r.x, r.y, r.width, r.height].map(f64::from))
     }
 
     /// The rectangle of the last fragment of the text node `node`.
@@ -960,15 +1022,14 @@ impl Snapshot<'_> {
         scrollable: bool,
     ) -> Geometry {
         let mut g = Geometry::default();
-        let is_view = node.is_none() || node == self.doc.document_element();
+        let root = self.doc.document_element();
+        let is_view = node.is_none() || node == viewport_element(self.doc, self.styles);
         if is_view {
             let vp = self.layout.viewport;
             // The root element's client width is the viewport's, less the scrollbar gutter
             // reserved on it (see `lode_layout::scrollbar_gutter`).
-            let [gl, gr, gt, gb] = if node == self.doc.document_element() {
-                self.doc
-                    .document_element()
-                    .and_then(|r| self.styles.get(r))
+            let [gl, gr, gt, gb] = if node.is_some() {
+                root.and_then(|r| self.styles.get(r))
                     .map_or([0.; 4], lode_layout::scrollbar_gutters)
             } else {
                 [0.; 4]
@@ -1014,7 +1075,7 @@ impl Snapshot<'_> {
         let bb = d.border_box();
         let style = &f.b.style;
         let z = zoom_factor(style.effective_zoom);
-        if !is_view || Some(id) == self.doc.document_element() {
+        if !is_view || node.is_some() {
             g.zoom = z;
         }
         g.fixed = style.position == Position::Fixed;
@@ -1045,7 +1106,7 @@ impl Snapshot<'_> {
                 g.scroll[2..].copy_from_slice(&[area.width / z, area.height / z]);
             }
         }
-        if is_view || Some(id) == self.doc.body() {
+        if is_view || node == root || node == self.doc.body() {
             g.offset = [0., 0., bb.width / z, bb.height / z];
             return g;
         }
@@ -1507,7 +1568,7 @@ impl LayoutHost for PageLease {
             let p = &mut h.page;
             let env = &mut h.env;
             let root = p.document.document_element();
-            let viewport = node.is_none() || node == root;
+            let viewport = node.is_none() || node == viewport_element(&p.document, &p.styles);
             let smooth = behavior.unwrap_or_else(|| {
                 node.or(root)
                     .and_then(|n| p.styles.get(n))
@@ -2139,7 +2200,7 @@ impl LayoutHost for ParseHost {
         let (styles, layout, _) = self.cache.as_ref().ok_or_else(gone)?;
         let mut scroll = self.scroll.borrow_mut();
         let root = doc.document_element();
-        let viewport = node.is_none() || node == root;
+        let viewport = node.is_none() || node == viewport_element(doc, styles);
         let smooth = behavior.unwrap_or_else(|| {
             node.or(root)
                 .and_then(|n| styles.get(n))

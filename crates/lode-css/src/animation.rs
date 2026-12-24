@@ -231,7 +231,7 @@ pub(crate) fn keyframes(
             return None;
         }
         let mut d = crate::parser::parse_declarations(block, diags);
-        d.retain(|d| !d.important);
+        d.retain(|d| !d.important && !d.quirk);
         let d: Arc<[_]> = d.into();
         frames.extend(offsets.into_iter().map(|p| ((p / 100.) as f32, d.clone())));
     }
