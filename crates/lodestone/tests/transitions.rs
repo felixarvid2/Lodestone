@@ -2183,3 +2183,52 @@ fn basic_shapes_of_one_kind_interpolate() {
         );
     });
 }
+
+#[test]
+fn animation_composition_combines_keyframes_with_the_underlying_value() {
+    big_stack(|| {
+        let mut v = load(
+            "<style>\
+             @keyframes k{from{width:10px;transform:translateX(10px)}\
+                 to{width:30px;transform:translateX(30px)}}\
+             @keyframes own{from{width:10px;animation-composition:add} 50%{width:20px}\
+                 to{width:30px;animation-composition:accumulate}}\
+             div{width:100px;transform:scale(2);animation:k 1s linear -0.5s paused}\
+             #b{animation-composition:add} #c{animation-composition:accumulate}\
+             #d{animation:own 1s linear -0.25s paused}\
+             #e{animation:own 1s linear -0.25s paused;animation-composition:add}\
+             </style><div id=a></div><div id=b></div><div id=c></div><div id=d></div>\
+             <div id=e></div><script>setTimeout(()=>{\
+             for (const id of 'abcde') {\
+                 const s = getComputedStyle(document.getElementById(id));\
+                 console.log(s.width + ' ' + s.transform + ' ' + s.animationComposition);\
+             }\
+             const e = document.getElementById('e'), x = e.getAnimations()[0];\
+             console.log(x.effect.composite + ' ' +\
+                 x.effect.getKeyframes().map(k => k.composite).join());\
+             x.pause(); console.log(getComputedStyle(e).width);\
+             const style = document.createElement('div').style;\
+             style.animationComposition = 'add'; style.animation = 'k 1s';\
+             console.log(style.animationComposition);\
+             }, 0);</script>",
+            true,
+        );
+        let t = Instant::now();
+        v.pump(t);
+        v.pump(t + ms(20));
+        assert_eq!(
+            console(&v.drain_events()),
+            [
+                "20px matrix(1, 0, 0, 1, 20, 0) replace",
+                "120px matrix(2, 0, 0, 2, 40, 0) add",
+                "120px matrix(2, 0, 0, 2, 20, 0) accumulate",
+                "65px matrix(2, 0, 0, 2, 0, 0) replace",
+                "115px matrix(2, 0, 0, 2, 0, 0) add",
+                "add add,auto,accumulate",
+                "115px",
+                // The shorthand leaves it alone.
+                "add",
+            ]
+        );
+    });
+}

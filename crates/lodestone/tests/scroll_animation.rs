@@ -357,3 +357,18 @@ fn scrolling_outside_the_range_restyles_nothing() {
     }
     assert_eq!(v.debug_counters().incremental_restyles, before);
 }
+
+#[test]
+fn composition_adds_to_the_base_value_on_a_timeline_too() {
+    let html = "<!DOCTYPE html><style>\
+        html,body{margin:0;background:#fff} body{height:400px}\
+        @keyframes wider{from{width:0} to{width:100px}}\
+        #box{position:fixed;left:0;top:0;width:50px;height:50px;background:red;\
+        animation:wider linear;animation-timeline:scroll(root);animation-composition:add}\
+        </style><div id=box></div>";
+    let mut v = view(html);
+    v.scroll_page_to(100.0);
+    let f = v.render();
+    assert!(near(px(&f, 95, 25), RED, 3), "{:?}", px(&f, 95, 25));
+    assert!(near(px(&f, 105, 25), WHITE, 3), "{:?}", px(&f, 105, 25));
+}

@@ -1,7 +1,7 @@
 //! Composite each explicit endpoint with the underlying value before interpolation.
 //! An implicit endpoint already has the underlying value.
 use super::*;
-use crate::animation::{Effect, Track};
+use crate::animation::{Composite, Effect, Track};
 
 pub(super) fn endpoint(
     e: &Effect,
@@ -10,17 +10,16 @@ pub(super) fn endpoint(
     base: Option<&AnimValue>,
     value: &AnimValue,
 ) -> Option<AnimValue> {
-    let c = e.control.as_ref()?;
     if (i == 0 && t.implicit_start) || (i + 1 == t.points.len() && t.implicit_end) {
         return None;
     }
-    let op = c
+    let op = e
         .composition
         .iter()
         .rev()
         .find(|(offset, _)| *offset == t.points[i].0)
-        .map_or(c.default_op, |(_, op)| *op);
-    if op == 0 {
+        .map_or(e.composite, |(_, op)| *op);
+    if op == Composite::Replace {
         return None;
     }
     let base = base.or(t.base.as_deref())?;
@@ -39,23 +38,23 @@ pub(super) fn previous(e: &Effect, t: &Track, iteration: f64) -> Option<AnimValu
     while count != 0 {
         if count & 1 != 0 {
             sum = Some(match sum {
-                Some(v) => combine(2, &v, &add)?,
+                Some(v) => combine(Composite::Accumulate, &v, &add)?,
                 None => add.clone(),
             });
         }
         count >>= 1;
         if count != 0 {
-            add = combine(2, &add, &add)?;
+            add = combine(Composite::Accumulate, &add, &add)?;
         }
     }
     sum
 }
 
 pub(super) fn iteration_value(previous: &AnimValue, value: &AnimValue) -> Option<AnimValue> {
-    combine(2, previous, value)
+    combine(Composite::Accumulate, previous, value)
 }
 
-fn combine(op: u8, base: &AnimValue, value: &AnimValue) -> Option<AnimValue> {
+fn combine(op: Composite, base: &AnimValue, value: &AnimValue) -> Option<AnimValue> {
     use AnimValue as V;
     Some(match (base, value) {
         (V::Number(x), V::Number(y)) => V::Number(x + y),
@@ -73,7 +72,7 @@ fn combine(op: u8, base: &AnimValue, value: &AnimValue) -> Option<AnimValue> {
             a: x.a.saturating_add(y.a),
         }),
         (V::Transform(x), V::Transform(y)) if x.len() + y.len() <= 256 => {
-            let accumulated = if op == 2 && x.len() == y.len() {
+            let accumulated = if op == Composite::Accumulate && x.len() == y.len() {
                 x.iter()
                     .zip(y)
                     .map(|(a, b)| accumulate(a, b))
@@ -81,6 +80,10 @@ fn combine(op: u8, base: &AnimValue, value: &AnimValue) -> Option<AnimValue> {
             } else {
                 None
             };
+            let accumulated = accumulated.or_else(|| {
+                let m = (op == Composite::Accumulate).then(|| accumulate_matrices(x, y))??;
+                Some(vec![TransformFunction::Matrix(m)])
+            });
             V::Transform(accumulated.unwrap_or_else(|| x.iter().chain(y).cloned().collect()))
         }
         (V::Translate(x), V::Translate(y)) => V::Translate(match (x, y) {
@@ -97,7 +100,7 @@ fn combine(op: u8, base: &AnimValue, value: &AnimValue) -> Option<AnimValue> {
         }),
         (V::Scale(x), V::Scale(y)) => V::Scale(match (x, y) {
             (Some(x), Some(y)) => Some(std::array::from_fn(|i| {
-                if op == 2 {
+                if op == Composite::Accumulate {
                     x[i] + y[i] - 1.
                 } else {
                     x[i] * y[i]

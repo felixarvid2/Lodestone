@@ -556,9 +556,13 @@ impl Transitions {
                         direction: e.direction.into(),
                         fill: e.fill.into(),
                         easing: e.timing.to_css(),
-                        default_op: 0,
+                        default_op: e.composite.code(),
                         iteration_accumulate: false,
-                        composition: Vec::new(),
+                        composition: e
+                            .composition
+                            .iter()
+                            .map(|&(offset, op)| (offset, op.code()))
+                            .collect(),
                         frames: Vec::new(),
                         transition: false,
                         edited: false,

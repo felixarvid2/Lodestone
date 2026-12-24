@@ -2645,6 +2645,17 @@ fn recompose(d: [f32; 6]) -> [f32; 6] {
     ]
 }
 
+/// Accumulation of two lists that do not match function for function: as matrices, part by
+/// part (CSS Transforms 2).
+fn accumulate_matrices(a: &[TransformFunction], b: &[TransformFunction]) -> Option<[f32; 6]> {
+    let (a, b) = (decompose(to_matrix(a)?)?, decompose(to_matrix(b)?)?);
+    let mut d: [f32; 6] = std::array::from_fn(|i| a[i] + b[i]);
+    // A scale accumulates from 1.
+    d[3] -= 1.;
+    d[4] -= 1.;
+    Some(recompose(d))
+}
+
 fn interpolate_matrix(a: [f32; 6], b: [f32; 6], p: f32) -> Option<[f32; 6]> {
     let (mut x, y) = (decompose(a)?, decompose(b)?);
     // The shorter way round.

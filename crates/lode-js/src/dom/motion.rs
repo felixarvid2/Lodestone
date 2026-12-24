@@ -135,6 +135,14 @@ fn list(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             v.transition.into(),
             JsArray::from_iter(points, ctx).into(),
             v.scroll.into(),
+            v.default_op.into(),
+            JsArray::from_iter(
+                v.composition
+                    .iter()
+                    .flat_map(|&(offset, op)| [f64::from(offset).into(), op.into()]),
+                ctx,
+            )
+            .into(),
         ]);
     }
     Ok(JsArray::from_iter(out, ctx).into())

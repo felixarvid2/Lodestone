@@ -1090,7 +1090,7 @@ fn resolve_animations(
     web: &[lode_dom::WebAnimation],
 ) -> u8 {
     let mut inherits = 0;
-    use crate::animation::{Part, Track, variables};
+    use crate::animation::{Composite, Part, Track, variables};
     let vars = important.base.as_ref().unwrap_or(v.vars);
     use crate::transition::{is_animatable, read};
     let default = crate::AnimationStyle::default();
@@ -1149,6 +1149,7 @@ fn resolve_animations(
         let mut tracks: Vec<Track> = Vec::new();
         let mut var_tracks: Vec<variables::VariableTrack> = Vec::new();
         let mut initial_timing = None;
+        let mut composition = Vec::new();
         for group in rule.frames.chunk_by(|x, y| x.0 == y.0) {
             let offset = group[0].0;
             let mut declared = Vec::new();
@@ -1182,6 +1183,17 @@ fn resolve_animations(
                     ),
                     _ => continue,
                 };
+                if p == Prop::AnimationComposition {
+                    if let DeclValue::Specified(Value::ScrollAnimation(
+                        crate::AnimationValue::Composition(list),
+                    )) = &val
+                        && let Some(&op) = list.first()
+                    {
+                        composition.retain(|&(at, _)| at != offset);
+                        composition.push((offset, op));
+                    }
+                    continue;
+                }
                 if p == Prop::AnimationTimingFunction {
                     if let DeclValue::Specified(Value::Animation(list)) = &val
                         && let Some(Part::Timing(t)) = list.first()
@@ -1262,9 +1274,14 @@ fn resolve_animations(
             let Some(underlying) = read(style, track.prop) else {
                 return false;
             };
-            if spec.control.as_ref().is_some_and(|c| {
-                c.iteration_accumulate || c.default_op != 0 || !c.composition.is_empty()
-            }) {
+            if spec.composite != Composite::Replace
+                || !spec.composition.is_empty()
+                || !composition.is_empty()
+                || spec
+                    .control
+                    .as_ref()
+                    .is_some_and(|c| c.iteration_accumulate)
+            {
                 track.base = Some(Arc::new(underlying.clone()));
             }
             if track.points[0].0 != 0. {
@@ -1292,6 +1309,10 @@ fn resolve_animations(
                 track.points.push((1., value, None));
             }
         }
+        // Script's own keyframes brought theirs.
+        if spec.composition.is_empty() {
+            spec.composition = composition.into();
+        }
         spec.variables = var_tracks.into();
         spec.tracks = tracks.into();
         effects.push(spec);
@@ -1318,6 +1339,17 @@ fn compute_animation(
             _ => continue,
         };
         out.get_or_insert_with(Default::default).lists[i] = Some(v);
+    }
+    match act(cascaded, Prop::AnimationComposition) {
+        Act::Value(Value::ScrollAnimation(crate::AnimationValue::Composition(v))) => {
+            out.get_or_insert_with(Default::default).composition = v.clone();
+        }
+        Act::Inherit => {
+            if let Some(a) = &parent.animation {
+                out.get_or_insert_with(Default::default).composition = a.composition.clone();
+            }
+        }
+        _ => {}
     }
     match act(cascaded, Prop::AnimationTimeline) {
         Act::Value(Value::ScrollAnimation(crate::AnimationValue::Timeline(v))) => {

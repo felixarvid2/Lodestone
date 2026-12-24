@@ -1170,6 +1170,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             }
         }
     }),
+    ("animation-composition", |s, _| {
+        crate::animation::serialize_animation_composition(s)
+    }),
     ("animation-delay", |s, _| crate::animation::serialize(s, 3)),
     ("animation-direction", |s, _| {
         crate::animation::serialize(s, 5)
@@ -2698,6 +2701,7 @@ mod tests {
             ("-webkit-text-stroke-width", "0px"),
             ("paint-order", "normal"),
             ("accent-color", "auto"),
+            ("animation-composition", "replace"),
             ("animation-delay", "0s"),
             ("animation-direction", "normal"),
             ("animation-duration", "0s"),

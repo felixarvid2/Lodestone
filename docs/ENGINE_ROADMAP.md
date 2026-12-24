@@ -510,7 +510,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   values clamp to ±1e7 px ([SECURITY_MODEL.md](SECURITY_MODEL.md)).
 - CSS keyframe animations and scroll-driven timelines (`lode_css::animation`, CSS Animations 1,
   CSS Scroll-driven Animations 1): **partial** (not inherited). The `animation-*` longhands and
-  shorthand, `animation-timeline` (`auto | none | scroll() | view() | <dashed-ident>`),
+  shorthand, `animation-composition` (also in keyframes), `animation-timeline` (`auto | none |
+  scroll() | view() | <dashed-ident>`),
   `animation-range` (`normal`, `<length-percentage>`, or a named range with an optional offset),
   `scroll-timeline-*` and `view-timeline-*` parse, compute and serialize. Every animation is
   resolved against its element's computed style and sampled in `lode_css::Transitions`; a

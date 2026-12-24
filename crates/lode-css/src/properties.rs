@@ -347,6 +347,7 @@ pub(crate) enum Prop {
     RubyAlign,
     Orphans,
     Widows,
+    AnimationComposition,
     AnimationTimeline,
     AnimationRangeStart,
     AnimationRangeEnd,
@@ -672,6 +673,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::RubyAlign,
     Prop::Orphans,
     Prop::Widows,
+    Prop::AnimationComposition,
     Prop::AnimationTimeline,
     Prop::AnimationRangeStart,
     Prop::AnimationRangeEnd,
@@ -1093,7 +1095,7 @@ pub(crate) enum Value {
     /// `animation.rs`, CSS Animations 1).
     Animation(std::sync::Arc<[crate::animation::Part]>),
     Transition(crate::transition::TransitionValue),
-    /// `animation-timeline`, `animation-range-*` and `scroll-timeline-*` / `view-timeline-*`
+    /// `animation-composition`, `animation-timeline`, `animation-range-*` and `scroll-timeline-*` / `view-timeline-*`
     /// longhands and shorthands (see `animation.rs`, CSS Scroll-driven Animations 1).
     ScrollAnimation(crate::animation::AnimationValue),
     Display(Display),
@@ -2801,6 +2803,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "animation-direction" => vec![Prop::AnimationDirection],
         "animation-fill-mode" => vec![Prop::AnimationFillMode],
         "animation-play-state" => vec![Prop::AnimationPlayState],
+        "animation-composition" => vec![Prop::AnimationComposition],
         "animation-timeline" => vec![Prop::AnimationTimeline],
         "animation-range-start" => vec![Prop::AnimationRangeStart],
         "animation-range-end" => vec![Prop::AnimationRangeEnd],
@@ -8012,7 +8015,8 @@ fn parse_specified(
                 );
             }
         }
-        "animation-timeline"
+        "animation-composition"
+        | "animation-timeline"
         | "animation-range-start"
         | "animation-range-end"
         | "animation-range"

@@ -454,7 +454,8 @@
     }
     function animations(root,subtree){
         const rows=list(root,subtree),result=[];
-        for(let i=0;i<rows.length;i+=15){
+        const ops=["replace","add","accumulate"];
+        for(let i=0;i<rows.length;i+=17){
             let found=null;
             for(let j=0;j<live.length;j++){
                 const s=live[j];
@@ -462,7 +463,7 @@
             }
             if(!found){
                 const e=new KeyframeEffect(rows[i],null,{__proto__:null,delay:rows[i+6],duration:rows[i+7],iterations:rows[i+8],
-                    direction:rows[i+9],fill:rows[i+10],easing:rows[i+11]});
+                    direction:rows[i+9],fill:rows[i+10],easing:rows[i+11],composite:ops[rows[i+15]]});
                 const a=P.setPrototypeOf(new Animation(e),rows[i+12]?CSSTransition.prototype:CSSAnimation.prototype);
                 found=anim(a);found.transition=rows[i+12];found.css=rows[i+1];found.slot=rows[i+2];found.last=rows[i];
                 found.hold=rows[i+3];found.rate=rows[i+4];found.paused=rows[i+5];found.scroll=rows[i+14];
@@ -471,7 +472,12 @@
             }
             if(found.effect){
                 const e=effect(found.effect);
-                if(!e.edited)computed(e.keys,rows[i+13]);
+                if(!e.edited){
+                    computed(e.keys,rows[i+13]);
+                    const own=rows[i+16],frames=e.keys.frames;
+                    for(let j=0;j<own.length;j+=2)for(let k=0;k<frames.length;k++)
+                        if(frames[k].computedOffset===own[j])frames[k].composite=ops[own[j+1]];
+                }
             }
             prop(result,result.length,found.obj);
         }

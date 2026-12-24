@@ -271,6 +271,9 @@ pub(crate) struct Effect {
     pub paused: bool,
     pub tracks: Arc<[Track]>,
     pub variables: Arc<[variables::VariableTrack]>,
+    /// The composite operation, and the keyframes that have one of their own, by offset.
+    pub composite: Composite,
+    pub composition: Arc<[(f32, Composite)]>,
     /// Set when a scroll or view timeline, not the clock, drives the effect.
     pub scroll: Option<Arc<ScrollDriven>>,
 }
@@ -286,6 +289,8 @@ pub(crate) struct ScrollDriven {
 pub struct AnimationStyle {
     pub(crate) lists: [Option<Arc<[Part]>>; 8],
     pub(crate) effects: Vec<Effect>,
+    /// `animation-composition` (CSS Animations 2); the shorthand does not reset it.
+    pub(crate) composition: Vec<Composite>,
     /// `animation-timeline` (CSS Scroll-driven Animations 1 §3).
     pub timeline: Vec<AnimationTimeline>,
     /// `animation-range-start` (CSS Scroll-driven Animations 1 §4).
@@ -298,6 +303,7 @@ impl Default for AnimationStyle {
         AnimationStyle {
             lists: Default::default(),
             effects: Vec::new(),
+            composition: vec![Composite::Replace],
             timeline: vec![AnimationTimeline::Auto],
             range_start: vec![AnimationRange::Normal],
             range_end: vec![AnimationRange::Normal],
@@ -353,6 +359,8 @@ impl AnimationStyle {
             }
             Some(Effect {
                 scroll,
+                composite: self.composition[j % self.composition.len()],
+                composition: Arc::default(),
                 control: None,
                 slot: j,
                 end_delay: 0.,
@@ -443,6 +451,16 @@ impl Effect {
             script: a.css.is_none(),
             time: a.time,
         });
+        // Script's effect has the composite operations; an untouched author animation keeps
+        // those of its keyframes.
+        self.composite = Composite::from_code(a.default_op);
+        if a.css.is_none() || a.edited {
+            self.composition = a
+                .composition
+                .iter()
+                .map(|&(offset, op)| (offset, Composite::from_code(op)))
+                .collect();
+        }
         self.paused = a.paused || a.rate == 0.;
         self.duration = a.duration;
         self.delay = a.delay;
@@ -483,6 +501,8 @@ pub(crate) fn web_effect(a: &lode_dom::WebAnimation) -> (Effect, Keyframes) {
         direction: "normal",
         fill: "none",
         scroll: None,
+        composite: Composite::Replace,
+        composition: Arc::default(),
         tracks: Arc::default(),
         variables: Arc::default(),
     };
@@ -518,6 +538,36 @@ pub const MAX_ANIMATION_LIST: usize = 32;
 pub const MAX_SCROLL_TIMELINE_NAMES: usize = 16;
 /// Most scroll-driven animations of one element.
 pub const MAX_ANIMATIONS_PER_ELEMENT: usize = 16;
+
+/// How a keyframe's value combines with the underlying one (Web Animations "composite").
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Composite {
+    #[default]
+    Replace,
+    Add,
+    Accumulate,
+}
+
+impl Composite {
+    /// The number that script and the document use for it.
+    pub(crate) fn code(self) -> u8 {
+        self as u8
+    }
+    pub(crate) fn from_code(code: u8) -> Self {
+        match code {
+            1 => Composite::Add,
+            2 => Composite::Accumulate,
+            _ => Composite::Replace,
+        }
+    }
+    pub(crate) fn css(self) -> &'static str {
+        match self {
+            Composite::Replace => "replace",
+            Composite::Add => "add",
+            Composite::Accumulate => "accumulate",
+        }
+    }
+}
 
 /// A scroll axis of a scroll timeline.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -689,6 +739,7 @@ pub enum AnimationTimeline {
 /// The specified value of one scroll-driven animation or timeline longhand.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum AnimationValue {
+    Composition(Vec<Composite>),
     Timeline(Vec<AnimationTimeline>),
     RangeStart(Vec<AnimationRange<Lp>>),
     RangeEnd(Vec<AnimationRange<Lp>>),
@@ -969,6 +1020,22 @@ fn parse_range_shorthand(toks: &[Token]) -> Option<RangeLists> {
     Some((starts, ends))
 }
 
+fn parse_composition_list(toks: &[Token]) -> Option<Vec<Composite>> {
+    let items = crate::gradient::split_commas(toks);
+    if items.is_empty() || items.len() > MAX_ANIMATION_LIST {
+        return None;
+    }
+    items
+        .iter()
+        .map(|item| match ident_of(trim(item))?.as_str() {
+            "replace" => Some(Composite::Replace),
+            "add" => Some(Composite::Add),
+            "accumulate" => Some(Composite::Accumulate),
+            _ => None,
+        })
+        .collect()
+}
+
 fn parse_timeline_list(toks: &[Token]) -> Option<Vec<AnimationTimeline>> {
     let items = crate::gradient::split_commas(toks);
     if items.is_empty() || items.len() > MAX_ANIMATION_LIST {
@@ -979,6 +1046,10 @@ fn parse_timeline_list(toks: &[Token]) -> Option<Vec<AnimationTimeline>> {
 
 pub(crate) fn parse_scroll(name: &str, toks: &[Token]) -> Option<Vec<(Prop, AnimationValue)>> {
     let v = match name {
+        "animation-composition" => vec![(
+            Prop::AnimationComposition,
+            AnimationValue::Composition(parse_composition_list(toks)?),
+        )],
         "animation-timeline" => vec![(
             Prop::AnimationTimeline,
             AnimationValue::Timeline(parse_timeline_list(toks)?),
@@ -1245,6 +1316,12 @@ pub(crate) fn timeline_css(t: &AnimationTimeline) -> String {
             }
         }
     }
+}
+
+pub(crate) fn serialize_animation_composition(s: &crate::ComputedStyle) -> String {
+    let d = AnimationStyle::default();
+    let a = s.animation.as_deref().unwrap_or(&d);
+    list(&a.composition, |c| c.css().into())
 }
 
 pub(crate) fn serialize_animation_timeline(s: &crate::ComputedStyle) -> String {
