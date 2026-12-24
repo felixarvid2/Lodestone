@@ -350,71 +350,6 @@ fn index(i: usize, stride: u32, x: i32, y: i32, w: u32, h: u32) -> Option<usize>
     (px < w && py < h).then(|| (py as usize * w as usize + px as usize) * 4)
 }
 
-fn owner_svg(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
-    let owner = {
-        let doc = s.doc()?;
-        doc.ancestors(id).find(|&node| {
-            doc.is_element(node, "svg")
-                && doc
-                    .element(node)
-                    .is_some_and(|el| el.namespace == lode_dom::Namespace::Svg)
-        })
-    };
-    match owner {
-        Some(node) => super::wrap(&s, node),
-        None => Ok(JsValue::null()),
-    }
-}
-
-fn bbox(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
-    let doc = s.doc()?;
-    if !doc
-        .element(id)
-        .is_some_and(|e| e.namespace == lode_dom::Namespace::Svg)
-    {
-        return Err(illegal());
-    }
-    // A shape has its box in its attributes, unless they depend on the viewport.
-    let own = doc.element(id).is_some_and(|e| {
-        let shape = "rect circle ellipse line polyline polygon path";
-        shape.split(' ').any(|s| s == e.name) && !e.attrs.iter().any(|a| a.value.contains('%'))
-    });
-    let shape = |doc: &lode_dom::Document| {
-        let mut budget = 65536;
-        lode_svg::inline::source(doc, id, true, &mut budget)
-            .and_then(|xml| lode_svg::shape_bounds(&xml, (300., 150.)))
-    };
-    let bounds = if own {
-        shape(&doc)
-    } else {
-        drop(doc);
-        super::cssom::query(&s, |host, doc| {
-            Ok(host.shape_box(doc, id)?.or_else(|| shape(doc)))
-        })?
-    }
-    .unwrap_or_default();
-    Ok(JsArray::from_iter(bounds.map(|v| JsValue::from(f64::from(v))), ctx).into())
-}
-
-/// `getTotalLength()` of a shape, or with a distance the point there as `[x, y]`.
-fn outline(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
-    let outline = {
-        let mut budget = 65536;
-        lode_svg::inline::source(&*s.doc()?, id, true, &mut budget)
-            .and_then(|xml| lode_svg::bounds::Outline::of(&xml, (300., 150.)))
-    };
-    let Some(distance) = args.get(1).and_then(JsValue::as_number) else {
-        return Ok(f64::from(outline.map_or(0., |o| o.length())).into());
-    };
-    let (x, y) = outline
-        .and_then(|o| o.point(distance as f32))
-        .unwrap_or_default();
-    Ok(JsArray::from_iter([x, y].map(|v| JsValue::from(f64::from(v))), ctx).into())
-}
-
 /// Installed lazily (see `lazy.rs`): nothing else reads these names while it installs, and Rust
 /// never calls into the binding.
 pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
@@ -440,11 +375,7 @@ pub(super) fn install(
     lazy: &super::lazy::Lazy,
     canvas: &JsObject,
 ) -> JsResult<()> {
-    super::platform::factory(
-        ctx,
-        include_str!("svg.js"),
-        &[bbox, super::reflection::receiver, owner_svg, outline],
-    )?;
+    super::svg::install(ctx, lazy)?;
     bitmap::install(ctx);
     let global = ctx.global_object();
     let ensure = lazy.defer(

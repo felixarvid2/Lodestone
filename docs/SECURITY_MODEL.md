@@ -88,6 +88,9 @@ In place or being built:
 - Keyboard focus (`keyboard.rs`): one Tab press considers at most 10 000 focusable elements
   (`MAX_FOCUSABLE`, later ones are ignored) and walks the layout tree once; ancestor walks are bounded by
   the 512 open-element depth.
+- SVG DOM (`lode-js/src/dom/svg.js`): a list read from an attribute or changed by a script holds at
+  most 65536 items (`MAX_ITEMS`; more is a `RangeError`), and `getCTM` / `getScreenCTM` climb at
+  most 512 ancestors (`MAX_DEPTH`).
 - `<details>` (`details.rs`): the click target walk goes at most 256 ancestors up (`MAX_ANCESTORS`);
   a toggle and the load-time exclusivity pass walk the document once (O(nodes), no new cap); box
   generation scans the children of a closed `details` once for its first `summary`.

@@ -143,6 +143,7 @@ mod shadow;
 mod sheets;
 pub(crate) use sheets::module_sheet;
 pub mod storage;
+mod svg;
 mod traversal;
 mod tree;
 pub(crate) mod trusted;
@@ -538,7 +539,7 @@ struct NodeWrapper {
 struct Parts {
     style: Option<JsObject>,
     /// By `reflection::ATTRIBUTES`.
-    tokens: [Option<JsObject>; 3],
+    tokens: [Option<JsObject>; 7],
     dataset: Option<JsObject>,
     children: Option<JsObject>,
     child_nodes: Option<JsObject>,

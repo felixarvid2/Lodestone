@@ -62,6 +62,7 @@ pub(super) struct Binding {
 static BINDINGS: &[&Binding] = &[
     &super::matrix::BINDING,
     &super::canvas::BINDING,
+    &super::svg::BINDING,
     &super::sheets::BINDING,
     &super::motion::BINDING,
     &super::storage::indexed::BINDING,

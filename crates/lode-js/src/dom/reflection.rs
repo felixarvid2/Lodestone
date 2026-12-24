@@ -250,7 +250,9 @@ impl TokenCache {
 }
 
 /// The attributes that token lists stand for; the first is `classList`'s.
-const ATTRIBUTES: [&str; 3] = ["class", "for", "rel"];
+const ATTRIBUTES: [&str; 7] = [
+    "class", "for", "rel", "sandbox", "sizes", "blocking", "part",
+];
 
 /// The target of a token list's proxy.
 #[derive(Trace, Finalize, JsData)]
@@ -726,6 +728,8 @@ pub(super) fn receiver(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResu
     let valid = match tag.as_str() {
         "svg-element" => el.namespace == lode_dom::Namespace::Svg,
         "html-element" => el.namespace == lode_dom::Namespace::Html,
+        "svg-a" => el.namespace == lode_dom::Namespace::Svg && el.name == "a",
+        "element" => true,
         _ => el.namespace == lode_dom::Namespace::Html && el.name == tag,
     };
     if !valid {
@@ -755,6 +759,7 @@ pub(super) fn install(
     use super::lazy::{self, ENUMERABLE, HIDDEN, METHOD, READ_ONLY};
     let global = ctx.global_object();
     let mut surface = Vec::new();
+    let svg_a = p.extra_svg["a"].clone();
     for target in [&p.extra_html["a"], &p.extra_html["area"]] {
         for name in [
             "relList", "origin", "protocol", "username", "password", "host", "hostname", "port",
@@ -766,6 +771,14 @@ pub(super) fn install(
     }
     surface.extend([
         (&p.link, "relList", ENUMERABLE),
+        (&p.form, "relList", ENUMERABLE),
+        (&svg_a, "relList", ENUMERABLE),
+        (&p.iframe, "sandbox", ENUMERABLE),
+        (&p.link, "sizes", ENUMERABLE),
+        (&p.link, "blocking", ENUMERABLE),
+        (&p.script, "blocking", ENUMERABLE),
+        (&p.style_element, "blocking", ENUMERABLE),
+        (&p.element, "part", ENUMERABLE),
         (&p.output, "htmlFor", ENUMERABLE),
         (&p.element, "classList", ENUMERABLE),
         (&p.html_element, "dataset", READ_ONLY | ENUMERABLE),

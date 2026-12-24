@@ -389,6 +389,8 @@ mod sticky_horizontal;
 mod style_rules;
 #[path = "stylesheets.rs"]
 mod stylesheets;
+#[path = "svg_dom.rs"]
+mod svg_dom;
 #[path = "svg_images.rs"]
 mod svg_images;
 #[path = "svg_sprites.rs"]

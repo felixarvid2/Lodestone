@@ -4,7 +4,7 @@
     "use strict";
     const get=P.attr,set=P.attribute,remove=C.remove;
     const find=P.weakMapGet,save=P.weakMapSet,WeakMap=P.WeakMap;
-    const apply=P.reflectApply,define=P.defineProperty;
+    const apply=P.reflectApply,define=P.defineProperty,indexOf=P.indexString;
     const fallback=P.reflectGet,has=C.has,descriptor=C.descriptor;
     const ownKeys=C.ownKeys,removeKey=P.reflectDeleteProperty,reflectSet=P.reflectSet;
     const defineKey=P.reflectDefineProperty,setProto=C.setProto;
@@ -15,6 +15,8 @@
     const own=(t,k)=>{const d=descriptor(t,k);if(d!==undefined)setProto(d,null);return d};
     const isIndex = key => typeof key === "string" && key !== "4294967295" && stringify(key >>> 0) === key;
     const resourceLinks=new WeakMap();
+    // The tokens that `supports` knows, per list that has its own set.
+    const supported=new WeakMap();
     // `list` is a token list or the target behind it. Throws for anything else.
     const run = (list, ...args) => apply(tokens, list, args);
     const owner = list => run(list, "owner");
@@ -34,6 +36,8 @@
             owner(this);
             if(!arguments.length||typeof value==="symbol")throw new OwnerError("Expected token");
             const name=lower(stringify(value));
+            const known=find(supported,this);
+            if(known!==undefined)return name!==""&&indexOf(" "+known+" "," "+name+" ")>=0&&indexOf(name," ")<0;
             if(run(this,"attribute")!=="rel")throw new OwnerError("No supported tokens for this list");
             if(find(resourceLinks,this))return name==="stylesheet"||name==="modulepreload"||
                 name==="icon"||name==="apple-touch-icon"||
@@ -168,6 +172,25 @@
     links(C.a,"a",C.anchorUrl);
     links(C.area,"area",C.areaUrl);
     rel(P.HTMLLinkElementPrototype,"link");
+    rel(C.form,"form");
+    rel(C.svgLink,"svg-a");
+    // A list over another attribute; `known` are the tokens `supports` knows.
+    function tokensOf(p,key,tag,kind,attribute,known){
+        reflect(p,key,tag,o=>{
+            const list=makeList(o,kind);
+            if(known!==undefined)save(supported,list,known);
+            return list;
+        },(o,v)=>set(o,attribute,v));
+    }
+    tokensOf(C.iframe,"sandbox","iframe",3,"sandbox","allow-downloads allow-forms allow-modals "+
+        "allow-orientation-lock allow-pointer-lock allow-popups allow-popups-to-escape-sandbox "+
+        "allow-presentation allow-same-origin allow-scripts allow-top-navigation "+
+        "allow-top-navigation-by-user-activation allow-top-navigation-to-custom-protocols");
+    tokensOf(P.HTMLLinkElementPrototype,"sizes","link",4,"sizes");
+    tokensOf(P.HTMLLinkElementPrototype,"blocking","link",5,"blocking","render");
+    tokensOf(C.script,"blocking","script",5,"blocking","render");
+    tokensOf(P.HTMLStyleElementPrototype,"blocking","style",5,"blocking","render");
+    tokensOf(P.ElementPrototype,"part","element",6,"part");
     reflect(C.output,"htmlFor","output",o=>makeList(o,1),(o,v)=>set(o,"for",v));
     share(P.ElementPrototype,"classList",{__proto__:null,get:classList,set(v){set(this,"class",v)},configurable:true,enumerable:true});
     share(C.html,"dataset",{__proto__:null,configurable:true,enumerable:true,get:dataGetters[0],set:undefined});

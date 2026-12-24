@@ -215,10 +215,15 @@
             });
         }
     }
+    const versionsOf=new P.WeakMap();
     function versions(e,oldVersion,newVersion){
-        def(e,"oldVersion",{__proto__:null,value:oldVersion,enumerable:true});
-        def(e,"newVersion",{__proto__:null,value:newVersion,enumerable:true});
+        P.weakMapSet(versionsOf,e,{__proto__:null,oldVersion,newVersion});
         return e;
+    }
+    function versionOf(e,key){
+        const known=P.weakMapGet(versionsOf,e);
+        if(!known)illegal();
+        return known[key];
     }
     function versionEvent(type,oldVersion,newVersion=null){
         const e=P.setPrototypeOf(new EventCtor(type,{__proto__:null}),IDBVersionChangeEvent.prototype);
@@ -238,6 +243,11 @@
             const value=next==null?null:eventVersion(next);
             versions(this,eventVersion(init?.oldVersion),value);
         }
+    }
+    for(let i=0;i<2;i++){
+        const key=i?"newVersion":"oldVersion";
+        def(IDBVersionChangeEvent.prototype,key,{__proto__:null,
+            get(){return versionOf(this,key)},enumerable:true,configurable:true});
     }
     class IDBRequest extends Target{
         constructor(){illegal()}

@@ -3244,6 +3244,13 @@ Next, in order (the milestone each item serves in brackets):
 
 ### Web platform part 28
 
+- Scripts have the SVG DOM: `node.transform.baseVal.consolidate()`, `svg.createSVGPoint()` with
+  `getScreenCTM().inverse()`, `a.href.baseVal`, `viewBox.baseVal`, `points` and the other lists
+  and animated values reflect the attributes, on the interfaces of SVG 2 (not SMIL, text metrics
+  per character or hit tests against fills and strokes; see `features.toml`).
+- `iframe.sandbox`, `link.sizes`, `blocking`, `form.relList` and `element.part` are token lists,
+  and `IDBVersionChangeEvent` has `oldVersion` and `newVersion` on its prototype.
+
 - Form controls have the size, baseline and look of Chromium's. A field is as wide as its `size` in
   average characters and one of the widest, a `textarea` keeps room for a scroll bar, a drop-down
   is as wide as its widest option (also when a script changes one), and a row of a list box is

@@ -138,7 +138,13 @@ const NAMES: &str = r#"(() => {
         "NodeIterator", "NodeFilter", "matchMedia", "MediaQueryList", "MediaQueryListEvent",
         "Screen", "ScreenOrientation", "NamedNodeMap", "Attr", "FileReader", "ProgressEvent", "XMLHttpRequest", "XMLHttpRequestEventTarget", "XMLHttpRequestUpload", "EventSource", "WebSocket", "MessageEvent", "Range", "Selection", "CaretPosition", "getSelection",
         "PermissionStatus", "ClipboardItem", "CryptoKey", "SubtleCrypto", "TaskController", "TaskSignal", "scheduler", "Lock", "LockManager",
-        "StaticRange", "Highlight", "HighlightRegistry", "XPathExpression", "XPathEvaluator", "XPathResult"];
+        "StaticRange", "Highlight", "HighlightRegistry", "XPathExpression", "XPathEvaluator", "XPathResult",
+        "SVGNumberList", "SVGLengthList", "SVGPointList", "SVGStringList", "SVGTransformList",
+        "SVGAnimatedLength", "SVGAnimatedAngle", "SVGAnimatedRect", "SVGAnimatedPreserveAspectRatio",
+        "SVGAnimatedLengthList", "SVGAnimatedNumberList", "SVGAnimatedTransformList",
+        "SVGAnimatedNumber", "SVGAnimatedInteger", "SVGAnimatedEnumeration", "SVGAnimatedBoolean",
+        "SVGAnimatedString", "SVGNumber", "SVGLength", "SVGAngle", "SVGPoint", "SVGRect",
+        "SVGMatrix", "SVGTransform", "SVGPreserveAspectRatio", "SVGUnitTypes"];
     const flags = o => k => k + (Object.getOwnPropertyDescriptor(o, k).enumerable ? "+" : "-");
     const out = [], g = Object.getOwnPropertyNames(globalThis);
     out.push("global:" + g.map(flags(globalThis)).join(","));
@@ -263,6 +269,7 @@ fn touch(c: &mut Page) {
         "typeof scheduler",
         "typeof crypto.subtle",
         "typeof navigator.permissions",
+        "typeof SVGLength",
     ] {
         text(c, src);
     }
