@@ -40,6 +40,66 @@ fn in_steps(html: &str, seen: &[(String, String)], whole: &Document) {
         serialize_html5lib(whole),
         "{html}"
     );
+    // One that gets the text in parts makes the same tree, whatever they are.
+    if html.len() < 2000 {
+        for size in [1, 2, 3, 7] {
+            let mut doc = Document::new();
+            let mut parser = Parser::open(ON);
+            let chars: Vec<char> = html.chars().collect();
+            for part in chars.chunks(size) {
+                parser.push(&part.iter().collect::<String>());
+                while parser.run(&mut doc) != Step::More {}
+            }
+            parser.finish();
+            while parser.run(&mut doc) != Step::End {}
+            let (parts, whole) = (serialize_html5lib(&doc), serialize_html5lib(whole));
+            assert_eq!(parts, whole, "{size} at a time: {html}");
+        }
+    }
+}
+
+#[test]
+fn text_that_comes_in_parts_is_there_as_far_as_it_goes() {
+    let mut doc = Document::new();
+    let mut parser = Parser::open(ON);
+    let mut seen = Vec::new();
+    for part in [
+        "<p>on",
+        "e t",
+        "wo &am",
+        "p; <",
+        "b>x</b",
+        "><!--",
+        "c--><scr",
+        "ipt>a<b</scri",
+        "pt>",
+        "end",
+    ] {
+        parser.push(part);
+        let mut step = parser.run(&mut doc);
+        while matches!(step, Step::Script(..)) {
+            seen.push("script".to_owned());
+            step = parser.run(&mut doc);
+        }
+        assert_eq!(step, Step::More);
+        seen.push(doc.body().map_or_else(String::new, |b| doc.text_content(b)));
+    }
+    let texts = [
+        "on",
+        "one t",
+        "one two ",
+        "one two & ",
+        "one two & x",
+        "one two & x",
+        "one two & x",
+        "one two & xa<b",
+        "script",
+        "one two & xa<b",
+        "one two & xa<bend",
+    ];
+    assert_eq!(seen, texts);
+    parser.finish();
+    assert_eq!(parser.run(&mut doc), Step::End);
 }
 
 #[test]

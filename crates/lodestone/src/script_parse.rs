@@ -225,7 +225,7 @@ impl ScriptHost {
                         break Turn::Links;
                     }
                 }
-                Step::End => {
+                Step::End | Step::More => {
                     let new_links = paused.parser.links() != paused.links;
                     self.parse_ended(doc, paused.parser);
                     // The deferred scripts wait for their sheets too.
