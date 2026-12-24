@@ -424,6 +424,16 @@ impl FrameScript {
         self
     }
 
+    pub(crate) fn with_name(mut self, name: String) -> Self {
+        self.host.window_name = name;
+        self
+    }
+
+    pub(crate) fn window_name(&self) -> String {
+        (self.host.el.as_ref())
+            .map_or_else(|| self.host.window_name.clone(), |el| el.js().window_name())
+    }
+
     pub(crate) fn with_modals(mut self, allowed: bool) -> Self {
         self.host.modals = allowed;
         self

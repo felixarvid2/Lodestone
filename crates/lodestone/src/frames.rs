@@ -546,6 +546,8 @@ struct Loaded {
     referrer_policy: ReferrerPolicy,
     /// The `Referer` of the request: `document.referrer`.
     referrer: Option<Url>,
+    /// `window.name`, set when the document takes the frame.
+    name: String,
 }
 
 /// Subresource URLs the resource policy blocked in frame documents, by destination (see
@@ -1624,7 +1626,17 @@ impl FrameSet {
                         slot.remote = Some(remote::Proxy::new(url, owner, node, el, cx));
                         None
                     }
-                    Outcome::Doc(loaded) => {
+                    Outcome::Doc(mut loaded) => {
+                        // `window.name` stays through navigations within one origin.
+                        loaded.name = (slot.doc.as_ref())
+                            .filter(|old| {
+                                !old.origin.is_opaque()
+                                    && old.origin.same_origin(&lode_net::Origin::of(&loaded.url))
+                            })
+                            .and_then(|old| Some(old.script.as_ref()?.window_name()))
+                            .filter(|name| !name.is_empty())
+                            .or_else(|| el.attr("name").map(str::to_owned))
+                            .unwrap_or_default();
                         let sandbox = owner.sandbox.for_frame(el);
                         // A `blob:` document a link or form navigated to inherits from the
                         // document that started the navigation; the rest is the owner's.
@@ -2943,6 +2955,7 @@ fn load(
             csp: Csp::default(),
             referrer_policy: owner.referrer_policy,
             referrer: None,
+            name: String::new(),
         })))
     };
     match source {
@@ -3059,6 +3072,7 @@ fn load_url(
                 csp: Csp::default(),
                 referrer_policy: ReferrerPolicy::Default,
                 referrer: None,
+                name: String::new(),
             }
         }
         "file" if env.allow_file => {
@@ -3079,6 +3093,7 @@ fn load_url(
                 csp: Csp::default(),
                 referrer_policy: ReferrerPolicy::Default,
                 referrer: None,
+                name: String::new(),
             }
         }
         "http" | "https" => {
@@ -3186,6 +3201,7 @@ fn load_blob(
         csp: Csp::default(),
         referrer_policy,
         referrer: None,
+        name: String::new(),
     }))
 }
 
@@ -3430,6 +3446,7 @@ fn run_fetch(
         csp,
         referrer_policy,
         referrer,
+        name: String::new(),
     }))
 }
 
@@ -4163,7 +4180,7 @@ impl FrameDoc {
     /// by the first [`FrameDoc::refresh`].
     fn build(
         source: &Source,
-        loaded: Loaded,
+        mut loaded: Loaded,
         owner: &Owner<'_>,
         (path, sandbox): (Vec<NodeId>, Sandbox),
         size: Size,
@@ -4294,6 +4311,7 @@ impl FrameDoc {
             .with_encoding(loaded.encoding)
             .with_storage(storage)
             .with_referrer(loaded.referrer.clone())
+            .with_name(std::mem::take(&mut loaded.name))
             .with_modals(!sandbox.active || sandbox.modals)
             .with_fullscreen(!sandbox.fullscreen_blocked)
         });

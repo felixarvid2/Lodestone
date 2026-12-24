@@ -3410,7 +3410,7 @@ fn a_frame_of_another_origin_learns_who_embeds_it() {
     let other = Accounts::new("localhost", |request, _| match request {
         "GET /embed" => page(
             "",
-            "<img src=/own.png><script>parent.postMessage('1 '+document.referrer,'*')</script>",
+            "<img src=/own.png><script>parent.postMessage('1 '+document.referrer+name,'*')</script>",
         ),
         "GET /quiet" => page(
             "",
@@ -3422,7 +3422,10 @@ fn a_frame_of_another_origin_learns_who_embeds_it() {
         "{}{}<iframe src=/own></iframe>
          <script>const got=[];onmessage=e=>{{got.push(e.data);
            if(got.length===2)document.title=got.sort().join('|')}}</script>",
-        embed(&other.url.join("/embed").unwrap(), ""),
+        embed(
+            &other.url.join("/embed").unwrap(),
+            "name='{&quot;a&quot;:1}'"
+        ),
         embed(
             &other.url.join("/quiet").unwrap(),
             "referrerpolicy=no-referrer"
@@ -3435,7 +3438,7 @@ fn a_frame_of_another_origin_learns_who_embeds_it() {
         _ => page("", ""),
     });
     let mut s = remote(site.url.join("/shop?q=1").unwrap());
-    until(&mut s, &format!("1 {}|2", site.url));
+    until(&mut s, &format!("1 {}{{\"a\":1}}|2", site.url));
     for _ in 0..200 {
         if other.referrers.lock().unwrap().len() == 3 {
             break;

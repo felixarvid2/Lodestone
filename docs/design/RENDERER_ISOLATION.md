@@ -594,6 +594,8 @@ cookies.
   it knows, and a renderer that sends one ends. It goes with the first document and its redirects,
   not with a reload. A redirect's own `Referrer-Policy` can stop it, and so does a request whose policy
   is `same-origin`.
+- **The frame's name.** `window.name` in a frame of another origin is the iframe's `name`, as sites use it
+  to pass settings. The parent hands on at most 4096 bytes; a longer one is left out.
 - **`Sec-Fetch-Dest`.** The transport says `iframe` for the document of a frame, to `https` and
   loopback servers. Nothing else of Fetch Metadata is sent, and a page cannot set it.
 - **Address spaces.** The service connects only to addresses the page may reach: a public page

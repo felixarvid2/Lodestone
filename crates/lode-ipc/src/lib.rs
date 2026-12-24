@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, ErrorKind::InvalidData, Read, Write};
 
-pub const MAGIC: [u8; 4] = *b"LD\0\x0e";
+pub const MAGIC: [u8; 4] = *b"LD\0\x0f";
 pub const MAX_META: usize = 64 * 1024;
 /// Raw UTF-8 bytes for a single physical copy or paste gesture.
 pub const MAX_CLIPBOARD: usize = 512 * 1024;
@@ -77,6 +77,8 @@ pub struct Surface {
     pub url: String,
     /// The embedding page's Referrer Policy lets the request for the frame name its origin.
     pub names_owner: bool,
+    /// The frame's `window.name`.
+    pub name: Option<String>,
     pub sandbox: Option<String>,
     /// CSS matrix linear terms. Translation is in parent device pixels.
     pub linear: [f32; 4],
@@ -102,11 +104,17 @@ impl Surface {
             && (a * d - b * c).abs() >= 1.0e-10
             && self.id != 0
             && self.url.len() <= MAX_URL
+            && self.name.as_ref().is_none_or(|n| fits(n))
             && self.sandbox.as_ref().is_none_or(|s| s.len() <= 512)
             && self.size.bytes().is_ok_and(|bytes| bytes <= 4 << 20)
             && self.x.unsigned_abs() <= 1_000_000
             && self.y.unsigned_abs() <= 1_000_000
     }
+}
+/// Whether a frame's name fits in a message together with those of all others: 4096 bytes as JSON,
+/// the limit of `window.name` itself where nothing is escaped.
+pub fn fits(name: &str) -> bool {
+    name.len() <= 4096 && serde_json::to_string(name).is_ok_and(|s| s.len() <= 4096 + 2)
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -958,6 +966,7 @@ mod tests {
             y: 0,
             url: "https://child.example".into(),
             names_owner: true,
+            name: Some("a \"b\"".into()),
             size: Size {
                 width: 1024,
                 height: 1024,

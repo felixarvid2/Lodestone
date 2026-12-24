@@ -2962,6 +2962,7 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         size,
         url: "https://child.example/".into(),
         names_owner: rng.below(2) == 0,
+        name: (rng.below(2) == 0).then(|| "\"".repeat(rng.below(3000) as usize)),
         sandbox: Some("allow-scripts".into()),
     };
     let page = "https://site.test/a?b".to_string();

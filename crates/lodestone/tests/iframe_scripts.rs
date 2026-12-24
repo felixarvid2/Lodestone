@@ -157,6 +157,49 @@ fn a_frame_runs_in_its_own_context_and_sees_only_its_own_document() {
     });
 }
 
+/// The `name` of an iframe is its window's, until a script there sets another. That one stays through
+/// a navigation within the origin and is not given to another.
+#[test]
+fn a_frame_s_window_has_the_name_of_its_iframe() {
+    big_stack(|| {
+        let mock = page(
+            "<iframe name='a \"b\"' srcdoc='<script>console.log(1,name)</script>'></iframe>
+             <iframe srcdoc='<script>console.log(2,name)</script>'></iframe>
+             <iframe name=first src='https://a.test/own'></iframe>
+             <iframe name=other src='https://a.test/leaves'></iframe>
+             <script>onmessage=e=>{const [frame,url]=e.data.split(' ');
+               document.querySelector(`[name=${frame}]`).src=url}</script>",
+        );
+        for (url, body) in [
+            (
+                "https://a.test/own",
+                "console.log(3,name);name='mine';parent.postMessage('first /next','*')",
+            ),
+            ("https://a.test/next", "console.log(4,name)"),
+            (
+                "https://a.test/leaves",
+                "name='secret';parent.postMessage('other https://b.test/x','*')",
+            ),
+            ("https://b.test/x", "console.log(5,name)"),
+        ] {
+            let html = format!("<script>{body}</script>");
+            mock.respond(url, 200, &[("Content-Type", "text/html")], html.as_bytes());
+        }
+        let (mut v, mut events) = run(mock);
+        let end = Instant::now() + Duration::from_secs(8);
+        while console(&events).len() < 5 && Instant::now() < end {
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(errors(&events), [""; 0]);
+        assert_eq!(
+            sorted(&events),
+            ["1 a \"b\"", "2 ", "3 first", "4 mine", "5 other"]
+        );
+    });
+}
+
 #[test]
 fn a_frame_s_referrer_is_what_its_request_said() {
     big_stack(|| {

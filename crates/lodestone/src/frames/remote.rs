@@ -9,6 +9,7 @@ pub(super) struct Proxy {
     id: u64,
     url: Url,
     names: bool,
+    name: String,
     window: Option<WindowHandle>,
     pub(super) sandbox: Option<String>,
     pub(super) black: bool,
@@ -45,6 +46,7 @@ impl Proxy {
             id: next_id(),
             url,
             names,
+            name: el.attr("name").unwrap_or_default().to_owned(),
             window,
             sandbox: el.attr("sandbox").map(str::to_owned),
             black: false,
@@ -61,6 +63,8 @@ pub struct RemoteFrame {
     pub url: Url,
     /// The Referrer Policy lets the frame's request name its owner.
     pub names_owner: bool,
+    /// Its `window.name`.
+    pub name: String,
     pub sandbox: Option<String>,
     pub rect: crate::Rect,
     pub linear: [f32; 4],
@@ -129,6 +133,7 @@ impl super::FrameSet {
                 id: proxy.id,
                 url: proxy.url.clone(),
                 names_owner: proxy.names,
+                name: proxy.name.clone(),
                 sandbox: proxy.sandbox.clone(),
                 rect,
                 pointer: b.style.pointer_events.hits(),

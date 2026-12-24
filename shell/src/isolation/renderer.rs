@@ -312,13 +312,15 @@ fn container_html(surface: &lode_ipc::Surface) -> String {
             .replace('<', "&lt;")
             .replace('>', "&gt;")
     }
-    let sandbox = surface
-        .sandbox
-        .as_deref()
-        .map(|s| format!(r#" sandbox="{}""#, escape(s)))
-        .unwrap_or_default();
+    let attribute = |name: &str, value: &Option<String>| {
+        (value.as_deref())
+            .map(|s| format!(r#" {name}="{}""#, escape(s)))
+            .unwrap_or_default()
+    };
+    let sandbox = attribute("sandbox", &surface.sandbox);
+    let name = attribute("name", &surface.name);
     format!(
-        r#"<!doctype html><body style="margin:0;overflow:hidden"><iframe style="display:block;width:100vw;height:100vh;border:0" src="{}"{sandbox}></iframe>"#,
+        r#"<!doctype html><body style="margin:0;overflow:hidden"><iframe style="display:block;width:100vw;height:100vh;border:0" src="{}"{sandbox}{name}></iframe>"#,
         escape(&surface.url)
     )
 }
@@ -881,6 +883,7 @@ impl Page {
                         inert: f.inert,
                         url: f.url.to_string(),
                         names_owner: f.names_owner,
+                        name: Some(f.name).filter(|n| !n.is_empty() && lode_ipc::fits(n)),
                         sandbox: f.sandbox,
                         x: (f.rect.x * scale).round() as i32,
                         y: (f.rect.y * scale).round() as i32,
