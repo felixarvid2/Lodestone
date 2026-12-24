@@ -1864,6 +1864,14 @@ mod tests {
             .stack_size(64 << 20)
             .spawn(|| {
                 let limits = Limits::default();
+                // The parser uses 1 MiB of a stack whose size it was not told. That is enough
+                // for 600 brackets of every construct in an optimised build; the frames of an
+                // unoptimised one on Windows are so large that it ends short of 256.
+                let runs = if cfg!(all(windows, debug_assertions)) {
+                    128
+                } else {
+                    256
+                };
                 // The brackets each construct opens per level.
                 for (open, close, per_level) in [
                     ("({a:", "})", 2),
@@ -1874,7 +1882,7 @@ mod tests {
                     ("{a:", "}", 1),
                     ("`${", "}`", 1),
                 ] {
-                    for brackets in [256, 512, limits.max_nesting] {
+                    for brackets in [128, 256, 512, limits.max_nesting] {
                         let depth = brackets / per_level;
                         let src = format!(
                             "function f(x) {{ return x }} var x = {}1{}",
@@ -1885,7 +1893,7 @@ mod tests {
                         let result = JsContext::new(limits).eval(&src);
                         assert!(
                             result.is_ok()
-                                || brackets > 256
+                                || brackets > runs
                                     && result
                                         .as_ref()
                                         .is_err_and(|e| e.to_string().contains("stack overflow")),
