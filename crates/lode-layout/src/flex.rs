@@ -252,35 +252,41 @@ pub(crate) const MAX_FLEX_RELAYOUTS: usize = 1024;
 pub(crate) const MAX_FLEX_RELAYOUT_WORK: usize = 200_000;
 
 /// The number of descendant boxes [`percent_height_below`] looks at per stretched item.
-const PCT_WALK_BUDGET: usize = 64;
+pub(crate) const PCT_WALK_BUDGET: usize = 64;
 
-/// Whether a block-level descendant of `node` (at most `budget` boxes are looked at, so a huge
-/// subtree is judged by its first boxes) has a percentage `height`, `min-height` or
-/// `max-height`.
-fn percent_height_below(node: &BoxNode, budget: &mut usize) -> bool {
-    let BoxContent::Blocks(children) = &node.content else {
-        return false;
+/// Whether a box in `node` (at most `budget` boxes are looked at, so a huge subtree is judged by
+/// its first boxes) has a percentage `height`, `min-height` or `max-height`: blocks, atomic
+/// inline boxes and floats.
+pub(crate) fn percent_height_below(node: &BoxNode, budget: &mut usize) -> bool {
+    let pct = |v: &LengthPercentageAuto| {
+        matches!(
+            v,
+            LengthPercentageAuto::Percent(_) | LengthPercentageAuto::Calc(_)
+        )
     };
-    for child in children {
+    let mut look = |child: &BoxNode| {
         if *budget == 0 {
             return false;
         }
         *budget -= 1;
         let st = &child.style;
-        let pct = |v: LengthPercentageAuto| {
-            matches!(
-                v,
-                LengthPercentageAuto::Percent(_) | LengthPercentageAuto::Calc(_)
-            )
-        };
-        if pct(st.height.clone()) || pct(st.min_height.clone()) || pct(st.max_height.clone()) {
-            return true;
-        }
-        if percent_height_below(child, budget) {
-            return true;
-        }
-    }
-    false
+        pct(&st.height)
+            || pct(&st.min_height)
+            || pct(&st.max_height)
+            || percent_height_below(child, budget)
+    };
+    let within = match &node.content {
+        BoxContent::Blocks(children) => children.iter().any(&mut look),
+        BoxContent::Inline(items) => items.iter().any(|i| match i {
+            crate::box_gen::InlineItem::Atomic(a) => look(&a.node),
+            _ => false,
+        }),
+    };
+    within
+        || node
+            .abs
+            .iter()
+            .any(|a| crate::block::is_float(&a.node) && look(&a.node))
 }
 
 /// The content box of a flex container.

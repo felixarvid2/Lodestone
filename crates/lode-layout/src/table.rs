@@ -41,7 +41,9 @@
 //!
 //! Cells are laid out once, at the position the rows have when they are reached, and moved to
 //! their final row tops afterwards (`translate`), so nested tables are laid out only once however
-//! the rows grow. A cell that spans rows is a child of the last row it spans, so that it paints
+//! the rows grow. Only a cell with percentage heights in it is laid out again when it or the table
+//! has a height (CSS Tables 3 §3.11), within the budget of flex items (see
+//! [`BlockLayout::relay_cells`]). A cell that spans rows is a child of the last row it spans, so that it paints
 //! over the backgrounds of the rows above.
 //!
 //! Percentage widths (a cell's `width: N%` in a column it alone spans, or a `<col>` /
@@ -714,6 +716,8 @@ struct LaidCell<'b> {
     baseline: Option<f32>,
     /// Absolute last baseline of the cell, where it was laid out.
     last_baseline: Option<f32>,
+    /// Laid out again for the final height of its rows: content that is taller overflows.
+    again: bool,
 }
 
 /// What the rows know while their cells are laid out.
@@ -738,35 +742,83 @@ impl RowInfo {
 struct Rows<'b> {
     cells: Vec<LaidCell<'b>>,
     rows: Vec<RowInfo>,
+    /// The final heights of the rows (see [`row_heights`]).
+    heights: Vec<f32>,
 }
 
 impl<'b> Rows<'b> {
-    /// Takes the layout `r` of `cell`, which sits in the columns `cb`. Out of line: off the
+    /// Nothing yet, with room for `rows` rows.
+    #[inline(never)]
+    fn boxed(rows: usize) -> Box<Self> {
+        Box::new(Rows {
+            cells: Vec::new(),
+            rows: Vec::with_capacity(rows),
+            heights: Vec::new(),
+        })
+    }
+
+    /// Adds `row`, whose top is at `y`.
+    #[inline(never)]
+    fn start(&mut self, row: &RowRef<'_>, y: f32) {
+        self.rows.push(RowInfo {
+            top: y,
+            height: min_border_height(&row.node.style, 0.0),
+            base: 0.0,
+            below: 0.0,
+        });
+    }
+
+    /// Takes the layout `r` of `cell`, which sits in the columns `column`. Out of line: off the
     /// recursive frame of `layout_cell`.
     #[inline(never)]
-    fn absorb(&mut self, r: Box<BlockResult<'b>>, cell: &CellRef<'b>, cb: ContainingBlock) {
+    fn absorb(&mut self, r: Box<BlockResult<'b>>, cell: &CellRef<'b>, column: (f32, f32)) {
+        let laid = LaidCell::new(r, cell, column);
+        let row = &mut self.rows[cell.row];
+        if cell.rowspan == 1 {
+            if laid.align == CellAlign::Baseline {
+                row.base = row.base.max(laid.base_off);
+                row.below = row.below.max(non_negative(laid.height - laid.base_off));
+            } else {
+                row.height = row.height.max(laid.height);
+            }
+        }
+        self.cells.push(laid);
+    }
+
+    /// Replaces the cell number `k` by its layout `r` for the final height of its rows.
+    #[inline(never)]
+    fn replace(
+        &mut self,
+        k: usize,
+        r: Box<BlockResult<'b>>,
+        cell: &CellRef<'b>,
+        column: (f32, f32),
+    ) {
+        self.cells[k] = LaidCell {
+            again: true,
+            height: self.cells[k].height,
+            ..LaidCell::new(r, cell, column)
+        };
+    }
+}
+
+impl<'b> LaidCell<'b> {
+    #[allow(clippy::boxed_local)] // moved out inside: the caller keeps only the pointer
+    fn new(r: Box<BlockResult<'b>>, cell: &CellRef<'b>, column: (f32, f32)) -> Self {
         let r = *r;
         let mut layout = r.layout;
         let bb = layout.dimensions.border_box();
-        let height = finite(bb.height.max(min_border_height(&cell.node.style, cb.width)));
+        let height = finite(bb.height.max(min_border_height(&cell.node.style, column.1)));
         let align = match cell_align(&cell.node.style) {
-            // A baseline-aligned cell that spans rows is aligned to the top.
-            CellAlign::Baseline if cell.rowspan > 1 => CellAlign::Top,
+            // A baseline-aligned cell that spans rows is aligned to the top, and so is one
+            // without a line of text, which takes no part in the row's baseline.
+            CellAlign::Baseline if cell.rowspan > 1 || r.first_baseline.is_none() => CellAlign::Top,
             a => a,
         };
         let content = layout.dimensions.content;
         let base_off = finite(r.first_baseline.unwrap_or(content.y + content.height) - bb.y);
-        apply_relative(&mut layout, cb);
-        let row = &mut self.rows[cell.row];
-        if cell.rowspan == 1 {
-            if align == CellAlign::Baseline {
-                row.base = row.base.max(base_off);
-                row.below = row.below.max(non_negative(height - base_off));
-            } else {
-                row.height = row.height.max(height);
-            }
-        }
-        self.cells.push(LaidCell {
+        apply_relative(&mut layout, cell_cb(column));
+        Self {
             layout,
             abs: r.abs,
             row: cell.row,
@@ -778,7 +830,8 @@ impl<'b> Rows<'b> {
             base_off,
             baseline: r.first_baseline,
             last_baseline: r.last_baseline,
-        });
+            again: false,
+        }
     }
 }
 
@@ -1077,6 +1130,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
     }
 
+    /// [`Self::table_ctx`] on the heap, off the recursive frame of [`Self::layout_table`].
+    #[inline(never)]
+    fn boxed_ctx<'b>(
+        &self,
+        b: &BoxNode,
+        boxes: &'b [BoxNode],
+        area: TableArea,
+    ) -> Box<TableCtx<'b>> {
+        Box::new(self.table_ctx(b, boxes, area))
+    }
+
     /// Lays out the captions and the grid of table `b` (whose content is `boxes`) in `area`.
     ///
     /// A thin driver: the steps are out of line so that only small frames stay on the stack while
@@ -1088,9 +1152,16 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         boxes: &'b [BoxNode],
         area: TableArea,
     ) -> TableOut<'b> {
-        let ctx = Box::new(self.table_ctx(b, boxes, area));
+        let ctx = self.boxed_ctx(b, boxes, area);
         let head = self.table_head(&ctx, area);
-        let laid = self.table_rows(&ctx, finite(head.grid_top + ctx.sy));
+        let mut laid = self.table_rows(&ctx, finite(head.grid_top + ctx.sy));
+        row_heights(&ctx, &mut laid, area.height);
+        // A percentage counts as a height here even where there is nothing it is of.
+        if area.height.is_some() || !matches!(b.style.height, LengthPercentageAuto::Auto) {
+            self.relay_cells::<true>(&ctx, &mut laid);
+        } else {
+            self.relay_cells::<false>(&ctx, &mut laid);
+        }
         Self::table_finish(self, b, &ctx, laid, area, head)
     }
 
@@ -1135,7 +1206,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         engine: &BlockLayout<'_, T>,
         b: &BoxNode,
         ctx: &TableCtx<'b>,
-        laid: Rows<'b>,
+        laid: Box<Rows<'b>>,
         area: TableArea,
         head: Box<TableHead<'b>>,
     ) -> TableOut<'b> {
@@ -1144,7 +1215,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             bottom,
             grid_top,
         } = *head;
-        table_assemble(engine, b, ctx, laid, (area, grid_top), bottom, &mut out);
+        table_assemble(engine, b, ctx, *laid, (area, grid_top), bottom, &mut out);
         out
     }
 
@@ -1217,21 +1288,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// Lays out every row top to bottom, the first row's top at `y`. The rows are as tall as
     /// their single-row cells make them; spans and extra table height come later.
     #[inline(never)]
-    fn table_rows<'b>(&self, ctx: &TableCtx<'b>, y: f32) -> Rows<'b> {
-        let mut laid = Rows {
-            cells: Vec::new(),
-            rows: Vec::with_capacity(ctx.g.rows),
-        };
+    fn table_rows<'b>(&self, ctx: &TableCtx<'b>, y: f32) -> Box<Rows<'b>> {
+        let mut laid = Rows::boxed(ctx.g.rows);
         let mut y = y;
-        for row in ctx.g.groups.iter().flat_map(|gr| &gr.rows) {
-            laid.rows.push(RowInfo {
-                top: y,
-                height: min_border_height(&row.node.style, 0.0),
-                base: 0.0,
-                below: 0.0,
-            });
-            self.layout_row(ctx, row, &mut laid);
-            y = finite(y + laid.rows[row.index].total() + ctx.sy);
+        for group in &ctx.g.groups {
+            for row in &group.rows {
+                laid.start(row, y);
+                self.layout_row(ctx, row, &mut laid);
+                y = finite(y + laid.rows[row.index].total() + ctx.sy);
+            }
         }
         laid
     }
@@ -1241,31 +1306,138 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     #[inline(never)]
     fn layout_row<'b>(&self, ctx: &TableCtx<'b>, row: &RowRef<'b>, laid: &mut Rows<'b>) {
         for cell in &row.cells {
-            self.layout_cell(cell, ctx.cell_columns(cell), laid);
+            let column = ctx.cell_columns(cell);
+            let r = self.layout_cell(cell.node, column, laid.rows[cell.row].top, None);
+            laid.absorb(r, cell, column);
         }
     }
 
-    /// Lays out one cell in the columns `column` (x, width) at the top of its row and adds it to
-    /// `laid`.
+    /// Lays out the cell `node` in the columns `column` (x, width) at the top `y` of its row.
+    /// `base`: see [`Flow::Cell`].
     #[inline(never)]
-    fn layout_cell<'b>(&self, cell: &CellRef<'b>, column: (f32, f32), laid: &mut Rows<'b>) {
-        let cb = ContainingBlock {
-            x: column.0,
+    fn layout_cell<'b>(
+        &self,
+        node: &'b BoxNode,
+        column: (f32, f32),
+        y: f32,
+        base: Option<f32>,
+    ) -> Box<BlockResult<'b>> {
+        let flow = Flow::Cell {
             width: column.1,
-            height: None,
-            rtl: false,
-            trim_start: false,
-            trim_end: false,
+            base,
         };
-        let r = self.layout_block(
-            cell.node,
-            cb,
-            laid.rows[cell.row].top,
-            CollapsedMargin::default(),
-            Flow::Cell { width: cb.width },
-        );
-        laid.absorb(r, cell, cb);
+        self.layout_block(node, cell_cb(column), y, CollapsedMargin::default(), flow)
     }
+
+    /// Lays out the cells with percentage heights in them again, now that the rows have their
+    /// heights (see [`cell_base`]), as long as the budget for flex items lasts: tables in tables
+    /// would double the work per level.
+    #[inline(never)]
+    fn relay_cells<'b, const DEFINITE: bool>(&self, ctx: &TableCtx<'b>, laid: &mut Rows<'b>) {
+        let rows = ctx.g.groups.iter().flat_map(|gr| &gr.rows);
+        for (k, cell) in rows.flat_map(|row| &row.cells).enumerate() {
+            let Some(base) = cell_base(ctx, cell, (laid, k), DEFINITE) else {
+                continue;
+            };
+            let budget = self.flex_budget.get();
+            if budget == 0 || self.flex_relayout_work.get() == 0 {
+                return;
+            }
+            self.flex_budget.set(budget - 1);
+            let before = self.block_layouts.get();
+            let column = ctx.cell_columns(cell);
+            let r = self.layout_cell(cell.node, column, laid.rows[cell.row].top, Some(base));
+            laid.replace(k, r, cell, column);
+            let spent = self.block_layouts.get().saturating_sub(before);
+            let left = self.flex_relayout_work.get().saturating_sub(spent);
+            self.flex_relayout_work.set(left);
+        }
+    }
+}
+
+/// The containing block of a cell in the columns `column` (x, width).
+fn cell_cb((x, width): (f32, f32)) -> ContainingBlock {
+    ContainingBlock {
+        x,
+        width,
+        height: None,
+        rtl: false,
+        trim_start: false,
+        trim_end: false,
+    }
+}
+
+/// The final heights of the rows of `laid`, in a table whose own height is `height`.
+#[inline(never)]
+fn row_heights(ctx: &TableCtx<'_>, laid: &mut Rows<'_>, height: Option<f32>) {
+    let (cells, infos) = (&laid.cells, &laid.rows);
+    let n = infos.len();
+    let sy = ctx.sy;
+    let mut rh: Vec<f32> = infos.iter().map(RowInfo::total).collect();
+    // Cells that span rows add what they are taller than their rows, fewest rows first.
+    let mut spanning: Vec<usize> = (0..cells.len()).filter(|&k| cells[k].rowspan > 1).collect();
+    spanning.sort_by_key(|&k| cells[k].rowspan);
+    for k in spanning {
+        let c = &cells[k];
+        grow_rows(&mut rh[c.row..c.row + c.rowspan], c.height, sy);
+    }
+    let collapsed_row = |i: usize| ctx.rowc.get(i).copied().unwrap_or(false);
+    // Collapsed rows were sized like the others (cells that span into them count) and now give
+    // their height back.
+    for (i, h) in rh.iter_mut().enumerate() {
+        if collapsed_row(i) {
+            *h = 0.0;
+        }
+    }
+    let nv = (0..n).filter(|&i| !collapsed_row(i)).count();
+    let rows_h: f32 = rh.iter().sum();
+    let grid_h = if nv == 0 {
+        0.0
+    } else {
+        finite(rows_h + sy * (nv as f32 + 1.0))
+    };
+    // A definite table height is a minimum on the grid, excluding captions.
+    let extra = if nv == 0 {
+        0.0
+    } else {
+        non_negative(height.unwrap_or(0.0) - grid_h)
+    };
+    if extra > 0.0 {
+        for (i, h) in rh.iter_mut().enumerate() {
+            let share = if rows_h > 0.0 {
+                extra * *h / rows_h
+            } else if collapsed_row(i) {
+                0.0
+            } else {
+                extra / nv as f32
+            };
+            *h = finite(*h + share);
+        }
+    }
+    laid.heights = rh;
+}
+
+/// The content height that percentage heights in `cell`, the number `k` of `laid`, are of once
+/// the rows have their heights. `None` when there is none in it, or no height that makes them count:
+/// a length for the cell, or any for the table (`definite`).
+#[inline(never)]
+fn cell_base(
+    ctx: &TableCtx<'_>,
+    cell: &CellRef<'_>,
+    (laid, k): (&Rows<'_>, usize),
+    definite: bool,
+) -> Option<f32> {
+    let counts = definite || matches!(cell.node.style.height, LengthPercentageAuto::Px(_));
+    let mut budget = crate::flex::PCT_WALK_BUDGET;
+    if !counts || !crate::flex::percent_height_below(cell.node, &mut budget) {
+        return None;
+    }
+    let rows = visible_tracks(&ctx.rowc, cell.row, cell.rowspan);
+    let span: f32 = laid.heights[cell.row..cell.row + cell.rowspan].iter().sum();
+    let d = &laid.cells[k].layout.dimensions;
+    let edges = d.border_box().height - d.content.height;
+    let gaps = ctx.sy * (rows as f32 - 1.0).max(0.0);
+    Some(non_negative(finite(span + gaps - edges)))
 }
 
 /// The captions above the grid of a table being laid out ([`BlockLayout::table_head`]).
@@ -1405,56 +1577,18 @@ fn table_assemble<'b, T: TextSystem>(
     let Rows {
         mut cells,
         rows: infos,
+        heights: rh,
     } = laid;
     align_columns(&mut cells);
     let n = infos.len();
     let sy = ctx.sy;
-    let mut rh: Vec<f32> = infos.iter().map(RowInfo::total).collect();
-    // Cells that span rows add what they are taller than their rows, fewest rows first.
-    let mut spanning: Vec<usize> = (0..cells.len()).filter(|&k| cells[k].rowspan > 1).collect();
-    spanning.sort_by_key(|&k| cells[k].rowspan);
-    for k in spanning {
-        let c = &cells[k];
-        grow_rows(&mut rh[c.row..c.row + c.rowspan], c.height, sy);
-    }
     let collapsed_row = |i: usize| ctx.rowc.get(i).copied().unwrap_or(false);
-    // Collapsed rows were sized like the others (cells that span into them count) and now give
-    // their height back. Cells that start in or span only collapsed tracks are not shown.
-    for (i, h) in rh.iter_mut().enumerate() {
-        if collapsed_row(i) {
-            *h = 0.0;
-        }
-    }
+    // Cells that start in or span only collapsed tracks are not shown.
     cells.retain(|c| {
         visible_tracks(&ctx.rowc, c.row, c.rowspan) > 0
             && visible_tracks(&ctx.colc, c.col, c.colspan) > 0
     });
     let nv = (0..n).filter(|&i| !collapsed_row(i)).count();
-    let rows_h: f32 = rh.iter().sum();
-    let grid_h = if nv == 0 {
-        0.0
-    } else {
-        finite(rows_h + sy * (nv as f32 + 1.0))
-    };
-    // A definite table height is a minimum on the grid, excluding captions.
-    let used = grid_h;
-    let extra = if nv == 0 {
-        0.0
-    } else {
-        non_negative(area.height.unwrap_or(0.0) - used)
-    };
-    if extra > 0.0 {
-        for (i, h) in rh.iter_mut().enumerate() {
-            let share = if rows_h > 0.0 {
-                extra * *h / rows_h
-            } else if collapsed_row(i) {
-                0.0
-            } else {
-                extra / nv as f32
-            };
-            *h = finite(*h + share);
-        }
-    }
     // Final row tops; `tops[n]` is the bottom of the grid with the spacing below the last row.
     let mut tops = Vec::with_capacity(n + 1);
     let mut y = finite(grid_top + sy);
@@ -1510,7 +1644,7 @@ fn table_assemble<'b, T: TextSystem>(
         let clip_y = vis_rows < cell.rowspan;
         let d = &mut cell.layout.dimensions.content;
         d.y = finite(content.y + dy);
-        d.height = if clip_y {
+        d.height = if clip_y || cell.again {
             non_negative(finite(content.height + span_h - bb.height))
         } else {
             finite(content.height + free)

@@ -1185,7 +1185,7 @@ Graphs share a module map keyed by type and URL without the fragment.
   a text/css response supplies a constructed CSSStyleSheet for adoptedStyleSheets.
   The sheet parser skips @import. Adoption uses the existing document-relative CSS URL
   handling. No automatic application or separate stylesheet fetch occurs.
-- The host fetches up to 256 modules per page with 16 in flight. Per-source requests are
+- The host fetches up to 1024 modules per page with 16 in flight. Per-source requests are
   bounded at 256. The page script byte budget and 10 s fetch timeout apply. Deferred
   graphs share one 10 s wait budget per page.
 - A classic script with `nomodule` does not run. Module workers are unsupported.

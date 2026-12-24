@@ -178,6 +178,8 @@ In place or being built:
     `inline-flex` boxes and inline-blocks measure each subtree once. The test whether a stretched
     item needs a re-layout for a percentage height below it looks at no more than 64 descendant
     boxes (`PCT_WALK_BUDGET`, `lode_layout::flex`) per item and layout.
+    Table cells with percentage heights in them are laid out again for the final height of their
+    rows (only when the cell or the table has a height), and count against both budgets.
   - Grid (`lode_css`, `lode_layout::grid`): at most 1000 tracks in `grid-template-columns/rows`
     (`MAX_GRID_TEMPLATE_TRACKS`, also after `repeat()` expansion) and in `grid-auto-*`
     (`MAX_GRID_AUTO_TRACKS`); line numbers clamp to ±10 000 (`MAX_GRID_LINE`) and spans to 1000
@@ -3254,10 +3256,10 @@ these facts:
   permits JSON (application/json, text/json or a +json suffix) or CSS (text/css).
   The module cache separates types. JSON is parsed as data. CSS uses the constructed
   sheet parser with its 262144-byte cap and no @import fetches. Only HTTP(S) URLs resolve, and `blob:` URLs of the document's own
-  store (see "`blob:` URLs"; no `data:` or `file:`). Caps: 256 modules per page, 16 fetches in flight, 256 requests per module, the
+  store (see "`blob:` URLs"; no `data:` or `file:`). Caps: 1024 modules per page, 16 fetches in flight, 256 requests per module, the
   page's script byte budget (a module or `fetch()` the full worker queue refuses is tried again
   when a worker is free, inside the same caps and timeouts), a 10 s timeout per fetch and a shared wait for deferred
-  graphs (`ScriptLimits::fetch_wait`: 10 s, 20 s in the sandboxed renderer). A document can submit up to 256 uncached dynamic import requests, including
+  graphs (`ScriptLimits::fetch_wait`: 10 s, 20 s in the sandboxed renderer). A document can submit up to 1024 uncached dynamic import requests, including
   concurrent waiters. Suspended jobs resume on the script thread and count against the
   microtask limits. Inline import maps share 256 KiB of input and 4096 entries. After
   4096 recorded resolutions or 1 MiB of normalized specifiers and referrer URLs, further
