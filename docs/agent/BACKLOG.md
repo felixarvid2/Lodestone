@@ -5695,7 +5695,15 @@ that grows past about 800 changed lines.
   hit testing and frame clicks resolve the row's option to its list box. Tests in
   `lode-css/tests/form_states.rs`, `lode-layout/src/tests/forms.rs` and
   `lodestone/tests/form_list_box_style.rs`.
-- [ ] `container-type: scroll-state` and `@container scroll-state()` queries
+- [x] `container-type: scroll-state` and `@container scroll-state()` queries
   Accept `scroll-state` as a `container-type` and evaluate `stuck`, `snapped` and `scrollable`
   features against the nearest ancestor scroll container (CSS Containment 3 §5.2), reusing the
   container pass machinery with bounded iterations; tests for each feature and invalid forms.
+  Done: `container-type: scroll-state`, `size scroll-state` and `inline-size scroll-state`
+  (canonical serialization); `@container scroll-state()` parses and evaluates `stuck`, `snapped`
+  and `scrollable` (boolean, `none`, physical/logical edges and axes, `and`/`or`/`not`, nesting;
+  malformed, unknown and `scrolled` forms unknown) against the nearest `scroll-state` container;
+  `ScrollState` snapshotted into `ContainerSizes` from layout scroll containers, sticky offsets
+  (`lode_layout::stuck_states`) and scroll snap targets, restyled after layout and scrolling
+  (page and frame hooks) within `MAX_STYLE_LAYOUT_PASSES`. Tests in
+  `lode-css/tests/container.rs` and `lodestone/tests/scroll_state_queries.rs`.

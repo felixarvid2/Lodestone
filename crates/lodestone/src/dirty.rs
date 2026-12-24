@@ -210,6 +210,12 @@ impl DirtySet {
         self.sheets = true;
     }
 
+    /// Requests restyling the whole document although no node mutated, for a snapshotted
+    /// scroll-state change that scroll-state container queries can see.
+    pub(crate) fn restyle_all(&mut self) {
+        self.everything = true;
+    }
+
     /// The author sheets were collected again.
     pub(crate) fn sheets_collected(&mut self) {
         self.sheets = false;
