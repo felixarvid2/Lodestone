@@ -452,8 +452,8 @@ JavaScript object or value ever crosses two contexts.** `parent`, `top`, `conten
 whatever document it shows), with
 message data copied as plain data and delivered as a queued task after an origin check against
 the host's origin values. Synchronous same-origin access (`contentDocument`,
-`parent.document`) is not offered. `javascript:` URLs stay blocked everywhere: as an iframe
-`src`, as a link inside a frame, and through `location` (it throws `SecurityError`). Frame
+`parent.document`) is not offered. `javascript:` URLs stay blocked as an iframe `src` and
+through `location` (it throws `SecurityError`); a link to one runs when clicked (D22). Frame
 scripts run from `View::pump`, never inside another script.
 
 **Alternatives.** Several realms in one Boa context (`Context::create_realm`): it would allow
@@ -567,3 +567,28 @@ change. The engine's own gate for the switch has parts left (two
 Octane figures under four times Boa's, the engine's own share of the time on live sites). The unused
 copy in `third_party/boa` goes two weeks after the switch, on 2027-01-05, so that a return is one
 change of `Cargo.toml` and a revert of the port.
+
+## D22: `javascript:` links run, other `javascript:` URLs do not
+
+Date: 2026-12-24
+
+**Context.** All `javascript:` URLs were refused. Shops and older sites use them as buttons:
+`<a href="javascript:addToCart(1)">` is Steam's cart. The owner decided that such links may run.
+
+**Decision.** A click that activates such a link (by the user's pointer or keyboard, or by
+`link.click()`) runs its script in the document that holds the link, in that document's own context,
+at the next turn, if nothing canceled the click. It is held to what an inline script there is held to:
+scripts on, the frame's `sandbox`, a policy that allows inline scripts (a nonce or a hash allows no
+URL), no required Trusted Types, and the document's limits on scripts. Its value is not used: a string
+does not replace the document.
+
+It runs nowhere else. A link with a `target` other than `_self`, a Ctrl, Meta or middle click and a
+`download` link do nothing, so no script passes from one document to another. `location`, an iframe's
+`src`, a form's `action`, a redirect, a refresh, `window.open()` and the address bar still refuse the
+scheme.
+
+**Alternatives.** The whole standard, with navigation of other same-origin windows: more ways for a
+URL that a page takes from its user to become a script, for uses not seen on the sites of the corpus.
+
+**Consequences.** A page that puts an unchecked URL in a link can be made to run a script, as in
+other browsers. `script-src` without `'unsafe-inline'` stops that.

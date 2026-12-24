@@ -16,10 +16,10 @@
 //! `style-src` -> `default-src`, and so on; `frame-src` -> `child-src` -> `default-src`); a directive missing from a chain allows. Source expressions:
 //! `'none'` (an empty list), `'self'`, scheme sources (`https:`), host sources (optional scheme,
 //! `*.` wildcard, `*` or numeric port, path) and `*`; `'unsafe-inline'` and `'nonce-...'` for
-//! inline `<style>` elements and `style` attributes. Hash sources (`'sha256-...'`) are parsed
-//! but never match for styles. They still count as present, so a policy
-//! with a hash source does not fall back to `'unsafe-inline'` for `<style>` elements (fail
-//! closed). `upgrade-insecure-requests` is recognised ([`Csp::upgrade_insecure_requests`]); the
+//! inline `<style>` elements and `style` attributes. Hash sources (`'sha256-...'`) match a
+//! `<style>` element by the digests of its text ([`InlineStyle::Element`]), and with one present
+//! `'unsafe-inline'` does not count for elements. `'unsafe-hashes'` for `style` attributes is not
+//! supported: they stay refused. `upgrade-insecure-requests` is recognised ([`Csp::upgrade_insecure_requests`]); the
 //! engine does not rewrite URLs for it.
 //!
 //! Policies come from any number of header values (a value may hold several comma-separated
@@ -542,8 +542,13 @@ enum Directive {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum InlineStyle<'a> {
-    /// A `<style>` element, with the value of its `nonce` attribute.
-    Element { nonce: Option<&'a str> },
+    /// A `<style>` element, with the value of its `nonce` attribute and, when the policy
+    /// [uses hashes](Csp::has_style_hashes), the digests of its text as `sha256-…`, `sha384-…`
+    /// and `sha512-…` in base64 without padding.
+    Element {
+        nonce: Option<&'a str>,
+        hashes: &'a [String],
+    },
     /// A `style` attribute.
     Attribute,
 }
@@ -729,14 +734,15 @@ impl Policy {
     fn allows_inline(&self, inline: InlineStyle<'_>) -> bool {
         let chain = Self::style_chain(inline);
         let element = match inline {
-            InlineStyle::Element { nonce } => Some(nonce),
+            InlineStyle::Element { nonce, hashes } => Some((nonce, hashes)),
             InlineStyle::Attribute => None,
         };
         let Some(list) = self.list(chain) else {
             return true;
         };
-        if let Some(Some(nonce)) = element
-            && list.nonces.iter().any(|n| n == nonce)
+        if let Some((nonce, hashes)) = element
+            && (nonce.is_some_and(|nonce| list.nonces.iter().any(|n| n == nonce))
+                || hashes.iter().any(|h| list.hashes.contains(h)))
         {
             return true;
         }
@@ -1274,6 +1280,13 @@ impl Csp {
         !self.eval_blocked
     }
 
+    /// Whether a policy, enforced or only watched, names a hash that a `<style>` element can match.
+    pub fn has_style_hashes(&self) -> bool {
+        let chain = [Directive::StyleElem, Directive::Style, Directive::Default];
+        (self.policies.iter().chain(&self.monitors))
+            .any(|p| p.list(&chain).is_some_and(|list| !list.hashes.is_empty()))
+    }
+
     /// Whether every policy allows `inline`.
     pub fn allows_inline(&self, inline: InlineStyle<'_>) -> bool {
         self.policies.iter().all(|p| p.allows_inline(inline))
@@ -1605,40 +1618,81 @@ mod tests {
     #[test]
     fn inline_styles() {
         let none = csp("style-src 'self'");
-        assert!(!none.allows_inline(InlineStyle::Element { nonce: None }));
+        assert!(!none.allows_inline(InlineStyle::Element {
+            nonce: None,
+            hashes: &[]
+        }));
         assert!(!none.allows_inline(InlineStyle::Attribute));
         let inline = csp("style-src 'unsafe-inline'");
-        assert!(inline.allows_inline(InlineStyle::Element { nonce: None }));
+        assert!(inline.allows_inline(InlineStyle::Element {
+            nonce: None,
+            hashes: &[]
+        }));
         assert!(inline.allows_inline(InlineStyle::Attribute));
         let nonce = csp("style-src 'nonce-abc123'");
         assert!(nonce.allows_inline(InlineStyle::Element {
-            nonce: Some("abc123")
+            nonce: Some("abc123"),
+            hashes: &[]
         }));
         assert!(!nonce.allows_inline(InlineStyle::Element {
-            nonce: Some("ABC123")
+            nonce: Some("ABC123"),
+            hashes: &[]
         }));
-        assert!(!nonce.allows_inline(InlineStyle::Element { nonce: None }));
+        assert!(!nonce.allows_inline(InlineStyle::Element {
+            nonce: None,
+            hashes: &[]
+        }));
         assert!(!nonce.allows_inline(InlineStyle::Attribute));
         // A nonce disables 'unsafe-inline' for elements, not for attributes.
         let both = csp("style-src 'unsafe-inline' 'nonce-abc'");
-        assert!(!both.allows_inline(InlineStyle::Element { nonce: None }));
-        assert!(both.allows_inline(InlineStyle::Element { nonce: Some("abc") }));
+        assert!(!both.allows_inline(InlineStyle::Element {
+            nonce: None,
+            hashes: &[]
+        }));
+        assert!(both.allows_inline(InlineStyle::Element {
+            nonce: Some("abc"),
+            hashes: &[]
+        }));
         assert!(both.allows_inline(InlineStyle::Attribute));
-        // A hash source never matches and also disables 'unsafe-inline' for elements.
-        let hash = csp("style-src 'unsafe-inline' 'sha256-abcdefg='");
-        assert!(!hash.allows_inline(InlineStyle::Element { nonce: None }));
+        // A hash source matches the element's text and disables 'unsafe-inline' for elements.
+        let hash = csp("style-src 'unsafe-inline' 'SHA256-abc_efg='");
+        assert!(hash.has_style_hashes() && !both.has_style_hashes());
+        assert!(!hash.allows_inline(InlineStyle::Element {
+            nonce: None,
+            hashes: &[]
+        }));
+        for (text, allowed) in [("sha256-abc/efg", true), ("sha384-abc/efg", false)] {
+            let hashes = &[text.to_owned()];
+            let element = InlineStyle::Element {
+                nonce: None,
+                hashes,
+            };
+            assert_eq!(hash.allows_inline(element), allowed, "{text}");
+        }
+        assert!(!csp("style-src 'sha256-abc='").allows_inline(InlineStyle::Attribute));
         // Fallbacks: style-src-attr, style-src, default-src; absent = allowed.
         assert!(csp("img-src 'none'").allows_inline(InlineStyle::Attribute));
         assert!(!csp("default-src 'self'").allows_inline(InlineStyle::Attribute));
         let split =
             csp("style-src 'none'; style-src-attr 'unsafe-inline'; style-src-elem 'unsafe-inline'");
         assert!(split.allows_inline(InlineStyle::Attribute));
-        assert!(split.allows_inline(InlineStyle::Element { nonce: None }));
+        assert!(split.allows_inline(InlineStyle::Element {
+            nonce: None,
+            hashes: &[]
+        }));
         // Invalid nonce values are dropped.
         assert!(
-            !csp("style-src 'nonce-a b'").allows_inline(InlineStyle::Element { nonce: Some("a") })
+            !csp("style-src 'nonce-a b'").allows_inline(InlineStyle::Element {
+                nonce: Some("a"),
+                hashes: &[]
+            })
         );
-        assert!(!csp("style-src 'nonce-'").allows_inline(InlineStyle::Element { nonce: Some("") }));
+        assert!(
+            !csp("style-src 'nonce-'").allows_inline(InlineStyle::Element {
+                nonce: Some(""),
+                hashes: &[]
+            })
+        );
     }
 
     #[test]
@@ -1897,9 +1951,12 @@ fn reporting_preserves_constraints_and_observes_only_the_refusing_list() {
             .report_sample
     );
     assert!(
-        !csp.refused_style(InlineStyle::Element { nonce: None })
-            .unwrap()
-            .report_sample
+        !csp.refused_style(InlineStyle::Element {
+            nonce: None,
+            hashes: &[]
+        })
+        .unwrap()
+        .report_sample
     );
     assert!(!csp.allows_eval());
     assert!(csp.script_reporting(false).unwrap().report_sample);
@@ -2120,8 +2177,11 @@ fn report_only_subresources_are_bounded_and_do_not_change_enforcement() {
             .all(|r| r.report_only && &*r.original_policy == rule)
     );
     assert_eq!(
-        c.style_reports(InlineStyle::Element { nonce: Some("ok") })
-            .count(),
+        c.style_reports(InlineStyle::Element {
+            nonce: Some("ok"),
+            hashes: &[]
+        })
+        .count(),
         0
     );
     assert_eq!(

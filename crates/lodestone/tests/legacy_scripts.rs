@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use lode_net::MockFetcher;
 use lodestone::{
-    AllowAll, Engine, EngineConfig, InputEvent, LoadMode, Modifiers, OpenDisposition,
+    AllowAll, Engine, EngineConfig, InputEvent, Key, LoadMode, Modifiers, OpenDisposition,
     PointerButton, View, ViewConfig, ViewEvent, ViewServices,
 };
 
@@ -213,7 +213,6 @@ fn a_script_click_follows_a_link() {
         for quiet in [
             "a.onclick = () => false",
             "a.removeAttribute('href')",
-            "a.href = 'javascript:console.log(1)'",
             "a.href = 'file:///etc/passwd'",
             "a.target = '_blank'",
         ] {
@@ -223,6 +222,145 @@ fn a_script_click_follows_a_link() {
             assert_eq!(started(&events), [""; 0], "{quiet}");
             assert_eq!(opened(&events), [], "{quiet}");
             assert_eq!(log(&events), [""; 0], "{quiet}");
+        }
+    });
+}
+
+const SCRIPT_LINK: &str =
+    "<!DOCTYPE html><style>body{margin:0}a{display:block;height:40px}</style>";
+
+fn script_link(link: &str) -> Vec<ViewEvent> {
+    let (mut v, _) = load(&format!(
+        "{SCRIPT_LINK}{link}<script>var n = 1; addEventListener('securitypolicyviolation', \
+         e => console.log(e.effectiveDirective, e.blockedURI))</script>"
+    ));
+    click(&mut v)
+}
+
+#[test]
+fn a_javascript_link_runs_in_its_page() {
+    big_stack(|| {
+        for link in [
+            "<a href=\"javascript:console.log('ran', ++n, document.links.length)\"><b>x</b></a>",
+            // Percent-decoded, and any case, space or target that names the page itself.
+            "<a target=_SELF href=\" JavaScript:console.log(%27ran%27,++n,document.links.length)\">x</a>",
+        ] {
+            let events = script_link(link);
+            assert_eq!(log(&events), ["ran 2 1"], "{link}");
+            assert_eq!(started(&events), [""; 0], "{link}");
+        }
+        // What it evaluates to does not replace the page, and an error is the page's.
+        let (mut v, _) = load(&format!(
+            "{SCRIPT_LINK}<a href=\"javascript:'gone'\">x</a><p id=p>here</p>\
+             <script>onerror = m => {{ console.log(m); return true }}</script>"
+        ));
+        assert_eq!(log(&click(&mut v)), [""; 0]);
+        v.evaluate_script(
+            "console.log(p.textContent); document.links[0].href = 'javascript:throw 7'",
+        );
+        assert_eq!(log(&click(&mut v)), ["here", "7"]);
+    });
+}
+
+#[test]
+fn a_javascript_link_runs_after_the_script_that_clicks_it() {
+    big_stack(|| {
+        let (_, events) = load(
+            "<!DOCTYPE html><body><a href='javascript:console.log(1)'>x</a><a href='javascript:console.log(2)'>y</a>\
+             <script>for (const a of document.links) a.click(); document.body.textContent = ''; console.log(0)</script>",
+        );
+        assert_eq!(log(&events), ["0", "1", "2"]);
+    });
+}
+
+#[test]
+fn a_javascript_link_runs_only_where_an_inline_script_could() {
+    big_stack(|| {
+        let href = "href='javascript:console.log(1)'";
+        for link in [
+            format!("<a {href} onclick='return false'>x</a>"),
+            format!("<a {href} target=_blank>x</a>"),
+            format!("<a {href} target=other>x</a>"),
+            format!("<base target=_blank><a {href}>x</a>"),
+            format!("<a {href} download>x</a>"),
+            // The nearest link decides, and a control inside a link is not the link.
+            format!("<a {href}><button style='width:99px;height:30px'>x</button></a>"),
+        ] {
+            let events = script_link(&link);
+            assert_eq!(log(&events), [""; 0], "{link}");
+            assert_eq!(opened(&events), [], "{link}");
+        }
+        // A policy: `'unsafe-inline'` allows it unless a nonce or a hash makes that moot.
+        for (policy, expected) in [
+            ("script-src 'unsafe-inline'", "1"),
+            ("script-src-attr 'none'; script-src 'unsafe-inline'", "1"),
+            (
+                "script-src 'unsafe-inline' 'nonce-a'",
+                "script-src-elem inline",
+            ),
+        ] {
+            let html = format!(
+                "{SCRIPT_LINK}<meta http-equiv=content-security-policy content=\"{policy}\"><a {href}>x</a>\
+                 <script nonce=a>addEventListener('securitypolicyviolation', \
+                 e => console.log(e.effectiveDirective, e.blockedURI))</script>"
+            );
+            let (mut v, _) = load(&html);
+            assert_eq!(log(&click(&mut v)), [expected], "{policy}");
+        }
+        let (mut v, _) = load(&format!(
+            "{SCRIPT_LINK}<meta http-equiv=content-security-policy content=\"require-trusted-types-for 'script'\">\
+             <a {href}>x</a>"
+        ));
+        let events = click(&mut v);
+        assert_eq!(log(&events).len(), 1, "{:?}", log(&events));
+        assert!(log(&events)[0].contains("Trusted Types"));
+    });
+}
+
+#[test]
+fn enter_runs_a_focused_javascript_link() {
+    big_stack(|| {
+        let press = |v: &mut View, key: Key| {
+            v.send_input(InputEvent::Key {
+                key,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            });
+            settle(v)
+        };
+        let link = "<a href='javascript:console.log(self === top, 1)'>x</a>";
+        let (mut v, _) = load(&format!("<!DOCTYPE html>{link}<script></script>"));
+        press(&mut v, Key::Tab);
+        assert_eq!(log(&press(&mut v, Key::Enter)), ["true 1"]);
+        // In a frame's own context, and in no frame that may not run scripts.
+        for (sandbox, expected) in [
+            ("", &["false 1"][..]),
+            ("sandbox=allow-scripts", &["false 1"][..]),
+            ("sandbox", &[][..]),
+        ] {
+            let (mut v, _) = load(&format!(
+                "<!DOCTYPE html><iframe {sandbox} srcdoc=\"{link}<script></script>\"></iframe>"
+            ));
+            let (x, y) = (22.0, 28.0);
+            let (button, modifiers) = (PointerButton::Primary, Modifiers::default());
+            v.send_input(InputEvent::PointerDown {
+                x,
+                y,
+                button,
+                modifiers,
+            });
+            v.send_input(InputEvent::PointerUp {
+                x,
+                y,
+                button,
+                modifiers,
+            });
+            assert_eq!(log(&settle(&mut v)), expected, "click, {sandbox:?}");
+            assert_eq!(
+                log(&press(&mut v, Key::Enter)),
+                expected,
+                "Enter, {sandbox:?}"
+            );
         }
     });
 }

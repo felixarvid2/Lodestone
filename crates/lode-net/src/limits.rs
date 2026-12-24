@@ -17,11 +17,12 @@ pub const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 /// All subresource bodies of one document together, bytes.
 pub const MAX_SUBRESOURCE_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
 /// Subresource requests per document.
-pub const MAX_SUBRESOURCE_REQUESTS: usize = 1024;
-/// Concurrent fetches per view.
-pub const MAX_CONCURRENT_FETCHES_PER_VIEW: usize = 6;
+pub const MAX_SUBRESOURCE_REQUESTS: usize = 4096;
+/// Concurrent image fetches, and concurrent font fetches, per view. The pool runs fewer at a time
+/// from one host.
+pub const MAX_CONCURRENT_FETCHES_PER_VIEW: usize = 16;
 /// Decoded image side, pixels (checked from the header before allocating; used by M3.7).
-pub const MAX_IMAGE_SIDE: u32 = 16384;
+pub const MAX_IMAGE_SIDE: u32 = 65535;
 /// Decoded image area, pixels (2^25).
 pub const MAX_IMAGE_PIXELS: u64 = 1 << 25;
 /// Decoded images of one document together, bytes.

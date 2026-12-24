@@ -64,7 +64,7 @@ fn plain(o: &JsObject, ctx: &mut Context) -> JsResult<bool> {
     Ok(JsObject::equals(&proto, &object))
 }
 
-pub const MAX_STATE_BYTES: usize = 64 * 1024;
+pub const MAX_STATE_BYTES: usize = 1 << 20;
 /// The most a copy may charge that script gets back or sends: `structuredClone` and messages.
 pub(in crate::dom) const MAX_DATA_BYTES: usize = 16 << 20;
 /// The most properties and entries in one copy.

@@ -892,3 +892,29 @@ fn a_post_in_deferred_mode_is_sent_by_a_worker() {
     assert_eq!(seen[0].body.as_deref(), Some(&b"a=1"[..]));
     assert_eq!(seen[1].method, Method::Get);
 }
+
+/// Pages keep their state in hidden fields (ASP.NET's `__VIEWSTATE`), and a list of countries is
+/// longer than any one screen: both are sent whole.
+#[test]
+fn long_hidden_fields_texts_and_lists_are_sent_whole() {
+    let state = "Ab\n".repeat(20_000);
+    let text = "t".repeat(9_000);
+    let options: String = (0..900)
+        .map(|i| {
+            format!(
+                "<option value=v{i}{}>Land {i}</option>\n",
+                ["", " selected"][usize::from(i == 700)]
+            )
+        })
+        .collect();
+    let (mut v, mock) = setup(&format!(
+        "<form action=/s method=post><input type=hidden name=h value='{state}'>\
+         <textarea name=t>{text}</textarea><select name=s>{options}</select>\
+         <button id=go>Go</button></form>"
+    ));
+    ok_page(&mock, "https://example.test/s", "S");
+    click_on(&mut v, "go");
+    let body = String::from_utf8(calls(&mock)[0].body.clone().unwrap().to_vec()).unwrap();
+    let want = format!("h={}&t={text}&s=v700", "Ab%0D%0A".repeat(20_000));
+    assert!(body == want, "{} bytes", body.len());
+}
