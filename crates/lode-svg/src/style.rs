@@ -4,8 +4,51 @@ use crate::{N, length, path};
 use std::collections::HashMap;
 use tiny_skia::{self as sk, Point, Transform};
 
+/// The declared values of an element, its custom properties too, and whether one of them may have a
+/// `var()` still.
 #[derive(Default, Clone)]
-pub struct Style<'a>(HashMap<&'a str, &'a str>);
+pub struct Style<'a>(HashMap<&'a str, &'a str>, bool);
+/// The properties that an element does not take from its parent.
+const OWN: [&str; 16] = [
+    "opacity",
+    "clip-path",
+    "mask",
+    "filter",
+    "flood-color",
+    "flood-opacity",
+    "mask-type",
+    "display",
+    "transform",
+    "transform-box",
+    "transform-origin",
+    "vector-effect",
+    "stop-color",
+    "stop-opacity",
+    "width",
+    "height",
+];
+/// How many `var()` one leads to, by its value and by its fallback.
+const MAX_VARIABLES: usize = 8;
+
+/// The name and the fallback of a value that is one `var()`.
+pub(crate) fn variable(value: &str) -> Option<(&str, Option<&str>)> {
+    let inner = value.trim().strip_prefix("var(")?.strip_suffix(')')?;
+    let mut open = 0usize;
+    for b in inner.bytes() {
+        match b {
+            b'(' => open += 1,
+            // A `)` that ends the `var()` before the end of the value.
+            b')' => open = open.checked_sub(1)?,
+            _ => {}
+        }
+    }
+    let (name, fallback) = match inner.split_once(',') {
+        Some((name, fallback)) => (name, Some(fallback.trim())),
+        None => (inner, None),
+    };
+    let name = name.trim();
+    (open == 0 && name.starts_with("--")).then_some((name, fallback))
+}
 pub struct Rule<'a> {
     selector: &'a str,
     body: &'a str,
@@ -160,7 +203,7 @@ fn stroke_first(value: &str) -> Option<bool> {
 }
 
 /// What an element with its computed values takes only from those (see [`crate::inline`]).
-fn is_computed(key: &str) -> bool {
+pub(crate) fn is_computed(key: &str) -> bool {
     matches!(
         key,
         "fill"
@@ -210,7 +253,8 @@ impl<'a> Style<'a> {
         if v.len() > 4096 || v == "inherit" {
             return;
         }
-        if (k == "paint-order" && stroke_first(v).is_some())
+        if (k == "paint-order" && (stroke_first(v).is_some() || variable(v).is_some()))
+            || k.starts_with("--")
             || matches!(
                 k,
                 "fill"
@@ -254,6 +298,7 @@ impl<'a> Style<'a> {
             )
         {
             self.0.insert(k, v);
+            self.1 |= v.contains("var(");
         }
     }
     fn declarations(&mut self, s: &'a str, computed: bool) {
@@ -270,24 +315,7 @@ impl<'a> Style<'a> {
     }
     pub fn cascade(&self, n: N<'a>, rules: &[Rule<'a>], budget: &mut usize) -> Option<Self> {
         let mut st = self.clone();
-        for k in [
-            "opacity",
-            "clip-path",
-            "mask",
-            "filter",
-            "flood-color",
-            "flood-opacity",
-            "mask-type",
-            "display",
-            "transform",
-            "transform-box",
-            "transform-origin",
-            "vector-effect",
-            "stop-color",
-            "stop-opacity",
-            "width",
-            "height",
-        ] {
+        for k in OWN {
             st.0.remove(k);
         }
         let values = n.attribute(crate::inline::COMPUTED);
@@ -314,7 +342,55 @@ impl<'a> Style<'a> {
         if let Some(s) = values {
             st.declarations(s, false)
         }
+        if std::mem::take(&mut st.1) {
+            st.substitute(self, budget)?;
+        }
         Some(st)
+    }
+
+    /// Gives every value that is a `var()` what it stands for. One that stands for nothing leaves
+    /// the property as if it was not declared, below `parent`.
+    #[inline(never)]
+    fn substitute(&mut self, parent: &Self, budget: &mut usize) -> Option<()> {
+        let mut open: Vec<_> = self.0.iter().map(|(&k, &v)| (k, v)).collect();
+        open.retain(|(_, v)| v.contains("var("));
+        let mut found = Vec::with_capacity(open.len());
+        for (key, value) in open {
+            let value = self.value(value, MAX_VARIABLES, budget)?;
+            let kept = || (!OWN.contains(&key)).then(|| parent.0.get(key).copied());
+            found.push((key, value.or_else(|| kept().flatten())));
+        }
+        for (key, value) in found {
+            match value {
+                Some(value) if key == "paint-order" && stroke_first(value).is_none() => {
+                    self.0.remove(key)
+                }
+                Some(value) => self.0.insert(key, value),
+                None => self.0.remove(key),
+            };
+        }
+        Some(())
+    }
+
+    /// What `value` stands for: `Some(None)` for nothing. A `var()` in the middle of a value is
+    /// not looked at. `None` when the budget is spent.
+    fn value(&self, value: &'a str, left: usize, budget: &mut usize) -> Option<Option<&'a str>> {
+        *budget = budget.checked_sub(value.len())?;
+        if !value.contains("var(") {
+            return Some(Some(value));
+        }
+        let (Some((name, fallback)), Some(left)) = (variable(value), left.checked_sub(1)) else {
+            return Some(None);
+        };
+        if let Some(value) = self.0.get(name)
+            && let Some(value) = self.value(value, left, budget)?
+        {
+            return Some(Some(value));
+        }
+        match fallback {
+            Some(fallback) => self.value(fallback, left, budget),
+            None => Some(None),
+        }
     }
     /// The declarations of `rules` for `n`, then those of its `style`.
     pub fn declared(n: N<'a>, rules: &[Rule<'a>], budget: &mut usize) -> Option<String> {

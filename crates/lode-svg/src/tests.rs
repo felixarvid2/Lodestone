@@ -29,6 +29,27 @@ fn intrinsic_viewbox_meet_and_stretch() {
     );
     assert_eq!(px(&i, 4, 5), RED);
 }
+/// Without the variables of a page a `var()` in an image is its fallback, or what the image says.
+#[test]
+fn variables_of_an_image() {
+    for (attributes, inside, expected) in [
+        ("", r#"fill="var(--a, blue)""#, BLUE),
+        ("", r#"fill="var(--a, var(--b,rgb(0, 0, 255)))""#, BLUE),
+        ("", r#"fill="var( --a )""#, RED),
+        (
+            r#"style="--a:var(--b);--b:blue""#,
+            r#"style="fill:var(--a,red)""#,
+            BLUE,
+        ),
+        (r#"style="--a:var(--a)""#, r#"fill="var(--a, blue)""#, BLUE),
+        ("", r#"fill="blue" opacity="var(--a)""#, BLUE),
+    ] {
+        let i = image(&format!(
+            r#"<svg width="4" height="4" fill="red" {attributes}><path d="M0 0h4v4h-4z" {inside}/></svg>"#
+        ));
+        assert_eq!(px(&i, 1, 1), expected, "{attributes} {inside}");
+    }
+}
 /// The natural sizes are those of `<img>` in Chromium.
 #[test]
 fn an_image_says_what_it_knows_of_its_size() {
@@ -530,6 +551,30 @@ mod snapshot {
             &|_| None,
         );
         assert!(none.is_err());
+    }
+
+    /// A symbol has the custom properties of the `<use>` that shows it.
+    #[test]
+    fn a_symbol_is_drawn_with_the_variables_of_its_use() {
+        let body = "<svg style='--a:yellow'><symbol id=s viewBox='0 0 1 1'>
+                <path d='M0 0h1v1h-1z' fill='var(--a,rgb(0,0,255))'/></symbol></svg>
+            <svg id=x viewBox='0 0 3 1'>
+                <use href='#s' width=1 height=1 style='--a:red'/>
+                <use href='#s' width=1 height=1 x=1 />
+                <use href='#s' width=1 height=1 x=2 class=b /></svg>";
+        let css = ".b { --a: var(--c); --c: #f00 }";
+        let s = source(body, css, &mut 100_000).unwrap();
+        let mut work = u64::MAX;
+        let limits = ImageLimits::DEFAULT;
+        let i = super::super::draw(&s, (3.0, 1.0), 1.0, &limits, &mut work, &|_| None).unwrap();
+        assert_eq!([0, 1, 2].map(|x| px(&i, x, 0)), [RED, BLUE, RED], "{s}");
+        // Elsewhere the computed values hold, and no custom property goes along.
+        let s = source(
+            "<svg id=x style='--a:red'><path fill='var(--a)'/></svg>",
+            "",
+            &mut 100_000,
+        );
+        assert!(s.unwrap().contains("fill:#ff0000"));
     }
 
     #[test]
