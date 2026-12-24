@@ -452,14 +452,14 @@ impl Places {
     }
 
     /// Calls `own` for the children of `parent` whose own style can have changed when `added`
-    /// came, and maybe others went (`removed`), and `others` with what is to be looked for below
-    /// and beside a child. Not for the added ones.
+    /// came and others went (`gaps`, see [`crate::DirtyRoot::gaps`]), and `others` with what is to
+    /// be looked for below and beside a child. Not for the added ones.
     pub(crate) fn changed(
         &self,
         doc: &Document,
         parent: NodeId,
         added: &lode_dom::NodeSet,
-        removed: bool,
+        gaps: &[Option<NodeId>],
         mut own: impl FnMut(NodeId),
         mut others: impl FnMut(NodeId, &Targets),
     ) {
@@ -472,41 +472,70 @@ impl Places {
             .collect();
         let is_new = |i: usize| added.contains(&kids[i].0);
         let new = || (0..kids.len()).filter(|&i| is_new(i));
-        let (Some(from), Some(to)) = (match removed {
-            true => (Some(0), Some(kids.len())),
-            false => (new().next(), new().next_back()),
-        }) else {
-            // Only text came.
-            return;
+        // Every old child after something that went is from here on, and every one before it is
+        // below the end: what followed it then is still there, or came, or went and has a gap of
+        // its own (it can be both: moved).
+        let mut gone: Option<(usize, usize)> = None;
+        if !gaps.is_empty() {
+            let mut follows: lode_dom::NodeSet = gaps.iter().copied().flatten().collect();
+            let mut see = |i: usize| {
+                let (from, end) = gone.unwrap_or((i, i));
+                gone = Some((from.min(i), end.max(i)));
+            };
+            for (i, (kid, _)) in kids.iter().enumerate() {
+                if follows.is_empty() {
+                    break;
+                }
+                if follows.remove(kid) {
+                    see(i);
+                }
+            }
+            if gaps.contains(&None) {
+                see(kids.len());
+            }
+            gone = gone.or(Some((0, kids.len())));
+        }
+        let came = new().next().zip(new().next_back());
+        let (from, end) = match (gone, came) {
+            (Some((from, end)), Some((first, last))) => (from.min(first), end.max(last)),
+            (Some(gone), None) => gone,
+            (None, Some(came)) => came,
+            // Only text came or went.
+            (None, None) => return,
         };
         let mut places = vec![ANY; kids.len()];
         for (i, place) in places.iter_mut().enumerate() {
             if i >= from || self.from_end_beside {
                 *place |= FROM_START;
             }
-            if i <= to {
+            if i < end {
                 *place |= FROM_END;
             }
         }
         // Another one than before is the first if a new one is, and then the first that is not
-        // new was the first; or if the first went. So for each type, and at the end.
+        // new was the first; or if one before it went. So for each type, and at the end.
         let mut ends = |order: &mut dyn Iterator<Item = usize>, one: u8, of_type: u8| {
+            let went = |i: usize| match (gone, one) {
+                (Some((from, _)), FIRST) => from <= i,
+                (Some((_, end)), _) => i < end,
+                (None, _) => false,
+            };
             // What was seen: anything, and one that is not new.
             let mut any = [false; 2];
             let mut types: HashMap<&str, [bool; 2]> = HashMap::new();
-            let see = |seen: &mut [bool; 2], old: bool| {
-                let moved = old && !seen[1] && (seen[0] || removed);
+            let see = |seen: &mut [bool; 2], i: usize, old: bool| {
+                let moved = old && !seen[1] && (seen[0] || went(i));
                 *seen = [true, seen[1] || old];
                 moved
             };
             for i in order {
                 let old = !is_new(i);
-                if see(&mut any, old) {
+                if see(&mut any, i, old) {
                     places[i] |= one;
                 }
                 if self.asked & of_type != 0 {
                     let name = kids[i].1.name.as_str();
-                    if see(types.entry(name).or_default(), old) {
+                    if see(types.entry(name).or_default(), i, old) {
                         places[i] |= of_type;
                     }
                 } else if any[1] {

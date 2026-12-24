@@ -91,6 +91,8 @@ pub struct DirtyRoot {
     pub added: Vec<NodeId>,
     /// Children were removed.
     pub removed: bool,
+    /// Where elements among them were: the next element after each then, `None` after the last.
+    pub gaps: Vec<Option<NodeId>>,
     /// The text inside the element changed (a text node child, not the element's attributes).
     pub text: bool,
     /// The element's own style must be recomputed whatever else is recorded: its animated
@@ -130,6 +132,7 @@ impl DirtyRoot {
             subtree: false,
             added: Vec::new(),
             removed: false,
+            gaps: Vec::new(),
             text: false,
             own: false,
             animated: false,
@@ -166,12 +169,14 @@ impl DirtyRoot {
         self
     }
 
-    /// Records that the children `added` came and `removed` went. Neither: that the children are
-    /// shown in other places (the slots of a shadow tree).
-    pub fn add_children(&mut self, added: &[NodeId], removed: &[NodeId]) {
+    /// Records that the children `added` came and `removed` went, and where the elements among
+    /// these were (see [`DirtyRoot::gaps`]). Neither: that the children are shown in other places
+    /// (the slots of a shadow tree).
+    pub fn add_children(&mut self, added: &[NodeId], removed: &[NodeId], gaps: &[Option<NodeId>]) {
         self.subtree |= added.is_empty() && removed.is_empty();
         self.added.extend_from_slice(added);
         self.removed |= !removed.is_empty();
+        self.gaps.extend_from_slice(gaps);
     }
 
     /// Whether children came or went.
@@ -215,6 +220,7 @@ impl DirtyRoot {
         self.subtree |= other.subtree;
         self.added.extend_from_slice(&other.added);
         self.removed |= other.removed;
+        self.gaps.extend_from_slice(&other.gaps);
         self.text |= other.text;
         self.own |= other.own;
         self.animated |= other.animated;
@@ -292,11 +298,12 @@ pub fn roots_from_mutations(doc: &Document, batch: &MutationBatch) -> Option<Vec
                 parent,
                 added,
                 removed,
+                gaps,
             } if connected(doc, *parent) => {
                 let root = roots
                     .entry(*parent)
                     .or_insert_with(|| DirtyRoot::new(*parent));
-                root.add_children(added, removed);
+                root.add_children(added, removed, gaps);
                 root.form |= form;
             }
             Mutation::Motion { node } if connected(doc, *node) => {
@@ -373,6 +380,7 @@ pub fn changes_form_state(doc: &Document, m: &Mutation) -> bool {
             parent,
             added,
             removed,
+            ..
         } => {
             holds_value(Some(*parent))
                 || added
@@ -534,7 +542,7 @@ impl Plan<'_> {
             doc,
             node,
             &added,
-            r.removed,
+            &r.gaps,
             |c| own.push(c),
             |c, to| others.push((c, to.clone())),
         );

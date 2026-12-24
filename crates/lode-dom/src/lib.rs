@@ -498,6 +498,9 @@ pub enum Mutation {
         parent: NodeId,
         added: Vec<NodeId>,
         removed: Vec<NodeId>,
+        /// Where elements were taken out: for each of them the next element after it then, or
+        /// `None` after the last. Nothing for other nodes.
+        gaps: Vec<Option<NodeId>>,
     },
 }
 
@@ -1503,17 +1506,20 @@ impl Document {
                     parent,
                     added,
                     removed,
+                    gaps,
                 } if !(added.is_empty() && removed.is_empty()) => {
                     let (at, records) = parents.entry(*parent).or_insert((kept.len(), 0));
                     *records += 1;
                     if let Some(Mutation::Children {
                         added: all_added,
                         removed: all_removed,
+                        gaps: all_gaps,
                         ..
                     }) = kept.get_mut(*at)
                     {
                         all_added.extend(added);
                         all_removed.extend(removed);
+                        all_gaps.extend(gaps);
                         continue;
                     }
                     true
@@ -1541,11 +1547,23 @@ impl Document {
         }
         let mut once = NodeSet::default();
         for (at, _) in parents.into_values().filter(|&(_, records)| records > 1) {
-            if let Mutation::Children { added, removed, .. } = &mut kept[at] {
+            if let Mutation::Children {
+                added,
+                removed,
+                gaps,
+                ..
+            } = &mut kept[at]
+            {
                 for list in [added, removed] {
                     once.clear();
                     list.retain(|&n| once.insert(n));
                 }
+                once.clear();
+                let mut at_end = false;
+                gaps.retain(|gap| match gap {
+                    Some(n) => once.insert(*n),
+                    None => !std::mem::replace(&mut at_end, true),
+                });
             }
         }
         batch.records = kept;
@@ -2121,11 +2139,20 @@ impl Document {
         n.parent = None;
         n.prev_sibling = None;
         n.next_sibling = None;
+        let mut gaps = Vec::new();
+        if self.element(id).is_some() {
+            let mut after = next;
+            while let Some(n) = after.filter(|&n| self.element(n).is_none()) {
+                after = self.nodes[n.index()].next_sibling;
+            }
+            gaps.push(after);
+        }
         self.record_detail(
             Mutation::Children {
                 parent,
                 added: Vec::new(),
                 removed: vec![id],
+                gaps,
             },
             None,
             prev,
@@ -2243,6 +2270,7 @@ impl Document {
                     parent,
                     added: vec![child],
                     removed: Vec::new(),
+                    gaps: Vec::new(),
                 },
                 None,
                 prev,
@@ -2282,6 +2310,7 @@ impl Document {
                 parent,
                 added: vec![child],
                 removed: Vec::new(),
+                gaps: Vec::new(),
             });
         }
     }
@@ -2843,18 +2872,21 @@ mod tests {
                 Mutation::Children {
                     parent: p,
                     added: vec![t],
-                    removed: vec![]
+                    removed: vec![],
+                    gaps: vec![],
                 },
                 Mutation::Text { node: t },
                 Mutation::Children {
                     parent: body,
                     added: vec![],
-                    removed: vec![p]
+                    removed: vec![p],
+                    gaps: vec![None],
                 },
                 Mutation::Children {
                     parent: body,
                     added: vec![p],
-                    removed: vec![]
+                    removed: vec![],
+                    gaps: vec![],
                 },
             ]
         );
@@ -2873,12 +2905,14 @@ mod tests {
                 Mutation::Children {
                     parent: body,
                     added: vec![],
-                    removed: vec![p]
+                    removed: vec![p],
+                    gaps: vec![None],
                 },
                 Mutation::Children {
                     parent: html,
                     added: vec![p],
-                    removed: vec![]
+                    removed: vec![],
+                    gaps: vec![],
                 },
             ]
         );
@@ -2928,6 +2962,8 @@ mod tests {
             parent,
             added: added.to_vec(),
             removed: removed.to_vec(),
+            // It is the last each time.
+            gaps: removed.iter().map(|_| None).collect(),
         };
         assert_eq!(b.records.len(), 4, "{:?}", b.records);
         assert!(b.records.contains(&name("data-i")));
@@ -3198,12 +3234,14 @@ mod tests {
                 Mutation::Children {
                     parent: p,
                     added: vec![],
-                    removed: vec![x]
+                    removed: vec![x],
+                    gaps: vec![None],
                 },
                 Mutation::Children {
                     parent: html,
                     added: vec![x],
                     removed: vec![],
+                    gaps: vec![],
                 },
                 Mutation::State {
                     node: x,
@@ -3240,7 +3278,8 @@ mod tests {
                 Mutation::Children {
                     parent: html,
                     added: vec![],
-                    removed: vec![x]
+                    removed: vec![x],
+                    gaps: vec![None],
                 },
             ]
         );

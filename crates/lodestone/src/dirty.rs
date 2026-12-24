@@ -350,6 +350,7 @@ impl DirtySet {
                     parent,
                     added,
                     removed,
+                    gaps,
                 } => {
                     if !connected(doc, *parent) {
                         continue;
@@ -365,7 +366,7 @@ impl DirtySet {
                     };
                     self.mark(doc, *parent, STYLE_SUBTREE | boxes);
                     let root = self.root(*parent);
-                    root.add_children(added, removed);
+                    root.add_children(added, removed, gaps);
                     root.form |= form();
                     self.sheets |= is_sheet_source(doc, *parent);
                     for &n in added.iter().chain(removed) {

@@ -1924,6 +1924,7 @@ pub(crate) fn affects(doc: &Document, batch: &lode_dom::MutationBatch) -> bool {
                 parent,
                 added,
                 removed,
+                ..
             } => {
                 doc.may_have_images()
                     && (of_image(*parent) || added.iter().chain(removed).any(|&n| holds_image(n)))

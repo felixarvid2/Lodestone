@@ -900,6 +900,101 @@ fn new_children_restyle_only_the_others_that_they_moved() {
     assert_eq!(prepend(&mut doc, "li:first-child { top: 1px }"), 5);
     assert!(prepend(&mut doc, "li:nth-child(2n) { top: 1px }") > 50);
     assert!(prepend(&mut doc, "li + li { top: 1px }") > 50);
+    // What goes moves what is after it, or before it, with the list itself.
+    let remove = |doc: &mut Document, at: usize, css| {
+        recomputed(doc, css, &mut |doc| {
+            let gone = doc.children(ul).nth(at).unwrap();
+            doc.detach(gone);
+        })
+    };
+    let last = |doc: &Document| doc.children(ul).count() - 1;
+    let at = last(&doc);
+    assert_eq!(remove(&mut doc, at, "li:nth-child(2n) { top: 1px }"), 1);
+    assert_eq!(remove(&mut doc, at - 1, "li + li { top: 1px }"), 1);
+    assert_eq!(remove(&mut doc, at - 2, "li:first-child { top: 1px }"), 1);
+    assert_eq!(remove(&mut doc, at - 3, "li:last-child { top: 1px }"), 3);
+    // (And who is first now is asked for MathML.)
+    assert_eq!(remove(&mut doc, 0, "li:nth-last-child(2n) { top: 1px }"), 2);
+    assert_eq!(remove(&mut doc, 0, "li:last-child { top: 1px }"), 2);
+    assert_eq!(remove(&mut doc, 0, "li:first-child b { top: 1px }"), 3);
+    assert_eq!(remove(&mut doc, 9, "li:first-child b { top: 1px }"), 1);
+    let after = last(&doc) - 9;
+    assert_eq!(
+        remove(&mut doc, 9, "li:nth-child(n) { top: 1px }"),
+        after + 1
+    );
+    // A text between them moves nothing.
+    let text = |doc: &mut Document, css| {
+        let first = doc.children(ul).next();
+        let t = doc.create_text(" ");
+        doc.insert_before(ul, t, first).unwrap();
+        doc.take_mutations();
+        recomputed(doc, css, &mut |doc| doc.detach(t))
+    };
+    assert_eq!(text(&mut doc, "li:nth-child(n) { top: 1px }"), 1);
+}
+
+/// Children of one parent that come, go and move many times between two restyles.
+#[test]
+fn incremental_equals_full_when_many_children_move() {
+    let sheets = [
+        "i:first-child { top: 1px } i:last-child { left: 1px }",
+        "i:nth-child(3n) { top: 1px } i:nth-last-child(4n + 1) { left: 1px }",
+        "i:first-of-type { top: 1px } b:last-of-type { left: 1px } b:only-of-type { width: 1px }",
+        "i + b { top: 1px } b ~ i { left: 1px } :only-child { width: 1px }",
+        "i:nth-last-child(2) ~ b { top: 1px } b:nth-of-type(2n) i { left: 1px }",
+    ];
+    let mut random = 7u32;
+    let mut next = |below: usize| {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (random >> 8) as usize % below
+    };
+    for css in sheets {
+        let sheet = parse_stylesheet(css, Origin::Author);
+        let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+        let mut doc = Document::new();
+        let html = doc.create_element("html", vec![]);
+        let list = doc.create_element("p", vec![]);
+        doc.append_child(doc.root(), html).unwrap();
+        doc.append_child(html, list).unwrap();
+        doc.enable_mutation_log();
+        let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+        for _ in 0..400 {
+            for _ in 0..=next(5) {
+                let kids: Vec<NodeId> = doc.children(list).collect();
+                let before = kids.get(next(kids.len() + 1)).copied();
+                match next(4) {
+                    0 if kids.len() < 12 => {
+                        let kind = ["i", "b", "s"][next(3)];
+                        let new = doc.create_element(kind, vec![]);
+                        let inside = doc.create_element("i", vec![]);
+                        doc.append_child(new, inside).unwrap();
+                        doc.insert_before(list, new, before).unwrap();
+                    }
+                    1 if kids.len() < 12 => {
+                        let new = doc.create_text("x");
+                        doc.insert_before(list, new, before).unwrap();
+                    }
+                    2 if !kids.is_empty() => {
+                        let moved = kids[next(kids.len())];
+                        if before != Some(moved) {
+                            doc.insert_before(list, moved, before).unwrap();
+                        }
+                    }
+                    _ if !kids.is_empty() => doc.detach(kids[next(kids.len())]),
+                    _ => {}
+                }
+            }
+            let mut batch = doc.take_mutations();
+            if next(2) == 0 {
+                doc.compact_mutations(&mut batch);
+            }
+            let roots = roots_from_mutations(&doc, &batch).unwrap();
+            restyle(&doc, &sheets, VP, &mut styled, &roots).unwrap();
+            let full = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+            assert_eq!(styled.first_difference(&full, &doc), None, "{css}");
+        }
+    }
 }
 
 /// The direction of an element, which text far away can change.

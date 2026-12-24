@@ -123,6 +123,7 @@ impl Registry {
                 parent,
                 added,
                 removed,
+                ..
             } if doc.in_chain_of(doc.root(), Some(*parent)) => {
                 for (roots, connecting) in [(removed, false), (added, true)] {
                     for &root in roots {

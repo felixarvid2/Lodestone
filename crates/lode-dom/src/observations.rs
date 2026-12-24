@@ -137,6 +137,7 @@ impl Document {
                 parent,
                 added,
                 removed,
+                ..
             } => (*parent, (added.len() + removed.len()) * size_of::<NodeId>()),
             Mutation::Canvas { .. }
             | Mutation::TopLayer { .. }
