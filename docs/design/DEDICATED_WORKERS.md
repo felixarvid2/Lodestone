@@ -1,9 +1,9 @@
 # Dedicated workers
 
-Classic dedicated workers: `new Worker(url, {name})` for a document's own `blob:` URLs and for
-same-origin network URLs. Scripting must be enabled. The page binding installs lazily.
-`{type: "module"}` throws `NotSupportedError`. A worker whose script cannot be loaded, or is not
-admitted, gets an `error` event.
+Dedicated workers, classic and module: `new Worker(url, {type, credentials, name})` for a
+document's own `blob:` URLs and for same-origin network URLs. Scripting must be enabled. The page
+binding installs lazily. A worker whose script cannot be loaded, or is not admitted, gets an
+`error` event.
 
 ## The worker's context
 
@@ -17,7 +17,7 @@ bound to the empty document. The global object inherits from `DedicatedWorkerGlo
 `WorkerGlobalScope` and `EventTarget`, and has `self`, `name`, `origin`, a read-only `location`,
 `navigator` (identity, languages, `onLine`), `postMessage`, `close` and `importScripts`.
 
-Not supported: module and nested workers, `URL.createObjectURL` in a worker, `data:` worker URLs,
+Not supported: nested workers, JSON and CSS modules in a worker, `URL.createObjectURL` in a worker, `data:` worker URLs,
 `SharedArrayBuffer` and `Atomics`, and `messageerror` in the page.
 
 ## Everything outside the thread goes through the page
@@ -30,7 +30,7 @@ context: only owned data crosses. The page takes one item per task and does the 
 | a message | dispatches it at the `Worker` object |
 | a message on a port, a closed port | the same on its own port, in the window tree |
 | a `fetch()` or `XMLHttpRequest`, an abort | makes the request as its own |
-| a script for `importScripts` | fetches it and sends the text back |
+| a script for `importScripts`, a module | fetches it and sends the text back |
 | an uncaught error | an `error` event with `message` and `filename`; logged unless cancelled |
 | a console message | hands it to the page's console |
 
@@ -48,6 +48,39 @@ bridges it to the end that stayed. A message that was already waiting in the por
 the script deadline. It ends when the script arrives or fails, when the worker is terminated, or
 after 60 s. All scripts are fetched, in order, before the first one runs. An error thrown by a
 script of another origin is a `NetworkError` without its text.
+
+## Modules
+
+`{type: "module"}` runs the script as a module: strict, its own scope, `this` undefined, top-level
+`await`, `import.meta.url` the response URL, static and dynamic `import`. A classic worker has
+`import()` too. There is no import map in a worker, so a bare specifier is a `TypeError`.
+`importScripts` throws a `TypeError` in a module worker.
+
+The worker's thread holds the module map and drives the graph (`workers/graph.rs`); the page only
+fetches. The thread scans a source for its static imports, asks the page for each module it does
+not have (at most 16 at a time), and gives the engine a graph only when all of it has arrived. An
+`import()` is a graph of its own, and the engine resumes when it is complete. Each module is
+evaluated once per worker, cycles included. The thread sleeps while it waits, so the network's
+time is not a task's: no deadline runs, `terminate()` and the document's end wake it and abort the
+page's requests, and the page never waits.
+
+A module request has destination script (CSP `script-src`, like `importScripts`), mode `cors`,
+and the worker's `credentials` option (`same-origin` unless said otherwise), which the worker's
+own script is requested with too. It needs a successful status and a JavaScript MIME type. The
+page's referrer and referrer policy apply. `worker-src` governs only the worker's own script
+here; the HTML standard gives a module worker's static imports the destination `worker`, which
+would put them under `worker-src` too (a gap where a policy's two lists differ).
+
+The worker's script runs once its static graph is complete. A graph that cannot be fetched is one
+`error` event and no script, and so is one that does not parse or link (with the error's text).
+An error thrown by the evaluation, also after an `await`, is an uncaught error like any other and
+the worker goes on. Messages wait until the evaluation has started; while it is suspended at a
+top-level `await` they are delivered, so one for which no listener is set by then is lost, as the
+standard has it.
+
+A worker loads at most 1024 modules and makes at most 1024 `import()` requests that need the
+loader, and its module sources together are at most the page's script budget (24 MiB with
+`ScriptLimits::renderer()`); one source is at most as large as a page's script.
 
 ## Owner and lifetime
 
@@ -85,7 +118,8 @@ budgets do not replace the renderer sandbox required by D12.
 
 ## Script admission
 
-1. Require an active owner allowed to run scripts. Reject unsupported types before reserving work.
+1. Require an active owner allowed to run scripts. Reject an unknown type or credentials mode
+   before reserving work.
 2. For each enforced CSP take the first directive present in `worker-src`, `child-src`,
    `script-src`, `default-src`. An empty directive denies. A `blob:` URL needs an explicit `blob:`
    source in each applicable list: neither a wildcard nor `'self'` grants access. Report-only
@@ -107,7 +141,10 @@ budgets do not replace the renderer sandbox required by D12.
 
 ## Acceptance checks
 
-`crates/lodestone/tests/script_workers.rs`. Use a script whose first statement posts a sentinel.
+`crates/lodestone/tests/script_workers.rs`, for module workers also: the graph with a cycle and
+CORS, `blob:` and redirected modules, each way a graph can fail, CSP, credentials, early messages
+around a top-level `await`, `import()` in a classic worker, the bounds, and termination while
+graphs load. Use a script whose first statement posts a sentinel.
 Require zero sentinels and one error for every denied startup, including another document's
 same-origin URL, a forged origin or UUID, revocation in the creating task, unsupported MIME,
 opaque creators, a foreign network URL and each blocked CSP fallback. Check multiple policies,

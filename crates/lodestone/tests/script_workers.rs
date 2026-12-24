@@ -120,7 +120,7 @@ fn reservations_overflow_and_termination_before_startup() {
             r#"
         const u=url("postMessage('sentinel')");
         function attempt(f) {try{f();console.log("unexpected")}catch(e){console.log(e.name)}}
-        attempt(()=>new Worker(u,{type:"module"}));
+        attempt(()=>new Worker(u,{type:"x"}));
         attempt(()=>new Worker("https://"));
         const all=[0,1,2,3].map(()=>watch(new Worker(u)));
         attempt(()=>new Worker(u));
@@ -142,7 +142,7 @@ fn reservations_overflow_and_termination_before_startup() {
     "#,
             "",
             &[
-                "NotSupportedError",
+                "TypeError",
                 "SyntaxError",
                 "QuotaExceededError",
                 "DataCloneError",
@@ -490,7 +490,12 @@ fn served(source: &str, policy: &str, files: &[(&str, &str, &str)], lines: usize
     for (url, kind, body) in files {
         mock.respond(url, 200, &[("Content-Type", kind)], body.as_bytes());
     }
-    let mut view = start(mock);
+    let shown = lines_of(&mut start(mock), lines);
+    shown.unwrap_or_else(|e| panic!("{e}: {source}"))
+}
+
+/// Runs `view` until it has written this many lines, then what it wrote; `Err` on script errors.
+fn lines_of(view: &mut lodestone::View, lines: usize) -> Result<Vec<String>, String> {
     let mut events = vec![];
     let until = Instant::now() + Duration::from_secs(8);
     while console(&events).len() < lines && Instant::now() < until {
@@ -498,8 +503,10 @@ fn served(source: &str, policy: &str, files: &[(&str, &str, &str)], lines: usize
         events.extend(view.drain_events());
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert_eq!(errors(&events), Vec::<&str>::new(), "{source}");
-    console(&events).into_iter().map(Into::into).collect()
+    match errors(&events).is_empty() {
+        true => Ok(console(&events).into_iter().map(Into::into).collect()),
+        false => Err(format!("{:?}", errors(&events))),
+    }
 }
 
 const JS: &str = "text/javascript";
@@ -869,6 +876,460 @@ fn terminating_a_worker_ends_its_requests_and_wakes_it_from_an_import() {
         assert!(view.evaluate_script("stop()"));
         pump(&mut view, &|_| net.2.load(Ordering::SeqCst) == 3);
         // The threads give their places back on their own time.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(view.evaluate_script("again()"));
+        pump(&mut view, &|events| console(events) == ["ready"; 4]);
+    });
+}
+
+/// A page that starts module workers. `files` are served to every origin that may ask (CORS).
+fn module_page(source: &str, policy: &str, files: &[(&str, &str, &str)]) -> Arc<MockFetcher> {
+    let html = format!(
+        r#"<!doctype html><script>
+    function url(code) {{ return URL.createObjectURL(new Blob([code],{{type:"text/javascript"}})); }}
+    function watch(w) {{
+        w.onmessage = e => console.log(typeof e.data === "string" ? e.data : JSON.stringify(e.data));
+        w.onerror = e => {{ e.preventDefault(); console.log("error", e.message); }};
+        return w;
+    }}
+    function start(u, options) {{ return watch(new Worker(u, {{type: "module", ...options}})); }}
+    {source}
+    </script>"#
+    );
+    let mock = page(&html, policy);
+    for (url, kind, body) in files {
+        let headers = [
+            ("Content-Type", *kind),
+            ("Access-Control-Allow-Origin", "https://a.test"),
+            ("Access-Control-Allow-Credentials", "true"),
+        ];
+        mock.respond(url, 200, &headers, body.as_bytes());
+    }
+    mock
+}
+
+/// The first `lines` lines of such a page.
+fn moduled(source: &str, policy: &str, files: &[(&str, &str, &str)], lines: usize) -> Vec<String> {
+    let shown = lines_of(&mut start(module_page(source, policy, files)), lines);
+    shown.unwrap_or_else(|e| panic!("{e}: {source}"))
+}
+
+#[test]
+fn a_module_worker_loads_its_graph_once_with_module_semantics() {
+    big_stack(|| {
+        let shown = moduled(
+            r#"start("/w/main.js#part", {name: "m"})"#,
+            "",
+            &[
+                (
+                    "https://a.test/w/main.js",
+                    JS,
+                    r#"import {a, seen} from "./a.js";
+                    import twice from "https://cdn.test/lib.js";
+                    export const main = "main";
+                    var own = 1;
+                    postMessage([a(), seen, twice(2), this === undefined, "own" in globalThis,
+                        name, import.meta.url, import.meta.resolve("./x.js"), location.pathname]);
+                    const same = await import("./a.js");
+                    const late = await import("./late.js");
+                    postMessage([same.a === a, late.default, globalThis.runs]);
+                    for (const bad of ["bare", "./gone.js", "data:text/javascript,1", "./page.html"])
+                        await import(bad).catch(e => postMessage(e.name));
+                    try { importScripts(); } catch (e) { postMessage(e.name); }"#,
+                ),
+                (
+                    "https://a.test/w/a.js",
+                    JS,
+                    r#"import {b} from "./b.js";
+                    globalThis.runs = (globalThis.runs ?? "") + "a";
+                    export const seen = b();
+                    export function a() { return "a"; }"#,
+                ),
+                // A cycle: b imports a, which imports it.
+                (
+                    "https://a.test/w/b.js",
+                    JS,
+                    r#"import {a} from "./a.js";
+                    globalThis.runs = (globalThis.runs ?? "") + "b";
+                    export function b() { return "b" + a(); }"#,
+                ),
+                (
+                    "https://cdn.test/lib.js",
+                    JS,
+                    r#"export {default} from "./two.js""#,
+                ),
+                ("https://cdn.test/two.js", JS, "export default n => n * 2"),
+                (
+                    "https://a.test/w/late.js",
+                    JS,
+                    r#"import "./a.js"; export default "late""#,
+                ),
+                ("https://a.test/w/page.html", "text/html", "var x = 1"),
+            ],
+            7,
+        );
+        assert_eq!(
+            shown,
+            [
+                r#"["a","ba",4,true,false,"m","https://a.test/w/main.js","https://a.test/w/x.js","/w/main.js"]"#,
+                r#"[true,"late","ba"]"#,
+                "TypeError",
+                "TypeError",
+                "TypeError",
+                "TypeError",
+                "TypeError",
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_redirected_module_keeps_its_name_and_imports_from_where_it_is() {
+    big_stack(|| {
+        let mock = module_page(
+            "start('/main.js')",
+            "",
+            &[
+                (
+                    "https://a.test/deep/main.js",
+                    JS,
+                    r#"import a from "./a.js"; import again from "../main.js";
+                    export default "main"; postMessage([a, import.meta.url, location.pathname]);"#,
+                ),
+                ("https://a.test/deep/a.js", JS, "export default 'a'"),
+            ],
+        );
+        let to = [("Location", "/deep/main.js")];
+        mock.respond("https://a.test/main.js", 302, &to, b"");
+        let shown = lines_of(&mut start(mock), 1).unwrap();
+        assert_eq!(
+            shown,
+            [r#"["a","https://a.test/deep/main.js","/deep/main.js"]"#]
+        );
+    });
+}
+
+#[test]
+fn a_blob_module_worker_imports_blobs_and_the_network() {
+    big_stack(|| {
+        let shown = moduled(
+            r#"const dep = url("export default 'blob'");
+            start(url(`import a from "${dep}";
+                import b from "https://a.test/b.js";
+                postMessage([a, b, import.meta.url === location.href, typeof this]);
+                await import("./relative.js").catch(e => postMessage(e.name));`))"#,
+            "",
+            &[("https://a.test/b.js", JS, "export default 'net'")],
+            2,
+        );
+        assert_eq!(shown, [r#"["blob","net",true,"undefined"]"#, "TypeError"]);
+    });
+}
+
+#[test]
+fn a_module_worker_that_cannot_load_or_link_gets_one_error_and_runs_nothing() {
+    big_stack(|| {
+        let main = |import: &str| format!("{import}; postMessage('ran')");
+        let gone = main("import './gone.js'");
+        let typed = main("import './page.html'");
+        let data = main("import 'data:text/javascript,1'");
+        let opaque = main("import 'https://no-cors.test/x.js'");
+        let json = main("import x from './x.json' with {type: 'json'}");
+        let bare = main("import 'bare'");
+        let parse = main("import './broken.js'");
+        let link = main("import {missing} from './ok.js'");
+        let files = [
+            ("https://a.test/gone-main.js", JS, gone.as_str()),
+            ("https://a.test/typed.js", JS, &typed),
+            ("https://a.test/data.js", JS, &data),
+            ("https://a.test/opaque.js", JS, &opaque),
+            ("https://a.test/json.js", JS, &json),
+            ("https://a.test/bare.js", JS, &bare),
+            ("https://a.test/parse.js", JS, &parse),
+            ("https://a.test/link.js", JS, &link),
+            (
+                "https://a.test/plain.js",
+                "text/plain",
+                "postMessage('ran')",
+            ),
+            ("https://a.test/page.html", "text/html", "1"),
+            ("https://a.test/x.json", "application/json", "{}"),
+            ("https://a.test/broken.js", JS, "export const = ;"),
+            ("https://a.test/ok.js", JS, "export const here = 1"),
+        ];
+        let shown = |name: &str| {
+            let source = format!("start('/{name}.js')");
+            let mock = module_page(&source, "", &files);
+            mock.respond(
+                "https://no-cors.test/x.js",
+                200,
+                &[("Content-Type", JS)],
+                b"1",
+            );
+            let mut view = start(mock);
+            let mut shown = lines_of(&mut view, 1).unwrap();
+            // Nothing more comes.
+            shown.extend(console(&settle(&mut view)).into_iter().map(String::from));
+            assert_eq!(shown.len(), 1, "{name}: {shown:?}");
+            shown.remove(0)
+        };
+        for name in [
+            "gone-main",
+            "typed",
+            "data",
+            "opaque",
+            "json",
+            "plain",
+            "none",
+        ] {
+            let line = shown(name);
+            // A static import that does not resolve is found when the graph links.
+            let expected = match name {
+                "data" => "error TypeError",
+                _ => "error Script error.",
+            };
+            assert!(line.starts_with(expected), "{name}: {line}");
+        }
+        for (name, kind) in [
+            ("bare", "error TypeError"),
+            ("parse", "error SyntaxError"),
+            ("link", "error SyntaxError"),
+        ] {
+            let line = shown(name);
+            assert!(line.starts_with(kind), "{name}: {line}");
+        }
+    });
+}
+
+#[test]
+fn a_module_workers_imports_are_under_the_pages_policy() {
+    big_stack(|| {
+        let files = [
+            (
+                "https://a.test/main.js",
+                JS,
+                "import 'https://cdn.test/dep.js'; postMessage('ran')",
+            ),
+            (
+                "https://a.test/dynamic.js",
+                JS,
+                "import('https://cdn.test/dep.js').then(() => postMessage('ran'), e => postMessage(e.name))",
+            ),
+            ("https://cdn.test/dep.js", JS, "1"),
+        ];
+        let shown = |name: &str, policy: &str| {
+            let policy = format!("script-src 'unsafe-inline'{policy}");
+            moduled(&format!("start('/{name}.js')"), &policy, &files, 1)
+        };
+        let own = "; worker-src 'self'";
+        let both = " https://cdn.test; worker-src 'self'";
+        assert_eq!(shown("main", own), ["error Script error."]);
+        assert_eq!(shown("dynamic", own), ["TypeError"]);
+        assert_eq!(shown("main", both), ["ran"]);
+        assert_eq!(shown("dynamic", both), ["ran"]);
+        assert_eq!(shown("main", ""), ["error Script error."]);
+    });
+}
+
+#[test]
+fn the_credentials_option_goes_with_a_module_workers_requests() {
+    big_stack(|| {
+        use lodestone::CredentialsMode::{Include, Omit, SameOrigin};
+        for (options, mode) in [
+            ("{}", SameOrigin),
+            ("{credentials: 'omit'}", Omit),
+            ("{credentials: 'include'}", Include),
+        ] {
+            let mock = module_page(
+                &format!("start('/main.js', {options})"),
+                "",
+                &[
+                    (
+                        "https://a.test/main.js",
+                        JS,
+                        "import './a.js'; await import('./b.js'); postMessage('ran')",
+                    ),
+                    ("https://a.test/a.js", JS, "1"),
+                    ("https://a.test/b.js", JS, "2"),
+                ],
+            );
+            assert_eq!(lines_of(&mut start(mock.clone()), 1).unwrap(), ["ran"]);
+            let seen: Vec<_> = mock
+                .calls()
+                .iter()
+                .filter(|r| r.url.path().ends_with(".js"))
+                .map(|r| r.credentials)
+                .collect();
+            assert_eq!(seen, [mode; 3], "{options}");
+        }
+    });
+}
+
+#[test]
+fn messages_reach_a_module_worker_once_it_has_run_also_while_it_awaits() {
+    big_stack(|| {
+        let shown = moduled(
+            r#"const w = start("/main.js"), c = new MessageChannel();
+            w.postMessage("one");
+            w.postMessage("port", [c.port2]);
+            c.port1.postMessage("through the port");
+            w.postMessage("two");"#,
+            "",
+            &[
+                (
+                    "https://a.test/main.js",
+                    JS,
+                    r#"import "./dep.js";
+                    onmessage = e => {
+                        postMessage(e.data);
+                        if (e.ports[0]) e.ports[0].onmessage = m => postMessage(m.data);
+                        if (e.data === "two") go();
+                    };
+                    let go;
+                    const all = new Promise(resolve => go = resolve);
+                    postMessage("run");
+                    // Only the messages that wait can end this.
+                    await all;
+                    postMessage("resumed");"#,
+                ),
+                ("https://a.test/dep.js", JS, "1"),
+            ],
+            6,
+        );
+        let mut sorted = shown.clone();
+        assert_eq!(sorted[0], "run", "{shown:?}");
+        sorted.sort();
+        assert_eq!(
+            sorted,
+            ["one", "port", "resumed", "run", "through the port", "two"],
+            "{shown:?}"
+        );
+    });
+}
+
+#[test]
+fn an_error_of_a_module_worker_reaches_both_sides_and_it_goes_on() {
+    big_stack(|| {
+        for code in [
+            "throw new RangeError('boom')",
+            "await new Promise(r => setTimeout(r, 1)); throw new RangeError('boom')",
+        ] {
+            let source = format!(
+                "const w = start(url(`onerror = (m, f, l, c, e) => {{ postMessage('saw ' + e.name) }};
+                    onmessage = e => postMessage(e.data);
+                    {code}`)); w.postMessage('alive')"
+            );
+            let mut shown = moduled(&source, "", &[], 3);
+            shown.sort();
+            assert_eq!(shown, ["alive", "error RangeError: boom", "saw RangeError"]);
+        }
+    });
+}
+
+#[test]
+fn import_works_in_a_classic_worker() {
+    big_stack(|| {
+        let shown = moduled(
+            r#"watch(new Worker("/w/classic.js"))"#,
+            "",
+            &[
+                (
+                    "https://a.test/w/classic.js",
+                    JS,
+                    r#"importScripts("../old.js");
+                    import("./a.js").then(async m => postMessage([m.default, await later()]));
+                    import("bare").catch(e => postMessage(e.name));"#,
+                ),
+                (
+                    "https://a.test/old.js",
+                    JS,
+                    "function later() { return import('./b.js').then(m => m.default); }",
+                ),
+                (
+                    "https://a.test/w/a.js",
+                    JS,
+                    "import b from '/b.js'; export default 'a' + b",
+                ),
+                ("https://a.test/b.js", JS, "export default 'b'"),
+            ],
+            2,
+        );
+        assert_eq!(shown, ["TypeError", r#"["ab","b"]"#]);
+    });
+}
+
+#[test]
+fn a_module_workers_graph_and_tasks_are_bounded() {
+    big_stack(|| {
+        let shown = moduled(r#"start(url("while (true) {}"))"#, "", &[], 1);
+        assert_eq!(shown, ["error script deadline exceeded"]);
+        // More source than the page's script budget, over the whole graph.
+        let big = format!("export default 1; //{}", "x".repeat(3000));
+        let mock = module_page(
+            r#"start("/main.js"); "#,
+            "",
+            &[
+                (
+                    "https://a.test/main.js",
+                    JS,
+                    "import './a.js'; import './b.js'; postMessage('ran')",
+                ),
+                ("https://a.test/a.js", JS, &big),
+                ("https://a.test/b.js", JS, &big),
+            ],
+        );
+        let limits = ScriptLimits {
+            script_bytes: 4096,
+            ..Default::default()
+        };
+        let mut view = start_in(LoadMode::Immediate, mock, limits);
+        assert_eq!(lines_of(&mut view, 1).unwrap(), ["error Script error."]);
+    });
+}
+
+#[test]
+fn terminating_or_leaving_ends_a_module_workers_loading() {
+    big_stack(|| {
+        let html = r#"<iframe id=f srcdoc="<script>new Worker('/main.js', {type: 'module'})</script>"></iframe>
+        <script>
+            const url = c => URL.createObjectURL(new Blob([c], {type: "text/javascript"}));
+            const all = ["import 'https://a.test/hang1'; postMessage('sentinel')",
+                "await import('https://a.test/hang2'); postMessage('sentinel')"]
+                .map(c => new Worker(url(c), {type: "module"}));
+            for (const w of all) w.onmessage = w.onerror = () => console.log("sentinel");
+            function stop() {
+                for (const w of all) w.terminate();
+                document.getElementById("f").remove();
+            }
+            function again() {
+                // Every place is free again.
+                for (let i = 0; i < 4; i++) {
+                    const w = new Worker(url("postMessage('ready')"), {type: "module"});
+                    w.onmessage = e => console.log(e.data);
+                }
+            }
+        </script>"#;
+        let mock = page(html, "");
+        let main = b"import '/hang3'";
+        mock.respond("https://a.test/main.js", 200, &[("Content-Type", JS)], main);
+        let net = Arc::new(Hang(mock, AtomicUsize::new(0), AtomicUsize::new(0)));
+        let mut view = start(net.clone());
+        let mut events = vec![];
+        let mut pump = |view: &mut lodestone::View,
+                        done: &dyn Fn(&[lodestone::ViewEvent]) -> bool| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !done(&events) {
+                assert!(Instant::now() < until, "{events:?}");
+                view.pump(Instant::now());
+                events.extend(view.drain_events());
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(errors(&events).is_empty(), "{:?}", errors(&events));
+        };
+        // The page is not held up: its scripts run while the three graphs hang.
+        pump(&mut view, &|_| net.1.load(Ordering::SeqCst) == 3);
+        assert!(view.evaluate_script("stop()"));
+        pump(&mut view, &|_| net.2.load(Ordering::SeqCst) == 3);
         std::thread::sleep(Duration::from_millis(200));
         assert!(view.evaluate_script("again()"));
         pump(&mut view, &|events| console(events) == ["ready"; 4]);

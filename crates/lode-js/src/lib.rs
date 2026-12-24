@@ -395,6 +395,27 @@ impl JsContext {
         line: u32,
         column: u32,
     ) -> Result<(), JsError> {
+        let (promise, drained) = self.start_module(key, meta_url, line, column)?;
+        let result = match promise.state(&mut self.ctx) {
+            PromiseState::Rejected(reason) => Err(self.module_failed(&promise, reason)),
+            _ => Ok(()),
+        };
+        if result.is_ok() {
+            self.mark_checkpoint_error(&drained);
+        }
+        drained?;
+        result
+    }
+
+    /// Parses the root, starts the evaluation of its graph and drains the jobs. Returns the
+    /// promise of the evaluation and what the checkpoint came to.
+    fn start_module(
+        &mut self,
+        key: &str,
+        meta_url: &str,
+        line: u32,
+        column: u32,
+    ) -> Result<(JsPromise, Result<(), JsError>), JsError> {
         if self.poisoned {
             return Err(JsError::Poisoned);
         }
@@ -422,29 +443,77 @@ impl JsContext {
         }
         let promise = promise.map_err(convert_error)?;
         let drained = self.drain_jobs(deadline);
-        let result = match promise.state(&mut self.ctx) {
-            PromiseState::Rejected(reason) => {
-                // The error is reported here, so the evaluation promise is not also an unhandled
-                // rejection. It is taken off the tracker directly: adding a handler with `catch`
-                // would look up the promise's species, running a page getter (on
-                // `Promise.prototype.constructor`) without a deadline, even on a context the
-                // checkpoint just poisoned. Page script never sees this promise, so nothing can
-                // add a handler to it later.
-                if let Some(tracker) = &self.rejections
-                    && let Ok(p) = boa_engine::JsObject::from(promise.clone())
-                        .downcast::<boa_engine::builtins::promise::Promise>()
-                {
-                    tracker.handle(&p);
-                }
-                Err(convert_error(self.ctx.error_of(reason)))
-            }
-            _ => Ok(()),
-        };
-        if result.is_ok() {
-            self.mark_checkpoint_error(&drained);
+        Ok((promise, drained))
+    }
+
+    /// The error of a rejected module promise. It is reported by the caller, so the promise is
+    /// not also an unhandled rejection. It is taken off the tracker directly: adding a handler
+    /// with `catch` would look up the promise's species, running a page getter (on
+    /// `Promise.prototype.constructor`) without a deadline, even on a context the checkpoint
+    /// just poisoned. Page script never sees this promise, so nothing can add a handler to it
+    /// later.
+    fn module_failed(&mut self, promise: &JsPromise, reason: JsValue) -> JsError {
+        if let Some(tracker) = &self.rejections
+            && let Ok(p) = boa_engine::JsObject::from(promise.clone())
+                .downcast::<boa_engine::builtins::promise::Promise>()
+        {
+            tracker.handle(&p);
         }
+        convert_error(self.ctx.error_of(reason))
+    }
+
+    /// Parses and links the graph under `key`, whose sources were all added, and runs none of
+    /// it: a worker tells a module that cannot run apart from one that throws.
+    pub(crate) fn link_module(&mut self, key: &str, meta_url: &str) -> Result<(), JsError> {
+        let module = self
+            .modules
+            .module(key, meta_url, None, &mut self.ctx)
+            .map_err(convert_error)?;
+        let loading = module.load(&mut self.ctx);
+        match loading.state(&mut self.ctx) {
+            PromiseState::Fulfilled(_) => module.link(&mut self.ctx).map_err(convert_error),
+            PromiseState::Rejected(reason) => Err(self.module_failed(&loading, reason)),
+            PromiseState::Pending => Err(JsError::Thrown("TypeError: module not loaded".into())),
+        }
+    }
+
+    /// What was thrown, as the error that [`Self::report_exception`] reports.
+    pub(crate) fn thrown(&mut self, reason: JsValue) -> JsError {
+        self.checkpoint_error = false;
+        self.last_throw = Some(reason.clone());
+        convert_error(self.ctx.error_of(reason))
+    }
+
+    /// [`Self::eval_module`] for a worker's script: `last_throw` is set, and `failed` is called
+    /// if the evaluation rejects after this returns.
+    pub(crate) fn evaluate_worker_module(
+        &mut self,
+        key: &str,
+        meta_url: &str,
+        failed: boa_engine::NativeFunction,
+    ) -> Result<Value, JsError> {
+        self.last_throw = None;
+        self.checkpoint_error = false;
+        self.checkpoint_job = None;
+        let (promise, drained) = self.start_module(key, meta_url, 1, 1)?;
+        match promise.state(&mut self.ctx) {
+            PromiseState::Rejected(reason) => {
+                drained?;
+                self.module_failed(&promise, reason.clone());
+                return Err(self.thrown(reason));
+            }
+            // `then` of the engine looks up no property, so no script of the worker runs here.
+            PromiseState::Pending if drained.is_ok() => {
+                let failed = failed.to_js_function(self.ctx.realm());
+                promise
+                    .then(None, Some(failed), &mut self.ctx)
+                    .map_err(convert_error)?;
+            }
+            _ => {}
+        }
+        self.mark_checkpoint_error(&drained);
         drained?;
-        result
+        Ok(Value::Undefined)
     }
 
     /// The messages of the promises that are rejected and still have no handler, oldest first,

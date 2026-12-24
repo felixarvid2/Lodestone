@@ -104,6 +104,8 @@ pub(super) enum Item {
     Port(u64, Packet),
     Fetched(Completion),
     Progress(FetchProgress),
+    /// The answer to [`Out::Module`].
+    Module(u64, Option<Imported>),
 }
 
 /// A port that a worker transfers to its page.
@@ -123,11 +125,13 @@ pub(super) enum Out {
     Fetch(u64, Request),
     Abort(u64),
     Import(u64, Url),
+    /// A module of the worker's graphs, which it does not block for.
+    Module(u64, Url),
     Error(String, String),
     Log(ConsoleLevel, String),
 }
 
-/// A script of `importScripts`.
+/// A script of `importScripts`, or a module.
 pub(super) struct Imported {
     pub text: String,
     /// After redirects.
@@ -332,6 +336,8 @@ mod lifetime {
         let route = Route {
             id: 1,
             start: Some((Start::Blob("blob:old".into()), budget.reserve().unwrap())),
+            module: None,
+            credentials: "same-origin",
             name: String::new(),
             pipe: old.clone(),
         };

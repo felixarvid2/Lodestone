@@ -1159,7 +1159,7 @@ Graphs share a module map keyed by type and URL without the fragment.
 - The host fetches up to 1024 modules per page with 16 in flight. Per-source requests are
   bounded at 256. The page script byte budget and 10 s fetch timeout apply. Deferred
   graphs share one 10 s wait budget per page.
-- A classic script with `nomodule` does not run. Module workers are unsupported.
+- A classic script with `nomodule` does not run. Module workers: see [Dedicated workers](DEDICATED_WORKERS.md).
   Top-level await on a timer finishes in a later task.
 
 Module bodies run under the loop-iteration, recursion and stack limits of classic scripts and

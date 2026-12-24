@@ -84,6 +84,8 @@ pub(crate) struct ScriptFetch {
     hub: Arc<WakeHub>,
     client: Option<network::Client>,
     header_policy: ReferrerPolicy,
+    /// Bytes of module source a worker of the document may load: the page's script budget.
+    module_bytes: usize,
     policy: RefCell<(Arc<Csp>, Option<ReferrerPolicy>)>,
     tx: Sender<Task>,
     rx: Receiver<Task>,
@@ -133,6 +135,7 @@ impl ScriptFetch {
                     script: None,
                 }),
             header_policy,
+            module_bytes: net.limits.script_bytes,
             policy: RefCell::new((Arc::new(Csp::default()), None)),
             tx,
             rx,
@@ -193,6 +196,7 @@ impl ScriptFetch {
             origin: self.origin.ascii_serialization(),
             eval: policy.allows_eval() && !policy.requires_trusted_types(),
             imports: !policy.requires_trusted_types(),
+            module_bytes: self.module_bytes,
             guards: lode_js::dom::fetch::Guards {
                 normalize,
                 safelisted,

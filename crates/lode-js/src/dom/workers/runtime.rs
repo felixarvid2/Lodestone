@@ -1,6 +1,7 @@
-//! One isolated executor for each admitted classic worker. Cancellation wakes the waiter
+//! One isolated executor for each admitted worker. Cancellation wakes the waiter
 //! immediately. The owning thread drops the engine before returning its slot.
 use super::{
+    graph::{Graphs, resolver},
     realm::{Host, Link},
     *,
 };
@@ -13,7 +14,7 @@ use crate::{
     },
     event_loop::ScriptLocation,
 };
-use boa_engine::{Script as Code, Source as Text, js_string, property::Attribute};
+use boa_engine::{NativeFunction, Script as Code, Source as Text, js_string, property::Attribute};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     time::{Instant, SystemTime},
@@ -25,6 +26,8 @@ const IMPORT_WAIT: Duration = Duration::from_secs(60);
 /// What a worker takes from its page besides its script.
 pub(super) struct Setup {
     pub(super) name: String,
+    /// The module map key of a module worker's script.
+    pub(super) module: Option<String>,
     pub(super) limits: Limits,
     pub(super) secure: bool,
     pub(super) online: bool,
@@ -34,6 +37,8 @@ pub(super) struct Setup {
 /// What `importScripts` needs to know.
 struct Imports {
     limits: Limits,
+    /// A module worker has `import` instead.
+    module: bool,
     allowed: bool,
     origin: String,
     next: Cell<u64>,
@@ -60,11 +65,26 @@ fn close(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::undefined())
 }
 
+/// What a top-level `await` of the worker's module failed with, until the worker reports it.
+type Failed = Rc<RefCell<Option<JsValue>>>;
+
+fn failed(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    if let Some(slot) = ctx.get_data::<Failed>() {
+        *slot.borrow_mut() = args.first().cloned();
+    }
+    Ok(JsValue::undefined())
+}
+
 /// `importScripts` with its URLs as strings: fetches every script, then runs them in order.
 fn import(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let link = link(ctx)?;
     let s = events::shared_of(ctx)?;
     let data = ctx.get_data::<Rc<Imports>>().ok_or_else(illegal)?.clone();
+    if data.module {
+        return Err(boa_engine::JsNativeError::typ()
+            .with_message("Module workers do not have importScripts")
+            .into());
+    }
     if args.is_empty() {
         return Ok(JsValue::undefined());
     }
@@ -140,7 +160,12 @@ fn guarded(pipe: &Pipe, slot: Slot, task: impl FnOnce() -> bool) {
 }
 
 /// The context of a worker: a page's over an empty document, less what only windows have.
-fn realm(link: &Rc<Link>, source: &Source, setup: &Setup) -> Result<EventLoop, JsError> {
+fn realm(
+    link: &Rc<Link>,
+    source: &Source,
+    setup: &Setup,
+    graphs: &Graphs,
+) -> Result<EventLoop, JsError> {
     let mut el = EventLoop::new(setup.limits, LoopLimits::default());
     if let Ok(now) = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
         el.set_time_origin(now.as_secs_f64() * 1000.0);
@@ -149,6 +174,7 @@ fn realm(link: &Rc<Link>, source: &Source, setup: &Setup) -> Result<EventLoop, J
     js.ctx.insert_data(Realm(link.clone()));
     js.ctx.insert_data(Rc::new(Imports {
         limits: setup.limits,
+        module: setup.module.is_some(),
         allowed: source.imports,
         origin: source.origin.clone(),
         next: Cell::new(0),
@@ -200,6 +226,9 @@ fn realm(link: &Rc<Link>, source: &Source, setup: &Setup) -> Result<EventLoop, J
     })()
     .map_err(crate::convert_error)?;
     el.js_mut().set_eval_allowed(source.eval);
+    el.js_mut()
+        .set_module_resolver(source.url.as_str(), resolver());
+    el.enable_imports(graphs.host());
     Ok(el)
 }
 
@@ -210,9 +239,12 @@ fn run(pipe: &Arc<Pipe>, source: Source, setup: Setup) -> bool {
     if pipe.cancelled() {
         return true;
     }
-    let Ok(mut el) = realm(&link, &source, &setup) else {
+    let graphs = Graphs::new(pipe.clone(), setup.limits, source.module_bytes);
+    let Ok(mut el) = realm(&link, &source, &setup, &graphs) else {
         return false;
     };
+    let rejected = Failed::default();
+    el.js_mut().ctx.insert_data(rejected.clone());
     let start = Instant::now();
     el.follow_time(start);
     let mut worker = Worker {
@@ -220,21 +252,42 @@ fn run(pipe: &Arc<Pipe>, source: Source, setup: Setup) -> bool {
         link,
         url: source.url.as_str().into(),
         start,
+        graphs,
+        held: VecDeque::new(),
     };
     if pipe.cancelled() {
         return true;
     }
-    if !worker.turn(|el| el.run_script_now(&source.text).ok()) {
-        return true;
+    match &setup.module {
+        Some(key) => {
+            if let Some(end) = worker.start_module(key, source) {
+                return end;
+            }
+        }
+        None => {
+            if !worker.turn(|el| el.run_script_now(&source.text).ok()) {
+                return true;
+            }
+            drop(source);
+        }
     }
-    drop(source);
     loop {
         if pipe.closing() {
             return true;
         }
+        let reason = rejected.borrow_mut().take();
+        if let Some(reason) = reason
+            && !worker.turn(|el| Some(el.report_rejection(reason)))
+        {
+            return true;
+        }
         // One of each kind in turn, so that none of them starves another.
-        let mut ran = false;
-        if let Some(item) = pipe.poll() {
+        let Some(mut ran) = worker.imports() else {
+            return true;
+        };
+        if !pipe.closing()
+            && let Some(item) = worker.held.pop_front().or_else(|| pipe.poll())
+        {
             ran = true;
             if !worker.item(item) {
                 return true;
@@ -272,13 +325,64 @@ fn run(pipe: &Arc<Pipe>, source: Source, setup: Setup) -> bool {
 }
 
 struct Worker {
+    /// Dropped before the context: an `import()` that waits holds values of it.
+    graphs: Graphs,
     el: EventLoop,
     link: Rc<Link>,
     url: Rc<str>,
     start: Instant,
+    /// What arrived while the module graph loaded, in order.
+    held: VecDeque<Item>,
 }
 
 impl Worker {
+    /// Waits for the whole static graph of the worker's script, links it and evaluates it.
+    /// Messages wait until then. `Some` when the worker ends: `false` when the graph could not
+    /// be loaded.
+    fn start_module(&mut self, key: &str, source: Source) -> Option<bool> {
+        let base = source.url.as_str();
+        self.graphs.root(key, base, &source.text);
+        let keys = loop {
+            if let Some(keys) = self.graphs.settle(key) {
+                break keys;
+            }
+            // Ends without an item only when the worker is told to stop.
+            match self.link.pipe.wait(None) {
+                Some(Item::Module(ticket, script)) => self.graphs.received(ticket, script),
+                Some(item) => self.held.push_back(item),
+                None => return Some(true),
+            }
+        };
+        let Some(keys) = keys else {
+            return Some(false);
+        };
+        self.graphs.install(&keys, self.el.js_mut());
+        // A module that does not parse or link: one error, and nothing runs.
+        if let Err(e) = self.el.js_mut().link_module(key, base) {
+            self.error(e.to_string());
+            return Some(true);
+        }
+        let failed = NativeFunction::from_fn_ptr(failed);
+        let go_on = self.turn(|el| el.run_worker_module(key, base, failed).ok());
+        (!go_on).then_some(true)
+    }
+
+    /// Answers the `import()` calls whose graph is there. Whether any was; `None` when the
+    /// worker cannot go on.
+    fn imports(&mut self) -> Option<bool> {
+        let done = self.graphs.poll();
+        if done.is_empty() {
+            return Some(false);
+        }
+        for (import, keys) in done {
+            if let Some(keys) = &keys {
+                self.graphs.install(keys, self.el.js_mut());
+            }
+            import.finish(keys.is_some());
+        }
+        self.turn(|el| el.resume_imports().ok()).then_some(true)
+    }
+
     /// Runs one task and reports what came of it. `false` when the worker cannot go on.
     fn turn(&mut self, task: impl FnOnce(&mut EventLoop) -> Option<TaskReport>) -> bool {
         self.el
@@ -351,6 +455,10 @@ impl Worker {
                 !self.link.settle(done.id) || self.turn(|el| el.deliver_fetch(done).ok())
             }
             Item::Progress(progress) => self.turn(|el| el.deliver_fetch_progress(progress).ok()),
+            Item::Module(ticket, script) => {
+                self.graphs.received(ticket, script);
+                true
+            }
         }
     }
 }
@@ -375,6 +483,7 @@ mod tests {
     fn a_tighter_creator_deadline_ends_the_turn() {
         let setup = Setup {
             name: String::new(),
+            module: None,
             limits: Limits {
                 deadline: Some(Duration::ZERO),
                 budget: 1,
@@ -390,6 +499,7 @@ mod tests {
             origin: "https://a.test".into(),
             eval: false,
             imports: true,
+            module_bytes: 0,
             guards: fetch::Guards {
                 normalize: |_| Ok(()),
                 safelisted: |_| true,

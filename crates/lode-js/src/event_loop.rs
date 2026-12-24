@@ -1383,6 +1383,39 @@ impl EventLoop {
         })
     }
 
+    /// [`Self::run_module_now`] for a worker's script: its `error` event carries what was
+    /// thrown, and `failed` hears of a top-level `await` that rejects later.
+    pub(crate) fn run_worker_module(
+        &mut self,
+        key: &str,
+        meta_url: &str,
+        failed: boa_engine::NativeFunction,
+    ) -> Result<TaskReport, QueueError> {
+        if self.js.is_poisoned() {
+            return Err(QueueError::Poisoned);
+        }
+        self.state.nesting.set(0);
+        let result = self.js.evaluate_worker_module(key, meta_url, failed);
+        let result = self.handle_exception(result);
+        self.end_of_task();
+        Ok(TaskReport {
+            source: TaskSource::Script,
+            result,
+        })
+    }
+
+    /// Reports `reason` as an exception that nothing caught.
+    pub(crate) fn report_rejection(&mut self, reason: JsValue) -> TaskReport {
+        self.state.nesting.set(0);
+        let result = Err(self.js.thrown(reason));
+        let result = self.handle_exception(result);
+        self.end_of_task();
+        TaskReport {
+            source: TaskSource::Script,
+            result,
+        }
+    }
+
     /// Tasks waiting (due timers are counted once they were moved into the queue).
     pub fn queued_tasks(&self) -> usize {
         self.tasks.len()

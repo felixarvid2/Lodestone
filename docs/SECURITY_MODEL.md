@@ -2479,7 +2479,7 @@ document. Rules:
   own store, never the embedding document's (a child's link cannot reach its parent's URLs).
   Navigation of the view to `blob:` is refused (`check_request` refuses the scheme for
   `Document`).
-- Classic dedicated workers run the document's own `blob:` URLs and same-origin network scripts.
+- Dedicated workers, classic and module, run the document's own `blob:` URLs and same-origin network scripts.
   Both need a JS MIME type, the embedder's script resource permission and a match in every
   applicable enforced list (worker-src, child-src, script-src, default-src in fallback order);
   a `blob:` URL also a non-opaque owner, its own store and an explicit `blob:` source. Startup
@@ -2492,6 +2492,10 @@ document. Rules:
   script load, whose bytes skip the CORS check, through `fetch()`. The bytes of a script load go
   to the worker's parser, never to script; errors of another origin's script are generic. The
   policy in a worker script's own response is not applied (the creator's is).
+  A module that a worker imports is requested by the page too, under `script-src`, in `cors` mode
+  (its text is script's to use, so another origin has to allow it) and with the credentials mode
+  the page gave the worker, which the worker cannot change. A worker loads at most 1024 modules,
+  16 requests at a time, of at most the page's script budget in bytes together.
   Four workers per view share 64 queued messages and 64 MiB across both
   directions. Each has a 64 MiB thread stack, a 16 MiB source cap, the page's deadline
   per turn. A message copies at most 16 MiB (`MAX_DATA_BYTES`).
