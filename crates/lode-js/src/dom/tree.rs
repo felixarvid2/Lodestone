@@ -851,6 +851,30 @@ pub(super) fn construct_fragment(
         Document::create_template_contents,
     )
 }
+/// `new Text(data)` and `new Comment(data)`: a node of the global's document.
+fn construct_data(
+    new_target: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+    make: fn(&mut Document, String) -> NodeId,
+) -> JsResult<JsValue> {
+    if new_target.is_undefined() {
+        return Err(super::illegal());
+    }
+    let shared = super::events::shared_of(ctx)?;
+    let data = match args.first() {
+        Some(v) if !v.is_undefined() => character::initial_data(&shared, args, ctx)?,
+        _ => String::new(),
+    };
+    check_text_size(&shared, &data)?;
+    create(&shared, |d| make(d, data))
+}
+pub(super) fn construct_text(t: &JsValue, a: &[JsValue], c: &mut Context) -> JsResult<JsValue> {
+    construct_data(t, a, c, |d, s| d.create_text(s))
+}
+pub(super) fn construct_comment(t: &JsValue, a: &[JsValue], c: &mut Context) -> JsResult<JsValue> {
+    construct_data(t, a, c, |d, s| d.create_comment(s))
+}
 pub(super) fn template_content(
     this: &JsValue,
     _: &[JsValue],

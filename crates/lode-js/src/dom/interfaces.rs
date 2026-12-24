@@ -69,6 +69,10 @@ pub(super) fn define(
 ) -> JsResult<Interface> {
     let ctor = if name == "DocumentFragment" {
         tree::construct_fragment as super::Native
+    } else if name == "Text" {
+        tree::construct_text
+    } else if name == "Comment" {
+        tree::construct_comment
     } else if name == "Document" {
         markup::xml::construct
     } else {
