@@ -173,12 +173,12 @@ impl TokenCache {
 // reading its class: conversion can run script that changes the attribute.
 fn tokens(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     this_element(this)?;
-    let attr = if args.first().and_then(JsValue::as_number) == Some(2.) {
-        "rel"
-    } else if args.first().is_some_and(JsValue::to_boolean) {
-        "for"
-    } else {
-        "class"
+    let attr = match arg_string(args, 0, ctx)?.as_str() {
+        "for" => "for",
+        "rel" => "rel",
+        "sandbox" => "sandbox",
+        "sizes" => "sizes",
+        _ => "class",
     };
     let op = arg_string(args, 1, ctx)?;
     let args = &args[2..];
@@ -359,6 +359,9 @@ pub(super) fn install(
     }
     surface.extend([
         (&p.link, "relList", ENUMERABLE),
+        (&p.link, "sizes", ENUMERABLE),
+        (&p.form, "relList", ENUMERABLE),
+        (&p.iframe, "sandbox", ENUMERABLE),
         (&p.output, "htmlFor", ENUMERABLE),
         (&p.element, "classList", ENUMERABLE),
         (&p.html_element, "dataset", READ_ONLY | ENUMERABLE),

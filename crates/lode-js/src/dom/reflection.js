@@ -14,20 +14,27 @@
     const stringify=P.String,lower=P.lower,upper=P.toUpper;
     const own=(t,k)=>{const d=descriptor(t,k);if(d!==undefined)setProto(d,null);return d};
     const isIndex = key => typeof key === "string" && key !== "4294967295" && stringify(key >>> 0) === key;
-    const owners = new WeakMap(), lists = new WeakMap(), maps = new WeakMap();
+    const owners = new WeakMap(), maps = new WeakMap();
     function owner(list) {
         const node = find(owners, list);
         if (!node) throw new OwnerError("Expected a DOMTokenList");
         return node;
     }
-    const forLists=new WeakMap(),relLists=new WeakMap(),isFor=new WeakMap();
-    const resourceLinks=new WeakMap();
-    const tokenAttribute = list=>find(isFor,list)===2?"rel":find(isFor,list)?"for":"class";
-    const items = list => apply(tokens, owner(list), [find(isFor,list),"list"]);
+    // Per attribute the lists of the elements, and the attribute of each list.
+    const caches={__proto__:null,"class":new WeakMap(),"for":new WeakMap(),rel:new WeakMap(),
+        sandbox:new WeakMap(),sizes:new WeakMap()};
+    const names=new WeakMap(),resourceLinks=new WeakMap();
+    const tokenAttribute = list=>find(names,list);
+    const flags={__proto__:null,"allow-downloads":1,"allow-forms":1,"allow-modals":1,
+        "allow-orientation-lock":1,"allow-pointer-lock":1,"allow-popups":1,
+        "allow-popups-to-escape-sandbox":1,"allow-presentation":1,"allow-same-origin":1,
+        "allow-scripts":1,"allow-top-navigation":1,"allow-top-navigation-by-user-activation":1,
+        "allow-top-navigation-to-custom-protocols":1};
+    const items = list => apply(tokens, owner(list), [find(names,list),"list"]);
     // `[for, op, ...args]` without the array iterator or index setters a page can replace: the
     // list has no prototype and is filled by index.
     const call = (list, op, args) => {
-        const a = bare([find(isFor,list), op], null);
+        const a = bare([find(names,list), op], null);
         for (let i = 0; i < args.length; i++) a[i + 2] = args[i];
         return apply(tokens, owner(list), a);
     };
@@ -40,7 +47,7 @@
     };
     class DOMTokenList {
         constructor() { throw new OwnerError("Illegal constructor"); }
-        get length() { return apply(tokens, owner(this), [find(isFor,this),"length"]); }
+        get length() { return apply(tokens, owner(this), [find(names,this),"length"]); }
         get value() { return get(owner(this), tokenAttribute(this)) ?? ""; }
         set value(v) { set(owner(this), tokenAttribute(this), v); }
         toString() { return get(owner(this), tokenAttribute(this)) ?? ""; }
@@ -54,7 +61,9 @@
             owner(this);
             if(!arguments.length||typeof value==="symbol")throw new OwnerError("Expected token");
             const name=lower(stringify(value));
-            if(find(isFor,this)!==2)throw new OwnerError("No supported tokens for this list");
+            const kind=find(names,this);
+            if(kind==="sandbox")return flags[name]===1;
+            if(kind!=="rel")throw new OwnerError("No supported tokens for this list");
             if(find(resourceLinks,this))return name==="stylesheet"||name==="modulepreload"||
                 name==="icon"||name==="apple-touch-icon";
             return name==="noopener"||name==="noreferrer"||name==="opener";
@@ -63,7 +72,7 @@
         values() { owner(this); return arrayValues(this); }
         entries() { owner(this); return arrayEntries(this); }
         forEach(callback, receiver = undefined) {
-            const node=owner(this),kind=find(isFor,this);
+            const node=owner(this),kind=find(names,this);
             if (typeof callback !== "function") throw new OwnerError("Expected a callback");
             const length=apply(tokens,node,[kind,"length"]);
             for(let i=0;i<length;++i){
@@ -74,13 +83,13 @@
     }
     define(DOMTokenList.prototype, P.iterator, {__proto__:null,value:DOMTokenList.prototype.values, configurable:true, writable:true});
     const create = P.create;
-    function classList() {return makeList(this,false)}
-    function makeList(node,output) {
-        const cache=output===2?relLists:output?forLists:lists;
+    function classList() {return makeList(this,"class")}
+    function makeList(node,name) {
+        const cache=caches[name];
         get(node, "class"); // Check the receiver, even on a cache hit.
         let list = find(cache, node);
         if (list) return list;
-        const at = k => apply(tokens, node, [output,"item", k]);
+        const at = k => apply(tokens, node, [name,"item", k]);
         list = new ProxyCtor(create(DOMTokenList.prototype), {__proto__:null,
             get(t,k,r) { return isIndex(k) ? at(k) ?? undefined : fallback(t,k,r); },
             has(t,k) { return isIndex(k) ? at(k) !== null : has(t,k); },
@@ -96,7 +105,7 @@
             }
         });
         save(owners, list, node);
-        save(cache, node, list); save(isFor,list,output);
+        save(cache, node, list); save(names,list,name);
         return list;
     }
     class DOMStringMap {
@@ -171,7 +180,7 @@
     }
     function rel(p,tag){
         reflect(p,"relList",tag,o=>{
-            const list=makeList(o,2);
+            const list=makeList(o,"rel");
             if(tag==="link")save(resourceLinks,list,true);
             return list;
         },(o,v)=>set(o,"rel",v));
@@ -204,7 +213,10 @@
     links(C.a,"a",C.anchorUrl);
     links(C.area,"area",C.areaUrl);
     rel(P.HTMLLinkElementPrototype,"link");
-    reflect(C.output,"htmlFor","output",o=>makeList(o,true),(o,v)=>set(o,"for",v));
+    rel(C.form,"form");
+    reflect(P.HTMLLinkElementPrototype,"sizes","link",o=>makeList(o,"sizes"),(o,v)=>set(o,"sizes",v));
+    reflect(C.iframe,"sandbox","iframe",o=>makeList(o,"sandbox"),(o,v)=>set(o,"sandbox",v));
+    reflect(C.output,"htmlFor","output",o=>makeList(o,"for"),(o,v)=>set(o,"for",v));
     share(P.ElementPrototype,"classList",{__proto__:null,get:classList,set(v){set(this,"class",v)},configurable:true,enumerable:true});
     reflect(C.html,"dataset","html-element",el=>apply(dataset,el,[]));
     reflect(C.svg,"dataset","svg-element",el=>apply(dataset,el,[]));
