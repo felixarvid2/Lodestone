@@ -46,6 +46,24 @@ command. In exploration mode, selection and sharding belong to upstream
 (`--total-chunks 10 --this-chunk 1`, for example). This mode never updates or
 enforces the CI baseline. Use a separate `--output` path per shard.
 
+### URL constructor and setter checks
+
+The pinned WPT checkout contains 987 constructor cases in
+`url/resources/urltestdata.json` and 284 setter cases in
+`url/resources/setters_tests.json`. To run those cases with the upstream
+harness after the setup above, select the window tests by path. The runner
+includes all four query variants of each test.
+
+```sh
+printf '%s\n' /url/url-constructor.any.html /url/url-setters.any.html /url/url-origin.any.html > "$work/url-tests.txt"
+python tests/conformance/run_wpt.py "$work/wpt" target/release/lode-webdriver \
+  --explore --include-file "$work/url-tests.txt" --output "$work/url-results.json"
+```
+
+Check the subtest results in the report. The harness also counts data loading,
+JavaScript-only inputs and origin assertions, so its total exceeds 1,271.
+Exploration leaves the CI baseline unchanged.
+
 ## Test262
 
 The runner enumerates every non-fixture JS test, with no feature filter. Regular
