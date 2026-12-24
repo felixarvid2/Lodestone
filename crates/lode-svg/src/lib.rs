@@ -5,6 +5,7 @@ pub mod bounds;
 mod filter;
 mod image;
 pub mod inline;
+mod paste;
 mod path;
 pub mod sprite;
 
@@ -602,17 +603,7 @@ impl<'a> Scene<'a> {
             }
         }
         self.layers = before;
-        pix.draw_pixmap(
-            at.0,
-            at.1,
-            layer.as_ref(),
-            &sk::PixmapPaint {
-                opacity,
-                ..Default::default()
-            },
-            Transform::identity(),
-            mask.as_ref(),
-        );
+        paste::paste(pix, &layer, at, opacity, mask.as_ref());
         Some(())
     }
     /// The content of `n` through `clips`, on an image as large as they are. Out of line, as
@@ -638,13 +629,8 @@ impl<'a> Scene<'a> {
         sp.t = sp.t.post_translate(-at.0 as f32, -at.1 as f32);
         self.content(&mut layer, n, s, sp, instance)?;
         self.layers = before;
-        layer.apply_mask(&mask);
-        let paint = sk::PixmapPaint {
-            opacity,
-            ..Default::default()
-        };
-        let to = Transform::identity();
-        pix.draw_pixmap(at.0, at.1, layer.as_ref(), &paint, to, None);
+        paste::cut(&mut layer, &mask);
+        paste::paste(pix, &layer, at, opacity, None);
         Some(())
     }
     /// The content of `n` through its filter on an image of its own, and where that image goes on
