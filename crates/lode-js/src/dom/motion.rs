@@ -33,12 +33,12 @@ fn send(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         for i in (0..len as u32).step_by(2) {
             let offset = frames.get(i, ctx)?.as_number().ok_or_else(illegal)? as f32;
             let css = frames.get(i + 1, ctx)?.as_string().ok_or_else(illegal)?;
-            if css.len() > 65536 {
+            if css.len() > lode_dom::MAX_WEB_ANIMATION_BYTES {
                 return Err(quota());
             }
             let css = css.to_std_string_lossy();
             bytes += css.len();
-            if bytes > 65536 {
+            if bytes > lode_dom::MAX_WEB_ANIMATION_BYTES {
                 return Err(quota());
             }
             blocks.push((offset, css));

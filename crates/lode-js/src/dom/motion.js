@@ -39,7 +39,7 @@
         if(t.duration<0||t.iterations<0||t.iterationStart<0||
            !P.regexpExec(/^(normal|reverse|alternate|alternate-reverse)$/,t.direction)||
            !P.regexpExec(/^(none|auto|both|forwards|backwards)$/,t.fill)||
-           t.easing.length>1024||ease(t.easing,0)===null)invalid();
+           t.easing.length>65536||ease(t.easing,0)===null)invalid();
         return t;
     }
     function duration(t){return t.duration==="auto"?0:t.duration;}
@@ -70,7 +70,7 @@
         if(k==="offset")f.offset=v==null?null:finite(v);
         else if(k==="easing"){
             f.easing=str(v);
-            if(f.easing.length>1024||ease(f.easing,0)===null)invalid();
+            if(f.easing.length>65536||ease(f.easing,0)===null)invalid();
         }else if(k==="composite"){
             f.composite=v==="auto"?v:operation(str(v));
         }else if(k!=="computedOffset"&&k.length<=1024){
@@ -141,9 +141,9 @@
             for(let j=0;j<keys.length;j++){
                 const k=keys[j];
                 if(k!=="offset"&&k!=="computedOffset"&&k!=="easing"&&k!=="composite")block+=css(k)+":"+f[k]+";";
-                if(block.length>65536)quota();
+                if(block.length>1048576)quota();
             }
-            total+=block.length;if(total>65536)quota();
+            total+=block.length;if(total>1048576)quota();
             blocks[i*2+1]=block;
         }
         for(let i=0;i<n;i++)blocks[i*2]=frames[i].computedOffset;
@@ -228,11 +228,12 @@
     let next=0,pending=false;
     function remember(s){
         if(s.tracked)return;
-        if(live.length>=256)quota();
+        if(live.length>=4096)quota();
         live[live.length]=s;s.tracked=true;
     }
     function drop(s){
-        for(let i=0;i<live.length;i++)if(live[i]===s){
+        // The frame loop goes from the end: what it drops is near there.
+        for(let i=live.length-1;i>=0;i--)if(live[i]===s){
             for(let j=i+1;j<live.length;j++)live[j-1]=live[j];
             live.length--;break;
         }
@@ -245,7 +246,7 @@
         const e=s.effect?effect(s.effect):null,node=e?e.target:null,t=params(s),time=current(s);
         if(s.last&&(s.last!==node||time===null)){send(s.last,s.id);s.last=null;}
         if(time===null)return;
-        if(!s.tracked&&live.length>=256)quota();
+        if(!s.tracked&&live.length>=4096)quota();
         if(node){
             let ops="";
             for(let i=0;i<e.keys.blocks.length/2;i++){

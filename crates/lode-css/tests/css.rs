@@ -9054,14 +9054,14 @@ fn animation_rule_and_list_limits_are_enforced() {
 #[test]
 fn animation_effect_count_is_bounded_even_for_empty_keyframes() {
     let (mut d, _, _, body) = skeleton("div{animation:x 1s infinite}@keyframes x{}");
-    for _ in 0..1030 {
+    for _ in 0..4100 {
         el(&mut d, body, "div", &[]);
     }
     let mut styles = styled(&d);
     let mut timeline = Transitions::new();
     timeline.after_style(&d, &mut styles, None);
-    assert_eq!(timeline.running(), 1024);
-    assert_eq!(timeline.take_events().len(), 1024);
+    assert_eq!(timeline.running(), 4096);
+    assert_eq!(timeline.take_events().len(), 4096);
 }
 
 // ---------- 3D transform functions and backface-visibility ----------

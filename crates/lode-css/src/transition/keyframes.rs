@@ -3,7 +3,7 @@ use super::*;
 use crate::animation::variables;
 use crate::animation::{Effect, ScrollDriven};
 
-const MAX_EFFECTS: usize = 1024;
+const MAX_EFFECTS: usize = 4096;
 #[derive(Default, Debug)]
 pub(super) struct Animations {
     pub(super) targets: HashMap<Target, Stack>,

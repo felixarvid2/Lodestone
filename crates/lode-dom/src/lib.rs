@@ -603,16 +603,15 @@ impl Document {
             return false;
         }
         if let Some(v) = &value {
-            if v.frames.len() > 128 || v.frames.iter().map(|(_, s)| s.len()).sum::<usize>() > 65536
+            if v.frames.len() > 128
+                || v.frames.iter().map(|(_, s)| s.len()).sum::<usize>() > MAX_WEB_ANIMATION_BYTES
             {
                 return false;
             }
-            let mut count = 0;
-            for list in self.motion.values() {
-                count += list.len();
-            }
-            if !self.web_animations(el).iter().any(|a| a.id == id)
-                && (count >= 256 || self.web_animations(el).len() >= 32)
+            let own = self.web_animations(el);
+            if !own.iter().any(|a| a.id == id)
+                && (own.len() >= 32
+                    || self.motion.values().map(Vec::len).sum::<usize>() >= MAX_WEB_ANIMATIONS)
             {
                 return false;
             }
@@ -728,6 +727,10 @@ pub struct Document {
     attribute_start_count: usize,
 }
 
+/// Most effects of `Element.animate()` in a document.
+const MAX_WEB_ANIMATIONS: usize = 4096;
+/// Most bytes of the keyframes of one such effect, as declarations.
+pub const MAX_WEB_ANIMATION_BYTES: usize = 1 << 20;
 /// Most attribute value positions a document keeps ([`Document::note_attribute_start`]).
 pub const MAX_ATTRIBUTE_STARTS: usize = 1 << 16;
 

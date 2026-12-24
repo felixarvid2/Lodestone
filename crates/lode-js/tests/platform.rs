@@ -3312,9 +3312,17 @@ fn motion_keyframes_timing_handles_and_limits() {
     throws("TypeError",()=>e.updateTiming({duration:-1}));
     throws("TypeError",()=>a.animate([{offset:.8},{offset:.2}],20));
     throws("QuotaExceededError",()=>a.animate(Array(129),20));
-    throws("QuotaExceededError",()=>a.animate({"--word":Array(70).fill("a".repeat(1000))},20));
+    throws("QuotaExceededError",()=>a.animate({"--word":Array(70).fill("a".repeat(16000))},20));
     throws("InvalidStateError",()=>new Animation(new KeyframeEffect(a,null,{duration:10,iterations:Infinity})).finish());
     ok(d.getAnimations().length===0,"no leak");
+    // Motion samples its springs every 10 ms, and a grid moves all of its cells.
+    const easing="linear("+Array.from({length:2000},(_,i)=>(i/1999).toFixed(4)).join(", ")+")";
+    const long=a.animate({opacity:[0,1]},{duration:20000,easing});
+    ok(long.effect.getTiming().easing===easing,"sampled easing");
+    const cells=Array.from({length:600},()=>m.appendChild(d.createElement("p")).animate({opacity:[0,1]},20));
+    ok(m.getAnimations({subtree:true}).length===601,"many");
+    long.cancel();cells.forEach(x=>x.cancel());
+    ok(d.getAnimations().length===0,"all gone");
     "###,
     );
 }

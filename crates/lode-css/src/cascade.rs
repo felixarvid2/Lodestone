@@ -6920,7 +6920,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             share_hits: 0,
             anim: None,
             starting_left: MAX_STARTING_STYLES_PER_PASS,
-            animation_left: 8192,
+            animation_left: 65_536,
             try_left: MAX_POSITION_TRY_STYLES_PER_PASS,
         }
     }

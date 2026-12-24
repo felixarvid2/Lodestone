@@ -2260,15 +2260,15 @@ transition parser bounds duration and delay to 10 million seconds in magnitude. 
 counts can be infinite. Sampling uses division and a binary search per property. A clock
 jump across many iterations produces at most one iteration event per effect per sample.
 
-A cascade pass spends at most 8192 units on resolving animations, one per effect, offset
+A cascade pass spends at most 65,536 units on resolving animations, one per effect, offset
 and expanded declaration. Effects exceeding the remaining budget are skipped. A document
-retains at most 1024 effects, including pseudo-elements, paused and finished effects. Only
+retains at most 4096 effects, including pseudo-elements, paused and finished effects. Only
 advancing effects request frames. Events share the 16384-entry transition queue. Stylesheet
 edits use the existing origin-clean checks, size limits and rollback path.
 
-Web Animations keeps up to 256 tracked effects per document and 32 script inputs
+Web Animations keeps up to 4096 tracked effects per document and 32 script inputs
 per element. Each input has up to 128 keyframes, 256 keys per dictionary, 1024
-code units for easing and property names, and 65536 bytes of serialized declarations. Script effects with more than 512 expanded
+code units for property names, 65,536 for easing (`linear()` takes up to 8192 points) and 1 MiB of serialized declarations. Script effects with more than 512 expanded
 declarations are ignored.
 Timing numbers and rates have magnitude at most 10^10, with infinite iteration counts
 allowed. CSS effect enumeration reads computed values, never stylesheet text. A query

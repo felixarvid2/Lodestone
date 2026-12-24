@@ -137,6 +137,9 @@ use crate::{
 
 /// Most items in one `transition-*` list; a longer list is invalid.
 pub const MAX_TRANSITION_LIST: usize = 256;
+/// Most points of a `linear()` easing. Animation libraries sample a spring or a curve of their own
+/// every 10 ms: 2000 points for 20 s.
+const MAX_LINEAR_POINTS: usize = 8192;
 /// Most running transitions on one element, and on each of its generated boxes
 /// ([`TRANSITION_PSEUDOS`]).
 pub const MAX_RUNNING_PER_ELEMENT: usize = 64;
@@ -285,22 +288,17 @@ fn linear_points(points: &[(f32, f32)], x: f32) -> f32 {
         return x;
     };
     let last = points[points.len() - 1];
-    if x <= first.0 {
+    if x < first.0 {
         return first.1;
     }
-    if x >= last.0 {
+    // Not a number too.
+    if x.partial_cmp(&last.0) != Some(std::cmp::Ordering::Less) {
         return last.1;
     }
-    for w in points.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        if x >= a.0 && x <= b.0 {
-            if b.0 <= a.0 {
-                return b.1;
-            }
-            return a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0);
-        }
-    }
-    last.1
+    // The first point after `x`, and the last one that is not.
+    let i = points.partition_point(|p| p.0 <= x);
+    let (a, b) = (points[i - 1], points[i]);
+    a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0)
 }
 
 /// One item of `transition-property`.
@@ -656,7 +654,7 @@ pub(crate) fn parse_timing(c: &[Token]) -> Option<TimingFunction> {
 /// `linear(<number> <percentage>{0,2}, ...)` (CSS Easing 2 §3.1), with the missing inputs
 /// filled in as the specification says.
 fn parse_linear(a: &[&[Token]]) -> Option<TimingFunction> {
-    if a.len() > MAX_TRANSITION_LIST {
+    if a.len() > MAX_LINEAR_POINTS {
         return None;
     }
     let mut pts: Vec<(Option<f32>, f32)> = Vec::new();
@@ -4286,6 +4284,22 @@ mod tests {
         assert!(close(t.apply(0.75), 0.25));
         assert!(close(t.apply(0.375), 0.125));
         assert!(close(t.apply(0.875), 0.625));
+        // The points of a sampled curve; one input with two outputs is a jump.
+        let sampled = |n: usize| {
+            let points: Vec<_> = (0..n).map(|i| format!("{}", i % 7)).collect();
+            parse_timing(components(&tokenize(&format!("linear({})", points.join(","))))[0])
+        };
+        let t = sampled(2001).unwrap();
+        for i in 0..2000 {
+            let (from, to) = ((i % 7) as f32, ((i + 1) % 7) as f32);
+            let at = t.apply((i as f32 + 0.25) / 2000.0);
+            assert!((at - (from + (to - from) * 0.25)).abs() < 0.01, "{i}: {at}");
+        }
+        assert!(sampled(MAX_LINEAR_POINTS + 1).is_none());
+        let t = parse_timing(components(&tokenize("linear(0, 0.2 50%, 0.8 50%, 1)"))[0]).unwrap();
+        assert!((t.apply(0.49) - 0.196).abs() < 1e-4 && (t.apply(0.51) - 0.804).abs() < 1e-4);
+        assert!((t.apply(0.5) - 0.8).abs() < 1e-4);
+        assert_eq!(t.apply(f32::NAN), 1.0);
         let t = parse_timing(components(&tokenize("linear(0, 0.5, 1)"))[0]).unwrap();
         assert!(close(t.apply(0.25), 0.25));
     }
