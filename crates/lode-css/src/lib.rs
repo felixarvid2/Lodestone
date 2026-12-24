@@ -113,9 +113,9 @@ pub use alias::{prefixed_names, standard_name};
 pub use change::{ChangeKind, PAINT_ONLY_PROPERTIES, classify, paints_background_image};
 pub use clip_path::{MAX_CLIP_PATH_POINTS, MAX_SHAPE_COMMANDS};
 pub use computed_value::{
-    PROPERTIES as COMPUTED_PROPERTIES, UsedValues, camel_case, computed_property_names,
-    computed_property_value, computed_shorthand_names, has_no_box, resolves_with_layout,
-    used_grid_tracks,
+    PROPERTIES as COMPUTED_PROPERTIES, UsedValues, camel_case, color as color_text,
+    computed_property_names, computed_property_value, computed_shorthand_names, has_no_box,
+    resolves_with_layout, used_grid_tracks,
 };
 pub use content::{
     ContentItem, CounterOp, MAX_CONTENT_ITEMS, MAX_COUNTER_ENTRIES, MAX_QUOTE_BYTES,
@@ -7718,7 +7718,9 @@ pub fn canvas_color(text: &str) -> Option<Color> {
     if text.len() > 1024 {
         return None;
     }
-    values::parse_single_color(&tokenizer::tokenize(text)).map(|c| c.resolve(Color::BLACK, false))
+    // As for a declaration, whose value comes without its white space.
+    let toks = sizes::without_ws(&tokenizer::tokenize(text));
+    values::parse_single_color(&toks).map(|c| c.resolve(Color::BLACK, false))
 }
 
 /// Parse the Canvas 2D filter state with the same bounded grammar as CSS.
@@ -7741,7 +7743,7 @@ pub fn canvas_filter(text: &str, font_size: f32) -> Option<Vec<FilterFunction>> 
         },
     };
     Some(
-        filter::parse_filter(&tokenizer::tokenize(text))?
+        filter::parse_filter(&sizes::without_ws(&tokenizer::tokenize(text)))?
             .iter()
             .map(|f| match f {
                 SpecFilter::Plain(f) => *f,

@@ -43,10 +43,23 @@ fn epoch(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Ok(epoch.into())
 }
 
+/// Whether the first argument is a colour (or, with `true`, a filter list). With `"text"`, the
+/// colour as a canvas serializes it.
 fn valid(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let Some(s) = args.first().and_then(JsValue::as_string) else {
         return Ok(false.into());
     };
+    if args.get(1).is_some_and(JsValue::is_string) {
+        let Some(c) = kit(ctx).color(&s) else {
+            return Ok(s.into());
+        };
+        return Ok(JsString::from(if c.a == 255 {
+            format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
+        } else {
+            lode_css::color_text(c)
+        })
+        .into());
+    }
     let valid = s.len() <= 1024
         && if args.get(1).is_some_and(JsValue::to_boolean) {
             lode_css::canvas_filter(&s.to_std_string_lossy(), 10.).is_some()

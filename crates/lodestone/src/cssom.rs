@@ -225,11 +225,22 @@ impl Snapshot<'_> {
             border_box: (inv(bb.width), inv(bb.height)),
             margin: {
                 let mut margin = edges(d.margin).map(inv);
-                // A rendered legend is moved over the border with its margin.
-                if let (true, lode_css::LengthPercentageAuto::Px(own)) =
-                    (self.doc.is_element(node, "legend"), &style.margin.top)
+                let own = &style.margin;
+                // A length is itself. Layout gives the margin at the end of an over-constrained
+                // block what is left of the line, and a rendered legend's the way to the border.
+                for (used, own) in
+                    margin
+                        .iter_mut()
+                        .zip([&own.top, &own.right, &own.bottom, &own.left])
                 {
-                    margin[0] = inv(*own);
+                    if let lode_css::LengthPercentageAuto::Px(own) = own {
+                        *used = *own;
+                    }
+                }
+                if let lode_css::LengthPercentageAuto::Percent(own) = own.right
+                    && matches!(style.position, Position::Static | Position::Relative)
+                {
+                    margin[1] = inv(f.parent_content.width * own / 100.0);
                 }
                 margin
             },

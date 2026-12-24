@@ -140,7 +140,7 @@ fn evaluate_entry(
     list.matches_with_env(vp, env).then_some(size)
 }
 
-fn without_ws(toks: &[Token]) -> Vec<Token> {
+pub(crate) fn without_ws(toks: &[Token]) -> Vec<Token> {
     toks.iter()
         .filter(|t| **t != Token::Whitespace)
         .cloned()

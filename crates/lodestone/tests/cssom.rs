@@ -240,6 +240,26 @@ fn computed_values() {
     });
 }
 
+/// A margin that is a length is reported as it is: layout widens the one at the end of the line.
+#[test]
+fn a_margin_does_not_take_what_a_block_leaves_of_its_line() {
+    let html = "<style>.o{width:700px}.o>*{width:300px;height:10px}</style><div class=o>\
+        <p style='margin:0'></p><p style='margin:0 5px 0 3px'></p><p style='margin:0 10%'></p>\
+        <p style='margin:0 auto'></p><p style='margin:0 auto 0 20px'></p>\
+        <p style='margin:0 5px;zoom:2'></p></div>";
+    big_stack(move || {
+        let (mut v, _) = load(html);
+        assert_eq!(
+            one(
+                &mut v,
+                "console.log([...document.querySelectorAll('p')].map(e => {\
+                 const s = getComputedStyle(e); return s.marginLeft + ' ' + s.marginRight }).join())"
+            ),
+            "0px 0px,3px 5px,70px 70px,200px 200px,20px 380px,5px 5px"
+        );
+    });
+}
+
 #[test]
 fn parse_time_reads() {
     big_stack(|| {
