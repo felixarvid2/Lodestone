@@ -978,6 +978,11 @@ impl Loader {
         Some(self.take(id))
     }
 
+    /// Whether the script `id` is still to come.
+    pub(crate) fn loads(&self, id: NodeId) -> bool {
+        self.waiting.contains_key(&id) || self.queued.iter().any(|q| q.id == id)
+    }
+
     pub(crate) fn pending(&self) -> usize {
         self.waiting.len() + self.queued.len()
     }

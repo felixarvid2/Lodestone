@@ -1,6 +1,7 @@
 //! Inert XML documents. No DTDs or resolvers, no HTML parser fallback.
 use crate::dom::{
-    self, MAX_ATTR_NAME_BYTES, illegal, this_document, this_element, this_wrapper, tree, type_error,
+    self, MAX_ATTR_NAME_BYTES, illegal, this_document, this_element, this_wrapper, tree,
+    type_error, written,
 };
 use boa_engine::{Context, JsResult, JsString, JsValue};
 use lode_dom::{Attribute, Document, ElementData, Namespace, NodeData, NodeId};
@@ -388,26 +389,15 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         return tree::create(&s, |d| d.create_doctype(&name, &public, &system));
     }
     if action == "open" || action == "close" {
-        let (id, s) = this_document(item)?;
+        let (_, s) = this_document(item)?;
         if s.xml.get().is_some() {
             return Err(s.exc("InvalidStateError", "Expected HTML document"));
         }
         if action == "close" {
-            if s.opened.replace(false) {
-                s.ready.set(dom::ReadyState::Complete)
-            }
+            written::close(&s, ctx)?;
             return Ok(JsValue::undefined());
         }
-        let mut doc = s.doc_mut()?;
-        if !(s.ready.get() == dom::ReadyState::Loading && s.scripts.borrow().current.is_some())
-            && s.events.clear_for_open(&doc)
-        {
-            while let Some(n) = doc.node(id).first_child() {
-                doc.detach(n)
-            }
-            s.ready.set(dom::ReadyState::Loading);
-            s.opened.set(true);
-        }
+        written::open(&s)?;
         return Ok(item.clone());
     }
     if action == "html" {

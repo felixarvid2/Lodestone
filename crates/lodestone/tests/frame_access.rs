@@ -535,3 +535,102 @@ fn a_filled_frame_has_the_policy_of_its_page() {
         );
     });
 }
+
+#[test]
+fn a_document_is_written_in_a_frame() {
+    big_stack(|| {
+        // As embedded widgets do it: a value for the document, then the document.
+        let mock = page(
+            "<body><i></i><script>
+             const f = document.createElement('iframe');
+             f.onload = () => console.log('load', f.contentDocument.title,
+                 f.contentDocument.readyState, f.contentWindow.initialize === start);
+             document.querySelector('i').replaceWith(f);
+             const w = f.contentWindow, start = () => { w.started = 1 };
+             w.initialize = start;
+             const d = w.document;
+             console.log(d.open('text/html', 'replace') === d, d.childNodes.length, d.readyState);
+             d.write('<!doctype html><title>W</title><scr', 'ipt>initialize(); var own = 1</scr' +
+                 'ipt><body id=b><p id=p>one</p>');
+             console.log(d.getElementById('p').textContent, w.own, w.started, d.compatMode, d.readyState,
+                 f.contentDocument === d);
+             d.write('<script id=s>document.write(\"<b>\" + document.currentScript.id + \"</b>\")</' +
+                 'script><u>two</u>');
+             d.close();
+             console.log(d.body.lastChild.outerHTML, d.querySelector('b').textContent,
+                 d.querySelector('b').nextSibling.localName);
+             </script>",
+        );
+        let (mut v, lines) = lines(mock, 4);
+        assert_eq!(
+            lines,
+            [
+                "true 0 loading",
+                "one 1 1 CSS1Compat loading true",
+                "<u>two</u> s u",
+                "load W complete true",
+            ]
+        );
+        assert_eq!(v.find("two", Default::default()).matches, 1);
+    });
+}
+
+#[test]
+fn a_written_document_waits_for_its_scripts() {
+    big_stack(|| {
+        let mock = page(
+            "<body><iframe id=f src='https://a.test/f'></iframe><script>
+             function told(x) { console.log(x) }
+             let loads = 0;
+             f.onload = () => {
+                 console.log('load', f.contentDocument.title);
+                 if (loads++) return;
+                 const d = f.contentDocument, w = f.contentWindow;
+                 w.addEventListener('load', () => told('gone'));
+                 d.write('<title>written</title><script>addEventListener(\"load\", () => ' +
+                     'parent.told(\"its load\")); document.addEventListener(\"DOMContentLoaded\", ' +
+                     '() => parent.told(\"its content \" + document.readyState))</' + 'script>');
+                 d.write('<script src=/one.js></' + 'script><p id=p>after</p><script>parent.told(' +
+                     '\"two \" + one + document.getElementById(\"p\").textContent)</' + 'script>');
+                 d.close();
+                 console.log('waits', d.getElementById('p'), d.readyState);
+             };
+             </script>",
+        );
+        mock.respond("https://a.test/f", 200, &[HTML], b"<title>first</title>");
+        let js = [("Content-Type", "text/javascript")];
+        let one = b"var one = 'one'; document.write('<p>from one</p>'); parent.told('one')";
+        mock.respond("https://a.test/one.js", 200, &js, one);
+        let (_, lines) = lines(mock, 7);
+        assert_eq!(
+            lines,
+            [
+                "load first",
+                "waits null loading",
+                "one",
+                "two oneafter",
+                "its content interactive",
+                "its load",
+                "load written",
+            ]
+        );
+    });
+}
+
+#[test]
+fn writing_does_not_replace_the_page() {
+    big_stack(|| {
+        let mut v = lines(page("<p>kept</p><script>console.log(1)</script>"), 1).0;
+        assert!(eval(&mut v, "document.write('<p>lost</p>'); document.close()").is_empty());
+        pump(&mut v, 3);
+        assert_eq!(v.find("kept", Default::default()).matches, 1);
+        assert_eq!(v.find("lost", Default::default()).matches, 0);
+        // Unless it says so.
+        let opened = "document.open(); document.write('<p>new</p><script>console.log(\"ran\")</' +
+            'script>'); document.close(); console.log(document.readyState)";
+        assert_eq!(eval(&mut v, opened), ["ran", "complete"]);
+        pump(&mut v, 3);
+        assert_eq!(v.find("kept", Default::default()).matches, 0);
+        assert_eq!(v.find("new", Default::default()).matches, 1);
+    });
+}

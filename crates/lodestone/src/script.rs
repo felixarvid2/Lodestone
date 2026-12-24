@@ -1104,7 +1104,7 @@ impl ScriptHost {
         while !self.disabled {
             let Some(el) = &self.el else { break };
             let added = el.js().take_inserted_scripts();
-            if added.is_empty() {
+            if added.is_empty() && !self.go_on_with_written(doc) {
                 break;
             }
             for (id, force_async) in added {
@@ -1117,6 +1117,30 @@ impl ScriptHost {
         if self.disabled {
             self.cancel_loads(doc);
         }
+    }
+
+    /// Goes on with a document that script writes, if it waited for an external script that is
+    /// done with, and with its load once it is at its end. Whether script ran.
+    fn go_on_with_written(&mut self, doc: &mut Document) -> bool {
+        let Some(el) = self.el.as_mut() else {
+            return false;
+        };
+        let waits = el.js().written_waits();
+        if let Some(id) = waits
+            && !self.loader.as_ref().is_some_and(|l| l.loads(id))
+        {
+            let resume = el.js_mut().resume_written();
+            self.run(doc, &resume, false, None, None, None);
+            return true;
+        }
+        // A document whose own scripts did not run yet gets its events after them.
+        if el.js_mut().take_written_end() && self.parse_finished {
+            self.load_fired = false;
+            let event = HostEvent::new("DOMContentLoaded", true, false);
+            self.dispatch(doc, HostTarget::Node(doc.root()), &event);
+            return true;
+        }
+        false
     }
 
     /// The page's policy as far as the document goes now (never weaker than what was observed),

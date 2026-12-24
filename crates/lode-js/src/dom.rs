@@ -155,6 +155,7 @@ pub use trusted::{
 pub(crate) mod web;
 pub mod windows;
 pub mod workers;
+mod written;
 
 use std::cell::{Ref, RefCell, RefMut};
 use std::collections::HashMap;
@@ -366,7 +367,7 @@ pub(crate) struct Shared {
     members: collections::members::Members,
     tokens: reflection::TokenCache,
     selectors: lookup::Selectors,
-    insertion: RefCell<legacy::InsertionPoint>,
+    insertion: RefCell<written::InsertionPoint>,
     /// Nodes whose wrapper (or collection) was finalized and whose pin is still held.
     released: RefCell<Vec<NodeId>>,
     scripts: RefCell<scripts::Created>,

@@ -44,7 +44,8 @@ pub(super) struct Created {
     queued: Vec<(NodeId, bool)>,
     count: usize,
     links: usize,
-    gate: Option<(InlineGate, crate::Limits)>,
+    /// With the limits of a script, and what runs it (see [`Runner`]).
+    gate: Option<(InlineGate, crate::Limits, JsObject)>,
     next: Option<String>,
     nested: usize,
 }
@@ -54,17 +55,17 @@ pub(super) fn run_inserted(ctx: &mut Context) -> JsResult<()> {
     let Ok(shared) = super::events::shared_of(ctx) else {
         return Ok(());
     };
-    let (gate, limits, queued) = {
+    let (gate, limits, runner, queued) = {
         let Ok(mut created) = shared.scripts.try_borrow_mut() else {
             return Ok(());
         };
         if created.queued.is_empty() || created.nested >= MAX_NESTED {
             return Ok(());
         }
-        let Some((gate, limits)) = created.gate.clone() else {
+        let Some((gate, limits, runner)) = created.gate.clone() else {
             return Ok(());
         };
-        (gate, limits, std::mem::take(&mut created.queued))
+        (gate, limits, runner, std::mem::take(&mut created.queued))
     };
     let mut later = Vec::new();
     let mut result = Ok(());
@@ -88,7 +89,7 @@ pub(super) fn run_inserted(ctx: &mut Context) -> JsResult<()> {
             }
         };
         match script {
-            Some(s) => result = run(&shared, &limits, id, s, ctx),
+            Some(s) => result = run(&shared, &limits, &runner, id, s, ctx),
             None => later.push((id, forced)),
         }
     }
@@ -98,16 +99,14 @@ pub(super) fn run_inserted(ctx: &mut Context) -> JsResult<()> {
     result
 }
 
-fn run(
+pub(super) fn run(
     shared: &Rc<Shared>,
     limits: &crate::Limits,
+    runner: &JsObject,
     id: NodeId,
     script: InlineScript,
     ctx: &mut Context,
 ) -> JsResult<()> {
-    let Some(runner) = ctx.get_data::<Runner>().map(|r| r.0.clone()) else {
-        return Ok(());
-    };
     let location = crate::event_loop::ScriptLocation {
         filename: script.url.into(),
         muted: false,
@@ -151,6 +150,25 @@ pub(super) fn evaluate(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResul
 }
 
 impl Created {
+    /// What to run the script `id` with that a parser of a written document made, if it may run
+    /// at once.
+    pub(super) fn start(
+        &self,
+        doc: &Document,
+        id: NodeId,
+    ) -> Option<(InlineScript, crate::Limits, JsObject)> {
+        if self.nested >= MAX_NESTED {
+            return None;
+        }
+        let (gate, limits, runner) = self.gate.as_ref()?;
+        Some((gate(doc, id)?, *limits, runner.clone()))
+    }
+
+    /// The host is to load the script or the link that such a parser made.
+    pub(super) fn hand_over(&mut self, id: NodeId) {
+        self.queued.push((id, false));
+    }
+
     pub(super) fn created(&mut self, id: NodeId, link: bool) {
         if link {
             if self.links < MAX_CREATED {
@@ -230,8 +248,9 @@ impl crate::JsCtx<'_> {
     /// Lets classic inline scripts that script inserts run at once, those that `gate` gives.
     pub fn set_inline_gate(&mut self, gate: InlineGate) {
         let limits = self.limits;
-        if let Some(s) = &self.dom {
-            s.scripts.borrow_mut().gate = Some((gate, limits));
+        let runner = self.ctx.get_data::<Runner>().map(|r| r.0.clone());
+        if let (Some(s), Some(runner)) = (&self.dom, runner) {
+            s.scripts.borrow_mut().gate = Some((gate, limits, runner));
         }
     }
 

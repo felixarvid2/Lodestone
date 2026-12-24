@@ -995,6 +995,15 @@ fn build_driver(ctx: &mut Context) -> JsResult<(JsObject, JsObject)> {
     };
     let inserted = get(2, ctx)?;
     ctx.insert_data(super::scripts::Runner(inserted));
+    let resume = native_fn(ctx, |_, _, ctx| {
+        super::written::pump(&shared_of(ctx)?, ctx)?;
+        Ok(JsValue::undefined())
+    });
+    ctx.register_global_property(
+        boa_engine::js_string!(super::written::RESUME),
+        resume,
+        Attribute::NON_ENUMERABLE,
+    )?;
     Ok((get(0, ctx)?, get(1, ctx)?))
 }
 

@@ -13,40 +13,8 @@ use lode_dom::{NodeId, forms};
 use super::collections::{HtmlList, Source, live_list};
 use super::{
     Builder, Shared, accessor, arg_string, cssom, events, getter, illegal, lazy, lookup, markup,
-    method, node, read, this_document, this_element, tree, wrap_opt,
+    method, node, read, this_document, this_element, tree, wrap_opt, written,
 };
-
-/// What the scripts of one document may write with `document.write()` in all.
-const MAX_WRITTEN: usize = 4 << 20;
-
-/// The parser's insertion point (HTML §8.4): open while the parser waits for a script of its
-/// own. `document.write()` does nothing outside one: a document that is loaded is never
-/// replaced.
-#[derive(Default)]
-pub(super) struct InsertionPoint {
-    open: Option<String>,
-    total: usize,
-}
-
-impl crate::JsCtx<'_> {
-    /// The parser is about to run a script it made: `document.write()` has a place to write.
-    pub fn open_insertion_point(&mut self) {
-        if let Some(s) = &self.dom {
-            s.insertion.borrow_mut().open = Some(String::new());
-        }
-    }
-
-    /// The script is done. What it wrote is the parser's next input.
-    pub fn close_insertion_point(&mut self) -> Option<String> {
-        self.dom
-            .as_ref()?
-            .insertion
-            .borrow_mut()
-            .open
-            .take()
-            .filter(|s| !s.is_empty())
-    }
-}
 
 fn write(this: &JsValue, args: &[JsValue], line: bool, ctx: &mut Context) -> JsResult<JsValue> {
     let (_, s) = this_document(this)?;
@@ -63,19 +31,7 @@ fn write(this: &JsValue, args: &[JsValue], line: bool, ctx: &mut Context) -> JsR
     if line {
         text.push('\n');
     }
-    let mut point = s.insertion.borrow_mut();
-    let total = point.total + text.len();
-    let Some(open) = &mut point.open else {
-        return Ok(JsValue::undefined());
-    };
-    if total > MAX_WRITTEN {
-        return Err(s.exc(
-            "QuotaExceededError",
-            "too much written with document.write()",
-        ));
-    }
-    open.push_str(&text);
-    point.total = total;
+    written::write(&s, &text, ctx)?;
     Ok(JsValue::undefined())
 }
 
