@@ -810,20 +810,27 @@ pub fn draw(
     if !(w > 0. && h > 0. && w.is_finite() && h.is_finite() && scale > 0. && scale.is_finite()) {
         return Err(ImageError::Empty);
     }
-    let side = limits.max_side.min(MAX_SIDE) as f32;
-    let area = limits.max_pixels.min(MAX_PIXELS).min(limits.max_alloc / 4) as f32;
-    let scale = scale
-        .min(side / w.max(h))
-        .min((area / (w * h)).sqrt() * 0.99);
-    let px = |v: f32| ((v * scale).ceil() as u32).clamp(1, side as u32);
+    let (scale, side) = raster_scale(size, scale, limits);
+    let px = |v: f32| ((v * scale).ceil() as u32).clamp(1, side);
     let view = View::Inline(size, (px(w), px(h)));
     Ok(render(source.as_bytes(), view, limits, work, Some(pictures))?.0)
+}
+
+/// The scale, at most `scale`, at which a drawing of `size` px keeps the limits of a raster, and
+/// the longest side of that.
+fn raster_scale(size: (f32, f32), scale: f32, limits: &ImageLimits) -> (f32, u32) {
+    let side = limits.max_side.min(MAX_SIDE);
+    let area = limits.max_pixels.min(MAX_PIXELS).min(limits.max_alloc / 4);
+    let scale = scale
+        .min(side as f32 / size.0.max(size.1))
+        .min((area as f32).sqrt() / size.0.sqrt() / size.1.sqrt() * 0.99);
+    (scale, side)
 }
 
 /// What is drawn: for the last two the size of the box in px and of the raster in pixels.
 #[derive(Clone, Copy)]
 enum View {
-    /// An image file in its natural size.
+    /// An image file in its natural size, or smaller when that is too much.
     Natural,
     /// An image file in a box.
     Image((f32, f32), (u32, u32)),
@@ -868,8 +875,20 @@ fn render(
         View::Natural => {
             // An image without an area is an empty one, not a broken one.
             let (w, h) = natural.concrete(None, None, DEFAULT_SIZE);
+            let size = (w.max(1e-3), h.max(1e-3));
             let px = |v: f32| (v.round() as u32).max(1);
-            ((w.max(1e-3), h.max(1e-3)), (px(w), px(h)))
+            let whole = (px(w), px(h));
+            let (scale, side) = raster_scale(size, 1., limits);
+            let area = u64::from(whole.0) * u64::from(whole.1);
+            let fits = whole.0.max(whole.1) <= side
+                && area <= limits.max_pixels.min(MAX_PIXELS).min(limits.max_alloc / 4);
+            if fits || side == 0 || !size.0.is_finite() || !size.1.is_finite() {
+                (size, whole)
+            } else {
+                // A large one is there in a smaller raster until it is drawn for its box.
+                let px = |v: f32| ((v * scale) as u32).clamp(1, side);
+                (size, (px(size.0), px(size.1)))
+            }
         }
     };
     let pixels = u64::from(width) * u64::from(height);
