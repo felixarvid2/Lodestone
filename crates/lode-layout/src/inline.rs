@@ -3667,6 +3667,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 find: Vec::new(),
                 custom: None,
                 option_selected: *option_selected,
+                option_hovered: false,
                 vertical,
             };
             if let Some(&(dx, dy)) = rel.last()

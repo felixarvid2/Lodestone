@@ -34,6 +34,11 @@ Last updated: 2026-12-24
   queries, `@scope`, `:has()` and `:nth-child(of S)`; default namespace does not apply to the
   subject compound of `:not()`/`:is()`/`:where()`, and attribute namespaces resolve from
   `xmlns` declarations under the matcher budget.
+- List boxes (`<select multiple>` or `size > 1`) style `option` and `optgroup` rows with the
+  author's CSS (background, colour, font, padding and the other box properties), paint a
+  disabled option greyed (`option:disabled`, overridable by author rules) and a hovered row with
+  a hover highlight that leaves the selection unchanged; click and keyboard selection are
+  unchanged.
 - The CSS `contain` property (CSS Containment 2): `none | strict | content | [ size ||
   inline-size || layout || style || paint ]`, with `layout` and `paint` establishing a
   formatting context, stacking context and positioned containing block, `paint` clipping to
@@ -225,10 +230,12 @@ and highlighting does not change it.
   textarea's Enter; a click or Space toggles a checkbox and checks a radio (its group unchecks);
   the arrow keys change a select's option (no pop-up). A list box (`<select multiple>` or `size`
   above 1) is N rows high (4 by default with `multiple`, `size` overrides it), shows each option
-  on its own line (white space preserved, clipped to its rows) and highlights the selected
-  options over their rows; a click, Shift + click, Ctrl / Meta + click and the arrow keys
-  (Shift extends a range) select its options, skipping disabled ones, and form submission sends
-  every selected option (one without `multiple`). Forms submit: a submit button (click, Enter,
+  on its own row (white space preserved, clipped to its rows) with author styles on the option
+  and optgroup rows, paints disabled options greyed and the hovered row with a hover highlight
+  (without changing the selection), and highlights the selected options over their rows; a
+  click, Shift + click, Ctrl / Meta + click and the arrow keys (Shift extends a range) select
+  its options, skipping disabled ones, and form submission sends every selected option (one
+  without `multiple`). Forms submit: a submit button (click, Enter,
   Space) or Enter in a field sends the form with `GET` (query replaced) or `POST`
   (`application/x-www-form-urlencoded`, `text/plain` or `multipart/form-data` with the files chosen
   through the host picker, 16 MiB at most) through the view's `Fetcher`, with

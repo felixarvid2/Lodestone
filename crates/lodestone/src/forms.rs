@@ -1021,6 +1021,7 @@ impl View {
         let (Some(page), Some(t)) = (self.page.as_ref(), target) else {
             return;
         };
+        let t = resolve_list_option(&page.document, t).unwrap_or(t);
         self.pointer.control_press = click_target(&page.document, t);
         self.pointer.range_drag = None;
         if classify(&page.document, t) == Some(Control::Range) {
@@ -1204,6 +1205,29 @@ fn option_value(doc: &Document, option: NodeId) -> String {
 
 /// Whether an `option` of a list box paints a row: neither it nor its `optgroup` parent is
 /// `display: none` (mirrors the box generator's filter).
+/// The list-box `select` of a list-box `option` `node` (`None` for anything else, and for an
+/// option of a drop-down).
+pub(crate) fn list_option_select(doc: &Document, node: NodeId) -> Option<NodeId> {
+    let e = doc.element(node)?;
+    if e.namespace != lode_dom::Namespace::Html || e.name != "option" {
+        return None;
+    }
+    let select = f::select_of(doc, node)?;
+    let sd = doc.element(select)?;
+    (sd.namespace == lode_dom::Namespace::Html && sd.name == "select" && f::select_is_list_box(sd))
+        .then_some(select)
+}
+
+/// `node`, or the list-box `select` that owns it when it is a list-box option row.
+pub(crate) fn resolve_list_option(doc: &Document, node: NodeId) -> Option<NodeId> {
+    list_option_select(doc, node).or(Some(node))
+}
+
+/// Whether `node` is an `option` of a list box.
+pub(crate) fn is_list_box_option(doc: &Document, node: NodeId) -> bool {
+    list_option_select(doc, node).is_some()
+}
+
 fn option_shown(doc: &Document, styles: &lode_css::StyledDocument, option: NodeId) -> bool {
     if styles
         .get(option)
@@ -1538,18 +1562,36 @@ pub(crate) fn list_option(
         return None;
     }
 
-    let (bx, own) = find_box(tree.root.as_ref()?, select, Point::default())?;
-    let at = bx.lines.iter().position(|line| {
-        let top = own.y + line.rect.y;
-        dy >= top && dy < top + line.rect.height
-    })?;
-    shown
-        .get(if at < shown.len() {
-            at
-        } else {
-            at * shown.len() / bx.lines.len().max(1)
-        })
-        .copied()
+    let (bx, own) = find_node_box(tree.root.as_ref()?, select, Point::default())?;
+    option_row_at(bx, own, &shown, dy)
+}
+
+/// The shown option row of `parent` (whose content-box origin is `frame`) whose border box
+/// holds the document y `dy`, in tree order.
+fn option_row_at(parent: &LayoutBox, frame: Point, shown: &[NodeId], dy: f32) -> Option<NodeId> {
+    for c in &parent.children {
+        if let Some(n) = c.node
+            && shown.contains(&n)
+        {
+            let r = lode_layout::placed_border_box(c, frame);
+            if dy >= r.y && dy < r.y + r.height {
+                return Some(n);
+            }
+        }
+        let own = lode_layout::content_origin(c, frame);
+        if let Some(n) = option_row_at(c, own, shown, dy) {
+            return Some(n);
+        }
+    }
+    for line in &parent.lines {
+        for a in &line.atomics {
+            let own = lode_layout::content_origin(&a.layout, frame);
+            if let Some(n) = option_row_at(&a.layout, own, shown, dy) {
+                return Some(n);
+            }
+        }
+    }
+    None
 }
 
 fn choose_option(doc: &mut Document, select: NodeId, option: NodeId, modifiers: Modifiers) -> bool {
@@ -1713,6 +1755,40 @@ pub(crate) fn reveal_offset(
     };
 
     ((nx, ny) != (ox, oy)).then_some((nx, ny))
+}
+
+/// Sets the hover highlight mark on the fragments of the option row `option` of the page's or
+/// a frame's layout, clearing the mark of the row `marked` held before. Returns whether the
+/// layout changed.
+pub(crate) fn mark_option_hover(
+    layout: &mut LayoutTree,
+    option: Option<NodeId>,
+    marked: &mut Option<NodeId>,
+) -> bool {
+    let old = marked.take();
+    let mut changed = false;
+    if let Some(old) = old
+        && let Some(bx) = layout.root.as_mut().and_then(|r| find_box_mut(r, old))
+    {
+        for fr in bx.lines.iter_mut().flat_map(|l| l.fragments.iter_mut()) {
+            if fr.option_hovered {
+                fr.option_hovered = false;
+                changed = true;
+            }
+        }
+    }
+    if let Some(n) = option
+        && let Some(bx) = layout.root.as_mut().and_then(|r| find_box_mut(r, n))
+    {
+        for fr in bx.lines.iter_mut().flat_map(|l| l.fragments.iter_mut()) {
+            if !fr.option_hovered {
+                fr.option_hovered = true;
+                changed = true;
+            }
+        }
+        *marked = Some(n);
+    }
+    changed
 }
 
 pub(crate) fn mark_field(

@@ -2925,8 +2925,11 @@ fn build_lists(
                     };
                     out.inline_hit(rect, f.node, f.opacity);
                 }
+                if f.visible && f.option_hovered {
+                    push_list_highlight(&mut out, f, line, lode_layout::LIST_BOX_HOVER);
+                }
                 if f.visible && f.option_selected {
-                    push_option_highlight(&mut out, f, line);
+                    push_list_highlight(&mut out, f, line, lode_layout::LIST_BOX_HIGHLIGHT);
                 }
                 if f.visible && !f.find.is_empty() {
                     push_find_highlights(&mut out, f, line, at);
@@ -4902,14 +4905,20 @@ fn decoration_strokes_vertical(
 /// highlight text colour, the glyphs inside the interval are painted with it and the rest of the
 /// fragment keeps its own (each part is the whole fragment clipped to its side of the interval).
 /// Draws the find-in-page highlights of `f` behind its glyphs (and behind the selection).
-/// Draws the highlight of a selected option row of a list box behind the row (the full line
-/// box, `LIST_BOX_HIGHLIGHT`, faded by the fragment's opacity).
-fn push_option_highlight(out: &mut ListBuilder, f: &lode_layout::TextFragment, line: Rect) {
+/// Draws the highlight of a selected (`LIST_BOX_HIGHLIGHT`) or hovered (`LIST_BOX_HOVER`)
+/// option row of a list box behind the row (the full line box, faded by the fragment's
+/// opacity).
+fn push_list_highlight(
+    out: &mut ListBuilder,
+    f: &lode_layout::TextFragment,
+    line: Rect,
+    color: lode_css::Color,
+) {
     let opacity = sane_opacity(f.opacity);
     if opacity <= 0.0 || line.width <= 0.0 || line.height <= 0.0 {
         return;
     }
-    let background = fade(lode_layout::LIST_BOX_HIGHLIGHT, opacity);
+    let background = fade(color, opacity);
     if background.is_transparent() {
         return;
     }
@@ -10889,6 +10898,7 @@ mod tests {
             find: Vec::new(),
             custom: None,
             option_selected: false,
+            option_hovered: false,
             vertical: None,
         }
     }

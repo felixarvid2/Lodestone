@@ -1967,10 +1967,11 @@ Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
   `MAX_CONTROL_CHARS` (2000) characters, with a total of `MAX_LIST_BOX_CHARS` (64 KiB) per list
   box; later options are not painted. Option labels are the text nodes of disjoint option
   subtrees (the same bounded walk as `option_label`), so the work stays linear in the DOM
-  plus the caps. Each option is one generated text item of the box (no new box, recursion or
-  allocation per option beyond the layout line); a selected option paints one solid rectangle
-  per line fragment of its row (`LIST_BOX_HIGHLIGHT`, full line box), bounded by the same
-  lines.
+  plus the caps. Each shown option is one block row box (and each `optgroup` one box around its
+  options, at most two levels, no recursion into option children) holding one generated text
+  item; a selected or hovered option paints one solid rectangle per line fragment of its row
+  (`LIST_BOX_HIGHLIGHT` / `LIST_BOX_HOVER`, full line box), bounded by the same lines and at
+  most one hovered row per document.
 - Table attributes as presentational hints: `cellspacing` and `cellpadding` read at most 9 digits and are
   clamped to 10 000 px (`MAX_TABLE_ATTR` in `lode-css`); `width` / `height` on `table`, `td`, `th`, `col` use
   the `<img>` dimension rules. A `td` / `th` looks for its `cellpadding` by walking up to the nearest `table`

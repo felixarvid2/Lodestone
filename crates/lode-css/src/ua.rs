@@ -197,6 +197,7 @@ dialog {
   border: solid; padding: 1em; background-color: canvas; color: canvastext
 }
 option, optgroup { display: none }
+option:disabled { color: light-dark(#808080, #aaa) }
 input:disabled, textarea:disabled { color: light-dark(#545454, #aaa); border-color: rgba(118,118,118,0.3);
   background-color: light-dark(rgba(239,239,239,0.3), rgba(59,59,59,0.3)); cursor: default }
 input[type=file i]:disabled, input[type=image i]:disabled { background: none }
