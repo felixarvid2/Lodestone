@@ -152,7 +152,7 @@ fn rejected_urls_and_data_do_not_change_history_or_start_requests() {
             for (const data of [()=>{}, document, Symbol(), {get a(){throw 1}}, new Proxy({}, {})]) {
                 try { history.replaceState(data,""); } catch(e) { console.log(e.name ?? e); }
             }
-            for (const data of ["a".repeat(600000), Array(300000), Array(200000).fill(1)]) {
+            for (const data of ["a".repeat(600000), Array(300000).fill(0), Array(200000).fill(1)]) {
                 try { history.pushState(data,""); } catch(e) { console.log(e.name); }
             }
             console.log(history.length, history.state);

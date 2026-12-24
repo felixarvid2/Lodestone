@@ -529,7 +529,7 @@ fn a_frame_with_hundreds_of_faces_stays_bounded() {
     let mock = Arc::new(MockFetcher::new());
     let mut css = String::new();
     let mut body = String::new();
-    for i in 0..1100 {
+    for i in 0..4200 {
         css += &format!("@font-face{{font-family:F{i};src:url(/w{i}.ttf)}}");
         body += &format!("<span style='font-family:F{i}'>x</span>");
     }
@@ -548,13 +548,13 @@ fn a_frame_with_hundreds_of_faces_stays_bounded() {
     let mut v = view_with(Some(mock.clone()), None, LoadMode::Immediate, (200, 100));
     v.load_url("https://a.test/page");
     settle(&mut v);
-    // At most 1024 source attempts, every one failed (no such file).
+    // At most 4096 source attempts, every one failed (no such file).
     let fonts = mock
         .calls()
         .iter()
         .filter(|c| c.destination == Destination::Font)
         .count();
-    assert!(fonts <= 1024, "{fonts} font requests");
+    assert!(fonts <= 4096, "{fonts} font requests");
     assert!(fonts > 0);
 }
 

@@ -636,15 +636,16 @@ fn released_descriptors_remain_charged_until_the_source_returns_them() {
     run(r#"
 let c;
 const s=new ReadableStream({type:"bytes",start(k){c=k}});
-const a=s.getReader({mode:"byob"}),limit=33554432;
-const p=a.read(new Uint8Array(new ArrayBuffer(limit),0,1));
+const a=s.getReader({mode:"byob"}),half=16777216;
+const p=a.read(new Uint8Array(new ArrayBuffer(half),0,1));
 const req=c.byobRequest;
 a.releaseLock();await rejects(p,TypeError);
 const b=s.getReader({mode:"byob"}),v=new Uint8Array(1);
+const first=b.read(new Uint8Array(new ArrayBuffer(half),0,1));
 let over=false;try{await b.read(v)}catch(e){over=e.name==="QuotaExceededError"}
 check(over&&v.byteLength===1&&req.view!==null,"retained buffer is still charged");
 req.view[0]=7;req.respond(1);
-const copy=await b.read(v);
+const copy=await first;
 check(copy.value.join()==="7","release budget");
 c.close();
 "#);
