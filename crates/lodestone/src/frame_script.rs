@@ -340,7 +340,7 @@ impl FrameScript {
                 .host
                 .el
                 .as_ref()
-                .is_some_and(|el| el.js().observes_layout())
+                .is_some_and(|el| el.js().observes_layout(true))
     }
 
     /// Whether a CSSOM mutation changed a link sheet since the frame last collected its sheets.

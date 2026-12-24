@@ -94,7 +94,7 @@ mod trees;
 pub use transition::{
     AnimValue, LayerMotion, MAX_QUEUED_EVENTS, MAX_RUNNING_PER_DOCUMENT, MAX_RUNNING_PER_ELEMENT,
     MAX_TRANSITION_LIST, Overrides, PropId, StepPosition, TimingFunction, TransitionEvent,
-    TransitionEventKind, TransitionStyle, TransitionTarget, Transitions, interpolate,
+    TransitionEventKind, TransitionStyle, TransitionTarget, Transitions, Unseen, interpolate,
     interpolate_color,
 };
 mod svg;
