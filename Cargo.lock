@@ -1195,6 +1195,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "lode-av1"
+version = "0.1.0"
+
+[[package]]
 name = "lode-css"
 version = "0.1.0"
 dependencies = [
