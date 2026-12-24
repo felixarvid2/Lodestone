@@ -50,13 +50,31 @@ fn mod_rem_and_abs_resolve_at_layout() {
     assert_eq!(painted_width("calc(round(up, 33%, 10px) / 2 + 10px)"), 80);
 }
 
+/// Arguments that are not linear, as `padding-right` on lidl.se has them. As in Chromium.
+#[test]
+fn round_takes_the_other_functions() {
+    assert_eq!(painted_width("round(up, min(33%, 5px), 10px)"), 10);
+    assert_eq!(painted_width("round(min(33%, 300px), 10px)"), 130);
+    assert_eq!(
+        painted_width(
+            "calc(1px + calc(2px + round(nearest, calc((min(100%, 90px) - 4px) / 4), 1px)))"
+        ),
+        25
+    );
+    assert_eq!(
+        painted_width("mod(max(50%, 90px), clamp(10px, 20%, 60px))"),
+        20
+    );
+    assert_eq!(painted_width("abs(min(10px - 50%, 5px))"), 190);
+    assert_eq!(painted_width("round(down, round(33%, 5px), 50px)"), 100);
+}
+
 #[test]
 fn invalid_or_degenerate_values() {
     // A zero step is NaN, which is 0 where a length is used.
     assert_eq!(painted_width("round(50%, 0px)"), 0);
     // Invalid declarations are dropped: the block keeps its auto width.
     assert_eq!(painted_width("round(up, 33%, 10)"), 400);
-    assert_eq!(painted_width("round(up, min(33%, 5px), 10px)"), 400);
     // Two of them in one sum are valid.
     assert_eq!(painted_width("calc(abs(5% - 1px) + abs(5% - 1px))"), 38);
 }

@@ -52,7 +52,7 @@ pub(crate) const MAX_PARTS: usize = 128;
 /// Coefficients saturate here instead of overflowing to infinity.
 const BIG: f64 = 1e30;
 
-fn sane(v: f64) -> f64 {
+pub(crate) fn sane(v: f64) -> f64 {
     if v.is_nan() { 0.0 } else { v.clamp(-BIG, BIG) }
 }
 
@@ -173,7 +173,7 @@ pub(crate) struct SCalc {
     pub term: Option<Box<STerm>>,
 }
 
-/// `k * op(args...)`: a sum, `min()` or `max()` of expressions that are not linear.
+/// `k * op(args...)`: a sum, `min()`, `max()`, `round()` and the like of expressions that are not linear.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct STerm {
     pub op: TermOp,
@@ -1016,6 +1016,10 @@ fn two_args(op: NlOp, a: CalcValue, b: CalcValue) -> Option<CalcValue> {
                 ..SCalc::plain(Lin::default())
             }))
         }
+        // An argument with bounds or a term of its own, such as `round(min(100vw, 80rem), 1px)`.
+        (CalcValue::Dim(a), CalcValue::Dim(b)) => {
+            SCalc::of_term(TermOp::Nl(op), vec![a, b]).map(CalcValue::Dim)
+        }
         _ => None,
     }
 }
@@ -1118,6 +1122,9 @@ fn nl_function(name: &str, strategy: Option<NlOp>, mut args: Vec<CalcValue>) -> 
             }
             CalcValue::Angle(v) if name == "abs" => Some(CalcValue::Angle(v.abs())),
             CalcValue::Angle(v) => Some(CalcValue::Number(if v == 0.0 { v } else { v.signum() })),
+            CalcValue::Dim(c) if name == "abs" => {
+                SCalc::of_term(TermOp::Nl(NlOp::Abs), vec![c]).map(CalcValue::Dim)
+            }
             CalcValue::Dim(_) => None,
         },
         "mod" | "rem" if args.len() == 2 && strategy.is_none() => {

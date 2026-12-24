@@ -1425,7 +1425,7 @@ fn compute_scroll_timeline(
         .map(Arc::new)
 }
 
-/// The `view-timeline-*` longhands; `None` when all are initial.
+/// The `view-timeline-*` longhands and `timeline-scope`; `None` when all are initial.
 fn compute_view_timeline(
     cascaded: &[Option<DeclValue>; PROP_COUNT],
     parent: &ComputedStyle,
@@ -1439,6 +1439,17 @@ fn compute_view_timeline(
         }
         Act::Value(Value::ScrollAnimation(crate::AnimationValue::ViewNames(n))) => {
             out.get_or_insert_with(Default::default).names = n.clone();
+        }
+        _ => {}
+    }
+    match act(cascaded, Prop::TimelineScope) {
+        Act::Inherit => {
+            if let Some(t) = &parent.view_timeline {
+                out.get_or_insert_with(Default::default).scope = t.scope.clone();
+            }
+        }
+        Act::Value(Value::ScrollAnimation(crate::AnimationValue::Scope(v))) => {
+            out.get_or_insert_with(Default::default).scope = v.clone();
         }
         _ => {}
     }

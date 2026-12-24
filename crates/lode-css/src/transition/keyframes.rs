@@ -1,7 +1,7 @@
 //! CSS Animations 1, using the same clock, event queue and style overlay as transitions.
 use super::*;
 use crate::animation::variables;
-use crate::animation::{Effect, ScrollDriven};
+use crate::animation::{Effect, Progress, ScrollDriven};
 
 const MAX_EFFECTS: usize = 4096;
 #[derive(Default, Debug)]
@@ -55,7 +55,7 @@ struct Playing {
     iteration: f64,
     /// Where a scroll-driven effect's timeline is, as a fraction of its range. `None` while
     /// the timeline is inactive or not yet known.
-    position: Option<f64>,
+    position: Option<Progress>,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -155,11 +155,12 @@ impl Playing {
     ) {
         use TransitionEventKind::*;
         let e = &self.effect;
-        let driven = e.scroll.is_some();
+        let unlinked = self.position == Some(Progress::Unlinked);
+        let driven = e.scroll.is_some() && !unlinked;
         // The time, and the effect's own times in the same unit: seconds, or for a timeline
         // fractions of its range.
         let (local, one, delay, end_delay) = if driven {
-            let Some(position) = self.position else {
+            let Some(Progress::At(position)) = self.position else {
                 return;
             };
             let total = e.delay + e.duration * e.iterations + e.end_delay;
@@ -182,11 +183,12 @@ impl Playing {
                 (position, 0., 0., 0.)
             }
         } else {
-            (self.local(at), e.duration, e.delay, e.end_delay)
+            let local = if unlinked { 0. } else { self.local(at) };
+            (local, e.duration, e.delay, e.end_delay)
         };
         // Align exact millisecond boundaries despite decimal rounding in
         // repeated durations (e.g. 3 * 100ms versus a pump at 300ms).
-        let backwards = !driven && e.rate() < 0.;
+        let backwards = !driven && !unlinked && e.rate() < 0.;
         if backwards && local <= 0. && !e.paused {
             self.anchor = None;
             self.held = 0.;
@@ -415,7 +417,7 @@ impl Animations {
         &mut self,
         at: Option<Instant>,
         events: &mut Vec<TransitionEvent>,
-        progress: impl Fn(Target, &ScrollDriven) -> Option<f64>,
+        progress: impl Fn(Target, &ScrollDriven) -> Option<Progress>,
     ) -> Vec<Target> {
         self.unplaced = false;
         let mut keys: Vec<_> = self.driven.iter().copied().collect();

@@ -226,6 +226,40 @@ fn named_view_timeline_on_an_inner_scroller_follows_the_subject() {
     assert_tint(&f, 50, 25, 100.0 / 150.0);
 }
 
+/// `timeline-scope`: an animation can follow the timeline of an element that is not above it.
+/// The values are Chromium's, which does
+/// not know `all`.
+#[test]
+fn timeline_scope_reaches_another_subtree() {
+    let html = "<!DOCTYPE html><style>body{margin:0}\
+        @keyframes k{from{margin-left:0}to{margin-left:100px}}\
+        .s{timeline-scope:--v}.a{animation:k linear both;animation-timeline:--v;width:9px;height:1px}\
+        .t{height:100px;view-timeline:--v}.h{height:3000px}#w{height:50px;overflow:auto;scroll-timeline:--v}\
+        </style><div class=s><div class=a id=a></div><div class=t></div></div>\
+        <div class=a id=b></div>\
+        <div class=s><div class=a id=c></div><div class=t></div><div class=t></div></div>\
+        <div class=s><div class=a id=d></div><div class=s><div class=t></div></div></div>\
+        <div style='timeline-scope:all'><div class=a id=e></div><div id=w><div class=h></div></div></div>\
+        <div class=h></div><script>\
+        const at = () => [...'abcde'].map(i => Math.round(parseFloat(getComputedStyle(window[i]).marginLeft))).join();\
+        const t = document.body.children[0];\
+        console.log(getComputedStyle(t).timelineScope, getComputedStyle(w.parentNode).timelineScope,\
+            getComputedStyle(a).timelineScope, CSS.supports('timeline-scope', '--a, --b'),\
+            CSS.supports('timeline-scope', 'x'), CSS.supports('timeline-scope', 'none, --a'));\
+        scrollTo(0, 51); w.scrollTop = 1475;\
+        requestAnimationFrame(() => requestAnimationFrame(() => console.log(at())));</script>";
+    let mut v = view(html);
+    let start = std::time::Instant::now();
+    for i in 0..6 {
+        v.pump(start + std::time::Duration::from_millis(20 * i));
+        v.render();
+    }
+    assert_eq!(
+        console(&mut v),
+        ["--v all none true false false", "83,100,0,0,50"]
+    );
+}
+
 fn console(v: &mut View) -> Vec<String> {
     v.drain_events()
         .into_iter()
@@ -371,4 +405,26 @@ fn composition_adds_to_the_base_value_on_a_timeline_too() {
     let f = v.render();
     assert!(near(px(&f, 95, 25), RED, 3), "{:?}", px(&f, 95, 25));
     assert!(near(px(&f, 105, 25), WHITE, 3), "{:?}", px(&f, 105, 25));
+}
+
+/// Without a timeline (`none`, or a name that no element has) an animation stays at the time 0
+/// it starts with, which is after one without a duration. As in Chromium.
+#[test]
+fn an_animation_without_a_timeline_stays_at_its_start() {
+    let html = "<!DOCTYPE html><style>@keyframes k{from{margin-left:0}to{margin-left:100px}}\
+        div{margin-left:7px;animation-timeline:--x!important}\
+        #a{animation:k linear both}#b{animation:k 1s linear}#c{animation:k 5s linear infinite}\
+        #d{animation:k linear both;animation-timeline:none!important}#e{animation:k linear}\
+        #f{animation:k 1s 1s}#g{animation:k 1s 1s backwards}#h{animation:k 1s -.5s linear}\
+        </style><div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div>\
+        <div id=f></div><div id=g></div><div id=h></div><script>\
+        setTimeout(() => console.log([...'abcdefgh'].map(i =>\
+            parseFloat(getComputedStyle(window[i]).marginLeft)).join()), 90);</script>";
+    let mut v = view(html);
+    let start = std::time::Instant::now();
+    for i in 0..8 {
+        v.pump(start + std::time::Duration::from_millis(20 * i));
+        v.render();
+    }
+    assert_eq!(console(&mut v), ["100,0,0,100,7,7,0,50"]);
 }

@@ -14,9 +14,9 @@ pub(crate) use animation::AnimationValue;
 pub use animation::{
     AnimationRange, AnimationRangeName, AnimationStyle, AnimationTimeline, MAX_ANIMATION_LIST,
     MAX_ANIMATIONS_PER_ELEMENT, MAX_SCROLL_TIMELINE_NAMES, ScrollAxis, ScrollScroller,
-    ScrollTimelineState, ScrollTimelineStyle, ViewTimelineInset, ViewTimelineInsetValue,
-    ViewTimelineState, ViewTimelineStyle, keyframe_selector, keyframes_name,
-    serialize_keyframes_name,
+    ScrollTimelineState, ScrollTimelineStyle, TimelineScope, ViewTimelineInset,
+    ViewTimelineInsetValue, ViewTimelineState, ViewTimelineStyle, keyframe_selector,
+    keyframes_name, serialize_keyframes_name,
 };
 mod bidi;
 mod border_image;
@@ -569,15 +569,21 @@ pub enum TermOp {
     Sum,
     Min,
     Max,
+    /// Of two arguments; `abs()` has one.
+    Nl(NlOp),
 }
 
 impl TermOp {
     pub(crate) fn of(self, args: impl IntoIterator<Item = f64>) -> f64 {
-        let args = args.into_iter();
+        let mut args = args.into_iter();
         match self {
             TermOp::Sum => args.sum(),
             TermOp::Min => args.reduce(f64::min).unwrap_or(0.0),
             TermOp::Max => args.reduce(f64::max).unwrap_or(0.0),
+            TermOp::Nl(op) => {
+                let (a, b) = (args.next().unwrap_or(0.0), args.next().unwrap_or(0.0));
+                calc::sane(calc::eval_nl(op, a, b))
+            }
         }
     }
 }

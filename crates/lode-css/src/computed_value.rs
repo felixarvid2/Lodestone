@@ -252,6 +252,11 @@ fn term_text(op: crate::TermOp, args: Vec<String>) -> String {
         crate::TermOp::Min => format!("min({})", args.join(", ")),
         crate::TermOp::Max => format!("max({})", args.join(", ")),
         crate::TermOp::Sum => format!("({})", args.join(" + ")),
+        crate::TermOp::Nl(op) => match &args[..] {
+            [a] => nl_text(op, a, ""),
+            [a, b, ..] => nl_text(op, a, b),
+            [] => String::new(),
+        },
     }
 }
 
@@ -2295,6 +2300,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("timeline-scope", |s, _| {
+        crate::animation::serialize_timeline_scope(s)
+    }),
     ("top", |s, u| inset(s, u, 0)),
     ("touch-action", |s, _| {
         if s.touch_none { "none" } else { "auto" }.into()
@@ -2873,6 +2881,7 @@ mod tests {
             ("border-top-color", "rgb(0, 0, 0)"),
             ("box-sizing", "content-box"),
             ("field-sizing", "fixed"),
+            ("timeline-scope", "none"),
             ("top", "auto"),
             ("z-index", "auto"),
             ("zoom", "1"),

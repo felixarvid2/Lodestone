@@ -353,6 +353,7 @@ pub(crate) enum Prop {
     AnimationRangeEnd,
     ScrollTimelineName,
     ScrollTimelineAxis,
+    TimelineScope,
     ViewTimelineName,
     ViewTimelineAxis,
     ViewTimelineInset,
@@ -679,6 +680,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::AnimationRangeEnd,
     Prop::ScrollTimelineName,
     Prop::ScrollTimelineAxis,
+    Prop::TimelineScope,
     Prop::ViewTimelineName,
     Prop::ViewTimelineAxis,
     Prop::ViewTimelineInset,
@@ -2829,6 +2831,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "scroll-timeline-name" => vec![Prop::ScrollTimelineName],
         "scroll-timeline-axis" => vec![Prop::ScrollTimelineAxis],
         "scroll-timeline" => vec![Prop::ScrollTimelineName, Prop::ScrollTimelineAxis],
+        "timeline-scope" => vec![Prop::TimelineScope],
         "view-timeline-name" => vec![Prop::ViewTimelineName],
         "view-timeline-axis" => vec![Prop::ViewTimelineAxis],
         "view-timeline-inset" => vec![Prop::ViewTimelineInset],
@@ -8042,6 +8045,7 @@ fn parse_specified(
         | "scroll-timeline-name"
         | "scroll-timeline-axis"
         | "scroll-timeline"
+        | "timeline-scope"
         | "view-timeline-name"
         | "view-timeline-axis"
         | "view-timeline-inset"

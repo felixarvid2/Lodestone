@@ -701,9 +701,7 @@ fn invalid_round_family_expressions() {
         "sign(1px, 2px)",
         "sign(10% - 3px)",
         "sign(-5px)", // a number, not a length
-        // Nested non-linear terms and bounds inside the arguments.
-        "round(up, abs(5% - 1px), 1px)",
-        "round(up, min(5%, 1px), 1px)",
+        "round(up, abs(5% - 1px), 1)",
         "calc(e)",
         "calc(foo + 1px)",
     ] {

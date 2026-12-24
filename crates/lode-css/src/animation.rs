@@ -721,7 +721,7 @@ impl AnimationRange {
 pub enum AnimationTimeline {
     /// The document timeline: the animation follows the clock.
     Auto,
-    /// No timeline: the animation is inactive.
+    /// No timeline: the animation stays at its start.
     None,
     Scroll {
         scroller: ScrollScroller,
@@ -749,6 +749,8 @@ pub(crate) enum AnimationValue {
     ScrollAxes(Vec<ScrollAxis>),
     /// `view-timeline-name`.
     ViewNames(Vec<Arc<str>>),
+    /// `timeline-scope`.
+    Scope(TimelineScope),
     /// `view-timeline-axis`.
     ViewAxes(Vec<ScrollAxis>),
     /// `view-timeline-inset`.
@@ -803,9 +805,27 @@ impl Default for ScrollTimelineStyle {
     }
 }
 
-/// A computed `view-timeline-*` style (not inherited).
+/// `timeline-scope`: the names that the animations below the element can use for timelines of
+/// other elements below it. No names is `none`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TimelineScope {
+    All,
+    Names(Vec<Arc<str>>),
+}
+
+impl TimelineScope {
+    fn has(&self, name: &str) -> bool {
+        match self {
+            TimelineScope::All => true,
+            TimelineScope::Names(names) => names.iter().any(|n| n.as_ref() == name),
+        }
+    }
+}
+
+/// A computed `view-timeline-*` style and `timeline-scope` (not inherited).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewTimelineStyle {
+    pub scope: TimelineScope,
     pub names: Vec<Arc<str>>,
     pub axes: Vec<ScrollAxis>,
     pub insets: Vec<ViewTimelineInset>,
@@ -814,6 +834,7 @@ pub struct ViewTimelineStyle {
 impl Default for ViewTimelineStyle {
     fn default() -> Self {
         ViewTimelineStyle {
+            scope: TimelineScope::Names(Vec::new()),
             names: Vec::new(),
             axes: vec![ScrollAxis::Block],
             insets: vec![ViewTimelineInset::default()],
@@ -1106,30 +1127,17 @@ pub(crate) fn parse_scroll(name: &str, toks: &[Token]) -> Option<Vec<(Prop, Anim
             vec![(Prop::ScrollTimelineAxis, AnimationValue::ScrollAxes(out))]
         }
         "scroll-timeline" => parse_scroll_timeline_shorthand(toks)?,
-        "view-timeline-name" => {
-            let items = crate::gradient::split_commas(toks);
-            if items.is_empty() || items.len() > MAX_SCROLL_TIMELINE_NAMES {
-                return None;
-            }
-            let mut out = Vec::new();
-            for item in &items {
-                let t = trim(item);
-                let s = match t {
-                    [Token::Ident(s)] => s.as_str(),
-                    _ => return None,
-                };
-                if s.eq_ignore_ascii_case("none") {
-                    if items.len() > 1 {
-                        return None;
-                    }
-                    continue;
-                }
-                if !s.starts_with("--") || s.len() > 256 {
-                    return None;
-                }
-                out.push(Arc::<str>::from(s));
-            }
-            vec![(Prop::ViewTimelineName, AnimationValue::ViewNames(out))]
+        "view-timeline-name" => vec![(
+            Prop::ViewTimelineName,
+            AnimationValue::ViewNames(parse_timeline_names(toks)?),
+        )],
+        "timeline-scope" => {
+            let scope = if ident_of(trim(toks)).is_some_and(|w| w == "all") {
+                TimelineScope::All
+            } else {
+                TimelineScope::Names(parse_timeline_names(toks)?)
+            };
+            vec![(Prop::TimelineScope, AnimationValue::Scope(scope))]
         }
         "view-timeline-axis" => {
             let items = crate::gradient::split_commas(toks);
@@ -1158,6 +1166,31 @@ pub(crate) fn parse_scroll(name: &str, toks: &[Token]) -> Option<Vec<(Prop, Anim
         _ => return None,
     };
     Some(v)
+}
+
+/// `none` (no names) or a list of dashed idents.
+fn parse_timeline_names(toks: &[Token]) -> Option<Vec<Arc<str>>> {
+    let items = crate::gradient::split_commas(toks);
+    if items.is_empty() || items.len() > MAX_SCROLL_TIMELINE_NAMES {
+        return None;
+    }
+    let mut out = Vec::new();
+    for item in &items {
+        let [Token::Ident(s)] = trim(item) else {
+            return None;
+        };
+        if s.eq_ignore_ascii_case("none") {
+            if items.len() > 1 {
+                return None;
+            }
+            continue;
+        }
+        if !s.starts_with("--") || s.len() > 256 {
+            return None;
+        }
+        out.push(Arc::<str>::from(s.as_str()));
+    }
+    Some(out)
 }
 
 fn parse_scroll_timeline_shorthand(toks: &[Token]) -> Option<Vec<(Prop, AnimationValue)>> {
@@ -1377,6 +1410,14 @@ fn list_items<T>(v: &[T], f: impl Fn(&T) -> String) -> String {
     v.iter().map(f).collect::<Vec<_>>().join(", ")
 }
 
+pub(crate) fn serialize_timeline_scope(s: &computed_style::ComputedStyle) -> String {
+    match s.view_timeline.as_deref().map(|t| &t.scope) {
+        Some(TimelineScope::All) => "all".into(),
+        Some(TimelineScope::Names(names)) if !names.is_empty() => list(names, |n| n.to_string()),
+        _ => "none".into(),
+    }
+}
+
 pub(crate) fn serialize_view_timeline(
     s: &computed_style::ComputedStyle,
     longhand: usize,
@@ -1497,6 +1538,39 @@ fn timeline_for_scroller(
     }
 }
 
+/// The element whose timeline `name` an animation of `target` follows: the nearest one that has
+/// it (`has`) among `target` and its ancestors, or below the first of those that has the name in
+/// its `timeline-scope` (Scroll-driven Animations 1 §4.2). There only a single one counts.
+fn named_source(
+    doc: &crate::Document,
+    styles: &crate::StyledDocument,
+    target: crate::NodeId,
+    name: &str,
+    has: impl Fn(crate::NodeId) -> bool,
+) -> Option<crate::NodeId> {
+    let scopes = |n: crate::NodeId| {
+        let style = styles.get(n).and_then(|s| s.view_timeline.as_deref());
+        style.is_some_and(|t| t.scope.has(name))
+    };
+    for n in std::iter::successors(Some(target), |&n| doc.flat_parent(n)).take(4096) {
+        if has(n) {
+            return Some(n);
+        }
+        if scopes(n) {
+            let mut found = doc.descendants(n).filter(|&d| {
+                has(d)
+                    && std::iter::successors(doc.flat_parent(d), |&a| doc.flat_parent(a))
+                        .take(4096)
+                        .take_while(|&a| a != n)
+                        .all(|a| !scopes(a))
+            });
+            let first = found.next();
+            return first.filter(|_| found.next().is_none());
+        }
+    }
+    None
+}
+
 fn named_timeline(
     doc: &crate::Document,
     styles: &crate::StyledDocument,
@@ -1511,19 +1585,10 @@ fn named_timeline(
                 .is_some_and(|t| t.names.iter().any(|x| x.as_ref() == name))
         })
     };
-    let mut cur = Some(target);
-    let mut guard = 0;
-    while let Some(n) = cur {
-        guard += 1;
-        if guard > 4096 {
-            break;
-        }
-        if has_name(n)
-            && let Some(s) = timelines.iter().copied().find(|t| t.node == Some(n))
-        {
-            return Some(s);
-        }
-        cur = doc.flat_parent(n);
+    if let Some(n) = named_source(doc, styles, target, name, has_name)
+        && let Some(s) = timelines.iter().copied().find(|t| t.node == Some(n))
+    {
+        return Some(s);
     }
     // The viewport root may name a scroll timeline on the root element.
     let root_el = doc.document_element()?;
@@ -1681,24 +1746,35 @@ fn named_view_timeline(
     name: &str,
     views: &[ViewTimelineState],
 ) -> Option<(ViewTimelineState, ScrollAxis, ViewTimelineInset)> {
-    let mut cur = Some(target);
-    let mut guard = 0;
-    while let Some(n) = cur {
-        guard += 1;
-        if guard > 4096 {
-            break;
-        }
-        if let Some(t) = styles.get(n).and_then(|s| s.view_timeline.as_deref())
-            && let Some(idx) = t.names.iter().position(|x| x.as_ref() == name)
-            && let Some(vs) = views.iter().copied().find(|v| v.subject == n)
-        {
-            let axis = t.axes.get(idx).copied().unwrap_or(ScrollAxis::Block);
-            let inset = t.insets.get(idx).copied().unwrap_or_default();
-            return Some((vs, axis, inset));
-        }
-        cur = doc.flat_parent(n);
-    }
-    None
+    let n = named_source(doc, styles, target, name, |n| {
+        names_view(styles, n, name).is_some()
+    })?;
+    let (t, idx) = names_view(styles, n, name)?;
+    let state = views.iter().copied().find(|v| v.subject == n)?;
+    let axis = t.axes.get(idx).copied().unwrap_or(ScrollAxis::Block);
+    let inset = t.insets.get(idx).copied().unwrap_or_default();
+    Some((state, axis, inset))
+}
+
+/// The view timelines of `n` and which of them is `name`.
+fn names_view<'a>(
+    styles: &'a crate::StyledDocument,
+    n: crate::NodeId,
+    name: &str,
+) -> Option<(&'a ViewTimelineStyle, usize)> {
+    let t = styles.get(n)?.view_timeline.as_deref()?;
+    let idx = t.names.iter().position(|x| x.as_ref() == name)?;
+    Some((t, idx))
+}
+
+/// Where the timeline of an animation has it.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) enum Progress {
+    /// So far through its range.
+    At(f64),
+    /// There is no timeline (`none` or an unknown name): the animation stays at the time 0 it
+    /// starts with (Web Animations 1 §4.5.8).
+    Unlinked,
 }
 
 /// The progress of one scroll-driven animation of `el` (or its generated box `pseudo`) through
@@ -1710,7 +1786,7 @@ pub(crate) fn timeline_progress(
     driven: &ScrollDriven,
     timelines: &[ScrollTimelineState],
     views: &[ViewTimelineState],
-) -> Option<f64> {
+) -> Option<Progress> {
     let style = styles.get(el)?;
     let scrolled = |state: ScrollTimelineState, axis: Option<ScrollAxis>| {
         let (off, range) = if writing_axis(style, axis) == 0 {
@@ -1718,7 +1794,7 @@ pub(crate) fn timeline_progress(
         } else {
             (state.offset_y, state.range_y)
         };
-        range_progress(off, scroll_spans(range)?, driven)
+        range_progress(off, scroll_spans(range)?, driven).map(Progress::At)
     };
     let viewed = |state: ViewTimelineState, axis, inset| {
         let ax = writing_axis(style, axis);
@@ -1727,7 +1803,7 @@ pub(crate) fn timeline_progress(
         } else {
             state.offset_y
         };
-        range_progress(off, view_spans(&state, ax, inset)?, driven)
+        range_progress(off, view_spans(&state, ax, inset)?, driven).map(Progress::At)
     };
     match &driven.timeline {
         // The geometry is that of elements, not of their generated boxes.
@@ -1738,6 +1814,9 @@ pub(crate) fn timeline_progress(
         AnimationTimeline::Named(name) => {
             if let Some((state, axis, inset)) = named_view_timeline(doc, styles, el, name, views) {
                 return viewed(state, Some(axis), inset);
+            }
+            if !is_timeline_name(doc, styles, el, name) {
+                return Some(Progress::Unlinked);
             }
             let state = named_timeline(doc, styles, el, name, timelines)?;
             let axis = styles
@@ -1760,8 +1839,29 @@ pub(crate) fn timeline_progress(
                 *axis,
             )
         }
+        AnimationTimeline::None => Some(Progress::Unlinked),
         _ => None,
     }
+}
+
+/// Whether some timeline can be meant by `name` in an animation of `target`, be it inactive.
+fn is_timeline_name(
+    doc: &crate::Document,
+    styles: &crate::StyledDocument,
+    target: crate::NodeId,
+    name: &str,
+) -> bool {
+    let known = |n: crate::NodeId| {
+        styles.get(n).is_some_and(|s| {
+            let views = s.view_timeline.as_deref();
+            views.is_some_and(|t| t.scope.has(name) || t.names.iter().any(|x| **x == *name))
+                || (s.scroll_timeline.as_deref())
+                    .is_some_and(|t| t.names.iter().any(|x| **x == *name))
+        })
+    };
+    std::iter::successors(Some(target), |&n| doc.flat_parent(n))
+        .take(4096)
+        .any(known)
 }
 
 /// The element whose box a `view()` or named view timeline of `el` watches.
@@ -1773,14 +1873,9 @@ pub(crate) fn view_subject(
 ) -> Option<crate::NodeId> {
     match &driven.timeline {
         AnimationTimeline::View { .. } => (!pseudo).then_some(el),
-        AnimationTimeline::Named(name) => std::iter::successors(Some(el), |&n| doc.flat_parent(n))
-            .take(4096)
-            .find(|&n| {
-                styles
-                    .get(n)
-                    .and_then(|s| s.view_timeline.as_deref())
-                    .is_some_and(|t| t.names.iter().any(|x| x == name))
-            }),
+        AnimationTimeline::Named(name) => named_source(doc, styles, el, name, |n| {
+            names_view(styles, n, name).is_some()
+        }),
         _ => None,
     }
 }
