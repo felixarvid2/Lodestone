@@ -60,14 +60,13 @@ fn what_is_parsed_is_shown_while_a_script_is_fetched() {
 
 #[test]
 fn scripts_that_take_long_let_the_page_be_shown() {
+    // Before the body there is nothing to show, so even a slow machine
+    // cannot pause before 'a'. The first opportunity after the long script
+    // is the green box, just before 'b' turns it red.
     let (mut view, _net) = load_page(
-        "",
-        &format!(
-            "{BOX}<script>for (const end = Date.now() + 100; Date.now() < end;); note('a')</script>
-             <b id=late></b><script>note('b'); {RED_BOX}</script>"
-        ),
+        "<script>for (const end = Date.now() + 100; Date.now() < end;); note('a')</script>",
+        &format!("{BOX}<b id=late></b><script>note('b'); {RED_BOX}</script>"),
     );
-    // As far as the first script, which nothing shows the page before.
     assert_eq!(title(&view), "- a");
     assert!(view.pump(Instant::now()).wants_frame);
     assert_eq!(color(&mut view), GREEN);
