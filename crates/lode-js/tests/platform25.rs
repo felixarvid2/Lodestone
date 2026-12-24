@@ -1145,3 +1145,66 @@ ok(!k.parentStyleSheet && k[0].parentRule===k && !k[0].parentStyleSheet,"subtree
 "##,
     );
 }
+
+#[test]
+fn cssom_feature_maps_update_independently_and_release_detached_rules() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync("@font-feature-values 'Test Family',X { @annotation { a: 2; } @styleset { x: 1 4; y: 7; x:3 2 } } @font-feature-values X{@styleset{x:3}}");
+const [r,other]=s.rules,m=r.styleset;
+ok(r instanceof CSSFontFeatureValuesRule && r.type===CSSRule.FONT_FEATURE_VALUES_RULE,"class");
+ok(r.fontFamily==='"Test Family", X' && r.annotation.get("a")[0]===2,r.cssText);
+ok(r.swash.size===0 && r.characterVariant.size===0 && r.ornaments.size===0 && r.stylistic.size===0,"all maps");
+ok(m===r.styleset && m.size===2 && m.get("x").join()==="3,2" && !m.has("X"),"initial");
+const copy=m.get("x");copy[0]=20;
+ok(m.get("x")[0]===3,"copy");
+m.set("x",43);
+m.set("z",new Uint16Array([3,5]));
+ok(Array.from(m.keys()).join()==="x,y,z" && Array.from(m.values())[2].join()==="3,5","order");
+ok([...m][0][1].join()==="43" && other.styleset.get("x")[0]===3,"distinct");
+const seen=[];
+m.forEach((v,k,map)=>{seen.push(k);if(k==="x"){map.delete(k);map.set("last",4)}});
+ok(seen.join()==="x,y,z,last"&&!m.delete("none"),"iteration across edits");
+r.fontFamily="New Font, Bar";
+ok(r.fontFamily==='"New Font", Bar' && r.cssText.includes("last: 4;"),r.cssText);
+s.deleteRule(0);
+m.clear();
+ok(!r.parentStyleSheet && !m.size && !r.cssText.includes("@styleset") && other.styleset.has("x"),"detached");
+"##,
+    );
+}
+
+#[test]
+fn cssom_feature_map_proposals_are_bounded_and_escaped_before_writing() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync("@font-feature-values A {}");
+const r=s.rules[0],m=r.styleset;
+let closed=false;
+function* many(){try{for(let i=0;i<17;i++)yield i;}finally{closed=true;}}
+throws("QuotaExceededError",()=>m.set("tooMany",many()));
+ok(closed && !m.size,"iterator close");
+throws("QuotaExceededError",()=>m.set("x".repeat(257),1));
+throws("QuotaExceededError",()=>{r.fontFamily=Array(65).fill("a").join(",");});
+throws("TypeError",()=>m.set("x"));
+throws("SyntaxError",()=>s.insertRule("@font-feature-values serif{}"));
+m.set("a; } } p { color: red", [1,2]);
+r.fontFamily='X"} p {color:red}';
+const other=new CSSStyleSheet();
+other.replaceSync(s.rules[0].cssText);
+ok(other.rules.length===1 && other.rules[0].styleset.size===1,"escape family and key");
+let reads=0;
+m.set("x",{get [Symbol.iterator](){reads++;m.set("inner",0);return function*(){yield 4;yield -1;}}});
+ok(reads===1 && m.has("inner") && m.get("x").join()==="4,4294967295","conversion");
+const names=Array.from({length:256},(_,i)=>"a"+i+":1;").join("");
+s.replaceSync("@font-feature-values A{@styleset{"+names+"}}");
+const big=s.rules[0],saved=big.cssText;
+throws("QuotaExceededError",()=>big.swash.set("x",1));
+ok(big.cssText===saved && big.styleset.size===256,"rollback");
+big.styleset.delete("a0");big.swash.set("x",1);
+ok(big.swash.get("x")[0]===1,"recovery");
+"##,
+    );
+}

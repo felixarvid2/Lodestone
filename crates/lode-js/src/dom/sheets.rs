@@ -2,6 +2,7 @@
 //! `<link>` sheet only when the core attests that its fetch result (after redirects) is
 //! origin-clean for this document (`LayoutHost::link_sheet_text`). Any other external sheet
 //! throws `SecurityError` on `cssRules`, `insertRule` and `deleteRule`.
+mod feature_values;
 use super::{events, illegal, this_document, this_element};
 use boa_engine::{Context, JsObject, JsResult, JsString, JsValue, object::builtins::JsArray};
 use std::sync::Arc;
@@ -664,7 +665,13 @@ fn owner_kind(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValu
 }
 
 pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
-    source: include_str!("sheets.js"),
+    source: concat!(
+        "(",
+        include_str!("sheets.js"),
+        ")(",
+        include_str!("sheets/feature_values.js"),
+        ")"
+    ),
     hooks: &[
         split,
         adopt,
@@ -685,6 +692,7 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         media_list,
         counter_fields,
         page_style,
+        feature_values::fields,
     ],
 };
 
@@ -732,6 +740,7 @@ pub(super) fn install(
             (&global, "CSSImportRule", super::lazy::HIDDEN),
             (&global, "CSSNamespaceRule", super::lazy::HIDDEN),
             (&global, "CSSCounterStyleRule", super::lazy::HIDDEN),
+            (&global, "CSSFontFeatureValuesRule", super::lazy::HIDDEN),
             (&global, "CSSFontFaceRule", super::lazy::HIDDEN),
             (&global, "CSSKeyframesRule", super::lazy::HIDDEN),
             (&global, "CSSKeyframeRule", super::lazy::HIDDEN),
