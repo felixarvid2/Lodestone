@@ -437,10 +437,58 @@ fn focusable(d: &lode_dom::Document, id: NodeId) -> bool {
             forms::input_type(e),
             Some(InputType::Hidden | InputType::File)
         )
-        && !d
-            .ancestors(id)
-            .chain([id])
-            .any(|n| d.element(n).is_some_and(|e| e.attr("hidden").is_some()))
+}
+
+/// Those of `nodes` whose style lets them take the focus.
+fn shown(s: &Rc<Shared>, nodes: &[NodeId]) -> JsResult<Vec<NodeId>> {
+    use super::cssom::{not_hidden, query};
+    let kept = match query(s, |host, d| host.focus_shown(d, nodes)) {
+        Ok(kept) => kept,
+        // The host has no styles now: only what the document tells.
+        Err(_) => not_hidden(&*s.doc_mut()?, nodes),
+    };
+    Ok((nodes.iter().zip(kept))
+        .filter_map(|(&n, kept)| kept.then_some(n))
+        .collect())
+}
+
+/// What takes the focus for `id`: itself, or the first in its shadow tree when it delegates the
+/// focus. With `inside` (a dialog that opens) the first one in it that can,
+/// else itself.
+pub(super) fn focus_area(s: &Rc<Shared>, id: NodeId, inside: bool) -> JsResult<Option<NodeId>> {
+    let pick = |kept: &dyn Fn(NodeId) -> bool| -> JsResult<Option<NodeId>> {
+        let d = s.doc_mut()?;
+        let area = |n: NodeId| {
+            if d.delegates_focus(n) {
+                d.focus_delegate(n, &|n| focusable(&d, n) && kept(n))
+            } else {
+                Some(n).filter(|&n| d.focus() == Some(n) || focusable(&d, n) && kept(n))
+            }
+        };
+        let auto = |n: &NodeId| (d.element(*n)).is_some_and(|e| e.attr("autofocus").is_some());
+        let within = || d.descendants(id).skip(1);
+        Ok(if inside && !auto(&id) {
+            (within().filter(auto).find_map(area))
+                .or_else(|| within().find_map(area))
+                .or_else(|| area(id))
+        } else {
+            area(id)
+        })
+    };
+    // Styles are asked for once, for all that could be picked.
+    let asked = std::cell::RefCell::new(Vec::new());
+    if let Some(focus) = pick(&|n| {
+        asked.borrow_mut().push(n);
+        false
+    })? {
+        return Ok(Some(focus));
+    }
+    let asked = asked.into_inner();
+    if asked.is_empty() {
+        return Ok(None);
+    }
+    let shown: std::collections::HashSet<NodeId> = shown(s, &asked)?.into_iter().collect();
+    pick(&|n| shown.contains(&n))
 }
 
 /// Focuses the element (or the one it delegates the focus to) or blurs it: `null` when nothing
@@ -449,15 +497,13 @@ fn focusable(d: &lode_dom::Document, id: NodeId) -> bool {
 fn focus(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
     let focus = args.get(1).is_some_and(JsValue::to_boolean);
+    let next = if focus {
+        focus_area(&s, id, false)?
+    } else {
+        None
+    };
     let mut d = s.doc_mut()?;
     let old = d.focus();
-    let next = if !focus {
-        None
-    } else if d.delegates_focus(id) {
-        d.focus_delegate(id, &|n| focusable(&d, n))
-    } else {
-        Some(id).filter(|&n| old == Some(n) || focusable(&d, n))
-    };
     if old == next
         || (if focus {
             next.is_none()

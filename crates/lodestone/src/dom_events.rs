@@ -673,10 +673,7 @@ impl View {
                 .filter(|&n| {
                     d.element(n).is_some_and(|e| e.attr("autofocus").is_some())
                         && crate::keyboard::focusable(d, n)
-                        && page.styles.get(n).is_some_and(|s| {
-                            s.display != lode_css::Display::None
-                                && s.visibility == lode_css::Visibility::Visible
-                        })
+                        && crate::keyboard::shown(d, &page.styles, n)
                 })
                 .take(crate::keyboard::MAX_FOCUSABLE)
                 .collect();
