@@ -13,7 +13,9 @@
 //!   as the `.notdef` glyph of the selected face. DejaVu covers Latin, Greek, Cyrillic and
 //!   much more, the monospace face less.
 //! - Colour glyphs: COLR v0 glyphs draw their layers with the CPAL palette a text run selects
-//!   ([`FontContext::color_layers`], [`FontContext::color_palette`]; CSS Fonts 4 §7.4); COLR v1,
+//!   ([`FontContext::color_layers`], [`FontContext::color_palette`]; CSS Fonts 4 §7.4). Embedded
+//!   colour bitmaps (CBDT/CBLC, sbix PNG) are exposed by [`FontContext::with_glyph_bitmap`], and
+//!   emoji presentation clusters (UTS #51) prefer a face with colour glyphs. COLR v1,
 //!   SVG and bitmap colour glyphs are not supported and draw with the monochrome outline.
 //! - The generic `sans-serif` and `serif` are Liberation Sans and Liberation Serif, with real
 //!   bolds and italics, as Open Sans has. Monospace has one face. [`FontContext::select_with`]
@@ -43,6 +45,10 @@ pub const MAX_SHAPE_FEATURES: usize = 64;
 pub const FALLBACK_ORDER_NOTE: &str =
     "requested face, then DejaVu sans, sans bold, serif, monospace (skipping the requested one)";
 
+mod bitmap;
+pub use bitmap::GlyphBitmap;
+#[cfg(test)]
+mod bitmap_tests;
 mod emoji;
 pub use emoji::{EmojiVariant, emoji_variation};
 #[cfg(test)]
@@ -688,6 +694,10 @@ struct Face {
     /// Coverage cache: sorted, merged, inclusive codepoint ranges that map to a real glyph.
     /// Built on first use (the ASCII fast path never needs it).
     coverage: OnceLock<Vec<(u32, u32)>>,
+    /// Whether the face has colour glyphs, found on first use.
+    color: OnceLock<bool>,
+    /// Unique per parsed face, for caches of decoded glyphs.
+    serial: u64,
     /// Shaping plans built for this face (see [`Face::plan`]), most recently used first, at
     /// most [`MAX_SHAPE_PLANS`].
     plans: Mutex<Vec<Arc<harfrust::ShapePlan>>>,
@@ -732,6 +742,8 @@ impl Face {
             font,
             units_per_em: if upem > 0.0 { upem } else { 1000.0 },
             coverage: OnceLock::new(),
+            color: OnceLock::new(),
+            serial: bitmap::next_face_serial(),
             plans: Mutex::new(Vec::new()),
             keep_plans: true,
         })
@@ -750,6 +762,8 @@ impl Face {
             font,
             units_per_em: self.units_per_em,
             coverage: OnceLock::new(),
+            color: OnceLock::new(),
+            serial: bitmap::next_face_serial(),
             plans: Mutex::new(Vec::new()),
             keep_plans: self.keep_plans,
         }
@@ -1772,15 +1786,42 @@ impl FontContext {
                     !is_neutral(c) || (vs_decides && matches!(c, '\u{fe0e}' | '\u{fe0f}'))
                 })
             };
-            let face = if required().next().is_none() {
-                // White space stays with the text before it where that face is for it at all.
+            // Emoji presentation prefers a colour face. A web face listed before any colour
+            // face still wins: the page chose it.
+            let color = emoji::wants_emoji_presentation(cluster)
+                .then(|| {
+                    let plain = || cluster.chars().filter(|&c| !is_neutral(c));
+                    let base = plain().next()?;
+                    if let Some(id) = order.iter().copied().find(|&id| {
+                        (self.is_web(id) || self.is_color_face(id))
+                            && plain().all(|c| covers(id, c))
+                    }) {
+                        return Some(id);
+                    }
+                    let found = self.system.as_ref()?.emoji_fallback(base)?;
+                    if !order.contains(&found) {
+                        order.push(found);
+                    }
+                    Some(found)
+                })
+                .flatten();
+            let face = if let Some(id) = color {
+                style(id)
+            } else if required().next().is_none() {
+                // White space stays with the text before it where that face is for it at all;
+                // the wide space of an emoji face is not used after an emoji.
                 let space = cluster.chars().next().filter(|c| c.is_whitespace());
                 match space {
-                    Some(c) if self.is_web(current) && !covers(current, c) => order
-                        .iter()
-                        .copied()
-                        .find(|&id| covers(id, c))
-                        .map_or(current, &mut style),
+                    Some(c)
+                        if (self.is_web(current) && !covers(current, c))
+                            || (current != own && self.is_color_face(current)) =>
+                    {
+                        order
+                            .iter()
+                            .copied()
+                            .find(|&id| covers(id, c))
+                            .map_or(current, &mut style)
+                    }
                     _ => current,
                 }
             } else {
@@ -1820,6 +1861,11 @@ impl FontContext {
             current = face;
         }
         runs
+    }
+
+    /// Whether `font` has colour glyphs (embedded colour bitmaps or COLR v0).
+    fn is_color_face(&self, font: FontId) -> bool {
+        self.face(font).is_some_and(|f| f.is_color())
     }
 
     /// A system face with a glyph for `c` (script-based fallback), loading it on first use.

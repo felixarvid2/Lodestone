@@ -165,8 +165,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Paged media (parser only). Stylesheets keep named and pseudo-class page selectors, `size`,
   page margins and margin boxes. Screen layout ignores them. There is no print path.
 - Colour font palettes. `font-palette` computes and inherits. `@font-palette-values` stores
-  family names, the base palette and colour overrides. `lode-text` does not draw COLR layers,
-  so these settings have no visible effect.
+  family names, the base palette and colour overrides. `lode-text` draws COLR v0 layers
+  with them (COLR v1 is not drawn) and embedded colour bitmaps (CBDT, sbix), which ignore them.
 
 - CSS Syntax 3 tokenizer and parser: **Implemented** (minimal scope)
 - CSS Writing Modes 4 `writing-mode` and `text-orientation` (`lode-css`): **Partial**. Both are parsed,

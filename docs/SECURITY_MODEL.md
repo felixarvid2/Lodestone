@@ -724,6 +724,9 @@ In place or being built:
   stroked path is temporary per glyph draw and no new cache is kept. Work is linear in the glyph
   count of the text, already bounded by layout. `paint-order` rejects more than three tokens before
   inspecting any keyword and only swaps the order of two display items.
+- Colour bitmap glyphs (CBDT/CBLC, sbix) come from untrusted fonts: PNG only, at most 1 MiB and
+  512x512 px per glyph, 8 MiB of decoder allocation; the decoded cache holds at most 256 glyphs
+  and 8 MiB per thread. A glyph over a limit or that does not decode draws nothing.
 - `font-variant-emoji`: `text` and `emoji` expand the shaped text by at most 4x (one 3-byte selector
   per participating code point) in linear time, remap glyph cluster offsets back to the original
   text, and are part of the shaping cache key.
