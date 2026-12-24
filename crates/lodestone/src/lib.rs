@@ -2235,6 +2235,14 @@ impl View {
         self.net.set_waker(waker);
     }
 
+    /// Whether the waker may still be called, or was since the last [`View::pump`]: something is
+    /// being fetched or decoded, a WebSocket is open or a worker lives. For an embedder that
+    /// cannot be woken and has to look from time to time. While this is false, only `next_wakeup`
+    /// counts. Needs a waker, even one that does nothing.
+    pub fn awaits_wake(&self) -> bool {
+        self.net.awaits_wake()
+    }
+
     /// One turn of the engine, never blocking: runs the queued navigation (only the newest;
     /// older ones are dropped with `LoadFailed { error: LoadError::Aborted }` first), then the
     /// one coalesced rendering update for all document mutations since the last turn

@@ -512,7 +512,9 @@ impl ResourcePolicy for Lock {
                 ResourceDecision::Block
             };
         }
-        if (r.url.scheme() == "data" && r.destination != Destination::Frame)
+        // `blob:` is this process's own memory: the document's store finds only what a page of
+        // its origin put there.
+        if (matches!(r.url.scheme(), "data" | "blob") && r.destination != Destination::Frame)
             || (r.destination == Destination::Frame && self.isolate_frame(&r.document_url, &r.url))
             || (network::allowed(&r.url)
                 && r.url.origin() == self.child.as_ref().unwrap_or(&self.initial).origin())
@@ -745,6 +747,8 @@ impl Page {
             fonts,
         );
         let mut view = engine.create_view_with(viewport(size), services);
+        // `View::awaits_wake` needs one.
+        view.set_waker(Arc::new(|| {}));
         // The document is there when the load returns, its sheets and frames arrive together. In
         // the renderer of a frame that document is the frame itself, which is bound below.
         if lock.child.is_none() {
@@ -1059,11 +1063,17 @@ impl Page {
             .take(256)
             .collect();
         let hide = self.tip.as_ref().map(|t| t.until);
-        let next_ms = status.next_wakeup.into_iter().chain(hide).min().map(|t| {
-            t.saturating_duration_since(Instant::now())
-                .as_millis()
-                .min(60000) as u32
-        });
+        // Nothing can wake the broker, so it looks for what comes from other threads.
+        let look = (self.view.awaits_wake()).then(|| Instant::now() + LOOK);
+        let next_ms = (status.next_wakeup.into_iter())
+            .chain(hide)
+            .chain(look)
+            .min()
+            .map(|t| {
+                t.saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .min(60000) as u32
+            });
         Ok((
             Message::Update {
                 quiet,
@@ -1106,6 +1116,8 @@ fn heard(act: Socket, body: Vec<u8>) -> Option<SocketEvent> {
     })
 }
 
+/// How often a page looks whether something that it waits for has come.
+const LOOK: Duration = Duration::from_millis(50);
 /// How long the page runs before the pipe's owner looks for answers to its requests.
 const PATIENCE: Duration = Duration::from_millis(2);
 /// How long the last requests of a page that leaves for another origin may take to come here.

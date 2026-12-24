@@ -213,8 +213,8 @@ impl ScriptFetch {
             return None;
         }
         let entry = self.blobs.lock().ok()?.resolve(&url, &self.origin)?;
-        (network::javascript(&entry.content_type) && entry.bytes.len() as u64 <= MAX_RESPONSE_BYTES)
-            .then(|| source(url, &entry.bytes))
+        // Only what comes over HTTP must say that it is JavaScript ("fetch a classic worker script").
+        (entry.bytes.len() as u64 <= MAX_RESPONSE_BYTES).then(|| source(url, &entry.bytes))
     }
 
     /// The `blob:` fetch `id` of `url`, resolved now: the store's entry for this document's
@@ -712,6 +712,18 @@ mod tests {
             Origin::of(&page),
             ReferrerPolicy::default(),
         )
+    }
+
+    #[test]
+    fn a_blob_worker_needs_no_type() {
+        let creator = host(&Arc::new(MockFetcher::new()));
+        let policy = Csp::parse_meta("worker-src blob:");
+        for kind in ["", "text/plain"] {
+            let url = creator.create_object_url(b"1".to_vec(), kind).unwrap();
+            let script = lode_js::dom::workers::Script::Blob(url);
+            let source = creator.worker_source(&Url::parse(PAGE).unwrap(), script, &policy);
+            assert_eq!(source.unwrap().text, "1");
+        }
     }
 
     #[test]

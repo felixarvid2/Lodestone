@@ -87,9 +87,17 @@ fn a_script_that_arrives_wakes_the_embedder() {
     }));
     pump_for(&mut view, Duration::from_millis(20));
     while rx.try_recv().is_ok() {}
+    assert!(view.awaits_wake());
     net.answer("a.js", Some("note('a')"));
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(view.awaits_wake(), "it came after the last pump");
     pump_until(&mut view, "- a dcl:interactive load");
+    // The thread that fetched ends its job a moment after it has woken.
+    let end = Instant::now() + Duration::from_secs(5);
+    while view.awaits_wake() && Instant::now() < end {
+        view.pump(Instant::now());
+    }
+    assert!(!view.awaits_wake());
 }
 
 #[test]
