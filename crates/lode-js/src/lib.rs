@@ -667,7 +667,16 @@ impl JsContext {
     pub fn has_blocking_listener(&self, types: &[&str]) -> bool {
         self.dom
             .as_ref()
-            .is_some_and(|d| dom::host::blocks(d, types))
+            .is_some_and(|d| dom::host::blocks(d, types, false))
+    }
+
+    /// Whether a node or `window` has a listener or an event handler for an event of one of
+    /// `types` (without the content attributes, as for
+    /// [`has_blocking_listener`](Self::has_blocking_listener)).
+    pub fn has_listener(&self, types: &[&str]) -> bool {
+        self.dom
+            .as_ref()
+            .is_some_and(|d| dom::host::blocks(d, types, true))
     }
 
     /// Targets and listeners in the listener store of nodes and `window`. For tests.

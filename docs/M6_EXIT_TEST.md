@@ -132,6 +132,10 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-24, afternoon: gate 3, idle pages with animations. IKEA's start page has some 150 endless
+  fading placeholders below the fold, and each frame of theirs painted the page and had its layout
+  observers measure every target: 68 % of a processor at rest, now 14 %. Animations that nobody sees
+  rest (`crates/lodestone/src/transitions.rs`), and the observers look only where something moved.
 - 2026-12-24, afternoon: gate 3, idle pages. The host asked every page for news and painted it 20
   times a second, also one that had nothing to do. Now it asks when a timer is due, every 50 ms only
   while a request, a worker or a socket is open, and paints only what changed

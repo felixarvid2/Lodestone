@@ -1641,6 +1641,11 @@ impl LayoutHost for PageLease {
     ) -> Result<Option<String>, LayoutError> {
         let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
         let host = slot.as_mut().ok_or_else(gone)?;
+        // The styles of an animation that nobody sees are older than the frame.
+        let above = |n| n == node || doc.flat_ancestors(node).any(|a| a == n);
+        for n in host.page.transitions.catch_up(above) {
+            host.page.dirty.animate_element(doc, n);
+        }
         let value = |h: &mut PageHost| h.snapshot().computed_value(node, pseudo, property);
         Ok(if reads_layout(property) {
             host.with_fresh_page(doc, value)
