@@ -822,7 +822,7 @@ In place or being built:
   properties are cascaded, so a marker can add no box, size or paint beyond one text run per item.
   `::placeholder` adds one selector match per text field and `textarea` (charged to the same
   match budget), cascades only `color`, the font properties and `opacity` in one computed style
-  per such control, and the placeholder text stays one text run capped by `MAX_CONTROL_CHARS`.
+  per such control, and the placeholder text stays one text run capped by `MAX_LABEL_CHARS` (2000).
 - Counters, `attr()` and quotes in `content` (`lode-layout` `counters.rs`, evaluated in the single
   tree-order box generation pass): at most 64 `<name> <integer>` entries per `counter-reset` /
   `counter-increment` / `counter-set` and 64 items per `content` (`lode_css::MAX_COUNTER_ENTRIES`,
@@ -890,7 +890,7 @@ In place or being built:
   keeps at most one URL and type string (at most 64 x 8448 bytes per value; `content` also
   charges them against `MAX_CONTENT_BYTES`).
   `background-image: url()` layers: a `url()` longer than 8192 bytes is invalid; the images load
-  through the `<img>` loader with its policy and page caps (1024 distinct URLs, 128 MiB encoded,
+  through the `<img>` loader with its policy and page caps (4096 distinct URLs, 128 MiB encoded,
   512 MiB decoded, one decode per URL, the `url()`s collected from the layout tree after each
   restyle); a layer that is not loaded paints nothing. `repeat` and `round` are one repeating
   shader (no tile loop, so the tile count does not cost anything); `space` paints at most
@@ -904,7 +904,7 @@ In place or being built:
 - `shape-outside` image shapes and `shape-image-threshold`: an `<image>` value is a `url()` or a
   gradient (`image-set()` and other image functions are invalid). A `url()` longer than 8192 bytes
   is invalid; shape images load through the image loader in CORS anonymous mode with its URL
-  policy, CSP, limits and page budgets (1024 distinct URLs, 128 MiB encoded, 512 MiB decoded),
+  policy, CSP, limits and page budgets (4096 distinct URLs, 128 MiB encoded, 512 MiB decoded),
   and only a CORS-approved response supplies pixels. The first frame of an image (or the
   gradient's alpha stops) is sampled over the float's content box on at most 256 cells per side
   and 65 536 cells in total (a 256 x 256 grid), so a float of any size costs a bounded number of
@@ -1252,12 +1252,12 @@ Limits (constants in `lode_net::limits`; starting values accepted by the owner, 
 | Stylesheet body | 4 MiB (`MAX_STYLESHEET_BYTES`) |
 | Encoded image body | 16 MiB each (`MAX_IMAGE_BYTES`) |
 | Encoded web font body / all web fonts of a page | 16 MiB (`MAX_FONT_BYTES`) / 64 MiB (`MAX_FONTS_TOTAL_BYTES`) |
-| Subresource bytes per document / requests per document | 128 MiB / 1024 |
-| Concurrent fetches | 6 per view |
-| Decoded image | at most 16384 px per side and 2^25 px, checked from the header |
+| Subresource bytes per document / requests per document | 128 MiB / 4096 images, 4096 font sources, 1024 style sheets |
+| Concurrent fetches | 16 images and 16 fonts per view, 6 per host |
+| Decoded image | at most 65535 px per side and 2^25 px, checked from the header |
 | Decoded images per document | 512 MiB |
 | Redirects | 20 |
-| Request body (form `POST`) | 1 MiB (`MAX_REQUEST_BODY_BYTES`) |
+| Request body (form `POST`) | 16 MiB (`MAX_REQUEST_BODY_BYTES`) |
 | Time | connect 30 s, read 30 s, total 120 s |
 | Decoded `data:` body | 16 MiB (`MAX_DATA_URL_BYTES`) |
 | `Referer` length | 4096 bytes |
@@ -1350,7 +1350,7 @@ for M3.2.
   number of elements. A page that never uses `none` allocates nothing extra, and the permutation
   is a single pass over the pixels (already capped by the decode limits), not a per-draw cost.
 - Per page (`lodestone::images`): `<img>` URLs are looked up once each (a resource map keyed by URL
-  without fragment; a failure is remembered). At most 1024 distinct URLs, 128 MiB of encoded
+  without fragment; a failure is remembered). At most 4096 distinct URLs, 128 MiB of encoded
   bytes and 512 MiB of decoded pixels per page: the pixels left in that budget become the
   `max_pixels` of the next decode, so a later image that does not fit is a broken image (no
   eviction). Decoding is synchronous during the page build, so a hostile page can make the load
@@ -1380,9 +1380,9 @@ for M3.2.
   fetches in flight per view** (`MAX_CONCURRENT_FETCHES_PER_VIEW`; the pool runs 4 at a time and
   holds 16 queued jobs; a submit the full queue refuses waits and is retried, see the worker pool
 paragraph below); further URLs wait in a queue of
-  at most 1024 (the per-page URL cap counts pending URLs). The per-page encoded (128 MiB) and
+  at most 4096 (the per-page URL cap counts pending URLs). The per-page encoded (128 MiB) and
   decoded (512 MiB) budgets are checked when a result arrives (parallel fetches may each read up
-  to 16 MiB before the check, so at most 6 x 16 MiB of transient encoded data and what the decoders
+  to 16 MiB before the check, so at most 16 x 16 MiB of transient encoded data and what the decoders
   allocate (<= 768 MiB each at the extreme, bounded by the pixel limit) exist at once); an image
   that does not fit is broken. A new document cancels the old page's fetches (cancel token, queue
   dropped, results of an old page ignored by generation), so a page cannot use up the next page's
@@ -1436,8 +1436,8 @@ before every request, for `data:` and `file:` loads too, and on every redirect h
 is the last hop); a blocked load makes no request. Report-only headers monitor styles,
 images, fonts and Fetch requests in the page. Up to 16 resource policies are stored
 separately from enforced policies and share the existing queue of 64 reports.
-Unsupported features include network reporting, style hash sources (they never match and their presence still disables `'unsafe-inline'` for
-`<style>`, so the failure is closed), `nonce` on `<link>`, `upgrade-insecure-requests`
+Unsupported features include network reporting, `'unsafe-hashes'` for `style` attributes (they stay refused; a
+hash source does allow the `<style>` element whose text has that digest), `nonce` on `<link>`, `upgrade-insecure-requests`
 (recognised, not applied). A `<meta>` policy applies to the whole document.
 
 Caps (an input over a cap is replaced by a policy that blocks everything the parser knows, never
@@ -1584,7 +1584,7 @@ prototype, made in the caller's own realm, that holds only the host's window id 
 `postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length`, `closed` and `location`; anything else
 reads as `undefined`, for a same-origin window too (`contentDocument` does not exist).
 `postMessage` copies the message as plain data (no functions, DOM nodes or accessors;
-64 KiB and 2048 properties, else `DataCloneError` or `QuotaExceededError`), and the host
+4 MiB and 262144 properties, else `DataCloneError` or `QuotaExceededError`), and the host
 (`lodestone::windows`) queues it; `View::pump` delivers it as a `message` event, never inside
 another script. The `targetOrigin` is checked at delivery against the target document's origin
 value as the host computed it (a URL's origin, `/` for the sender's own, `*` for any; an opaque
@@ -1712,7 +1712,7 @@ the same document path as key dispatch, even when only the document has focus. A
 canceled keydown suppresses its text even on a scriptless parent. Host-supplied paste
 uses the existing 524,288-byte limit and never passes through the parent's clipboard
 handler. The engine neither reads nor writes the system clipboard here. The control
-limit remains 2,000 characters. After `beforeinput` the default edit checks attachment,
+limit remains 524,288 characters. After `beforeinput` the default edit checks attachment,
 focus, control type and editability again. Only that frame sees the input and change
 events. No frame node becomes a page handle. Reset acts on the owning document.
 Submission still uses the sandbox, CSP, destination and user activation checks below.
@@ -1934,9 +1934,10 @@ Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
 - Controls are rendered from attributes only; no value, selection or checked state is stored, and
   nothing is submitted or sent anywhere. A password's characters are never painted (U+2022 per
   character); the value stays in the DOM attribute as for any other attribute.
-- Text a control paints is capped at `MAX_CONTROL_CHARS` (2000 characters) per value, placeholder,
-  label or textarea content, taken lazily from the attribute or text nodes (a 300 KB value costs 2000
-  characters of shaping).
+- Text a control paints is capped at `MAX_CONTROL_CHARS` (524 288 characters, what other browsers
+  long had as the default `maxlength`) per value or textarea content and `MAX_LABEL_CHARS` (2000) per
+  placeholder or label, taken lazily from the attribute or text nodes. The value of a hidden field is
+  not cut or changed.
 - Every scan of the DOM that a form pseudo-class or a control needs is bounded: at most
   `MAX_SCAN_NODES` (512) nodes per query (the options of a select, the members of a radio group, the
   buttons of a form, the text of an option) and `MAX_ANCESTOR_STEPS` (512) ancestors (form owner,
@@ -1949,8 +1950,8 @@ Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
   or a wrapped text: no new layout recursion.
 - A list box (`multiple`, or `size` above 1; `lode-dom::forms::select_display_size`) shows at
   most `MAX_SELECT_ROWS` (1000) rows (the computed `height` is `calc(N * 1.2em + 2px)`).
-  `list_box_rows` labels at most `MAX_SCAN_NODES` (512) options, each label at most
-  `MAX_CONTROL_CHARS` (2000) characters, with a total of `MAX_LIST_BOX_CHARS` (64 KiB) per list
+  `list_box_rows` labels at most `MAX_SCAN_NODES` (16 384) options, each label at most
+  `MAX_LABEL_CHARS` (2000) characters, with a total of `MAX_LIST_BOX_CHARS` (64 KiB) per list
   box; later options are not painted. Option labels are the text nodes of disjoint option
   subtrees (the same bounded walk as `option_label`), so the work stays linear in the DOM
   plus the caps. Each shown option is one block row box (and each `optgroup` one box around its
@@ -1965,10 +1966,10 @@ Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
 
 Part 2 (editing and toggling): the user's state is a per-document map (`FormState`) with an entry
 only for a control the user or embedder changed; a text value holds at most `MAX_CONTROL_CHARS`
-(2000) characters (typed text beyond it, `InputEvent::Text` payloads of any size and
-`View::set_form_value` are cut; one `Text` event is cut to 2000 chars before it is processed), so
-the map is bounded by the number of nodes times 2000 characters. Radio group and option lookups use
-the same scan caps as above. Grapheme-aware editing runs over at most 2000 characters per key press.
+(524 288) characters (typed text beyond it, `InputEvent::Text` payloads of any size and
+`View::set_form_value` are cut; one `Text` event is cut to the same length before it is processed), so
+the map is bounded by the number of nodes times that. Radio group and option lookups use
+the same scan caps as above. Grapheme-aware editing runs over at most that many characters per key press.
 The state is dropped with the document on navigation.
 
 Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::entry_list`,
@@ -2008,9 +2009,9 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   redirect hop of a submission into a frame is checked against the submitter's `form-action` as
   well as `frame-src` and the embedder's policy. A frame's submission that navigates the view
   sends the frame's `Origin` and is held to the frame's `form-action` on redirects.
-- The body of a `POST` is at most 1 MiB (`lode_net::limits::MAX_REQUEST_BODY_BYTES`, also checked by
+- The body of a `POST` is at most 16 MiB (`lode_net::limits::MAX_REQUEST_BODY_BYTES`, also checked by
   the redirect driver and `HttpFetcher`); a `GET` query is held to the same limit. The entry list is
-  built with a running byte count and gives up at 1 MiB of names and values (before encoding, so the
+  built with a running byte count and gives up at 16 MiB of names and values (before encoding, so the
   encoded form is never built for a huge list) and at 10 000 controls (`MAX_FORM_CONTROLS`).
 - `multipart/form-data` (a `POST` whose `enctype`, or the submitter's `formenctype`, says so) is
   built natively in `lodestone::submit` after the same scheme, `method`, entry-list (disabled,
@@ -2018,17 +2019,17 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   delegate and transport, exactly like the other encodings. It is encoded only by
   `lode_js::dom::fetch::encode_form_data` (the script Fetch encoder): at most **1,024 parts**
   (`MAX_FORM_PARTS`, one per text entry and one per file; more is `TooManyEntries`) and at most
-  **1 MiB for the encoded body**, framing included (`TooLarge`), both checked before the body is
+  **16 MiB for the encoded body**, framing included (`TooLarge`), both checked before the body is
   allocated; names and file names escape `"`, CR and LF as `%22`, `%0D`, `%0A`; a part type that
   is not printable ASCII becomes `application/octet-stream`; the boundary carries 128 random bits
-  and a part containing the delimiter is refused. The two 1 MiB caps are one constant (a compile
+  and a part containing the delimiter is refused. The two caps are one constant (a compile
   time assertion ties them). File controls contribute only bytes from the private selection store
   of the page's script realm (`lode_js::dom::fetch::FormFiles`): the host picker's or a drop's
   bytes, read through the private Blob reader, never through `files`, `File.name`, `FileList`
   or any other public API, and never from a path or `value` the page supplies (no filesystem
-  access). Reading is bounded before it happens: at most 1,024 files and 1 MiB of file bytes,
+  access). Reading is bounded before it happens: at most 1,024 files and 16 MiB of file bytes,
   names and types per submission, stopping at the first file over the budget (each Blob read is
-  itself capped at 1 MiB); over the budget the submission is refused. A file control without a
+  itself capped at 16 MiB); over the budget the submission is refused. A file control without a
   selection (always, without scripting) sends one empty part with `filename=""`; a control whose
   selection can no longer be read (scripting ended for the page) refuses the submission
   (`FilesUnavailable`) instead of sending it without the files. A `formdata`
@@ -2046,7 +2047,7 @@ Numbers (`value`, `min`, `max`, `step`, `low`, `high`, `optimum`) are parsed by 
 rejects text over 400 bytes and non-finite results; the range sanitization is closed-form `f64`
 arithmetic with no loop whose length depends on the input (a tiny `step` over a huge range gives a huge
 but finite value, never a long computation); a range value is stored as text of at most about 330
-characters (inside the 2000-character `MAX_CONTROL_CHARS` budget). A slider drag reads one layout box
+characters (inside the `MAX_CONTROL_CHARS` budget). A slider drag reads one layout box
 per pointer move. File inputs have no filesystem access. Only the host can supply picker bytes.
 See "Host devices and pickers" for limits and multipart handling.
 
@@ -2080,12 +2081,12 @@ See "Host devices and pickers" for limits and multipart handling.
 
 ### Selection and caret in form fields (`lodestone::forms`)
 
-- No new caps: a field's text is at most `MAX_CONTROL_CHARS` (2000 characters), so a press, a drag
+- No new caps: a field's text is at most `MAX_CONTROL_CHARS` (524 288 characters), so a press, a drag
   step, a caret reveal or a highlight walks at most that many chars of one control's fragments. The
   selection anchor is one index per control and is clamped to the value. Copy and cut are events
   (`CopyRequested`) and a `password` field never produces one (its text is neither copied nor cut);
   `selected_text()` is empty for it. Paste is `InputEvent::Text` from the embedder, cleaned and
-  limited like typing (`maxlength`, 2000 chars). The scroll offset of a field is clamped by the
+  limited like typing (`maxlength`, 524 288 characters). The scroll offset of a field is clamped by the
   scroll container code.
 
 ### Scrollbars (`lodestone`)
@@ -2235,9 +2236,9 @@ its rules apply to nothing. Reads of that sheet still answer with the clean
 fetched text, which the document could read anyway. A refused mutation throws `SecurityError` and is rolled back
 in the CSSOM. `CSSImportRule.styleSheet` is always `null`, so an
 imported sheet's rules are never exposed, whatever its origin; `href` is the
-request URL, not the final URL. Inline and constructed rules are readable. The
-host checks a constructed sheet as a nonce-less inline
-style under the document CSP. It cannot load imports. Each CSSOM sheet is
+request URL, not the final URL. Inline and constructed rules are readable. `style-src`
+does not govern a constructed sheet, as in browsers: only a script that already runs can make one,
+and that script may set any style through the CSSOM. It cannot load imports. Each CSSOM sheet is
 limited to 2 MiB and each rule list to 32 768 rules with 16 levels of nesting
 (`lode_css::rule_text`). A style rule's own `cssRules` list (nested rules and
 `CSSNestedDeclarations`, split by `lode_css::split_nested_body`) counts against the same
@@ -2381,8 +2382,8 @@ A detached ARIA lookup examines at most 8192 descendant elements for each of 256
 
 ### File data, idle callbacks and custom elements
 
-Immutable blob data is limited to 4096 parts and 1 MiB per object with a
-16 MiB per-context total. Failed part conversion releases the partial allocation.
+Immutable blob data is limited to 4096 parts and 16 MiB per object with a
+128 MiB per-context total. Failed part conversion releases the partial allocation.
 Blob data stays in memory. There is no filesystem access or binary request
 upload path. The idle queue has 128 slots. Remaining frame
 time is rounded down to whole milliseconds.
@@ -2416,7 +2417,7 @@ document. Rules:
 - Fetch and XHR: GET without a body only; the script Fetch host checks the request caps,
   the document's own non-opaque origin, CSP `connect-src` and the embedder's
   `ResourcePolicy` (`Destination::Connect`) before accepting it. The response is `basic`,
-  status 200, with `Content-Type` and `Content-Length`, at most the 2 MiB response cap. A
+  status 200, with `Content-Type` and `Content-Length`, at most the 16 MiB response cap. A
   redirect can never lead to a `blob:` URL (the redirect driver allows only `http(s)`).
 - `<img>` and CSS images: the image loader resolves `blob:` URLs in the document's store
   after the page's CSP (`img-src`) and the embedder's policy allow them; the URL policy
@@ -2535,9 +2536,9 @@ document. Rules:
   script load, whose bytes skip the CORS check, through `fetch()`. The bytes of a script load go
   to the worker's parser, never to script; errors of another origin's script are generic. The
   policy in a worker script's own response is not applied (the creator's is).
-  Four workers per view share 64 queued messages and 8 MiB across both
-  directions. Each has a 64 MiB thread stack, a 2 MiB source cap, the page's deadline
-  per turn. A message to or from a worker copies at most 1 MiB (`MAX_DATA_BYTES`).
+  Four workers per view share 64 queued messages and 32 MiB across both
+  directions. Each has a 64 MiB thread stack, a 16 MiB source cap, the page's deadline
+  per turn. A message to or from a worker copies at most 4 MiB (`MAX_DATA_BYTES`).
   See [Dedicated workers](design/DEDICATED_WORKERS.md).
 - A view without a transport has no `blob:` URLs: no document there has a tuple origin
   (`load_html` commits an opaque origin, `file:` origins are opaque, `http(s)` needs the
@@ -2582,7 +2583,7 @@ must still share its root. Name lookup uses the existing 1,000,000-node scan bou
 
 ### Buffered streams
 
-Default stream queues allow 1024 chunks and 2 MiB of string or binary
+Default stream queues allow 1024 chunks and 32 MiB of string or binary
 storage per stream. A view charges its backing buffer. Object chunks are
 counted by reference. Up to 1024 reads may be pending at once. Each asynchronous
 stream iterator also allows at most 1024 outstanding calls to `next` and `return`
@@ -2674,7 +2675,7 @@ types have the same 255-byte limits and path checks as file selection.
 Protected drag events expose types only. File construction is deferred until the target
 accepts the drop by canceling dragover.
 A drag store has at most 64 items including files and 524288 UTF-16 code units of text.
-Script may add genuine File objects in write mode, up to 32 files and 1 MiB of file data.
+Script may add genuine File objects in write mode, up to 32 files and 16 MiB of file data.
 Each script file name and MIME type is limited to 255 UTF-16 units. Host file checks
 still apply independently to external drops. Earlier event facades close after dispatch.
 A FileList copied into a file input during an accepted drop retains the permitted files. Editor traversal stops at 8192 nodes and a single insertion at 65536 code units.
@@ -2711,16 +2712,15 @@ frame without `allow-same-origin`), so the TAO check would see it.
 
 A view has 128 channel endpoints, up to 16 objects in a transfer (ports and `ArrayBuffer`s; the
 buffers are detached only once the whole message is copied) and 1024 bytes per broadcast name.
-`structuredClone` takes buffers only. The 256-message queue includes paused ports. Each graph retains the 64 KiB structured
-clone budget, or 1 MiB on a port to a worker, and the queue holds at most 16 MiB of charged payload. A pump delivers up to 64
+`structuredClone` takes buffers only. The 256-message queue includes paused ports. Each message charges at most 4 MiB, and the queue holds at most 16 MiB of charged payload. A pump delivers up to 64
 messages. The window tree checks owner identity and target origins. A closed or replaced window
 cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers.
 
 ### Stream compression, cryptography and structured values
 
 - CompressionStream and DecompressionStream allow 32 simultaneous codecs per realm.
-  Input per stream is at most 1024 chunks and 1 MiB. The native output sink enforces a
-  1 MiB decompressed ceiling and expansion up to 128 times the input received so far.
+  Input per stream is at most 16384 chunks and 16 MiB. The native output sink enforces a
+  16 MiB decompressed ceiling and expansion up to 128 times the input received so far.
   Encoded output allows another 4096 bytes for framing. The existing stream queue limits
   still apply. Corruption, missing stream ends and excess data stop the stream.
 - Only a nonopaque origin with a complete chain of potentially trustworthy window origins
@@ -2728,7 +2728,7 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
   Key material stays in native opaque handles. A realm may hold 256 keys of up to 4096
   bytes each (base64url JWK input up to 5462 characters). A JWK `key_ops` array
   is limited to eight entries. Each BufferSource is at most
-  1 MiB. PBKDF2 permits salts up to 4096 bytes, 1 to 100000 iterations, at most 512
+  16 MiB. PBKDF2 permits salts up to 4096 bytes, 1 to 100000 iterations, at most 512
   output bytes and at most 200000 iterations summed across output blocks. HKDF has the same
   limits on salt and output, and `info` up to 4096 bytes.
 - URLPattern allows 4096 UTF-16 units across pattern components after canonicalization.
@@ -2766,9 +2766,9 @@ CORS safelisting, connect-src, redirect and embedder decisions belong to the scr
 Dropping the host cancels pending requests as before.
 
 IndexedDB uses the same origin and engine lifetime as in-memory local storage. Up to 64 origins
-have separate areas. Each is capped at the configured storage byte quota or 2 MiB, whichever
-is lower, with up to 8 databases and 512 records in total. A schema copies at most 64 KiB
-and each record (including keys) at most 1 MiB (`MAX_DATA_BYTES`). Transactions commit a
+have separate areas. Each is capped at the configured storage byte quota (5 MiB unless the embedder
+asks for less), with up to 8 databases and 4096 records in total. A schema copies at most 1 MiB
+and each record (including keys) at most 4 MiB (`MAX_DATA_BYTES`). Transactions commit a
 revision-checked replacement only after validation. Each database allows 16 object stores
 with 16 indexes per store. Names and key paths allow 256 UTF-16 units. Key-path lists allow
 16 paths, keys allow 8192 string or binary bytes, 256 components, arrays of length 32 and
@@ -2796,7 +2796,7 @@ cache and rollback information stay in the realm and never enter the stored sche
 Path2D uses the SVG parser with a 65,536-byte path source and 8,192 segments,
 also enforced for composition. Bitmap crops and resizes have a 16,384 px side,
 4,194,304 pixels each and 16,777,216 live pixels per realm including pattern
-snapshots. Blob input and PNG export are bounded by 1 MiB, raster decoding
+snapshots. Blob input and PNG export are bounded by 16 MiB, raster decoding
 by 64 MiB of allocation. Native handles carry origin cleanliness through
 cropping, resizing, pattern creation and drawing. Closing a bitmap releases
 its charge. No JS property can mark a snapshot clean.
@@ -2924,7 +2924,7 @@ share, or 99 vibration steps of at most 10,000 ms each. Position timeouts and
 maximum ages are unsigned milliseconds. Only credential-free HTTP(S) share
 links are offered to the embedder.
 
-Pickers accept 4,096 UTF-8 bytes of filters, at most 32 files and 1 MiB of
+Pickers accept 4,096 UTF-8 bytes of filters, at most 32 files and 16 MiB of
 file data per selection, 255 bytes per basename and type, or 128 bytes of
 date, time or color. No filesystem access occurs. Standard Blob storage
 limits still apply. At most 1,024 input controls per script context can hold a
@@ -2933,14 +2933,14 @@ a new selection throws QuotaExceededError without changing the control.
 Replacing a selection or clearing it is still possible. The selection store
 uses weak document identities and generational node ids, never filesystem
 paths. The native multipart encoder enforces 1,024 parts and
-1 MiB including framing before the Fetch host checks a request. Native
+16 MiB including framing before the Fetch host checks a request. Native
 multipart form navigation uses the same encoder and caps, and reads the
 selected bytes only from this store (see form controls part 3).
 
 ### Session navigation and departure
 
 The Navigation API mirrors at most 256 entries from this document. It
-copies state through the existing 64 KiB structured history codec. URL,
+copies state through the existing 1 MiB structured history codec. URL,
 action and history limits are shared with location and history. Only one
 operation is pending and at most 32 intercept handlers may be registered on
 one navigate event. A handler can edit only a URL the core allows history
@@ -2963,10 +2963,10 @@ Mouse boundary paths keep the existing limit of 128 elements per side.
 ### Form events, details and restoration
 
 The document queues at most 1,024 distinct details elements per checkpoint.
-FormData holds up to 1,024 pairs and a combined 1 MiB of file bytes and
+FormData holds up to 1,024 pairs and a combined 16 MiB of file bytes and
 text code units. The internal JSON bridge accepts 8 Mi UTF-16 code units for
 escaping overhead. Submission checks the normalized entry list and the encoded
-request against the native 1 MiB limits. Associated controls have a combined
+request against the native 16 MiB limits. Associated controls have a combined
 4 MiB allowance for live values and restoration data, counting two bytes per
 text code unit including filenames, file sizes and 32 bytes per pair. File
 sizes come from internal blob data even if script overrides the size getter. Same-document history keeps
@@ -2990,7 +2990,7 @@ Setting document.domain always raises SecurityError.
 
 ### Byte streams and text conversion
 
-Each readable byte stream has separate 2 MiB budgets for queued chunks
+Each readable byte stream has separate 32 MiB budgets for queued chunks
 and pending reads. Both queues are limited to 1,024 entries. A subview
 charges the full backing buffer. This includes caller-supplied buffers
 and automatic allocation. A source request retained after reader release
@@ -2998,7 +2998,7 @@ continues to count against both pending limits. Requeuing copies only its
 filled prefix. A tee forwards only the producer's written bytes from a BYOB
 request to the other branch. Transferring a buffer detaches the old view.
 Each tee branch has its own queue limits. Overflow errors the branches
-and cancels the source. Text decoding accepts at most 1 MiB per input.
+and cancels the source. Text decoding accepts at most 16 MiB per input.
 The decoder retains the encoding's incremental state across chunks.
 The encoding stream holds at most one trailing high surrogate.
 
@@ -3036,7 +3036,7 @@ The CSS filter grammar and painter enforce their existing chain, blur and work l
 Filter strings take 1,024 bytes. Spacing accepts at most 32 characters of px text.
 Typed lists take 256 components and 65,536 units of serialized text. Script registrations
 share the 256-property ceiling and have 256 KiB of source per document. Names and descriptor
-bodies each take at most 16,384 UTF-16 units. Registrations pass the constructed sheet CSP gate.
+bodies each take at most 16,384 UTF-16 units. Registrations are held to no `style-src`, like constructed sheets.
 
 A native refusal queue carries up to 64 entries with 4,096-byte URLs. Redirects to another
 origin expose only its origin. Other non-HTTP schemes expose the scheme alone. Credentials
@@ -3073,7 +3073,7 @@ Each utterance takes at most 8,192 bytes of text. The queue holds 16 entries. Sp
 consumes transient native activation. No synthetic event can supply it.
 
 Fetch accepts up to 16 concurrent stream body reads across half-duplex requests and
-script-created responses. Body readers consume at most 4,096 Uint8Array chunks and 1 MiB
+script-created responses. Body readers consume at most 4,096 Uint8Array chunks and 16 MiB
 total per read. A busy reader pool refuses the next read before locking its source.
 Direct stream access uses the ordinary queue limits. Fetch clones copy byte chunks
 between active branches. Uploads are buffered before core validation and dispatch.
@@ -3182,7 +3182,7 @@ on the documents that scripts can create and modify.
 - Pre-insertion validity (cycles, a second document element, ...) is checked before any change, so a
   refused call leaves the tree and the mutation log untouched.
 - A script can assign at most 1 MiB to `input.value` or `textarea.value` per call. Live
-  text edits retain at most 2,000 characters (`MAX_CONTROL_CHARS`). A textarea's
+  text edits retain at most 524,288 characters (`MAX_CONTROL_CHARS`). A textarea's
   `defaultValue` uses the 16 MiB text limit, including when reading multiple text nodes.
   A nonempty assignment to a file input raises `InvalidStateError`.
 - `innerHTML`, `outerHTML`, `insertAdjacentHTML` and `DOMParser.parseFromString` accept up to
@@ -3316,6 +3316,7 @@ these facts:
   CORS, the page's CSP and resource policy on every request and redirect, and the root's
   nonce. Untyped imports require a JavaScript MIME type. Only an explicit type attribute
   permits JSON (application/json, text/json or a +json suffix) or CSS (text/css).
+  `style-src` must allow the URL of a CSS module as well as `script-src`, redirects included.
   The module cache separates types. JSON is parsed as data. CSS uses the constructed
   sheet parser with its 262144-byte cap and no @import fetches. Only HTTP(S) URLs resolve, `blob:` URLs of the document's own
   store (see "`blob:` URLs") and `data:` URLs of at most 1 MiB; never `file:`. A `data:` module
@@ -3366,22 +3367,22 @@ these facts:
   The actual credentials mode governs wildcard grants. There is no preflight cache.
   Cross-origin `no-cors` responses expose no status, URL, headers or body. CORS responses
   expose only safelisted or explicitly allowed headers. Script can never read `Set-Cookie`.
-- **Fetch bounds.** Per page, 8 simultaneous requests, 256 total. Requests and constructed
-  responses accept up to 1 MiB of binary or UTF-8 data, including multipart overhead.
-  `FormData` stores at most 1024 fields with a combined budget of 1,048,576 units.
+- **Fetch bounds.** Per page, 8 simultaneous requests, and 128 with 64 MiB of bodies that wait. A page may ask
+  for as long as it is open. Requests and constructed responses accept up to 16 MiB of binary or UTF-8 data, including multipart overhead.
+  `FormData` stores at most 1024 fields with a combined budget of 16,777,216 units.
   Text, names and media types count UTF-16 units and file contents count bytes.
-  FileReader uses the same 1 MiB Blob limit for binary strings. It ignores charset
+  FileReader uses the same 16 MiB Blob limit for binary strings. It ignores charset
   hints in Blob types above 64 KiB and never follows metadata to another resource.
-  `Request.formData()` and `Response.formData()` read at most 1 MiB of encoded bytes
+  `Request.formData()` and `Response.formData()` read at most 16 MiB of encoded bytes
   and use the same field and Blob limits. Multipart decoding accepts a 1–70 byte
   boundary, at most 128 header lines and 64 KiB of headers per part. It checks the
   complete body before creating any files. Part headers never become network headers.
   Binary `FormData` file parts have one core entry, `lode_js::dom::fetch::encode_form_data`:
-  at most 1024 parts and 1 MiB for the encoded body (delimiters and part headers
+  at most 1024 parts and 16 MiB for the encoded body (delimiters and part headers
   included), checked before the body is built. Names and file names escape `"`, CR and
   LF; a part type that is not printable ASCII becomes `application/octet-stream`; the
   boundary has 128 random bits, and a part that contains the delimiter is refused. The
-  script Fetch host refuses every request body over 1 MiB (`MAX_REQUEST_BODY_BYTES`) in
+  script Fetch host refuses every request body over 16 MiB (`MAX_REQUEST_BODY_BYTES`) in
   `normalize` and again in `start`, before transport, whatever binding built it.
   Script File and Blob parts use this path. ArrayBuffer and view inputs are copied
   from their native byte ranges. Native multipart form navigation uses the same encoder.
@@ -3398,23 +3399,22 @@ these facts:
   one per 50 ms and 64 per request, never the final count. They travel in the completion
   channel, so none follows a completion, an abort or `View::stop`. A request that fails
   before its final response is accepted (preflight, CORS, redirect, credentials or a
-  declared length over the 2 MiB cap) gets no head, no byte count and no upload
+  declared length over the 16 MiB cap) gets no head, no byte count and no upload
   completion: script sees `error`/`loadend` with 0 and 0, also on `xhr.upload`. An accepted
   response whose body later overruns the cap or the deadline may have shown its head and
   partial counts first, as in browsers; its bytes are never exposed. Upload
   completion is reported once the response is accepted, not when the last byte leaves, so
   its timing reveals nothing about a response script may not read.
-  It cannot make synchronous requests. Responses are capped at 2 MiB after decompression. Script header
+  It cannot make synchronous requests. Responses are capped at 16 MiB after decompression. Script header
   processing is limited to 128 pairs and 64 KiB. Workers return owned data to the realm.
   `AbortController` cancels by request, `View::stop` cancels outstanding requests, and
   replacing the page cancels its workers without resolving into the new realm. Network
   errors reject with a generic TypeError. Script deadlines and job caps apply on delivery.
 - **EventSource.** Each document may keep two HTTP(S) sources, including sources
-  waiting to reconnect. Each occupies one of the eight script Fetch slots. Each GET,
-  including a retry, spends one of the 256 attempts. The worker uses the same URL
+  waiting to reconnect. Each occupies one of the eight script Fetch slots. The worker uses the same URL
   policy, embedder hook, CSP, mixed content, CORS, credentials and redirect checks
   as Fetch. The HTTP cache neither supplies nor buffers these responses. Only a
-  successful 200 `text/event-stream` can open. The 2 MiB decoded body cap and
+  successful 200 `text/event-stream` can open. The 16 MiB decoded body cap and
   normal read and total deadlines apply to each response. A 16 KiB read buffer
   feeds a UTF-8 parser with a 16 KiB raw line limit, a 256 byte event name, a
   4 KiB id, 64 KiB of joined data per message and at most 4096 messages per
@@ -3444,8 +3444,8 @@ these facts:
   cookie accessor. An opaque document, including HTML from the embedder or an error page,
   cannot access the base URL's data even in its first script. A DOMParser document has no
   storage host. The engine partitions local storage by origin and each view owns a separate
-  session partition. Quotas count UTF-16 bytes of keys and values, with 1 MiB by default,
-  5 MiB maximum and 4096 entries per origin and area. Each area holds at most 64 origins.
+  session partition. Quotas count UTF-16 bytes of keys and values, 5 MiB by default
+  and at most, and 4096 entries per origin and area. Each area holds at most 64 origins.
   The optional backend must apply updates atomically. The engine checks limits before
   calling it and commits successful updates only. Private Web Storage never accesses the
   backend. Embedders should supply a separate network context for private browsing.
@@ -3458,8 +3458,8 @@ these facts:
   document URL through the History API. File URLs also keep their path and other non-HTTP
   URLs keep the path and query. Redirects that violate this rule cannot read the previous
   entry's state or share its same-document entries. History stores a bounded graph including built-ins,
-  without retaining VM objects or invoking accessors. The limits are 64 KiB of serialized
-  payload, 64 levels and 2048 fields per state, 16 KiB per script URL, 256 script navigation
+  without retaining VM objects or invoking accessors. The limits are 1 MiB of serialized
+  payload, 64 levels and 65536 fields per state, 16 KiB per script URL, 256 script navigation
   operations per realm and a 256-entry limit for adding script history state. One script
   navigation can run per pump. A page may still reload on subsequent pumps.
 - **Document lease.** The page owns its `Document`; the context sees an empty one except while a
@@ -3487,7 +3487,7 @@ these facts:
     can reach the renderer's 2 GiB of address space: that ends the renderer, not the browser.
     The renderer's C library keeps at most four memory arenas (`MALLOC_ARENA_MAX`), as each
     reserves 64 MiB of that space.
-    Worker sources have the 2 MiB cap of scripted responses in both.
+    Worker sources have the 16 MiB cap of scripted responses in both.
   - Per script: the `lode-js` limits (1 MiB source unless `ScriptLimits::source_bytes` says
     otherwise, nesting 128, 1 000 000 loop iterations, recursion
     256, 1 s deadline). A script that reaches the loop limit, the deadline or a microtask cap
@@ -3499,12 +3499,12 @@ these facts:
     not copied whole. Console previews show up to 16 own data properties and do not call
     getters. Indentation stops at 32 levels. Counters and timers each hold up to 128 labels
     of at most 4096 bytes per realm. Formatting runs under the current script limits.
-  - Base64 and text encoding accept at most 1,048,576 UTF-16 code units per input string.
-    TextDecoder takes at most 1 MiB per call and retains only decoder state across chunks.
+  - Base64 and text encoding accept at most 16,777,216 UTF-16 code units per input string.
+    TextDecoder takes at most 16 MiB per call and retains only decoder state across chunks.
     Buffer views use the internal byte offset and length. URL input and serialized URLs or
     parameters are capped at 16 KiB, with up to 2048 pairs. Constructing a URL performs
-    no navigation or fetch. `structuredClone` uses the 64 KiB, 2048-field, 64-level graph
-    limits of history and does not transfer resources.
+    no navigation or fetch. `structuredClone` copies at most 16 MiB, with a
+    field for every 16 bytes and 64 levels, and does not transfer resources.
   - Multi-node edits validate hierarchy, node count and tree depth before moving nodes.
     String arguments together are capped at 16 MiB per edit. A clone is limited to 16 MiB
     of names, attributes and text, the document node budget and 512 levels. Document

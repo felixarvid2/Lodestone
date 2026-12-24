@@ -163,9 +163,9 @@ fn blob_file_and_reader() {
 fn blob_budget_limits() {
     check(
         r###"
-    const block=new ArrayBuffer(1048576);
+    const block=new ArrayBuffer(16777216);
     throws("QuotaExceededError",()=>new Blob([block,"a"]));
-    const hold=[];for(let i=0;i<16;i++)hold.push(new Blob([block]));
+    const hold=[];for(let i=0;i<8;i++)hold.push(new Blob([block]));
     throws("QuotaExceededError",()=>new Blob(["a"]));"###,
     );
 }
@@ -291,7 +291,7 @@ fn stream_cancel_error_limits_and_encoding() {
         const first=await r.read();await r.cancel("bye");
         let source;
         const limited=new ReadableStream({start(c){source=c}});
-        throws("QuotaExceededError",()=>source.enqueue(new Uint8Array(2097153)));
+        throws("QuotaExceededError",()=>source.enqueue(new Uint8Array(33554433)));
         const bytes=new ReadableStream({start(c){c.enqueue(new Uint8Array([0xc3]));c.enqueue(new Uint8Array([0xa9]));c.close()}});
         const encoded=bytes.pipeThrough(new TextDecoderStream()).pipeThrough(new TextEncoderStream());
         const piece=await encoded.getReader().read();
@@ -3133,7 +3133,7 @@ fn transfer_file_limits_are_atomic_and_use_real_file_metadata() {
     check(
         r#"
         const t=new DataTransfer(), items=t.items;
-        const file=new File([new Uint8Array(1048576)],"big",{type:"image/gif"});
+        const file=new File([new Uint8Array(16777216)],"big",{type:"image/gif"});
         const small=new File(["x"],"small"), zero=new File([],"empty");
         const trap=()=>{throw Error("public file operation")};
         for(const key of ["name","size","type"])Object.defineProperty(file,key,{get:trap});

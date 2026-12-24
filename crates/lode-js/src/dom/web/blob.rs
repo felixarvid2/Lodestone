@@ -1,7 +1,10 @@
 //! Byte storage is private. Charge copies (including slices) to this realm
 //! and release their charge when Boa collects the opaque handle.
 use super::{MAX_BYTES, encoding, errors, exception_proto, illegal};
-use boa_engine::{Context, JsData, JsObject, JsResult, JsValue, object::builtins::JsUint8Array};
+use boa_engine::{
+    Context, JsData, JsObject, JsResult, JsValue,
+    object::builtins::{JsArrayBuffer, JsUint8Array},
+};
 use boa_gc::{Finalize, Trace};
 use std::{
     cell::{Cell, RefCell},
@@ -22,6 +25,8 @@ impl Finalize for Data {
     }
 }
 struct Usage(Rc<Cell<usize>>);
+/// All the blobs of one realm together.
+const MAX_TOTAL_BYTES: usize = 128 << 20;
 
 fn allocate(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let used = ctx.get_data::<Usage>().ok_or_else(illegal)?.0.clone();
@@ -67,7 +72,7 @@ fn append(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
     let d = target.downcast_ref::<Data>().ok_or_else(illegal)?;
     let mut b = d.bytes.borrow_mut();
     let used = d.used.get() + part.len();
-    if b.len() + part.len() > MAX_BYTES || used > 16 * MAX_BYTES {
+    if b.len() + part.len() > MAX_BYTES || used > MAX_TOTAL_BYTES {
         return Err(errors::exception(
             &exception_proto(ctx)?,
             "QuotaExceededError",
@@ -97,7 +102,8 @@ fn read(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         .ok_or_else(illegal)?;
     let d = obj.downcast_ref::<Data>().ok_or_else(illegal)?;
     let b = d.bytes.borrow();
-    Ok(JsUint8Array::from_iter(b.iter().copied(), ctx)?.into())
+    let buffer = JsArrayBuffer::from_bytes(&b, ctx)?;
+    Ok(JsUint8Array::from_array_buffer(buffer, ctx)?.into())
 }
 
 /// `URL.createObjectURL`: copies the bytes into the document's `blob:` URL store (the fetch

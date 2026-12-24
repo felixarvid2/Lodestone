@@ -37,7 +37,7 @@ use super::{Builder, events, getter, illegal, interfaces, method, navigation, ty
 
 const MAX_HEADER_PAIRS: usize = 128;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
-const MAX_BODY_BYTES: usize = 1024 * 1024;
+const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const DELIVER: &str = "__lodeDeliverFetch";
 const DELIVER_PROGRESS: &str = "__lodeDeliverFetchProgress";
 type Fields = Vec<(String, String)>;

@@ -419,12 +419,12 @@ fn the_size_caps_apply() {
         &[],
         &vec![0u8; 16 * 1024 * 1024 + 1],
     );
-    // A small file that claims more than 16384 pixels on a side.
+    // A small file that claims more than 65535 pixels on a side.
     fetcher.respond(
         "http://example.test/wide.png",
         200,
         &[],
-        &png(16385, 1, RED),
+        &png(65536, 1, RED),
     );
     fetcher.respond("http://example.test/ok.png", 200, &[], &png(2, 2, BLUE));
     let mut v = view_with(Some(fetcher.clone()), None);

@@ -17,18 +17,19 @@ pub const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 /// All subresource bodies of one document together, bytes.
 pub const MAX_SUBRESOURCE_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
 /// Subresource requests per document.
-pub const MAX_SUBRESOURCE_REQUESTS: usize = 1024;
-/// Concurrent fetches per view.
-pub const MAX_CONCURRENT_FETCHES_PER_VIEW: usize = 6;
+pub const MAX_SUBRESOURCE_REQUESTS: usize = 4096;
+/// Concurrent image fetches, and concurrent font fetches, per view. The pool runs fewer at a time
+/// from one host.
+pub const MAX_CONCURRENT_FETCHES_PER_VIEW: usize = 16;
 /// Decoded image side, pixels (checked from the header before allocating; used by M3.7).
-pub const MAX_IMAGE_SIDE: u32 = 16384;
+pub const MAX_IMAGE_SIDE: u32 = 65535;
 /// Decoded image area, pixels (2^25).
 pub const MAX_IMAGE_PIXELS: u64 = 1 << 25;
 /// Decoded images of one document together, bytes.
 pub const MAX_DECODED_IMAGES_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 /// Request body of a `POST` (form submission), bytes. A larger body is refused before any
 /// request is made.
-pub const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
+pub const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Redirect hops before `TooManyRedirects` (used by the redirect driver, M3.3).
 pub const MAX_REDIRECTS: u32 = 20;
 /// The longest body of a redirect that is read, so that its connection can be used again, bytes.

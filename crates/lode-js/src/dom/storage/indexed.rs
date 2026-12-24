@@ -21,6 +21,9 @@ struct Database {
     bytes: usize,
 }
 
+/// The records of all databases of one origin.
+const MAX_RECORDS: usize = 4096;
+
 #[derive(Debug)]
 pub struct DatabaseArea {
     limit: usize,
@@ -33,7 +36,7 @@ impl DatabaseArea {
     }
     pub fn new(quota: usize) -> Self {
         Self {
-            limit: quota.min(2 * 1024 * 1024),
+            limit: quota,
             next: Cell::new(1),
             databases: RefCell::default(),
         }
@@ -112,7 +115,7 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let mut bytes = schema.charge() + name.len() * 2;
     let list = JsArray::from_object(a[5].as_object().ok_or_else(illegal)?)?;
     let count = list.length(ctx)?;
-    if count > 512 {
+    if count > MAX_RECORDS as u64 {
         return Err(quota());
     }
     let mut rows = Vec::new();
@@ -139,7 +142,7 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             size += v.bytes
         }
     }
-    if (revision == 0 && dbs.len() >= 8) || n > 512 || size > area.limit {
+    if (revision == 0 && dbs.len() >= 8) || n > MAX_RECORDS || size > area.limit {
         return Err(quota());
     }
     let revision = area.next.get();

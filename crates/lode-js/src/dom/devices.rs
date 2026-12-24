@@ -195,7 +195,7 @@ pub(super) fn file_list(
         || files
             .iter()
             .fold(0usize, |size, f| size.saturating_add(f.bytes.len()))
-            > 1048576
+            > super::web::MAX_BYTES
     {
         return Err(s.exc("QuotaExceededError", "Selected file limit"));
     }

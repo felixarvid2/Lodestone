@@ -306,7 +306,7 @@
     function request(source,action,write=false,existing=null,origin=source){
         // Recheck identity after conversions that may have deleted the source.
         const handle=liveSource(source),tx=handle.tx,s=check(tx,write);
-        if(s.pending.length>=256||++s.count>2048)quota();
+        if(s.pending.length>=256||++s.count>16384)quota();
         const req=existing??makeRequest(IDBRequest,origin,tx);
         reqOf(req).pending=true;
         // An upgrade can rename or replace the store before the queue runs.
@@ -598,7 +598,7 @@
             for(let j=0;j<d.indexes.length;j++)validateUnique(d.indexes[j],rows,value,old);
             if(old)old.value=value;
             else{
-                if(rows.length>=512)quota();
+                if(rows.length>=4096)quota();
                 push(rows,{__proto__:null,key:k,value});
             }
             if(d.autoIncrement&&typeof k==="number"&&k>=d.counter)d.counter=P.floor(k)+1;

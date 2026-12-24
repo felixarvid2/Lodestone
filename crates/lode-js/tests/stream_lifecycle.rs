@@ -380,7 +380,7 @@ fn pipe_respects_the_backing_store_limit_even_for_direct_handoffs() {
     run(r#"
 let cancelled,calls=0;
 const source=new ReadableStream({
-    pull(c){c.enqueue(new Uint8Array(new ArrayBuffer(2097153),0,1))},
+    pull(c){c.enqueue(new Uint8Array(new ArrayBuffer(33554433),0,1))},
     cancel(reason){cancelled=reason}
 },{highWaterMark:0});
 const dest=new WritableStream({write(){calls++}},{highWaterMark:4,size(){return 0}});
@@ -636,7 +636,7 @@ fn released_descriptors_remain_charged_until_the_source_returns_them() {
     run(r#"
 let c;
 const s=new ReadableStream({type:"bytes",start(k){c=k}});
-const a=s.getReader({mode:"byob"}),limit=2097152;
+const a=s.getReader({mode:"byob"}),limit=33554432;
 const p=a.read(new Uint8Array(new ArrayBuffer(limit),0,1));
 const req=c.byobRequest;
 a.releaseLock();await rejects(p,TypeError);

@@ -848,7 +848,7 @@ fn a_frame_with_thousands_of_images_stays_within_the_request_cap() {
         &[],
         &iframe("src='https://a.test/f'", 100, 60),
     );
-    let imgs: String = (0..1500)
+    let imgs: String = (0..4300)
         .map(|i| format!("<img src='/x{i}.png' width=1 height=1>"))
         .collect();
     page_in(&mock, "https://a.test/f", &[], &imgs);
@@ -860,7 +860,7 @@ fn a_frame_with_thousands_of_images_stays_within_the_request_cap() {
         .iter()
         .filter(|c| c.destination == Destination::Image)
         .count();
-    assert!(images > 0 && images <= 1024, "{images} image requests");
+    assert!(images > 0 && images <= 4096, "{images} image requests");
     v.render();
 }
 

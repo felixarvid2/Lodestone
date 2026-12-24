@@ -269,15 +269,15 @@ fn too_many_parts_or_a_body_over_the_cap_is_refused_before_transport() {
     for i in 0..1025 {
         many.push_str(&format!("<input type=hidden name=n{i} value=v>"));
     }
-    // Names and values under 1 MiB, but over it once framed.
-    let value = "x".repeat(1000);
+    // Names and values are under 16 MiB. As CR LF pairs in the body they are over it.
+    let value = "\n".repeat(8300);
     let mut big = String::new();
     for i in 0..1020 {
-        big.push_str(&format!("<input type=hidden name=n{i} value={value}>"));
+        big.push_str(&format!("<input type=hidden name=n{i} value='{value}'>"));
     }
     for (inputs, reason) in [
         (many, SubmissionBlocked::TooManyEntries),
-        (big, SubmissionBlocked::TooLarge { limit: 1 << 20 }),
+        (big, SubmissionBlocked::TooLarge { limit: 16 << 20 }),
     ] {
         let (mut v, mock) = page(
             false,
@@ -468,8 +468,8 @@ fn replaced_public_file_apis_change_nothing_and_run_nothing() {
 #[test]
 fn selected_files_over_the_body_cap_are_refused_before_transport() {
     big_stack(|| {
-        // The file fits the picker (1 MiB per selection) but not the body with the other field.
-        let bytes = vec![7u8; (1 << 20) - 512];
+        // The file fits the picker (16 MiB per selection) but not the body with the other field.
+        let bytes = vec![7u8; (16 << 20) - 512];
         let html = format!(
             "<form action=/upload method=post enctype=multipart/form-data>\
              <input type=file name=up><button>Go</button>\
@@ -487,7 +487,7 @@ fn selected_files_over_the_body_cap_are_refused_before_transport() {
             let events = settle(&mut v);
             assert_eq!(
                 blocked(&events),
-                vec![SubmissionBlocked::TooLarge { limit: 1 << 20 }],
+                vec![SubmissionBlocked::TooLarge { limit: 16 << 20 }],
                 "{submit:?}"
             );
             assert!(posts(&mock).is_empty());
@@ -525,7 +525,7 @@ fn files_of_several_controls_share_one_budget() {
     big_stack(|| {
         // Each selection fits the picker and the Blob cap; together they are over the body cap,
         // and reading stops at the second one.
-        let bytes = vec![1u8; 600 * 1024];
+        let bytes = vec![1u8; 9 << 20];
         let html = "<form action=/upload method=post enctype=multipart/form-data>\
              <input type=file name=a><input type=file name=b><button>Go</button></form>";
         let (mut v, mock) = page(true, html, vec![picked("x.bin", "", &bytes)]);
@@ -545,7 +545,7 @@ fn files_of_several_controls_share_one_budget() {
         let events = settle(&mut v);
         assert_eq!(
             blocked(&events),
-            vec![SubmissionBlocked::TooLarge { limit: 1 << 20 }]
+            vec![SubmissionBlocked::TooLarge { limit: 16 << 20 }]
         );
         assert!(posts(&mock).is_empty());
     });

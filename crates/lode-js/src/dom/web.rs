@@ -70,12 +70,13 @@ use boa_engine::{
 use super::{
     errors, illegal,
     lazy::{self, Lazy},
-    navigation::HistoryState,
+    navigation::state::{HistoryState, MAX_CLONE_BYTES},
     transferables::Transferables,
     type_error,
 };
 
-const MAX_BYTES: usize = 1 << 20;
+/// Text or bytes that one call takes, and the size of one `Blob`.
+pub(super) const MAX_BYTES: usize = 16 << 20;
 struct ExceptionPrototype(JsObject);
 
 pub(super) fn exception_proto(ctx: &Context) -> JsResult<JsObject> {
@@ -158,7 +159,7 @@ fn structured_clone(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
         None => JsValue::undefined(),
     };
     let transfer = Transferables::read_buffers(&list, &proto, ctx)?;
-    let copy = HistoryState::copy(value, &proto, ctx)?;
+    let copy = HistoryState::bounded_copy(value, &proto, ctx, &[], MAX_CLONE_BYTES)?;
     transfer.check(&proto, ctx)?;
     transfer.detach(ctx)?;
     copy.read(ctx)

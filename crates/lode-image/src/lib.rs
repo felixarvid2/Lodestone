@@ -59,11 +59,11 @@ pub struct ImageLimits {
 
 impl ImageLimits {
     /// The defaults of the limits table in `docs/design/PHASE6_NETWORK_INPUT.md` section 4:
-    /// 16 MiB encoded, 16384 px per side, 2^25 px. `max_alloc` is 768 MiB: room for one
+    /// 16 MiB encoded, 65535 px per side, 2^25 px. `max_alloc` is 768 MiB: room for one
     /// 2^25 px image at 16 bits per channel plus its 8-bit conversion.
     pub const DEFAULT: ImageLimits = ImageLimits {
         max_encoded_bytes: 16 * 1024 * 1024,
-        max_side: 16384,
+        max_side: 65535,
         max_pixels: 1 << 25,
         max_alloc: 768 * 1024 * 1024,
     };

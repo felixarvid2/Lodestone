@@ -26,7 +26,7 @@
         // The record handed back to the writer has no prototype, so that no index accessor on
         // Array.prototype sees it while it grows.
         const p=proto(o),out=setProto([],null);
-        function cap(){if(out.length>2049)throw new Exception("Collection size","QuotaExceededError")}
+        function cap(){if(out.length>2097152)throw new Exception("Collection size","QuotaExceededError")}
         if(p===M.prototype){push(out,"Map");map(o,(v,k)=>{push(out,k,v);cap()});return out}
         if(p===S.prototype){push(out,"Set");set(o,v=>{push(out,v);cap()});return out}
         if(p===D.prototype)return ["Date",time(o)];

@@ -16,7 +16,10 @@ use std::{
     sync::Arc,
 };
 
-const LIMITS: ImageLimits = ImageLimits::DEFAULT;
+const LIMITS: ImageLimits = ImageLimits {
+    max_side: 16384,
+    ..ImageLimits::DEFAULT
+};
 fn size(w: u32, h: u32, s: &Shared) -> JsResult<usize> {
     let area = u64::from(w) * u64::from(h);
     if area > LIMITS.max_pixels || w > LIMITS.max_side || h > LIMITS.max_side {
@@ -317,7 +320,7 @@ fn pixels(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
     if png {
         let data = lode_paint::encode_png_rgba(w, h, &bytes);
         if blob {
-            if data.len() > 1 << 20 {
+            if data.len() > super::web::MAX_BYTES {
                 return Ok(JsValue::null());
             }
             return Ok(boa_engine::object::builtins::JsUint8Array::from_iter(data, ctx)?.into());

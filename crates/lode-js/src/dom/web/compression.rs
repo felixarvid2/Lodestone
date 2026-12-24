@@ -48,7 +48,7 @@ impl Stream {
     fn step(&mut self, data: &[u8], end: bool) -> Option<Vec<u8>> {
         self.read += data.len();
         self.chunks += usize::from(!end);
-        if self.read > MAX_BYTES || self.chunks > 1024 {
+        if self.read > MAX_BYTES || self.chunks > 16384 {
             return None;
         }
         let max = match self.codec {

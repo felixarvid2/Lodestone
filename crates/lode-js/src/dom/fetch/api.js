@@ -197,22 +197,22 @@
     const customEntries=C.customEntries, fileName=C.fileName, blobSize=C.blobSize;
     function field(v,filename,mustBeBlob){
         if(blobBytes(v,"isBlob")){
-            const name=filename===undefined?undefined:bounded(scalar(filename),1048576);
+            const name=filename===undefined?undefined:bounded(scalar(filename),16777216);
             return blobBytes(v,"asFile",undefined,name);
         }
         if(mustBeBlob)throw new Type("Filename requires a Blob");
-        return bounded(scalar(v),1048576);
+        return bounded(scalar(v),16777216);
     }
     function appendPair(list,size,pair){
         const v=pair[1];
         size+=pair[0].length+(typeof v==="string"?v.length:blobSize(v)+fileName(v).length+blobType(v).length);
-        if(list.length>=1024||size>1048576)throw new Type("FormData limit");
+        if(list.length>=1024||size>16777216)throw new Type("FormData limit");
         add(list,pair);
         return size;
     }
     function formEdit(form, name, value, mode, filename, mustBeBlob=false) {
         const data = required(formData,form);
-        name = bounded(scalar(name),1048576);
+        name = bounded(scalar(name),16777216);
         const pair=mode==="delete"?null:tuple(name,field(value,filename,mustBeBlob));
         // Conversions may have edited the form. Read the current size only
         // after them, and publish edits only after all quota checks pass.
@@ -330,7 +330,7 @@
             type="text/plain;charset=UTF-8";
         }
         if (find(headers,"content-type")===null) edit(headers,"content-type",type,"set");
-        return typeof value==="string"?bounded(value,1048576):value;
+        return typeof value==="string"?bounded(value,16777216):value;
     }
 
     // Headers holding a copy of a list another Headers already checked.
@@ -376,7 +376,7 @@
         return byteCount(chunk);
     }
     function cloneChunk(chunk){
-        if(chunkSize(chunk)>1048576)throw new Type("Body stream limit");
+        if(chunkSize(chunk)>16777216)throw new Type("Body stream limit");
         return new Bytes(chunk);
     }
     function bodyUsed(s){
@@ -400,7 +400,7 @@
                 const part=await owned(api.read(reader));if(signal!==undefined)checkAbort(signal);
                 if(part.done)break;
                 const length=chunkSize(part.value);
-                if(pieces.length>=4096||length>1048576-total)throw new Type("Body stream limit");
+                if(pieces.length>=4096||length>16777216-total)throw new Type("Body stream limit");
                 add(pieces,new Bytes(part.value));total+=length;
             }
             const out=new Bytes(total);let index=0;

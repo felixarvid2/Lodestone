@@ -1010,7 +1010,7 @@ follow the usual observer and restyle path. Computed styles remain read-only.
 Inputs also expose `checked` and `defaultChecked`. The current values use the same
 state as editing, painting and submission. A reset restores the defaults. Assigning a value
 does not dispatch events. A file input can only be cleared. Text fields and textareas keep
-at most 2,000 characters, just like edits through the input API.
+at most 524,288 characters, just like edits through the input API.
 
 ### Element interfaces
 

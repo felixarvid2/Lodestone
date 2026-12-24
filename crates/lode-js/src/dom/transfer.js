@@ -86,7 +86,7 @@
             count++;
             bytes+=C.size(a[i].file);
         }
-        if(a.length>=64||count>32||bytes>1048576||name.length>255||type.length>255)
+        if(a.length>=64||count>32||bytes>16777216||name.length>255||type.length>255)
             throw new E("Transfer limit","QuotaExceededError");
         a[a.length]={__proto__:null,type,file};
         sync(t);

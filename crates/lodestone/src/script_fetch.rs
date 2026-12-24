@@ -39,9 +39,11 @@ const MAX_IN_FLIGHT: usize = 8;
 /// Requests of one document that wait, and the bytes of their bodies. Over either, a request is a
 /// network error.
 const MAX_WAITING: usize = 128;
-const MAX_WAITING_BYTES: usize = 8 * 1024 * 1024;
-const MAX_REQUESTS: u64 = 256;
-const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_WAITING_BYTES: usize = 64 * 1024 * 1024;
+/// Requests of one document in all. A page may ask for as long as it is open: what runs and waits
+/// at a time is bounded above, and this only ends the numbers.
+const MAX_REQUESTS: u64 = 1 << 20;
+const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// One item for the script task queue: a request's completion, or one of its progress
 /// notifications (XHR only; bounded per request, see `network::Notifier`). Both travel through

@@ -9,7 +9,7 @@ use std::{
 };
 
 const MESSAGES: usize = 64;
-const BYTES: usize = 8 << 20;
+const BYTES: usize = 32 << 20;
 /// What a worker may have waiting for its page, messages included.
 const REPLIES: usize = 1024;
 

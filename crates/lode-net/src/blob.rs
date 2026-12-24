@@ -28,7 +28,7 @@ use crate::Origin;
 /// Most live `blob:` URLs of one document.
 pub const MAX_BLOB_URLS: usize = 256;
 /// Most bytes held by the live `blob:` URLs of one document together.
-pub const MAX_BLOB_URL_BYTES: usize = 16 << 20;
+pub const MAX_BLOB_URL_BYTES: usize = 64 << 20;
 /// Longest content type kept for an entry; a longer one is dropped (empty type).
 const MAX_TYPE_BYTES: usize = 256;
 

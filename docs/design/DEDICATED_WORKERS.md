@@ -72,12 +72,12 @@ posted. The worker releases its reservation after dropping the context, includin
 - Four live workers per view across frames, including starting and stopping workers. Each executor
   requests a 64 MiB stack.
 - The creator's script limits: with `ScriptLimits::renderer()` 10 s per task. A main script and an
-  imported one are at most 2 MiB, the cap of a scripted response.
-- 64 queued messages and 8 MiB of clone data across the entire view in both directions combined,
+  imported one are at most 16 MiB, the cap of a scripted response.
+- 64 queued messages and 32 MiB of clone data across the entire view in both directions combined,
   port messages included. The sender reserves space before following getters and returns unused
   space immediately. Delivery, cancellation and errors return the charge. The existing clone graph
-  limits are 1 MiB per message, 2048 entries and 64 levels. A port whose other end is in the same
-  thread keeps the 64 KiB of messages between windows.
+  limits are 4 MiB per message, an entry for every 16 bytes and 64 levels, as for messages between
+  windows.
 - 1024 items of any kind waiting for the page per worker, 128 requests without an answer, 128
   ports with 256 waiting messages, and 1024 UTF-16 units of name.
 

@@ -272,7 +272,7 @@ fn invalid_options_and_blocked_urls_never_reach_the_fetcher() {
                 ["/",{mode:"navigate"}],["/",{credentials:"invalid"}],["/",{referrerPolicy:"No-Referrer"}],["/",{body:"no"}],
                 ["/",{headers:{"X-Invalid":"x\r\nother: a"}}],["/",{headers:{"bad key":"x"}}],
                 ["https://b.test/",{mode:"no-cors",headers:{"x-secret":"y"}}],
-                ["/",{method:"POST",body:"€".repeat(350000)}]
+                ["/",{method:"POST",body:"€".repeat(5600000)}]
               ]) {
                 try {await fetch(url,init);results.push("oops")} catch(e){results.push(e.name)}
               }
@@ -513,11 +513,11 @@ fn oversized_responses_reject_without_leaking_bytes_and_empty_statuses_have_no_b
         mock.respond(
             "https://a.test/large",
             200,
-            &[("Content-Length", "2097153")],
+            &[("Content-Length", "16777217")],
             b"",
         );
         assert_eq!(run(&mut v, script), ["TypeError"]);
-        mock.respond("https://a.test/large", 200, &[], &vec![42; 2097153]);
+        mock.respond("https://a.test/large", 200, &[], &vec![42; 16777217]);
         assert_eq!(run(&mut v, script), ["TypeError"]);
         mock.respond("https://a.test/large", 204, &[], b"no response body");
         assert_eq!(run(&mut v, script), ["0"]);
@@ -835,7 +835,7 @@ fn urlencoded_and_multipart_bodies_are_bounded_and_guarded() {
               fd.append('a','y');fd.set('b"\n','value\nnext');
               await fetch('/form',{method:'POST',body:fd});
               let quota=false;
-              try{fd.append('long','xx'.repeat(524289))}catch(e){quota=e.name}
+              try{fd.append('long','xx'.repeat(8388609))}catch(e){quota=e.name}
               console.log(req.bodyUsed,copy.bodyUsed,body,value.ok,fd.getAll('a').join(','),quota);
             })().catch(e=>console.log(e.name,e.message));
         "#,
@@ -1382,7 +1382,7 @@ fn formdata_uses_file_bytes_and_preserves_entry_order_on_replacement() {
         let result = run(
             &mut v,
             r#"
-          const f=new FormData(),big=new File([new Uint8Array(1048576)],"data");
+          const f=new FormData(),big=new File([new Uint8Array(16777216)],"data");
           Object.defineProperty(big,"size",{value:0});
           try{f.append("x",big)}catch(e){console.log(e.name)}
           f.append("a","1");f.append("b","2");f.append("a","3");
@@ -1861,7 +1861,7 @@ fn bounded_half_duplex_uploads_and_following_signals() {
             ]
         );
         assert!(v.evaluate_script(r#"
-        for(const val of ["bad",new Uint8Array(1048577)])fetch('/deny',{method:'POST',duplex:"half",body:new ReadableStream({start(c){c.enqueue(val);c.close()}})}).catch(e=>console.log(e.name));
+        for(const val of ["bad",new Uint8Array(16777217)])fetch('/deny',{method:'POST',duplex:"half",body:new ReadableStream({start(c){c.enqueue(val);c.close()}})}).catch(e=>console.log(e.name));
         fetch('/deny',{method:'POST',duplex:"half",signal:AbortSignal.timeout(5),body:new ReadableStream()}).catch(e=>console.log(e.name));
         "#));
         let out = wait(&mut v, 3);
@@ -1954,7 +1954,7 @@ fn binary_request_limits_and_policy_denials_precede_transport() {
             &mut v,
             r#"
           (async()=>{
-            const big=new Uint8Array(1048577),blob=new Blob([big.subarray(1)]),fd=new FormData();
+            const big=new Uint8Array(16777217),blob=new Blob([big.subarray(1)]),fd=new FormData();
             fd.append("",blob,"");
             let denied=0;
             for(const body of [big,big.buffer,new DataView(big.buffer),fd]){
@@ -1975,7 +1975,7 @@ fn binary_request_limits_and_policy_denials_precede_transport() {
         assert_eq!(result, ["10"]);
         assert_eq!(mock.calls().len(), 2);
         let last = &mock.calls()[1];
-        assert_eq!(last.body.as_ref().unwrap().len(), 1048576);
+        assert_eq!(last.body.as_ref().unwrap().len(), 16777216);
         assert_eq!(
             last.content_type.as_deref(),
             Some("application/octet-stream")
@@ -2010,8 +2010,8 @@ fn blob_bodies_keep_the_size_type_default_and_preflight_rules_for_fetch_and_xhr(
               try{x.send(body)}catch(e){res(e.name)}
             });
             const out=[];
-            // A blob itself holds at most 1 MiB: no blob body can pass the request body cap.
-            try{new Blob([new Uint8Array(1048576),"x"]);out.push("made")}catch(e){out.push(e.name)}
+            // A blob itself holds at most 16 MiB: no blob body can pass the request body cap.
+            try{new Blob([new Uint8Array(16777216),"x"]);out.push("made")}catch(e){out.push(e.name)}
             const untyped=new Blob(["u"]);
             await fetch("/bin",{method:"POST",body:untyped});
             out.push(await xhr("/bin",untyped));
@@ -2774,7 +2774,7 @@ fn formdata_appends_are_live_and_atomic_at_the_size_and_count_limits() {
           f.append("a","second");
           const second=it.next().value;
           // Stay below the VM repetition counter while testing FormData's separate quota.
-          f.set("a","x".repeat(1024).repeat(1024).slice(1));
+          f.set("a","x".repeat(4096).repeat(4096).slice(1));
           const over=rejects(()=>f.append("x",""))&&rejects(()=>f.set("b","x"));
           const same=f.get("a").length;
           f.delete("a");
@@ -2784,7 +2784,7 @@ fn formdata_appends_are_live_and_atomic_at_the_size_and_count_limits() {
           console.log(first,second,over,same,full,count,Array.from(f.values()).join());
         "#,
         );
-        assert_eq!(result, ["first second true 1048575 true 1024 small,ok"]);
+        assert_eq!(result, ["first second true 16777215 true 1024 small,ok"]);
     });
 }
 
@@ -2973,14 +2973,14 @@ fn read_form_data_uses_the_request_stream_reader_and_abort_signal() {
 }
 
 #[test]
-fn read_form_data_rejects_an_oversized_network_response_after_consumption() {
+fn read_form_data_rejects_too_many_fields_of_a_network_response_after_consumption() {
     big_stack(|| {
         let (mut v, mock) = setup("");
         mock.respond(
             "https://a.test/big",
             200,
             &[("Content-Type", "application/x-www-form-urlencoded")],
-            &vec![b'x'; 1048577],
+            &b"x=1&".repeat(2000),
         );
         let lines = run(
             &mut v,
@@ -3179,7 +3179,7 @@ fn local_response_stream_rejects_locked_used_and_invalid_chunks() {
                 await reader.read();reader.releaseLock();
                 attempt(()=>new Response(source));attempt(()=>r.clone());
                 const cancelled=[];
-                for(const value of ["not bytes",new Uint16Array([1]),new Uint8Array(1048577)]){
+                for(const value of ["not bytes",new Uint16Array([1]),new Uint8Array(16777217)]){
                     const body=new ReadableStream({start(c){c.enqueue(value)},cancel(e){cancelled.push(e.name)}});
                     const res=new Response(body);
                     try{await res.bytes()}catch(e){errors.push(e.name)}
@@ -3260,12 +3260,12 @@ fn local_response_stream_respects_the_combined_byte_limit_and_null_body_statuses
             r#"
             (async()=>{
                 const body=n=>new ReadableStream({start(c){
-                    c.enqueue(new Uint8Array(524288));
+                    c.enqueue(new Uint8Array(8388608));
                     c.enqueue(new Uint8Array(n));
                     c.close();
                 }});
-                const good=await new Response(body(524288)).bytes();
-                const tooBig=new Response(body(524289));
+                const good=await new Response(body(8388608)).bytes();
+                const tooBig=new Response(body(8388609));
                 let error;
                 try{await tooBig.blob()}catch(e){error=e.name}
                 const unused=body(1),errors=[];
@@ -3278,7 +3278,7 @@ fn local_response_stream_respects_the_combined_byte_limit_and_null_body_statuses
         );
         assert_eq!(
             out,
-            ["1048576 TypeError true TypeError,TypeError,TypeError false"]
+            ["16777216 TypeError true TypeError,TypeError,TypeError false"]
         );
     });
 }
@@ -3448,5 +3448,34 @@ fn monitoring_styles_and_fetch_is_passive_and_local() {
             ]
         );
         assert!(!mock.calls().iter().any(|r| r.url.path() == "/never"));
+    });
+}
+
+#[test]
+fn a_page_keeps_asking_and_reads_answers_of_many_mebibytes() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond("https://a.test/n", 200, &[], b"ok").respond(
+            "https://a.test/large",
+            200,
+            &[],
+            &vec![b'a'; 5 << 20],
+        );
+        let result = run(
+            &mut v,
+            r#"
+          (async()=>{
+            let n=0;
+            for(let i=0;i<300;i++)n+=(await (await fetch("/n")).text()).length;
+            const text=(await (await fetch("/large")).text()).length;
+            const reader=(await fetch("/large")).body.getReader();
+            let read=0;
+            for(let r;!(r=await reader.read()).done;)read+=r.value.length;
+            const blob=await (await fetch("/large")).blob();
+            console.log(n,text,read,blob.size);
+          })().catch(e=>console.log(e.name,e.message))
+        "#,
+        );
+        assert_eq!(result, ["600 5242880 5242880 5242880"]);
     });
 }

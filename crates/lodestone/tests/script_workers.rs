@@ -137,8 +137,8 @@ fn reservations_overflow_and_termination_before_startup() {
         all[1].postMessage(1);
         for(const x of all)x.terminate();
         const w=watch(new Worker(url("postMessage('recovered')")));
-        attempt(()=>w.postMessage(new ArrayBuffer(1<<20)));
-        const b=new ArrayBuffer((1<<20)-8);
+        attempt(()=>w.postMessage(new ArrayBuffer(4<<20)));
+        const b=new ArrayBuffer((4<<20)-8);
         for(let i=0;i<8;i++)w.postMessage(b);
         attempt(()=>w.postMessage(1));
         w.terminate();
@@ -699,16 +699,20 @@ fn a_large_message_reaches_a_worker_and_comes_back() {
             };
             c.port1.onmessage = e => {
                 console.log(e.data.length + e.data.slice(-1));
-                // Between two ports of windows the old limit holds.
-                try { d.port1.postMessage(text) } catch (e) { console.log(e.name) }
+                // Between two ports of windows the same limit holds.
+                d.port2.onmessage = e => {
+                    console.log(e.data.length);
+                    try { d.port1.postMessage("a".repeat(1 << 21)) } catch (e) { console.log(e.name) }
+                };
+                d.port1.postMessage(text);
             };
             w.postMessage(0, [c.port2]);
             w.postMessage(text);"#,
             "",
             &[],
-            3,
+            4,
         );
-        assert_eq!(shown, ["400001", "400001?", "QuotaExceededError"]);
+        assert_eq!(shown, ["400001", "400001?", "400000", "QuotaExceededError"]);
     });
 }
 

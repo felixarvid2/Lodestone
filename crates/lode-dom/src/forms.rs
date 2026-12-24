@@ -11,7 +11,7 @@
 //! `checked`, `selected`), so the usual restyle and relayout apply.
 //!
 //! Every scan is bounded: at most [`MAX_SCAN_NODES`] nodes are visited per query, at most
-//! [`MAX_ANCESTOR_STEPS`] ancestors, and at most [`MAX_CONTROL_CHARS`] characters of text are
+//! [`MAX_ANCESTOR_STEPS`] ancestors, and at most [`MAX_CONTROL_CHARS`] characters of a value are
 //! produced, so hostile markup (a select with a million options, a million radio buttons) costs
 //! bounded work per query.
 
@@ -19,11 +19,13 @@ use crate::{Document, ElementData, Mutation, Namespace, NodeData, NodeId};
 
 /// Nodes visited by one scan of a subtree (the options of a `select`, the members of a radio
 /// group, the buttons of a form).
-pub const MAX_SCAN_NODES: usize = 512;
+pub const MAX_SCAN_NODES: usize = 16384;
 /// Ancestors visited when looking for a `form`, `fieldset`, `select` or editing host.
 pub const MAX_ANCESTOR_STEPS: usize = 512;
-/// Characters of a control's text (a value, a label, a textarea's content) that are used.
-pub const MAX_CONTROL_CHARS: usize = 2000;
+/// Characters of a text field's value or a textarea's content that are used.
+pub const MAX_CONTROL_CHARS: usize = 1 << 19;
+/// Characters of a button's or an option's label and of a placeholder.
+pub const MAX_LABEL_CHARS: usize = 2000;
 
 /// Script can choose an explicit direction even for a collapsed selection.
 /// Editor changes derive it from the live anchor and caret.
@@ -1245,8 +1247,12 @@ pub fn input_value(d: &ElementData, ty: InputType) -> String {
     sanitize_input_value(raw, ty)
 }
 
-/// Apply the same text field sanitization to the initial value and script assignments.
+/// Apply the same text field sanitization to the initial value and script assignments. The other
+/// types keep the value as it is: a hidden field can hold a whole document.
 pub fn sanitize_input_value(raw: &str, ty: InputType) -> String {
+    if !ty.is_text_field() {
+        return raw.to_owned();
+    }
     let mut s: String = raw
         .chars()
         .filter(|&c| c != '\n' && c != '\r')
@@ -1607,7 +1613,7 @@ pub fn control_text(doc: &Document, node: NodeId) -> Option<ControlText> {
             .unwrap_or("")
             .chars()
             .filter(|&c| c != '\r')
-            .take(MAX_CONTROL_CHARS)
+            .take(MAX_LABEL_CHARS)
             .collect(),
         placeholder: true,
     };
@@ -1628,9 +1634,11 @@ pub fn control_text(doc: &Document, node: NodeId) -> Option<ControlText> {
                 }));
             }
             if ty.is_push_button() {
-                let v = input_value(d, InputType::Text);
-                return Some(shown(if d.attr("value").is_some() {
-                    v
+                return Some(shown(if let Some(v) = d.attr("value") {
+                    v.chars()
+                        .filter(|&c| c != '\n' && c != '\r')
+                        .take(MAX_LABEL_CHARS)
+                        .collect()
                 } else {
                     match ty {
                         InputType::Submit => "Submit".to_owned(),
@@ -1664,19 +1672,19 @@ pub fn control_text(doc: &Document, node: NodeId) -> Option<ControlText> {
 }
 
 /// The label of an `option` (HTML §4.10.10): `label` if present and non-empty, else its text
-/// with white space stripped and collapsed. At most [`MAX_CONTROL_CHARS`] characters.
+/// with white space stripped and collapsed. At most [`MAX_LABEL_CHARS`] characters.
 pub fn option_label(doc: &Document, option: NodeId) -> String {
     let Some(d) = doc.element(option) else {
         return String::new();
     };
     let raw: String = match d.attr("label") {
-        Some(l) if !l.is_empty() => l.chars().take(MAX_CONTROL_CHARS).collect(),
+        Some(l) if !l.is_empty() => l.chars().take(MAX_LABEL_CHARS).collect(),
         _ => {
             let mut s = String::new();
             for n in doc.descendants(option).take(MAX_SCAN_NODES) {
                 if let NodeData::Text(t) = doc.data(n) {
-                    s.extend(t.chars().take(MAX_CONTROL_CHARS));
-                    if s.len() >= MAX_CONTROL_CHARS {
+                    s.extend(t.chars().take(MAX_LABEL_CHARS));
+                    if s.len() >= MAX_LABEL_CHARS {
                         break;
                     }
                 }
@@ -1694,7 +1702,7 @@ pub fn option_label(doc: &Document, option: NodeId) -> String {
         }
         out.push_str(w);
     }
-    out.chars().take(MAX_CONTROL_CHARS).collect()
+    out.chars().take(MAX_LABEL_CHARS).collect()
 }
 
 /// `:placeholder-shown`: a text field or `textarea` with a non-empty `placeholder` and an
@@ -2340,14 +2348,14 @@ mod tests {
         assert_eq!(list_box_rows(&d, s).len(), MAX_SCAN_NODES);
         // The total label text of one list box is capped.
         let s2 = el(&mut d, r, "select", &[("multiple", "")]);
-        let long = "x".repeat(MAX_CONTROL_CHARS);
+        let long = "x".repeat(MAX_LABEL_CHARS);
         for _ in 0..40 {
             el(&mut d, s2, "option", &[("label", long.as_str())]);
         }
         let rows = list_box_rows(&d, s2);
         let total: usize = rows.iter().map(|r| r.text.chars().count()).sum();
         assert!(total <= MAX_LIST_BOX_CHARS);
-        assert_eq!(rows.len(), MAX_LIST_BOX_CHARS / MAX_CONTROL_CHARS);
+        assert_eq!(rows.len(), MAX_LIST_BOX_CHARS / MAX_LABEL_CHARS);
     }
 
     #[test]
@@ -2688,7 +2696,7 @@ mod tests {
         let (mut d, r) = root();
         let t = el(&mut d, r, "input", &[]);
         let ta = el(&mut d, r, "textarea", &[]);
-        d.set_control_value(t, &"a\n".repeat(5000));
+        d.set_control_value(t, &"a\n".repeat(600_000));
         assert_eq!(current_text(&d, t).chars().count(), MAX_CONTROL_CHARS);
         assert!(!current_text(&d, t).contains('\n'));
         d.set_control_value(ta, "a\r\nb\rc");

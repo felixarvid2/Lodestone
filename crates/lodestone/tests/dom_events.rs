@@ -2573,7 +2573,7 @@ fn picker_denial_cancel_reset_and_caps() {
                         name: "a".into(),
                         content_type: String::new(),
                         last_modified: 0,
-                        bytes: vec![0; if n == 1 { 1048577 } else { 0 }],
+                        bytes: vec![0; if n == 1 { 16777217 } else { 0 }],
                     }])
                 }
             }

@@ -648,7 +648,7 @@ fn hostile_list_box_stays_bounded() {
     let (_v, f) = render(&body, 300, 200);
     assert_eq!(f.width, 300);
     assert_eq!(some_size(&f).1, 70.0);
-    // A 300 KB option label is cut at MAX_CONTROL_CHARS; the box is clipped to the view.
+    // A 300 KB option label is cut at MAX_LABEL_CHARS; the box is clipped to the view.
     let huge = "x".repeat(300_000);
     let (_v, f) = render(
         &format!("<select multiple size=3><option selected>{huge}</select>"),

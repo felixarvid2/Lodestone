@@ -833,7 +833,7 @@ fn cssom_rule_mutations_restyle_and_external_rules_stay_opaque() {
 }
 
 #[test]
-fn constructed_sheets_apply_media_and_respect_csp() {
+fn constructed_sheets_apply_media_and_are_free_of_style_src() {
     big_stack(|| {
         let script = r#"const sheet=new CSSStyleSheet();sheet.replaceSync("@media (min-width: 100px){body{background:blue}}");
           document.adoptedStyleSheets=[sheet];console.log(sheet.cssRules[0].cssRules[0].selectorText);"#;
@@ -849,10 +849,13 @@ fn constructed_sheets_apply_media_and_respect_csp() {
         assert_eq!(&v.render().rgba[..4], &[255, 0, 0, 255]);
         run(&mut v, "document.adoptedStyleSheets=[]");
         assert_eq!(&v.render().rgba[..4], &[255; 4]);
-        let (mut denied, _) =
-            load(r#"<meta http-equiv="Content-Security-Policy" content="style-src 'none'"><body>"#);
-        assert_eq!(one(&mut denied, script), "body");
-        assert_eq!(&denied.render().rgba[..4], &[255; 4]);
+        // As in Chromium: the script that makes one may set any style through the CSSOM.
+        let (mut strict, _) = load(
+            r#"<meta http-equiv="Content-Security-Policy" content="style-src 'none'"><style>body{background:red}</style><body>"#,
+        );
+        assert_eq!(&strict.render().rgba[..4], &[255; 4]);
+        assert_eq!(one(&mut strict, script), "body");
+        assert_eq!(&strict.render().rgba[..4], &[0, 0, 255, 255]);
     })
 }
 

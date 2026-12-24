@@ -50,7 +50,7 @@ pub struct StorageConfig {
 impl Default for StorageConfig {
     fn default() -> Self {
         Self {
-            quota_bytes: 1024 * 1024,
+            quota_bytes: MAX_STORAGE_BYTES,
             private: false,
             backend: None,
         }
@@ -282,9 +282,8 @@ impl StorageHost for PageStorage {
             .map_or(0, |db| db.usage());
         Ok((
             local + session + indexed,
-            self.local.limit * 2
-                + self.session.limit * 2
-                + (self.local.limit * 2).min(2 * 1024 * 1024),
+            // Local storage and IndexedDB have the same quota.
+            self.local.limit * 4 + self.session.limit * 2,
         ))
     }
     fn databases(&self) -> Result<Rc<lode_js::dom::storage::DatabaseArea>, StorageError> {

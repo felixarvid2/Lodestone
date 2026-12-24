@@ -489,7 +489,7 @@ fn list_box_option_and_group_styles_shape_the_rows() {
 
 #[test]
 fn control_text_is_capped() {
-    let long = "x".repeat(100_000);
+    let long = "x".repeat(600_000);
     let b = layout_control(
         "input",
         &[("value", long.as_str())],

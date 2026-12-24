@@ -469,9 +469,16 @@ fn side_and_pixel_limits_apply_separately() {
     ));
     // One pixel over the side limit.
     assert!(matches!(
-        probe(&png_header_only(16385, 1), &ImageLimits::DEFAULT),
+        probe(&png_header_only(65536, 1), &ImageLimits::DEFAULT),
         Err(ImageError::TooLarge { .. })
     ));
+    // A long strip under it.
+    let strip = png(&solid(1, 40000, [0, 0, 0, 255]));
+    assert_eq!(probe(&strip, &ImageLimits::DEFAULT), Ok((1, 40000)));
+    assert_eq!(
+        decode(&strip, &ImageLimits::DEFAULT).unwrap().height(),
+        40000
+    );
     // A small limit set by the caller (the per-page budget).
     let small = ImageLimits {
         max_pixels: 10,

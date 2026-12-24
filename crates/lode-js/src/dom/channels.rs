@@ -2,10 +2,7 @@
 //! Transfer copies the graph before detaching anything from the sender.
 use super::{
     Shared, events, illegal,
-    navigation::{
-        MAX_STATE_BYTES,
-        state::{HistoryState, MAX_DATA_BYTES},
-    },
+    navigation::state::{HistoryState, MAX_DATA_BYTES},
     transferables::Transferables,
     windows::{Message, host_of},
 };
@@ -125,14 +122,7 @@ fn op(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             "start" if !bc => h.start_port(id),
             "post" | "publish" if bc == (cmd == "publish") => {
                 let list = args.get(3).cloned().unwrap_or_default();
-                // The way to or from a worker has the budget of the workers.
-                let leaves = !bc && h.peer(id).is_none_or(|p| super::workers::holds(ctx, p));
-                let most = if leaves {
-                    MAX_DATA_BYTES
-                } else {
-                    MAX_STATE_BYTES
-                };
-                let message = copy(&s, &value, &list, Some(id), most, ctx)?;
+                let message = copy(&s, &value, &list, Some(id), MAX_DATA_BYTES, ctx)?;
                 h.send_port(id, message);
             }
             _ => return Err(illegal()),

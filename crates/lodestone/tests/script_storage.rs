@@ -671,10 +671,10 @@ fn indexeddb_upgrades_indexes_cursors_abort_and_origin_lifetime() {
     });
 }
 #[test]
-fn an_indexeddb_record_holds_a_mebibyte() {
+fn an_indexeddb_record_holds_four_mebibytes() {
     big_stack(|| {
         let e = engine(StorageConfig {
-            quota_bytes: 4 << 20,
+            quota_bytes: 5 << 20,
             ..Default::default()
         });
         let mut v = view(&e, pages(&[PAGE]));
@@ -686,9 +686,10 @@ const q=indexedDB.open("large");
 q.onupgradeneeded=()=>q.result.createObjectStore("s");
 q.onsuccess=()=>{
   const t=q.result.transaction("s","readwrite"),s=t.objectStore("s");
-  s.put(new ArrayBuffer((1<<20)-1024),"k");
-  try{s.put("a".repeat(1<<19),"long")}catch(e){console.log(e.name)}
-  try{structuredClone("a".repeat(40000))}catch(e){console.log(e.name)}
+  s.put(new ArrayBuffer((4<<20)-1024),"k");
+  try{s.put("a".repeat(1<<21),"long")}catch(e){console.log(e.name)}
+  try{structuredClone("a".repeat(1<<23))}catch(e){console.log(e.name)}
+  console.log(structuredClone(Array.from({length:100000},(_,i)=>i)).length,structuredClone(new Set(Array(5000).keys())).size);
   t.oncomplete=()=>q.result.transaction("s").objectStore("s").getAll().onsuccess=
     e=>console.log(e.target.result.map(b=>b.byteLength).join());
 };
@@ -697,7 +698,12 @@ q.onerror=()=>console.log(q.error.name);
         );
         assert_eq!(
             lines,
-            ["QuotaExceededError", "QuotaExceededError", "1047552"]
+            [
+                "QuotaExceededError",
+                "QuotaExceededError",
+                "100000 5000",
+                "4193280"
+            ]
         );
     });
 }

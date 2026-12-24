@@ -333,7 +333,7 @@ fn response_limits_and_opaque_documents_cannot_leak_messages() {
         mock.respond(
             STREAM,
             200,
-            &[MIME, ("Content-Length", "2097153")],
+            &[MIME, ("Content-Length", "16777217")],
             b"data: too large\n\n",
         );
         assert_closed(&mut v, STREAM, false);

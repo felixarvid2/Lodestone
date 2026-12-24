@@ -139,7 +139,7 @@
             try{bytes=byteLength(value)}catch{}
         }
         if(s.status!=="open")throw err();
-        if(s.count>=1024||s.bytes+bytes>2097152)throw limit();
+        if(s.count>=1024||s.bytes+bytes>33554432)throw limit();
         s.bytes+=bytes;s.weight+=weight;s.count++;
         return {__proto__:null,value,bytes,weight};
     }
@@ -239,7 +239,7 @@
     }
     // Byte streams own transferred buffers until the corresponding read resolves.
     // Charge complete backing stores, including views into a much larger buffer.
-    const cap=2097152, min=C.min, integer=C.isSafeInteger;
+    const cap=33554432, min=C.min, integer=C.isSafeInteger;
     const typeOf=C.typedTag;
     const offsetOf=record.typedOffset,len=record.typedLength;
     const viewOffset=record.dataViewOffset,viewLen=record.dataViewLength;

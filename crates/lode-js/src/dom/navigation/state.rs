@@ -32,10 +32,15 @@ fn codec(ctx: &mut Context, args: &[JsValue]) -> JsResult<JsValue> {
     f.call(&JsValue::undefined(), args, ctx)
 }
 
-pub const MAX_STATE_BYTES: usize = 64 * 1024;
-/// The most a copy may charge that a worker or an IndexedDB record gets.
-pub(in crate::dom) const MAX_DATA_BYTES: usize = 1 << 20;
-const MAX_ITEMS: usize = 2048;
+/// The most a history entry's state may charge.
+pub const MAX_STATE_BYTES: usize = 1 << 20;
+/// The most a message (to a window, a port or a worker) or an IndexedDB record may charge.
+pub(in crate::dom) const MAX_DATA_BYTES: usize = 4 << 20;
+/// The most `structuredClone` may charge: its copy stays in the realm that asked for it.
+pub(in crate::dom) const MAX_CLONE_BYTES: usize = 16 << 20;
+/// A copy may have one entry or property for each of these bytes that it may charge, which is
+/// about what an array of numbers charges.
+const BYTES_PER_ITEM: usize = 16;
 
 #[derive(Clone, Debug)]
 pub struct HistoryState(Arc<Graph>);
@@ -77,6 +82,7 @@ struct Writer<'a> {
     todo: Vec<(JsObject, usize)>,
     depth: usize,
     items: usize,
+    most: usize,
 }
 
 impl Writer<'_> {
@@ -167,7 +173,7 @@ impl Writer<'_> {
                     .to_std_string_lossy();
                 let n = a.length(ctx)? as usize - 1;
                 self.items += n;
-                if self.items > MAX_ITEMS {
+                if self.items > self.most {
                     return Err(exception(
                         self.proto,
                         "QuotaExceededError",
@@ -204,7 +210,7 @@ impl Writer<'_> {
         };
         // Avoid allocating an entire property list for dense indexed objects
         // just to reject it. The length check alone misses ordinary objects.
-        let left = MAX_ITEMS - self.items;
+        let left = self.most - self.items;
         if o.element_indices(left + 1, ctx)?.len() > left {
             return Err(exception(
                 self.proto,
@@ -214,7 +220,7 @@ impl Writer<'_> {
         }
         let keys = o.own_property_keys(ctx)?;
         self.items += keys.len();
-        if self.items > MAX_ITEMS {
+        if self.items > self.most {
             return Err(exception(
                 self.proto,
                 "QuotaExceededError",
@@ -274,7 +280,7 @@ impl HistoryState {
         ports: &[JsObject],
         available: usize,
     ) -> JsResult<Self> {
-        let limit = available.min(MAX_DATA_BYTES);
+        let limit = available.min(MAX_CLONE_BYTES);
         let mut writer = Writer {
             ports,
             proto,
@@ -283,6 +289,7 @@ impl HistoryState {
             todo: vec![],
             depth: 0,
             items: 0,
+            most: limit / BYTES_PER_ITEM,
         };
         let root = writer.value(value)?;
         let mut nodes = Vec::new();

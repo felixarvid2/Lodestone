@@ -22,6 +22,14 @@ fn hash(name: &str, algorithm: &'static Algorithm, bytes: &[u8]) -> String {
     format!("{name}-{value}")
 }
 
+/// The digests of a `<style>` element's text that a policy's hash sources can name.
+pub(crate) fn style_hashes(text: &str) -> Vec<String> {
+    ["sha256", "sha384", "sha512"]
+        .into_iter()
+        .filter_map(|name| Some(hash(name, algorithm(name)?, text.as_bytes())))
+        .collect()
+}
+
 pub(crate) fn inline_refusal<'a>(
     csp: &'a Csp,
     nonce: Option<&str>,
