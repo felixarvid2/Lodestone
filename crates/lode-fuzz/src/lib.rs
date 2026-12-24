@@ -378,6 +378,14 @@ pub fn fuzz_css(data: &[u8]) {
             }
             if let Some(body) = rule.body {
                 use lode_css::CssomBlock;
+                if rule.kind == "page" {
+                    let _ = lode_css::page_prelude(&rule.prelude, false);
+                    if let Some(mut style) = lode_css::PageStyle::parse(&body) {
+                        let _ = style.set("margin", &body, "");
+                        let _ = style.css_text();
+                        style.remove("padding");
+                    }
+                }
                 if rule.kind == "counter-style" {
                     let _ = lode_css::CounterRuleText::parse(&rule.prelude, &body, None);
                 }

@@ -794,6 +794,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         })?
         .root();
     let protos = Rc::new(interfaces::install(ctx)?);
+    let rule_style = inline_style::install(ctx)?;
     collections::install(ctx)?;
     let shared = Shared::new(ctx, doc, protos.clone(), true);
     events::finish_install(ctx, &shared)?;
@@ -819,7 +820,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     named_window::install(ctx, &protos.window, &protos.event_target)?;
     let matrix = matrix::install(ctx)?;
     // Before any page script: the DOM's primordials for the lazy bindings are captured here.
-    let lazy = lazy::Lazy::extend_with_dom(ctx, matrix)?;
+    let lazy = lazy::Lazy::extend_with_dom(ctx, matrix, rule_style)?;
     reflection::install(ctx, &lazy, &protos)?;
     media::install(ctx, &lazy)?;
     geometry::install(ctx, &lazy, &protos.element)?;
