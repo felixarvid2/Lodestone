@@ -1168,7 +1168,7 @@ pub(crate) enum Value {
     /// `display: -webkit-box` (true) or any other `display` (false); `-webkit-box-orient: vertical`.
     Flag(bool),
     Visibility(Visibility),
-    TouchNone(bool),
+    TouchAction(crate::TouchAction),
     SmoothScroll(bool),
     ScrollSnapType(crate::ScrollSnapType),
     ScrollSnapAlign(crate::ScrollSnapAlign),
@@ -6425,7 +6425,7 @@ fn parse_specified(
                 "-webkit-left" => TextAlign::WebkitLeft,
                 "-webkit-right" => TextAlign::WebkitRight,
                 "-webkit-center" => TextAlign::WebkitCenter,
-                "match-parent" => {
+                "match-parent" | "-webkit-match-parent" => {
                     spec(out, Prop::TextAlign, Value::TextAlignMatchParent);
                     return Some(());
                 }
@@ -6481,7 +6481,7 @@ fn parse_specified(
             let b = match kw(one()?)?.as_str() {
                 "normal" => UnicodeBidi::Normal,
                 "embed" => UnicodeBidi::Embed,
-                "isolate" => UnicodeBidi::Isolate,
+                "isolate" | "-webkit-isolate" => UnicodeBidi::Isolate,
                 "bidi-override" => UnicodeBidi::BidiOverride,
                 "isolate-override" => UnicodeBidi::IsolateOverride,
                 "plaintext" => UnicodeBidi::Plaintext,
@@ -6879,7 +6879,7 @@ fn parse_specified(
         "mask-origin" => spec(
             out,
             Prop::MaskOrigin,
-            Value::BgBox(background::parse_box(toks)?),
+            Value::BgBox(mask::parse_origin(toks)?),
         ),
         "mask-clip" => spec(
             out,
@@ -7006,7 +7006,10 @@ fn parse_specified(
         ),
         "shape-margin" => spec(out, Prop::ShapeMargin, Value::Lp(lp_one(false)?)),
         "mix-blend-mode" => {
-            let v = BlendMode::from_keyword(&kw(one()?)?)?;
+            let v = match kw(one()?)?.as_str() {
+                "plus-lighter" => BlendMode::PlusLighter,
+                k => BlendMode::from_keyword(k)?,
+            };
             spec(out, Prop::MixBlendMode, Value::MixBlendMode(v));
         }
         "isolation" => {
@@ -7086,9 +7089,11 @@ fn parse_specified(
             Value::ObjectViewBox(parse_view_box(toks)?),
         ),
         "image-rendering" => {
-            // `smooth` and `high-quality` are hints for the default smoothing.
+            // The other three are hints for the default smoothing.
             let v = match kw(one()?)?.as_str() {
-                "auto" | "smooth" | "high-quality" => crate::ImageRendering::Auto,
+                "auto" | "smooth" | "high-quality" | "-webkit-optimize-contrast" => {
+                    crate::ImageRendering::Auto
+                }
                 "pixelated" => crate::ImageRendering::Pixelated,
                 "crisp-edges" => crate::ImageRendering::CrispEdges,
                 _ => return None,
@@ -7149,12 +7154,9 @@ fn parse_specified(
             spec(out, Prop::Visibility, Value::Visibility(v));
         }
         "touch-action" => {
-            let v = match kw(one()?)?.as_str() {
-                "none" => true,
-                "auto" | "manipulation" => false,
-                _ => return None,
-            };
-            spec(out, Prop::TouchAction, Value::TouchNone(v));
+            let words = toks.iter().map(kw).collect::<Option<Vec<_>>>()?;
+            let v = crate::TouchAction::parse(&words)?;
+            spec(out, Prop::TouchAction, Value::TouchAction(v));
         }
         "scroll-behavior" => {
             let v = match kw(one()?)?.as_str() {
@@ -7245,21 +7247,16 @@ fn parse_specified(
         "letter-spacing" => {
             let v = match toks {
                 [t] if kw(t).as_deref() == Some("normal") => Lp::Len(Length::Px(0.0)),
-                // A length (or a `calc()` without percentages); never a percentage.
-                [Token::Percentage(_)] => return None,
-                [_] => parse_lp(toks, true)?,
-                _ => parse_calc_lp(toks, false)?,
+                // A percentage is of the font size (CSS Text 4 §8.2).
+                _ => parse_lp(toks, true)?,
             };
             spec(out, Prop::LetterSpacing, Value::Lp(v));
         }
         "word-spacing" => {
-            // `normal` or a length (CSS Text 3 §8.1). Percentages (of the advance of U+0020)
-            // are not implemented, so they are invalid rather than silently ignored.
+            // `normal`, a length or a percentage of the font size (CSS Text 4 §8.1).
             let v = match toks {
                 [t] if kw(t).as_deref() == Some("normal") => Lp::Len(Length::Px(0.0)),
-                [Token::Percentage(_)] => return None,
-                [_] => parse_lp(toks, true)?,
-                _ => parse_calc_lp(toks, false)?,
+                _ => parse_lp(toks, true)?,
             };
             spec(out, Prop::WordSpacing, Value::Lp(v));
         }
@@ -7696,6 +7693,8 @@ fn parse_specified(
                 "left" => Clear::Left,
                 "right" => Clear::Right,
                 "both" => Clear::Both,
+                "inline-start" => Clear::InlineStart,
+                "inline-end" => Clear::InlineEnd,
                 _ => return None,
             };
             spec(out, Prop::Clear, Value::Clear(v));
@@ -7774,10 +7773,18 @@ fn parse_specified(
         }
         "align-content" => {
             let (safe, toks) = overflow_position(toks)?;
-            let [t] = toks else {
-                return None;
+            let t = match toks {
+                [t] => t,
+                [first, t]
+                    if kw(first).as_deref() == Some("first")
+                        && kw(t).as_deref() == Some("baseline") =>
+                {
+                    t
+                }
+                _ => return None,
             };
             let a = match kw(t)?.as_str() {
+                "baseline" => AlignContent::Baseline,
                 "center" if safe => AlignContent::SafeCenter,
                 "end" if safe => AlignContent::SafeEnd,
                 "flex-end" if safe => AlignContent::SafeFlexEnd,

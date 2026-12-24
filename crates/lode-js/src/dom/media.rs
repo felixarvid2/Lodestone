@@ -81,7 +81,9 @@ fn init(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             last,
         })
         .map_err(|_| illegal())?;
-    Ok(JsString::from(text.trim()).into())
+    // Serialized as a list of queries, with `not all` for a malformed one.
+    let shown = MediaCondition::cssom_queries(&text).map(|q| q.join(", "));
+    Ok(JsString::from(shown.as_deref().unwrap_or(text.trim())).into())
 }
 
 fn matches(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {

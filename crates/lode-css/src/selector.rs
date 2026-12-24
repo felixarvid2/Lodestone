@@ -2329,10 +2329,6 @@ fn parse_nth_arg(
         }
         let (a, b) = parse_an_plus_b(&toks[arg_start..of_at])
             .ok_or_else(|| String::from("invalid an+b expression"))?;
-        // `of` must be followed by whitespace, then the selector list.
-        if toks.get(of_at + 1) != Some(&Token::Whitespace) {
-            return Err("expected whitespace after `of`".into());
-        }
         let mut p = of_at + 1;
         // S is a list of complex selectors, parsed like the unforgiving `:not()` list (one
         // invalid selector, or an empty one, invalidates the whole selector). The list stops
@@ -2770,6 +2766,21 @@ fn parse_complex_counted(
             highlight_name = Some(std::sync::Arc::from(name.as_str()));
         }
         pos += len;
+        // Nothing but a few states may follow, so whatever the forgiving `:is()` and `:where()`
+        // hold is dropped: `p::after:where(.x)` is `p::after:where()`, which selects nothing.
+        while let (Some(Token::Colon), Some(Token::Function(name))) =
+            (toks.get(pos), toks.get(pos + 1))
+            && (name.eq_ignore_ascii_case("is") || name.eq_ignore_ascii_case("where"))
+        {
+            let (end, closed) = crate::parser::skip_block(toks, pos + 1);
+            if !closed {
+                break;
+            }
+            pos = end;
+            if let Some(last) = parts.last_mut() {
+                last.compound.pseudos.push(Pseudo::State(State::Never));
+            }
+        }
         if pos < toks.len() {
             return Err("a pseudo-element must end the selector".into());
         }

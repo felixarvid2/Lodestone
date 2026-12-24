@@ -7454,6 +7454,7 @@ fn blend_mode(m: lode_css::BlendMode) -> tiny_skia::BlendMode {
         M::Saturation => B::Saturation,
         M::Color => B::Color,
         M::Luminosity => B::Luminosity,
+        M::PlusLighter => B::Plus,
     }
 }
 

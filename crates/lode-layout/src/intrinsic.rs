@@ -676,10 +676,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let avoids = crate::block::avoids_floats(c);
             if float || avoids {
                 use lode_css::Clear;
-                if matches!(c.style.clear, Clear::Left | Clear::Both) {
+                if matches!(
+                    c.style.clear,
+                    Clear::Left | Clear::InlineStart | Clear::Both
+                ) {
                     left = 0.0;
                 }
-                if matches!(c.style.clear, Clear::Right | Clear::Both) {
+                if matches!(c.style.clear, Clear::Right | Clear::InlineEnd | Clear::Both) {
                     right = 0.0;
                 }
             }
@@ -832,8 +835,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 let side = crate::block::float_side(node.style.float, false);
                 let below = match node.style.clear {
                     Clear::None => false,
-                    Clear::Left => before == Some(Float::Left),
-                    Clear::Right => before == Some(Float::Right),
+                    Clear::Left | Clear::InlineStart => before == Some(Float::Left),
+                    Clear::Right | Clear::InlineEnd => before == Some(Float::Right),
                     Clear::Both => before.is_some(),
                 };
                 before = Some(side);

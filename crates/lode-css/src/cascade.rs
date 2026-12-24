@@ -3491,10 +3491,10 @@ fn compute_element_into(
         Act::Value(Value::Appearance(v)) => *v,
         Act::Value(_) => crate::Appearance::None,
     };
-    s.touch_none = match act(cascaded, Prop::TouchAction) {
-        Act::Inherit => parent.touch_none,
-        Act::Value(Value::TouchNone(v)) => *v,
-        _ => false,
+    s.touch_action = match act(cascaded, Prop::TouchAction) {
+        Act::Inherit => parent.touch_action,
+        Act::Value(Value::TouchAction(v)) => *v,
+        _ => crate::TouchAction::AUTO,
     };
     s.smooth_scroll = match act(cascaded, Prop::ScrollBehavior) {
         Act::Inherit => parent.smooth_scroll,
@@ -3716,14 +3716,16 @@ fn compute_element_into(
         Act::Inherit => parent.letter_spacing,
         Act::Initial => 0.0,
         Act::Value(Value::Lp(Lp::Len(l))) => clamp_length(l.resolve(&ctx)),
-        Act::Value(Value::Lp(Lp::Calc(c))) => clamp_length(calc_px(c, &ctx, 0.0)),
+        Act::Value(Value::Lp(Lp::Percent(p))) => clamp_length(p / 100.0 * s.font_size),
+        Act::Value(Value::Lp(Lp::Calc(c))) => clamp_length(calc_px(c, &ctx, s.font_size)),
         Act::Value(_) => parent.letter_spacing,
     };
     s.word_spacing = match act(cascaded, Prop::WordSpacing) {
         Act::Inherit => parent.word_spacing,
         Act::Initial => 0.0,
         Act::Value(Value::Lp(Lp::Len(l))) => clamp_length(l.resolve(&ctx)),
-        Act::Value(Value::Lp(Lp::Calc(c))) => clamp_length(calc_px(c, &ctx, 0.0)),
+        Act::Value(Value::Lp(Lp::Percent(p))) => clamp_length(p / 100.0 * s.font_size),
+        Act::Value(Value::Lp(Lp::Calc(c))) => clamp_length(calc_px(c, &ctx, s.font_size)),
         Act::Value(_) => parent.word_spacing,
     };
     s.tab_size = match act(cascaded, Prop::TabSize) {

@@ -847,6 +847,8 @@ pub enum AlignContent {
     SafeCenter,
     SafeEnd,
     SafeFlexEnd,
+    /// `[first] baseline`; no baselines are shared, so it falls back to the start (§4.3).
+    Baseline,
 }
 
 impl AlignContent {
@@ -1380,7 +1382,7 @@ impl ContainerSizes {
 }
 
 /// `mix-blend-mode` (Compositing and Blending 1 §3.1): how an element's group is blended with
-/// what is behind it. `plus-lighter` is not supported (the parser rejects it).
+/// what is behind it.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum BlendMode {
     #[default]
@@ -1400,6 +1402,8 @@ pub enum BlendMode {
     Saturation,
     Color,
     Luminosity,
+    /// `plus-lighter` (Compositing 2 §9.2): the sum of both premultiplied colours.
+    PlusLighter,
 }
 
 impl BlendMode {
@@ -2000,6 +2004,75 @@ pub enum Clear {
     Left,
     Right,
     Both,
+    /// The start and end side of the containing block's inline axis.
+    InlineStart,
+    InlineEnd,
+}
+
+/// `touch-action` (Pointer Events 3 §7): what a touch may do besides sending events.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct TouchAction(u8);
+
+impl TouchAction {
+    pub const NONE: Self = Self(0);
+    pub const MANIPULATION: Self = Self(0x1f);
+    pub const AUTO: Self = Self(0x3f);
+    const NAMES: [(&'static str, u8); 7] = [
+        ("pan-x", 0x03),
+        ("pan-left", 0x01),
+        ("pan-right", 0x02),
+        ("pan-y", 0x0c),
+        ("pan-up", 0x04),
+        ("pan-down", 0x08),
+        ("pinch-zoom", 0x10),
+    ];
+
+    /// Whether the touch may scroll along the x and the y axis.
+    pub fn pans(self) -> (bool, bool) {
+        (self.0 & 0x03 != 0, self.0 & 0x0c != 0)
+    }
+
+    /// `auto | none | manipulation | [[pan-x | pan-left | pan-right] || [pan-y | pan-up |
+    /// pan-down] || pinch-zoom]` of lower-case keywords.
+    pub(crate) fn parse(words: &[String]) -> Option<Self> {
+        if let [word] = words {
+            match word.as_str() {
+                "auto" => return Some(Self::AUTO),
+                "none" => return Some(Self::NONE),
+                "manipulation" => return Some(Self::MANIPULATION),
+                _ => {}
+            }
+        }
+        let mut bits = 0;
+        for word in words {
+            let (_, bit) = Self::NAMES.into_iter().find(|(name, _)| name == word)?;
+            // One word for each group.
+            let group = [0x03, 0x0c, 0x10].into_iter().find(|g| bit & g != 0)?;
+            if bits & group != 0 {
+                return None;
+            }
+            bits |= bit;
+        }
+        (bits != 0).then_some(Self(bits))
+    }
+
+    pub(crate) fn to_css(self) -> String {
+        match self {
+            Self::AUTO => return "auto".into(),
+            Self::NONE => return "none".into(),
+            Self::MANIPULATION => return "manipulation".into(),
+            _ => {}
+        }
+        let mut rest = self.0;
+        let mut words = Vec::new();
+        for (name, bits) in Self::NAMES {
+            if rest & bits == bits {
+                rest &= !bits;
+                words.push(name);
+            }
+        }
+        words.join(" ")
+    }
 }
 
 /// `position`. `sticky` boxes are laid out in flow like `relative` without an offset; the offset
@@ -3443,6 +3516,8 @@ pub enum GradientDirection {
     /// `to <corner>`: the gradient line is perpendicular to the diagonal through the other two
     /// corners ("magic corners", CSS Images 3 §3.1.1), so the 50% line passes through them.
     Corner { right: bool, bottom: bool },
+    /// From one corner straight to the opposite one, as `-webkit-gradient()` draws it.
+    Diagonal { right: bool, bottom: bool },
 }
 
 /// A point of a gradient (`at <position>`) as `percent * size + px` on each axis, relative to
@@ -4150,7 +4225,7 @@ pub struct ComputedStyle {
     pub visibility: Visibility,
     /// Inherited. `none` makes the element transparent to hit testing.
     pub pointer_events: PointerEvents,
-    pub touch_none: bool,
+    pub touch_action: TouchAction,
     pub smooth_scroll: bool,
     /// Inherited.
     pub cursor: Cursor,
@@ -4864,7 +4939,7 @@ impl Default for ComputedStyle {
             webkit_box_vertical: false,
             visibility: Visibility::Visible,
             pointer_events: PointerEvents::Auto,
-            touch_none: false,
+            touch_action: TouchAction::AUTO,
             smooth_scroll: false,
             cursor: Cursor::Auto,
             cursor_images: Default::default(),

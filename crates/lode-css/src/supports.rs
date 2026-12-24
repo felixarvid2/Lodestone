@@ -184,10 +184,37 @@ fn parse_in_parens(toks: &[Token], depth: usize, ns: &Namespaces) -> Option<(boo
                 _ => false,
             }
         }
+        Token::Function(name) if name.eq_ignore_ascii_case("at-rule") => {
+            matches!(trim_ws(inner), [Token::AtKeyword(rule)] if is_at_rule(rule))
+        }
         Token::Function(_) => false,
         _ => paren_value(trim_ws(inner), depth, ns),
     };
     Some((value, end))
+}
+
+/// Whether the parser has the rule `@name` (CSS Conditional 5 §2.1). `@charset` is no at-rule.
+fn is_at_rule(name: &str) -> bool {
+    const RULES: &[&str] = &[
+        "import",
+        "namespace",
+        "media",
+        "container",
+        "supports",
+        "layer",
+        "scope",
+        "starting-style",
+        "counter-style",
+        "keyframes",
+        "-webkit-keyframes",
+        "font-face",
+        "font-feature-values",
+        "property",
+        "position-try",
+        "page",
+        "font-palette-values",
+    ];
+    RULES.iter().any(|r| r.eq_ignore_ascii_case(name))
 }
 
 /// The content of `( ... )`: a nested condition, a declaration, or `<general-enclosed>`.

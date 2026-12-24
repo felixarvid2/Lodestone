@@ -66,7 +66,8 @@ fn gradient(g: &Gradient) -> String {
             match dir {
                 GradientDirection::Angle(180.0) => String::new(),
                 GradientDirection::Angle(a) => format!("{}deg", scalar(a)),
-                GradientDirection::Corner { right, bottom } => format!(
+                GradientDirection::Corner { right, bottom }
+                | GradientDirection::Diagonal { right, bottom } => format!(
                     "to {} {}",
                     if right { "right" } else { "left" },
                     if bottom { "bottom" } else { "top" }

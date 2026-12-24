@@ -717,6 +717,7 @@ fn blend(b: BlendMode) -> &'static str {
         BlendMode::Saturation => "saturation",
         BlendMode::Color => "color",
         BlendMode::Luminosity => "luminosity",
+        BlendMode::PlusLighter => "plus-lighter",
     }
 }
 
@@ -1139,6 +1140,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             AlignContent::SafeEnd => "safe end",
             AlignContent::SafeFlexEnd => "safe flex-end",
             AlignContent::Start => "start",
+            AlignContent::Baseline => "baseline",
             AlignContent::End => "end",
         }
         .into()
@@ -1368,6 +1370,8 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             Clear::Left => "left",
             Clear::Right => "right",
             Clear::Both => "both",
+            Clear::InlineStart => "inline-start",
+            Clear::InlineEnd => "inline-end",
         }
         .into()
     }),
@@ -2304,9 +2308,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         crate::animation::serialize_timeline_scope(s)
     }),
     ("top", |s, u| inset(s, u, 0)),
-    ("touch-action", |s, _| {
-        if s.touch_none { "none" } else { "auto" }.into()
-    }),
+    ("touch-action", |s, _| s.touch_action.to_css()),
     ("transform", |s, u| transform(s, u)),
     ("transform-origin", |s, u| transform_origin(s, u)),
     ("transform-style", |s, _| s.transform_style.to_css().into()),

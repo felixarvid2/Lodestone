@@ -38,6 +38,8 @@ fn clear_parses_all_four_values() {
     assert_eq!(p_style("clear: left").clear, Clear::Left);
     assert_eq!(p_style("clear: right").clear, Clear::Right);
     assert_eq!(p_style("clear: both").clear, Clear::Both);
+    assert_eq!(p_style("clear: inline-start").clear, Clear::InlineStart);
+    assert_eq!(p_style("clear: inline-end").clear, Clear::InlineEnd);
     // The initial value.
     assert_eq!(p_style("color: red").clear, Clear::None);
     // Case-insensitive keyword.
@@ -45,14 +47,8 @@ fn clear_parses_all_four_values() {
 }
 
 #[test]
-fn clear_rejects_the_logical_keywords_and_other_values() {
-    for decl in [
-        "clear: inline-start",
-        "clear: inline-end",
-        "clear: auto",
-        "clear: left right",
-        "clear: 1px",
-    ] {
+fn clear_rejects_other_values() {
+    for decl in ["clear: auto", "clear: left right", "clear: 1px"] {
         let (p, _, diagnostics) = compute(&format!("p {{ clear: left; {decl} }}"));
         assert_eq!(p.clear, Clear::Left, "{decl} is invalid");
         assert_eq!(diagnostics, 1, "{decl} reports one diagnostic");
@@ -83,10 +79,10 @@ fn supports_reports_clear() {
     };
     assert_eq!(width("(clear: both)"), LengthPercentageAuto::Px(2.0));
     assert_eq!(width("(clear: none)"), LengthPercentageAuto::Px(2.0));
-    // An unsupported value makes the condition false.
     assert_eq!(
         width("(clear: inline-start)"),
-        LengthPercentageAuto::Px(1.0)
+        LengthPercentageAuto::Px(2.0)
     );
+    // An unsupported value makes the condition false.
     assert_eq!(width("(clear: nope)"), LengthPercentageAuto::Px(1.0));
 }

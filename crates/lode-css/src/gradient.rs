@@ -74,11 +74,11 @@ pub(crate) struct SpecPoint {
     pub(crate) y: SpecAxis,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum SpecSize {
     Extent { circle: bool, extent: RadialExtent },
-    Circle(Length),
-    Ellipse(SpecPos, SpecPos),
+    Circle(SpecAxis),
+    Ellipse(SpecAxis, SpecAxis),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +112,11 @@ impl SpecGradient {
                 GradientPosition::Calc(pc, px)
             }
         };
+        let radius = |a: &SpecAxis| match a.compute(ctx) {
+            (0.0, px) => GradientPosition::Px(px.max(0.0)),
+            (percent, 0.0) => GradientPosition::Percent(percent),
+            (percent, px) => GradientPosition::Calc(percent, px),
+        };
         let point = |p: &SpecPoint| {
             let (x_percent, x_px) = p.x.compute(ctx);
             let (y_percent, y_px) = p.y.compute(ctx);
@@ -125,10 +130,13 @@ impl SpecGradient {
         let kind = match &self.kind {
             SpecKind::Linear(d) => GradientKind::Linear(*d),
             SpecKind::Radial { size, center } => GradientKind::Radial {
-                size: match *size {
-                    SpecSize::Extent { circle, extent } => RadialSize::Extent { circle, extent },
-                    SpecSize::Circle(l) => RadialSize::Circle(finite(l.resolve(ctx)).max(0.0)),
-                    SpecSize::Ellipse(a, b) => RadialSize::Ellipse(pos(a), pos(b)),
+                size: match size {
+                    SpecSize::Extent { circle, extent } => RadialSize::Extent {
+                        circle: *circle,
+                        extent: *extent,
+                    },
+                    SpecSize::Circle(r) => RadialSize::Circle(r.compute(ctx).1.max(0.0)),
+                    SpecSize::Ellipse(a, b) => RadialSize::Ellipse(radius(a), radius(b)),
                 },
                 center: point(center),
             },
@@ -552,24 +560,39 @@ fn extent_keyword(i: &str) -> Option<RadialExtent> {
     })
 }
 
+/// One radius: a length or percentage that is not negative, or a math function (whose negative
+/// result counts as zero).
+fn radius(part: &[Token]) -> Option<SpecAxis> {
+    let [t] = part else {
+        return math_axis(part);
+    };
+    let p = parse_pos(t)?;
+    let negative = match p {
+        SpecPos::Len(l) => l.is_negative(),
+        SpecPos::Percent(v) => v < 0.0,
+    };
+    (!negative).then(|| axis_from(p))
+}
+
 /// `[<ending-shape> || <size>]` of a `radial-gradient()` (CSS Images 3 §3.2).
 fn parse_radial_size(toks: &[Token]) -> Option<SpecSize> {
     let mut shape: Option<bool> = None; // Some(true) = circle
     let mut extent = None;
-    let mut lens: Vec<&Token> = Vec::new();
-    for (n, t) in toks.iter().enumerate() {
-        if let Token::Ident(i) = t {
+    let mut lens: Vec<SpecAxis> = Vec::new();
+    let parts = crate::values::components(toks)?;
+    for (n, part) in parts.iter().enumerate() {
+        if let [Token::Ident(i)] = part {
             let i = i.to_ascii_lowercase();
             if i == "circle" || i == "ellipse" {
                 // The shape is first or last, not between two lengths.
-                if shape.replace(i == "circle").is_some() || (n != 0 && n != toks.len() - 1) {
+                if shape.replace(i == "circle").is_some() || (n != 0 && n != parts.len() - 1) {
                     return None;
                 }
             } else if extent.replace(extent_keyword(&i)?).is_some() {
                 return None;
             }
         } else {
-            lens.push(t);
+            lens.push(radius(part)?);
         }
     }
     if let Some(extent) = extent {
@@ -583,18 +606,8 @@ fn parse_radial_size(toks: &[Token]) -> Option<SpecSize> {
             circle: shape.unwrap_or(false),
             extent: RadialExtent::FarthestCorner,
         }),
-        [t] if shape != Some(false) => {
-            let l = parse_length(t)?;
-            (!l.is_negative()).then_some(SpecSize::Circle(l))
-        }
-        [a, b] if shape != Some(true) => {
-            let (a, b) = (parse_pos(a)?, parse_pos(b)?);
-            let neg = |p: SpecPos| match p {
-                SpecPos::Len(l) => l.is_negative(),
-                SpecPos::Percent(v) => v < 0.0,
-            };
-            (!neg(a) && !neg(b)).then_some(SpecSize::Ellipse(a, b))
-        }
+        [r] if shape != Some(false) => (r.percent == 0.0).then(|| SpecSize::Circle(r.clone())),
+        [a, b] if shape != Some(true) => Some(SpecSize::Ellipse(a.clone(), b.clone())),
         _ => None,
     }
 }
@@ -628,7 +641,8 @@ fn parse_radial_args(inner: &[Token], repeating: bool) -> Option<SpecGradient> {
     let is_config = matches!(first.first(), Some(Token::Ident(i)) if {
         let i = i.to_ascii_lowercase();
         i == "circle" || i == "ellipse" || i == "at" || extent_keyword(&i).is_some()
-    }) || matches!(first.first(), Some(t) if parse_pos(t).is_some());
+    }) || crate::values::components(first)
+        .is_some_and(|parts| parts.first().is_some_and(|p| radius(p).is_some()));
     let (size, center, rest) = if is_config {
         let (before, at) = split_at_keyword(first);
         let size = if before.is_empty() {
@@ -699,6 +713,7 @@ fn parse_prefixed_linear(inner: &[Token], repeating: bool) -> Option<SpecGradien
                 right: !right,
                 bottom: !bottom,
             },
+            other => other,
         })
     });
     let stops = if direction.is_some() {
@@ -748,6 +763,174 @@ fn parse_prefixed_radial(inner: &[Token], repeating: bool) -> Option<SpecGradien
     })
 }
 
+/// One axis of a point of `-webkit-gradient()`: `(percent, px)`. A number is in px.
+fn legacy_axis(t: &Token, low: &str, high: &str) -> Option<(f32, f32)> {
+    match t {
+        Token::Number { value, .. } => Some((0.0, finite(*value as f32))),
+        Token::Percentage(p) => Some((finite(*p as f32), 0.0)),
+        Token::Ident(i) if i.eq_ignore_ascii_case(low) => Some((0.0, 0.0)),
+        Token::Ident(i) if i.eq_ignore_ascii_case(high) => Some((100.0, 0.0)),
+        Token::Ident(i) if i.eq_ignore_ascii_case("center") => Some((50.0, 0.0)),
+        _ => None,
+    }
+}
+
+fn legacy_point(arg: &[Token]) -> Option<[(f32, f32); 2]> {
+    let [x, y] = arg else {
+        return None;
+    };
+    Some([
+        legacy_axis(x, "left", "right")?,
+        legacy_axis(y, "top", "bottom")?,
+    ])
+}
+
+fn legacy_radius(arg: &[Token]) -> Option<f32> {
+    match arg {
+        [Token::Number { value, .. }] if *value >= 0.0 => Some(finite(*value as f32)),
+        _ => None,
+    }
+}
+
+/// `from(<color>)`, `to(<color>)` and `color-stop(<number> | <percentage>, <color>)`: the
+/// stops as `(offset, color)`, in the order of their offsets.
+fn legacy_stops(args: &[&[Token]]) -> Option<Vec<(f32, ColorValue)>> {
+    let mut stops = Vec::new();
+    for arg in args {
+        let [Token::Function(name), inner @ .., Token::RParen] = arg else {
+            return None;
+        };
+        let (offset, color) = match name.to_ascii_lowercase().as_str() {
+            "from" => (0.0, inner),
+            "to" => (1.0, inner),
+            "color-stop" => {
+                let offset = match inner.first()? {
+                    Token::Number { value, .. } => finite(*value as f32),
+                    Token::Percentage(p) => finite(*p as f32 / 100.0),
+                    _ => return None,
+                };
+                if inner.get(1) != Some(&Token::Comma) {
+                    return None;
+                }
+                (offset, &inner[2..])
+            }
+            _ => return None,
+        };
+        let (value, used) = parse_color(color)?;
+        if used != color.len() {
+            return None;
+        }
+        stops.push((offset, value));
+        if stops.len() > MAX_GRADIENT_STOPS {
+            return None;
+        }
+    }
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Some(stops)
+}
+
+/// `-webkit-gradient(linear, <point>, <point>, <stop>#)` and
+/// `-webkit-gradient(radial, <point>, <radius>, <point>, <radius>, <stop>#)`, as the standard
+/// gradient that paints the same. That takes a horizontal or vertical line or one between two
+/// corners, and circles around one centre; anything else is invalid.
+#[inline(never)]
+fn parse_legacy(inner: &[Token]) -> Option<SpecGradient> {
+    let args = split_commas(inner);
+    let kind = match args.first()? {
+        [Token::Ident(i)] => i.to_ascii_lowercase(),
+        _ => return None,
+    };
+    let calc = |percent: f32, px: f32| {
+        StopPosition::Math(SpecAxis {
+            percent,
+            len: Some((Length::Px(px), false)),
+            lin: None,
+            math: None,
+        })
+    };
+    let build = |kind: SpecKind,
+                 stops: &[&[Token]],
+                 at: &dyn Fn(f32) -> StopPosition|
+     -> Option<SpecGradient> {
+        let mut stops = legacy_stops(stops)?;
+        // A lone stop fills the whole box.
+        if let [only] = stops.as_slice() {
+            let only = only.clone();
+            stops.push(only);
+        }
+        (!stops.is_empty()).then(|| SpecGradient {
+            interpolation: None,
+            kind,
+            repeating: false,
+            items: stops
+                .into_iter()
+                .map(|(t, color)| SpecItem::Stop {
+                    color,
+                    position: Some(at(t)),
+                })
+                .collect(),
+        })
+    };
+    match kind.as_str() {
+        "linear" => {
+            let ([x0, y0], [x1, y1]) = (legacy_point(args.get(1)?)?, legacy_point(args.get(2)?)?);
+            let stops = &args[3..];
+            let corner = |p: (f32, f32)| p == (0.0, 0.0) || p == (100.0, 0.0);
+            // The place of `t` on the line from `a` to `b`, from the far side when `flip`.
+            let along = |a: (f32, f32), b: (f32, f32), flip: bool, t: f32| {
+                let (p, px) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+                if flip {
+                    calc(100.0 - p, -px)
+                } else {
+                    calc(p, px)
+                }
+            };
+            let backwards = |a: (f32, f32), b: (f32, f32)| (b.0, b.1) < (a.0, a.1);
+            if x0 == x1 {
+                let flip = backwards(y0, y1);
+                let kind =
+                    SpecKind::Linear(GradientDirection::Angle(if flip { 0.0 } else { 180.0 }));
+                build(kind, stops, &|t| along(y0, y1, flip, t))
+            } else if y0 == y1 {
+                let flip = backwards(x0, x1);
+                let angle = if flip { 270.0 } else { 90.0 };
+                let kind = SpecKind::Linear(GradientDirection::Angle(angle));
+                build(kind, stops, &|t| along(x0, x1, flip, t))
+            } else if [x0, x1, y0, y1].into_iter().all(corner) {
+                let kind = SpecKind::Linear(GradientDirection::Diagonal {
+                    right: x1.0 > x0.0,
+                    bottom: y1.0 > y0.0,
+                });
+                build(kind, stops, &|t| calc(t * 100.0, 0.0))
+            } else {
+                None
+            }
+        }
+        "radial" => {
+            let (c0, r0) = (legacy_point(args.get(1)?)?, legacy_radius(args.get(2)?)?);
+            let (c1, r1) = (legacy_point(args.get(3)?)?, legacy_radius(args.get(4)?)?);
+            if c0 != c1 {
+                return None;
+            }
+            let axis = |(percent, px): (f32, f32)| SpecAxis {
+                percent,
+                len: Some((Length::Px(px), false)),
+                lin: None,
+                math: None,
+            };
+            let kind = SpecKind::Radial {
+                size: SpecSize::Circle(axis((0.0, r1))),
+                center: SpecPoint {
+                    x: axis(c1[0]),
+                    y: axis(c1[1]),
+                },
+            };
+            build(kind, &args[5..], &|t| calc(0.0, r0 + (r1 - r0) * t))
+        }
+        _ => None,
+    }
+}
+
 /// Whether `name` is a gradient function this engine implements.
 pub(crate) fn is_gradient_function(name: &str) -> bool {
     matches!(
@@ -758,6 +941,7 @@ pub(crate) fn is_gradient_function(name: &str) -> bool {
             | "repeating-linear-gradient"
             | "repeating-radial-gradient"
             | "repeating-conic-gradient"
+            | "-webkit-gradient"
             | "-webkit-linear-gradient"
             | "-webkit-radial-gradient"
             | "-webkit-repeating-linear-gradient"
@@ -788,6 +972,7 @@ pub(crate) fn parse_gradient_call(toks: &[Token], i: usize) -> Option<(SpecGradi
         let g = match kind {
             "linear-gradient" => parse_prefixed_linear(inner, repeating)?,
             "radial-gradient" => parse_prefixed_radial(inner, repeating)?,
+            "gradient" if !repeating => parse_legacy(inner)?,
             _ => return None,
         };
         return Some((g, end));

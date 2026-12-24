@@ -767,7 +767,7 @@ fn arrange_lines(
         use AlignContent::*;
         let nf = n as f32;
         match (cs.align_content, flip) {
-            (Stretch | FlexStart, _) | (Start, false) | (End, true) => (0.0, 0.0),
+            (Stretch | FlexStart | Baseline, _) | (Start, false) | (End, true) => (0.0, 0.0),
             (FlexEnd, _) | (End, false) | (Start, true) => (free, 0.0),
             (Center, _) => (free / 2.0, 0.0),
             (SpaceBetween, _) if free > 0.0 && n > 1 => (0.0, free / (nf - 1.0)),

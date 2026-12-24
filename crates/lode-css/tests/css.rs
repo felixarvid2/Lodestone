@@ -3150,7 +3150,14 @@ fn letter_spacing_values() {
     let inner = el(&mut d, outer, "p", &[("style", "font-size: 30px")]);
     let st = styled_only_style(&d);
     assert_eq!(st.get(inner).unwrap().letter_spacing, 10.0);
-    for bad in ["5%", "calc(10% + 1px)", "red", "1px 2px", "1", "auto"] {
+    // A percentage is of the font size (values from Chromium).
+    assert_eq!(
+        one("font-size: 20px; letter-spacing: 10%").letter_spacing,
+        2.0
+    );
+    let calc = "font-size: 20px; letter-spacing: calc(10% + 1px)";
+    assert_eq!(one(calc).letter_spacing, 3.0);
+    for bad in ["red", "1px 2px", "1", "auto"] {
         assert_eq!(
             one(&format!("letter-spacing: 7px; letter-spacing: {bad}")).letter_spacing,
             7.0,
@@ -3189,8 +3196,11 @@ fn word_spacing_values() {
     let st = styled_only_style(&d);
     assert_eq!(st.get(inner).unwrap().word_spacing, 10.0);
     assert_eq!(st.get(reset).unwrap().word_spacing, 0.0);
-    // Percentages are not implemented, so they are invalid, like every other bad value.
-    for bad in ["5%", "calc(10% + 1px)", "red", "1px 2px", "1", "auto", "-"] {
+    assert_eq!(
+        one("font-size: 20px; word-spacing: 100%").word_spacing,
+        20.0
+    );
+    for bad in ["red", "1px 2px", "1", "auto", "-"] {
         assert_eq!(
             one(&format!("word-spacing: 7px; word-spacing: {bad}")).word_spacing,
             7.0,
@@ -5012,6 +5022,8 @@ fn align_content_order_and_gap_parse() {
         ("end", AlignContent::End),
         ("safe center", AlignContent::SafeCenter),
         ("unsafe center", AlignContent::Center),
+        ("baseline", AlignContent::Baseline),
+        ("first baseline", AlignContent::Baseline),
     ] {
         assert_eq!(
             one(&format!("align-content: {v}")).align_content,
@@ -5019,7 +5031,7 @@ fn align_content_order_and_gap_parse() {
             "{v}"
         );
     }
-    for bad in ["baseline", "left", "safe left", "safe", "auto"] {
+    for bad in ["last baseline", "left", "safe left", "safe", "auto"] {
         assert_eq!(
             one(&format!("align-content: center; align-content: {bad}")).align_content,
             AlignContent::Center,
@@ -6180,7 +6192,6 @@ fn mix_blend_mode_keywords_parse_and_invalid_values_are_rejected() {
     }
     // Invalid declarations are dropped: the earlier one stays.
     for bad in [
-        "plus-lighter",
         "plus-darker",
         "bogus",
         "multiply screen",
@@ -6247,7 +6258,7 @@ fn blend_properties_are_true_in_supports_except_plus_lighter() {
     assert!(red("(mix-blend-mode: normal)"));
     assert!(red("(isolation: isolate)"));
     assert!(red("(isolation: auto)"));
-    assert!(!red("(mix-blend-mode: plus-lighter)"));
+    assert!(red("(mix-blend-mode: plus-lighter)"));
     assert!(!red("(isolation: nope)"));
 }
 
@@ -6693,14 +6704,15 @@ fn clip_path_is_reported_by_supports() {
         "polygon(0 0, 10px 0, 5px 10px)",
         "border-box",
         "circle(5px) content-box",
+        "path('M0 0')",
+        "fill-box",
+        "view-box",
     ] {
         assert!(red(&format!("(clip-path: {f})")), "{f}");
     }
     for f in [
         "url(#a)",
-        "path('M0 0')",
-        "fill-box",
-        "view-box",
+        "path('L0 0')",
         "polygon()",
         "shape(from 0 0)",
         "shape(from 0 0, line 1px 1px)",
@@ -8137,11 +8149,8 @@ fn mask_invalid_values_are_rejected() {
         "mask-composite: plus-lighter",
         "mask-mode: bogus",
         "mask-mode: alpha luminance",
-        "mask-clip: fill-box",
-        "mask-clip: stroke-box",
         "mask-clip: margin-box",
         "mask-origin: no-clip",
-        "mask-origin: view-box",
         "mask-size: -1px",
         "mask-size: 1px 2px 3px",
         "mask-repeat: sideways",

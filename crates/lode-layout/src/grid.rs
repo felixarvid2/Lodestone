@@ -1410,7 +1410,10 @@ fn distribute_of_justify(cs: &ComputedStyle) -> Distribute {
 
 fn distribute_of_align(a: AlignContent) -> Distribute {
     match a {
-        AlignContent::Stretch | AlignContent::FlexStart | AlignContent::Start => Distribute::Start,
+        AlignContent::Stretch
+        | AlignContent::FlexStart
+        | AlignContent::Start
+        | AlignContent::Baseline => Distribute::Start,
         AlignContent::FlexEnd | AlignContent::End => Distribute::End,
         AlignContent::Center => Distribute::Center,
         AlignContent::SafeCenter => Distribute::SafeCenter,

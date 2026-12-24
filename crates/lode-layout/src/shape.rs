@@ -675,6 +675,13 @@ impl GradientMask {
                         let n = x.hypot(y);
                         (x / n, y / n)
                     }
+                    GradientDirection::Diagonal { right, bottom } => {
+                        let sx = if right { 1.0 } else { -1.0 };
+                        let sy = if bottom { 1.0 } else { -1.0 };
+                        let (x, y) = (sx * w, sy * h);
+                        let n = x.hypot(y);
+                        (x / n, y / n)
+                    }
                 };
                 let len = (w * dx).abs() + (h * dy).abs();
                 if !(len.is_finite() && len > 0.0) {

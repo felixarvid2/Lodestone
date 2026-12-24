@@ -557,11 +557,20 @@ impl Floats {
         let Reach { left, right, .. } = self.reach();
         let lowest = match clear {
             Clear::None => border_edge,
-            Clear::Left => border_edge.max(left),
-            Clear::Right => border_edge.max(right),
+            Clear::Left | Clear::InlineStart => border_edge.max(left),
+            Clear::Right | Clear::InlineEnd => border_edge.max(right),
             Clear::Both => border_edge.max(left).max(right),
         };
         non_negative(finite(lowest - border_edge))
+    }
+}
+
+/// `clear` with its logical sides mapped to physical ones, as [`float_side`].
+pub(crate) fn clear_side(c: Clear, rtl: bool) -> Clear {
+    match (c, rtl) {
+        (Clear::InlineStart, false) | (Clear::InlineEnd, true) => Clear::Left,
+        (Clear::InlineStart, true) | (Clear::InlineEnd, false) => Clear::Right,
+        _ => c,
     }
 }
 
@@ -2939,8 +2948,8 @@ fn side_bit(side: Float, rtl: bool) -> u8 {
 fn clear_bits(clear: Clear) -> u8 {
     match clear {
         Clear::None => 0,
-        Clear::Left => 1,
-        Clear::Right => 2,
+        Clear::Left | Clear::InlineStart => 1,
+        Clear::Right | Clear::InlineEnd => 2,
         Clear::Both => 3,
     }
 }
@@ -4081,7 +4090,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let top = finite(st.cursor + above.resolve());
         // A float's margins do not collapse with the preceding ones in flow, and its margin edge
         // is what goes below the floats it clears (CSS 2.1 §9.5.2, rule 10).
-        let clearance = self.clearance_at(child, top);
+        let clearance = self.clearance_at(child, top, child_cb.rtl);
         let early = match ready.take() {
             Some((j, r)) if j == i => Some(r),
             _ => None,
@@ -4126,7 +4135,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 continue;
             }
             let s = &child.style;
-            if clear_bits(s.clear) & *adjoining != 0 {
+            if clear_bits(clear_side(s.clear, cb.rtl)) & *adjoining != 0 {
                 return (set, MarginEnd::Cleared);
             }
             if left == 0 {
@@ -4175,11 +4184,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     }
 
     /// How far `clear` on `child` moves it down from the hypothetical top border edge `edge`.
-    fn clearance_at(&self, child: &BoxNode, edge: f32) -> f32 {
-        if child.style.clear == Clear::None {
-            0.0
-        } else {
-            self.floats.borrow().clearance(child.style.clear, edge)
+    /// `rtl` is the direction of the containing block.
+    fn clearance_at(&self, child: &BoxNode, edge: f32, rtl: bool) -> f32 {
+        match clear_side(child.style.clear, rtl) {
+            Clear::None => 0.0,
+            clear => self.floats.borrow().clearance(clear, edge),
         }
     }
 
@@ -4202,7 +4211,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // the preceding margins in flow.
         let mt = resolve_margin(&child.style.margin.top, child_cb.width).unwrap_or(0.0);
         let hypothetical = finite(st.cursor + st.pending.join(mt).resolve());
-        let mut clearance = self.clearance_at(child, hypothetical);
+        let mut clearance = self.clearance_at(child, hypothetical, child_cb.rtl);
         // A block that establishes a block formatting context does not overlap the floats
         // beside it (CSS 2.1 §9.5): it is narrowed to the space beside them or moved below.
         let mut cb = child_cb;
@@ -4216,9 +4225,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
         let adjoining = self.adjoining.get();
         let top = finite(st.cursor + st.pending.resolve());
-        let below = match clear_bits(child.style.clear) & adjoining {
+        let below = match clear_bits(clear_side(child.style.clear, cb.rtl)) & adjoining {
             0 => 0.0,
-            _ => self.clearance_at(child, top),
+            _ => self.clearance_at(child, top, cb.rtl),
         };
         let mut cleared = below > 0.0;
         if cleared {
@@ -4625,7 +4634,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let f = LineFloat {
             abs: 0,
             side: float_side(child.style.float, cb.rtl),
-            clear: child.style.clear,
+            clear: clear_side(child.style.clear, cb.rtl),
             width: m.width,
             height: m.height,
             shape,
@@ -5254,7 +5263,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             safe: true,
         };
         match style.align_content {
-            A::Start | A::FlexStart | A::SpaceBetween => return ContentAlign::START,
+            A::Start | A::FlexStart | A::SpaceBetween | A::Baseline => return ContentAlign::START,
             A::Center | A::SafeCenter | A::SpaceAround | A::SpaceEvenly => return safe(0.5),
             A::End | A::FlexEnd | A::SafeEnd | A::SafeFlexEnd => return safe(1.0),
             A::Stretch => {}
