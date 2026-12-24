@@ -112,12 +112,15 @@ fn scroll(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
 struct Delivery {
     active: std::cell::Cell<bool>,
     ready: std::cell::Cell<bool>,
+    /// The observers look also where nothing moved: a target is new, or they are not done.
+    fresh: std::cell::Cell<bool>,
 }
 
 fn gate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let d = ctx.get_data::<Delivery>().ok_or_else(illegal)?;
     if let Some(active) = args.first().and_then(JsValue::as_boolean) {
         d.active.set(active);
+        d.fresh.set(true);
         return Ok(JsValue::undefined());
     }
     Ok(d.ready.replace(false).into())
@@ -129,14 +132,15 @@ fn validate(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue>
 }
 
 impl crate::JsContext {
-    /// Whether a layout update has any observer targets to sample.
-    pub fn observes_layout(&self) -> bool {
+    /// Whether a layout update has any observer targets to sample. `moved` is whether anything can
+    /// be elsewhere, or have another size, than at the last [`JsContext::deliver_layout`].
+    pub fn observes_layout(&self, moved: bool) -> bool {
         self.pending_images()
             || self.pending_fonts()
             || self
                 .ctx
                 .get_data::<Delivery>()
-                .is_some_and(|d| d.active.get())
+                .is_some_and(|d| d.active.get() && (moved || d.fresh.get()))
     }
 
     /// The one-shot gate only opens after layout. The usual eval deadline
@@ -146,9 +150,12 @@ impl crate::JsContext {
         let fonts = self.deliver_fonts()? || images;
         if let Some(d) = self.ctx.get_data::<Delivery>().filter(|d| d.active.get()) {
             d.ready.set(true);
+            d.fresh.set(false);
             let result = self.eval("__lodeLayoutObservers()");
             if let Some(d) = self.ctx.get_data::<Delivery>() {
-                d.ready.set(false)
+                d.ready.set(false);
+                let done = matches!(result, Ok(crate::Value::Bool(false)));
+                d.fresh.set(d.fresh.get() || !done);
             }
             result.map(|v| fonts || matches!(v, crate::Value::Bool(true)))
         } else {

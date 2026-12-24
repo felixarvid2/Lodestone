@@ -532,6 +532,32 @@ fn advance(s: &mut broker::Session) {
         s.step(lode_ipc::Message::Tick).unwrap();
     }
 }
+/// Drives `s` as a tab does, which sleeps for as long as it is told and paints only what is not
+/// quiet, until `done` or for `time`. The last picture and how often it was asked for and painted.
+fn drive(
+    s: &mut broker::Session,
+    time: Duration,
+    done: impl Fn(&broker::Session, &lodestone::Frame) -> bool,
+) -> (lodestone::Frame, usize, usize) {
+    let end = std::time::Instant::now() + time;
+    let mut frame = s.frame().unwrap();
+    let (mut ticks, mut paints) = (0, 0);
+    while !done(s, &frame) {
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let wait = s.next.unwrap_or(Duration::from_secs(1));
+        std::thread::sleep(wait.max(Duration::from_millis(16)).min(left));
+        s.step(lode_ipc::Message::Tick).unwrap();
+        ticks += 1;
+        if !s.quiet {
+            frame = s.frame().unwrap();
+            paints += 1;
+        }
+    }
+    (frame, ticks, paints)
+}
 fn pixel(frame: &lodestone::Frame, x: usize, y: usize) -> &[u8] {
     let offset = (frame.width as usize * y + x) * 4;
     &frame.rgba[offset..offset + 4]
@@ -1642,6 +1668,105 @@ fn isolated_caret_is_a_host_command_and_respects_canceled_keys() {
     assert!(s.frame().unwrap().rgba != start);
     s.step(Message::ToggleCaret).unwrap();
     assert!(s.frame().unwrap().rgba == initial);
+}
+
+#[test]
+fn a_page_uses_its_own_blobs() {
+    let mut s = remote(fixture(
+        r#"<title></title><script>
+        const url = (text, type) => URL.createObjectURL(new Blob([text], {type}));
+        const seen = [], note = what => document.title = seen.push(what) && seen.sort().join(' ');
+        const add = (name, more) => document.head.append(Object.assign(document.createElement(name), more));
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>';
+        Object.assign(new Image, {onload: () => note('image'), src: url(svg, 'image/svg+xml')});
+        add('link', {rel: 'stylesheet', href: url('b {}', 'text/css'), onload: () => note('sheet')});
+        add('script', {src: url('note("script")', 'text/javascript')});
+        import(url('export default "module"', 'text/javascript')).then(m => note(m.default));
+        fetch(url('fetch')).then(r => r.text()).then(note);
+        new Worker(url('postMessage("worker")')).onmessage = e => note(e.data);
+        // One of another origin is not found.
+        fetch('blob:https://a.test/00000000-0000-4000-8000-000000000000').catch(() => note('x'));
+        </script>"#
+            .into(),
+    ));
+    let all = "fetch image module script sheet worker x";
+    drive(&mut s, Duration::from_secs(20), |s, _| s.title == all);
+    assert_eq!(s.title, all);
+}
+
+#[test]
+fn a_page_that_has_nothing_to_do_rests_with_its_frames() {
+    let child = fixture(
+        "<body style='background:lime'><script>onmessage=()=>parent.postMessage('hi','*')</script>"
+            .into(),
+    );
+    let mut s = remote(fixture(format!(
+        "{}<script>slot.onload=()=>slot.contentWindow.postMessage('hi','*');
+         onmessage=()=>document.title='answered'</script>",
+        embed(&child, "")
+    )));
+    let (frame, ..) = drive(&mut s, Duration::from_secs(10), |s, _| {
+        s.title == "answered"
+    });
+    assert_eq!(pixel(&frame, 45, 43), [0, 255, 0, 255]);
+    drive(&mut s, Duration::from_millis(500), |_, _| false);
+    let (_, ticks, paints) = drive(&mut s, Duration::from_millis(2500), |_, _| false);
+    assert!(ticks <= 4 && paints == 0, "{ticks} ticks, {paints} paints");
+}
+
+#[test]
+fn a_resting_page_sees_what_its_frames_workers_and_requests_bring() {
+    // A frame of another process that changes and writes by itself, after a rest.
+    let child = fixture(
+        "<body style='background:red'><script>setTimeout(()=>{
+         document.body.style.background='lime';parent.postMessage('green','*')},900)</script>"
+            .into(),
+    );
+    let mut s = remote(fixture(format!(
+        "{}<script>onmessage=e=>document.title=e.data</script>",
+        embed(&child, "")
+    )));
+    let start = std::time::Instant::now();
+    let lime = [0, 255, 0, 255];
+    let (frame, ..) = drive(&mut s, Duration::from_secs(10), |s, f| {
+        s.title == "green" && pixel(f, 45, 43) == lime
+    });
+    assert_eq!((pixel(&frame, 45, 43), &*s.title), (&lime[..], "green"));
+    assert!(start.elapsed() < Duration::from_secs(5), "seen late");
+
+    // An answer that takes its time, and a worker that computes for a while.
+    let slow = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", slow.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for body in [
+            "<title>-</title><script>const seen=w=>document.title+=w;
+             setTimeout(()=>fetch('slow').then(r=>r.text()).then(seen),100);
+             const work=`const end=Date.now()+900;while(Date.now()<end);postMessage('w')`;
+             new Worker(URL.createObjectURL(new Blob([work]))).onmessage=e=>seen(e.data)</script>",
+            "f",
+        ] {
+            let (mut stream, _) = slow.accept().unwrap();
+            for line in BufReader::new(stream.try_clone().unwrap()).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            if body == "f" {
+                std::thread::sleep(Duration::from_millis(700));
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let mut s = remote(lodestone::Url::parse(&url).unwrap());
+    let start = std::time::Instant::now();
+    drive(&mut s, Duration::from_secs(20), |s, _| s.title.len() == 3);
+    assert!(["-fw", "-wf"].contains(&&*s.title), "{}", s.title);
+    assert!(start.elapsed() < Duration::from_secs(10), "seen late");
 }
 
 #[test]

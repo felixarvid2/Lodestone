@@ -132,6 +132,20 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-24, afternoon: gate 3, idle pages with animations. IKEA's start page has some 150 endless
+  fading placeholders below the fold, and each frame of theirs painted the page and had its layout
+  observers measure every target: 68 % of a processor at rest, now 14 %. Animations that nobody sees
+  rest (`crates/lodestone/src/transitions.rs`), and the observers look only where something moved.
+- 2026-12-24, afternoon: gate 3, idle pages. The host asked every page for news and painted it 20
+  times a second, also one that had nothing to do. Now it asks when a timer is due, every 50 ms only
+  while a request, a worker or a socket is open, and paints only what changed
+  ([the rules](design/RENDERER_ISOLATION.md)). And gate 2: the sandbox blocked every `blob:` URL of
+  the page's own (images, sheets, scripts, `fetch`, workers), and a worker's blob had to name a type.
+- 2026-12-24, afternoon: the measuring itself. A one-shot render and the MCP tools counted a page
+  as loaded when nothing was on its way, so the live corpus photographed 15 pages before their
+  `load` event. And on a page that never stops fetching, an agent waited 8 s after every scroll;
+  now 1.5 s once the page has had its 8 s. 31 sites opened, scrolled and read in three browsers
+  over MCP: no crash and no restart.
 - 2026-12-24, afternoon: gate 2, `Referer` in the sandbox, as the owner decided: another origin gets
   the page's origin, never its address, also when a link or a frame leads there, and a frame's
   document is asked for with `Sec-Fetch-Dest: iframe`

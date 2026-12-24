@@ -21,6 +21,9 @@ const MAX_TYPED: usize = 10_000;
 /// Bytes of page text in one answer.
 const PART: usize = 20_000;
 const SETTLE: Duration = Duration::from_secs(8);
+/// The same after a look around on a page that has had that time and is still fetching: some
+/// pages always are.
+const GLANCE: Duration = Duration::from_millis(1500);
 /// How long a control may move or stay covered before it is clicked or given up.
 const REST: Duration = Duration::from_millis(1500);
 const INSTRUCTIONS: &str = "\
@@ -41,6 +44,7 @@ pub(super) fn serve(mut input: impl BufRead, mut out: impl Write, hands: &Hands)
         hands,
         clipboard: String::new(),
         page: None,
+        restless: None,
     };
     loop {
         let mut line = Vec::new();
@@ -430,6 +434,8 @@ struct Server<'a> {
     clipboard: String,
     /// The last whole or partial reading, for its next part.
     page: Option<Content>,
+    /// The address that was still loading after [`SETTLE`].
+    restless: Option<String>,
 }
 
 impl Server<'_> {
@@ -448,7 +454,7 @@ impl Server<'_> {
             "read_page" => self.read(args),
             "screenshot" => self.screenshot(),
             "click" => self.click(args),
-            "hover" => self.target(args, true).and_then(|_| self.settled()),
+            "hover" => self.target(args, true).and_then(|_| self.glance()),
             "drag" => self.drag(args),
             "type" => self.type_text(args),
             "press_key" => self.press_key(args),
@@ -476,7 +482,13 @@ impl Server<'_> {
     /// Waits until the page has loaded what it asked for and stands still for a moment, then
     /// says where the browser is.
     fn settled(&mut self) -> Reply {
-        let end = Instant::now() + SETTLE;
+        self.restless = None;
+        self.glance()
+    }
+
+    /// As [`Self::settled`] after something that leads nowhere else, such as scrolling.
+    fn glance(&mut self) -> Reply {
+        let start = Instant::now();
         let mut before = None;
         loop {
             let Answer::Status {
@@ -490,7 +502,9 @@ impl Server<'_> {
             };
             let look = self.hands.act(Act::Look)?;
             let now = (look.tabs.clone(), look.active, look.download.clone(), title);
-            let late = Instant::now() >= end;
+            let url = &look.tabs[look.active].1;
+            let restless = self.restless.as_ref() == Some(url);
+            let late = start.elapsed() >= if restless { GLANCE } else { SETTLE };
             if (!pending && before.as_ref() == Some(&now)) || late {
                 let mut facts = place(&look);
                 if zoom != 1. {
@@ -499,8 +513,10 @@ impl Server<'_> {
                 if let Some((active, count)) = find {
                     facts += &format!("\nFind: match {active} of {count}");
                 }
+                self.restless = None;
                 if pending && late {
                     facts += "\nStill loading.";
+                    self.restless = Some(url.clone());
                 }
                 return Ok(vec![text(facts)]);
             }
@@ -795,13 +811,16 @@ impl Server<'_> {
                 return Err(format!("use the {tool} tool for that"));
             }
         }
+        // These can press a button, follow a link or go back.
+        let goes = matches!(k, Key::Named(NamedKey::Enter | NamedKey::Space))
+            || !(mods - ModifiersState::SHIFT).is_empty();
         for i in 0..times {
             self.stroke(k.clone(), t.clone(), mods)?;
             if i % 8 == 7 {
                 self.hands.ask(Question::Status)?;
             }
         }
-        self.settled()
+        if goes { self.settled() } else { self.glance() }
     }
 
     fn scroll(&mut self, args: &Args) -> Reply {
@@ -814,7 +833,8 @@ impl Server<'_> {
             _ => return Err("give both x and y".into()),
         };
         self.hands.act(Act::Move(x, y))?;
-        self.then(Act::Wheel(right, down))
+        self.hands.act(Act::Wheel(right, down))?;
+        self.glance()
     }
 
     fn find(&mut self, args: &Args) -> Reply {
@@ -836,17 +856,19 @@ impl Server<'_> {
         } else {
             Find::Next
         };
-        self.then(Act::Find(find))
+        self.hands.act(Act::Find(find))?;
+        self.glance()
     }
 
     fn zoom(&mut self, args: &Args) -> Reply {
         use crate::window::ZoomCommand;
-        self.then(Act::Zoom(match args.need("to")? {
+        self.hands.act(Act::Zoom(match args.need("to")? {
             "in" => ZoomCommand::In,
             "out" => ZoomCommand::Out,
             "reset" => ZoomCommand::Reset,
             other => return Err(format!("unknown zoom {other}")),
-        }))
+        }))?;
+        self.glance()
     }
 
     fn copy(&mut self) -> Reply {

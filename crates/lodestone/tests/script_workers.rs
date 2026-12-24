@@ -69,8 +69,6 @@ fn denied_startup_never_runs_the_sentinel() {
             "watch(new Worker(u));URL.revokeObjectURL(u);",
             "watch(new Worker(u+'bad'));",
             "watch(new Worker(u.replace('a.test','b.test')));",
-            "watch(new Worker(url(code,'text/plain')));",
-            "watch(new Worker(url(code,'')));",
             "watch(new Worker(u));const m=document.createElement('meta');m.httpEquiv='Content-Security-Policy';m.content=\"worker-src 'none'\";document.head.append(m);",
         ] {
             check(
@@ -79,6 +77,14 @@ fn denied_startup_never_runs_the_sentinel() {
                 ),
                 "",
                 &["sync", "Script error."],
+            );
+        }
+        // HTML asks for a JavaScript type only over HTTP.
+        for kind in ["", "text/plain"] {
+            check(
+                &format!("watch(new Worker(url(\"postMessage('runs')\",'{kind}')))"),
+                "",
+                &["runs"],
             );
         }
         let source = "watch(new Worker(url(\"postMessage('sentinel')\")))";
