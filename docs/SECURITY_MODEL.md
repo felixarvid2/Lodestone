@@ -3113,10 +3113,11 @@ receives bytes only after the read completes and the abort state is checked agai
 (measurements in `docs/design/JS_GATE.md`):
 
 - Source size: 1 MiB (`Limits::max_source_bytes`), checked in bytes before parsing.
-- Parser stack: source is refused before parsing when bracket nesting exceeds 128 (`max_nesting`) or
+- Parser stack: source is refused before parsing when bracket nesting exceeds 1024 (`max_nesting`) or
   a run of prefix-operator characters exceeds 128 (`max_operator_run`). The scan is lexical and does
-  not cover every recursive construct; for the rest (a 100 000-long `a?b:` chain) the parser itself
-  throws a `SyntaxError`. Scripts still run on a thread with a large explicit stack (64 MiB or more).
+  not cover every recursive construct. What keeps the stack safe is the parser's own guard: it throws
+  a `SyntaxError` before the thread's stack ends, whatever nests (brackets at the limit, a
+  100 000-long `a?b:` chain). Scripts still run on a thread with a large explicit stack (64 MiB or more).
 - Runtime: the engine (D21) bounds recursion itself, in plain calls and through native code, and
   throws a `RangeError` that the page can catch. This is tested on a worker's 64 MiB stack in a
   debug build, for each kind of native call. `Limits::recursion_limit`, `native_recursion_limit` and
@@ -3514,7 +3515,7 @@ these facts:
     reserves 64 MiB of that space.
     Worker sources have the 16 MiB cap of scripted responses in both.
   - Per script: the `lode-js` limits (1 MiB source unless `ScriptLimits::source_bytes` says
-    otherwise, nesting 128, 1 000 000 loop iterations, recursion
+    otherwise, nesting 1024, 1 000 000 loop iterations, recursion
     256, 1 s deadline). A script that reaches the loop limit, the deadline or a microtask cap
     **ends scripting for the page** ("script stopped: ...; scripting is disabled for this page");
     the context is dropped with the page and the page still renders.
