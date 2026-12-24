@@ -2049,7 +2049,8 @@ impl Accounts {
                     get("cookie"),
                     get("origin"),
                     get("content-type"),
-                    get("x-token"),
+                    kept.get("x-token")
+                        .map_or(get("authorization"), String::as_str),
                     String::from_utf8_lossy(&body)
                 ));
                 let _ = stream.write_all(answer(&request, get("cookie")).as_bytes());
@@ -2584,6 +2585,8 @@ fn careful_server(origin: &'static std::sync::OnceLock<String>) -> Accounts {
                  Access-Control-Allow-Origin: *\r\nLocation: /silent\r\nContent-Length: 0\r\n\r\n"
                 .into(),
             (_, "/any") => allow("*", all),
+            ("OPTIONS", "/signed") => allow(own, "Access-Control-Allow-Headers: Authorization\r\n"),
+            (_, "/signed") => allow(own, ""),
             (_, "/names") => allow("*", ""),
             (_, "/other") => allow("https://c.example", all),
             (_, "/error") => allow("*", all).replacen("200 OK", "404 Not Found", 1),
@@ -2612,7 +2615,9 @@ fn a_server_of_another_origin_gets_a_body_or_own_headers_only_after_it_agrees() 
            await ask('error',{{method:'POST',body:'d'}}),
            await ask('silent',{{method:'POST',body:'e'}}),
            await ask('silent',{{method:'POST',body:'f',mode:'no-cors'}}),
-           await ask('hop',{{method:'POST',body:'g'}})];
+           await ask('hop',{{method:'POST',body:'g'}}),
+           await ask('signed',{{headers:{{Authorization:'Bearer k'}}}}),
+           await ask('any',{{headers:{{Authorization:'Bearer k'}}}})];
          document.title=seen.join(' ')}}</script>",
         shop.url
     ));
@@ -2622,7 +2627,7 @@ fn a_server_of_another_origin_gets_a_body_or_own_headers_only_after_it_agrees() 
     jar.store_response(&shop.url, &["id=1"]);
     let source = broker::Source::remote(site, true).unwrap();
     let mut s = broker::Session::new(source, cookie_settings(&jar)).unwrap();
-    until(&mut s, "ok ok - ok ok - ok - - - - - -");
+    until(&mut s, "ok ok - ok ok - ok - - - - - - ok -");
     let from = |line: &str| line.replace('@', &origin);
     assert_eq!(
         shop.seen(""),
@@ -2650,6 +2655,10 @@ fn a_server_of_another_origin_gets_a_body_or_own_headers_only_after_it_agrees() 
             from("OPTIONS /hop | - | @ | - | - | "),
             from("POST /hop | - | @ | text/plain;charset=UTF-8 | - | g"),
             from("OPTIONS /silent | - | @ | - | - | "),
+            from("OPTIONS /signed | - | @ | - | - | "),
+            from("GET /signed | - | @ | - | Bearer k | "),
+            // `*` does not stand for this one.
+            from("OPTIONS /any | - | @ | - | - | "),
         ]
     );
     assert_eq!(jar.len(), 1, "no cookie is sent and none is stored");

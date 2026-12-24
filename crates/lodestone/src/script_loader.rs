@@ -275,14 +275,16 @@ impl Request {
 
     /// A `blob:` script, resolved now in the document's own store `blobs` for the document's
     /// origin: a URL of another document or origin, or one revoked, fails like a network
-    /// error. CSP (`blob:` only by an explicit scheme source: `'self'` and `*` do not match
-    /// it), the embedder's policy, the source cap, the type rule of the network path (a
-    /// classic script may have no type, a module needs its declared type) and SRI apply. The
-    /// script is same-origin with the document (never muted).
-    pub(crate) fn blob(&self, url: &Url, blobs: Option<&SharedBlobStore>) -> Outcome {
+    /// error. For a module also a `data:` URL, which holds its source and its type (the caller
+    /// bounds its length). CSP (only an explicit `blob:` or `data:`, or a nonce: `'self'` and `*`
+    /// do not match them), the embedder's policy, the source cap, the type rule of the network
+    /// path (a classic script may have no type, a module needs its declared type) and SRI apply.
+    /// The script is same-origin with the document (never muted).
+    pub(crate) fn local(&self, url: &Url, blobs: Option<&SharedBlobStore>) -> Outcome {
         let mut url = url.clone();
         url.set_fragment(None);
-        if url.as_str().len() > lode_js::dom::navigation::MAX_URL_BYTES
+        let data = url.scheme() == "data" && self.module.is_some();
+        if !data && url.as_str().len() > lode_js::dom::navigation::MAX_URL_BYTES
             || self.origin.is_opaque()
             || !self.origin.same_origin(&Origin::of(&self.document))
         {
@@ -291,25 +293,33 @@ impl Request {
         if !self.permitted(&url, false) {
             return Outcome::Blocked(url);
         }
-        let Some(entry) = blobs
-            .and_then(|store| store.lock().ok()?.resolve(&url, &self.origin))
-            .filter(|e| e.bytes.len() <= self.max_bytes)
-        else {
-            return Outcome::Failed;
+        let (decoded, stored);
+        let (bytes, content_type): (&[u8], &str) = if data {
+            let Ok(d) = lode_net::data_url::decode_data_url(&url, self.max_bytes as u64) else {
+                return Outcome::Failed;
+            };
+            decoded = (d.body, d.mime.to_string());
+            (&decoded.0, &decoded.1)
+        } else {
+            let Some(entry) = blobs
+                .and_then(|store| store.lock().ok()?.resolve(&url, &self.origin))
+                .filter(|e| e.bytes.len() <= self.max_bytes)
+            else {
+                return Outcome::Failed;
+            };
+            stored = entry;
+            (&stored.bytes, &stored.content_type)
         };
-        let typed = if entry.content_type.is_empty() {
+        let typed = if content_type.is_empty() {
             self.module.is_none()
         } else {
-            mime_essence(&entry.content_type).is_some_and(|s| self.accepts(&s))
+            mime_essence(content_type).is_some_and(|s| self.accepts(&s))
         };
-        if !typed || !script_integrity::matches(&self.hashes, &entry.bytes) {
+        if !typed || !script_integrity::matches(&self.hashes, bytes) {
             return Outcome::Failed;
         }
         Outcome::Loaded {
-            source: self.source(
-                &entry.bytes,
-                (!entry.content_type.is_empty()).then_some(entry.content_type.as_str()),
-            ),
+            source: self.source(bytes, (!content_type.is_empty()).then_some(content_type)),
             muted: false,
             url,
             timing: None,
@@ -465,7 +475,7 @@ impl Loader {
         if blob {
             // A `blob:` script resolves now, on this thread (the store is the document's); it
             // then waits, runs and orders like a fetched one.
-            let outcome = request.blob(&req.url, self.blobs.as_ref());
+            let outcome = request.local(&req.url, self.blobs.as_ref());
             self.waiting.insert(
                 id,
                 Pending {

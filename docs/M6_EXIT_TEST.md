@@ -132,6 +132,11 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-24, midday: gate 2, four things that sites need, as the owner decided. A page's script
+  may send `Authorization` (IKEA's cart, 021), a frame that is same-origin with everything above it
+  has the page's storage and cookies, `data:` modules load where CSP names `data:`, and the
+  `User-Agent` has the form of other browsers' with this one's name
+  ([the rules](SECURITY_MODEL.md)).
 - 2026-12-24, morning: gate 6, the two limits that were open. The whole public suffix list decides
   which `Domain` cookies are refused, and a renderer has at most 512 threads. No finding of the
   review is open ([findings and outcomes](M6_SECURITY_REVIEW.md)).
@@ -141,7 +146,7 @@ checked on the tested commit.
   ([the rules](design/RENDERER_ISOLATION.md#subresources-and-redirects-of-other-origins)).
   Biltema's (026) cart now takes a product, and Merriam-Webster (031) shows its menu. That makes 38
   of 50 in one development run. IKEA's (021) cart still fails: it sends an `Authorization` header,
-  which the engine never does ([why](SECURITY_MODEL.md)); that is the owner's to decide, like Steam's
+  which the engine did not then; that is the owner's to decide, like Steam's
   (022) `javascript:` link. Not a counted run.
 - 2026-12-23, morning: gate 2, five more tasks: a definition at Dictionary.com (034), topics of the
   Rust and Python forums (039, 040), a search at Skatteverket (048) and a topic page of the EU (050).

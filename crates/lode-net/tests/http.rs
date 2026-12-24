@@ -135,17 +135,27 @@ fn serves_a_200_body_and_sends_the_expected_headers() {
         "{head}"
     );
     assert!(!head.contains("cookie"), "{head}");
-    assert!(!head.contains("authorization"), "{head}");
+    assert!(head.contains("\r\nauthorization: bearer x\r\n"), "{head}");
     assert!(!head.contains("frag"), "{head}");
 }
 
 #[test]
-fn default_user_agent_is_not_ureqs() {
+fn default_user_agent_has_the_form_of_a_browsers_and_names_this_one() {
     let (port, rx, server) = serve(1, |s| respond(s, "200 OK", &[], b""));
     fetch(&format!("http://127.0.0.1:{port}/")).unwrap();
     server.join().unwrap();
-    let head = rx.recv().unwrap().to_ascii_lowercase();
-    assert!(head.contains("user-agent: lodestone\r\n"), "{head}");
+    let head = rx.recv().unwrap();
+    let agent = lode_net::DEFAULT_USER_AGENT;
+    assert!(
+        head.to_ascii_lowercase()
+            .contains(&format!("user-agent: {agent}\r\n").to_ascii_lowercase()),
+        "{head}"
+    );
+    assert!(agent.starts_with("Mozilla/5.0 (") && agent.contains(") AppleWebKit/537.36 "));
+    assert!(agent.ends_with(" Lodestone/0.1"), "{agent}");
+    for other in ["Chrome", "Safari", "Firefox", "Edg"] {
+        assert!(!agent.contains(other), "{agent}");
+    }
 }
 
 #[test]
@@ -635,7 +645,6 @@ fn forbidden_request_headers_are_dropped() {
         ("Accept-Encoding", "identity"),
         ("Referer", "http://evil.test/"),
         ("Cookie", "a=b"),
-        ("Authorization", "Bearer x"),
     ] {
         req.headers.push((n.into(), v.into()));
     }
@@ -652,7 +661,6 @@ fn forbidden_request_headers_are_dropped() {
         "keep-alive",
         "proxy-authorization",
         "cookie",
-        "authorization",
         "\r\nx-injected",
         "accept-encoding: identity",
     ] {
@@ -664,8 +672,8 @@ fn forbidden_request_headers_are_dropped() {
     );
 }
 
-/// M3.12 review: a cross-origin redirect never carries credentials from the first URL, and the
-/// `Referer` of the second hop has none either.
+/// M3.12 review: a cross-origin redirect never carries credentials from the first URL, nor an
+/// `Authorization` that a script set, and the `Referer` of the second hop has none either.
 #[test]
 fn credentials_do_not_follow_a_cross_origin_redirect() {
     let (port_b, rx_b, server_b) = serve(1, |s| respond(s, "200 OK", &[], b"ok"));
@@ -698,9 +706,10 @@ fn credentials_do_not_follow_a_cross_origin_redirect() {
     assert_eq!(fin.read_body().unwrap(), b"ok");
     server_a.join().unwrap();
     server_b.join().unwrap();
-    for head in [rx_a.recv().unwrap(), rx_b.recv().unwrap()] {
+    for (head, first) in [(rx_a.recv().unwrap(), true), (rx_b.recv().unwrap(), false)] {
         let head = head.to_ascii_lowercase();
-        assert!(!head.contains("authorization"), "{head}");
+        assert_eq!(head.contains("authorization: bearer leak"), first, "{head}");
+        assert_eq!(head.contains("authorization"), first, "{head}");
         assert!(
             !head.contains("secret") && !head.contains("user:"),
             "{head}"

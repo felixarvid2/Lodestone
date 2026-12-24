@@ -190,7 +190,6 @@ pub(super) fn header(name: &str, value: &str) -> bool {
         && ![
             "accept-charset",
             "accept-encoding",
-            "authorization",
             "connection",
             "content-length",
             "content-type",
@@ -263,6 +262,7 @@ mod tests {
         for (name, value, ok) in [
             ("X-CSRF-Token", "abc", true),
             ("Accept", "application/json", true),
+            ("Authorization", "Bearer abc", true),
             ("Cookie", "a=b", false),
             ("host", "b.test", false),
             ("Origin", "https://b.test", false),

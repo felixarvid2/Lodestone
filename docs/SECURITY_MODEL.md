@@ -1167,8 +1167,12 @@ documents is not consulted, by design).
 - TLS (`HttpFetcher`, feature `http-client`): rustls with the ring provider and the platform
   verifier (OS trust store). There is no API to disable verification, add roots or accept
   certificates; the test suite includes a self-signed server that must fail. HTTP/1.1 only, no
-  proxy (an opt-in cache wrapper exists, see the next item), no client certificates, URL credentials and caller-supplied `Cookie` and
-  `Authorization` request headers are never sent. Cookies are off unless the embedder attaches a
+  proxy (an opt-in cache wrapper exists, see the next item), no client certificates, URL credentials and a caller-supplied `Cookie`
+  header are never sent. An `Authorization` header is sent only when a page's own script sets it:
+  to its own origin as it is, to another only after a preflight whose
+  `Access-Control-Allow-Headers` names it (`*` does not stand for it), and a redirect to another
+  origin drops it for the rest of the chain. The engine has no HTTP authentication of its own and
+  never adds one. Cookies are off unless the embedder attaches a
   `CookieJar` (see the next item). Timeouts: connect 30 s, read 30 s, total 120 s.
 - HTTP memory cache (`lode_net::CachingFetcher`, opt-in; `lode-shell --allow-network` turns it
   on, `--no-cache` off): a private, in-memory RFC 9111 cache around any `Fetcher`, keyed by the
@@ -1186,7 +1190,8 @@ documents is not consulted, by design).
   the engine before `Fetcher::fetch`, and sniffing, status checks and body limits run on the
   response after it, so a cached response is checked like a network one (tested in
   `crates/lodestone/tests/http_cache.rs`). The cache is single-user: responses to requests with
-  `Cookie` or `Authorization` are stored (fine for a private cache). The cookie jar adds
+  `Cookie` or `Authorization` are stored (fine for a private cache), the latter only for requests
+  with the same `Authorization`, whatever `Vary` says. The cookie jar adds
   `Cookie` below the wrapper, so the cache cannot see it: `Vary: Cookie` responses are not
   stored, and `Set-Cookie` is not kept in entries (a cache hit sets no cookies). A stale entry is
   never served, also not when validation fails; `Range` and conditional requests bypass it.
@@ -1645,8 +1650,12 @@ Chrome's `CanNavigate`, which also accepts a same-origin ancestor of that frame)
 (inherited like the other tokens; without it a click or key on a submit button validates
 nothing and fires no `submit` event, a script's `requestSubmit()` fires its own event in the
 frame's realm but sends nothing, and `FormSubmissionBlocked` reports `Sandboxed`), and its submissions follow the link rules above
-for their target (see Part 3 of the form controls). The CSP `sandbox` directive is not honoured. A frame has no storage and
-no `document.cookie`. Its requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
+for their target (see Part 3 of the form controls). The CSP `sandbox` directive is not honoured. A frame document that is
+same-origin with the page and with every frame between them shares the page's `localStorage`,
+`sessionStorage`, IndexedDB and `document.cookie`, as in any browser; it could read them through the
+page as well. Every other frame has none: one of another origin, one inside such a frame (even of
+the page's own origin), one without a tuple origin and one sandboxed without `allow-same-origin`.
+No `storage` event tells one document of another's changes. A frame's requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
 carry the top-level page's URL, so the third-party cookie rule applies to them: a frame of another
 site sends and stores no cookies, even towards its own site. The navigations a frame script asks
 for are dropped (`javascript:` URLs throw), except form submissions (`form.submit()`,
@@ -2097,9 +2106,9 @@ in `crates/lodestone` (`net.rs`, `images.rs`, `stylesheets.rs`, `fonts.rs`, link
 | A redirect only leads to `http(s)`; `file:`, `data:`, `javascript:` and bad ports are refused without being requested | `redirect::fetch_with_redirects` | `lode-net/tests/redirect.rs`, `tests/redirects.rs` (documents), `net_security.rs` (images, sheets, fonts), fuzz `redirects` |
 | Mixed content: image upgraded, sheet and font blocked, also after a redirect; loopback exempt | `policy::mixed_content` (per hop) | `policy.rs` (`mixed_content_table`, fonts), `redirect.rs`, `net_security.rs`, fuzz `url_policy` |
 | Request header injection: CR, LF or NUL in a header name or value, or in a URL, cannot split a request | engine headers are constants; `Referer` is a serialized URL; `HttpFetcher` rejects invalid header names and values (http crate) before connecting; the URL parser removes CR/LF | `lode-net/tests/http.rs` (`header_injection_is_refused_before_connecting`, `forbidden_request_headers_are_dropped`) |
-| Forbidden headers (`Host`, `Cookie`, `Authorization`, framing, hop-by-hop) supplied by the caller are never sent (`Cookie` comes only from an attached `CookieJar`) | `http::IGNORED_HEADERS` | same file |
+| Forbidden headers (`Host`, `Cookie`, `Proxy-Authorization`, framing, hop-by-hop) supplied by the caller are never sent (`Cookie` comes only from an attached `CookieJar`) | `http::IGNORED_HEADERS` | same file |
 | Size caps per response type: document 16 MiB, image 16 MiB, stylesheet 4 MiB, font 16 MiB, `data:` 16 MiB, `file:` per type | `FetchLimits::max_body_bytes`, `read_body` (counts the real body, so a lying or missing `Content-Length` does not help), `decode_data_url` and `read_file` limits per caller | `lode-net/tests/body.rs`, `http_images.rs` (`the_size_caps_apply`), `net_security.rs` (stylesheet and font over the network, lying `Content-Length`), `stylesheets.rs`, `lode-net/tests/data_url.rs` |
-| Credentials: never sent with a request, and never forwarded across a redirect or in `Referer` | `HttpFetcher` strips URL userinfo and ignores `Cookie`/`Authorization`; `referrer_for_policy` strips userinfo and fragment | `http.rs` (`url_credentials_are_not_sent`, `credentials_do_not_follow_a_cross_origin_redirect`), `referrer.rs`, fuzz `url_policy`, `redirects` |
+| Credentials: those of a URL are never sent, a script's `Authorization` is never forwarded to another origin by a redirect, and none are in `Referer` | `HttpFetcher` strips URL userinfo and ignores `Cookie`; `redirect::fetch_with_redirects` drops `Authorization`; `referrer_for_policy` strips userinfo and fragment | `http.rs` (`url_credentials_are_not_sent`, `credentials_do_not_follow_a_cross_origin_redirect`), `referrer.rs`, fuzz `url_policy`, `redirects` |
 | `data:` navigation only from the embedder; `data:` subresources limited to 16 MiB decoded | `policy::data_navigation_allowed`, `decode_data_url` | `policy.rs`, `data_url.rs`, fuzz `data_url` |
 | Sniffing: a declared known type is never upgraded; `nosniff` honoured for documents, stylesheets and images | `sniff.rs`, `stylesheets::fetch_network_body`, `images::fetch_image` (both fixed in M3.12) | `lode-net/tests/sniff.rs`, `net_security.rs`, fuzz `sniff` |
 | Hop and time limits; cancel | `FetchLimits` (20 hops, 120 s), checked per hop and per 16 KiB chunk | `redirect.rs`, `body.rs`, fuzz `redirects` |
@@ -2334,7 +2343,9 @@ same animatable property set; an inactive timeline adds no overrides.
 
 ### DOM positions and device information
 
-The network default supplies the user agent and app version. The remaining Navigator
+The network default supplies the user agent and app version. It has the form other browsers
+use, names Lodestone and its version, and tells the kind of system (Linux, macOS or Windows) in
+the fixed words that other browsers use, never the actual version. The remaining Navigator
 values are constant, including the language list and reported processor count. The
 bindings read no device, system locale, network or cookie configuration.
 
@@ -2728,7 +2739,7 @@ The document cookie serializer supplies both the text and Cookie Store metadata.
 HttpOnly, path, domain, SameSite, transport and header size decisions are shared. Cookie Store
 actions use the active document URL only (up to 4096 units for a supplied URL). Set and delete
 go through the document setter and the existing 4096-byte jar limit. Events compare only
-visible entries. No extra storage host is supplied to frames.
+visible entries. A frame has the page's storage host only under the rule for frames above.
 
 Beacon and keepalive share a 65536-byte pending body budget per document, charged in bytes
 after encoding and released on completion or abort. Request construction, header filtering,
@@ -3282,8 +3293,11 @@ these facts:
   nonce. Untyped imports require a JavaScript MIME type. Only an explicit type attribute
   permits JSON (application/json, text/json or a +json suffix) or CSS (text/css).
   The module cache separates types. JSON is parsed as data. CSS uses the constructed
-  sheet parser with its 262144-byte cap and no @import fetches. Only HTTP(S) URLs resolve, and `blob:` URLs of the document's own
-  store (see "`blob:` URLs"; no `data:` or `file:`). Caps: 1024 modules per page, 16 fetches in flight, 256 requests per module, the
+  sheet parser with its 262144-byte cap and no @import fetches. Only HTTP(S) URLs resolve, `blob:` URLs of the document's own
+  store (see "`blob:` URLs") and `data:` URLs of at most 1 MiB; never `file:`. A `data:` module
+  has the page's rights, as inline script has, so CSP must name `data:` in `script-src` (`*` and
+  `'self'` do not cover it) or the graph must have a nonce that it allows. Its type is checked as
+  a server's is, it reaches no network, and nothing resolves relative to it. Caps: 1024 modules per page, 16 fetches in flight, 256 requests per module, the
   page's script byte budget (a module or `fetch()` the full worker queue refuses is tried again
   when a worker is free, inside the same caps and timeouts), a 10 s timeout per fetch and a shared wait for deferred
   graphs (`ScriptLimits::fetch_wait`: 10 s, 20 s in the sandboxed renderer). A document can submit up to 1024 uncached dynamic import requests, including
