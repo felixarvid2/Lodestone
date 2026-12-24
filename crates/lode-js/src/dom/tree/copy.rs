@@ -1,6 +1,9 @@
 //! Iterative copying and normalization, including deep trees and inert documents.
 use super::*;
-use crate::dom::node::visible_children;
+use crate::dom::{
+    node::visible_children,
+    traversal::{AttrNode, copy_attribute},
+};
 
 fn allocate(d: &mut Document, data: NodeData, namespace: Option<&str>) -> NodeId {
     match data {
@@ -65,6 +68,10 @@ fn copied_children(
 }
 
 pub(super) fn clone_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    if let Some(attr) = AttrNode::from_value(this) {
+        let doc = crate::dom::node::owner_document(&attr.owner, attr.element(), ctx)?;
+        return copy_attribute(&doc, this, ctx);
+    }
     let (id, shared) = this_wrapper(this)?;
     let deep = args.first().is_some_and(JsValue::to_boolean);
     let mut doc = shared.doc_mut()?;
@@ -125,7 +132,7 @@ pub(super) fn clone_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) ->
 }
 
 pub(super) fn normalize(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    if crate::dom::traversal::AttrNode::from_value(this).is_some() {
+    if AttrNode::from_value(this).is_some() {
         return Ok(JsValue::undefined());
     }
     let (id, shared) = this_wrapper(this)?;
@@ -254,6 +261,9 @@ pub(super) fn transfer(
     use crate::dom::{NodeWrapper, this_document};
     let (_, dest) = this_document(this)?;
     let value = args.first().ok_or_else(super::super::illegal)?;
+    if !adopt && AttrNode::from_value(value).is_some() {
+        return copy_attribute(this, value, ctx);
+    }
     let (id, source) = this_wrapper(value)?;
     let deep = adopt || args.get(1).is_some_and(JsValue::to_boolean);
     if source.doc()?.root() == id {

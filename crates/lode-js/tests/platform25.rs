@@ -1318,3 +1318,44 @@ ok(a.cssText.includes("😊"),"utf8");
 "##,
     );
 }
+
+#[test]
+fn cssom_font_face_descriptor_aliases_read_only_specified_values() {
+    check(
+        r##"
+const s=new CSSStyleSheet();
+s.replaceSync('@font-face{font-family:Test;src:url("font;1.woff");font-weight:500; font-weight:700; font-display:swap;} @font-face{}');
+const [face,empty]=s.cssRules, f=face.style;
+ok(f===face.style && f.src==='url("font;1.woff")' && f.fontFamily==="Test",f.cssText);
+ok(f["font-family"]===f.fontFamily && f.fontWeight==="700" && f.fontDisplay==="swap","aliases");
+ok("unicode-range" in empty.style && empty.style.unicodeRange==="","absent descriptor");
+ok(f.src===f.getPropertyValue("SRC") && f.sizeAdjust==="" && f.unicodeRange===f["unicode-range"],"reader");
+ok(!Reflect.set(f,"fontFamily","Other") && !Reflect.deleteProperty(f,"src"),"read only");
+throws("NoModificationAllowedError",()=>f.removeProperty("src"));
+s.deleteRule(0);
+ok(!face.parentStyleSheet && f.fontFamily==="Test" && f.src===f.getPropertyValue("src"),"detached");
+"##,
+    );
+}
+
+#[test]
+fn cssom_import_media_does_not_confuse_layer_functions_in_conditions() {
+    check(
+        r##"
+const style=d.createElement("style");
+style.textContent='@import "data:text/css," layer(a.b) supports((font-family: layer)) screen,print; @import url("a;b") supports((color:layer(red))); @import "no" layer() screen, print;';
+d.body.append(style);
+const list=style.sheet.cssRules, [a,b,c]=list;
+ok(list.length===3 && a.layerName==="a.b" && a.styleSheet===null,"layer only at start");
+ok(a.media===a.media && a.media instanceof MediaList && a.media.mediaText==="screen, print","media list");
+ok(a.cssText==='@import url("data:text/css,") layer(a.b) supports((font-family: layer)) screen, print;',a.cssText);
+ok(b.href==="a;b" && b.layerName===null && b.media.length===0,"nested layer");
+ok(c.layerName===null && c.media.mediaText==="not all, print",c.cssText);
+const before=style.textContent;
+throws("NoModificationAllowedError",()=>a.media.appendMedium("all"));
+ok(before===style.textContent && a.media.length===2,"read-only");
+style.sheet.deleteRule(0);
+ok(!a.parentStyleSheet && a.media[0]==="screen","detached");
+"##,
+    );
+}
