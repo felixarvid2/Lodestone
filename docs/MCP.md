@@ -46,7 +46,9 @@ its end of the pipe.
 | `wait` | Lets a page go on |
 
 After an action the answer says where the browser is, once the page has nothing pending and its
-title and address stand still (at most 8 s). A page can still change later: `wait` or read again.
+title and address stand still (at most 8 s). Some pages never stop fetching: once such a page has
+had that time, scrolling, hovering, zooming, finding and keys that only move wait at most 1.5 s.
+The answer then ends with `Still loading.` A page can still change later: `wait` or read again.
 
 `read_page` gives the part in view, or with `whole` the whole document as it is painted: text and
 controls that are hidden, clipped away, behind an opaque box or in a menu that is put away beside

@@ -1076,7 +1076,7 @@ impl Page {
                 title,
                 events,
                 next_ms,
-                pending: self.view.pending_subresources() != 0,
+                pending: self.view.loading(),
                 download,
                 link,
                 url,

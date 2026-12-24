@@ -212,6 +212,11 @@ fn serve(page: fn(&str) -> Option<(&'static str, String)>) -> String {
                 .is_some_and(|l| !l.is_empty())
             {}
             let path = first.split(' ').nth(1).unwrap_or("/");
+            if path == "/never" {
+                // No answer, and the connection stays open.
+                std::mem::forget(stream);
+                continue;
+            }
             let (status, (kind, body)) = match page(path) {
                 Some(found) => ("200 OK", found),
                 None => ("404 Not Found", ("text/html", "missing".into())),
@@ -258,6 +263,11 @@ fn site(path: &str) -> Option<(&'static str, String)> {
             &"<p>Many words here, more than fit.</p>".repeat(1500),
         ),
         "/file" => Some(("application/octet-stream", "payload".into())),
+        "/restless" => page(
+            "Restless",
+            "<a href=/form>To the form</a><div style='height:3000px'></div>
+             <img src=/never>",
+        ),
         "/get" => page("Get", "<a href=/file download=notes.txt>Get file</a>"),
         _ => None,
     }
@@ -358,6 +368,26 @@ fn an_agent_scrolls_finds_zooms_and_copies() {
     a.call("click", json!({"control": name}));
     a.call("press_key", json!({"key": "Control+V"}));
     assert!(a.read().1.contains("= \"Welcome"));
+    a.finish();
+}
+
+#[test]
+fn an_agent_looks_around_quickly_on_a_page_that_never_stops_fetching() {
+    let origin = serve(site);
+    let mut a = Agent::start(&["--allow-network", "--enable-javascript"]);
+    let place = a.call("open_url", json!({"url": format!("{origin}/restless")}));
+    assert!(place[0].ends_with("Still loading."), "{place:?}");
+    let start = std::time::Instant::now();
+    for _ in 0..3 {
+        let place = a.call("scroll", json!({"down": 100}));
+        assert!(place[0].ends_with("Still loading."), "{place:?}");
+    }
+    // Three times the full wait would be 24 s.
+    assert!(start.elapsed().as_secs() < 16, "{:?}", start.elapsed());
+    a.call("scroll", json!({"down": -300}));
+    let form = a.control("To the form");
+    let place = a.call("click", json!({"control": form}));
+    assert!(place[0].contains("/form") && !place[0].contains("Still"));
     a.finish();
 }
 

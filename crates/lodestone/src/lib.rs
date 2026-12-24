@@ -3756,6 +3756,12 @@ impl View {
             .unwrap_or_default()
     }
 
+    /// The page has not finished loading: something is on its way, or its `LoadFinished` is still
+    /// to come. That waits for a rendering update, when nothing is on its way any more.
+    pub fn loading(&self) -> bool {
+        self.load_finished_waiting.is_some() || self.pending_subresources() != 0
+    }
+
     /// How many classic scripts, images and stylesheets of the current page are still being fetched
     /// or wait for a free fetch slot, plus the `<iframe>` documents still loading in
     /// [`LoadMode::Deferred`] (0 without a page). Those images are broken, and those
