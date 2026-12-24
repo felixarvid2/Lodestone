@@ -664,7 +664,6 @@ mod tests {
             "attr(x default)",
             "attr(svg|href type(*))",
             "attr(x type(<length>) y)",
-            "attr(x type(<length>",
             "attr(x 2)",
             "attr(x \"y\")",
         ] {
@@ -756,11 +755,12 @@ mod tests {
         assert!(attr_value_tokens("x", &AttrType::Syntax(syn("type(<string>)"))).is_none());
         assert!(attr_value_tokens("AUTO", &AttrType::Syntax(syn("type(auto)"))).is_some());
         assert!(attr_value_tokens("auto!", &AttrType::Syntax(syn("type(auto)"))).is_none());
-        // `type(*)` accepts any valid token sequence, but not a bad token or unclosed block.
+        // `type(*)` accepts any valid token sequence, but not a bad token or a stray `)`.
         let any = AttrType::Syntax(syn("type(*)"));
         assert!(attr_value_tokens("1px solid red", &any).is_some());
         assert!(attr_value_tokens("   ", &any).is_none());
-        assert!(attr_value_tokens("(1", &any).is_none());
+        assert!(attr_value_tokens("(1", &any).is_some());
+        assert!(attr_value_tokens("1)", &any).is_none());
         assert!(
             attr_value_tokens("url(x)", &any).is_some(),
             "taint is checked later"

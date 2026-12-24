@@ -436,7 +436,6 @@ fn font_variant_alternates_invalid_values_are_dropped() {
         "normal swash(a)",
         "swash(a) normal",
         "10px",
-        "swash(a",
         "styleset(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q)",
         "",
     ] {

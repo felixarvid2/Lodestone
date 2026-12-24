@@ -190,7 +190,6 @@ mod tests {
             "env(1px)",
             "env(inherit)",
             "env(safe-area-inset-top x)",
-            "env(safe-area-inset-top",
         ] {
             let toks: Vec<Token> = crate::tokenizer::tokenize(bad)
                 .into_iter()

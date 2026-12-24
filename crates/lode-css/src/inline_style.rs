@@ -222,18 +222,14 @@ impl InlineStyle {
         let mut text = String::new();
         write_name(&mut text, name);
         text.push(':');
+        // What the value leaves open is closed, so that no declaration after it becomes part of it.
         text.push_str(value);
-        // Reject values that absorb the following declaration when serialized.
-        text.push(';');
         let mut ends = Vec::new();
         let (tokens, chars) = tokenizer::tokenize_with_ends(&text, |n| ends.push(n));
-        let Some((Token::Semicolon, tokens)) = tokens.split_last() else {
-            return false;
-        };
-        if parser::find_semicolon(tokens, 0) != tokens.len() {
+        if parser::find_semicolon(&tokens, 0) != tokens.len() {
             return false;
         }
-        let Some(mut entry) = parse_entry(tokens, &ends, &chars, self.1) else {
+        let Some(mut entry) = parse_entry(&tokens, &ends, &chars, self.1) else {
             return false;
         };
         if entry.important || entry.name != canonical(name) {
@@ -310,7 +306,12 @@ mod tests {
         assert!(!s.set("width", "2px !important", ""));
         assert!(!s.set("width", "bad", ""));
         assert!(!s.set("--x", "var(", ""));
-        assert!(!s.set("--x", "/*", ""));
+        assert!(s.set("--x", "/*", "") && s.value("--x").is_empty());
+        assert!(s.set("--x", "a\\", "") && s.value("--x") == "a\\\u{FFFD}");
+        assert!(s.remove("--x").is_some());
+        assert!(s.set("width", "calc(100% - (4px", ""));
+        assert_eq!(s.value("width"), "calc(100% - (4px))");
+        assert!(s.remove("width").is_some());
         assert!(s.set("color", "blue", ""));
         assert_eq!(
             s.css_text(),

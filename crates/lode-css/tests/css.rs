@@ -104,6 +104,31 @@ fn unknown_at_rules_and_blocks_are_skipped() {
 }
 
 #[test]
+fn the_end_of_the_text_closes_a_value() {
+    for (name, value) in [
+        ("width", "calc(100% - (4px)"),
+        ("width", "fit-content(1px"),
+        ("width", "calc-size(50px, size * 2"),
+        ("width", "anchor-size(--foo width, 10px"),
+        ("top", "anchor(--a top, 10px"),
+        ("filter", "blur(1px"),
+        ("clip-path", "circle(5px"),
+        ("object-view-box", "inset(calc(1px + 2px)"),
+        ("math-depth", "add(1"),
+        ("color", "color-mix(in srgb, red, rgb(0, 0, 255)"),
+        ("background-image", "linear-gradient(red, rgb(1,2,3)"),
+        ("font-family", "\"abc"),
+        ("padding-top", "env(safe-area-inset-top, 3px"),
+    ] {
+        let end = if value.contains('(') { ")" } else { "\"" };
+        let of = |value: &str| format!("{:?}", one(&format!("{name}: {value}")));
+        let open = of(value);
+        assert_eq!(open, of(&format!("{value}{end}")), "{value}");
+        assert_ne!(open, of("unset"), "{value}");
+    }
+}
+
+#[test]
 fn unclosed_blocks_still_yield_rule() {
     let css = "p { color: red; margin-left: 5px";
     let (mut d, _, _, body) = skeleton("");
@@ -5575,7 +5600,6 @@ fn filter_invalid_values_keep_the_previous_declaration() {
         "blur(1px) none",
         "sharpen(1)",
         "blur",
-        "blur(1px",
         "",
         "1px",
     ] {
@@ -5685,7 +5709,6 @@ fn backdrop_filter_rejects_invalid_values() {
         "gray",
         "none grayscale(1)",
         "grayscale(1), invert(1)",
-        "grayscale(1",
         "",
     ] {
         let decl = format!("backdrop-filter: invert(1); backdrop-filter: {bad}");
@@ -6346,7 +6369,6 @@ fn size_keywords_reject_invalid_input() {
         "fit-content(min-content)",
         "fit-content(-5px)",
         "fit-content(1px 2px)",
-        "fit-content(1px",
         "fit-content(1px, 2px)",
         "fit-content 10px",
         "min-content 10px",
@@ -6536,7 +6558,6 @@ fn stretch_on_the_inline_axis_and_its_invalid_forms() {
         "stretch(min-content)",
         "stretch(-5px)",
         "stretch(1px 2px)",
-        "stretch(1px",
         "stretch(1px, 2px)",
         "stretch, 10px",
         "-webkit-stretch",
@@ -8493,13 +8514,11 @@ fn import_layer_and_supports_must_be_in_order_and_valid() {
     // A false supports() drops the import even when it names a layer.
     let s = author("@import 'a.css' layer(x) supports(not (display: grid));");
     assert!(s.imports().is_empty(), "{:?}", s.diagnostics());
-    // An unclosed layer() drops the import.
+    // The end of the text closes it, with the `;` inside.
     let s = author("@import 'a.css' layer(unclosed;");
     assert!(s.imports().is_empty(), "{:?}", s.diagnostics());
     assert!(
-        s.diagnostics()
-            .iter()
-            .any(|d| d.contains("unclosed layer()")),
+        s.diagnostics().iter().any(|d| d.contains("layer()")),
         "{:?}",
         s.diagnostics()
     );
@@ -9891,7 +9910,6 @@ fn math_depth_parses_computes_and_is_inherited() {
         "add(1, 2)",
         "add(1) add(1)",
         "add(add(1))",
-        "add(1",
         "1.5",
         "1e2",
         "1px",

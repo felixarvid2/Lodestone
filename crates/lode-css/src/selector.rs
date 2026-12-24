@@ -5228,7 +5228,6 @@ mod tests {
         assert!(parse(":nth-last-of-type(odd of li)").is_err());
         assert!(parse(":first-child(2)").is_err());
         assert!(parse(":nth-col(2)").is_err());
-        assert!(parse(":nth-child(2n+1").is_err());
         assert!(parse(":nth-child(2n+1) > ").is_err());
         let err = parse(":nth-of-type(2 of .x)").unwrap_err();
         assert!(err.contains("of S"), "{err}");
@@ -5390,15 +5389,33 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_the_text_closes_what_is_open() {
+        for s in [
+            ":is(",
+            ":is(a",
+            ":where(a b",
+            ":not(a",
+            ":not(a b",
+            ":has(p",
+            "p:has(> a",
+            "[a=b",
+            "[a=b i",
+            "[a='b",
+            ":lang(en",
+            ":nth-child(2n+1",
+            ":nth-child(2n+1 of .x",
+        ] {
+            assert!(parse(s).is_ok(), "{s}");
+        }
+    }
+
+    #[test]
     fn invalid_logical_pseudo_classes_are_rejected() {
         for s in [
             ":not()",
             ":not(,)",
             ":not(a,)",
-            ":is(",
             ":not(",
-            ":not(a",
-            ":is(a b",
             ":not(::before)",
             ":not(:unknown-link-state)",
             ":is(::before)",
@@ -5555,8 +5572,6 @@ mod tests {
             "[a*b]",
             "[a$b]",
             "[a!=b]",
-            "[a=b",
-            "[a=b i",
             "[=b]",
             "[a=1]",
             "[a=b i c]",
@@ -5701,7 +5716,6 @@ mod tests {
             ":nth-child(2n+1 of ,.x)",
             ":nth-child(2n+1of .x)",
             ":nth-child(foo of .x)",
-            ":nth-child(2n+1 of .x",
             ":nth-of-type(2n+1 of .x)",
             ":nth-last-of-type(1 of p)",
             ":nth-child(2n+1 of ::before)",
@@ -5963,7 +5977,6 @@ mod tests {
             ":lang(, en)",
             ":lang(2)",
             ":lang(.x)",
-            ":lang(en",
             ":lang(en fr)",
             ":lang(en; fr)",
         ] {
@@ -6295,9 +6308,6 @@ mod tests {
         assert_eq!(logical_args(":is([a=], .ok)"), 1);
         // The rest of the selector is unaffected.
         assert!(parse("p:is(:unknown) .x, q").is_ok());
-        // Unclosed parentheses are not forgiven.
-        assert!(parse(":is(a").is_err());
-        assert!(parse(":where(a b").is_err());
     }
 
     #[test]
@@ -6312,7 +6322,6 @@ mod tests {
             ":not(a b, :unknown-link-state)",
             ":not(:unknown-link-state, a)",
             ":not(a b:unknown)",
-            ":not(a b",
             ":not(a > > b)",
             ":not(1)",
             "x:not(a, :unknown-link-state)",
@@ -6663,9 +6672,7 @@ mod tests {
             ":has(a::marker)",
             ":has(:unknown)",
             ":has(a, :unknown-link-state)",
-            ":has(p",
             ":has(a b >)",
-            "p:has(> a",
         ] {
             assert!(parse(s).is_err(), "{s} should be invalid");
         }

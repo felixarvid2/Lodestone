@@ -802,7 +802,6 @@ mod tests {
             "polygon(0)",
             "polygon(evenodd 0 0)",
             "polygon(0 0, 1px)",
-            "circle(5px",
         ] {
             assert_eq!(parse(v), None, "{v}");
         }

@@ -110,14 +110,11 @@ pub fn split_rule_text(source: &str) -> Option<(Vec<RuleText>, bool)> {
         let body = match t.get(i) {
             Some(Token::LBrace) => {
                 let (end, closed) = skip_block(&t, i);
-                let mut body = part(i + 1, end - usize::from(closed));
-                if !closed && !close(&mut body, &t[i + 1..]) {
-                    return Some((rules, false));
-                }
+                let body = part(i + 1, end - usize::from(closed));
                 i = end;
                 Some(body)
             }
-            None if kind.is_empty() || !is_ended(&prelude) => return Some((rules, false)),
+            None if kind.is_empty() => return Some((rules, false)),
             _ => {
                 i += 1;
                 None
@@ -130,36 +127,6 @@ pub fn split_rule_text(source: &str) -> Option<(Vec<RuleText>, bool)> {
         })
     }
     Some((rules, true))
-}
-
-/// Closes what the end of the text left open in `body`, whose tokens are `t`, as it does in a
-/// style sheet: a rule must not take in the text that comes after it. `false` when something
-/// else than a block is open (a string or a comment).
-fn close(body: &mut String, t: &[Token]) -> bool {
-    let mut open = Vec::new();
-    for token in t {
-        let closer = match token {
-            Token::LBrace => '}',
-            Token::LParen | Token::Function(_) => ')',
-            Token::LBracket => ']',
-            Token::RBrace | Token::RParen | Token::RBracket => {
-                let c = match token {
-                    Token::RBrace => '}',
-                    Token::RParen => ')',
-                    _ => ']',
-                };
-                if open.last() == Some(&c) {
-                    open.pop();
-                }
-                continue;
-            }
-            _ => continue,
-        };
-        open.push(closer);
-    }
-    body.extend(open.iter().rev());
-    let (t, _) = tokenize_with_ends(&format!("{{{body}}}"), |_| {});
-    skip_block(&t, 0) == (t.len(), true)
 }
 
 /// Whether a `;` after the rule `prelude` ends it: no string or block is open.
@@ -381,9 +348,8 @@ mod tests {
         assert_eq!(split("@media x{a{b:c"), ["media|@media x|a{b:c}"]);
         assert_eq!(split("@layer a"), ["layer|@layer a|-"]);
         assert_eq!(split("a{b:c /* d"), ["|a|b:c"]);
-        // An open string would go on in the text after the rule.
-        assert_eq!(split("a{b:'c"), ["!"]);
-        assert_eq!(split("@import 'c"), ["!"]);
+        assert_eq!(split("a{b:'c"), ["|a|b:'c'"]);
+        assert_eq!(split("@import 'c"), ["import|@import 'c'|-"]);
     }
 
     #[test]

@@ -116,11 +116,15 @@ fn cssom_parts_split_and_validate_the_prelude() {
         "(.a::before)",
         "(.a:unknown-link-state)",
         ".a",
-        "(.a",
         "(.a;",
     ] {
         assert_eq!(scope_parts(bad, false), None, "{bad}");
     }
+}
+
+#[test]
+fn the_end_of_the_text_closes_the_prelude() {
+    assert_eq!(scope_parts("(.a", false), Some((Some(".a".into()), None)));
 }
 
 #[test]

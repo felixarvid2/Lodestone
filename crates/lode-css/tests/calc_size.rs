@@ -228,7 +228,6 @@ fn invalid_calc_size_values_drop_the_declaration() {
         "calc-size(auto, size * 2px)",
         "calc-size(auto, size / 0)",
         "calc-size(auto, calc-size(auto, size))",
-        "calc-size(auto, size",
         "calc-size(auto, size))",
         "calc-size(auto, size) 10px",
         "calc-size(auto, unknown(size))",

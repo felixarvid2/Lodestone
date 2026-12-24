@@ -378,7 +378,6 @@ fn invalid_expressions_drop_the_declaration() {
         "calc(1px / (1 - 1))",
         "calc(1px+2px)",
         "calc(1px, 2px)",
-        "calc(1px",
         "calc(1px))",
         "calc(1px) 2px",
         "calc(foo)",

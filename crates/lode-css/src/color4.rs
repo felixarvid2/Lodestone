@@ -1810,7 +1810,6 @@ mod tests {
             "color-mix(in srgb, red -5%, blue)",
             "color-mix(in srgb, red 50, blue)",
             "color-mix(in srgb, notacolor, blue)",
-            "color-mix(in srgb, red, blue",
             "color-mix(in srgb red, blue)",
             "color-mix(in srgb, color(from currentcolor srgb r g b), blue)",
             "color-mix(in srgb, oklab(from currentcolor l a b), blue)",
