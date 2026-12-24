@@ -127,6 +127,10 @@ impl Store {
         });
     }
 
+    pub(crate) fn has_container(&self, node: NodeId) -> bool {
+        self.containers.contains_key(&node)
+    }
+
     /// Keeps the entries of the blocks in `layout`, a kept subtree (see [`crate::subtree`]).
     pub(crate) fn keep_blocks_of(&mut self, layout: &LayoutBox) {
         let mut nested: Vec<NodeId> = layout.node.into_iter().collect();
