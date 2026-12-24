@@ -6853,6 +6853,7 @@ fn shape_outside_invalid_declarations_are_dropped() {
         "polygon(evenodd, 0 0, 100% 0, 50% 100%) content-box",
         "url(#x)",
         "url(\"a.png\")",
+        // An empty URL is valid and never loads (CSS Values 4 §4.5.1).
         "url()",
         "linear-gradient(red, blue)",
         "radial-gradient(red, blue)",

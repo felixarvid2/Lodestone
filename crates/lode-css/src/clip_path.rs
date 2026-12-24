@@ -958,11 +958,11 @@ mod tests {
         ] {
             assert_eq!(parse(v), None, "{v}");
         }
-        let p = parse("url(#a)").unwrap().unwrap();
-        assert_eq!(p.image, Some(SpecShapeImage::Url("#a".into())));
-        // An empty `url()` is a value, as in browsers; it names no image.
+        // An empty URL is valid and never loads (CSS Values 4 §4.5.1).
         let p = parse("url()").unwrap().unwrap();
         assert_eq!(p.image, Some(SpecShapeImage::Url("".into())));
+        let p = parse("url(#a)").unwrap().unwrap();
+        assert_eq!(p.image, Some(SpecShapeImage::Url("#a".into())));
     }
 
     #[test]
