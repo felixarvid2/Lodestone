@@ -32,7 +32,9 @@ mod inline_style;
 mod rule_text;
 pub use inline_style::{CssomBlock, InlineStyle, cssom_prelude};
 pub use known_sheets::{KnownSheets, ParsedSheet, SheetContext};
-pub use rule_text::{MAX_RULE_LIST_BYTES, RuleText, page_parts, scope_parts, split_rule_text};
+pub use rule_text::{
+    MAX_RULE_LIST_BYTES, RuleNamespaces, RuleText, page_parts, scope_parts, split_rule_text,
+};
 mod attr;
 mod container;
 mod content;

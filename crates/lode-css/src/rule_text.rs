@@ -133,11 +133,80 @@ fn is_ended(prelude: &str) -> bool {
     i + 1 == t.len()
 }
 
+/// A stylesheet's CSSOM selector context. A document query or the
+/// selector of a different sheet never uses these bindings.
+#[derive(Clone, Debug, Default)]
+pub struct RuleNamespaces {
+    bindings: Namespaces,
+}
+
+impl RuleNamespaces {
+    /// Register the normalized namespace rule, subject to the parser's
+    /// prefix, URI and count limits. Return prefix, URI and CSSOM text.
+    pub fn declare(&mut self, head: &str) -> Option<(String, String, String)> {
+        if head.len() > MAX_RULE_LIST_BYTES {
+            return None;
+        }
+        let tokens = crate::tokenizer::tokenize(head);
+        let [Token::AtKeyword(at), rest @ ..] = tokens.as_slice() else {
+            return None;
+        };
+        if !at.eq_ignore_ascii_case("namespace") {
+            return None;
+        }
+        let (prefix, uri) = crate::parser::parse_namespace_prelude(rest).ok()?;
+        self.bindings.declare(prefix.as_deref(), &uri).ok()?;
+        let mut text = String::from("@namespace ");
+        if let Some(name) = &prefix {
+            text.push_str(&crate::computed_value::ident(name));
+            text.push(' ');
+        }
+        text.push_str("url(");
+        text.push_str(&crate::computed_value::string(&uri));
+        text.push_str(");");
+        Some((prefix.unwrap_or_default(), uri, text))
+    }
+
+    /// Check a selector in the same context as the cascade.
+    pub fn valid_selector(&self, text: &str) -> bool {
+        if text.len() > MAX_RULE_LIST_BYTES {
+            return false;
+        }
+        let tokens = crate::tokenizer::tokenize(text);
+        !tokens.iter().all(|t| *t == Token::Whitespace)
+            && crate::selector::parse_selector_list_with(&tokens, &self.bindings)
+                .is_ok_and(|s| !s.is_empty())
+    }
+
+    /// The public spelling of a selector. A default namespace makes
+    /// the explicit wildcard prefix significant.
+    pub fn selector_text(&self, text: &str) -> Option<String> {
+        crate::inline_style::selector_text(text, &self.bindings)
+    }
+
+    /// Like scope_parts, with the declarations of the enclosing sheet.
+    pub fn scope_parts(
+        &self,
+        text: &str,
+        nested: bool,
+    ) -> Option<(Option<String>, Option<String>)> {
+        scope_parts_with(text, nested, &self.bindings)
+    }
+}
+
 /// Splits and validates an `@scope` prelude: `[(<scope-start>)] [to (<scope-end>)]`. Returns
 /// the `<scope-start>` and `<scope-end>` text as written without the parentheses (`None` when
 /// omitted), or `None` for a malformed prelude. `nested` is true when the rule is inside another
 /// `@scope`, whose `<scope-start>` is relative to the enclosing scoping root.
 pub fn scope_parts(prelude: &str, nested: bool) -> Option<(Option<String>, Option<String>)> {
+    scope_parts_with(prelude, nested, &Namespaces::default())
+}
+
+fn scope_parts_with(
+    prelude: &str,
+    nested: bool,
+    ns: &Namespaces,
+) -> Option<(Option<String>, Option<String>)> {
     if prelude.len() > 262144 {
         return None;
     }
@@ -151,7 +220,7 @@ pub fn scope_parts(prelude: &str, nested: bool) -> Option<(Option<String>, Optio
     while last > first && matches!(t[last - 1], Token::Whitespace) {
         last -= 1;
     }
-    parse_scope_prelude(&t[first..last], nested, &Namespaces::default()).ok()?;
+    parse_scope_prelude(&t[first..last], nested, ns).ok()?;
     if first == last {
         return Some((None, None));
     }

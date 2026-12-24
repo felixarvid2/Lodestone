@@ -191,7 +191,7 @@
     }
     // Only the public getters use this spelling. The source written back to
     // the engine (serialize below) must be unaffected by reading a rule.
-    const prelude=s=>s.type===8?s.head:cssomText("prelude",s.head);
+    const prelude=s=>s.type===8?s.head:cssomText("prelude",s.head,s.ns);
     function declarations(s){
         if(s.type===5)return cssomText("font",s.body);
         if(s.kind===CSSPropertyRule)return cssomText("property",s.body);
@@ -201,6 +201,7 @@
         return s.body;
     }
     function presentation(s){
+        if(s.type===10)return s.fields[2];
         const head=prelude(s);
         if(s.body===null)return cap(head+";");
         if(s.rules){
@@ -271,12 +272,16 @@
     class CSSStyleRule extends CSSRule {
         get selectorText(){return prelude(state(this,CSSStyleRule));}
         set selectorText(v){
-            const s=state(this,CSSStyleRule),parts=split(cap(str(v)+" {}"));
+            const s=state(this,CSSStyleRule),parts=split(cap(str(v)+" {}"),false,false,s.ns)[0];
             if(parts.length!==4 || parts[0] || !parts[3])return;
             replaceHead(this,s,parts[1]);
         }
         get style(){return declaration(this,CSSStyleRule);}
         set style(value){declaration(this,CSSStyleRule).cssText=value;}
+    }
+    class CSSNamespaceRule extends CSSRule {
+        get prefix(){return state(this,CSSNamespaceRule).fields[0];}
+        get namespaceURI(){return state(this,CSSNamespaceRule).fields[1];}
     }
     class CSSImportRule extends CSSRule {
         get href(){return state(this,CSSImportRule).fields[0];}
@@ -386,12 +391,14 @@
     P.mapSet(classes,"supports",[CSSSupportsRule,12]);P.mapSet(classes,"container",[CSSContainerRule,0]);
     P.mapSet(classes,"layer",[CSSLayerBlockRule,0]);P.mapSet(classes,"page",[CSSPageRule,6]);
     P.mapSet(classes,"media",[CSSMediaRule,4]);
+    P.mapSet(classes,"namespace",[CSSNamespaceRule,10]);
     P.mapSet(classes,"import",[CSSImportRule,3]);P.mapSet(classes,"font-face",[CSSFontFaceRule,5]);
     P.mapSet(classes,"property",[CSSPropertyRule,0]);P.mapSet(classes,"starting-style",[CSSStartingStyleRule,0]);P.mapSet(classes,"scope",[CSSScopeRule,0]);P.mapSet(classes,"keyframes",[CSSKeyframesRule,7]);
-    function parse(css,s,parent,depth,strict){
+    function parse(css,s,parent,depth,strict,ns=strict?s.rules.ns:null){
         if(depth>16)fail("QuotaExceededError");
         const keyframe=parent!==null && state(parent).type===7;
-        const parts=split(cap(css),strict,!strict&&!keyframe),out=array();
+        const parsed=split(cap(css),strict,!strict&&!keyframe,ns,parent!==null),parts=parsed[0],out=array();
+        out.ns=parsed[1];
         for(let i=0;i<parts.length;i+=4){
             const name=parts[i],head=parts[i+1],body=parts[i+2];
             if(!keyframe && (!parts[i+3] || !head)){
@@ -402,7 +409,7 @@
                 const copies=parts[i+3]===true?1:parts[i+3];
                 const text=head+" { "+body+" }";
                 for(let j=0;j<copies;j++){
-                    const info={__proto__:null,sheet:s,parent,type:1,head,body,depth,kind:CSSStyleRule,text};
+                    const info={__proto__:null,sheet:s,parent,type:1,head,body,depth,kind:CSSStyleRule,text,ns:out.ns};
                     push(out,make(CSSStyleRule,info));
                 }
                 continue;
@@ -414,7 +421,8 @@
             const spec=keyframe?[CSSKeyframeRule,8]:name==="layer"&&body===null?
                 [CSSLayerStatementRule,0]:P.mapGet(classes,name)??[CSSRule,0];
             const Class=spec[0],type=spec[1];
-            const info={__proto__:null,sheet:s,parent,type,head,body,depth,kind:Class,text:null};
+            const info={__proto__:null,sheet:s,parent,type,head,body,depth,kind:Class,text:null,ns:out.ns};
+            if(Class===CSSNamespaceRule)info.fields=parts[i+3];
             if(Class===CSSImportRule){
                 info.fields=body===null?importFields(head):null;
                 if(!info.fields){if(strict)fail("SyntaxError");continue;}
@@ -431,7 +439,7 @@
             if(Class===CSSScopeRule){
                 let nested=false;
                 for(let p=parent;p!==null;p=state(p).parent)if(state(p).kind===CSSScopeRule){nested=true;break;}
-                info.scope=body===null?null:scopeParts(P.trim(P.cut(head,6)),nested);
+                info.scope=body===null?null:scopeParts(P.trim(P.cut(head,6)),nested,out.ns);
                 if(!info.scope){if(strict)fail("SyntaxError");continue}
             }
             const rule=make(Class,info);
@@ -440,13 +448,32 @@
                 if(body===null){if(strict)fail("SyntaxError");continue;}
                 const page=type===6?pageParts(body):null;
                 if(page)info.body=page[0];
-                info.rules=parse(page?page[1]:body,s,rule,depth+1,false);
+                info.rules=parse(page?page[1]:body,s,rule,depth+1,false,out.ns);
                 info.list=list(CSSRuleList,()=>info.rules);
                 if(type===4)info.media=new MediaList(token,()=>P.trim(P.cut(prelude(info),6)),v=>{replaceHead(rule,info,"@media "+cap(v));});
             }
             push(out,rule);
         }
         return out;
+    }
+    // A namespace can change only while there are no dependent rules.
+    // Rebuild the table from the small header in sheet order so deleting
+    // a redeclaration restores the earlier binding.
+    function editableNamespaces(rules){
+        for(let j=0;j<rules.length;j++){
+            const k=state(rules[j]).kind;
+            if(k!==CSSImportRule && k!==CSSNamespaceRule)fail("InvalidStateError");
+        }
+    }
+    function rebind(rules){
+        const headers=array();
+        for(let j=0;j<rules.length;j++){
+            const s=state(rules[j]);
+            if(s.type===10)push(headers,serialize(s));
+        }
+        const parsed=split(joinTexts(null,0,null,headers)[1],true);
+        for(let i=3;i<parsed[0].length;i+=4)if(!parsed[0][i])fail("QuotaExceededError");
+        rules.ns=parsed[1];
     }
     function insert(s,parent,css,index){
         const source=cap(str(css)),i=index>>>0;
@@ -463,19 +490,30 @@
             }
         }else if(i<rules.length&&state(rules[i]).kind===CSSImportRule&&
             (kind!==CSSLayerStatementRule||(i>0&&state(rules[i-1]).kind===CSSImportRule)))fail("HierarchyRequestError");
+        if(kind===CSSNamespaceRule)editableNamespaces(rules);
+        else if(kind!==CSSImportRule && i<rules.length && state(rules[i]).type===10)fail("HierarchyRequestError");
+        const previous=rules.ns;
         insertAt(rules,i,entries[0]);
-        const undo=()=>{removeAt(rules,i);};
+        const undo=()=>{removeAt(rules,i);rules.ns=previous;};
         if(parent)edit(parent,undo);
-        else try{change(s,i,0,entries[0]);}catch(e){undo();throw e;}
+        else try{
+            if(kind===CSSNamespaceRule)rebind(rules);
+            change(s,i,0,entries[0]);
+        }catch(e){undo();throw e;}
         return i;
     }
     function remove(s,parent,index){
         const rules=parent?state(parent).rules:refresh(s),i=index>>>0;
         if(i>=rules.length)fail("IndexSizeError");
+        const ns=state(rules[i]).type===10,previous=rules.ns;
+        if(ns)editableNamespaces(rules);
         const r=removeAt(rules,i);
-        const undo=()=>{insertAt(rules,i,r);};
+        const undo=()=>{insertAt(rules,i,r);rules.ns=previous;};
         if(parent)edit(parent,undo);
-        else try{change(s,i,1,null);}catch(e){undo();throw e;}
+        else try{
+            if(ns)rebind(rules);
+            change(s,i,1,null);
+        }catch(e){undo();throw e;}
     }
     class CSSStyleSheet {
         constructor(options=undefined,owner=null,external=false){
@@ -519,7 +557,7 @@
     }
     const exposed=[CSSGroupingRule,CSSSupportsRule,CSSLayerBlockRule,CSSLayerStatementRule,CSSContainerRule,CSSPageRule,CSSPropertyRule,CSSStartingStyleRule,CSSScopeRule,
                     CSSRule,CSSRuleList,StyleSheetList,CSSStyleSheet,CSSStyleRule,CSSMediaRule,
-                    CSSImportRule,CSSFontFaceRule,CSSKeyframesRule,CSSKeyframeRule,MediaList];
+                    CSSImportRule,CSSNamespaceRule,CSSFontFaceRule,CSSKeyframesRule,CSSKeyframeRule,MediaList];
     for(let i=0;i<exposed.length;i++)expose(exposed[i].name,exposed[i]);
     share(P.css,"registerProperty",{__proto__:null,configurable:true,writable:true,value:function registerProperty(definition){
         const {name,syntax="*",inherits,initialValue}=definition;
