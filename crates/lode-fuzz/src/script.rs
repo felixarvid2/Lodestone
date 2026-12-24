@@ -336,12 +336,12 @@ const PROBES: &[&str] = &[
     r#"
         const s=document.createElement("select"),g=document.createElement("optgroup");
         g.append(" ",new Option("first"));s.appendChild(g);
-        const size=510-(n%4),l=s.options;
+        const size=16382-(n%4),l=s.options;
         l.length=size;
         const last=new Option("last",String(m));
         l[size-1]=last;s.selectedIndex=size-1;
         let error="";
-        try{l[510+n]=new Option("hidden")}catch(e){error=e.name}
+        try{l[16382+n]=new Option("hidden")}catch(e){error=e.name}
         if(error!=="QuotaExceededError"||s.length!==size||s.value!==String(m))return false;
         s.add(last,0);
         return s.length===size&&l[0]===last&&last.selected&&s.selectedIndex===0;

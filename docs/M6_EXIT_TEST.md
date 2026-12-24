@@ -132,6 +132,13 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-24, evening: gate 2, `javascript:` links run in the document that holds them (D22), as the
+  owner decided. Steam's (022) cart takes a game, so 40 of the 50 tasks are done in development runs:
+  the number gate 2 asks for, but not a counted run.
+- 2026-12-24, evening: gate 3, the 5 s on the main thread. The longest single step of a renderer
+  while each of 38 reachable sites loads in the sandbox: Discord 3.2 s, Apple 3.0 s, Webhallen
+  2.2 s, Dropbox 1.3 s, all others at most 1.2 s. Elgiganten (028), whose own first script takes
+  some 7 s, was not among them. Measured on the machine here; not a counted run.
 - 2026-12-24, last of the day: gate 3, a first count. 39 of the live sites, each loaded three times in
   the sandbox with its scripts on: 117 loads, and no renderer ended or was started again. The other 11
   are blocked by the proxy here or turn automated visitors away. IKEA, Apple, Dictionary.com and

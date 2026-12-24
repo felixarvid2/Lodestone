@@ -39,6 +39,7 @@ pub fn fuzz_csp(data: &[u8]) {
     let _ = csp.allows_inline(InlineStyle::Attribute);
     let _ = csp.allows_inline(InlineStyle::Element {
         nonce: Some(&nonce),
+        hashes: std::slice::from_ref(&nonce),
     });
     let _ = csp.allows_inline_script_with(Some(&nonce), |_| false);
     let _ = csp.allows_script_url(&target, &doc, false, Some(&nonce), &[]);
@@ -113,7 +114,8 @@ pub fn fuzz_csp(data: &[u8]) {
     }
     assert!(
         !strict("style-src-elem").allows_inline(InlineStyle::Element {
-            nonce: Some(&nonce)
+            nonce: Some(&nonce),
+            hashes: std::slice::from_ref(&nonce),
         })
     );
     assert!(!strict("style-src-attr").allows_inline(InlineStyle::Attribute));

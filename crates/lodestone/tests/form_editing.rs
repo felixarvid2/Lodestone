@@ -641,11 +641,11 @@ fn hostile_text_is_bounded() {
     let mut v = view("<input id=a><textarea id=t></textarea>");
     let a = node(&mut v, "a");
     click_on(&mut v, "a");
-    type_text(&mut v, &"x".repeat(100_000));
-    assert_eq!(v.form_value(a).unwrap().chars().count(), 2000);
+    type_text(&mut v, &"x".repeat(600_000));
+    assert_eq!(v.form_value(a).unwrap().chars().count(), 1 << 19);
     type_text(&mut v, "more");
-    assert_eq!(v.form_value(a).unwrap().chars().count(), 2000);
-    assert!(v.set_form_value(a, &"y".repeat(100_000)));
-    assert_eq!(v.form_value(a).unwrap().chars().count(), 2000);
+    assert_eq!(v.form_value(a).unwrap().chars().count(), 1 << 19);
+    assert!(v.set_form_value(a, &"y".repeat(600_000)));
+    assert_eq!(v.form_value(a).unwrap().chars().count(), 1 << 19);
     v.render();
 }

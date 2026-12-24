@@ -1,7 +1,10 @@
 //! Byte storage is private. Charge copies (including slices) to this realm
 //! and release their charge when Boa collects the opaque handle.
 use super::{MAX_BYTES, encoding, errors, exception_proto, illegal};
-use boa_engine::{Context, JsData, JsObject, JsResult, JsValue, object::builtins::JsUint8Array};
+use boa_engine::{
+    Context, JsData, JsObject, JsResult, JsValue,
+    object::builtins::{JsArrayBuffer, JsUint8Array},
+};
 use boa_gc::{Finalize, Trace};
 use std::{
     cell::{Cell, RefCell},
@@ -100,7 +103,8 @@ fn read(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         .ok_or_else(illegal)?;
     let d = obj.downcast_ref::<Data>().ok_or_else(illegal)?;
     let b = d.bytes.borrow();
-    Ok(JsUint8Array::from_iter(b.iter().copied(), ctx)?.into())
+    let buffer = JsArrayBuffer::from_bytes(&b, ctx)?;
+    Ok(JsUint8Array::from_array_buffer(buffer, ctx)?.into())
 }
 
 /// `URL.createObjectURL`: copies the bytes into the document's `blob:` URL store (the fetch

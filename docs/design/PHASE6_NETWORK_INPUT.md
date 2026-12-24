@@ -175,10 +175,10 @@ re-entered"), so its inputs must come from data the delegate owns.
 | Limit (per document unless noted) | Value |
 |---|---|
 | Document / stylesheet / encoded image bytes | 16 MiB (existing) / 4 MiB / 16 MiB each |
-| Subresource bytes total; requests | 128 MiB; 1024 |
+| Subresource bytes total; requests | 128 MiB; 4096 images, 4096 font sources, 1024 style sheets |
 | Web font body; web fonts per page | 16 MiB; 64 MiB (256 declared rules, 256 faces) |
-| Concurrent fetches | 6 per view; `network_threads` per engine |
-| Decoded image | ≤ 16384 px per side and ≤ 2^25 px, checked from the header before allocating |
+| Concurrent fetches | 16 images and 16 fonts per view, 6 per host; `network_threads` per engine |
+| Decoded image | ≤ 65535 px per side and ≤ 2^25 px, checked from the header before allocating |
 | Decoded images total | 512 MiB; then new images fail (no eviction yet) |
 | Redirects; time | 20; connect 30 s, read 30 s, total 120 s |
 

@@ -884,7 +884,7 @@ name = "Browser platform"
 [[category.feature]]
 name = "WebAssembly"
 status = "partial"
-note = "`WebAssembly` with modules, instances, memories, tables, globals, streaming compilation and `'wasm-unsafe-eval'`, in pages and workers. Version 2.0 without vectors (SIMD), plus extended constant expressions; no threads, exceptions, tail calls or garbage collection, which validation says. An interpreter (D22). A `WebAssembly.Module` cannot be posted to a worker"
+note = "`WebAssembly` with modules, instances, memories, tables, globals, streaming compilation and `'wasm-unsafe-eval'`, in pages and workers. Version 2.0 without vectors (SIMD), plus extended constant expressions; no threads, exceptions, tail calls or garbage collection, which validation says. An interpreter (D23). A `WebAssembly.Module` cannot be posted to a worker"
 
 [[category.feature]]
 name = "Renderer process isolation"

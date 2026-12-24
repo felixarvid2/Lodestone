@@ -157,7 +157,13 @@ impl Request {
     }
 
     fn allowed(&self, url: &Url, redirected: bool) -> bool {
-        valid_url(url) && self.permitted(url, redirected)
+        valid_url(url) && self.permitted(url, redirected) && self.style_permitted(url, redirected)
+    }
+
+    /// A CSS module is a style sheet too, so `style-src` must allow it as well.
+    fn style_permitted(&self, url: &Url, redirected: bool) -> bool {
+        self.module != Some(lode_js::modules::ModuleType::Css)
+            || (self.csp).allows_url(Destination::Style, url, &self.document, redirected)
     }
 
     /// The page's CSP (`script-src`, with nonce and hashes) and the embedder's policy.

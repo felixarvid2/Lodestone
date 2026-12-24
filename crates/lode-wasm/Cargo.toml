@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 # Decodes and validates modules (Bytecode Alliance; no `unsafe`, one small dependency). A mistake in
-# validation is a security bug, and this validator is the one other engines use. D22.
+# validation is a security bug, and this validator is the one other engines use. D23.
 wasmparser = { version = "0.264", default-features = false, features = ["std", "validate", "features"] }
 
 [dev-dependencies]
