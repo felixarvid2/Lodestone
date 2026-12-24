@@ -24,17 +24,40 @@ fn compile_all() {
     scripts(&root.join("src"), &mut found);
     found.sort();
     let source = |path: &Path| fs::read_to_string(path).expect("a script");
-    let custom = out.join("custom.js");
-    fs::write(
-        &custom,
-        format!(
-            "(function(...hooks){{const validation=({})(...hooks);return ({})(validation)}})",
-            source(&root.join("src/dom/validation.js")),
-            source(&root.join("src/dom/custom_core.js"))
+    let dom = |name: &str| source(&root.join("src/dom").join(name));
+    for (name, joined) in [
+        (
+            "custom.js",
+            format!(
+                "(function(...hooks){{const validation=({})(...hooks);return ({})(validation)}})",
+                dom("validation.js"),
+                dom("custom_core.js")
+            ),
         ),
-    )
-    .expect("a script");
-    found.push(custom);
+        (
+            "streams.js",
+            format!(
+                "(function (record, share, C, open, step, move, watch) {{ const S = ({})\
+                 (record, share, C, move, watch);\n({})\
+                 (C, share, S.TransformStream, S.enqueue, open, step);\nreturn S; }})",
+                dom("web/streams.js"),
+                dom("web/compression.js")
+            ),
+        ),
+        (
+            "typed.js",
+            format!(
+                "(function(P,share,valid,parts){{\n{}(P,share,valid,parts,{},{})}})",
+                dom("typed.js"),
+                dom("typed_numeric.js"),
+                dom("typed_extras.js")
+            ),
+        ),
+    ] {
+        let path = out.join(name);
+        fs::write(&path, joined).expect("a script");
+        found.push(path);
+    }
     let mut table = String::from("&[\n");
     for (index, script) in found.iter().enumerate() {
         // The path the script is parsed with: `PATH` in src/sort.rs.

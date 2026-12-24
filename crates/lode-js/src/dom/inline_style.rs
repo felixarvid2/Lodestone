@@ -387,15 +387,7 @@ fn value_parts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
 }
 
 pub(super) static TYPED: super::lazy::Binding = super::lazy::Binding {
-    source: concat!(
-        "(function(P,share,valid,parts){\n",
-        include_str!("typed.js"),
-        "(P,share,valid,parts,",
-        include_str!("typed_numeric.js"),
-        ",",
-        include_str!("typed_extras.js"),
-        ")})",
-    ),
+    source: include_str!(concat!(env!("OUT_DIR"), "/typed.js")),
     hooks: &[valid, value_parts],
 };
 

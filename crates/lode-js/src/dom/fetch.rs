@@ -702,20 +702,7 @@ pub(super) fn install_signals(ctx: &mut Context) -> JsResult<()> {
         (&global, "LockManager", HIDDEN),
         (&nav, "locks", READ_ONLY),
     ]);
-    let captured = lazy::capture(
-        ctx,
-        r#"(function(){
-        const bind = fn => Function.call.bind(fn);
-        const getter = (p,k) => bind(Object.getOwnPropertyDescriptor(p,k).get);
-        return Object.freeze({__proto__:null, navigator, Promise, Set,
-            timed:typeof setTimeout==="function", construct:Reflect.construct,
-            Controller:AbortController, Signal:AbortSignal,
-            reason:getter(AbortSignal.prototype,"reason"), signal:getter(AbortController.prototype,"signal"),
-            add:bind(Set.prototype.add), del:bind(Set.prototype.delete), each:bind(Set.prototype.forEach),
-            size:getter(Set.prototype,"size")
-        });
-    })()"#,
-    )?;
+    let captured = lazy::capture(ctx, include_str!("fetch_capture.js"))?;
     lazy::Lazy::of(ctx)?.defer_with(ctx, &TASKS, &surface, Some(captured))?;
     Ok(())
 }
@@ -864,13 +851,10 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
         .call(&JsValue::undefined(), &[ensure.clone().into()], ctx)?;
     // A native submit can be the first consumer, even when the page has
     // removed all public Fetch properties. Keep the driver permanent.
-    let submit = lazy::capture(
-        ctx,
-        "(function(ensure){return (form,button)=>ensure().submit(form,button)})",
-    )?
-    .as_callable()
-    .ok_or_else(illegal)?
-    .call(&JsValue::undefined(), &[ensure.clone().into()], ctx)?;
+    let submit = lazy::capture(ctx, include_str!("fetch_submit.js"))?
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(&JsValue::undefined(), &[ensure.clone().into()], ctx)?;
     ctx.register_global_property(js_string!("__lodeSubmitData"), submit, Attribute::empty())?;
     lazy.defer_with(
         ctx,

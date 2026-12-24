@@ -1009,10 +1009,7 @@ fn install(ctx: &mut Context, state: Rc<LoopState>) -> JsResult<()> {
     // `f(...a)` is a bytecode call: the callback runs inside the budgeted evaluation of the
     // script that calls the trampoline, not on Boa's synchronous native path.
     let maker = Script::parse(
-        Source::from_bytes(
-            b"(function (take) { return function () { var p = take(); \
-              if (p !== undefined) { var f = p.f; f(...p.a); } }; })",
-        ),
+        Source::from_bytes(include_str!("trampoline.js").as_bytes()),
         None,
         ctx,
     )?

@@ -906,76 +906,7 @@ pub(super) fn standalone(shared: &Shared, proto: JsObject) -> JsObject {
 /// returned array holds `dispatchEvent` and the entry the host runs. `callBind` is the original
 /// `Function.prototype.bind` applied with `call`, captured here so that page script cannot
 /// replace it.
-const DRIVER: &str = r"(function (begin, step, end, report, reported, takeHost, settle, evaluate) {
-  var callBind = Function.prototype.call.bind(Function.prototype.bind);
-  function run(target, event) {
-    begin(target, event);
-    var s, r;
-    for (;;) {
-      s = step(r);
-      if (s === undefined) break;
-      r = undefined;
-      try {
-        var f = s[0];
-        if (s[2] === 3) throw f;
-        if (s[2] === 1) {
-          f = f.handleEvent;
-          if (typeof f !== 'function') {
-            throw new TypeError('the event listener object has no callable handleEvent');
-          }
-          settle(f, event);
-        }
-        if (s[2] === 2) {
-          // Window.onerror is the one handler where returning true cancels.
-          r = callBind(f, s[1])(event.message,event.filename,event.lineno,event.colno,event.error) !== true;
-        } else {
-          r = callBind(f, s[1])(event);
-        }
-      } catch (e) {
-        // The ErrorEvent of the exception, dispatched here so its listeners run in bytecode.
-        var p = report(e, event);
-        if (p !== undefined) {
-          var ok = true;
-          try { ok = run(p[0], p[1]); } catch (_) {}
-          reported(ok);
-        }
-      }
-    }
-    return end(event);
-  }
-  Object.defineProperty(globalThis,'reportError',{__proto__:null,configurable:true,writable:true,value:function reportError(e) {
-    if (!arguments.length) throw new TypeError('Expected an error');
-    var p=report(e);
-    if(p!==undefined){
-        var ok=true;
-        try { ok=run(p[0],p[1]); } finally { reported(ok); }
-    }
-  }});
-  // A script that script inserted. Its exception is reported, and the insertion goes on.
-  function inserted() {
-    try { evaluate(); } catch (e) {
-      var p = report(e);
-      if (p !== undefined) {
-        var ok = true;
-        try { ok = run(p[0], p[1]); } catch (_) {}
-        reported(ok);
-      }
-    }
-  }
-  return [
-    function dispatchEvent(event) { return run(this, event); },
-    function () {
-        var p = takeHost();
-        if (p === undefined) return;
-        if(p[1].type==='submit')__lodeSubmitEvent(p[1]);
-        if (run(p[0],p[1])) {
-            return __lodeLayerDefault(p[0],p[1]);
-        }
-        return false;
-    },
-    inserted
-  ];
-})";
+const DRIVER: &str = include_str!("events_driver.js");
 
 /// Global name of the function the host runs for a prepared trusted event. Page script can call
 /// it; it does nothing unless the host just prepared an event.

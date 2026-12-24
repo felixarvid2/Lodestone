@@ -92,17 +92,10 @@ pub(super) fn install(
     ctx.insert_data(Slot(RefCell::new(None)));
     let device = super::devices::driver(ctx, lazy)?;
     let global = ctx.global_object();
-    let ops = lazy::capture(
-        ctx,
-        r#"(function(device){
-        const getter=(p,k)=>Function.call.bind(Object.getOwnPropertyDescriptor(p,k).get);
-        return Object.freeze({__proto__:null,html:HTMLElement.prototype,MouseEvent,construct:Reflect.construct,
-            fileList:files=>device("fileList",files),fileName:getter(File.prototype,"name"),
-            size:getter(Blob.prototype,"size"),fileType:getter(Blob.prototype,"type"),
-            local:getter(Element.prototype,"localName"),connected:getter(Node.prototype,"isConnected"),
-            body:getter(Document.prototype,"body"),contains:Function.call.bind(String.prototype.includes)});
-    })"#,
-    )?.as_callable().ok_or_else(illegal)?.call(&JsValue::undefined(),std::slice::from_ref(&device),ctx)?;
+    let ops = lazy::capture(ctx, include_str!("device_capture.js"))?
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(&JsValue::undefined(), std::slice::from_ref(&device), ctx)?;
     let html = ops
         .as_object()
         .ok_or_else(illegal)?

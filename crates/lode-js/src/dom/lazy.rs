@@ -277,13 +277,10 @@ impl Lazy {
 /// The host checks for pending work before calling. The driver also checks its
 /// native delivery gate: calling the permanent property from script grants nothing.
 pub(super) fn delivery(ctx: &mut Context, name: &'static str, ensure: JsObject) -> JsResult<()> {
-    let run = capture(
-        ctx,
-        "(function(ensure){return function(){return ensure()()}})",
-    )?
-    .as_callable()
-    .ok_or_else(illegal)?
-    .call(&JsValue::undefined(), &[ensure.into()], ctx)?;
+    let run = capture(ctx, include_str!("lazy_delivery.js"))?
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(&JsValue::undefined(), &[ensure.into()], ctx)?;
     ctx.register_global_property(
         JsString::from(name),
         run,

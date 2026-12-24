@@ -309,21 +309,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
         .get(boa_engine::js_string!("document"), ctx)?
         .as_object()
         .ok_or_else(illegal)?;
-    let captured = lazy::capture(
-        ctx,
-        r#"(function(){
-        const bind=f=>Function.call.bind(f);
-        const S=Set.prototype;
-        return Object.freeze({__proto__:null,Set,Promise,construct:Reflect.construct,max:Math.max,
-            setHas:bind(S.has),setAdd:bind(S.add),setDelete:bind(S.delete),
-            setSize:bind(Object.getOwnPropertyDescriptor(S,"size").get),
-            setValues:bind(S.values),setEntries:bind(S.entries),
-            setNext:bind(Object.getPrototypeOf(new Set().values()).next),
-            isView:ArrayBuffer.isView,hex:bind(Number.prototype.toString),
-            point:bind(String.prototype.codePointAt)
-        });
-    })()"#,
-    )?;
+    let captured = lazy::capture(ctx, include_str!("fonts_capture.js"))?;
     let ensure = lazy.defer_with(
         ctx,
         &BINDING,

@@ -320,15 +320,7 @@ pub(super) fn install(
     let detached = mark.0.clone();
     p.set_prototype_of(Some(event_target.clone()), ctx)?;
     ctx.insert_data(Timeline::default());
-    let original = lazy::capture(
-        ctx,
-        r#"detached=>Object.freeze({__proto__:null,detached,
-        p:performance,mark:performance.mark,measure:performance.measure,user:performance.getEntries,
-        min:Math.min,max:Math.max,
-        each:Function.call.bind(Map.prototype.forEach),
-        size:Function.call.bind(Object.getOwnPropertyDescriptor(Map.prototype,"size").get)
-    })"#,
-    )?;
+    let original = lazy::capture(ctx, include_str!("timeline_capture.js"))?;
     let original = original.as_callable().ok_or_else(super::illegal)?.call(
         &JsValue::undefined(),
         &[detached],

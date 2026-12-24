@@ -194,15 +194,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
     });
     // Layout observers capture the original pixel ratio getter at startup.
     // A script that only reads the viewport need not install the media API.
-    super::platform::factory(
-        ctx,
-        r#"(function(size){
-            const names=["innerWidth","innerHeight","devicePixelRatio"];
-            for(let i=0;i<names.length;i++)Object.defineProperty(globalThis,names[i],
-                {__proto__:null,get:()=>size(i),enumerable:true,configurable:true});
-        })"#,
-        &[size],
-    )?;
+    super::platform::factory(ctx, include_str!("media_window.js"), &[size])?;
     let g = ctx.global_object();
     let ensure = lazy.defer(
         ctx,

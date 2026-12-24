@@ -182,16 +182,7 @@ fn constraints(
         }
     }
     surface.push((&global, "ValidityState", HIDDEN));
-    let capture = lazy::capture(
-        ctx,
-        r#"(function(targets,flags){
-        const bind=fn=>Function.call.bind(fn);
-        return Object.freeze({__proto__:null,targets:Object.freeze(targets),flags,
-            focus:bind(HTMLElement.prototype.focus),request:bind(HTMLFormElement.prototype.requestSubmit),
-            toggle:bind(Element.prototype.toggleAttribute)
-        });
-    })"#,
-    )?;
+    let capture = lazy::capture(ctx, include_str!("custom_capture.js"))?;
     let args = [prototypes.into(), controls.get(js_string!("flags"), ctx)?];
     let ops = capture
         .as_callable()

@@ -49,6 +49,7 @@ pub use console::ConsoleLevel;
 pub use dom::cssom::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo, VisiblePart};
 pub use event_loop::{EventLoop, LoopLimits, QueueError, TaskReport, TaskSource};
 
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -193,6 +194,31 @@ pub struct JsContext {
     pub(crate) dom: Option<Rc<dom::Shared>>,
     /// The module loader (see the `modules` module); shared with Boa.
     modules: Rc<modules::WebModuleLoader>,
+    /// The calls the host makes over and over, such as the one that runs a due timer, by their
+    /// text and path. The one made last is at the back.
+    calls: Vec<HostCall>,
+}
+
+/// A script that only calls one of the bindings' own global functions, compiled once.
+struct HostCall {
+    source: Box<str>,
+    path: Option<PathBuf>,
+    script: Script,
+}
+
+impl HostCall {
+    /// How many a context keeps.
+    const KEPT: usize = 16;
+
+    /// Whether `source` is a call without arguments of a `__lode` function. Such a script
+    /// declares nothing, so it can run any number of times (page script may be one, too).
+    fn is(source: &str) -> bool {
+        source.len() < 64
+            && source
+                .strip_prefix("__lode")
+                .and_then(|rest| rest.strip_suffix("()"))
+                .is_some_and(|name| name.bytes().all(|b| b.is_ascii_alphanumeric()))
+    }
 }
 
 /// Characters of padding a context puts in front of all its scripts together to move them to
@@ -300,6 +326,7 @@ impl JsContext {
             last_throw: None,
             checkpoint_error: false,
             checkpoint_job: None,
+            calls: Vec::new(),
             micro,
             rejections: None,
             dom: None,
@@ -845,11 +872,7 @@ impl JsContext {
         // The script's code is attributed to the location in effect (see the `origin` module).
         let path = origin::script_path(&self.ctx);
         let padded = self.pad(source, line, column);
-        let src = Source::from_bytes(padded.as_deref().unwrap_or(source).as_bytes());
-        let parsed = match &path {
-            Some(p) => Script::parse(src.with_path(p), None, &mut self.ctx),
-            None => Script::parse(src, None, &mut self.ctx),
-        };
+        let parsed = self.parse(padded.as_deref().unwrap_or(source), path);
         let script = parsed.map_err(|e| {
             let message = e.to_string();
             self.last_throw = e.into_opaque(&mut self.ctx).ok();
@@ -903,6 +926,38 @@ impl JsContext {
         self.mark_checkpoint_error(&drained);
         drained?;
         self.summarize(&value)
+    }
+
+    /// Parses `source`, or finds it if it is a [`HostCall`] that was made before.
+    fn parse(&mut self, source: &str, path: Option<PathBuf>) -> Result<Script, BoaError> {
+        let call = HostCall::is(source);
+        if call
+            && let Some(index) = self
+                .calls
+                .iter()
+                .rposition(|c| *c.source == *source && c.path == path)
+        {
+            let made = self.calls.remove(index);
+            let script = made.script.clone();
+            self.calls.push(made);
+            return Ok(script);
+        }
+        let src = Source::from_bytes(source.as_bytes());
+        let script = match &path {
+            Some(p) => Script::parse(src.with_path(p), None, &mut self.ctx)?,
+            None => Script::parse(src, None, &mut self.ctx)?,
+        };
+        if call {
+            if self.calls.len() == HostCall::KEPT {
+                self.calls.remove(0);
+            }
+            self.calls.push(HostCall {
+                source: source.into(),
+                path,
+                script: script.clone(),
+            });
+        }
+        Ok(script)
     }
 
     /// `source` behind the padding that starts it at `line` and `column`, when it gets one (see
@@ -1001,8 +1056,7 @@ impl JsContext {
             c.replace(muted)
         });
         let r = (|| {
-            let delivery = Script::parse(Source::from_bytes(source), None, &mut self.ctx)
-                .map_err(convert_error)?;
+            let delivery = self.parse(source, None).map_err(convert_error)?;
             let run = self.on_base(move |ctx| run_script(&delivery, ctx, deadline));
             match run {
                 Ok(Some(result)) => result.map(|_| ()).map_err(convert_error),
