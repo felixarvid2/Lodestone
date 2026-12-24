@@ -1117,6 +1117,17 @@ fn a_large_form_name_index_falls_back_to_the_same_controls() {
     );
 }
 
+/// Pages read `prototype.__proto__[name]` before they wrap a method.
+#[test]
+fn only_a_form_or_a_select_has_named_properties() {
+    let mut c = ctx_with(&fixture());
+    let source = "[HTMLFormElement,HTMLSelectElement].every(C=>{const above=C.prototype.__proto__;\
+        return above.submit===undefined&&above.nothing===undefined\
+            &&Object.create(C.prototype).nothing===undefined\
+            &&above.click===HTMLElement.prototype.click})";
+    assert_eq!(c.eval(source), Ok(Value::Bool(true)));
+}
+
 #[test]
 fn starting_a_table_iterator_does_not_wrap_or_keep_all_the_rows_alive() {
     let f = fixture();

@@ -251,6 +251,8 @@
     meterField("min");meterField("max");meterField("low");
     meterField("high");meterField("optimum");meterField("value");
     return P.freeze({__proto__:null,setIndex,lookup(el,key,isSelect){
+        // The prototype of a prototype, or an object made from one, has no named properties.
+        try{receiver(el,isSelect?"select":"form")}catch{return undefined}
         const l=isSelect?options(el):elements(el);
         if(C.numeric(key))return l[key];
         return (isSelect?C.named(l,key):controls(el,key))??undefined;
