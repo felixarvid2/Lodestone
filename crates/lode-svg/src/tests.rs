@@ -674,3 +674,43 @@ fn a_picture_shown_smaller_is_averaged() {
     ));
     assert_eq!(px(&i, 0, 0), [128, 73, 64, 255]);
 }
+
+#[test]
+fn selectors_with_combinators_and_several_classes() {
+    let i = image(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="6" height="1"><style>
+        /* a comment */ #a .x{fill:red} .x{fill:blue} g > .y.z{fill:red} #b>.x{fill:red}
+        svg g rect.w{fill:blue} rect.w{fill:red} .y{fill:blue}</style>
+        <g id="a"><g><rect class="x" width="1" height="1"/></g></g>
+        <rect class="x" x="1" width="1" height="1"/>
+        <g><rect class="z y" x="2" width="1" height="1"/><rect class="y" x="3" width="1" height="1"/>
+        <rect class="w" x="4" width="1" height="1"/></g>
+        <g id="b"><g><rect class="x" x="5" width="1" height="1"/></g></g></svg>"#,
+    );
+    let row: Vec<_> = (0..6).map(|x| px(&i, x, 0)).collect();
+    assert_eq!(row, [RED, BLUE, RED, BLUE, BLUE, BLUE]);
+}
+
+#[test]
+fn a_clip_costs_no_more_than_the_part_it_shows() {
+    // A canvas of 4 million px, with 200 clipped shapes of 100.
+    let mut s = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="4000"><clipPath id="c">
+        <rect x="2" width="8" height="10"/></clipPath>"#,
+    );
+    for i in 0..200 {
+        s.push_str(&format!(
+            r#"<g clip-path="url(#c)" transform="translate(20 {})" opacity=".5"><rect width="20" height="20" fill="red"/></g>"#,
+            i * 20
+        ));
+    }
+    s.push_str(r#"<g clip-path="url(#c)" transform="translate(-50 0)"><rect width="9" height="9"/></g></svg>"#);
+    let i = image(&s);
+    for y in [5, 3985] {
+        let at = |x| px(&i, x, y);
+        assert_eq!(at(21), [0; 4]);
+        assert_eq!(at(25), [128, 0, 0, 128]);
+        assert_eq!(at(31), [0; 4]);
+    }
+    assert_eq!(px(&i, 25, 15), [0; 4]);
+}

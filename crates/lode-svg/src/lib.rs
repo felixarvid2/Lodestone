@@ -363,7 +363,8 @@ impl<'a> Scene<'a> {
         }
         Some(())
     }
-    fn clip(&mut self, mask: &mut Mask, root: N<'a>, sp: Space) -> Option<()> {
+    /// The shapes of a `<clipPath>`, in px of the canvas.
+    fn clip(&mut self, out: &mut Vec<Clip>, root: N<'a>, sp: Space) -> Option<()> {
         self.visit(root)?;
         if sp.depth > MAX_DEPTH {
             return None;
@@ -378,33 +379,41 @@ impl<'a> Scene<'a> {
         match root.tag_name().name() {
             "clipPath" | "g" => {
                 for n in root.children().filter(N::is_element) {
-                    self.clip(mask, n, here)?
+                    self.clip(out, n, here)?
                 }
             }
             "use" => {
                 if let Some(n) = href(root).and_then(|id| self.ids.get(id)).copied() {
                     self.expansions = self.expansions.checked_sub(1)?;
-                    self.clip(
-                        mask,
-                        n,
-                        Space {
-                            t: t.pre_translate(
-                                attr(root, "x", sp.size.0),
-                                attr(root, "y", sp.size.1),
-                            ),
-                            ..here
-                        },
-                    )?;
+                    let at = (attr(root, "x", sp.size.0), attr(root, "y", sp.size.1));
+                    let here = Space {
+                        t: t.pre_translate(at.0, at.1),
+                        ..here
+                    };
+                    self.clip(out, n, here)?;
                 }
             }
             _ => {
-                if let Some(p) = shapes::shape(root, sp.size, &mut self.segments) {
-                    self.work(&p, here, (mask.width(), mask.height()))?;
-                    mask.fill_path(&p, rule(root.attribute("clip-rule").unwrap_or("")), true, t);
+                if let Some(path) = shapes::shape(root, sp.size, &mut self.segments) {
+                    out.push(Clip {
+                        path,
+                        rule: rule(root.attribute("clip-rule").unwrap_or("")),
+                        sp: here,
+                    });
                 }
             }
         }
         Some(())
+    }
+    /// What `clips` let through on a canvas of `size` px whose origin is at `at`.
+    fn clip_mask(&mut self, clips: &[Clip], at: (i32, i32), size: (u32, u32)) -> Option<Mask> {
+        let mut mask = Mask::new(size.0, size.1)?;
+        for c in clips {
+            self.work(&c.path, c.sp, size)?;
+            let t = c.sp.t.post_translate(-at.0 as f32, -at.1 as f32);
+            mask.fill_path(&c.path, c.rule, true, t);
+        }
+        Some(mask)
     }
     /// What a `<mask>` lets through. Its region (`x`, `y`, `width`, `height`) is not applied,
     /// and `maskContentUnits` is `userSpaceOnUse`.
@@ -546,6 +555,13 @@ impl<'a> Scene<'a> {
                 return done;
             }
         }
+        let mut clips = Vec::new();
+        if let Some(root) = clip {
+            self.clip(&mut clips, root, sp)?;
+            if luminance.is_none() && filter.is_none() {
+                return self.clipped(pix, n, &s, sp, (&clips, opacity, instance));
+            }
+        }
         let area = u64::from(w) * u64::from(h);
         let before = self.layers;
         self.layers = self.layers.checked_sub(area * u64::from(clip.is_some()))?;
@@ -554,10 +570,8 @@ impl<'a> Scene<'a> {
             return Some(());
         };
         let mut mask = None;
-        if let Some(root) = clip {
-            let mut m = Mask::new(w, h)?;
-            self.clip(&mut m, root, sp)?;
-            mask = Some(m);
+        if clip.is_some() {
+            mask = Some(self.clip_mask(&clips, (0, 0), (w, h))?);
         }
         if let Some(root) = luminance {
             self.layers = self.layers.checked_sub(area * 5)?;
@@ -584,6 +598,38 @@ impl<'a> Scene<'a> {
             Transform::identity(),
             mask.as_ref(),
         );
+        Some(())
+    }
+    /// The content of `n` through `clips`, on an image as large as they are. Out of line, as
+    /// elements nest.
+    #[inline(never)]
+    fn clipped(
+        &mut self,
+        pix: &mut Pixmap,
+        n: N<'a>,
+        s: &Style<'a>,
+        mut sp: Space,
+        (clips, opacity, instance): (&[Clip], f32, bool),
+    ) -> Option<()> {
+        let Some((at, size)) = shown_box(clips, (pix.width(), pix.height())) else {
+            return Some(());
+        };
+        let area = u64::from(size.0) * u64::from(size.1);
+        let before = self.layers;
+        self.layers = self.layers.checked_sub(area * 5)?;
+        self.work = self.work.checked_sub(area)?;
+        let mask = self.clip_mask(clips, at, size)?;
+        let mut layer = Pixmap::new(size.0, size.1)?;
+        sp.t = sp.t.post_translate(-at.0 as f32, -at.1 as f32);
+        self.content(&mut layer, n, s, sp, instance)?;
+        self.layers = before;
+        layer.apply_mask(&mask);
+        let paint = sk::PixmapPaint {
+            opacity,
+            ..Default::default()
+        };
+        let to = Transform::identity();
+        pix.draw_pixmap(at.0, at.1, layer.as_ref(), &paint, to, None);
         Some(())
     }
     /// The content of `n` through its filter on an image of its own, and where that image goes on
@@ -664,6 +710,32 @@ impl<'a> Scene<'a> {
         Some(())
     }
 }
+/// A shape of a `<clipPath>`.
+struct Clip {
+    path: Path,
+    rule: FillRule,
+    sp: Space,
+}
+
+/// The part of a canvas of `size` px that `clips` can show; `None` when there is none.
+fn shown_box(clips: &[Clip], size: (u32, u32)) -> Option<((i32, i32), (u32, u32))> {
+    let (mut from, mut to) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+    for b in clips
+        .iter()
+        .filter_map(|c| c.path.bounds().transform(c.sp.t))
+    {
+        from = (from.0.min(b.left()), from.1.min(b.top()));
+        to = (to.0.max(b.right()), to.1.max(b.bottom()));
+    }
+    let (left, top) = (from.0.floor().max(0.), from.1.floor().max(0.));
+    let right = to.0.ceil().min(size.0 as f32);
+    let bottom = to.1.ceil().min(size.1 as f32);
+    (left < right && top < bottom).then(|| {
+        let at = (left as i32, top as i32);
+        (at, ((right - left) as u32, (bottom - top) as u32))
+    })
+}
+
 /// Whether `n` is a picture, or a shape with a fill or a stroke but not both: its opacity is that
 /// of the paint.
 fn one_paint(n: N<'_>, s: &Style<'_>) -> bool {
