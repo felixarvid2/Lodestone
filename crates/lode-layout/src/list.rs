@@ -98,6 +98,7 @@ pub(crate) fn marker_spec(
 pub(crate) fn count_list_items(doc: &Document, styles: &StyledDocument, el: NodeId) -> usize {
     doc.flat_children(el)
         .filter(|&c| styles.get(c).is_some_and(|s| s.display.is_list_item()))
+        .filter(|&c| !doc.element(c).is_some_and(crate::box_gen::is_br))
         .count()
 }
 
@@ -131,6 +132,8 @@ pub(crate) fn list_info(
     };
     if let NodeData::Element(e) = doc.data(el) {
         match e.name.as_str() {
+            // It makes a line break and no list item, whatever its `display`.
+            "br" if crate::box_gen::is_br(e) => info.item = false,
             "li" => info.value = e.attr("value").and_then(parse_html_int),
             "ul" | "menu" => info.reset = Some((0, 1)),
             "ol" => {

@@ -4169,7 +4169,7 @@ fn is_column(display: Display) -> bool {
 /// Whether `e` is an HTML `<br>`. One that generates anything is a line break, whatever its style
 /// says (its `display`, `float`, `position`, `content` and margins change nothing), as in browsers;
 /// only `clear` counts.
-fn is_br(e: &lode_dom::ElementData) -> bool {
+pub(crate) fn is_br(e: &lode_dom::ElementData) -> bool {
     e.name == "br" && e.namespace == lode_dom::Namespace::Html
 }
 

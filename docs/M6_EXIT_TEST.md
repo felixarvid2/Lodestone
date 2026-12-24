@@ -132,10 +132,10 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
-- 2026-12-24, last of the day: gate 2, layout. The box of every element on 26 of the corpus pages, without
+- 2026-12-24, last of the day: gate 2, layout. The box of every element on 35 of the corpus pages, without
   their scripts and in one font, was compared with Chromium's. What differed and is now the same: `<br>`
   whatever its style, and its `clear`; where a line may break between two ASCII characters; floats
-  with negative margins wider than themselves; what scripts measure of a fixed box in a box with a
+  with negative margins wider than themselves; flex items with a percentage height, which do not stretch; what scripts measure of a fixed box in a box with a
   transform, and of a box scaled to nothing. A page loaded in one go (a one-shot run or a test, not
   the window or the sandbox) lost the style sheet that was on its way when its 2 s for sheets ended;
   IKEA, with 84 sheets, lost one in every load. Known to differ still: kerning beside spaces (up to

@@ -208,3 +208,42 @@ fn a_float_hangs_out_by_a_margin_wider_than_itself() {
     assert!(solid(&f, (0, 230), (0, 20), WHITE));
     assert!(solid(&f, (150, 200), (60, 80), GREEN));
 }
+
+/// It is no list item either: the next one has the number after the last, also in a list that
+/// counts down, and also after the page has been laid out again.
+#[test]
+fn a_br_does_not_count_as_a_list_item() {
+    let list = |tag: &str, class: &str| {
+        format!(
+            "<!DOCTYPE html><style>.i{{display:list-item}}li{{font:16px/20px sans-serif}}</style>\
+             <{tag}><li>a</li><li>b<p>c<br class='{class}'>d</p></li><br class='{class}'>\
+             <li>e</li></ol>"
+        )
+    };
+    for tag in ["ol", "ol reversed"] {
+        let mut frames = Vec::new();
+        for class in ["", "i"] {
+            let mut view = Engine::new(EngineConfig::default()).create_view(
+                ViewConfig {
+                    width: 300,
+                    height: 260,
+                    scale_factor: 1.0,
+                },
+                Box::new(AllowAll),
+            );
+            view.load_html(
+                &list(tag, class),
+                Url::parse("https://example.test/").unwrap(),
+            );
+            let first = view.render();
+            view.resize(ViewConfig {
+                width: 200,
+                height: 260,
+                scale_factor: 1.0,
+            });
+            frames.push((first, view.render()));
+        }
+        assert!(frames[0].0.rgba == frames[1].0.rgba, "{tag}");
+        assert!(frames[0].1.rgba == frames[1].1.rgba, "{tag}, narrower");
+    }
+}
