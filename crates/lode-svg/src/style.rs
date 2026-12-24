@@ -237,6 +237,14 @@ pub(crate) fn is_computed(key: &str) -> bool {
     )
 }
 
+/// The value of a declaration without its `!important`, and whether it had that.
+fn without_important(value: &str) -> (&str, bool) {
+    match value.rsplit_once('!') {
+        Some((v, mark)) if mark.trim().eq_ignore_ascii_case("important") => (v, true),
+        _ => (value, false),
+    }
+}
+
 impl<'a> Style<'a> {
     pub fn paint_order(&self) -> [&'static str; 2] {
         if stroke_first(self.get("paint-order")) == Some(true) {
@@ -301,9 +309,12 @@ impl<'a> Style<'a> {
             self.1 |= v.contains("var(");
         }
     }
-    fn declarations(&mut self, s: &'a str, computed: bool) {
+    /// Takes the declarations of `s` that are `!important`, or those that are not.
+    fn declarations(&mut self, s: &'a str, computed: bool, important: bool) {
         for d in s.split(';') {
             if let Some((key, value)) = d.split_once(':')
+                && let (value, marked) = without_important(value)
+                && marked == important
                 && !(computed
                     && (is_computed(key.trim())
                         // The attribute of that name is no declaration here.
@@ -329,18 +340,26 @@ impl<'a> Style<'a> {
             st.insert("white-space", "pre");
         }
         let class_cost = n.attribute("class").map_or(0, str::len);
+        let mut important = Vec::new();
         for rule in rules {
             *budget = budget.checked_sub(class_cost + rule.selector.len())?;
             if matches(n, rule.selector, budget)? {
                 *budget = budget.checked_sub(rule.body.len())?;
-                st.declarations(rule.body, computed)
+                st.declarations(rule.body, computed, false);
+                if rule.body.contains('!') {
+                    important.push(rule.body);
+                }
             }
         }
         if let Some(s) = n.attribute("style") {
-            st.declarations(s, computed)
+            st.declarations(s, computed, false);
+            important.push(s);
+        }
+        for s in important {
+            st.declarations(s, computed, true)
         }
         if let Some(s) = values {
-            st.declarations(s, false)
+            st.declarations(s, false, false)
         }
         if std::mem::take(&mut st.1) {
             st.substitute(self, budget)?;

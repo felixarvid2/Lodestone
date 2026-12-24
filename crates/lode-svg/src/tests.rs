@@ -587,6 +587,18 @@ mod snapshot {
     }
 }
 
+#[test]
+fn important_declarations_win_over_the_others() {
+    let i = image(
+        "<svg width='4' height='1' fill='none'>
+        <style>*{fill:red!important;} .b{fill:blue !IMPORTANT} .c{fill:blue}</style>
+        <path d='M0 0h1v1h-1z' fill='black'/><path class='b' d='M1 0h1v1h-1z' style='fill:red'/>
+        <path class='c' d='M2 0h1v1h-1z' style='fill:blue'/>
+        <path d='M3 0h1v1h-1z' style='fill:blue! important'/></svg>",
+    );
+    assert_eq!([0, 1, 2, 3].map(|x| px(&i, x, 0)), [RED, BLUE, RED, BLUE]);
+}
+
 /// The columns with ink in the rows `y`, from the first to the last one.
 fn ink(i: &DecodedImage, y: std::ops::Range<u32>) -> Option<(u32, u32)> {
     let mut xs = (0..i.width()).filter(|&x| y.clone().any(|y| px(i, x, y)[3] > 64));
