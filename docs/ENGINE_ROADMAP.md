@@ -1809,7 +1809,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Every `<img src>` loads, also under `display: none`, except `http(s)` ones with `loading="lazy"`
     in a document with scripting: they are requested when a box of theirs comes near the viewport,
     and do not hold back `load`.
-  - Not supported: `usemap` and the size keywords (`min-content`, ...) on an image.
+  - Image maps: `usemap` on `<img>` with a same-document `<map name>` and `<area>` `shape` /
+    `coords` are hit tested and activated (see the pointer/keyboard entry below). Not supported
+    on an image: the size keywords (`min-content`, ...).
   - `<iframe>` (`lodestone::frames`, parts 1 to 3i, **Implemented, partial**): a replaced box
     (`ControlMark::Frame`, `display: inline` is atomic inline) with the natural size 300 x 150
     px and no natural ratio (a lone `width` leaves the height 150), the UA border `2px inset`,
@@ -1921,7 +1923,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `ResourceBlocked`; it supersedes `X-Frame-Options`).
   - `<iframe>` not supported: scripts and `sandbox` (parsed, no effect: no script runs
     in a frame document, even with `EngineConfig::scripting`), `allow`, frame history, forms
-    (submission and keys), `<area>` and downloads from a frame's link, a fragment on a
+    (submission and keys) and downloads from a frame's link, a fragment on a
     navigated frame's URL (dropped), `loading`, `frame-ancestors` for `data:`, `file:` and
     `srcdoc` frames (they have no response headers), a frame's own `<link>` sheets on the
     worker pool (they load on the embedder thread), and the frame's image counts in
@@ -2753,14 +2755,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Context menu information (`View::context_info`, `ViewEvent::ContextMenuRequested`): **Implemented** (partial).
   A secondary-button press emits `ContextMenuRequested { x, y }` once (on press) and does nothing else (no link
   activation, toggle, submit, focus or selection change; the release is ignored). `context_info(x, y)` reports
-  the nearest `<a href>` (resolved and policy-checked like a click, `javascript:` gives none) with its rendered
-  text (collapsed, 1000 chars), the `<img>` with its current `srcset` source and `alt`, the selection under the
-  point (the field's own, or the document selection when the point is on it; 100 000 chars), whether the point
-  is on an editable (not `readonly`, not disabled) text field, and the page URL. Not done: `<area>` (no image
-  maps) and the menu itself.
+  the nearest `<a href>` (or the matching image map `<area href>`; resolved and policy-checked like
+  a click, `javascript:` gives none) with its rendered text or the area's `alt` (collapsed, 1000
+  chars), the `<img>` with its current `srcset` source and `alt`, the selection under the point (the
+  field's own, or the document selection when the point is on it; 100 000 chars), whether the point
+  is on an editable (not `readonly`, not disabled) text field, and the page URL. Not done: the menu
+  itself.
 - Hit testing (`View::hit_test`): **Implemented**: topmost element by display-list paint
   order, overflow clips, `visibility`, scroll offset and `border-radius`; text resolves to its element,
-  misses return `<html>`. Follows 2D transforms (nested, with clips inside and outside groups; the
+  misses return `<html>`; an `<img usemap>` point resolves to the first matching `<area>` (in a frame
+  document too) with its link. Follows 2D transforms (nested, with clips inside and outside groups; the
   returned point is in the element's local coordinates). Inline elements are targets through the
   text and the background/border fragments they have on each line, so a link wrapping across lines
   or nested spans hit per line fragment (M3.8; the design's `InlineFragment` table was not needed:
@@ -2780,15 +2784,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   and release on different links, or the secondary button, does nothing. Only `http`, `https` and
   `file` links are followed; `javascript:`, `data:` (D10), `about:` and other schemes are ignored
   (no click, no hovered link). The window shell sets the window cursor and navigates on click.
+  Image maps (`lodestone::image_map`): `<img usemap="#name">` resolves the first `<map name>` in the
+  same document tree and the first matching `<area>` in tree order (default, rect, circle/circ,
+  poly/polygon; missing or invalid coordinates match nothing and an area without `href` is a dead
+  zone) in the image's content box, also inside frame documents. Hit testing targets the area and
+  drives `:hover` / `:active`, the cursor (author `cursor`; the UA sheet gives `area[href]` pointer),
+  DOM click targets and pointer activation under the link rules (delegate, downloads, new view). A
+  primary press focuses an `area[href]` and Enter activates it (Ctrl/Meta opens a new view). Areas
+  are `display: none` with no box and stay outside Tab order. Caps: 16,384 nodes per lookup stage, a
+  1,024-byte map name, 65,536 bytes of shape and coordinate data and 2,048 numbers per area.
   Keyboard (M3.10, `crates/lodestone/src/keyboard.rs`, `InputEvent::Key`): ArrowUp/Down scroll 40 CSS px,
-  PageUp/PageDown/Space/Shift+Space a viewport minus 10%, Home/End the ends (clamped). Focus: `a[href]` and
-  elements with an integer `tabindex` (negative: pointer-focusable only); Tab / Shift+Tab visit positive
+  PageUp/PageDown/Space/Shift+Space a viewport minus 10%, Home/End the ends (clamped). Focus: `a[href]`,
+  image map `area[href]` and elements with an integer `tabindex` (negative: pointer-focusable only); Tab / Shift+Tab visit positive
   `tabindex` first, then 0 and links in tree order, wrapping, skipping `display: none`, non-visible
   `visibility` and box-less elements, and scroll the element into view. A press focuses the nearest
   focusable element or clears focus. `:focus-visible` (keyboard only) gets a UA ring (`outline:
   2px auto #1A73E8; outline-offset: 1px`, painted as a two-pixel focus ring in the UA focus
-  colour following `border-radius`). Enter on a focused link activates it like a click
-  (Ctrl/Meta+Enter: new view). `autofocus` takes the first focusable, shown element with a box
+  colour following `border-radius`). Enter on a focused link or image map area activates it like a
+  click (Ctrl/Meta+Enter: new view). `autofocus` takes the first focusable, shown element with a box
   in the page document's tree order after load if nothing else has focus (once per page; a
   closed `<dialog>` hides its `autofocus` element, and `show()` / `showModal()` focus the first
   `autofocus` descendant later). `accesskey` with Alt+key (Ctrl+Alt+key on macOS) or

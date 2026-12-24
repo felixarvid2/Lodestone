@@ -835,15 +835,43 @@ fn an_image_map_dispatches_to_the_area_in_its_frame_before_navigation() {
         lines(&mut v);
         click(&mut v, INSET + 5., INSET + 10.);
         assert_eq!(lines(&mut v), ["spot"]);
-        assert_eq!(
-            v.hit_test(INSET + 5., INSET + 10.)
-                .unwrap()
-                .frame
-                .unwrap()
-                .url
-                .as_str(),
-            "about:srcdoc"
+        let hit = v.hit_test(INSET + 5., INSET + 10.).unwrap();
+        let frame = hit.frame.unwrap();
+        assert_eq!(frame.url.as_str(), "about:srcdoc");
+        assert_eq!(frame.tag, "area");
+        assert_eq!(frame.id.as_deref(), Some("spot"));
+        assert_eq!(frame.link.unwrap().as_str(), "https://a.test/next");
+    });
+}
+
+#[test]
+fn enter_activates_a_focused_image_map_area_in_a_frame() {
+    big_stack(|| {
+        let doc = format!(
+            "{FRAME_STYLE}<img style='display:block;width:60px;height:40px' usemap='#hot'>\
+             <map name=hot><area id=spot shape=circle coords='10,10,8' \
+             href='https://a.test/next'></map>"
         );
+        let next = frame_doc("<div id=next></div>");
+        let mut v = load_with(
+            &page_html(&format!("srcdoc=\"{}\"", srcdoc(&doc)), ""),
+            &[("https://a.test/next", &next)],
+            false,
+        );
+        down(&mut v, INSET + 10., INSET + 10.);
+        up(&mut v, INSET + 55., INSET + 35.);
+        assert_eq!(v.focused_id().as_deref(), Some("spot"));
+        key(&mut v, Key::Enter);
+        for _ in 0..20 {
+            v.pump(Instant::now());
+            v.render();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let url = v
+            .hit_test(INSET + 10., INSET + 10.)
+            .and_then(|h| h.frame)
+            .map(|f| f.url.to_string());
+        assert_eq!(url.as_deref(), Some("https://a.test/next"));
     });
 }
 

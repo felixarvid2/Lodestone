@@ -47,7 +47,7 @@ pub(crate) fn area_at(
         let el = doc.element(n)?;
         let coords = el.attr("coords").unwrap_or("");
         let shape = el.attr("shape").unwrap_or("");
-        budget = budget.checked_sub(coords.len() + shape.len())?;
+        budget = budget.checked_sub(coords.len().checked_add(shape.len())?)?;
         // A matching area with no href masks any later area.
         if contains(shape, coords, f64::from(x), f64::from(y)) {
             return (!doc.inert(n)).then_some(n);
@@ -119,9 +119,24 @@ mod tests {
         assert!(contains("rEcT", "20,30, 2,1", 2., 8.));
         assert!(contains("CIRCLE", "8 8 4", 8., 12.));
         assert!(!contains("circle", "8,8,-4", 8., 8.));
+        assert!(!contains("circle", "8,8,0", 8., 8.));
         assert!(contains("poly", "0,0 20,0 0,20 7", 10., 10.));
         assert!(!contains("polygon", "0,0 20,0 0,20", 15., 15.));
         assert!(!contains("polygon", "0,0 20,0 0,inf", 1., 1.));
         assert!(!contains("poly", &"1,2,".repeat(1025), 1., 2.));
+        // Missing shape is rect; reversed coordinates normalise; missing coords match nothing.
+        assert!(contains("", "10,10,0,0", 5., 5.));
+        assert!(contains("unknown", "10 10 0 0", 5., 5.));
+        assert!(!contains("rect", "0,0,10", 5., 5.));
+        assert!(!contains("circle", "8,8", 8., 8.));
+        assert!(!contains("poly", "0,0 10,0", 5., 0.));
+        assert!(!contains("rect", "0,0,NaN,10", 1., 1.));
+        // The default area ignores whatever coordinates it has.
+        assert!(contains("dEfAuLt", "not numbers", -100., 1000.));
+        // At most MAX_NUMBERS numbers per area; exactly that many still match.
+        let at_cap = format!("0,0,10,10{}", ",1".repeat(MAX_NUMBERS - 4));
+        assert!(contains("rect", &at_cap, 5., 5.));
+        let over_cap = format!("0,0,10,10{}", ",1".repeat(MAX_NUMBERS - 3));
+        assert!(!contains("rect", &over_cap, 5., 5.));
     }
 }

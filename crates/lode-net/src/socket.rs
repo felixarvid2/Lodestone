@@ -348,32 +348,33 @@ fn connect(
     };
     // A server that sends one byte at a time gets no more time for it.
     let mut got = Vec::new();
-    let mut step = |wire: &mut dyn FnMut(&mut TcpStream) -> io::Result<usize>| {
-        let wait = left(end)?;
-        tcp.set_read_timeout(Some(wait))?;
-        tcp.set_write_timeout(Some(wait))?;
-        wire(&mut tcp)
-    };
     let mut buffer = [0; 1024];
     if let Some(tls) = &mut tls {
         while tls.is_handshaking() {
-            step(&mut |tcp| {
-                if tls.wants_write() {
-                    return tls.write_tls(tcp);
-                }
-                if tls.read_tls(tcp)? == 0 {
+            if shared.lock().dead {
+                return Err(ErrorKind::ConnectionAborted.into());
+            }
+            let wait = left(end)?;
+            tcp.set_write_timeout(Some(wait))?;
+            tcp.set_read_timeout(Some(wait))?;
+            if tls.wants_write() {
+                tls.write_tls(&mut tcp)?;
+            } else {
+                if tls.read_tls(&mut tcp)? == 0 {
                     return Err(ErrorKind::UnexpectedEof.into());
                 }
                 tls.process_new_packets().map_err(io::Error::other)?;
-                Ok(0)
-            })?;
+            }
         }
-        step(&mut |tcp| {
-            rustls::Stream::new(tls, tcp).write_all(head.as_bytes())?;
-            Ok(0)
-        })?;
+        let wait = left(end)?;
+        tcp.set_write_timeout(Some(wait))?;
+        tcp.set_read_timeout(Some(wait))?;
+        rustls::Stream::new(tls, &mut tcp).write_all(head.as_bytes())?;
     } else {
-        step(&mut |tcp| tcp.write_all(head.as_bytes()).map(|()| 0))?;
+        let wait = left(end)?;
+        tcp.set_write_timeout(Some(wait))?;
+        tcp.set_read_timeout(Some(wait))?;
+        tcp.write_all(head.as_bytes())?;
     }
     let split = loop {
         if let Some(at) = got.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -382,10 +383,16 @@ fn connect(
         if got.len() > MAX_HANDSHAKE_BYTES {
             return Err(ErrorKind::InvalidData.into());
         }
-        let n = step(&mut |tcp| match &mut tls {
-            Some(tls) => rustls::Stream::new(tls, tcp).read(&mut buffer),
-            None => tcp.read(&mut buffer),
-        })?;
+        if shared.lock().dead {
+            return Err(ErrorKind::ConnectionAborted.into());
+        }
+        let wait = left(end)?;
+        tcp.set_write_timeout(Some(wait))?;
+        tcp.set_read_timeout(Some(wait))?;
+        let n = match &mut tls {
+            Some(tls) => rustls::Stream::new(tls, &mut tcp).read(&mut buffer)?,
+            None => tcp.read(&mut buffer)?,
+        };
         if n == 0 {
             return Err(ErrorKind::UnexpectedEof.into());
         }

@@ -9,12 +9,13 @@
 //!   With a focused element inside a user-scrollable container (`overflow: auto | scroll`) the
 //!   innermost such container scrolls instead (page size from its height; chaining to the
 //!   ancestors and the page for the relative keys), see the `scroll` module.
-//! - **Focus**: `a[href]` and elements with a `tabindex` attribute holding an integer are
-//!   focusable by a pointer press (the nearest focusable ancestor-or-self of the target gets
-//!   focus, a press elsewhere clears it; a press inside an `<iframe>`'s document focuses the
-//!   nearest focusable element there and clears the page's and the other frames' focus, see the
-//!   `frames` module). Tab and Shift+Tab visit those whose `tabindex` is not negative across
-//!   the page and every frame's document in document tree order (a frame's focusables sit at
+//! - **Focus**: `a[href]`, an image map `area[href]` and elements with a `tabindex` attribute
+//!   holding an integer are focusable by a pointer press (the nearest focusable ancestor-or-self
+//!   of the target gets focus, a press elsewhere clears it; a press inside an `<iframe>`'s
+//!   document focuses the nearest focusable element there and clears the page's and the other
+//!   frames' focus, see the `frames` module). Tab and Shift+Tab visit those whose `tabindex` is
+//!   not negative across the page and every frame's document in document tree order (a frame's
+//!   focusables sit at
 //!   its `<iframe>`): positive values first (ascending, ties in that order), then `0` and links
 //!   without `tabindex`, in that order, wrapping around. Elements with `display: none`, a
 //!   `visibility` other than `visible` (on the element itself) or no box with an area are
@@ -41,10 +42,10 @@
 //!   else the element activates (a link follows, a label or button activates its control or
 //!   form, a checkbox or radio toggles, a summary toggles its `details`). Other modifiers and
 //!   plain keys are ignored, and frame documents are not searched.
-//! - **Enter** on a focused `a[href]` activates it like a click (same followable schemes,
-//!   delegate and policy path; Ctrl or Meta gives [`crate::ViewEvent::OpenInNewViewRequested`]).
-//!   In a frame's document the same goes through the frame's link rules and `target` (see the
-//!   `frames` module).
+//! - **Enter** on a focused `a[href]` or image map `area[href]` activates it like a click (same
+//!   followable schemes, delegate and policy path; Ctrl or Meta gives
+//!   [`crate::ViewEvent::OpenInNewViewRequested`]). In a frame's document the same goes through
+//!   the frame's link rules and `target` (see the `frames` module).
 //! - With a frame's document focused (see part 3c in the `frames` module) the scroll keys act
 //!   there: the frame's user-scrollable containers and its own scroll on both axes
 //!   (ArrowLeft / ArrowRight and the horizontal containers for `scroll_x`), without chaining
@@ -140,7 +141,9 @@ pub(crate) fn focusable_in(doc: &Document, node: NodeId, remote: bool) -> bool {
     }
     remote
         || doc.element(node).is_some_and(|e| {
-            (e.name == "a" && e.attr("href").is_some()) || tabindex(doc, node).is_some()
+            (e.name == "a" && e.attr("href").is_some())
+                || (e.name == "area" && doc.is_html_element(node) && e.attr("href").is_some())
+                || tabindex(doc, node).is_some()
         })
         || doc.edit_host(node) == Some(node)
         || doc.is_associated(node)
@@ -497,16 +500,19 @@ impl View {
         }
     }
 
-    /// Enter on a focused `a[href]`: a click (in the page or in a frame's document).
+    /// Enter on a focused `a[href]` or image map `area[href]`: a click (in the page or in a
+    /// frame's document).
     fn activate_focused(&mut self, modifiers: Modifiers) {
         let Some(page) = self.page.as_ref() else {
             return;
         };
         if let Some(node) = page.document.focus() {
-            let is_link = page
-                .document
-                .element(node)
-                .is_some_and(|e| e.name == "a" && e.attr("href").is_some());
+            let is_link = page.document.element(node).is_some_and(|e| {
+                (e.name == "a" && e.attr("href").is_some())
+                    || (e.name == "area"
+                        && page.document.is_html_element(node)
+                        && e.attr("href").is_some())
+            });
             if !is_link {
                 return;
             }

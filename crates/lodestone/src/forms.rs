@@ -1117,7 +1117,7 @@ pub(crate) fn click_target(doc: &Document, t: NodeId) -> Option<NodeId> {
         }
         match d.name.as_str() {
             "label" | "button" => return Some(n),
-            "a" if d.attr("href").is_some() => return None,
+            "a" | "area" if d.attr("href").is_some() => return None,
             "textarea" | "select" => return None,
             "input" => {
                 let hit = matches!(

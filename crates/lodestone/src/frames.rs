@@ -807,6 +807,8 @@ pub(crate) struct FrameDoc {
     /// page's pump and go away with the document (a navigation of the frame, its removal).
     transitions: lode_css::Transitions,
     layout: LayoutTree,
+    /// Where the boxes of a node are in `layout`; emptied with every update of it.
+    boxes: crate::boxes::Boxes,
     layout_cache: lode_layout::LayoutCache,
     /// The viewport: the iframe's content box in CSS px, and the device pixel ratio.
     size: Size,
@@ -4421,6 +4423,7 @@ impl FrameDoc {
             styles,
             transitions,
             layout,
+            boxes: crate::boxes::Boxes::default(),
             layout_cache,
             size,
             dpr: env.dpr,
@@ -4766,6 +4769,7 @@ impl FrameDoc {
     /// What follows every layout of the document: its background images, scroll containers
     /// and clamped scroll offsets, and a display list to rebuild.
     fn after_layout(&mut self) {
+        self.boxes = crate::boxes::Boxes::default();
         self.images.place_inline();
         images::load_backgrounds(&mut self.images, &self.document, &self.layout);
         if images::take_content(&mut self.images, &self.layout) {
@@ -4790,6 +4794,7 @@ impl FrameDoc {
     /// cancel (`transitions::settle`), then a layout, or only the display list for a paint-only
     /// change. Falls back to [`FrameDoc::restyle_all`] where the page restyles in full.
     fn restyle_dirty(&mut self, cx: &mut SyncCx<'_>) {
+        self.boxes = crate::boxes::Boxes::default();
         self.layout_cache.forget_nodes(&self.dirty.take_text());
         let restyle = self.dirty.needs_restyle();
         let everything = self.dirty.restyle_everything();
@@ -5514,6 +5519,7 @@ impl FrameDoc {
         if let Some(inner) = self.frames.hit(node, local, depth + 1) {
             return Some(inner);
         }
+        let node = self.hit_spot(node, local);
         let el = doc.element(node)?;
         Some(FrameHit {
             url: self.url.clone(),
@@ -5729,18 +5735,17 @@ impl FrameDoc {
         while let Some(n) = node {
             if doc.element(n).is_some() {
                 let local = (r.point.x - r.rect.x, r.point.y - r.rect.y);
-                let area = crate::image_map::area_at(
-                    doc,
-                    &self.layout,
-                    &crate::boxes::Boxes::default(),
-                    n,
-                    local,
-                );
-                return Some((area.unwrap_or(n), local));
+                return Some((self.hit_spot(n, local), local));
             }
             node = doc.flat_parent(n);
         }
         None
+    }
+
+    /// The image map area `node` (an `<img>` with `usemap`) hits at `local`, or `node`.
+    fn hit_spot(&self, node: NodeId, local: (f32, f32)) -> NodeId {
+        crate::image_map::area_at(&self.document, &self.layout, &self.boxes, node, local)
+            .unwrap_or(node)
     }
 }
 

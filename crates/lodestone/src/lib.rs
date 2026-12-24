@@ -1746,8 +1746,9 @@ pub struct HitTestResult {
     pub y: f32,
     /// The point is over text (`node` is then the text's parent element).
     pub text: bool,
-    /// The nearest `<a href>` ancestor-or-self of `node`, resolved against the document URL, if
-    /// it is a link the engine follows (`http`, `https`, `file`; see [`InputEvent`]).
+    /// The nearest `<a href>` ancestor-or-self of `node` (or the matching `<area href>` the image
+    /// map resolves to), resolved against the document URL, if it is a link the engine follows
+    /// (`http`, `https`, `file`; see [`InputEvent`]).
     pub link: Option<Url>,
     /// Set when the point is inside the content box of an `<iframe>` that shows a document: the
     /// element under the point in the innermost frame. The fields above then describe the

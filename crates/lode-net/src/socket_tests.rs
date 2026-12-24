@@ -409,13 +409,13 @@ fn a_page_that_does_not_read_makes_the_server_wait() {
 #[test]
 fn a_page_that_leaves_or_closes_ends_a_slow_handshake() {
     for close in [true, false] {
-        let (url, thread) = server(None, |mut peer, _| {
+        let (url, thread) = server(None, move |mut peer, _| {
             let mut rest = vec![];
             // Never answers; sees the connection go.
             let _ = peer.read_to_end(&mut rest);
         });
         let (socket, events) = connect_to(&url, &[], None, None);
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(300));
         let start = Instant::now();
         if close {
             socket.close(None);
