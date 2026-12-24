@@ -9,7 +9,12 @@
 //! subject (`section:has(img)`) is recomputed itself. For one that is not
 //! (`body:has(dialog[open]) main`) everything below it, or next to it, would be: so the
 //! arguments are matched again, and nothing is restyled if the answer is what it was. The answers
-//! are kept in [`Answers`]; one that is not known yet counts as changed.
+//! are kept in [`Answers`]; one that is not known yet counts as changed. The same is done for a
+//! subject, which mostly has far more rules to match than the one with `:has()`.
+//!
+//! Where elements only came or went, most arguments (`:has(.badge)`) need not be matched again:
+//! a match that was not there needs a new element with that class, and one that was there stays
+//! if nothing went (see [`HasRule::stays`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -17,13 +22,15 @@ use lode_dom::{Document, ElementData, NodeId};
 
 use crate::invalidation::Targets;
 use crate::restyle::DirtyRoot;
-use crate::selector::{HasRule, HasRules, MatchBudget, SiblingIndex, has_matches};
+use crate::selector::{HasRule, HasRules, MatchBudget, NamesOfNew, SiblingIndex, has_matches};
 
 /// `:has()` node visits that one restyle spends on finding out what changed. The anchors after
 /// that count as changed.
 const VISITS: u64 = 200_000;
 /// Most answers kept. All are forgotten when there are more.
 const MAX_ANSWERS: usize = 8192;
+/// Most inserted elements whose names are looked at.
+const MAX_NEW: usize = 2000;
 
 /// Whether an element had what the `:has()` rule with this index asks for, at the last restyle.
 #[derive(Clone, Debug, Default)]
@@ -102,6 +109,24 @@ pub(crate) fn invalidate(
     if !concerned.contains(&true) {
         return Some(());
     }
+    // Only elements came and went, and nothing about the others that the rule reads changed.
+    let new = (changed.tree && !roots.iter().any(|r| r.subtree))
+        .then(|| {
+            let added = roots.iter().flat_map(|r| r.added.iter().copied());
+            NamesOfNew::of(doc, added, MAX_NEW)
+        })
+        .flatten();
+    let removed = roots.iter().any(|r| r.removed);
+    // By rule, the answers that stay.
+    let stays: Vec<Option<[bool; 2]>> = rules
+        .all()
+        .iter()
+        .map(|rule| {
+            let names = new.as_ref()?;
+            let read = changed.matters(&rule.names) || (changed.text && rule.text);
+            (!read).then(|| [false, true].map(|known| rule.stays(known, names, removed)))
+        })
+        .collect();
     let mut budget = MatchBudget::new(VISITS).with_has_budget(VISITS);
     let mut anchor = |node: NodeId, data: &ElementData, as_sibling: bool| {
         rules.for_anchor(data, |i| {
@@ -109,9 +134,12 @@ pub(crate) fn invalidate(
             if !concerned[i as usize] || (as_sibling && !rule.sibling) {
                 return;
             }
-            let Some(to) = rule.reach() else {
-                return reach(node, Reach::Element, rules.targets(i));
-            };
+            if let Some(stays) = stays[i as usize]
+                && let Some(&known) = answers.0.get(&(node, i))
+                && stays[usize::from(known)]
+            {
+                return;
+            }
             let now = (!rule.host)
                 .then(|| has_matches(&rule.args, doc, node, siblings, &mut budget))
                 .flatten();
@@ -123,6 +151,7 @@ pub(crate) fn invalidate(
                 }
             };
             if now.is_none() || before != now {
+                let to = rule.reach().unwrap_or(Reach::Element);
                 reach(node, to, rules.targets(i));
             }
         });

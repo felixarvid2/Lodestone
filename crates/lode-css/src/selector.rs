@@ -1527,6 +1527,10 @@ pub(crate) struct HasRule {
     pub text: bool,
     /// An argument starts with `+` or `~`.
     pub sibling: bool,
+    /// Set when only the names of elements that come or go decide whether they can matter: the
+    /// arguments look at names and states, not at places (`:has(p:empty)`) or at any element
+    /// (`:has(> *)`).
+    subjects: Option<Subjects>,
 }
 
 impl HasRule {
@@ -1538,6 +1542,131 @@ impl HasRule {
             Pos::Sib | Pos::Both => Some(crate::has::Reach::Siblings),
         }
     }
+
+    /// Whether an answer that is `known` stays when elements with `names` are inserted, and
+    /// others removed if `removed`.
+    pub(crate) fn stays(&self, known: bool, names: &NamesOfNew, removed: bool) -> bool {
+        self.subjects.as_ref().is_some_and(|s| {
+            // Without sibling combinators a match only ends with an element of it. With them,
+            // an element that goes can also make one, and one that comes can end one.
+            (s.down || (!known && !removed))
+                && match known {
+                    true => !removed,
+                    false => !s.any_of.iter().any(|n| names.0.contains(n)),
+                }
+        })
+    }
+}
+
+/// What the last element of a match of an argument of `:has()` has: one of these.
+#[derive(Clone, Debug, PartialEq)]
+struct Subjects {
+    any_of: Vec<Name>,
+    /// The combinators are only descendant and child ones.
+    down: bool,
+}
+
+/// A name that an element has, the hash of it without its case (see [`folded`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+enum Name {
+    Tag(u32),
+    Class(u32),
+    Id(u32),
+    Attr(u32),
+}
+
+/// The names that inserted elements have.
+#[derive(Debug, Default)]
+pub(crate) struct NamesOfNew(std::collections::HashSet<Name>);
+
+impl NamesOfNew {
+    /// Of the elements `added` and those below them; `None` when they are more than `most`.
+    pub(crate) fn of(
+        doc: &Document,
+        added: impl Iterator<Item = NodeId>,
+        most: usize,
+    ) -> Option<NamesOfNew> {
+        let mut names = std::collections::HashSet::new();
+        let mut seen = 0;
+        for top in added {
+            for n in std::iter::once(top).chain(doc.descendants(top)) {
+                seen += 1;
+                if seen > most {
+                    return None;
+                }
+                let Some(e) = doc.element(n) else { continue };
+                names.insert(Name::Tag(folded(element_local_name(e))));
+                names.extend(e.classes().map(|c| Name::Class(folded(c))));
+                names.extend(e.id().map(|id| Name::Id(folded(id))));
+                names.extend(e.attrs.iter().map(|a| Name::Attr(folded(&a.name))));
+            }
+        }
+        Some(NamesOfNew(names))
+    }
+}
+
+/// See [`HasRule::subjects`].
+fn subjects_of(args: &[Relative]) -> Option<Subjects> {
+    let down = |c: Combinator| matches!(c, Combinator::Child | Combinator::Descendant);
+    let mut subjects = Subjects {
+        any_of: Vec::new(),
+        down: true,
+    };
+    for r in args {
+        if !r.parts.iter().all(|p| only_names_and_states(&p.compound)) {
+            return None;
+        }
+        subjects.down &= down(r.lead) && r.parts.iter().skip(1).all(|p| down(p.combinator));
+        name_of(&r.parts.last()?.compound, &mut subjects.any_of)?;
+    }
+    Some(subjects)
+}
+
+/// Adds names of which every element that `c` matches has one; `None` when it asks for none.
+fn name_of(c: &Compound, any_of: &mut Vec<Name>) -> Option<()> {
+    if let Some(id) = c.ids.first() {
+        any_of.push(Name::Id(folded(id)));
+    } else if let Some(class) = c.classes.first() {
+        any_of.push(Name::Class(folded(class)));
+    } else if let Some(a) = c.attrs.first() {
+        any_of.push(Name::Attr(folded(&a.name)));
+    } else if let Some(tag) = &c.tag {
+        any_of.push(Name::Tag(folded(tag)));
+    } else {
+        let args = c.pseudos.iter().find_map(|p| match p {
+            Pseudo::Logical(Logical::Is | Logical::Where, args) => Some(args),
+            _ => None,
+        })?;
+        for a in args {
+            name_of(&a.last()?.compound, any_of)?;
+        }
+    }
+    Some(())
+}
+
+/// Whether what `c` matches depends on nothing but the element itself: not on its place, what
+/// is in it or around it.
+fn only_names_and_states(c: &Compound) -> bool {
+    !c.root
+        && c.scope == 0
+        && !c.resolves_a_prefix()
+        && c.pseudos.iter().all(|p| match p {
+            Pseudo::State(s) => matches!(
+                s,
+                State::Defined
+                    | State::Hover
+                    | State::Active
+                    | State::Target
+                    | State::Link
+                    | State::Visited
+                    | State::Focus
+                    | State::FocusVisible
+            ),
+            Pseudo::Logical(_, args) => args
+                .iter()
+                .all(|a| a.len() == 1 && only_names_and_states(&a[0].compound)),
+            _ => false,
+        })
 }
 
 /// Something every anchor of a `:has()` has.
@@ -1852,6 +1981,7 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                             Combinator::NextSibling | Combinator::SubsequentSibling
                         )
                     }),
+                    subjects: subjects_of(rels),
                 };
                 f.global |= !f.has.add(rule, to);
             }

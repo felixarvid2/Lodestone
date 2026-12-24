@@ -115,6 +115,22 @@ const PSEUDO_SHEET: &str = "
     section { background-color: #ccc }
     ";
 
+/// `:has()` that looks for names below its anchor, which elements that come or go decide.
+const HAS_NAMES_SHEET: &str = "
+    .a:has(.b) { margin: 3px }
+    div:has(> .c) { padding: 2px }
+    section:has(p, .d .e) li { color: #00f }
+    ul:has(.a > .b:not(.c)) + * { width: 5px }
+    .c:not(:has(#i1)) > * { height: 4px }
+    :has(b.a) { top: 1px }
+    .e:has([data-x=on].d) .b { left: 2px }
+    #i2:has(SPAN) { clear: both }
+    .d:has(+ .a) { left: 7px }
+    p:has(~ .b [data-x]) { left: 8px }
+    li:has(> .a + .b) * { left: 9px }
+    :has(> :is(.c, #i2, [data-y=on])) { right: 1px }
+";
+
 /// `:has()` in every position of a selector, with every relation to what it looks for.
 const HAS_SHEET: &str = "
     .a { color: #f00 }
@@ -822,6 +838,56 @@ fn what_nothing_below_takes_recomputes_nothing_below() {
 fn named(doc: &Document, name: &str) -> usize {
     let els = elements(doc).into_iter();
     els.filter(|&n| doc.is_element(n, name)).count()
+}
+
+#[test]
+fn incremental_equals_full_with_names_in_has() {
+    let mut stats = Stats::default();
+    for seed in 900..=1040 {
+        stats.add(&run(seed, HAS_NAMES_SHEET, 30, 40));
+    }
+    assert!(stats.incremental > stats.fallback, "{stats:?}");
+}
+
+/// An element without any name the selector asks for still comes between two siblings, and
+/// goes from there.
+#[test]
+fn an_element_between_siblings_changes_has() {
+    let mut doc = lode_html::parse_document(
+        "<main><p id=p></p><b class=b></b><p id=q></p><i><b class=b></b></i></main>",
+    )
+    .document;
+    let sheet = parse_stylesheet(
+        "p:has(+ .b) { left: 7px } body:has(p + .b) { top: 7px } body:has(#q + i) { right: 7px }",
+        Origin::Author,
+    );
+    let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+    let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+    doc.enable_mutation_log();
+    let main = doc.elements_by_tag_name(doc.root(), "main").next().unwrap();
+    let mut check = |doc: &mut Document| {
+        let batch = doc.take_mutations();
+        let roots = roots_from_mutations(doc, &batch).unwrap();
+        restyle(doc, &sheets, VP, &mut styled, &roots).unwrap();
+        let full = compute_styles_with_containers(doc, &sheets, VP, &ContainerSizes::new());
+        assert_eq!(styled.first_difference(&full, doc), None);
+    };
+    // The answers are known from here on.
+    let last = doc.create_element("u", vec![]);
+    doc.append_child(main, last).unwrap();
+    check(&mut doc);
+    let after: Vec<NodeId> = doc
+        .children(main)
+        .filter(|&n| doc.is_element(n, "p"))
+        .map(|p| doc.node(p).next_sibling().unwrap())
+        .collect();
+    for next in after {
+        let between = doc.create_element("u", vec![]);
+        doc.insert_before(main, between, Some(next)).unwrap();
+        check(&mut doc);
+        doc.detach(between);
+        check(&mut doc);
+    }
 }
 
 /// The answer to a `:has()` far up is kept, so that a change that does not change it does not
