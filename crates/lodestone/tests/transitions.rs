@@ -2130,3 +2130,56 @@ fn animation_of_what_other_styles_come_from() {
     assert_ne!(sizes[2], sizes[1], "{sizes:?}");
     assert_ne!(sizes[4], sizes[3], "{sizes:?}");
 }
+
+/// What `getComputedStyle` shows of `property` a quarter and half way from `from` to `to`.
+const BETWEEN: &str = "function between(property, from, to) {\
+    const a = document.getElementById('a');\
+    const x = a.animate([{[property]: from}, {[property]: to}], {duration: 1000, fill: 'both'});\
+    x.pause();\
+    console.log([250, 500].map(t => { x.currentTime = t; return getComputedStyle(a)[property]; })\
+        .join(' | '));\
+    x.cancel();\
+}";
+
+fn animated_values(calls: &str) -> Vec<String> {
+    let mut v = load(
+        &format!(
+            "<div id=a style='width:200px;height:100px'></div>\
+             <script>{BETWEEN} setTimeout(()=>{{ {calls} }}, 0);</script>"
+        ),
+        true,
+    );
+    let t = Instant::now();
+    v.pump(t);
+    v.pump(t + ms(20));
+    console(&v.drain_events())
+}
+
+#[test]
+fn basic_shapes_of_one_kind_interpolate() {
+    big_stack(|| {
+        let log = animated_values(
+            "between('clipPath', 'circle(10px at 0 0)', 'circle(50% at 50% 100px)');\
+             between('clipPath', 'ellipse(10px 20px)', 'ellipse(30px 40% at 10px 10px)');\
+             between('clipPath', 'polygon(0 0, 100% 0)', 'polygon(10px 10px, 50% 20%)');\
+             between('shapeOutside', 'circle(10px)', 'circle(30px)');\
+             between('clipPath', 'circle(closest-side)', 'circle(farthest-side)');\
+             between('clipPath', 'polygon(0 0, 100% 0)', 'polygon(evenodd, 10px 10px, 50% 20%)');\
+             between('shapeOutside', 'circle(10px) border-box', 'circle(30px)');",
+        );
+        assert_eq!(
+            log,
+            [
+                "circle(calc(12.5% + 7.5px) at 12.5% 25px) | circle(calc(25% + 5px) at 25% 50px)",
+                "ellipse(15px calc(10% + 15px) at calc(37.5% + 2.5px) calc(37.5% + 2.5px)) \
+                 | ellipse(20px calc(20% + 10px) at calc(25% + 5px) calc(25% + 5px))",
+                "polygon(2.5px 2.5px, 87.5% 5%) | polygon(5px 5px, 75% 10%)",
+                "circle(15px at 50% 50%) | circle(20px at 50% 50%)",
+                // A keyword, another fill rule or another box: one or the other.
+                "circle(closest-side at 50% 50%) | circle(farthest-side at 50% 50%)",
+                "polygon(0px 0px, 100% 0px) | polygon(evenodd, 10px 10px, 50% 20%)",
+                "circle(10px at 50% 50%) border-box | circle(30px at 50% 50%)",
+            ]
+        );
+    });
+}

@@ -856,7 +856,7 @@ pub(crate) fn parse(name: &str, toks: &[Token]) -> Option<Vec<(Prop, TransitionV
 // ---- values ----
 
 /// The properties that interpolate (see the module documentation).
-pub const ANIMATABLE_COUNT: usize = 46;
+pub const ANIMATABLE_COUNT: usize = 47;
 pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Color,
     Prop::BackgroundColor,
@@ -901,6 +901,7 @@ pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::ZIndex,
     Prop::Visibility,
     Prop::ClipPath,
+    Prop::ShapeOutside,
     Prop::Clip,
     // Discrete: only with `allow-discrete` (see `Run::value`).
     Prop::Display,
@@ -974,6 +975,7 @@ fn prop_name(p: Prop) -> &'static str {
         Prop::Scale => "scale",
         Prop::BoxShadow => "box-shadow",
         Prop::ClipPath => "clip-path",
+        Prop::ShapeOutside => "shape-outside",
         Prop::Clip => "clip",
         _ => "",
     }
@@ -1004,6 +1006,7 @@ pub enum AnimValue {
     Scale(Option<[f32; 3]>),
     Shadows(Vec<BoxShadow>),
     ClipPath(Option<Arc<crate::ClipPath>>),
+    ShapeOutside(Option<Arc<crate::ShapeOutside>>),
     Clip(Option<[Option<f32>; 4]>),
 }
 
@@ -1140,6 +1143,7 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
         Prop::Rotate => V::Rotate(s.rotate()),
         Prop::Scale => V::Scale(s.scale()),
         Prop::ClipPath => V::ClipPath(s.clip_path.clone()),
+        Prop::ShapeOutside => V::ShapeOutside(s.shape_outside.clone()),
         Prop::Clip => V::Clip(s.clip),
         Prop::BoxShadow => V::Shadows(
             s.box_shadow
@@ -1271,6 +1275,12 @@ fn sanitize(v: &AnimValue) -> AnimValue {
                 .collect(),
         ),
         V::ClipPath(c) => V::ClipPath(c.as_ref().map(|c| Arc::new(fin_clip_path(c)))),
+        V::ShapeOutside(s) => V::ShapeOutside(s.as_ref().map(|s| {
+            Arc::new(crate::ShapeOutside {
+                shape: s.shape.as_ref().map(fin_shape),
+                ..(**s).clone()
+            })
+        })),
         V::Clip(c) => V::Clip(c.map(|c| c.map(|v| v.map(fin)))),
         o => o.clone(),
     }
@@ -1392,6 +1402,7 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
                 .collect()
         }
         (Prop::ClipPath, V::ClipPath(c)) => s.clip_path = c.clone(),
+        (Prop::ShapeOutside, V::ShapeOutside(o)) => s.shape_outside = o.clone(),
         (Prop::Clip, V::Clip(c)) => s.clip = *c,
         _ => {}
     }
@@ -1411,8 +1422,8 @@ fn lerp_integer(a: i32, b: i32, p: f32) -> i32 {
         .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
 }
 
-/// `clip-path`: interpolates two `shape()` shapes when their command lists match; anything else
-/// is not interpolable (discrete).
+/// `clip-path`: two basic shapes against the same reference box (CSS Shapes 1 "Interpolation
+/// of Basic Shapes"); anything else is not interpolable (discrete).
 fn interpolate_clip_path(
     a: &Option<Arc<crate::ClipPath>>,
     b: &Option<Arc<crate::ClipPath>>,
@@ -1422,7 +1433,7 @@ fn interpolate_clip_path(
         (None, None) => Some(None),
         (Some(x), Some(y)) if x.geometry_box == y.geometry_box => {
             let shape = match (&x.shape, &y.shape) {
-                (Some(sx), Some(sy)) => interpolate_basic_shape(sx, sy, p)?,
+                (Some(sx), Some(sy)) => Some(interpolate_basic_shape(sx, sy, p)?),
                 (None, None) => None,
                 _ => return None,
             };
@@ -1433,6 +1444,114 @@ fn interpolate_clip_path(
         }
         _ => None,
     }
+}
+
+/// `shape-outside`: as `clip-path`; an image is discrete.
+fn interpolate_shape_outside(
+    a: &Option<Arc<crate::ShapeOutside>>,
+    b: &Option<Arc<crate::ShapeOutside>>,
+    p: f32,
+) -> Option<Option<Arc<crate::ShapeOutside>>> {
+    match (a, b) {
+        (None, None) => Some(None),
+        (Some(x), Some(y))
+            if x.reference_box == y.reference_box && x.image.is_none() && y.image.is_none() =>
+        {
+            let shape = match (&x.shape, &y.shape) {
+                (Some(sx), Some(sy)) => Some(interpolate_basic_shape(sx, sy, p)?),
+                (None, None) => None,
+                _ => return None,
+            };
+            Some(Some(Arc::new(crate::ShapeOutside {
+                shape,
+                reference_box: x.reference_box,
+                image: None,
+            })))
+        }
+        _ => None,
+    }
+}
+
+/// `circle()`, `ellipse()` and `polygon()`: positions, radii and vertices by computed value.
+/// A keyword radius needs the box, so it does not interpolate.
+fn interpolate_round_or_polygon(
+    a: &crate::BasicShape,
+    b: &crate::BasicShape,
+    p: f32,
+) -> Option<crate::BasicShape> {
+    use crate::{BasicShape as B, ShapeRadius as R};
+    let radius = |a: &R, b: &R| match (a, b) {
+        (R::Length(a), R::Length(b)) => Some(R::Length(lerp_non_negative(a, b, p)?)),
+        _ => None,
+    };
+    Some(match (a, b) {
+        (
+            B::Circle {
+                radius: ra,
+                x: xa,
+                y: ya,
+            },
+            B::Circle {
+                radius: rb,
+                x: xb,
+                y: yb,
+            },
+        ) => B::Circle {
+            radius: radius(ra, rb)?,
+            x: lerp_lp(xa, xb, p)?,
+            y: lerp_lp(ya, yb, p)?,
+        },
+        (
+            B::Ellipse {
+                rx: ra,
+                ry: sa,
+                x: xa,
+                y: ya,
+            },
+            B::Ellipse {
+                rx: rb,
+                ry: sb,
+                x: xb,
+                y: yb,
+            },
+        ) => B::Ellipse {
+            rx: radius(ra, rb)?,
+            ry: radius(sa, sb)?,
+            x: lerp_lp(xa, xb, p)?,
+            y: lerp_lp(ya, yb, p)?,
+        },
+        (
+            B::Polygon {
+                evenodd: ea,
+                points: a,
+            },
+            B::Polygon {
+                evenodd: eb,
+                points: b,
+            },
+        ) if ea == eb && a.len() == b.len() => B::Polygon {
+            evenodd: *ea,
+            points: a
+                .iter()
+                .zip(b)
+                .map(|(a, b)| Some((lerp_lp(&a.0, &b.0, p)?, lerp_lp(&a.1, &b.1, p)?)))
+                .collect::<Option<_>>()?,
+        },
+        _ => return None,
+    })
+}
+
+/// A radius cannot go below zero when the easing overshoots.
+fn lerp_non_negative(
+    a: &LengthPercentage,
+    b: &LengthPercentage,
+    p: f32,
+) -> Option<LengthPercentage> {
+    Some(match lerp_lp(a, b, p)? {
+        LengthPercentage::Px(v) => LengthPercentage::Px(v.max(0.)),
+        LengthPercentage::Percent(v) => LengthPercentage::Percent(v.max(0.)),
+        calc => calc,
+    })
 }
 
 fn interpolate_control(
@@ -1477,8 +1596,8 @@ fn interpolate_inset(
     };
     let corner = |a: &crate::CornerRadius, b: &crate::CornerRadius| {
         Some(crate::CornerRadius {
-            horizontal: lerp_lp(&a.horizontal, &b.horizontal, p)?,
-            vertical: lerp_lp(&a.vertical, &b.vertical, p)?,
+            horizontal: lerp_non_negative(&a.horizontal, &b.horizontal, p)?,
+            vertical: lerp_non_negative(&a.vertical, &b.vertical, p)?,
         })
     };
     Some(Inset {
@@ -1499,10 +1618,13 @@ fn interpolate_basic_shape(
     a: &crate::BasicShape,
     b: &crate::BasicShape,
     p: f32,
-) -> Option<Option<crate::BasicShape>> {
+) -> Option<crate::BasicShape> {
+    use crate::BasicShape as B;
     use crate::ShapeCommand as C;
-    if let (crate::BasicShape::Inset { .. }, crate::BasicShape::Inset { .. }) = (a, b) {
-        return interpolate_inset(a, b, p).map(Some);
+    match (a, b) {
+        (B::Inset { .. }, B::Inset { .. }) => return interpolate_inset(a, b, p),
+        (B::Shape { .. }, B::Shape { .. }) => {}
+        _ => return interpolate_round_or_polygon(a, b, p),
     }
     let (
         crate::BasicShape::Shape {
@@ -1651,116 +1773,117 @@ fn interpolate_basic_shape(
         };
         commands.push(cmd);
     }
-    Some(Some(crate::BasicShape::Shape {
+    Some(crate::BasicShape::Shape {
         evenodd: *ea,
         from: (lerp_lp(&fa.0, &fb.0, p)?, lerp_lp(&fa.1, &fb.1, p)?),
         commands,
-    }))
+    })
+}
+
+fn fin_shape(s: &crate::BasicShape) -> crate::BasicShape {
+    use crate::BasicShape as B;
+    use crate::ShapeCommand as C;
+    let cp = |c: &crate::ShapeControl| crate::ShapeControl {
+        x: fin_lp(&c.x),
+        y: fin_lp(&c.y),
+        from: c.from,
+    };
+    match s {
+        B::Inset {
+            top,
+            right,
+            bottom,
+            left,
+            radius,
+        } => B::Inset {
+            top: fin_lp(top),
+            right: fin_lp(right),
+            bottom: fin_lp(bottom),
+            left: fin_lp(left),
+            radius: radius.clone(),
+        },
+        B::Circle { radius, x, y } => B::Circle {
+            radius: radius.clone(),
+            x: fin_lp(x),
+            y: fin_lp(y),
+        },
+        B::Ellipse { rx, ry, x, y } => B::Ellipse {
+            rx: rx.clone(),
+            ry: ry.clone(),
+            x: fin_lp(x),
+            y: fin_lp(y),
+        },
+        B::Polygon { evenodd, points } => B::Polygon {
+            evenodd: *evenodd,
+            points: points.iter().map(|(x, y)| (fin_lp(x), fin_lp(y))).collect(),
+        },
+        B::Shape {
+            evenodd,
+            from,
+            commands,
+        } => B::Shape {
+            evenodd: *evenodd,
+            from: (fin_lp(&from.0), fin_lp(&from.1)),
+            commands: commands
+                .iter()
+                .map(|c| match c {
+                    C::Move { to, x, y } => C::Move {
+                        to: *to,
+                        x: fin_lp(x),
+                        y: fin_lp(y),
+                    },
+                    C::Line { to, x, y } => C::Line {
+                        to: *to,
+                        x: fin_lp(x),
+                        y: fin_lp(y),
+                    },
+                    C::HLine { to, x } => C::HLine {
+                        to: *to,
+                        x: fin_lp(x),
+                    },
+                    C::VLine { to, y } => C::VLine {
+                        to: *to,
+                        y: fin_lp(y),
+                    },
+                    C::Curve { to, x, y, controls } => C::Curve {
+                        to: *to,
+                        x: fin_lp(x),
+                        y: fin_lp(y),
+                        controls: controls.iter().map(cp).collect(),
+                    },
+                    C::Smooth { to, x, y, control } => C::Smooth {
+                        to: *to,
+                        x: fin_lp(x),
+                        y: fin_lp(y),
+                        control: control.as_ref().map(cp),
+                    },
+                    C::Arc {
+                        to,
+                        x,
+                        y,
+                        rx,
+                        ry,
+                        clockwise,
+                        large,
+                        rotate,
+                    } => C::Arc {
+                        to: *to,
+                        x: fin_lp(x),
+                        y: fin_lp(y),
+                        rx: fin_lp(rx),
+                        ry: fin_lp(ry),
+                        clockwise: *clockwise,
+                        large: *large,
+                        rotate: fin(*rotate),
+                    },
+                    C::Close => C::Close,
+                })
+                .collect(),
+        },
+    }
 }
 
 fn fin_clip_path(c: &crate::ClipPath) -> crate::ClipPath {
-    fn fin_shape(s: &crate::BasicShape) -> crate::BasicShape {
-        use crate::BasicShape as B;
-        use crate::ShapeCommand as C;
-        let cp = |c: &crate::ShapeControl| crate::ShapeControl {
-            x: fin_lp(&c.x),
-            y: fin_lp(&c.y),
-            from: c.from,
-        };
-        match s {
-            B::Inset {
-                top,
-                right,
-                bottom,
-                left,
-                radius,
-            } => B::Inset {
-                top: fin_lp(top),
-                right: fin_lp(right),
-                bottom: fin_lp(bottom),
-                left: fin_lp(left),
-                radius: radius.clone(),
-            },
-            B::Circle { radius, x, y } => B::Circle {
-                radius: radius.clone(),
-                x: fin_lp(x),
-                y: fin_lp(y),
-            },
-            B::Ellipse { rx, ry, x, y } => B::Ellipse {
-                rx: rx.clone(),
-                ry: ry.clone(),
-                x: fin_lp(x),
-                y: fin_lp(y),
-            },
-            B::Polygon { evenodd, points } => B::Polygon {
-                evenodd: *evenodd,
-                points: points.iter().map(|(x, y)| (fin_lp(x), fin_lp(y))).collect(),
-            },
-            B::Shape {
-                evenodd,
-                from,
-                commands,
-            } => B::Shape {
-                evenodd: *evenodd,
-                from: (fin_lp(&from.0), fin_lp(&from.1)),
-                commands: commands
-                    .iter()
-                    .map(|c| match c {
-                        C::Move { to, x, y } => C::Move {
-                            to: *to,
-                            x: fin_lp(x),
-                            y: fin_lp(y),
-                        },
-                        C::Line { to, x, y } => C::Line {
-                            to: *to,
-                            x: fin_lp(x),
-                            y: fin_lp(y),
-                        },
-                        C::HLine { to, x } => C::HLine {
-                            to: *to,
-                            x: fin_lp(x),
-                        },
-                        C::VLine { to, y } => C::VLine {
-                            to: *to,
-                            y: fin_lp(y),
-                        },
-                        C::Curve { to, x, y, controls } => C::Curve {
-                            to: *to,
-                            x: fin_lp(x),
-                            y: fin_lp(y),
-                            controls: controls.iter().map(cp).collect(),
-                        },
-                        C::Smooth { to, x, y, control } => C::Smooth {
-                            to: *to,
-                            x: fin_lp(x),
-                            y: fin_lp(y),
-                            control: control.as_ref().map(cp),
-                        },
-                        C::Arc {
-                            to,
-                            x,
-                            y,
-                            rx,
-                            ry,
-                            clockwise,
-                            large,
-                            rotate,
-                        } => C::Arc {
-                            to: *to,
-                            x: fin_lp(x),
-                            y: fin_lp(y),
-                            rx: fin_lp(rx),
-                            ry: fin_lp(ry),
-                            clockwise: *clockwise,
-                            large: *large,
-                            rotate: fin(*rotate),
-                        },
-                        C::Close => C::Close,
-                    })
-                    .collect(),
-            },
-        }
-    }
     crate::ClipPath {
         shape: c.shape.as_ref().map(fin_shape),
         geometry_box: c.geometry_box,
@@ -2036,6 +2159,9 @@ fn interpolate_with(
         }
         (V::Shadows(x), V::Shadows(y)) => V::Shadows(interpolate_shadows(x, y, p)?),
         (V::ClipPath(x), V::ClipPath(y)) => V::ClipPath(interpolate_clip_path(x, y, p)?),
+        (V::ShapeOutside(x), V::ShapeOutside(y)) => {
+            V::ShapeOutside(interpolate_shape_outside(x, y, p)?)
+        }
         (V::Clip(Some(x)), V::Clip(Some(y))) => {
             let mut out = [None; 4];
             for (o, sides) in out.iter_mut().zip(x.iter().zip(y)) {
@@ -2382,6 +2508,11 @@ fn identity_like(f: &TransformFunction) -> TransformFunction {
 
 fn lerp_lp(a: &LengthPercentage, b: &LengthPercentage, p: f32) -> Option<LengthPercentage> {
     match interpolate(&AnimValue::Lp(a.clone()), &AnimValue::Lp(b.clone()), p)? {
+        // Between `0px` and a percentage only the percentage is left.
+        AnimValue::Lp(LengthPercentage::Calc(c)) => Some(match plain_calc(&c) {
+            Some((l, true)) if l.px == 0.0 => LengthPercentage::Percent(l.percent),
+            _ => LengthPercentage::Calc(c),
+        }),
         AnimValue::Lp(l) => Some(l),
         _ => None,
     }
