@@ -954,11 +954,13 @@ mod tests {
             "polygon()",
             "polygon(0 0, 1px)",
             "url(#a) content-box",
-            "url()",
             "url(#a) url(#b)",
         ] {
             assert_eq!(parse(v), None, "{v}");
         }
+        // An empty URL is valid and never loads (CSS Values 4 §4.5.1).
+        let p = parse("url()").unwrap().unwrap();
+        assert_eq!(p.image, Some(SpecShapeImage::Url("".into())));
         let p = parse("url(#a)").unwrap().unwrap();
         assert_eq!(p.image, Some(SpecShapeImage::Url("#a".into())));
     }
