@@ -551,6 +551,10 @@ impl Snapshot<'_> {
         }
     }
 
+    pub(crate) fn focus_shown(&self, node: NodeId) -> bool {
+        crate::keyboard::shown(self.doc, self.styles, node)
+    }
+
     pub(crate) fn rendered_text(&self, node: NodeId) -> Option<String> {
         crate::inner_text::inner_text(self.doc, self.styles, node)
     }
@@ -1388,6 +1392,21 @@ impl LayoutHost for PageLease {
             .ok_or_else(gone)?
             .with_fresh_page(doc, |h| h.snapshot().caret(request)))
     }
+    fn focus_shown(
+        &mut self,
+        doc: &mut Document,
+        nodes: &[NodeId],
+    ) -> Result<Vec<bool>, LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        let shown = |h: &mut PageHost| {
+            let s = h.snapshot();
+            nodes.iter().map(|&n| s.focus_shown(n)).collect()
+        };
+        Ok(slot
+            .as_mut()
+            .ok_or_else(gone)?
+            .with_fresh_styles(doc, shown))
+    }
     fn rendered_text(
         &mut self,
         doc: &mut Document,
@@ -2033,6 +2052,13 @@ impl LayoutHost for ParseHost {
         request: CaretQuery,
     ) -> Result<Option<(NodeId, usize)>, LayoutError> {
         self.with_snapshot(doc, |s| s.caret(request))
+    }
+    fn focus_shown(
+        &mut self,
+        doc: &mut Document,
+        nodes: &[NodeId],
+    ) -> Result<Vec<bool>, LayoutError> {
+        self.with_snapshot(doc, |s| nodes.iter().map(|&n| s.focus_shown(n)).collect())
     }
     fn rendered_text(
         &mut self,

@@ -127,6 +127,8 @@ mod float_lines;
 mod float_paint_order;
 #[path = "float_placement.rs"]
 mod float_placement;
+#[path = "focus_hidden.rs"]
+mod focus_hidden;
 #[path = "font_fallback.rs"]
 mod font_fallback;
 #[path = "font_features.rs"]
@@ -453,6 +455,8 @@ mod web_fonts;
 mod white_space_trim;
 #[path = "will_change.rs"]
 mod will_change;
+#[path = "word_breaks.rs"]
+mod word_breaks;
 #[path = "wpt_css.rs"]
 mod wpt_css;
 #[path = "xhtml.rs"]

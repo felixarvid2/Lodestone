@@ -149,6 +149,47 @@ pub(crate) fn focusable_in(doc: &Document, node: NodeId, remote: bool) -> bool {
         || crate::details::disclosure_for_key(doc, node).is_some()
 }
 
+/// Whether the styles let `node` take the focus: it is rendered, and visible itself.
+pub(crate) fn shown(doc: &Document, styles: &lode_css::StyledDocument, node: NodeId) -> bool {
+    use lode_css::{ContentVisibility, Display, Visibility};
+    let own = styles.get(node);
+    if !own.is_some_and(|s| {
+        s.visibility == Visibility::Visible
+            && !matches!(s.display, Display::None | Display::Contents)
+    }) {
+        return false;
+    }
+    let mut below = node;
+    for n in doc.flat_ancestors(node) {
+        if n == doc.root() {
+            return true;
+        }
+        if let Some(e) = doc.element(n) {
+            let closed = doc.is_details(n)
+                && e.attr("open").is_none()
+                && doc.first_summary(n) != Some(below);
+            if closed
+                || styles.get(n).is_none_or(|s| {
+                    s.display == Display::None
+                        || s.content_visibility == ContentVisibility::Hidden
+                            && !matches!(s.display, Display::Inline | Display::Contents)
+                })
+            {
+                return false;
+            }
+        }
+        below = n;
+    }
+    false
+}
+
+/// Whether `node`, which has the focus, can keep it: script can hide or disable it. One that was
+/// taken out of the document still has it when it is put back.
+pub(crate) fn keeps_focus(doc: &Document, styles: &lode_css::StyledDocument, node: NodeId) -> bool {
+    !doc.is_inclusive_ancestor(doc.root(), node)
+        || !doc.inert(node) && !lode_dom::forms::is_disabled(doc, node) && shown(doc, styles, node)
+}
+
 /// The nearest focusable element from `node` up, or the one that a shadow host on the way
 /// delegates its focus to.
 pub(crate) fn focus_target(doc: &Document, node: NodeId) -> Option<NodeId> {
@@ -796,6 +837,22 @@ impl View {
         }
         let after = self.focused_position();
         self.dom_focus_changed(before, after);
+    }
+
+    /// Takes the focus from an element that the rendering update hid (HTML §6.6.3, "focus
+    /// fixup"); `blur` and `focusout` are fired at it, as in Chromium.
+    pub(crate) fn fix_focus(&mut self) -> bool {
+        let Some(page) = self.page.as_ref().filter(|p| p.dirty.is_clean()) else {
+            return false;
+        };
+        let lost = match page.document.focus() {
+            Some(n) => !keeps_focus(&page.document, &page.styles, n),
+            None => page.subframes.hides_focus(),
+        };
+        if lost {
+            self.set_focus(None, FocusBy::Script(None));
+        }
+        lost
     }
 
     /// The `id` attribute of the focused element (`None` without focus or without an `id`), in

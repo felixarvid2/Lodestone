@@ -278,6 +278,15 @@ pub trait LayoutHost {
         Ok(None)
     }
 
+    /// Which of `nodes` the styles let take the focus: rendered, and with `visibility: visible`.
+    fn focus_shown(
+        &mut self,
+        doc: &mut Document,
+        nodes: &[NodeId],
+    ) -> Result<Vec<bool>, LayoutError> {
+        Ok(not_hidden(doc, nodes))
+    }
+
     /// The CSS border fragments in viewport coordinates.
     fn client_rects(
         &mut self,
@@ -314,6 +323,15 @@ pub trait LayoutHost {
         pseudo: Pseudo,
         property: &str,
     ) -> Result<Option<String>, LayoutError>;
+}
+
+/// What [`LayoutHost::focus_shown`] answers without styles: no `hidden` attribute in the way.
+pub(super) fn not_hidden(doc: &Document, nodes: &[NodeId]) -> Vec<bool> {
+    let hidden = |n: NodeId| doc.element(n).is_some_and(|e| e.attr("hidden").is_some());
+    nodes
+        .iter()
+        .map(|&n| !hidden(n) && !doc.ancestors(n).any(hidden))
+        .collect()
 }
 
 /// The page lease: holds the host while a script runs, `None` otherwise.
