@@ -4468,6 +4468,20 @@ impl FrameDoc {
             )
             .0;
         }
+        for _ in 0..images::MAX_AUTO_SIZES_LAYOUTS {
+            if !images.update_auto_sizes(&document, &layout) {
+                break;
+            }
+            layout = lode_layout::layout_with_images(
+                &document,
+                &styles,
+                &fonts.ctx,
+                size,
+                Some(&layout_cache),
+                &images.by_node,
+            )
+            .0;
+        }
         let pointer_rules = author.iter().any(|s| s.uses_pointer_state());
         let mut chain = owner.chain.to_vec();
         chain.push(without_fragment(&loaded.url));
@@ -4856,6 +4870,20 @@ impl FrameDoc {
         images::load_backgrounds(&mut self.images, &self.document, &self.layout);
         let shapes = images::load_shapes(&mut self.images, &self.layout);
         if shapes || images::take_content(&mut self.images, &self.layout) {
+            self.layout = lode_layout::layout_with_images(
+                &self.document,
+                &self.styles,
+                &self.fonts.ctx,
+                self.size,
+                Some(&self.layout_cache),
+                &self.images.by_node,
+            )
+            .0;
+        }
+        for _ in 0..images::MAX_AUTO_SIZES_LAYOUTS {
+            if !self.images.update_auto_sizes(&self.document, &self.layout) {
+                break;
+            }
             self.layout = lode_layout::layout_with_images(
                 &self.document,
                 &self.styles,
