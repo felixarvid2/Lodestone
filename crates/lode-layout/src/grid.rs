@@ -4876,13 +4876,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let mut m = self.with_subgrid(ctx, || {
                 self.grid_final_item(it, forced, aw, Some(ah), row_subgrid)
             });
-            // A percentage height has its area only now, and is what the item is aligned by.
-            let natural = if it.pct_height {
+            // The measured height did not have the rows, which a percentage and a row subgrid need.
+            let content_h = forced.unwrap_or(if it.pct_height || row_subgrid {
                 m.layout.dimensions.content.height
             } else {
                 it.natural
-            };
-            let content_h = forced.unwrap_or(natural);
+            });
             let (mut oy, mt, mb) = align_axis(
                 it.align,
                 ah - (content_h + it.pv + it.margin_sum(0, 2)),

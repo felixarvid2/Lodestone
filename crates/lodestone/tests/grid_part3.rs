@@ -256,3 +256,17 @@ fn many_out_of_flow_children_in_a_grid_are_bounded() {
     assert_eq!(px(&f, 399, 299), WHITE);
     assert_eq!(BLUE, [0, 0, 255]);
 }
+
+/// A percentage height is known only once the rows are: the item is aligned with the height it
+/// then has, not with that of its content.
+#[test]
+fn percentage_height_items_are_aligned_with_their_used_height() {
+    let f = render(
+        "<div style='display:grid;grid-template-columns:50px 50px 50px;align-items:center'>\
+         <div style='height:90px'></div>\
+         <div class=b style='height:100%;margin:16px 0'></div>\
+         <div class=g style='height:50%;align-self:end'></div></div>",
+    );
+    assert_eq!(bounds(&f, BLUE), Some((50, 99, 0, 89)));
+    assert_eq!(bounds(&f, GREEN), Some((100, 149, 45, 89)));
+}

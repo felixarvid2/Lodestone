@@ -177,7 +177,8 @@ pub(crate) struct Extent {
 
 /// Visit each descendant once. A clipped or out-of-flow subtree still contributes
 /// to the existing horizontal and container measurements, but cannot extend
-/// document height. The clipping box's own border still counts.
+/// document height. The clipping box's own border still counts. A fixed box whose containing
+/// block is the viewport does not scroll, so nothing scrolls to it or to what is in it.
 pub(crate) fn content_extent(root: &LayoutBox, own: Point) -> Option<Extent> {
     let mut acc: Option<Extent> = None;
     let mut add = |r: Rect, flow: bool| {
@@ -196,8 +197,8 @@ pub(crate) fn content_extent(root: &LayoutBox, own: Point) -> Option<Extent> {
             edges.flow_bottom = edges.flow_bottom.max(bottom);
         }
     };
-    let mut stack = vec![(root, own, true)];
-    while let Some((b, own, flow)) = stack.pop() {
+    let mut stack = vec![(root, own, true, crate::sticky::holds_fixed(root))];
+    while let Some((b, own, flow, held)) = stack.pop() {
         for line in &b.lines {
             for f in &line.fragments {
                 add(
@@ -235,13 +236,17 @@ pub(crate) fn content_extent(root: &LayoutBox, own: Point) -> Option<Extent> {
             .iter()
             .flat_map(|line| line.atomics.iter().map(|a| &a.layout));
         for child in b.children.iter().chain(atomics) {
+            if !held && child.style.position == lode_css::Position::Fixed {
+                continue;
+            }
             let in_flow = flow && !crate::box_gen::is_out_of_flow(&child.style);
             add(placed(child, own).border_box(), in_flow);
             let paint = child.style.has_paint_containment();
             let clip_x = child.style.overflow_x.clips() || paint;
             let clip_y = child.style.overflow_y.clips() || paint;
             if !(clip_x && clip_y) {
-                stack.push((child, content_origin(child, own), in_flow && !clip_y));
+                let held = held || crate::sticky::holds_fixed(child);
+                stack.push((child, content_origin(child, own), in_flow && !clip_y, held));
             }
         }
     }

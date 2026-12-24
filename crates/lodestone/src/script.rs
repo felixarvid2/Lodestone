@@ -128,18 +128,20 @@ pub struct ScriptLimits {
 }
 
 impl ScriptLimits {
-    /// The bounds for a sandboxed renderer process that the browser can stop (D12): 5 s per
-    /// task, 30 s of script time per load, 1024 classic script fetches, 16 MiB per script and
+    /// The bounds for a sandboxed renderer process that the browser can stop (D12): 10 s
+    /// per task, 30 s of script time per load, 1024 classic script fetches, 16 MiB per script and
     /// 24 MiB per page, and 20 s of waiting for them, which is when the browser process stops
     /// serving a command's requests. Measured on the live corpus (docs/M6_EXIT_TEST.md): the default 1 s and
     /// 5 s stop scripting on 9 of 50 sites, 7 of which finish within these; Dropbox's sign-in
     /// page is one script of 6.9 MB and Discord's one of 13.6 MB plus some 600 small ones. In a
     /// release build of Boa 0.22 these two take 2.8 s and 450 MB, and 5.8 s and 900 MB, to
-    /// parse and start. Denser code takes more (650 MB for 4 MiB), so a page at the total can
+    /// parse and start. Elgiganten's front page renders all its products in one task, 7 s with the
+    /// present engine: past the limit a page has no scripts at all, which is worse than a slow one,
+    /// and the browser's own window goes on answering meanwhile. Denser code takes more (650 MB for 4 MiB), so a page at the total can
     /// reach the renderer's 2 GiB of address space: that ends the renderer, not the browser.
     pub fn renderer() -> Self {
         ScriptLimits {
-            task_deadline: Duration::from_secs(5),
+            task_deadline: Duration::from_secs(10),
             load_time: Duration::from_secs(30),
             scripts: MAX_SCRIPTS_PER_PAGE,
             script_bytes: 24 << 20,

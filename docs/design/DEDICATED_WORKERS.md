@@ -104,7 +104,7 @@ posted. The worker releases its reservation after dropping the context, includin
 
 - Four live workers per view across frames, including starting and stopping workers. Each executor
   requests a 64 MiB stack.
-- The creator's script limits: with `ScriptLimits::renderer()` 5 s per task. A main script and an
+- The creator's script limits: with `ScriptLimits::renderer()` 10 s per task. A main script and an
   imported one are at most 16 MiB, the cap of a scripted response.
 - 64 queued messages and 64 MiB of clone data across the entire view in both directions combined,
   port messages included. The sender reserves space before following getters and returns unused

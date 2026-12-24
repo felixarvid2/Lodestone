@@ -4,10 +4,12 @@
     "use strict";
     const H=C.H,D=C.D,F=C.F,def=P.defineProperty,str=P.String;
     const attr=P.attr,set=P.attribute,remove=C.remove,find=C.find;
-    const contains=C.contains,closest=C.closest,send=P.dispatchEvent,focus=C.focus,E=P.Event,ME=C.MouseEvent;
+    // In the element or in a shadow tree inside it.
+    const contains=(el,n)=>layer(el,13,n),closest=C.closest,send=P.dispatchEvent,focus=C.focus,E=P.Event,ME=C.MouseEvent;
     const get=P.weakMapGet,save=P.weakMapSet,lower=P.lower,ends=C.ends,starts=C.starts;
     const local=C.local,root=C.root,Invalid=P.TypeError;
-    const onPage=el=>root(el)===page,open=el=>attr(el,"open")!==null;
+    const composed=P.freeze({__proto__:null,composed:true});
+    const onPage=el=>root(el,composed)===page,open=el=>attr(el,"open")!==null;
     const Exception=P.DOMException, returns=new P.WeakMap(), previous=new P.WeakMap(), sources=new P.WeakMap();
     const busy=new P.WeakMap(), page=P.page;
     const dialog=el=>layer(el,10);
@@ -203,6 +205,8 @@
         const button=closest(target,"button[popovertarget],input[popovertarget]");
         const el=button&&popTarget(button);
         if(!el||!mode(el)||layer(button,9)){
+            // Only the user's click dismisses, not one that a script makes.
+            if(!event?.isTrusted)return false;
             dismiss(target);
             const list=layer();
             for(let i=list.length-1;i>=0;i--){

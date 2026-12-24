@@ -68,6 +68,13 @@ fn layer(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
             let area = super::forms::focus_area(&s, id, true)?;
             return super::wrap_opt(&s, area);
         }
+        if action == 13. {
+            let (inner, other) = this_element(args.get(2).ok_or_else(illegal)?)?;
+            let doc = s.doc()?;
+            let inside = std::rc::Rc::ptr_eq(&s, &other)
+                && (inner == id || doc.ancestors(inner).any(|n| n == id));
+            return Ok(inside.into());
+        }
         if action == 9. {
             let doc = s.doc()?;
             return Ok(lode_dom::forms::is_disabled(&doc, id).into());

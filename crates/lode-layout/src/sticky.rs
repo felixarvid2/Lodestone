@@ -521,7 +521,7 @@ fn blocks_deferral(b: &LayoutBox) -> bool {
 }
 
 /// Whether `b` is the containing block of the fixed boxes in it, so that they move with it.
-fn holds_fixed(b: &LayoutBox) -> bool {
+pub(crate) fn holds_fixed(b: &LayoutBox) -> bool {
     b.style.has_transform()
         || !b.style.filter.is_empty()
         || !b.style.backdrop_filter.is_empty()

@@ -257,7 +257,7 @@ fn the_engine_sets_the_script_limits_of_its_pages() {
     assert_eq!(
         ScriptLimits::renderer(),
         ScriptLimits {
-            task_deadline: Duration::from_secs(5),
+            task_deadline: Duration::from_secs(10),
             load_time: Duration::from_secs(30),
             scripts: 1000,
             script_bytes: 24 << 20,

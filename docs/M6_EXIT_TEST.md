@@ -132,6 +132,14 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-24, late night: gate 2, Elgiganten (028) and Target (024). A script task in the sandbox may
+  now take 10 s, before 5 s: Elgiganten starts with one of some 7 s, about as long as V8 needs for it
+  without its JIT. That task still counts as a hang under gate 3 as it is worded. Dialogs and popovers
+  in shadow trees open (Elgiganten's cookie question), a grid item with a percentage height is aligned
+  with the height it ends up with, and a box fixed to the viewport no longer makes the page wider.
+  Search and the product page work there; the cart does not: the site's own bot check fails in
+  our engine, and we do not work around such checks. Target answers a search with "currently unavailable",
+  and Chromium from the same machine with status 429, so 024 says nothing yet.
 - 2026-12-24, night: gate 5, measured on 37 live sites on a machine without a GPU: first contentful
   paint at 0.94 times Chromium's and memory at 0.82 times (medians). 30 of the 31 sites that scroll do
   so on the compositor while the main thread is held, before 22 of 33: a listener that may cancel a

@@ -1187,6 +1187,35 @@ fn document_width_covers_horizontal_overflow() {
 }
 
 #[test]
+fn nothing_scrolls_to_a_box_fixed_to_the_viewport() {
+    let placed = |position| ComputedStyle {
+        position,
+        width: LPA::Px(100.0),
+        height: LPA::Px(10.0),
+        inset: Edges {
+            left: LPA::Px(1000.0),
+            ..Edges::all(LPA::Auto)
+        },
+        ..block()
+    };
+    for (held, expected) in [(false, 800.0), (true, 1100.0)] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let mut outer = block();
+        if held {
+            outer.contain = lode_css::Contain::LAYOUT;
+        }
+        let outer = d.el(body, "div", outer);
+        let fixed = d.el(outer, "div", placed(Position::Fixed));
+        assert_eq!(d.layout().document_width, expected, "held {held}");
+        // What is in the fixed box goes with it.
+        d.el(fixed, "p", placed(Position::Absolute));
+        let expected = if held { 2100.0 } else { 800.0 };
+        assert_eq!(d.layout().document_width, expected, "inside, held {held}");
+    }
+}
+
+#[test]
 fn canvas_background_propagates() {
     let blue = Color::rgb(0, 0, 255);
     let green = Color::rgb(0, 255, 0);

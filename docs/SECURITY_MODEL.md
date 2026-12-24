@@ -3502,12 +3502,12 @@ these facts:
     "Script bounds") are the defaults of `EngineConfig::script_limits` (`ScriptLimits`), which
     an embedder can raise or lower; frames share the page's values. The single-process shell
     uses the defaults. The sandboxed renderer (D12), a process the browser can stop, uses
-    `ScriptLimits::renderer()`: 5 s per task, 30 s of script time per load, 16 MiB per script,
+    `ScriptLimits::renderer()`: 10 s per task, 30 s of script time per load, 16 MiB per script,
     24 MiB of script per page and 1024 classic script fetches, with the same 1000 scripts. Sites
     written for faster engines can need several seconds in one task under Boa and ship large
     bundles: 6.9 MB on Dropbox's sign-in page (2.8 s and 450 MB to parse and start in a release
-    build) and 13.6 MB on Discord's (5.8 s and 900 MB). Parsing is not interruptible, so the 5 s
-    count from its end. Denser code takes more memory (about 650 MB for 4 MiB), so a hostile page
+    build) and 13.6 MB on Discord's (5.8 s and 900 MB). Elgiganten's front
+    page renders for 7 s in one task. Parsing is not interruptible, so the 10 s count from its end. Denser code takes more memory (about 650 MB for 4 MiB), so a hostile page
     can reach the renderer's 2 GiB of address space: that ends the renderer, not the browser.
     The renderer's C library keeps at most four memory arenas (`MALLOC_ARENA_MAX`), as each
     reserves 64 MiB of that space.
