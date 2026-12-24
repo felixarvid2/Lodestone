@@ -1203,8 +1203,15 @@ Standalone and page contexts expose `atob` and `btoa` for byte strings, `TextEnc
 (UTF-8 including `encodeInto`), and streaming `TextDecoder` for the HTML encodings other
 than replacement. The decoder accepts buffers and views, respects offsets and supports
 `fatal` and `ignoreBOM`. `URL` uses the URL crate's web setters. Its `searchParams`
-object stays live across changes to `search` and `href`. `URLSearchParams` preserves
-duplicates and sorts stably by UTF-16 name. `structuredClone` shares the history and
+object stays live across changes to `search` and `href`. Opaque paths preserve a
+final space before a query or fragment as `%20`. Non-special hostless paths retain
+their leading empty segments when assigning a host. The `/.` disambiguator appears
+only in serialization. File URL drive letters, repeated initial slashes and IDNA
+validation still follow the underlying URL crate. No binding here starts a load.
+`URLSearchParams` preserves duplicates in sequences and sorts stably by UTF-16 name.
+Record keys that coincide after USVString conversion share the first position and
+use the last value. Iterators check their receiver at creation, follow mutations
+until exhaustion and stay done after later appends. `structuredClone` shares the history and
 message graph copier for primitives including BigInt, arrays, plain objects, boxed
 primitives, Map, Set, Date, RegExp, Error types, ArrayBuffer and its typed and
 DataView views, Blob and File. Cycles and shared buffers survive. Functions,
