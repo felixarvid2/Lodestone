@@ -9,6 +9,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
+use std::time::Duration;
 
 const MAX_STARTS: usize = 16;
 
@@ -25,7 +26,13 @@ pub(super) struct Children {
     ancestors: Vec<String>,
     /// The addresses the frames may be loaded from, besides what the owner's own URL says.
     pub(super) within: Option<AddressSpace>,
+    /// The last [`Children::sync`] found that what the frames show has changed.
+    pub(super) changed: bool,
+    /// When a frame, or its owner because of one, has something to do.
+    pub(super) next: Option<Duration>,
 }
+/// A frame of another process is shown at most this often, unless its owner is.
+const PACE: Duration = Duration::from_millis(50);
 // Do not redirect typing to another origin when a focused surface
 // disappears, fails, or becomes fully covered. Require a fresh click or Tab.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -43,6 +50,10 @@ struct Child {
     stride: usize,
     rows: usize,
     children: Children,
+    /// Its owner knows that it has loaded.
+    loaded: bool,
+    /// It had a renderer at the last [`Children::sync`].
+    alive: bool,
 }
 fn letters(
     site: &mut Site,
@@ -97,27 +108,41 @@ impl Child {
         }
         Ok(site)
     }
-    fn command(&mut self, cmd: Message) -> io::Result<()> {
+    /// Whether what it shows stays the same, and when it has something to do.
+    fn command(&mut self, cmd: Message) -> io::Result<(bool, Option<Duration>)> {
         let site = self.site.as_mut().ok_or_else(invalid)?;
-        let (Message::Update { .. }, _) = site.request(&self.target, (cmd, vec![]))? else {
+        let (Message::Update { quiet, next_ms, .. }, _) =
+            site.request(&self.target, (cmd, vec![]))?
+        else {
             return Err(invalid());
         };
-        Ok(())
+        Ok((quiet, next_ms.map(|n| Duration::from_millis(n.into()))))
     }
     fn disable(&mut self) {
         self.children = Children::default();
         self.site = None;
         self.exposed.clear();
     }
-    fn pump(&mut self, owner: &Url, parent: &mut Site) -> io::Result<()> {
+    fn pump(&mut self, owner: &Url, parent: &mut Site) -> io::Result<(bool, Option<Duration>)> {
         let id = self.surface.id;
         let (_, mail) = letters(parent, owner, id, false, vec![])?;
+        let before = self.answer(owner, parent, mail)?;
+        let (quiet, next) = self.command(Message::Tick)?;
+        // What it wrote in that turn, its owner reads in its next one.
+        let wrote = self.answer(owner, parent, vec![])? || before;
+        let next = next.map(|n| n.max(PACE));
+        Ok((quiet, if wrote { Some(Duration::ZERO) } else { next }))
+    }
+    /// Gives it its mail and its owner what it wrote before. Whether there was something.
+    fn answer(&mut self, owner: &Url, parent: &mut Site, mail: Vec<String>) -> io::Result<bool> {
         let site = self.site.as_mut().ok_or_else(invalid)?;
         let (loaded, reply) = letters(site, &self.target, 0, false, mail)?;
-        if loaded || !reply.is_empty() {
-            letters(parent, owner, id, loaded, reply)?;
+        let news = (loaded && !self.loaded) || !reply.is_empty();
+        if news {
+            self.loaded |= loaded;
+            letters(parent, owner, self.surface.id, loaded, reply)?;
         }
-        self.command(Message::Tick)
+        Ok(news)
     }
     fn hit(&self, x: f32, y: f32) -> bool {
         let scale = f64::from(self.surface.size.scale);
@@ -246,6 +271,8 @@ impl Children {
         let (Message::Surfaces(list), _) = parent.request(owner, (Message::Survey, vec![]))? else {
             return Err(invalid());
         };
+        let shown = self.list.len();
+        (self.changed, self.next) = (false, None);
         // Retire removed renderers before starting any replacement.
         self.list
             .retain(|c| list.iter().any(|s| s.id == c.surface.id));
@@ -268,6 +295,7 @@ impl Children {
                     c.disable();
                 }
                 if c.surface != s {
+                    self.changed = true;
                     c.exposed.clear();
                     if c.surface.size != s.size && c.command(Message::Resize(s.size)).is_err() {
                         c.disable();
@@ -309,10 +337,18 @@ impl Children {
                             .collect(),
                         ..Default::default()
                     },
+                    loaded: false,
+                    alive: false,
                 }
             };
-            if child.site.is_some() && child.pump(owner, parent).is_err() {
-                child.disable();
+            if child.site.is_some() {
+                match child.pump(owner, parent) {
+                    Ok((quiet, wake)) => {
+                        self.changed |= !quiet;
+                        self.next = self.next.into_iter().chain(wake).min();
+                    }
+                    Err(_) => child.disable(),
+                }
             }
             // The broker supplies the real ancestor chain, never a renderer.
             // A sandboxed host cannot export a descendant with weaker flags.
@@ -326,9 +362,14 @@ impl Children {
             {
                 child.disable();
             }
+            self.changed |= child.children.changed || child.alive != child.site.is_some();
+            child.alive = child.site.is_some();
+            self.next = self.next.into_iter().chain(child.children.next).min();
             next.push(child);
         }
+        self.changed |= next.len() != shown;
         self.list = next;
+        let focused = self.focused;
         if let Focus::Child(id) = self.focused {
             // Check on every pump, even before the next key. A parent
             // script may revoke focus but cannot redirect pending input.
@@ -349,6 +390,7 @@ impl Children {
                 self.focused = Focus::Lost;
             }
         }
+        self.changed |= self.focused != focused;
         Ok(())
     }
     pub(super) fn compose(

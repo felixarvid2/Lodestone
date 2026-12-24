@@ -39,6 +39,10 @@ impl Budget {
         used.live += 1;
         Some(Slot(self.clone()))
     }
+    /// Workers that run, start or stop.
+    pub fn live(&self) -> usize {
+        lock(&self.0).live
+    }
 }
 
 impl Drop for Slot {

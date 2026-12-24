@@ -77,9 +77,15 @@ fn load(head: &str) -> (View, Arc<Gated>) {
 }
 
 pub(crate) fn load_page(head: &str, body: &str) -> (View, Arc<Gated>) {
+    load_page_paced(head, body, false)
+}
+
+/// With rendering updates at the pace of frames, as in the shell, or at every pump.
+pub(crate) fn load_page_paced(head: &str, body: &str, paced: bool) -> (View, Arc<Gated>) {
     let gated = Arc::new(Gated::default());
     let engine = Engine::new(EngineConfig {
         scripting: true,
+        frame_pacing: paced,
         ..Default::default()
     });
     let mut view = engine.create_view_with(

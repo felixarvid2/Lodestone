@@ -184,9 +184,12 @@ elapsed time for each burst through the title change. These numbers include
 X11 overhead and are diagnostic, not the live-site input percentile.
 
 The renderer reports a quiet pump when the View needs no frame and
-emitted no events. Only a timer poll on an unchanged, non-remote tab
-with no pending resources may skip the bitmap transfer. The host still
-processes replies and timers. A missing hint requests normal painting.
+emitted no events. Only a timer poll on an unchanged tab, whose frames in
+other processes are unchanged too, may skip the bitmap transfer. The host
+still processes replies and timers. A missing hint requests normal painting.
+A tab is polled when its next timer is due and at least once a second.
+Every 50 ms is only for a renderer that says that something it waits for
+runs on its own: a request, a worker or a WebSocket.
 The window also skips another presentation of identical pixels if
 the tab controls and address are unchanged. Resize and system redraw
 requests still repaint.
@@ -369,8 +372,7 @@ syscall filter applies even when the kernel lacks Landlock.
   saturated the queue can still replace the last matching sample. Other
   excess input may be dropped. The View channel holds one command and
   the reply channel up to eight messages. The parent clamps scheduled
-  wakeups to 1–60000 ms and polls remote loads at least every 50 ms when
-  idle. The window uses a 16 ms minimum timer interval.
+  wakeups to 1–1000 ms. The window uses a 16 ms minimum timer interval.
 - An update carries at most 256 title characters. The renderer stops adding
   diagnostics after reaching 4096 bytes, with up to 1024 characters per line.
   The parent strips control characters from displayed strings.
