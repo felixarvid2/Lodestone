@@ -224,7 +224,6 @@ fn invalid_image_sets_are_dropped() {
         "image-set()".to_owned(),
         "image-set(none 1x)".to_owned(),
         "image-set(1x)".to_owned(),
-        "image-set(\"\")".to_owned(),
         "image-set(url(a.png) 0x)".to_owned(),
         "image-set(url(a.png) -1x)".to_owned(),
         "image-set(url(a.png) 2)".to_owned(),

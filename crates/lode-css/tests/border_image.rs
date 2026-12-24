@@ -85,8 +85,7 @@ fn source_accepts_urls_and_other_images_are_invalid() {
         "none none",
         "linear-gradient(red, blue) none",
         "url(a.png) none",
-        "url()",
-        "url('')",
+        "url(a b)",
         "url('a.png' x)",
         "url(a b.png)",
         "",
@@ -353,7 +352,7 @@ fn shorthand_resets_omitted_longhands() {
 #[test]
 fn shorthand_invalid() {
     for bad in [
-        "url() 10",
+        "url(a b) 10",
         "url('a.png' x) 10",
         "image-set('a.png' -1x) 10",
         "url(a.png) 10 url(a.png)",

@@ -561,6 +561,8 @@ const FIRST_LOOK: usize = 1024;
 pub(crate) struct FetchedDocument {
     /// Final HTTP status for passive, local CSP events.
     pub status: u16,
+    /// The times of the fetch, once all of it is there.
+    pub timing: Option<lode_js::dom::ResourceTiming>,
     /// The URL of the final response (after redirects, fragment inherited): the page URL.
     pub url: Url,
     /// What the response is, after sniffing.
@@ -941,6 +943,7 @@ pub(crate) fn fetch_document(
         || declared_unrenderable
     {
         return Ok(FetchedDocument {
+            timing: None,
             status: response.response.status,
             url: response.url.clone(),
             kind: DocumentType::Other(mime.clone().unwrap_or_default()),
@@ -969,6 +972,7 @@ pub(crate) fn fetch_document(
                 }
                 next = body.len() * 2;
                 tell(FetchedDocument {
+                    timing: None,
                     status,
                     url: url.clone(),
                     kind: DocumentType::Html,
@@ -993,6 +997,7 @@ pub(crate) fn fetch_document(
         && (is_download_type(m) || xml_is_not_xhtml_with_hint(m, &body, encoding_hint))
     {
         return Ok(FetchedDocument {
+            timing: None,
             status: response.response.status,
             url: response.url.clone(),
             encoding_hint,
@@ -1006,8 +1011,10 @@ pub(crate) fn fetch_document(
             kind,
         });
     }
+    let timing = response.timing().navigation_report(Instant::now());
     Ok(FetchedDocument {
         status: response.response.status,
+        timing: Some(record_of(&response.url, "navigation", timing)),
         url: response.url.clone(),
         kind,
         encoding_hint,
@@ -1207,7 +1214,14 @@ pub(crate) fn timing_record(
     initiator: &'static str,
     timing: &lode_net::timing::ResourceTiming,
 ) -> lode_js::dom::ResourceTiming {
-    let r = timing.report(std::time::Instant::now());
+    record_of(name, initiator, timing.report(std::time::Instant::now()))
+}
+
+fn record_of(
+    name: &Url,
+    initiator: &'static str,
+    r: lode_net::timing::TimingReport,
+) -> lode_js::dom::ResourceTiming {
     lode_js::dom::ResourceTiming {
         name: name.as_str().to_owned(),
         initiator,

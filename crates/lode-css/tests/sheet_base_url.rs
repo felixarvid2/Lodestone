@@ -58,18 +58,18 @@ fn urls_resolve_against_the_base() {
 }
 
 #[test]
-fn without_a_base_urls_stay_as_written_and_empty_stays_invalid() {
+fn without_a_base_urls_stay_as_written_and_empty_stays_empty() {
     assert_eq!(
         urls(".a{background-image:url(img/p.png)}", None),
         vec![a("img/p.png")]
     );
-    // An empty `url()` stays invalid with a base, too.
+    // An empty `url()` is not the sheet itself.
     assert_eq!(
         urls(
             ".a{background-image:url(\"\")}",
             Some("http://x.test/s.css")
         ),
-        Vec::<Option<String>>::new()
+        vec![a("")]
     );
 }
 

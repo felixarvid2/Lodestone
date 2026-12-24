@@ -206,3 +206,30 @@ fn the_color_swatch_stays_with_appearance_none() {
     assert_eq!((x1 - x0, y1 - y0), (50, 27));
     assert!(red(px(&f, (x0 + x1) / 2, (y0 + y1) / 2)));
 }
+
+/// What a field shows is no flex or grid item: it is laid out as in a block, and the computed
+/// `display` stays.
+#[test]
+fn a_field_that_is_a_flex_or_grid_container_shows_its_text() {
+    let fields = [
+        "<input value=Text style='STYLE'>",
+        "<input placeholder=Text style='STYLE'>",
+        "<input type=button value=Text style='STYLE'>",
+        "<textarea rows=1 style='STYLE'>Text</textarea>",
+        "<select style='STYLE'><option>Text</select>",
+    ];
+    for field in fields {
+        for (display, like) in [
+            ("flex", "block"),
+            ("inline-flex", "inline-block"),
+            ("grid", "block"),
+            ("inline-grid", "inline-block"),
+        ] {
+            let of = |d: &str| {
+                let style = format!("display: {d}; width: 100px");
+                render(&field.replace("STYLE", &style), 160, 60).1.rgba
+            };
+            assert!(of(display) == of(like), "{field} {display}");
+        }
+    }
+}

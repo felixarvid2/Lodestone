@@ -768,6 +768,18 @@ impl Builder<'_> {
             };
         }
         match style.display {
+            // What a text field, a drop-down or a button that is an `input` shows is no item of
+            // a container: it is laid out as in a block.
+            Display::Flex
+            | Display::InlineFlex
+            | Display::Grid
+            | Display::InlineGrid
+            | Display::GridLanes
+            | Display::InlineGridLanes
+                if self.is_field(el) =>
+            {
+                return self.principal(kind, el, &field_block(style), depth);
+            }
             Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => {
                 return self.flex_container(kind, el, style, depth);
             }
@@ -982,6 +994,14 @@ impl Builder<'_> {
             }),
             _ => None,
         }
+    }
+
+    /// Whether `el` is an `input`, a `textarea` or a `select`.
+    fn is_field(&self, el: NodeId) -> bool {
+        self.doc.element(el).is_some_and(|d| {
+            d.namespace == lode_dom::Namespace::Html
+                && matches!(d.name.as_str(), "input" | "textarea" | "select")
+        })
     }
 
     /// Whether `el` is a `select` that is a drop-down.
@@ -3870,6 +3890,20 @@ fn set_opacity(style: &mut SharedStyle, opacity: f32) {
     if style.opacity.to_bits() != opacity.to_bits() {
         style.opacity = opacity;
     }
+}
+
+/// `style`, that of a flex or grid container, for a block or inline-block.
+#[inline(never)]
+fn field_block(style: &SharedStyle) -> SharedStyle {
+    let display = match style.display {
+        Display::Flex | Display::Grid | Display::GridLanes => Display::Block,
+        _ => Display::InlineBlock,
+    };
+    SharedStyle::derived(style, derive::DISPLAY | display as u64, |s| {
+        let mut s = s.clone();
+        s.display = display;
+        s
+    })
 }
 
 /// Heap copies of styles, out of line so the large `ComputedStyle` temporary lives in

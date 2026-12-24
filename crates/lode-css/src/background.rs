@@ -279,8 +279,9 @@ pub(crate) enum SpecImg {
 }
 
 /// A `url()` at `toks[i]`: the unquoted `url(a.png)` token, or `url(` + one string + `)`.
-/// Returns the URL and the index after it. `url()` with modifiers (`url("a" x)`), a bad
-/// url or an empty URL is `None` (the declaration is invalid).
+/// Returns the URL and the index after it. `url()` with modifiers (`url("a" x)`) or a bad url is
+/// `None` (the declaration is invalid). An empty URL is one that never loads (CSS Values 4
+/// §4.5.1); `@supports (mask: url())` is a common question.
 pub(crate) fn url_at(toks: &[Token], i: usize) -> Option<(String, usize)> {
     let (url, end) = match toks.get(i)? {
         Token::Url(u) => (u.clone(), i + 1),
@@ -294,7 +295,7 @@ pub(crate) fn url_at(toks: &[Token], i: usize) -> Option<(String, usize)> {
         }
         _ => return None,
     };
-    (!url.is_empty() && url.len() <= MAX_URL_LEN).then_some((url, end))
+    (url.len() <= MAX_URL_LEN).then_some((url, end))
 }
 
 /// Longest `url()` (bytes) that is kept; a longer one makes the declaration invalid.

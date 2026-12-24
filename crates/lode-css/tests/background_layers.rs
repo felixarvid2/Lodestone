@@ -619,18 +619,29 @@ fn url_layers_mix_with_gradients_and_none() {
     assert_eq!(s.background_color, Color::rgb(255, 255, 255));
 }
 
+/// An empty URL is one that never loads: `@supports (mask: url())` is how a common design system
+/// asks for masks.
 #[test]
-fn invalid_url_values_are_rejected() {
+fn an_empty_url_is_valid() {
     for decl in [
         "background-image: url()",
         "background-image: url(\"\")",
+        "background: url() no-repeat",
+    ] {
+        let s = one(&format!("background-image: url(a.png); {decl}"));
+        assert_eq!(urls(&s), vec![Some(String::new())], "{decl}");
+    }
+}
+
+#[test]
+fn invalid_url_values_are_rejected() {
+    for decl in [
         "background-image: url(\"a.png\" x)",
         "background-image: url(a.png) url(b.png)",
         "background-image: url(a.png) red",
         "background-image: url(a b.png)",
         "background-image: url(a.png),",
         "background: url(a.png) url(b.png)",
-        "background: url() no-repeat",
         "background: url(\"a\" x) no-repeat",
     ] {
         let s = one(&format!(

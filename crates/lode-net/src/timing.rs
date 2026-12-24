@@ -247,6 +247,18 @@ impl ResourceTiming {
         self.allowed
     }
 
+    /// What the page may see of the fetch of its own document (Navigation Timing). The timing
+    /// allow check says only whether the redirects before it can be seen.
+    pub fn navigation_report(&self, now: Instant) -> TimingReport {
+        let own = ResourceTiming {
+            allowed: true,
+            tainting: Tainting::Basic,
+            redirected: self.redirected && self.allowed,
+            ..self.clone()
+        };
+        own.report(now)
+    }
+
     /// What the page may see. A body that was never read ends at `now`.
     ///
     /// Sizes are exposed only after a passed TAO check and for a response that is not opaque:
