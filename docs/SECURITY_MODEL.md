@@ -22,7 +22,8 @@ Last updated: 2026-12-22
   that changes address
   ([other origins](design/RENDERER_ISOLATION.md#subresources-and-redirects-of-other-origins)). Treat messages and geometry as untrusted.
   The network services run no programs, open no local sockets and, with Landlock, read no files of
-  the user. The [review of the sandbox](M6_SECURITY_REVIEW.md) lists its findings and what is open.
+  the user. The [review of the sandbox](M6_SECURITY_REVIEW.md) lists its findings and
+  what came of them.
 - No network access (opt-in), no JavaScript by default: **Implemented** (by design today). Scripting is an
   opt-in engine flag (`EngineConfig::scripting`, off) and is **not a security boundary**, see
   "Scripting in `lodestone`" below
@@ -1091,7 +1092,7 @@ documents is not consulted, by design).
   delegate says later. `data:` top-level navigation only when the embedder starts it (question 7);
   `data:` subresources are allowed from any document.
 - Origins: tuple for `http(s)`, opaque for `data:`, `file:` and `about:blank`. Sites are scheme
-  plus full host because there is no public suffix list: stricter than browsers, never looser.
+  plus full host, not the registrable domain: stricter than browsers, never looser.
 - CORS (`lode_net::cors`, enforced by the redirect driver for every `Fetcher`): a `cors`-mode request
   (`@font-face`, `<img crossorigin>`, `<link rel=stylesheet crossorigin>`) that is or becomes cross-origin sends
   `Origin` and its response, redirect responses included, must pass the Fetch CORS check (exactly one
@@ -1189,7 +1190,7 @@ documents is not consulted, by design).
   **Third-party cookies are blocked**: a request sends
   and stores cookies only if it is same-site with the top-level document (`top_level_url`, or
   the initiator when that is missing; no context at all counts as a top-level navigation).
-  Sites are scheme plus full host (no public suffix list), so subdomains of one registrable
+  Sites are scheme plus full host, so subdomains of one registrable
   domain count as different sites: this blocks more than a browser, never less. A top-level
   navigation started from another site (`Request::initiator`, an opaque one included) withholds
   `SameSite=Strict` cookies, and with an unsafe method (a form `POST`) also `Lax` ones (and
@@ -1199,10 +1200,11 @@ documents is not consulted, by design).
   frame's `POST` to the page's site carries no cookies. Redirect hops are evaluated one by one, so a cross-site hop of a subresource gets
   and sets nothing. `SameSite=None` is accepted only with `Secure` and is also blocked as a
   third-party cookie; a missing `SameSite` is `Lax`. A `Secure` cookie is neither set from nor
-  sent over `http:`, and an `http:` response cannot overwrite one. **Public suffixes**: no list
-  is bundled. A `Domain` attribute is refused if it is an IP address, has a single label, is a
-  known two-level suffix (`cookies::KNOWN_SUFFIXES`: co.uk, com.au, github.io and similar; an
-  incomplete heuristic) or does not domain-match the host; a `Domain` equal to the host is
+  sent over `http:`, and an `http:` response cannot overwrite one. **Public suffixes**: a
+  `Domain` attribute is refused if it is an IP address, has a single label, is in the public
+  suffix list (both its parts, so also `github.io`; the `psl` crate has it built in, and a new
+  release of the crate updates it) or does not domain-match the host; the same holds for saved
+  cookies that are read back; a `Domain` equal to the host is
   stored host-only, which is always safe. Caps: 4096 bytes per `Set-Cookie` field value (name,
   value and attributes; larger is ignored), 50 cookies per domain and 3000 in total (the oldest
   are evicted), 64 `Set-Cookie` headers looked at per response (the rest ignored), an 8 KiB
@@ -2120,7 +2122,7 @@ Known remaining gaps (not fixed, by decision or scope):
 - `Content-Encoding` parsing of `HttpFetcher` (the only header parser of its own that is not in the fuzz targets)
   is tested with sockets, not fuzzed. Header injection through an embedder's own `Fetcher` is that embedder's concern.
 - Sniffing remains a subset (no audio, video, font, archive, PDF, XML signatures; no charset handling of the header).
-- Sites have no public suffix list (stricter than browsers, see Origins).
+- Sites are full hosts, not registrable domains (stricter than browsers, see Origins).
 - Time-of-check differences between a `file:` path check and its read (a symlink swapped in between) are not
   addressed: the loader opens the path it checked with `metadata` but does not pin the handle.
 

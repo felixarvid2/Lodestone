@@ -364,12 +364,14 @@ impl Snapshot<'_> {
         };
         while let Some(style) = at.and_then(|n| self.styles.get(n)) {
             if style.display != lode_css::Display::Contents {
-                return matches!(
-                    lode_css::blockified(style.display),
-                    lode_css::Display::Flex
-                        | lode_css::Display::Grid
-                        | lode_css::Display::GridLanes
-                );
+                // The children of a `-webkit-box` stay as they are.
+                return !style.webkit_box
+                    && matches!(
+                        lode_css::blockified(style.display),
+                        lode_css::Display::Flex
+                            | lode_css::Display::Grid
+                            | lode_css::Display::GridLanes
+                    );
             }
             at = at.and_then(|n| self.doc.flat_parent(n));
         }

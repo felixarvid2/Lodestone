@@ -19,10 +19,9 @@
 //!   days (RFC 6265bis recommendation).
 //! - `Cookie` header serialisation: longer paths first, then earlier creation.
 //!
-//! Public suffixes: **no public suffix list is bundled.** A `Domain` attribute is refused when it
-//! is not the request host and is an IP address, has a single label, or is one of the small
-//! built-in two-level suffixes in [`KNOWN_SUFFIXES`] (`co.uk`, `com.au`, `github.io`, ...). That
-//! list is an incomplete heuristic: a domain cookie for an unlisted public suffix is accepted.
+//! Public suffixes: a `Domain` attribute is refused when it is not the request host and is an IP
+//! address, has a single label, or is a public suffix (`co.uk`, `com.sg`, `github.io`, ...) in
+//! the list of <https://publicsuffix.org>, both parts of it, as the `psl` crate has it built in.
 //! A `Domain` equal to the request host is stored host-only, which is always safe. A `Domain`
 //! that does not domain-match the host is rejected (the cookie is dropped, not stored host-only).
 //!
@@ -51,52 +50,6 @@ pub const MAX_SET_COOKIE_PER_RESPONSE: usize = 64;
 pub const MAX_COOKIE_HEADER_BYTES: usize = 8 * 1024;
 /// Longest cookie lifetime, seconds (400 days).
 pub const MAX_LIFETIME_SECS: i64 = 400 * 24 * 3600;
-
-/// Two-level public suffixes refused as a `Domain` attribute. Incomplete on purpose (no public
-/// suffix list is bundled); see the module docs.
-pub const KNOWN_SUFFIXES: &[&str] = &[
-    "co.uk",
-    "org.uk",
-    "ac.uk",
-    "gov.uk",
-    "me.uk",
-    "ltd.uk",
-    "plc.uk",
-    "net.uk",
-    "sch.uk",
-    "com.au",
-    "net.au",
-    "org.au",
-    "edu.au",
-    "gov.au",
-    "co.jp",
-    "ne.jp",
-    "or.jp",
-    "ac.jp",
-    "co.nz",
-    "org.nz",
-    "co.za",
-    "co.in",
-    "co.kr",
-    "com.br",
-    "com.cn",
-    "com.mx",
-    "com.tr",
-    "com.ar",
-    "github.io",
-    "gitlab.io",
-    "herokuapp.com",
-    "appspot.com",
-    "blogspot.com",
-    "netlify.app",
-    "vercel.app",
-    "pages.dev",
-    "workers.dev",
-    "web.app",
-    "firebaseapp.com",
-    "azurewebsites.net",
-    "cloudfront.net",
-];
 
 /// The `SameSite` attribute. A missing or unknown value is stored as `Lax`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -419,7 +372,7 @@ impl CookieJar {
                     || !d.is_ascii()
                     || !d.contains('.')
                     || !domain_match(&host, d)
-                    || KNOWN_SUFFIXES.contains(&d)
+                    || is_public_suffix(d)
                 {
                     return;
                 }
@@ -673,6 +626,7 @@ fn parse_saved(line: &str, now: i64) -> Option<Cookie> {
         || value.contains(';')
         || domain.is_empty()
         || host.host_str() != Some(domain.as_str())
+        || (!host_only && is_public_suffix(&domain))
         || !path.starts_with('/')
         || path.len() > MAX_COOKIE_BYTES
         || control(&path)
@@ -755,6 +709,14 @@ fn domain_match(host: &str, domain: &str) -> bool {
         || (host.len() > domain.len()
             && host.ends_with(domain)
             && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
+}
+
+/// Whether anyone can register names right under `domain` (lower case, in ASCII): then no site
+/// may set a cookie for all of it.
+fn is_public_suffix(domain: &str) -> bool {
+    // A host can be written with a dot at the end; it means the same domain.
+    let domain = domain.strip_suffix('.').unwrap_or(domain).as_bytes();
+    psl::suffix(domain).is_some_and(|s| s.as_bytes().len() == domain.len())
 }
 
 /// RFC 6265 5.1.4.
@@ -1352,12 +1314,18 @@ mod tests {
     }
 
     #[test]
-    fn public_suffix_heuristic() {
+    fn no_cookie_for_a_whole_public_suffix() {
         let (j, _) = jar();
         for (url, line) in [
             ("http://foo.co.uk/", "a=1; Domain=co.uk"),
             ("http://foo.com.au/", "a=1; Domain=.com.au"),
             ("http://me.github.io/", "a=1; Domain=github.io"),
+            ("http://a.com.sg/", "a=1; Domain=com.sg"),
+            ("http://a.com.sg./", "a=1; Domain=com.sg."),
+            // `*.ck` with the exception `!www.ck`, and names in other scripts.
+            ("http://a.b.ck/", "a=1; Domain=b.ck"),
+            ("http://a.公司.cn/", "a=1; Domain=xn--55qx5d.cn"),
+            ("http://a.s3.amazonaws.com/", "a=1; Domain=s3.amazonaws.com"),
             ("http://foo.com/", "a=1; Domain=com"),
             ("http://localhost/", "a=1; Domain=other"),
             ("http://127.0.0.1/", "a=1; Domain=0.0.1"),
@@ -1366,11 +1334,17 @@ mod tests {
         }
         assert!(j.is_empty(), "{:?}", j.list());
         // A registrable domain below a listed suffix is fine; the host itself is host-only.
+        j.store_response(&u("http://a.www.ck/"), &["b=1; Domain=www.ck"]);
+        assert_eq!(header(&j, "http://www.ck/").as_deref(), Some("b=1"));
         j.store_response(&u("http://www.foo.co.uk/"), &["a=1; Domain=foo.co.uk"]);
         j.store_response(&u("http://localhost/"), &["b=1; Domain=localhost"]);
         j.store_response(&u("http://127.0.0.1/"), &["c=1; Domain=127.0.0.1"]);
         j.store_response(&u("http://[::1]/"), &["d=1"]);
-        assert_eq!(j.len(), 4);
+        assert_eq!(j.len(), 5);
+        // Nor is one read back that an earlier version took.
+        let saved = "lodestone-cookies 1\na\t1\tcom.sg\t0\t/\t0\t0\tL\t99999999999\t1\n";
+        assert_eq!(j.load(saved), 0);
+        assert_eq!(j.load(&saved.replace("com.sg", "a.com.sg")), 1);
         assert_eq!(header(&j, "http://[::1]/").as_deref(), Some("d=1"));
         assert_eq!(header(&j, "http://x.foo.co.uk/").as_deref(), Some("a=1"));
     }
