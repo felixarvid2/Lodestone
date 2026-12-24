@@ -60,6 +60,8 @@ pub enum Request {
     },
     /// A link a script clicked (`a.click()`) or `window.open()`.
     Follow(Follow),
+    /// A script clicked this link, whose URL is a `javascript:` one.
+    LinkScript(NodeId),
     Submit {
         form: NodeId,
         submitter: Option<NodeId>,
@@ -341,10 +343,15 @@ pub(super) fn follow(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
                 d.element(base)?.attr("target").map(str::to_owned)
             })?,
         };
-        // A link to nowhere (or to a script, which is not run) does nothing and does not throw.
+        // A link to nowhere does nothing and does not throw.
         let Ok(url) = resolve(&s, &nav(&s)?.borrow(), &raw) else {
             return Ok(false.into());
         };
+        // The host decides whether the script of a `javascript:` link runs, as for the user.
+        if url.scheme() == "javascript" {
+            nav(&s)?.borrow_mut().request(&s, Request::LinkScript(id))?;
+            return Ok(true.into());
+        }
         if check_url(&s, &url).is_err() {
             return Ok(false.into());
         }

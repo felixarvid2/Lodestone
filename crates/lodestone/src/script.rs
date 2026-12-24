@@ -1232,6 +1232,9 @@ impl ScriptHost {
             b,
             self.fetch.as_ref().and_then(|f| f.retry_deadline()),
             self.worker_delay().map(|delay| Instant::now() + delay),
+            (self.navigation.as_ref())
+                .is_some_and(|n| n.has_link_script() && !self.disabled)
+                .then(Instant::now),
         ]
         .into_iter()
         .flatten()
@@ -1342,6 +1345,10 @@ impl ScriptHost {
                     request.finish(loaded)
                 }
                 self.run_task(doc, false, "", EventLoop::resume_imports);
+            } else if let Some(code) = (self.navigation.as_ref())
+                .and_then(crate::script_navigation::ScriptNavigation::take_link_script)
+            {
+                self.run_link_script(doc, &code);
             } else if self.worker_delay().is_some() {
                 use lode_js::dom::workers::Step;
                 let policy = self.refresh_policy(doc);
@@ -1363,6 +1370,37 @@ impl ScriptHost {
             ran = true;
         }
         ran
+    }
+
+    /// Runs the script of a clicked `javascript:` link, in the document that holds the link: as
+    /// an inline script under its policy, but without a nonce or hash to allow it. What it
+    /// evaluates to is not used (HTML would show a string as a document in place of this one).
+    fn run_link_script(&mut self, doc: &mut Document, code: &str) {
+        let policy = self.refresh_policy(doc);
+        if let Some(refusal) = policy.refused_inline_script_with(None, |_| false) {
+            self.reports.inline("script-src-elem", Some(refusal), code);
+            self.out
+                .events
+                .borrow_mut()
+                .push(ScriptEvent::InlineBlocked);
+            return;
+        }
+        // No Trusted Types policy vouches for a URL.
+        let violations = policy.trusted_types_sink_violations();
+        if violations.iter().any(|v| !v.report_only) {
+            self.out.console(
+                ConsoleLevel::Error,
+                "a javascript: link did not run: the page requires Trusted Types".into(),
+            );
+            return;
+        }
+        if !count_script(&self.gate.ran, &self.limits, code.len()) {
+            if !std::mem::replace(&mut self.limit_noted, true) {
+                self.note_script_limit();
+            }
+            return;
+        }
+        self.run(doc, code, false, None, None, None);
     }
 
     /// Geometry is live as soon as the host resizes. Listener dispatch waits for a pump.

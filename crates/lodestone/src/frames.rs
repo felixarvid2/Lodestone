@@ -108,8 +108,9 @@
 //! `blob:` documents, any `#fragment` link) scrolls the frame, as the page does, without
 //! loading. Frame navigations do not touch the view's history or URL and do not ask the
 //! delegate: frame history is not supported (back and forward act on the page's entries
-//! only). `javascript:`, `data:` (except as the frame's own source), `about:` and `mailto:`
-//! links are not followable, as for the page: nothing happens. A `blob:` link follows only into
+//! only). `data:` (except as the frame's own source), `about:` and `mailto:` links are not
+//! followable, as for the page: nothing happens. A `javascript:` link runs its script in the
+//! frame's own context, if it has one. A `blob:` link follows only into
 //! a frame (see `blob:` above); one that would reach the view or a new view does nothing.
 //!
 //! Scrolling (part 3a): the frame's document has its own scroll containers (`overflow` other
@@ -5692,6 +5693,11 @@ impl FrameDoc {
             scroll_x: self.scroll_x,
             scroll_y: self.scroll_y,
         })
+    }
+
+    /// See `ScriptNavigation::click_link_script`; nothing in a frame without scripts.
+    pub(crate) fn click_link_script(&self, node: NodeId) -> bool {
+        (self.script.as_ref()).is_some_and(|s| s.click_link_script(&self.document, node))
     }
 
     /// The nearest `<a href>` from `node` up and its followable URL (a `blob:` URL only

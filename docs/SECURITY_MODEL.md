@@ -1671,7 +1671,7 @@ carried out by the view at the next pump, under the rules of the frame's links a
 through every check of a frame navigation, as without user activation: the view only from a
 sandboxed frame with plain `allow-top-navigation` or from an unsandboxed frame that is same-origin
 with the page (a cross-origin frame's script cannot navigate the view this way), never a new view,
-and no download. `javascript:` URLs throw, and a frame has no history to go back in.
+and no download. `location` set to a `javascript:` URL throws, and a frame has no history to go back in.
 Frame scripts never run inside a page script: a frame built during a forced layout runs its
 scripts at the next `View::pump`. A script a frame inserts later (from a timer, a listener or a
 promise job) is prepared after that run or event in the frame, with the page's checks (CSP and
@@ -1763,8 +1763,8 @@ frame's document once, at the next rendering update, and a press clears the focu
 document size limit, and the frame tree is walked iteratively (no recursion on DOM depth).
 
 Frame navigation (part 2). A click on an `<a href>` inside a frame follows only `http`, `https` and
-`file` URLs (so `javascript:` is never run, and `data:`, `about:` and `mailto:` links do nothing,
-as on the page). The `target` picks what navigates: none, `_self` or an unknown name the frame
+`file` URLs (`data:`, `about:` and `mailto:` links do nothing, as on the page; for `javascript:`
+see "Links and windows from script"). The `target` picks what navigates: none, `_self` or an unknown name the frame
 itself; `_parent` the enclosing frame (the view for a frame of the page); `_top` the view, through
 the same path as a click on the page's own link (the delegate decides, history and referrer as for
 the page); `_blank`, Ctrl, Meta and a middle click only emit `OpenInNewViewRequested`; another name
@@ -3292,7 +3292,12 @@ these facts:
   has no position in the source, so it does not move the lines of later errors.
 - **Links and windows from script.** `a.click()` and `window.open()` go through
   `View::follow_link`, the path of a user's click, with cause `Script`, so the delegate, the URL
-  policy, the `blob:` rule and the download rule apply; `javascript:` is refused before that. A new
+  policy, the `blob:` rule and the download rule apply. A `javascript:` link that is clicked, by
+  the user or by script, runs in the document that holds it and nowhere else, at the next turn, under
+  the document's rules for an inline script: `script-src` must allow inline scripts without a nonce or
+  a hash, `require-trusted-types-for 'script'` refuses it, and it counts against the limits on scripts.
+  One with a `target` other than `_self` does nothing, and at most 16 wait (D22). `window.open()`
+  refuses the scheme. A new
   view needs transient user activation, which one request spends, and is only an
   `OpenInNewViewRequested` event: the embedder decides about its URL, as for a user's click. The
   page gets no handle to it: `window.open()` returns null or a frozen stub that says it is closed,
