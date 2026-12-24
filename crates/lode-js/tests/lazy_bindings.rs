@@ -2171,7 +2171,7 @@ fn resource_timing_handler_quota_is_atomic_and_removal_frees_the_slot() {
                 r#"
           const p=performance, first=()=>{};
           p.addEventListener("type",first);
-          for(let i=1;i<1024;i++)p.addEventListener("type",()=>{});
+          for(let i=1;i<4096;i++)p.addEventListener("type",()=>{});
           let failure;
           try{p.onresourcetimingbufferfull=first}catch(e){failure=e.name}
           const empty=p.onresourcetimingbufferfull===null;
@@ -2353,7 +2353,7 @@ fn progress_handlers_do_not_keep_a_value_on_quota_failure() {
                 r#"
               const r=new FileReader(), log=[], fn=()=>{};
               r.addEventListener("a",fn);
-              for(let i=1;i<1024;++i)r.addEventListener("a",()=>{});
+              for(let i=1;i<4096;++i)r.addEventListener("a",()=>{});
               try{r.onloadend=fn}catch(e){log.push(e.name)}
               log.push(r.onloadend===null);
               r.removeEventListener("a",fn);

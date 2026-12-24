@@ -9,11 +9,11 @@ use lode_dom::{Document, NodeId};
 use std::collections::HashMap;
 
 /// Messages that wait in the ports of one worker; more are dropped, as in windows.
-const MAX_QUEUED: usize = 256;
+const MAX_QUEUED: usize = 4096;
 /// Ports of one worker, both ends of a channel counted.
 const MAX_PORTS: usize = 128;
 /// Requests of one worker without an answer.
-const MAX_PENDING: usize = 128;
+const MAX_PENDING: usize = 4096;
 /// The numbers of ports made in a worker, clear of the page's.
 const FIRST_PORT: u64 = 1 << 48;
 

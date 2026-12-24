@@ -29,7 +29,7 @@ use lode_net::Origin;
 use url::Url;
 
 /// Messages (and iframe `load` events) that can wait for delivery; more are dropped.
-pub(crate) const MAX_QUEUED: usize = 256;
+pub(crate) const MAX_QUEUED: usize = 4096;
 
 /// The most that the queued messages may charge together.
 const MAX_QUEUED_BYTES: usize = 64 << 20;

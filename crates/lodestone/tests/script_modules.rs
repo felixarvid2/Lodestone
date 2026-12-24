@@ -658,9 +658,9 @@ fn the_module_count_and_byte_budget_are_capped_per_page() {
             js(
                 &mock,
                 &format!("/app/group{g}.js"),
-                &imports(&format!("n{g}-"), 250),
+                &imports(&format!("n{g}-"), 1000),
             );
-            for i in 0..250 {
+            for i in 0..1000 {
                 js(&mock, &format!("/app/n{g}-{i}.js"), "");
             }
         }
@@ -674,7 +674,7 @@ fn the_module_count_and_byte_budget_are_capped_per_page() {
             ["and the next", "first", "over the count"],
             "{events:?}"
         );
-        assert!(mock.calls().len() <= 1 + 1024);
+        assert!(mock.calls().len() <= 1 + 4096);
 
         // Five sources of 900 KB go over the page's 4 MiB of script.
         let pad = format!("/*{}*/", "x".repeat(900_000));
@@ -1175,7 +1175,7 @@ fn dynamic_graph_keeps_csp_across_redirects_and_typed_reexports() {
 #[test]
 fn module_graph_limits_and_rejected_attributes_fail_before_fetch() {
     big_stack(|| {
-        let imports = (0..257)
+        let imports = (0..4097)
             .map(|i| format!("import './{i}';"))
             .collect::<String>();
         let mock = page(

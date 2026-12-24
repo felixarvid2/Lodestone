@@ -1390,9 +1390,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let column = ctx.cell_columns(cell);
             let r = self.layout_cell(cell.node, column, laid.rows[cell.row].top, Some(base));
             laid.replace(k, r, cell, column);
-            let spent = self.block_layouts.get().saturating_sub(before);
-            let left = self.flex_relayout_work.get().saturating_sub(spent);
-            self.flex_relayout_work.set(left);
+            self.charge_relayout(before);
         }
     }
 }

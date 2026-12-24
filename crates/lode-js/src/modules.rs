@@ -33,14 +33,14 @@ mod maps;
 pub use maps::PageMap;
 
 /// Distinct modules one context parses; the host's own per-page cap is lower.
-pub const MAX_MODULES: usize = 1024;
+pub const MAX_MODULES: usize = 4096;
 /// Largest import map accepted, in bytes.
 pub const MAX_IMPORT_MAP_BYTES: usize = 256 << 10;
 /// Entries (specifier keys plus scope keys plus the keys of every scope) in one import map.
 pub const MAX_IMPORT_MAP_ENTRIES: usize = 4096;
 /// Modules one source may import statically or re-export from. What `import()` names is loaded only
 /// when it is called, and a bundle's entry can name thousands.
-pub const MAX_REQUESTS_PER_MODULE: usize = 256;
+pub const MAX_REQUESTS_PER_MODULE: usize = 4096;
 
 /// One specifier map: keys (longest first) and their addresses (`None`: blocked).
 type SpecifierMap = Vec<(String, Option<Url>)>;

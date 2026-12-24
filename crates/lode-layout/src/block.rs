@@ -164,7 +164,7 @@ pub(crate) struct ContainingBlock {
 
 /// Most out-of-flow boxes laid out per document; further ones generate no box. Each box is laid
 /// out once, so this bounds the work they cause (see docs/SECURITY_MODEL.md).
-pub(crate) const MAX_ABS_BOXES: usize = 10_000;
+pub(crate) const MAX_ABS_BOXES: usize = 200_000;
 
 /// Most fallback layouts tried for `position-try-fallbacks` per document (each is one more
 /// layout of the positioned box; see docs/SECURITY_MODEL.md). Past it the base layout is used.
@@ -188,10 +188,10 @@ const MAX_ANCHOR_CHAIN: usize = 256;
 /// descendant.
 const MAX_ANCHOR_DOM: usize = 1_024;
 
-/// Most floats laid out in one block's flow. A float is placed by scanning the floats laid out
-/// before it, so the further ones are laid out in flow like a block instead (see
+/// Most floats laid out in one block's flow. A float is placed by scanning those before it that
+/// have not ended above it, so the further ones are laid out in flow like a block instead (see
 /// docs/SECURITY_MODEL.md).
-pub(crate) const MAX_FLOATS: usize = 128;
+pub(crate) const MAX_FLOATS: usize = 4096;
 
 /// Most boxes [`BlockLayout::margins_after`] looks at. Past them a float before the first content of
 /// its parent is placed by the margins found so far.
@@ -199,9 +199,9 @@ const MAX_MARGINS_AHEAD: usize = 64;
 
 /// Most times per layout pass a float that follows text is laid out ahead and the text before
 /// it laid out a second time so that the float sits beside the text's last line (see
-/// [`BlockLayout::flow_blocks`]); further floats go below that text. Bounds the repeated work
-/// (docs/SECURITY_MODEL.md).
-pub(crate) const MAX_FLOAT_RELAYOUTS: usize = 256;
+/// [`BlockLayout::flow_blocks`]); further floats go below that text. What it lays out counts
+/// against the work of the flex items too (docs/SECURITY_MODEL.md).
+pub(crate) const MAX_FLOAT_RELAYOUTS: usize = 16_384;
 
 /// The margin box of a float laid out in a block formatting context, in absolute px.
 #[derive(Clone, Debug, PartialEq)]
@@ -273,11 +273,33 @@ impl FloatRect {
 /// The floats laid out so far in a block formatting context, in tree order (CSS 2.1 §9.5.1),
 /// in absolute coordinates. The boxes of the context that do not establish a block formatting
 /// context themselves share it (see [`BlockLayout::floats`]), so a float reaches the lines and
-/// blocks that follow it in nested blocks too. Every query is a scan of at most [`MAX_FLOATS`]
-/// rectangles.
+/// blocks that follow it in nested blocks too. A query scans the floats from the first that
+/// reaches down to where it looks: a page can have thousands, but few beside one another.
 #[derive(Default, Clone, PartialEq)]
 pub(crate) struct Floats {
     rects: Vec<FloatRect>,
+    /// For each float, how far it and those before it go.
+    reach: Vec<Reach>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+struct Reach {
+    /// The lowest top.
+    top: f32,
+    /// The lowest bottom of the left and of the right floats.
+    left: f32,
+    right: f32,
+    /// The lowest bottom of a margin box or of a shape.
+    area: f32,
+}
+
+impl Reach {
+    const NONE: Self = Self {
+        top: f32::NEG_INFINITY,
+        left: f32::NEG_INFINITY,
+        right: f32::NEG_INFINITY,
+        area: f32::NEG_INFINITY,
+    };
 }
 
 impl Floats {
@@ -289,13 +311,34 @@ impl Floats {
         self.rects.len()
     }
 
+    fn push(&mut self, f: FloatRect) {
+        let mut reach = self.reach();
+        reach.top = reach.top.max(f.top);
+        reach.area = reach.area.max(f.bottom).max(f.area_bottom());
+        match f.side {
+            Float::Right => reach.right = reach.right.max(f.bottom),
+            _ => reach.left = reach.left.max(f.bottom),
+        }
+        self.rects.push(f);
+        self.reach.push(reach);
+    }
+
+    fn reach(&self) -> Reach {
+        self.reach.last().copied().unwrap_or(Reach::NONE)
+    }
+
+    /// The floats without those at the start that all end above `y`.
+    fn from(&self, y: f32) -> &[FloatRect] {
+        &self.rects[self.reach.partition_point(|r| r.area < y)..]
+    }
+
     /// The horizontal range `(left, right)` left for content in the vertical extent
     /// `y .. y + h` of a containing block spanning `left ..= right`: inside the margin boxes of
     /// the left floats and the right floats that intersect the extent (CSS 2.1 §9.5). Never
     /// negative in width (`right >= left`).
     pub(crate) fn range(&self, y: f32, h: f32, left: f32, right: f32) -> (f32, f32) {
         let (mut l, mut r) = (finite(left), finite(right));
-        for f in &self.rects {
+        for f in self.from(y) {
             if let Some(shape) = &f.shape {
                 if let Some(edge) = shape.edge(f.side, y, h) {
                     match f.side {
@@ -319,7 +362,7 @@ impl Floats {
     /// The lowest margin edge among the floats nearest below `y` that intersect `y .. y + h`:
     /// where a line that does not fit beside them moves to. Always below `y`.
     pub(crate) fn next_bottom(&self, y: f32, h: f32) -> Option<f32> {
-        self.rects
+        self.from(y)
             .iter()
             .filter(|f| f.area_intersects(y, h))
             .map(|f| f.area_bottom())
@@ -336,7 +379,7 @@ impl Floats {
         }
         let w = non_negative(finite(w));
         let y = finite(y);
-        self.rects.push(FloatRect {
+        self.push(FloatRect {
             side: Float::Left,
             x: finite(x),
             width: w,
@@ -349,7 +392,8 @@ impl Floats {
     /// The bottom margin edge of the lowest float: the height a block formatting context grows
     /// to include (CSS 2.1 §10.6.7). `None` without floats.
     pub(crate) fn lowest_bottom(&self) -> Option<f32> {
-        self.rects.iter().map(|f| f.bottom).reduce(f32::max)
+        let reach = self.reach.last()?;
+        Some(reach.left.max(reach.right))
     }
 
     /// Places a `side` float with a `w` x `h` margin box at the flow position `y` (the top of
@@ -378,19 +422,14 @@ impl Floats {
         let (w, h) = (non_negative(w), non_negative(h));
         // Rule 5: not above the top of an earlier float (every float of the context precedes
         // this one in the source).
-        let earlier = self
-            .rects
-            .iter()
-            .map(|f| f.top)
-            .fold(f32::NEG_INFINITY, f32::max);
-        let mut top = finite(y).max(earlier);
+        let mut top = finite(y).max(self.reach().top);
         for _ in 0..=self.rects.len() {
             let mut left = finite(cb_x);
             let mut right = finite(cb_x + cbw);
             // The edges of the floats beside it, which may lie outside the containing block.
             let (mut left_f, mut right_f): (Option<f32>, Option<f32>) = (None, None);
             let mut lowest: Option<f32> = None;
-            for f in &self.rects {
+            for f in self.from(top) {
                 // A float without height still sits beside the floats that cover its top edge.
                 if f.bottom <= top || (f.top > top && f.top >= top + h) {
                     continue;
@@ -453,13 +492,13 @@ impl Floats {
     /// Whether the float `f` would go below `y` whatever its width: below the floats it clears, or
     /// level with an earlier float that is lower (CSS 2.1 §9.5.1, rule 5).
     pub(crate) fn pushes_down(&self, f: &LineFloat, y: f32) -> bool {
-        self.clearance(f.clear, y) > 0.0 || self.rects.iter().any(|r| r.top > y)
+        self.clearance(f.clear, y) > 0.0 || self.reach().top > y
     }
 
     /// Records a float placed in a line (see [`Self::place_in_line`]).
     fn add(&mut self, f: FloatRect) {
         if self.rects.len() < MAX_FLOATS {
-            self.rects.push(f);
+            self.push(f);
         }
     }
 
@@ -494,7 +533,7 @@ impl Floats {
         if let Some(s) = &mut shape {
             s.shift(finite(x), finite(top));
         }
-        self.rects.push(FloatRect {
+        self.push(FloatRect {
             side,
             x,
             width: w,
@@ -515,18 +554,13 @@ impl Floats {
     /// top margin still collapses with the preceding margins above the clearance.
     fn clearance(&self, clear: Clear, border_edge: f32) -> f32 {
         let border_edge = finite(border_edge);
-        let mut lowest = border_edge;
-        for f in &self.rects {
-            let cleared = match clear {
-                Clear::None => false,
-                Clear::Left => f.side == Float::Left,
-                Clear::Right => f.side == Float::Right,
-                Clear::Both => true,
-            };
-            if cleared {
-                lowest = lowest.max(finite(f.bottom));
-            }
-        }
+        let Reach { left, right, .. } = self.reach();
+        let lowest = match clear {
+            Clear::None => border_edge,
+            Clear::Left => border_edge.max(left),
+            Clear::Right => border_edge.max(right),
+            Clear::Both => border_edge.max(left).max(right),
+        };
         non_negative(finite(lowest - border_edge))
     }
 }
@@ -4234,6 +4268,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let child = &boxes[i];
         if place.avoiding
             && self.float_relayouts.get() > 0
+            && self.flex_relayout_work.get() > 0
             && let Some((cb2, clearance2)) = self.replace_beside_floats(
                 &mut r,
                 child,
@@ -4311,6 +4346,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             || next.style.clear != Clear::None
             || self.floats.borrow().len() >= MAX_FLOATS
             || self.float_relayouts.get() == 0
+            || self.flex_relayout_work.get() == 0
         {
             return None;
         }
@@ -4318,8 +4354,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // The float fits beside the last line of the text: place it there, and lay the text out
         // again around it.
         self.float_relayouts.set(self.float_relayouts.get() - 1);
+        let before = self.block_layouts.get();
         let fr = self.layout_float(next, parent_cb, line_y);
         *r = *self.layout_block(child, cb, y, pending, flow);
+        self.charge_relayout(before);
         Some(Box::new(fr))
     }
 
@@ -4480,7 +4518,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         self.float_relayouts.set(self.float_relayouts.get() - 1);
         let flow = self.child_flow(child, cb2);
         let y = finite(cursor + clearance2);
+        let before = self.block_layouts.get();
         *r = *self.layout_block_adjoining(child, cb2, y, pending, flow, adjoin);
+        self.charge_relayout(before);
         Some((cb2, clearance2))
     }
 

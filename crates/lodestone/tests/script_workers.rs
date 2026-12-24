@@ -127,7 +127,7 @@ fn reservations_overflow_and_termination_before_startup() {
         const a=all[0];
         attempt(()=>a.postMessage(()=>1));
         attempt(()=>a.postMessage(0,[{}]));
-        for(let i=0;i<64;i++) a.postMessage(i);
+        for(let i=0;i<16384;i++) a.postMessage(i);
         attempt(()=>all[1].postMessage(0));
         a.terminate();
         all[1].postMessage(1);

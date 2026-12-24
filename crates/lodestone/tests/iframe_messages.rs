@@ -332,7 +332,7 @@ fn post_message_copies_plain_data_and_checks_its_arguments() {
 fn a_flood_of_messages_is_capped() {
     big_stack(|| {
         let frame = srcdoc(
-            r#"<script>for (let i = 0; i < 1000; i++) parent.postMessage(i, '*');
+            r#"<script>for (let i = 0; i < 5000; i++) parent.postMessage(i, '*');
             parent.postMessage('done', '*')</script>"#,
         );
         let mut v = view(page(&format!(
@@ -352,7 +352,7 @@ fn a_flood_of_messages_is_capped() {
         )));
         let events = run_until(&mut v, 1);
         assert!(errors(&events).is_empty(), "{events:?}");
-        assert_eq!(console(&events), ["received 256"], "{events:?}");
+        assert_eq!(console(&events), ["received 4096"], "{events:?}");
     });
 }
 

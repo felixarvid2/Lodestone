@@ -8,10 +8,10 @@ use std::{
     time::Instant,
 };
 
-const MESSAGES: usize = 64;
+const MESSAGES: usize = 16_384;
 const BYTES: usize = 64 << 20;
 /// What a worker may have waiting for its page, messages included.
-const REPLIES: usize = 1024;
+const REPLIES: usize = 16_384;
 
 #[derive(Default, Debug)]
 struct Counts {

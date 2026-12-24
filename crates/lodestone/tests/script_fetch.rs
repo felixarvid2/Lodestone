@@ -602,15 +602,16 @@ fn inflight_cap_and_stop_cancel_pending_fetches_and_reject_exactly_once() {
     big_stack(|| {
         let fetcher = Arc::new(Blocked::default());
         let mut v = view(fetcher.clone(), None);
-        // Eight run and 128 wait; one more is refused.
+        // Eight run and 4096 wait; one more is refused.
         assert!(v.evaluate_script(
-            "for(let i=0;i<137;i++) fetch('/blocked').catch(e=>console.log(e.name))"
+            "let n=0;for(let i=0;i<4105;i++) fetch('/blocked').catch(e=>{
+               if(e.name!=='AbortError'||++n===4104)console.log(e.name,n)})"
         ));
-        assert_eq!(messages(&mut v), ["TypeError"]);
+        assert_eq!(messages(&mut v), ["TypeError 0"]);
         wait_flag(&fetcher.entered);
         v.stop();
         wait_flag(&fetcher.cancelled);
-        assert_eq!(wait(&mut v, 136), ["AbortError"; 136]);
+        assert_eq!(wait(&mut v, 1), ["AbortError 4104"]);
         v.pump(Instant::now());
         assert!(messages(&mut v).is_empty());
     });
@@ -3375,7 +3376,7 @@ fn signal_handler_replacement_during_dispatch_and_quota_failure_are_atomic() {
             &mut v,
             r#"
             const c=new AbortController(),s=c.signal,out=[];
-            for(let i=0;i<1024;i++)s.addEventListener("other",()=>{});
+            for(let i=0;i<4096;i++)s.addEventListener("other",()=>{});
             try{s.onabort=()=>{}}catch(e){out.push(e.name)}
             out.push(s.onabort===null);
             const d=new AbortController(), t=d.signal;

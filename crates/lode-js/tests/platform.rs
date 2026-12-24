@@ -264,9 +264,9 @@ fn reaction_and_idle_limits() {
     customElements.define("x-recursive",Recursive);
     const el=d.createElement("x-recursive");
     el.setAttribute("level","0");
-    ok(count>1&&count<=12,"reaction depth");
+    ok(count>12&&count<=100,"reaction depth");
     const id=requestIdleCallback(()=>{});
-    for(let i=1;i<128;i++)requestIdleCallback(()=>{});
+    for(let i=1;i<4096;i++)requestIdleCallback(()=>{});
     throws("QuotaExceededError",()=>requestIdleCallback(()=>{}));
     cancelIdleCallback(id);requestIdleCallback(()=>{});"###,
     );

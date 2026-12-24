@@ -143,40 +143,40 @@ In place or being built:
     when the list is full). A cap is created once per inline formatting context, never grows a
     block's height, and exists only in left-to-right text without bidi. **Implemented**
   - Vertical writing modes: a vertical block container is laid out through a transposed copy of its subtree, made once per layout; a horizontal box inside it through a horizontal copy of its subtree. A subtree of more than 10 000 boxes (`lode_layout::vertical::MAX_VERTICAL_BOXES`), 20 000 inline items or 100 000 bytes of text, or deeper than `MAX_DEPTH`, is laid out horizontally instead; nested orthogonal flows (alternating vertical and horizontal boxes, each copying its subtree) are at most `lode_layout::vertical::MAX_ORTHOGONAL_DEPTH` (8) deep, a deeper one falls back to horizontal layout. Each glyph of a vertical text fragment carries one upright flag (bounded by the text bytes) and is classified by a binary search in a small table.
-  - Floats: at most 128 floats laid out per block formatting context (`lode_layout::block::MAX_FLOATS`); further
-    ones are laid out in flow like a block. Each float is placed by scanning the floats laid out
-    before it in that block, so one block spends at most 128 x 128 placement steps; a move down
-    skips at least one of them, which bounds the retries. Float widths, heights and margins are
+  - Floats: at most 4096 floats laid out per block formatting context (`lode_layout::block::MAX_FLOATS`); further
+    ones are laid out in flow like a block. The context knows how far down the floats up to each
+    of them reach, so a query at a height starts at the first float that can matter there: a list
+    of floats in rows costs a few steps per float. At worst (the first float is the tallest) a
+    query scans all of them; a move down skips at least one, which bounds the retries. Float widths, heights and margins are
     clamped finite like all layout coordinates.
-  - Lines beside floats: the range of a line is a scan of the context's floats (at most 128),
-    so inline layout costs at most 128 steps per line; a line that does not fit beside the
-    floats moves to the next float bottom, which passes at least one float, so at most 128
-    moves per line start. A block that establishes a formatting context beside floats does the
+  - Lines beside floats: the range of a line is a scan of the context's floats from that first one on
+    (at most `MAX_FLOATS`); a line that does not fit beside the
+    floats moves to the next float bottom, which passes at least one float, so at most
+    `MAX_FLOATS` moves per line start. A block that establishes a formatting context beside floats does the
     same bounded scan once per float bottom. Emergency word breaking sizes the following lines
-    with one scan each. The work is therefore bounded by 128 x lines (plus 128 x 128 per
-    placed block). A float after text is laid out ahead and the text laid out a second time to
-    put the float beside its last line, at most `MAX_FLOAT_RELAYOUTS` (256) times per layout
-    pass; further floats go below the text. The same budget bounds the second layout of a block
+    with one scan each. The work is therefore bounded by `MAX_FLOATS` x lines. A float after text is laid out ahead and the text laid out a second time to
+    put the float beside its last line, at most `MAX_FLOAT_RELAYOUTS` (16 384) times per layout
+    pass and within the layout work of `MAX_FLEX_RELAYOUT_WORK` below; further floats go below the text. The same budget bounds the second layout of a block
     that establishes a formatting context beside floats (done when the floats starting below its
     top edge leave it less room once its height is known; a block is laid out at most twice and
     nested ones draw on the shared per-pass budget, so nesting cannot multiply the work). A line
-    with an atomic inline re-matches the floats once per atomic piece (a scan of at most 128).
+    with an atomic inline re-matches the floats once per atomic piece (the same scan).
     Heights, widths and negative margins of floats are
     finite and non-negative in the rectangles used, so a huge float only moves lines to a huge
     but finite y. Pathological tests: 128 floats with 10 000 lines, huge heights, negative margins.
-  - `clear`: a cleared box scans the floats of its block formatting context once (at most 128) for the lowest
-    bottom it must clear, so one box spends at most 128 steps; a cleared float is still placed by
+  - `clear`: a cleared box looks up the lowest bottom of the floats of its block formatting context
+    that it must clear, in one step; a cleared float is still placed by
     the bounded float scan. Clearances are clamped finite like all layout coordinates.
-  - Float containment: when a block formatting context closes, its lowest float bottom is one scan of
-    its floats (at most 128); the grown auto height is clamped finite and by `min-height` /
+  - Float containment: when a block formatting context closes, its lowest float bottom is known
+    without a scan; the grown auto height is clamped finite and by `min-height` /
     `max-height`. Pathological test: 128 floats with huge heights and negative margins.
-  - Flexbox: at most 1024 flex item re-layouts per layout pass (`lode_layout::flex`,
+  - Flexbox: at most 65 536 flex item re-layouts per layout pass (`lode_layout::flex`,
     `MAX_FLEX_RELAYOUTS`); further items keep their first layout with the final size set, so
     nested flex containers cannot make layout exponential. The freeze loop runs at most once per
     item, and `flex-grow` / `flex-shrink` are clamped to 1e9. Wrapping adds no cap of its own:
     lines are bounded by the item count, a wrapping column's stretch re-layouts count against the
-    same 1024, and `gap` values are clamped like every length (1e9 px). The re-layouts of one pass
-    may also spend at most 200 000 units of layout work together (`MAX_FLEX_RELAYOUT_WORK`: one per
+    same number, and `gap` values are clamped like every length (1e9 px). The re-layouts of one pass
+    may also spend at most 600 000 units of layout work together (`MAX_FLEX_RELAYOUT_WORK`: one per
     box laid out plus about one per four glyphs), because each re-layout costs the item's whole
     subtree. Content intrinsic widths are memoized per box for the layout pass, so nested
     `inline-flex` boxes and inline-blocks measure each subtree once. The test whether a stretched
@@ -198,10 +198,10 @@ In place or being built:
     4 000 000 steps per container and layout (`MAX_GRID_WORK`); what is left over is ignored
     (overlap checks pass, further spanning items add nothing). Per layout pass, all grids together
     may create 2 000 000 tracks (`MAX_GRID_TRACK_BUDGET`; afterwards grids have at most 32 tracks
-    per axis, `FALLBACK_TRACKS`) and the re-layouts of stretched items may spend 20 000 units of
+    per axis, `FALLBACK_TRACKS`) and the re-layouts of stretched items may spend 600 000 units of
     layout work, a box counting 1 and text 1 per fragment plus 1 per 4 glyphs
     (`MAX_GRID_RELAYOUT_WORK`; afterwards only the item's height is set). Stretched-item
-    re-layouts also count against the flex budget (1024 per pass). Content intrinsic widths are
+    re-layouts also count against the flex budget (65 536 per pass). Content intrinsic widths are
     memoized per box, so nested grids are measured once. Lengths, `fr` factors and gaps are clamped and
     NaN-guarded like other lengths. The `grid` / `grid-template` shorthands reuse the track,
     line-name and area caps above (a row of `grid-template` counts as a row track, at most
@@ -527,7 +527,7 @@ In place or being built:
     reference boxes are accepted (`url()` and other shapes make the declaration invalid); a
     `polygon()` with more than 1024 points (`lode_css::MAX_CLIP_PATH_POINTS`) is invalid.
     Resolved coordinates, radii and the margin are clamped to ±1e7 px and non-finite values to
-    0. A line-box query scans at most `MAX_FLOATS` (128) floats, and each shape's edge over the
+    0. A line-box query scans at most `MAX_FLOATS` (4096) floats, and each shape's edge over the
     line's vertical extent evaluates a constant number of candidate rows for a rect, ellipse or
     clipped polygon or one pass over at most 1024 polygon vertices (checking its endpoints and
     the analytic stationary points of the margin-dilated edges), so each query is bounded and
@@ -928,7 +928,7 @@ In place or being built:
   items; the work is linear in the markers and lines. The `position: relative` inline elements
   that contain such boxes are tracked through their line fragments, which are charged against the
   same `MAX_INLINE_BOX_FRAGMENTS` budget (past it the box falls back to the containing block of the
-  block container). No new cap: the number of boxes is bounded by `MAX_ABS_BOXES` (10 000 per
+  block container). No new cap: the number of boxes is bounded by `MAX_ABS_BOXES` (200 000 per
   document). Tested with 3000 markers and positioned spans on one line.
 
 - Inline box fragments: a line gets one fragment per open inline element with a background,
@@ -942,7 +942,7 @@ In place or being built:
   exceeds the remaining budget, it and subsequent inline gradient layers are omitted.
   Text and borders continue to paint.
 
-- Out-of-flow boxes: at most `MAX_ABS_BOXES` (10 000) `position: absolute | fixed` boxes are laid
+- Out-of-flow boxes: at most `MAX_ABS_BOXES` (200 000) `position: absolute | fixed` boxes are laid
   out per document (later ones generate no box); each is laid out once, so the work stays linear
   in the box tree (plus one subtree shift for a `bottom`-anchored box with an auto height).
   Recursion depth is bounded by the box tree depth (`MAX_DEPTH`). Non-finite offsets are `auto`
@@ -1265,8 +1265,8 @@ Limits (constants in `lode_net::limits`; starting values accepted by the owner, 
 | `Referer` length | 4096 bytes |
 | Body read chunk | 16 KiB (`BODY_CHUNK_BYTES`) |
 
-Web fonts (`@font-face`, `lodestone::fonts`, `lode_css::font_face`, `lode_text::web`) add these caps: at most 256
-`@font-face` rules per stylesheet (`MAX_FONT_FACE_RULES`) and 256 declared per page (`MAX_DECLARED_FACES`; later ones are
+Web fonts (`@font-face`, `lodestone::fonts`, `lode_css::font_face`, `lode_text::web`) add these caps: at most 2048
+`@font-face` rules per stylesheet (`MAX_FONT_FACE_RULES`) and 2048 declared per page (`MAX_DECLARED_FACES`; later ones are
 ignored), 16 `src` entries per rule, 256 `unicode-range` ranges (a longer list makes that descriptor invalid), a
 `size-adjust` multiplier clamped to 0..=1000%, family and `local()` names up to 256 bytes, at most 1024 source attempts per page (`MAX_SUBRESOURCE_REQUESTS`), 6 font
 fetches in flight, 16 MiB per font body and 64 MiB of font data per page, at most 256 registered faces per page
@@ -1599,7 +1599,7 @@ target matches `*`, and `/` only from a sender with that very opaque origin: its
 `srcdoc` / `about:blank` document of an opaque page, which inherits it), and `event.origin` is the sender's origin value (`"null"` when opaque),
 never one derived from a document URL. A frame has its window from the moment its element is in the document, and
 keeps it while its documents come and go; what was on its way to one document never reaches the
-next. Messages to a window that is gone (its frame removed) or has no document, that runs no scripts, or that fail the check are dropped. Caps: 256
+next. Messages to a window that is gone (its frame removed) or has no document, that runs no scripts, or that fail the check are dropped. Caps: 4096
 queued messages and iframe `load` events per view (more are dropped), 64 delivered per pump and
 the 16 ms frame budget (at least one). The `<iframe>` element gets a `load` event when its
 document has loaded (once, after the frame document's own `load`). The frame waits for
@@ -2379,7 +2379,7 @@ Immutable blob data is limited to 4096 parts and 16 MiB per object with a
 64 MiB per-context total: a page can hold as much in its own arrays, and the renderer's
 address space bounds both. Failed part conversion releases the partial allocation.
 Blob data stays in memory. There is no filesystem access or binary request
-upload path. The idle queue has 128 slots. Remaining frame
+upload path. The idle queue has 4096 slots. Remaining frame
 time is rounded down to whole milliseconds.
 
 ### `blob:` URLs (`lode_net::blob`, `lodestone::script_fetch`, `lodestone::images`, `lodestone::script_loader`, `lodestone::stylesheets`, `lodestone::fonts`, `lodestone::frames`)
@@ -2531,9 +2531,9 @@ document. Rules:
   policy in a worker script's own response is not applied (the creator's is).
   A module that a worker imports is requested by the page too, under `script-src`, in `cors` mode
   (its text is script's to use, so another origin has to allow it) and with the credentials mode
-  the page gave the worker, which the worker cannot change. A worker loads at most 1024 modules,
+  the page gave the worker, which the worker cannot change. A worker loads at most 4096 modules,
   16 requests at a time, of at most the page's script budget in bytes together.
-  Four workers per view share 64 queued messages and 64 MiB across both
+  Four workers per view share 16 384 queued messages and 64 MiB across both
   directions. Each has a 64 MiB thread stack, a 16 MiB source cap, the page's deadline
   per turn. A message copies at most 16 MiB (`MAX_DATA_BYTES`).
   See [Dedicated workers](design/DEDICATED_WORKERS.md).
@@ -2627,7 +2627,7 @@ the size of the canvas, is kept per context.
 
 ### CSS Font Loading
 
-The registry retains at most 256 face identities per document, including removed
+The registry retains at most 2048 face identities per document, including removed
 ones. Constructor sources have a 262,144 UTF-16 unit limit and individual descriptors
 4,096. Binary data is copied under the core's 16 MiB per face and 64 MiB total caps.
 The loader charges encoded bytes against the same budget as CSS faces and uses the
@@ -2711,7 +2711,7 @@ frame without `allow-same-origin`), so the TAO check would see it.
 
 A view has 128 channel endpoints, up to 16 objects in a transfer (ports and `ArrayBuffer`s; the
 buffers are detached only once the whole message is copied) and 1024 bytes per broadcast name.
-`structuredClone` takes buffers only. The 256-message queue includes paused ports. Each message has the budget of
+`structuredClone` takes buffers only. The 4096-message queue includes paused ports. Each message has the budget of
 `structuredClone`, and the queue holds at most 64 MiB of charged payload. A pump delivers up to 64
 messages. The window tree checks owner identity and target origins. A closed or replaced window
 cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers.
@@ -2868,7 +2868,7 @@ before it adds any nodes. Collapsed option text is capped at 16 MiB of
 UTF-8. Radio lists use the existing bounded form owner search and read
 the checked state from the controls. Output token lists use the same limits
 as classList.
-Up to 128 pending decode promises are retained per context. The active document
+Up to 4096 pending decode promises are retained per context. The active document
 also tracks up to 128 weak image IDs created by script for detached source
 selection. Untracked images can load normally on insertion. Unpinned nodes
 and template contents are excluded. The page loader serves connected images
@@ -2889,9 +2889,9 @@ under the normal evaluation limits and reporting an error inside a handler canno
 Signal composition accepts 128 inputs and at most 128 distinct roots after flattening.
 Each root retains at most 256 dependent signals across Request and `AbortSignal.any`.
 A composite is removed from every root on the first abort. A subscription on a
-composite counts against each of its roots. A realm may queue 256 prioritized tasks, also
+composite counts against each of its roots. A realm may queue 4096 prioritized tasks, also
 charged against the ordinary timer limit, with delays up to 2,147,483,647 ms.
-Web Locks has 128 held and 128 pending requests with names up to 1,024 UTF-16 units.
+Web Locks has 1024 held and 1024 pending requests with names up to 1,024 UTF-16 units.
 State belongs only to the realm and never crosses a document or frame boundary.
 Storage estimates consult the same origin check and backend quotas as Web Storage and
 IndexedDB. Hardware concurrency stays at 2, languages at en-US and en. The screen
@@ -3324,7 +3324,7 @@ these facts:
   store (see "`blob:` URLs") and `data:` URLs of at most 1 MiB; never `file:`. A `data:` module
   has the page's rights, as inline script has, so CSP must name `data:` in `script-src` (`*` and
   `'self'` do not cover it) or the graph must have a nonce that it allows. Its type is checked as
-  a server's is, it reaches no network, and nothing resolves relative to it. Caps: 1024 modules per page, 16 fetches in flight, 256 requests per module, the
+  a server's is, it reaches no network, and nothing resolves relative to it. Caps: 4096 modules per page, 16 fetches in flight, 4096 requests per module, the
   page's script byte budget (a module or `fetch()` the full worker queue refuses is tried again
   when a worker is free, inside the same caps and timeouts), a 10 s timeout per fetch and a shared wait for deferred
   graphs (`ScriptLimits::fetch_wait`: 10 s, 20 s in the sandboxed renderer). A document can submit up to 1024 uncached dynamic import requests, including
@@ -3369,7 +3369,7 @@ these facts:
   The actual credentials mode governs wildcard grants. There is no preflight cache.
   Cross-origin `no-cors` responses expose no status, URL, headers or body. CORS responses
   expose only safelisted or explicitly allowed headers. Script can never read `Set-Cookie`.
-- **Fetch bounds.** Per page, 8 simultaneous requests, 65,536 total, and at most 128 waiting.
+- **Fetch bounds.** Per page, 8 simultaneous requests, 65,536 total, and at most 4096 waiting.
   Requests and constructed responses accept up to 16 MiB of binary or UTF-8 data, including
   multipart overhead: as much as a `Blob`, so that a script can upload a photo or send a large
   JSON body. The bodies not yet sent, of waiting and running requests together and of aborted
@@ -3534,10 +3534,10 @@ these facts:
     wheel events target one document. Coordinates and focus targets stay local to it.
   - `classList` accepts up to 4096 tokens per call and per resulting list. Reflected
     attributes and `dataset` use the document's attribute count, name and value limits.
-  - `MutationObserver` allows 256 registrations per realm, with up to 64 names per
-    attribute filter. Each observed document captures up to 1024 changes and 2 MiB of
-    payload, including up to 1024 ancestors per change. The realm queues at most 1024
-    records and 2 MiB of names, old values and child IDs across observers. Excess changes
+  - `MutationObserver` allows 4096 registrations per realm, with up to 64 names per
+    attribute filter. Each observed document captures up to 65,536 changes and 64 MiB of
+    payload, including up to 1024 ancestors per change. The realm queues at most 65,536
+    records and 64 MiB of names, old values and child IDs across observers. Excess changes
     are dropped. Rendering still consumes its own invalidation log. Each registration
     tracks up to 1024 removed subtree roots until notification. Delivery stops after
     1024 rounds per checkpoint and uses the existing microtask and execution limits.
@@ -3564,12 +3564,12 @@ these facts:
     Navigating away drops the loop with the page; `View::stop` does not stop timers.
   - Events (`lode-js` `dom/events.rs`, `lodestone::dom_events`): listeners are stored per node
     (keyed by `NodeId`, traced by the collector, dropped when the host frees the node) and per
-    standalone `EventTarget`. Caps: `MAX_LISTENERS_PER_TARGET` = 1024 and `MAX_LISTENERS_TOTAL` =
-    100 000 per context. A single AbortSignal controls at most 1024 registrations across
+    standalone `EventTarget`. Caps: `MAX_LISTENERS_PER_TARGET` = 4096 and `MAX_LISTENERS_TOTAL` =
+    100 000 per context. A single AbortSignal controls at most 4096 registrations across
     targets. Weak references avoid pinning standalone targets and stale entries are
     reclaimed before rejecting a registration. Exceeding any of these limits throws
     `QuotaExceededError`. Additional bounds include
-    `MAX_DISPATCH_DEPTH` = 16 nested `dispatchEvent` calls (`QuotaExceededError`),
+    `MAX_DISPATCH_DEPTH` = 100 nested `dispatchEvent` calls (`QuotaExceededError`),
     `MAX_EVENT_TYPE_BYTES` = 256 per listener type, `MAX_PENDING_REPORTS` = 64 listener
     exceptions queued for the host between two takes (the rest are only counted). Listeners run
     in bytecode under the same loop, recursion, stack and deadline limits as any script (a runaway

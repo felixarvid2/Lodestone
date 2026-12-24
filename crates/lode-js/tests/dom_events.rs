@@ -1269,7 +1269,7 @@ fn recursion_through_listeners_is_stopped_by_the_dispatch_depth() {
         let f = fixture();
         let mut c = JsContext::new(Limits::default());
         c.attach_document(f.doc.clone()).unwrap();
-        // Every listener dispatches another event; the dispatch depth cap is 16.
+        // Every listener dispatches another event; the dispatch depth is capped.
         c.eval(
             "var n = 0, t = document.getElementById('btn'); t.addEventListener('d', function () { n++; t.dispatchEvent(new Event('d')); });",
         )
@@ -1278,7 +1278,7 @@ fn recursion_through_listeners_is_stopped_by_the_dispatch_depth() {
             c.eval("t.dispatchEvent(new Event('d'))"),
             Ok(Value::Bool(true))
         );
-        assert_eq!(c.eval("n"), Ok(Value::Number(16.0)));
+        assert_eq!(c.eval("n"), Ok(Value::Number(100.0)));
     });
 }
 

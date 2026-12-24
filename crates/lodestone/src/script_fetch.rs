@@ -40,7 +40,7 @@ use crate::{
 const MAX_IN_FLIGHT: usize = 8;
 /// Requests of one document that wait. Over it, or with more than [`MAX_PENDING_BODY_BYTES`] of
 /// bodies not yet sent (waiting and running requests together), a request is a network error.
-const MAX_WAITING: usize = 128;
+const MAX_WAITING: usize = 4096;
 /// Requests of one document in its whole life: an application that stays open asks again and
 /// again.
 const MAX_REQUESTS: u64 = 65_536;

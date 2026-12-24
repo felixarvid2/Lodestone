@@ -75,7 +75,7 @@
     share(p,"decode",{__proto__:null,configurable:true,writable:true,value:function(){
         const node=check(this);
         return new PromiseCtor((resolve,reject)=>{
-            if(queue.length>=128)throw new Exception("Image decode limit","QuotaExceededError");
+            if(queue.length>=4096)throw new Exception("Image decode limit","QuotaExceededError");
             const state=status(node);
             const r={__proto__:null,node,src:get(node,"src"),set:get(node,"srcset"),url:state?.[0],resolve,reject};
             push(queue,r);gate(true);

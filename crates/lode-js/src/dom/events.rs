@@ -75,13 +75,13 @@ use crate::event_loop::ScriptLocation;
 
 /// Most listeners one target holds; `addEventListener` and a first `on*` assignment past it throw
 /// `QuotaExceededError`.
-pub const MAX_LISTENERS_PER_TARGET: usize = 1024;
+pub const MAX_LISTENERS_PER_TARGET: usize = 4096;
 /// Most listeners all targets of a context hold together (a standalone `EventTarget` gives its
 /// share back when it is collected).
 pub const MAX_LISTENERS_TOTAL: usize = 100_000;
 /// Deepest nesting of dispatches (a listener that dispatches an event whose listener dispatches
 /// ...); `dispatchEvent` past it throws `QuotaExceededError`.
-pub const MAX_DISPATCH_DEPTH: usize = 16;
+pub const MAX_DISPATCH_DEPTH: usize = 100;
 /// Longest event type a listener can be registered for, in bytes.
 pub const MAX_EVENT_TYPE_BYTES: usize = 256;
 /// Most listener errors and similar reports queued for the host between two

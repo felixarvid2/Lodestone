@@ -272,7 +272,16 @@ use crate::net::{Job, Place, PoolPoll, PoolWait, SubmitError, WakeHub, WorkerPoo
 use crate::{ResourceDecision, ResourcePolicy, ResourceRequest};
 
 /// `@font-face` rules a page declares (the rest are ignored).
-pub const MAX_DECLARED_FACES: usize = 256;
+pub const MAX_DECLARED_FACES: usize = 2048;
+
+/// The index of an item that `is` holds for, looking at `near` first: lists of faces are read in
+/// their own order again and again.
+fn position_near<T>(items: &[T], near: usize, is: impl Fn(&T) -> bool) -> Option<usize> {
+    if items.get(near).is_some_and(&is) {
+        return Some(near);
+    }
+    items.iter().position(is)
+}
 
 /// What loading the current page's web fonts did (see [`crate::View::font_stats`]).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -655,23 +664,23 @@ impl PageFonts {
             .flat_map(|s| s.font_faces_with_environment(viewport, environment))
             .take(MAX_DECLARED_FACES)
             .collect();
+        let mut next = 0;
         for rule in &rules {
             if self.declared.len() >= MAX_DECLARED_FACES {
                 break;
             }
-            if !self
-                .declared
-                .iter()
-                .any(|d| !d.constructed && d.rule == **rule)
-            {
+            let known = |d: &Declared| !d.constructed && d.rule == **rule;
+            next = 1 + position_near(&self.declared, next, known).unwrap_or_else(|| {
                 self.declared.push(Declared::new((*rule).clone()));
-            }
+                self.declared.len() - 1
+            });
         }
         let mut changed = false;
         if let Some(bridge) = &self.script {
             let mut set = bridge.0.borrow_mut();
             set.update_css(rules.into_iter(), true);
             let mut rejected = vec![];
+            let mut next = 0;
             for (id, f) in set.faces.iter_mut().enumerate() {
                 if !f.css
                     && !f.member
@@ -680,7 +689,7 @@ impl PageFonts {
                 {
                     continue;
                 }
-                let slot = self.declared.iter().position(|d| {
+                let slot = position_near(&self.declared, next, |d| {
                     if f.css {
                         !d.constructed && d.rule == f.rule
                     } else {
@@ -702,6 +711,7 @@ impl PageFonts {
                     self.declared.push(d);
                     self.declared.len() - 1
                 };
+                next = i + 1;
                 let d = &mut self.declared[i];
                 d.id = Some(id);
                 d.requested = f.requested;

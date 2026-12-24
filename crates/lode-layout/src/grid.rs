@@ -271,9 +271,9 @@ pub(crate) const MAX_GRID_WORK: usize = 4_000_000;
 /// whose subtrees are laid out again and again.
 pub(crate) const MAX_GRID_TRACK_BUDGET: usize = 2_000_000;
 /// Layout work (boxes laid out plus text, over the whole subtree) that the re-layouts of
-/// stretched grid items may spend per layout pass, besides the flex budget of 1024 re-layouts.
+/// stretched grid items may spend per layout pass, besides the flex budget of re-layouts.
 /// The count alone does not bound the time: each re-layout lays out a whole subtree.
-pub(crate) const MAX_GRID_RELAYOUT_WORK: usize = 20_000;
+pub(crate) const MAX_GRID_RELAYOUT_WORK: usize = 600_000;
 /// Tracks per axis of a grid once the pass's track budget is spent (items beyond overlap).
 pub(crate) const FALLBACK_TRACKS: usize = 32;
 /// Items of nested subgrids that one grid layout looks at while it sizes its columns, all

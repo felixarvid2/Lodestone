@@ -2,8 +2,8 @@
 //! of restyling, even during parsing, when style invalidation is disabled.
 use super::{Document, Mutation, NodeId};
 
-const MAX_RECORDS: usize = 1024;
-const MAX_BYTES: usize = 2 << 20;
+const MAX_RECORDS: usize = 65_536;
+const MAX_BYTES: usize = 64 << 20;
 const MAX_DEPTH: usize = 1024;
 
 #[derive(Clone, Debug, Default)]
@@ -56,7 +56,7 @@ impl Document {
         self.observation_start() != 0
     }
 
-    /// Take up to 1024 changes (2 MiB of payload) without draining the style log.
+    /// Take the changes kept (see [`MAX_RECORDS`]) without draining the style log.
     pub fn take_observations(&mut self) -> Vec<Observation> {
         self.log.observations.as_mut().map_or_else(Vec::new, |log| {
             log.bytes = 0;

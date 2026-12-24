@@ -73,8 +73,15 @@ impl Set {
         self.changed |= first;
         self.committed |= committed;
         let mut live = vec![false; self.faces.len()];
+        // The rules mostly come in the order of the faces.
+        let mut next = 0;
         for r in rules.take(self.max_faces) {
-            if let Some(i) = self.faces.iter().position(|f| f.css && f.rule == *r) {
+            let same = |f: &Face| f.css && f.rule == *r;
+            let known = (self.faces.get(next).is_some_and(same))
+                .then_some(next)
+                .or_else(|| self.faces.iter().position(same));
+            next = known.unwrap_or(next) + 1;
+            if let Some(i) = known {
                 live[i] = true;
             } else if first
                 && let Some((i, f)) = self.faces.iter_mut().enumerate().find(|(i, f)| {

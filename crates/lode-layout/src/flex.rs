@@ -257,14 +257,14 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
 
 /// How many flex items may be laid out a second time in one layout pass (see the module
 /// documentation).
-pub(crate) const MAX_FLEX_RELAYOUTS: usize = 1024;
+pub(crate) const MAX_FLEX_RELAYOUTS: usize = 65_536;
 
 /// The work (boxes laid out, plus about one unit per four glyphs of their lines) that the flex
 /// item re-layouts of one layout pass may spend together. [`MAX_FLEX_RELAYOUTS`] alone does not
 /// bound the time: each re-layout costs the item's whole subtree, which can hold thousands of
 /// boxes, and a re-layout of an item that holds nested flex containers re-measures them all.
 /// Once spent, items keep their first layout as when the count runs out.
-pub(crate) const MAX_FLEX_RELAYOUT_WORK: usize = 200_000;
+pub(crate) const MAX_FLEX_RELAYOUT_WORK: usize = 600_000;
 
 /// The content box of a flex container.
 #[derive(Copy, Clone, Debug)]
@@ -1557,6 +1557,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let budget = self.flex_budget.get();
             self.flex_budget.set(budget.saturating_sub(1));
         }
+        self.charge_relayout(before);
+    }
+
+    /// Takes what was laid out since `before`, a count of [`Self::block_layouts`], from the work
+    /// that repeated layouts may spend.
+    pub(crate) fn charge_relayout(&self, before: usize) {
         let spent = self.block_layouts.get().saturating_sub(before);
         let work = self.flex_relayout_work.get();
         self.flex_relayout_work.set(work.saturating_sub(spent));

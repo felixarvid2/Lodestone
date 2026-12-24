@@ -31,7 +31,7 @@ use crate::parser::{find_semicolon, opens_block, skip_block};
 use crate::tokenizer::Token;
 
 /// `@font-face` rules kept per stylesheet; later ones are dropped with one diagnostic.
-pub const MAX_FONT_FACE_RULES: usize = 256;
+pub const MAX_FONT_FACE_RULES: usize = 2048;
 /// `src` entries kept per rule (the rest is dropped).
 pub const MAX_FONT_FACE_SOURCES: usize = 16;
 /// Ranges kept in a `unicode-range` descriptor (a longer list makes the descriptor invalid).

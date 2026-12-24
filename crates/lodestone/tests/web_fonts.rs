@@ -612,10 +612,10 @@ fn faces_do_not_leak_to_other_pages_or_views() {
 
 #[test]
 fn the_declared_face_cap_holds() {
-    // Two sheets of 200 rules each: 256 are kept per page. The cap is on declarations, so
+    // Two sheets of 1100 rules each: 2048 are kept per page. The cap is on declarations, so
     // nothing is fetched for names the page does not use.
     let rules = |tag: &str| -> String {
-        (0..200)
+        (0..1100)
             .map(|i| {
                 face(&format!("data:font/ttf;base64,AAAA#{tag}{i}"), "")
                     .replace("Webby", &format!("F{tag}{i}"))
@@ -629,7 +629,7 @@ fn the_declared_face_cap_holds() {
     );
     let mut v = plain_view();
     v.load_html(&html, u("https://example.test/"));
-    assert_eq!(v.font_stats().declared, 256);
+    assert_eq!(v.font_stats().declared, 2048);
     assert_eq!(v.font_stats().loaded, 0);
 }
 
