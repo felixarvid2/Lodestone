@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 use lode_dom::{Document, Mutation, NodeId};
 use lode_js::{
     JsContext, Limits, Value,
-    dom::{MAX_FRAGMENT_BYTES, MAX_MARKUP_BYTES},
+    dom::{MAX_MARKUP_BYTES, MAX_SERIALIZED_BYTES},
 };
 
 fn page(run: impl FnOnce(&mut JsContext, Rc<RefCell<Document>>, NodeId) + Send + 'static) {
@@ -399,7 +399,7 @@ fn document_body_replacement_checks_the_element_before_detaching() {
 fn escaping_counts_towards_the_serialization_cap() {
     page(|c, doc, id| {
         doc.borrow_mut()
-            .append_text(id, &"&".repeat(MAX_FRAGMENT_BYTES / 5 + 1));
+            .append_text(id, &"&".repeat(MAX_SERIALIZED_BYTES / 5 + 1));
         exception(c, "m.innerHTML", "QuotaExceededError");
         exception(c, "m.outerHTML", "QuotaExceededError");
     });

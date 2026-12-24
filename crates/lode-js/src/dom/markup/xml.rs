@@ -35,7 +35,7 @@ fn build(s: &str) -> Option<Document> {
     let mut doc = Document::new();
     // One inherited URI can occur in many expanded names. Charge every
     // stored copy before allocating it, even for prefixed attributes.
-    let mut namespace_bytes = dom::MAX_FRAGMENT_BYTES;
+    let mut namespace_bytes = dom::MAX_NAMESPACE_BYTES;
     let mut parents = vec![(xml.root(), doc.root())];
     for node in xml.descendants().skip(1) {
         let parent = node.parent()?;

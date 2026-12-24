@@ -196,9 +196,14 @@ pub const MAX_TREE_DEPTH: usize = 512;
 pub const MAX_SELECTOR_BYTES: usize = 1 << 16;
 /// Maximum UTF-8 input to one HTML fragment insertion or `DOMParser` call. Templating code on
 /// real sites inserts well over 16 KiB at once; node, depth and expanded-data caps still apply.
-pub const MAX_MARKUP_BYTES: usize = 1 << 20;
-/// Maximum bytes in one serialized HTML string or the expanded data of one fragment.
-pub const MAX_FRAGMENT_BYTES: usize = 1 << 20;
+pub const MAX_MARKUP_BYTES: usize = 4 << 20;
+/// Maximum bytes in the expanded data of one fragment.
+pub const MAX_FRAGMENT_BYTES: usize = 4 << 20;
+/// Maximum bytes of namespace URIs on the names of one XML document.
+pub const MAX_NAMESPACE_BYTES: usize = 1 << 20;
+/// Maximum bytes in one serialized HTML string: scripts read the markup of a whole page, which
+/// is several MiB on a news site's front page.
+pub const MAX_SERIALIZED_BYTES: usize = MAX_TEXT_BYTES;
 /// Maximum live documents created by DOMParser in one realm.
 pub const MAX_PARSED_DOCUMENTS: usize = 256;
 /// The live documents that DOMParser may have created in one realm whatever their size. With

@@ -451,9 +451,9 @@ ok(parse(input(128)).localName==="r","1 MiB of expanded URIs");
 ok(parse(input(129)).localName==="parsererror","URI budget");
 const root=d.implementation.createDocument(null,"r").documentElement;
 const child=root.ownerDocument.createElementNS(uri,"p:child");
-for(let i=0;i<256;i++)root.appendChild(child.cloneNode(false));
+for(let i=0;i<4096;i++)root.appendChild(child.cloneNode(false));
 throws("QuotaExceededError",()=>new XMLSerializer().serializeToString(root));
-ok(root.childNodes.length===256,"intact");
+ok(root.childNodes.length===4096,"intact");
 "###,
     );
 }

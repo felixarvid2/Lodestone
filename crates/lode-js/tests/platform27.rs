@@ -676,7 +676,7 @@ for(const html of ["<script>ignored</script><img onerror=ignored>","<a href='Jav
 m.setHTML("<u title='x' id='a'>ok</u><b>no</b>",{sanitizer:{elements:["u"],attributes:["title"]}});
 ok(m.innerHTML==='<u title="x">ok</u>',m.innerHTML);
 throws("QuotaExceededError",()=>new Sanitizer({elements:Array(257).fill("a")}));
-throws("QuotaExceededError",()=>m.setHTML("a".repeat(1024).repeat(1024)+"a"));"###,
+throws("QuotaExceededError",()=>m.setHTML("a".repeat(1024).repeat(4096)+"a"));"###,
     );
 }
 #[test]
