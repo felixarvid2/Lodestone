@@ -199,6 +199,50 @@ fn style_symbol_transform_and_clip() {
     assert_eq!(px(&i, 28, 21), BLUE);
     assert_eq!(px(&i, 28, 3), RED);
 }
+/// A group, what a `<use>` shows and a picture turn about the middle of what is in them.
+#[test]
+fn the_box_of_a_group_is_that_of_its_content() {
+    const TURN: &str = "transform-box:fill-box;transform-origin:center;transform:rotate(90deg)";
+    // 40x20 at (50, 30) becomes 20x40 at (60, 20).
+    let bar = "<rect x='50' y='30' width='40' height='20' fill='red'/>";
+    for content in [
+        format!("<g style='{TURN}'>{bar}</g>"),
+        format!(
+            "<g style='{TURN}'><g transform='translate(5 0)'><g transform='translate(-5 0)'>{bar}</g></g></g>"
+        ),
+        format!(
+            "<g style='{TURN}'><rect x='50' y='30' width='20' height='20' fill='red'/><rect x='70' y='30' width='20' height='20' fill='red'/></g>"
+        ),
+        format!(
+            "<defs><rect id='r' x='50' y='30' width='40' height='20' fill='red'/></defs><use href='#r' style='{TURN}'/>"
+        ),
+    ] {
+        let i = image(&format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='80'>{content}</svg>"
+        ));
+        for (x, y, red) in [
+            (62, 22, true),
+            (78, 58, true),
+            (52, 40, false),
+            (88, 40, false),
+        ] {
+            let got = px(&i, x, y);
+            assert_eq!(
+                got[3] == 255 && got[0] == 255,
+                red,
+                "{x} {y} {got:?} {content}"
+            );
+        }
+    }
+    // Each level asks for its box, which asks for those within: the budget ends it.
+    let deep = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='80'>{}{bar}{}</svg>",
+        format!("<g style='{TURN}'>").repeat(40),
+        "</g>".repeat(40)
+    );
+    assert!(decode(deep.as_bytes(), &ImageLimits::DEFAULT).is_err());
+}
+
 #[test]
 fn paths_arcs_holes_and_dashed_strokes() {
     let i = image(

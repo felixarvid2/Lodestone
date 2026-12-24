@@ -454,28 +454,43 @@ impl<'a> Scene<'a> {
     fn placed(&mut self, n: N<'a>, s: &Style<'a>, mut sp: Space) -> Space {
         let mut origin = (0., 0.);
         let mut size = sp.size;
+        // A box is only looked for where something turns about it: that of a group takes a walk
+        // through all that is in it.
         if matches!(s.get("transform-box"), "fill-box" | "stroke-box")
-            && let Some(p) = shapes::shape(n, size, &mut self.segments)
+            && !matches!(s.get("transform"), "" | "none")
         {
-            let b = p.bounds();
-            let stroke = if s.get("transform-box") == "stroke-box"
-                && s.get("vector-effect") != "non-scaling-stroke"
-            {
-                s.stroke(&p).map_or(0., |s| s.width)
-            } else {
-                0.
-            };
-            origin = (b.x() - stroke / 2., b.y() - stroke / 2.);
-            size = (b.width() + stroke, b.height() + stroke);
+            if let Some(p) = shapes::shape(n, size, &mut self.segments) {
+                let b = p.bounds();
+                let stroke = if s.get("transform-box") == "stroke-box"
+                    && s.get("vector-effect") != "non-scaling-stroke"
+                {
+                    s.stroke(&p).map_or(0., |s| s.width)
+                } else {
+                    0.
+                };
+                origin = (b.x() - stroke / 2., b.y() - stroke / 2.);
+                size = (b.width() + stroke, b.height() + stroke);
+            } else if let Some([l, t, r, b]) = self.untransformed_box(n, s, sp) {
+                (origin, size) = ((l, t), (r - l, b - t));
+            }
         }
+        // One value leaves the other in the middle, and two names of sides come in any order.
         let mut pos = s.get("transform-origin").split_ascii_whitespace();
-        let mut offset = |base| match pos.next() {
-            Some("center") => base / 2.,
-            Some("right" | "bottom") => base,
-            Some(v) => length(v, base).unwrap_or_default(),
-            None => 0.,
+        let given = match (pos.next(), pos.next()) {
+            (Some(y @ ("top" | "bottom")), x) => (x.unwrap_or("center"), y),
+            (Some(x), Some(y @ ("left" | "right"))) => (y, x),
+            (Some(x), y) => (x, y.unwrap_or("center")),
+            (None, _) => ("0", "0"),
         };
-        let (x, y) = (origin.0 + offset(size.0), origin.1 + offset(size.1));
+        let offset = |v, base| match v {
+            "center" => base / 2.,
+            "right" | "bottom" => base,
+            v => length(v, base).unwrap_or_default(),
+        };
+        let (x, y) = (
+            origin.0 + offset(given.0, size.0),
+            origin.1 + offset(given.1, size.1),
+        );
         let t = Transform::from_translate(x, y)
             .pre_concat(path::sized_transform(s.get("transform"), size).unwrap_or_default())
             .pre_translate(-x, -y);
