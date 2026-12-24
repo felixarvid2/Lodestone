@@ -335,6 +335,7 @@ fn layout_lines<T: TextSystem>(
             open: Vec::new(),
             carry: Vec::new(),
             strut: vertical_metrics(engine.text, block_style),
+            line_height_quirk: engine.doc.line_height_quirk(),
             first_strut: first_line.map(|f| vertical_metrics(engine.text, &f.style)),
             first_line,
             probe,
@@ -358,6 +359,7 @@ fn layout_lines<T: TextSystem>(
             indent_each_line: block_style.text_indent_each_line,
             para_after_break: false,
             forced_end: false,
+            line_break: false,
             line_first_of_para: true,
             lines: Vec::new(),
             box_budget: &engine.inline_box_budget,
@@ -1271,6 +1273,8 @@ struct InlineContext<'a, T> {
     /// [`Self::finish_line`]), for the next paragraph when the line ended its paragraph.
     carry: Vec<Piece>,
     strut: ItemFont,
+    /// The document has the line height quirk (`Document::line_height_quirk`).
+    line_height_quirk: bool,
     /// The first-line style of the block (see the module docs) and the strut it gives the
     /// first line.
     first_line: Option<&'a FirstLine>,
@@ -1313,6 +1317,8 @@ struct InlineContext<'a, T> {
     para_after_break: bool,
     /// The line [`Self::finish_line`] is called for ends at a forced break.
     forced_end: bool,
+    /// The line being finished ends at a forced break.
+    line_break: bool,
     /// The line being built is the first line of its paragraph.
     line_first_of_para: bool,
     lines: Vec<LineBox>,
@@ -2845,32 +2851,45 @@ impl<T: TextSystem> InlineContext<'_, T> {
         frames.clear();
         start.clear();
         placed_runs.clear();
+        let quirk = self.line_height_quirk;
+        let list_item = matches!(
+            self.block.display,
+            lode_css::Display::ListItem | lode_css::Display::FlowRootListItem
+        );
         frames.push(Frame {
             top_bottom: None,
-            extent: Some((strut.above, strut.below)),
+            extent: (!quirk || list_item).then_some((strut.above, strut.below)),
             baseline: 0.0,
         });
         let root_dominant = dominant_metric(self.block, self.vertical.is_some());
         let mut stack: Vec<OpenEntry> = Vec::new();
         // The box of an inline element (CSS 2.1 §10.8.1: its `line-height` and font, even with
-        // nothing in it) counts on a line that has content; one with only edges is left to the
-        // strut.
-        let has_content = runs.iter().any(|r| {
-            !matches!(
-                self.items.get(self.real(r.0)),
-                Some(InlineItem::Open(_) | InlineItem::Close)
-            ) || r.3 > 0.0
-        });
-        let grow = |frames: &mut Vec<Frame>, (own, frame, dy): (ItemFont, usize, f32)| {
-            if has_content && let Some(f) = frames.get_mut(frame) {
-                let (a, b) = (own.above - dy, own.below + dy);
-                f.extent = Some(f.extent.map_or((a, b), |(x, y)| (x.max(a), y.max(b))));
-            }
-        };
+        // nothing in it) counts on a line that has content or a forced break; one with only edges
+        // is left to the strut.
+        let has_content = self.line_break
+            || runs.iter().any(|r| {
+                !matches!(
+                    self.items.get(self.real(r.0)),
+                    Some(InlineItem::Open(_) | InlineItem::Close)
+                ) || r.3 > 0.0
+            });
+        let mut last = None;
+        let mut grow =
+            |frames: &mut Vec<Frame>, counts: bool, (own, frame, dy): (ItemFont, usize, f32)| {
+                last = Some(own);
+                if counts && let Some(f) = frames.get_mut(frame) {
+                    let (a, b) = (own.above - dy, own.below + dy);
+                    f.extent = Some(f.extent.map_or((a, b), |(x, y)| (x.max(a), y.max(b))));
+                }
+            };
         for i in 0..self.open.len() {
             let item = self.open[i];
             let placed = self.enter_element(item, &stack, &mut frames, root_dominant);
-            grow(&mut frames, placed.parent());
+            grow(
+                &mut frames,
+                self.counts_on_line(item, has_content),
+                placed.parent(),
+            );
             start.push((placed.frame, placed.dy));
             stack.push(placed);
         }
@@ -2879,7 +2898,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
             let (frame, dy) = match self.items.get(self.real(*item)) {
                 Some(InlineItem::Open(_)) => {
                     let placed = self.enter_element(*item, &stack, &mut frames, root_dominant);
-                    grow(&mut frames, placed.parent());
+                    grow(
+                        &mut frames,
+                        self.counts_on_line(*item, has_content),
+                        placed.parent(),
+                    );
                     stack.push(placed);
                     (placed.frame, placed.dy)
                 }
@@ -2942,7 +2965,14 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
         // The line fits everything in the root frame, then grows to the tallest aligned box
         // (the extra goes below the baseline).
-        let (above, below) = frames[0].extent.unwrap_or((strut.above, strut.below));
+        let (above, below) = match frames[0].extent {
+            Some(extent) => extent,
+            None if self.line_break && frames[1..].iter().all(|f| f.extent.is_none()) => {
+                let font = last.unwrap_or(strut);
+                (font.above, font.below)
+            }
+            None => (0.0, 0.0),
+        };
         let mut height = finite(above + below);
         for f in &frames[1..] {
             if let Some((a, b)) = f.extent {
@@ -2964,6 +2994,20 @@ impl<T: TextSystem> InlineContext<'_, T> {
             start,
             runs: placed_runs,
         }
+    }
+
+    /// Whether the box of the inline element of `item` counts for the height of a line, which has
+    /// content or not. With the line height quirk the block and the elements on the line count
+    /// only where their own text is, and an element with a border or padding at its sides.
+    fn counts_on_line(&self, item: usize, has_content: bool) -> bool {
+        if !self.line_height_quirk {
+            return has_content;
+        }
+        self.open_style(item).is_some_and(|s| {
+            let padding =
+                resolve_lp(&s.padding.left, self.width) + resolve_lp(&s.padding.right, self.width);
+            s.border_width.left + s.border_width.right + padding > 0.0
+        })
     }
 
     /// Enters the inline element opened by item `item` inside `stack`'s top: its font and the
@@ -3136,6 +3180,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             );
         }
         let forced = std::mem::take(&mut self.forced_end);
+        self.line_break = forced;
         let no_line = !self.probe && !forced && self.makes_no_line(&pieces);
         // `box-decoration-break: clone`: elements continuing from an earlier line get their own
         // start and end edges on this one, which take part in alignment and justification.

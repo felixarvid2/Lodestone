@@ -2177,6 +2177,8 @@ pub(crate) enum DeclValue {
 pub struct Declaration {
     pub(crate) kind: DeclKind,
     pub(crate) important: bool,
+    /// Valid in quirks mode only (see [`crate::quirks`]).
+    pub(crate) quirk: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

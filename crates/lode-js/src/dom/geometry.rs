@@ -185,7 +185,8 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsR
         const getter=(p,k)=>bind(Object.getOwnPropertyDescriptor(p,k).get);
         return Object.freeze({__proto__:null, Number, rect:bind(Element.prototype.getBoundingClientRect),
             rectData:bind(DOMRectReadOnly.prototype.toJSON),
-            parent:getter(Node.prototype,"parentElement"),root:getter(Document.prototype,"documentElement")
+            parent:getter(Node.prototype,"parentElement"),root:getter(Document.prototype,"documentElement"),
+            mode:getter(Document.prototype,"compatMode")
         });
     })()"#,
     )?;

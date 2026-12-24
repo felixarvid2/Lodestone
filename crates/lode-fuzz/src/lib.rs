@@ -395,7 +395,7 @@ pub fn fuzz_css(data: &[u8]) {
                     "page" => CssomBlock::Page,
                     _ => CssomBlock::Style,
                 };
-                if let Some(css) = kind.serialize(&body, None) {
+                if let Some(css) = kind.serialize(&body, None, data.len() % 2 == 1) {
                     assert!(css.len() <= lode_css::MAX_RULE_LIST_BYTES);
                     assert!(css.is_empty() || css.ends_with(';'));
                 }

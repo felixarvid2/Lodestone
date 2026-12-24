@@ -79,6 +79,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   64 entries in the active formatting list.
 - Quirks and limited-quirks mode: **Implemented** from the spec's doctype name, public and
   system identifier lists.
+  In quirks mode lengths need no unit and colours no `#`, percentage heights go by the box around
+  `auto` high ones, `html` and `body` fill the window, tables do not inherit the font, margins do
+  not count at the start of cells, and `body` scrolls the page; in both modes only the text on a
+  line makes it high. Not done: classes and ids that match in any case, and the `:hover` quirk.
 - Adoption agency algorithm (misnested formatting elements): **Implemented** (bounded)
 - Tables and foster parenting: **Implemented**
 - Select (current spec, `selectedcontent`), frameset, in-head-noscript and ruby: **Implemented**
