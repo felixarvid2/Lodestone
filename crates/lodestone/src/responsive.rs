@@ -15,11 +15,18 @@
 //!   `1x` candidate that comes last. A later candidate with the density of an earlier one is
 //!   dropped. The result is the candidate with the smallest density that is at least the device
 //!   pixel ratio, or the one with the largest density.
-//! - [`select_with_environment`] applies that to an element: the first `<source>` before the `<img>` in a
+//! - [`select_with_auto`] applies that to an element: the first `<source>` before the `<img>` in a
 //!   `<picture>` whose `srcset` has a candidate, whose `media` matches and whose `type` is
 //!   `image/bmp`, `image/png`, `image/jpeg`, `image/gif` or `image/webp` supplies `srcset` and `sizes` (and
 //!   `src` is not used, nor is a `<source src>`); else the `<img>` does. At most
 //!   [`MAX_PICTURE_SOURCES`] `<source>` elements are looked at.
+//! - `sizes="auto"` (HTML §4.8.4.2.2, §4.8.4.3.11) is allowed only when the `<img>` allows
+//!   auto-sizes: its `loading` attribute is `lazy` and its own `sizes` attribute value is exactly
+//!   `auto` or starts with `auto,` (ASCII case-insensitive, no whitespace or comments before or
+//!   after `auto`). An allowed `auto` entry uses the image's laid-out width (concrete object
+//!   size) when one is given; without one the rest of the list decides (falling back to
+//!   `100vw`), and [`Selection::pending_auto`] tells the caller that a later layout may change
+//!   the choice.
 //!
 //! The density of the choice is what lets layout compute the natural size.
 
@@ -350,34 +357,84 @@ fn picture_source(
     None
 }
 
+/// Whether the `<img>` `img` allows auto-sizes (HTML §4.8.4.2.2): its `loading` attribute is in
+/// the Lazy state and its own `sizes` attribute value is exactly `auto` or starts with `auto,`
+/// (ASCII case-insensitive, with nothing before or after `auto`).
+pub(crate) fn allows_auto_sizes(doc: &Document, img: NodeId) -> bool {
+    let Some(el) = doc.element(img) else {
+        return false;
+    };
+    if !el
+        .attr("loading")
+        .is_some_and(|v| v.eq_ignore_ascii_case("lazy"))
+    {
+        return false;
+    }
+    let Some(sizes) = el.attr("sizes") else {
+        return false;
+    };
+    let bytes = sizes.as_bytes();
+    if bytes.len() == 4 {
+        sizes.eq_ignore_ascii_case("auto")
+    } else {
+        bytes.len() > 4
+            && sizes
+                .get(..4)
+                .is_some_and(|p| p.eq_ignore_ascii_case("auto"))
+            && bytes[4] == b','
+    }
+}
+
+/// The result of choosing a source: the chosen candidate (`None` when nothing is usable) and
+/// whether an allowed `auto` entry had no width yet, so a later layout may change the choice.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Selection {
+    pub chosen: Option<Chosen>,
+    pub pending_auto: bool,
+}
+
 /// Selects the image source of the `<img>` `img` for the viewport `vp` (its size in CSS px and
 /// the device pixel ratio). `None` when nothing is usable.
 #[cfg(test)]
 fn select(doc: &Document, img: NodeId, vp: Viewport) -> Option<Chosen> {
-    select_with_environment(doc, img, vp, &lode_css::Environment::default())
+    select_with_auto(doc, img, vp, &lode_css::Environment::default(), None).chosen
 }
-pub(crate) fn select_with_environment(
+
+/// Selects the image source of `img`, with `auto_width` the image's laid-out width when it has
+/// one (see the module docs).
+pub(crate) fn select_with_auto(
     doc: &Document,
     img: NodeId,
     vp: Viewport,
     env: &lode_css::Environment,
-) -> Option<Chosen> {
-    let el = doc.element(img)?;
+    auto_width: Option<f32>,
+) -> Selection {
+    let Some(el) = doc.element(img) else {
+        return Selection {
+            chosen: None,
+            pending_auto: false,
+        };
+    };
+    let allow_auto = allows_auto_sizes(doc, img);
+    let pick = |candidates: &[Candidate], src: Option<&str>, sizes: &str| -> Selection {
+        let evaluated = candidates.iter().any(|c| c.width.is_some()).then(|| {
+            lode_css::sizes_value_with_environment(sizes, vp, env, allow_auto, auto_width)
+        });
+        let (size, pending_auto) = match evaluated {
+            Some(lode_css::SizesValue::PendingAuto(w)) => (w, true),
+            Some(v) => (v.width(), false),
+            None => (0.0, false),
+        };
+        Selection {
+            chosen: choose(candidates, src, || size, vp.device_pixel_ratio),
+            pending_auto,
+        }
+    };
     if let Some((candidates, sizes)) = picture_source(doc, img, vp, env) {
-        return choose(
-            &candidates,
-            None,
-            || lode_css::source_size_with_environment(&sizes, vp, env),
-            vp.device_pixel_ratio,
-        );
+        return pick(&candidates, None, &sizes);
     }
     let candidates = el.attr("srcset").map(parse_srcset).unwrap_or_default();
-    choose(
-        &candidates,
-        el.attr("src"),
-        || lode_css::source_size_with_environment(el.attr("sizes").unwrap_or(""), vp, env),
-        vp.device_pixel_ratio,
-    )
+    pick(&candidates, el.attr("src"), el.attr("sizes").unwrap_or(""))
 }
 
 #[cfg(test)]
@@ -693,7 +750,8 @@ mod tests {
         let img = first_img(&doc);
         let mut env = lode_css::Environment::default();
         let chosen = |e: &lode_css::Environment| {
-            select_with_environment(&doc, img, vp(400., 1.), e)
+            select_with_auto(&doc, img, vp(400., 1.), e, None)
+                .chosen
                 .unwrap()
                 .url
         };
@@ -782,5 +840,154 @@ mod tests {
         let doc = lode_html::parse(&html);
         let img = first_img(&doc);
         assert_eq!(select(&doc, img, vp(800.0, 1.0)).unwrap().url, "s.png");
+    }
+
+    fn auto_select(doc: &Document, img: NodeId, width: Option<f32>) -> Selection {
+        select_with_auto(
+            doc,
+            img,
+            vp(800.0, 1.0),
+            &lode_css::Environment::default(),
+            width,
+        )
+    }
+
+    #[test]
+    fn auto_sizes_use_the_laid_out_width() {
+        let doc = lode_html::parse(
+            "<body><img loading=lazy sizes=auto srcset='s.png 400w, l.png 1600w'>",
+        );
+        let img = first_img(&doc);
+        // Slot 400px: densities 1 and 4; slot 800px (100vw): 0.5 and 2.
+        let s = auto_select(&doc, img, Some(400.0));
+        assert_eq!(
+            (s.chosen.unwrap().url.as_str(), s.pending_auto),
+            ("s.png", false)
+        );
+        let l = auto_select(&doc, img, None);
+        assert_eq!(
+            (l.chosen.unwrap().url.as_str(), l.pending_auto),
+            ("l.png", true)
+        );
+        // A zero width is still a width (clamped to 1px by `choose`).
+        let z = auto_select(&doc, img, Some(0.0));
+        assert_eq!(z.chosen.unwrap().url, "s.png");
+        assert!(!z.pending_auto);
+        // Non-finite or negative widths are ignored.
+        for bad in [f32::NAN, f32::INFINITY, -10.0] {
+            assert_eq!(
+                auto_select(&doc, img, Some(bad)).chosen.unwrap().url,
+                "l.png"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_sizes_need_lazy_loading_and_the_literal_auto() {
+        for (attrs, width, url, pending) in [
+            // Not lazy: `auto` is invalid, 100vw (= 800px) picks l.png.
+            ("loading=eager sizes=auto", Some(400.0), "l.png", false),
+            // `sizes` must be literally `auto` or start with `auto,`.
+            ("loading=lazy sizes=' auto '", Some(400.0), "l.png", false),
+            ("loading=lazy sizes='  auto'", Some(400.0), "l.png", false),
+            // Not the literal prefix `auto,`, so `auto` is skipped and `400px` decides.
+            (
+                "loading=lazy sizes='auto , 400px'",
+                Some(400.0),
+                "s.png",
+                false,
+            ),
+            (
+                "loading=lazy sizes='automatic'",
+                Some(400.0),
+                "l.png",
+                false,
+            ),
+            ("loading=lazy sizes=AUTO", Some(400.0), "s.png", false),
+            (
+                "loading=lazy sizes='Auto, 400px'",
+                Some(400.0),
+                "s.png",
+                false,
+            ),
+            (
+                "loading=lazy sizes='auto, 200px'",
+                Some(700.0),
+                "l.png",
+                false,
+            ),
+            ("loading=lazy sizes='auto, 200px'", None, "s.png", true),
+        ] {
+            let doc = lode_html::parse(&format!(
+                "<body><img {attrs} srcset='s.png 400w, l.png 1600w'>"
+            ));
+            let img = first_img(&doc);
+            let s = auto_select(&doc, img, width);
+            assert_eq!(
+                (s.chosen.unwrap().url.as_str(), s.pending_auto),
+                (url, pending),
+                "{attrs} at {width:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_sizes_in_picture_sources() {
+        let doc = lode_html::parse(
+            "<body><picture><source sizes='auto' srcset='s.png 400w, l.png 1600w' type='image/png'>\
+             <img loading=lazy sizes=auto srcset='x.png 2x'></picture>",
+        );
+        let img = first_img(&doc);
+        assert_eq!(
+            auto_select(&doc, img, Some(400.0)).chosen.unwrap().url,
+            "s.png"
+        );
+        assert_eq!(auto_select(&doc, img, None).chosen.unwrap().url, "l.png");
+        // The `img` must allow auto-sizes for the source's `auto` to count.
+        let doc = lode_html::parse(
+            "<body><picture><source sizes='auto' srcset='s.png 400w, l.png 1600w'>\
+             <img loading=lazy srcset='x.png 2x'></picture>",
+        );
+        let img = first_img(&doc);
+        assert_eq!(
+            auto_select(&doc, img, Some(400.0)).chosen.unwrap().url,
+            "l.png"
+        );
+    }
+
+    #[test]
+    fn auto_sizes_need_the_img_sizes_literal_but_a_source_may_have_conditions() {
+        // The `img`'s `sizes` does not start with `auto`: auto-sizes not allowed, 50px skipped
+        // by its condition and `auto` invalid -> 100vw (800px) -> l.png.
+        let doc = lode_html::parse(
+            "<body><img loading=lazy sizes='(max-width: 100px) 50px, auto' \
+             srcset='s.png 400w, l.png 1600w'>",
+        );
+        let img = first_img(&doc);
+        assert_eq!(
+            auto_select(&doc, img, Some(400.0)).chosen.unwrap().url,
+            "l.png"
+        );
+        // On a `<source>` the condition comes before `auto` and the `img` allows auto-sizes.
+        let doc = lode_html::parse(
+            "<body><picture><source sizes='(max-width: 100px) 50px, auto' \
+             srcset='s.png 400w, l.png 1600w'><img loading=lazy sizes=auto></picture>",
+        );
+        let img = first_img(&doc);
+        assert_eq!(
+            auto_select(&doc, img, Some(400.0)).chosen.unwrap().url,
+            "s.png"
+        );
+        // `auto` after a bare length is never reached.
+        let doc = lode_html::parse(
+            "<body><picture><source sizes='200px, auto' srcset='s.png 400w, l.png 1600w'>\
+             <img loading=lazy sizes=auto></picture>",
+        );
+        let img = first_img(&doc);
+        let s = auto_select(&doc, img, Some(400.0));
+        assert_eq!(
+            (s.chosen.unwrap().url.as_str(), s.pending_auto),
+            ("s.png", false)
+        );
     }
 }

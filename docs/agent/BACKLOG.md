@@ -1189,8 +1189,8 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   pixel ratio), `lode_css::source_size` for `sizes`, `<picture>` sources by `media` and `type`,
   density-corrected natural size in layout, re-selection on resize and scale change (old image kept
   until the new one arrives), alt text box for broken images; caps 64 candidates, sources and
-  `sizes` entries, 1024 alt chars. Not done: `sizes=auto`, `loading=lazy`, `image-set()`, `em` in
-  `sizes` from the cascade (fixed 16px).
+  `sizes` entries, 1024 alt chars. Later tasks added `sizes=auto`, `loading=lazy` and
+  `image-set()`; not done: `em` in `sizes` from the cascade (fixed 16px).
 - [x] `<details>` and `<summary>`: closed content hidden, click and keyboard
   toggling of `open`, disclosure marker, exclusive `name` groups.
   Done: box generation renders only the first `summary` of a closed `details`; UA
@@ -5657,11 +5657,20 @@ that grows past about 800 changed lines.
   wrapper keeps its box without children). `getComputedStyle(details, "::details-content")`
   works; tests in `lode-css/tests/details.rs`, `lode-layout/src/tests/details_content.rs` and
   `lodestone/tests/details.rs`.
-- [ ] `sizes="auto"` on `<img srcset>`
+- [x] `sizes="auto"` on `<img srcset>`
   Support `sizes="auto"` with `loading=lazy` (HTML §4.8.4.3.4): choose the source from the
   image's laid-out width after layout, keep the selection stable until a re-layout changes it
   and fall back to `100vw` when the width is unavailable; tests in `responsive.rs` and through
   `View` with a mocked image loader.
+  Done: `lode_css::SizesValue` and `sizes_value_with_environment` resolve an allowed `auto`
+  entry to the image's laid-out width (or its last one when not rendered; otherwise the rest
+  of the `sizes` list or `100vw`); `allows_auto_sizes` requires `loading=lazy` and the literal
+  `auto` / `auto,` prefix on the `<img>`; `PageImages::update_auto_sizes` reads laid-out widths
+  from the layout tree (deferring new auto images until the layout after they appear), keeps
+  them stable between layouts and reselects when a re-layout changes one, in at most
+  `MAX_AUTO_SIZES_LAYOUTS` (4) passes; a missing box keeps the last width. Tests in
+  `lode-css/src/sizes.rs`, `lodestone/src/responsive.rs`, `tests/responsive_images.rs` (data
+  URLs and `MockFetcher`, resize, missing box) and `tests/lazy_images.rs`.
 - [ ] `font-feature-settings` character ranges (CSS Fonts 4)
   Parse range values (`"tag" <start> <end>`) with the spec's limits, carry them into
   `ComputedStyle::font_features` and apply them per character range in `lode-text` shaping;
