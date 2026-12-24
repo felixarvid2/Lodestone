@@ -383,6 +383,8 @@ mod starting_style;
 mod sticky;
 #[path = "sticky_horizontal.rs"]
 mod sticky_horizontal;
+#[path = "style_rules.rs"]
+mod style_rules;
 #[path = "stylesheets.rs"]
 mod stylesheets;
 #[path = "svg_images.rs"]

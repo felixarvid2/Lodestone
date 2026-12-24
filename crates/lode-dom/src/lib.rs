@@ -27,10 +27,14 @@ pub mod numeric;
 mod observations;
 pub mod positions;
 mod shadow;
+mod style_sheets;
 pub use node_map::{NodeHasher, NodeHashing, NodeMap, NodeSet};
 pub use observations::Observation;
 pub use shadow::{
     FlatChildren, FlatDescendants, MAX_SHADOW_SHEET_BYTES, MAX_SHADOW_SHEETS, ShadowInit,
+};
+pub use style_sheets::{
+    MAX_STYLE_RULE_BYTES, MAX_STYLE_RULE_TOTAL_BYTES, MAX_STYLE_RULES, StyleRulesError,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -652,6 +656,10 @@ pub struct Document {
     named: named::NameIndex,
     registered_properties: Vec<(String, String)>,
     adopted_styles: Vec<String>,
+    /// The sheets of `<style>` elements that script has seen.
+    style_sheets: NodeMap<style_sheets::StyleSheet>,
+    /// How many of them there have been.
+    style_sheet_stamps: u64,
     quirks_mode: bool,
     /// Whether there ever was a `<base>` in the document.
     had_base: bool,
@@ -723,6 +731,8 @@ impl Document {
             named: named::NameIndex::default(),
             registered_properties: Vec::new(),
             adopted_styles: Vec::new(),
+            style_sheets: NodeMap::default(),
+            style_sheet_stamps: 0,
             quirks_mode: false,
             had_base: false,
             had_images: false,
@@ -1222,6 +1232,7 @@ impl Document {
         freed.extend(self.descendants(root));
         for &id in &freed[from..] {
             self.motion.remove(&id);
+            self.style_sheets.remove(&id);
             self.canvases.remove(&id);
             self.validation.forget(id);
             self.canvas_epochs.remove(&id);
@@ -1293,6 +1304,7 @@ impl Document {
             || self.log.observations.is_some()
             || self.custom.is_some()
             || self.has_shadow_roots()
+            || !self.style_sheets.is_empty()
     }
 
     fn record(&mut self, m: Mutation) {
@@ -1348,6 +1360,7 @@ impl Document {
         ) {
             self.tree_revision = self.tree_revision.wrapping_add(1);
         }
+        self.forget_style_sheets(&m);
         self.shadow_change(&m);
         self.react(&m, old);
         self.observe_change(&m, old, previous, next);

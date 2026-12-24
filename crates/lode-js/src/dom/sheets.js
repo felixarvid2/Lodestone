@@ -10,7 +10,7 @@
 // arrays, the adoptedStyleSheets target, a rule's inner style declaration)
 // reach only built-ins from `P`: state records and internal arrays have no
 // prototype, and no method is called on them (see JS_BINDINGS.md).
-(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts) {
+(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts) {
     "use strict";
     const sheetsByObject=new P.WeakMap(),rulesByObject=new P.WeakMap();
     const mediaByObject=new P.WeakMap(),ruleLists=new P.WeakMap(),sheetLists=new P.WeakMap();
@@ -46,7 +46,7 @@
     // calls whatever the page made its parent, which must not get the state record.
     const make=(Class,s)=>{const o=setProto({},Class.prototype);set(rulesByObject,o,s);return o;};
     const isIndex=k=>typeof k==="string" && k!=="4294967295" && str(k>>>0)===k;
-    const cap=s=>{if(s.length>262144)fail("QuotaExceededError");return s;};
+    const cap=s=>{if(s.length>2097152)fail("QuotaExceededError");return s;};
     class CSSRuleList {
         constructor(){throw new Invalid("Illegal constructor");}
         get length(){return record(ruleLists,this).items().length;}
@@ -90,8 +90,7 @@
     // The text of a constructed sheet as the engine applies it.
     function sheetCSS(s){
         if(s.disabled)return "";
-        const css=text(s.rules);
-        return cap(s.mediaText?"@media "+s.mediaText+" { "+css+" }":css);
+        return cap(s.mediaText?"@media "+s.mediaText+" { "+s.css+" }":s.css);
     }
     // Every component of a kind usually adopts one sheet: the engine keeps its text once, under
     // the number the sheet gets when a shadow root first adopts it.
@@ -112,42 +111,74 @@
     }
     // Applies `sheets` to a document or a shadow root, once all of them are checked.
     const install=(root,shadow,sheets)=>shadow?attach(root,sheets):adopt(root,styles(root,sheets));
-    function change(s){
-        if(s.constructed){
-            cap(text(s.rules));
+    // Whether a <style> element still has the sheet `s`: another text gives it a new one.
+    const current=s=>s.stamp!==null && styleStamp(s.owner)===s.stamp;
+    // Applies a change to the list `s.rules`: from `at` on `gone` rules went and `rule` (if any)
+    // came. Without `at` anything may have changed.
+    function change(s,at,gone,rule){
+        const style=s.owner && !s.external;
+        // The rules of an old sheet apply to nothing.
+        if(style && !current(s))return;
+        const texts=array(),all=at===undefined || s.texts===null;
+        if(all){
+            at=0;
+            gone=null;
+            for(let i=0;i<s.rules.length;i++)push(texts,serialize(state(s.rules[i])));
+        }else if(rule)push(texts,serialize(state(rule)));
+        if(style){
+            // The core keeps them.
+            changeStyle(s.owner,s.stamp,at,gone,texts);
+            s.texts=true;
+            return;
+        }
+        const kept=s.texts;
+        s.texts=null;
+        const joined=joinTexts(kept,at,gone,texts);
+        s.css=joined[1];
+        if(s.external){
+            // The core rechecks: the link may have changed to a sheet that is not clean.
+            if(!setLinkText(s.owner,s.css))fail("SecurityError");
+            s.last=s.css;
+        }else{
             const a=get(adopted,s.doc);
             if(a && includes(a.list,s.sheet))adopt(s.doc,styles(s.doc,a.list));
             if(s.number)sheetText(s.number,sheetCSS(s));
-        }else{
-            if(s.external){
-                // The core rechecks: the link may have changed to a sheet that is not clean.
-                const css=cap(text(s.rules));
-                if(!setLinkText(s.owner,css))fail("SecurityError");
-                s.last=css;
-                return;
+        }
+        s.texts=joined[0];
+    }
+    // Applies a change inside of `rule`; `undo` takes it back when it is refused.
+    function edit(rule,undo){
+        const s=state(rule).sheet;
+        let top=rule;
+        for(let r=rule;r!==null;r=state(r).parent){state(r).text=null;top=r;}
+        for(let i=0;i<s.rules.length;i++){
+            if(s.rules[i]!==top)continue;
+            try{change(s,i,1,top);}
+            catch(e){
+                undo();
+                for(let r=rule;r!==null;r=state(r).parent)state(r).text=null;
+                throw e;
             }
-            const css=cap(text(s.rules));
-            s.owner.textContent=css;
-            s.last=css;
+            return;
         }
     }
     function refresh(s){
         if(s.external){
-            const css=linkText(s.owner);
-            if(css===null)fail("SecurityError");
+            const given=linkText(s.owner,s.mark);
+            if(given===null)fail("SecurityError");
+            if(given===true)return s.rules;
+            const css=given[0];
             if(s.last!==css){
-                cap(css);
-                try{s.rules=parse(css,s,null,0,false);}
-                catch(e){if(e.name!=="SyntaxError")throw e;s.rules=array();}
+                s.rules=parse(css,s,null,0,false);
                 s.last=css;
+                s.texts=null;
             }
+            s.mark=given[1];
             return s.rules;
         }
-        if(!s.constructed && s.last!==s.owner.textContent){
-            const css=cap(s.owner.textContent);
-            try{s.rules=parse(css,s,null,0,false);}
-            catch(e){if(e.name!=="SyntaxError")throw e;s.rules=array();}
-            s.last=css;
+        if(!s.constructed && s.last===null && current(s)){
+            s.rules=parse(s.owner.textContent,s,null,0,false);
+            s.last="";
         }
         return s.rules;
     }
@@ -159,6 +190,9 @@
         get cssText(){return serialize(state(this));}
     }
     function serialize(s){
+        return s.text??(s.text=written(s));
+    }
+    function written(s){
         if(s.body===null)return s.head+";";
         const own=s.style?s.inner.cssText:s.body;
         // A page rule has its own declarations and then its margin rules.
@@ -184,7 +218,7 @@
         function write(fn){
             const old=style.cssText;
             const result=fn();
-            try{change(s.sheet);}catch(e){style.cssText=old;throw e;}
+            edit(rule,()=>{style.cssText=old;});
             return result;
         }
         s.inner=style;
@@ -205,10 +239,9 @@
     class CSSStyleRule extends CSSRule {
         get selectorText(){return state(this,CSSStyleRule).head;}
         set selectorText(v){
-            const s=state(this,CSSStyleRule), parts=split(cap(str(v)+" {}"));
+            const s=state(this,CSSStyleRule),parts=split(cap(str(v)+" {}"));
             if(parts.length!==4 || parts[0] || !parts[3])return;
-            const old=s.head;s.head=parts[1];
-            try{change(s.sheet);}catch(e){s.head=old;throw e;}
+            replaceHead(this,s,parts[1]);
         }
         get style(){return declaration(this,CSSStyleRule);}
     }
@@ -234,17 +267,17 @@
             return s.descriptors;
         }
     }
-    function replaceHead(s,head){
+    function replaceHead(rule,s,head){
         const old=s.head;
         s.head=head;
-        try{change(s.sheet);}catch(e){s.head=old;throw e;}
+        edit(rule,()=>{s.head=old;});
     }
     class CSSKeyframeRule extends CSSRule {
         get keyText(){return state(this,CSSKeyframeRule).head;}
         set keyText(value){
             const s=state(this,CSSKeyframeRule),head=keyText(cap(str(value)));
             if(head===null)fail("SyntaxError");
-            replaceHead(s,head);
+            replaceHead(this,s,head);
         }
         get style(){return declaration(this,CSSKeyframeRule);}
         set style(value){declaration(this,CSSKeyframeRule).cssText=value;}
@@ -259,7 +292,7 @@
         set name(value){
             const s=state(this,CSSKeyframesRule),name=keyText(str(value),2);
             if(name===null)fail("QuotaExceededError");
-            replaceHead(s,"@keyframes "+name);
+            replaceHead(this,s,"@keyframes "+name);
         }
         get cssRules(){return state(this,CSSKeyframesRule).list;}
         get length(){return state(this,CSSKeyframesRule).rules.length;}
@@ -310,8 +343,7 @@
         set selectorText(v){
             v=P.trim(cap(str(v)));
             if(P.regexpExec(/[{};@]/,v))return;
-            const s=state(this,CSSPageRule),old=s.head;s.head="@page "+v;
-            try{change(s.sheet)}catch(e){s.head=old;throw e}
+            replaceHead(this,state(this,CSSPageRule),"@page "+v);
         }
         get style(){return declaration(this,CSSPageRule)}
     }
@@ -331,7 +363,7 @@
     P.mapSet(classes,"property",[CSSPropertyRule,0]);P.mapSet(classes,"starting-style",[CSSStartingStyleRule,0]);P.mapSet(classes,"scope",[CSSScopeRule,0]);P.mapSet(classes,"keyframes",[CSSKeyframesRule,7]);
     function parse(css,s,parent,depth,strict){
         if(depth>16)fail("QuotaExceededError");
-        const parts=split(cap(css)),out=array();
+        const parts=split(cap(css),strict),out=array();
         const keyframe=parent!==null && state(parent).type===7;
         for(let i=0;i<parts.length;i+=4){
             const name=parts[i],head=parts[i+1],body=parts[i+2];
@@ -346,7 +378,7 @@
             const spec=keyframe?[CSSKeyframeRule,8]:name==="layer"&&body===null?
                 [CSSLayerStatementRule,0]:P.mapGet(classes,name)??[CSSRule,0];
             const Class=spec[0],type=spec[1];
-            const info={__proto__:null,sheet:s,parent,type,head,body,depth,kind:Class};
+            const info={__proto__:null,sheet:s,parent,type,head,body,depth,kind:Class,text:null};
             if(Class===CSSImportRule){
                 info.fields=body===null?importFields(head):null;
                 if(!info.fields){if(strict)fail("SyntaxError");continue;}
@@ -369,12 +401,12 @@
             const rule=make(Class,info);
             // Not `instanceof`: a page may give the exposed classes a `Symbol.hasInstance`.
             if(grouping(Class)||type===7){
-                if(body===null)fail("SyntaxError");
+                if(body===null){if(strict)fail("SyntaxError");continue;}
                 const page=type===6?pageParts(body):null;
                 if(page)info.body=page[0];
-                info.rules=parse(page?page[1]:body,s,rule,depth+1,strict);
+                info.rules=parse(page?page[1]:body,s,rule,depth+1,false);
                 info.list=list(CSSRuleList,()=>info.rules);
-                if(type===4)info.media=new MediaList(token,()=>info.head.slice(6).trim(),v=>{info.head="@media "+cap(v);change(s);});
+                if(type===4)info.media=new MediaList(token,()=>info.head.slice(6).trim(),v=>{replaceHead(rule,info,"@media "+cap(v));});
             }
             push(out,rule);
         }
@@ -384,7 +416,7 @@
         const source=cap(str(css)),i=index>>>0;
         const rules=parent?state(parent).rules:refresh(s);
         if(i>rules.length)fail("IndexSizeError");
-        if(rules.length>=1024)fail("QuotaExceededError");
+        if(rules.length>=32768)fail("QuotaExceededError");
         const entries=parse(source,s,parent,parent?state(parent).depth+1:0,true);
         if(entries.length!==1)fail("SyntaxError");
         const kind=state(entries[0]).kind;
@@ -396,14 +428,18 @@
         }else if(i<rules.length&&state(rules[i]).kind===CSSImportRule&&
             (kind!==CSSLayerStatementRule||(i>0&&state(rules[i-1]).kind===CSSImportRule)))fail("HierarchyRequestError");
         insertAt(rules,i,entries[0]);
-        try{change(s);}catch(e){removeAt(rules,i);throw e;}
+        const undo=()=>{removeAt(rules,i);};
+        if(parent)edit(parent,undo);
+        else try{change(s,i,0,entries[0]);}catch(e){undo();throw e;}
         return i;
     }
     function remove(s,parent,index){
         const rules=parent?state(parent).rules:refresh(s),i=index>>>0;
         if(i>=rules.length)fail("IndexSizeError");
         const r=removeAt(rules,i);
-        try{change(s);}catch(e){insertAt(rules,i,r);throw e;}
+        const undo=()=>{insertAt(rules,i,r);};
+        if(parent)edit(parent,undo);
+        else try{change(s,i,1,null);}catch(e){undo();throw e;}
     }
     class CSSStyleSheet {
         constructor(options=undefined,owner=null,external=false){
@@ -411,6 +447,7 @@
             if(constructed){owner=null;external=false;}
             const doc=owner?.ownerDocument??document;
             const s={__proto__:null,sheet:this,doc,constructed,owner,external,last:null,rules:array(),
+                     stamp:null,mark:null,css:"",texts:null,
                      disabled:constructed && !!options?.disabled,
                      mediaText:constructed?str(options?.media??""):""};
             set(sheetsByObject,this,s);
@@ -421,7 +458,7 @@
             });
         }
         get cssRules(){const s=sheetState(this);refresh(s);return s.list;}
-        get ownerNode(){return sheetState(this).owner;}
+        get ownerNode(){const s=sheetState(this);return s.stamp===null||current(s)?s.owner:null;}
         get type(){return "text/css";}
         get href(){const s=sheetState(this);if(!s.external)return s.moduleURL??null;
             const raw=s.owner.getAttribute("href")??"";
@@ -462,7 +499,12 @@
     function linked(node){
         const kind=ownerKind(node);
         if(!kind)return null;
-        if(!get(links,node))set(links,node,new CSSStyleSheet(token,node,kind===2));
+        const stamp=kind===1?styleStamp(node):null,known=get(links,node);
+        if(!known||sheetState(known).stamp!==stamp){
+            const sheet=new CSSStyleSheet(token,node,kind===2);
+            sheetState(sheet).stamp=stamp;
+            set(links,node,sheet);
+        }
         if(!get(retained,node))hold(node);
         return get(links,node);
     }

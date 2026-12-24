@@ -201,7 +201,7 @@ pub trait LayoutHost {
         &mut self,
         _: &mut Document,
         _: NodeId,
-    ) -> Result<Option<String>, LayoutError> {
+    ) -> Result<Option<std::sync::Arc<str>>, LayoutError> {
         Ok(None)
     }
     /// A CSSOM mutation of the `<link>` sheet of `node`: its new text, taken only when

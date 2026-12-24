@@ -634,7 +634,8 @@ fn attribute_namespace_forms_parse_and_need_declared_prefixes() {
     assert!(css_supports("selector([|a])", None));
     assert!(!css_supports("selector([x|a])", None));
     // The rule text (CSSOM prelude serialization) keeps the attribute namespace name.
-    let rules = split_rule_text("@namespace x \"urn:x\"; [x|a=b i] { width: 1px }").expect("rules");
+    let rules = split_rule_text("@namespace x \"urn:x\"; [x|a=b i] { width: 1px }");
+    let (rules, _) = rules.expect("rules");
     assert_eq!(rules.len(), 2);
     assert_eq!(rules[1].prelude, "[x|a=b i]");
     assert_eq!(rules[1].body.as_deref(), Some("width: 1px"));

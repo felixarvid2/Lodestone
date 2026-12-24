@@ -12,9 +12,15 @@ pub struct RuleText {
     pub kind: String,
 }
 
-/// Split one rule list, returning None on an unterminated or oversize list.
-pub fn split_rule_text(source: &str) -> Option<Vec<RuleText>> {
-    if source.len() > 262144 {
+/// Longest text of a rule list that is split, in bytes.
+pub const MAX_RULE_LIST_BYTES: usize = 2 * 1024 * 1024;
+/// Most rules in one list.
+pub const MAX_RULES_PER_LIST: usize = 1 << 15;
+
+/// The rules of the list `source`, and whether nothing in it was left out: text after the last
+/// rule that does not make one. `None` for too long a text or too many rules.
+pub fn split_rule_text(source: &str) -> Option<(Vec<RuleText>, bool)> {
+    if source.len() > MAX_RULE_LIST_BYTES {
         return None;
     }
     let mut ends = vec![0];
@@ -29,11 +35,11 @@ pub fn split_rule_text(source: &str) -> Option<Vec<RuleText>> {
     let mut i = 0;
     let mut rules = Vec::new();
     while i < t.len() {
-        if matches!(t[i], Token::Whitespace | Token::Semicolon) {
+        if matches!(t[i], Token::Whitespace | Token::Cdo | Token::Cdc) {
             i += 1;
             continue;
         }
-        if rules.len() >= 1024 {
+        if rules.len() >= MAX_RULES_PER_LIST {
             return None;
         }
         let kind = if let Token::AtKeyword(name) = &t[i] {
@@ -42,7 +48,12 @@ pub fn split_rule_text(source: &str) -> Option<Vec<RuleText>> {
             String::new()
         };
         let first = i;
-        while i < t.len() && !matches!(t[i], Token::LBrace | Token::RBrace | Token::Semicolon) {
+        // A `}` or, in a style rule, a `;` is part of what comes before the block, which makes
+        // the rule invalid.
+        while i < t.len()
+            && !matches!(t[i], Token::LBrace)
+            && (kind.is_empty() || !matches!(t[i], Token::Semicolon))
+        {
             if opens_block(&t[i]) {
                 i = skip_block(&t, i).0
             } else {
@@ -50,21 +61,21 @@ pub fn split_rule_text(source: &str) -> Option<Vec<RuleText>> {
             }
         }
         let prelude = part(first, i);
-        let body = match t.get(i)? {
-            Token::LBrace => {
+        let body = match t.get(i) {
+            Some(Token::LBrace) => {
                 let (end, closed) = skip_block(&t, i);
-                if !closed {
-                    return None;
+                let mut body = part(i + 1, end - usize::from(closed));
+                if !closed && !close(&mut body, &t[i + 1..]) {
+                    return Some((rules, false));
                 }
-                let body = part(i + 1, end - 1);
                 i = end;
                 Some(body)
             }
-            Token::Semicolon if !kind.is_empty() => {
+            None if kind.is_empty() || !is_ended(&prelude) => return Some((rules, false)),
+            _ => {
                 i += 1;
                 None
             }
-            _ => return None,
         };
         rules.push(RuleText {
             prelude,
@@ -72,7 +83,51 @@ pub fn split_rule_text(source: &str) -> Option<Vec<RuleText>> {
             kind,
         })
     }
-    Some(rules)
+    Some((rules, true))
+}
+
+/// Closes what the end of the text left open in `body`, whose tokens are `t`, as it does in a
+/// style sheet: a rule must not take in the text that comes after it. `false` when something
+/// else than a block is open (a string or a comment).
+fn close(body: &mut String, t: &[Token]) -> bool {
+    let mut open = Vec::new();
+    for token in t {
+        let closer = match token {
+            Token::LBrace => '}',
+            Token::LParen | Token::Function(_) => ')',
+            Token::LBracket => ']',
+            Token::RBrace | Token::RParen | Token::RBracket => {
+                let c = match token {
+                    Token::RBrace => '}',
+                    Token::RParen => ')',
+                    _ => ']',
+                };
+                if open.last() == Some(&c) {
+                    open.pop();
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        open.push(closer);
+    }
+    body.extend(open.iter().rev());
+    let (t, _) = tokenize_with_ends(&format!("{{{body}}}"), |_| {});
+    skip_block(&t, 0) == (t.len(), true)
+}
+
+/// Whether a `;` after the rule `prelude` ends it: no string or block is open.
+fn is_ended(prelude: &str) -> bool {
+    let (t, _) = tokenize_with_ends(&format!("{prelude};"), |_| {});
+    let mut i = 0;
+    while i < t.len() && !matches!(t[i], Token::Semicolon) {
+        i = if opens_block(&t[i]) {
+            skip_block(&t, i).0
+        } else {
+            i + 1
+        };
+    }
+    i + 1 == t.len()
 }
 
 /// Splits and validates an `@scope` prelude: `[(<scope-start>)] [to (<scope-end>)]`. Returns
@@ -171,4 +226,59 @@ pub fn page_parts(source: &str) -> (String, String) {
         out.extend(&chars[ends[start]..ends[i]]);
     }
     (declarations, rules)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `kind|prelude|body` of each rule, and a `!` when something was left out.
+    fn split(source: &str) -> Vec<String> {
+        let (rules, whole) = split_rule_text(source).unwrap();
+        let mut out: Vec<String> = rules
+            .iter()
+            .map(|r| {
+                let body = r.body.as_deref().unwrap_or("-");
+                format!("{}|{}|{body}", r.kind, r.prelude)
+            })
+            .collect();
+        if !whole {
+            out.push("!".into());
+        }
+        out
+    }
+
+    #[test]
+    fn what_is_wrong_in_a_sheet_ends_with_its_rule() {
+        assert_eq!(split("a{b:c} d{}"), ["|a|b:c", "|d|"]);
+        // As in a style sheet, a stray `}` or `;` spoils the rule after it and no other.
+        assert_eq!(split("a{} } b{} c{}"), ["|a|", "|} b|", "|c|"]);
+        assert_eq!(split("a{}; b{} c{}"), ["|a|", "|; b|", "|c|"]);
+        assert_eq!(split("<!-- a{} -->"), ["|a|"]);
+        assert_eq!(split("@x } y; a{}"), ["x|@x } y|-", "|a|"]);
+        assert_eq!(split("a{} b"), ["|a|", "!"]);
+    }
+
+    #[test]
+    fn the_end_of_the_text_closes_what_is_open() {
+        assert_eq!(split("a{b:c"), ["|a|b:c"]);
+        assert_eq!(split("a{b:f(g[1"), ["|a|b:f(g[1])"]);
+        assert_eq!(split("@media x{a{b:c"), ["media|@media x|a{b:c}"]);
+        assert_eq!(split("@layer a"), ["layer|@layer a|-"]);
+        assert_eq!(split("a{b:c /* d"), ["|a|b:c"]);
+        // An open string would go on in the text after the rule.
+        assert_eq!(split("a{b:'c"), ["!"]);
+        assert_eq!(split("@import 'c"), ["!"]);
+    }
+
+    #[test]
+    fn a_long_list_is_split() {
+        let source = "a{b:c}".repeat(MAX_RULES_PER_LIST);
+        assert_eq!(
+            split_rule_text(&source).unwrap().0.len(),
+            MAX_RULES_PER_LIST
+        );
+        assert!(split_rule_text(&(source + "a{}")).is_none());
+        assert!(split_rule_text(&" ".repeat(MAX_RULE_LIST_BYTES + 1)).is_none());
+    }
 }

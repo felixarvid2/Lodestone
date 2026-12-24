@@ -117,10 +117,10 @@ const MAX_IN_FLIGHT: usize = 24;
 /// were pending at the build ([`FetchMode::Async`]), measured from the start of the build.
 pub const BLOCKING_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longest text a CSSOM mutation of a `<link>` sheet may give the sheet (the CSSOM's own cap).
-pub const MAX_LINK_OVERRIDE_BYTES: usize = 256 * 1024;
+pub const MAX_LINK_OVERRIDE_BYTES: usize = 2 * 1024 * 1024;
 /// Most bytes of CSSOM replacement text held for the `<link>` sheets of one page together.
 /// At most [`MAX_SHEETS_PER_PAGE`] links have replacement text.
-pub const MAX_LINK_OVERRIDE_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_LINK_OVERRIDE_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 
 /// What loading the external stylesheets of the current page did, see
 /// [`crate::View::stylesheet_stats`].
