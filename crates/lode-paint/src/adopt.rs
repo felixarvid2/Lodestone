@@ -48,6 +48,7 @@ pub(super) struct Adopted<'a> {
 #[derive(Copy, Clone)]
 struct Step<'a> {
     b: &'a LayoutBox,
+    parent: &'a LayoutBox,
     /// Its layer, when it is a stacking context.
     context: Option<Layer>,
 }
@@ -125,7 +126,7 @@ pub(super) fn find<'a>(
         } else {
             is_stacking_context(b).then(|| (z_layer(b), b.order))
         };
-        *entry = Some(Step { b, context });
+        *entry = Some(Step { b, parent, context });
     });
     let mut path: Vec<Step<'a>> = Vec::new();
     for c in found {
@@ -155,6 +156,11 @@ pub(super) fn find<'a>(
                 || (clips && (!to_viewport || style.position == Position::Fixed))
             {
                 trap = Some(i);
+            }
+            // A context with the same containing block is out of what is around it just as the
+            // box is, and takes the box along (a fixed dialog on its own fixed backdrop).
+            if trap.is_none() && s.context.is_some() && std::ptr::eq(s.parent, c.parent) {
+                break;
             }
         }
         let context_in = |steps: &[Step<'a>]| {

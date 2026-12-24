@@ -74,7 +74,7 @@ use crate::{
 /// Most dirty roots one [`restyle`] call plans for; more makes it return `None`.
 pub const MAX_RESTYLE_ROOTS: usize = 4096;
 /// Most attribute names recorded for one root before it becomes a whole-subtree root.
-const MAX_ATTRS_PER_ROOT: usize = 16;
+const MAX_ATTRS_PER_ROOT: usize = 128;
 
 /// What changed at one element, as recorded in the mutation log.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -771,6 +771,24 @@ fn incremental_equals_full_with_namespaces() {
     assert!(stats.incremental > stats.fallback, "{stats:?}");
 }
 
+/// Attributes that no selector names reach nothing, however many of them change at once.
+#[test]
+fn many_attributes_without_a_rule_recompute_only_their_element() {
+    let mut doc = lode_html::parse_document("<main><p><b>1</b><b>2</b></p></main>").document;
+    let sheet = parse_stylesheet("main[title] b { color: red }", Origin::Author);
+    let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+    let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+    doc.enable_mutation_log();
+    let main = doc.elements_by_tag_name(doc.root(), "main").next().unwrap();
+    for i in 0..100 {
+        doc.set_attribute(main, &format!("data-{i}"), "x");
+    }
+    let batch = doc.take_mutations();
+    let roots = roots_from_mutations(&doc, &batch).unwrap();
+    let done = restyle(&doc, &sheets, VP, &mut styled, &roots).unwrap();
+    assert_eq!(done.recomputed, 1);
+}
+
 /// Custom properties that come out the same reach nothing below, and neither does an opacity
 /// that nothing inherits.
 #[test]
