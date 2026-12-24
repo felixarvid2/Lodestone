@@ -380,6 +380,26 @@ fn sort_with_a_comparator_that_is_no_total_order_does_not_panic() {
 }
 
 #[test]
+fn a_sort_that_never_ends_stops_at_the_deadline() {
+    for sort in ["a.sort(f)", "a.toSorted(f)", "new Float64Array(a).sort(f)"] {
+        let mut c = lode_js::JsContext::new(lode_js::Limits {
+            deadline: Some(std::time::Duration::from_millis(100)),
+            ..Default::default()
+        });
+        let start = std::time::Instant::now();
+        let r = c.eval(&format!(
+            "const a = Array.from({{length: 100000}}, (_, i) => i * 7919 % 100003);\
+             const f = (x, y) => x - y; for (;;) {sort}"
+        ));
+        assert!(
+            matches!(r, Err(lode_js::JsError::DeadlineExceeded)),
+            "{sort}: {r:?}"
+        );
+        assert!(start.elapsed().as_secs() < 20, "{sort}");
+    }
+}
+
+#[test]
 fn parameter_records_convert_scalar_keys_and_observe_enumerability_in_order() {
     check(
         r#"

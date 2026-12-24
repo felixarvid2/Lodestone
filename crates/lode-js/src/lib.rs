@@ -37,7 +37,6 @@ pub mod event_loop;
 pub mod modules;
 mod origin;
 pub mod prepare;
-mod sort;
 #[cfg(feature = "test-panic")]
 #[doc(hidden)]
 pub mod test_panic;
@@ -310,7 +309,6 @@ impl JsContext {
     ) -> Self {
         dom::web::install(&mut ctx).expect("installing the web globals on a fresh context");
         origin::install(&mut ctx);
-        sort::install(&mut ctx).expect("the sort methods install on a fresh context");
         #[cfg(feature = "test-panic")]
         test_panic::install(&mut ctx).expect("the test global installs on a fresh context");
         ctx.insert_data(PaddingLeft(std::cell::Cell::new(MAX_START_PADDING)));

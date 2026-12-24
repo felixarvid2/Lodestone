@@ -60,15 +60,13 @@ fn compile_all() {
     }
     let mut table = String::from("&[\n");
     for (index, script) in found.iter().enumerate() {
-        // The path the script is parsed with: `PATH` in src/sort.rs.
-        let path = script.ends_with("src/sort.js").then_some("lodestone:sort");
-        let image = boa_engine::images::compile(&source(script), path)
+        let image = boa_engine::images::compile(&source(script), None)
             .unwrap_or_else(|error| panic!("{}: {error}", script.display()));
         let file = out.join(format!("{index}.oxc"));
         fs::write(&file, image).expect("an image");
         writeln!(
             table,
-            "    boa_engine::images::Image {{ source: include_str!({script:?}), path: {path:?}, \
+            "    boa_engine::images::Image {{ source: include_str!({script:?}), path: None, \
              image: include_bytes!({file:?}) }},"
         )
         .expect("a string");

@@ -510,7 +510,7 @@ Patches add none.
 
 **Alternatives.** Wait for upstream: the fixes should go there, but M6 cannot wait for a
 release. A Git fork: `deny.toml` forbids Git sources, and a second repository hides the changes
-from review. Replacing the built-ins from `lode-js`, as `sort.rs` does: not possible for the
+from review. Replacing the built-ins from `lode-js`, as `sort.rs` did: not possible for the
 parser.
 
 **Revisit** when a Boa release has the patches (drop them, and the copy when none is left), or
