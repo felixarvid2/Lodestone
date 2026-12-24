@@ -127,6 +127,8 @@ mod float_lines;
 mod float_paint_order;
 #[path = "float_placement.rs"]
 mod float_placement;
+#[path = "focus_hidden.rs"]
+mod focus_hidden;
 #[path = "font_fallback.rs"]
 mod font_fallback;
 #[path = "font_features.rs"]
