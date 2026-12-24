@@ -12,7 +12,9 @@
     const fail=name=>{throw new Exception(name,name);};
     const type=K.type, parent=K.parent, next=K.next;
     const owner=n=>type(n)===9?n:K.owner(n);
-    const chars=n=>type(n)===3||type(n)===8||type(n)===7;
+    // A CDATA section (4) is a Text node.
+    const isText=n=>{const t=type(n);return t===3||t===4;};
+    const chars=n=>isText(n)||type(n)===8||type(n)===7;
     const length=n=>chars(n)?K.data(n).length:K.count(K.children(n));
     const child=(n,i)=>K.item(K.children(n),i);
     function valid(n,x){
@@ -123,7 +125,7 @@
             const n=it.node;
             let list;
             if(type(n)===1)list=K.rects(n);
-            else if(type(n)===3)list=textRects(n,it.from??0,it.to??length(n));
+            else if(isText(n))list=textRects(n,it.from??0,it.to??length(n));
             else return;
             for(let i=0;i<list.length&&out.length<16384;i++)push(out,list[i]);
         });
@@ -179,7 +181,7 @@
         insertNode(n){
             const value=points(this),a=value[0],x=value[1];
             if(type(a)===8||type(a)===7||a===n||contains(n,a)||type(n)===9)fail("HierarchyRequestError");
-            const text=type(a)===3,p=text?parent(a):a;
+            const text=isText(a),p=text?parent(a):a;
             if(!p)fail("HierarchyRequestError");
             if(owner(n)!==owner(p))fail("WrongDocumentError");
             let ref=text?K.split(a,x):child(a,x);
@@ -208,7 +210,7 @@
             let out="";
             flatten(plan(points(this)),it=>{
                 const n=it.node;
-                if(type(n)!==3 && type(n)!==1)return;
+                if(!isText(n) && type(n)!==1)return;
                 const text=it.whole?K.text(n):P.cut(K.data(n),it.from,it.to);
                 if(out.length+text.length>16777216)fail("QuotaExceededError");
                 out+=text;

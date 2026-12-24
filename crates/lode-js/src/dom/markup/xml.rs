@@ -26,9 +26,16 @@ fn own_namespace(ns: &str, name: &str) -> Option<Namespace> {
 }
 
 fn build(s: &str) -> Option<Document> {
+    let marked = lode_html::mark_cdata(s);
+    let marker = marked.as_ref().map(|m| m.target.as_str());
+    let (s, sections) = marked
+        .as_ref()
+        .map_or((s, 0), |m| (m.text.as_str(), m.sections));
+    // Inside a CDATA section: whether its text has been met.
+    let mut cdata = None;
     let opt = roxmltree::ParsingOptions {
         allow_dtd: false,
-        nodes_limit: 4096,
+        nodes_limit: u32::try_from(2 * sections).map_or(4096, |n| n.saturating_add(4096)),
         ..Default::default()
     };
     let xml = roxmltree::Document::parse_with_options(s, opt).ok()?;
@@ -94,9 +101,27 @@ fn build(s: &str) -> Option<Document> {
             parents.push((node, id));
             id
         } else if node.is_text() {
-            doc.create_text(node.text()?)
+            match &mut cdata {
+                Some(met) => {
+                    *met = true;
+                    doc.create_cdata_section(node.text()?)
+                }
+                None => doc.create_text(node.text()?),
+            }
         } else if node.is_comment() {
             doc.create_comment(node.text()?)
+        } else if let Some(pi) = node.pi()
+            && Some(pi.target) == marker
+        {
+            match cdata.take() {
+                None => {
+                    cdata = Some(false);
+                    continue;
+                }
+                // An empty section has no text node of its own.
+                Some(false) => doc.create_cdata_section(""),
+                Some(true) => continue,
+            }
         } else if let Some(pi) = node.pi() {
             doc.create_processing_instruction(pi.target, pi.value.unwrap_or(""))
         } else {

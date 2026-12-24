@@ -79,8 +79,8 @@ pub use serialize::{serialize_html5lib, serialize_html5lib_fragment};
 pub use tokenizer::{AttributeStart, TextState, Token, Tokenizer};
 pub use tree_builder::{MAX_ACTIVE_FORMATTING, MAX_OPEN_ELEMENTS, Parser, Step};
 pub use xhtml::{
-    MAX_XML_DEPTH, MAX_XML_NODES, XmlError, decode_xml, decode_xml_with_encoding_hint,
-    is_xhtml_document, parse_xhtml,
+    MAX_XML_DEPTH, MAX_XML_NODES, MarkedCdata, XmlError, decode_xml, decode_xml_with_encoding_hint,
+    is_xhtml_document, mark_cdata, parse_xhtml,
 };
 
 use std::fmt;

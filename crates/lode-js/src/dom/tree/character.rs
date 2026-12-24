@@ -15,9 +15,7 @@ fn data(doc: &Document, id: NodeId) -> Option<&str> {
 
 fn character(this: &JsValue) -> JsResult<(NodeId, Rc<Shared>)> {
     let (id, s) = this_wrapper(this)?;
-    if !read(&s, id, |d| {
-        matches!(d.data(id), NodeData::Text(_) | NodeData::Comment(_))
-    })? {
+    if !read(&s, id, |d| data(d, id).is_some())? {
         return Err(illegal());
     }
     Ok((id, s))
@@ -208,7 +206,11 @@ fn split(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         // before consuming a node slot or changing any live range.
         validate(&doc, parent, id, next, false).map_err(|e| fail(&s, e))?;
     }
-    let sibling = doc.create_text(tail);
+    let sibling = if doc.is_cdata_section(id) {
+        doc.create_cdata_section(tail)
+    } else {
+        doc.create_text(tail)
+    };
     if let Some(parent) = parent {
         doc.insert_before(parent, sibling, next)
             .map_err(|e| dom_error(&s, e))?;
@@ -276,4 +278,25 @@ pub(in crate::dom) fn members(b: &mut Builder<'_>) {
 pub(in crate::dom) fn text_members(b: &mut Builder<'_>) {
     getter(b, "wholeText", whole_text);
     method(b, "splitText", 1, split);
+}
+
+/// `ProcessingInstruction.prototype`. No instruction applies a style sheet through `sheet`.
+pub(in crate::dom) fn instruction_members(b: &mut Builder<'_>) {
+    getter(b, "target", |this, _, _| {
+        let (id, s) = this_wrapper(this)?;
+        let target = read(&s, id, |d| match d.data(id) {
+            NodeData::ProcessingInstruction { target, .. } => Some(JsString::from(target.as_str())),
+            _ => None,
+        })?;
+        target.map(JsValue::from).ok_or_else(illegal)
+    });
+    getter(b, "sheet", |this, _, _| {
+        let (id, s) = this_wrapper(this)?;
+        if !read(&s, id, |d| {
+            matches!(d.data(id), NodeData::ProcessingInstruction { .. })
+        })? {
+            return Err(illegal());
+        }
+        Ok(JsValue::null())
+    });
 }

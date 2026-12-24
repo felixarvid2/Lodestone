@@ -668,6 +668,9 @@ pub struct Document {
     // the same size even when no XML has ever been created.
     xml_namespaces: NodeMap<Box<str>>,
     canvases: NodeMap<canvas::Canvas>,
+    /// The `Text` nodes that are CDATA sections. Only XML documents and script make them, so
+    /// they are kept beside the arena: text nodes are many and stay as they are.
+    cdata_sections: NodeMap<()>,
     validation: validation::Registry,
     edit_range: Option<positions::PositionHandle>,
     highlights: Vec<(std::sync::Arc<str>, positions::HighlightRange)>,
@@ -756,6 +759,7 @@ impl Document {
             script_images: Vec::new(),
             xml_namespaces: NodeMap::default(),
             canvases: NodeMap::default(),
+            cdata_sections: NodeMap::default(),
             validation: Default::default(),
             edit_range: None,
             highlights: vec![],
@@ -1319,6 +1323,7 @@ impl Document {
             self.style_sheets.remove(&id);
             self.xml_namespaces.remove(&id);
             self.canvases.remove(&id);
+            self.cdata_sections.remove(&id);
             self.validation.forget(id);
             self.canvas_epochs.remove(&id);
             self.forget_invoker(id);
@@ -1843,7 +1848,7 @@ impl Document {
         true
     }
 
-    /// Replaces the character data of a text or comment node. Returns false
+    /// Replaces the character data of a text, comment or processing instruction node. Returns false
     /// and changes nothing for any other node kind.
     ///
     /// Setting identical text is observable but needs no restyle.
@@ -1862,7 +1867,11 @@ impl Document {
     ) -> bool {
         self.text_changed(id, offset, count, added);
         let text = text.into();
-        let Some(NodeData::Text(t) | NodeData::Comment(t)) = self.get_mut(id).map(|n| &mut n.data)
+        let Some(
+            NodeData::Text(t)
+            | NodeData::Comment(t)
+            | NodeData::ProcessingInstruction { data: t, .. },
+        ) = self.get_mut(id).map(|n| &mut n.data)
         else {
             return false;
         };
@@ -1877,8 +1886,11 @@ impl Document {
     }
 
     /// Appends to the character data of a text node. Returns false and changes
-    /// nothing if `id` is not a text node.
+    /// nothing if `id` is not a text node, or is a CDATA section (which stays as it was written).
     pub fn append_text_data(&mut self, id: NodeId, text: &str) -> bool {
+        if self.is_cdata_section(id) {
+            return false;
+        }
         match self.get_mut(id).map(|n| &mut n.data) {
             Some(NodeData::Text(t)) => {
                 if !text.is_empty() {
@@ -2025,7 +2037,12 @@ impl Document {
         if let NodeData::Element(element) = &data {
             self.enter_element(element);
         }
-        Some(self.push(data))
+        let cdata = source.cdata_sections.remove(&from).is_some();
+        let id = self.push(data);
+        if cdata {
+            self.cdata_sections.insert(id, ());
+        }
+        Some(id)
     }
 
     /// The namespace of the element `id` (HTML for non-elements).
@@ -2042,6 +2059,20 @@ impl Document {
     /// Creates a detached text node.
     pub fn create_text(&mut self, text: impl Into<String>) -> NodeId {
         self.push(NodeData::Text(text.into()))
+    }
+
+    /// Creates a detached CDATA section: a text node that is marked as one, so everything that
+    /// reads text reads it.
+    pub fn create_cdata_section(&mut self, text: impl Into<String>) -> NodeId {
+        let id = self.create_text(text);
+        self.cdata_sections.insert(id, ());
+        id
+    }
+
+    /// Whether the text node `id` is a CDATA section.
+    #[inline]
+    pub fn is_cdata_section(&self, id: NodeId) -> bool {
+        !self.cdata_sections.is_empty() && self.cdata_sections.contains_key(&id)
     }
 
     /// Creates a detached comment node.
@@ -2797,15 +2828,28 @@ mod tests {
     fn set_text_rejects_other_kinds() {
         let mut d = Document::new();
         let e = el(&mut d, "p");
-        let pi = d.create_processing_instruction("t", "d");
         let dt = d.create_doctype("html", "", "");
         let root = d.root();
-        for n in [e, pi, dt, root] {
+        for n in [e, dt, root] {
             let before = d.data(n).clone();
             assert!(!d.set_text(n, "x"));
             assert!(!d.append_text_data(n, "x"));
             assert_eq!(d.data(n), &before);
         }
+    }
+
+    #[test]
+    fn cdata_sections_are_marked_text_and_keep_their_data_apart() {
+        let mut d = Document::new();
+        let c = d.create_cdata_section("a");
+        assert!(d.is_cdata_section(c));
+        assert!(!d.append_text_data(c, "b"));
+        assert!(d.set_text(c, "b"));
+        let mut other = Document::new();
+        let moved = other.take_node(&mut d, c).unwrap();
+        assert!(other.is_cdata_section(moved) && !d.is_cdata_section(c));
+        let pi = d.create_processing_instruction("t", "d");
+        assert!(d.set_text(pi, "x") && !d.is_cdata_section(pi));
     }
 
     #[test]

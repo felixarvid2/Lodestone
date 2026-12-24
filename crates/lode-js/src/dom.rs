@@ -321,6 +321,8 @@ struct Protos {
     iframe: JsObject,
     text: JsObject,
     comment: JsObject,
+    cdata_section: JsObject,
+    processing_instruction: JsObject,
     document: JsObject,
     xml_document: JsObject,
     html_document: JsObject,
@@ -729,12 +731,13 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
                 p.extra_svg.get(e.name.as_str()).unwrap_or(&p.svg_element)
             }
             Some(NodeData::Element(_)) => &p.element,
+            Some(NodeData::Text(_)) if doc.is_cdata_section(id) => &p.cdata_section,
             Some(NodeData::Text(_)) => &p.text,
             Some(NodeData::Comment(_)) => &p.comment,
             Some(NodeData::Document) if shared.xml.get().is_some() => &p.xml_document,
             Some(NodeData::Document) => &p.html_document,
             Some(NodeData::Doctype { .. }) => &p.doctype,
-            Some(NodeData::ProcessingInstruction { .. }) => &p.node,
+            Some(NodeData::ProcessingInstruction { .. }) => &p.processing_instruction,
             Some(NodeData::TemplateContents) => &p.fragment,
             Some(NodeData::ShadowRoot(_)) => &p.shadow_root,
         }

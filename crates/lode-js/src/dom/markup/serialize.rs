@@ -200,12 +200,15 @@ pub(super) fn write_tree(
                     stack.push(Step::Shadow(root));
                 }
             }
+            NodeData::Text(s) if xml && doc.is_cdata_section(n) => {
+                write!(out, "<![CDATA[{s}]]>")?;
+            }
             NodeData::Text(s) if !xml && raw_text(doc, n, scripting) => out.write_str(s)?,
             NodeData::Text(s) => out.escape(s, false)?,
             NodeData::Comment(s) => write!(out, "<!--{s}-->")?,
             NodeData::ProcessingInstruction { target, data } => {
                 write!(out, "<?{target}")?;
-                if !data.is_empty() {
+                if xml || !data.is_empty() {
                     write!(out, " {data}")?;
                 }
                 out.write_str("?>")?;

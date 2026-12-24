@@ -185,3 +185,14 @@ fn the_width_of_an_img_is_the_one_it_is_shown_at() {
         assert_eq!(log, ["100x50 7x10 21x10 33x17 0x0 12x0"]);
     });
 }
+
+#[test]
+fn a_style_sheet_in_a_cdata_section_of_an_svg_file_applies() {
+    big_stack(|| {
+        let u = "data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2210%22 \
+                 height=%2210%22><style><![CDATA[rect{fill:blue}]]></style>\
+                 <rect width=%2210%22 height=%2210%22/></svg>";
+        let (mut v, _) = load(&format!("<body style=margin:0><img src='{u}'>"), 1.0);
+        assert_eq!(px(&v.render(), 5, 5), BLUE);
+    });
+}

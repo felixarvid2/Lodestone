@@ -27,6 +27,8 @@ mod function_origins;
 mod inherited_traps;
 #[path = "inline_style.rs"]
 mod inline_style;
+#[path = "interface_objects.rs"]
+mod interface_objects;
 #[path = "interfaces.rs"]
 mod interfaces;
 #[path = "intl.rs"]

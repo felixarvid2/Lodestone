@@ -443,6 +443,13 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         super::shadow::text_members(b);
     })?;
     let comment = define(ctx, "Comment", Some(&character_data), |_| {})?;
+    let cdata_section = define(ctx, "CDATASection", Some(&text), |_| {})?;
+    let processing_instruction = define(
+        ctx,
+        "ProcessingInstruction",
+        Some(&character_data),
+        tree::character::instruction_members,
+    )?;
     let document = define(ctx, "Document", Some(&node), |b| {
         node::document_members(b);
         super::document::members(b);
@@ -509,6 +516,8 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         iframe: iframe.proto,
         text: text.proto,
         comment: comment.proto,
+        cdata_section: cdata_section.proto,
+        processing_instruction: processing_instruction.proto,
         document: document.proto,
         xml_document: xml_document.proto,
         html_document: html_document.proto,

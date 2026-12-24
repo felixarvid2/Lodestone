@@ -39,9 +39,10 @@ const NODE_CONSTANTS: &[(&str, i32)] = &[
     ("DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC", 32),
 ];
 
-fn node_type(data: &NodeData) -> u8 {
-    match data {
+fn node_type(doc: &Document, id: NodeId) -> u8 {
+    match doc.data(id) {
         NodeData::Element(_) => 1,
+        NodeData::Text(_) if doc.is_cdata_section(id) => 4,
         NodeData::Text(_) => 3,
         NodeData::ProcessingInstruction { .. } => 7,
         NodeData::Comment(_) => 8,
@@ -51,14 +52,15 @@ fn node_type(data: &NodeData) -> u8 {
     }
 }
 
-fn node_name(data: &NodeData, xml: bool) -> String {
-    match data {
+fn node_name(doc: &Document, id: NodeId, xml: bool) -> String {
+    match doc.data(id) {
         // HTML elements of an HTML document report their upper-case tag name, others keep their
         // case.
         NodeData::Element(e) if e.namespace == Namespace::Html && !xml => {
             e.name.to_ascii_uppercase()
         }
         NodeData::Element(e) => e.name.clone(),
+        NodeData::Text(_) if doc.is_cdata_section(id) => "#cdata-section".into(),
         NodeData::Text(_) => "#text".into(),
         NodeData::ProcessingInstruction { target, .. } => target.clone(),
         NodeData::Comment(_) => "#comment".into(),
@@ -191,11 +193,11 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
             return Ok(2.into());
         }
         let (id, shared) = this_wrapper(this)?;
-        read(&shared, id, |d| JsValue::from(node_type(d.data(id))))
+        read(&shared, id, |d| JsValue::from(node_type(d, id)))
     }
     let get = NativeFunction::from_fn_ptr(get_node_type);
     quick_getter(b, "nodeType", get, |node, doc, reply| {
-        Some(reply.int(node_type(doc.data(node.id)).into()))
+        Some(reply.int(node_type(doc, node.id).into()))
     });
     fn get_node_name(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
         if let Some(attr) = AttrNode::from_value(this) {
@@ -204,16 +206,13 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
         let (id, shared) = this_wrapper(this)?;
         read(&shared, id, |d| {
             JsValue::from(JsString::from(
-                node_name(d.data(id), shared.xml.get().is_some()).as_str(),
+                node_name(d, id, shared.xml.get().is_some()).as_str(),
             ))
         })
     }
     let get = NativeFunction::from_fn_ptr(get_node_name);
     quick_getter(b, "nodeName", get, |node, doc, reply| {
-        reply.text(&node_name(
-            doc.data(node.id),
-            node.shared.xml.get().is_some(),
-        ))
+        reply.text(&node_name(doc, node.id, node.shared.xml.get().is_some()))
     });
     link_getter(b, "parentNode", node_link, parent);
     link_getter(b, "parentElement", node_link, |d, id| {
@@ -593,15 +592,12 @@ pub(super) fn element_members(b: &mut Builder<'_>) {
         let (id, shared) = this_element(this)?;
         let xml = shared.xml.get().is_some();
         read(&shared, id, |d| {
-            JsValue::from(JsString::from(node_name(d.data(id), xml).as_str()))
+            JsValue::from(JsString::from(node_name(d, id, xml).as_str()))
         })
     });
     quick_getter(b, "tagName", get, |node, doc, reply| {
         doc.element(node.id)?;
-        reply.text(&node_name(
-            doc.data(node.id),
-            node.shared.xml.get().is_some(),
-        ))
+        reply.text(&node_name(doc, node.id, node.shared.xml.get().is_some()))
     });
     method(b, "hasAttributes", 0, |this, _, _| {
         let (id, shared) = this_element(this)?;
