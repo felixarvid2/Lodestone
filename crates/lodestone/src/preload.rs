@@ -3,7 +3,7 @@
 //! The parser stops at every classic script until it has arrived and run, so without help the
 //! scripts of a page arrive one after the other and its style sheets after them all. [`Scan`]
 //! runs the source through the tokenizer alone, and the scripts (modules too), the style sheets
-//! and the first images it finds are requested together. That changes when a request is made, not what it may do: the
+//! the fonts that it preloads and the first images it finds are requested together. That changes when a request is made, not what it may do: the
 //! same policy checks run, under the policy that the whole source declares, and nothing of the
 //! scan is used but the answers. An element that turns out to ask for something else (a script
 //! wrote a `<base>`, say) makes its own request.
@@ -238,6 +238,8 @@ pub(crate) struct ParseSheets {
     pub(crate) cache: SheetCache,
     /// The images that were requested ahead.
     pub(crate) images: Option<crate::images::PageImages>,
+    /// The fonts that were requested ahead.
+    pub(crate) fonts: crate::fonts::FontPreloads,
     pub(crate) url: Url,
     pub(crate) allow_file: bool,
     pub(crate) fetcher: Option<Arc<dyn Fetcher>>,
@@ -262,6 +264,19 @@ impl ParseSheets {
         let policy = referrer::document_policy(&scan.document, self.header_referrer);
         let (cache, services) = self.services(&base, policy);
         stylesheets::preload_links(&scan.document, &scan.links, &services, cache);
+    }
+
+    /// Requests the fonts that the scan found, by way of `net`.
+    pub(crate) fn preload_fonts(&mut self, scan: &Scan, mut net: crate::fonts::FontNet) {
+        let base = base_url::document_base(&scan.document, &self.url);
+        let policy = referrer::document_policy(&scan.document, self.header_referrer);
+        net.policy = self.policy.clone();
+        self.fonts.request(
+            (&scan.document, &scan.links, &base),
+            &net,
+            &self.url,
+            policy,
+        );
     }
 
     fn services<'a>(
