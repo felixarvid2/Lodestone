@@ -634,3 +634,20 @@ fn writing_does_not_replace_the_page() {
         assert_eq!(v.find("new", Default::default()).matches, 1);
     });
 }
+
+#[test]
+fn a_frame_with_a_script_url_is_blank() {
+    big_stack(|| {
+        // An old way to clean built-ins.
+        let mock = page(
+            "<body><script>const f = document.createElement('iframe');
+             f.style.display = 'none';
+             document.body.appendChild(f);
+             f.src = 'javascript:console.log(2)';
+             const d = f.contentWindow.document;
+             d.open(); d.write('<script>document.F=Object</' + 'script>'); d.close();
+             console.log(typeof d.F, d.F === Object, d.F === f.contentWindow.Object);</script>",
+        );
+        assert_eq!(lines(mock, 1).1, ["function false true"]);
+    });
+}

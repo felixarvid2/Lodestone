@@ -2942,13 +2942,15 @@ impl FrameSet {
     }
 }
 
-/// Whether the frame `el`, in a document whose base URL is `base`, asks for nothing to load.
+/// Whether the frame `el`, in a document whose base URL is `base`, asks for nothing to load. The
+/// script of a `javascript:` URL does not run (D22), which leaves the blank document.
 fn is_blank(el: &lode_dom::ElementData, base: &Url) -> bool {
     el.attr("srcdoc").is_none()
         && el.attr("src").is_none_or(|src| {
             let src = src.trim_matches(|c: char| c.is_ascii_whitespace());
             src.is_empty()
-                || lode_net::join_url(base, src).is_none_or(|url| url.scheme() == "about")
+                || lode_net::join_url(base, src)
+                    .is_none_or(|url| matches!(url.scheme(), "about" | "javascript"))
         })
 }
 
