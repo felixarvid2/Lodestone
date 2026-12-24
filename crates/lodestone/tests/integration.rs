@@ -371,6 +371,8 @@ mod scroll_containers;
 mod scroll_margin;
 #[path = "scroll_snap.rs"]
 mod scroll_snap;
+#[path = "scroll_state_queries.rs"]
+mod scroll_state_queries;
 #[path = "scrollbar_gutter.rs"]
 mod scrollbar_gutter;
 #[path = "scrollbars.rs"]

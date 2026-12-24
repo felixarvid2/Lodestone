@@ -1305,22 +1305,102 @@ pub enum CaptionSide {
     Bottom,
 }
 
-/// `container-type` (CSS Containment 3 §3). `inline-size` and `size` make the element a query
-/// container and apply size containment to that axis (layout ignores the contents when it
-/// sizes the box); `scroll-state` is not supported (the parser rejects it).
+/// `container-type` (CSS Conditional Rules 5 §5.1): `normal | [ [ size | inline-size ] ||
+/// scroll-state ]`. `inline-size` and `size` apply size containment to that axis (layout ignores
+/// the contents when it sizes the box); `scroll-state` makes the element a query container for
+/// scroll-state queries and applies neither size containment nor an independent formatting
+/// context.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum ContainerType {
     #[default]
     Normal,
     InlineSize,
     Size,
+    ScrollState,
+    SizeScrollState,
+    InlineSizeScrollState,
 }
 
-/// The content-box sizes of the query containers, by element, as laid out by a previous pass
-/// (see [`compute_styles_with_containers`]). An element that generated no box has no entry.
+impl ContainerType {
+    /// Whether the element is a query container for any container query (not `normal`).
+    pub fn is_normal(self) -> bool {
+        self == ContainerType::Normal
+    }
+    /// Whether the element establishes a query container for scroll-state queries.
+    pub fn is_scroll_state(self) -> bool {
+        matches!(
+            self,
+            ContainerType::ScrollState
+                | ContainerType::SizeScrollState
+                | ContainerType::InlineSizeScrollState
+        )
+    }
+    /// Whether the element answers size features on both axes (`size`).
+    pub fn has_full_size(self) -> bool {
+        matches!(self, ContainerType::Size | ContainerType::SizeScrollState)
+    }
+    /// Whether the element answers size features on its inline axis (`inline-size`).
+    pub fn has_inline_size(self) -> bool {
+        matches!(
+            self,
+            ContainerType::InlineSize | ContainerType::InlineSizeScrollState
+        )
+    }
+    /// Whether the element is a query container for size queries on some axis.
+    pub fn has_size_query(self) -> bool {
+        self.has_full_size() || self.has_inline_size()
+    }
+    /// The canonical computed serialization of the keywords (grammar order).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ContainerType::Normal => "normal",
+            ContainerType::InlineSize => "inline-size",
+            ContainerType::Size => "size",
+            ContainerType::ScrollState => "scroll-state",
+            ContainerType::SizeScrollState => "size scroll-state",
+            ContainerType::InlineSizeScrollState => "inline-size scroll-state",
+        }
+    }
+}
+
+/// The snapshotted scroll state of a `container-type: scroll-state` query container for
+/// `@container scroll-state()` queries (CSS Conditional Rules 5 §6.3). Bits are physical so the
+/// cascade can map logical keywords with the container's writing mode.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScrollState {
+    /// Physical edges the container is stuck to: [`ScrollState::EDGE_TOP`],
+    /// `EDGE_RIGHT`, `EDGE_BOTTOM`, `EDGE_LEFT`.
+    pub stuck: u8,
+    /// Axes it is snapped along: [`ScrollState::SNAPPED_X`], `SNAPPED_Y`, and the logical
+    /// `SNAPPED_BLOCK` / `SNAPPED_INLINE` mapped with the scroll snap container's writing mode.
+    pub snapped: u8,
+    /// Physical directions currently reachable by user scrolling: the same edge bits as `stuck`.
+    pub scrollable: u8,
+    /// Axes on which the container is a user-scrollable scroll container:
+    /// [`ScrollState::AXIS_X`] / `AXIS_Y`.
+    pub scroll_axes: u8,
+}
+
+impl ScrollState {
+    pub const AXIS_X: u8 = 1;
+    pub const AXIS_Y: u8 = 2;
+    pub const EDGE_TOP: u8 = 1;
+    pub const EDGE_RIGHT: u8 = 2;
+    pub const EDGE_BOTTOM: u8 = 4;
+    pub const EDGE_LEFT: u8 = 8;
+    pub const SNAPPED_X: u8 = 1;
+    pub const SNAPPED_Y: u8 = 2;
+    pub const SNAPPED_BLOCK: u8 = 4;
+    pub const SNAPPED_INLINE: u8 = 8;
+}
+
+/// The content-box sizes and scroll states of the query containers, by element, as laid out by a
+/// previous pass (see [`compute_styles_with_containers`]). An element that generated no box has
+/// no entry.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ContainerSizes {
     sizes: lode_dom::NodeMap<(f32, f32)>,
+    scroll: lode_dom::NodeMap<ScrollState>,
 }
 
 impl ContainerSizes {
@@ -1335,6 +1415,19 @@ impl ContainerSizes {
     }
     pub fn get(&self, node: NodeId) -> Option<(f32, f32)> {
         self.sizes.get(&node).copied()
+    }
+    /// Records the scroll state of a scroll-state query container.
+    pub fn insert_scroll(&mut self, node: NodeId, state: ScrollState) {
+        self.scroll.insert(node, state);
+    }
+    /// The recorded scroll state of `node`, if it is a scroll-state container that generated a
+    /// box.
+    pub fn scroll_state(&self, node: NodeId) -> Option<ScrollState> {
+        self.scroll.get(&node).copied()
+    }
+    /// The containers with a recorded scroll state.
+    pub fn scroll_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.scroll.keys().copied()
     }
     /// The containers with a size.
     pub fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
@@ -6981,6 +7074,12 @@ impl Stylesheet {
         self.media
             .iter()
             .any(|b| matches!(&b.cond, parser::BlockCond::Container(q) if q.has_style))
+    }
+    /// Whether an `@container` rule of the sheet has a `scroll-state()` query.
+    pub fn has_scroll_state_queries(&self) -> bool {
+        self.media
+            .iter()
+            .any(|b| matches!(&b.cond, parser::BlockCond::Container(q) if q.has_scroll))
     }
     /// Whether a style can depend on the size of a container because of the sheet.
     pub(crate) fn asks_containers(&self) -> bool {

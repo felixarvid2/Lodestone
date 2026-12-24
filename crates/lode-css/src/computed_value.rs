@@ -1426,14 +1426,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
                 .join(" ")
         }
     }),
-    ("container-type", |s, _| {
-        match s.container_type {
-            crate::ContainerType::Normal => "normal",
-            crate::ContainerType::InlineSize => "inline-size",
-            crate::ContainerType::Size => "size",
-        }
-        .into()
-    }),
+    ("container-type", |s, _| s.container_type.as_str().into()),
     ("content", |s, _| text::content(s)),
     ("content-visibility", |s, _| {
         match s.content_visibility {

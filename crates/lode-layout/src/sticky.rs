@@ -20,6 +20,7 @@ use lode_dom::NodeId;
 
 use crate::block::resolve_inset;
 use crate::edits::{Edits, Slot, inside};
+use crate::scroll::apply_scroll;
 use crate::text_system::finite;
 use crate::{BoxKind, Dimensions, LayoutBox, LayoutTree, Point, Rect, content_origin, placed};
 
@@ -215,14 +216,34 @@ fn is_scroll_container(b: &LayoutBox) -> bool {
 /// A copy of `tree` with every sticky box moved for the viewport scrolled to `scroll` (CSS px;
 /// non-finite components count as 0). The document height is unchanged.
 pub fn apply_sticky(tree: &LayoutTree, scroll: Point) -> LayoutTree {
-    project(tree, scroll, false, None, &|_| false)
+    project(tree, scroll, false, None, &|_| false, None)
+}
+
+/// The physical edges each sticky box is shifted toward for the scroll offset `scroll` and the
+/// scroll container offsets `offsets` (the `tree` is the unscrolled layout): `top` when shifted
+/// down, `right` when shifted left, `bottom` when shifted up and `left` when shifted right (the
+/// [`lode_css::ScrollState`] edge bits). Non-finite inputs count as 0. Iterative.
+pub fn stuck_states(
+    tree: &LayoutTree,
+    scroll: Point,
+    offsets: &HashMap<NodeId, (f32, f32)>,
+) -> HashMap<NodeId, u8> {
+    let scrolled = (!offsets.is_empty()).then(|| apply_scroll(tree, offsets));
+    let t = scrolled.as_ref().unwrap_or(tree);
+    let mut out = HashMap::new();
+    project_with_stuck(t, scroll, &mut out);
+    out
+}
+
+fn project_with_stuck(tree: &LayoutTree, scroll: Point, out: &mut HashMap<NodeId, u8>) {
+    let _ = project(tree, scroll, false, None, &|_| false, Some(out));
 }
 
 /// Project after scroll container offsets. Keep the original layout for geometry,
 /// document sizing, fragment lookup and search. Only paint and hit tests see
 /// the copy with skipped contents removed.
 pub fn viewport_for_paint(tree: &LayoutTree, scroll: Point) -> LayoutTree {
-    project(tree, scroll, true, None, &|_| false)
+    project(tree, scroll, true, None, &|_| false, None)
 }
 
 /// The most sticky boxes that move with the viewport a box may be inside of (itself included)
@@ -394,7 +415,7 @@ pub fn viewport_for_compositor_in(
         return None;
     }
     let mut shifts = HashMap::new();
-    let out = project(tree, scroll, false, Some(&mut shifts), layered);
+    let out = project(tree, scroll, false, Some(&mut shifts), layered, None);
     Some((out, shifts))
 }
 
@@ -568,6 +589,7 @@ fn project(
     paint: bool,
     mut defer: Option<&mut HashMap<NodeId, StickyShift>>,
     layered: &dyn Fn(NodeId) -> bool,
+    mut stuck: Option<&mut HashMap<NodeId, u8>>,
 ) -> LayoutTree {
     let mut out = tree.clone();
     let viewport = Rect {
@@ -621,6 +643,24 @@ fn project(
             let insets = insets_of(b, port);
             let (border, margin) = (d.border_box(), sticky_margin_box(b, d));
             let (dx, mut dy) = sticky_offset(port, insets, border, margin, cb);
+            if let Some(map) = stuck.as_deref_mut()
+                && let Some(node) = b.node
+            {
+                let mut bits = 0u8;
+                if dy > 0.0 {
+                    bits |= lode_css::ScrollState::EDGE_TOP;
+                } else if dy < 0.0 {
+                    bits |= lode_css::ScrollState::EDGE_BOTTOM;
+                }
+                if dx > 0.0 {
+                    bits |= lode_css::ScrollState::EDGE_LEFT;
+                } else if dx < 0.0 {
+                    bits |= lode_css::ScrollState::EDGE_RIGHT;
+                }
+                if bits != 0 {
+                    *map.entry(node).or_insert(0) |= bits;
+                }
+            }
             if let Some(shifts) = defer.as_deref_mut()
                 && (on_viewport || in_layer)
                 && has_vertical_inset(b)
