@@ -180,9 +180,9 @@ pub(crate) struct TableOut<'b> {
     /// Height of the content box (captions and grid).
     pub height: f32,
     pub abs: Vec<PendingAbs<'b>>,
+    /// The baseline of the first row (CSS 2.1 §17.5.3).
     pub first_baseline: Option<f32>,
-    /// Baseline of the last baseline-bearing cell in the last row (CSS Box Alignment 3 §9.1:
-    /// the last baseline set of a table is that of its last row).
+    /// That of the last row (CSS Box Alignment 3 §9.1).
     pub last_baseline: Option<f32>,
     /// How much narrower than the area the table is because of collapsed columns.
     pub narrow: f32,
@@ -712,12 +712,53 @@ struct LaidCell<'b> {
     align: CellAlign,
     /// Distance from the top of the border box to the first baseline (baseline cells).
     base_off: f32,
-    /// Absolute first baseline, where the cell was laid out.
+    /// Absolute first baseline, where the cell was laid out, of a cell that takes part in the
+    /// baseline of its first row.
     baseline: Option<f32>,
-    /// Absolute last baseline of the cell, where it was laid out.
-    last_baseline: Option<f32>,
     /// Laid out again for the final height of its rows: content that is taller overflows.
     again: bool,
+}
+
+/// The baseline of a row (CSS 2.1 §17.5.3): that of its cells aligned to it, else the lowest
+/// bottom content edge of its cells, else the row's top.
+struct RowBaseline {
+    row: usize,
+    top: f32,
+    bottom: f32,
+    aligned: Option<f32>,
+    edge: Option<f32>,
+}
+
+impl RowBaseline {
+    fn of(row: Option<usize>, tops: &[f32], heights: &[f32]) -> Option<Self> {
+        let row = row?;
+        let top = tops[row];
+        Some(Self {
+            row,
+            top,
+            bottom: finite(top + heights[row]),
+            aligned: None,
+            edge: None,
+        })
+    }
+
+    /// Takes a cell that starts in `row`: its baseline if it is aligned to the row's, and how
+    /// much border and padding is below its content.
+    fn add(&mut self, row: usize, baseline: Option<f32>, below: f32) {
+        if row != self.row {
+            return;
+        }
+        let max = |a: Option<f32>, b: f32| Some(a.map_or(b, |a| a.max(b)));
+        if let Some(b) = baseline {
+            self.aligned = max(self.aligned, b);
+        }
+        self.edge = max(self.edge, finite(self.bottom - below));
+    }
+
+    fn get(&self) -> f32 {
+        let edge = self.edge.map_or(self.top, |e| e.max(self.top));
+        self.aligned.unwrap_or(edge)
+    }
 }
 
 /// What the rows know while their cells are laid out.
@@ -828,8 +869,9 @@ impl<'b> LaidCell<'b> {
             height,
             align,
             base_off,
-            baseline: r.first_baseline,
-            last_baseline: r.last_baseline,
+            baseline: r
+                .first_baseline
+                .filter(|_| cell_align(&cell.node.style) == CellAlign::Baseline),
             again: false,
         }
     }
@@ -1605,7 +1647,8 @@ fn table_assemble<'b, T: TextSystem>(
         tops[n]
     };
 
-    let last_row = cells.iter().map(|c| c.row).max();
+    let mut first = RowBaseline::of((0..n).find(|&i| !collapsed_row(i)), &tops, &rh);
+    let mut last = RowBaseline::of((0..n).rfind(|&i| !collapsed_row(i)), &tops, &rh);
     for cell in &mut cells {
         let info = &infos[cell.row];
         let dy = finite(tops[cell.row] - info.top);
@@ -1659,13 +1702,9 @@ fn table_assemble<'b, T: TextSystem>(
         for p in &mut cell.abs {
             p.shift(dx, shift);
         }
-        if out.first_baseline.is_none() {
-            out.first_baseline = cell.baseline.map(|bl| finite(bl + shift));
-        }
-        if Some(cell.row) == last_row
-            && let Some(bl) = cell.last_baseline
-        {
-            out.last_baseline = Some(finite(bl + shift));
+        let below = finite(bb.y + bb.height - content.y - content.height);
+        for row in first.iter_mut().chain(&mut last) {
+            row.add(cell.row, cell.baseline.map(|b| finite(b + shift)), below);
         }
         if !ctx.collapse
             && cell.layout.style.empty_cells == EmptyCells::Hide
@@ -1674,6 +1713,9 @@ fn table_assemble<'b, T: TextSystem>(
             hide_box_painting(&mut cell.layout.style);
         }
     }
+
+    out.first_baseline = first.map(|r| r.get());
+    out.last_baseline = last.map(|r| r.get());
 
     // A cell is a child of the last row it spans, after the rows it spans in paint order.
     cells.sort_by_key(|c| c.row + c.rowspan);

@@ -334,7 +334,7 @@ pub(super) fn html_members(b: &mut ConstructorBuilder<'_>, name: &str) {
                     .to_std_string_lossy();
                 Ok(matches!(kind.as_str(), "classic" | "module" | "importmap").into())
             });
-            b.static_method(supports, js_string!("supports"), 1);
+            super::shown_static(b, supports, "supports", 1);
         }
         _ => {}
     }
@@ -464,7 +464,8 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
 
 /// Gives every interface prototype its `Symbol.toStringTag`, the interface's name (Web IDL
 /// §3.7.6): `Object.prototype.toString.call(element)` is how libraries tell platform objects
-/// from plain ones. Runs last, before any page script; a lazy binding's classes get theirs in
+/// from plain ones. Makes the members of [`CLASSES`] enumerable too (Web IDL §3.7): a class makes
+/// its own not, and zone.js wraps an interface by the names a `for`-`in` loop gives. Runs last, before any page script; a lazy binding's classes get theirs in
 /// `lazy.js`.
 ///
 /// In Rust: the same loop in JavaScript makes a descriptor object for each of a thousand names,
@@ -474,8 +475,7 @@ pub(super) fn name_prototypes(ctx: &mut Context) -> JsResult<()> {
         let descriptor = o.get_own_property(key.clone(), ctx)?;
         Ok(descriptor.and_then(|d| d.value().cloned()))
     }
-    let (name, prototype) = (js_string!("name").into(), js_string!("prototype").into());
-    let tag: PropertyKey = JsSymbol::to_string_tag().into();
+    let name = js_string!("name").into();
     let global = ctx.global_object();
     let typed =
         match value(&global, &js_string!("Uint8Array").into(), ctx)?.and_then(|c| c.as_object()) {
@@ -489,7 +489,7 @@ pub(super) fn name_prototypes(ctx: &mut Context) -> JsResult<()> {
         if !global_name
             .code_unit_at(0)
             .is_some_and(|c| (0x41..=0x5a).contains(&c))
-            || UNTAGGED.iter().any(|n| *global_name == *n)
+            || LANGUAGE.iter().any(|n| *global_name == *n)
         {
             continue;
         }
@@ -505,39 +505,131 @@ pub(super) fn name_prototypes(ctx: &mut Context) -> JsResult<()> {
         {
             continue;
         }
-        let Some(proto) = value(&class, &prototype, ctx)?.and_then(|p| p.as_object()) else {
-            continue;
-        };
-        if proto.has_own_property(tag.clone(), ctx)? {
-            continue;
+        if CLASSES.iter().any(|n| *global_name == *n) {
+            show_interface(global_name, &class, ctx)?;
+        } else {
+            tag_interface(global_name, &class, ctx)?;
         }
-        let descriptor = PropertyDescriptor::builder()
-            .value(global_name.clone())
-            .writable(false)
-            .enumerable(false)
-            .configurable(true);
-        proto.define_property_or_throw(tag.clone(), descriptor, ctx)?;
     }
     Ok(())
 }
 
-/// The constructors of the language whose prototypes have no `Symbol.toStringTag`.
-const UNTAGGED: [&str; 17] = [
-    "Object",
-    "Function",
+/// [`name_prototypes`] for the interface `name`, which is defined after it has run, if it is.
+pub(super) fn name_late(name: &'static str, ctx: &mut Context) -> JsResult<()> {
+    let name = JsString::from(name);
+    let class = ctx.global_object().get(name.clone(), ctx)?;
+    match class.as_object() {
+        Some(class) => show_interface(&name, &class, ctx),
+        None => Ok(()),
+    }
+}
+
+fn show_interface(name: &JsString, class: &JsObject, ctx: &mut Context) -> JsResult<()> {
+    show_members(class, ctx)?;
+    if let Some(proto) = prototype_of(class, ctx)? {
+        show_members(&proto, ctx)?;
+    }
+    tag_interface(name, class, ctx)
+}
+
+fn prototype_of(class: &JsObject, ctx: &mut Context) -> JsResult<Option<JsObject>> {
+    let prototype = class.get_own_property(js_string!("prototype"), ctx)?;
+    Ok(prototype.and_then(|d| d.value().and_then(JsValue::as_object)))
+}
+
+fn tag_interface(name: &JsString, class: &JsObject, ctx: &mut Context) -> JsResult<()> {
+    let tag = JsSymbol::to_string_tag();
+    let Some(proto) = prototype_of(class, ctx)? else {
+        return Ok(());
+    };
+    if proto.has_own_property(tag.clone(), ctx)? {
+        return Ok(());
+    }
+    let descriptor = PropertyDescriptor::builder()
+        .value(name.clone())
+        .writable(false)
+        .enumerable(false)
+        .configurable(true);
+    proto.define_property_or_throw(tag, descriptor, ctx)?;
+    Ok(())
+}
+
+/// The interfaces that a script of ours makes with `class` when the document is attached. (To
+/// look through the members of all of them takes 2.5 ms in each document.)
+const CLASSES: [&str; 14] = [
+    "AbortController",
+    "AbortSignal",
+    "Blob",
+    "BroadcastChannel",
+    "Crypto",
+    "CustomStateSet",
+    "ElementInternals",
+    "File",
+    "MessagePort",
+    "MimeTypeArray",
+    "PluginArray",
+    "SVGAnimatedString",
+    "StorageManager",
+    "URL",
+];
+
+/// Makes the members of an interface enumerable: `o` is its prototype or its constructor.
+fn show_members(o: &JsObject, ctx: &mut Context) -> JsResult<()> {
+    for key in o.own_property_keys(ctx)? {
+        let PropertyKey::String(name) = &key else {
+            continue;
+        };
+        if *name == "constructor" || (o.is_callable() && (*name == "name" || *name == "length")) {
+            continue;
+        }
+        let hidden = o
+            .get_own_property(key.clone(), ctx)?
+            .is_some_and(|d| d.enumerable() == Some(false) && d.configurable() == Some(true));
+        if hidden {
+            let shown = PropertyDescriptor::builder().enumerable(true);
+            o.define_property_or_throw(key, shown, ctx)?;
+        }
+    }
+    Ok(())
+}
+
+/// The constructors of the language: their members are not enumerable, and they have the
+/// `Symbol.toStringTag` they should have.
+const LANGUAGE: [&str; 36] = [
+    "AggregateError",
     "Array",
-    "String",
-    "Number",
+    "ArrayBuffer",
+    "AsyncDisposableStack",
+    "BigInt",
     "Boolean",
+    "DataView",
     "Date",
-    "RegExp",
+    "DisposableStack",
     "Error",
     "EvalError",
+    "FinalizationRegistry",
+    "Function",
+    "Iterator",
+    "Map",
+    "Number",
+    "Object",
+    "Promise",
+    "Proxy",
     "RangeError",
     "ReferenceError",
+    "RegExp",
+    "Set",
+    "SharedArrayBuffer",
+    "String",
+    "SuppressedError",
+    "Symbol",
     "SyntaxError",
     "TypeError",
     "URIError",
-    "AggregateError",
-    "SuppressedError",
+    "WeakMap",
+    "WeakRef",
+    "WeakSet",
+    "Temporal",
+    "Intl",
+    "InternalError",
 ];

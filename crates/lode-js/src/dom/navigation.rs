@@ -687,6 +687,8 @@ impl crate::JsContext {
 fn install(ctx: &mut Context) -> JsResult<()> {
     let loc = interfaces::define(ctx, "Location", None, location_members)?;
     let hist = interfaces::define(ctx, "History", None, history_members)?;
+    super::legacy::name_late("Location", ctx)?;
+    super::legacy::name_late("History", ctx)?;
     let location = JsObject::from_proto_and_data(loc.proto, Location);
     let history = JsObject::from_proto_and_data(
         hist.proto,

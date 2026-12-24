@@ -10,6 +10,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
@@ -676,7 +677,7 @@ pub(crate) struct NetState {
     results_tx: Sender<NetResult>,
     results_rx: Receiver<NetResult>,
     image_tx: Sender<crate::images::ImageResult>,
-    image_rx: Receiver<crate::images::ImageResult>,
+    pub(crate) image_rx: Rc<Receiver<crate::images::ImageResult>>,
     sheet_tx: Sender<crate::stylesheets::SheetResult>,
     sheet_rx: Receiver<crate::stylesheets::SheetResult>,
     font_tx: Sender<crate::fonts::FontResult>,
@@ -706,7 +707,7 @@ impl NetState {
             results_tx,
             results_rx,
             image_tx,
-            image_rx,
+            image_rx: Rc::new(image_rx),
             sheet_tx,
             sheet_rx,
             font_tx,

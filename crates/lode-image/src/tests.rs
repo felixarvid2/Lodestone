@@ -808,3 +808,38 @@ fn a_gif_without_a_color_table_is_black_where_it_is_not_transparent() {
     assert_eq!(gif(clear, b"\x44\x01").rgba()[..], [0, 0, 0, 255]);
     assert_eq!(gif(b"", b"\x4c\x01").rgba()[..], [0, 0, 0, 255]);
 }
+
+#[test]
+fn reductions_are_kept_and_take_a_twelfth_of_the_image_at_most() {
+    let (w, h) = (67, 40);
+    let rgba: Vec<u8> = (0..w * h * 4).map(|i| (i * 31 % 251) as u8).collect();
+    let image = DecodedImage::from_premultiplied(w, h, rgba.clone()).unwrap();
+    // The halves themselves are too large to keep.
+    assert!(image.reduction(0).is_none() && image.reduction(1).is_none());
+    // Asked for in any order, each is the one before it halved.
+    let last = image.reduction(7).unwrap();
+    assert_eq!((last.width, last.height), (1, 1));
+    let mut want = halve(w as usize, h as usize, &rgba);
+    let mut bytes = 0;
+    for level in 2..=7 {
+        want = halve(want.width, want.height, &want.rgba);
+        let r = image.reduction(level).unwrap();
+        assert_eq!((r.width, r.height), (want.width, want.height));
+        assert!(r.rgba == want.rgba, "level {level}");
+        assert!(Arc::ptr_eq(&r, &image.reduction(level).unwrap()));
+        bytes += r.rgba.len();
+    }
+    // Odd sides are rounded up, hence the few pixels more.
+    assert!(bytes <= rgba.len() / 12 + 40 * 4, "{bytes}");
+}
+
+#[test]
+fn an_animated_image_keeps_no_reductions() {
+    let frames = [0, 1].map(|color| {
+        let keep = gif::DisposalMethod::Keep;
+        gif_frame(8, 8, vec![color; 64], 0, 0, keep, 10)
+    });
+    let bytes = gif_bytes(8, 8, &frames, None);
+    let image = decode(&bytes, &ImageLimits::DEFAULT).unwrap();
+    assert!(image.is_animated() && image.reduction(2).is_none());
+}

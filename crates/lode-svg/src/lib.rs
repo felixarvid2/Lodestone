@@ -363,7 +363,8 @@ impl<'a> Scene<'a> {
         }
         Some(())
     }
-    fn clip(&mut self, mask: &mut Mask, root: N<'a>, sp: Space) -> Option<()> {
+    /// The shapes of a `<clipPath>`, in px of the canvas.
+    fn clip(&mut self, out: &mut Vec<Clip>, root: N<'a>, sp: Space) -> Option<()> {
         self.visit(root)?;
         if sp.depth > MAX_DEPTH {
             return None;
@@ -378,33 +379,41 @@ impl<'a> Scene<'a> {
         match root.tag_name().name() {
             "clipPath" | "g" => {
                 for n in root.children().filter(N::is_element) {
-                    self.clip(mask, n, here)?
+                    self.clip(out, n, here)?
                 }
             }
             "use" => {
                 if let Some(n) = href(root).and_then(|id| self.ids.get(id)).copied() {
                     self.expansions = self.expansions.checked_sub(1)?;
-                    self.clip(
-                        mask,
-                        n,
-                        Space {
-                            t: t.pre_translate(
-                                attr(root, "x", sp.size.0),
-                                attr(root, "y", sp.size.1),
-                            ),
-                            ..here
-                        },
-                    )?;
+                    let at = (attr(root, "x", sp.size.0), attr(root, "y", sp.size.1));
+                    let here = Space {
+                        t: t.pre_translate(at.0, at.1),
+                        ..here
+                    };
+                    self.clip(out, n, here)?;
                 }
             }
             _ => {
-                if let Some(p) = shapes::shape(root, sp.size, &mut self.segments) {
-                    self.work(&p, here, (mask.width(), mask.height()))?;
-                    mask.fill_path(&p, rule(root.attribute("clip-rule").unwrap_or("")), true, t);
+                if let Some(path) = shapes::shape(root, sp.size, &mut self.segments) {
+                    out.push(Clip {
+                        path,
+                        rule: rule(root.attribute("clip-rule").unwrap_or("")),
+                        sp: here,
+                    });
                 }
             }
         }
         Some(())
+    }
+    /// What `clips` let through on a canvas of `size` px whose origin is at `at`.
+    fn clip_mask(&mut self, clips: &[Clip], at: (i32, i32), size: (u32, u32)) -> Option<Mask> {
+        let mut mask = Mask::new(size.0, size.1)?;
+        for c in clips {
+            self.work(&c.path, c.sp, size)?;
+            let t = c.sp.t.post_translate(-at.0 as f32, -at.1 as f32);
+            mask.fill_path(&c.path, c.rule, true, t);
+        }
+        Some(mask)
     }
     /// What a `<mask>` lets through. Its region (`x`, `y`, `width`, `height`) is not applied,
     /// and `maskContentUnits` is `userSpaceOnUse`.
@@ -546,6 +555,13 @@ impl<'a> Scene<'a> {
                 return done;
             }
         }
+        let mut clips = Vec::new();
+        if let Some(root) = clip {
+            self.clip(&mut clips, root, sp)?;
+            if luminance.is_none() && filter.is_none() {
+                return self.clipped(pix, n, &s, sp, (&clips, opacity, instance));
+            }
+        }
         let area = u64::from(w) * u64::from(h);
         let before = self.layers;
         self.layers = self.layers.checked_sub(area * u64::from(clip.is_some()))?;
@@ -554,10 +570,8 @@ impl<'a> Scene<'a> {
             return Some(());
         };
         let mut mask = None;
-        if let Some(root) = clip {
-            let mut m = Mask::new(w, h)?;
-            self.clip(&mut m, root, sp)?;
-            mask = Some(m);
+        if clip.is_some() {
+            mask = Some(self.clip_mask(&clips, (0, 0), (w, h))?);
         }
         if let Some(root) = luminance {
             self.layers = self.layers.checked_sub(area * 5)?;
@@ -584,6 +598,38 @@ impl<'a> Scene<'a> {
             Transform::identity(),
             mask.as_ref(),
         );
+        Some(())
+    }
+    /// The content of `n` through `clips`, on an image as large as they are. Out of line, as
+    /// elements nest.
+    #[inline(never)]
+    fn clipped(
+        &mut self,
+        pix: &mut Pixmap,
+        n: N<'a>,
+        s: &Style<'a>,
+        mut sp: Space,
+        (clips, opacity, instance): (&[Clip], f32, bool),
+    ) -> Option<()> {
+        let Some((at, size)) = shown_box(clips, (pix.width(), pix.height())) else {
+            return Some(());
+        };
+        let area = u64::from(size.0) * u64::from(size.1);
+        let before = self.layers;
+        self.layers = self.layers.checked_sub(area * 5)?;
+        self.work = self.work.checked_sub(area)?;
+        let mask = self.clip_mask(clips, at, size)?;
+        let mut layer = Pixmap::new(size.0, size.1)?;
+        sp.t = sp.t.post_translate(-at.0 as f32, -at.1 as f32);
+        self.content(&mut layer, n, s, sp, instance)?;
+        self.layers = before;
+        layer.apply_mask(&mask);
+        let paint = sk::PixmapPaint {
+            opacity,
+            ..Default::default()
+        };
+        let to = Transform::identity();
+        pix.draw_pixmap(at.0, at.1, layer.as_ref(), &paint, to, None);
         Some(())
     }
     /// The content of `n` through its filter on an image of its own, and where that image goes on
@@ -664,6 +710,32 @@ impl<'a> Scene<'a> {
         Some(())
     }
 }
+/// A shape of a `<clipPath>`.
+struct Clip {
+    path: Path,
+    rule: FillRule,
+    sp: Space,
+}
+
+/// The part of a canvas of `size` px that `clips` can show; `None` when there is none.
+fn shown_box(clips: &[Clip], size: (u32, u32)) -> Option<((i32, i32), (u32, u32))> {
+    let (mut from, mut to) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+    for b in clips
+        .iter()
+        .filter_map(|c| c.path.bounds().transform(c.sp.t))
+    {
+        from = (from.0.min(b.left()), from.1.min(b.top()));
+        to = (to.0.max(b.right()), to.1.max(b.bottom()));
+    }
+    let (left, top) = (from.0.floor().max(0.), from.1.floor().max(0.));
+    let right = to.0.ceil().min(size.0 as f32);
+    let bottom = to.1.ceil().min(size.1 as f32);
+    (left < right && top < bottom).then(|| {
+        let at = (left as i32, top as i32);
+        (at, ((right - left) as u32, (bottom - top) as u32))
+    })
+}
+
 /// Whether `n` is a picture, or a shape with a fill or a stroke but not both: its opacity is that
 /// of the paint.
 fn one_paint(n: N<'_>, s: &Style<'_>) -> bool {
@@ -738,20 +810,27 @@ pub fn draw(
     if !(w > 0. && h > 0. && w.is_finite() && h.is_finite() && scale > 0. && scale.is_finite()) {
         return Err(ImageError::Empty);
     }
-    let side = limits.max_side.min(MAX_SIDE) as f32;
-    let area = limits.max_pixels.min(MAX_PIXELS).min(limits.max_alloc / 4) as f32;
-    let scale = scale
-        .min(side / w.max(h))
-        .min((area / (w * h)).sqrt() * 0.99);
-    let px = |v: f32| ((v * scale).ceil() as u32).clamp(1, side as u32);
+    let (scale, side) = raster_scale(size, scale, limits);
+    let px = |v: f32| ((v * scale).ceil() as u32).clamp(1, side);
     let view = View::Inline(size, (px(w), px(h)));
     Ok(render(source.as_bytes(), view, limits, work, Some(pictures))?.0)
+}
+
+/// The scale, at most `scale`, at which a drawing of `size` px keeps the limits of a raster, and
+/// the longest side of that.
+fn raster_scale(size: (f32, f32), scale: f32, limits: &ImageLimits) -> (f32, u32) {
+    let side = limits.max_side.min(MAX_SIDE);
+    let area = limits.max_pixels.min(MAX_PIXELS).min(limits.max_alloc / 4);
+    let scale = scale
+        .min(side as f32 / size.0.max(size.1))
+        .min((area as f32).sqrt() / size.0.sqrt() / size.1.sqrt() * 0.99);
+    (scale, side)
 }
 
 /// What is drawn: for the last two the size of the box in px and of the raster in pixels.
 #[derive(Clone, Copy)]
 enum View {
-    /// An image file in its natural size.
+    /// An image file in its natural size, or smaller when that is too much.
     Natural,
     /// An image file in a box.
     Image((f32, f32), (u32, u32)),
@@ -796,8 +875,20 @@ fn render(
         View::Natural => {
             // An image without an area is an empty one, not a broken one.
             let (w, h) = natural.concrete(None, None, DEFAULT_SIZE);
+            let size = (w.max(1e-3), h.max(1e-3));
             let px = |v: f32| (v.round() as u32).max(1);
-            ((w.max(1e-3), h.max(1e-3)), (px(w), px(h)))
+            let whole = (px(w), px(h));
+            let (scale, side) = raster_scale(size, 1., limits);
+            let area = u64::from(whole.0) * u64::from(whole.1);
+            let fits = whole.0.max(whole.1) <= side
+                && area <= limits.max_pixels.min(MAX_PIXELS).min(limits.max_alloc / 4);
+            if fits || side == 0 || !size.0.is_finite() || !size.1.is_finite() {
+                (size, whole)
+            } else {
+                // A large one is there in a smaller raster until it is drawn for its box.
+                let px = |v: f32| ((v * scale) as u32).clamp(1, side);
+                (size, (px(size.0), px(size.1)))
+            }
         }
     };
     let pixels = u64::from(width) * u64::from(height);

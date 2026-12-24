@@ -37,7 +37,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 pub use drawing::{Drawing, NaturalSize};
@@ -213,6 +213,55 @@ pub struct DecodedImage {
     /// What draws the image at other sizes, for an SVG image; the pixels here are then those of
     /// its natural size.
     vector: Option<Arc<drawing::Vector>>,
+    /// The reductions made so far, see [`Self::reduction`].
+    reductions: Mutex<Vec<Arc<Reduction>>>,
+}
+
+/// An image made smaller by [`halve`]: premultiplied RGBA8.
+pub struct Reduction {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+}
+
+impl fmt::Debug for Reduction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Reduction({}x{})", self.width, self.height)
+    }
+}
+
+/// One 2x2 box-filter reduction of premultiplied RGBA8 (an odd last row or column averages the
+/// pixels that exist).
+pub fn halve(w: usize, h: usize, px: &[u8]) -> Reduction {
+    let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
+    let mut out = vec![0u8; nw * nh * 4];
+    for y in 0..nh {
+        for x in 0..nw {
+            let mut sum = [0u32; 4];
+            let mut n = 0u32;
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    let (sx, sy) = (x * 2 + dx, y * 2 + dy);
+                    if sx < w && sy < h {
+                        let i = (sy * w + sx) * 4;
+                        for c in 0..4 {
+                            sum[c] += u32::from(px[i + c]);
+                        }
+                        n += 1;
+                    }
+                }
+            }
+            let o = (y * nw + x) * 4;
+            for c in 0..4 {
+                out[o + c] = ((sum[c] + n / 2) / n) as u8;
+            }
+        }
+    }
+    Reduction {
+        width: nw,
+        height: nh,
+        rgba: out,
+    }
 }
 
 /// Clones the image and its animation; the clone shows the same frame as `self`.
@@ -231,6 +280,7 @@ impl Clone for DecodedImage {
             animation: self.animation.clone(),
             frame: AtomicU32::new(self.frame.load(Ordering::Relaxed)),
             vector: self.vector.clone(),
+            reductions: Mutex::default(),
         }
     }
 }
@@ -298,6 +348,7 @@ impl DecodedImage {
             animation: None,
             frame: AtomicU32::new(0),
             vector: None,
+            reductions: Mutex::default(),
         })
     }
 
@@ -355,6 +406,31 @@ impl DecodedImage {
             }
             None => &self.rgba,
         }
+    }
+    /// The image halved `level` times ([`halve`]), for a picture that is shown much smaller than
+    /// it is. It is kept, so that not every repaint goes through all the pixels again: together
+    /// the reductions take at most a twelfth of the image. `None` for an animated image and for
+    /// a level under 2, which would take more.
+    pub fn reduction(&self, level: u32) -> Option<Arc<Reduction>> {
+        let index = level.checked_sub(2)? as usize;
+        if self.animation.is_some() {
+            return None;
+        }
+        let mut kept = self
+            .reductions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while kept.len() <= index {
+            let next = match kept.last() {
+                Some(r) => halve(r.width, r.height, &r.rgba),
+                None => {
+                    let half = halve(self.width as usize, self.height as usize, &self.rgba);
+                    halve(half.width, half.height, &half.rgba)
+                }
+            };
+            kept.push(Arc::new(next));
+        }
+        Some(Arc::clone(&kept[index]))
     }
     /// Frames of the image: 1 for a still image, every frame of an animated GIF otherwise
     /// (never more than [`MAX_ANIMATION_FRAMES`]).
@@ -593,6 +669,7 @@ pub fn decode(bytes: &[u8], limits: &ImageLimits) -> Result<DecodedImage, ImageE
         animation: None,
         frame: AtomicU32::new(0),
         vector: None,
+        reductions: Mutex::default(),
     })
 }
 

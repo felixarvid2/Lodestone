@@ -27,6 +27,7 @@ pub fn rules<'a>(root: N<'a>) -> Option<Vec<Rule<'a>>> {
                 continue;
             };
             let head = head.rsplit(';').next().unwrap_or_default();
+            let head = head.rsplit("*/").next().unwrap_or_default();
             if body.len() > 4096 {
                 continue;
             }
@@ -41,16 +42,44 @@ pub fn rules<'a>(root: N<'a>) -> Option<Vec<Rule<'a>>> {
             }
         }
     }
-    rules.sort_by_key(|r| {
-        (
-            r.selector.contains('#'),
-            r.selector.contains('.'),
-            !r.selector.starts_with(['.', '#', '*']),
-        )
-    });
+    rules.sort_by_key(|r| specificity(r.selector));
     Some(rules)
 }
-fn matches(n: N<'_>, s: &str) -> bool {
+/// Whether `n` matches `selector`: compounds of a type, ids and classes or `type:nth-of-type(n)`,
+/// with descendant and child combinators. `budget` pays for the elements looked at.
+fn matches(n: N<'_>, selector: &str, budget: &mut usize) -> Option<bool> {
+    let (before, last) = match selector.rfind([' ', '\t', '\n', '\r', '\x0c', '>']) {
+        Some(at) => (selector[..=at].trim_end(), &selector[at + 1..]),
+        None => ("", selector),
+    };
+    if !is(n, last) {
+        return Some(false);
+    }
+    if before.is_empty() {
+        return Some(true);
+    }
+    if let Some(before) = before.strip_suffix('>') {
+        return match n.parent_element() {
+            Some(parent) => {
+                *budget = budget.checked_sub(selector.len())?;
+                matches(parent, before.trim_end(), budget)
+            }
+            None => Some(false),
+        };
+    }
+    let mut above = n.parent_element();
+    while let Some(parent) = above {
+        *budget = budget.checked_sub(selector.len())?;
+        if matches(parent, before, budget)? {
+            return Some(true);
+        }
+        above = parent.parent_element();
+    }
+    Some(false)
+}
+
+/// Whether `n` is what the compound selector `s` names.
+fn is(n: N<'_>, s: &str) -> bool {
     if let Some((tag, idx)) = s.split_once(":nth-of-type(") {
         let Some(i) = idx
             .strip_suffix(')')
@@ -68,18 +97,39 @@ fn matches(n: N<'_>, s: &str) -> bool {
                 == i;
     }
     let end = s.find(['.', '#']).unwrap_or(s.len());
-    let tag = &s[..end];
-    if tag != "*" && !tag.is_empty() && tag != n.tag_name().name() {
+    let (tag, mut rest) = s.split_at(end);
+    if s.is_empty() || (tag != "*" && !tag.is_empty() && tag != n.tag_name().name()) {
         return false;
     }
-    match s.as_bytes().get(end) {
-        Some(b'#') => n.attribute("id") == Some(&s[end + 1..]),
-        Some(b'.') => n
-            .attribute("class")
-            .is_some_and(|v| v.split_ascii_whitespace().any(|c| c == &s[end + 1..])),
-        _ => true,
+    while let Some(kind) = rest.chars().next() {
+        let end = rest[1..].find(['.', '#']).map_or(rest.len(), |i| i + 1);
+        let name = &rest[1..end];
+        let has = if kind == '#' {
+            n.attribute("id") == Some(name)
+        } else {
+            n.attribute("class")
+                .is_some_and(|v| v.split_ascii_whitespace().any(|c| c == name))
+        };
+        if !has {
+            return false;
+        }
+        rest = &rest[end..];
     }
+    true
 }
+
+/// How many ids, classes and types a selector names, which orders the rules.
+fn specificity(selector: &str) -> (usize, usize, usize) {
+    let types = selector
+        .split([' ', '\t', '\n', '\r', '\x0c', '>'])
+        .filter(|s| !s.is_empty() && !s.starts_with(['.', '#', '*', ':']));
+    (
+        selector.matches('#').count(),
+        selector.matches(['.', ':']).count(),
+        types.count(),
+    )
+}
+
 /// Missing components follow the specified ones in normal order. Markers
 /// do not paint here, but still participate in grammar and duplicate checks.
 fn stroke_first(value: &str) -> Option<bool> {
@@ -253,7 +303,7 @@ impl<'a> Style<'a> {
         let class_cost = n.attribute("class").map_or(0, str::len);
         for rule in rules {
             *budget = budget.checked_sub(class_cost + rule.selector.len())?;
-            if matches(n, rule.selector) {
+            if matches(n, rule.selector, budget)? {
                 *budget = budget.checked_sub(rule.body.len())?;
                 st.declarations(rule.body, computed)
             }
@@ -273,7 +323,7 @@ impl<'a> Style<'a> {
         let class_cost = n.attribute("class").map_or(0, str::len);
         for rule in rules {
             *budget = budget.checked_sub(class_cost + rule.selector.len())?;
-            if matches(n, rule.selector) {
+            if matches(n, rule.selector, budget)? {
                 out.push_str(rule.body);
                 out.push(';');
             }

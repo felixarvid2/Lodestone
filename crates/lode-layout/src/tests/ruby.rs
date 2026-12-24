@@ -122,26 +122,62 @@ fn under_places_the_annotation_below_the_base() {
 
 #[test]
 fn ruby_align_controls_the_annotation_x() {
-    let annotation_x = |align: RubyAlign| -> (f32, f32) {
-        let (t, p) = simple_ruby(RubyPosition::Over, align);
+    let annotation_x = |text: &str, align: RubyAlign| -> (f32, f32) {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", ruby_p(400., |s| s.ruby_align = align));
+        let style = ComputedStyle {
+            ruby_align: align,
+            ..ruby_style(Display::Ruby)
+        };
+        let ruby = d.el(p, "ruby", style);
+        d.text(ruby, "base");
+        let rt = d.el(ruby, "rt", rt_style(Display::RubyText));
+        d.text(rt, text);
+        let t = d.layout();
         let seg = &get(&t, p).lines[0].atomics[0].layout;
         let f = &seg.children[0].lines[0].fragments[0];
         (f.origin.x, f.width)
     };
-    // Base is 32px wide; annotation "ann" is 15px wide, 17px of free space.
-    let start = annotation_x(RubyAlign::Start);
-    assert!(approx(start.0, 0.0));
-    let center = annotation_x(RubyAlign::Center);
-    assert!(approx(center.0, 8.5));
-    assert!(approx(center.1, 15.0));
-    let between = annotation_x(RubyAlign::SpaceBetween);
-    assert!(approx(between.0, 0.0));
-    assert!(approx(between.1, 32.0));
-    let around = annotation_x(RubyAlign::SpaceAround);
-    assert!(approx(around.0, 17. / 6.));
-    assert!(approx(around.1, 15. + 34. / 3.));
-    assert_ne!(start, center);
-    assert_ne!(between, around);
+    // The base is 32px wide and the first annotations 15px: 17px of free space.
+    use RubyAlign::*;
+    for (text, align, x, width) in [
+        // A word has no place to widen: it is centred.
+        ("ann", Start, 0.0, 15.0),
+        ("ann", Center, 8.5, 15.0),
+        ("ann", SpaceBetween, 8.5, 15.0),
+        ("ann", SpaceAround, 8.5, 15.0),
+        // One after the space.
+        ("a b", SpaceBetween, 0.0, 32.0),
+        ("a b", SpaceAround, 4.25, 23.5),
+        // One on each side of an ideograph.
+        ("a\u{304b}b", SpaceBetween, 0.0, 32.0),
+        ("a\u{304b}b", SpaceAround, 14.5 / 6.0, 17.5 + 29.0 / 3.0),
+    ] {
+        let got = annotation_x(text, align);
+        assert!(
+            approx(got.0, x) && approx(got.1, width),
+            "{text} {align:?} {got:?}"
+        );
+    }
+}
+
+/// A base under a wider annotation is aligned as an annotation is.
+#[test]
+fn ruby_align_places_a_narrow_base_too() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", ruby_p(400., |_| {}));
+    let ruby = d.el(p, "ruby", ruby_style(Display::Ruby));
+    d.text(ruby, "b");
+    let rt = d.el(ruby, "rt", rt_style(Display::RubyText));
+    d.text(rt, "annotation");
+    let t = d.layout();
+    let seg = &get(&t, p).lines[0].atomics[0].layout;
+    let f = &seg.children[1].lines[0].fragments[0];
+    assert_eq!(&*f.text, "b");
+    let free = seg.dimensions.content.width - f.width;
+    assert!(free > 1.0 && approx(f.origin.x, free / 2.0));
 }
 
 #[test]
@@ -272,7 +308,7 @@ fn ruby_alignment_distributes_over_nested_annotation_fragments() {
     );
     d.text(ruby, "base");
     let rt = d.el(ruby, "rt", rt_style(Display::RubyText));
-    d.text(rt, "a");
+    d.text(rt, "a ");
     let span = d.el(rt, "span", rt_style(Display::Inline));
     d.text(span, "b");
     let t = d.layout();

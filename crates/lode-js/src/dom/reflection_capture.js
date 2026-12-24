@@ -15,6 +15,7 @@
         read:Object.freeze(read),write:Object.freeze(write),href:bind(desc(URL.prototype,"href").get),
         a,area,anchorUrl:bind(desc(a,"href").get),areaUrl:bind(desc(area,"href").get),
         html:HTMLElement.prototype,svg:SVGElement.prototype,output:HTMLOutputElement.prototype,
+        form:HTMLFormElement.prototype,iframe:HTMLIFrameElement.prototype,
         getText:bind(text.get),putText:bind(text.set),remove:bind(Element.prototype.removeAttribute),
         has:Reflect.has,descriptor:Reflect.getOwnPropertyDescriptor,ownKeys:Reflect.ownKeys,
         setProto:Reflect.setPrototypeOf

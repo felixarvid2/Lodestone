@@ -67,7 +67,17 @@ pub(crate) fn draw(
     });
     let drawn = drawn.flatten();
     let image = drawn.as_deref().unwrap_or(image);
-    let Some(src) = PixmapRef::from_bytes(image.rgba(), image.width(), image.height()) else {
+    // Shown much smaller it is averaged, as an `<img>` is.
+    let k = crate::image::device_scale(ts);
+    let small = crate::image::shrunk(
+        image,
+        (tile.width * k.0 / image.width() as f32).max(tile.height * k.1 / image.height() as f32),
+    );
+    let (bytes, image_w, image_h) = match &small {
+        Some(r) => (r.rgba.as_slice(), r.width as u32, r.height as u32),
+        None => (image.rgba(), image.width(), image.height()),
+    };
+    let Some(src) = PixmapRef::from_bytes(bytes, image_w, image_h) else {
         return;
     };
     // A scaled, repeating image sampled as one `Repeat` pattern blends the opposite edge into the
@@ -77,8 +87,8 @@ pub(crate) fn draw(
     // enough of them.
     let on_pixel = |v: f32, k: f32| ((v * k) - (v * k).round()).abs() < 1e-3;
     let (kx, ky) = (ts.sx.abs(), ts.sy.abs());
-    let scaled = (tile.width - image.width() as f32).abs() > 1e-3
-        || (tile.height - image.height() as f32).abs() > 1e-3;
+    let scaled =
+        (tile.width - image_w as f32).abs() > 1e-3 || (tile.height - image_h as f32).abs() > 1e-3;
     let exact = [
         tile.x,
         tile.y,
@@ -125,10 +135,10 @@ pub(crate) fn draw(
     };
     let local = |origin_x: f32, origin_y: f32| {
         Transform::from_row(
-            tile.width / image.width() as f32,
+            tile.width / image_w as f32,
             0.0,
             0.0,
-            tile.height / image.height() as f32,
+            tile.height / image_h as f32,
             origin_x,
             origin_y,
         )

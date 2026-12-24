@@ -148,6 +148,9 @@ pub(super) const METHOD: u8 = 4;
 /// A permanent read-only accessor. Its placeholder keeps serving the
 /// original descriptor after install, as for a frozen target.
 pub(super) const PERMANENT: u8 = 8 | READ_ONLY;
+/// With another: the object is one of the language's prototypes, whose members are not enumerable
+/// as an interface's are.
+pub(super) const LANGUAGE: u8 = 16;
 
 /// The context's `defer` function (`lazy.js`) and primordials record, kept in the context's data
 /// from [`Lazy::install`] on.

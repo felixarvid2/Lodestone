@@ -43,7 +43,9 @@ pub const MAX_SHAPE_FEATURES: usize = 64;
 pub const FALLBACK_ORDER_NOTE: &str =
     "requested face, then DejaVu sans, sans bold, serif, monospace (skipping the requested one)";
 
+mod asked;
 mod emoji;
+pub use asked::FaceRule;
 pub use emoji::{EmojiVariant, emoji_variation};
 #[cfg(test)]
 mod color_tests;
@@ -849,6 +851,7 @@ pub struct FontContext {
     /// `@font-face` faces added with [`FontContext::add_web_face`]; ids from 0x4000 on (from the
     /// base of the context's range, see [`FontContext::fork_linked`]).
     web: RwLock<WebFonts>,
+    asked: asked::Asked,
     /// The contexts of one page, for finding the face behind an id of another context.
     linked: Arc<Linked>,
     /// The id range this context returns to `linked` when it is dropped (`None`: the page's
@@ -914,6 +917,7 @@ impl FontContext {
             faces: Arc::new(faces),
             system: None,
             web: RwLock::default(),
+            asked: Default::default(),
             linked: Arc::new(Linked::new()),
             range: None,
         }
@@ -972,6 +976,7 @@ impl FontContext {
             faces: Arc::clone(&self.faces),
             system: self.system.clone(),
             web: RwLock::default(),
+            asked: Default::default(),
             linked: Arc::new(Linked::new()),
             range: None,
         }
@@ -1002,6 +1007,7 @@ impl FontContext {
             faces: Arc::clone(&self.faces),
             system: self.system.clone(),
             web: RwLock::new(web),
+            asked: Default::default(),
             linked: Arc::clone(&self.linked),
             range: range.map(|range| RangeGuard {
                 linked: Arc::clone(&self.linked),
@@ -1263,6 +1269,17 @@ impl FontContext {
         if names.is_empty() {
             return None;
         }
+        self.asked.selection(query, names, width);
+        self.match_named(query, names, require_space, width)
+    }
+
+    fn match_named<S: AsRef<str>>(
+        &self,
+        query: &FontQuery,
+        names: &[S],
+        require_space: bool,
+        width: f32,
+    ) -> Option<FontId> {
         let web = self.web.read().ok().filter(|w| !w.faces.is_empty());
         for name in names {
             let name = name.as_ref();
@@ -1596,6 +1613,7 @@ impl FontContext {
         if text.is_empty() || self.face(font).is_none() {
             return empty;
         }
+        self.asked.text(text);
         // A web face may have a `unicode-range`, so even ASCII text needs the per-character check.
         let runs = if text.is_ascii() && !self.is_web(font) && self.stack_request(font).is_none() {
             Vec::new()

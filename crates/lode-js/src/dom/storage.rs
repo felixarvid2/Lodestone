@@ -252,6 +252,9 @@ fn install(ctx: &mut Context) -> JsResult<()> {
         &[snapshot, Context::unrecorded_regexp_exec],
     )?;
     let interface = interfaces::define(ctx, "Storage", None, members)?;
+    for name in ["Storage", "CookieStore", "CookieChangeEvent"] {
+        super::legacy::name_late(name, ctx)?;
+    }
     let factory = boa_engine::Script::parse(
         boa_engine::Source::from_bytes(include_str!("storage.js")),
         None,

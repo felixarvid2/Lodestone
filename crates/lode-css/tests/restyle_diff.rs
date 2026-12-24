@@ -1879,3 +1879,30 @@ fn a_child_among_others_leaves_what_is_beside_its_parent() {
         assert_eq!(count > 60, n == 2, "item {n}: {count}");
     }
 }
+
+/// A `::first-line` rule needs full restyles only once it matches: from the change on that makes
+/// an element match, also below an ancestor that changed.
+#[test]
+fn a_first_line_rule_that_matches_nothing_leaves_the_restyle_incremental() {
+    let css = ".big ::first-line { color: red } .x { color: green } span { display: block }";
+    let mut t = Small::new(css, vec![], vec![]);
+    t.doc.set_attribute(t.p, "class", "x");
+    let o = t.restyle();
+    assert!(changed(&o, t.p) && changed(&o, t.c1));
+    assert!(!t.styled.any_first_line());
+
+    let body = t.doc.node(t.p).parent().unwrap();
+    for (class, incremental) in [("big", false), ("", false), ("x", true)] {
+        t.doc.set_attribute(body, "class", class);
+        let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &t.sheet];
+        let batch = t.doc.take_mutations();
+        let roots = roots_from_mutations(&t.doc, &batch).unwrap();
+        let outcome = restyle(&t.doc, &sheets, VP, &mut t.styled, &roots);
+        assert_eq!(outcome.is_some(), incremental, "{class}");
+        if !incremental {
+            t.styled = compute_styles_with_containers(&t.doc, &sheets, VP, &ContainerSizes::new());
+        }
+        assert_eq!(t.styled.has_first_line(t.c1), class == "big");
+        assert_eq!(t.styled.has_first_line(t.c2), class == "big");
+    }
+}

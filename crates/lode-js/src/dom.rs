@@ -745,7 +745,32 @@ type Builder<'a> = ConstructorBuilder<'a>;
 
 /// Adds the method `name` (`length` declared parameters) to the interface's prototype.
 fn method(b: &mut Builder<'_>, name: &'static str, length: usize, f: Native) {
-    b.method(observer::native(f), JsString::from(name), length);
+    shown_method(b, observer::native(f), name, length);
+}
+
+/// A method of an interface is enumerable (Web IDL §3.7.7), which `ConstructorBuilder::method`
+/// does not make it.
+fn shown_method(b: &mut Builder<'_>, f: NativeFunction, name: &'static str, length: usize) {
+    let function = function(b, f, name, length);
+    b.property(JsString::from(name), function, Attribute::all());
+}
+
+/// [`shown_method`] on the constructor.
+fn shown_static(b: &mut Builder<'_>, f: NativeFunction, name: &'static str, length: usize) {
+    let function = function(b, f, name, length);
+    b.static_property(JsString::from(name), function, Attribute::all());
+}
+
+fn function(
+    b: &mut Builder<'_>,
+    f: NativeFunction,
+    name: &'static str,
+    length: usize,
+) -> boa_engine::object::builtins::JsFunction {
+    boa_engine::object::FunctionObjectBuilder::new(b.context().realm(), f)
+        .name(JsString::from(name))
+        .length(length)
+        .build()
 }
 
 /// Adds a read-only accessor to the interface's prototype.

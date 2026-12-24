@@ -101,8 +101,8 @@ pub(super) fn define(
 // Permanent data properties are present even before the first use of media.
 fn constants(b: &mut Builder<'_>, names: &[&'static str]) {
     for (n, &name) in names.iter().enumerate() {
-        b.static_property(JsString::from(name), n as u32, Attribute::empty());
-        b.property(JsString::from(name), n as u32, Attribute::empty());
+        b.static_property(JsString::from(name), n as u32, Attribute::ENUMERABLE);
+        b.property(JsString::from(name), n as u32, Attribute::ENUMERABLE);
     }
 }
 

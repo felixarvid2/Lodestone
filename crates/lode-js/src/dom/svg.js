@@ -27,7 +27,7 @@
             check(this,"svg-element");
             return ownerSvg(this);
         }},
-        getBBox:{__proto__:null,configurable:true,writable:true,value:function getBBox(){
+        getBBox:{__proto__:null,configurable:true,enumerable:true,writable:true,value:function getBBox(){
             const b=bounds(this);
             return new Rect(b[0],b[1],b[2],b[3]);
         }}
