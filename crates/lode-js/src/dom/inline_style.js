@@ -7,11 +7,16 @@
     const apply=Reflect.apply, fallback=Reflect.get, has=Reflect.has;
     const create=Object.create, define=Object.defineProperty, ProxyCtor=Proxy;
     const stringify=String, iterator=Symbol.iterator, ErrorCtor=TypeError;
+    const rules=new WeakMap();
     const owners=new WeakMap(), styles=new WeakMap(), proto=CSSStyleDeclaration.prototype;
     const index=k=>typeof k==="string" && k!=="4294967295" && stringify(k>>>0)===k;
     function run(style,op,name="",value="",priority="") {
         const node=get(owners,style);
-        if (!node) throw new ErrorCtor("Illegal invocation");
+        if (!node) {
+            const rule=get(rules,style);
+            if(!rule)throw new ErrorCtor("Illegal invocation");
+            return rule.operation(op,name,value,priority);
+        }
         return apply(operation,node,[op,name,value,priority]);
     }
     function cssName(k) {
@@ -27,7 +32,7 @@
     const api={
         get length(){return run(this,"length");},
         get cssText(){return run(this,"text");},
-        get parentRule(){return null;},
+        get parentRule(){return get(rules,this)?.parent??null;},
         getPropertyValue(name){if(!arguments.length)throw new ErrorCtor("Expected a property");return run(this,"get",name);},
         getPropertyPriority(name){if(!arguments.length)throw new ErrorCtor("Expected a property");return run(this,"priority",name);},
         setProperty(name,value,priority=""){
@@ -90,4 +95,13 @@
         },
         set(v){apply(operation,this,["replace","",v]);}
     });
+    // Captured privately by the DOM primordials. Rule declarations
+    // share the reflection and indexing of element.style but have no node.
+    return function(parent,operation){
+        const target=create(proto),style=new ProxyCtor(target,handler);
+        const binding={__proto__:null,parent,operation};
+        set(rules,target,binding);
+        set(rules,style,binding);
+        return style;
+    };
 })

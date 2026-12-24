@@ -125,6 +125,9 @@ pub(crate) fn selector_text(source: &str, ns: &crate::selector::Namespaces) -> O
                 out.push_str(&ident(&name.to_ascii_lowercase()));
                 space = true;
             }
+            Ident(v) if at == "page" && matches!(prev, Some(Colon)) => {
+                out.push_str(&ident(&v.to_ascii_lowercase()))
+            }
             Ident(v) if at == "media" && !v.starts_with("--") => {
                 out.push_str(&ident(&v.to_ascii_lowercase()))
             }
@@ -259,6 +262,8 @@ fn length(name: &str) -> bool {
             | "row-gap"
             | "column-gap"
             | "margin"
+            | "size"
+            | "bleed"
             | "padding"
             | "inset"
             | "border"
@@ -426,10 +431,29 @@ impl CssomBlock {
         })
     }
 
+    // Expose the same validated and formatted property to the editable
+    // page block without losing the source order of its shorthands.
+    pub(crate) fn page_entry(
+        tokens: &[Token],
+        ends: &[usize],
+        chars: &[char],
+    ) -> Option<(String, String, bool)> {
+        let e = Self::Page.entry(tokens, ends, chars)?;
+        let text = value(&e.name, &e.value)?;
+        Some((e.name, text, e.important))
+    }
+
     /// The winning declarations in CSSOM source order, or the value of
     /// one descriptor. The latter uses the very same token boundaries,
     /// including when a quoted URL contains semicolons.
     pub fn serialize(self, source: &str, property: Option<&str>) -> Option<String> {
+        if self == Self::Page {
+            let style = crate::PageStyle::parse(source)?;
+            return match property {
+                Some(key) => Some(style.value(key)),
+                None => style.css_text(),
+            };
+        }
         if source.len() > MAX_RULE_LIST_BYTES {
             return None;
         }

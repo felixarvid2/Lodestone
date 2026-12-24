@@ -230,6 +230,8 @@ fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     }
     let inherited = args.get(3).and_then(JsValue::as_object);
     let nested = args.get(4).is_some_and(JsValue::to_boolean);
+    let page = args.get(5).is_some_and(JsValue::to_boolean);
+    let mut boxes = 0;
     let mut fresh = lode_css::RuleNamespaces::default();
     let mut declared = false;
     let mut allow_namespaces = !nested;
@@ -254,6 +256,21 @@ fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
             }
         }
         let marker: JsValue = match rule.kind.as_str() {
+            _ if page => {
+                let valid = rule.body.is_some() && lode_css::page_prelude(&rule.prelude, true);
+                if valid {
+                    boxes += 1;
+                    if boxes > lode_css::MAX_PAGE_BOXES {
+                        return Err(quota(ctx));
+                    }
+                }
+                valid.into()
+            }
+            name if lode_css::margin_box(name) => false.into(),
+            "page" => {
+                allow_namespaces = false;
+                (rule.body.is_some() && lode_css::page_prelude(&rule.prelude, false)).into()
+            }
             "namespace" => {
                 allow_layer = false;
                 let fields = if allow_namespaces && rule.body.is_none() {
@@ -313,6 +330,90 @@ fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     };
     let parts = JsArray::from_iter(list, ctx);
     Ok(JsArray::from_iter([JsValue::from(parts), table], ctx).into())
+}
+
+// A page declaration is immutable while a rule points to it. Copy on
+// write so a refused edit can restore the old state and source together.
+#[derive(boa_engine::JsData, boa_gc::Trace, boa_gc::Finalize)]
+struct PageData(#[unsafe_ignore_trace] Arc<lode_css::PageStyle>);
+
+/// The backing text belongs to the rule, never to an element. Argument
+/// conversion (and any script it runs) is complete before reading it.
+fn page_style(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let read = |index: usize| -> JsResult<String> {
+        let s = args
+            .get(index)
+            .and_then(JsValue::as_string)
+            .ok_or_else(illegal)?;
+        if s.len() > MAX_TEXT {
+            return Err(quota(ctx));
+        }
+        Ok(s.to_std_string_lossy())
+    };
+    let op = read(0)?;
+    let name = read(1)?;
+    let prior = args.get(5).and_then(JsValue::as_object);
+    let mut style = match &prior {
+        Some(data) if op != "replace" => data
+            .downcast_ref::<PageData>()
+            .ok_or_else(illegal)?
+            .0
+            .clone(),
+        _ => {
+            let source = read(if op == "replace" { 2 } else { 4 })?;
+            Arc::new(lode_css::PageStyle::parse(&source).ok_or_else(|| quota(ctx))?)
+        }
+    };
+    let mut result = JsValue::undefined();
+    let mut write = false;
+    match op.as_str() {
+        "length" => result = style.names().len().into(),
+        "keys" => {
+            result =
+                JsArray::from_iter(style.names().map(|n| JsValue::from(JsString::from(n))), ctx)
+                    .into()
+        }
+        "item" => {
+            result = JsString::from(
+                style
+                    .names()
+                    .nth(name.parse().unwrap_or(usize::MAX))
+                    .unwrap_or(""),
+            )
+            .into()
+        }
+        "priority" => {
+            result = JsString::from(if style.important(&name) {
+                "important"
+            } else {
+                ""
+            })
+            .into()
+        }
+        "get" => result = JsString::from(style.value(&name)).into(),
+        "text" => result = JsString::from(style.css_text().ok_or_else(|| quota(ctx))?).into(),
+        "remove" => {
+            result = JsString::from(style.value(&name)).into();
+            write = Arc::make_mut(&mut style).remove(&name);
+        }
+        "set" => {
+            write = Arc::make_mut(&mut style)
+                .set(&name, &read(2)?, &read(3)?)
+                .ok_or_else(|| quota(ctx))?
+        }
+        "replace" => write = true,
+        _ => return Err(illegal()),
+    }
+    let body = if write {
+        JsValue::from(JsString::from(style.css_text().ok_or_else(|| quota(ctx))?))
+    } else {
+        JsValue::null()
+    };
+    let data = match prior {
+        Some(data) if !write => data,
+        _ => JsObject::from_proto_and_data(None, PageData(style)),
+    };
+    Ok(JsArray::from_iter([body, result, data.into()], ctx).into())
 }
 
 fn page_parts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -583,6 +684,7 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         cssom_text,
         media_list,
         counter_fields,
+        page_style,
     ],
 };
 
@@ -616,6 +718,7 @@ pub(super) fn install(
             (&global, "CSSLayerStatementRule", super::lazy::HIDDEN),
             (&global, "CSSContainerRule", super::lazy::HIDDEN),
             (&global, "CSSPageRule", super::lazy::HIDDEN),
+            (&global, "CSSMarginRule", super::lazy::HIDDEN),
             (&global, "CSSPropertyRule", super::lazy::HIDDEN),
             (&global, "CSSStartingStyleRule", super::lazy::HIDDEN),
             (&global, "CSSScopeRule", super::lazy::HIDDEN),
