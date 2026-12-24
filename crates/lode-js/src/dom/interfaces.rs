@@ -355,7 +355,6 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
     )?;
     let node_list = define(ctx, "NodeList", None, collections::node_list_members)?;
     let cssom = cssom::install(ctx)?;
-    super::inline_style::install(ctx)?;
     Ok(Protos {
         attributes,
         node: node.proto,

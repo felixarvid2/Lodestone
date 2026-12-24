@@ -485,7 +485,7 @@ demo = "text"
 [[category.feature]]
 name = "`@page` and margin boxes"
 status = "supported"
-note = "Selectors, size, margins and margin boxes are stored in the stylesheet. Screen rendering ignores them. Printing is unavailable. The parser distinguishes paper orientation from page rotation and retains marks, bleed and importance per descriptor. Limits are 256 page rules per sheet, 256 selectors per rule, 64 boxes and 1,024 margin declarations per list."
+note = "Selectors, size, margins and margin boxes are stored in the stylesheet. CSSPageRule and CSSMarginRule expose live declarations, including individual margin and padding sides. Scripts can insert and delete any of the 16 margin box types inside a page rule. Editable page and box declarations are limited to 1,024 properties each after shorthand expansion. Screen rendering ignores them. Printing is unavailable. The parser distinguishes paper orientation from page rotation and retains marks, bleed and importance per descriptor. Limits are 256 page rules per sheet, 256 selectors per rule, 64 boxes and 1,024 margin declarations per list."
 
 [[category.feature]]
 name = "`font-palette` and `@font-palette-values`"

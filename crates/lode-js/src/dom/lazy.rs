@@ -191,7 +191,11 @@ impl Lazy {
     /// from here on. Must run before any page script, once the DOM interfaces exist: it runs
     /// when the document is attached, as the eager installs do. The language built-ins are
     /// copied from the first record, not read again.
-    pub(super) fn extend_with_dom(ctx: &mut Context, matrix: JsObject) -> JsResult<Self> {
+    pub(super) fn extend_with_dom(
+        ctx: &mut Context,
+        matrix: JsObject,
+        rule_style: JsValue,
+    ) -> JsResult<Self> {
         let lazy = Self::of(ctx)?;
         let extend = Script::parse(
             Source::from_bytes(include_str!("primordials_dom.js")),
@@ -204,7 +208,7 @@ impl Lazy {
             .ok_or_else(illegal)?
             .call(
                 &JsValue::undefined(),
-                &[lazy.record.into(), matrix.into()],
+                &[lazy.record.into(), matrix.into(), rule_style],
                 ctx,
             )?
             .as_object()

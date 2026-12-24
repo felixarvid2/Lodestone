@@ -7,10 +7,13 @@ use crate::{
     values::parse_length,
 };
 
+mod cssom;
+pub use cssom::PageStyle;
+
 /// At most this many page rules per sheet.
 pub const MAX_PAGE_RULES: usize = 256;
 const MAX_SELECTORS: usize = 256;
-const MAX_BOXES: usize = 64;
+pub const MAX_BOXES: usize = 64;
 const MAX_DECLARATIONS: usize = 1024;
 
 /// A named or anonymous page and its pseudo-classes in source order.
@@ -207,7 +210,7 @@ fn size(t: &[Token]) -> Option<PageSize> {
     Some(PageSize::Paper { name, orientation })
 }
 
-fn margin_box(name: &str) -> bool {
+pub fn margin_box(name: &str) -> bool {
     matches!(
         name,
         "top-left-corner"
@@ -355,4 +358,17 @@ pub(crate) fn parse(
         }
     }
     Some(rule)
+}
+
+/// CSSOM accepts the same page selectors and margin names as the
+/// print metadata parser. A margin box cannot take a prelude.
+pub fn page_prelude(source: &str, margin: bool) -> bool {
+    let t = crate::tokenizer::tokenize(source);
+    let [Token::AtKeyword(at), tail @ ..] = t.as_slice() else {
+        return false;
+    };
+    if margin {
+        return margin_box(&at.to_ascii_lowercase()) && trim_whitespace(tail).is_empty();
+    }
+    at.eq_ignore_ascii_case("page") && parse(tail, &[], None, &mut Vec::new()).is_some()
 }

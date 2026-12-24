@@ -180,7 +180,7 @@ fn valid(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
         .is_some_and(|mut s| s.set(&name, &value, ""))
         .into())
 }
-pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+pub(super) fn install(ctx: &mut Context) -> JsResult<JsValue> {
     let factory = Script::parse(
         Source::from_bytes(include_str!("inline_style.js")),
         None,
@@ -191,6 +191,5 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     factory
         .as_callable()
         .ok_or_else(illegal)?
-        .call(&JsValue::undefined(), &[api.into()], ctx)?;
-    Ok(())
+        .call(&JsValue::undefined(), &[api.into()], ctx)
 }
