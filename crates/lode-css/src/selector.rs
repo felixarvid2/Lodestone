@@ -3517,6 +3517,7 @@ pub(crate) struct ElementInfo<'a> {
     doc: &'a Document,
     sibling_index: &'a SiblingIndex,
     data: &'a ElementData,
+    /// `None` for light elements: looked up when a selector asks (see [`ElementInfo::has_id`]).
     id: Option<&'a str>,
     /// Sorted, without duplicates. Empty (and unused) for light elements.
     classes: Vec<&'a str>,
@@ -3589,6 +3590,7 @@ impl<'a> ElementInfo<'a> {
         ElementInfo {
             host: true,
             is_root: false,
+            id: self.data.id(),
             lang: self.lang,
             light: self.light,
             ..self.light(self.node, self.data)
@@ -3602,7 +3604,7 @@ impl<'a> ElementInfo<'a> {
             doc: self.doc,
             sibling_index: self.sibling_index,
             data,
-            id: data.id(),
+            id: None,
             classes: Vec::new(),
             lang: None,
             light: true,
@@ -3736,7 +3738,11 @@ impl<'a> ElementInfo<'a> {
         Ok(None)
     }
     pub(crate) fn id(&self) -> Option<&'a str> {
-        self.id
+        if self.light { self.data.id() } else { self.id }
+    }
+
+    fn has_id(&self, id: &str) -> bool {
+        self.id() == Some(id)
     }
     /// The distinct classes, sorted.
     pub(crate) fn classes(&self) -> &[&'a str] {
@@ -4347,7 +4353,7 @@ fn matches_compound(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
             return false;
         }
     }
-    if !c.ids.iter().all(|id| el.id == Some(id.as_str())) {
+    if !c.ids.iter().all(|id| el.has_id(id)) {
         return false;
     }
     if !c.classes.iter().all(|cl| el.has_class(cl)) {
