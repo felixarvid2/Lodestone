@@ -154,7 +154,9 @@ impl Child {
         // It is a page of the frame that leads on, or a redirect before the first, and then who
         // led to that one.
         let led = (self.site.as_ref()).and_then(|s| Url::parse(s.from.as_deref()?).ok());
-        let from = (leave.named)
+        // The `Origin` of a sandboxed frame is `null`, and then the form names no other.
+        let boxed = self.site.as_ref().is_some_and(|s| s.boxed);
+        let from = (leave.named && !(boxed && leave.post.is_some()))
             .then(|| network::introduce(led.as_ref().unwrap_or(&self.target), &source.url))
             .flatten();
         source.referrer = from.clone();

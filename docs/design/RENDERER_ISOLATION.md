@@ -392,7 +392,7 @@ syscall filter applies even when the kernel lacks Landlock.
 
 `--remote-frames` requires both `--isolated` and `--allow-network`. The top
 HTTP(S) page and a delegated document can each delegate a direct cross-origin
-iframe src. Same-origin children of the top page stay local. An intervening
+iframe src. Children of the document's own origin stay local. An intervening
 local frame cannot delegate. Sandboxed and opaque owners cannot delegate.
 A sandboxed remote child can still run as a leaf. The owner checks frame-src before offering a slot. The
 broker checks the scheme, credentials, origin difference and core frame

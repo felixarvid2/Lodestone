@@ -544,10 +544,14 @@ impl ResourcePolicy for Lock {
             if goes && r.url.origin() != child.origin() {
                 *self.going.lock().unwrap() = Some(r.url.clone());
             }
+            // The frames in it that are of its own origin are in this process.
+            let own = r.document_url.origin() == child.origin()
+                && r.url.origin() == child.origin()
+                && network::allowed(&r.url);
             return if goes
-                || (!r.redirected
-                    && ((r.url == *child && r.document_url == self.initial)
-                        || self.isolate_frame(&r.document_url, &r.url)))
+                || own
+                || (r.url == *child && r.document_url == self.initial)
+                || self.isolate_frame(&r.document_url, &r.url)
             {
                 ResourceDecision::Allow
             } else {

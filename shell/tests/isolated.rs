@@ -4240,6 +4240,60 @@ fn a_redirected_frame_opens_at_another_origin_with_its_sandbox() {
     until(&mut s, "null in");
 }
 
+/// A form of a sandboxed frame says neither in `Origin` nor in `Referer` where it was.
+#[test]
+fn a_form_of_a_sandboxed_frame_goes_on_nameless() {
+    static BANK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let bank = Accounts::new("localhost", |_, _| page("", ""));
+    BANK.set(bank.url.to_string()).unwrap();
+    let pay = Accounts::new("127.0.0.1", |_, _| {
+        page(
+            "",
+            &format!(
+                "<form method=post action='{}'><input name=a value=1></form>
+                 <script>document.forms[0].submit()</script>",
+                BANK.get().unwrap()
+            ),
+        )
+    });
+    let mut s = remote(fixture(embed(
+        &pay.url,
+        "sandbox='allow-scripts allow-forms'",
+    )));
+    step_until(&mut s, "the form", |_| !bank.seen("POST").is_empty());
+    let form = "application/x-www-form-urlencoded | - | a=1";
+    assert_eq!(bank.seen("POST"), [format!("POST / | - | null | {form}")]);
+    assert_eq!(*bank.referrers.lock().unwrap(), ["POST / | - | iframe"]);
+}
+
+/// In a frame of another origin there can be one of its own origin, in the same process, and one of
+/// a third, which goes on to a fourth.
+#[test]
+fn frames_inside_a_frame_of_another_origin_load_and_go_on() {
+    let last = fixture("<script>parent.postMessage('last','*')</script>".into());
+    let third = routes(vec![("/", redirect(last.as_str()))]);
+    static THIRD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    THIRD.set(third.to_string()).unwrap();
+    let other = Accounts::new("localhost", |request, _| match request {
+        "GET /" => page(
+            "",
+            &format!(
+                "<iframe src=/own></iframe><iframe src='{}'></iframe><script>
+                 onmessage=e=>parent.postMessage(e.data,'*')</script>",
+                THIRD.get().unwrap()
+            ),
+        ),
+        "GET /own" => redirect_to("/moved"),
+        _ => page("", "<script>parent.postMessage('own','*')</script>"),
+    });
+    let mut s = remote(fixture(format!(
+        "{}<script>const got=[];onmessage=e=>{{got.push(e.data);
+           document.title=got.sort().join(' ')}}</script>",
+        embed(&other.url, "")
+    )));
+    until(&mut s, "last own");
+}
+
 /// Two origins that send a frame to each other without end come to a stop.
 #[test]
 fn a_frame_that_is_sent_round_in_circles_stops() {
