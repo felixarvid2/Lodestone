@@ -97,6 +97,10 @@ impl Settings {
             events: o.events,
             full: o.full_page,
             window: o.png.is_none(),
+            wake: {
+                let waiting = std::thread::current();
+                std::sync::Arc::new(move || waiting.unpark())
+            },
             network: o.allow_network,
             cookies: if o.allow_network {
                 let jar = lode_net::CookieJar::new();
@@ -141,7 +145,9 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
                     first = Some(elapsed);
                 }
             }
-            std::thread::sleep(delay.min(deadline.saturating_duration_since(Instant::now())));
+            std::thread::park_timeout(
+                delay.min(deadline.saturating_duration_since(Instant::now())),
+            );
             s.step(Message::Tick).map_err(|e| e.to_string())?;
         }
         if options.readable {
@@ -151,7 +157,9 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
                 && Instant::now() < limit
                 && let Some(delay) = s.next
             {
-                std::thread::sleep(delay.min(limit.saturating_duration_since(Instant::now())));
+                std::thread::park_timeout(
+                    delay.min(limit.saturating_duration_since(Instant::now())),
+                );
                 s.step(Message::Tick).map_err(|e| e.to_string())?;
             }
         }
