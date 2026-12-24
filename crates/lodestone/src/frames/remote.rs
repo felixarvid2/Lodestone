@@ -6,7 +6,7 @@ use crate::{
     windows::{WindowHandle, WindowTree},
 };
 use lode_net::{ReferrerPolicy, referrer::referrer_for_policy};
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
 
 /// Where a frame starts in a process of its own, and what the request for it says of who led there.
 pub(super) struct Start {
@@ -53,6 +53,8 @@ pub(super) struct Proxy {
     window: Option<WindowHandle>,
     pub(super) sandbox: Option<String>,
     pub(super) black: bool,
+    /// The embedder has heard of it.
+    reported: Cell<bool>,
 }
 
 impl Proxy {
@@ -86,6 +88,25 @@ impl Proxy {
             window,
             sandbox: el.attr("sandbox").map(str::to_owned),
             black: false,
+            reported: Cell::new(false),
+        }
+    }
+
+    fn frame(&self) -> RemoteFrame {
+        self.reported.set(true);
+        RemoteFrame {
+            id: self.id,
+            url: self.start.url.clone(),
+            names_owner: self.start.names,
+            foreign: self.start.foreign,
+            post: self.post.clone(),
+            name: self.name.clone(),
+            sandbox: self.sandbox.clone(),
+            shown: false,
+            rect: crate::Rect::default(),
+            linear: [1., 0., 0., 1.],
+            pointer: false,
+            inert: true,
         }
     }
 }
@@ -105,6 +126,9 @@ pub struct RemoteFrame {
     /// Its `window.name`.
     pub name: String,
     pub sandbox: Option<String>,
+    /// Whether it has a place on the page. Without one (`display: none`, no size) its document runs
+    /// all the same, and `rect` is empty.
+    pub shown: bool,
     pub rect: crate::Rect,
     pub linear: [f32; 4],
     pub pointer: bool,
@@ -130,6 +154,8 @@ impl super::FrameSet {
         layout: &lode_layout::LayoutTree,
         boxes: &lode_dom::NodeMap<lode_layout::ScrollFrame>,
         spaces: &lode_dom::NodeMap<Option<crate::scroll::PaintSpace>>,
+        // The layout is not that of the document now.
+        dirty: bool,
         offset: impl Fn(NodeId) -> (f32, f32),
     ) -> Vec<RemoteFrame> {
         let mut frames = Vec::new();
@@ -168,20 +194,27 @@ impl super::FrameSet {
             let mut rect = lode_layout::placed(b, f).content;
             rect.x = x as f32 + dx;
             rect.y = y as f32 + dy;
+            if rect.width <= 0. || rect.height <= 0. {
+                return;
+            }
             frames.push(RemoteFrame {
-                id: proxy.id,
-                url: proxy.start.url.clone(),
-                names_owner: proxy.start.names,
-                foreign: proxy.start.foreign,
-                post: proxy.post.clone(),
-                name: proxy.name.clone(),
-                sandbox: proxy.sandbox.clone(),
+                shown: true,
                 rect,
                 pointer: b.style.pointer_events.hits(),
                 inert: doc.inert(node),
                 linear: [m.a as f32, m.b as f32, m.c as f32, m.d as f32],
+                ..proxy.frame()
             });
         });
+        // Then those without a place, oldest first. One that is new may only wait for its layout.
+        let mut rest: Vec<_> = (self.slots.iter())
+            .filter(|(node, slot)| slot.current(doc, **node))
+            .filter_map(|(_, slot)| slot.remote.as_ref())
+            .filter(|p| p.reported.get() || !dirty)
+            .filter(|p| frames.iter().all(|f| f.id != p.id))
+            .collect();
+        rest.sort_by_key(|p| p.id);
+        frames.extend(rest.into_iter().map(Proxy::frame));
         frames
     }
 }
@@ -227,6 +260,7 @@ impl View {
                 &page.layout,
                 &page.frame_boxes,
                 &page.region_spaces,
+                page.dirty.needs_layout(),
                 |node| {
                     (
                         0.,
@@ -251,11 +285,14 @@ impl View {
             let nodes = frame.frames.nodes().collect();
             let boxes = lode_layout::box_frames(tree, &nodes);
             let spaces = crate::scroll::paint_spaces(tree, &nodes);
-            frame
-                .frames
-                .surfaces(&frame.document, tree, &boxes, &spaces, |_| {
-                    (-frame.scroll_x, -frame.scroll_y)
-                })
+            frame.frames.surfaces(
+                &frame.document,
+                tree,
+                &boxes,
+                &spaces,
+                frame.dirty.needs_layout(),
+                |_| (-frame.scroll_x, -frame.scroll_y),
+            )
         })
     }
 

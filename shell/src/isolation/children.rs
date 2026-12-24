@@ -13,6 +13,8 @@ use std::time::Duration;
 
 /// Frames in processes of their own at a time, in the whole page.
 const MAX_FRAMES: usize = 8;
+/// Of these, frames without a place in their document that one document may start.
+const MAX_HIDDEN: usize = 4;
 const MAX_STARTS: usize = 48;
 /// The path of the inert page that holds a frame in the frame's renderer.
 const WRAPPER: &str = ".lodestone-frame";
@@ -459,6 +461,10 @@ impl Children {
                 {
                     continue;
                 }
+                let hidden = |c: &&Child| !c.surface.shown;
+                if !s.shown && self.list.iter().chain(&next).filter(hidden).count() >= MAX_HIDDEN {
+                    continue;
+                }
                 self.starts.fetch_add(1, Ordering::Relaxed);
                 let reach = network::reach(owner, self.within);
                 let mut open = || {
@@ -579,7 +585,7 @@ impl Children {
     ) -> io::Result<()> {
         self.canvas = Some(size);
         for c in &mut self.list {
-            if c.site.is_some() && c.draw(parent, owner, size, frame).is_err() {
+            if c.surface.shown && c.site.is_some() && c.draw(parent, owner, size, frame).is_err() {
                 c.disable();
             }
         }

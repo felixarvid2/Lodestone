@@ -357,7 +357,7 @@ syscall filter applies even when the kernel lacks Landlock.
   range a child viewport can reproduce. F9 and --readable only try a
   reflow from 100% when both presets fit. Only a response to this request
   may report a changed zoom of 110% or 150%. The broker requires child
-  surfaces to use the combined scale and still enforces the 4 MiB limit
+  surfaces to use the combined scale and still enforces the limit
   per surface. Pointer coordinates and pixel deltas are converted in queue
   order. Line deltas remain in CSS units.
 - The native find dialog owns its input. Only the top renderer receives
@@ -414,10 +414,17 @@ frame goes with [a new renderer](#a-frame-that-goes-on-to-another-origin). The b
 retires removed slots and rejects changes of URL or sandbox under a live ID.
 A failed child leaves an empty slot. It does not get an automatic restart.
 
+A frame without a place on the page (`display: none`, no width or height, a transform to
+nothing) runs too, as in browsers: silent logins and the first check of a card payment are such
+frames. Its viewport is one device pixel, since a bitmap cannot be empty. It is never drawn and gets no
+input. It keeps its document when the page shows or hides it. Those that are seen come first, and of the
+others one document may start four, so they cannot take all eight slots.
+
 - Up to eight simultaneous slots and 48 start attempts across the whole tree
   per top renderer including failures. Depth is also capped at four delegated
   edges. A child cannot obtain a fresh budget by requesting grandchildren.
-  Each has at most 1,048,576 pixels (4 MiB), coordinates
+  Each has at most 4,194,304 pixels (16 MiB, a full page of 2560 x 1600), and a taller one
+  is cut off at the bottom. Coordinates are
   within ±1,000,000 device pixels, the parent scale and at most 512 bytes
   of sandbox tokens. The ordinary URL, IPC and per-process limits also apply.
   Commands are sequential, so delays and resource use add up across children.

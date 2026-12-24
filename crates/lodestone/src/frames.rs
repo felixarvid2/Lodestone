@@ -224,8 +224,8 @@
 //! as in browsers: it loads, runs its scripts and answers messages in a viewport of 0 x 0, and it
 //! keeps the document when the page hides or shows it. It takes no focus, no Tab stop and no
 //! find match. Frames with a box come first for the caps, and one with `loading=lazy` waits for
-//! its box. A frame of another site that the embedder runs in a process of its own
-//! ([`crate::View::remote_frames`]) is not reported, and so not started, before it has a box.
+//! its box. The same holds for a frame of another site that the embedder runs in a process of its
+//! own ([`crate::View::remote_frames`]).
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};

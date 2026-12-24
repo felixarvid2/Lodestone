@@ -2950,10 +2950,12 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         height: 2,
         scale: 1.,
     };
+    let shown = rng.below(4) != 0;
     let surface = lode_ipc::Surface {
         id: 1,
         pointer: rng.below(2) == 0,
         inert: rng.below(2) == 0,
+        shown,
         linear: match rng.below(4) {
             0 => [0., 1., -1., 0.],
             1 => [2., 0.5, -1., 0.25],
@@ -2962,7 +2964,15 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         },
         x: rng.below(2_000_001) as i32 - 1_000_000,
         y: 1,
-        size,
+        size: if shown {
+            size
+        } else {
+            Size {
+                width: 1,
+                height: 1,
+                ..size
+            }
+        },
         url: "https://child.example/".into(),
         names_owner: rng.below(2) == 0,
         foreign: rng.below(2) == 0,
@@ -3064,7 +3074,7 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
                 zoom: 1.,
                 url: "https://owner.example/".into(),
                 referrer: (rng.below(2) == 0).then(|| "https://other.test/".into()),
-                size,
+                size: surface.size,
                 local: false,
                 remote: false,
                 container: Some(surface),

@@ -4317,6 +4317,83 @@ fn a_page_sends_its_frame_to_another_origin_by_form_script_link_and_redirect() {
     );
 }
 
+/// A frame without a place on the page runs, keeps its document when it is shown and hidden, and does
+/// not take the slots of those that are seen.
+#[test]
+fn hidden_frames_run_and_keep_their_document() {
+    static BANK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let shop = Accounts::new("127.0.0.1", |request, _| {
+        let bank = BANK.get().unwrap();
+        page(
+            "",
+            &match request {
+                "GET /one" => format!(
+                    "<body style='margin:0'><iframe style='display:none;width:90px;height:60px;border:0' \
+                     src='{bank}count'></iframe><script>
+                     const f=document.querySelector('iframe'),said=[];
+                     onmessage=e=>{{
+                       said.push(e.data);
+                       if(said.length==1)f.style.display='block';
+                       if(said.length==2)f.style.display='none';
+                       if(said.length==3)document.title=said.join();
+                     }}</script>"
+                ),
+                // Sizes: none, a full page, and what no bitmap holds.
+                "GET /sizes" => format!(
+                    "<body style='margin:0'><script>
+                     const said=[];
+                     onmessage=e=>{{said.push(e.data);
+                       if(said.length==3)document.title=said.sort().join()}};
+                     for(const [w,h] of [[0,0],[1280,1600],[800,30000]]){{
+                       const f=document.createElement('iframe');
+                       f.style='border:0;width:'+w+'px;height:'+h+'px';f.src='{bank}size?'+h;
+                       document.body.append(f)}}</script>"
+                ),
+                _ => {
+                    let hidden = format!("<iframe hidden src='{bank}hi?hidden'></iframe>");
+                    format!(
+                        "<body>{}<iframe src='{bank}hi?seen'></iframe><script>
+                         const said=[];
+                         onmessage=e=>{{said.push(e.data);
+                           if(said.length==5)setTimeout(()=>document.title=said.sort().join(),100)}}
+                         </script>",
+                        hidden.repeat(6)
+                    )
+                }
+            },
+        )
+    });
+    let bank = Accounts::new("localhost", |request, _| {
+        page(
+            "",
+            if request.starts_with("GET /size") {
+                "<script>parent.postMessage(location.search+' '+innerWidth+'x'+innerHeight,'*')</script>"
+            } else if request.starts_with("GET /hi") {
+                "<script>parent.postMessage(location.search,'*')</script>"
+            } else {
+                "<script>let n=0;const say=()=>parent.postMessage(++n+':'+innerWidth,'*');
+                 onresize=say;say()</script>"
+            },
+        )
+    });
+    BANK.set(bank.url.to_string()).unwrap();
+    let open = |path: &str| {
+        let mut settings = history_settings(true);
+        settings.remote = true;
+        let source = broker::Source::remote(shop.url.join(path).unwrap(), true).unwrap();
+        broker::Session::new(source, settings).unwrap()
+    };
+    let mut s = open("one");
+    until(&mut s, "1:1,2:90,3:1");
+    s.frame().unwrap();
+    assert_eq!(bank.seen("GET /count").len(), 1);
+    let mut s = open("sizes");
+    until(&mut s, "?0 1x1,?1600 1280x1600,?30000 800x5242");
+    s.frame().unwrap();
+    let mut s = open("many");
+    until(&mut s, "?hidden,?hidden,?hidden,?hidden,?seen");
+}
+
 /// A frame of another origin sends the tab elsewhere: into the origin of the page from there, else
 /// only once the user has clicked in it. The page's server hears whose form it is.
 #[test]

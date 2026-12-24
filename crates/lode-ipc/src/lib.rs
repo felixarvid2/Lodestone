@@ -88,12 +88,16 @@ pub struct Surface {
     pub linear: [f32; 4],
     pub pointer: bool,
     pub inert: bool,
+    /// Whether it has a place in the document. Else it is one pixel large and never drawn.
+    pub shown: bool,
     pub x: i32,
     pub y: i32,
     pub size: Size,
 }
 /// Frames in other processes that one document shows.
 pub const MAX_SURFACES: usize = 16;
+/// Pixels of one of them. A larger one is cut off at the bottom.
+pub const MAX_SURFACE_PIXELS: usize = 4 << 20;
 /// Documents above one in another process.
 pub const MAX_ANCESTORS: usize = 4;
 /// Messages, and bytes of them, between a document and a frame in another process in one exchange.
@@ -116,7 +120,14 @@ impl Surface {
             && self.name.as_ref().is_none_or(|n| fits(n))
             && self.sandbox.as_ref().is_none_or(|s| s.len() <= 512)
             && self.post.as_ref().is_none_or(|p| p.len() <= 1024)
-            && self.size.bytes().is_ok_and(|bytes| bytes <= 4 << 20)
+            && (self.size.bytes()).is_ok_and(|bytes| {
+                bytes
+                    <= if self.shown {
+                        4 * MAX_SURFACE_PIXELS
+                    } else {
+                        4
+                    }
+            })
             && self.x.unsigned_abs() <= 1_000_000
             && self.y.unsigned_abs() <= 1_000_000
     }
@@ -1033,6 +1044,7 @@ mod tests {
             id: 1,
             pointer: true,
             inert: false,
+            shown: true,
             linear: [1., 0., 0., 1.],
             x: 0,
             y: 0,
@@ -1085,9 +1097,16 @@ mod tests {
         };
         assert!(open(MAX_ANCESTORS - 1).check(0).is_ok());
         assert!(open(MAX_ANCESTORS).check(0).is_err());
+        s.size.width = 4096;
+        assert!(s.valid());
         s.size.width += 1;
         assert!(!s.valid());
-        s.size.width = 1;
+        // Without a place it has one pixel.
+        (s.shown, s.size.width) = (false, 1);
+        assert!(!s.valid());
+        s.size.height = 1;
+        assert!(s.valid());
+        s.shown = true;
         s.linear = [1., 2., 2., 4.];
         assert!(!s.valid());
         s.linear = [f32::INFINITY, 0., 0., 1.];

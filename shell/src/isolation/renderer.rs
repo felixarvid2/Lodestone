@@ -483,6 +483,19 @@ struct Lock {
     /// Where the frame goes in another origin, until it is asked for.
     going: Arc<Mutex<Option<Url>>>,
 }
+/// The device pixels of a frame in another process: at least one, and no more than a bitmap of it
+/// may have.
+fn surface_size(width: f32, height: f32, scale: f32) -> Size {
+    const SIDE: u32 = 16384;
+    let width = (width.round() as u32).clamp(1, SIDE);
+    let most = (lode_ipc::MAX_SURFACE_PIXELS as u32 / width).min(SIDE);
+    let height = (height.round() as u32).clamp(1, most);
+    Size {
+        width,
+        height,
+        scale,
+    }
+}
 impl Lock {
     /// Whether the frame that this renderer is for goes to another origin.
     fn left(&self) -> bool {
@@ -956,11 +969,8 @@ impl Page {
                         sandbox: f.sandbox,
                         x: (f.rect.x * scale).round() as i32,
                         y: (f.rect.y * scale).round() as i32,
-                        size: Size {
-                            width: (f.rect.width * scale).round() as u32,
-                            height: (f.rect.height * scale).round() as u32,
-                            scale,
-                        },
+                        shown: f.shown,
+                        size: surface_size(f.rect.width * scale, f.rect.height * scale, scale),
                     })
                     .filter(|s| s.valid())
                     .take(lode_ipc::MAX_SURFACES)
