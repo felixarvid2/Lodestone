@@ -108,7 +108,17 @@ fn matters(name: &str, attrs: &[(String, String)]) -> bool {
         "base" => has("href"),
         "meta" => is(attrs, "name", "referrer") || is(attrs, "http-equiv", CSP),
         "script" => has("src"),
-        "img" => (has("src") || has("srcset")) && !is(attrs, "loading", "lazy"),
+        // A `data:` image (often the placeholder of a script's lazy loader) needs no request and
+        // must not take the place of one that does.
+        "img" => {
+            let data = |v: &str| {
+                v.trim_start()
+                    .get(..5)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+            };
+            let src = attrs.iter().any(|(n, v)| n == "src" && !data(v));
+            (src || has("srcset")) && !is(attrs, "loading", "lazy")
+        }
         "link" => {
             let rels = ["stylesheet", "modulepreload", "preload"];
             has("href") && rels.iter().any(|rel| is(attrs, "rel", rel))
@@ -389,7 +399,7 @@ mod tests {
             <link rel='preload stylesheet' href=a.css><link rel=icon href=i.png>\
             <link rel=modulepreload href=m.js><script>var s = '<script src=no.js>'</script>\
             <script src='x.js?a=1&amp;b=2' async></script><style>a{}</style><p>text<img src=p.png>\
-            <img src=lazy.png loading=lazy><picture><source srcset=s.png><img src=q.png></picture>\
+            <img src=lazy.png loading=lazy><img src=' DATA:image/gif;base64,AA'><picture><source srcset=s.png><img src=q.png></picture>\
             <SCRIPT SRC=y.js type=module></SCRIPT>";
         assert_eq!(
             found(html),
