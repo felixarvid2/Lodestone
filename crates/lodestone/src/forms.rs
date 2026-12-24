@@ -37,7 +37,9 @@
 //!   highlight of document selection (`::selection` applies) and no caret, while the field has
 //!   focus. A field selection and the document selection exclude each other: starting one
 //!   clears the other ([`View::selected_text`] and [`View::has_selection`] report the
-//!   focused field's selection). A read-only field can select (Shift + keys, drag, double
+//!   focused field's selection). Shift + click in a field that already has focus extends the
+//!   selection from its anchor to the pressed boundary (a press that moves focus places the
+//!   caret only). A read-only field can select (Shift + keys, Shift + click, drag, double
 //!   click, Ctrl + A) and copy.
 //! - **Clipboard**: Ctrl or Meta + C in a focused field with a selection queues
 //!   [`ViewEvent::CopyRequested`] with its text (nothing for a `password` field, in which
@@ -80,9 +82,9 @@
 //! - **Caret**: a 1 CSS px wide line in the text colour, as high as the line, painted over the
 //!   focused editable control at the caret (it does not blink), not while a selection exists.
 //!   Not done: wrapped-line (visual) caret movement in a `textarea` (ArrowUp / ArrowDown move
-//!   between newline-separated lines), Shift + click, bidi-aware caret movement and selection
-//!   (arrows move in logical order, a mixed-direction value highlights in logical order), IME,
-//!   undo and redo, spellcheck, drag and drop of text, `input` / `change` events for scripts.
+//!   between newline-separated lines), bidi-aware caret movement and selection (arrows move in
+//!   logical order, a mixed-direction value highlights in logical order), IME, undo and redo,
+//!   spellcheck, drag and drop of text, `input` / `change` events for scripts.
 
 mod frame;
 use lode_dom::{Document, NodeId, forms as f};
@@ -950,13 +952,15 @@ impl View {
     /// A primary press at the element `target` (after focus moved) at the viewport point
     /// `(x, y)`: remembers the control, button or label the click will activate and, in a
     /// focused text control, puts the caret at the pointer (a double click selects the word, a
-    /// triple click the line) and starts a drag selection.
+    /// triple click the line, and Shift + click extends the selection from the anchor when the
+    /// control was already focused, `was_focused`) and starts a drag selection.
     pub(crate) fn forms_press(
         &mut self,
         target: Option<NodeId>,
         x: f32,
         y: f32,
         modifiers: Modifiers,
+        was_focused: bool,
     ) {
         self.pointer.control_press = None;
         self.pointer.field_drag = None;
@@ -989,13 +993,19 @@ impl View {
         let text = f::current_text(doc, t);
         let len = text.chars().count();
         let (boundary, cell) = page.caret_at(self.scroll_y, t, x, y).unwrap_or((len, len));
-        let (anchor, caret) = field_click(
-            &text,
-            f::text_control(doc, t) == Some(true),
-            clicks,
-            boundary,
-            cell,
-        );
+        let (anchor, caret) = if modifiers.shift && clicks == 1 && was_focused {
+            // Shift + click keeps the anchor (the caret when nothing is selected) and moves the
+            // caret to the pointer, extending the selection.
+            (doc.control_anchor(t), boundary)
+        } else {
+            field_click(
+                &text,
+                f::text_control(doc, t) == Some(true),
+                clicks,
+                boundary,
+                cell,
+            )
+        };
         if clicks == 1 {
             self.pointer.field_drag = Some(t);
         }

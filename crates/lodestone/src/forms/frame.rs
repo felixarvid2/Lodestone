@@ -85,6 +85,7 @@ impl View {
         &mut self,
         point: &crate::frames::FramePoint,
         modifiers: Modifiers,
+        was_focused: bool,
     ) {
         let path = &point.path;
         let node = point.node;
@@ -119,13 +120,18 @@ impl View {
         let Some((boundary, cell)) = frame.field_point(node, point.client) else {
             return;
         };
-        let (anchor, caret) = field_click(
-            &f::current_text(doc, node),
-            f::text_control(doc, node) == Some(true),
-            self.click_count(),
-            boundary,
-            cell,
-        );
+        let clicks = self.click_count();
+        let (anchor, caret) = if modifiers.shift && clicks == 1 && was_focused {
+            (doc.control_anchor(node), boundary)
+        } else {
+            field_click(
+                &f::current_text(doc, node),
+                f::text_control(doc, node) == Some(true),
+                clicks,
+                boundary,
+                cell,
+            )
+        };
         self.clear_selection();
         self.update_frame_control(path, |d| {
             d.set_control_anchor(node, Some(anchor));

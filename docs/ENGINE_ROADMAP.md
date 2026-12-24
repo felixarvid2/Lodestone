@@ -3112,8 +3112,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   press in a focused text field or textarea puts the caret at the nearest grapheme cluster boundary of the
   laid-out text (the line under the pointer in a textarea). The field has a selection anchor (the caret is
   the focus): Shift + ArrowLeft / Right / Home / End (and Up / Down in a textarea) extend it, a drag selects,
-  a double click selects a word, a triple click a textarea line or the whole field, Ctrl or Meta + A selects
-  the field's text, typing, Backspace and Delete replace or remove it. It is painted with the document
+  a Shift + click in a field that already has focus extends it from the anchor to the pressed boundary (a
+  press that moves focus places the caret only), a double click selects a word, a triple click a textarea
+  line or the whole field, Ctrl or Meta + A selects the field's text, typing, Backspace and Delete replace
+  or remove it. It is painted with the document
   highlight (`::selection` applies) without a caret and is exclusive with the document selection
   (`View::selected_text` / `has_selection` report the focused field's). Ctrl or Meta + C queues
   `CopyRequested` with the selection (nothing for `password`), + X also deletes, + V is taken and does
@@ -3121,7 +3123,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   container (UA `overflow: hidden`): its offset in the page's scroll offsets follows the caret (horizontal
   for a field, vertical for a textarea), clamped, so the caret is always painted inside the content box.
   Not done: IME, undo and redo, spellcheck, drag and drop of text, bidi-aware caret movement and selection
-  in fields (logical order), Shift + click, wrapped-line caret movement, auto-scroll while dragging outside
+  in fields (logical order), wrapped-line caret movement, auto-scroll while dragging outside
   the box (each pointer move reveals the caret instead), caret blink.
 - Form controls, phase C part 3 (submission, reset and `<label>`, `crates/lodestone/src/submit.rs`,
   `lode_dom::forms::entry_list`, `lode_net::form`): **Done** (partial). A submit button (click, Enter
