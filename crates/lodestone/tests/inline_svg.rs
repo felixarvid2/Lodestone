@@ -267,3 +267,26 @@ fn the_rest_of_the_page_leaves_it() {
         }
     });
 }
+
+/// Another size brings styles whose pictures nothing asked for before.
+#[test]
+fn pictures_of_styles_that_start_to_apply() {
+    const PICTURE: &str = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' \
+        width='50' height='50'%3E%3Crect width='50' height='50' fill='%2300f'/%3E%3C/svg%3E\")";
+    let mut v = load(&format!(
+        "<style>#a{{height:50px}}@media (max-width:300px){{#a{{background:{PICTURE} no-repeat}}\
+             #b::before{{content:{PICTURE};display:block;height:50px}}rect{{fill:#0f0}}}}</style>\
+             <div id=a></div><div id=b></div>\
+             <svg width=50 height=50><rect width=50 height=50 fill=#f00></rect></svg>"
+    ));
+    assert_eq!(px(&v.render(), 25, 25), WHITE);
+    v.resize(ViewConfig {
+        width: 300,
+        height: 300,
+        scale_factor: 1.0,
+    });
+    let f = v.render();
+    assert_eq!(px(&f, 25, 25), BLUE, "background");
+    assert_eq!(px(&f, 25, 75), BLUE, "content");
+    assert_eq!(px(&f, 25, 125), LIME, "inline");
+}

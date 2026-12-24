@@ -3131,6 +3131,7 @@ impl View {
             }
             page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
         }
+        page.images_of_layout(viewport.css_size());
         page.refresh_scroll();
         self.counters.restyles += 1;
         self.counters.relayouts += 1;
@@ -3230,6 +3231,7 @@ impl View {
                     },
                 );
             }
+            page.images_of_layout(size);
             page.refresh_scroll();
             self.counters.restyles += 1;
             self.counters.relayouts += 1;
@@ -6133,6 +6135,25 @@ impl Page {
         self.styles.container_sizes().is_some()
             || self.styles.has_scroll_timelines(&self.document)
             || !self.transitions.scroll_overrides().is_empty()
+    }
+}
+
+impl Page {
+    /// After every element was styled and laid out: loads the pictures that the styles name now,
+    /// and lays out again with those that `content` shows.
+    fn images_of_layout(&mut self, size: lode_layout::Size) {
+        self.images.touch_inline();
+        images::load_backgrounds(&mut self.images, &self.document, &self.layout);
+        if images::take_content(&mut self.images, &self.layout) {
+            (self.layout, _) = lode_layout::layout_with_images(
+                &self.document,
+                &self.styles,
+                &self.fonts.ctx,
+                size,
+                Some(&self.layout_cache),
+                &self.images.by_node,
+            );
+        }
     }
 }
 
