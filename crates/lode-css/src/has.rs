@@ -205,19 +205,17 @@ impl Answers {
             .filter(|r| r.attrs.iter().any(|a| a == "class" || a == "id"))
             .map(|r| r.node)
             .collect();
-        let moved: lode_dom::NodeSet = roots
-            .iter()
-            .filter(|r| r.children())
-            .map(|r| r.node)
-            .collect();
+        // Where nothing more is known, anything below may have come.
+        let below: lode_dom::NodeSet = roots.iter().filter(|r| r.subtree).map(|r| r.node).collect();
+        let came: lode_dom::NodeSet = roots.iter().flat_map(|r| r.added.iter().copied()).collect();
         self.0.retain(|(node, _), _| {
-            if renamed.contains(node) || !doc.contains(*node) {
+            if renamed.contains(node) || came.contains(node) || !doc.contains(*node) {
                 return false;
             }
-            moved.is_empty() || {
+            (below.is_empty() && came.is_empty()) || {
                 let mut top = *node;
                 while let Some(p) = doc.node(top).parent() {
-                    if moved.contains(&p) {
+                    if below.contains(&p) || came.contains(&p) {
                         return false;
                     }
                     top = p;

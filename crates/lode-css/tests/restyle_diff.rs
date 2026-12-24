@@ -1204,6 +1204,51 @@ fn an_element_between_siblings_changes_has() {
 
 /// The answer to a `:has()` far up is kept, so that a change that does not change it does not
 /// restyle everything below.
+/// What `:has()` answered for the elements that stay is known when others come and go beside them
+/// or above them, and nothing is computed for those that it is the same for.
+#[test]
+fn what_a_has_answered_is_known_after_children_come_and_go() {
+    let cards = "<section class=card><h2>a</h2><p><i>b</i></p></section>".repeat(30);
+    let html = format!("<main id=m>{cards}<div id=x></div></main>");
+    let mut doc = lode_html::parse_document(&html).document;
+    let css = ".card:has(b) p { color: red } .card:has(img) { top: 1px } h2:has(+ b) { top: 2px }";
+    let sheet = parse_stylesheet(css, Origin::Author);
+    let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+    let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+    doc.enable_mutation_log();
+    let [body, main, x] = ["body", "main", "div"]
+        .map(|name| doc.elements_by_tag_name(doc.root(), name).next().unwrap());
+    let card = |doc: &Document, at: usize| {
+        let mut cards = doc.elements_by_tag_name(main, "section");
+        cards.nth(at).unwrap()
+    };
+    let mut step = |doc: &mut Document| {
+        let batch = doc.take_mutations();
+        let roots = roots_from_mutations(doc, &batch).unwrap();
+        let done = restyle(doc, &sheets, VP, &mut styled, &roots).unwrap();
+        let full = compute_styles_with_containers(doc, &sheets, VP, &ContainerSizes::new());
+        assert_eq!(styled.first_difference(&full, doc), None);
+        done.recomputed
+    };
+    // The first time, every card is asked.
+    let b = doc.create_element("b", vec![]);
+    doc.append_child(card(&doc, 3), b).unwrap();
+    step(&mut doc);
+    for (parent, name) in [(body, "u"), (main, "u"), (main, "img"), (x, "b")] {
+        let n = doc.create_element(name, vec![]);
+        doc.append_child(parent, n).unwrap();
+        assert!(step(&mut doc) <= 4, "{name}");
+        doc.detach(n);
+        assert!(step(&mut doc) <= 4, "{name}");
+    }
+    // One that came with something in it is not known.
+    let moved = card(&doc, 3);
+    doc.append_child(x, moved).unwrap();
+    step(&mut doc);
+    doc.detach(b);
+    step(&mut doc);
+}
+
 #[test]
 fn a_has_that_stays_true_restyles_nothing_else() {
     let mut doc = Document::new();
