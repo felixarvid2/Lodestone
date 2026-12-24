@@ -2,8 +2,8 @@
 //! A document pays for the side table only once a definition is registered.
 use super::{Document, HashSet, Mutation, Namespace, NodeId};
 
-const MAX_PENDING: usize = 4096;
-const MAX_BYTES: usize = 2 << 20;
+const MAX_PENDING: usize = 65_536;
+const MAX_BYTES: usize = 16 << 20;
 
 #[derive(Clone, Debug)]
 pub enum Reaction {

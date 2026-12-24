@@ -8,7 +8,9 @@
     const str=P.String, Exception=P.DOMException, Type=P.TypeError, page=P.page;
     const get=P.mapGet, set=P.mapSet, remove=P.mapDelete;
     const size=C.size, includes=C.includes, push=P.arrayPush;
-    const defs=new P.Map(), ctors=new P.Map(), instances=new P.Map(), waiting=new P.Map();
+    const defs=new P.Map(), ctors=new P.Map(), waiting=new P.Map();
+    // By element, which it keeps as long as script or its tree does.
+    const instances=new P.WeakMap(), state=P.weakMapGet, mark=P.weakMapSet;
     const reserved=["annotation-xml","color-profile","font-face","font-face-src","font-face-uri",
         "font-face-format","font-face-name","missing-glyph"];
     const validChars=/^[a-z][-.0-9_a-z\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c-\u200d\u203f-\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\u{10000}-\u{effff}]*$/u;
@@ -17,11 +19,14 @@
     function valid(name){return contains(name,"-") && exec(validChars,name)!==null && !includes(reserved,name)}
     const limit=()=>new Exception("Custom element limit","QuotaExceededError");
     const duplicate=()=>new Exception("Unsupported or duplicate definition","NotSupportedError");
+    // Reactions within reactions: each level is a component that makes the next one. The engine's
+    // own limit of native calls holds as well.
+    const MAX_DEPTH=100, MAX_NAMES=4096;
     let depth=0, building=null, defining=false;
     const report=e=>{try{C.report?.(e)}catch{}};
     function invoke(el,key,args){
-        const d=get(instances,el);
-        if(!d||!d[key]||depth>=12)return;
+        const d=state(instances,el);
+        if(!d||!d[key]||depth>=MAX_DEPTH)return;
         if(key==="attributeChangedCallback"&&!includes(d.observed,args[0]))return;
         depth++;
         try{apply(d[key],el,args)}catch(e){report(e)}finally{depth--}
@@ -37,21 +42,20 @@
             controls.init(building.el,d.associated);
             return building.el;
         }
-        if(size(instances)>=4096)throw limit();
         const el=create(page,d.name);
         setProto(el,d.proto);
-        set(instances,el,d);
+        mark(instances,el,d);
         watch(el);
         controls.init(el,d.associated);
         return el;
     }
 
     function upgrade(el){
-        if(!size(defs)||type(el)!==1||get(instances,el)!==undefined)return;
+        if(!size(defs)||type(el)!==1||state(instances,el)!==undefined)return;
         const d=get(defs,local(el));
         if(!d)return;
-        if(depth>=12||size(instances)>=4096)throw limit();
-        set(instances,el,null); // A failed constructor must never be retried.
+        if(depth>=MAX_DEPTH)throw limit();
+        mark(instances,el,null); // A failed constructor must never be retried.
         const initial=setProto([],null), wasConnected=connected(el);
         if(d.observed.length){
             const keys=names(el);
@@ -64,7 +68,7 @@
         try{
             setProto(el,d.proto);
             if(construct(d.ctor,[])!==el||!building.used)throw new Type("Wrong custom element instance");
-            set(instances,el,d);
+            mark(instances,el,d);
             watch(el);
         }catch(e){report(e);return}finally{building=outer;depth--}
         for(let i=0;i<initial.length;i++)invoke(el,"attributeChangedCallback",initial[i]);
@@ -94,16 +98,16 @@
     // operation. A nested operation gets a separate, bounded reaction stack.
     function deliver(){
         const changes=take();
-        if(depth>=12)return;
+        if(depth>=MAX_DEPTH)return;
         for(let i=0;i<changes.length;i++){
             const el=changes[i][0],key=changes[i][1],args=changes[i][2];
-            if(key==="connectedCallback"&&get(instances,el)===undefined)upgrade(el);
+            if(key==="connectedCallback"&&state(instances,el)===undefined)upgrade(el);
             else invoke(el,key,args);
         }
         controls.sync(invoke);
     }
     function adopt(doc,n){
-        const old=owner(n), moved=old!==doc && size(instances)?tree(n,e=>!!get(instances,e)):[];
+        const old=owner(n), moved=old!==doc && size(defs)?tree(n,e=>!!state(instances,e)):[];
         const attached=connected(n), el=C.adopt(doc,n);
         for(let i=0;i<moved.length;i++)watch(moved[i]);
         deliver();
@@ -128,7 +132,7 @@
             if(!valid(name))throw new Exception("Invalid custom element name","SyntaxError");
             if(typeof ctor!=="function")throw new Type("Expected constructor");
             if(options?.extends!==undefined||defining||get(defs,name)||get(ctors,ctor))throw duplicate();
-            if(size(defs)>=256||name.length>1024)throw limit();
+            if(size(defs)>=MAX_NAMES||name.length>1024)throw limit();
             defining=true;
             let d;
             try{
@@ -163,7 +167,7 @@
             if(d)return new C.Promise(resolve=>resolve(d.ctor));
             let record=get(waiting,name);
             if(!record){
-                if(size(waiting)>=256||name.length>1024)return reject(limit());
+                if(size(waiting)>=MAX_NAMES||name.length>1024)return reject(limit());
                 record={__proto__:null};record.promise=new C.Promise(resolve=>{record.resolve=resolve});
                 set(waiting,name,record);
             }

@@ -5,6 +5,8 @@
 
 #[path = "call_time_builtins.rs"]
 mod call_time_builtins;
+#[path = "custom_elements.rs"]
+mod custom_elements;
 #[path = "dom_core.rs"]
 mod dom_core;
 #[path = "dom_cssom.rs"]

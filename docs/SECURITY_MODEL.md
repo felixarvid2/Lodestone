@@ -2546,12 +2546,13 @@ document. Rules:
 
 Registry methods check for the original per-document receiver. An object
 inheriting its prototype cannot define elements or trigger upgrades.
-The registry allows 256 definitions, 256 outstanding names and 256 observed
+The registry allows 4096 definitions, 4096 outstanding names and 256 observed
 attribute names per definition. Names for registration are limited to 1024
-UTF-16 units. Each realm retains up to 4096 custom instances or failed
-upgrades. A mutation batch carries up to 4096 reactions and 2 MiB of
-attribute data. Excess records and reactions beyond 12 nested calls are
-dropped. Constructors and callbacks run after releasing the DOM borrow.
+UTF-16 units. Instances and failed upgrades are held weakly, by element: the
+document's node limit bounds them. A mutation batch carries up to 65,536
+reactions and 16 MiB of attribute data. Excess records and reactions beyond 100
+nested calls are dropped; the engine's own limit of nested native calls
+bounds the stack. Constructors and callbacks run after releasing the DOM borrow.
 
 ### Shadow trees
 
