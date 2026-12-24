@@ -6587,6 +6587,8 @@ pub(crate) struct Pass<'a, 'o> {
     /// elements have none and a frame holds a style), and the number of first-line styles made
     /// per root and in all.
     fl_frames: Vec<Option<Box<FirstLineFrame>>>,
+    /// Whether an element with `::first-line` styles of its own was visited.
+    met_first_line: bool,
     fl_used: Vec<usize>,
     fl_total: usize,
     root_el: Option<lode_dom::NodeId>,
@@ -6724,6 +6726,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             generated_bytes,
             auto_dir_budget: crate::MAX_AUTO_DIR_VISITS,
             fl_frames: Vec::new(),
+            met_first_line: false,
             fl_used: Vec::new(),
             fl_total: 0,
             root_el: doc.document_element(),
@@ -6758,9 +6761,9 @@ impl<'a, 'o> Pass<'a, 'o> {
         self
     }
 
-    /// Whether the rules have `::first-line`.
-    pub(crate) fn has_first_line(&self) -> bool {
-        self.sets.has_first_line
+    /// Whether an element with `::first-line` styles of its own was visited.
+    pub(crate) fn met_first_line(&self) -> bool {
+        self.met_first_line
     }
 
     /// Whether any `@starting-style` rule applies to this pass.
@@ -6969,6 +6972,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             var_path,
             extra_path,
             fl_frames,
+            met_first_line,
             fl_used,
             root_el,
             default_style,
@@ -7008,7 +7012,6 @@ impl<'a, 'o> Pass<'a, 'o> {
             && !anim.is_some_and(|a| a.variables.contains_key(&(el, None)))
             && parent_result.is_some()
             && Some(el) != *root_el
-            && !sets.has_first_line
             && !crate::bidi::is_auto(data);
         cq.enter(stack.depth());
         let no_vars = VarMap::default();
@@ -7038,6 +7041,15 @@ impl<'a, 'o> Pass<'a, 'o> {
         let cq_units = cq.units(vp);
         let cq_bits = (cq_units.w.to_bits(), cq_units.h.to_bits());
         let rem_bits = rem.to_bits();
+        // What a `::first-line` rule matches, or is in the first line of such an element, has
+        // styles besides its own: they are not shared.
+        let mut first_line = Vec::new();
+        if sets.has_first_line {
+            first_line = views.matching(&mut *budget, Some(PseudoElement::FirstLine));
+        }
+        let has_lines =
+            !first_line.is_empty() || fl_frames.last().is_some_and(|frame| frame.is_some());
+        let shareable = shareable && !has_lines;
         // An element whose inputs are those of its last visit has the styles of then. Only one
         // whose styles are a function of what is hashed here: see also where they are stored.
         let refusals = var_budget.refusals;
@@ -7046,7 +7058,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 && web.is_empty()
                 && !anim.is_some_and(|a| a.has_variables(el) || a.has_pseudos(el))
                 && Some(el) != *root_el
-                && !sets.has_first_line
+                && !has_lines
                 && !crate::bidi::is_auto(data)
                 && doc.layer(el).is_none()
         });
@@ -7606,8 +7618,8 @@ impl<'a, 'o> Pass<'a, 'o> {
         // blocks that continue the first line derive their first-line style from their parent's
         // (their own declarations win over what the first line gives them).
         let mut own_first_line = None;
-        if sets.has_first_line && is_block_container(style.display) {
-            let mut matched = views.matching(&mut *budget, Some(PseudoElement::FirstLine));
+        if !first_line.is_empty() && is_block_container(style.display) {
+            let mut matched = first_line;
             cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
             if !matched.is_empty() {
                 let (mut pc, _, _) = cascade_declarations(
@@ -7640,6 +7652,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 }
                 spare.give(pc);
                 own_first_line = Some(allowed);
+                *met_first_line = true;
             }
         }
         let parent_frame = fl_frames.last().and_then(|f| f.as_ref());
@@ -7669,8 +7682,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 None
             }
         } else if let Some(pf) = parent_frame {
-            // A shared result has no cascaded values, but nothing is shared in a document with
-            // `::first-line` rules, so a first-line context never meets one.
+            // A shared result has no cascaded values, but nothing is shared in a first line.
             let inline = style.display == Display::Inline && cascaded.is_some();
             let block = style.display == Display::Block
                 && style.float == Float::None
@@ -8488,7 +8500,6 @@ fn run_with_budget(
     if let Some(anim) = anim {
         pass = pass.with_animations(anim);
     }
-    let has_first_line = pass.has_first_line();
     // Iterative pre-order walk of the flat tree: parents are always computed before their children, and
     // arbitrarily deep trees cannot overflow the call stack. Template contents are walked after
     // the tree that holds them, each as its own root: their elements are styled without element
@@ -8512,6 +8523,7 @@ fn run_with_budget(
         }
     }
     let (tried, hits) = (pass.share_tried, pass.share_hits);
+    let has_first_line = pass.met_first_line();
     let registry = std::mem::take(&mut pass.registry);
     let (var_budget, capped, rem, generated_bytes, hasher) = pass.finish();
     let ok = !capped && !has_first_line && crate::scope::incremental(sheets);
