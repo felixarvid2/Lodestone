@@ -434,7 +434,7 @@ pub(super) fn install(
     )?;
     bitmap::install(ctx);
     let global = ctx.global_object();
-    lazy.defer(
+    let ensure = lazy.defer(
         ctx,
         &BINDING,
         &[
@@ -460,5 +460,5 @@ pub(super) fn install(
             (&global, "TextMetrics", super::lazy::HIDDEN),
         ],
     )?;
-    Ok(())
+    super::navigation::clone_images(ctx, lazy.record(), ensure)
 }

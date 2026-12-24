@@ -33,7 +33,8 @@
 //! submission (`form.submit()`, `requestSubmit()`) is planned in the frame and carried out by
 //! the view at the next pump under the frame's `allow-forms`, CSP `form-action` and target
 //! rules, as without user activation (the view only with plain `allow-top-navigation`, or from
-//! an unsandboxed frame same-origin with the page; see the `submit` module). A frame has no storage or `document.cookie`, its requests carry the top-level
+//! an unsandboxed frame same-origin with the page; see the `submit` module). A frame of the page's origin has the page's storage and `document.cookie`,
+//! one of another origin storage of its own and no cookies (see [`crate::storage`]); its requests carry the top-level
 //! page's URL (third-party cookies are blocked for them). Pointer and key input inside a frame is
 //! dispatched in the frame's own context, never the page's (see the `dom_events` module).
 //!
@@ -409,6 +410,14 @@ impl FrameScript {
         if let Some(loader) = self.host.loader.as_mut() {
             loader.set_encoding(encoding);
         }
+        self
+    }
+
+    pub(crate) fn with_storage(
+        mut self,
+        storage: Option<std::rc::Rc<crate::storage::PageStorage>>,
+    ) -> Self {
+        self.host.storage = storage;
         self
     }
 

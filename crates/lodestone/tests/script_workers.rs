@@ -435,6 +435,78 @@ fn an_empty_transfer_list_is_the_same_as_none() {
 }
 
 #[test]
+fn image_data_and_errors_are_cloned_to_a_worker_and_back() {
+    big_stack(|| {
+        check(
+            r#"
+        const u = url(`
+            onmessage = e => {
+                const {image, error} = e.data;
+                image.data[1] = image.data[0] + 1;
+                postMessage({image, error, own: new DOMException("late", "TimeoutError"),
+                    from: image instanceof ImageData}, [image.data.buffer]);
+            };
+        `);
+        const w = new Worker(u), image = new ImageData(2, 1);
+        image.data[0] = 7;
+        class Failed extends Error { name = "Failed" }
+        w.onmessage = ({data: d}) => console.log(d.from, d.image instanceof ImageData, d.image.width, d.image.height,
+            [...d.image.data].join(), d.image.data.constructor.name, d.error.message, d.error instanceof Error,
+            d.own.name, d.own instanceof DOMException);
+        w.postMessage({image, error: new Failed("no")});
+        const both = structuredClone([image, image]);
+        console.log(both[0] === both[1], both[0] !== image, image.data.length);
+        console.log(Object.keys(structuredClone(Object.create(ImageData.prototype))).length);
+    "#,
+            "",
+            &[
+                "true true 8",
+                "0",
+                "true true 2 1 7,8,0,0,0,0,0,0 Uint8ClampedArray no true TimeoutError true",
+            ],
+        )
+    });
+}
+
+#[test]
+fn a_worker_draws_on_an_offscreen_canvas() {
+    big_stack(|| {
+        check(
+            r##"
+        const u = url(`(async () => {
+            const canvas = new OffscreenCanvas(4, 4), g = canvas.getContext("2d");
+            g.fillStyle = "#102030"; g.fillRect(0, 0, 2, 2);
+            const fill = g.createLinearGradient(0, 0, 4, 0);
+            fill.addColorStop(0, "red"); fill.addColorStop(1, "red");
+            g.fillStyle = fill; g.fill(new Path2D("M2 2H4V4H2Z"));
+            const at = (g, x, y) => [...g.getImageData(x, y, 1, 1).data].join();
+            postMessage([at(g, 0, 0), at(g, 3, 3), at(g, 3, 0)].join(" "));
+            g.font = "20px sans-serif";
+            postMessage(g.measureText("abc").width > 10);
+            const blob = await canvas.convertToBlob();
+            postMessage(blob.type + " " + (blob.size > 50));
+            const bitmap = await createImageBitmap(blob);
+            const other = new OffscreenCanvas(4, 4).getContext("2d");
+            other.drawImage(bitmap, 0, 0);
+            postMessage([bitmap.width, at(other, 0, 0)].join(" "));
+            const whole = canvas.transferToImageBitmap();
+            postMessage([whole.width, at(g, 0, 0), typeof document, typeof HTMLCanvasElement].join(" "));
+        })().catch(e => postMessage(String(e && e.stack || e)))`);
+        watch(new Worker(u));
+    "##,
+            "",
+            &[
+                "16,32,48,255 255,0,0,255 0,0,0,0",
+                "true",
+                "image/png true",
+                "4 16,32,48,255",
+                "4 0,0,0,0 undefined undefined",
+            ],
+        )
+    });
+}
+
+#[test]
 fn a_transferred_buffer_moves_to_the_worker_and_back() {
     big_stack(|| {
         check(

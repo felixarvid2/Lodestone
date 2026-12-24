@@ -150,7 +150,7 @@ fn a_frame_runs_in_its_own_context_and_sees_only_its_own_document() {
             sorted(&events),
             [
                 // The other window is a stub: nothing of its document or globals.
-                "frame true true undefined false undefined undefined undefined",
+                "frame true true undefined false undefined undefined object",
                 "page undefined undefined undefined null"
             ]
         );

@@ -27,9 +27,41 @@ pub(in crate::dom) fn install_copier(ctx: &mut Context, blob: JsValue) -> JsResu
     Ok(())
 }
 
-fn codec(ctx: &mut Context, args: &[JsValue]) -> JsResult<JsValue> {
+/// The record of what the lazy bindings add to the codec (`clones` in `primordials_dom.js`).
+struct Lent(JsObject);
+
+/// Lets the codec copy `ImageData`, whose class the canvas binding defines when `ensure` runs.
+pub(in crate::dom) fn clone_images(
+    ctx: &mut Context,
+    record: &JsObject,
+    ensure: JsObject,
+) -> JsResult<()> {
+    let lent = record
+        .get(js_string!("clones"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    lent.set(js_string!("canvas"), ensure, true, ctx)?;
+    ctx.insert_data(Lent(lent));
+    Ok(())
+}
+
+/// Calls the codec with `args` and what the lazy bindings lent it.
+fn codec<const N: usize>(ctx: &mut Context, args: [JsValue; N]) -> JsResult<JsValue> {
     let f = ctx.get_data::<Codec>().ok_or_else(illegal)?.0.clone();
-    f.call(&JsValue::undefined(), args, ctx)
+    let lent = ctx.get_data::<Lent>().map(|l| l.0.clone());
+    let mut all = Vec::with_capacity(N + 1);
+    all.push(lent.map_or_else(JsValue::null, JsValue::from));
+    all.extend(args);
+    f.call(&JsValue::undefined(), &all, ctx)
+}
+
+/// Whether `o` is a plain object by its prototype too, so that no codec has to look at it.
+fn plain(o: &JsObject, ctx: &mut Context) -> JsResult<bool> {
+    let Some(proto) = o.get_prototype_of(ctx)? else {
+        return Ok(true);
+    };
+    let object = ctx.intrinsics().constructors().object().prototype();
+    Ok(JsObject::equals(&proto, &object))
 }
 
 pub const MAX_STATE_BYTES: usize = 64 * 1024;
@@ -157,8 +189,9 @@ impl Writer<'_> {
                 ..Default::default()
             });
         }
-        if !o.is_array() {
-            let info = codec(ctx, &[0.into(), o.clone().into()])?;
+        let ordinary = o.is_ordinary();
+        if !o.is_array() && !(ordinary && plain(o, ctx)?) {
+            let info = codec(ctx, [0.into(), o.clone().into(), ordinary.into()])?;
             if let Some(obj) = info.as_object() {
                 let a = JsArray::from_object(obj)?;
                 let kind = a
@@ -185,7 +218,7 @@ impl Writer<'_> {
                     ..Default::default()
                 });
             }
-            if !o.is_ordinary() {
+            if !ordinary {
                 return Err(exception(
                     self.proto,
                     "DataCloneError",
@@ -350,7 +383,7 @@ impl HistoryState {
                     JsArray::from_iter(node.fields.iter().map(|v| decode(v, &objects)), ctx);
                 let out = codec(
                     ctx,
-                    &[
+                    [
                         mode.into(),
                         objects[i].clone().into(),
                         JsString::from(node.kind.as_str()).into(),

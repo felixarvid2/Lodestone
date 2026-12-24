@@ -294,6 +294,8 @@ pub(crate) struct FrameEnv {
     pub script: Option<crate::net::ScriptNet>,
     /// The view's window tree, when the page runs scripts (see the `windows` module).
     pub windows: Option<crate::windows::Tree>,
+    /// What the storage of frame scripts comes from.
+    pub storage: crate::storage::FrameStorage,
 }
 
 /// The `sandbox` attribute of an iframe, as far as this engine honours it (HTML, "parse a
@@ -4262,6 +4264,7 @@ impl FrameDoc {
                 (parsed_scripts, sheet_state.clone()),
             )
             .with_encoding(loaded.encoding)
+            .with_storage(env.storage.of(&origin, owner.origins))
             .with_modals(!sandbox.active || sandbox.modals)
             .with_fullscreen(!sandbox.fullscreen_blocked)
         });

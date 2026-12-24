@@ -16,6 +16,8 @@
         "EventTarget", "Event", "ErrorEvent", "CustomEvent", "CloseEvent", "MessageEvent", "ProgressEvent",
         "PromiseRejectionEvent", "MessagePort", "MessageChannel",
         "DOMMatrixReadOnly", "DOMMatrix", "DOMPointReadOnly", "DOMPoint", "DOMRectReadOnly", "DOMRect", "DOMQuad",
+        "ImageData", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "CanvasGradient",
+        "CanvasPattern", "Path2D", "TextMetrics", "ImageBitmap", "createImageBitmap",
         "FileList", "FileReader", "CryptoKey", "SubtleCrypto", "AbortController", "AbortSignal",
         "TaskController", "TaskSignal", "scheduler",
         "Headers", "FormData", "Request", "Response", "fetch",

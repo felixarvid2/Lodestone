@@ -66,5 +66,8 @@
     record.computedItem = base.uncurry(declaration.item);
     record.computedSize = base.uncurry(base.getOwnPropertyDescriptor(declaration, "length").get);
     record.styleOf = base.uncurry(base.getOwnPropertyDescriptor(Element.prototype, "style").get);
+    // What structured clones need of the lazy bindings: how to install them, and their classes
+    // once they are.
+    record.clones = {__proto__: null};
     return base.freeze(record);
 })

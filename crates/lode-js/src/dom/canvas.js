@@ -554,6 +554,7 @@
     const drawing=["moveTo","lineTo","closePath","quadraticCurveTo","bezierCurveTo","arc","arcTo","ellipse","rect","roundRect"];
     for(let i=0;i<drawing.length;i++)
         def(Path2D.prototype,drawing[i],{__proto__:null,value:CanvasRenderingContext2D.prototype[drawing[i]],writable:true,configurable:true});
+    P.clones.ImageData=ImageData;
     const ctors=[OffscreenCanvas,OffscreenCanvasRenderingContext2D,CanvasRenderingContext2D,ImageData,CanvasGradient,Path2D,CanvasPattern,ImageBitmap,createImageBitmap,TextMetrics];
     const names=["OffscreenCanvas","OffscreenCanvasRenderingContext2D","CanvasRenderingContext2D","ImageData","CanvasGradient","Path2D","CanvasPattern","ImageBitmap","createImageBitmap","TextMetrics"];
     for(let i=0;i<ctors.length;i++)

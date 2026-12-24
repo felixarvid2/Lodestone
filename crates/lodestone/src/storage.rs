@@ -16,6 +16,9 @@ use lode_net::cookies::DocumentCookies;
 use crate::{Engine, Origin, StorageChange, StorageError, Url};
 
 const MAX_ORIGINS: usize = 64;
+/// The areas of the frames of other origins in one page, and the UTF-16 code units of each.
+const MAX_FRAMED_ORIGINS: usize = 16;
+const MAX_FRAMED_UNITS: usize = 1 << 20;
 const MAX_ENTRIES: usize = 4096;
 
 /// A key and value in UTF-16 code units. This representation preserves the
@@ -154,6 +157,8 @@ pub(crate) struct Partition {
     origins: RefCell<HashMap<Origin, Values>>,
     indexed: RefCell<HashMap<Origin, Rc<lode_js::dom::storage::DatabaseArea>>>,
     limit: usize,
+    /// The most origins with data at once.
+    areas: usize,
     backend: Option<Rc<dyn StorageBackend>>,
 }
 
@@ -171,6 +176,7 @@ impl Partition {
             origins: RefCell::default(),
             indexed: RefCell::default(),
             limit: config.quota_bytes.min(MAX_STORAGE_BYTES) / 2,
+            areas: MAX_ORIGINS,
             backend: if config.private { None } else { config.backend },
         }
     }
@@ -180,13 +186,27 @@ impl Partition {
             origins: RefCell::default(),
             indexed: RefCell::default(),
             limit: self.limit,
+            areas: MAX_ORIGINS,
             backend: None,
         })
     }
 
+    fn framed(&self) -> Rc<Self> {
+        Rc::new(Self {
+            origins: RefCell::default(),
+            indexed: RefCell::default(),
+            limit: self.limit.min(MAX_FRAMED_UNITS),
+            areas: MAX_FRAMED_ORIGINS,
+            backend: None,
+        })
+    }
+
+    /// Runs `f` on the area of `origin`. When every area is in use, one that has none can still
+    /// `read` what it has: nothing.
     fn with<T>(
         &self,
         origin: &Origin,
+        read: bool,
         f: impl FnOnce(&mut Values) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         if origin.is_opaque() {
@@ -197,13 +217,17 @@ impl Partition {
             .try_borrow_mut()
             .map_err(|_| StorageError::Unavailable)?;
         if !origins.contains_key(origin) {
-            if origins.len() >= MAX_ORIGINS {
+            let full = origins.len() >= self.areas;
+            if full && !read {
                 return Err(StorageError::QuotaExceeded);
             }
-            let values = match &self.backend {
+            let mut values = match &self.backend {
                 Some(backend) => Values::load(backend.load(origin)?, self.limit)?,
                 None => Values::default(),
             };
+            if full {
+                return f(&mut values);
+            }
             origins.insert(origin.clone(), values);
         }
         let values = origins.get_mut(origin).ok_or(StorageError::Unavailable)?;
@@ -224,14 +248,82 @@ pub(crate) struct PageStorage {
     cookies: Option<Arc<dyn DocumentCookies>>,
 }
 
+/// The storage of the frames of other origins in a view's page, for as long as pages of the same
+/// origin are at the top. Nothing of it is written out, and the same origin at the top or under
+/// another page sees none of it.
+struct Framed {
+    top: Origin,
+    local: Rc<Partition>,
+    session: Rc<Partition>,
+}
+
+/// What gives the frames of a view their storage.
+#[derive(Clone)]
+pub(crate) struct FrameStorage {
+    local: Rc<Partition>,
+    session: Rc<Partition>,
+    cookies: Option<Arc<dyn DocumentCookies>>,
+    framed: Rc<RefCell<Option<Framed>>>,
+}
+
+impl FrameStorage {
+    pub(crate) fn new(engine: &Rc<Partition>, session: Rc<Partition>) -> Self {
+        Self {
+            local: engine.clone(),
+            session,
+            cookies: None,
+            framed: Rc::default(),
+        }
+    }
+
+    pub(crate) fn with_cookies(&self, cookies: Option<Arc<dyn DocumentCookies>>) -> Self {
+        Self {
+            cookies,
+            ..self.clone()
+        }
+    }
+
+    /// The storage of a frame document of `origin` under documents of the origins `ancestors`,
+    /// the page's first. It is the page's, cookies included, when all are of one origin.
+    /// Otherwise the frame gets its part of [`Framed`] and no cookies: those of a third party
+    /// are blocked. An opaque origin's asks end in a `SecurityError`.
+    pub(crate) fn of(&self, origin: &Origin, ancestors: &[Origin]) -> Option<Rc<PageStorage>> {
+        let top = ancestors.first()?;
+        if origin.is_opaque() || ancestors.iter().all(|a| a.same_origin(origin)) {
+            return Some(Rc::new(PageStorage {
+                origin: origin.clone(),
+                local: self.local.clone(),
+                session: self.session.clone(),
+                cookies: self.cookies.clone(),
+            }));
+        }
+        let mut framed = self.framed.borrow_mut();
+        if framed.as_ref().is_none_or(|f| !f.top.same_origin(top)) {
+            *framed = Some(Framed {
+                top: top.clone(),
+                local: self.local.framed(),
+                session: self.session.framed(),
+            });
+        }
+        framed.as_ref().map(|f| {
+            Rc::new(PageStorage {
+                origin: origin.clone(),
+                local: f.local.clone(),
+                session: f.session.clone(),
+                cookies: None,
+            })
+        })
+    }
+}
+
 impl PageStorage {
     pub(crate) fn new(view: &crate::View, origin: Origin) -> Self {
         let cookies = view.net.fetcher.as_ref().and_then(|f| f.document_cookies());
         Self {
             origin,
             cookies,
-            local: view.local_storage.clone(),
-            session: view.session_storage.clone(),
+            local: view.storage.local.clone(),
+            session: view.storage.session.clone(),
         }
     }
 
@@ -251,8 +343,8 @@ impl PageStorage {
 
 impl StorageHost for PageStorage {
     fn estimate(&self) -> Result<(usize, usize), StorageError> {
-        let local = self.local.with(&self.origin, |v| Ok(v.units * 2))?;
-        let session = self.session.with(&self.origin, |v| Ok(v.units * 2))?;
+        let local = self.local.with(&self.origin, true, |v| Ok(v.units * 2))?;
+        let session = self.session.with(&self.origin, true, |v| Ok(v.units * 2))?;
         let indexed = self
             .local
             .indexed
@@ -279,7 +371,7 @@ impl StorageHost for PageStorage {
         if let Some(area) = areas.get(&self.origin) {
             return Ok(area.clone());
         }
-        if areas.len() >= MAX_ORIGINS {
+        if areas.len() >= self.local.areas {
             return Err(StorageError::QuotaExceeded);
         }
         let area = Rc::new(lode_js::dom::storage::DatabaseArea::new(
@@ -294,24 +386,24 @@ impl StorageHost for PageStorage {
 
     fn len(&self, area: Area) -> Result<usize, StorageError> {
         self.partition(area)
-            .with(&self.origin, |v| Ok(v.entries.len()))
+            .with(&self.origin, true, |v| Ok(v.entries.len()))
     }
 
     fn key(&self, area: Area, index: usize) -> Result<Option<Vec<u16>>, StorageError> {
-        self.partition(area).with(&self.origin, |v| {
+        self.partition(area).with(&self.origin, true, |v| {
             Ok(v.entries.get(index).map(|e| e.key.clone()))
         })
     }
 
     fn get(&self, area: Area, key: &[u16]) -> Result<Option<Vec<u16>>, StorageError> {
-        self.partition(area).with(&self.origin, |v| {
+        self.partition(area).with(&self.origin, true, |v| {
             Ok(v.index(key).map(|i| v.entries[i].value.clone()))
         })
     }
 
     fn change(&self, area: Area, change: StorageChange<'_>) -> Result<(), StorageError> {
         let partition = self.partition(area);
-        partition.with(&self.origin, |values| {
+        partition.with(&self.origin, false, |values| {
             values.change(change, partition.limit, || {
                 if let Some(backend) = &partition.backend {
                     backend.apply(&self.origin, change)?;

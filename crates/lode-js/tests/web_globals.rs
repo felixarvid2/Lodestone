@@ -183,6 +183,34 @@ fn clone_builtins_preserves_shared_buffers_cycles_and_file_identity() {
     );
 }
 
+/// What an object is goes by the data it holds, not by its prototype.
+#[test]
+fn clone_sees_through_subclasses_and_changed_prototypes() {
+    check(
+        r#"
+    const out=[], copy=v=>{try{return structuredClone(v)}catch(e){return {failed:e.name}}};
+    class MyError extends RangeError{constructor(m){super(m);this.name="MyError";this.code=7}}
+    const e=copy(new MyError("m"));
+    out.push(e.constructor===Error,e.message,e.name,"code" in e,/clone|eval|:/.test(e.stack)&&typeof e.stack);
+    const named=new Error("n",{cause:1});named.name="TypeError";
+    const n=copy(named);out.push(n instanceof TypeError,n.cause,n.stack===named.stack);
+    class M extends Map{} class L extends Array{} class U extends Uint8Array{}
+    const m=copy(new M([[1,2]])),l=copy(L.of(1,2)),u=copy(new U([3,4]));
+    out.push(m.constructor===Map&&m.get(1),l.constructor===Array&&l.length,u.constructor===Uint8Array&&u[1]);
+    const d=Object.setPrototypeOf(new Date(5),null);out.push(copy(d).getTime());
+    out.push(JSON.stringify(copy(Object.setPrototypeOf({a:1},Map.prototype))),copy(Object.create(Error.prototype)).constructor===Object);
+    const x=copy(new DOMException("why","AbortError"));out.push(x instanceof DOMException,x.name,x.message,x.code);
+    class P{constructor(){this.y=1}get z(){return 2}} const p=copy(new P());out.push(p.constructor===Object,JSON.stringify(p));
+    out.push(copy(Object.create(null)).constructor===Object,copy(Object("s")).length);
+    for(const v of [Promise.resolve(),new WeakSet(),new Proxy({},{}),new URL("https://a/"),new TextEncoder(),RegExp.prototype])
+        out.push(copy(v).failed);
+    out.join("|")
+    "#,
+        "true|m|Error|false|string|true|1|true|2|2|4|5|{\"a\":1}|true|true|AbortError|why|20|\
+            true|{\"y\":1}|true|1|DataCloneError|DataCloneError|DataCloneError|DataCloneError|DataCloneError|",
+    );
+}
+
 #[test]
 fn a_clone_reads_accessors_once_in_key_order() {
     check(

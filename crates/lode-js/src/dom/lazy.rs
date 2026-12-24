@@ -207,6 +207,11 @@ impl Lazy {
         Ok(lazy)
     }
 
+    /// The primordials the bindings deferred from here on get.
+    pub(super) fn record(&self) -> &JsObject {
+        &self.record
+    }
+
     /// The context's installer.
     pub(super) fn of(ctx: &Context) -> JsResult<Self> {
         ctx.get_data::<Self>().cloned().ok_or_else(illegal)

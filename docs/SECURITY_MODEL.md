@@ -1635,8 +1635,13 @@ Chrome's `CanNavigate`, which also accepts a same-origin ancestor of that frame)
 (inherited like the other tokens; without it a click or key on a submit button validates
 nothing and fires no `submit` event, a script's `requestSubmit()` fires its own event in the
 frame's realm but sends nothing, and `FormSubmissionBlocked` reports `Sandboxed`), and its submissions follow the link rules above
-for their target (see Part 3 of the form controls). The CSP `sandbox` directive is not honoured. A frame has no storage and
-no `document.cookie`. Its requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
+for their target (see Part 3 of the form controls). The CSP `sandbox` directive is not honoured. A frame whose
+ancestors are all of its origin has the page's storage and `document.cookie`. A frame of another
+origin has `localStorage`, `sessionStorage` and IndexedDB of its own, apart from what its origin has at
+the top or under another page, and no cookies: `document.cookie` is empty and a write does nothing.
+That storage is kept in memory only, never given to a `StorageBackend`, and is dropped when a page of
+another origin comes to the top. It has room for 16 origins with 2 MiB in each area. A frame with an
+opaque origin gets a `SecurityError`. A frame's requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
 carry the top-level page's URL, so the third-party cookie rule applies to them: a frame of another
 site sends and stores no cookies, even towards its own site. The navigations a frame script asks
 for are dropped (`javascript:` URLs throw), except form submissions (`form.submit()`,
@@ -2727,7 +2732,7 @@ The document cookie serializer supplies both the text and Cookie Store metadata.
 HttpOnly, path, domain, SameSite, transport and header size decisions are shared. Cookie Store
 actions use the active document URL only (up to 4096 units for a supplied URL). Set and delete
 go through the document setter and the existing 4096-byte jar limit. Events compare only
-visible entries. No extra storage host is supplied to frames.
+visible entries. Frames of the page's own origin share it; others see no cookies.
 
 Beacon and keepalive share a 65536-byte pending body budget per document, charged in bytes
 after encoding and released on completion or abort. Request construction, header filtering,
