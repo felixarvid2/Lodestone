@@ -953,6 +953,7 @@ impl Builder<'_> {
         if style.display == Display::Inline && !self.doc.quirks_mode() {
             fallback.width = LengthPercentageAuto::Auto;
             fallback.height = LengthPercentageAuto::Auto;
+            fallback.aspect_ratio = None;
         }
         // Clip the label to a constrained box without changing the baseline
         // or overriding an author's scroll container.

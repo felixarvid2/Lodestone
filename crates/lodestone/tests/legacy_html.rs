@@ -158,3 +158,20 @@ fn an_empty_url_attribute_is_the_address_of_the_document() {
     );
     assert_eq!(log(&mut v), ["https://example.test/"]);
 }
+
+/// The text of a broken image in a line has the size of a text, whatever ratio the image is given;
+/// any other broken image keeps the place of the image.
+#[test]
+fn the_ratio_of_an_image_does_not_size_its_alternative_text() {
+    let mut v = view(
+        "<style>img{width:100px;height:auto}</style>
+        <div><img src=data:image/png,x width=400 height=300 alt='Some text'></div>
+        <div><img src=data:image/png,x alt='Some text' style='aspect-ratio:2'></div>
+        <div><img src=data:image/png,x width=400 height=300 alt=''></div>
+        <div><img src=data:image/png,x width=400 height=300></div>
+        <div><img src=data:image/png,x width=400 height=300 alt='Some text' style='display:block'></div>
+        <div style='display:flex'><img src=data:image/png,x width=400 height=300 alt='Some text'></div>
+        <script>console.log([...document.images].map(i => i.offsetHeight).join())</script>",
+    );
+    assert_eq!(log(&mut v), ["20,20,75,75,75,75"]);
+}
