@@ -1306,8 +1306,15 @@ decompressed, the Brotli output is read under the declared stream size plus one 
 rebuilt `sfnt` (glyf reconstruction included) is capped at 64 MiB, a glyph has at most 16384 points
 (`MAX_WOFF2_GLYPH_POINTS`) and a font at most 65535 glyphs (`MAX_WOFF2_GLYPHS`, the 16-bit field); every read of the
 seven glyf streams is bounds checked, UIntBase128 and 255UInt16 values are validated as the spec requires, coordinates
-that leave 16 bits, reserved bits and versions, and inconsistent `glyf`/`loca`/`hmtx` transforms are errors. Font
-collections (`ttcf`) are rejected. The `lode-fuzz` target `woff2` covers the decoder. A face is fetched only when a computed style names its family, so declaring many faces costs
+that leave 16 bits, reserved bits and versions, and inconsistent `glyf`/`loca`/`hmtx` transforms are errors.
+Font collections (`.ttc`/`.otc`, and WOFF2 `ttcf` collections rebuilt into a TTC) are validated before
+use: TTC header version 1.0 or 2.0, at most 256 faces (`MAX_COLLECTION_FACES`), every face offset inside the file
+on a 4-byte boundary, at most 64 tables per face (`MAX_WOFF_TABLES`), and for WOFF2 at most 64 × 256 directory
+entries with in-range unique per-face table indices and the same `glyf`/`loca`/`hmtx` transform checks per face.
+Collection output (including per-font directories and padding) is capped at `MAX_WEB_COLLECTION_BYTES` (64 MiB +
+512 KiB); table data slots share one 64 MiB budget. Family names of collection faces are read up to 256 characters
+for selection. Unusable member faces are skipped. WOFF 1.0 containers with a `ttcf` flavor are refused with
+`UnsupportedFormat`. The `lode-fuzz` target `woff2` covers the decoder and `WebFont::parse` covers raw collections. A face is fetched only when a computed style names its family, so declaring many faces costs
 nothing until they are used. Fonts are parsed lazily by skrifa; one it rejects, or without a usable character map or
 metrics, fails the load and the next `src` entry is tried. The parse of a fetched font runs on a worker thread. Fonts
 follow the image policy except mixed content: an `http:` font on an `https:` page is blocked (not upgraded); `file:`

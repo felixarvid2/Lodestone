@@ -29,7 +29,7 @@ Last updated: 2026-12-22
 | 3 | CSS and style | **Implemented** (minimal scope) |
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
-| 6 | Resource loading, navigation, input, security boundaries | **Implemented** (partial; M3.0 to M3.12 done, including the phase 6 security review M3.12). Loading: async navigation, redirects, MIME sniffing, session history, `http(s)` through `http-client` (the shell enables the network only with `--allow-network`), external style sheets and `@import`, images (PNG, JPEG, GIF first frame, WebP), web fonts (WOFF, WOFF2), an opt-in memory HTTP cache and cookie jar, CSP, CORS and `Referrer-Policy` (partial), mixed content blocking. Input: hit testing, focus and keyboard navigation, `:hover`/`:active`/`:focus-visible` from real state, scroll containers and overlay scrollbars, text selection, form controls with GET and POST submission, find in page, zoom, `<iframe>` (parts 1 to 3i). Not done: clipboard and download handling in the shell. See [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) |
+| 6 | Resource loading, navigation, input, security boundaries | **Implemented** (partial; M3.0 to M3.12 done, including the phase 6 security review M3.12). Loading: async navigation, redirects, MIME sniffing, session history, `http(s)` through `http-client` (the shell enables the network only with `--allow-network`), external style sheets and `@import`, images (PNG, JPEG, GIF first frame, WebP), web fonts (WOFF, WOFF2, TTC/OTC collections), an opt-in memory HTTP cache and cookie jar, CSP, CORS and `Referrer-Policy` (partial), mixed content blocking. Input: hit testing, focus and keyboard navigation, `:hover`/`:active`/`:focus-visible` from real state, scroll containers and overlay scrollbars, text selection, form controls with GET and POST submission, find in page, zoom, `<iframe>` (parts 1 to 3i). Not done: clipboard and download handling in the shell. See [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) |
 | 7 | JavaScript (evaluate Boa; DOM bindings) | **Partial**. The Boa gate (D11) passed with caveats; `lodestone` runs inline classic `<script>` elements while parsing behind `EngineConfig::scripting` (off by default, D16) with a minimal `console`, error events and the core DOM bindings (D17: interfaces, lookup, selectors, tree mutation) and CSSOM basics (`getBoundingClientRect`, `getComputedStyle`, a forced flush from script). Timers, `requestAnimationFrame`, `queueMicrotask`, `performance.now()` and unhandled-rejection reports run from `View::pump`. Events: `EventTarget`, `Event` and the mouse/keyboard/focus/input/custom interfaces, listeners and `on*` handlers, input dispatch with `preventDefault`. HTTP(S) classic script loading supports blocking, async and deferred execution; module scripts load with import maps; frames get script contexts of their own. Both M4 application tests pass (2026-12-14). Remaining work: test262 and WPT through WebDriver in CI, workers, WebSocket, shadow DOM, WebAssembly and the sandbox |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** (not started; the phase 6 security review it waits on is done) |
 
@@ -1030,8 +1030,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   resource policy asked per hop, `ResourceBlocked` events with destination `Font`); the `src` list is tried in
   order, an entry that is blocked, unreadable, too big or not a font moves on. TrueType, OpenType, WOFF 1.0
   (zlib) and WOFF2 (Brotli, glyf/loca/hmtx transforms undone, `lode_text::woff2`), all rebuilt into an `sfnt` by
-  `lode_text::WebFont`; a font skrifa rejects, without a usable character
-  map or metrics, or a bad container is a failed load. `lode-text` keeps the faces per page
+  `lode_text::WebFont`; `.ttc`/`.otc` collections and WOFF2 collections are rebuilt as a TTC and registered as
+  one face, choosing among the usable member faces by matching `name` family and the rule's weight, style and
+  width (midpoint of a weight range, or 400 when the rule leaves it to the font; the first member wins ties); a
+  face skrifa rejects, without a usable character map or metrics, or a bad container is a failed load (unusable
+  members of a collection are skipped). `lode-text` keeps the faces per page
   (`FontContext::fork`, `add_web_face`), tries them before system and bundled faces of the same
   family, matches style then weight per CSS Fonts 4 §5.2 (later rule wins ties) and picks the
   face per character from the `unicode-range` (sibling faces of the family, then the usual fallback).
@@ -1041,14 +1044,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (`MAX_VARIATION_INSTANCES` 4096); the metric overrides replace ascent, descent and line gap in
   `FontContext::metrics` as ratios of the adjusted font size, and `size-adjust` scales the face's
   outlines, advances and metrics (overrides included) in shaping, metrics, decorations, outlines and
-  `ex` / `ch` units. Not done: font collections
-  (also as WOFF2),
-  `local()` sources, `font-stretch` matching,
+  `ex` / `ch` units. Not done: collection named instances and selecting a collection member by variation axes
+  (the member's default attributes are used), WOFF 1.0 collection containers, `local()` sources, `font-stretch` matching,
   synthetic bold or oblique for web families, `@font-face` in `@container`, `FontFace` API,
   `font-display` timing. `font-feature-settings` and `font-variation-settings` descriptors set
   default features and axis values for the face, overridden by element properties. Caps: 256
   rules per sheet and per page, 16 `src` entries, 256 `unicode-range` ranges, 256 faces per page, 16 MiB per
-  font and 64 MiB of font data per page, 64 MiB decoded WOFF / WOFF2, 16384 points per WOFF2 glyph (`docs/SECURITY_MODEL.md`).
+  font and 64 MiB of font data per page, 64 MiB decoded WOFF / WOFF2 table data (collections: up to 64 MiB + 512 KiB
+  of headers, at most 256 faces and 64 tables per face), 16384 points per WOFF2 glyph (`docs/SECURITY_MODEL.md`).
   Fonts are fetched in CORS mode with same-origin credentials (CSS Fonts 4 section 4.9): a cross-origin `http(s)`
   font needs `Access-Control-Allow-Origin` (`*` or the page origin), else that `src` entry fails (see the CORS entry).
 - Shaping (harfrust), metrics and outlines (skrifa): **Implemented** (minimal scope)

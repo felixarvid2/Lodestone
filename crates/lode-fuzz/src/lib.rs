@@ -377,13 +377,22 @@ pub fn fuzz_image_decode(data: &[u8]) {
 /// the public parser, which also runs the font parser on whatever the decoder accepts.
 pub fn fuzz_woff2(data: &[u8]) {
     if let Ok(sfnt) = lode_text::decode_woff2(data) {
-        assert!(sfnt.len() <= lode_text::MAX_WEB_FONT_BYTES + 12 + 20 * lode_text::MAX_WOFF_TABLES);
-        assert!(sfnt.len() % 4 == 0 && sfnt.len() >= 12);
-        let sum = sfnt.chunks(4).fold(0u32, |s, c| {
-            s.wrapping_add(u32::from_be_bytes([c[0], c[1], c[2], c[3]]))
-        });
-        let has_head = sfnt[12..].chunks(16).any(|e| e.starts_with(b"head"));
-        assert!(!has_head || sum == 0xB1B0_AFBA);
+        if sfnt.starts_with(b"ttcf") {
+            assert!(sfnt.len() <= lode_text::MAX_WEB_COLLECTION_BYTES);
+            assert!(sfnt.len() % 4 == 0 && sfnt.len() >= 20);
+            let count = u32::from_be_bytes([sfnt[8], sfnt[9], sfnt[10], sfnt[11]]) as usize;
+            assert!((1..=lode_text::MAX_COLLECTION_FACES).contains(&count));
+        } else {
+            assert!(
+                sfnt.len() <= lode_text::MAX_WEB_FONT_BYTES + 12 + 20 * lode_text::MAX_WOFF_TABLES
+            );
+            assert!(sfnt.len() % 4 == 0 && sfnt.len() >= 12);
+            let sum = sfnt.chunks(4).fold(0u32, |s, c| {
+                s.wrapping_add(u32::from_be_bytes([c[0], c[1], c[2], c[3]]))
+            });
+            let has_head = sfnt[12..].chunks(16).any(|e| e.starts_with(b"head"));
+            assert!(!has_head || sum == 0xB1B0_AFBA);
+        }
     }
     let _ = lode_text::WebFont::parse(data.to_vec());
 }
