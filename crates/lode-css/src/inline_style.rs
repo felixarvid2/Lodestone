@@ -46,8 +46,10 @@ pub struct InlineStyle(Vec<Entry>, bool);
 fn canonical(name: &str) -> String {
     if name.starts_with("--") {
         name.to_owned()
-    } else {
+    } else if name.bytes().any(|b| b.is_ascii_uppercase()) {
         crate::standard_name(&name.to_ascii_lowercase()).to_owned()
+    } else {
+        crate::standard_name(name).to_owned()
     }
 }
 
@@ -64,6 +66,7 @@ fn parse_entry(tokens: &[Token], ends: &[usize], chars: &[char], quirks: bool) -
     if important {
         end = tokens.iter().rposition(|t| *t == Token::Delim('!'))?;
     }
+    let name = canonical(name);
     let body = &tokens[colon + 1..end];
     let trimmed = trim_whitespace(body);
     let value = if trimmed.is_empty() {
@@ -75,15 +78,13 @@ fn parse_entry(tokens: &[Token], ends: &[usize], chars: &[char], quirks: bool) -
             .iter()
             .collect::<String>();
         let raw = raw.trim_matches(|c: char| c.is_ascii_whitespace());
-        let property = canonical(name);
         let quirk = parsed.iter().any(|d| d.quirk);
-        let text = match quirk.then(|| crate::quirks::plain_text(&property, body)) {
-            Some(Some(plain)) => specified::text(&property, &plain, MAX_RULE_LIST_BYTES),
-            _ => specified::value(&property, raw, trimmed, MAX_RULE_LIST_BYTES),
+        let text = match quirk.then(|| crate::quirks::plain_text(&name, body)) {
+            Some(Some(plain)) => specified::text(&name, &plain, MAX_RULE_LIST_BYTES),
+            _ => specified::value(&name, raw, trimmed, MAX_RULE_LIST_BYTES),
         };
         text.unwrap_or_else(|| raw.to_owned())
     };
-    let name = canonical(name);
     Some(Entry {
         // `display` sets a second one that has no name.
         wide: parsed.len() > 1 && name != "display",

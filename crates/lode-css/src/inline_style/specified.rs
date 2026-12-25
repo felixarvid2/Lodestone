@@ -283,9 +283,12 @@ pub(super) fn value(
         return Some(source.to_owned());
     }
     // A descriptor of an at-rule has names of its own.
-    let known = matches!(property, "size" | "inherits")
-        || crate::properties::longhands_of(property).is_some();
-    let own_names = !known || names(property);
+    let own_names = names(property)
+        || !matches!(property, "size" | "inherits")
+            && tokens
+                .iter()
+                .any(|t| matches!(t, Token::Ident(_) | Token::Function(_)))
+            && crate::properties::longhands_of(property).is_none();
     let one = tokens.len() == 1;
     let zero = length(property);
     let families = matches!(property, "font" | "font-family");
