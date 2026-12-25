@@ -83,20 +83,32 @@ fn detached(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue>
         .and_then(JsValue::as_object)
         .ok_or_else(illegal)?;
     if let Some(source) = args.get(1).and_then(AttrNode::from_value) {
-        return watch::detached(owner, root, &source.name, &proto, Some(&source));
+        return watch::detached(
+            owner,
+            root,
+            &source.name,
+            &proto,
+            watch::Initial::Copy(&source),
+        );
     }
     let name = args
         .get(1)
         .and_then(JsValue::as_string)
         .ok_or_else(illegal)?
         .to_std_string_escaped();
+    if let Some(ns) = args.get(3).and_then(JsValue::as_string) {
+        let ns = ns.to_std_string_escaped();
+        let (prefix, _) = super::node::qualified_attribute_name(&owner, &ns, &name)?;
+        let initial = watch::Initial::Named(&ns, prefix);
+        return watch::detached(owner, root, &name, &proto, initial);
+    }
     super::node::valid_attr_name(&name).map_err(|m| super::invalid_character(&owner, m))?;
     let name = if owner.xml.get().is_some() {
         name
     } else {
         name.to_ascii_lowercase()
     };
-    watch::detached(owner, root, &name, &proto, None)
+    watch::detached(owner, root, &name, &proto, watch::Initial::Named("", None))
 }
 
 /// `setAttributeNode`: sets the attribute of the element (the first argument) from a detached
@@ -198,6 +210,11 @@ pub(super) fn install(
                 lazy::ENUMERABLE | lazy::METHOD,
             ),
             (document, "createAttribute", lazy::ENUMERABLE | lazy::METHOD),
+            (
+                document,
+                "createAttributeNS",
+                lazy::ENUMERABLE | lazy::METHOD,
+            ),
             (&global, "NamedNodeMap", lazy::HIDDEN),
             (&global, "Attr", lazy::HIDDEN),
         ],

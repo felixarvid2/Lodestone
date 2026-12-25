@@ -335,6 +335,32 @@ fn set_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
     Ok(JsValue::undefined())
 }
 
+/// Validate both construction and assignment before interning a namespace.
+pub(super) fn qualified_attribute_name<'a>(
+    shared: &Shared,
+    ns: &str,
+    name: &'a str,
+) -> JsResult<(Option<&'a str>, &'a str)> {
+    valid_attr_name(name).map_err(|m| invalid_character(shared, m))?;
+    if ns.len() > 4096 {
+        return Err(shared.exc("QuotaExceededError", "the namespace is too long"));
+    }
+    let (prefix, local) = match name.split_once(':') {
+        Some((p, l)) => (Some(p), l),
+        None => (None, name),
+    };
+    if local.is_empty() || local.contains(':') || prefix == Some("") {
+        return Err(invalid_character(
+            shared,
+            "the attribute name is not a qualified name",
+        ));
+    }
+    if !xml::matching_namespace(ns, prefix, name) {
+        return Err(shared.exc("NamespaceError", "the namespace does not fit the name"));
+    }
+    Ok((prefix, local))
+}
+
 /// `setAttributeNS`. A name in no namespace is written as by `setAttribute`, with its Trusted
 /// Types sink and side effects. XLink and XML names without a prefix get the usual one, which is
 /// how the engine finds them (`xlink:href`).
@@ -352,23 +378,7 @@ fn set_attribute_ns(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     };
     let name = arg_string(args, 1, ctx)?;
     let (id, shared) = this_element(this)?;
-    valid_attr_name(&name).map_err(|m| invalid_character(&shared, m))?;
-    if ns.len() > 4096 {
-        return Err(shared.exc("QuotaExceededError", "the namespace is too long"));
-    }
-    let (prefix, local) = match name.split_once(':') {
-        Some((p, l)) => (Some(p), l),
-        None => (None, name.as_str()),
-    };
-    if local.is_empty() || local.contains(':') || prefix == Some("") {
-        return Err(invalid_character(
-            &shared,
-            "the attribute name is not a qualified name",
-        ));
-    }
-    if !xml::matching_namespace(&ns, prefix, &name) {
-        return Err(shared.exc("NamespaceError", "the namespace does not fit the name"));
-    }
+    let (prefix, local) = qualified_attribute_name(&shared, &ns, &name)?;
     if ns.is_empty() {
         let value = attribute_value(&shared, id, &name, value, ctx)?;
         // The default policy and string conversions are page code: resolve the receiver again.
@@ -424,7 +434,19 @@ pub(super) fn attribute_value(
     {
         return Ok(s.to_std_string_escaped());
     }
-    Ok(value.to_string(ctx)?.to_std_string_escaped())
+    let value = value.to_string(ctx)?;
+    // URL attributes are read as scalar values. A lone surrogate is a
+    // replacement character, never a backslash followed by a path segment.
+    if name.eq_ignore_ascii_case("href")
+        && read(shared, id, |d| {
+            d.element(id).is_some_and(|e| {
+                e.namespace == Namespace::Html && matches!(e.name.as_str(), "a" | "area" | "base")
+            })
+        })?
+    {
+        return Ok(value.to_std_string_lossy());
+    }
+    Ok(value.to_std_string_escaped())
 }
 
 /// The Trusted Types sink of setting the attribute `name` of the element (Trusted

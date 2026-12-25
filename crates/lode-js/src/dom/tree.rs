@@ -679,7 +679,10 @@ pub(super) fn set_text_content(
 /// `Node.prototype`: the mutation methods.
 pub(super) fn node_members(b: &mut Builder<'_>) {
     super::getter(b, "baseURI", |t, _, _| {
-        let (_, s) = this_wrapper(t)?;
+        let s = match super::traversal::AttrNode::from_value(t) {
+            Some(attr) => attr.owner,
+            None => this_wrapper(t)?.1,
+        };
         let url = super::navigation::base_uri(&s);
         Ok(boa_engine::JsString::from(url.as_ref().map_or("about:blank", |u| u.as_str())).into())
     });

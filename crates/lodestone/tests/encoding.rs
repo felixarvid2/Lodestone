@@ -420,6 +420,21 @@ fn script_title(page_type: &str, page: &[u8], script_type: &str, script: &[u8]) 
 const SCRIPT_1252: &[u8] = b"document.title = 'caf\xE9'";
 
 #[test]
+fn hyperlink_queries_use_the_pages_encoding_but_fragments_keep_utf8() {
+    let title = script_title(
+        "text/html; charset=windows-1252",
+        br#"<a href="/p?&#8224;&amp;x=&#20320;#&#8224;"></a><script src=/s.js></script>"#,
+        "text/javascript",
+        br#"const a = document.querySelector("a");
+            document.title = [a.search, a.hash, new URL(a.getAttribute("href"), document.URL).search].join("|");"#,
+    );
+    assert_eq!(
+        title.as_deref(),
+        Some("?%86&x=%26%2320320%3B|#%E2%80%A0|?%E2%80%A0&x=%E4%BD%A0")
+    );
+}
+
+#[test]
 fn http_charset_decodes_a_classic_script() {
     // The script's header charset wins over the page's UTF-8.
     let title = script_title(

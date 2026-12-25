@@ -413,6 +413,103 @@ fn a_frame_a_script_took_out_is_closed_at_once() {
 }
 
 #[test]
+fn discarded_blank_frames_leave_room_in_the_same_script_but_live_frames_still_count() {
+    big_stack(|| {
+        // Create the other live documents before the turn under test. Even a
+        // debug build then needs to initialize only two new realms in it.
+        let mut html = "<body>".to_string();
+        for _ in 1..lodestone::MAX_SCRIPTED_FRAMES {
+            html.push_str("<iframe srcdoc='<title>kept</title>'></iframe>");
+        }
+        let (mut v, _) = lines(page(&html), 0);
+        let log = eval(
+            &mut v,
+            r#"
+            const kept = document.querySelector("iframe"), w = kept.contentWindow;
+            const add = () => document.body.appendChild(document.createElement("iframe"));
+            const first = add(), old = first.contentWindow, oldDoc = first.contentDocument;
+            oldDoc.title = "gone";
+            const next = add();
+            // An inert blank document can still exist without a script realm.
+            console.log(next.contentWindow.DOMException === undefined);
+            first.remove();
+            const fresh = next.contentWindow;
+            console.log(fresh !== old, old.closed, oldDoc.title, fresh.document.title === "");
+            try { fresh.location = "http://[" }
+            catch(e) { console.log(e instanceof fresh.DOMException, e.name) }
+            console.log(kept.contentWindow === w, w.closed, w.document.title);
+        "#,
+        );
+        assert_eq!(
+            log,
+            [
+                "true",
+                "true true gone true",
+                "true SyntaxError",
+                "true false kept"
+            ]
+        );
+    });
+}
+
+#[test]
+fn borrowed_parse_from_string_uses_the_parsers_document_url() {
+    big_stack(|| {
+        let mock = page(
+            r#"<iframe src="https://a.test/child"></iframe><script>
+        onload=()=>{
+            const Child=frames[0].DOMParser;
+            const a=new DOMParser(),b=new Child();
+            history.replaceState(null,"","/moved");
+            console.log(Child.prototype.parseFromString.call(a,"<p>","text/html").URL,
+                DOMParser.prototype.parseFromString.call(b,"<r/>","text/xml").baseURI);
+        }</script>"#,
+        );
+        mock.respond("https://a.test/child", 200, &[HTML], b"<body>");
+        assert_eq!(
+            lines(mock, 1).1,
+            ["https://a.test/moved https://a.test/child"]
+        );
+    });
+}
+
+#[test]
+fn cloned_document_addresses_are_snapshots_without_a_navigation_host() {
+    big_stack(|| {
+        let mock = page(
+            r#"<iframe></iframe><script>
+        onload=()=>{
+            const frame=document.querySelector("iframe"), d=frame.contentDocument;
+            const base=d.createElement("base");
+            base.setAttribute("href","sub/");d.head.appendChild(base);
+            const deep=d.cloneNode(true), shallow=d.cloneNode(false);
+            base.setAttribute("href","source/");frame.remove();
+            console.log(deep.URL,deep.baseURI,shallow.baseURI,shallow.cloneNode(true).baseURI);
+            const b=shallow.createElement("base");b.setAttribute("href","new/");
+            shallow.appendChild(b);
+            deep.querySelector("base").setAttribute("href","data:,ignore");
+            console.log(deep.baseURI,shallow.baseURI,deep.location,shallow.defaultView);
+            const p=new DOMParser();
+            const html=p.parseFromString('<base href="other/"><a href="x">','text/html');
+            const xml=p.parseFromString('<root><base href="other/"/></root>','text/xml');
+            history.replaceState(null,"","/moved");
+            console.log(html.URL,html.documentURI,html.baseURI,html.querySelector("a").href);
+            console.log(xml.baseURI,html.cloneNode(false).URL,html.location,xml.defaultView);
+        }</script>"#,
+        );
+        assert_eq!(
+            lines(mock, 4).1,
+            [
+                "about:blank https://a.test/sub/ https://a.test/sub/ https://a.test/sub/",
+                "https://a.test/page https://a.test/new/ null null",
+                "https://a.test/page https://a.test/page https://a.test/other/ https://a.test/other/x",
+                "https://a.test/page https://a.test/page null null",
+            ]
+        );
+    });
+}
+
+#[test]
 fn a_frame_without_a_source_can_be_filled_at_once() {
     big_stack(|| {
         let mock = page(

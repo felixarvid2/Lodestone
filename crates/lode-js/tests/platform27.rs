@@ -1791,6 +1791,13 @@ ok(s.serializeToString(impl.createDocumentType("html"))==="<!DOCTYPE html>","pla
 ok(s.serializeToString(impl.createDocumentType("r","","urn:id"))==='<!DOCTYPE r SYSTEM "urn:id">',"system");
 ok(s.serializeToString(impl.createDocumentType("r","id"))==='<!DOCTYPE r PUBLIC "id">',"public only");
 throws("QuotaExceededError",()=>impl.createDocumentType("r","x".repeat(16384),"x"));
+for(const name of ["","1root",".x","a::b","<x","a/b","a\u000bb","\u00a0","🍒"]){
+    const dt=impl.createDocumentType(name);
+    ok(dt.name===name&&dt.nodeName===name,"doctype name "+name);
+}
+for(const name of ["a\0b","a b",">","\t","\f","\n","\r","a".repeat(1025)]){
+    throws("InvalidCharacterError",()=>impl.createDocumentType(name));
+}
 "###,
     );
 }

@@ -128,7 +128,11 @@ pub(super) fn clone_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) ->
     }
     drop((doc, scripts));
     if let Some(d) = other {
-        return crate::dom::markup::create_document(ctx, d, shared.xml.get());
+        let address = crate::dom::markup::address::Address::cloned(&shared, deep);
+        let value = crate::dom::markup::create_document(ctx, d, shared.xml.get())?;
+        let (_, clone) = this_document(&value)?;
+        clone.charset.set(shared.charset.get());
+        return address.attach(value);
     }
     wrap(&shared, ids[0])
 }

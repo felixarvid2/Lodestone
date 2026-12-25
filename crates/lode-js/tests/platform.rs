@@ -1110,6 +1110,30 @@ fn audio_creation_and_error_delivery_keep_the_original_dom_operations() {
 }
 
 #[test]
+fn links_serialize_like_urls_without_writing_back_on_read() {
+    check(
+        r###"
+        for(const tag of ["a","area"]){
+            const link=d.createElement(tag);
+            link.setAttribute("href","file://host///a/../b");
+            ok(link.href==="file://host///b"&&link.pathname==="///b","empty segments");
+            ok(link.getAttribute("href")==="file://host///a/../b","raw href");
+            link.pathname="//dir/x";
+            ok(link.href==="file://host//dir/x","setter");
+            link.href="https://XN--/foo";
+            ok(link.href==="https://xn--/foo"&&link.hostname==="xn--","ASCII domain");
+            link.href="non-special:opaque  ?x";
+            ok(link.href==="non-special:opaque %20?x","opaque space");
+            link.setAttribute("HREF","http://example.test/a\ud800b");
+            ok(link.href==="http://example.test/a%EF%BF%BDb","surrogate");
+            link.href="http://[";
+            ok(link.href==="http://["&&link.protocol===":","failure");
+        }
+    "###,
+    );
+}
+
+#[test]
 fn link_components_keep_temporary_urls_and_text_off_page_prototypes() {
     check(
         r###"
@@ -3651,6 +3675,35 @@ fn attribute_copies_keep_names_values_and_the_destination_document() {
         ok(fromRemoved.value==="first"&&fromRemoved.prefix==="å","removed source");
         throws("NotSupportedError",()=>a.setAttributeNodeNS(imported));
         ok(imported.ownerElement===null&&imported.value==="copy","attachment guard");
+    "###,
+    );
+}
+
+#[test]
+fn namespace_attributes_keep_their_owner_base_and_qualified_name() {
+    check(
+        r###"
+        const x=d.implementation.createHTMLDocument();
+        const base=x.createElement("base");
+        base.setAttribute("href","https://example.test/");x.head.appendChild(base);
+        const src=x.createAttributeNS("urn:alpha","å:Key");
+        src.value="before";
+        const copy=src.cloneNode();
+        src.value="after";
+        ok(copy.name==="å:Key"&&copy.localName==="Key"&&copy.prefix==="å","qualified name");
+        ok(copy.value==="before"&&copy.namespaceURI==="urn:alpha","detached value");
+        ok(copy.baseURI==="https://example.test/"&&d.importNode(copy).baseURI===d.baseURI,"owner base");
+        ok(base.getAttributeNode("href").baseURI===copy.baseURI,"attached base");
+        ok(x.createAttributeNS(null,"MiXeD").name==="MiXeD","preserve case");
+        throws("NotSupportedError",()=>a.setAttributeNodeNS(copy));
+        throws("NamespaceError",()=>d.createAttributeNS(null,"p:k"));
+        throws("NamespaceError",()=>d.createAttributeNS("urn:x","xml:k"));
+        throws("InvalidCharacterError",()=>d.createAttributeNS("x","a b"));
+        throws("QuotaExceededError",()=>d.createAttributeNS("a".repeat(4097),"x"));
+        throws("TypeError",()=>d.createAttributeNS("x"));
+        const div=d.createElementNS("http://www.w3.org/1999/xhtml","p:div");
+        ok(div instanceof HTMLDivElement&&div.cloneNode() instanceof HTMLDivElement,"interface");
+        ok(div.prefix==="p"&&div.localName==="div","element name");
     "###,
     );
 }
