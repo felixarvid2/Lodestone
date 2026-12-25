@@ -132,6 +132,9 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-25: gate 1, Ferrite Lodestone 0.1.0-alpha.2 is published, with scripts on in the sandbox and a
+  profile of its own. A new user can start it, and it and an installed Ferrite do not notice each other
+  ([the record](M6_VERIFICATION.md#gate-1-delivery)). It takes another release, from the tested commit.
 - 2026-12-24, late night: gate 2, a frame of another origin may go on to a third, as a card payment does
   by way of the buyer's bank, and back to the shop's own origin (D27). A CSP around it no longer holds
   it to one address. The page may send its frame to another origin with a form, a script, a link or a

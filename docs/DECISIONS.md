@@ -490,6 +490,10 @@ engine, and it would run unsandboxed pages inside the browser people use every d
 
 **Revisit** when the engine has a renderer sandbox (D12) or the owner wants the setting of D14.
 
+**Update, 2026-12-25.** The sandboxed renderer of D12 exists, so 0.1.0-alpha.2 runs JavaScript in it by
+default and has an address bar, tabs and a profile of its own. It stays a separate download: the
+owner decided on 2026-12-21 that the setting of D14 is not part of M6.
+
 **Consequences.** People can try the engine without touching Ferrite. The release notes must
 say what it is: a test host with no sandbox and no JavaScript, one process, HTTP/1.1, no
 address bar. A new Lodestone in the alpha is a change of the pinned commit in Ferrite.
