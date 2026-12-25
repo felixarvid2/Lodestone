@@ -673,6 +673,11 @@ fn min_border_height(style: &ComputedStyle, cbw: f32) -> f32 {
     }
 }
 
+/// The `height` of a row: a minimum. The padding, border and `box-sizing` of a row do not apply.
+fn row_height(style: &ComputedStyle) -> f32 {
+    content_size(&style.height, None, 0.0, lode_css::BoxSizing::ContentBox).unwrap_or(0.0)
+}
+
 /// The style of a row or row group box: borders do not apply to them in the separated model
 /// (§17.6.1).
 fn internal_style(node: &BoxNode) -> SharedStyle {
@@ -803,7 +808,7 @@ impl<'b> Rows<'b> {
     fn start(&mut self, row: &RowRef<'_>, y: f32) {
         self.rows.push(RowInfo {
             top: y,
-            height: min_border_height(&row.node.style, 0.0),
+            height: row_height(&row.node.style),
             base: 0.0,
             below: 0.0,
         });
