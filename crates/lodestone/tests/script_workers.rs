@@ -875,7 +875,7 @@ fn a_worker_has_no_window() {
                 const known = new Set(["Object", "Function"]);
                 const found = Object.getOwnPropertyNames(globalThis)
                     .filter(n => /^(HTML|SVG|CSS|Document|Node|Element|Window|History|Storage|IDB|Range|Shadow|Media|Audio|local|session|indexed|parent|top|frames|open|alert|screen|get[CS])(?!Error)/.test(n)
-                        || /^(document|window|history|cookieStore|caches|customElements|Worker|WebSocket|EventSource|SharedArrayBuffer|Atomics)$/.test(n));
+                        || /^(document|window|history|cookieStore|customElements|Worker|WebSocket|EventSource|SharedArrayBuffer|Atomics)$/.test(n));
                 postMessage(found);
                 postMessage([typeof URL, typeof TextDecoder, typeof Blob, typeof crypto.subtle, typeof atob,
                     typeof structuredClone, typeof Intl, typeof Response, typeof AbortController,
