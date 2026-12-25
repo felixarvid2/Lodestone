@@ -854,7 +854,7 @@ pub(crate) fn parse(name: &str, toks: &[Token]) -> Option<Vec<(Prop, TransitionV
 // ---- values ----
 
 /// The properties that interpolate (see the module documentation).
-pub const ANIMATABLE_COUNT: usize = 74;
+pub const ANIMATABLE_COUNT: usize = 81;
 pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Color,
     Prop::BackgroundColor,
@@ -923,6 +923,13 @@ pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::StrokeWidth,
     Prop::StrokeDasharray,
     Prop::StrokeDashoffset,
+    Prop::Cx,
+    Prop::Cy,
+    Prop::R,
+    Prop::Rx,
+    Prop::Ry,
+    Prop::X,
+    Prop::Y,
     Prop::FlexBasis,
     Prop::VerticalAlign,
     // Discrete: only with `allow-discrete` (see `Run::value`).
@@ -1026,6 +1033,13 @@ fn prop_name(p: Prop) -> &'static str {
         Prop::StrokeWidth => "stroke-width",
         Prop::StrokeDasharray => "stroke-dasharray",
         Prop::StrokeDashoffset => "stroke-dashoffset",
+        Prop::Cx => "cx",
+        Prop::Cy => "cy",
+        Prop::R => "r",
+        Prop::Rx => "rx",
+        Prop::Ry => "ry",
+        Prop::X => "x",
+        Prop::Y => "y",
         Prop::FlexBasis => "flex-basis",
         Prop::VerticalAlign => "vertical-align",
         Prop::PointerEvents => "pointer-events",
@@ -1271,6 +1285,11 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
         Prop::StrokeWidth => V::Lp(svg_style(s).stroke_width.clone()),
         Prop::StrokeDasharray => V::Dashes(svg_style(s).stroke_dasharray.clone()),
         Prop::StrokeDashoffset => V::Lp(svg_style(s).stroke_dashoffset.clone()),
+        Prop::Cx | Prop::Cy | Prop::R | Prop::Rx | Prop::Ry | Prop::X | Prop::Y => {
+            let own = s.svg_own.as_deref();
+            let length = own.and_then(|o| o.geometry.length(p)?.clone());
+            V::Lp(length.unwrap_or(crate::LengthPercentage::Px(0.0)))
+        }
         Prop::PointerEvents => V::PointerEvents(s.pointer_events),
         Prop::FlexBasis => V::FlexBasis(s.flex_basis.clone()),
         Prop::VerticalAlign => V::VerticalAlign(s.vertical_align.clone()),
@@ -1609,6 +1628,15 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
         (Prop::StrokeWidth, V::Lp(v)) => set_svg(s, |svg| svg.stroke_width = v.clone()),
         (Prop::StrokeDasharray, V::Dashes(v)) => set_svg(s, |svg| svg.stroke_dasharray = v.clone()),
         (Prop::StrokeDashoffset, V::Lp(v)) => set_svg(s, |svg| svg.stroke_dashoffset = v.clone()),
+        (Prop::Cx | Prop::Cy | Prop::R | Prop::Rx | Prop::Ry | Prop::X | Prop::Y, V::Lp(v)) => {
+            let mut own = (s.svg_own.as_deref())
+                .unwrap_or(crate::svg::SvgOwnStyle::initial())
+                .clone();
+            if let Some(at) = own.geometry.length_mut(p) {
+                *at = Some(v.clone());
+            }
+            s.svg_own = Some(Arc::new(own));
+        }
         (Prop::PointerEvents, V::PointerEvents(v)) => s.pointer_events = *v,
         (Prop::FlexBasis, V::FlexBasis(v)) => s.flex_basis = v.clone(),
         (Prop::VerticalAlign, V::VerticalAlign(v)) => s.vertical_align = v.clone(),

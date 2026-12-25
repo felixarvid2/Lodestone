@@ -1512,6 +1512,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         out.push_str(cursor(s.cursor));
         out
     }),
+    ("cx", |s, _| svg(s, Prop::Cx)),
+    ("cy", |s, _| svg(s, Prop::Cy)),
+    ("d", |s, _| svg(s, Prop::D)),
     ("direction", |s, _| {
         match s.direction {
             Direction::Ltr => "ltr",
@@ -1982,6 +1985,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         position_try_order_text(s.position_try_order)
     }),
     ("quotes", |s, _| text::quotes(s)),
+    ("r", |s, _| svg(s, Prop::R)),
     ("right", |s, u| inset(s, u, 1)),
     ("rotate", |s, _| rotate(s)),
     ("row-gap", |s, _| gap(s.row_gap.clone())),
@@ -2003,6 +2007,8 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("rx", |s, _| svg(s, Prop::Rx)),
+    ("ry", |s, _| svg(s, Prop::Ry)),
     ("scale", |s, _| scale(s)),
     ("scroll-behavior", |s, _| {
         if s.smooth_scroll { "smooth" } else { "auto" }.into()
@@ -2452,6 +2458,8 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("x", |s, _| svg(s, Prop::X)),
+    ("y", |s, _| svg(s, Prop::Y)),
     ("z-index", |s, _| {
         s.z_index.map_or("auto".into(), |z| z.to_string())
     }),

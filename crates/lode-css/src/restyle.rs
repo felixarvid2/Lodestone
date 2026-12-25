@@ -61,7 +61,7 @@
 //! results depend on the
 //! order of the walk).
 
-use lode_dom::{Document, Mutation, MutationBatch, NodeId, States};
+use lode_dom::{Document, Mutation, MutationBatch, Namespace, NodeId, States};
 use std::rc::Rc;
 
 use crate::cascade::{IncState, LayerKeys, MAX_INDEXED_SELECTORS, Pass, candidates, layer_keys};
@@ -1446,7 +1446,7 @@ fn restyle_from(
             if sized {
                 styled.note_first_style(node, old.clone(), old_pseudos.clone());
             }
-            let k = classify_visit(styled, node, old.as_deref(), &old_pseudos);
+            let k = classify_visit((doc, styled), node, old.as_deref(), &old_pseudos);
             if k != ChangeKind::None {
                 out_changes.push((node, k));
                 kind = kind.max(k);
@@ -1486,7 +1486,7 @@ fn restyle_from(
 }
 
 fn classify_visit(
-    styled: &StyledDocument,
+    (doc, styled): (&Document, &StyledDocument),
     node: NodeId,
     old: Option<&crate::ComputedStyle>,
     old_pseudos: &crate::PseudoSet,
@@ -1498,7 +1498,15 @@ fn classify_visit(
         // A new element without a box (a `<script>`) adds nothing to the tree.
         None if new.display == crate::Display::None => return ChangeKind::None,
         None => return ChangeKind::BoxTree,
-        Some(old) => classify(old, new),
+        Some(old) => {
+            let shape = doc.element(node).is_some_and(|e| {
+                e.namespace == Namespace::Svg && matches!(e.name.as_str(), "rect" | "image")
+            });
+            match shape {
+                true => crate::change::classify_shape(old, new),
+                false => classify(old, new),
+            }
+        }
     };
     let new_pseudos = styled.pseudos(node);
     if new_pseudos != *old_pseudos {

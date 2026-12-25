@@ -694,6 +694,11 @@ impl PathData<'_> {
 
 /// `path()`: SVG path data as the commands of a `shape()`, in px. Data with an error is
 /// invalid (CSS Shapes 1 §3.1).
+/// Whether `d` is path data without an error.
+pub(crate) fn is_path(d: &str) -> bool {
+    path_shape(d, false).is_some()
+}
+
 fn path_shape(d: &str, evenodd: bool) -> Option<SpecShape> {
     use SpecShapeCommand as C;
     let mut data = PathData(d.as_bytes());

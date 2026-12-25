@@ -2719,3 +2719,57 @@ fn a_page_scrolls_to_positioned_and_transformed_boxes() {
         assert!(layouts > 0, "the changes were not only painted");
     });
 }
+
+#[test]
+fn a_computed_style_lists_its_properties_by_index() {
+    big_stack(|| {
+        let (mut v, _) = load("<p id=a style='color:red'>x</p>");
+        assert_eq!(
+            one(
+                &mut v,
+                "const s=getComputedStyle(a),names=Array.prototype.slice.call(s);
+                 const copy=names.map(n=>n+':'+s.getPropertyValue(n));
+                 console.log(names.length===s.length,s[0]===s.item(0),s[s.length],
+                   names.every((n,i)=>n===s.item(i)&&n===[...s][i]),copy.includes('color:rgb(255, 0, 0)'),
+                   0 in s,s instanceof CSSStyleDeclaration,getComputedStyle(document.body)[3]===s[3],
+                   'use strict'&&(()=>{'use strict';try{s[0]='x';return 'set'}catch(e){return e.name}})())"
+            ),
+            "true true undefined true true true true true TypeError"
+        );
+    });
+}
+
+#[test]
+fn members_that_came_from_webkit() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<body style='margin:0'><div id=box style='height:100px;overflow:auto'>
+             <div style='height:300px'></div><p id=a style='margin:0;height:20px'>one<br>two</p>
+             <div style='height:300px'></div></div><div id=b>x<i>y</i>z</div>",
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                "const at=()=>box.scrollTop;const seen=[];
+                 a.scrollIntoViewIfNeeded();seen.push(at());
+                 box.scrollTop=290;a.scrollIntoViewIfNeeded();seen.push(at());
+                 box.scrollTop=0;a.scrollIntoViewIfNeeded(false);seen.push(at());
+                 box.scrollTop=310;a.scrollIntoViewIfNeeded(false);seen.push(at());
+                 console.log(seen.join())"
+            ),
+            "260,290,220,300"
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                "const i=b.querySelector('i'),out=[a.outerText.replace('\\n','/')];
+                 i.outerText='1 < 2\\n3';out.push(b.innerHTML);
+                 try{document.createElement('p').outerText='x'}catch(e){out.push(e.name)}
+                 const s=getSelection();s.setBaseAndExtent(b.firstChild,1,b.lastChild,0);
+                 out.push(s.baseNode===s.anchorNode,s.baseOffset,s.extentNode===b.lastChild,s.extentOffset);
+                 console.log(out.join('|'))"
+            ),
+            "one/two|x1 &lt; 2<br>3z|NoModificationAllowedError|true|1|true|0"
+        );
+    });
+}

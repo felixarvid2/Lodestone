@@ -378,6 +378,13 @@ pub(super) fn contextual_fragment(
     super::wrap(&shared, fragment)
 }
 
+/// Puts the nodes of `html`, markup of our own making, in the place of the element `this`.
+pub(super) fn replace_element(this: &JsValue, html: &str) -> JsResult<JsValue> {
+    let (id, shared) = this_target(this)?;
+    replace(&shared, id, Change::Outer, html, None, false)?;
+    Ok(JsValue::undefined())
+}
+
 /// Replaces the children of the element with trusted markup of the bindings' own.
 pub(super) fn replace_children(this: &JsValue, html: &str) -> JsResult<JsValue> {
     let (id, shared) = this_target(this)?;

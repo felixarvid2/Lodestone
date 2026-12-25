@@ -673,3 +673,21 @@ fn a_page_submits_a_form_in_its_frame() {
         }
     });
 }
+
+#[test]
+fn a_computed_style_is_of_the_window_that_gave_it() {
+    big_stack(|| {
+        let mock = page(
+            "<p id=p>page</p><iframe id=f src='https://a.test/f'></iframe><script>
+             f.onload = () => {
+                 const w = f.contentWindow, own = getComputedStyle(p);
+                 const theirs = w.getComputedStyle(f.contentDocument.body);
+                 console.log(own instanceof CSSStyleDeclaration, own instanceof w.CSSStyleDeclaration,
+                     theirs instanceof w.CSSStyleDeclaration, theirs instanceof CSSStyleDeclaration,
+                     own[0] === theirs[0], theirs[0] === theirs.item(0));
+             }</script>",
+        );
+        mock.respond("https://a.test/f", 200, &[HTML], b"<p>frame</p>");
+        assert_eq!(lines(mock, 1).1, ["true false true false true true"]);
+    });
+}

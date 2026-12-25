@@ -123,6 +123,8 @@ struct Writer<'a> {
     styled: Option<Styled<'a>>,
     /// The elements written so far, when each gets its number.
     marks: Option<Vec<NodeId>>,
+    /// The styles that give a single shape its geometry.
+    measured: Option<&'a StyledDocument>,
     xml: String,
     nodes: usize,
     bytes: usize,
@@ -183,6 +185,8 @@ impl Writer<'_> {
                 }
                 let mut link = None;
                 let mut outer = false;
+                let measured = self.measured.and_then(|styles| styles.get(id));
+                let mut shape_of = measured.map_or_else(Vec::new, |s| geometry(&e.name, s));
                 if let Some(styled) = &mut self.styled {
                     outer = styled.shared;
                     match e.name.as_str() {
@@ -219,6 +223,7 @@ impl Writer<'_> {
                         styled.want(id);
                     }
                     if let Some(s) = styled.styles.get(id) {
+                        shape_of = geometry(&e.name, s);
                         let above = (depth > 0)
                             .then(|| d.node(id).parent().and_then(|p| styled.styles.get(p)))
                             .flatten();
@@ -249,8 +254,16 @@ impl Writer<'_> {
                     self.escape(id)?;
                     self.push("\"")?;
                 }
+                for (name, value) in &shape_of {
+                    self.push(" ")?;
+                    self.push(name)?;
+                    self.push("=\"")?;
+                    self.escape(value)?;
+                    self.push("\"")?;
+                }
                 for a in &e.attrs {
                     if (link.is_some() && a.name == "href")
+                        || shape_of.iter().any(|(name, _)| *name == a.name)
                         || a.name == "xmlns"
                         || a.name == COMPUTED
                         || a.name == MARK
@@ -305,6 +318,20 @@ pub fn source(d: &Document, id: NodeId, shape: bool, budget: &mut usize) -> Opti
     styled_source(d, id, shape, budget, "")
 }
 
+/// The shape `id` with the geometry of its style, to be measured.
+pub fn measured_source(d: &Document, styles: &StyledDocument, id: NodeId) -> Option<String> {
+    let mut w = Writer {
+        css: "",
+        styled: None,
+        marks: None,
+        measured: Some(styles),
+        xml: String::new(),
+        nodes: MAX_ELEMENTS,
+        bytes: 65536,
+    };
+    w.visit(d, id, 0, true).map(|()| w.xml)
+}
+
 /// Author rules have already gone through the embedding document's sheet loader.
 pub fn styled_source(
     d: &Document,
@@ -318,6 +345,7 @@ pub fn styled_source(
         css,
         styled: None,
         marks: None,
+        measured: None,
         xml: String::new(),
         nodes: MAX_ELEMENTS,
         bytes,
@@ -385,6 +413,7 @@ fn snapshot<'a>(
             uses: Vec::new(),
         }),
         marks,
+        measured: None,
         xml: String::new(),
         nodes: MAX_ELEMENTS,
         bytes,
@@ -549,6 +578,45 @@ fn fragment(v: &str) -> Option<&str> {
         .trim()
         .trim_matches(['\'', '"'])
         .strip_prefix('#')
+}
+
+/// The attributes of the shape `name` that its style gives. The attributes of the element are
+/// part of the style, except `d`: that stays when no rule has another.
+fn geometry(name: &str, s: &ComputedStyle) -> Vec<(&'static str, String)> {
+    use lode_css::{LengthPercentage as Lp, LengthPercentageAuto as Lpa};
+    let text = |v: &Lp| match v {
+        Lp::Px(v) => format!("{v}"),
+        Lp::Percent(v) => format!("{v}%"),
+        Lp::Calc(c) => format!("{}", c.resolve(0.0)),
+    };
+    let mut out = Vec::new();
+    if let Some(o) = &s.svg_own {
+        let g = &o.geometry;
+        let lengths: &[(&'static str, &Option<Lp>)] = match name {
+            "circle" => &[("cx", &g.cx), ("cy", &g.cy), ("r", &g.r)],
+            "ellipse" => &[("cx", &g.cx), ("cy", &g.cy), ("rx", &g.rx), ("ry", &g.ry)],
+            "rect" => &[("x", &g.x), ("y", &g.y), ("rx", &g.rx), ("ry", &g.ry)],
+            "image" | "use" | "svg" => &[("x", &g.x), ("y", &g.y)],
+            _ => &[],
+        };
+        for (name, v) in lengths {
+            out.extend(v.as_ref().map(|v| (*name, text(v))));
+        }
+        if let ("path", Some(d)) = (name, &g.d) {
+            out.push(("d", d.to_string()));
+        }
+    }
+    if matches!(name, "rect" | "image") {
+        for (name, v) in [("width", &s.width), ("height", &s.height)] {
+            out.extend(match v {
+                Lpa::Px(v) => Some((name, format!("{v}"))),
+                Lpa::Percent(v) => Some((name, format!("{v}%"))),
+                Lpa::Calc(c) => Some((name, format!("{}", c.resolve(0.0)))),
+                _ => None,
+            });
+        }
+    }
+    out
 }
 
 /// The computed values of an element as declarations. Values that are inherited are left out

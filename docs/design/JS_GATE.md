@@ -879,6 +879,7 @@ callback is bounded by the loop limit but the deadline is only checked between j
 
 `Element.getBoundingClientRect()` (a `DOMRect`) and `window.getComputedStyle(el, pseudo?)` (a
 read-only `CSSStyleDeclaration` with resolved values) need layout, which the context cannot own.
+The names by index (`style[0]`) are on one object between the declarations and their prototype.
 Like the document lease, a second lease hands the context a `LayoutHost` (`LayoutSlot`, filled only
 during a run; outside a run the queries throw `InvalidStateError`). A query swaps the real
 document into the page, runs the view's own rendering update (`flush_page`, the same code `pump`
@@ -907,7 +908,8 @@ to the layout scroll range. The top-level viewport scrolls vertically (`scrollX`
 zero). `scrollTo`, `scrollBy` and `scrollIntoView` honor the host's scroll behavior.
 `scrollIntoView` reads its options once before moving any ancestor. The default container
 is `all`. Choosing `nearest` stops after the first scroll container identified by layout.
-Invalid behavior, alignment or container values throw a TypeError. The host coalesces
+Invalid behavior, alignment or container values throw a TypeError. `scrollIntoViewIfNeeded`
+leaves an element in full view where it is. The host coalesces
 `scroll` notifications per pump and delivers up to 128 changed containers per turn.
 
 The top-level View samples `ResizeObserver` and `IntersectionObserver` after layout.
@@ -993,7 +995,8 @@ plain objects. The members of `window` and `document` that say the same for ever
 `legacy.rs`.
 
 `innerText` reads the text as rendered (`crates/lodestone/src/inner_text.rs`); an element that is
-not rendered, and every element in a frame, gives its `textContent`. `document.write()` works for the script the
+not rendered, and every element in a frame, gives its `textContent`. `outerText` reads the same
+and puts its text in the place of the element. `document.write()` works for the script the
 parser waits for, in the page and in frames, and for a document that `document.open()` opened, as
 does writing to a loaded frame (`written.rs`); elsewhere it does nothing.
 

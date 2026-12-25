@@ -223,6 +223,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsR
             (&global, "scrollTo", method),
             (&global, "scrollBy", method),
             (element, "scrollIntoView", method),
+            (element, "scrollIntoViewIfNeeded", method),
         ],
         Some(captured),
     )?;

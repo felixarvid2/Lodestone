@@ -1041,6 +1041,11 @@ impl Snapshot<'_> {
         Some(self.shape(node)?.1.bbox)
     }
 
+    /// The shape `node` as SVG text with the geometry of its style.
+    pub(crate) fn shape_source(&self, node: NodeId) -> Option<String> {
+        lode_svg::inline::measured_source(self.doc, self.styles, node)
+    }
+
     /// Box `at` of the index, where it is and how it is transformed (as in the viewport, or as
     /// in the document without its transforms).
     fn place(&self, at: u32, viewport: bool) -> Option<PlacedBox<'_>> {
@@ -1600,6 +1605,17 @@ impl LayoutHost for PageLease {
             .as_mut()
             .ok_or_else(gone)?
             .with_fresh_page(doc, |h| h.snapshot().shape_box(node)))
+    }
+    fn shape_source(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+    ) -> Result<Option<String>, LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        Ok(slot
+            .as_mut()
+            .ok_or_else(gone)?
+            .with_fresh_page(doc, |h| h.snapshot().shape_source(node)))
     }
     fn geometry(
         &mut self,
