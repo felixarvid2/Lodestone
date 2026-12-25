@@ -43,7 +43,9 @@ Last updated: 2026-12-24
   inline-size || layout || style || paint ]`, with `layout` and `paint` establishing a
   formatting context, stacking context and positioned containing block, `paint` clipping to
   the overflow clip edge, `size` and `inline-size` reusing `container-type` containment, and
-  `style` scoping counters and quotes to the subtree.
+  `style` scoping counters and quotes to the subtree. Size containment from `contain` or
+  `container-type` does not apply to non-atomic inline, internal table/ruby, table or cell
+  boxes; atomic replaced inline boxes keep it.
 - CSS `zoom` (CSS Viewport 1 §4) scales layout used lengths and replaced, background and
   border-image natural sizes by the effective zoom; computed values stay unscaled, script CSSOM
   reports unscaled values (`getBoundingClientRect` uses the zoomed boxes and `currentCSSZoom`

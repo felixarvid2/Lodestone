@@ -394,3 +394,268 @@ fn contain_content_and_strict_include_layout_paint_and_style() {
     );
     assert_eq!(t, ["1.1 a"]);
 }
+
+// ---------- size containment applicability (CSS Containment 2 §3.1) ----------
+
+/// Lays out `body` with the user-agent sheet, `css` and the bundled fonts; returns the
+/// document and the layout tree in document coordinates.
+fn laid_out(css: &str, body: &str) -> (lode_dom::Document, lode_layout::LayoutTree) {
+    let doc = lode_html::parse(&format!("<!DOCTYPE html><body>{body}"));
+    let base = "html,body{margin:0;padding:0}";
+    let author = lode_css::parse_stylesheet(&format!("{base}{css}"), lode_css::Origin::Author);
+    let styles = lode_css::compute_styles(&doc, &[lode_css::user_agent_stylesheet(), &author]);
+    let fonts = lode_text::FontContext::with_bundled_fonts();
+    let tree = lode_layout::layout(
+        &doc,
+        &styles,
+        &fonts,
+        Size {
+            width: 800.0,
+            height: 600.0,
+        },
+    )
+    .into_absolute();
+    (doc, tree)
+}
+
+fn box_by_id<'a>(
+    doc: &lode_dom::Document,
+    tree: &'a lode_layout::LayoutTree,
+    id: &str,
+) -> &'a LayoutBox {
+    fn walk<'a>(doc: &lode_dom::Document, b: &'a LayoutBox, id: &str) -> Option<&'a LayoutBox> {
+        if b.node
+            .and_then(|n| doc.element(n))
+            .is_some_and(|e| e.id() == Some(id))
+        {
+            return Some(b);
+        }
+        b.children
+            .iter()
+            .find_map(|c| walk(doc, c, id))
+            .or_else(|| {
+                b.lines
+                    .iter()
+                    .flat_map(|l| &l.atomics)
+                    .find_map(|a| walk(doc, &a.layout, id))
+            })
+    }
+    walk(doc, tree.root.as_ref().expect("root box"), id).expect("box for id")
+}
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.01
+}
+
+#[test]
+fn size_containment_applies_to_block_inline_block_flex_and_grid_boxes() {
+    // CSS Containment 2 §3.1: `contain` and `container-type` size containment apply to block,
+    // inline-block, flex and grid principal boxes. `size` removes both axes from the box's
+    // own sizing; `inline-size` only its inline (width) axis.
+    let block_height = |decl: &str| -> f32 {
+        let css = format!(
+            "body{{font:20px/20px monospace}} .c{{{decl}}} .c>div{{width:200px;height:30px}}"
+        );
+        let (doc, tree) = laid_out(&css, "<div id=c class=c><div></div></div>");
+        box_by_id(&doc, &tree, "c").dimensions.content.height
+    };
+    assert_eq!(block_height(""), 30.0);
+    assert_eq!(block_height("contain:size"), 0.0);
+    assert_eq!(block_height("contain:inline-size"), 30.0);
+    assert_eq!(block_height("container-type:size"), 0.0);
+    assert_eq!(block_height("container-type:inline-size"), 30.0);
+
+    let inline_block = |decl: &str| -> (f32, f32) {
+        let css = format!(
+            "body{{font:20px/20px monospace}} .c{{display:inline-block;{decl}}}              .c>span{{display:inline-block;width:200px;height:30px}}"
+        );
+        let (doc, tree) = laid_out(&css, "<p><span id=c class=c><span></span></span></p>");
+        let c = box_by_id(&doc, &tree, "c").dimensions.content;
+        (c.width, c.height)
+    };
+    let control = inline_block("");
+    assert_eq!(control.0, 200.0);
+    assert!(control.1 >= 30.0);
+    assert_eq!(inline_block("contain:size"), (0.0, 0.0));
+    assert_eq!(inline_block("contain:inline-size"), (0.0, control.1));
+    assert_eq!(inline_block("container-type:size"), (0.0, 0.0));
+    assert_eq!(inline_block("container-type:inline-size"), (0.0, control.1));
+
+    for display in ["flex", "grid"] {
+        let block_height = |decl: &str| -> f32 {
+            let css = format!(
+                "body{{font:20px/20px monospace}} .c{{display:{display};{decl}}}                  .c>div{{width:200px;height:30px}}"
+            );
+            let (doc, tree) = laid_out(&css, "<div id=c class=c><div></div></div>");
+            box_by_id(&doc, &tree, "c").dimensions.content.height
+        };
+        assert_eq!(block_height("contain:size"), 0.0, "{display} contain:size");
+        assert_eq!(
+            block_height("contain:inline-size"),
+            30.0,
+            "{display} contain:inline-size"
+        );
+        assert_eq!(
+            block_height("container-type:size"),
+            0.0,
+            "{display} container-type:size"
+        );
+        assert_eq!(
+            block_height("container-type:inline-size"),
+            30.0,
+            "{display} container-type:inline-size"
+        );
+
+        let inline_size = |decl: &str| -> (f32, f32) {
+            let css = format!(
+                "body{{font:20px/20px monospace}} .c{{display:inline-{display};{decl}}}                  .c>span{{display:inline-block;width:200px;height:30px}}"
+            );
+            let (doc, tree) = laid_out(&css, "<p><span id=c class=c><span></span></span></p>");
+            let c = box_by_id(&doc, &tree, "c").dimensions.content;
+            (c.width, c.height)
+        };
+        let control = inline_size("");
+        assert_eq!(control.0, 200.0, "inline-{display} control width");
+        assert!(control.1 >= 30.0, "inline-{display} control height");
+        assert_eq!(
+            inline_size("contain:size"),
+            (0.0, 0.0),
+            "inline-{display} contain:size"
+        );
+        assert_eq!(
+            inline_size("contain:inline-size"),
+            (0.0, control.1),
+            "inline-{display} contain:inline-size"
+        );
+        assert_eq!(
+            inline_size("container-type:size"),
+            (0.0, 0.0),
+            "inline-{display} container-type:size"
+        );
+        assert_eq!(
+            inline_size("container-type:inline-size"),
+            (0.0, control.1),
+            "inline-{display} container-type:inline-size"
+        );
+    }
+}
+
+#[test]
+fn size_containment_excludes_non_atomic_inline_boxes() {
+    // CSS Containment 2 §3: neither `contain` nor `container-type` sizes a non-atomic inline
+    // box; its text still takes its normal width and line height.
+    for decl in [
+        "contain:size",
+        "contain:inline-size",
+        "container-type:size",
+        "container-type:inline-size",
+    ] {
+        let css = format!("body{{font:20px/20px monospace}} .c{{{decl}}}");
+        let (doc, tree) = laid_out(&css, "<p id=p><span id=c class=c>abcdef</span></p>");
+        let p = box_by_id(&doc, &tree, "p");
+        assert_eq!(p.dimensions.content.height, 20.0, "{decl}");
+        let line = &p.lines[0];
+        let text: String = line.fragments.iter().map(|f| f.text.as_ref()).collect();
+        assert_eq!(text.trim(), "abcdef", "{decl}");
+        assert!(line.rect.width > 0.0, "{decl}");
+    }
+}
+
+#[test]
+fn size_containment_excludes_table_and_cell_boxes() {
+    // CSS Containment 2 §3: tables, table cells and internal table boxes (captions, row
+    // groups, rows) keep their content sizes under every size containment spelling.
+    let body = "<table id=t class=c><caption id=cap class=c>cap</caption>        <thead id=head class=c><tr id=r1 class=c><th id=th class=c>a</th></tr></thead>        <tbody id=body class=c><tr id=r2 class=c><td id=td class=c>abcdef</td></tr></tbody>        <tfoot id=foot class=c><tr id=r3 class=c><td class=c>b</td></tr></tfoot></table>";
+    let ids = ["t", "cap", "head", "r1", "th", "body", "r2", "td", "foot"];
+    let control = {
+        let css = "body{font:20px/20px monospace} table{border-spacing:0}";
+        let (doc, tree) = laid_out(css, body);
+        ids.iter()
+            .map(|id| {
+                let c = box_by_id(&doc, &tree, id).dimensions.content;
+                (c.width, c.height)
+            })
+            .collect::<Vec<_>>()
+    };
+    for (id, &(w, h)) in ids.iter().zip(&control) {
+        assert!(w > 0.0 && h > 0.0, "control {id}: {w}x{h}");
+    }
+    for decl in [
+        "contain:size",
+        "contain:inline-size",
+        "container-type:size",
+        "container-type:inline-size",
+    ] {
+        let css =
+            format!("body{{font:20px/20px monospace}} table{{border-spacing:0}} .c{{{decl}}}");
+        let (doc, tree) = laid_out(&css, body);
+        for (id, &(w, h)) in ids.iter().zip(&control) {
+            let c = box_by_id(&doc, &tree, id).dimensions.content;
+            assert!(
+                close(c.width, w) && close(c.height, h),
+                "{id} {decl}: {}x{} != {w}x{h}",
+                c.width,
+                c.height
+            );
+        }
+    }
+}
+
+#[test]
+fn size_containment_excludes_ruby_boxes() {
+    // CSS Containment 2 §3: a ruby container and its internal boxes (rt) are excluded from
+    // size containment; the annotation still takes its line above the base.
+    let ruby_height = |decl: &str| -> f32 {
+        let css = format!("body{{font:20px/20px monospace}} .c{{{decl}}}");
+        let (doc, tree) = laid_out(
+            &css,
+            "<p id=p><ruby id=r class=c>base<rt id=rt class=c>ann</rt></ruby></p>",
+        );
+        assert!(box_by_id(&doc, &tree, "p").lines[0].atomics.len() == 1);
+        let p = box_by_id(&doc, &tree, "p");
+        p.dimensions.content.height
+    };
+    let control = ruby_height("");
+    assert!(control > 20.0, "control annotation line: {control}");
+    for decl in [
+        "contain:size",
+        "contain:inline-size",
+        "container-type:size",
+        "container-type:inline-size",
+    ] {
+        let contained = ruby_height(decl);
+        assert!(
+            close(contained, control),
+            "{decl}: {contained} != {control}"
+        );
+    }
+}
+
+#[test]
+fn atomic_replaced_inline_boxes_keep_size_containment() {
+    // CSS Display 3 §2.2: an inline replaced box is atomic, so `contain` and `container-type`
+    // size containment still apply to it (the box is sized by `contain-intrinsic-size`, and
+    // following inline content starts after that width).
+    for decl in [
+        "contain:size",
+        "contain:inline-size",
+        "container-type:size",
+        "container-type:inline-size",
+    ] {
+        let css = format!(
+            "body{{font:20px/20px monospace}}              .c{{{decl};contain-intrinsic-size:40px 20px}}"
+        );
+        let (doc, tree) = laid_out(
+            &css,
+            "<p id=p><img id=c class=c><span id=n              style='display:inline-block;width:10px;height:10px'></span></p>",
+        );
+        let c = box_by_id(&doc, &tree, "c").dimensions.content;
+        let n = box_by_id(&doc, &tree, "n").dimensions.content;
+        if decl.ends_with("inline-size") {
+            assert_eq!((c.width, c.height), (40.0, 0.0), "img {decl}");
+        } else {
+            assert_eq!((c.width, c.height), (40.0, 20.0), "img {decl}");
+        }
+        assert!(close(n.x, 40.0), "following inline box at {} ({decl})", n.x);
+    }
+}
