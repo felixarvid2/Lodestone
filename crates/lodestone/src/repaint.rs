@@ -100,6 +100,13 @@ impl Page {
                 .last()
                 .is_some_and(|b| b.style.has_transform())
         };
+        // A transform in a scroll container changes how far it scrolls, and the sticky boxes
+        // directly in it move all of that way: where they are painted, or their limits.
+        let unsticks =
+            |path: &BoxPath| moves(path) && path.boxes(tree).any(lode_layout::sticks_in_overflow);
+        if boxes.iter().any(unsticks) {
+            return false;
+        }
         if !self.region_spaces.is_empty() && boxes.iter().any(moves) {
             let placed = self.region_spaces.keys().copied().collect();
             self.region_spaces = crate::scroll::paint_spaces(tree, &placed);
