@@ -7,7 +7,10 @@
 //! node's [`NodeId`] (and one entry for `window`). The store is a traced GC object: the callbacks
 //! in it stay alive as long as their entry does, whether or not any wrapper exists. An
 //! `EventTarget` made with `new EventTarget()` (or a subclass) keeps its own list in its native
-//! data, which dies with the object.
+//! data, which dies with the object. In a document without a window, which script made and which
+//! goes with the last reference into it, the wrapper does have the listeners ([`Held`]) and stays
+//! as long as script can get to the node. They move with a node to another document
+//! ([`take_moved`], [`put_moved`]).
 //!
 //! An entry is dropped when its node is freed: [`purge_stale`] (run by the wrapper sweep, so after
 //! every event-loop task and in [`crate::JsContext::collect_garbage`]) removes the entries whose
@@ -69,7 +72,7 @@ use lode_dom::{NodeData, NodeId};
 use super::event_handlers::{self, HandlerValue};
 use super::event_types::{self, EventData, EventProtos};
 use super::interfaces::Interface;
-use super::{NodeWrapper, Shared, arg_string, illegal, read, type_error, wrap};
+use super::{NodeWrapper, Shared, arg_string, illegal, read, type_error, wrap, wrap_inside};
 use crate::Limits;
 use crate::event_loop::ScriptLocation;
 
@@ -195,6 +198,8 @@ pub struct EventReports {
 /// The state of one running dispatch.
 struct Frame {
     event: JsObject,
+    /// The document the path is in: this context's, or one that its script made.
+    doc: Rc<Shared>,
     path: Vec<Stop>,
     /// The next invocation (`0..2 * path.len()`: capture from the root down, then bubble up).
     next_inv: usize,
@@ -454,8 +459,7 @@ pub(super) fn target_of(
         return Some((recv, shared.clone()));
     }
     if let Some(w) = obj.downcast_ref::<NodeWrapper>() {
-        // A document without a window has no listeners.
-        return (w.shared.scripting()).then(|| (Recv::Key(Tk::Node(w.id)), w.shared.clone()));
+        return Some((Recv::Key(Tk::Node(w.id)), w.shared.clone()));
     }
     Some((
         Recv::Key(Tk::Window),
@@ -492,9 +496,62 @@ pub(super) fn this_recv(this: &JsValue, ctx: &mut Context) -> JsResult<(Recv, Rc
     Ok((recv, shared))
 }
 
+/// The listeners of a node in a document without a window. They are with its wrapper: such a
+/// document goes with the last reference into it, which a listener in [`Store`] could be.
+/// `Shared::reach_changed` keeps the wrapper while script can get to the node.
+#[derive(Trace, Finalize)]
+pub(super) struct Held {
+    list: Vec<Listener>,
+    #[unsafe_ignore_trace]
+    counted: Counted,
+}
+
+/// How many listeners of the context's total are one holder's; given back with it.
+struct Counted {
+    count: usize,
+    total: Rc<Cell<usize>>,
+}
+
+impl Counted {
+    fn give_back(&mut self, n: usize) {
+        self.count = self.count.saturating_sub(n);
+        self.total.set(self.total.get().saturating_sub(n));
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.give_back(self.count);
+    }
+}
+
+/// The wrapper of the node `recv` is, if it has one.
+fn wrapper_of(shared: &Shared, recv: &Recv) -> Option<JsObject> {
+    let Recv::Key(Tk::Node(id)) = recv else {
+        return None;
+    };
+    let cell = shared.map.borrow().get(id)?.upgrade()?;
+    let wrapper = cell.obj.borrow().clone();
+    wrapper
+}
+
+/// Whether a wrapper has listeners with it.
+pub(super) fn holds_listeners(node: &JsObject) -> bool {
+    node.downcast_ref::<NodeWrapper>()
+        .is_some_and(|w| w.parts.as_ref().is_some_and(|p| p.listeners.is_some()))
+}
+
 /// Reads the listeners of `recv` (an empty list when it has none; never creates an entry).
 pub(super) fn read_list<R>(shared: &Shared, recv: &Recv, f: impl FnOnce(&[Listener]) -> R) -> R {
     match recv {
+        Recv::Key(_) if !shared.scripting() => {
+            let wrapper = wrapper_of(shared, recv);
+            let wrapper = wrapper.as_ref().and_then(JsObject::downcast_ref);
+            let held = (wrapper.as_ref()).and_then(|w: &boa_gc::GcRef<'_, NodeWrapper>| {
+                w.parts.as_ref()?.listeners.as_ref()
+            });
+            f(held.map_or(&[][..], |h| &h.list))
+        }
         Recv::Key(k) => {
             let m = shared.events.store.map.borrow();
             f(m.get(k).map_or(&[][..], |t| &t.list))
@@ -514,6 +571,22 @@ pub(super) fn write_list<R>(
     f: impl FnOnce(&mut Vec<Listener>) -> R,
 ) -> R {
     if let Recv::Key(k) = recv {
+        if !shared.scripting() {
+            let wrapper = wrapper_of(shared, recv);
+            let mut wrapper = (wrapper.as_ref()).and_then(JsObject::downcast_mut::<NodeWrapper>);
+            let held = (wrapper.as_mut()).and_then(|w| w.parts.as_mut()?.listeners.as_mut());
+            return match held {
+                Some(held) => {
+                    let before = held.list.len();
+                    let out = f(&mut held.list);
+                    // A removal: `push_listener` adds.
+                    let gone = before.saturating_sub(held.list.len());
+                    held.counted.give_back(gone);
+                    out
+                }
+                None => f(&mut Vec::new()),
+            };
+        }
         let missing = !shared.events.store.map.borrow().contains_key(k);
         if missing {
             event_handlers::materialize(shared, *k);
@@ -540,6 +613,24 @@ pub(super) fn push_listener(shared: &Rc<Shared>, recv: &Recv, l: Listener) -> Js
     if full {
         return Err(quota(shared, "too many event listeners on this target"));
     }
+    if let Recv::Key(_) = recv
+        && !shared.scripting()
+    {
+        let wrapper = wrapper_of(shared, recv).ok_or_else(illegal)?;
+        let mut wrapper = wrapper.downcast_mut::<NodeWrapper>().ok_or_else(illegal)?;
+        let parts = wrapper.parts.get_or_insert_default();
+        let held = parts.listeners.get_or_insert_with(|| Held {
+            list: Vec::new(),
+            counted: Counted {
+                count: 0,
+                total: shared.events.total.clone(),
+            },
+        });
+        held.list.push(l);
+        held.counted.count += 1;
+        shared.events.total.set(shared.events.total.get() + 1);
+        return Ok(());
+    }
     write_list(shared, recv, |list| list.push(l));
     shared.events.total.set(shared.events.total.get() + 1);
     if let Recv::Obj(o) = recv
@@ -562,7 +653,7 @@ pub(super) fn remove_listener(shared: &Rc<Shared>, recv: &Recv, flag: &Rc<Cell<b
         }
     });
     flag.set(true);
-    if removed {
+    if removed && (shared.scripting() || matches!(recv, Recv::Obj(_))) {
         shared
             .events
             .total
@@ -573,6 +664,63 @@ pub(super) fn remove_listener(shared: &Rc<Shared>, recv: &Recv, flag: &Rc<Cell<b
             d.count.set(d.count.get().saturating_sub(1));
         }
     }
+}
+
+/// Takes the listeners of a node that leaves the document `shared` for another one (see
+/// [`put_moved`]).
+pub(super) fn take_moved(shared: &Shared, node: NodeId) -> Vec<Listener> {
+    let key = Tk::Node(node);
+    if shared.scripting() {
+        let taken = shared.events.store.map.borrow_mut().remove(&key);
+        let list = taken.map(|t| t.list).unwrap_or_default();
+        let left = shared.events.total.get().saturating_sub(list.len());
+        shared.events.total.set(left);
+        return list;
+    }
+    let held = wrapper_of(shared, &Recv::Key(key)).and_then(|wrapper| {
+        let mut wrapper = wrapper.downcast_mut::<NodeWrapper>()?;
+        wrapper.parts.as_mut()?.listeners.take()
+    });
+    held.map(|mut held| std::mem::take(&mut held.list))
+        .unwrap_or_default()
+}
+
+/// Gives the node `node` of `shared` the listeners it had in the document it came from. A handler
+/// takes the place of the content attribute, which was read before it.
+pub(super) fn put_moved(
+    shared: &Rc<Shared>,
+    node: NodeId,
+    list: Vec<Listener>,
+    ctx: &mut Context,
+) -> JsResult<()> {
+    // Its wrapper, which has the listeners in a document without a window.
+    let _wrapper = wrap_inside(shared, node, ctx)?;
+    let recv = Recv::Key(Tk::Node(node));
+    if shared.scripting() {
+        // The content attributes first.
+        write_list(shared, &recv, |_| ());
+    }
+    for l in list {
+        if let Cb::Handler(value) = &l.cb {
+            let known = read_list(shared, &recv, |list| {
+                event_handlers::handler_cell(list, &l.ty)
+            });
+            if let Some(known) = known {
+                let value = value.borrow().clone();
+                *known.borrow_mut() = value;
+                continue;
+            }
+        }
+        if let Some(r) = &l.registration {
+            *r.owner.borrow_mut() = Rc::downgrade(shared);
+            r.node.set(Some(node));
+        }
+        let removed = l.removed.clone();
+        if push_listener(shared, &recv, l).is_err() {
+            removed.set(true);
+        }
+    }
+    Ok(())
 }
 
 /// Drops the entries of freed nodes. `force` skips the cheap "did anything change" check (the
@@ -630,18 +778,26 @@ impl Finalize for EventTargetData {
 #[derive(Trace, Finalize)]
 pub(super) struct AbortRegistration {
     target: Recv,
+    /// The document of the target, and the node the target is now: one that moved to another
+    /// document has another number there.
+    #[unsafe_ignore_trace]
+    owner: RefCell<std::rc::Weak<Shared>>,
+    #[unsafe_ignore_trace]
+    node: Cell<Option<NodeId>>,
     #[unsafe_ignore_trace]
     removed: Rc<Cell<bool>>,
 }
 
 fn arm(
-    shared: &Shared,
+    shared: &Rc<Shared>,
     signal: &JsObject,
     recv: &Recv,
     flag: &Rc<Cell<bool>>,
 ) -> JsResult<Gc<AbortRegistration>> {
     let step = Gc::new(AbortRegistration {
         target: recv.clone(),
+        owner: RefCell::new(Rc::downgrade(shared)),
+        node: Cell::new(None),
         removed: flag.clone(),
     });
     let weak = WeakGc::new(&step);
@@ -663,11 +819,7 @@ fn arm(
 
 /// Called by the private abort algorithm. Dispatching an event named
 /// "abort" cannot run this hook, and stopImmediatePropagation cannot hide it.
-pub(super) fn abort_listeners(
-    _: &JsValue,
-    args: &[JsValue],
-    ctx: &mut Context,
-) -> JsResult<JsValue> {
+pub(super) fn abort_listeners(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let signal = args
         .first()
         .and_then(JsValue::as_object)
@@ -678,13 +830,16 @@ pub(super) fn abort_listeners(
             .ok_or_else(illegal)?;
         std::mem::take(&mut *data.abort_steps.borrow_mut())
     };
-    if !steps.is_empty() {
-        let shared = shared_of(ctx)?;
-        for weak in steps {
-            if let Some(step) = weak.upgrade()
-                && !step.removed.get()
-            {
-                remove_listener(&shared, &step.target, &step.removed);
+    for weak in steps {
+        if let Some(step) = weak.upgrade()
+            && !step.removed.get()
+        {
+            let moved = step.node.get().map(|n| Recv::Key(Tk::Node(n)));
+            let target = moved.as_ref().unwrap_or(&step.target);
+            let owner = step.owner.borrow().upgrade();
+            match owner {
+                Some(owner) => remove_listener(&owner, target, &step.removed),
+                None => step.removed.set(true),
             }
         }
     }
@@ -1089,7 +1244,7 @@ impl Stop {
 }
 
 /// The event path of `recv` for an event of type `ty` (target first, root last): ancestors, then
-/// `window` below a document node (not for `load`). A node assigned to a slot goes through the
+/// `window` below the page's document node (not for `load`). A node assigned to a slot goes through the
 /// slot; the event leaves the shadow tree it was sent in only when it is `composed`. Empty when
 /// `related` is, seen from outside its shadow tree, the target itself.
 pub(super) fn build_path(
@@ -1157,7 +1312,7 @@ pub(super) fn build_path(
         path.push(stop);
         cur = p;
     }
-    if matches!(doc.data(cur), NodeData::Document) && ty != "load" {
+    if matches!(doc.data(cur), NodeData::Document) && ty != "load" && shared.scripting() {
         let mut stop = Stop::new(Recv::Key(Tk::Window), false);
         if shadows {
             stop.target = Some(target);
@@ -1191,8 +1346,10 @@ fn native_begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
         })
         .ok_or_else(illegal)?;
     let (recv, owner) = target_of(&shared, &target, ctx).ok_or_else(illegal)?;
-    if !Rc::ptr_eq(&owner, &shared) {
-        // Its own document's driver does it, with that one's listeners and state.
+    // A document that script made has the prototypes of its page.
+    let made_here = !owner.scripting() && Rc::ptr_eq(&owner.protos, &shared.protos);
+    if !Rc::ptr_eq(&owner, &shared) && !made_here {
+        // The driver of its own context does it, with that one's listeners and state.
         return Ok(owner.protos.events.dispatch.clone().into());
     }
     let event = args
@@ -1230,11 +1387,11 @@ fn native_begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
             .related
             .borrow()
             .as_ref()
-            .and_then(|o| match recv_of_object(&shared, o) {
+            .and_then(|o| match recv_of_object(&owner, o) {
                 Some(Recv::Key(Tk::Node(n))) => Some(n),
                 _ => None,
             });
-        build_path(&shared, &recv, &ty, ev.st.borrow().composed, related)?
+        build_path(&owner, &recv, &ty, ev.st.borrow().composed, related)?
     };
     {
         let ev = event.downcast_ref::<EventData>().ok_or_else(illegal)?;
@@ -1242,9 +1399,10 @@ fn native_begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
         *ev.target.borrow_mut() = Some(target);
         *ev.current.borrow_mut() = None;
     }
-    let listened = any_listener(&shared, &path, &ty);
+    let listened = any_listener(&owner, &path, &ty);
     shared.events.frames.borrow_mut().push(Frame {
         event,
+        doc: owner,
         path,
         next_inv: 0,
         snap: Vec::new(),
@@ -1274,7 +1432,7 @@ fn native_end(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
     let canceled = ev.st.borrow().canceled;
     // The page outside must not find a node of a shadow tree in the event it kept.
     if let Some(last) = frame.path.iter().rev().find(|s| s.aimed)
-        && let Ok(doc) = shared.doc()
+        && let Ok(doc) = frame.doc.doc()
         && [last.target, last.related]
             .into_iter()
             .flatten()
@@ -1461,7 +1619,8 @@ fn native_step(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
     let Some(mut frame) = shared.events.frames.borrow_mut().pop() else {
         return Ok(JsValue::undefined());
     };
-    let out = step_frame(&shared, ctx, &mut frame, &prev);
+    let doc = frame.doc.clone();
+    let out = step_frame(&doc, ctx, &mut frame, &prev);
     if out.is_err() {
         // `end` will not run: the caller goes on under its own location, not the listener's.
         shared.events.swap_location(frame.outer.clone());
@@ -1591,9 +1750,9 @@ fn step_frame(
         let current = recv_object(shared, &recv)?;
         *ev.current.borrow_mut() = current.as_object();
         if let Some(target) = f.path[idx].target {
-            *ev.target.borrow_mut() = wrap(shared, target)?.as_object();
+            *ev.target.borrow_mut() = wrap_inside(shared, target, ctx)?.as_object();
             if let Some(related) = f.path[idx].related {
-                *ev.related.borrow_mut() = wrap(shared, related)?.as_object();
+                *ev.related.borrow_mut() = wrap_inside(shared, related, ctx)?.as_object();
             }
         }
         f.current_target = current;
@@ -1609,9 +1768,7 @@ pub(super) fn current_event(shared: &Shared) -> JsValue {
         return JsValue::undefined();
     };
     if let Some(Recv::Key(Tk::Node(n))) = &f.cur
-        && shared
-            .doc()
-            .is_ok_and(|d| d.containing_shadow_root(*n).is_some())
+        && (f.doc.doc()).is_ok_and(|d| d.containing_shadow_root(*n).is_some())
     {
         return JsValue::undefined();
     }
@@ -1631,13 +1788,13 @@ pub(super) fn composed_path(
         .iter()
         .rev()
         .find(|f| JsObject::equals(&f.event, event))
-        .map(|f| (f.path.clone(), f.index()));
-    let Some((path, at)) = found else {
+        .map(|f| (f.doc.clone(), f.path.clone(), f.index()));
+    let Some((doc, path, at)) = found else {
         return Ok(JsArray::new(ctx)?.into());
     };
     let items = visible_path(&path, at)
         .into_iter()
-        .map(|i| recv_object(shared, &path[i].at))
+        .map(|i| recv_object(&doc, &path[i].at))
         .collect::<JsResult<Vec<_>>>()?;
     Ok(JsArray::from_iter(items, ctx).into())
 }

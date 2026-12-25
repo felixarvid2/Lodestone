@@ -357,7 +357,7 @@ fn new_handler(ty: &str, v: HandlerValue) -> Listener {
     }
 }
 
-fn handler_cell(list: &[Listener], ty: &str) -> Option<Gc<GcRefCell<HandlerValue>>> {
+pub(super) fn handler_cell(list: &[Listener], ty: &str) -> Option<Gc<GcRefCell<HandlerValue>>> {
     list.iter().find_map(|l| match &l.cb {
         Cb::Handler(c) if &*l.ty == ty => Some(c.clone()),
         _ => None,
@@ -457,7 +457,8 @@ pub(super) fn materialize(shared: &Rc<Shared>, k: Tk) {
 /// Before the listeners of `recv` for `ty` are read for a dispatch: sees to it that content
 /// attributes that were never looked at have their handler listener.
 pub(super) fn ensure_for_dispatch(shared: &Rc<Shared>, recv: &Recv, ty: &str) {
-    if !HANDLER_EVENTS.contains(&ty) {
+    // A document without a window runs no script of its markup.
+    if !HANDLER_EVENTS.contains(&ty) || !shared.scripting() {
         return;
     }
     let Recv::Key(k) = recv else { return };
@@ -518,6 +519,8 @@ pub(super) fn resolve_for_dispatch(
     match &value {
         HandlerValue::None => Ok(Ok(None)),
         HandlerValue::Func(f, _) | HandlerValue::Compiled(f, _) => Ok(Ok(Some(f.clone()))),
+        // Its content attribute, and the element is in a document without a window now.
+        HandlerValue::Raw(..) if !shared.scripting() => Ok(Ok(None)),
         HandlerValue::Raw(src, origin, start) => {
             let compiled = compile(shared, ctx, src, origin, *start);
             *cell.borrow_mut() = match &compiled {
@@ -731,8 +734,16 @@ pub(super) fn target_handler(
     Ok(JsValue::undefined())
 }
 
+/// Whether the handler is one that a `body` has for its window, in a document that has none.
+fn no_window(recv: &Recv, shared: &Shared) -> bool {
+    matches!(recv, Recv::Key(Tk::Window)) && !shared.scripting()
+}
+
 fn handler_get(ty: &'static str, this: &JsValue, ctx: &mut Context) -> JsResult<JsValue> {
     let (recv, shared) = this_handler(this, ty, ctx)?;
+    if no_window(&recv, &shared) {
+        return Ok(JsValue::null());
+    }
     ensure_for_dispatch(&shared, &recv, ty);
     read_handler(&shared, &recv, ty, ctx)
 }
@@ -757,6 +768,9 @@ fn handler_set(
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
     let (recv, shared) = this_handler(this, ty, ctx)?;
+    if no_window(&recv, &shared) {
+        return Ok(JsValue::undefined());
+    }
     // Not callable (including every primitive) means `null` (`[LegacyTreatNonObjectAsNull]`).
     let value = match args.first().and_then(JsValue::as_callable) {
         Some(f) => HandlerValue::Func(f, Origin(crate::origin::registration(ctx))),
@@ -775,7 +789,8 @@ fn write_handler(
     let existing = events::read_list(shared, recv, |l| handler_cell(l, ty));
     match existing {
         Some(c) => *c.borrow_mut() = value,
-        None if matches!(value, HandlerValue::None) => {}
+        // Outside a window it still takes the place of the content attribute.
+        None if matches!(value, HandlerValue::None) && shared.scripting() => {}
         None => events::push_listener(shared, recv, new_handler(ty, value))?,
     }
     Ok(JsValue::undefined())
@@ -843,10 +858,20 @@ pub(super) fn install_window(ctx: &mut Context, global: &JsObject) -> JsResult<(
 /// removal): a handler content attribute replaces or clears the handler. Call it after the
 /// document borrow is released.
 pub(super) fn attribute_changed(shared: &Rc<Shared>, id: NodeId, name: &str, value: Option<&str>) {
+    let Some(ty) = handler_type(name) else { return };
     if !shared.scripting() {
+        // The attribute counts again once the element is in a document with a window.
+        let recv = Recv::Key(Tk::Node(id));
+        let known = events::read_list(shared, &recv, |list| {
+            (list.iter())
+                .find(|l| *l.ty == *ty && matches!(l.cb, Cb::Handler(_)))
+                .map(|l| l.removed.clone())
+        });
+        if let Some(flag) = known {
+            events::remove_listener(shared, &recv, &flag);
+        }
         return;
     }
-    let Some(ty) = handler_type(name) else { return };
     let target = {
         let Ok(doc) = shared.doc() else { return };
         match doc.element(id) {
