@@ -2014,11 +2014,10 @@ impl Builder<'_> {
             return Some((MarkerSpec::Bullet(BulletShape::Disc), Some(style)));
         }
         let Some(ms) = pseudo else {
-            return marker_spec(self.styles.counter_styles(), &cs.list_style_type, ordinal)
-                .map(|s| (s, None));
+            return marker_spec(self.styles.counter_styles(), cs, ordinal).map(|s| (s, None));
         };
         let spec = match ms.content.as_ref() {
-            None => marker_spec(self.styles.counter_styles(), &cs.list_style_type, ordinal)?,
+            None => marker_spec(self.styles.counter_styles(), cs, ordinal)?,
             Some(items) if items.is_empty() => return None,
             Some(items) => {
                 let element = self.doc.element(el);
