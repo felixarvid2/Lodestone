@@ -1552,8 +1552,9 @@ fn only_what_is_in_a_container_waits_for_its_size() {
     big_stack(|| {
         let (mut v, _) = load(
             "<style>#c{container-type:inline-size;width:50%} .wide{width:80%}
-              @container (max-width: 200px) { #a { color: red } }</style>
-             <body style='margin:0'><div id=c><div id=a>x</div></div>",
+              body {container-type:inline-size}
+              @container (max-width: 200px) { #a { color: red } body::before { width: 7px } }
+              </style><body style='margin:0'><div id=c><div id=a>x</div></div>",
         );
         let ids = "var [a, b, c] = [document.getElementById('a'), document.body,
              document.getElementById('c')], s = getComputedStyle(b), t = getComputedStyle(a);";
@@ -1583,7 +1584,8 @@ fn only_what_is_in_a_container_waits_for_its_size() {
                      c.style.width = wide ? '80%' : '';
                      seen.push(s.color, t.color);
                  }}
-                 b.style.padding = '0 150px'; seen.push(s.paddingLeft, t.color);
+                 const before = getComputedStyle(b, '::before');
+                 b.style.padding = '0 150px'; seen.push(s.paddingLeft, t.color, before.width);
                  console.log(seen.join(' '))"
             ),
         );
@@ -1591,7 +1593,7 @@ fn only_what_is_in_a_container_waits_for_its_size() {
         let wide = format!("{lime} {lime} {lime}");
         assert_eq!(
             m,
-            [format!("{wide} {blue} {blue} {red} {wide} 150px {red}")]
+            [format!("{wide} {blue} {blue} {red} {wide} 150px {red} 7px")]
         );
         v.debug_check_incremental_layout().unwrap();
     });

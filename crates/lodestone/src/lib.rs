@@ -6168,7 +6168,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
         && outcome.as_ref().is_some_and(|o| {
             o.changes.len() <= MAX_CHANGES_APART
                 && env.styles_of.is_some_and(|n| page.outside_containers(n))
-                && o.changes.iter().all(|c| page.outside_containers(c.0))
+                && o.changes.iter().all(|c| page.boxes_outside_containers(c.0))
         });
     if let Some(o) = &mut outcome
         && !apart
@@ -6467,15 +6467,27 @@ impl Page {
                 || of.is_some_and(|n| self.outside_containers(n)))
     }
 
-    /// Whether neither `n` nor anything around it is a query container: no layout changes its
-    /// styles then, but for scroll-driven animations.
+    /// [`Page::outside_containers`] for `n` and the boxes generated in it.
+    fn boxes_outside_containers(&self, n: lode_dom::NodeId) -> bool {
+        use lode_css::PseudoElement::{After, Before, DetailsContent, Marker};
+        let holds_none = || {
+            let generated = [Before, After, Marker, DetailsContent];
+            let mut styles = generated.iter().map(|&p| self.styles.pseudo(n, p));
+            styles.all(|s| s.is_none())
+        };
+        let own = self.styles.get(n);
+        self.outside_containers(n)
+            && (own.is_none_or(|s| s.container_type.is_normal()) || holds_none())
+    }
+
+    /// Whether nothing around `n` is a query container: no layout changes its styles then, but for
+    /// scroll-driven animations. (The size of a container is for what is in it, which its
+    /// generated boxes are.)
     fn outside_containers(&self, n: lode_dom::NodeId) -> bool {
-        std::iter::once(n)
-            .chain(self.document.flat_ancestors(n))
-            .all(|a| {
-                let style = self.styles.get(a);
-                style.is_none_or(|s| s.container_type.is_normal())
-            })
+        self.document.flat_ancestors(n).all(|a| {
+            let style = self.styles.get(a);
+            style.is_none_or(|s| s.container_type.is_normal())
+        })
     }
 
     /// A scroll-driven animation that started in an update without a new layout: nothing else

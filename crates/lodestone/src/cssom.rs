@@ -1686,7 +1686,8 @@ impl LayoutHost for PageLease {
         for n in host.page.transitions.catch_up(above) {
             host.page.dirty.animate_element(doc, n);
         }
-        let known = host.with_fresh_styles(doc, Some(node), |h| {
+        let of = (pseudo == Pseudo::None).then_some(node);
+        let known = host.with_fresh_styles(doc, of, |h| {
             let page = h.snapshot();
             (!page.needs_layout(node, pseudo, property))
                 .then(|| page.computed_value(node, pseudo, property))
