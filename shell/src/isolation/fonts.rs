@@ -30,7 +30,7 @@ mod linux {
             && ((m.is_dir() && m.mode() & 5 == 5) || (m.is_file() && m.mode() & 4 == 4))
     }
 
-    fn discover(dir: &Path, depth: usize, left: &mut usize, files: &mut Vec<PathBuf>) {
+    fn discover(dir: &Path, depth: usize, left: &mut usize, files: &mut Vec<(PathBuf, u64)>) {
         if depth == 0 || *left == 0 {
             return;
         }
@@ -60,33 +60,89 @@ mod linux {
                             .any(|e| ext.eq_ignore_ascii_case(e))
                     })
             {
-                files.push(path);
+                files.push((path, m.len()));
             }
         }
     }
 
+    /// One of these is enough: each has Chinese, Japanese and Korean, and is large.
+    const HAN: &[&str] = &[
+        "NotoSansCJK-Regular.ttc",
+        "wqy-zenhei.ttc",
+        "wqy-microhei.ttc",
+        "DroidSansFallbackFull.ttf",
+    ];
+    /// Scripts with many readers, which the usual families do not have.
+    const SCRIPTS: &[&str] = &[
+        "Arabic",
+        "Armenian",
+        "Bengali",
+        "Devanagari",
+        "Ethiopic",
+        "Georgian",
+        "Gujarati",
+        "Gurmukhi",
+        "Hebrew",
+        "Kannada",
+        "Khmer",
+        "Lao",
+        "Malayalam",
+        "Math",
+        "Myanmar",
+        "Sinhala",
+        "Symbols",
+        "Symbols2",
+        "Tamil",
+        "Telugu",
+        "Thai",
+    ];
+
+    /// What to take first. Files are named by convention only, and a wrong guess costs a page a
+    /// script or a weight, so nothing is parsed here to learn more.
     fn priority(path: &Path) -> u8 {
-        match path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default()
-        {
-            "DejaVuSans.ttf"
-            | "DejaVuSerif.ttf"
-            | "DejaVuSansMono.ttf"
-            | "LiberationSans-Regular.ttf"
-            | "LiberationSerif-Regular.ttf"
-            | "LiberationMono-Regular.ttf" => 0,
-            "NotoColorEmoji.ttf"
-            | "NotoSansCJK-Regular.ttc"
-            | "NotoSansArabic-Regular.ttf"
-            | "NotoSansDevanagari-Regular.ttf"
-            | "NotoSansHebrew-Regular.ttf"
-            | "NotoSansThai-Regular.ttf"
-            | "NotoSansSymbols2-Regular.ttf" => 1,
-            name if name.contains("Regular") => 2,
-            _ => 3,
+        let name = path.file_name().and_then(|s| s.to_str());
+        let name = name.unwrap_or_default();
+        let (stem, _) = name.rsplit_once('.').unwrap_or((name, ""));
+        let (family, face) = stem.split_once('-').unwrap_or((stem, "Regular"));
+        match family {
+            "DejaVuSans" | "DejaVuSerif" | "DejaVuSansMono" | "LiberationSans"
+            | "LiberationSerif" | "LiberationMono" => return u8::from(face != "Regular"),
+            "NotoColorEmoji" => return 2,
+            // Many scripts and symbols in one file each, or Thai.
+            "FreeSans" | "FreeSerif" | "Loma" if face == "Regular" => return 3,
+            _ if HAN.contains(&name) => return 2,
+            _ => {}
         }
+        let script = family.strip_prefix("NotoSans");
+        if script.is_some_and(|s| SCRIPTS.contains(&s)) && face == "Regular" {
+            return 2;
+        }
+        let other = [
+            "Bold",
+            "Italic",
+            "Oblique",
+            "Light",
+            "Thin",
+            "Medium",
+            "Black",
+            "Heavy",
+            "Condensed",
+            "Sample",
+            "sample",
+        ];
+        4 + u8::from(other.iter().any(|o| stem.contains(o)))
+    }
+
+    /// `files` in the order to take them. Small ones come first within a priority: more fit.
+    fn order(mut files: Vec<(PathBuf, u64)>) -> Vec<PathBuf> {
+        files.sort_by_cached_key(|(p, len)| (priority(p), *len, p.clone()));
+        let han = |p: &Path| {
+            let name = p.file_name().and_then(|s| s.to_str());
+            HAN.iter().position(|h| Some(*h) == name)
+        };
+        let best = files.iter().filter_map(|(p, _)| han(p)).min();
+        files.retain(|(p, _)| han(p).is_none() || han(p) == best);
+        files.into_iter().map(|(p, _)| p).collect()
     }
 
     fn read(path: &Path, remaining: &mut usize) -> Option<Vec<u8>> {
@@ -121,10 +177,9 @@ mod linux {
         let mut files = vec![];
         let mut left = MAX_ENTRIES;
         discover(root, MAX_DEPTH, &mut left, &mut files);
-        files.sort_by_cached_key(|p| (priority(p), p.clone()));
         let mut remaining = MAX_FONT_SET;
         let mut set = vec![];
-        for path in files {
+        for path in order(files) {
             if set.len() == MAX_FONT_FILES || remaining < 12 {
                 break;
             }
@@ -138,15 +193,54 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
+        fn ordered(files: &[(&str, u64)]) -> Vec<String> {
+            let files = files.iter().map(|(name, len)| {
+                let path = Path::new("/usr/share/fonts").join(name);
+                (path, *len)
+            });
+            let name = |p: PathBuf| p.file_name().unwrap().to_str().unwrap().to_owned();
+            order(files.collect()).into_iter().map(name).collect()
+        }
         #[test]
-        fn a_page_can_show_emoji_before_the_weights_of_other_families() {
-            let of = |name: &str| priority(&Path::new("/usr/share/fonts").join(name));
-            assert_eq!(of("NotoColorEmoji.ttf"), of("NotoSansCJK-Regular.ttc"));
-            assert!(of("NotoColorEmoji.ttf") < of("Lato-Regular.ttf"));
-            assert!(of("LiberationSans-Regular.ttf") < of("NotoColorEmoji.ttf"));
-            // Every one of these fits, with room for the usual families (sizes in Debian 13).
-            let sizes = [19_484_784, 10_788_068, 8_000_000];
-            assert!(sizes.iter().sum::<usize>() < MAX_FONT_SET);
+        fn scripts_come_before_the_weights_of_other_families() {
+            let files = [
+                ("Inter-Bold.otf", 1),
+                ("Inter-Regular.otf", 700_000),
+                ("Caladea-Regular.ttf", 60_000),
+                ("FreeSerif.ttf", 3_686_360),
+                ("NotoSansThai-Regular.ttf", 40_000),
+                ("wqy-zenhei.ttc", 16_791_251),
+                ("NotoColorEmoji.ttf", 10_788_068),
+                ("DejaVuSans-Bold.ttf", 700_000),
+                ("LiberationSans-Regular.ttf", 400_000),
+            ];
+            assert_eq!(
+                ordered(&files),
+                [
+                    "LiberationSans-Regular.ttf",
+                    "DejaVuSans-Bold.ttf",
+                    "NotoSansThai-Regular.ttf",
+                    "NotoColorEmoji.ttf",
+                    "wqy-zenhei.ttc",
+                    "FreeSerif.ttf",
+                    "Caladea-Regular.ttf",
+                    "Inter-Regular.otf",
+                    "Inter-Bold.otf",
+                ]
+            );
+            assert!(files.iter().map(|f| f.1 as usize).sum::<usize>() < MAX_FONT_SET);
+            // The renderer keeps what the broker sends.
+            assert_eq!(MAX_FONT_SET as u64, lodestone::MAX_FONT_DATA_BYTES);
+        }
+        #[test]
+        fn one_font_with_chinese_japanese_and_korean_is_taken() {
+            let files = [
+                ("wqy-microhei.ttc", 5_177_387),
+                ("NotoSansCJK-Regular.ttc", 19_484_784),
+                ("DroidSansFallbackFull.ttf", 4_033_420),
+            ];
+            assert_eq!(ordered(&files), ["NotoSansCJK-Regular.ttc"]);
+            assert_eq!(ordered(&files[2..]), ["DroidSansFallbackFull.ttf"]);
         }
         #[test]
         fn system_snapshot_is_bounded_even_on_a_machine_without_fonts() {

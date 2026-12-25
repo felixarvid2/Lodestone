@@ -15,8 +15,8 @@ const MAX_REFERRER: usize = 4096;
 /// One optional pre-Open font snapshot. The renderer never requests a file.
 pub const MAX_FONT_FILES: usize = 64;
 /// Room for a face with all of Chinese, Japanese and Korean (19 MiB), one with the emoji (10 MiB)
-/// and the usual families.
-pub const MAX_FONT_SET: usize = 40 << 20;
+/// the usual families in all their faces, and other scripts.
+pub const MAX_FONT_SET: usize = 48 << 20;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]

@@ -141,6 +141,7 @@ pub use lode_net::{
     CancelToken, CredentialsMode, Destination, FetchError, FetchRequest, FetchResponse, Fetcher,
     Origin, RequestMode,
 };
+pub use lode_text::MAX_FONT_DATA_BYTES;
 use net::{NetState, WorkerPool};
 pub use net::{ResourceDecision, ResourcePolicy, ResourceRequest, ViewServices};
 pub use storage::{StorageBackend, StorageConfig, StorageEntry};

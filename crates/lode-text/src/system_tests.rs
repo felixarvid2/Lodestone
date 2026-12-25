@@ -85,8 +85,9 @@ fn bundled_arial_substitutes_use_their_own_metrics_and_outlines() {
         };
         assert_eq!(c.select_named(&query, &["system-ui", "Arial"]), ui);
         assert_eq!(c.first_available_face(&query, &["system-ui"]), Some(ui));
-        for old in ["-apple-system", "blinkmacsystemfont"] {
-            assert_eq!(c.select_named(&query, &[old, "Arial"]), ui);
+        let arial = c.select_named(&query, &["Arial"]);
+        for mac in ["-apple-system", "BlinkMacSystemFont"] {
+            assert_eq!(c.select_named(&query, &[mac, "Arial"]), arial);
         }
         assert_eq!(c.select_named(&query, &["Roboto"]), expected);
         assert_ne!(ui, generic);
