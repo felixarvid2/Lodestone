@@ -358,6 +358,7 @@ impl Document {
         };
         tree.assignment = OnceLock::new();
         tree.stale = true;
+        self.touch_slots(root, !redraw);
         if redraw && let Some(host) = self.get(root).and_then(|n| n.parent()) {
             self.log_only(Mutation::Children {
                 parent: host,

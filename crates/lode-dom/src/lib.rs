@@ -29,6 +29,7 @@ pub mod numeric;
 mod observations;
 pub mod positions;
 mod shadow;
+mod stamps;
 mod style_sheets;
 pub use name_filter::NameFilter;
 pub use node_map::{NodeHasher, NodeHashing, NodeMap, NodeSet};
@@ -36,6 +37,7 @@ pub use observations::Observation;
 pub use shadow::{
     FlatChildren, FlatDescendants, MAX_SHADOW_SHEET_BYTES, MAX_SHADOW_SHEETS, ShadowInit,
 };
+pub use stamps::Epoch;
 pub use style_sheets::{
     MAX_STYLE_RULE_BYTES, MAX_STYLE_RULE_TOTAL_BYTES, MAX_STYLE_RULES, StyleRulesError,
 };
@@ -680,6 +682,7 @@ pub struct Document {
     /// The name of the encoding it was read in; `None` is UTF-8.
     charset: Option<&'static str>,
     tree_revision: u64,
+    stamps: stamps::Stamps,
     canvas_epochs: NodeMap<u32>,
     layers: Vec<(NodeId, Layer)>,
     invoker_targets: HashMap<(NodeId, InvokerTarget), NodeId>,
@@ -777,6 +780,7 @@ impl Document {
             design_mode: false,
             charset: None,
             tree_revision: 0,
+            stamps: Default::default(),
             canvas_epochs: NodeMap::default(),
             layers: vec![],
             invoker_targets: HashMap::new(),
@@ -1495,6 +1499,7 @@ impl Document {
         }
         self.forget_style_sheets(&m);
         self.shadow_change(&m);
+        self.note_change(&m);
         self.react(&m, old);
         self.observe_change(&m, old, previous, next);
         self.log_only(m);
@@ -1976,6 +1981,7 @@ impl Document {
         } else {
             let index = u32::try_from(self.nodes.len()).expect("too many DOM nodes");
             self.nodes.push(Self::raw(data, 0));
+            self.stamps.grow();
             NodeId {
                 index,
                 generation: 0,
@@ -2378,6 +2384,7 @@ impl Document {
         } else {
             // While a parser builds the tree.
             self.tree_revision = self.tree_revision.wrapping_add(1);
+            self.note_children(parent, &[child]);
         }
         for t in targets {
             self.log_state_chain(t);

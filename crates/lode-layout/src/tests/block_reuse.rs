@@ -615,10 +615,10 @@ fn plain_flex_items_are_reused_whole() {
         d.text(p, "text");
     }
     let cache = LayoutCache::with_only_block_reuse();
-    for reused in [0, 3] {
+    for reused in [0, 5] {
         let before = cache.reused_boxes();
         assert!(layout_cached_at(&d, 200., &cache) == uncached_at(&d, 200.));
-        // The item with its paragraphs.
+        // The body, the container and the item with its paragraphs.
         assert_eq!(cache.reused_boxes() - before, reused);
     }
 }

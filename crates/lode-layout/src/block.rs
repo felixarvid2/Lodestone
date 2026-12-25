@@ -2510,6 +2510,8 @@ pub(crate) struct BlockLayout<'a, T> {
     /// Inline box fragments this layout pass may still create
     /// ([`crate::inline::MAX_INLINE_BOX_FRAGMENTS`]).
     pub inline_box_budget: Cell<usize>,
+    /// The number of the box generation that made the boxes, when they are kept.
+    pub pass: u32,
     /// Out-of-flow boxes laid out so far (against [`MAX_ABS_BOXES`]).
     pub abs_count: Cell<usize>,
     /// Anchor search work left in this layout pass (against [`MAX_ANCHOR_WORK`]).

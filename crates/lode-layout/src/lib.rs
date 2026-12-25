@@ -923,6 +923,7 @@ pub(crate) fn layout_images<T: TextSystem>(
             text,
             images,
             cache,
+            pass: (cache.and_then(|c| c.boxes.as_ref())).map_or(0, |b| b.borrow().pass),
             abs_count: std::cell::Cell::new(0),
             anchor_work: std::cell::Cell::new(block::MAX_ANCHOR_WORK),
             position_try_layouts: std::cell::Cell::new(block::MAX_POSITION_TRY_LAYOUTS),
@@ -998,10 +999,11 @@ pub(crate) fn layout_images<T: TextSystem>(
         }
         if let Some(cache) = cache {
             cache.laid_out_blocks.set(engine.blocks_begun.get());
-            // The plain blocks of this box tree are kept for the next pass.
+            // The boxes are kept for the next pass.
             if let Some(kept) = &cache.boxes {
                 drop(engine);
-                kept.borrow_mut().keep(root_box, doc, styles);
+                layers.push(root_box);
+                kept.borrow_mut().keep(layers, doc, styles);
             }
         }
         Some(laid_out)

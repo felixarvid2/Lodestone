@@ -66,6 +66,7 @@ mod individual;
 mod invalidation;
 mod known_sheets;
 mod legacy_html;
+mod lineage;
 mod logical;
 mod mask;
 mod mask_border;
@@ -4053,6 +4054,10 @@ impl SharedStyle {
     pub fn ptr_eq(a: &Self, b: &Self) -> bool {
         Arc::ptr_eq(&a.0, &b.0)
     }
+    /// Whether nothing else shares the allocation.
+    pub fn is_only_one(&self) -> bool {
+        Arc::strong_count(&self.0) == 1
+    }
     /// Where the style is: no other one is there while this one exists.
     pub fn address(&self) -> usize {
         Arc::as_ptr(&self.0).addr()
@@ -5835,6 +5840,7 @@ pub struct StyledDocument {
     /// takes them: neither they nor their descendants have a before-change style. At most
     /// `MAX_NOTED_RESTYLES`; past that, the descendants of the others use their stored styles.
     shown: lode_dom::NodeSet,
+    lineage: lineage::Lineage,
 }
 
 impl PseudoSet {
@@ -5899,6 +5905,21 @@ impl PseudoSet {
             && self.marker.is_none()
             && self.details_content.is_none()
             && self.only_boxes()
+    }
+    /// Whether both generate the same boxes with the same styles.
+    pub(crate) fn same_boxes(&self, other: &PseudoSet) -> bool {
+        let same = |a: &Option<SharedStyle>, b: &Option<SharedStyle>| match (a, b) {
+            (None, None) => true,
+            (Some(a), Some(b)) => SharedStyle::ptr_eq(a, b),
+            _ => false,
+        };
+        same(&self.before, &other.before)
+            && same(&self.after, &other.after)
+            && same(&self.marker, &other.marker)
+            && same(&self.details_content, &other.details_content)
+            && same(&self.backdrop, &other.backdrop)
+            && same(&self.placeholder, &other.placeholder)
+            && self.first_letter == other.first_letter
     }
     /// Whether there are styles of boxes only, none of a part of the text.
     pub(crate) fn only_boxes(&self) -> bool {
@@ -6038,6 +6059,7 @@ impl StyledDocument {
             prior_pseudo: Default::default(),
             starting: Default::default(),
             pseudo_starting: Default::default(),
+            lineage: Default::default(),
             pseudo_hidden: Default::default(),
             boxless: Default::default(),
             restyled: Vec::new(),
@@ -6240,7 +6262,9 @@ impl StyledDocument {
     /// new ones instead of them, as [`restyle`] does: what a layout kept for a style (see
     /// [`SharedStyle::address`]) then still counts where the restyle changed nothing. `old` keeps
     /// its styles. Does nothing when a rule the layout reads beside the styles may have changed.
-    pub fn share_equal(&mut self, old: &StyledDocument) {
+    ///
+    /// Tells `doc` which elements have another style than in `old`.
+    pub fn share_equal(&mut self, old: &StyledDocument, doc: &Document) {
         let more = |d: &StyledDocument| {
             !d.first_line.is_empty()
                 || !d.first_line_roots.is_empty()
@@ -6250,22 +6274,54 @@ impl StyledDocument {
         if more(self) || more(old) || self.counter_styles != old.counter_styles {
             return;
         }
-        for (new, old) in self.styles.iter_mut().zip(&old.styles) {
-            if let (Some((g, new)), Some((h, old))) = (new, old)
-                && g == h
-                && **new == **old
-            {
-                new.clone_from(old);
+        // Those that came from `old` before have told the difference.
+        let follows =
+            !self.lineage.same_chain(&old.lineage) && self.lineage.follow(&old.lineage, doc);
+        let mut other = Vec::new();
+        let len = self.styles.len().max(old.styles.len());
+        self.styles.resize(len, None);
+        let older = old.styles.iter().map(Option::as_ref);
+        let older = older.chain(std::iter::repeat(None));
+        for (i, (new, old)) in self.styles.iter_mut().zip(older).enumerate() {
+            match (new, old) {
+                (Some((g, new)), Some((h, old))) if g == h && **new == **old => new.clone_from(old),
+                (None, None) => {}
+                _ => other.extend(doc.id_at(i)),
             }
         }
         for (key, new) in &mut self.pseudo {
-            if let Some(old) = old.pseudo.get(key)
-                && **new == **old
-            {
-                new.clone_from(old);
+            match old.pseudo.get(key) {
+                Some(old) if **new == **old => new.clone_from(old),
+                _ => other.push(key.0),
+            }
+        }
+        if follows {
+            let gone = old.pseudo.keys().filter(|k| !self.pseudo.contains_key(k));
+            other.extend(gone.map(|k| k.0));
+            other.extend(self.first_letter.keys().chain(old.first_letter.keys()));
+            for el in other {
+                self.lineage.note(el);
             }
         }
     }
+
+    /// What these styles are a state of: while it is the same, an element whose style changed is
+    /// stamped in `doc` (see [`Document::changed_since`]). `None` when nothing is known.
+    pub fn lineage(&self, doc: &Document) -> Option<u64> {
+        self.lineage.tell(doc);
+        self.lineage.chain()
+    }
+
+    /// Notes that `el` generates other boxes.
+    pub(crate) fn note_other_style(&mut self, el: NodeId) {
+        self.lineage.note(el);
+    }
+
+    /// Stamps the elements in `doc` that have another style since the last call.
+    pub(crate) fn tell_changes(&self, doc: &Document) {
+        self.lineage.tell(doc);
+    }
+
     /// Keeps the styles of `old`, the document a full restyle replaces with this one, as the
     /// before-change styles of CSS transitions: a property whose value the full restyle (a
     /// sheet change, container queries, a resize) changes then transitions from its old value,
@@ -6410,6 +6466,7 @@ impl StyledDocument {
     }
     pub(crate) fn set_counter_styles(&mut self, styles: CounterStyles) {
         self.counter_styles = Arc::new(styles);
+        self.lineage.restart();
     }
     pub(crate) fn set_first_letter(
         &mut self,
@@ -6418,6 +6475,7 @@ impl StyledDocument {
         in_first_line: Option<ComputedStyle>,
         declared: Vec<Prop>,
     ) {
+        self.lineage.note(id);
         self.first_letter.insert(
             id,
             Box::new(FirstLetterEntry {
@@ -6431,6 +6489,7 @@ impl StyledDocument {
         if root {
             self.first_line_roots.insert(id);
         }
+        self.lineage.note(id);
         self.first_line.insert(id, style);
     }
     pub(crate) fn set_first_line_pseudo(
@@ -6439,6 +6498,7 @@ impl StyledDocument {
         which: PseudoElement,
         style: ComputedStyle,
     ) {
+        self.lineage.note(id);
         self.first_line_pseudo.insert((id, which), style);
     }
     /// Whether a `::first-line` rule matched the block container `id` and its first-line style
@@ -6719,6 +6779,7 @@ impl StyledDocument {
         .any(|item| matches!(item, ContentItem::Attr(n) if n.eq_ignore_ascii_case(name)))
     }
     pub fn set_pseudo(&mut self, id: NodeId, which: PseudoElement, style: ComputedStyle) {
+        self.lineage.note(id);
         self.pseudo.insert((id, which), SharedStyle::new(style));
     }
     /// Stores `style` for `which` on `id`, keeping the allocation of `prev` (the style it had
@@ -6732,7 +6793,10 @@ impl StyledDocument {
     ) {
         let style = match prev {
             Some(p) if **p == style => p.clone(),
-            _ => SharedStyle::new(style),
+            _ => {
+                self.lineage.note(id);
+                SharedStyle::new(style)
+            }
         };
         self.pseudo.insert((id, which), style);
     }
@@ -6758,6 +6822,7 @@ impl StyledDocument {
         if id.index() >= self.styles.len() {
             self.styles.resize(id.index() + 1, None);
         }
+        self.lineage.note(id);
         match self.styles[id.index()].replace((id.generation(), style)) {
             Some((g, old)) if g == id.generation() => Some(old),
             _ => None,
@@ -6932,6 +6997,7 @@ impl StyledDocument {
             }
             self.try_styles.resize(i + 1, None);
         }
+        self.lineage.note(id);
         match styles {
             Some(s) => {
                 self.try_styles[i] = Some((id.generation(), s));
@@ -7043,6 +7109,8 @@ impl StyledDocument {
 
     pub(crate) fn set_inc(&mut self, inc: cascade::IncState) {
         self.inc = Some(inc);
+        // The first styles of the document, for which every element was noted.
+        self.lineage.restart();
     }
 
     pub(crate) fn inc(&self) -> Option<&cascade::IncState> {
