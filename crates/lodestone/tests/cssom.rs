@@ -1474,6 +1474,29 @@ fn a_script_that_reads_a_style_needs_no_layout() {
         // The layout that waits is made for the end of the script, once.
         assert!(v.debug_counters().relayouts - before.relayouts <= 1);
 
+        // Nor does one that asks for a length that the styles tell, of a box or of none.
+        let before = v.debug_counters();
+        let m = run(
+            &mut v,
+            &format!(
+                "{read} const got = [], t = getComputedStyle(b);
+                 for (let i = 0; i < 10; i++) {{
+                     a.style.cssText = `padding: ${{i}}px 5%; max-width: ${{i + 40}}%;
+                         border-left: ${{i}}px solid; margin-top: ${{i}}px`;
+                     b.className = 'off'; b.style.width = i + '%';
+                     got[i] = [s.paddingTop, s.maxWidth, s.borderLeftWidth, s.marginTop,
+                         s.transform, t.width, t.paddingLeft].join();
+                 }}
+                 a.style.cssText = b.className = ''; b.style.width = '';
+                 console.log(got[0] + ' ' + got[7])"
+            ),
+        );
+        assert_eq!(
+            m,
+            ["0px,40%,0px,0px,none,0%,0px 7px,47%,7px,7px,none,7%,0px"]
+        );
+        assert!(v.debug_counters().relayouts - before.relayouts <= 1);
+
         // What a layout decides is fresh after a read that made none, whatever comes first.
         for (last, want) in [
             ("s.height + ' ' + s.width", "70px 200px"),
@@ -1483,6 +1506,7 @@ fn a_script_that_reads_a_style_needs_no_layout() {
             ),
             ("s.height + ' ' + s.display", "70px block"),
             ("s.transformOrigin", "100px 35px"),
+            ("(a.style.padding = '0 5%', s.paddingLeft)", "20px"),
             ("document.elementFromPoint(5, 60).id", "a"),
         ] {
             let src = format!(

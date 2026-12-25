@@ -133,6 +133,25 @@ pub struct UsedValues {
     pub inset: Option<[f32; 4]>,
 }
 
+impl UsedValues {
+    /// The margins and paddings that are lengths in `style` are those lengths. Layout gives the
+    /// margin at the end of an over-constrained block what is left of the line, and a rendered
+    /// legend's the way to the border.
+    pub fn keep_lengths(&mut self, style: &ComputedStyle) {
+        let (m, p) = (&style.margin, &style.padding);
+        for (used, own) in (self.margin.iter_mut()).zip([&m.top, &m.right, &m.bottom, &m.left]) {
+            if let LengthPercentageAuto::Px(own) = own {
+                *used = *own;
+            }
+        }
+        for (used, own) in (self.padding.iter_mut()).zip([&p.top, &p.right, &p.bottom, &p.left]) {
+            if let LengthPercentage::Px(own) = own {
+                *used = *own;
+            }
+        }
+    }
+}
+
 type Serialize = fn(&ComputedStyle, Option<&UsedValues>) -> String;
 
 /// `1.5` and `16` and `-0.333333`: at most six decimals, no trailing zeros, no `-0`.
@@ -2522,6 +2541,33 @@ pub fn resolves_with_layout(name: &str) -> bool {
     PARTS.iter().any(|part| name.contains(part))
 }
 
+/// Whether the resolved value of `name` for an element with `style` and a box takes a layout to
+/// know: it is not the same whatever the box is.
+pub fn needs_layout(style: &ComputedStyle, name: &str) -> bool {
+    if !resolves_with_layout(name) {
+        return false;
+    }
+    if name.starts_with("grid-template") {
+        return matches!(style.display, Display::Grid | Display::InlineGrid);
+    }
+    let value = |used: Option<&UsedValues>| computed_property_value(style, name, used);
+    let computed = value(None);
+    // Two boxes that have no number in common.
+    [1.0, 100.0].into_iter().any(|scale| {
+        let of = |n: f32| n * scale;
+        let mut used = UsedValues {
+            width: of(41.0),
+            height: of(43.0),
+            border_box: (of(47.0), of(53.0)),
+            margin: [2.0, 3.0, 5.0, 7.0].map(of),
+            padding: [11.0, 13.0, 17.0, 19.0].map(of),
+            inset: (style.position != Position::Static).then(|| [23.0, 29.0, 31.0, 37.0].map(of)),
+        };
+        used.keep_lengths(style);
+        value(Some(&used)) != computed
+    })
+}
+
 /// A property of the first flexbox draft.
 fn webkit_box_value(style: &ComputedStyle, name: &str) -> Option<String> {
     let own = style.webkit_flex;
@@ -3094,6 +3140,47 @@ mod tests {
             "font-size",
         ] {
             assert!(!resolves_with_layout(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_layout_is_needed_for_what_it_can_change_only() {
+        let mut s = ComputedStyle::default();
+        for (name, needed) in [
+            ("width", true),
+            ("height", true),
+            ("max-width", false),
+            ("border-left-width", false),
+            ("padding-left", false),
+            ("padding", false),
+            ("margin-top", false),
+            ("left", false),
+            ("transform", false),
+            ("color", false),
+            ("grid-template-columns", false),
+        ] {
+            assert_eq!(needs_layout(&s, name), needed, "{name}");
+        }
+        // Also of a length that is the number tried for it.
+        s.width = LengthPercentageAuto::Px(41.0);
+        s.padding.left = LengthPercentage::Percent(10.0);
+        s.margin.top = LengthPercentageAuto::Auto;
+        s.margin.left = LengthPercentageAuto::Px(7.0);
+        s.position = Position::Relative;
+        s.transform = vec![TransformFunction::Scale(2.0, 3.0)];
+        s.display = Display::Grid;
+        for (name, needed) in [
+            ("width", true),
+            ("padding-left", true),
+            ("padding-right", false),
+            ("padding", true),
+            ("margin-top", true),
+            ("margin-left", false),
+            ("left", true),
+            ("transform", false),
+            ("grid-template-columns", true),
+        ] {
+            assert_eq!(needs_layout(&s, name), needed, "{name}");
         }
     }
 

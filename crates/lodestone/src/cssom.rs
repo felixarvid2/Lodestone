@@ -236,34 +236,35 @@ impl Snapshot<'_> {
                     .map(inv),
             ),
         };
-        Some(UsedValues {
+        let mut used = UsedValues {
             width: inv(width),
             height: inv(height),
             border_box: (inv(bb.width), inv(bb.height)),
-            margin: {
-                let mut margin = edges(d.margin).map(inv);
-                let own = &style.margin;
-                // A length is itself. Layout gives the margin at the end of an over-constrained
-                // block what is left of the line, and a rendered legend's the way to the border.
-                for (used, own) in
-                    margin
-                        .iter_mut()
-                        .zip([&own.top, &own.right, &own.bottom, &own.left])
-                {
-                    if let lode_css::LengthPercentageAuto::Px(own) = own {
-                        *used = *own;
-                    }
-                }
-                if let lode_css::LengthPercentageAuto::Percent(own) = own.right
-                    && matches!(style.position, Position::Static | Position::Relative)
-                {
-                    margin[1] = inv(f.parent_content.width * own / 100.0);
-                }
-                margin
-            },
+            margin: edges(d.margin).map(inv),
             padding: edges(d.padding).map(inv),
             inset,
-        })
+        };
+        if let lode_css::LengthPercentageAuto::Percent(own) = style.margin.right
+            && matches!(style.position, Position::Static | Position::Relative)
+        {
+            used.margin[1] = inv(f.parent_content.width * own / 100.0);
+        }
+        used.keep_lengths(style);
+        Some(used)
+    }
+
+    /// Whether the resolved value of `property` takes a layout to know.
+    fn needs_layout(&self, node: NodeId, pseudo: Pseudo, property: &str) -> bool {
+        // The used values of generated boxes are not shown.
+        pseudo == Pseudo::None
+            && reads_layout(property)
+            && self.styles.get(node).is_some_and(|style| {
+                !lode_css::has_no_box(style) && lode_css::needs_layout(style, property)
+            })
+            && !self.doc.flat_ancestors(node).any(|a| {
+                let style = self.styles.get(a);
+                style.is_some_and(|s| s.display == Display::None)
+            })
     }
 
     /// `grid-template-columns` or `grid-template-rows` of a grid container with a box: the used
@@ -359,15 +360,12 @@ impl Snapshot<'_> {
         {
             return Some("0px".into());
         }
-        if pseudo == Pseudo::None
-            && let Some(tracks) = self.used_tracks(node, style, property)
-        {
+        // Without that need the layout may be older than the styles.
+        let laid_out = self.needs_layout(node, pseudo, property);
+        if laid_out && let Some(tracks) = self.used_tracks(node, style, property) {
             return Some(tracks);
         }
-        let used =
-            (pseudo == Pseudo::None && reads_layout(property) && !lode_css::has_no_box(style))
-                .then(|| self.used_values(node, style))
-                .flatten();
+        let used = laid_out.then(|| self.used_values(node, style)).flatten();
         Some(lode_css::computed_property_value(style, property, used.as_ref()).unwrap_or_default())
     }
 
@@ -1685,11 +1683,16 @@ impl LayoutHost for PageLease {
         for n in host.page.transitions.catch_up(above) {
             host.page.dirty.animate_element(doc, n);
         }
-        let value = |h: &mut PageHost| h.snapshot().computed_value(node, pseudo, property);
-        Ok(if reads_layout(property) {
-            host.with_fresh_page(doc, value)
-        } else {
-            host.with_fresh_styles(doc, value)
+        let known = host.with_fresh_styles(doc, |h| {
+            let page = h.snapshot();
+            (!page.needs_layout(node, pseudo, property))
+                .then(|| page.computed_value(node, pseudo, property))
+        });
+        Ok(match known {
+            Some(value) => value,
+            None => {
+                host.with_fresh_page(doc, |h| h.snapshot().computed_value(node, pseudo, property))
+            }
         })
     }
 }
