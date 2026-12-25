@@ -8985,6 +8985,26 @@ fn float_drop_cap_computes_on_first_letter() {
 }
 
 #[test]
+fn border_image_applies_to_first_letter() {
+    let (mut d, _, _, body) = skeleton(
+        "p::first-letter { border-image: linear-gradient(red, blue) 10 / 20px round }          p#a::first-letter { border-image: none }",
+    );
+    let p = el(&mut d, body, "p", &[]);
+    let a = el(&mut d, body, "p", &[("id", "a")]);
+    let s = styled(&d);
+    // It applies to `::first-letter` only: not on the element itself.
+    assert!(s.get(p).unwrap().border_image.source.is_none());
+    let fl = s.first_letter_style(p, s.get(p).unwrap()).unwrap();
+    assert!(fl.border_image.source.is_some());
+    assert_eq!(
+        fl.border_image.repeat[0],
+        lode_css::BorderImageRepeat::Round
+    );
+    let fl = s.first_letter_style(a, s.get(a).unwrap()).unwrap();
+    assert!(fl.border_image.source.is_none());
+}
+
+#[test]
 fn initial_letter_serializes_computed() {
     use lode_css::InitialLetter as I;
     let mut s = one("initial-letter: normal");

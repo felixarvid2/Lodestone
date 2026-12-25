@@ -5265,11 +5265,11 @@ fn restrict_marker_display(pc: &mut Cascaded) {
 }
 
 /// The properties that apply to `::first-letter` (CSS Pseudo-Elements 4 §2.2) among the supported
-/// ones: the font properties, `color`, the background, margin, padding and border properties,
-/// `text-decoration`, `text-decoration-skip-ink`, `text-shadow`, `vertical-align`,
+/// ones: the font properties, `color`, the background, margin, padding, border and border-image
+/// properties, `text-decoration`, `text-decoration-skip-ink`, `text-shadow`, `vertical-align`,
 /// `text-transform`, `line-height`, `letter-spacing`, `word-spacing`, `initial-letter` and
 /// `float` (CSS Pseudo-Elements 4 §2.2; a floated letter becomes a block-level float).
-pub(crate) const FIRST_LETTER_PROPS: [Prop; 70] = [
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 75] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -5338,6 +5338,11 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 70] = [
     Prop::BorderTopRightRadius,
     Prop::BorderBottomRightRadius,
     Prop::BorderBottomLeftRadius,
+    Prop::BorderImageSource,
+    Prop::BorderImageSlice,
+    Prop::BorderImageWidth,
+    Prop::BorderImageOutset,
+    Prop::BorderImageRepeat,
     Prop::InitialLetter,
     Prop::Float,
 ];
