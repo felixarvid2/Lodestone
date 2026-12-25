@@ -322,9 +322,9 @@ fn select_shows_the_selected_option_or_the_first() {
         }
     };
     let b = layout_control("select", &[], |_| {}, opts(None));
-    assert_eq!(line_texts(&b), ["One"]);
+    assert_eq!(all_line_texts(&b), ["One"]);
     let b = layout_control("select", &[], |_| {}, opts(Some(2)));
-    assert_eq!(line_texts(&b), ["Three"]);
+    assert_eq!(all_line_texts(&b), ["Three"]);
     assert_eq!(b.dimensions.content.width, 40.0);
     assert!(matches!(
         b.replaced.and_then(|r| r.control),
@@ -387,8 +387,8 @@ fn list_box_highlights_selected_option_rows() {
     assert_eq!(all_option_selected(&b), [true, true]);
     // A drop-down still shows only the last selected option's label, not a row.
     let b = layout_control("select", &[], |_| {}, two);
-    assert_eq!(line_texts(&b), ["Two"]);
-    assert!(!b.lines[0].fragments[0].option_selected);
+    assert_eq!(all_line_texts(&b), ["Two"]);
+    assert_eq!(all_option_selected(&b), [false]);
     // `display: none` on an option or its optgroup hides its row.
     let b = layout_control("select", &[("size", "3")], list_style, |d, n| {
         for (label, hidden) in [("One", false), ("Two", true), ("Three", false)] {
