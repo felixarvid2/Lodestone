@@ -5916,8 +5916,16 @@ that grows past about 800 changed lines.
   frame origin at the press so a pointer outside the frame still maps to its field; release,
   pointer leave, hide, focus loss and the scroll end stop it. Tests in
   `lodestone/tests/form_selection.rs` and `iframe_input.rs`; caps in `docs/SECURITY_MODEL.md`.
-- [ ] `<meta name="theme-color">`
+- [x] `<meta name="theme-color">`
   Parse the first valid `<meta name="theme-color">` (a CSS colour, with an optional `media`
   query that matches the current media) and report it to the embedder through a new
   `ViewEvent` when it changes at load or on a mutation, with a matching `View::theme_color()`
   reader; tests for parsing, media, mutations and page documents, and the features table.
+  Done: `theme_color::pick` takes the first `<meta name=theme-color>` outside `<template>` contents
+  in the page document whose `content` is a valid CSS colour (bounded declaration grammar, at most
+  1024 bytes) and whose optional `media` query matches the viewport and environment; `Color` is
+  re-exported and `ViewEvent::ThemeColorChanged { nav, color }` reports changes at a commit, on
+  mutations of nodes or `name`/`content`/`media`, and on viewport, zoom or safe-area changes that
+  flip a query; `View::theme_color()` reads the current colour. Tests in
+  `lodestone/tests/theme_color.rs` and `lode-fuzz/tests/regressions.rs`; caps in
+  `docs/SECURITY_MODEL.md`.

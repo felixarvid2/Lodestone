@@ -111,6 +111,11 @@ In place or being built:
   discovery (`favicon.rs`) walks the document once per commit and per mutation batch that touches
   nodes, `rel`, `href` or `sizes` (O(nodes), like the `<base>` scan); candidates go through
   `check_request` for images and the embedder's resource policy; nothing is fetched.
+- `<meta name=theme-color>` (`theme_color.rs`): `content` uses the bounded CSS declaration colour
+  grammar (at most 1024 bytes; a longer value is ignored) and `media` uses the bounded media query
+  parser (a malformed or over-cap list matches nothing). Discovery walks the page document once
+  per commit, per mutation batch that touches nodes or `name`, `content` or `media`, and per
+  viewport, zoom or safe-area change (O(nodes)); nothing is fetched.
 - Bounded parsing: open-element stack cap (512), attribute cap (512 per tag), recorded-error cap
   (1000), a stack of template insertion modes bounded by the open-element stack, foreign end tags
   that walk the stack once per token (so at most 512 steps), non-recursive CSS block parsing, and

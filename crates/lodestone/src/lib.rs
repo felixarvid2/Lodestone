@@ -115,6 +115,7 @@ mod storage;
 mod stylesheets;
 mod submit;
 mod text_fragment;
+mod theme_color;
 mod transitions;
 mod visible;
 mod wheel_blockers;
@@ -158,6 +159,7 @@ pub use frame_script::MAX_SCRIPTED_FRAMES;
 pub use frames::FrameHit;
 pub use images::ImageStats;
 pub use keyboard::{Key, LINE_PX as KEY_LINE_PX, ScrollKeys};
+pub use lode_css::Color;
 pub use lode_html::Encoding;
 pub use lode_js::ConsoleLevel;
 pub use lode_layout::LayoutTimings;
@@ -360,6 +362,7 @@ impl Engine {
             image_seed: None,
             refresh_streak: 0,
             shown_favicon: None,
+            shown_theme_color: None,
             pointer: pointer::PointerState::default(),
             sel_input: selection::InputState::default(),
             _not_send: PhantomData,
@@ -838,6 +841,18 @@ pub enum ViewEvent {
         nav: NavigationId,
         url: Option<Url>,
     },
+    /// The page's theme colour changed: the colour of the first valid `<meta
+    /// name="theme-color">` in the page document (see the `theme_color` module), or `None` when
+    /// there is none. Sent at a commit, after `FaviconChanged`, when the pick differs from the
+    /// one last reported (so a view that never had a theme colour gets no event for a page
+    /// without one, and `None` follows a page that had one); again when a document mutation
+    /// changes the pick; and when a viewport, zoom or safe-area change makes a `media` query
+    /// match or stop matching. `nav` is the navigation that created the page. Read the current
+    /// colour with [`View::theme_color`].
+    ThemeColorChanged {
+        nav: NavigationId,
+        color: Option<Color>,
+    },
     /// The rendered output changed; call [`View::render`].
     FrameInvalidated,
     /// The cursor changed. Use [`View::cursor_image`] when available, otherwise the keyword.
@@ -1293,6 +1308,8 @@ struct Page {
     refresh: Option<refresh::Scheduled>,
     /// The icon last reported (see the `favicon` module).
     favicon: Option<Url>,
+    /// The page's `<meta name=theme-color>` pick (see the `theme_color` module).
+    theme_color: Option<Color>,
     /// The page's Content Security Policy at its build (see the `csp` module): its inline
     /// styles and `form-action` follow it.
     csp: Arc<lode_net::Csp>,
@@ -2143,6 +2160,8 @@ pub struct View {
     refresh_streak: u32,
     /// The icon the embedder was last told about (none at the start).
     shown_favicon: Option<Url>,
+    /// The theme colour the embedder was last told about (none at the start).
+    shown_theme_color: Option<Color>,
     /// Hover, press, cursor and hovered link (see the `pointer` module).
     pointer: pointer::PointerState,
     /// Selection drag and click counting (see the `selection` module).
@@ -3360,7 +3379,32 @@ impl View {
             page.rebuild_paint(scroll_y);
             self.counters.display_list_builds += 1;
         }
+        self.refresh_theme_color();
         self.invalidate_frame();
+    }
+
+    /// Recomputes the page's `<meta name=theme-color>` pick for the current viewport, zoom and
+    /// environment, and reports a change (see the `theme_color` module).
+    fn refresh_theme_color(&mut self) {
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        let color = theme_color::pick(
+            &page.document,
+            self.viewport.style_viewport(),
+            &self.environment,
+        );
+        let nav = page.nav;
+        if let Some(page) = self.page.as_mut() {
+            page.theme_color = color;
+        }
+        if color != self.shown_theme_color {
+            self.shown_theme_color = color;
+            if let Some(nav) = nav {
+                self.events
+                    .push_back(ViewEvent::ThemeColorChanged { nav, color });
+            }
+        }
     }
 
     /// Device pixels per CSS pixel now: the scale factor times the zoom.
@@ -3488,6 +3532,7 @@ impl View {
             page.rebuild_paint(scroll_y);
             self.counters.display_list_builds += 1;
         }
+        self.refresh_theme_color();
         self.queue_blocked_images();
         self.invalidate_frame();
     }
@@ -3779,6 +3824,15 @@ impl View {
 
     pub fn title(&self) -> Option<String> {
         self.page.as_ref().and_then(|p| p.document.title())
+    }
+
+    /// The page document's theme colour: the colour of the first valid `<meta
+    /// name="theme-color">` for the current viewport and environment (see the `theme_color`
+    /// module), or `None` when there is none or no document is loaded. Shows the state of the
+    /// last navigation or rendering update; a change is reported by
+    /// [`ViewEvent::ThemeColorChanged`].
+    pub fn theme_color(&self) -> Option<Color> {
+        self.page.as_ref().and_then(|p| p.theme_color)
     }
 
     /// The encoding the current document was decoded with. `file:` documents are sniffed (BOM,
@@ -5053,6 +5107,12 @@ impl View {
         page.accepts_refresh = page.refresh.is_none();
         let icon = pick_favicon(&page);
         page.favicon = icon.clone();
+        let color = theme_color::pick(
+            &page.document,
+            self.viewport.style_viewport(),
+            &self.environment,
+        );
+        page.theme_color = color;
         let blocked = std::mem::take(&mut page.blocked_at_build);
         let script_events = std::mem::take(&mut page.script_events);
         // Browsers create about:blank without running the HTML parser, so the
@@ -5104,6 +5164,11 @@ impl View {
             self.shown_favicon = icon.clone();
             self.events
                 .push_back(ViewEvent::FaviconChanged { nav, url: icon });
+        }
+        if color != self.shown_theme_color {
+            self.shown_theme_color = color;
+            self.events
+                .push_back(ViewEvent::ThemeColorChanged { nav, color });
         }
         self.queue_blocked(nav, blocked);
         self.queue_blocked_images();
@@ -5768,6 +5833,7 @@ impl View {
             accepts_refresh: false,
             refresh: None,
             favicon: None,
+            theme_color: None,
             in_force: csp::InForce::new(Arc::clone(&csp), live_csp),
             csp,
             style_reports,
@@ -5962,6 +6028,7 @@ impl View {
             counters: self.counters,
             events: std::mem::take(&mut self.events),
             shown_favicon: self.shown_favicon.clone(),
+            shown_theme_color: self.shown_theme_color,
             frame_wanted: false,
             anim_now: self.anim_now,
             updating: self.updating,
@@ -5976,6 +6043,7 @@ impl View {
         self.scroll_y = env.scroll_y;
         self.counters = env.counters;
         self.shown_favicon = env.shown_favicon;
+        self.shown_theme_color = env.shown_theme_color;
         self.frame_wanted |= env.frame_wanted;
         self.updating = env.updating;
         // The events the view had (they went into the environment) come first.
@@ -6001,6 +6069,7 @@ pub(crate) struct FlushEnv {
     pub(crate) counters: DebugCounters,
     pub(crate) events: VecDeque<ViewEvent>,
     shown_favicon: Option<Url>,
+    shown_theme_color: Option<Color>,
     pub(crate) frame_wanted: bool,
     /// See [`View::anim_now`].
     anim_now: Option<Instant>,
@@ -6157,6 +6226,21 @@ fn take_in_changes(page: &mut Page, env: &mut FlushEnv) {
                 if let Some(nav) = page.nav {
                     env.events
                         .push_back(ViewEvent::FaviconChanged { nav, url: icon });
+                }
+            }
+        }
+        if theme_color::affects(&batch) {
+            let color = theme_color::pick(
+                &page.document,
+                env.viewport.style_viewport(),
+                &env.environment,
+            );
+            if color != page.theme_color {
+                page.theme_color = color;
+                env.shown_theme_color = color;
+                if let Some(nav) = page.nav {
+                    env.events
+                        .push_back(ViewEvent::ThemeColorChanged { nav, color });
                 }
             }
         }

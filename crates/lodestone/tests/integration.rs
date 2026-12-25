@@ -467,6 +467,8 @@ mod text_stroke;
 mod text_underline_offset;
 #[path = "text_wrap.rs"]
 mod text_wrap;
+#[path = "theme_color.rs"]
+mod theme_color;
 #[path = "transforms.rs"]
 mod transforms;
 #[path = "transitions.rs"]
