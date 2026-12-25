@@ -3215,7 +3215,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   form owner by the `form` attribute or the nearest ancestor `<form>`, current state, checked
   checkboxes and radios with default value `on`, every selected option of a list box (one without
   `multiple`, none for a single-selection list box without a selection), only the submitter among the
-  buttons, disabled controls and those in a disabled fieldset skipped, CRLF newlines, `_charset_`).
+  buttons, disabled controls and those in a disabled fieldset skipped, CRLF newlines, `_charset_`;
+  a named text field or textarea with a non-empty `dirname` adds a following entry named by
+  `dirname` with `ltr` or `rtl` from the control's computed `direction`).
   `formaction` / `formmethod` / `formenctype` override the form. `GET` replaces the query of the
   action (default: the document URL) and keeps its fragment; `POST` sends
   `application/x-www-form-urlencoded` (or `text/plain`, or `multipart/form-data` with file parts
@@ -3230,7 +3232,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   re-request the final URL with GET and never re-submit. `<input type=reset>` / `<button type=reset>`
   clear the user state of the form's controls. A click on a `<label>` (`for` or the first labelable
   descendant) toggles a checkbox or radio, focuses a field or clicks a button. Not done:
-  `type=image`, target browsing contexts, `dirname`, a "confirm resubmission" prompt, the parser's
+  `type=image`, target browsing contexts, a "confirm resubmission" prompt, the parser's
   form-element pointer (nearest ancestor `<form>` is the owner), radio groups across the `form`
   attribute.
 - JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Partial** (phase 7, D16). The D11 evaluation gate

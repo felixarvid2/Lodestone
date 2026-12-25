@@ -2175,6 +2175,83 @@ pub enum EntryListError {
     TooLarge,
 }
 
+/// The text direction a text control submits in its `dirname` entry (HTML §4.10.19.2).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TextDirection {
+    Ltr,
+    Rtl,
+}
+
+impl TextDirection {
+    /// `"ltr"` or `"rtl"`, the two values a `dirname` entry carries.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TextDirection::Ltr => "ltr",
+            TextDirection::Rtl => "rtl",
+        }
+    }
+}
+
+/// The direction `dirname` uses for `node` from its `dir` attributes when no computed direction
+/// is at hand: the nearest `ltr` or `rtl` `dir` attribute at or above `node` through the flat
+/// tree, `ltr` without one (HTML §3.2.6.4, without `dir=auto`'s content scan; the view uses
+/// the computed direction, which knows the styles). A phone number input without a `dir`
+/// attribute is `ltr`.
+pub fn html_direction(doc: &Document, node: NodeId) -> TextDirection {
+    let mut cur = Some(node);
+    for _ in 0..MAX_ANCESTOR_STEPS {
+        let Some(n) = cur else { break };
+        if let Some(d) = doc.element(n)
+            && d.namespace == Namespace::Html
+        {
+            match d.attr("dir") {
+                Some(v) if v.eq_ignore_ascii_case("rtl") => return TextDirection::Rtl,
+                Some(v) if v.eq_ignore_ascii_case("ltr") => return TextDirection::Ltr,
+                Some(v) if v.eq_ignore_ascii_case("auto") => return TextDirection::Ltr,
+                _ => {}
+            }
+            if d.name == "input"
+                && d.attr("type")
+                    .is_some_and(|t| t.trim().eq_ignore_ascii_case("tel"))
+            {
+                return TextDirection::Ltr;
+            }
+        }
+        cur = doc.flat_parent(n);
+    }
+    TextDirection::Ltr
+}
+
+/// The value of `node`'s `dirname` attribute when `node` takes part in direction submission
+/// (HTML §4.10.19.2, §4.10.22.4): a text `input` (Text, Search, Tel, URL, Email or Password
+/// state; not Number or the date and time types) or a `textarea` with a non-empty `dirname`
+/// attribute.
+pub fn submitted_dirname(doc: &Document, node: NodeId) -> Option<&str> {
+    let d = doc.element(node)?;
+    if d.namespace != Namespace::Html {
+        return None;
+    }
+    let takes = match d.name.as_str() {
+        "textarea" => true,
+        "input" => input_type(d).is_some_and(|t| {
+            matches!(
+                t,
+                InputType::Text
+                    | InputType::Search
+                    | InputType::Tel
+                    | InputType::Url
+                    | InputType::Email
+                    | InputType::Password
+            )
+        }),
+        _ => false,
+    };
+    if !takes {
+        return None;
+    }
+    d.attr("dirname").filter(|v| !v.is_empty())
+}
+
 /// Replaces every CR not followed by LF, and every LF not preceded by CR, by CRLF.
 fn normalize_newlines(s: &str) -> String {
     if !s.contains(['\r', '\n']) {
@@ -2289,6 +2366,12 @@ pub enum Entry {
 ///
 /// - `range` and `color` inputs: their sanitized value ([`range_value`] as text, [`color_value`]).
 ///
+/// A one-line text field or `textarea` with a non-empty `dirname` attribute (and a non-empty
+/// `name`, since controls without one are skipped) contributes a further entry right after its
+/// own: its name is the `dirname` attribute and its value is `ltr` or `rtl` from `direction`,
+/// the control's direction (HTML §4.10.19.2). It counts as an entry and its bytes against the
+/// limits like any other.
+///
 /// Left out: other buttons, `input type=file` (only [`entry_list_with_files`], for
 /// `multipart/form-data`, lists them) and `type=image` (no image buttons), and everything the
 /// engine does not model. `limit` is the most bytes of names and values together.
@@ -2297,8 +2380,9 @@ pub fn entry_list(
     form: NodeId,
     submitter: Option<NodeId>,
     limit: usize,
+    direction: &dyn Fn(NodeId) -> TextDirection,
 ) -> Result<Vec<(String, String)>, EntryListError> {
-    Ok(entries(doc, form, submitter, limit, false)?
+    Ok(entries(doc, form, submitter, limit, false, direction)?
         .into_iter()
         .filter_map(|e| match e {
             Entry::Text { name, value } => Some((name, value)),
@@ -2315,8 +2399,9 @@ pub fn entry_list_with_files(
     form: NodeId,
     submitter: Option<NodeId>,
     limit: usize,
+    direction: &dyn Fn(NodeId) -> TextDirection,
 ) -> Result<Vec<Entry>, EntryListError> {
-    entries(doc, form, submitter, limit, true)
+    entries(doc, form, submitter, limit, true, direction)
 }
 
 fn entries(
@@ -2325,6 +2410,7 @@ fn entries(
     submitter: Option<NodeId>,
     limit: usize,
     files: bool,
+    direction: &dyn Fn(NodeId) -> TextDirection,
 ) -> Result<Vec<Entry>, EntryListError> {
     let mut out: Vec<Entry> = Vec::new();
     let mut bytes = 0usize;
@@ -2399,7 +2485,12 @@ fn entries(
                     }
                 }
             }
-            "textarea" => push(&mut out, name, Some(&current_text(doc, n)), None)?,
+            "textarea" => {
+                push(&mut out, name, Some(&current_text(doc, n)), None)?;
+                if let Some(dir) = submitted_dirname(doc, n) {
+                    push(&mut out, dir, Some(direction(n).as_str()), None)?;
+                }
+            }
             "input" => {
                 let raw_type = d.attr("type").map(str::trim);
                 if raw_type.is_some_and(|t| t.eq_ignore_ascii_case("file")) {
@@ -2444,7 +2535,12 @@ fn entries(
                             push(&mut out, name, Some(&input_value(d, ty)), None)?;
                         }
                     }
-                    _ => push(&mut out, name, Some(&current_text(doc, n)), None)?,
+                    _ => {
+                        push(&mut out, name, Some(&current_text(doc, n)), None)?;
+                        if let Some(dir) = submitted_dirname(doc, n) {
+                            push(&mut out, dir, Some(direction(n).as_str()), None)?;
+                        }
+                    }
                 }
             }
             _ => {}
@@ -3084,7 +3180,7 @@ mod tests {
     }
 
     fn pairs(doc: &Document, form: NodeId, submitter: Option<NodeId>) -> Vec<(String, String)> {
-        entry_list(doc, form, submitter, 1 << 20).unwrap()
+        entry_list(doc, form, submitter, 1 << 20, &|n| html_direction(doc, n)).unwrap()
     }
 
     fn p(n: &str, v: &str) -> (String, String) {
@@ -3268,13 +3364,16 @@ mod tests {
             pairs(&d, f, None),
             vec![p("a\r\nb", "x\r\ny\r\nz\r\n"), p("_charset_", "UTF-8")]
         );
-        assert_eq!(entry_list(&d, f, None, 10), Err(EntryListError::TooLarge));
+        assert_eq!(
+            entry_list(&d, f, None, 10, &|n| html_direction(&d, n)),
+            Err(EntryListError::TooLarge)
+        );
         let big = el(&mut d, r, "form", &[]);
         for _ in 0..MAX_FORM_CONTROLS + 5 {
             el(&mut d, big, "input", &[("name", "n")]);
         }
         assert_eq!(
-            entry_list(&d, big, None, usize::MAX).map(|v| v.len()),
+            entry_list(&d, big, None, usize::MAX, &|n| html_direction(&d, n)).map(|v| v.len()),
             Err(EntryListError::TooManyEntries)
         );
     }
@@ -3458,7 +3557,7 @@ mod tests {
         );
         assert!(d.set_control_range(a, "3.4"));
         assert_eq!(
-            entry_list(&d, f, None, 1000).unwrap(),
+            entry_list(&d, f, None, 1000, &|n| html_direction(&d, n)).unwrap(),
             vec![
                 ("a".to_owned(), "3".to_owned()),
                 ("b".to_owned(), "50".to_owned()),
@@ -3633,7 +3732,7 @@ mod tests {
         );
         assert!(!is_multipart_post(&doc, form, Some(text)));
         assert_eq!(
-            entry_list_with_files(&doc, form, None, 1 << 20).unwrap(),
+            entry_list_with_files(&doc, form, None, 1 << 20, &|n| html_direction(&doc, n)).unwrap(),
             vec![
                 Entry::Text {
                     name: "t".into(),
@@ -3647,13 +3746,110 @@ mod tests {
         );
         // The text encodings leave file controls out, as before.
         assert_eq!(
-            entry_list(&doc, form, None, 1 << 20).unwrap(),
+            entry_list(&doc, form, None, 1 << 20, &|n| html_direction(&doc, n)).unwrap(),
             vec![("t".to_owned(), "1".to_owned())]
         );
         // A file control's name counts against the limit and the entry count.
         assert_eq!(
-            entry_list_with_files(&doc, form, None, 3),
+            entry_list_with_files(&doc, form, None, 3, &|n| html_direction(&doc, n)),
             Err(EntryListError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn dirname_entries_follow_text_fields_and_textareas() {
+        let (mut d, r) = root();
+        let f = el(&mut d, r, "form", &[("dir", "rtl")]);
+        el(
+            &mut d,
+            f,
+            "input",
+            &[("name", "t"), ("value", "x"), ("dirname", "t.dir")],
+        );
+        el(
+            &mut d,
+            f,
+            "textarea",
+            &[("name", "a"), ("dirname", "a\ndir")],
+        );
+        el(
+            &mut d,
+            f,
+            "input",
+            &[("name", "l"), ("dirname", "l.dir"), ("dir", "ltr")],
+        );
+        // Checkbox, empty `dirname`, no `name`, and hidden inputs do not submit a direction.
+        el(
+            &mut d,
+            f,
+            "input",
+            &[
+                ("type", "checkbox"),
+                ("name", "c"),
+                ("checked", ""),
+                ("dirname", "c.dir"),
+            ],
+        );
+        el(&mut d, f, "input", &[("name", "e"), ("dirname", "")]);
+        el(&mut d, f, "input", &[("dirname", "noname.dir")]);
+        el(
+            &mut d,
+            f,
+            "input",
+            &[("type", "hidden"), ("name", "h"), ("dirname", "h.dir")],
+        );
+        // `dirname` applies to text states, not `number` (HTML §4.10.19.2).
+        el(
+            &mut d,
+            f,
+            "input",
+            &[
+                ("type", "number"),
+                ("name", "n"),
+                ("value", "5"),
+                ("dirname", "n.dir"),
+            ],
+        );
+        assert_eq!(
+            pairs(&d, f, None),
+            vec![
+                p("t", "x"),
+                p("t.dir", "rtl"),
+                p("a", ""),
+                p("a\r\ndir", "rtl"),
+                p("l", ""),
+                p("l.dir", "ltr"),
+                p("c", "on"),
+                p("e", ""),
+                p("h", ""),
+                p("n", "5"),
+            ]
+        );
+        // The caller's direction (the computed direction in the view) is what is submitted.
+        assert_eq!(
+            entry_list(&d, f, None, 1 << 20, &|_| TextDirection::Ltr).unwrap()[1],
+            p("t.dir", "ltr")
+        );
+        // A phone input without `dir` is `ltr`; other controls inherit from their ancestors.
+        let (mut d, r) = root();
+        let div = el(&mut d, r, "div", &[("dir", "rtl")]);
+        let tel = el(&mut d, div, "input", &[("type", "tel")]);
+        let text = el(&mut d, div, "input", &[]);
+        assert_eq!(html_direction(&d, tel), TextDirection::Ltr);
+        assert_eq!(html_direction(&d, text), TextDirection::Rtl);
+        // The extra entry counts against the byte limit (name and value).
+        let (mut d, r) = root();
+        let f = el(&mut d, r, "form", &[]);
+        el(&mut d, f, "input", &[("name", "a"), ("dirname", "d")]);
+        assert_eq!(
+            entry_list(&d, f, None, 4, &|n| html_direction(&d, n)),
+            Err(EntryListError::TooLarge)
+        );
+        assert_eq!(
+            entry_list(&d, f, None, 5, &|n| html_direction(&d, n))
+                .unwrap()
+                .len(),
+            2
         );
     }
 

@@ -2089,7 +2089,9 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   upload a photo; a `GET` query is held to the same limit. Waiting `POST`s of the frames of one
   document hold at most 64 MiB together; one over it does not navigate. The entry list is
   built with a running byte count and gives up at 16 MiB of names and values (before encoding, so the
-  encoded form is never built for a huge list) and at 10 000 controls (`MAX_FORM_CONTROLS`).
+  encoded form is never built for a huge list) and at 10 000 controls (`MAX_FORM_CONTROLS`). A
+  named text field or textarea with a non-empty `dirname` adds at most one entry (`ltr` or `rtl`
+  from its computed direction), counted in the same entry and byte caps.
 - `multipart/form-data` (a `POST` whose `enctype`, or the submitter's `formenctype`, says so) is
   built natively in `lodestone::submit` after the same scheme, `method`, entry-list (disabled,
   form-less and `datalist` controls excluded) and size checks, and before CSP `form-action`, the

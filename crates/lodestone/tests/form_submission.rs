@@ -434,6 +434,125 @@ fn text_plain_enctype_is_sent_unescaped() {
 }
 
 #[test]
+fn dirname_entries_follow_text_fields_and_textareas() {
+    let (mut v, mock) = setup(
+        "<form action=/s>\
+         <input id=t name=t value=x dirname=t.dir>\
+         <textarea id=a name=a dirname=a.dir>line</textarea>\
+         <div dir=rtl><input id=r name=r value=y dirname=r.dir></div>\
+         <input type=checkbox name=c checked dirname=c.dir>\
+         <input name=e value=z dirname=''>\
+         <input dirname=no.name>\
+         <button id=go>Go</button></form>",
+    );
+    ok_page(
+        &mock,
+        "https://example.test/s?t=x&t.dir=ltr&a=line&a.dir=ltr&r=y&r.dir=rtl&c=on&e=z",
+        "S",
+    );
+    click_on(&mut v, "go");
+    let events = v.drain_events();
+    assert_eq!(
+        started(&events),
+        vec![u(
+            "https://example.test/s?t=x&t.dir=ltr&a=line&a.dir=ltr&r=y&r.dir=rtl&c=on&e=z"
+        )]
+    );
+    assert_eq!(
+        calls(&mock)[0].url.as_str(),
+        "https://example.test/s?t=x&t.dir=ltr&a=line&a.dir=ltr&r=y&r.dir=rtl&c=on&e=z"
+    );
+}
+
+#[test]
+fn dirname_uses_the_controls_computed_direction() {
+    let (mut v, mock) = setup(
+        "<style>.rtl{direction:rtl}.ltr{direction:ltr}</style>\
+         <form action=/s>\
+         <div class=rtl><input name=inh value=1 dirname=inh.dir></div>\
+         <input name=a value=2 dirname=a.dir class=rtl>\
+         <div dir=rtl><input name=b value=3 dirname=b.dir class=ltr></div>\
+         <textarea name=c class=rtl dirname=c.dir>v</textarea>\
+         <button id=go>Go</button></form>",
+    );
+    let want = "https://example.test/s?inh=1&inh.dir=rtl&a=2&a.dir=rtl&b=3&b.dir=ltr&c=v&c.dir=rtl";
+    ok_page(&mock, want, "S");
+    click_on(&mut v, "go");
+    let events = v.drain_events();
+    assert_eq!(started(&events), vec![u(want)]);
+    assert_eq!(calls(&mock)[0].url.as_str(), want);
+}
+
+#[test]
+fn dirname_entries_in_every_post_encoding() {
+    // application/x-www-form-urlencoded
+    let (mut v, mock) = setup(
+        "<form action=/p method=post>\
+         <input name=a value=x dirname=a.dir>\
+         <div dir=rtl><input name=b value=y dirname=b.dir></div>\
+         <button id=go>Go</button></form>",
+    );
+    ok_page(&mock, "https://example.test/p", "P");
+    click_on(&mut v, "go");
+    let req = &calls(&mock)[0];
+    assert_eq!(req.method, Method::Post);
+    assert_eq!(
+        req.content_type.as_deref(),
+        Some("application/x-www-form-urlencoded")
+    );
+    assert_eq!(
+        String::from_utf8(req.body.clone().unwrap()).unwrap(),
+        "a=x&a.dir=ltr&b=y&b.dir=rtl"
+    );
+
+    // text/plain
+    let (mut v, mock) = setup(
+        "<form action=/p method=post enctype='text/plain'>\
+         <input name=a value=x dirname=a.dir dir=rtl>\
+         <button id=go>Go</button></form>",
+    );
+    ok_page(&mock, "https://example.test/p", "P");
+    click_on(&mut v, "go");
+    let req = &calls(&mock)[0];
+    assert_eq!(req.content_type.as_deref(), Some("text/plain"));
+    assert_eq!(req.body.as_deref(), Some(&b"a=x\r\na.dir=rtl\r\n"[..]));
+
+    // multipart/form-data
+    let (mut v, mock) = setup(
+        "<form action=/p method=post enctype='multipart/form-data'>\
+         <input name=a value=x dirname=a.dir>\
+         <div dir=rtl><textarea name=b dirname=b.dir>y</textarea></div>\
+         <button id=go>Go</button></form>",
+    );
+    ok_page(&mock, "https://example.test/p", "P");
+    click_on(&mut v, "go");
+    let req = &calls(&mock)[0];
+    assert_eq!(req.method, Method::Post);
+    let ct = req.content_type.clone().unwrap_or_default();
+    assert!(ct.starts_with("multipart/form-data; boundary="), "{ct}");
+    let body = String::from_utf8_lossy(req.body.as_ref().unwrap()).into_owned();
+    let part = |name: &str| -> String {
+        let key = format!("name=\"{name}\"");
+        let at = body.find(&key).unwrap_or_else(|| panic!("no part {name}"));
+        let rest = &body[at..];
+        let sep = rest
+            .find("\r\n\r\n")
+            .unwrap_or_else(|| panic!("no body {name}"))
+            + 4;
+        let end = rest[sep..]
+            .find("\r\n")
+            .unwrap_or_else(|| panic!("no end {name}"));
+        rest[sep..sep + end].to_owned()
+    };
+    assert_eq!(part("a"), "x");
+    assert_eq!(part("a.dir"), "ltr");
+    assert_eq!(part("b"), "y");
+    assert_eq!(part("b.dir"), "rtl");
+    let order = ["a", "a.dir", "b", "b.dir"].map(|n| body.find(&format!("name=\"{n}\"")).unwrap());
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+}
+
+#[test]
 fn only_the_submitter_among_the_buttons_is_included() {
     let (mut v, mock) = setup(
         "<form action=/s method=post>\

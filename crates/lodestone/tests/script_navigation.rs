@@ -919,6 +919,34 @@ fn submitter_formdata_edits_go_through_navigation_and_reset_is_cancelable() {
 }
 
 #[test]
+fn formdata_and_scripted_submissions_carry_dirname_entries() {
+    big_stack(|| {
+        let (mut v, mock) = page(
+            r#"<form method=post action=/result>
+             <div dir=rtl><input name=x value=1 dirname=x.dir><textarea name=t dirname=t.dir>y</textarea></div>
+             <button name=go value=1>go</button></form>"#,
+        );
+        respond(&mock, "https://a.test/result", "ok");
+        run(
+            &mut v,
+            r#"
+ const f=document.forms[0];
+ console.log(new FormData(f).get("x.dir"), new FormData(f).get("t.dir"));
+ f.requestSubmit(f.querySelector("button"));
+ "#,
+        );
+        assert_eq!(messages(&mut v), ["rtl rtl"]);
+        pump(&mut v);
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].body.as_deref(),
+            Some(&b"x=1&x.dir=rtl&t=y&t.dir=rtl&go=1"[..])
+        );
+    });
+}
+
+#[test]
 fn same_document_history_restores_custom_control_state() {
     big_stack(|| {
         let (mut v, _) = page("<form><x-amount name=amt></x-amount></form>");

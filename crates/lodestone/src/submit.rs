@@ -21,7 +21,12 @@
 //! buttons), newlines as CRLF, UTF-8. A `<select>` contributes one entry per selected, not
 //! disabled option: every selected option of a `multiple` list box, the one selected option of
 //! a single-selection list box (none when it has no selection, since a list box has no implicit
-//! first selection), or the selected option of a drop-down.
+//! first selection), or the selected option of a drop-down. A named text field or `textarea`
+//! with a non-empty `dirname` attribute contributes a following entry whose name is `dirname`
+//! and whose value is `ltr` or `rtl` from the control's computed `direction` (HTML §4.10.19.2;
+//! `dir` attributes and inherited CSS); it counts against the same entry and size caps. The
+//! script-planned submissions (and `FormData`) read direction from `dir` attributes, since
+//! they run without the view's styles.
 //!
 //! **Method, action, enctype.** `formaction`, `formmethod` and `formenctype` of the submitter
 //! override the form's `action`, `method` and `enctype`. The method is `get` (default and for
@@ -105,7 +110,7 @@
 //! without `for`, the first labelable descendant. A checkbox toggles and a radio is checked, a
 //! text field, `select` or `textarea` takes focus, a button is clicked (a submit button
 //! submits). A disabled control does nothing. Not done: `output`, `meter`, `progress` as
-//! labeled elements; `<input type=image>` coordinates; `dirname`; file names of file controls in
+//! labeled elements; `<input type=image>` coordinates; file names of file controls in
 //! the urlencoded and `text/plain` encodings (left out there); charsets other than UTF-8 in
 //! `multipart/form-data`.
 
@@ -274,6 +279,20 @@ impl Plan {
 /// a selection.
 pub(crate) type Files = Result<FormFiles, FormFilesError>;
 
+/// The direction a `dirname` entry submits for a control: its computed `direction` under the
+/// document's styles (inherited from ancestors, set from `dir` attributes), or the `dir`
+/// attributes when the node has no computed style.
+pub(crate) fn control_direction<'a>(
+    doc: &'a Document,
+    styles: &'a lode_css::StyledDocument,
+) -> impl Fn(NodeId) -> f::TextDirection + 'a {
+    move |node| match styles.get(node).map(|s| s.direction) {
+        Some(lode_css::Direction::Rtl) => f::TextDirection::Rtl,
+        Some(lode_css::Direction::Ltr) => f::TextDirection::Ltr,
+        None => f::html_direction(doc, node),
+    }
+}
+
 // The multipart encoder (shared with script Fetch) and the navigation body cap are one limit.
 const _: () = assert!(lode_js::dom::fetch::MAX_REQUEST_BODY_BYTES == MAX_REQUEST_BODY_BYTES);
 
@@ -288,6 +307,7 @@ pub(crate) fn plan(
     submitter: Option<NodeId>,
     edited: Option<Vec<(String, String)>>,
     files: Files,
+    direction: &dyn Fn(NodeId) -> f::TextDirection,
     policy: lode_net::ReferrerPolicy,
 ) -> Plan {
     let attr = |n: NodeId, name: &str| doc.element(n).and_then(|e| e.attr(name));
@@ -343,7 +363,7 @@ pub(crate) fn plan(
 
     let mut entry;
     if method == FormMethod::Post && enctype == FormEnctype::Multipart {
-        let body = match multipart(doc, form_node, submitter, edited, files) {
+        let body = match multipart(doc, form_node, submitter, edited, files, direction) {
             Ok(b) => b,
             Err(reason) => return Plan::Blocked(reason),
         };
@@ -351,7 +371,7 @@ pub(crate) fn plan(
         entry.submission = Some(body);
     } else {
         let entries = match edited.map_or_else(
-            || f::entry_list(doc, form_node, submitter, MAX_REQUEST_BODY_BYTES),
+            || f::entry_list(doc, form_node, submitter, MAX_REQUEST_BODY_BYTES, direction),
             |entries| f::edited_entry_list(entries, MAX_REQUEST_BODY_BYTES),
         ) {
             Ok(e) => e,
@@ -467,6 +487,7 @@ fn multipart(
     submitter: Option<NodeId>,
     edited: Option<Vec<(String, String)>>,
     files: Files,
+    direction: &dyn Fn(NodeId) -> f::TextDirection,
 ) -> Result<Submission, SubmissionBlocked> {
     let too_large = SubmissionBlocked::TooLarge {
         limit: MAX_REQUEST_BODY_BYTES,
@@ -514,9 +535,14 @@ fn multipart(
             }
         }
         None => {
-            let entries =
-                f::entry_list_with_files(doc, form_node, submitter, MAX_REQUEST_BODY_BYTES)
-                    .map_err(list_error)?;
+            let entries = f::entry_list_with_files(
+                doc,
+                form_node,
+                submitter,
+                MAX_REQUEST_BODY_BYTES,
+                direction,
+            )
+            .map_err(list_error)?;
             let mut selections = files.controls;
             for entry in entries {
                 match entry {
@@ -617,27 +643,31 @@ impl View {
         {
             return;
         }
-        let Some(page) = self.page.as_mut() else {
-            return;
+        let plan = {
+            let Some(page) = self.page.as_mut() else {
+                return;
+            };
+            // Selected files live in the script realm; read them (bounded) only for a multipart POST.
+            let files = match page.script.as_mut() {
+                Some(script) if f::is_multipart_post(&page.document, form_node, submitter) => {
+                    script.form_files(&mut page.document, form_node, submitter)
+                }
+                _ => Ok(FormFiles::default()),
+            };
+            let direction = control_direction(&page.document, &page.styles);
+            plan(
+                &page.document,
+                &page.url,
+                &page.url,
+                &page.base,
+                form_node,
+                submitter,
+                None,
+                files,
+                &direction,
+                page.referrer_policy,
+            )
         };
-        // Selected files live in the script realm; read them (bounded) only for a multipart POST.
-        let files = match page.script.as_mut() {
-            Some(script) if f::is_multipart_post(&page.document, form_node, submitter) => {
-                script.form_files(&mut page.document, form_node, submitter)
-            }
-            _ => Ok(FormFiles::default()),
-        };
-        let plan = plan(
-            &page.document,
-            &page.url,
-            &page.url,
-            &page.base,
-            form_node,
-            submitter,
-            None,
-            files,
-            page.referrer_policy,
-        );
         self.apply_form_plan(form_node, plan);
     }
 

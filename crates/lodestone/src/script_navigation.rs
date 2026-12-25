@@ -271,17 +271,21 @@ impl ScriptNavigation {
                     } => Action::Submit {
                         form,
                         // Snapshot successful controls and submitter overrides now.
-                        plan: submit::plan(
-                            doc,
-                            source,
-                            source,
-                            &document_base(doc, source),
-                            form,
-                            submitter,
-                            entries,
-                            files,
-                            policy(),
-                        ),
+                        plan: {
+                            let direction = |node| lode_dom::forms::html_direction(doc, node);
+                            submit::plan(
+                                doc,
+                                source,
+                                source,
+                                &document_base(doc, source),
+                                form,
+                                submitter,
+                                entries,
+                                files,
+                                &direction,
+                                policy(),
+                            )
+                        },
                     },
                 };
                 enqueue(&mut queue.borrow_mut(), action);
@@ -376,17 +380,21 @@ impl ScriptNavigation {
                         files,
                     } => Action::Submit {
                         form,
-                        plan: submit::plan(
-                            doc,
-                            source,
-                            from,
-                            &document_base(doc, source),
-                            form,
-                            submitter,
-                            entries,
-                            files,
-                            policy,
-                        ),
+                        plan: {
+                            let direction = |node| lode_dom::forms::html_direction(doc, node);
+                            submit::plan(
+                                doc,
+                                source,
+                                from,
+                                &document_base(doc, source),
+                                form,
+                                submitter,
+                                entries,
+                                files,
+                                &direction,
+                                policy,
+                            )
+                        },
                     },
                 };
                 *queue.borrow_mut() = vec![action];
