@@ -3295,6 +3295,12 @@ on the documents that scripts can create and modify.
   (`MAX_LARGE_PARSED_DOCUMENTS`) all of them together hold at most `MAX_DOC_NODES` nodes. Each has a separate node arena and
   wrapper map, with no script execution, layout or resource loader. An insertion adopts
   a node of another document within the caps of `adoptNode`; its scripts stay inert. The registry holds only weak references.
+- Processing instruction attributes are a view of character data. The view
+  accepts at most 1024 names of up to 1024 bytes each and decoded values of
+  up to 1 MiB each. Malformed or oversized data yields an empty view. Writes
+  use the 16 MiB text limit and report one character data mutation. Only
+  numeric references and the five predefined XML entities are decoded, once.
+  Reading or editing the view invokes no XML parser or external resolver.
 - Selectors: `querySelector` / `querySelectorAll` take at most 64 KiB of selector text
   (`MAX_SELECTOR_BYTES`, else `SyntaxError`); the selector parser's own caps apply (128 compounds,
   nesting 8, 512 nodes). One query builds the sibling index of its tree (`O(n)`) and walks the scope's
