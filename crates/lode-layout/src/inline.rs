@@ -5148,7 +5148,7 @@ pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, 
         }
         if !bo.mandatory {
             let around = (runs.at(o - 1), runs.at(o));
-            if !wrap_between(around)
+            if !wrap_between(p, o, around)
                 || kept_between(p, o, around)
                 || tailored_cut(p, o) == Some(false)
             {
@@ -5282,13 +5282,20 @@ fn kept_between(p: &Paragraph, offset: usize, around: (Option<&Run>, Option<&Run
 
 /// Whether a soft wrap at byte `offset` (strictly inside the paragraph) is allowed.
 fn wrap_allowed(p: &Paragraph, offset: usize) -> bool {
-    wrap_between((p.run_at(offset - 1), p.run_at(offset)))
+    wrap_between(p, offset, (p.run_at(offset - 1), p.run_at(offset)))
 }
 
 /// [`wrap_allowed`] with `around`, the runs at `offset - 1` and `offset`.
-fn wrap_between(around: (Option<&Run>, Option<&Run>)) -> bool {
+///
+/// Between two elements either side is enough, but the space that would hang at the end of the line
+/// alone decides about the break after it (CSS Text 3 §5.1), with those collapsed into it.
+fn wrap_between(p: &Paragraph, offset: usize, around: (Option<&Run>, Option<&Run>)) -> bool {
     match around {
-        (Some(a), Some(b)) if a.item == b.item => a.wrap,
+        (Some(a), Some(b))
+            if a.item == b.item || p.text.as_bytes().get(offset - 1) == Some(&b' ') =>
+        {
+            a.wrap || p.space_wraps.binary_search(&offset).is_ok()
+        }
         (Some(a), Some(b)) => a.wrap || b.wrap,
         _ => true,
     }

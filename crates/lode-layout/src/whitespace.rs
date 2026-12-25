@@ -185,6 +185,9 @@ pub(crate) struct Paragraph {
     /// Offsets in `text` of soft hyphens (U+00AD) that are soft wrap opportunities (`hyphens:
     /// manual`, wrapping text), increasing. U+00AD itself is never part of `text`.
     pub shy: Vec<usize>,
+    /// Offsets in `text` just after a space that collapsed a wrapping space of another element
+    /// into it, increasing: such a space keeps its soft wrap opportunity (CSS Text 3 §4.1.1).
+    pub space_wraps: Vec<usize>,
     /// The paragraph ends where the first line of a block ends (see [`Styling`]) and not at a
     /// forced break: the line is a soft-wrapped one (`text-align`, not `text-align-last`).
     pub soft_end: bool,
@@ -581,6 +584,18 @@ impl Builder {
 
     /// Removes the collapsible space at the end of the paragraph, if any (`pre-line`: spaces
     /// before a preserved line feed), keeping runs and marks consistent.
+    /// A wrapping space of `item` was collapsed into the space before it.
+    fn keep_space_wrap(&mut self, item: usize) {
+        let p = &mut self.current;
+        let at = p.text.len();
+        if p.runs.last().is_some_and(|r| r.item != item && !r.wrap)
+            && p.text.ends_with(' ')
+            && p.space_wraps.last() != Some(&at)
+        {
+            p.space_wraps.push(at);
+        }
+    }
+
     fn trim_collapsible_space(&mut self) {
         let p = &mut self.current;
         let Some(run) = p.runs.last_mut() else { return };
@@ -684,6 +699,8 @@ impl Builder {
                         if !self.prev_space {
                             self.push_text(' ', eff, wrap, true, t);
                             self.prev_space = true;
+                        } else if wrap {
+                            self.keep_space_wrap(eff);
                         }
                     } else if c == SOFT_HYPHEN {
                         self.push_text(c, eff, wrap, true, t);

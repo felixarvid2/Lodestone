@@ -4580,6 +4580,32 @@ fn text_transform_in_pre_keeps_layout_of_spaces() {
 }
 
 #[test]
+fn a_space_that_does_not_wrap_allows_no_break_after_it() {
+    let nowrap = || ComputedStyle {
+        text_wrap_mode: lode_css::TextWrapMode::Nowrap,
+        ..inline()
+    };
+    for (before, held, after, lines) in [
+        ("aaaa bb ", "- ", "cccc", ["aaaa bb", "- cccc"]),
+        ("aaaa bb", " ", "cccc", ["aaaa", "bb cccc"]),
+        // The wrapping space keeps its opportunity when it collapses into the other.
+        ("aaaa bb ", "- ", " cccc", ["aaaa bb -", "cccc"]),
+        ("aaaa bb ", "-", " cccc", ["aaaa bb -", "cccc"]),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        // Ten characters.
+        let p = d.el(body, "p", text_block(80.0, |_| {}));
+        d.text(p, before);
+        let span = d.el(p, "span", nowrap());
+        d.text(span, held);
+        d.text(p, after);
+        let t = d.layout();
+        assert_eq!(line_texts(get(&t, p)), lines, "{before}[{held}]{after}");
+    }
+}
+
+#[test]
 fn letter_spacing_widens_every_character() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
