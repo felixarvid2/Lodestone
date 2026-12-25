@@ -114,6 +114,28 @@ fn inline_boxes_and_flex_items_are_painted_without_a_layout() {
 }
 
 #[test]
+fn a_box_in_one_that_is_transparent_is_painted_alone() {
+    let mut v = loaded(
+        "<p>before</p><div style='opacity:0'><p>x</p><div id=a style='transform:scale(1.1);\
+         width:50px'>y</div></div><p>after</p>",
+    );
+    let shown = v.render().rgba;
+    for i in 1..4 {
+        set(
+            &mut v,
+            "a",
+            "style",
+            &format!("transform:scale({i});width:50px"),
+        );
+        assert_eq!(parts(&v), i);
+        assert_eq!(v.render().rgba, shown);
+    }
+    // It can be hit where it is now.
+    let hit = v.hit_test(100.0, 93.0).unwrap();
+    assert_eq!(hit.id.as_deref(), Some("a"));
+}
+
+#[test]
 fn a_drawing_that_changes_is_painted_alone() {
     let mut v = loaded(
         "<p>before</p><div style='position:relative;z-index:0'><svg width=40 height=40>\
@@ -280,11 +302,14 @@ fn random_pages_are_painted_in_parts() {
                 depth -= 1;
             }
         }
+        // Shown when the test fails.
+        println!("seed {seed}: {html}");
         let mut v = loaded(&html);
         for step in 0..25 {
             let i = dice.roll(kinds.len());
             let (kind, looks) = &kinds[i];
             let style = format!("{kind};{}", dice.pick(looks));
+            println!("step {step}: e{i} {style}");
             set(&mut v, &format!("e{i}"), "style", &style);
             painted += usize::from(parts(&v) > 0);
             assert!(layout_holds(&v), "seed {seed}, step {step}: another layout");

@@ -93,6 +93,13 @@ pub(super) struct Spot {
     frame: Point,
     /// Whether it can be painted alone.
     alone: bool,
+    /// It is in a box that nobody sees through: its items were taken out, and only its hit targets
+    /// are there.
+    hidden: bool,
+    /// It is hidden and painted no items that were taken out.
+    bare: bool,
+    /// The outlines that wait for the end of a context around it.
+    waiting: usize,
     around: Around,
     before: Counters,
     after: Counters,
@@ -105,6 +112,15 @@ pub(super) struct Spot {
     reach: Option<Extent>,
     /// The spots of the contexts in it come right after it, up to here. 0 until its end.
     end: usize,
+}
+
+impl Spot {
+    fn paints_nothing(&self) -> bool {
+        match self.hidden {
+            true => self.bare,
+            false => self.items.is_empty(),
+        }
+    }
 }
 
 /// The extent of what is in a group that is not as large as its contents: any will do.
@@ -180,6 +196,9 @@ impl ListBuilder {
             own,
             frame,
             alone,
+            hidden: false,
+            bare: false,
+            waiting: if own.is_none() { self.waiting } else { 0 },
             around,
             before,
             after: before,
@@ -190,10 +209,16 @@ impl ListBuilder {
             reach: self.hit_open.last_mut().and_then(|g| g.1.take()),
             end: 0,
         });
-        Some(self.spots.len() - 1)
+        let spot = self.spots.len() - 1;
+        let depth = (self.open.len(), self.clips.len());
+        let parent = self.spots_open.last().copied();
+        self.spot_parents.push((parent, depth));
+        self.spots_open.push(spot);
+        Some(spot)
     }
 
     pub(super) fn end_spot(&mut self, spot: usize) {
+        self.spots_open.pop();
         let (after, end) = (self.counters(), self.spots.len());
         let Some(s) = self.spots.get_mut(spot) else {
             return;
@@ -217,10 +242,34 @@ impl ListBuilder {
         }
     }
 
-    /// Forgets the last contexts as long as `gone` says so: what they painted was taken out.
+    /// Notes that the items and layers of the spots from `first` on were taken out.
+    pub(super) fn hide_spots(&mut self, first: usize) {
+        let (items, motion) = (self.items.len(), self.motion.len());
+        for s in self.spots.iter_mut().skip(first) {
+            s.bare = s.paints_nothing();
+            s.hidden = true;
+            (s.items, s.motion) = (items..items, motion..motion);
+        }
+    }
+
+    /// Forgets the last spots in a group or clip that was closed, as long as `gone` says so, each
+    /// with all that is in it: what they painted was taken out.
     pub(super) fn drop_spots(&mut self, gone: impl Fn(&Spot) -> bool) {
-        while self.spots.last().is_some_and(|s| s.end != 0 && gone(s)) {
-            self.spots.pop();
+        let around = self.spots_open.last().copied();
+        while self.spots.len() > around.map_or(0, |a| a + 1) {
+            let mut last = self.spots.len() - 1;
+            while self.spot_parents[last].0 != around
+                && let Some(parent) = self.spot_parents[last].0
+            {
+                last = parent;
+            }
+            // One that painted nothing before the group began is at the same place.
+            let inside = self.spot_parents[last].1 > (self.open.len(), self.clips.len());
+            if !inside || !gone(&self.spots[last]) {
+                break;
+            }
+            self.spots.truncate(last);
+            self.spot_parents.truncate(last);
         }
     }
 }
@@ -438,7 +487,7 @@ fn paint_spot<'a>(
     if hit_group != Group::None {
         out.hit_open.push((NOWHERE, None));
     }
-    let scope = (out.open.len(), out.clips.len());
+    let scope = (out.open.len(), out.clips.len(), spot.waiting);
     let work = match spot.own {
         None => Work::Context(b, spot.frame, Incoming::Flat(None)),
         Some(phase) => Work::Own(b, spot.frame, phase),
@@ -446,23 +495,29 @@ fn paint_spot<'a>(
     let with = (tree, inputs.doc, inputs.images, inputs.frames, adopted);
     let outlines = paint_works(&mut out, vec![work], with, Some(scope));
 
+    let open = |g: &[(usize, Option<Extent>)]| g.last().and_then(|g| g.1);
+    let bare = out.items.is_empty();
+    if spot.hidden {
+        out.items.clear();
+        out.motion.clear();
+        out.hide_spots(0);
+    }
     let as_before = |group, old: Option<Extent>, new: Option<Extent>| match group {
         Group::None => true,
         Group::Placed => old.is_some() == new.is_some(),
         Group::Bounded => old == new,
     };
-    let open = |g: &[(usize, Option<Extent>)]| g.last().and_then(|g| g.1);
     let targets = |hits: usize| hit_group == Group::None || (hits == 0) == spot.hits.is_empty();
     let inside = group != Group::None || clip.is_some();
     let kept = outlines == 0
-        && scope == (out.open.len(), out.clips.len())
+        && scope == (out.open.len(), out.clips.len(), spot.waiting)
         && out.counters() == spot.after
         && as_before(group, spot.ink, open(&out.open))
         && as_before(hit_group, spot.reach, open(&out.hit_open))
         && targets(out.hits.len())
-        && !(inside && out.items.is_empty() != spot.items.is_empty())
+        && !(inside && bare != spot.paints_nothing())
         // Which spots an empty one is between cannot be told from its place.
-        && (out.items.is_empty() || !spot.items.is_empty())
+        && (bare || !spot.paints_nothing())
         && (out.hits.is_empty() || !spot.hits.is_empty());
     kept.then_some(ListPart {
         items: out.items,

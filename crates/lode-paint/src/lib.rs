@@ -932,6 +932,8 @@ struct ListBuilder {
     hit_open: Vec<(usize, Option<Extent>)>,
     /// Outline rings emitted so far for inline fragments (see [`MAX_INLINE_OUTLINES`]).
     inline_outlines: usize,
+    /// The outlines that waited for the end of a context when the last one began.
+    waiting: usize,
     /// The viewport at the origin, the positioning area of `background-attachment: fixed`.
     viewport: Rect,
     /// The scroll offsets of the scrolled containers ([`lode_layout::LayoutTree::scroll_offsets`]).
@@ -953,6 +955,10 @@ struct ListBuilder {
     scrollers: lode_dom::NodeMap<ScrollLayer>,
     /// Where the stacking contexts are that can be painted again alone (with `record_hits`).
     spots: Vec<spots::Spot>,
+    /// The spot that each of `spots` is in, with the number of groups and of clips that were open
+    /// when it began, and those that have not ended.
+    spot_parents: Vec<(Option<usize>, (usize, usize))>,
+    spots_open: Vec<usize>,
     motion: Vec<Candidate>,
     /// The boxes whose own items get a spot, too.
     wanted: Vec<spots::Of>,
@@ -997,6 +1003,7 @@ impl ListBuilder {
             saved_clips: Vec::new(),
             hit_open: Vec::new(),
             inline_outlines: 0,
+            waiting: 0,
             viewport: Rect {
                 x: 0.0,
                 y: 0.0,
@@ -1010,6 +1017,8 @@ impl ListBuilder {
             sticky: sticky.clone(),
             scrollers: scrollers.clone(),
             spots: Vec::new(),
+            spot_parents: Vec::new(),
+            spots_open: Vec::new(),
             motion: Vec::new(),
             wanted: Vec::new(),
             outside: None,
@@ -1836,7 +1845,8 @@ enum Work<'a> {
     /// What the box paints before its contents and nothing else.
     Own(&'a lode_layout::LayoutBox, Point, Phase),
     // Roll back only paint (and layer candidates), preserving hit geometry.
-    DiscardTransparent(usize),
+    // The spots after that of the context stay, for the targets.
+    DiscardTransparent(usize, Option<usize>),
     EndMotion(lode_dom::NodeId, usize, usize, Rect),
     /// A box that paints atomically without being a stacking context (a float, an atomic inline,
     /// a positioned box): its own items, then its block backgrounds, floats
@@ -2510,12 +2520,13 @@ type Inputs<'t, 'a> = (
 );
 
 /// Paints the works in `stack`, the last one first, inside the outline scope `scope` (the open
-/// groups and clips of it). Returns how many outlines wait for the end of that.
+/// groups and clips of it, and how many outlines wait there). Returns how many outlines more wait
+/// for the end of that.
 fn paint_works<'a>(
     out: &mut ListBuilder,
     mut stack: Vec<Work<'a>>,
     (tree, doc, images, frames, adopted): Inputs<'_, 'a>,
-    scope: Option<(usize, usize)>,
+    scope: Option<(usize, usize, usize)>,
 ) -> usize {
     let record_hits = out.record_hits;
     // The root box's background images cover the whole canvas (CSS Backgrounds 3 §2.11.2) while
@@ -2541,13 +2552,14 @@ fn paint_works<'a>(
         Inline(&'a lode_layout::InlineBoxFragment, Point),
     }
     let mut outline_scopes: Vec<(usize, usize, usize)> = scope
-        .map(|(open, clips)| (open, clips, 0))
+        .map(|(open, clips, _)| (open, clips, 0))
         .into_iter()
         .collect();
+    let waiting = scope.map_or(0, |s| s.2);
     let mut outlines = Vec::new();
     while let Some(work) = stack.pop() {
         if matches!(work, Work::FlowOutline(_) | Work::InlineOutline(..))
-            && outlines.len() < MAX_INLINE_OUTLINES
+            && waiting + outlines.len() < MAX_INLINE_OUTLINES
             && let Some(&(layers, clips, _)) = outline_scopes.last()
             && layers == out.open.len()
             && clips == out.clips.len()
@@ -2655,9 +2667,8 @@ fn paint_works<'a>(
                 }
             }
             Work::Context(b, frame, incoming) => {
-                let alone = canvas_of(b).is_none()
-                    && matches!(incoming, Incoming::Flat(None))
-                    && outlines.is_empty();
+                let alone = canvas_of(b).is_none() && matches!(incoming, Incoming::Flat(None));
+                out.waiting = waiting + outlines.len();
                 let spot = out.begin_spot(b, frame, None, alone);
                 stack.extend(spot.map(Work::EndSpot));
                 let d = lode_layout::placed(b, frame);
@@ -2671,7 +2682,7 @@ fn paint_works<'a>(
                     // extents too, so no transparent child expands a parent layer.
                     out.push_layer(0.0);
                     out.begin_transparent_hits();
-                    stack.push(Work::DiscardTransparent(out.motion.len()));
+                    stack.push(Work::DiscardTransparent(out.motion.len(), spot));
                 }
                 // A transform or parent perspective that is not invertible (or not finite)
                 // paints the box and everything inside it as nothing; the identity needs no
@@ -3061,11 +3072,12 @@ fn paint_works<'a>(
                 out.pop_group();
                 out.fixed_blocked -= 1;
             }
-            Work::DiscardTransparent(keep) => {
+            Work::DiscardTransparent(keep, spot) => {
                 if let Some((start, _)) = out.open.pop() {
-                    out.drop_items(start);
+                    out.items.truncate(start);
                 }
                 out.motion.truncate(keep);
+                out.hide_spots(spot.map_or(usize::MAX, |s| s + 1));
                 out.hit_clip(DisplayItem::PopLayer);
             }
             Work::EndMotion(node, start, skip, rect) => {
