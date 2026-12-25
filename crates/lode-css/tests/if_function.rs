@@ -309,3 +309,164 @@ fn numeric_style_ranges_compare_compatible_units_and_order_dependencies() {
         px(3.)
     );
 }
+
+fn content_of(style: &ComputedStyle) -> Vec<String> {
+    style
+        .content
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|item| match item {
+            ContentItem::Text(t) => Some(t.to_string()),
+            ContentItem::Attr(n) => Some(format!("attr({n})")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The computed styles for `div#x` with `style=decl`, and the node.
+fn before_after(decl: &str, css: &str, viewport: Viewport) -> (lode_css::StyledDocument, NodeId) {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let attrs: Vec<(&str, &str)> = if decl.is_empty() {
+        vec![("id", "x")]
+    } else {
+        vec![("id", "x"), ("style", decl)]
+    };
+    let x = el(&mut d, body, "div", &attrs);
+    let sheet = parse_stylesheet(css, Origin::Author);
+    let sheets = [&sheet];
+    (compute_styles_with_viewport(&d, &sheets, viewport), x)
+}
+
+#[test]
+fn if_in_generated_content_picks_the_branch() {
+    let vp = Viewport::default();
+    let css = "#x::before { \
+        content: if(style(--variant: danger): 'danger'; style(--variant: calm): 'calm'; else: 'other'); } \
+        #x::after { content: if(media(width < 500px): 'narrow'; else: 'wide'); }";
+    let (st, x) = before_after("--variant: danger", css, vp);
+    assert_eq!(
+        content_of(st.pseudo(x, PseudoElement::Before).unwrap()),
+        ["danger"]
+    );
+    assert_eq!(
+        content_of(st.pseudo(x, PseudoElement::After).unwrap()),
+        ["wide"]
+    );
+    let (st, x) = before_after(
+        "--variant: calm",
+        css,
+        Viewport {
+            width: 400.0,
+            height: 600.0,
+            device_pixel_ratio: 1.0,
+        },
+    );
+    assert_eq!(
+        content_of(st.pseudo(x, PseudoElement::Before).unwrap()),
+        ["calm"]
+    );
+    assert_eq!(
+        content_of(st.pseudo(x, PseudoElement::After).unwrap()),
+        ["narrow"]
+    );
+    let (st, x) = before_after("--variant: unknown", css, vp);
+    assert_eq!(
+        content_of(st.pseudo(x, PseudoElement::Before).unwrap()),
+        ["other"]
+    );
+    assert!(css_supports("content", Some("if(else: 'x')")));
+}
+
+#[test]
+fn if_in_content_keeps_attr_lazy_and_supports_nesting_and_supports() {
+    let (st, x) = before_after(
+        "",
+        "#x::before { content: if(supports(display: grid): attr(data-x); else: 'no'); } \
+         #x::after { content: if(else: 'a' 'b'); }",
+        Viewport::default(),
+    );
+    assert_eq!(
+        content_of(st.pseudo(x, PseudoElement::Before).unwrap()),
+        ["attr(data-x)"]
+    );
+    // Adjacent strings are one text item (the content parser concatenates them).
+    assert_eq!(
+        content_of(st.pseudo(x, PseudoElement::After).unwrap()),
+        ["ab"]
+    );
+    // A branch may itself contain `var()`.
+    let (st, x) = before_after(
+        "--s: 'from-var'",
+        "#x::before { content: if(else: var(--s)); }",
+        Viewport::default(),
+    );
+    assert_eq!(
+        content_of(st.pseudo(x, PseudoElement::Before).unwrap()),
+        ["from-var"]
+    );
+    // No matching branch substitutes an empty token stream, invalid at computed-value time, so
+    // an earlier `content` declaration of the same rule is not kept (unset -> normal).
+    let (st, x) = before_after(
+        "--variant: x",
+        "#x::before { content: 'old'; content: if(style(--variant: y): 'new'); }",
+        Viewport::default(),
+    );
+    assert!(
+        st.pseudo(x, PseudoElement::Before)
+            .is_none_or(|s| s.content.as_deref().is_none_or(|c| c.is_empty()))
+    );
+}
+
+#[test]
+fn if_in_content_rejects_malformed_functions() {
+    for bad in [
+        "if(style(--x) 'a'; else: 'b')",
+        "if(else: )",
+        "if(unknown(1): 'a'; else: 'b')",
+        "if(style(color: red): 'a'; else: 'b')",
+    ] {
+        let (st, x) = before_after(
+            "",
+            &format!("#x::before {{ content: {bad}; }}"),
+            Viewport::default(),
+        );
+        assert!(
+            st.pseudo(x, PseudoElement::Before)
+                .is_none_or(|s| s.content.is_none()),
+            "{bad}"
+        );
+    }
+    // Deeply nested `if()` in content stops at the shared parse depth cap without panicking.
+    let mut deep = String::from("'x'");
+    for _ in 0..40 {
+        deep = format!("if(style(--x: a): {deep}; else: 'y')");
+    }
+    let (st, x) = before_after(
+        "",
+        &format!("#x::before {{ content: {deep}; }}"),
+        Viewport::default(),
+    );
+    assert!(
+        st.pseudo(x, PseudoElement::Before)
+            .is_none_or(|s| s.content.is_none())
+    );
+    // Too many branches in a content `if()` drops the declaration without panicking.
+    let many: String = (0..65)
+        .map(|i| format!("style(--x: {i}): 'a';"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let (st, x) = before_after(
+        "",
+        &format!("#x::before {{ content: 'old'; content: if({many} else: 'b'); }}"),
+        Viewport::default(),
+    );
+    // Invalid at parse time: the earlier valid declaration wins.
+    assert_eq!(
+        content_of(st.pseudo(x, PseudoElement::Before).unwrap()),
+        ["old"]
+    );
+}

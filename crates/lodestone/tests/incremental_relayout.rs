@@ -256,3 +256,21 @@ fn same_sanitized_size_applies_pending_dom_edits_and_preserves_zoom() {
     assert_eq!(v.effective_scale(), 1.5);
     assert!(v.drain_events().is_empty());
 }
+
+/// An `if(style(--v: ...))` condition in generated content depends on a custom property: a
+/// change on an ancestor restyles the subtree and regenerates the chosen content.
+#[test]
+fn if_custom_property_in_generated_content_follows_it() {
+    let html = "<style>:root { --v: one } p { font-size: 32px } \
+                p::before { content: if(style(--v: two): 'tt'; else: 'x') }</style><p>x</p>";
+    let mut v = loaded(html);
+    let before = v.render();
+    v.mutate(|d| {
+        let html = d.elements_by_tag("html")[0];
+        d.set_attribute(html, "style", "--v: two");
+    });
+    v.pump(Instant::now());
+    v.debug_check_incremental_layout().unwrap();
+    let after = v.render();
+    assert_ne!(before.rgba, after.rgba, "the generated content changed");
+}

@@ -1714,6 +1714,16 @@ Tests: `lode_dom::stamps`, `tests/box_reuse.rs` in `lode-layout` and
 the processor time of six sites (loaded for 10 s, `perf` at 120 Hz) went from 11.6 to 5.2 percent;
 18 sites took 430 s of processor time before and 406 s after (two rounds, over the network).
 
+**Canvas background in paint-only updates (2026-12-25).** `lode-fuzz relayout` seed 16913
+iteration 9709 found that a paint-only restyle left the root or `<body>` background image sized
+to the old document after an animated transform grew the scrollable overflow. The canvas
+background is painted over `document_height` (CSS Backgrounds 3 §2.11.2), while the partial
+repaint only repainted the boxes whose styles changed. A restyle whose isolated patch changes the
+document size now marks the whole paint stale when the root box has background images, so the
+canvas background is rebuilt. `a_transform_that_grows_the_document_paints_the_canvas_background_again`
+in `crates/lodestone/src/repaint_tests.rs` fails without the check under debug assertions, and
+the minimized seed input is in `crates/lode-fuzz/tests/regressions.rs`.
+
 ## Commands
 
 ```sh

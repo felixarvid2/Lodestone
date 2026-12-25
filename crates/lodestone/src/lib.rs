@@ -6518,6 +6518,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 page.place_new_scroll_animations(env);
                 return;
             }
+            let size_before = (page.layout.document_width, page.layout.document_height);
             let restyled = if repaint {
                 lode_layout::repaint_styles(
                     &mut page.layout,
@@ -6529,6 +6530,18 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 Some(Vec::new())
             };
             if let Some(restyled) = restyled {
+                // The canvas background images of the root box are sized to the document
+                // (CSS Backgrounds 3 §2.11.2), and painting only the boxes whose styles
+                // changed would leave them at the old size.
+                if size_before != (page.layout.document_width, page.layout.document_height)
+                    && page
+                        .layout
+                        .root
+                        .as_ref()
+                        .is_some_and(|b| lode_css::paints_background_image(&b.style))
+                {
+                    page.paint_stale = true;
+                }
                 page.boxes = boxes_before.repainted();
                 env.counters.paint_only_updates += 1;
                 // A field that is to be revealed, and what is found, are looked for again.
