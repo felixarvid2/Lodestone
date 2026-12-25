@@ -214,6 +214,32 @@ fn align_position(align: SnapAlign, area: Rect, region: Rect, horizontal: bool, 
     }
 }
 
+/// Whether a change that is only painted moves something in a scroll container, so that how far it
+/// scrolls may be another: a transform counts for that.
+pub(crate) fn moves_scrolled(
+    painted: &[(
+        NodeId,
+        Option<lode_css::PseudoElement>,
+        lode_css::SharedStyle,
+    )],
+    doc: &lode_dom::Document,
+    styles: &lode_css::StyledDocument,
+    scrollers: &NodeMap<ScrollContainer>,
+) -> bool {
+    !scrollers.is_empty()
+        && painted.iter().any(|(n, which, old)| {
+            let new = match which {
+                None => styles.get(*n),
+                Some(which) => styles.pseudo(*n, *which),
+            };
+            let transformed = old.has_transform() || new.is_some_and(|new| new.has_transform());
+            // A generated box can be scrolled by its own element.
+            transformed
+                && (which.is_some() && scrollers.contains_key(n)
+                    || doc.flat_ancestors(*n).any(|a| scrollers.contains_key(&a)))
+        })
+}
+
 /// Snap positions of every snap container (and of the viewport) from the unscrolled
 /// `layout` and the computed `styles`. `viewport` is the viewport's CSS size; `viewport_x`
 /// says whether the viewport scrolls horizontally (both pages and frames can).

@@ -3,7 +3,8 @@
 //! A wrapper that nothing refers to dies, and the next access makes a new one: script cannot tell
 //! them apart. It can when it left something on the wrapper: a property (`element.data = ...`,
 //! what jQuery's `data()` and most frameworks do), a private field, another prototype, or an entry
-//! of a `WeakMap` with the element as its key. Such a wrapper must stay for as long as script can
+//! of a `WeakMap` with the element as its key. In a document without a window, so do its event
+//! listeners. Such a wrapper must stay for as long as script can
 //! get to the node again, which is as long as it can get to anything in the same tree.
 //!
 //! So each wrapper that a collection marks leads to the changed ones of its own tree, and a tree
@@ -58,7 +59,8 @@ impl Shared {
             trees.clear();
             for (&id, weak) in &*map {
                 let Some(object) = object(weak) else { continue };
-                if !object.is_changed(tracer) {
+                let listens = !self.scripting() && super::events::holds_listeners(&object);
+                if !listens && !object.is_changed(tracer) {
                     continue;
                 }
                 match &doc {

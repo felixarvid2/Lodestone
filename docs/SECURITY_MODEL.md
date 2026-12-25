@@ -1019,7 +1019,7 @@ Known limits of these controls:
   In isolated Linux mode, the same opt-in selects a bounded subset of public root-owned files
   under `/usr/share/fonts`. The host skips links, writable-by-group or world-writable entries
   and non-regular files. It scans at most 4096 entries over six levels. It sends at most
-  64 files totalling 32 MiB after the sandbox handshake. The renderer registers up to 64
+  64 files totalling 48 MiB after the sandbox handshake. The renderer registers up to 64
   faces from memory. It cannot ask the host for fonts or open paths. The snapshot is specific
   to the machine and observable through layout. See [the isolated renderer design](design/RENDERER_ISOLATION.md#system-fonts-in-isolated-linux-processes).
   In ordinary mode font files are memory mapped by `fontique`. A file truncated while mapped
@@ -1306,8 +1306,15 @@ decompressed, the Brotli output is read under the declared stream size plus one 
 rebuilt `sfnt` (glyf reconstruction included) is capped at 64 MiB, a glyph has at most 16384 points
 (`MAX_WOFF2_GLYPH_POINTS`) and a font at most 65535 glyphs (`MAX_WOFF2_GLYPHS`, the 16-bit field); every read of the
 seven glyf streams is bounds checked, UIntBase128 and 255UInt16 values are validated as the spec requires, coordinates
-that leave 16 bits, reserved bits and versions, and inconsistent `glyf`/`loca`/`hmtx` transforms are errors. Font
-collections (`ttcf`) are rejected. The `lode-fuzz` target `woff2` covers the decoder. A face is fetched only when a computed style names its family, so declaring many faces costs
+that leave 16 bits, reserved bits and versions, and inconsistent `glyf`/`loca`/`hmtx` transforms are errors.
+Font collections (`.ttc`/`.otc`, and WOFF2 `ttcf` collections rebuilt into a TTC) are validated before
+use: TTC header version 1.0 or 2.0, at most 256 faces (`MAX_COLLECTION_FACES`), every face offset inside the file
+on a 4-byte boundary, at most 64 tables per face (`MAX_WOFF_TABLES`), and for WOFF2 at most 64 × 256 directory
+entries with in-range unique per-face table indices and the same `glyf`/`loca`/`hmtx` transform checks per face.
+Collection output (including per-font directories and padding) is capped at `MAX_WEB_COLLECTION_BYTES` (64 MiB +
+512 KiB); table data slots share one 64 MiB budget. Family names of collection faces are read up to 256 characters
+for selection. Unusable member faces are skipped. WOFF 1.0 containers with a `ttcf` flavor are refused with
+`UnsupportedFormat`. The `lode-fuzz` target `woff2` covers the decoder and `WebFont::parse` covers raw collections. A face is fetched only when a computed style names its family, so declaring many faces costs
 nothing until they are used. Fonts are parsed lazily by skrifa; one it rejects, or without a usable character map or
 metrics, fails the load and the next `src` entry is tried. The parse of a fetched font runs on a worker thread. Fonts
 follow the image policy except mixed content: an `http:` font on an `https:` page is blocked (not upgraded); `file:`
@@ -2014,15 +2021,19 @@ Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
   or a wrapped text: no new layout recursion.
 - A list box (`multiple`, or `size` above 1; `lode-dom::forms::select_display_size`) shows at
   most `MAX_SELECT_ROWS` (1000) rows (the computed `height` is `calc(N * 1.2em + 2px)`).
-  `list_box_rows` labels at most `MAX_SCAN_NODES` (16 384) options, each label at most
-  `MAX_LABEL_CHARS` (2000) characters, with a total of `MAX_LIST_BOX_CHARS` (64 KiB) per list
-  box; later options are not painted. Option labels are the text nodes of disjoint option
-  subtrees (the same bounded walk as `option_label`), so the work stays linear in the DOM
-  plus the caps. Each shown option is one block row box (and each `optgroup` one box around its
-  options, at most two levels, no recursion into option children) holding one generated text
-  item; a selected or hovered option paints one solid rectangle per line fragment of its row
-  (`LIST_BOX_HIGHLIGHT` / `LIST_BOX_HOVER`, full line box), bounded by the same lines and at
-  most one hovered row per document.
+  `list_box_rows` scans at most `MAX_SCAN_NODES` (16 384) nodes for its rows (the
+  selected-options lookup uses the same budget), returns an `optgroup` label row for each group
+  with a non-empty `label` and a row for each `option`, each label at most `MAX_LABEL_CHARS`
+  (2000) characters, with a total of `MAX_LIST_BOX_CHARS` (64 KiB) of option and group labels
+  per list box; later rows are not painted. Option labels are the text nodes
+  of disjoint option subtrees (the same bounded walk as `option_label`) and group labels are
+  read from the `label` attribute, so the work stays linear in the DOM plus the caps. Each
+  shown option and group label is one block row box (each shown `optgroup` is one box around
+  its label row and options, at most two levels, no recursion into option children), holding
+  one generated text item; a selected or hovered option paints one solid rectangle per line
+  fragment of its row (`LIST_BOX_HIGHLIGHT` / `LIST_BOX_HOVER`, full line box), bounded by the
+  same lines and at most one hovered row per document. Label rows are never marked selected or
+  hovered.
 - Table attributes as presentational hints: `cellspacing` and `cellpadding` read at most 9 digits and are
   clamped to 10 000 px (`MAX_TABLE_ATTR` in `lode-css`); `width` / `height` on `table`, `td`, `th`, `col` use
   the `<img>` dimension rules. A `td` / `th` looks for its `cellpadding` by walking up to the nearest `table`

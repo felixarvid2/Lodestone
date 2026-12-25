@@ -5816,11 +5816,18 @@ task that grows past about 800 changed lines.
   in `lodestone/tests/visibility_canvas.rs` (gradient, body propagation, hostile insets/tiny
   tiles/layer cap) and `lodestone/tests/background_images.rs` (`url()` PNG layers); roadmap and
   `features.toml` updated.
-- [ ] `@font-face` font collections (`.ttc`/`.otc` and collections inside WOFF2)
+- [x] `@font-face` font collections (`.ttc`/`.otc` and collections inside WOFF2)
   Load a TrueType/OpenType collection as a web font face by selecting a usable face from it per
   the existing family/weight/style rules, under the existing font size and face caps, with
   malformed-collection robustness tests and a documented note of any collection features not
   supported (named instances, variations).
+  Done: `lode_text::WebFont::parse` accepts `.ttc`/`.otc` (versions 1.0 and 2.0, up to 256 faces)
+  and WOFF2 `ttcf` collections (`woff2::decode_woff2` rebuilds a TTC with shared table data and
+  per-face directories, 64 tables per face); registration selects among usable members by
+  internal family name, then the rule's weight (midpoint of a range, or 400 when auto), style and
+  width per CSS Fonts 4 §5.2, first member on ties; malformed-collection tests in `web_tests.rs`
+  and `woff2_tests.rs`; WOFF 1.0 collections, named-instance selection and selecting a member by
+  variation axes are documented as unsupported; caps in `SECURITY_MODEL.md`.
 
 ## CSS, forms and layout, part 35
 
@@ -5847,12 +5854,18 @@ that grows past about 800 changed lines.
   reveals the caret and emits `FormControlChanged` and `selectionchange`, and frame documents
   fire the frame's own events. Tests in `lode-dom/src/forms.rs`,
   `lodestone/tests/form_history.rs` and `iframe_input.rs`.
-- [ ] `<optgroup>` label rows in list-box selects
+- [x] `<optgroup>` label rows in list-box selects
   Show each shown `<optgroup>`'s `label` as a non-selectable row above its options in a list
   box, styled by the optgroup's computed properties (or greyed when the group is disabled),
   included in the scroll extent and bounded by the existing list-box caps; pointer hits on a
   label row change no selection and keyboard navigation still skips it. Tests in `lode-layout`
   and `lodestone`, updating the list-box docs and features table.
+  Done: `lode_dom::forms::list_box_rows` returns a `Group` label row (whitespace-collapsed
+  `label` attribute) before each `optgroup`'s options, within the existing node-scan and total
+  label-character caps; `box_gen` emits an anonymous block label row inheriting the group's
+  computed text properties, the UA sheet greys `optgroup:disabled`, and list-box hit testing
+  and keyboard selection skip label rows. Tests in `lode-dom/src/forms.rs`,
+  `lode-layout/src/tests/forms.rs` and `lodestone/tests/form_optgroup_labels.rs`.
 - [ ] `dirname` form submission entries
   A text field or textarea with a non-empty `dirname` attribute contributes an extra
   `dirname=<ltr|rtl>` entry to the entry list, from the control's computed direction, for GET

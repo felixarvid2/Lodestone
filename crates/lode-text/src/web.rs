@@ -1,12 +1,24 @@
 //! Web fonts (`@font-face`): parsing and validating downloaded font data, the WOFF 1.0 container,
-//! and the per-context registry of loaded faces with CSS Fonts 4 §5.2 matching.
+//! font collections, and the per-context registry of loaded faces with CSS Fonts 4 §5.2 matching.
 //!
 //! Font data comes from the page and is untrusted. [`WebFont::parse`] never panics: it accepts
 //! TrueType and OpenType (`sfnt`) data, WOFF 1.0 (zlib compressed tables, rebuilt into an
-//! `sfnt`) and WOFF2 (Brotli, with the glyf/loca/hmtx transforms undone, see [`crate::woff2`]), bounded by [`MAX_WEB_FONT_BYTES`] for the decoded font and
-//! [`MAX_WOFF_TABLES`] tables. A font the parser (skrifa) rejects, that has no usable character map
-//! or no vertical metrics, or whose WOFF container is inconsistent is an error: the caller treats
-//! the load as failed. Font collections (`ttcf`), also as WOFF2, are not supported.
+//! `sfnt`), WOFF2 (Brotli, with the glyf/loca/hmtx transforms undone, see [`crate::woff2`]) and
+//! font collections (`.ttc`/`.otc`, and WOFF2 collections rebuilt into a TTC, see
+//! [`crate::woff2`]), bounded by [`MAX_WEB_FONT_BYTES`] for decoded table data (collections:
+//! [`MAX_WEB_COLLECTION_BYTES`] including headers), [`MAX_WOFF_TABLES`] tables per font and
+//! [`MAX_COLLECTION_FACES`] faces in a collection. A face the parser (skrifa) rejects, that has no
+//! usable character map or no vertical metrics, or whose container is inconsistent is an error:
+//! the caller treats the load as failed. Faces of a collection that are unusable are skipped.
+//!
+//! Collection faces are selected when an `@font-face` rule is registered: among the usable faces
+//! of the collection, a face whose `name` family matches the rule's `font-family` wins; then the
+//! member best answering the rule's declared weight (the midpoint of a range, or 400 when the
+//! rule leaves it to the font), style and width is chosen by the same CSS Fonts 4 §5.2
+//! preferences as face matching, and among equal members the first in the collection is used.
+//! Not supported for collections: selecting a named instance, choosing a member by variation
+//! axes (only the default attributes are read), and WOFF 1.0 collection files (`flavor` `ttcf`
+//! in a WOFF 1.0 container is refused).
 //!
 //! Matching: among the faces registered under a family name (ASCII case-insensitive), faces are
 //! ordered by width, then by style (for an italic or oblique request: italic, oblique, normal; for a normal
@@ -30,6 +42,14 @@ use crate::{Face, FontId};
 
 /// Largest decoded web font (the `sfnt` after a WOFF container is unpacked), in bytes.
 pub const MAX_WEB_FONT_BYTES: usize = 64 * 1024 * 1024;
+/// Largest decoded font collection (a TTC including its headers, per-font directories and
+/// padding): the [`MAX_WEB_FONT_BYTES`] table-data cap plus bounded overhead for
+/// [`MAX_COLLECTION_FACES`] faces of at most [`MAX_WOFF_TABLES`] tables each.
+pub const MAX_WEB_COLLECTION_BYTES: usize = MAX_WEB_FONT_BYTES + 512 * 1024;
+/// Most faces a font collection (`.ttc`/`.otc` or a WOFF2 collection) may declare.
+pub const MAX_COLLECTION_FACES: usize = 256;
+/// Most characters of a collection face's `name` family kept for selection.
+const MAX_FAMILY_NAME_CHARS: usize = 256;
 /// Most tables a WOFF container may declare.
 pub const MAX_WOFF_TABLES: usize = 64;
 /// Most web faces one [`FontContext`](crate::FontContext) holds.
@@ -111,48 +131,276 @@ impl Linked {
 pub enum WebFontError {
     /// The data is not a font the parser accepts, or lacks a character map or metrics.
     Invalid,
-    /// A WOFF container that is truncated, inconsistent or over a limit.
+    /// A WOFF or collection container that is truncated, inconsistent or over a limit.
     BadContainer,
-    /// Font collections (`ttcf`).
+    /// A container format or version this engine does not support.
     UnsupportedFormat,
-    /// The decoded font is over [`MAX_WEB_FONT_BYTES`].
+    /// The decoded font is over [`MAX_WEB_FONT_BYTES`] (or [`MAX_WEB_COLLECTION_BYTES`]).
     TooLarge,
     /// The registry holds [`MAX_WEB_FACES`] faces already.
     TooMany,
 }
 
+/// One usable face of a parsed web font (a single face is a one-entry collection at index 0).
+#[derive(Clone, Debug)]
+pub(crate) struct FontChoice {
+    index: u32,
+    weight: u16,
+    style: WebStyle,
+    width: f32,
+    family: Option<String>,
+    typo_family: Option<String>,
+}
+
+impl FontChoice {
+    fn new(index: u32, font: &skrifa::Font) -> FontChoice {
+        let attrs = font.default_attributes();
+        let weight = attrs.weight.value();
+        let weight = if weight.is_finite() {
+            weight.round().clamp(1.0, 1000.0) as u16
+        } else {
+            400
+        };
+        let style = match attrs.style {
+            skrifa::font::attribute::Style::Normal => WebStyle::Normal,
+            skrifa::font::attribute::Style::Italic => WebStyle::Italic,
+            skrifa::font::attribute::Style::Oblique(_) => WebStyle::Oblique,
+        };
+        let width = attrs.width.percentage();
+        let width = if width.is_finite() && width > 0.0 {
+            width
+        } else {
+            100.0
+        };
+        FontChoice {
+            index,
+            weight,
+            style,
+            width,
+            family: face_name(font, skrifa::string::StringId::FAMILY_NAME),
+            typo_family: face_name(font, skrifa::string::StringId::TYPOGRAPHIC_FAMILY_NAME),
+        }
+    }
+
+    fn matches_family(&self, family: &str) -> bool {
+        self.family
+            .as_deref()
+            .is_some_and(|f| f.eq_ignore_ascii_case(family))
+            || self
+                .typo_family
+                .as_deref()
+                .is_some_and(|f| f.eq_ignore_ascii_case(family))
+    }
+
+    /// Ordering key for selecting this member for `desc`; smaller is better.
+    fn key(&self, desc: &WebFaceDesc) -> (u8, u8, u32, u8, u8, u32, u32) {
+        let family = u8::from(!self.matches_family(&desc.family));
+        let (width_group, width_off) = width_distance(self.width, desc.width);
+        let style = style_rank(desc.style, self.style);
+        let (weight_group, weight_dist) =
+            weight_rank(request_weight(desc), (self.weight, self.weight));
+        (
+            family,
+            width_group,
+            width_off,
+            style,
+            weight_group,
+            weight_dist,
+            self.index,
+        )
+    }
+}
+
+/// The family name `id` of a font, bounded to [`MAX_FAMILY_NAME_CHARS`] characters.
+fn face_name(font: &skrifa::Font, id: skrifa::string::StringId) -> Option<String> {
+    let localized = font.names().get(id)?.english_or_first()?;
+    let mut out = String::new();
+    for c in localized.name().chars().take(MAX_FAMILY_NAME_CHARS) {
+        out.push(c);
+    }
+    Some(out)
+}
+
+/// The weight a collection member is chosen for: 400 when the rule leaves it to the font,
+/// otherwise the midpoint of the declared range.
+fn request_weight(desc: &WebFaceDesc) -> u16 {
+    if desc.auto_weight {
+        return 400;
+    }
+    let mid = (u32::from(desc.weight.0) + u32::from(desc.weight.1)) / 2;
+    mid.clamp(1, 1000) as u16
+}
+
+/// How well a candidate's width percentage answers the rule's declared range (`None`: 100 %),
+/// smaller is better: a member inside the range first, then the nearer side with the same CSS
+/// Fonts 4 §5.2 preference [`width_rank`] uses for registered faces.
+fn width_distance(percent: f32, range: Option<(f32, f32)>) -> (u8, u32) {
+    let (lo, hi) = match range {
+        Some((a, b)) if a.is_finite() && b.is_finite() => {
+            if a <= b {
+                (a, b)
+            } else {
+                (b, a)
+            }
+        }
+        _ => (100.0, 100.0),
+    };
+    if !percent.is_finite() {
+        return (1, u32::MAX);
+    }
+    if percent >= lo && percent <= hi {
+        return (0, 0);
+    }
+    let edge = if percent < lo { lo } else { hi };
+    width_rank(edge, (percent, percent))
+}
+
+/// Preference of a candidate face's style for the rule's declared style; smaller is better.
+fn style_rank(decl: WebStyle, cand: WebStyle) -> u8 {
+    if decl == cand {
+        0
+    } else if matches!(
+        (decl, cand),
+        (WebStyle::Normal, WebStyle::Oblique)
+            | (WebStyle::Italic, WebStyle::Oblique)
+            | (WebStyle::Oblique, WebStyle::Italic)
+    ) {
+        1
+    } else {
+        2
+    }
+}
+
 /// A validated web font, ready to be registered with
 /// [`FontContext::add_web_face`](crate::FontContext::add_web_face). `Send + Sync`, so a worker
-/// thread can parse it.
-#[derive(Clone, Debug)]
+/// thread can parse it. A collection keeps all its usable faces; the member is selected from the
+/// registering rule's descriptors.
+#[derive(Clone)]
 pub struct WebFont {
-    face: Arc<Face>,
+    data: Arc<Vec<u8>>,
+    faces: Vec<FontChoice>,
+}
+
+impl std::fmt::Debug for WebFont {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebFont")
+            .field("bytes", &self.data.len())
+            .field("faces", &self.faces.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A `skrifa` source sharing `data`'s allocation.
+fn shared_source(data: &Arc<Vec<u8>>) -> skrifa::font::Source {
+    let bytes: Arc<dyn AsRef<[u8]> + Send + Sync> = data.clone();
+    skrifa::font::Source::from(bytes)
 }
 
 impl WebFont {
-    /// Parses `data`: `sfnt` (TrueType, OpenType), WOFF 1.0 or WOFF2.
+    /// Parses `data`: `sfnt` (TrueType, OpenType), a `.ttc`/`.otc` collection, WOFF 1.0 or WOFF2
+    /// (including WOFF2 collections).
     pub fn parse(data: Vec<u8>) -> Result<WebFont, WebFontError> {
         let sfnt = match data.get(..4) {
             Some(b"wOFF") => decode_woff(&data)?,
             Some(b"wOF2") => crate::woff2::decode_woff2(&data)?,
-            Some(b"ttcf") => return Err(WebFontError::UnsupportedFormat),
+            Some(b"ttcf") if data.len() <= MAX_WEB_COLLECTION_BYTES => data,
+            Some(b"ttcf") => return Err(WebFontError::TooLarge),
             Some(_) if data.len() <= MAX_WEB_FONT_BYTES => data,
             Some(_) => return Err(WebFontError::TooLarge),
             None => return Err(WebFontError::Invalid),
         };
-        let face = Face::from_source(sfnt, 0)
-            .ok_or(WebFontError::Invalid)?
-            .untrusted();
-        // A font is only usable with a character map that maps something, and vertical metrics
-        // (the line box needs them).
-        let maps_something = face.font.charmap().unicodes().any(|(_, g)| g.to_u32() != 0);
-        if !maps_something || face.font.metrics().hhea_line.is_none() {
-            return Err(WebFontError::Invalid);
+        let data = Arc::new(sfnt);
+        let source = shared_source(&data);
+        let mut faces = Vec::new();
+        if data.starts_with(b"ttcf") {
+            let offsets = collection_offsets(&data)?;
+            for (i, _) in offsets.iter().enumerate() {
+                let Ok(index) = u32::try_from(i) else {
+                    return Err(WebFontError::BadContainer);
+                };
+                let Some(font) = skrifa::Font::new(source.clone(), index) else {
+                    continue;
+                };
+                if usable(&font) {
+                    faces.push(FontChoice::new(index, &font));
+                }
+            }
+            if faces.is_empty() {
+                return Err(WebFontError::Invalid);
+            }
+        } else {
+            let font = skrifa::Font::new(source, 0).ok_or(WebFontError::Invalid)?;
+            if !usable(&font) {
+                return Err(WebFontError::Invalid);
+            }
+            faces.push(FontChoice::new(0, &font));
         }
-        Ok(WebFont {
-            face: Arc::new(face),
-        })
+        Ok(WebFont { data, faces })
     }
+
+    /// The usable face best answering `desc`, or `None` for a malformed instance (never from
+    /// [`WebFont::parse`]).
+    pub(crate) fn choose(&self, desc: &WebFaceDesc) -> Option<&FontChoice> {
+        self.faces.iter().min_by_key(|f| f.key(desc))
+    }
+}
+
+/// Whether a parsed font is usable as a web face: vertical metrics and a character map that
+/// maps some character to a non-zero glyph.
+fn usable(font: &skrifa::Font) -> bool {
+    if font.metrics().hhea_line.is_none() {
+        return false;
+    }
+    let charmap = font.charmap();
+    for c in [0x20u32, 0x41, 0x30] {
+        if charmap.map_unicode(c).is_some_and(|g| g.to_u32() != 0) {
+            return true;
+        }
+    }
+    charmap.unicodes().any(|(_, g)| g.to_u32() != 0)
+}
+
+/// The face offsets of a TTC/OTC collection header, validated under [`MAX_COLLECTION_FACES`]:
+/// version 1.0 (`0x00010000`) or 2.0 (`0x00020000`, with the three DSIG fields), at least one
+/// face, and every offset table starting inside the file on a 4-byte boundary.
+fn collection_offsets(d: &[u8]) -> Result<Vec<u32>, WebFontError> {
+    let bad = WebFontError::BadContainer;
+    if d.len() < 12 {
+        return Err(bad);
+    }
+    let version = be32(d, 4).ok_or(bad)?;
+    if version != 0x0001_0000 && version != 0x0002_0000 {
+        return Err(WebFontError::UnsupportedFormat);
+    }
+    let count = be32(d, 8).ok_or(bad)? as usize;
+    if count == 0 || count > MAX_COLLECTION_FACES {
+        return Err(bad);
+    }
+    let offsets_end = 12usize
+        .checked_add(count.checked_mul(4).ok_or(bad)?)
+        .ok_or(bad)?;
+    let header_end = if version == 0x0002_0000 {
+        offsets_end.checked_add(12).ok_or(bad)?
+    } else {
+        offsets_end
+    };
+    if header_end > d.len() {
+        return Err(bad);
+    }
+    let mut offsets = Vec::with_capacity(count);
+    for i in 0..count {
+        let at = 12 + i * 4;
+        let off = be32(d, at).ok_or(bad)?;
+        let off_usize = off as usize;
+        if off_usize < header_end
+            || !off_usize.is_multiple_of(4)
+            || off_usize.checked_add(12).is_none_or(|e| e > d.len())
+        {
+            return Err(bad);
+        }
+        offsets.push(off);
+    }
+    Ok(offsets)
 }
 
 fn be32(d: &[u8], at: usize) -> Option<u32> {
@@ -173,6 +421,10 @@ fn be16(d: &[u8], at: usize) -> Option<u16> {
 fn decode_woff(d: &[u8]) -> Result<Vec<u8>, WebFontError> {
     let bad = WebFontError::BadContainer;
     let flavor = be32(d, 4).ok_or(bad)?;
+    // WOFF 1.0 collections are not defined here; a `ttcf` flavor is refused like before.
+    if flavor == u32::from_be_bytes(*b"ttcf") {
+        return Err(WebFontError::UnsupportedFormat);
+    }
     let length = be32(d, 8).ok_or(bad)? as usize;
     let num_tables = usize::from(be16(d, 12).ok_or(bad)?);
     let total_sfnt = be32(d, 16).ok_or(bad)? as usize;
@@ -372,6 +624,12 @@ impl WebFonts {
             return Err(WebFontError::TooMany);
         }
         let id = self.id_of(self.faces.len()).ok_or(WebFontError::TooMany)?;
+        let choice = font.choose(&desc).ok_or(WebFontError::Invalid)?;
+        let face = Arc::new(
+            Face::from_source(shared_source(&font.data), choice.index)
+                .ok_or(WebFontError::Invalid)?
+                .untrusted(),
+        );
         let size_adjust = if desc.size_adjust.is_finite() && desc.size_adjust >= 0.0 {
             desc.size_adjust.min(MAX_SIZE_ADJUST_DESCRIPTOR)
         } else {
@@ -407,7 +665,7 @@ impl WebFonts {
             descent_override: desc.descent_override,
             line_gap_override: desc.line_gap_override,
             size_adjust,
-            face: Arc::clone(&font.face),
+            face,
         });
         Ok(id)
     }
@@ -556,6 +814,52 @@ mod tests {
     }
 
     #[test]
+    fn collection_width_preference_follows_css_fonts_4() {
+        let member = |index, width| FontChoice {
+            index,
+            weight: 400,
+            style: WebStyle::Normal,
+            width,
+            family: Some("F".into()),
+            typo_family: None,
+        };
+        let desc = |width| WebFaceDesc {
+            family: "F".into(),
+            weight: (400, 400),
+            style: WebStyle::Normal,
+            auto_weight: false,
+            width,
+            slant: None,
+            features: Vec::new(),
+            variations: Vec::new(),
+            unicode_ranges: Vec::new(),
+            order: 0,
+            ascent_override: None,
+            descent_override: None,
+            line_gap_override: None,
+            size_adjust: 1.0,
+        };
+        // No width descriptor means 100 %: narrower faces come first, then wider ones.
+        let narrow = member(0, 75.0).key(&desc(None));
+        let exact = member(1, 100.0).key(&desc(None));
+        let wide = member(2, 125.0).key(&desc(None));
+        assert!(exact < narrow && narrow < wide);
+        // A member inside the declared range wins; outside it the nearer side follows the same
+        // preference. Above 100 % wider faces come first.
+        assert_eq!(member(0, 75.0).key(&desc(Some((70.0, 80.0)))).1, 0);
+        assert!(
+            member(0, 125.0).key(&desc(Some((125.0, 125.0))))
+                < member(1, 75.0).key(&desc(Some((125.0, 125.0))))
+        );
+        assert!(
+            member(0, 200.0).key(&desc(Some((150.0, 150.0))))
+                < member(1, 75.0).key(&desc(Some((150.0, 150.0))))
+        );
+        // Equal members keep collection order.
+        assert!(member(0, 100.0).key(&desc(None)) < member(1, 100.0).key(&desc(None)));
+    }
+
+    #[test]
     fn junk_is_an_error_not_a_panic() {
         for data in [
             vec![],
@@ -576,12 +880,14 @@ mod tests {
         // A plan's size follows the font's lookup lists, which a web font controls: its plans are
         // built per run and dropped. The bundled faces keep theirs.
         let web = WebFont::parse(crate::SANS.to_vec()).unwrap();
+        let face = Face::from_source(shared_source(&web.data), 0)
+            .unwrap()
+            .untrusted();
         let features = [harfrust::Feature::new(harfrust::Tag::new(b"liga"), 1, ..)];
         for _ in 0..3 {
-            web.face
-                .plan(harfrust::Direction::LeftToRight, None, None, &features);
+            face.plan(harfrust::Direction::LeftToRight, None, None, &features);
         }
-        assert!(web.face.plans.lock().unwrap().is_empty());
+        assert!(face.plans.lock().unwrap().is_empty());
         let bundled = Face::parse(crate::SANS).unwrap();
         bundled.plan(harfrust::Direction::LeftToRight, None, None, &features);
         assert_eq!(bundled.plans.lock().unwrap().len(), 1);

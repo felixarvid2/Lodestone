@@ -35,10 +35,12 @@ Last updated: 2026-12-24
   subject compound of `:not()`/`:is()`/`:where()`, and attribute namespaces resolve from
   `xmlns` declarations under the matcher budget.
 - List boxes (`<select multiple>` or `size > 1`) style `option` and `optgroup` rows with the
-  author's CSS (background, colour, font, padding and the other box properties), paint a
-  disabled option greyed (`option:disabled`, overridable by author rules) and a hovered row with
-  a hover highlight that leaves the selection unchanged; click and keyboard selection are
-  unchanged.
+  author's CSS (background, colour, font, padding and the other box properties), show each
+  shown `optgroup`'s `label` as a non-selectable row above its options (inheriting the group's
+  text properties and greyed when the group is disabled, `optgroup:disabled`), paint a disabled
+  option greyed (`option:disabled`, overridable by author rules) and a hovered row with a hover
+  highlight that leaves the selection unchanged; click and keyboard selection skip group label
+  rows, and clicking a label changes no selection.
 - The CSS `contain` property (CSS Containment 2): `none | strict | content | [ size ||
   inline-size || layout || style || paint ]`, with `layout` and `paint` establishing a
   formatting context, stacking context and positioned containing block, `paint` clipping to
@@ -361,7 +363,7 @@ and highlighting does not change it.
 - Fonts: the bundled Liberation Sans and Serif (the generic `sans-serif` and `serif`), DejaVu
   faces (`monospace` and fallback), Open Sans and a fixed Noto Sans for `system-ui` (regular and bold), plus opt-in system fonts
   (`EngineConfig::system_fonts`, `lode-shell --system-fonts`; named `font-family` entries only, no
-  `font-stretch`); `@font-face` loads TrueType, OpenType, WOFF 1.0 and WOFF2 faces (no collections, no `local()`; `size-adjust` and ascent/descent/line-gap overrides scale its outlines, advances and metrics, and `font-feature-settings` / `font-variation-settings` descriptors set defaults that element properties override); Liberation and Open Sans include italic and bold italic faces, other bundled italics use a synthetic oblique and bold monospace is synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature),
+  `font-stretch`); `@font-face` loads TrueType, OpenType, WOFF 1.0, WOFF2, and TrueType/OpenType collections (`.ttc`/`.otc`, also inside WOFF2; a usable member face is selected for the rule's family, weight, style and width; no `local()`; `size-adjust` and ascent/descent/line-gap overrides scale its outlines, advances and metrics, and `font-feature-settings` / `font-variation-settings` descriptors set defaults that element properties override); Liberation and Open Sans include italic and bold italic faces, other bundled italics use a synthetic oblique and bold monospace is synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature),
   `font-size-adjust` (an ex-height ratio, scaling the used font size; the other aspect ratios and
   `from-font` are not supported) and `math-style` / `math-depth` with `font-size: math`
   (`math-style: normal | compact`, inherited; `math-depth` inherited, initial `0`, `auto-add`

@@ -168,6 +168,27 @@ fn a_frame_with_an_animation_is_painted_alone() {
 }
 
 #[test]
+fn a_transform_that_makes_a_box_scroll_further_lets_its_sticky_boxes_go_further() {
+    for class in [
+        "overflow:auto",
+        "overflow:hidden",
+        "overflow:scroll;position:relative",
+    ] {
+        let mut v = loaded(&format!(
+            "<div style='{class};height:60px'><div style='position:sticky;top:1px'>s</div>\
+             <div id=a style='height:80px;transform:scale(1)'>x</div></div>\
+             <div style='position:sticky;top:0'>t</div><p id=b style='transform:scale(1)'>y</p>"
+        ));
+        set(&mut v, "a", "style", "height:80px;transform:scale(3)");
+        v.debug_check_incremental_layout().unwrap();
+        // The other sticky box is in nothing that scrolls but the page.
+        set(&mut v, "b", "style", "transform:scale(3)");
+        v.debug_check_incremental_layout().unwrap();
+        assert_eq!(parts(&v), 1, "{class}");
+    }
+}
+
+#[test]
 fn a_part_of_a_page_with_scrolled_boxes_is_painted() {
     let mut v = loaded(
         "<style>.s{overflow:auto;height:50px}.t{height:900px}</style><div class=s id=s>\

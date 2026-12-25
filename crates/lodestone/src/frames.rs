@@ -4299,6 +4299,11 @@ impl FrameDoc {
         (&self.hits, (self.scroll_x, self.scroll_y))
     }
 
+    /// How far each box of the frame is scrolled.
+    pub(crate) fn offsets(&self) -> &NodeMap<(f32, f32)> {
+        &self.offsets
+    }
+
     /// The document's URL as its scripts know it, `pushState()` included.
     pub(crate) fn location(&self) -> Option<Url> {
         self.script.as_ref()?.location()
@@ -5356,6 +5361,16 @@ impl FrameDoc {
             )
             .is_some()
             {
+                if crate::scroll::moves_scrolled(
+                    &o.painted,
+                    &self.document,
+                    &self.styles,
+                    &self.scrollers,
+                ) {
+                    self.refresh_scroll();
+                }
+                self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
+                self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll());
                 self.stale = true;
                 return;
             }

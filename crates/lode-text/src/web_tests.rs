@@ -279,6 +279,14 @@ fn bad_woff_and_fonts_fail_cleanly() {
     );
     assert_eq!(
         WebFont::parse(b"ttcf\0\0\0\0".to_vec()).unwrap_err(),
+        WebFontError::BadContainer
+    );
+    let mut w = vec![0u8; 44];
+    w[..4].copy_from_slice(b"wOFF");
+    w[4..8].copy_from_slice(b"ttcf");
+    w[8..12].copy_from_slice(&44u32.to_be_bytes());
+    assert_eq!(
+        WebFont::parse(w).unwrap_err(),
         WebFontError::UnsupportedFormat
     );
 }
@@ -962,4 +970,284 @@ fn an_icon_font_without_an_x_has_its_ascent_as_x_height() {
     let ascent = ctx.metrics(icons, 100.0).ascent;
     assert!(ascent > 0.0);
     assert_eq!(ctx.x_height(icons, 100.0), ascent);
+    let style = FaceStyle {
+        weight: 400,
+        width: 100.0,
+        slant: 0.0,
+        synthesize_bold: false,
+    };
+    let listed = ctx.select_styled(&q(400, false), &["Icons", "Arial"], &style);
+    assert_eq!(ctx.x_height(listed, 100.0), ascent);
+}
+
+#[test]
+fn a_list_of_families_has_the_letter_heights_of_its_first_face() {
+    let ctx = FontContext::with_bundled_fonts();
+    let face = desc("Text", (400, 400), WebStyle::Normal, &[]);
+    ctx.add_web_face(face, &font(SERIF)).unwrap();
+    let plain = ctx.select_named(&q(400, false), &["Text"]);
+    let style = FaceStyle {
+        weight: 400,
+        width: 100.0,
+        slant: 0.0,
+        synthesize_bold: false,
+    };
+    let listed = ctx.select_styled(&q(400, false), &["Text", "Arial"], &style);
+    // The id of the list is not the id its glyphs have.
+    assert_eq!(ctx.shape(listed, 100.0, "x").glyphs[0].font, plain);
+    assert_ne!(listed, plain);
+    let ascent = ctx.metrics(plain, 100.0).ascent;
+    for (list, face) in [
+        (ctx.x_height(listed, 100.0), ctx.x_height(plain, 100.0)),
+        (ctx.cap_height(listed, 100.0), ctx.cap_height(plain, 100.0)),
+    ] {
+        assert_eq!(list, face);
+        assert!(list > 0.0 && list < 0.9 * ascent);
+    }
+}
+
+const LIB_SANS: &[u8] = include_bytes!("../fonts/LiberationSans-Regular.ttf");
+const LIB_SANS_ITALIC: &[u8] = include_bytes!("../fonts/LiberationSans-Italic.ttf");
+const LIB_SANS_BOLD: &[u8] = include_bytes!("../fonts/LiberationSans-Bold.ttf");
+
+/// A TTC (version 1.0 or 2.0) holding whole `sfnt` fonts as separate faces.
+fn to_ttc(fonts: &[&[u8]], version: u32) -> Vec<u8> {
+    struct F {
+        flavor: [u8; 4],
+        tables: Vec<([u8; 4], Vec<u8>)>,
+    }
+    let n_fonts = fonts.len();
+    let header_len = 12 + 4 * n_fonts + if version == 0x0002_0000 { 12 } else { 0 };
+    let mut parsed = Vec::new();
+    for f in fonts {
+        let n = u16::from_be_bytes([f[4], f[5]]) as usize;
+        let mut tables = Vec::new();
+        for i in 0..n {
+            let e = 12 + 16 * i;
+            let tag: [u8; 4] = f[e..e + 4].try_into().unwrap();
+            let off = u32::from_be_bytes(f[e + 8..e + 12].try_into().unwrap()) as usize;
+            let len = u32::from_be_bytes(f[e + 12..e + 16].try_into().unwrap()) as usize;
+            tables.push((tag, f[off..off + len].to_vec()));
+        }
+        tables.sort_by_key(|t| t.0);
+        parsed.push(F {
+            flavor: f[..4].try_into().unwrap(),
+            tables,
+        });
+    }
+    let mut dirs: Vec<Vec<u8>> = Vec::new();
+    for font in &parsed {
+        let n = font.tables.len();
+        let mut entry_selector = 0u16;
+        while (1usize << (entry_selector + 1)) <= n {
+            entry_selector += 1;
+        }
+        let search_range = (1u16 << entry_selector) * 16;
+        let mut dir = Vec::new();
+        dir.extend_from_slice(&font.flavor);
+        dir.extend_from_slice(&(n as u16).to_be_bytes());
+        dir.extend_from_slice(&search_range.to_be_bytes());
+        dir.extend_from_slice(&entry_selector.to_be_bytes());
+        dir.extend_from_slice(&(n as u16 * 16 - search_range).to_be_bytes());
+        dir.extend_from_slice(&vec![0u8; 16 * n]);
+        dirs.push(dir);
+    }
+    let mut at = header_len + dirs.iter().map(|d| d.len()).sum::<usize>();
+    let mut offsets = Vec::new();
+    for font in &parsed {
+        let mut recs = Vec::new();
+        for (_, data) in &font.tables {
+            at = at.div_ceil(4) * 4;
+            recs.push((at, data.len()));
+            at += data.len();
+        }
+        offsets.push(recs);
+    }
+    for (fi, font) in parsed.iter().enumerate() {
+        for (ti, (tag, data)) in font.tables.iter().enumerate() {
+            let e = 12 + 16 * ti;
+            let (off, len) = offsets[fi][ti];
+            let sum = data.chunks(4).fold(0u32, |s, c| {
+                let mut w = [0u8; 4];
+                w[..c.len()].copy_from_slice(c);
+                s.wrapping_add(u32::from_be_bytes(w))
+            });
+            dirs[fi][e..e + 4].copy_from_slice(tag);
+            dirs[fi][e + 4..e + 8].copy_from_slice(&sum.to_be_bytes());
+            dirs[fi][e + 8..e + 12].copy_from_slice(&(off as u32).to_be_bytes());
+            dirs[fi][e + 12..e + 16].copy_from_slice(&(len as u32).to_be_bytes());
+        }
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(b"ttcf");
+    out.extend_from_slice(&version.to_be_bytes());
+    out.extend_from_slice(&(n_fonts as u32).to_be_bytes());
+    let mut dir_off = header_len;
+    for d in &dirs {
+        out.extend_from_slice(&(dir_off as u32).to_be_bytes());
+        dir_off += d.len();
+    }
+    if version == 0x0002_0000 {
+        out.extend_from_slice(&[0u8; 12]);
+    }
+    for d in &dirs {
+        out.extend_from_slice(d);
+    }
+    for (fi, font) in parsed.iter().enumerate() {
+        for (ti, (_, data)) in font.tables.iter().enumerate() {
+            let (off, _) = offsets[fi][ti];
+            while out.len() < off {
+                out.push(0);
+            }
+            out.extend_from_slice(data);
+        }
+    }
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+    out
+}
+
+/// The outline of 'H' for a web face `desc` using `font`, identifying the selected face.
+fn face_outline(desc: &WebFaceDesc, font: &WebFont) -> Vec<PathCmd> {
+    let ctx = FontContext::with_bundled_fonts();
+    ctx.add_web_face(desc.clone(), font).unwrap();
+    let names = [desc.family.as_str()];
+    let id = ctx.select_named(&q(400, false), &names);
+    let run = ctx.shape(id, 20.0, "H");
+    let glyph = run.glyphs[0];
+    ctx.glyph_outline(glyph.font, glyph.glyph_id, 20.0)
+        .expect("H has an outline")
+        .commands
+}
+
+#[test]
+fn collections_select_a_face_by_family_weight_and_style() {
+    let ttc = to_ttc(&[LIB_SANS, LIB_SANS_ITALIC, LIB_SANS_BOLD], 0x0001_0000);
+    let collection = WebFont::parse(ttc).expect("a valid collection parses");
+    let family = "Liberation Sans";
+    for (weight, style, reference) in [
+        ((400, 400), WebStyle::Normal, LIB_SANS),
+        ((400, 400), WebStyle::Italic, LIB_SANS_ITALIC),
+        ((700, 700), WebStyle::Normal, LIB_SANS_BOLD),
+    ] {
+        let picked = face_outline(&desc(family, weight, style, &[]), &collection);
+        let direct = face_outline(
+            &desc("Ref", (400, 400), WebStyle::Normal, &[]),
+            &font(reference),
+        );
+        assert_eq!(picked, direct, "weight {weight:?} style {style:?}");
+    }
+    // A declaration range uses its midpoint; a style preference still selects the italic face.
+    let picked = face_outline(
+        &desc("Liberation Sans", (200, 600), WebStyle::Italic, &[]),
+        &collection,
+    );
+    let direct = face_outline(
+        &desc("Ref", (400, 400), WebStyle::Normal, &[]),
+        &font(LIB_SANS_ITALIC),
+    );
+    assert_eq!(picked, direct);
+
+    // TTC header version 2.0 parses too.
+    let v2 = to_ttc(&[SERIF, MONO], 0x0002_0000);
+    let two = WebFont::parse(v2).expect("a v2 collection parses");
+    let serif_ref = face_outline(
+        &desc("Ref", (400, 400), WebStyle::Normal, &[]),
+        &font(SERIF),
+    );
+    let mono_ref = face_outline(&desc("Ref", (400, 400), WebStyle::Normal, &[]), &font(MONO));
+    let by_family = face_outline(
+        &desc("DejaVu Serif", (400, 400), WebStyle::Normal, &[]),
+        &two,
+    );
+    assert_eq!(by_family, serif_ref);
+    let by_family = face_outline(
+        &desc("DejaVu Sans Mono", (400, 400), WebStyle::Normal, &[]),
+        &two,
+    );
+    assert_eq!(by_family, mono_ref);
+    // No internal family matches: the first usable member is used.
+    let unknown = face_outline(&desc("Webby", (400, 400), WebStyle::Normal, &[]), &two);
+    assert_eq!(unknown, serif_ref);
+}
+
+#[test]
+fn malformed_collections_fail_cleanly() {
+    let good = to_ttc(&[SERIF, MONO], 0x0001_0000);
+    for cut in [0, 1, 3, 4, 8, 11, 12, 16, 20] {
+        assert!(WebFont::parse(good[..cut].to_vec()).is_err(), "cut {cut}");
+    }
+    for cut in (0..good.len()).step_by(1009) {
+        let _ = WebFont::parse(good[..cut].to_vec());
+    }
+    // Unknown TTC version.
+    let mut bad = good.clone();
+    bad[4..8].copy_from_slice(&0x0003_0000u32.to_be_bytes());
+    assert_eq!(
+        WebFont::parse(bad).unwrap_err(),
+        WebFontError::UnsupportedFormat
+    );
+    // No faces, and more than the collection cap.
+    let mut bad = good.clone();
+    bad[8..12].copy_from_slice(&0u32.to_be_bytes());
+    assert_eq!(WebFont::parse(bad).unwrap_err(), WebFontError::BadContainer);
+    let count = MAX_COLLECTION_FACES as u32 + 1;
+    let mut bad = vec![0u8; 12 + 4 * (MAX_COLLECTION_FACES + 1)];
+    bad[..4].copy_from_slice(b"ttcf");
+    bad[4..8].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    bad[8..12].copy_from_slice(&count.to_be_bytes());
+    assert_eq!(WebFont::parse(bad).unwrap_err(), WebFontError::BadContainer);
+    // Bad, misaligned and out-of-file face offsets.
+    for offset in [0u32, 13, 0xFFFF_FF00] {
+        let mut bad = good.clone();
+        bad[12..16].copy_from_slice(&offset.to_be_bytes());
+        assert_eq!(WebFont::parse(bad).unwrap_err(), WebFontError::BadContainer);
+    }
+    // One unusable face is skipped, the other is still selectable.
+    let mut partly = good.clone();
+    let second = u32::from_be_bytes(good[16..20].try_into().unwrap()) as usize;
+    for b in &mut partly[second..second + 24] {
+        *b = 0xFF;
+    }
+    let font = WebFont::parse(partly).expect("the first face is usable");
+    let ctx = FontContext::with_bundled_fonts();
+    ctx.add_web_face(desc("Partial", (400, 400), WebStyle::Normal, &[]), &font)
+        .unwrap();
+    // All faces unusable.
+    let mut none = good.clone();
+    let first = u32::from_be_bytes(good[12..16].try_into().unwrap()) as usize;
+    for b in &mut none[first..first + 24] {
+        *b = 0xFF;
+    }
+    for b in &mut none[second..second + 24] {
+        *b = 0xFF;
+    }
+    assert!(WebFont::parse(none).is_err());
+    // Deterministic mutations never panic.
+    let mut state = 0x1234_5678u32;
+    for _ in 0..200 {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let mut d = good.clone();
+        let at = (state as usize) % d.len();
+        d[at] ^= (state >> 8) as u8;
+        let _ = WebFont::parse(d);
+    }
+    // The face cap counts collection-derived registrations too.
+    let ttc = to_ttc(&[SERIF], 0x0001_0000);
+    let parsed = WebFont::parse(ttc).unwrap();
+    let ctx = FontContext::with_bundled_fonts();
+    for i in 0..MAX_WEB_FACES {
+        ctx.add_web_face(
+            desc(&format!("c{i}"), (400, 400), WebStyle::Normal, &[]),
+            &parsed,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        ctx.add_web_face(desc("more", (400, 400), WebStyle::Normal, &[]), &parsed),
+        Err(WebFontError::TooMany)
+    );
 }

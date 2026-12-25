@@ -132,3 +132,31 @@ fn collapsed_items_in_a_column_take_no_height() {
     assert_eq!(px(&f, 10, 15), YELLOW, "the item after follows directly");
     assert_eq!(px(&f, 10, 35), WHITE, "the collapsed 40px is gone");
 }
+
+/// A wrapping container as wide as its content keeps its items on one line, whatever the sizes of
+/// the text round to (the buttons of docs.github.com stood under each other).
+#[test]
+fn a_wrapping_container_as_wide_as_its_items_has_one_line() {
+    let fonts = lode_text::FontContext::with_bundled_fonts();
+    let size = lode_layout::Size {
+        width: 800.0,
+        height: 600.0,
+    };
+    for step in 0..120 {
+        let px = 14.0 + step as f32 * 0.037;
+        let doc = lode_html::parse(
+            "<!DOCTYPE html><div class=o><section class=g><a>Quickstart</a><a>Overview</a></section></div>",
+        );
+        let css = format!(
+            "body{{margin:0;font:600 {px}px/20px Arial}}\
+             .o{{display:flex;flex-direction:column;align-items:flex-start}}\
+             .g{{display:inline-flex;gap:8px 16px;flex-flow:wrap}}\
+             .g>*{{flex-grow:1;display:inline-flex;padding:0 20px}}"
+        );
+        let sheet = lode_css::parse_stylesheet(&css, lode_css::Origin::Author);
+        let styles = lode_css::compute_styles(&doc, &[lode_css::user_agent_stylesheet(), &sheet]);
+        let tree = lode_layout::layout(&doc, &styles, &fonts, size);
+        let height = tree.root.as_ref().unwrap().dimensions.content.height;
+        assert_eq!(height, 20.0, "font-size: {px}px");
+    }
+}
