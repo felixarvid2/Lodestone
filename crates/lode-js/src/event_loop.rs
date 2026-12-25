@@ -62,8 +62,8 @@
 //! | queued tasks | 1024 |
 //! | live timers | 4096 |
 //! | extra arguments of one `setTimeout` | 64 |
-//! | queued promise jobs | 65 536 |
-//! | promise jobs per checkpoint | 100 000 |
+//! | queued promise jobs | 524 288 |
+//! | promise jobs per checkpoint | 2 000 000 |
 //! | tasks run by one `run_until_idle` / `run_until` call | 10 000 |
 //! | queued `requestAnimationFrame` callbacks | 512 |
 //! | tracked unhandled rejections (and messages waiting for the host) | 128 each; more are dropped |
@@ -115,8 +115,8 @@ impl Default for LoopLimits {
             max_tasks: 1024,
             max_timers: 4096,
             max_timer_args: 64,
-            max_microtasks: 65_536,
-            max_microtasks_per_checkpoint: 100_000,
+            max_microtasks: 1 << 19,
+            max_microtasks_per_checkpoint: 2_000_000,
             max_tasks_per_run: 10_000,
             max_animation_callbacks: 512,
         }

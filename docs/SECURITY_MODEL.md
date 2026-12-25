@@ -3206,11 +3206,13 @@ out would be a panic, not a read outside a memory.
   Timer ids are never reused and stop at 2^31 - 1. A timer delay is clamped to `i32::MAX` ms; a
   timer nested more than 5 levels deep waits at least 4 ms, so a self-re-arming `setTimeout(f, 0)`
   cannot spin. Extra `setTimeout` arguments: 64 (`max_timer_args`).
-- Promise jobs queued: 65 536 (`max_microtasks`); one more drops the job and **poisons** the
-  context. Promise jobs per microtask checkpoint: 100 000 (`max_microtasks_per_checkpoint`; stops
-  `function f(){ Promise.resolve().then(f) }`), one more poisons the context. The checkpoint also
-  checks the task's wall-clock deadline between jobs (a single long job is still only bounded by
-  the gate's limits).
+- Promise jobs queued: 524 288 (`max_microtasks`); one more drops the job and **poisons** the
+  context. Promise jobs per microtask checkpoint: 2 000 000 (`max_microtasks_per_checkpoint`), one
+  more poisons the context. The checkpoint also checks the task's wall-clock deadline between jobs (a
+  single long job is still only bounded by the gate's limits), and that is what normally stops
+  `function f(){ Promise.resolve().then(f) }`: the counts are for a host without a deadline. They
+  were 65 536 and 100 000, but the code sandbox of react.dev unpacks its files with an `await` for
+  each value: 408 000 jobs, 161 000 of them waiting at a time.
 - Tasks one `run_until_idle` / `run_until` call runs: 10 000 (`max_tasks_per_run`); the rest stay
   queued, so the host regains control.
 - Queued `requestAnimationFrame` callbacks: 512 (`max_animation_callbacks`); one more throws a
