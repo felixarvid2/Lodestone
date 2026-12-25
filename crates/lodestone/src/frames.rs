@@ -2786,7 +2786,10 @@ impl FrameSet {
         }
         let d = slot.doc.as_ref()?;
         let (max_x, max_y) = (d.max_scroll_x(), d.max_scroll());
+        let user = d.user_scrolls();
         let usable = (max_x > 0.0 || max_y > 0.0)
+            && (user.0 || max_x == 0.0)
+            && (user.1 || max_y == 0.0)
             && d.scroll_x.is_finite()
             && d.scroll_y.is_finite()
             && d.sticky_layers()
@@ -3721,7 +3724,7 @@ impl FrameDoc {
                 break;
             }
         }
-        if rest != 0.0 {
+        if rest != 0.0 && self.user_scrolls().1 {
             let max = self.max_scroll();
             let to = (self.scroll_y + rest).clamp(0.0, max);
             if to != self.scroll_y {
@@ -3780,7 +3783,7 @@ impl FrameDoc {
                 break;
             }
         }
-        if rest != 0.0 {
+        if rest != 0.0 && self.user_scrolls().0 {
             let to = (self.scroll_x + rest).clamp(0.0, self.max_scroll_x());
             if to != self.scroll_x {
                 self.scroll_x = to;
@@ -3804,7 +3807,7 @@ impl FrameDoc {
         let before_scroll = (self.scroll_x, self.scroll_y);
         let Some(&n) = chain.first() else {
             let to = if end { self.max_scroll() } else { 0.0 };
-            if to == self.scroll_y {
+            if to == self.scroll_y || !self.user_scrolls().1 {
                 return false;
             }
             self.scroll_y = to;
@@ -4785,6 +4788,11 @@ impl FrameDoc {
         (self.layout.document_height - self.size.height).max(0.0)
     }
 
+    /// See [`lode_layout::viewport_user_scrolls`].
+    fn user_scrolls(&self) -> (bool, bool) {
+        lode_layout::viewport_user_scrolls(&self.document, &self.styles)
+    }
+
     fn max_scroll_x(&self) -> f32 {
         (self.layout.document_width - self.size.width).max(0.0)
     }
@@ -5555,8 +5563,9 @@ impl FrameDoc {
     /// Whether a wheel over this document could scroll something in it (its own scroll, a
     /// container or a frame inside) or stop there.
     fn may_take_wheels(&self) -> bool {
-        self.max_scroll() > 0.0
-            || self.max_scroll_x() > 0.0
+        let user = self.user_scrolls();
+        (user.1 && self.max_scroll() > 0.0)
+            || (user.0 && self.max_scroll_x() > 0.0)
             || self.scrollers.values().any(|c| c.user_x || c.user_y)
             || self.frames.nodes().any(|f| self.frames.may_take_wheels(f))
     }
@@ -5622,7 +5631,7 @@ impl FrameDoc {
             let Some(thickness) = thickness_of(style.scrollbar_width) else {
                 continue;
             };
-            if f.transformed {
+            if f.transformed || crate::scrollbar::unseen(&self.document, &self.styles, *node) {
                 continue;
             }
             let show_y = c.user_y && (c.always_y || c.max_y() > 0.0);
@@ -5690,8 +5699,9 @@ impl FrameDoc {
             top: crate::scrollbar::top_gutter(style),
             colors: colors(style.scrollbar_color),
         };
-        let show_y = doc_h > height && height > 0.0 && width > 0.0;
-        let show_x = doc_w > width && width > 0.0 && height > 0.0;
+        let user = self.user_scrolls();
+        let show_y = user.1 && doc_h > height && height > 0.0 && width > 0.0;
+        let show_x = user.0 && doc_w > width && width > 0.0 && height > 0.0;
         if show_y {
             bars.extend(make_bar(&at, true, show_x, self.scroll_y, doc_h - height));
         }
@@ -5901,7 +5911,8 @@ impl FrameDoc {
             moved |= (rx, ry) != rest;
             rest = (rx, ry);
         }
-        if rest.0 != 0.0 {
+        let user = self.user_scrolls();
+        if rest.0 != 0.0 && user.0 {
             let to = (self.scroll_x + rest.0).clamp(0.0, self.max_scroll_x());
             if to != self.scroll_x {
                 self.scroll_x = to;
@@ -5909,7 +5920,7 @@ impl FrameDoc {
                 rest.0 = 0.0;
             }
         }
-        if rest.1 != 0.0 {
+        if rest.1 != 0.0 && user.1 {
             let to = (self.scroll_y + rest.1).clamp(0.0, self.max_scroll());
             if to != self.scroll_y {
                 self.scroll_y = to;
