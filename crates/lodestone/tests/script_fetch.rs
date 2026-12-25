@@ -2602,6 +2602,46 @@ fn late_timeline_keeps_the_navigation_url_across_history_edits() {
 }
 
 #[test]
+fn xhr_header_syntax_and_fetch_network_policy_are_separate_checks() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond("https://a.test/p", 200, &[], b"ok");
+        let logs = run(
+            &mut v,
+            r#"
+            const x=new XMLHttpRequest();
+            x.open("GET","/p");
+            const errors=[];
+            for(const [k,v] of [["bad key","a"],["a","b\rc"],["a","b\nc"],["a","\0"],["a","☃"]]){
+              try {x.setRequestHeader(k,v)} catch(e) {errors.push(e.name)}
+            }
+            for(const value of ["\x01","\xa0"]){
+              const h=new Headers({a:value});
+              try {new Request("/p",{headers:h})} catch(e) {errors.push(e.name)}
+              try {x.setRequestHeader("b",value)} catch(e) {errors.push(e.name)}
+            }
+            x.setRequestHeader("Cookie","secret");
+            x.setRequestHeader("X-Ok","\r\n good \t");
+            x.onload=()=>console.log(x.status,errors.join(" "));
+            x.send();
+            "#,
+        );
+        assert_eq!(
+            logs,
+            [
+                "200 SyntaxError SyntaxError SyntaxError SyntaxError TypeError TypeError TypeError TypeError TypeError"
+            ]
+        );
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(header(&calls[1], "x-ok"), Some("good"));
+        for key in ["a", "b", "cookie"] {
+            assert_eq!(header(&calls[1], key), None);
+        }
+    });
+}
+
+#[test]
 fn xhr_installs_after_fetch_globals_are_replaced_and_keeps_native_header_guards() {
     big_stack(|| {
         let (mut v, mock) = setup("");

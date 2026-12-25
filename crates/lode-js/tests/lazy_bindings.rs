@@ -1174,7 +1174,50 @@ const init={get [Symbol.iterator](){reads++;return function*(){
 }}};
 throws("TypeError",()=>new Headers(init));
 ok(reads===1&&closed,"single lookup and iterator close");
-ok(new Headers({x:"b",[Symbol.iterator]:null}).get("x")==="b","record");
+const record=Object.defineProperty({x:"b"},Symbol.iterator,{value:null});
+ok(new Headers(record).get("x")==="b","record");
+throws("TypeError",()=>new Headers({x:"b",[Symbol.iterator]:null}));
+let touched=false;
+throws("TypeError",()=>new Headers({get ["☃"](){touched=true}}));
+throws("TypeError",()=>new Headers({get [Symbol.toStringTag](){touched=true}}));
+ok(!touched,"convert keys before reading values");
+const changing={get a(){delete this.b;return "A"},b:"B"};
+ok(!new Headers(changing).has("b"),"read descriptors in order");
+const h=new Headers({x:" \r\n\t\xa0v\x01\xa0\n "});
+ok(h.get("x")==="\xa0v\x01\xa0","only strip HTTP whitespace");
+for(const bad of ["a\rb","a\nb","a\0b","☃"])throws("TypeError",()=>h.set("x",bad));
+throws("TypeError",()=>new Headers(Array(129).fill(["a","b"])));
+throws("TypeError",()=>h.set("x","a".repeat(65536)));
+"###,
+        )
+        .unwrap();
+    });
+}
+
+#[test]
+fn fetch_pair_iterators_have_independent_brands_and_read_the_live_list() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        page.eval(
+            r###"
+function ok(value,message){if(!value)throw Error(message)}
+const proto=Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
+const headers=new Headers(),form=new FormData();
+for(const [list,name,other] of [[headers,"Headers",form],[form,"FormData",headers]]){
+    const it=list.entries(),p=Object.getPrototypeOf(it);
+    ok(list.entries===list[Symbol.iterator]&&it[Symbol.iterator]()===it,"identity");
+    ok(Object.getPrototypeOf(p)===proto&&Object.keys(p).join()==="next","prototype");
+    ok(String(it)==="[object "+name+" Iterator]","tag");
+    let failed=false;
+    try { p.next.call(other.keys()) } catch(e) { failed=e instanceof TypeError }
+    ok(failed&&it.next().done,"brand and empty list");
+    list.append("a","first");
+    const pair=it.next().value;
+    pair[1]="changed";
+    ok(list.get("a")==="first"&&it.next().done,"snapshot");
+    list.append("b","second");
+    ok(it.next().value.join()==="b,second","live list");
+}
 "###,
         )
         .unwrap();
