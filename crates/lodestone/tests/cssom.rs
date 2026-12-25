@@ -1459,7 +1459,7 @@ fn a_script_that_reads_a_style_needs_no_layout() {
         let m = run(
             &mut v,
             &format!(
-                "{read} const seen = [];
+                "{read} var seen = [];
                  for (let i = 0; i < 10; i++) {{
                      a.className = i % 2 ? '' : 'big';
                      b.className = i % 2 ? 'off' : '';
@@ -1542,6 +1542,58 @@ fn a_style_that_depends_on_the_layout_is_read_with_it() {
              c.style.width = '250px'; seen.push(s.color); console.log(seen.join(' '))",
         );
         assert_eq!(m, ["rgb(0, 0, 0) rgb(255, 0, 0) rgb(0, 0, 0)"]);
+    });
+}
+
+/// The styles of what no query container is around are read without a layout, also on a page with
+/// container queries, and those of what is in one are right after that.
+#[test]
+fn only_what_is_in_a_container_waits_for_its_size() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>#c{container-type:inline-size;width:50%} .wide{width:80%}
+              @container (max-width: 200px) { #a { color: red } }</style>
+             <body style='margin:0'><div id=c><div id=a>x</div></div>",
+        );
+        let ids = "var [a, b, c] = [document.getElementById('a'), document.body,
+             document.getElementById('c')], s = getComputedStyle(b), t = getComputedStyle(a);";
+        let before = v.debug_counters();
+        let m = run(
+            &mut v,
+            &format!(
+                "{ids} var seen = [];
+                 for (let i = 0; i < 10; i++) {{
+                     b.style.cssText = `margin:0; padding: 0 ${{i}}px`;
+                     seen.push(s.paddingLeft);
+                 }}
+                 console.log(seen[0] + ' ' + seen[9])"
+            ),
+        );
+        assert_eq!(m, ["0px 9px"]);
+        assert!(v.debug_counters().relayouts - before.relayouts <= 1);
+        // What is in the container is asked for while a layout waits, and after it.
+        let m = run(
+            &mut v,
+            &format!(
+                "{ids} var seen = [];
+                 for (const wide of [true, false, true]) {{
+                     b.style.cssText = 'margin:0; color:' + (wide ? 'lime' : 'blue');
+                     seen.push(s.color);
+                     c.className = wide ? 'wide' : '';
+                     c.style.width = wide ? '80%' : '';
+                     seen.push(s.color, t.color);
+                 }}
+                 b.style.padding = '0 150px'; seen.push(s.paddingLeft, t.color);
+                 console.log(seen.join(' '))"
+            ),
+        );
+        let (lime, blue, red) = ("rgb(0, 255, 0)", "rgb(0, 0, 255)", "rgb(255, 0, 0)");
+        let wide = format!("{lime} {lime} {lime}");
+        assert_eq!(
+            m,
+            [format!("{wide} {blue} {blue} {red} {wide} 150px {red}")]
+        );
+        v.debug_check_incremental_layout().unwrap();
     });
 }
 

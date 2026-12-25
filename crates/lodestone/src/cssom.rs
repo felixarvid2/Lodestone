@@ -1275,13 +1275,16 @@ impl PageHost {
 
     /// [`PageHost::with_fresh_page`] for what depends on the styles and not on the layout, which
     /// may be older than they are.
+    /// `of`: the element whose styles these are, if they are of one alone.
     fn with_fresh_styles<R>(
         &mut self,
         doc: &mut Document,
+        of: Option<NodeId>,
         f: impl FnOnce(&mut PageHost) -> R,
     ) -> R {
         let guard = Swap::new(self, doc);
         guard.0.env.styles_only = true;
+        guard.0.env.styles_of = of;
         crate::flush_page(&mut guard.0.page, &mut guard.0.env, false);
         guard.0.env.styles_only = false;
         f(guard.0)
@@ -1505,7 +1508,7 @@ impl LayoutHost for PageLease {
         Ok(slot
             .as_mut()
             .ok_or_else(gone)?
-            .with_fresh_styles(doc, shown))
+            .with_fresh_styles(doc, None, shown))
     }
     fn rendered_text(
         &mut self,
@@ -1683,7 +1686,7 @@ impl LayoutHost for PageLease {
         for n in host.page.transitions.catch_up(above) {
             host.page.dirty.animate_element(doc, n);
         }
-        let known = host.with_fresh_styles(doc, |h| {
+        let known = host.with_fresh_styles(doc, Some(node), |h| {
             let page = h.snapshot();
             (!page.needs_layout(node, pseudo, property))
                 .then(|| page.computed_value(node, pseudo, property))

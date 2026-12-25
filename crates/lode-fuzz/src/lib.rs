@@ -1247,9 +1247,11 @@ pub fn relayout_run(data: &[u8]) -> [u64; 4] {
         // A script reads a style: the layout is left for later. Then at times more edits come
         // before it is made.
         if reads.chance(30) {
+            let of_body = reads.chance(50);
             let mut read = |view: &mut lodestone::View, log: &mut Vec<String>| {
-                log.push(format!("{step}: read the styles"));
-                match view.debug_read_styles() {
+                let whose = if of_body { " of the body" } else { "" };
+                log.push(format!("{step}: read the styles{whose}"));
+                match view.debug_read_styles(of_body) {
                     Ok(waits) => style_reads += u64::from(waits),
                     Err(e) => fail(log, &format!("reading a style in step {step}"), &e),
                 }

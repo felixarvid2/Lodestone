@@ -2946,13 +2946,15 @@ impl View {
 
     /// Brings the styles up to date as a script that reads one does, which leaves the layout to
     /// the next update, and checks them. For tests and fuzzing; returns whether a layout waits.
+    /// `of_body`: only the styles of the body are asked for.
     #[doc(hidden)]
-    pub fn debug_read_styles(&mut self) -> Result<bool, String> {
+    pub fn debug_read_styles(&mut self, of_body: bool) -> Result<bool, String> {
         let Some(mut page) = self.page.take() else {
             return Ok(false);
         };
         let mut env = self.take_flush_env();
         (env.for_script, env.styles_only) = (true, true);
+        env.styles_of = page.document.body().filter(|_| of_body);
         flush_page(&mut page, &mut env, false);
         self.put_flush_env(env);
         let checked = self.debug_check_styles(&page);
@@ -5823,6 +5825,7 @@ impl View {
             updating: self.updating,
             for_script: false,
             styles_only: false,
+            styles_of: None,
         }
     }
 
@@ -5866,6 +5869,8 @@ pub(crate) struct FlushEnv {
     /// Only the styles have to be up to date: a layout that they ask for waits, as a dirty bit,
     /// for what needs it.
     pub(crate) styles_only: bool,
+    /// With `styles_only`: the element whose styles are asked for, if only one is.
+    pub(crate) styles_of: Option<lode_dom::NodeId>,
 }
 
 /// The rendering update of a [`View::pump`], while it runs.
@@ -5923,7 +5928,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
         flush_page_once(page, env);
         if (page.dirty.is_clean() && !page.new_sheets)
             || env.updating == Some(Update::Deferred)
-            || (env.styles_only && page.styles_hold())
+            || (env.styles_only && page.styles_hold(env.styles_of))
         {
             break;
         }
@@ -6009,6 +6014,9 @@ fn take_in_changes(page: &mut Page, env: &mut FlushEnv) {
     }
 }
 
+/// So many changed elements are looked at to tell whether one is in a query container.
+const MAX_CHANGES_APART: usize = 4096;
+
 /// One pass of [`flush_page`]: brings styles and layout up to date and marks the paint stale if
 /// that changed what is shown.
 fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
@@ -6017,7 +6025,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
     if page.dirty.is_clean() && !page.new_sheets {
         return;
     }
-    if env.styles_only && page.styles_hold() {
+    if env.styles_only && page.styles_hold(env.styles_of) {
         return;
     }
     page.layout_waits = false;
@@ -6154,7 +6162,16 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
     // is below when they do not come to rest. The transitions are decided on the final styles.
     let anchors = scroll_anchor::capture(page, env.scroll_y);
     let mut laid_out = false;
+    // Not for the styles of an element that no container is around, while nothing changed in one:
+    // what the layout then finds is a change of its own.
+    let apart = env.styles_only
+        && outcome.as_ref().is_some_and(|o| {
+            o.changes.len() <= MAX_CHANGES_APART
+                && env.styles_of.is_some_and(|n| page.outside_containers(n))
+                && o.changes.iter().all(|c| page.outside_containers(c.0))
+        });
     if let Some(o) = &mut outcome
+        && !apart
         && page.styles.container_sizes().is_some()
         && (layout_needed || o.kind >= lode_css::ChangeKind::Layout)
     {
@@ -6299,7 +6316,9 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
             full = true;
         }
     }
-    if env.styles_only && !full && !laid_out && !page.styles_need_layout() {
+    let waits = !page.transitions.has_scroll_timelines()
+        && (apart || page.styles.container_sizes().is_none());
+    if env.styles_only && !full && !laid_out && waits {
         page.dirty.relayout(&page.document);
         page.layout_waits = true;
         return;
@@ -6438,9 +6457,25 @@ impl Page {
         self.fonts.set_referrer_policy(policy);
     }
 
-    /// Whether the styles are those of the document as it is, and at most a layout is missing.
-    fn styles_hold(&self) -> bool {
-        self.layout_waits && self.dirty.styles_hold() && !self.new_sheets
+    /// Whether the styles (of the element `of`, or all) are those of the document as it is, and
+    /// at most a layout is missing.
+    fn styles_hold(&self, of: Option<lode_dom::NodeId>) -> bool {
+        self.layout_waits
+            && self.dirty.styles_hold()
+            && !self.new_sheets
+            && (self.styles.container_sizes().is_none()
+                || of.is_some_and(|n| self.outside_containers(n)))
+    }
+
+    /// Whether neither `n` nor anything around it is a query container: no layout changes its
+    /// styles then, but for scroll-driven animations.
+    fn outside_containers(&self, n: lode_dom::NodeId) -> bool {
+        std::iter::once(n)
+            .chain(self.document.flat_ancestors(n))
+            .all(|a| {
+                let style = self.styles.get(a);
+                style.is_none_or(|s| s.container_type.is_normal())
+            })
     }
 
     /// A scroll-driven animation that started in an update without a new layout: nothing else
@@ -6449,11 +6484,6 @@ impl Page {
         if self.transitions.scroll_timelines_stale() {
             self.refresh_scroll_animations(env.scroll_y, env.viewport.css_size());
         }
-    }
-
-    /// Whether a layout can change the styles: container queries and scroll-driven animations.
-    fn styles_need_layout(&self) -> bool {
-        self.styles.container_sizes().is_some() || self.transitions.has_scroll_timelines()
     }
 }
 
