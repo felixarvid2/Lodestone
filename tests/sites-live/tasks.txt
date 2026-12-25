@@ -1,0 +1,219 @@
+# The steps of each task in sites.txt, for tasks.py. One step per line: id: step argument.
+# The site is open before the first step. Patterns are regular expressions without regard to
+# case, and each step waits up to 30 s for what it names.
+#
+# open URL            go to an address
+# click CONTROL       press the first control whose line fits, as `link "Name"`
+# maybe CONTROL       press it if it is there now, as the answer to a question about cookies
+# follow CONTROL      press a link and remember its name
+# named               the page shows most of the words of that name
+# article             it also shows an article's worth of text
+# type FIELD <- TEXT  press a field and type, instead of what is in it
+# key NAME            press a key, as Enter
+# scroll PIXELS       turn the wheel
+# moved               the address is another than before the last click or key
+# text, control, title, address PATTERN    it is there
+#
+# When a site changes, change its steps here, not what its task in sites.txt asks for.
+
+001: maybe button "(reject|i do not agree)
+001: follow link ".{35,}"
+001: moved
+001: article
+002: maybe button "(reject|only essential|allow all)
+002: follow link ".{35,}"
+002: moved
+002: article
+003: maybe button "tillåt nödvändiga
+003: follow link ".{20,}" -> https://www\.svt\.se/nyheter/.*/
+003: moved
+003: article
+004: maybe button "(refuser|continuer sans)
+004: follow link ".{35,}"
+004: moved
+004: article
+005: maybe button "(reject|decline)
+005: follow link ".{30,}"
+005: moved
+005: article
+006: maybe button "(reject|decline)
+006: follow link ".{35,}"
+006: moved
+006: article
+007: maybe button "(reject|only necessary|decline)
+007: follow link ".{35,}"
+007: moved
+007: article
+008: maybe button "(avvis|kun nødvendige)
+008: follow link ".{35,}"
+008: moved
+008: article
+009: maybe button "(ablehnen|nur notwendige)
+009: follow link ".{35,}"
+009: moved
+009: article
+010: maybe button "(reject|decline)
+010: follow link ".{35,}"
+010: moved
+010: article
+
+011: click link ".*elements( reference)?"
+011: address /Web/HTML/Reference/Elements
+011: text HTML elements reference
+012: key s
+012: type (searchbox|textbox) <- HashMap
+012: address search=HashMap
+012: control link ".*collections::HashMap
+013: click link "Library reference"
+013: moved
+013: text The Python Standard Library
+014: click link "File system"
+014: address /fs\.html
+014: text File system
+015: click link "Thinking in React"
+015: address /thinking-in-react
+015: text Thinking in React
+016: click link "Concepts"
+016: address /docs/concepts
+016: text Concepts
+017: click link "Effective Go"
+017: address effective_go
+017: text Effective Go
+018: click link "Get started
+018: address /get-started
+018: text Get started
+019: click link ".*SQL Commands"
+019: address sql-commands
+019: text ABORT
+020: click link ".*(get started|learn to code|download)
+020: moved
+020: text (\.NET|C#)
+
+021: maybe button "endast nödvändiga
+021: open https://www.ikea.com/se/sv/p/billy-bokhylla-vit-00263850/
+021: text BILLY[\s\S]*\d{3}:-
+021: click button "Lägg i varukorg"
+021: text tillagd i varukorgen
+021: control link "Varukorg, 1
+022: click link ".*" -> https://store\.steampowered\.com/app/
+022: address /app/
+022: click button "Add to Cart"
+022: text (added to your cart|your shopping cart|view my cart)
+023: click link ".*(iphone|macbook|ipad)
+023: moved
+023: text (\$|from)
+024: type combobox "(what can we help|search).* <- mug
+024: key Enter
+024: address searchTerm=mug
+024: click link ".*mug
+024: moved
+024: text \$
+024: click button "Add to cart
+024: text added to cart
+025: maybe button ".*(neka|avvisa|endast nödvändiga|acceptera)
+025: type (combobox|searchbox|textbox) ".*sök.* <- mus
+025: key Enter
+025: address search
+025: click link ".*" -> https://www\.webhallen\.com/se/product/
+025: address /product/
+025: text \d kr
+025: click button ".*(lägg i|köp|lägg till)
+025: text (varukorg|kundvagn|kassa)
+026: maybe button ".*(neka|avvisa|endast nödvändiga)
+026: type (combobox|searchbox|textbox) ".*sök.* <- lampa
+026: key Enter
+026: click button "Lägg i kundvagn: .*lampa
+026: text (kundvagn|kassa)
+027: maybe button ".*(endast nödvändiga|neka|avvisa)
+027: type (combobox|searchbox|textbox) ".*söker.* <- usb kabel
+027: key Enter
+027: text sökresultat|träffar
+027: click button "Lägg .*kabel.* i varukorgen"
+027: control button "Varukorgen? .*(1|en) 
+028: maybe button "Avvisa alla"
+028: type (combobox|searchbox|textbox) ".*sök.* <- mus
+028: key Enter
+028: click link ".*" -> https://www\.elgiganten\.se/product/
+028: address /product/
+028: text \d+[.:]-?
+028: click button "Lägg i kundvagn
+028: text (tillagd|till kassan)
+
+029: click link ".*History"
+029: address #History
+029: text Tim Berners-Lee
+030: type (combobox|searchbox|textbox).*sök.* <- Mosaic
+030: key Enter
+030: moved
+030: text Mosaic
+031: text a computer program
+031: type (combobox|searchbox|textbox) "Search" <- engine
+031: key Enter
+031: address /dictionary/engine$
+031: text a machine for converting
+032: control link "instance of"
+032: follow link "software category"
+032: address /wiki/Q17155032
+032: named
+033: click link "Babbage"
+033: address #Bab$
+033: text Charles Babbage
+034: text noun
+034: type (combobox|searchbox|textbox) <- engine
+034: key Enter
+034: address /browse/engine
+034: text any machine
+
+035: type (combobox|searchbox|textbox).* <- lodestone
+035: key Enter
+035: address search\?
+035: text (na|eu)\.finalfantasyxiv|lodestone[\s\S]*https?://
+036: type (combobox|searchbox|textbox).* <- lodestone
+036: key Enter
+036: address search\?
+036: control link ".*" -> https?://(?!([^/]*\.)?mojeek\.)[^/]*/.*lodestone
+037: click link "\d+.comments"
+037: address item\?id=
+037: control link "reply"
+038: click link "\d+ comments
+038: address /s/
+038: control link ".* ago" -> https://lobste\.rs/c/
+039: follow link ".{25,}" -> https://users\.rust-lang\.org/t/
+039: address /t/
+039: named
+039: control link ".*'s profile"
+040: click link "Latest"
+040: follow link ".{8,}" -> https://discuss\.python\.org/t/
+040: address /t/
+040: named
+040: control link ".*'s profile"
+
+041: click button "Sign in"
+041: text (please enter|enter an? |fyll i|ange)
+042: click button "Log in"
+042: text message at the field
+043: click button "(continue|log in|next)
+043: text (please enter|enter your|fyll i|ange)
+044: click button "(continue|log in|sign in)"
+044: text (please enter|enter your|fyll i|ange)
+045: click button "next"
+045: text this is required
+
+046: maybe button "(reject additional|reject)
+046: type (combobox|searchbox|textbox).*search.* <- passport
+046: key Enter
+046: address search
+046: control link ".*passport
+047: follow link "(benefits|housing|immigration|travel|jobs|money|taxes|health|disasters)
+047: moved
+047: named
+048: maybe button "(neka|endast nödvändiga|avvisa|jag godkänner)
+048: type (combobox|searchbox|textbox).*sök.* <- deklaration
+048: key Enter
+048: control link ".*deklar
+049: follow link ".*" -> https://www\.krisinformation\.se/aktuellt/aktuella-amnen/.
+049: address /aktuella-amnen/.
+049: named
+050: maybe button "(accept only essential|refuse|reject)
+050: click link "(live, work.*|.*travel.*|.*priorities.*|.*climate.*|topics|.*education.*)"
+050: moved

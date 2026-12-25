@@ -3391,7 +3391,12 @@ these facts:
   falls back to `script-src` then `default-src`. A nonce or hash disables the blanket
   `'unsafe-inline'` grant. External grants can use URLs, a nonce or a list covering all
   supported integrity digests. SHA-256, SHA-384 and SHA-512 cover UTF-8 inline text or raw
-  external bytes. `'strict-dynamic'` disables host grants without propagating trust.
+  external bytes. `'strict-dynamic'` turns the sources by URL off and passes trust on, as in
+  CSP 3: a script, module or worker that a running script asks for (an inserted element,
+  `import()`, `new Worker`, `importScripts`) needs no nonce or digest of its own, while what
+  the parser finds, `document.write` included, still does. Handler attributes and
+  `javascript:` links never get that trust, and `worker-src` or `child-src` decide for
+  workers when they are there (D30).
   `script-src-attr` controls handler attributes separately. `eval` and `Function` require
   `'unsafe-eval'` under `script-src` or its default fallback.
 - **Script transport.** Only HTTP(S) sources without embedded credentials are accepted.
