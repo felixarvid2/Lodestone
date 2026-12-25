@@ -250,7 +250,10 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         .get(js_string!("BlobPrototype"), ctx)?
         .as_object()
         .ok_or_else(illegal)?;
-    let mut surface = vec![(&blob, "stream", lazy::METHOD)];
+    let mut surface = vec![
+        (&blob, "stream", lazy::METHOD),
+        (&blob, "textStream", lazy::METHOD),
+    ];
     surface.extend(STREAM_GLOBALS.iter().map(|&k| (&global, k, lazy::HIDDEN)));
     let ensure = lazy.defer_with(ctx, &STREAMS, &surface, Some(captured))?;
     ctx.insert_data(Streams(ensure));
@@ -274,6 +277,7 @@ pub(super) static STREAMS: lazy::Binding = lazy::Binding {
         compression::step,
         encoding::transfer,
         super::fetch::watch_signal,
+        blob_bytes,
     ],
 };
 

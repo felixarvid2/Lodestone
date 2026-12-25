@@ -76,6 +76,7 @@
     return function(o,mode,type,name,last){
         const s=get(blobs,o),f=get(files,o);
         if(mode==="isBlob")return !!s;
+        if(mode==="range")return read(only(blobs,o).data,type,name);
         if(mode==="asFile"){
             if(!s)return null;
             if(f&&name===undefined)return o;

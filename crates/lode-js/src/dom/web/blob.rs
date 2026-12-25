@@ -41,6 +41,17 @@ fn allocate(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     .into())
 }
 
+// The private slice and stream operations supply offsets into immutable data.
+fn range<'a>(b: &'a [u8], offsets: &[JsValue]) -> JsResult<&'a [u8]> {
+    let index = |i: usize, default: usize| {
+        offsets
+            .get(i)
+            .and_then(JsValue::as_number)
+            .map_or(default, |n| n as usize)
+    };
+    b.get(index(0, 0)..index(1, b.len())).ok_or_else(illegal)
+}
+
 fn append(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let target = args
         .first()
@@ -58,15 +69,7 @@ fn append(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
         s.to_std_string_lossy().into_bytes()
     } else if let Some(obj) = value.as_object().filter(|o| o.is::<Data>()) {
         let d = obj.downcast_ref::<Data>().ok_or_else(illegal)?;
-        let b = d.bytes.borrow();
-        let index = |i: usize, default: usize| {
-            args.get(i)
-                .and_then(JsValue::as_number)
-                .map_or(default, |n| n as usize)
-        };
-        b.get(index(2, 0)..index(3, b.len()))
-            .ok_or_else(illegal)?
-            .to_vec()
+        range(&d.bytes.borrow(), &args[2..])?.to_vec()
     } else {
         encoding::bytes(value, ctx)?
     };
@@ -103,7 +106,7 @@ fn read(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         .ok_or_else(illegal)?;
     let d = obj.downcast_ref::<Data>().ok_or_else(illegal)?;
     let b = d.bytes.borrow();
-    let buffer = JsArrayBuffer::from_bytes(&b, ctx)?;
+    let buffer = JsArrayBuffer::from_bytes(range(&b, &args[1..])?, ctx)?;
     Ok(JsUint8Array::from_array_buffer(buffer, ctx)?.into())
 }
 

@@ -39,6 +39,33 @@ fn run(script: &'static str) {
 }
 
 #[test]
+fn blob_streams_read_private_ranges_and_flush_split_utf8() {
+    run(r#"
+const source=new File(["\uFEFF","a".repeat(65532),"😀",new Uint8Array([0xe2,0x82])],"file",
+    {type:"text/plain;charset=utf-16le"});
+const trap=()=>{throw Error("observable hook")};
+source.bytes=source.text=TextDecoder.prototype.decode=trap;
+Object.defineProperty(source,"size",{get:trap});
+const stream=source.textStream(),reader=stream.getReader();
+const first=await reader.read(),last=await reader.read();
+check(first.value==="a".repeat(65532),"BOM or prefix");
+check(last.value==="😀\uFFFD"&&(await reader.read()).done,"flush");
+const other=source.textStream().getReader();
+await other.cancel();
+check((await other.read()).done,"cancelled");
+check((await new Blob().textStream().getReader().read()).done,"empty");
+const r=source.stream().getReader(),copy=(await r.read()).value;
+copy[0]=0;
+check((await source.stream().getReader().read()).value[0]===239,"byte isolation");
+for(const name of ["textStream","stream"]){
+    const fn=Blob.prototype[name];
+    check(fn.name===name&&fn.length===0,"signature");
+    try {fn.call({});throw Error("wrong receiver")}catch(e){check(e instanceof TypeError,"brand")}
+}
+"#);
+}
+
+#[test]
 fn reader_closed_belongs_to_one_lock_even_with_a_pending_read() {
     run(r#"
 for(const bytes of [false,true]){
