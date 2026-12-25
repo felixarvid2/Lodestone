@@ -1204,6 +1204,44 @@ fn an_element_between_siblings_changes_has() {
 
 /// The answer to a `:has()` far up is kept, so that a change that does not change it does not
 /// restyle everything below.
+/// A sheet with many `:has()` looks up the names of the document first: it finds the same.
+#[test]
+fn many_has_match_what_a_few_do() {
+    let rules = [
+        ".a:has(.b) { top: 1px }",
+        "ul:has(> LI.c, b#i2) li { left: 1px }",
+        ":has(+ .d) { right: 1px }",
+        "div:not(:has([data-x=on] .e)) { bottom: 1px }",
+        "p:has(~ :is(.a .b, section)) { margin: 1px }",
+        ":is(.d, li):has(:not(.c):first-child) { padding: 1px }",
+        "section:has(span):has(a) { width: 1px }",
+        ":has(:is(#i1, .E)) > .a { height: 1px }",
+    ];
+    let more = "u:has(u, .none, [none]) { color: red }".to_string()
+        + &(0..9)
+            .map(|i| format!("i:has(.n{i}) {{ color: red }}"))
+            .collect::<String>();
+    let mut matched = 0;
+    for seed in 1..=60 {
+        let mut rng = Rng(seed * 15_485_863);
+        let mut doc = Document::new();
+        let size = 6 + rng.below(30);
+        build(&mut rng, &mut doc, size);
+        for rule in rules {
+            let [few, many] = [rule.to_string(), format!("{rule} {more}")].map(|css| {
+                let sheet = parse_stylesheet(&css, Origin::Author);
+                let sheets = [user_agent_stylesheet(), &sheet];
+                compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new())
+            });
+            assert_eq!(many.first_difference(&few, &doc), None, "{rule}");
+            let ua = [user_agent_stylesheet()];
+            let none = compute_styles_with_containers(&doc, &ua, VP, &ContainerSizes::new());
+            matched += usize::from(!few.same_styles(&none, &doc));
+        }
+    }
+    assert!(matched > 200, "{matched}");
+}
+
 /// What `:has()` answered for the elements that stay is known when others come and go beside them
 /// or above them, and nothing is computed for those that it is the same for.
 #[test]

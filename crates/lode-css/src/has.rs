@@ -19,6 +19,7 @@
 //! names of the document say so for every anchor at once.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use lode_dom::{Document, ElementData, NodeId};
 
@@ -35,6 +36,8 @@ const VISITS: u64 = 200_000;
 const MAX_ANSWERS: usize = 8192;
 /// Most inserted elements whose names are looked at.
 const MAX_NEW: usize = 2000;
+/// So many `:has()` are worth it to look up the names of the whole document before all is matched.
+const MANY_RULES: usize = 8;
 /// Most names kept of the document. They are looked up again when there are more.
 const MAX_NAMES: usize = 1 << 16;
 
@@ -44,7 +47,7 @@ pub(crate) struct Answers {
     known: HashMap<(NodeId, u32), bool, lode_dom::NodeHashing>,
     /// Every name that an element of the document has, once a change asked for it, and maybe
     /// some that one had.
-    names: Option<NamesOfNew>,
+    names: Option<Arc<NamesOfNew>>,
 }
 
 /// Whether an element has a name that is needed for a match of a `:has()`.
@@ -172,6 +175,7 @@ pub(crate) fn invalidate(
                 .any(|n| came.contains(&n))
     };
     let mut budget = MatchBudget::new(VISITS).with_has_budget(VISITS);
+    budget.set_names(answers.names());
     let mut anchor = |node: NodeId, data: &ElementData, as_sibling: bool| {
         rules.for_anchor(data, |i| {
             let rule = &rules.all()[i as usize];
@@ -245,7 +249,26 @@ pub(crate) fn invalidate(
     Some(())
 }
 
+/// The names of every element of `doc`.
+fn names_of_all(doc: &Document) -> Option<Arc<NamesOfNew>> {
+    NamesOfNew::of(doc, std::iter::once(doc.root()), usize::MAX).map(Arc::new)
+}
+
 impl Answers {
+    /// For a document whose styles are computed, with the rules `rules`: no answer is known.
+    pub(crate) fn new(doc: &Document, rules: &HasRules) -> Answers {
+        Answers {
+            known: HashMap::default(),
+            names: (rules.all().len() >= MANY_RULES)
+                .then(|| names_of_all(doc))
+                .flatten(),
+        }
+    }
+
+    pub(crate) fn names(&self) -> Option<Arc<NamesOfNew>> {
+        self.names.clone()
+    }
+
     /// Brings the names of the document up to date with what `roots` changed. Whether they were
     /// known before; `find`: they are looked up if not.
     fn follow_names(&mut self, doc: &Document, roots: &[&DirtyRoot], find: bool) -> bool {
@@ -254,10 +277,11 @@ impl Answers {
         }
         let Some(names) = &mut self.names else {
             if find {
-                self.names = NamesOfNew::of(doc, std::iter::once(doc.root()), usize::MAX);
+                self.names = names_of_all(doc);
             }
             return false;
         };
+        let names = Arc::make_mut(names);
         let below = roots.iter().filter(|r| r.subtree).map(|r| r.node);
         let came = roots.iter().flat_map(|r| r.added.iter().copied());
         for top in below.chain(came).filter(|&n| doc.get(n).is_some()) {

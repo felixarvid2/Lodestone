@@ -1681,8 +1681,6 @@ pub(crate) struct HasRule {
     /// arguments look at names and states, not at places (`:has(p:empty)`) or at any element
     /// (`:has(> *)`).
     subjects: Option<Subjects>,
-    /// Names of which the last element of every match has one, if there are such.
-    last: Option<Vec<Name>>,
 }
 
 impl HasRule {
@@ -1707,8 +1705,7 @@ impl HasRule {
 
     /// Whether no element can match the arguments when all have only `names`.
     pub(crate) fn is_without(&self, names: &NamesOfNew) -> bool {
-        let last = self.last.as_ref();
-        last.is_some_and(|any| !any.iter().any(|n| names.0.contains(n)))
+        self.args.iter().all(|r| lacks(&r.parts, names))
     }
 
     /// Whether an answer that is `known` stays when elements with `names` are inserted, and
@@ -1791,13 +1788,24 @@ pub(crate) fn names_of(e: &ElementData) -> impl Iterator<Item = Name> + '_ {
         }))
 }
 
-/// See [`HasRule::last`].
-fn last_of(args: &[Relative]) -> Option<Vec<Name>> {
-    let mut any_of = Vec::new();
-    for r in args {
-        name_of(&r.parts.last()?.compound, &mut any_of)?;
-    }
-    Some(any_of)
+/// Whether a match of `parts` needs an element with a name that is not one of `names`.
+fn lacks(parts: &[Part], names: &NamesOfNew) -> bool {
+    let missing = |n: Name| !names.0.contains(&n);
+    parts.iter().any(|p| {
+        let c = &p.compound;
+        c.ids.iter().any(|id| missing(Name::Id(folded(id))))
+            || c.classes.iter().any(|n| missing(Name::Class(folded(n))))
+            || c.attrs.iter().any(|a| missing(Name::Attr(folded(&a.name))))
+            || c.tag
+                .as_ref()
+                .is_some_and(|t| missing(Name::Tag(folded(t))))
+            || c.pseudos.iter().any(|p| match p {
+                Pseudo::Logical(Logical::Is | Logical::Where, args) => {
+                    args.iter().all(|a| lacks(a, names))
+                }
+                _ => false,
+            })
+    })
 }
 
 /// See [`HasRule::subjects`].
@@ -2181,7 +2189,6 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                         )
                     }),
                     subjects: subjects_of(rels),
-                    last: last_of(rels),
                 };
                 f.global |= !f.has.add(rule, to);
             }
@@ -3872,7 +3879,7 @@ impl<'a> ElementInfo<'a> {
     /// The element's namespace URI; `None` when it is in no namespace. An inert XML element
     /// resolves its prefix from `xmlns` declarations on itself and its ancestors, spending one
     /// unit of the ancestor budget per element visited; `Err` when the budget runs out.
-    fn namespace_uri(&self, m: &Meter) -> Result<Option<&'a str>, ()> {
+    fn namespace_uri(&self, m: &Meter<'_>) -> Result<Option<&'a str>, ()> {
         match self.data.namespace {
             lode_dom::Namespace::Html => Ok(Some(XHTML_NS)),
             lode_dom::Namespace::Svg => Ok(Some(SVG_NS)),
@@ -3884,7 +3891,7 @@ impl<'a> ElementInfo<'a> {
     /// The namespace URI of an inert XML element from the nearest matching `xmlns`
     /// declaration on the element or an ancestor. The `xml` prefix is fixed; `xmlns` may not
     /// prefix an element. A declaration with an empty URI means no namespace.
-    fn xml_namespace_uri(&self, m: &Meter) -> Result<Option<&'a str>, ()> {
+    fn xml_namespace_uri(&self, m: &Meter<'_>) -> Result<Option<&'a str>, ()> {
         // Namespace-aware trees retain the original expanded name on moves.
         if let Some(uri) = self.doc.xml_namespace(self.node) {
             return Ok((!uri.is_empty()).then_some(uri));
@@ -3925,7 +3932,11 @@ impl<'a> ElementInfo<'a> {
     /// its ancestors, spending one unit of the ancestor budget per element visited (`Err` when
     /// the budget runs out). An unprefixed attribute is in no namespace: the default
     /// namespace never applies to attributes.
-    fn attribute_namespace_uri(&self, a: &'a Attribute, m: &Meter) -> Result<Option<&'a str>, ()> {
+    fn attribute_namespace_uri(
+        &self,
+        a: &'a Attribute,
+        m: &Meter<'_>,
+    ) -> Result<Option<&'a str>, ()> {
         if let Some(uri) = &a.namespace {
             return Ok(Some(&**uri));
         }
@@ -3942,7 +3953,7 @@ impl<'a> ElementInfo<'a> {
     /// The namespace URI bound to `prefix` by the nearest `xmlns:prefix` declaration on the
     /// element or an ancestor; `xml` and `xmlns` are fixed. An empty declaration means no
     /// namespace. Spends one unit of the ancestor budget per element visited.
-    fn xml_prefix_uri(&self, prefix: &str, m: &Meter) -> Result<Option<&'a str>, ()> {
+    fn xml_prefix_uri(&self, prefix: &str, m: &Meter<'_>) -> Result<Option<&'a str>, ()> {
         if prefix == "xml" {
             return Ok(Some(XML_NS));
         }
@@ -3985,7 +3996,7 @@ impl<'a> ElementInfo<'a> {
     /// `xml:lang`) attribute at or above it, trimmed, which an empty value leaves unknown. A
     /// path element inherited it from its parent at construction; a light element looks it up,
     /// one budget unit per ancestor visited.
-    fn language(&self, m: &Meter) -> Option<&'a str> {
+    fn language(&self, m: &Meter<'_>) -> Option<&'a str> {
         if !self.light {
             return self.lang;
         }
@@ -4073,7 +4084,7 @@ fn own_language(data: &ElementData) -> Option<Option<&str>> {
 /// to at most [`MAX_LANG_TAG_BYTES`] bytes and [`MAX_LANG_SUBTAGS`] subtags (see
 /// [`truncate_language_tag`]) and split once: the work per range is then bounded by the range
 /// and the caps, not by the attribute.
-fn matches_lang(ranges: &[String], el: &ElementInfo<'_>, m: &Meter) -> bool {
+fn matches_lang(ranges: &[String], el: &ElementInfo<'_>, m: &Meter<'_>) -> bool {
     let Some(lang) = el.language(m) else {
         return false;
     };
@@ -4175,6 +4186,8 @@ pub(crate) struct MatchBudget {
     remaining: u64,
     /// Node visits left for `:has()` walks, shared by all elements of the document.
     has_remaining: u64,
+    /// The names of the document, if known: what a `:has()` can find.
+    names: Option<std::sync::Arc<NamesOfNew>>,
 }
 
 impl MatchBudget {
@@ -4182,12 +4195,18 @@ impl MatchBudget {
         MatchBudget {
             remaining: steps,
             has_remaining: DEFAULT_HAS_BUDGET,
+            names: None,
         }
     }
 
     /// Whether a budget ran out (results after that depend on the order of the walk).
     pub(crate) fn exhausted(&self) -> bool {
         self.remaining == 0 || self.has_remaining == 0
+    }
+
+    /// Every name that an element of the document has is one of `names`.
+    pub(crate) fn set_names(&mut self, names: Option<std::sync::Arc<NamesOfNew>>) {
+        self.names = names;
     }
 
     /// Sets the per-document budget of `:has()` node visits.
@@ -4202,7 +4221,7 @@ fn is_media(el: &ElementInfo<'_>) -> bool {
         && matches!(el.data.name.as_str(), "audio" | "video")
 }
 
-fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
+fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter<'_>) -> bool {
     match p {
         Pseudo::Nth(n) => {
             let e = el.sibling_index.get(el.doc, el.node);
@@ -4290,9 +4309,11 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
         }
         Pseudo::Logical(Logical::Not, args) => !args.iter().any(|c| matches_complex(c, el, m)),
         Pseudo::Logical(_, args) => args.iter().any(|c| matches_complex(c, el, m)),
-        Pseudo::Has(rels) => rels
-            .iter()
-            .any(|r| !m.exhausted.get() && has_step(&r.parts, 0, r.lead, el, m)),
+        Pseudo::Has(rels) => rels.iter().any(|r| {
+            !m.exhausted.get()
+                && !m.names.is_some_and(|names| lacks(&r.parts, names))
+                && has_step(&r.parts, 0, r.lead, el, m)
+        }),
         // Only the host of the sheet's own tree (see `matches_host`).
         Pseudo::Host(_) | Pseudo::HostContext(_) => false,
         // Always resolved at parse time; matches nothing if one ever slipped through.
@@ -4309,7 +4330,7 @@ fn has_step(
     idx: usize,
     comb: Combinator,
     from: &ElementInfo<'_>,
-    m: &Meter,
+    m: &Meter<'_>,
 ) -> bool {
     let doc = from.doc;
     let candidate = |n: NodeId| -> bool {
@@ -4393,7 +4414,7 @@ fn has_step(
 /// budget, exactly like a `+`/`~` step; when either is spent the whole match call fails
 /// (see [`Meter::exhausted`]), so a long sibling list cannot cost more than
 /// [`MAX_SIBLING_STEPS`] steps per match call, shared with all combinators and nested `of S`.
-fn matches_nth_of(nth: &Nth, of: &[Complex], el: &ElementInfo<'_>, m: &Meter) -> bool {
+fn matches_nth_of(nth: &Nth, of: &[Complex], el: &ElementInfo<'_>, m: &Meter<'_>) -> bool {
     if !of.iter().any(|c| matches_complex(c, el, m)) {
         return false;
     }
@@ -4425,7 +4446,7 @@ fn matches_nth_of(nth: &Nth, of: &[Complex], el: &ElementInfo<'_>, m: &Meter) ->
 
 /// Whether `el` matches the complex argument `c` of a logical pseudo-class, on its own: the
 /// rightmost compound against `el`, then the combinators against the DOM around `el`.
-fn matches_complex(c: &Complex, el: &ElementInfo<'_>, m: &Meter) -> bool {
+fn matches_complex(c: &Complex, el: &ElementInfo<'_>, m: &Meter<'_>) -> bool {
     let last = c.len() - 1;
     if !matches_compound(&c[last].compound, el, m) {
         return false;
@@ -4441,7 +4462,7 @@ fn matches_complex(c: &Complex, el: &ElementInfo<'_>, m: &Meter) -> bool {
 }
 
 /// Parent step of [`dom_left`]: spends one global unit and one complex-argument step.
-fn spend_ancestor(m: &Meter) -> bool {
+fn spend_ancestor(m: &Meter<'_>) -> bool {
     match m.complex_steps.get().checked_sub(1) {
         Some(r) if m.spend() => {
             m.complex_steps.set(r);
@@ -4457,7 +4478,7 @@ fn spend_ancestor(m: &Meter) -> bool {
 /// Like [`match_left`] but for arguments of logical pseudo-classes: `parts[idx]` matches
 /// `cur`, and the parts left of it are matched against the DOM around `cur` (its parent chain
 /// and previous siblings), not against the cascade's path.
-fn dom_left(parts: &[Part], idx: usize, cur: &ElementInfo<'_>, m: &Meter) -> Outcome {
+fn dom_left(parts: &[Part], idx: usize, cur: &ElementInfo<'_>, m: &Meter<'_>) -> Outcome {
     if idx == 0 {
         return Outcome::Match;
     }
@@ -4549,7 +4570,7 @@ fn can_match_host(s: &Complex) -> bool {
 /// Whether the host `el`, seen from inside its tree, matches `c`: only what is made of `:host`,
 /// `:host()`, `:host-context()` and `:scope`, also inside `:is()`, `:where()` and `:not()`, and
 /// narrowed by `:has()`.
-fn matches_host(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
+fn matches_host(c: &Compound, el: &ElementInfo<'_>, m: &Meter<'_>) -> bool {
     if c.tag.is_some()
         || c.root
         || !(c.ids.is_empty() && c.classes.is_empty() && c.attrs.is_empty())
@@ -4602,7 +4623,7 @@ fn matches_host(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
     named
 }
 
-fn matches_compound(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
+fn matches_compound(c: &Compound, el: &ElementInfo<'_>, m: &Meter<'_>) -> bool {
     if el.host {
         return matches_host(c, el, m);
     }
@@ -4696,7 +4717,7 @@ enum Outcome {
 /// Work counters of one [`matches`] call. Interior mutability lets compound tests (which
 /// can walk siblings for `:nth-child(.. of S)`) spend from the same budget as the combinator
 /// walk. The global budget is copied in at the start and written back at the end.
-struct Meter {
+struct Meter<'n> {
     /// Remaining global budget (a copy of [`MatchBudget`]).
     global: Cell<u64>,
     /// Sibling steps still allowed for this match call ([`MAX_SIBLING_STEPS`] at the start).
@@ -4712,9 +4733,11 @@ struct Meter {
     has_call: Cell<u32>,
     /// The scoping root that `:scope` matches; `None` makes it match the document element.
     scope: Option<NodeId>,
+    /// See [`MatchBudget::names`].
+    names: Option<&'n NamesOfNew>,
 }
 
-impl Meter {
+impl Meter<'_> {
     /// Spends one `:has()` node visit; running out of the call or document budget fails the
     /// match as a whole.
     fn spend_has(&self) -> bool {
@@ -4761,7 +4784,7 @@ impl Meter {
 /// Immutable path plus counters of one [`matches`] call.
 struct Walk<'p, 'a, 'm> {
     path: &'p [ElementInfo<'a>],
-    m: &'m Meter,
+    m: &'m Meter<'m>,
 }
 
 impl Walk<'_, '_, '_> {
@@ -4906,7 +4929,7 @@ pub(crate) fn matches_across(
 fn metered(
     budget: &mut MatchBudget,
     scope: Option<NodeId>,
-    f: impl FnOnce(&Meter) -> bool,
+    f: impl FnOnce(&Meter<'_>) -> bool,
 ) -> bool {
     let meter = Meter {
         global: Cell::new(budget.remaining),
@@ -4916,6 +4939,7 @@ fn metered(
         has_global: Cell::new(budget.has_remaining),
         has_call: Cell::new(MAX_HAS_VISITS),
         scope,
+        names: budget.names.as_deref(),
     };
     let result = f(&meter);
     budget.remaining = meter.global.get();
@@ -4927,7 +4951,7 @@ fn matches_with(
     sel: &Selector,
     path: &[ElementInfo<'_>],
     filter: &AncestorFilter,
-    meter: &Meter,
+    meter: &Meter<'_>,
     pos: usize,
     last: usize,
 ) -> bool {

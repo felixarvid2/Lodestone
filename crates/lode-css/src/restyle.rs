@@ -1228,6 +1228,7 @@ fn restyle_from(
     }
 
     // ---- walk ----
+    let names = styled.inc()?.has.names();
     let list = SheetList::new(doc, sheets);
     let kept = if inc.sets.fits(doc, &list) {
         inc.sets.clone()
@@ -1256,6 +1257,7 @@ fn restyle_from(
         )
         .with_animations(anim)
         .with_scope_tests(inc.scope_tests);
+        pass.budget.set_names(names);
         struct Frame<'d> {
             kids: lode_dom::FlatChildren<'d>,
             all: bool,

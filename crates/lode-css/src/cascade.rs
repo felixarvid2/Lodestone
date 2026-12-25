@@ -6815,7 +6815,7 @@ pub(crate) struct Pass<'a, 'o> {
     out: &'o mut StyledDocument,
     rem: f32,
     cq: crate::container::CqState<'a>,
-    budget: MatchBudget,
+    pub(crate) budget: MatchBudget,
     hasher: RandomState,
     input_hasher: InputHasher,
     var_budget: Budget,
@@ -8889,6 +8889,8 @@ fn run_with_budget(
     if !share {
         pass = pass.without_sharing();
     }
+    let has = crate::has::Answers::new(doc, &kept.features.has);
+    pass.budget.set_names(has.names());
     if let Some(anim) = anim {
         pass = pass.with_animations(anim);
     }
@@ -8931,7 +8933,7 @@ fn run_with_budget(
         features: kept.features.clone(),
         sheets: sheets.iter().map(|&s| s.clone()).collect(),
         sets: kept,
-        has: crate::has::Answers::default(),
+        has,
         sizes: crate::needs_container_pass(doc, sheets)
             .then(|| std::sync::Arc::new(containers.clone())),
         ok,
