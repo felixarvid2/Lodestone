@@ -380,7 +380,7 @@ fn intl_uses_fixed_locale_and_utf16_breaks() {
     check(
         r###"
  ok(new Intl.NumberFormat().format(12345.25)==="12,345.25","decimal");
- ok(new Intl.DateTimeFormat("en-US").format(0)==="1/1/1970","date");
+ ok(new Intl.DateTimeFormat("en-US",{timeZone:"UTC"}).format(0)==="1/1/1970","date");
  ok(new Intl.RelativeTimeFormat("en",{numeric:"auto"}).format(-1,"day")==="yesterday","relative");
  ok(new Intl.ListFormat().format(["a","b","c"])==="a, b, and c","list");
  ok(new Intl.Collator("en",{numeric:true}).compare("2","10")<0,"numeric");
