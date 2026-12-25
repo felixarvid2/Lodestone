@@ -72,7 +72,7 @@ class TasksTest(unittest.TestCase):
         steps = tasks.parse_tasks(tasks.TASKS.read_text(), run.parse(run.SITES.read_text()))
         self.assertEqual(len(steps), 50)
         for site, list_ in steps.items():
-            self.assertIn(list_[-1][0], {"text", "control", "article", "named", "moved"}, site)
+            self.assertIn(list_[-1][0], {"text", "title", "control", "article", "named", "moved"}, site)
 
     def test_steps_keep_their_order(self):
         text = "# note\n\n002: moved\n001: type box <- a <- b\n001: key Enter\n"

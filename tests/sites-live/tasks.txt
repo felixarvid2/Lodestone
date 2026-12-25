@@ -206,6 +206,7 @@
 042: text message at the field
 043: click button "(continue|log in|next)
 043: text (please enter|enter your|fyll i|ange)
+044: maybe button "Decline
 044: click button "(continue|log in|sign in)"
 044: text (please enter|enter your|fyll i|ange)
 045: click button "next"
@@ -219,13 +220,14 @@
 047: follow link "(benefits|housing|immigration|travel|jobs|money|taxes|health|disasters)
 047: moved
 047: named
-048: maybe button "(neka|endast nödvändiga|avvisa|jag godkänner)
+048: maybe button "(neka|(tillåt )?endast nödvändiga|avvisa|jag godkänner)
 048: type (combobox|searchbox|textbox).*sök.* <- deklaration
 048: key Enter
 048: control link ".*deklar
+049: maybe button "endast nödvändiga
 049: follow link ".*" -> https://www\.krisinformation\.se/aktuellt/aktuella-amnen/.
 049: address /aktuella-amnen/.
 049: named
-050: maybe button "(accept only essential|refuse|reject)
+050: maybe link "(accept only essential|refuse|reject)
 050: click link "(live, work.*|.*travel.*|.*priorities.*|.*climate.*|topics|.*education.*)"
 050: moved
