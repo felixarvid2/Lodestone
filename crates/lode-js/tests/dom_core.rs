@@ -526,6 +526,31 @@ fn lookup_returns_the_same_objects() {
 }
 
 #[test]
+fn a_live_list_is_read_backwards_and_in_any_order() {
+    big_stack(|| {
+        let f = fixture();
+        let mut c = ctx_with(&f);
+        c.eval(
+            "var all = document.getElementsByTagName('*'); var want = [...all]; var n = all.length;
+             function same() { return all.length === want.length && want.every((e, i) => all[i] === e); }",
+        )
+        .unwrap();
+        for s in [
+            "(() => { for (let i = n; i--;) if (all[i] !== want[i]) return false; return same(); })()",
+            "[9, 2, 7, 1, 8, 0, 5, 3, 3, 9, 10, 0].every(i => all[i] === want[i])",
+            // The tree changes after steps back.
+            "(() => { const e = document.createElement('hr'); want[4].before(e); want.splice(4, 0, e);
+                for (let i = want.length; i--;) if (all[i] !== want[i]) return false; return same(); })()",
+            "(() => { for (let i = want.length; i-- > 5;) { if (all[i] !== want[i]) return false;
+                want[i].remove(); want = want.filter(e => e.isConnected); i = want.length; if (i < 6) break; }
+                return same(); })()",
+        ] {
+            yes(&mut c, s);
+        }
+    });
+}
+
+#[test]
 fn live_html_collection() {
     big_stack(|| {
         let f = fixture();
