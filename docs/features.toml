@@ -660,7 +660,7 @@ demo = "typography"
 [[category.feature]]
 name = "`text-decoration` (line, color, style, thickness), `text-decoration-skip-ink`"
 status = "supported"
-note = "Styles solid, double, dotted, dashed and wavy (squares for dots, stepped wave, capped at 512 segments per line); thickness auto, from-font, lengths, percentages; skip-ink auto (underlines and overlines) or all (line-throughs too) cuts a line around the outline of each glyph it crosses, none draws it whole (at most 4096 glyphs and 256 gaps per line); in vertical writing modes the lines run along the column (underline on the under/left side, overline on the over/right side, line-through through the glyphs; text-underline-position left or right picks the underline's side and switches the overline when the underline takes the over side)"
+note = "Styles solid, double, dotted, dashed and wavy (squares for dots, stepped wave, capped at 512 segments per line); thickness auto, from-font, lengths, percentages; skip-ink auto (underlines and overlines) or all (line-throughs too) cuts a line around the outline of each glyph it crosses, none draws it whole (at most 4096 glyphs and 256 gaps per line); in vertical writing modes the lines run along the column (underline on the under/left side, overline on the over/right side, line-through through the glyphs; text-underline-position left or right picks the underline's side and switches the overline when the underline takes the over side) and the styles, thickness and skip-ink cuts apply along the column"
 demo = "typography"
 
 [[category.feature]]
