@@ -637,6 +637,10 @@ pub(crate) fn gap_px(g: &Gap, basis: Option<f32>) -> f32 {
     }
 }
 
+/// What a line may be over the container and still fit: a container as wide as its content gets
+/// that width from another sum of the same numbers, which can round to a little less.
+const FIT_EPSILON: f32 = 0.01;
+
 /// §9.3: the item ranges of the lines. A `nowrap` container has one line; a wrapping one breaks
 /// before the item that no longer fits in `avail` (the first item of a line always stays).
 /// In the second round of `visibility: collapse` (§4.4) collapsed items have zero main size,
@@ -656,7 +660,7 @@ fn collect_lines(items: &[Item], wrap: bool, avail: f32, gap: f32) -> Vec<std::o
             continue;
         }
         let outer = it.outer_main(it.hyp);
-        if active && finite(used + gap + outer) > avail {
+        if active && finite(used + gap + outer) > avail + FIT_EPSILON {
             lines.push(start..i);
             start = i;
             used = outer;
