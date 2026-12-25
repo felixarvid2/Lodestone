@@ -52,6 +52,7 @@ pub(super) struct Proxy {
     name: String,
     window: Option<WindowHandle>,
     pub(super) sandbox: Option<String>,
+    scrolls: bool,
     pub(super) black: bool,
     /// The embedder has heard of it.
     reported: Cell<bool>,
@@ -87,6 +88,7 @@ impl Proxy {
             name: el.attr("name").unwrap_or_default().to_owned(),
             window,
             sandbox: el.attr("sandbox").map(str::to_owned),
+            scrolls: super::scrolls(el),
             black: false,
             reported: Cell::new(false),
         }
@@ -102,6 +104,7 @@ impl Proxy {
             post: self.post.clone(),
             name: self.name.clone(),
             sandbox: self.sandbox.clone(),
+            scrolls: self.scrolls,
             shown: false,
             rect: crate::Rect::default(),
             linear: [1., 0., 0., 1.],
@@ -126,6 +129,8 @@ pub struct RemoteFrame {
     /// Its `window.name`.
     pub name: String,
     pub sandbox: Option<String>,
+    /// Whether the user may scroll its document, by the `scrolling` the element had at the start.
+    pub scrolls: bool,
     /// Whether it has a place on the page. Without one (`display: none`, no size) its document runs
     /// all the same, and `rect` is empty.
     pub shown: bool,
