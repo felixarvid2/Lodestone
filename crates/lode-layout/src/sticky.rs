@@ -19,7 +19,8 @@ use lode_css::{LengthPercentageAuto, Position};
 use lode_dom::{NodeId, NodeMap};
 
 use crate::block::resolve_inset;
-use crate::edits::{Edits, Slot, inside};
+use crate::edits::{Edits, Slot, inside, inside_with};
+use crate::marks;
 use crate::scroll::apply_scroll;
 use crate::text_system::finite;
 use crate::{BoxKind, Dimensions, LayoutBox, LayoutTree, Point, Rect, content_origin, placed};
@@ -134,23 +135,19 @@ fn is_sticky(b: &LayoutBox) -> bool {
 
 /// Whether the tree has a `position: sticky` box that [`apply_sticky`] can move.
 pub fn has_sticky(tree: &LayoutTree) -> bool {
-    any_box(tree, is_sticky)
+    any_box(tree, marks::STICKY, is_sticky)
 }
 
 /// The elements of the tree's `position: sticky` boxes that [`apply_sticky`] can move.
 pub fn sticky_nodes(tree: &LayoutTree) -> Vec<NodeId> {
     let mut out = Vec::new();
-    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
+    let mut stack: Vec<&LayoutBox> = marks::root(tree, marks::STICKY).into_iter().collect();
     while let Some(b) = stack.pop() {
         if is_sticky(b) {
             out.extend(b.node);
         }
-        stack.extend(b.children.iter());
-        stack.extend(
-            b.lines
-                .iter()
-                .flat_map(|l| l.atomics.iter().map(|a| &a.layout)),
-        );
+        stack.extend(marks::children(b, marks::STICKY));
+        stack.extend(marks::atomics(b, marks::STICKY));
     }
     out
 }
@@ -158,7 +155,7 @@ pub fn sticky_nodes(tree: &LayoutTree) -> Vec<NodeId> {
 /// Whether the tree has a sticky box with a `left` or `right` inset (placed for a horizontal
 /// scroll offset).
 pub fn sideways_sticky(tree: &LayoutTree) -> bool {
-    any_box(tree, |b| {
+    any_box(tree, marks::STICKY, |b| {
         is_sticky(b)
             && (b.style.inset.left != LengthPercentageAuto::Auto
                 || b.style.inset.right != LengthPercentageAuto::Auto)
@@ -167,7 +164,9 @@ pub fn sideways_sticky(tree: &LayoutTree) -> bool {
 
 /// Whether scrolling the viewport can move boxes or change which subtrees paint.
 pub fn has_viewport_effects(tree: &LayoutTree) -> bool {
-    any_box(tree, |b| is_sticky(b) || is_auto(b))
+    any_box(tree, marks::STICKY | marks::AUTO, |b| {
+        is_sticky(b) || is_auto(b)
+    })
 }
 
 fn is_auto(b: &LayoutBox) -> bool {
@@ -187,18 +186,15 @@ pub fn skips_auto_contents(b: &LayoutBox, frame: Point, viewport: Rect) -> bool 
         || r.x > viewport.x + 2.0 * viewport.width
 }
 
-fn any_box(tree: &LayoutTree, matches: impl Fn(&LayoutBox) -> bool) -> bool {
-    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
+/// Whether a box of `tree` matches; `matches` is only asked where a box has one of `marks`.
+fn any_box(tree: &LayoutTree, marks: u8, matches: impl Fn(&LayoutBox) -> bool) -> bool {
+    let mut stack: Vec<&LayoutBox> = marks::root(tree, marks).into_iter().collect();
     while let Some(b) = stack.pop() {
         if matches(b) {
             return true;
         }
-        stack.extend(b.children.iter());
-        stack.extend(
-            b.lines
-                .iter()
-                .flat_map(|l| l.atomics.iter().map(|a| &a.layout)),
-        );
+        stack.extend(marks::children(b, marks));
+        stack.extend(marks::atomics(b, marks));
     }
     false
 }
@@ -441,7 +437,9 @@ pub fn scroller_stickies(tree: &LayoutTree) -> Vec<ScrollerSticky> {
     let mut seen = std::collections::HashSet::new();
     // (box, innermost scroller, blocked below it, sticky boxes of it around)
     let mut stack: Vec<(&LayoutBox, Option<NodeId>, bool, usize)> =
-        tree.root.iter().map(|r| (r, None, false, 0)).collect();
+        (marks::root(tree, marks::STICKY).map(|r| (r, None, false, 0)))
+            .into_iter()
+            .collect();
     while let Some((b, scroller, blocked, depth)) = stack.pop() {
         let mut depth = depth;
         if is_sticky(b)
@@ -468,13 +466,8 @@ pub fn scroller_stickies(tree: &LayoutTree) -> Vec<ScrollerSticky> {
             let fixed = b.style.position == Position::Fixed;
             (scroller, blocked || fixed || blocks_deferral(b), depth)
         };
-        stack.extend(b.children.iter().map(|c| (c, scroller, blocked, depth)));
-        stack.extend(
-            b.lines
-                .iter()
-                .flat_map(|l| l.atomics.iter())
-                .map(|a| (&a.layout, scroller, blocked, depth)),
-        );
+        let inside = marks::children(b, marks::STICKY).chain(marks::atomics(b, marks::STICKY));
+        stack.extend(inside.map(|c| (c, scroller, blocked, depth)));
     }
     out
 }
@@ -518,13 +511,14 @@ pub fn compositor_sticky(tree: &LayoutTree, placed_outside: &dyn Fn(NodeId) -> b
             blocked || blocks_deferral(b),
             held || holds_fixed(b),
         );
-        stack.extend(b.children.iter().map(|c| (c, flags, depth, false)));
-        stack.extend(
-            b.lines
-                .iter()
-                .flat_map(|l| l.atomics.iter())
-                .map(|a| (&a.layout, flags, depth, false)),
-        );
+        // In a sticky box each box matters.
+        let marks = if depth > 0 {
+            marks::KNOWN
+        } else {
+            marks::STICKY
+        };
+        let inside = marks::children(b, marks).chain(marks::atomics(b, marks));
+        stack.extend(inside.map(|c| (c, flags, depth, false)));
     }
     true
 }
@@ -622,9 +616,11 @@ fn project(
         (bool, bool, Option<bool>),
         Option<StickyShift>,
     );
+    // The others stay where they are in their parents.
+    let marks = marks::STICKY | if paint { marks::AUTO } else { 0 };
     let mut edits = Edits::new();
     let mut stack: Vec<Entry<'_>> = Vec::new();
-    if let Some(root) = tree.root.as_ref() {
+    if let Some(root) = marks::root(tree, marks) {
         stack.push((
             (root, edits.enter(0, Slot::Root)),
             viewport,
@@ -725,7 +721,7 @@ fn project(
             false => (in_layer, around),
         };
         let flags = (on_viewport, in_layer, held.map(|h| h || holds_fixed(b)));
-        for (slot, c) in inside(b) {
+        for (slot, c) in inside_with(b, marks) {
             let c = (c, edits.enter(at, slot));
             stack.push((c, content, port, own, flags, around));
         }

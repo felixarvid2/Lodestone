@@ -5,7 +5,7 @@
 //! the walks that place sticky boxes and scroll containers read the original and note what is to
 //! change ([`Edits::to`]); [`Edits::apply`] then copies the way to those boxes only.
 
-use crate::{LayoutBox, LayoutTree};
+use crate::{LayoutBox, LayoutTree, Point, content_origin, marks};
 
 /// Which box of its parent a box is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,8 +44,21 @@ impl BoxPath {
         tree.root.iter().chain(below)
     }
 
+    /// [`BoxPath::boxes`], each with where the origin of the content box of its parent is in the
+    /// document.
+    pub(crate) fn framed<'t>(
+        &self,
+        tree: &'t LayoutTree,
+    ) -> impl Iterator<Item = (&'t LayoutBox, Point)> {
+        self.boxes(tree).scan(Point::default(), |own, b| {
+            let frame = *own;
+            *own = content_origin(b, frame);
+            Some((b, frame))
+        })
+    }
+
     /// The box in `tree`, if it has it.
-    fn find<'t>(&self, tree: &'t LayoutTree) -> Option<&'t LayoutBox> {
+    pub(crate) fn find<'t>(&self, tree: &'t LayoutTree) -> Option<&'t LayoutBox> {
         let mut boxes = self.boxes(tree);
         (boxes.by_ref().count() == self.slots.len() + 1).then(|| self.boxes(tree).last())?
     }
@@ -151,6 +164,14 @@ impl<E> Edits<E> {
         }
     }
 
+    /// The number of the box at `path`, as if that way had been walked.
+    pub fn enter_path(&mut self, path: &BoxPath) -> u32 {
+        let root = self.enter(0, Slot::Root);
+        path.slots
+            .iter()
+            .fold(root, |at, slot| self.enter(at, *slot))
+    }
+
     /// Notes `edit` for box `at`. A box edited twice gets the edits in this order.
     pub fn to(&mut self, at: u32, edit: E) {
         self.edits.push((at, edit));
@@ -199,6 +220,15 @@ impl<E> Edits<E> {
         };
         self.edits.iter().map(path).collect()
     }
+}
+
+/// Those of [`inside`] that have one of `marks`, on them or in them.
+pub(crate) fn inside_with(b: &LayoutBox, marks: u8) -> impl Iterator<Item = (Slot, &LayoutBox)> {
+    let skip = match b.children.marks() & marks {
+        0 => b.children.len(),
+        _ => 0,
+    };
+    (inside(b).skip(skip)).filter(move |(_, c)| marks::of(c) & marks != 0)
 }
 
 /// The boxes directly in `b` with their slots: the children, then the atomic inline boxes.

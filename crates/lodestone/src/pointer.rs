@@ -259,7 +259,7 @@ impl Page {
                 // URL can only be followed as a download (`<a download>`), a `blob:` URL only
                 // into a frame (see `View::activate_link`).
                 let download = el.attr("download").is_some();
-                let url = lode_net::join_url(&self.base, href.trim()).filter(|u| {
+                let url = crate::charset::join(&self.base, href.trim(), doc).filter(|u| {
                     followable(u) || (download && u.scheme() == "data") || u.scheme() == "blob"
                 })?;
                 return Some((n, url));

@@ -107,7 +107,10 @@ impl Page {
         if boxes.iter().any(unsticks) {
             return false;
         }
-        if !self.region_spaces.is_empty() && boxes.iter().any(moves) {
+        let moved = boxes.iter().filter(|p| moves(p));
+        if !self.region_spaces.is_empty()
+            && crate::scroll::holds_any(tree, moved, &self.region_spaces)
+        {
             let placed = self.region_spaces.keys().copied().collect();
             self.region_spaces = crate::scroll::paint_spaces(tree, &placed);
         }

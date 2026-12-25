@@ -454,13 +454,8 @@ impl Format {
         if d.special.is_some() {
             return "other";
         }
-        let (shown, compact) = self.scaled(d);
-        category(
-            &self.locale,
-            rules,
-            &shown.plain(),
-            if compact { shown.exponent } else { 0 },
-        )
+        let (shown, _) = self.scaled(d);
+        category(&self.locale, rules, &shown.plain(), shown.exponent)
     }
 
     /// The digits, and whether they are of a compact number.
@@ -517,12 +512,7 @@ impl Format {
         let count = if d.special.is_some() {
             "other"
         } else {
-            category(
-                &self.locale,
-                "p",
-                &shown.plain(),
-                if compact { shown.exponent } else { 0 },
-            )
+            category(&self.locale, "p", &shown.plain(), shown.exponent)
         };
         // A compact pattern is chosen by the digits shown, not by what they stand for.
         let mantissa = if d.special.is_some() {
@@ -1044,9 +1034,9 @@ fn wrap(pattern: &str, number: Parts, kind: &'static str, name: Option<&str>) ->
 }
 
 /// The plural category of `shown` (Latin digits with a point) by the locale's rules under
-/// `rules`: `p` cardinal, `o` ordinal. `exponent` is the power of ten of a compact number.
+/// `rules`: `p` cardinal, `o` ordinal. `exponent` is the power of ten of a compact, scientific or engineering number.
 pub fn category(locale: &Locale, rules: &str, shown: &str, exponent: i32) -> &'static str {
-    // The rules see the value of a compact number, not its digits.
+    // The rules see the value of such a number, not its digits: `1E4 bits`.
     let (whole, fraction) = shown.split_once('.').unwrap_or((shown, ""));
     let mut whole = whole.to_owned();
     let mut fraction = fraction.to_owned();
@@ -1056,6 +1046,12 @@ pub fn category(locale: &Locale, rules: &str, shown: &str, exponent: i32) -> &'s
         } else {
             fraction.remove(0)
         });
+    }
+    for _ in 0..exponent.saturating_neg().clamp(0, 30) {
+        fraction.insert(0, whole.pop().unwrap_or('0'));
+    }
+    if whole.is_empty() {
+        whole.push('0');
     }
     let trimmed = fraction.trim_end_matches('0');
     // Every rule is about remainders of at most a million, so the last digits decide.
@@ -1099,7 +1095,8 @@ pub fn category(locale: &Locale, rules: &str, shown: &str, exponent: i32) -> &'s
         });
         within == equal
     };
-    for name in ["zero", "one", "two", "few", "many"] {
+    // Only `many` can hold beside another: French and others have it for every power of ten below 0.
+    for name in ["many", "zero", "one", "two", "few"] {
         if let Some(rule) = locale.get(&format!("{rules}.{name}"))
             && rule
                 .split(" or ")

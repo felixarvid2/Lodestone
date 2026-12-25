@@ -86,6 +86,9 @@ fn messages(v: &mut View) -> Vec<String> {
 
 fn run(v: &mut View, script: &str) -> Vec<String> {
     assert!(v.evaluate_script(script));
+    // Requests to a database are answered in tasks.
+    let soon = || std::time::Instant::now() + Duration::from_millis(5);
+    while (v.pump(std::time::Instant::now()).next_wakeup).is_some_and(|at| at < soon()) {}
     messages(v)
 }
 

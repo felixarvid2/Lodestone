@@ -878,6 +878,7 @@ installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property
         constructor(t){if(t!==token)throw new Invalid("Illegal constructor");}
         get ownerNode(){const s=sheetState(this);return s.stamp===null||current(s)?s.owner:null;}
         get type(){sheetState(this);return "text/css";}
+        get parentStyleSheet(){sheetState(this);return null;}
         get href(){const s=sheetState(this);if(!s.external)return s.moduleURL??null;
             const raw=s.owner.getAttribute("href")??"";
             try{return new URL(raw,document.URL).href;}catch{return raw;}}
@@ -912,6 +913,14 @@ installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property
         get rules(){const s=sheetState(this);refresh(s);return s.list;}
         insertRule(rule,index=0){return insert(sheetState(this),null,rule,index);}
         deleteRule(index){remove(sheetState(this),null,index);}
+        get ownerRule(){sheetState(this);return null;}
+        // CSSOM §6.1.2.2: what Internet Explorer had.
+        addRule(selector="undefined",block="undefined",index=undefined){
+            const s=sheetState(this),text=str(selector)+" { "+str(block)+" }";
+            insert(s,null,text,index===undefined?refresh(s).length:index);
+            return -1;
+        }
+        removeRule(index=0){remove(sheetState(this),null,index);}
         replaceSync(source){replaceRules(this,arguments);}
         async replace(source){replaceRules(this,arguments);return this;}
     }

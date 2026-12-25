@@ -84,6 +84,49 @@ pub(crate) struct Counters {
     styles: Arc<CounterStyles>,
     /// The name `list-item`, allocated once (see [`Counters::list_item`]).
     list_item: Option<Arc<str>>,
+    /// The boxes being generated, innermost last (see [`Counters::watch`]).
+    watches: Vec<Watch>,
+}
+
+/// Most counters from outside that a box can use and still be kept (see [`Notes`]).
+const MAX_SEEN: usize = 8;
+
+/// What the generation of a box has used so far of the state it found.
+#[derive(Clone, Debug, Default)]
+struct Watch {
+    /// The number of open frames when it began: a counter of a later one is its own.
+    frames: usize,
+    notes: Notes,
+    /// It used something that [`Notes`] cannot tell.
+    tainted: bool,
+}
+
+/// What the content of a box used of the counters, quotes and generated text before it, and what
+/// it left: generating it again gives the same wherever it finds the same.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Notes {
+    counters: Vec<Seen>,
+    /// The quote depth before and after.
+    quotes: Option<(usize, usize)>,
+    /// The bytes of computed text (see [`MAX_DYNAMIC_BYTES`]).
+    bytes: usize,
+}
+
+/// A counter of an element around a box or before it.
+#[derive(Clone, Debug)]
+struct Seen {
+    name: Arc<str>,
+    /// Its value and step before; `None` when there was none of the name.
+    before: Option<(i32, i32)>,
+    after: i32,
+    /// The values of those of the name around that one, when they were used too.
+    around: Option<Box<[i32]>>,
+}
+
+impl Notes {
+    fn is_empty(&self) -> bool {
+        self.counters.is_empty() && self.quotes.is_none() && self.bytes == 0
+    }
 }
 
 const LIST_ITEM: &str = "list-item";
@@ -122,6 +165,167 @@ impl Counters {
         Counters {
             styles,
             ..Counters::default()
+        }
+    }
+
+    /// Begins to note what a box uses of the state before it.
+    pub fn watch(&mut self) {
+        self.watches.push(Watch {
+            frames: self.frames.len(),
+            notes: Notes {
+                bytes: self.dynamic_bytes,
+                ..Notes::default()
+            },
+            tainted: false,
+        });
+    }
+
+    /// The box whose generation began last uses something besides its own part of the document.
+    pub fn taint(&mut self) {
+        if let Some(w) = self.watches.last_mut() {
+            w.tainted = true;
+        }
+    }
+
+    /// The box whose generation began last is done: `Err` when it was made of more than its own
+    /// part of the document and what [`Notes`] tell, which are `None` when there are none.
+    pub fn unwatch(&mut self) -> Result<Option<Notes>, ()> {
+        let Some(Watch {
+            mut notes, tainted, ..
+        }) = self.watches.pop()
+        else {
+            return Err(());
+        };
+        if tainted || self.dynamic_room() < MAX_CONTENT_BYTES {
+            self.taint();
+            return Err(());
+        }
+        notes.bytes = self.dynamic_bytes - notes.bytes;
+        if notes.is_empty() {
+            return Ok(None);
+        }
+        for c in &mut notes.counters {
+            let now = self.by_name.get(&c.name).and_then(|s| s.last());
+            c.after = now.map_or(0, |c| c.value);
+        }
+        if let Some((_, after)) = &mut notes.quotes {
+            *after = self.quote_depth;
+        }
+        // The box around it used them too, those that are not its own.
+        for c in &notes.counters {
+            self.note(&c.name, c.before);
+            if c.around.is_some() {
+                self.note_use_of_all(&c.name);
+            }
+        }
+        if let Some((before, _)) = notes.quotes {
+            self.note_quotes(before);
+        }
+        Ok(Some(notes))
+    }
+
+    /// Does what generating the box with these `notes` again would do, when it would give the same
+    /// box here.
+    pub fn replay(&mut self, notes: &Notes) -> bool {
+        let same = |c: &Seen| {
+            let now = self.by_name.get(&c.name).and_then(|s| s.split_last());
+            now.map(|(c, _)| (c.value, c.step)) == c.before
+                && (c.around.as_ref()).is_none_or(|a| {
+                    let around = now.map_or(&[][..], |(_, a)| a);
+                    around.iter().map(|c| c.value).eq(a.iter().copied())
+                })
+        };
+        // See [`Counters::note`].
+        let scope = self.style_scopes.last().map(|s| s.frame);
+        if !notes.counters.iter().all(same)
+            || !notes.counters.is_empty() && scope.is_some_and(|s| s <= self.frames.len())
+            || notes.quotes.is_some_and(|(q, _)| q != self.quote_depth)
+            || self.dynamic_room() < notes.bytes + MAX_CONTENT_BYTES
+        {
+            return false;
+        }
+        for c in &notes.counters {
+            self.note(&c.name, c.before);
+            if c.around.is_some() {
+                self.note_use_of_all(&c.name);
+            }
+            let now = self.by_name.get_mut(&c.name).and_then(|s| s.last_mut());
+            if let Some(now) = now {
+                now.value = c.after;
+            }
+        }
+        if let Some((before, after)) = notes.quotes {
+            self.note_quotes(before);
+            self.quote_depth = after;
+        }
+        self.dynamic_bytes += notes.bytes;
+        true
+    }
+
+    /// Notes that the innermost counter of `name`, now with the value and step `now`, is used.
+    fn note(&mut self, name: &Arc<str>, now: Option<(i32, i32)>) {
+        let Some(w) = self.watches.last() else {
+            return;
+        };
+        let own = self.by_name.get(name).and_then(|s| s.last());
+        if own.is_none_or(|c| c.frame <= w.frames) {
+            self.note_outside(name, now);
+        }
+    }
+
+    /// Notes that the innermost counter of `name` from outside the box, now with the value and
+    /// step `now`, is used.
+    fn note_outside(&mut self, name: &Arc<str>, now: Option<(i32, i32)>) {
+        let Some(w) = self.watches.last_mut() else {
+            return;
+        };
+        if w.notes.counters.iter().any(|c| c.name == *name) {
+            return;
+        }
+        // Whether a counter counts depends on where the scope around the box begins.
+        let scoped = self.style_scopes.last();
+        if scoped.is_some_and(|s| s.frame <= w.frames) || w.notes.counters.len() == MAX_SEEN {
+            w.tainted = true;
+            return;
+        }
+        w.notes.counters.push(Seen {
+            name: name.clone(),
+            before: now,
+            after: 0,
+            around: None,
+        });
+    }
+
+    /// [`Counters::note`] before a use of `name`.
+    fn note_use(&mut self, name: &Arc<str>) {
+        if !self.watches.is_empty() {
+            let now = self.by_name.get(name).and_then(|s| s.last());
+            self.note(name, now.map(|c| (c.value, c.step)));
+        }
+    }
+
+    /// Notes that all counters of `name` are used.
+    fn note_use_of_all(&mut self, name: &Arc<str>) {
+        let Some(frames) = self.watches.last().map(|w| w.frames) else {
+            return;
+        };
+        let stack = self.by_name.get(name).map_or(&[][..], |s| s);
+        let outside = &stack[..stack.partition_point(|c| c.frame <= frames)];
+        let now = outside.last().map(|c| (c.value, c.step));
+        let around = outside.split_last().map_or(&[][..], |(_, a)| a);
+        let around: Box<[i32]> = around.iter().map(|c| c.value).collect();
+        self.note_outside(name, now);
+        if let Some(w) = self.watches.last_mut()
+            && let Some(c) = w.notes.counters.iter_mut().find(|c| c.name == *name)
+        {
+            c.around = Some(around);
+        }
+    }
+
+    /// Notes that the quote depth, now `now`, is used.
+    fn note_quotes(&mut self, now: usize) {
+        if let Some(w) = self.watches.last_mut() {
+            w.notes.quotes.get_or_insert((now, now));
         }
     }
 
@@ -176,6 +380,7 @@ impl Counters {
             return;
         }
         if self.created.len() >= MAX_LIVE_COUNTERS {
+            self.taint();
             return;
         }
         self.by_name
@@ -188,6 +393,7 @@ impl Counters {
     /// The innermost counter of `name`, instantiated with 0 when none is in scope
     /// (CSS Lists 3 §4.4). `None` only when the counter cap was reached.
     fn innermost(&mut self, name: &Arc<str>) -> Option<&mut Counter> {
+        self.note_use(name);
         if !self.by_name.contains_key(name) {
             self.instantiate(name, 0, 1);
         }
@@ -202,27 +408,9 @@ impl Counters {
             .clone()
     }
 
-    /// Whether a counter named `name` is in scope (so that [`Counters::render`] reads it without
-    /// instantiating one in the current frame).
-    pub fn in_scope(&self, name: &str) -> bool {
-        self.by_name.contains_key(name)
-    }
-
     /// The bytes of computed generated text still allowed in this pass.
-    pub fn dynamic_room(&self) -> usize {
+    fn dynamic_room(&self) -> usize {
         MAX_DYNAMIC_BYTES - self.dynamic_bytes
-    }
-
-    /// The quote depth and the computed text bytes so far: what [`Counters::render`] changes
-    /// when every counter it reads is in scope.
-    pub fn render_state(&self) -> (usize, usize) {
-        (self.quote_depth, self.dynamic_bytes)
-    }
-
-    /// Puts back a state of [`Counters::render_state`].
-    pub fn set_render_state(&mut self, (quote_depth, dynamic_bytes): (usize, usize)) {
-        self.quote_depth = quote_depth;
-        self.dynamic_bytes = dynamic_bytes;
     }
 
     /// Applies the counter properties of an element that generates a box, and returns the
@@ -273,6 +461,7 @@ impl Counters {
     /// outside is invisible to them, which create a fresh one instead, CSS Containment 2 §3.4).
     /// Returns `None` when the live counter cap prevents creating one.
     fn scoped_target(&mut self, name: &Arc<str>) -> Option<&mut Counter> {
+        self.note_use(name);
         let scope = self.style_scopes.last().map(|s| s.frame)?;
         let inside = self
             .by_name
@@ -345,6 +534,15 @@ impl Counters {
             if out.len() >= MAX_CONTENT_BYTES {
                 break;
             }
+            if matches!(
+                item,
+                ContentItem::OpenQuote
+                    | ContentItem::CloseQuote
+                    | ContentItem::NoOpenQuote
+                    | ContentItem::NoCloseQuote
+            ) {
+                self.note_quotes(self.quote_depth);
+            }
             match item {
                 ContentItem::Image(_) | ContentItem::ImageSet(_) => {}
                 ContentItem::Text(t) => {
@@ -360,6 +558,7 @@ impl Counters {
                     separator,
                     style,
                 } => {
+                    self.note_use_of_all(name);
                     self.innermost(name);
                     let mut s = String::new();
                     if let Some(stack) = self.by_name.get(name) {

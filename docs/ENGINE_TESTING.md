@@ -1698,6 +1698,22 @@ and 133 container pseudo-element checks, 0 failures. On the final code, `lode-fu
 --iterations 2000` passes for seeds 1, 2, 3, 7 and 11 (0 failures), and with debug assertions
 300 iterations for seeds 1 and 3.
 
+**Whole boxes taken by what changed (2026-12-25).** The check of a kept box described above (a
+walk over the subtree, for some kinds of boxes only) is gone. The document stamps every node that
+changes and the nodes around it (`lode_dom::stamps`), the styles tell it which elements have
+another one (`lode_css::lineage`), and box generation (`Builder::reused`) takes the box of an
+element with nothing changed at or below it, of any kind and with all in it. What a box reads
+elsewhere is noted while it is generated (`counters::Notes`, `box_reuse::Whole`). A taken box also
+has the hashes its layouts are kept under (`subtree::Mark`), so `Store::begin` does not walk it.
+With debug assertions every taken box is compared with one generated again (boxes, styles and
+counter state) and every taken hash with one made again. `lode-fuzz relayout` found two faults
+before this was merged: a change of a child of a shadow root did not stamp the host, and a moved
+element did not stamp the shadow trees in it.
+Tests: `lode_dom::stamps`, `tests/box_reuse.rs` in `lode-layout` and
+`kept_boxes_follow_what_they_are_made_of_elsewhere` in `incremental_layout.rs`. Layout's share of
+the processor time of six sites (loaded for 10 s, `perf` at 120 Hz) went from 11.6 to 5.2 percent;
+18 sites took 430 s of processor time before and 406 s after (two rounds, over the network).
+
 ## Commands
 
 ```sh

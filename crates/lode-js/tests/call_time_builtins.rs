@@ -1029,6 +1029,8 @@ fn indexeddb_requests_transactions_and_snapshots_stay_private() {
                 };
             };
             true"#).unwrap();
+        event_loop.run_until_idle();
+        let c = event_loop.js_mut();
         assert_eq!(text(c, "__rec.leaks([value,key,slice,b,bound])"), "");
         assert_eq!(
             text(c, "report+'|'+fired"),

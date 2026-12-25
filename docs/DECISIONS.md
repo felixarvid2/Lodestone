@@ -846,7 +846,7 @@ origins is still that no object exists that crosses it, not a check at each acce
 - The host decides who joins, by comparing the `Origin` it computed, never a URL. A document with
   an opaque origin (sandboxed, `data:`) shares with nobody, not even a `srcdoc` frame of its own.
 - What script holds of a frame's window is a *name* (HTML's `WindowProxy`). It looks up at each access
-  what the window shows now: a document of the agent, or else the frozen stub of D18. A frame that
+  what the window shows now: a document of the agent, or else the stub of D18. A frame that
   goes to another origin is out of reach at once, through references taken before too.
 - For a run in one of the documents, the host lends each its own tree and its own frame's layout. A
   `NodeId` never leaves a wrapper without the document it belongs to.

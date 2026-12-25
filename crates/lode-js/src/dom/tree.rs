@@ -699,30 +699,24 @@ pub(super) fn child_node_members(b: &mut Builder<'_>) {
     method(b, "remove", 0, remove);
 }
 
-/// The DOM "valid name" production (the XML `Name`): what `createElement` accepts.
+/// DOM "valid element local name": after a letter whatever markup can have as the name of an
+/// element, after `:`, `_` or a character outside ASCII what the older rule for names had.
 fn valid_element_name(name: &str) -> Result<(), &'static str> {
     if name.len() > super::MAX_ATTR_NAME_BYTES {
         return Err("the tag name is too long");
     }
-    let start = |c: char| {
-        matches!(c, ':' | 'A'..='Z' | '_' | 'a'..='z'
-            | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2FF}'
-            | '\u{370}'..='\u{37D}' | '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}'
-            | '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}' | '\u{3001}'..='\u{D7FF}'
-            | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}' | '\u{10000}'..='\u{EFFFF}')
-    };
-    let part = |c: char| {
-        start(c)
-            || matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}'
-                | '\u{203F}'..='\u{2040}')
-    };
     let mut chars = name.chars();
-    match chars.next() {
+    let letter = match chars.next() {
         None => return Err("the tag name is empty"),
-        Some(c) if !start(c) => return Err("the tag name starts with a forbidden character"),
-        Some(_) => {}
-    }
-    if chars.any(|c| !part(c)) {
+        Some(c) if c.is_ascii_alphabetic() => true,
+        Some(':' | '_' | '\u{80}'..) => false,
+        Some(_) => return Err("the tag name starts with a forbidden character"),
+    };
+    let bad = |c: char| match letter {
+        true => c.is_ascii_whitespace() || matches!(c, '\0' | '/' | '>'),
+        false => c.is_ascii() && !c.is_ascii_alphanumeric() && !matches!(c, '-' | '.' | ':' | '_'),
+    };
+    if chars.any(bad) {
         return Err("the tag name contains a forbidden character");
     }
     Ok(())

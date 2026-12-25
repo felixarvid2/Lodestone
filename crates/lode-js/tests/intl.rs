@@ -34,6 +34,21 @@ fn numbers_dates_lists_and_names_are_what_v8_writes() {
     assert_eq!(ours.lines().count(), expected.lines().count());
 }
 
+/// A plural is that of the number, not that of the digits before its power of ten. imdb.com loads
+/// a polyfill where `1E4 bits` comes out as `1E4 bit`.
+#[test]
+fn numbers_with_a_power_of_ten_have_the_plural_of_their_value() {
+    let ours = text(&mut context(), include_str!("intl/notations.js"));
+    let expected = include_str!("intl/notations.txt");
+    let wrong: Vec<_> = ours
+        .lines()
+        .zip(expected.lines())
+        .filter(|(a, b)| a != b)
+        .collect();
+    assert!(wrong.is_empty(), "(ours, V8): {wrong:#?}");
+    assert_eq!(ours.lines().count(), expected.lines().count());
+}
+
 #[test]
 fn numbers_keep_every_digit_and_round_as_asked() {
     let mut ctx = context();

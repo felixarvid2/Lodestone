@@ -270,16 +270,13 @@ pub(crate) fn parse_with_quirks(
         None => (written, false),
     };
     let name = crate::standard_name(&written);
-    let mut rest: Vec<Token> = toks[1..]
-        .iter()
-        .filter(|t| **t != Token::Whitespace)
-        .cloned()
-        .collect();
-    if rest.first() != Some(&Token::Colon) {
+    let mut tokens = toks[1..].iter().filter(|t| **t != Token::Whitespace);
+    if tokens.next() != Some(&Token::Colon) {
         diags.push(format!("declaration `{name}`: expected `:`"));
         return;
     }
-    rest.remove(0);
+    let mut rest = Vec::with_capacity(toks.len());
+    rest.extend(tokens.cloned());
     let mut important = false;
     if let [.., Token::Delim('!'), Token::Ident(i)] = rest.as_slice()
         && i.eq_ignore_ascii_case("important")

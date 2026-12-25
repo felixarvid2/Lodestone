@@ -455,15 +455,16 @@ mod tests {
     fn another_origin_stays_a_stub() {
         let (_agent, tree, mut page, _frame) = framed();
         let source = "var c = g.contentWindow;
-            [g.contentDocument, c.document, c.eval, c.title, c.parent === window, c === frames[1],
+            [g.contentDocument, tryIt(() => c.document), tryIt(() => c.eval), c.then, c.parent === window, c === frames[1],
              c.window === c, Object.getPrototypeOf(c), tryIt(() => c.location.href),
-             Reflect.ownKeys(c).sort().join(' '), Reflect.set(c, 'x', 1), c.x,
-             tryIt(() => { 'use strict'; c.y = 1 }), c.length,
-             c.frames[0], c.postMessage(1, '*')].join()";
+             Object.getOwnPropertyNames(c).sort().join(' '), tryIt(() => Reflect.set(c, 'x', 1)),
+             tryIt(() => c.x), tryIt(() => { c.y = 1 }), c.length,
+             tryIt(() => c.frames[0]), c.postMessage(1, '*')].join()";
         assert_eq!(
             run(&mut page, source),
-            ",,,,true,true,true,,SecurityError,\
-             closed document frames length location parent postMessage self top window,false,,TypeError,0,,"
+            ",SecurityError,SecurityError,,true,true,true,,SecurityError,\
+             blur close closed focus frames length location opener parent postMessage self then top window,\
+             SecurityError,SecurityError,SecurityError,0,SecurityError,"
         );
         assert_eq!(*tree.posted.borrow(), [(1, 3)]);
     }
@@ -479,13 +480,14 @@ mod tests {
         let other = Agent::new(&LoopLimits::default());
         let away = tree.show(&other, 2, "<title>secret</title>");
         drop(frame);
-        let source = "[f.contentWindow === w, f.contentDocument, w.document, w.eval,
+        let source = "[f.contentWindow === w, f.contentDocument, tryIt(() => w.document), tryIt(() => w.eval),
             tryIt(() => w.location.href), w.parent === window, d.title, p.textContent,
-            d.defaultView === w, d.defaultView.document, F('return document')() === d,
-            old() === w, old().document, F('return parent')() === window].join()";
+            d.defaultView === w, tryIt(() => d.defaultView.document), F('return document')() === d,
+            old() === w, tryIt(() => old().document), F('return parent')() === window].join()";
         assert_eq!(
             run(&mut page, source),
-            "true,,,,SecurityError,true,F,p,true,,true,true,,true"
+            "true,,SecurityError,SecurityError,SecurityError,true,F,p,true,SecurityError,true,true,\
+             SecurityError,true"
         );
         // And back.
         let back = tree.show(&agent, 2, "<title>B</title>");

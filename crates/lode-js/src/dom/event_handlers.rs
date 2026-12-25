@@ -227,7 +227,17 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "storage",
     "languagechange",
     "messageerror",
+    // The attributes are in lower case: see [`attribute_of`].
+    "webkitAnimationEnd",
+    "webkitAnimationIteration",
+    "webkitAnimationStart",
+    "webkitTransitionEnd",
 ];
+
+/// The attribute that has the handler for events of the type `ty`.
+fn attribute_of(ty: &str) -> JsString {
+    JsString::from(format!("on{}", ty.to_ascii_lowercase()))
+}
 
 /// The handler attributes of `<body>` that belong to `window`.
 const BODY_EVENTS: &[&str] = &[
@@ -820,7 +830,7 @@ pub(super) fn members(b: &mut Builder<'_>, events: &'static [&'static str]) {
         })
         .to_js_function(&realm);
         b.accessor(
-            JsString::from(format!("on{ty}")),
+            attribute_of(ty),
             Some(get),
             Some(set),
             Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
@@ -842,7 +852,7 @@ pub(super) fn install_window(ctx: &mut Context, global: &JsObject) -> JsResult<(
         })
         .to_js_function(&realm);
         global.define_property_or_throw(
-            JsString::from(format!("on{ty}")),
+            attribute_of(ty),
             PropertyDescriptor::builder()
                 .get(get)
                 .set(set)

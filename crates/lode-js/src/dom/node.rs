@@ -283,8 +283,8 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
     tree::node_members(b);
 }
 
-/// A name that cannot start an attribute in markup: empty, too long, or with a character that
-/// ends or splits names (a deliberate subset of the DOM "valid name" check).
+/// DOM "valid attribute local name": what markup can have as the name of an attribute, and no
+/// longer than the engine keeps.
 pub(super) fn valid_attr_name(name: &str) -> Result<(), &'static str> {
     if name.is_empty() {
         return Err("the attribute name is empty");
@@ -292,14 +292,9 @@ pub(super) fn valid_attr_name(name: &str) -> Result<(), &'static str> {
     if name.len() > MAX_ATTR_NAME_BYTES {
         return Err("the attribute name is too long");
     }
-    let bad = |c: char| {
-        c.is_ascii_whitespace() || c.is_control() || matches!(c, '/' | '>' | '<' | '=' | '"' | '\'')
-    };
+    let bad = |c: char| c.is_ascii_whitespace() || matches!(c, '\0' | '/' | '=' | '>');
     if name.chars().any(bad) {
         return Err("the attribute name contains a forbidden character");
-    }
-    if name.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '.')) {
-        return Err("the attribute name starts with a forbidden character");
     }
     Ok(())
 }
@@ -353,22 +348,7 @@ fn set_attribute_ns(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     let name = arg_string(args, 1, ctx)?;
     let (id, shared) = this_element(this)?;
     valid_attr_name(&name).map_err(|m| invalid_character(&shared, m))?;
-    if ns.len() > 4096 {
-        return Err(shared.exc("QuotaExceededError", "the namespace is too long"));
-    }
-    let (prefix, local) = match name.split_once(':') {
-        Some((p, l)) => (Some(p), l),
-        None => (None, name.as_str()),
-    };
-    if local.is_empty() || local.contains(':') || prefix == Some("") {
-        return Err(invalid_character(
-            &shared,
-            "the attribute name is not a qualified name",
-        ));
-    }
-    if !xml::matching_namespace(&ns, prefix, &name) {
-        return Err(shared.exc("NamespaceError", "the namespace does not fit the name"));
-    }
+    let (prefix, local) = qualified_name(&shared, &ns, &name)?;
     if ns.is_empty() {
         let value = attribute_value(&shared, id, &name, value, ctx)?;
         // The default policy and string conversions are page code: resolve the receiver again.
@@ -408,6 +388,32 @@ fn set_attribute_ns(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     };
     doc.set_namespaced_attribute(id, attr);
     Ok(JsValue::undefined())
+}
+
+/// The prefix and the local name of the valid attribute name `name` in the namespace `ns` (`""`
+/// for none): DOM's "validate and extract".
+pub(super) fn qualified_name<'a>(
+    shared: &super::Shared,
+    ns: &str,
+    name: &'a str,
+) -> JsResult<(Option<&'a str>, &'a str)> {
+    if ns.len() > 4096 {
+        return Err(shared.exc("QuotaExceededError", "the namespace is too long"));
+    }
+    let (prefix, local) = match name.split_once(':') {
+        Some((p, l)) => (Some(p), l),
+        None => (None, name),
+    };
+    if local.is_empty() || local.contains(':') || prefix == Some("") {
+        return Err(invalid_character(
+            shared,
+            "the attribute name is not a qualified name",
+        ));
+    }
+    if !xml::matching_namespace(ns, prefix, name) {
+        return Err(shared.exc("NamespaceError", "the namespace does not fit the name"));
+    }
+    Ok((prefix, local))
 }
 
 /// Shared by setAttribute and writes through an attached Attr. Conversion

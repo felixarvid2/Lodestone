@@ -217,6 +217,20 @@ struct Frame {
     registered: Origin,
     /// The script location in effect when the dispatch began, restored at its end.
     outer: Option<ScriptLocation>,
+    /// The type of the event while its listeners run under the [`legacy_type`].
+    renamed: Option<String>,
+}
+
+/// The older name of `ty`: a trusted event goes under it to the targets that have no listener for
+/// `ty` (DOM §2.9, "inner invoke").
+fn legacy_type(ty: &str) -> Option<&'static str> {
+    Some(match ty {
+        "animationend" => "webkitAnimationEnd",
+        "animationiteration" => "webkitAnimationIteration",
+        "animationstart" => "webkitAnimationStart",
+        "transitionend" => "webkitTransitionEnd",
+        _ => return None,
+    })
 }
 
 impl Frame {
@@ -1380,6 +1394,29 @@ fn native_begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
             "events are dispatched from listeners too deeply",
         ));
     }
+    // DOM, "dispatch": a click of a script activates as one of the user does. `layers.js` does
+    // what comes before and after the listeners, and dispatches the event again in between.
+    if ty == "click"
+        && let Recv::Key(Tk::Node(id)) = &recv
+    {
+        let ev = event.downcast_ref::<EventData>().ok_or_else(illegal)?;
+        let mut st = ev.st.borrow_mut();
+        let script = !st.trusted
+            && matches!(
+                st.kind,
+                event_types::Kind::Mouse | event_types::Kind::Pointer
+            );
+        if std::mem::take(&mut st.activating) {
+        } else if script
+            && super::layers::activation_target(&*owner.doc()?, *id, st.bubbles).is_some()
+        {
+            st.activating = true;
+            drop(st);
+            return ctx
+                .global_object()
+                .get(boa_engine::js_string!("__lodeActivate"), ctx);
+        }
+    }
     let path = {
         let ev = event.downcast_ref::<EventData>().ok_or_else(illegal)?;
         let related = ev
@@ -1412,6 +1449,7 @@ fn native_begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
         origin: Origin::default(),
         registered: Origin::default(),
         outer: shared.events.current_location(),
+        renamed: None,
     });
     Ok(JsValue::from(listened))
 }
@@ -1711,6 +1749,9 @@ fn step_frame(
             return Ok(JsArray::from_iter([callback, this, JsValue::from(kind)], ctx).into());
         }
         // The next invocation.
+        if let Some(ty) = f.renamed.take() {
+            ev.st.borrow_mut().ty = ty;
+        }
         if ev.st.borrow().stop {
             return Ok(JsValue::undefined());
         }
@@ -1741,6 +1782,16 @@ fn step_frame(
         };
         let recv = f.path[idx].at.clone();
         f.snap = snapshot(shared, &recv, &ty, capturing);
+        if f.snap.is_empty()
+            && let Some(legacy) = legacy_type(&ty)
+            && ev.st.borrow().trusted
+        {
+            f.snap = snapshot(shared, &recv, legacy, capturing);
+            if !f.snap.is_empty() {
+                ev.st.borrow_mut().ty = legacy.to_owned();
+                f.renamed = Some(ty);
+            }
+        }
         f.pos = 0;
         if f.snap.is_empty() {
             f.cur = Some(recv);
@@ -1846,13 +1897,17 @@ pub enum HostTarget {
     VisualViewport,
 }
 
-/// Whether any item of `path` has a listener (or an `on*` content attribute) for `ty`.
+/// Whether any item of `path` has a listener (or an `on*` content attribute) for `ty` or its
+/// [`legacy_type`].
 pub(super) fn any_listener(shared: &Rc<Shared>, path: &[Stop], ty: &str) -> bool {
-    path.iter().any(|stop| {
-        let r = &stop.at;
-        event_handlers::ensure_for_dispatch(shared, r, ty);
-        read_list(shared, r, |list| list.iter().any(|l| &*l.ty == ty))
-    })
+    let hears = |ty: &str| {
+        path.iter().any(|stop| {
+            let r = &stop.at;
+            event_handlers::ensure_for_dispatch(shared, r, ty);
+            read_list(shared, r, |list| list.iter().any(|l| &*l.ty == ty))
+        })
+    };
+    hears(ty) || legacy_type(ty).is_some_and(hears)
 }
 
 /// A trusted event that has to run script: its receiver, until [`create_host`] makes the event.

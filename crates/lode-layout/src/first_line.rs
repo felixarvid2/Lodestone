@@ -105,6 +105,7 @@ fn search(
             BoxContent::Inline(items) => match has_line_content(doc, items, work) {
                 Some(true) => {
                     b.first_line = make(styles, owner);
+                    b.written();
                     return if b.first_line.is_some() {
                         Outcome::Done
                     } else {
@@ -116,7 +117,10 @@ fn search(
             },
             BoxContent::Blocks(inner) => match search(doc, styles, owner, inner, work) {
                 Outcome::Empty => {}
-                done => return done,
+                done => {
+                    b.written();
+                    return done;
+                }
             },
         }
     }

@@ -143,6 +143,8 @@ mod font_features;
 mod font_synthesis;
 #[path = "font_units.rs"]
 mod font_units;
+#[path = "foreign_window.rs"]
+mod foreign_window;
 #[path = "form_appearance.rs"]
 mod form_appearance;
 #[path = "form_colors.rs"]
@@ -237,6 +239,8 @@ mod images;
 mod incremental_relayout;
 #[path = "incremental_restyle.rs"]
 mod incremental_restyle;
+#[path = "indexed_tasks.rs"]
+mod indexed_tasks;
 #[path = "individual_transforms.rs"]
 mod individual_transforms;
 #[path = "inline_look.rs"]
@@ -253,6 +257,8 @@ mod keyboard;
 mod layout_cache;
 #[path = "lazy_images.rs"]
 mod lazy_images;
+#[path = "legacy_charset.rs"]
+mod legacy_charset;
 #[path = "legacy_html.rs"]
 mod legacy_html;
 #[path = "legacy_scripts.rs"]
