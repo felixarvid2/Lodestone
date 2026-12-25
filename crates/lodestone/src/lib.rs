@@ -6967,7 +6967,7 @@ fn style_and_layout_animated(
             )
         });
         if let Anim::Live { old, .. } = &anim {
-            styles.share_equal(old);
+            styles.share_equal(old, document);
         }
         let last = !queries || pass >= MAX_STYLE_LAYOUT_PASSES;
         if last {

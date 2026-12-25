@@ -1558,6 +1558,10 @@ impl FrameSet {
             crate::windows::WindowTree::keep_frames(tree, window, |n| {
                 doc.contains(n) && connected(doc, n)
             });
+            let name = |n| doc.element(n).and_then(|el| el.attr("name")).unwrap_or("");
+            let named = iframes(doc).filter(|&n| !in_shadow_tree(doc, n));
+            let named = named.map(|n| (n, name(n).into())).collect();
+            crate::windows::WindowTree::note_frames(tree, window, named);
         }
         // The size of the content box and its offset in the border box (`None` without a box).
         type Wanted = (NodeId, Size, Option<(f32, f32)>, bool);
@@ -3057,11 +3061,21 @@ fn attrs_hash(el: &lode_dom::ElementData) -> u64 {
     h.finish()
 }
 
-/// The `<iframe>` elements in `doc`'s tree (its shadow trees too) that are not in `boxes`, in
-/// tree order. Those in the contents of a `<template>` belong to no page.
+/// The [`iframes`] of `doc` that are not in `boxes`.
 fn unrendered<'a>(doc: &'a Document, boxes: &'a NodeSet) -> impl Iterator<Item = NodeId> + 'a {
+    iframes(doc).filter(|n| !boxes.contains(n))
+}
+
+fn in_shadow_tree(doc: &Document, node: NodeId) -> bool {
+    doc.ancestors(node)
+        .any(|a| matches!(doc.data(a), lode_dom::NodeData::ShadowRoot(..)))
+}
+
+/// The `<iframe>` elements in `doc`'s tree (its shadow trees too) in tree order. Those in the
+/// contents of a `<template>` belong to no page.
+fn iframes(doc: &Document) -> impl Iterator<Item = NodeId> + '_ {
     doc.elements_by_tag_name(doc.root(), "iframe")
-        .filter(|n| doc.is_html_element(*n) && !boxes.contains(n))
+        .filter(|n| doc.is_html_element(*n))
         .filter(|&n| {
             !doc.ancestors(n)
                 .any(|a| matches!(doc.data(a), lode_dom::NodeData::TemplateContents))
@@ -5493,9 +5507,15 @@ impl FrameDoc {
         Some(ready)
     }
 
+    /// Whether nothing holds up the `load` event any more, which is still to come. The frames in the
+    /// document do until each has had its own, and its element the event for that.
     fn load_ready(&self) -> bool {
+        let load = crate::script::Pending::Load;
         (self.unscripted_load || self.script.as_ref().is_some_and(|s| s.load_due()))
             && !self.restyle
+            && self.frames.pending_count(load) == 0
+            && self.frames.pending_scripts(load) == 0
+            && self.window.as_ref().is_none_or(|w| !w.awaits_iframe_load())
             && self.dirty.is_clean()
             && self.images.pending_load() == 0
             && self.fonts.pending() == 0

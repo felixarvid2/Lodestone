@@ -207,7 +207,8 @@ and highlighting does not change it.
   Module scripts (`type=module`, static and literal dynamic `import`, import maps) load the
   whole graph first with module CORS, CSP and the strict MIME check.
   `<iframe>` documents run scripts in a context of their own, with the frame's origin and
-  `sandbox`; windows talk through `postMessage` only (`parent`, `top`, `contentWindow` are stubs).
+  `sandbox`. Documents of one origin use each other's objects; windows of different origins talk
+  through `postMessage`.
   The two M4 task-list pages exercise form input, delegated events and history through the public API.
   Scripts can observe layout changes and scroll containers. The viewport scrolls vertically.
   Not supported: scripts in XHTML documents, `mouseover`-style events,
