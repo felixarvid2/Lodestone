@@ -2813,7 +2813,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `<link rel=icon | shortcut icon | apple-touch-icon>` pick (`sizes` 32x32 or `any`, then the nearest larger square, then the largest smaller one, then the first;
   policy-checked as an image) at a commit when it differs from the last reported one (`None` after an icon page, no event
   for an icon-less first page; the embedder may then try `/favicon.ico`) and again when a mutation changes it; nothing is fetched or decoded. Not done:
-  other `http-equiv` values, `<meta name=theme-color>`, a `RefreshScheduled` event.
+  other `http-equiv` values, a `RefreshScheduled` event.
+- `<meta name=theme-color>`: **Implemented**. The first `<meta name=theme-color>` outside
+  `<template>` contents in tree order of the page document whose `content` is a valid CSS colour
+  (the bounded declaration colour grammar, at most 1024 bytes; `currentcolor` resolves to black)
+  and whose optional `media` query matches the viewport and environment is the theme colour.
+  `Color` is re-exported and `ViewEvent::ThemeColorChanged { nav, color }` reports `Some(color)`
+  when the pick changes at a commit (after `FaviconChanged`), on a mutation of nodes or `name`,
+  `content` or `media`, and when a resize, zoom or safe-area change flips a media query (`None`
+  clears a previous colour; an uncoloured page emits no event when the previous page had none);
+  `View::theme_color()` returns the current colour. Frame documents are not read; nothing is
+  fetched. Tests in `lodestone/tests/theme_color.rs`.
 - Fragment navigation (M3.5): **Implemented**. A URL that only changes the fragment (link click,
   `load_url`, back/forward between such entries) pushes an entry, scrolls to the element with
   that `id`, else the first `<a name>` (percent-decoded; empty, `top` and a missing target go to

@@ -302,6 +302,12 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
   `hostile_image_set_values` in `crates/lode-fuzz/tests/regressions.rs` feeds 64, 65 and 500
   candidates, huge and tiny resolutions, 5000-byte type strings, nested and unclosed calls
   through `background-image`, `content` and `list-style-image` under the budget.
+- `<meta name="theme-color">` discovery is bounded: the colour parser is capped at 1024-byte
+  content, the media query list uses the media parser's query and token caps, and one walk of
+  the page document runs per commit, relevant mutation batch or media-affecting change.
+  `hostile_theme_color_metas` in `crates/lode-fuzz/tests/regressions.rs` feeds 100 000-byte
+  colours and media lists, 5000 invalid metas followed by a valid one and thousands of media
+  queries under the budget.
 - Measured in release builds (2026-12-05, architecture review). HTML and CSS parsing stays linear:
   1M unclosed `(` in 0.23 s, 1M stray end tags in 0.14 s, 200k nested divs in 0.44 s.
 - Regressions found and fixed in the review, each with a measured before and after:

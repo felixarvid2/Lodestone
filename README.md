@@ -27,6 +27,11 @@ Last updated: 2026-12-24
   estimated from the pace so far ([LONG_TERM_PLAN.md](docs/LONG_TERM_PLAN.md#pace-and-timeline)).
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
+- `<meta name="theme-color">`: the first valid meta outside `<template>` contents in the page
+  document whose `content` is a CSS colour and whose optional `media` query matches the
+  viewport and environment is reported through `ViewEvent::ThemeColorChanged` (also on
+  mutations and media changes) and read with `View::theme_color()`; frame documents are not
+  read and nothing is fetched.
 - CSS Namespaces 3 `@namespace` resolves namespace prefixes and the default namespace in
   type and universal selectors (`ns|E`, `*|E`, `|E`, `ns|*`, `*|*`, `|*`) and attribute
   selectors (`ns|a`, `*|a`, `|a`, with the default namespace never applying to attributes)
