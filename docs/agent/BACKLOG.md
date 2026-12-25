@@ -2762,6 +2762,19 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Remaining: per-chunk upload progress (the transport sends the at most 1 MiB body in one
   call, so upload reports only its completion, once the response is accepted).
 
+- [ ] (claude session) Separate local Request construction from permission to send.
+  The URL-encoded body cases in `/url/urlencoded-parser.any.html` construct an
+  `about:blank` Request with method `LADIDA` solely to read its form data. Define a
+  host entry point for local objects that keeps header guards and body budgets.
+  Verify that sending one still goes through every existing URL, method, CSP,
+  CORS, credentials and redirect check, including after cloning or editing headers.
+- [ ] (claude session) Decide whether XHR can expose partial responseText in LOADING.
+  `/xhr/response-body-errors.any.html` can observe a progress event before the
+  transport rejects malformed chunking. The security model currently permits
+  counts only until the entire body succeeds. Keep this policy pending review.
+  Cover cancellations, late failures and decompression limits, and ensure a
+  denied or opaque response never exposes progress data or bytes.
+
 - [x] (claude session) Preserve the final URL and origin-clean result of stylesheet fetches
   through redirects and imports in the sheet cache. Authorize CSSOM reads and mutations
   against that result. Test same-origin, opaque redirects and successful and rejected CORS.
