@@ -16,6 +16,11 @@ pub(crate) trait TextSystem {
         false
     }
 
+    /// Whether the face has half-width forms of its fullwidth punctuation (test text systems do).
+    fn has_spacing_halves(&self, _font: FontId, _vertical: bool) -> bool {
+        true
+    }
+
     fn select(&self, query: &FontQuery) -> FontId;
     /// As `select`, synthesizing a bold for families without one when `synthesize_bold`. The
     /// default (test text systems) never synthesizes.
@@ -166,6 +171,14 @@ pub(crate) trait TextSystem {
 impl TextSystem for FontContext {
     fn has_substitution(&self, font: FontId, tag: [u8; 4]) -> bool {
         FontContext::has_substitution(self, font, tag)
+    }
+    fn has_spacing_halves(&self, font: FontId, vertical: bool) -> bool {
+        let tags = if vertical {
+            [*b"vhal", *b"vchw"]
+        } else {
+            [*b"halt", *b"chws"]
+        };
+        tags.into_iter().any(|t| self.has_positioning(font, t))
     }
 
     fn select(&self, query: &FontQuery) -> FontId {

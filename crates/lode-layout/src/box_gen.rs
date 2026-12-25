@@ -1065,6 +1065,13 @@ impl Builder<'_> {
         })
     }
 
+    /// Whether `el` is an `input` that text is typed into.
+    fn is_text_input(&self, el: NodeId) -> bool {
+        (self.doc.element(el)).is_some_and(|d| {
+            lode_dom::forms::input_type(d).is_some_and(lode_dom::forms::InputType::is_text_field)
+        })
+    }
+
     /// Whether `el` is a `select` that is a drop-down.
     fn is_menu(&self, el: NodeId) -> bool {
         self.doc.element(el).is_some_and(|d| {
@@ -1188,7 +1195,7 @@ impl Builder<'_> {
         };
         {
             let mut wrap = false;
-            let ts = match has_placeholder
+            let mut ts = match has_placeholder
                 .then(|| self.styles.placeholder_style(el))
                 .flatten()
             {
@@ -1220,6 +1227,11 @@ impl Builder<'_> {
                     ts
                 }
             };
+            if self.is_menu(el) || self.is_text_input(el) {
+                // One line as high as the control's own font (see `InlineContext::fit_fallback`);
+                // no other text has an `appearance`.
+                ts.appearance = lode_css::Appearance::Auto;
+            }
             out.push(Child::Inline(InlineItem::Text {
                 node: el,
                 style: ts,

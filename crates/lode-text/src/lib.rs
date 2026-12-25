@@ -1291,6 +1291,19 @@ impl FontContext {
             .is_ok()
     }
 
+    /// Whether the face advertises this GPOS feature.
+    pub fn has_positioning(&self, font: FontId, tag: [u8; 4]) -> bool {
+        use skrifa::raw::TableProvider;
+        let Some(face) = self.face(font) else {
+            return false;
+        };
+        let gpos = face.font.tables().gpos().and_then(|g| g.feature_list());
+        gpos.is_ok_and(|features| {
+            let tag = skrifa::Tag::new(&tag);
+            (features.feature_records().iter()).any(|record| record.feature_tag() == tag)
+        })
+    }
+
     /// The regular face a synthetic bold id is made from.
     fn synthetic_base(&self, font: FontId) -> Option<usize> {
         match font {
@@ -2100,6 +2113,22 @@ impl FontContext {
                     .or_else(|| {
                         let base = required().next()?;
                         order.iter().copied().find(|&id| covers(id, base))
+                    })
+                    .map(|id| {
+                        // Loaded for another script: a better face may have this one.
+                        let Some(system) = &self.system else {
+                            return id;
+                        };
+                        let better = (required().next())
+                            .filter(|&c| system::is_east_asian(c) && !covers(id, system::HAN))
+                            .filter(|_| system.fallback_ids().contains(&id.0))
+                            .and_then(|c| self.system_fallback(c))
+                            .filter(|&other| required().all(|c| covers(other, c)));
+                        let face = better.unwrap_or(id);
+                        if !order.contains(&face) {
+                            order.push(face);
+                        }
+                        face
                     })
                     .or_else(|| {
                         // No loaded face has the base character: ask the system's fallback.
