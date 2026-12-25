@@ -1348,6 +1348,7 @@ dependencies = [
  "lode-dom",
  "lode-html",
  "lode-image",
+ "lode-mime",
  "lode-paint",
  "lode-svg",
  "lode-text",
@@ -1374,6 +1375,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "lode-mime"
+version = "0.1.0"
+
+[[package]]
 name = "lode-net"
 version = "0.1.0"
 dependencies = [
@@ -1381,6 +1386,7 @@ dependencies = [
  "brotli-decompressor",
  "flate2",
  "getrandom 0.4.3",
+ "lode-mime",
  "psl",
  "ring",
  "rustls",

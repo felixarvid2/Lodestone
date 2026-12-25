@@ -184,7 +184,7 @@ mod woff2;
 mod woff2_tests;
 pub use stack::FaceStyle;
 use system::SystemFonts;
-pub use system::{MAX_FONT_FILE_BYTES, MAX_SYSTEM_FACES};
+pub use system::{MAX_FONT_DATA_BYTES, MAX_FONT_FILE_BYTES, MAX_SYSTEM_FACES};
 use web::{ID_RANGES, Linked, VARIATION_ID_BASE, WEB_FONT_ID_BASE, WebFonts};
 pub use web::{
     MAX_COLLECTION_FACES, MAX_SIZE_ADJUST_DESCRIPTOR, MAX_VARIATION_INSTANCES,
@@ -1071,7 +1071,7 @@ impl FontContext {
     }
 
     /// Bundle plus an explicit snapshot. Never consults the system font
-    /// database. The whole snapshot uses at most [`MAX_FONT_FILE_BYTES`]
+    /// database. The whole snapshot uses at most [`MAX_FONT_DATA_BYTES`]
     /// and [`MAX_SYSTEM_FACES`], including faces inside collections.
     pub fn with_font_data(files: Vec<Vec<u8>>) -> FontContext {
         FontContext {
@@ -1439,7 +1439,9 @@ impl FontContext {
                 return Some(id);
             }
             // Use one private UI default on all platforms. It does not expose
-            // the host's UI family or make system font discovery mandatory.
+            // the host's UI family or make system font discovery mandatory. The names that mean it
+            // on a Mac (`-apple-system`, `BlinkMacSystemFont`) are passed over, as Chromium does
+            // elsewhere: sites name a font for other systems after them.
             let is = |aliases: &[&str]| aliases.iter().any(|a| name.eq_ignore_ascii_case(a));
             let bold = query.weight >= 600;
             let id = if is(&["system-ui"]) {

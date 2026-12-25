@@ -334,7 +334,11 @@ fn fields(v: &JsValue, ctx: &mut Context) -> JsResult<Fields> {
     Ok(result)
 }
 
-fn parse(args: &[JsValue], ctx: &mut Context) -> JsResult<(Request, Option<JsObject>)> {
+fn parse(
+    args: &[JsValue],
+    ctx: &mut Context,
+    xhr_open: bool,
+) -> JsResult<(Request, Option<JsObject>)> {
     let input = args
         .first()
         .ok_or_else(|| type_error("fetch requires a URL or Request"))?;
@@ -351,8 +355,15 @@ fn parse(args: &[JsValue], ctx: &mut Context) -> JsResult<(Request, Option<JsObj
         None => {
             let raw = text(input, navigation::MAX_URL_BYTES, ctx)?;
             let s = events::shared_of(ctx)?;
-            let url =
-                navigation::request_url(&s, &raw).map_err(|_| type_error("invalid request URL"))?;
+            // XHR.open reports the parser's DOMException. Fetch and the
+            // public Request constructor report TypeError for an invalid URL.
+            let url = navigation::request_url(&s, &raw).map_err(|error| {
+                if xhr_open {
+                    error
+                } else {
+                    type_error("invalid request URL")
+                }
+            })?;
             Request {
                 url,
                 method: "GET".into(),
@@ -426,7 +437,8 @@ fn construct(new_target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
     if new_target.is_undefined() {
         return Err(type_error("Request requires new"));
     }
-    let (data, signal) = parse(args, ctx)?;
+    // Only the private RawRequest constructor receives this third argument.
+    let (data, signal) = parse(args, ctx, args.get(2).is_some_and(JsValue::to_boolean))?;
     let signal = Signals::create(ctx, signal)?;
     let headers = headers(ctx, &data.headers)?;
     Ok(JsObject::from_proto_and_data(
@@ -530,7 +542,7 @@ fn header_members(b: &mut Builder<'_>) {
 }
 
 fn start(args: &[JsValue], ctx: &mut Context, beacon: bool) -> JsResult<(u64, Option<JsObject>)> {
-    let (mut request, signal) = parse(args, ctx)?;
+    let (mut request, signal) = parse(args, ctx, false)?;
     let keep = beacon || args.get(2).is_some_and(JsValue::to_boolean);
     // The internal XHR path passes its progress sink and upload listener flag after the
     // initiator flag; page script never reaches this function with its own arguments.
@@ -757,6 +769,35 @@ fn encode_parts(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     Ok(JsArray::from_iter([buffer, JsString::from(content_type).into()], ctx).into())
 }
 
+/// Script-visible metadata only. An XHR override is one MIME type. A
+/// Content-Type field may contain several comma-separated values.
+fn media_type(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use boa_engine::object::builtins::JsArray;
+    let Some(input) = args
+        .first()
+        .and_then(JsValue::as_string)
+        .filter(|s| s.len() <= MAX_HEADER_BYTES)
+    else {
+        return Ok(JsValue::null());
+    };
+    let input = input.to_std_string_lossy();
+    let ty = if args.get(1).and_then(JsValue::as_boolean) == Some(true) {
+        lode_mime::parse_mime_type(&input)
+    } else {
+        lode_mime::extract_mime_type(&input)
+    };
+    let Some(ty) = ty else {
+        return Ok(JsValue::null());
+    };
+    let fields = [
+        JsString::from(ty.to_string()).into(),
+        JsString::from(ty.essence()).into(),
+        ty.parameter("charset")
+            .map_or_else(JsValue::undefined, |s| JsString::from(s).into()),
+    ];
+    Ok(JsArray::from_iter(fields, ctx).into())
+}
+
 pub(super) static API: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("fetch/api.js"),
     hooks: &[
@@ -766,6 +807,7 @@ pub(super) static API: super::lazy::Binding = super::lazy::Binding {
         upload_bytes,
         controls::snapshot,
         form_read::decode,
+        media_type,
     ],
 };
 

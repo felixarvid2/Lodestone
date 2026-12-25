@@ -5,7 +5,7 @@
 // through `share`, use descriptors without prototype and index own elements instead of iterating.
 // Returns, for trusted code (fetch, compression.js), the stream classes, `locked` and the
 // transform controller's `enqueue`.
-(function(record,share,C,move,watch){
+(function(record,share,C,move,watch,blob){
     "use strict";
     const P=C.Promise, Type=C.TypeError, Err=C.DOMException, Bytes=C.Uint8Array, bind=C.uncurry;
     const get=C.weakMapGet,set=C.weakMapSet,slots=new C.WeakMap();
@@ -879,7 +879,7 @@
         }
     }
     // Never pass a private transformer to a page-replaced superclass.
-    const build=C.construct,Encoder=C.TextEncoder,Decoder=C.TextDecoder,string=C.String;
+    const Encoder=C.TextEncoder,Decoder=C.TextDecoder,string=C.String;
     const encode=C.encode,decode=C.decode;
     const code=C.charCodeAt,cut=C.stringSlice;
     const encoding=C.decoderEncoding;
@@ -888,20 +888,23 @@
     class TextEncoderStream {
         constructor(){
             const encoder=new Encoder();let lead="";
-            return build(TransformStream,[{__proto__:null,transform(value,c){
+            const stream=new TransformStream({__proto__:null,transform(value,c){
                 if(typeof value==="symbol")throw err();
                 let s=lead+string(value);lead="";
                 const last=code(s,s.length-1);
                 if(last>=0xd800&&last<=0xdbff){lead=cut(s,-1);s=cut(s,0,-1)}
                 if(s)enqueueOutput(c,encode(encoder,s));
-            },flush(c){if(lead)enqueueOutput(c,encode(encoder,lead))}}],new.target);
+            },flush(c){if(lead)enqueueOutput(c,encode(encoder,lead))}});
+            remember(this,TextEncoderStream,stream);
         }
-        get encoding(){return "utf-8"}
+        get encoding(){state(this,TextEncoderStream);return "utf-8"}
+        get readable(){return state(this,TextEncoderStream).readable}
+        get writable(){return state(this,TextEncoderStream).writable}
     }
     class TextDecoderStream {
-        constructor(label,options){
+        constructor(label=undefined,options=undefined){
             const d=new Decoder(label,options);
-            const stream=build(TransformStream,[{__proto__:null,
+            const stream=new TransformStream({__proto__:null,
                 transform(value,c){
                     // decode() permits an omitted input for flushing. Every
                     // transform chunk must instead be a BufferSource.
@@ -910,13 +913,22 @@
                     if(s)enqueueOutput(c,s);
                 },
                 flush(c){const s=decode(d);if(s)enqueueOutput(c,s)}
-            }],new.target);
-            define(stream,"encoding",{__proto__:null,value:encoding(d)});
-            define(stream,"fatal",{__proto__:null,value:fatal(d)});
-            define(stream,"ignoreBOM",{__proto__:null,value:bom(d)});
-            return stream;
+            });
+            remember(this,TextDecoderStream,{__proto__:null,stream,decoder:d});
+        }
+        get encoding(){return encoding(state(this,TextDecoderStream).decoder)}
+        get fatal(){return fatal(state(this,TextDecoderStream).decoder)}
+        get ignoreBOM(){return bom(state(this,TextDecoderStream).decoder)}
+        get readable(){return state(this,TextDecoderStream).stream.readable}
+        get writable(){return state(this,TextDecoderStream).stream.writable}
+    }
+    function exposeAttributes(proto,names){
+        for(let i=0;i<names.length;++i){
+            define(proto,names[i],{__proto__:null,enumerable:true});
         }
     }
+    exposeAttributes(TextEncoderStream.prototype,["encoding","readable","writable"]);
+    exposeAttributes(TextDecoderStream.prototype,["encoding","fatal","ignoreBOM","readable","writable"]);
     function strategy(target,kind,init){
         const value=init?.highWaterMark;
         if(value===undefined)throw new Type("Missing highWaterMark");
@@ -935,18 +947,31 @@
         get highWaterMark(){return slot(this,ByteLengthQueuingStrategy).data}
         get size(){slot(this,ByteLengthQueuingStrategy);return byteSize}
     }
-    const bytes=C.blobBytes;
-    share(C.BlobPrototype,"stream",{__proto__:null,writable:true,configurable:true,value:function stream(){
-        const file=this;
-        let rest=null,at=0;
-        return new ReadableStream({__proto__:null,type:"bytes",pull:internal(async c=>{
-            // In parts, as the queue is bounded.
-            rest??=await owned(bytes(file));
-            const size=min(len(rest)-at,1048576);
-            if(size){enqueueByte(c,new Bytes(new Bytes(backing(rest),at,size)));at+=size}
-            if(at===len(rest)){rest=null;finishByte(c)}
-        })},{__proto__:null,highWaterMark:0});
-    }});
+    function blobStream(file,text){
+        const size=C.blobSize(file),decoder=text?new Decoder():null;
+        let at=0;
+        // Copy only the requested range. A decoder belongs to one stream so a
+        // split UTF-8 sequence can finish in the next pull, including at EOF.
+        return new ReadableStream({__proto__:null,type:text?undefined:"bytes",pull:internal(async c=>{
+            if(at<size){
+                const end=min(size,at+(text?65536:1048576));
+                const bytes=blob(file,"range",at,end);
+                at=end;
+                if(text){
+                    const chunk=decode(decoder,bytes,{__proto__:null,stream:at<size});
+                    if(chunk)enqueueDefault(c,chunk);
+                }else enqueueByte(c,bytes);
+            }
+            if(at===size){
+                file=null;
+                if(text)finishDefault(c);else finishByte(c);
+            }
+        }),cancel(){file=null}},{__proto__:null,highWaterMark:0});
+    }
+    share(C.BlobPrototype,"stream",{__proto__:null,writable:true,configurable:true,
+        value:{stream(){return blobStream(this,false)}}.stream});
+    share(C.BlobPrototype,"textStream",{__proto__:null,writable:true,configurable:true,
+        value:{textStream(){return blobStream(this,true)}}.textStream});
     const classes=[ReadableStream,ReadableStreamDefaultReader,ReadableStreamDefaultController,
         ReadableStreamBYOBReader,ReadableStreamBYOBRequest,ReadableByteStreamController,
         WritableStream,WritableStreamDefaultWriter,WritableStreamDefaultController,

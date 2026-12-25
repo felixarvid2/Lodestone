@@ -22,6 +22,10 @@ pub const MAX_SYSTEM_FACES: usize = 64;
 /// The largest font file (bytes) that is loaded. Larger files are skipped without being read.
 pub const MAX_FONT_FILE_BYTES: u64 = 32 * 1024 * 1024;
 
+/// The most bytes of fonts [`FontContext::with_font_data`](crate::FontContext::with_font_data)
+/// keeps. What does not fit is skipped.
+pub const MAX_FONT_DATA_BYTES: u64 = 48 * 1024 * 1024;
+
 /// Bound on the lookup caches (distinct names, distinct fallback characters).
 const MAX_CACHE_ENTRIES: usize = 1024;
 
@@ -83,7 +87,7 @@ impl SystemFonts {
             system_fonts: false,
         });
         let mut supplied = Vec::new();
-        let mut remaining = MAX_FONT_FILE_BYTES;
+        let mut remaining = MAX_FONT_DATA_BYTES;
         let mut faces = MAX_SYSTEM_FACES;
         for data in files.into_iter().take(MAX_SYSTEM_FACES) {
             if data.is_empty() || data.len() as u64 > remaining {

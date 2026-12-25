@@ -58,6 +58,7 @@ mod compression;
 mod encoding;
 mod pattern;
 mod url;
+pub(super) use url::hyperlink;
 
 use base64::{
     Engine as _, alphabet,
@@ -66,15 +67,38 @@ use base64::{
 };
 use boa_engine::{
     Context, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, js_string,
+    object::{ConstructorBuilder, FunctionObjectBuilder},
+    property::Attribute,
 };
 
 use super::{
-    errors, illegal,
+    Native, errors, illegal,
     lazy::{self, Lazy},
     navigation::state::{HistoryState, MAX_DATA_BYTES},
+    observer,
     transferables::Transferables,
     type_error,
 };
+
+/// Web IDL gives accessor functions their own names and arities.
+fn attribute(b: &mut ConstructorBuilder<'_>, name: &str, read: Native, write: Option<Native>) {
+    let get = FunctionObjectBuilder::new(b.context().realm(), NativeFunction::from_fn_ptr(read))
+        .name(JsString::from(format!("get {name}")))
+        .length(0)
+        .build();
+    let set = write.map(|f| {
+        FunctionObjectBuilder::new(b.context().realm(), observer::native(f))
+            .name(JsString::from(format!("set {name}")))
+            .length(1)
+            .build()
+    });
+    b.accessor(
+        JsString::from(name),
+        Some(get),
+        set,
+        Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
+    );
+}
 
 /// Most text or data that one call converts, and most that one `Blob` holds: as much as a
 /// document or a picture has.
@@ -226,7 +250,10 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         .get(js_string!("BlobPrototype"), ctx)?
         .as_object()
         .ok_or_else(illegal)?;
-    let mut surface = vec![(&blob, "stream", lazy::METHOD)];
+    let mut surface = vec![
+        (&blob, "stream", lazy::METHOD),
+        (&blob, "textStream", lazy::METHOD),
+    ];
     surface.extend(STREAM_GLOBALS.iter().map(|&k| (&global, k, lazy::HIDDEN)));
     let ensure = lazy.defer_with(ctx, &STREAMS, &surface, Some(captured))?;
     ctx.insert_data(Streams(ensure));
@@ -250,6 +277,7 @@ pub(super) static STREAMS: lazy::Binding = lazy::Binding {
         compression::step,
         encoding::transfer,
         super::fetch::watch_signal,
+        blob_bytes,
     ],
 };
 

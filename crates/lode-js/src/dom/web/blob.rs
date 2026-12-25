@@ -41,6 +41,17 @@ fn allocate(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     .into())
 }
 
+// The private slice and stream operations supply offsets into immutable data.
+fn range<'a>(b: &'a [u8], offsets: &[JsValue]) -> JsResult<&'a [u8]> {
+    let index = |i: usize, default: usize| {
+        offsets
+            .get(i)
+            .and_then(JsValue::as_number)
+            .map_or(default, |n| n as usize)
+    };
+    b.get(index(0, 0)..index(1, b.len())).ok_or_else(illegal)
+}
+
 fn append(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let target = args
         .first()
@@ -48,27 +59,27 @@ fn append(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
         .ok_or_else(illegal)?;
     let value = args.get(1).ok_or_else(illegal)?;
     let part = if let Some(s) = value.as_string() {
-        if s.len() > MAX_BYTES {
+        let native = args.get(2).and_then(JsValue::as_boolean) == Some(true);
+        // Each CRLF pair may become one byte. Bound the input before
+        // conversion and charge only the resulting bytes below.
+        if s.len() > if native { 2 * MAX_BYTES } else { MAX_BYTES } {
             return Err(errors::exception(
                 &exception_proto(ctx)?,
                 "QuotaExceededError",
                 "Blob byte limit",
             ));
         }
-        s.to_std_string_lossy().into_bytes()
+        let text = s.to_std_string_lossy();
+        if native && text.contains('\r') {
+            text.replace("\r\n", "\n").replace('\r', "\n").into_bytes()
+        } else {
+            text.into_bytes()
+        }
     } else if let Some(obj) = value.as_object().filter(|o| o.is::<Data>()) {
         let d = obj.downcast_ref::<Data>().ok_or_else(illegal)?;
-        let b = d.bytes.borrow();
-        let index = |i: usize, default: usize| {
-            args.get(i)
-                .and_then(JsValue::as_number)
-                .map_or(default, |n| n as usize)
-        };
-        b.get(index(2, 0)..index(3, b.len()))
-            .ok_or_else(illegal)?
-            .to_vec()
+        range(&d.bytes.borrow(), &args[2..])?.to_vec()
     } else {
-        encoding::bytes(value, ctx)?
+        encoding::available_bytes(value, ctx)?
     };
     let d = target.downcast_ref::<Data>().ok_or_else(illegal)?;
     let mut b = d.bytes.borrow_mut();
@@ -103,7 +114,7 @@ fn read(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         .ok_or_else(illegal)?;
     let d = obj.downcast_ref::<Data>().ok_or_else(illegal)?;
     let b = d.bytes.borrow();
-    let buffer = JsArrayBuffer::from_bytes(&b, ctx)?;
+    let buffer = JsArrayBuffer::from_bytes(range(&b, &args[1..])?, ctx)?;
     Ok(JsUint8Array::from_array_buffer(buffer, ctx)?.into())
 }
 

@@ -87,8 +87,8 @@
                 case "Date":return new D(a[0]);
                 case "RegExp":return new R(a[0],a[1]);
                 case "Box":return O(a[0]);
-                case "Blob":return blob(a[0],"fromBytes",a[1]);
-                case "File":return blob(a[0],"fromBytes",a[1],a[2],a[3]);
+                case "Blob":return blob(a[0],"serializedBytes",a[1]);
+                case "File":return blob(a[0],"serializedBytes",a[1],a[2],a[3]);
                 case "View":return new types[a[0]](a[1],a[2],a[3]);
                 case "Exception":return new Exception(a[0],a[1]);
                 case "ImageData":

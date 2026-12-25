@@ -37,8 +37,8 @@ fn compile_all() {
         (
             "streams.js",
             format!(
-                "(function (record, share, C, open, step, move, watch) {{ const S = ({})\
-                 (record, share, C, move, watch);\n({})\
+                "(function (record, share, C, open, step, move, watch, blob) {{ const S = ({})\
+                 (record, share, C, move, watch, blob);\n({})\
                  (C, share, S.TransformStream, S.enqueue, open, step);\nreturn S; }})",
                 dom("web/streams.js"),
                 dom("web/compression.js")
