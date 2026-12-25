@@ -2,6 +2,7 @@
 //! There is no browsing context, script engine, resource callback or font
 //! lookup outside the bundled faces. Only local fragment links are followed.
 pub mod bounds;
+mod canvas;
 mod filter;
 mod image;
 pub mod inline;
@@ -42,6 +43,7 @@ fn shape_path(source: &str, viewport: (f32, f32)) -> Option<Path> {
 mod shapes;
 mod style;
 mod text;
+use canvas::{Canvas, Cover, Part};
 pub use image::Pictures;
 use lode_image::{DecodedImage, Drawing, ImageError, ImageLimits, NaturalSize};
 use roxmltree::{Document, ParsingOptions};
@@ -49,7 +51,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 use style::Style;
-use tiny_skia::{self as sk, FillRule, Mask, Path, Pixmap, Transform};
+use tiny_skia::{self as sk, FillRule, Mask, Path, Transform};
 
 type N<'a> = roxmltree::Node<'a, 'a>;
 const MAX_SIDE: u32 = 4096;
@@ -208,6 +210,9 @@ fn fit(n: N<'_>, size: (f32, f32), own: (f32, f32)) -> ((f32, f32), (f32, f32)) 
     ((sx, sy), start)
 }
 
+/// Most canvases whose bytes are kept for the next ones.
+const MAX_SPARES: usize = 4;
+
 struct Scene<'a> {
     ids: HashMap<&'a str, N<'a>>,
     rules: Vec<style::Rule<'a>>,
@@ -227,6 +232,8 @@ struct Scene<'a> {
     limits: ImageLimits,
     /// How many bytes more pictures may take.
     picture_bytes: u64,
+    /// The bytes of canvases that are not in use any more, all zero.
+    spares: Vec<Vec<u8>>,
 }
 impl<'a> Scene<'a> {
     fn new(
@@ -250,6 +257,17 @@ impl<'a> Scene<'a> {
             given: None,
             limits: ImageLimits::default(),
             picture_bytes: 0,
+            spares: Vec::new(),
+        }
+    }
+    /// A clear canvas of `w` × `h` px.
+    fn canvas(&mut self, w: u32, h: u32) -> Option<Canvas> {
+        Canvas::new(w, h, self.spares.pop())
+    }
+    /// Takes back a canvas that nothing shows any more.
+    fn spare(&mut self, canvas: Canvas) {
+        if self.spares.len() < MAX_SPARES {
+            self.spares.push(canvas.into_clear());
         }
     }
     fn visit(&mut self, n: N<'_>) -> Option<()> {
@@ -276,7 +294,7 @@ impl<'a> Scene<'a> {
         self.work = self.work.checked_sub(cost)?;
         Some(())
     }
-    fn draw(&mut self, pix: &mut Pixmap, p: Path, style: &Style<'a>, sp: Space) -> Option<()> {
+    fn draw(&mut self, pix: &mut Canvas, p: Path, style: &Style<'a>, sp: Space) -> Option<()> {
         let fade = std::mem::replace(&mut self.fade, 1.);
         self.work(&p, sp, (pix.width(), pix.height()))?;
         for key in style.paint_order() {
@@ -304,7 +322,7 @@ impl<'a> Scene<'a> {
                 }
                 self.layers = self.layers.checked_sub(area * 4)?;
                 self.work = self.work.checked_sub(area)?;
-                let mut tile = Pixmap::new(iw, ih)?;
+                let mut tile = self.canvas(iw, ih)?;
                 let content = Space {
                     t: Transform::from_scale(iw as f32 / w, ih as f32 / h),
                     depth: sp.depth + 1,
@@ -334,8 +352,8 @@ impl<'a> Scene<'a> {
                     },
                     rule(style.get("fill-rule")),
                     sp.t,
-                    None,
                 );
+                self.spare(tile);
                 self.layers += area * 4;
                 continue;
             }
@@ -347,7 +365,7 @@ impl<'a> Scene<'a> {
                 ..Default::default()
             };
             if key == "fill" {
-                pix.fill_path(&p, &paint, rule(style.get("fill-rule")), sp.t, None)
+                pix.fill_path(&p, &paint, rule(style.get("fill-rule")), sp.t)
             } else if let Some(stroke) = style.stroke(&p) {
                 if style.get("vector-effect") == "non-scaling-stroke" {
                     pix.stroke_path(
@@ -355,10 +373,9 @@ impl<'a> Scene<'a> {
                         &paint,
                         &stroke,
                         Transform::identity(),
-                        None,
                     );
                 } else {
-                    pix.stroke_path(&p, &paint, &stroke, sp.t, None)
+                    pix.stroke_path(&p, &paint, &stroke, sp.t)
                 }
             }
         }
@@ -416,15 +433,22 @@ impl<'a> Scene<'a> {
         }
         Some(mask)
     }
-    /// What a `<mask>` lets through. Its region (`x`, `y`, `width`, `height`) is not applied,
-    /// and `maskContentUnits` is `userSpaceOnUse`.
-    fn mask(&mut self, root: N<'a>, sp: Space, (w, h): (u32, u32)) -> Option<Mask> {
+    /// What a `<mask>` lets through of `within`, on a canvas of `w` × `h` px; `Some(None)` is
+    /// nothing. Its region (`x`, `y`, `width`, `height`) is not applied, and `maskContentUnits`
+    /// is `userSpaceOnUse`.
+    fn mask(
+        &mut self,
+        root: N<'a>,
+        sp: Space,
+        (w, h): (u32, u32),
+        within: Part,
+    ) -> Option<Option<Cover>> {
         self.visit(root)?;
         if sp.depth > MAX_DEPTH {
             return None;
         }
         let st = Style::default().cascade(root, &self.rules, &mut self.bytes_left)?;
-        let mut layer = Pixmap::new(w, h)?;
+        let mut layer = self.canvas(w, h)?;
         let here = Space {
             depth: sp.depth + 1,
             ..sp
@@ -437,9 +461,11 @@ impl<'a> Scene<'a> {
         } else {
             sk::MaskType::Luminance
         };
-        Some(Mask::from_pixmap(layer.as_ref(), kind))
+        let cover = layer.cover(within, kind);
+        self.spare(layer);
+        Some(cover)
     }
-    fn text(&mut self, pix: &mut Pixmap, n: N<'a>, s: &Style<'a>, sp: Space) -> Option<()> {
+    fn text(&mut self, pix: &mut Canvas, n: N<'a>, s: &Style<'a>, sp: Space) -> Option<()> {
         let (_, pieces) = self.lay_out_text(n, s, sp.size)?;
         for piece in pieces {
             if piece.style.get("visibility") != "hidden"
@@ -514,7 +540,7 @@ impl<'a> Scene<'a> {
     }
     fn node(
         &mut self,
-        pix: &mut Pixmap,
+        pix: &mut Canvas,
         n: N<'a>,
         parent: &Style<'a>,
         mut sp: Space,
@@ -585,25 +611,28 @@ impl<'a> Scene<'a> {
             self.layers = before;
             return Some(());
         };
-        let mut mask = None;
+        let mut cover = None;
         if clip.is_some() {
-            mask = Some(self.clip_mask(&clips, (0, 0), (w, h))?);
+            let mask = self.clip_mask(&clips, (0, 0), (w, h))?;
+            cover = Some(Cover { mask, at: (0, 0) });
         }
         if let Some(root) = luminance {
             self.layers = self.layers.checked_sub(area * 5)?;
             self.work = self.work.checked_sub(area)?;
-            let m = self.mask(root, sp, (w, h))?;
-            match &mut mask {
-                Some(clip) => {
-                    for (a, b) in clip.data_mut().iter_mut().zip(m.data()) {
-                        *a = (u16::from(*a) * u16::from(*b) / 255) as u8;
-                    }
-                }
-                None => mask = Some(m),
+            let within = layer.used().moved(at);
+            let Some(mut mask) = self.mask(root, sp, (w, h), within)? else {
+                self.layers = before;
+                self.spare(layer);
+                return Some(());
+            };
+            if let Some(clip) = &cover {
+                mask.and(&clip.mask);
             }
+            cover = Some(mask);
         }
         self.layers = before;
-        paste::paste(pix, &layer, at, opacity, mask.as_ref());
+        pix.paste(&layer, at, opacity, cover.as_ref());
+        self.spare(layer);
         Some(())
     }
     /// The content of `n` through `clips`, on an image as large as they are. Out of line, as
@@ -611,7 +640,7 @@ impl<'a> Scene<'a> {
     #[inline(never)]
     fn clipped(
         &mut self,
-        pix: &mut Pixmap,
+        pix: &mut Canvas,
         n: N<'a>,
         s: &Style<'a>,
         mut sp: Space,
@@ -624,13 +653,23 @@ impl<'a> Scene<'a> {
         let before = self.layers;
         self.layers = self.layers.checked_sub(area * 5)?;
         self.work = self.work.checked_sub(area)?;
-        let mask = self.clip_mask(clips, at, size)?;
-        let mut layer = Pixmap::new(size.0, size.1)?;
+        // One that is as large as the drawing is common (of all that lottie draws).
+        let all = clips
+            .iter()
+            .any(|c| c.sp.valid() && canvas::covers(&c.path, c.sp.t, at, size));
+        let mask = match all {
+            true => None,
+            false => Some(self.clip_mask(clips, at, size)?),
+        };
+        let mut layer = self.canvas(size.0, size.1)?;
         sp.t = sp.t.post_translate(-at.0 as f32, -at.1 as f32);
         self.content(&mut layer, n, s, sp, instance)?;
         self.layers = before;
-        paste::cut(&mut layer, &mask);
-        paste::paste(pix, &layer, at, opacity, None);
+        if let Some(mask) = &mask {
+            layer.cut(mask);
+        }
+        pix.paste(&layer, at, opacity, None);
+        self.spare(layer);
         Some(())
     }
     /// The content of `n` through its filter on an image of its own, and where that image goes on
@@ -644,7 +683,7 @@ impl<'a> Scene<'a> {
         mut sp: Space,
         canvas: (u32, u32),
         instance: bool,
-    ) -> Option<Option<(Pixmap, (i32, i32))>> {
+    ) -> Option<Option<(Canvas, (i32, i32))>> {
         let (at, (w, h)) = filter.as_ref().map_or(((0, 0), canvas), |f| (f.at, f.size));
         if w == 0 || h == 0 {
             return Some(None);
@@ -652,11 +691,13 @@ impl<'a> Scene<'a> {
         let area = u64::from(w) * u64::from(h);
         self.layers = self.layers.checked_sub(area * 4)?;
         self.work = self.work.checked_sub(area)?;
-        let mut layer = Pixmap::new(w, h)?;
+        let mut layer = self.canvas(w, h)?;
         sp.t = sp.t.post_translate(-at.0 as f32, -at.1 as f32);
         self.content(&mut layer, n, s, sp, instance)?;
         let layer = match filter {
-            Some(f) => f.apply(layer, self.layers + area * 4),
+            Some(f) => f
+                .apply(layer.into_pixmap(), self.layers + area * 4)
+                .map(Canvas::of),
             None => Some(layer),
         };
         Some(layer.map(|l| (l, at)))
@@ -680,7 +721,7 @@ impl<'a> Scene<'a> {
     }
     fn content(
         &mut self,
-        pix: &mut Pixmap,
+        pix: &mut Canvas,
         n: N<'a>,
         s: &Style<'a>,
         sp: Space,
@@ -965,7 +1006,7 @@ fn render(
     scene.given = given;
     scene.limits = *limits;
     scene.picture_bytes = image::MAX_BYTES;
-    let mut pix = Pixmap::new(width, height).ok_or_else(invalid)?;
+    let mut pix = Canvas::new(width, height, None).ok_or_else(invalid)?;
     let sp = Space {
         t: Transform::from_scale(width as f32 / size.0, height as f32 / size.1),
         size,
@@ -993,7 +1034,8 @@ fn render(
         before
     };
     done.ok_or_else(invalid)?;
-    let image = DecodedImage::from_premultiplied(width, height, pix.take()).ok_or_else(invalid)?;
+    let image = DecodedImage::from_premultiplied(width, height, pix.into_pixmap().take())
+        .ok_or_else(invalid)?;
     Ok((image, natural))
 }
 

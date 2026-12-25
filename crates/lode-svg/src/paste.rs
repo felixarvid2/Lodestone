@@ -3,33 +3,34 @@
 
 use tiny_skia::{Mask, Pixmap};
 
-/// Puts `layer`, faded to `opacity`, on `pix` at `at`. `mask` has the size of `pix`. The pixels
-/// are those of [`Pixmap::draw_pixmap`].
+use crate::canvas::{Cover, Part};
+
+/// Puts what `layer` has in the part `to` of `pix`, faded to `opacity`, there when it is at `at`.
+/// `to` is in all of them. The pixels are those of [`Pixmap::draw_pixmap`].
 pub(crate) fn paste(
     pix: &mut Pixmap,
+    to: Part,
     layer: &Pixmap,
     at: (i32, i32),
     opacity: f32,
-    mask: Option<&Mask>,
+    cover: Option<&Cover>,
 ) {
-    let (w, h) = (pix.width() as i64, pix.height() as i64);
-    let (x, y) = (i64::from(at.0), i64::from(at.1));
-    let (left, top) = (x.max(0), y.max(0));
-    let right = (x + i64::from(layer.width())).min(w);
-    let bottom = (y + i64::from(layer.height())).min(h);
-    if left >= right || top >= bottom {
-        return;
-    }
     let opacity = opacity.clamp(0., 1.);
-    let row = |from: i64, y: i64, width: i64| (y * width + from) as usize;
-    let count = (right - left) as usize;
+    // The index of the first pixel of `line` in a picture that is `width` px wide and at `at`.
+    let row = |line: i32, width: u32, at: (i32, i32)| {
+        (line - at.1) as usize * width as usize + (to.left - at.0) as usize
+    };
+    let (w, count) = (pix.width(), (to.right - to.left) as usize);
     let data = pix.data_mut();
-    for line in top..bottom {
-        let to = row(left, line, w);
-        let from = row(left - x, line - y, i64::from(layer.width()));
-        let to_row = &mut data[to * 4..(to + count) * 4];
+    for line in to.top..to.bottom {
+        let start = row(line, w, (0, 0));
+        let from = row(line, layer.width(), at);
+        let to_row = &mut data[start * 4..(start + count) * 4];
         let from_row = &layer.data()[from * 4..(from + count) * 4];
-        let cover = mask.map(|m| &m.data()[to..to + count]);
+        let cover = cover.map(|c| {
+            let from = row(line, c.mask.width(), c.at);
+            &c.mask.data()[from..from + count]
+        });
         for (i, (d, s)) in to_row
             .chunks_exact_mut(4)
             .zip(from_row.chunks_exact(4))
@@ -62,14 +63,23 @@ fn over(d: &mut [u8], s: &[u8], opacity: f32, cover: f32) {
     }
 }
 
-/// Takes from `layer` what `mask`, of its size, leaves out, as [`Pixmap::apply_mask`] does.
-pub(crate) fn cut(layer: &mut Pixmap, mask: &Mask) {
-    for (p, &m) in layer.data_mut().chunks_exact_mut(4).zip(mask.data()) {
-        if m == 255 || p[3] == 0 {
-            continue;
-        }
-        for v in p {
-            *v = ((u16::from(*v) * u16::from(m) + 255) >> 8) as u8;
+/// Takes from the part `of` of `layer` what `mask`, of the size of the layer, leaves out, as
+/// [`Pixmap::apply_mask`] does.
+pub(crate) fn cut(layer: &mut Pixmap, of: Part, mask: &Mask) {
+    let w = layer.width() as usize;
+    for y in of.top..of.bottom {
+        let (from, to) = (
+            y as usize * w + of.left as usize,
+            y as usize * w + of.right as usize,
+        );
+        let row = layer.data_mut()[from * 4..to * 4].chunks_exact_mut(4);
+        for (p, &m) in row.zip(&mask.data()[from..to]) {
+            if m == 255 || p[3] == 0 {
+                continue;
+            }
+            for v in p {
+                *v = ((u16::from(*v) * u16::from(m) + 255) >> 8) as u8;
+            }
         }
     }
 }
@@ -130,7 +140,12 @@ mod tests {
                     let mut theirs = ours.clone();
                     let layer = dice.picture(47, 33);
                     let mask = masked.then(|| dice.mask(61, 40));
-                    paste(&mut ours, &layer, at, opacity, mask.as_ref());
+                    let all = Part::of(61, 40);
+                    let to = all.and(Part::of(47, 33).moved(at));
+                    let cover = mask.clone().map(|mask| Cover { mask, at: (0, 0) });
+                    if !to.is_empty() {
+                        paste(&mut ours, to, &layer, at, opacity, cover.as_ref());
+                    }
                     let paint = PixmapPaint {
                         opacity,
                         ..Default::default()
@@ -151,7 +166,7 @@ mod tests {
         let mut ours = dice.picture(61, 40);
         let mut theirs = ours.clone();
         let mask = dice.mask(61, 40);
-        cut(&mut ours, &mask);
+        cut(&mut ours, Part::of(61, 40), &mask);
         theirs.apply_mask(&mask);
         assert!(ours.data() == theirs.data());
     }

@@ -831,3 +831,99 @@ fn a_large_file_has_a_smaller_raster_and_its_own_size() {
     let i = decode(b"<svg viewBox='0 0 6 6' width='60'/>", &limits).unwrap();
     assert!(i.width() * i.height() <= 100 && i.width() >= 9);
 }
+
+/// What is drawn on a layer is in the part that the layer knows of, however wide, pointed and
+/// turned it is: a layer that is given back checks that it is clear.
+#[test]
+fn layers_know_where_they_are_drawn_on() {
+    let mut seed = 5u32;
+    let mut dice = move |n: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed >> 8) % n
+    };
+    let mut drawn = 0;
+    for _ in 0..400 {
+        let mut shapes = String::new();
+        for _ in 0..1 + dice(2) {
+            let at = |dice: &mut dyn FnMut(u32) -> u32| dice(40) as i32 - 20;
+            let (a, b, c) = (at(&mut dice), at(&mut dice), at(&mut dice));
+            let shape = match dice(5) {
+                0 => format!("<path d='M{a},{b} L{c},{a} L{b},{c}' "),
+                1 => format!("<path d='M{a},{b} L{c},{b} L{a},{}' ", b + 3),
+                2 => format!("<path d='M{a},{b} C{c},{a} {b},{c} {c},{c}z' "),
+                3 => format!("<rect x='{a}' y='{b}' width='{}' height='9' ", 1 + dice(60)),
+                _ => format!("<line x1='{a}' y1='{b}' x2='{c}' y2='{a}' "),
+            };
+            let join = ["miter", "round", "bevel"][dice(3) as usize];
+            let cap = ["butt", "square", "round"][dice(3) as usize];
+            shapes += &format!(
+                "{shape} fill='{}' stroke='#00f' stroke-width='{}' stroke-linejoin='{join}' \
+                 stroke-linecap='{cap}' stroke-miterlimit='{}' transform='rotate({}) skewX({}) \
+                 scale({},1)' vector-effect='{}'/>",
+                ["red", "none", "url(#p)"][dice(3) as usize],
+                [0, 1, 7, 20][dice(4) as usize],
+                [1, 4, 30][dice(3) as usize],
+                dice(90),
+                dice(50),
+                [1, 3][dice(2) as usize],
+                ["none", "non-scaling-stroke"][dice(2) as usize],
+            );
+        }
+        let with = [
+            "opacity='.5'",
+            "clip-path='url(#all)'",
+            "clip-path='url(#some)'",
+            "mask='url(#m)'",
+            "filter='url(#f)'",
+            "mask='url(#m)' clip-path='url(#some)' opacity='.7'",
+        ];
+        let (outer, inner) = (with[dice(6) as usize], with[dice(6) as usize]);
+        let xml = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='-150 -150 300 300' width='300' height='300'>\
+             <clipPath id='all'><rect x='-150' y='-150' width='300' height='300'/></clipPath>\
+             <clipPath id='some'><circle r='99'/></clipPath>\
+             <mask id='m'><path d='M-99,-99 L99,-50 L-50,99z' fill='#fff' stroke='#888'/></mask>\
+             <filter id='f'><feOffset dx='4' dy='3'/></filter>\
+             <pattern id='p' width='9' height='9' patternUnits='userSpaceOnUse'>\
+             <rect width='5' height='5' opacity='.5'/><circle r='3'/></pattern>\
+             <g {outer}>{shapes}<g {inner}>{shapes}</g></g></svg>"
+        );
+        let image = decode(xml.as_bytes(), &ImageLimits::default());
+        drawn += usize::from(image.is_ok_and(|i| i.rgba().iter().any(|&b| b != 0)));
+    }
+    assert!(drawn > 200, "{drawn}");
+}
+
+/// A clip that has the whole drawing in it changes nothing, whichever way it is written.
+#[test]
+fn a_clip_around_everything_leaves_all() {
+    let draw = |clip: &str| {
+        let xml = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'>\
+             <clipPath id='c'>{clip}</clipPath><g clip-path='url(#c)'>\
+             <circle cx='20' cy='20' r='19.5' fill='red'/></g></svg>"
+        );
+        let image = decode(xml.as_bytes(), &ImageLimits::default()).unwrap();
+        image.rgba().to_vec()
+    };
+    let whole = draw("<circle cx='20' cy='20' r='99'/>");
+    for clip in [
+        "<rect width='40' height='40'/>",
+        "<path d='M0,0 L40,0 L40,40 L0,40z'/>",
+        "<path d='M0,0 L0,40 L40,40 L40,0 L0,0'/>",
+        "<rect x='-5' y='-9' width='30' height='30' transform='scale(2)'/>",
+        "<circle r='1'/><rect width='40' height='40'/>",
+    ] {
+        assert!(draw(clip) == whole, "{clip}");
+    }
+    for clip in [
+        "<rect width='40' height='39'/>",
+        "<rect width='40' height='40' transform='rotate(9)'/>",
+        "<path d='M0,0 L40,40 L40,0 L0,40z'/>",
+        "<path d='M0,0 L40,0 L40,40z'/>",
+    ] {
+        assert!(draw(clip) != whole, "{clip}");
+    }
+}
