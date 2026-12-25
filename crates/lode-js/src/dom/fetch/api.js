@@ -1,6 +1,6 @@
 // Trusted bootstrap. Keep the network constructors private and route every
 // request and every request-header edit through the host's normalizer.
-(function (P, expose, C, beacon, blobBytes, encodeParts, uploadBytes, formControls, decodeForm) {
+(function (P, expose, C, beacon, blobBytes, encodeParts, uploadBytes, formControls, decodeForm, mediaType) {
     "use strict";
     const RawRequest=C.RawRequest, start=C.start, streams=C.streams;
     const get=P.weakMapGet, set=P.weakMapSet, WeakMap=P.WeakMap;
@@ -689,7 +689,9 @@
             },
             async blob(){
                 const s=required(store,this);
-                return blobBytes(s.streaming?(await owned(bufferStream(s))).data:consume(s),"fromBytes",find(s.headers,"content-type")??"");
+                const data=s.streaming?(await owned(bufferStream(s))).data:consume(s);
+                const type=mediaType(find(s.headers,"content-type"),false);
+                return blobBytes(data,"serializedBytes",type===null?"":type[0]);
             },
             async bytes(){
                 const s=required(store,this),data=s.streaming?(await owned(bufferStream(s))).data:consume(s);
@@ -799,7 +801,8 @@
         },
         text:decodeText,
         copy:snapshot,
-        blob:(bytes,type)=>blobBytes(bytes,"fromBytes",type)
+        mediaType,
+        blob:(bytes,type)=>blobBytes(bytes,"serializedBytes",type)
     };
     const accessor=(ctor,k)=>P.uncurry(P.getOwnPropertyDescriptor(ctor.prototype,k).get);
     const xhr=P.freeze({__proto__:null,

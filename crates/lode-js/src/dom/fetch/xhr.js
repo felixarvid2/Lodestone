@@ -47,26 +47,24 @@
         s.bytes=s.value=null;
     }
     const types={__proto__:null,"":1,arraybuffer:1,blob:1,document:1,json:1,text:1};
-    // The final MIME type: the page's override, else the response's, else XML (XHR §3.7.6).
+    // Keep the serialization, essence and charset together. An override
+    // without a charset still uses the response's encoding label.
     function finalType(s) {
-        const own=s.mime===null?header(responseHeaders(s.incoming),"content-type"):s.mime;
-        return own===null||own===""?"text/xml":own;
-    }
-    function charset(type) {
-        const m=exec(/;[\t ]*charset[\t ]*=[\t ]*"?([^\t ;"]+)/i,type);
-        return m===null?undefined:m[1];
+        const type=readXHR.mediaType(header(responseHeaders(s.incoming),"content-type"),false)
+            ??["text/xml","text/xml",undefined];
+        return s.mime===null?type:[s.mime[0],s.mime[1],s.mime[2]??type[2]];
     }
     // The document of the response, or null: XML by its type, HTML only when asked for a document.
     function documentOf(s,html) {
         if (s.bytes===null) return null;
-        const type=finalType(s),m=exec(/^[\t ]*([^\t ;]*)/,type);
-        return parseResponse(readXHR.text(s.bytes,charset(type)),m[1],html);
+        const type=finalType(s);
+        return parseResponse(readXHR.text(s.bytes,type[2]),type[1],html);
     }
     // Made on the first read, and the same object from then on.
     function value(s) {
         if (s.value===null && s.ready===4 && s.bytes!==null) {
             if (s.type==="arraybuffer") s.value={__proto__:null,v:readXHR.copy(s.bytes)};
-            else if (s.type==="blob") s.value={__proto__:null,v:readXHR.blob(s.bytes,finalType(s))};
+            else if (s.type==="blob") s.value={__proto__:null,v:readXHR.blob(s.bytes,finalType(s)[0])};
             else if (s.type==="document") s.value={__proto__:null,v:documentOf(s,true)};
             else {
                 let v=null;
@@ -179,7 +177,7 @@
         if (s.active!==active) return;
         const loaded=result.loaded;
         s.bytes=result.bytes;
-        if (s.type===""||s.type==="text") s.text=readXHR.text(s.bytes,charset(finalType(s)));
+        if (s.type===""||s.type==="text") s.text=readXHR.text(s.bytes,finalType(s)[2]);
         if (loaded && s.ready<3) {
             transition(xhr,s,3);
             if (s.active!==active) return;
@@ -304,10 +302,10 @@
         overrideMimeType(mime) {
             const s=state(this);
             if (!arguments.length) throw new Invalid("Expected a MIME type");
-            mime=str(mime);
+            mime=scalar(mime);
             if (s.ready>=3) invalid();
-            s.mime=exec(/^[\t\n\r ]*[^\t\n\r \/;]+\/[^\t\n\r \/;]+[\t\n\r ]*(;|$)/,mime)===null
-                ?"application/octet-stream":mime;
+            s.mime=readXHR.mediaType(mime,true)
+                ??["application/octet-stream","application/octet-stream",undefined];
         }
         get timeout() {return state(this).timeout}
         set timeout(value) {

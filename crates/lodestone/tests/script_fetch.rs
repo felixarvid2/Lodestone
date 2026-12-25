@@ -1178,6 +1178,58 @@ fn xhr_cannot_follow_a_redirect_blocked_by_connect_src() {
 }
 
 #[test]
+fn blob_metadata_uses_the_mime_parser_without_altering_headers_or_transport() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond(
+            "https://a.test/mime",
+            200,
+            &[("Content-Type", "text/plain; charset=windows-1252")],
+            &[0xe5],
+        );
+        let logs = run(
+            &mut v,
+            r#"
+            const load=(mime,type="blob")=>new Promise(resolve=>{
+              const x=new XMLHttpRequest();
+              x.open("GET","/mime");
+              x.responseType=type;
+              x.overrideMimeType(mime);
+              x.onload=()=>resolve(x);
+              x.send();
+            });
+            (async()=>{
+              const lines=[];
+              const x=await load('Text/Plain; X="a;b";CHARSET=GBK; charset=lost');
+              lines.push(x.response.type,structuredClone(x.response).type,
+                x.getResponseHeader("Content-Type"),x.response.size);
+              lines.push((await load("text/bad name")).response.type);
+              lines.push((await load("text/plain;v="+"x".repeat(65536))).response.type);
+              lines.push((await load('text/plain;x=";charset=utf-8"', "text")).response);
+              const value='Multipart/Form-Data; Boundary=AuTo';
+              const req=new Request("/mime",{headers:{"Content-Type":value}});
+              lines.push((await req.blob()).type,req.headers.get("content-type"));
+              const r=new Response("ok",{headers:{"Content-Type":'text/html; charset=GBK, text/html; x="a,b"'}});
+              lines.push((await r.blob()).type,(await new Response(null,{headers:{"content-type":"invalid"}}).blob()).type==="");
+              lines.push(new Blob([],{type:"TEXT/PLAIN; X=Ab"}).type);
+              console.log(lines.join("|"));
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(
+            logs,
+            [
+                "text/plain;x=\"a;b\";charset=GBK|text/plain;x=\"a;b\";charset=GBK|\
+              text/plain; charset=windows-1252|1|application/octet-stream|application/octet-stream|\
+              å|multipart/form-data;boundary=AuTo|Multipart/Form-Data; Boundary=AuTo|\
+              text/html;x=\"a,b\";charset=GBK|true|text/plain; x=ab"
+            ]
+        );
+        assert_eq!(mock.calls().len(), 5);
+    });
+}
+
+#[test]
 fn response_blob_preserves_exposed_type_and_binary_data() {
     big_stack(|| {
         let (mut v, mock) = setup("");
