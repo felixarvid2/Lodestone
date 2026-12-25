@@ -92,6 +92,12 @@ about the engine and does not count for the exit test.
 | 2026-12-22 | Agent container, sandboxed (development run, does not count) | 40 / 50 | 041 and 044 show their sign-in forms. 042 is blank. 9 loads unfinished: 003, 010, 021, 023, 025, 026, 028, 031 and 034. 002 shows only its loading state, as before. The count includes the error pages of 001, 004–007 and 009, which the proxy refuses, and of 039 and 040, which answer that there are too many requests. |
 | 2026-12-22 | Agent container, sandboxed (development run, does not count) | 40 / 50 | 042 shows its whole sign-in form with `--wait 20000`; in the run it is still unfinished when the picture is taken. 10 loads unfinished: 003, 010, 021, 023–026, 028, 031 and 042. The run shared the machine with a build. The count includes the same error pages as the run before. |
 
+Runs of `tasks.py`:
+
+| Date | Where | Tasks done | Notes |
+| --- | --- | ---: | --- |
+| 2026-12-25 | Agent container, in the sandbox (development run, does not count) | 41 / 50 | The nine others are refused here: 001, 004–007 and 009 by the container's egress proxy, 024, 028 (the cart) and 036 by the sites' own protection. 027 needs a fix of `for…in` in the script engine that is not on `main` yet. No process of a tab or frame ended. The browser answered within 252 ms at the longest, and 95 % within 161 ms on all sites but 020 and 022 (229 and 250 ms). |
+
 ## Paired performance comparison (gate 5)
 
 Use a release build on Linux, a system Chromium with its sandbox available, and

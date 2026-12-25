@@ -234,7 +234,7 @@ fn in_items(
             let float_box = BoxNode {
                 kind: BoxKind::Block,
                 node: None,
-                order: 0,
+                order: Default::default(),
                 style: shared,
                 content: BoxContent::Inline(letter_items),
                 extra: None,

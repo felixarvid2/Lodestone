@@ -1846,7 +1846,7 @@ fn background_box(style: &ComputedStyle, rect: Rect) -> LayoutBox {
     LayoutBox {
         kind: BoxKind::AnonymousBlock,
         node: None,
-        order: 0,
+        order: Default::default(),
         style: s,
         dimensions: Dimensions {
             content: rect,
@@ -2118,7 +2118,7 @@ fn line_box(vertical: bool, line: Line, pos: f32, start: f32, len: f32) -> Layou
     LayoutBox {
         kind: BoxKind::AnonymousBlock,
         node: None,
-        order: 0,
+        order: Default::default(),
         style,
         dimensions,
         children: Children::default(),

@@ -310,3 +310,24 @@ fn pointer_events_can_be_restored_inside_an_inert_pointer_subtree() {
     assert_eq!(at(&v, 20.0, 20.0), "back");
     assert_eq!(at(&v, 20.0, 60.0), "target");
 }
+
+/// A link stretched over its card by its `::after`, the usual way to make a whole card one link.
+#[test]
+fn an_empty_pseudo_element_is_a_part_of_its_element() {
+    let v = view(
+        "<!DOCTYPE html><style>body{margin:0;font:16px/20px sans-serif}
+         .card{position:relative;width:100px;height:80px}li{position:relative}
+         ul{margin:0;padding:0;overflow:hidden}
+         #a::after{content:'';position:absolute;inset:0;z-index:1}
+         #off::after{content:'';position:absolute;inset:0;z-index:1;pointer-events:none}
+         #box::before{content:'';display:inline-block;width:30px;height:20px;margin-left:120px}
+         </style><div class=card><a id=a href=x>link</a><ul><li id=in>text</ul></div>
+         <div class=card id=second><b id=off>b</b></div><div id=box style='width:50px'></div>",
+    );
+    assert_eq!(at(&v, 50.0, 30.0), "a");
+    assert_eq!(at(&v, 95.0, 75.0), "a");
+    let hit = v.hit_test(50.0, 70.0).unwrap();
+    assert_eq!(hit.link.unwrap().as_str(), "https://example.test/x");
+    assert_eq!(at(&v, 50.0, 140.0), "second");
+    assert_eq!(at(&v, 130.0, 170.0), "box");
+}
