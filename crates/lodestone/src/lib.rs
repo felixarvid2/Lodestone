@@ -119,6 +119,8 @@ mod windows;
 pub use lode_js::dom::permissions::{
     Decision as WebDecision, GamepadSnapshot, PickedFile, Request as WebRequest, SpeechVoice,
 };
+#[doc(hidden)]
+pub use windows::exercise_mail;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;

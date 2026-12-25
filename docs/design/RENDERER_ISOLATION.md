@@ -458,11 +458,17 @@ others one document may start four, so they cannot take all eight slots.
   handle or graph index. Delivery follows the pump and can be delayed.
 - A message is a structured clone, written as the JSON text of its graph:
   Map, Set, Date, RegExp, BigInt, errors, buffers and their views, holes,
-  repeated references and cycles arrive as they were. Ports and Blobs do
+  repeated references and cycles arrive as they were. Blobs do
   not cross, and a message that holds one is dropped. The text comes from
   another renderer, so the receiver takes only a graph that a page could
   have made: indices within the nodes, and for each kind the fields that
   the codec writes. Other text is skipped.
+- A `MessagePort` crosses with a message. The side that sends it keeps it as a port of the
+  proxy window, and the other side makes a new pair with one end there, so a port can go on to a
+  third process and messages follow it. A line of mail names a port by the number that its first side
+  gave it, and only ports that crossed the same proxy can be named: a compromised renderer reaches
+  no other port. A proxy holds at most 32, all windows of a renderer 128 together. When a port has nobody
+  left, the other side is told and forgets it, and a frame that goes to another origin loses all.
 - Each document that has loaded in the slot fires the iframe's `load` event once.
 - A message is at most 1 MiB of text. The payload of a packet carries the
   mail, one message per line, at most 256 messages and 4 MiB in each
@@ -743,7 +749,7 @@ renderer that breaks one of these rules is ended. When it ends, so do its socket
 ## Remaining work
 
 Perspective transforms, partial coverage and blending, touch capture,
-cross-process restoration of script state, and ports and Blobs in messages remain open. Script
+cross-process restoration of script state, and Blobs in messages remain open. Script
 cannot grant keyboard routing to a different process. GPU
 presentation still rasterizes and combines frames on the CPU. Private fonts,
 HTTP authentication, benchmarking and non-Linux sandboxes are

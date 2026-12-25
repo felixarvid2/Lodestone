@@ -4324,6 +4324,62 @@ fn a_page_sends_its_frame_to_another_origin_by_form_script_link_and_redirect() {
     );
 }
 
+/// Ports cross with a message, also inside its data, and from there on to a third process. What was
+/// written to a port before it left comes along.
+#[test]
+fn message_ports_reach_frames_of_other_origins() {
+    static URLS: std::sync::OnceLock<[String; 2]> = std::sync::OnceLock::new();
+    let inner = Accounts::new("localhost", |_, _| {
+        page(
+            "",
+            "<script>onmessage=e=>{const p=e.ports[0];
+               p.onmessage=m=>p.postMessage('inner '+m.data+' '+m.origin+(m.source===null))}</script>",
+        )
+    });
+    let outer = Accounts::new("localhost", |_, _| {
+        page(
+            "",
+            &format!(
+                "<iframe id=f src='{}'></iframe><script>
+                 const loaded=new Promise(r=>f.onload=r);
+                 const c=new MessageChannel;
+                 c.port1.onmessage=e=>c.port1.postMessage('outer '+e.data);
+                 onmessage=async e=>{{const p=e.data.port;
+                   if(p!==e.ports[0]||e.ports.length!=2)throw 1;
+                   p.onmessage=m=>p.postMessage('echo '+m.data);
+                   await loaded;f.contentWindow.postMessage('take','*',[e.ports[1]]);
+                   parent.postMessage({{deep:[c.port2]}},'*',[c.port2])}}</script>",
+                URLS.get().unwrap()[0]
+            ),
+        )
+    });
+    let site = Accounts::new("127.0.0.1", |_, _| {
+        page(
+            "",
+            &format!(
+                "<iframe id=f src='{}'></iframe><script>const got=[];
+                 const say=m=>{{got.push(m);document.title=got.sort().join('|')}};
+                 const a=new MessageChannel,b=new MessageChannel;
+                 for(const c of [a,b])c.port1.onmessage=e=>say(e.data);
+                 onmessage=e=>{{const p=e.data.deep[0];p.onmessage=m=>say(m.data);p.postMessage(3)}};
+                 a.port1.postMessage(1);b.port1.postMessage(2);
+                 f.onload=()=>{{
+                   f.contentWindow.postMessage({{port:a.port2}},'*',[a.port2,b.port2]);
+                   a.port1.postMessage(4)}}</script>",
+                URLS.get().unwrap()[1]
+            ),
+        )
+    });
+    URLS.set([&inner.url, &outer.url].map(ToString::to_string))
+        .unwrap();
+    let jar = lode_net::CookieJar::new();
+    let mut settings = cookie_settings(&jar);
+    settings.remote = true;
+    let source = broker::Source::remote(site.url.clone(), true).unwrap();
+    let mut s = broker::Session::new(source, settings).unwrap();
+    until(&mut s, "echo 1|echo 4|inner 2 true|outer 3");
+}
+
 /// A sandboxed document in the sandbox process: its scripts and requests have neither the cookies nor
 /// the name of the origin it came from.
 #[test]
