@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::counter_style::{MAX_COUNTER_STYLE_RULES, SheetCounterStyle, parse_counter_style_rule};
 use crate::custom::{
-    PendingValue, contains_substitution, contains_var_env, is_custom_property_name,
+    PendingValue, contains_if, contains_substitution, contains_var_env, is_custom_property_name,
     parse_custom_value, parse_template_with, trim_whitespace,
 };
 use crate::font_face::{MAX_FONT_FACE_RULES, SheetFontFace, parse_font_face_rule};
@@ -329,7 +329,9 @@ fn physical_declarations(
                 && !matches!(&rest[i + 1..], [Token::Ident(_), Token::RParen, ..])
         });
     let subst = if is_content {
-        contains_var_env(rest)
+        // `content` keeps untyped `attr(name)` for box generation, so only the substitution
+        // functions that must run at computed-value time trigger a template here.
+        contains_var_env(rest) || contains_if(rest)
     } else {
         contains_substitution(rest)
     };

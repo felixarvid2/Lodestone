@@ -189,6 +189,19 @@ fn a_transform_that_makes_a_box_scroll_further_lets_its_sticky_boxes_go_further(
 }
 
 #[test]
+fn a_transform_that_grows_the_document_paints_the_canvas_background_again() {
+    let mut v = loaded(
+        "<body style='background:linear-gradient(red,blue)'>\
+         <div id=a style='height:100px;transform:scale(1)'>x</div>",
+    );
+    let before = v.document_height();
+    set(&mut v, "a", "style", "height:100px;transform:scale(10)");
+    assert!(v.document_height() > before + 100.0);
+    v.debug_check_incremental_layout().unwrap();
+    assert!(layout_holds(&v));
+}
+
+#[test]
 fn a_part_of_a_page_with_scrolled_boxes_is_painted() {
     let mut v = loaded(
         "<style>.s{overflow:auto;height:50px}.t{height:900px}</style><div class=s id=s>\

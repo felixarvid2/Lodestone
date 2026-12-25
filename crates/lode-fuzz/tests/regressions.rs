@@ -8,7 +8,7 @@
 
 use std::time::{Duration, Instant};
 
-use lode_fuzz::{fuzz_css, fuzz_html, fuzz_pipeline, fuzz_style_attr};
+use lode_fuzz::{fuzz_css, fuzz_html, fuzz_pipeline, fuzz_relayout, fuzz_style_attr};
 
 /// Generous even for unoptimized test builds on a slow CI machine; a hang or quadratic blow-up
 /// misses it by orders of magnitude.
@@ -839,4 +839,16 @@ fn hostile_theme_color_metas() {
         "(min-width: 1px), ".repeat(5000)
     );
     run_all("hostile theme color", &many_media);
+}
+
+/// Relayout fuzz crash seed 16913 iteration 9709: an animated transform grew the document
+/// while a body background image was propagated to the canvas, and painting only the changed
+/// boxes left the canvas gradient at its old height.
+#[test]
+fn relayout_transform_growing_the_document_repaints_the_canvas_background() {
+    let input = [
+        0x7f, 0x50, 0xf4, 0x1b, 0x46, 0xd1, 0x4f, 0x0d, 0x1a, 0xfd, 0x89, 0xc2, 0x89, 0xb5, 0x6b,
+        0xb8, 0x44, 0x38, 0xf1, 0x21, 0xb5, 0x6b, 0xa8, 0x44, 0x38, 0xf1, 0x21,
+    ];
+    fuzz_relayout(&input);
 }
