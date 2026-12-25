@@ -5732,13 +5732,20 @@ task that grows past about 800 changed lines.
   (fallback percentages against the containing block's width or height, else the initial `auto`);
   `anchor-size()` inside `calc()`/`min()`/`max()`/`clamp()` and as a fallback stays unsupported.
   Tests in `lode-css/tests/anchor.rs` and `lode-layout/src/tests/anchor.rs`.
-- [ ] Complex East Asian predefined counter styles (CSS Counter Styles 3 §7)
+- [x] Complex East Asian predefined counter styles (CSS Counter Styles 3 §7)
   Define `japanese-informal`, `japanese-formal`, `simp-chinese-informal`,
   `simp-chinese-formal`, `trad-chinese-informal`, `trad-chinese-formal`, `korean-hangul-formal`,
   `korean-hanja-informal` and `korean-hanja-formal` as predefined counter styles with the spec's
   grouping, zero and unit rules, available to `list-style-type`, `counter()`, `counters()` and
   `::marker`; representation tests over the range boundaries, zero and negative values, and
   bounded work. Update `features.toml` and the roadmap deviations.
+  Done: `CounterStyleRule`/`System::Complex` implements the nine §7.1 styles with the §7.1.2
+  extended algorithm (four-digit groups, digit and group markers, drop-ones and zero rules,
+  Korean group spaces, range ±(10^16 − 1), `cjk-decimal` fallback) plus the current names and
+  aliases (`japanese`, `korean-hangul`, `korean-hanja`, `simp-chinese`, `trad-chinese`,
+  `cjk-ideographic`); author rules can `extends` them. Tests in `lode-css/src/counter_style.rs`,
+  `lode-css/tests/counter_style.rs` (WPT-derived cases and exact agreement with the spec's
+  additive rules over −9999..9999) and `lodestone/tests/counter_style.rs`.
 - [ ] `ethiopic-numeric` predefined counter style (CSS Counter Styles 3 §7)
   Define the `ethiopic-numeric` style with the spec's grouping (1, 10, 100, 10000) and
   representation rules, usable in `list-style-type`, `counter()`, `counters()` and `::marker`;

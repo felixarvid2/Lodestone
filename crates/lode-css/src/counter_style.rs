@@ -1,16 +1,22 @@
-//! CSS Counter Styles 3: the `@counter-style` rule, the predefined counter styles of §6 and the
-//! algorithms of §3.1 (`cyclic`, `fixed`, `symbolic`, `alphabetic`, `numeric`, `additive`,
-//! `extends`) with `negative`, `prefix`, `suffix`, `range`, `pad` and `fallback`.
+//! CSS Counter Styles 3: the `@counter-style` rule, the predefined counter styles of §6 and §7
+//! and the algorithms of §3.1 (`cyclic`, `fixed`, `symbolic`, `alphabetic`, `numeric`,
+//! `additive`, `extends`) with `negative`, `prefix`, `suffix`, `range`, `pad` and `fallback`.
 //!
 //! The predefined styles are built-in rules in a Rust table ([`builtin_rules`]); they run through
 //! the same code as author rules. A [`CounterStyles`] registry holds the author rules of a
 //! document (later rules with the same name replace earlier ones, UA sheet first) and falls back
 //! to the table for names it does not define.
 //!
+//! The complex longhand East Asian styles of §7.1 use the extended-range algorithm of §7.1.2
+//! (range ±(10^16 − 1), `cjk-decimal` outside) with the legacy names of §7.1
+//! (`japanese-informal`, `korean-hangul-formal`, `korean-hanja-informal`,
+//! `simp-chinese-informal`, `trad-chinese-informal`) and the current names and aliases
+//! (`japanese`, `korean-hangul`, `korean-hanja`, `simp-chinese`, `trad-chinese`,
+//! `cjk-ideographic`). The Korean styles space their groups as §7.1.2 specifies.
+//!
 //! Deviations, all deliberate:
-//! - The "complex" styles of CSS Counter Styles 3 §7 (`japanese-informal`, `simp-chinese-*`,
-//!   `trad-chinese-*`, `korean-*`, `ethiopic-numeric`) and additional styles such as
-//!   `lower-hexadecimal` are not defined: they are unknown names and render as `decimal`.
+//! - `ethiopic-numeric` (§7.2) and additional styles such as `lower-hexadecimal` are not defined:
+//!   they are unknown names and render as `decimal`.
 //! - `speak-as` is parsed (an invalid value is dropped) and ignored. `symbols()` and images
 //!   (`url()` symbols) are not supported: a descriptor with an image is invalid.
 //! - Pad lengths count `char`s, not grapheme clusters, and not the `negative` sign (the sign is
@@ -67,6 +73,20 @@ const PROTECTED: [&str; 6] = [
     "disclosure-closed",
 ];
 
+/// The complex longhand East Asian counter styles of CSS Counter Styles 3 §7.1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComplexStyle {
+    JapaneseInformal,
+    JapaneseFormal,
+    KoreanHangulFormal,
+    KoreanHanjaInformal,
+    KoreanHanjaFormal,
+    SimpChineseInformal,
+    SimpChineseFormal,
+    TradChineseInformal,
+    TradChineseFormal,
+}
+
 /// The algorithm of a counter style (`system`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum System {
@@ -79,6 +99,9 @@ pub enum System {
     Fixed(i32),
     /// `extends <counter-style-name>`.
     Extends(Arc<str>),
+    /// The custom algorithm of a complex predefined East Asian style (§7.1); author rules
+    /// cannot select it.
+    Complex(ComplexStyle),
 }
 
 /// An inclusive range; `i64::MIN` / `i64::MAX` stand for `infinite`.
@@ -370,6 +393,8 @@ pub(crate) fn parse_counter_style_rule(
         System::Numeric | System::Alphabetic => have(2),
         System::Additive => r.additive.as_ref().is_some_and(|a| !a.is_empty()),
         System::Extends(_) => r.symbols.is_none() && r.additive.is_none(),
+        // Author rules cannot select the complex predefined algorithm.
+        System::Complex(_) => false,
     };
     if !valid {
         diags.push(format!(
@@ -421,7 +446,11 @@ impl<'a> Resolved<'a> {
     fn uses_negative(&self) -> bool {
         matches!(
             self.alg(),
-            System::Symbolic | System::Alphabetic | System::Numeric | System::Additive
+            System::Symbolic
+                | System::Alphabetic
+                | System::Numeric
+                | System::Additive
+                | System::Complex(_)
         )
     }
     fn in_range(&self, n: i64) -> bool {
@@ -684,7 +713,205 @@ fn generate(r: &Resolved<'_>, n: i64) -> Option<String> {
             (left == 0).then_some(out)
         }
         System::Extends(_) => None,
+        System::Complex(kind) => complex_repr(*kind, n),
     }
+}
+
+/// The range of the complex longhand East Asian styles (§7.1.2): −(10^16 − 1) to 10^16 − 1.
+const COMPLEX_RANGE: Range = (-9_999_999_999_999_999, 9_999_999_999_999_999);
+
+/// The characters and rules of one complex longhand East Asian style (CSS Counter Styles 3
+/// §7.1.2).
+struct ComplexData {
+    /// The characters for the decimal digits 0-9.
+    digits: &'static str,
+    /// The markers for the tens, hundreds and thousands digits of a group.
+    digit_markers: [&'static str; 3],
+    /// The markers for the ten-thousands, hundred-millions and trillions groups.
+    group_markers: [&'static str; 3],
+    negative: &'static str,
+    suffix: &'static str,
+    /// Chinese styles drop trailing zeros and collapse zero runs to one `零`.
+    chinese_zeros: bool,
+    /// Chinese informal styles drop the tens `1` of a group valued 10 to 19.
+    drop_tens_ten_to_nineteen: bool,
+    /// Japanese informal and Korean hanja informal styles drop a `1` before a digit marker.
+    drop_one_before_marker: bool,
+    /// Korean informal styles drop a `1` of the ten-thousands group before its group marker.
+    drop_one_before_myriad: bool,
+    /// Korean styles put a space between groups.
+    spaces: bool,
+}
+
+impl ComplexStyle {
+    fn data(self) -> ComplexData {
+        let (digits, digit_markers, group_markers, negative, suffix) = match self {
+            ComplexStyle::JapaneseInformal => (
+                "〇一二三四五六七八九",
+                ["十", "百", "千"],
+                ["万", "億", "兆"],
+                "マイナス",
+                "、",
+            ),
+            ComplexStyle::JapaneseFormal => (
+                "零壱弐参四伍六七八九",
+                ["拾", "百", "阡"],
+                ["萬", "億", "兆"],
+                "マイナス",
+                "、",
+            ),
+            ComplexStyle::KoreanHangulFormal => (
+                "영일이삼사오육칠팔구",
+                ["십", "백", "천"],
+                ["만", "억", "조"],
+                "마이너스 ",
+                ", ",
+            ),
+            ComplexStyle::KoreanHanjaInformal => (
+                "零一二三四五六七八九",
+                ["十", "百", "千"],
+                ["萬", "億", "兆"],
+                "마이너스 ",
+                ", ",
+            ),
+            ComplexStyle::KoreanHanjaFormal => (
+                "零壹貳參四五六七八九",
+                ["拾", "百", "仟"],
+                ["萬", "億", "兆"],
+                "마이너스 ",
+                ", ",
+            ),
+            ComplexStyle::SimpChineseInformal => (
+                "零一二三四五六七八九",
+                ["十", "百", "千"],
+                ["万", "亿", "万亿"],
+                "负",
+                "、",
+            ),
+            ComplexStyle::SimpChineseFormal => (
+                "零壹贰叁肆伍陆柒捌玖",
+                ["拾", "佰", "仟"],
+                ["万", "亿", "万亿"],
+                "负",
+                "、",
+            ),
+            ComplexStyle::TradChineseInformal => (
+                "零一二三四五六七八九",
+                ["十", "百", "千"],
+                ["萬", "億", "兆"],
+                "負",
+                "、",
+            ),
+            ComplexStyle::TradChineseFormal => (
+                "零壹貳參肆伍陸柒捌玖",
+                ["拾", "佰", "仟"],
+                ["萬", "億", "兆"],
+                "負",
+                "、",
+            ),
+        };
+        ComplexData {
+            digits,
+            digit_markers,
+            group_markers,
+            negative,
+            suffix,
+            chinese_zeros: matches!(
+                self,
+                ComplexStyle::SimpChineseInformal
+                    | ComplexStyle::SimpChineseFormal
+                    | ComplexStyle::TradChineseInformal
+                    | ComplexStyle::TradChineseFormal
+            ),
+            drop_tens_ten_to_nineteen: matches!(
+                self,
+                ComplexStyle::SimpChineseInformal | ComplexStyle::TradChineseInformal
+            ),
+            drop_one_before_marker: matches!(
+                self,
+                ComplexStyle::JapaneseInformal | ComplexStyle::KoreanHanjaInformal
+            ),
+            drop_one_before_myriad: matches!(self, ComplexStyle::KoreanHanjaInformal),
+            spaces: matches!(
+                self,
+                ComplexStyle::KoreanHangulFormal
+                    | ComplexStyle::KoreanHanjaInformal
+                    | ComplexStyle::KoreanHanjaFormal
+            ),
+        }
+    }
+}
+
+fn complex_digit(digits: &str, d: u8) -> Option<char> {
+    digits.chars().nth(usize::from(d))
+}
+
+/// The representation of the non-negative value `n` in a complex style, by the extended
+/// algorithm of §7.1.2: split into four-digit groups from the right, add digit markers, apply
+/// the drop-ones and drop-zero rules, add group markers (and Korean spaces), and replace the
+/// digits. `None` outside the range or for a non-negative value that does not fit.
+fn complex_repr(kind: ComplexStyle, n: i64) -> Option<String> {
+    if n < 0 || n > COMPLEX_RANGE.1 {
+        return None;
+    }
+    let d = kind.data();
+    if n == 0 {
+        return complex_digit(d.digits, 0).map(String::from);
+    }
+    let dec = n.to_string();
+    let len = dec.len();
+    // The position from the right of the least significant non-zero digit: zeros below it are
+    // trailing and Chinese styles drop them.
+    let trimmed = dec.trim_end_matches('0').len();
+    let last_nonzero_pos = len - trimmed;
+    let mut groups = [0u32; 4];
+    let mut left = n;
+    for g in &mut groups {
+        *g = (left % 10_000) as u32;
+        left /= 10_000;
+    }
+    if left != 0 {
+        return None;
+    }
+    let mut out = String::new();
+    let mut pending_zero = false;
+    for (index, &byte) in dec.as_bytes().iter().enumerate() {
+        let pos = len - 1 - index;
+        let group = pos / 4;
+        let in_group = pos % 4; // 0 ones, 1 tens, 2 hundreds, 3 thousands
+        let digit = byte.wrapping_sub(b'0');
+        if digit > 9 {
+            return None;
+        }
+        if digit == 0 {
+            if d.chinese_zeros && pos > last_nonzero_pos {
+                pending_zero = true;
+            }
+        } else {
+            if pending_zero {
+                out.push(complex_digit(d.digits, 0)?);
+                pending_zero = false;
+            }
+            let group_value = groups[group];
+            let drop =
+                (d.drop_tens_ten_to_nineteen && (10..=19).contains(&group_value) && in_group == 1)
+                    || (d.drop_one_before_marker && digit == 1 && in_group > 0)
+                    || (d.drop_one_before_myriad && group == 1 && group_value == 1);
+            if !drop {
+                out.push(complex_digit(d.digits, digit)?);
+            }
+            if in_group > 0 {
+                out.push_str(d.digit_markers[in_group - 1]);
+            }
+        }
+        if in_group == 0 && groups[group] != 0 && group > 0 {
+            out.push_str(d.group_markers[group - 1]);
+            if d.spaces && (0..group).any(|lower| groups[lower] != 0) {
+                out.push(' ');
+            }
+        }
+    }
+    Some(out)
 }
 
 // ---------- the predefined counter styles (CSS Counter Styles 3 §6) ----------
@@ -742,6 +969,18 @@ fn cyclic(name: &str, sym: &str) -> CounterStyleRule {
 
 fn with_suffix(mut r: CounterStyleRule, suffix: &str) -> CounterStyleRule {
     r.suffix = Some(Arc::from(suffix));
+    r
+}
+
+/// A complex longhand East Asian predefined style (§7.1) with the descriptors shared by
+/// §7.1.2: range ±(10^16 − 1), fallback `cjk-decimal`, and the style's negative sign and suffix.
+fn complex(name: &str, kind: ComplexStyle) -> CounterStyleRule {
+    let d = kind.data();
+    let mut r = CounterStyleRule::blank(name, System::Complex(kind));
+    r.negative = Some((Arc::from(d.negative), Arc::from("")));
+    r.suffix = Some(Arc::from(d.suffix));
+    r.range = Some(vec![COMPLEX_RANGE]);
+    r.fallback = Some(Arc::from("cjk-decimal"));
     r
 }
 
@@ -1041,5 +1280,68 @@ pub fn builtin_rules() -> Vec<CounterStyleRule> {
         // §6.4 gives no `fallback`, so values outside the symbols use decimal.
         v.push(r);
     }
+    // The complex longhand East Asian styles of §7.1 with the legacy names of §7.1, then the
+    // current names and aliases of the editor's draft.
+    for (name, kind) in [
+        ("japanese-informal", ComplexStyle::JapaneseInformal),
+        ("japanese-formal", ComplexStyle::JapaneseFormal),
+        ("korean-hangul-formal", ComplexStyle::KoreanHangulFormal),
+        ("korean-hanja-informal", ComplexStyle::KoreanHanjaInformal),
+        ("korean-hanja-formal", ComplexStyle::KoreanHanjaFormal),
+        ("simp-chinese-informal", ComplexStyle::SimpChineseInformal),
+        ("simp-chinese-formal", ComplexStyle::SimpChineseFormal),
+        ("trad-chinese-informal", ComplexStyle::TradChineseInformal),
+        ("trad-chinese-formal", ComplexStyle::TradChineseFormal),
+        ("japanese", ComplexStyle::JapaneseInformal),
+        ("korean-hangul", ComplexStyle::KoreanHangulFormal),
+        ("korean-hanja", ComplexStyle::KoreanHanjaInformal),
+        ("simp-chinese", ComplexStyle::SimpChineseInformal),
+        ("trad-chinese", ComplexStyle::TradChineseInformal),
+        ("cjk-ideographic", ComplexStyle::TradChineseInformal),
+    ] {
+        v.push(complex(name, kind));
+    }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repr(name: &str, n: i64) -> String {
+        CounterStyles::default().repr(name, n, 0)
+    }
+
+    #[test]
+    fn complex_styles_extend_to_the_whole_range() {
+        // Group markers beyond an i32 (up to 10^16 - 1), and the cjk-decimal fallback outside.
+        assert_eq!(repr("simp-chinese-informal", 1_000_000_000_000), "一万亿");
+        assert_eq!(repr("trad-chinese-informal", 1_000_000_000_000), "一兆");
+        assert_eq!(repr("japanese-informal", 1_000_000_000_000_000), "千兆");
+        assert_eq!(
+            repr("japanese-formal", 9_999_999_999_999_999),
+            "九阡九百九拾九兆九阡九百九拾九億九阡九百九拾九萬九阡九百九拾九"
+        );
+        assert_eq!(
+            repr("korean-hanja-informal", 9_999_999_999_999_999),
+            "九千九百九十九兆 九千九百九十九億 九千九百九十九萬 九千九百九十九"
+        );
+        assert_eq!(
+            repr("simp-chinese-informal", 10_000_000_000_000_000),
+            "一〇〇〇〇〇〇〇〇〇〇〇〇〇〇〇〇"
+        );
+        assert_eq!(
+            repr("japanese-informal", 10_000_000_000_000_000),
+            "一〇〇〇〇〇〇〇〇〇〇〇〇〇〇〇〇"
+        );
+        assert_eq!(
+            repr("japanese-informal", -9_999_999_999_999_999),
+            "マイナス九千九百九十九兆九千九百九十九億九千九百九十九万九千九百九十九"
+        );
+        // Outside the range on the negative side, cjk-decimal itself falls back to decimal.
+        assert_eq!(
+            repr("japanese-informal", -10_000_000_000_000_000),
+            "-10000000000000000"
+        );
+    }
 }

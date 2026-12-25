@@ -340,13 +340,13 @@ note = "Per line fragment; `box-decoration-break: slice | clone` (clone: both ed
 [[category.feature]]
 name = "Lists (`list-item`, markers, `<ol start reversed>`, `<li value>`)"
 status = "supported"
-note = "`list-style-type` with every predefined counter style of CSS Counter Styles 3 §6 (decimal, roman, alpha, greek, armenian, georgian, hebrew, Indic and CJK digits, hiragana, katakana, bullets), `@counter-style` rules and strings; `list-style-position` outside and inside (inside: the marker is inline text of the first line, bullets as font glyphs; outside bullets are drawn with the size and offset of Chromium; before a table, flex, scroll container or atomic first child it gets its own line); URL image markers use one em; markers are the `list-item` counter"
+note = "`list-style-type` with every predefined counter style of CSS Counter Styles 3 §6 and the complex East Asian styles of §7.1 (Japanese, Chinese, Korean; extended range), `@counter-style` rules and strings; `list-style-position` outside and inside (inside: the marker is inline text of the first line, bullets as font glyphs; outside bullets are drawn with the size and offset of Chromium; before a table, flex, scroll container or atomic first child it gets its own line); URL image markers use one em; markers are the `list-item` counter"
 demo = "lists"
 
 [[category.feature]]
 name = "CSS counters, `attr()` and quotes in `content`"
 status = "supported"
-note = "`counter-reset`, `counter-increment`, `counter-set`, `counter()`, `counters()`, `attr(name)` (string form), `open-quote` and friends, `quotes`; list markers use the `list-item` counter; counter styles: predefined styles and `@counter-style` (no `symbols()`, image symbols or the complex CJK/Ethiopic styles of §7). Scripts can read and edit the name and descriptors of a CSSCounterStyleRule. A system edit can change parameters within the same algorithm. The speak-as descriptor is stored without speech output. Typed attributes and fallbacks in content use computed substitution, including URL taint checks. Plain attr(name) reads at box generation. No reversed() counters."
+note = "`counter-reset`, `counter-increment`, `counter-set`, `counter()`, `counters()`, `attr(name)` (string form), `open-quote` and friends, `quotes`; list markers use the `list-item` counter; counter styles: predefined §6 and complex East Asian §7.1 styles (extended range) and `@counter-style` (no `symbols()`, image symbols, speech or `ethiopic-numeric`). Scripts can read and edit the name and descriptors of a CSSCounterStyleRule. A system edit can change parameters within the same algorithm. The speak-as descriptor is stored without speech output. Typed attributes and fallbacks in content use computed substitution, including URL taint checks. Plain attr(name) reads at box generation. No reversed() counters."
 demo = "tables"
 
 [[category.feature]]

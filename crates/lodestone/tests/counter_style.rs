@@ -68,14 +68,58 @@ fn predefined_styles_in_markers() {
     assert_eq!(markers("", "decimal-leading-zero", 2), ["[01. ]", "[02. ]"]);
     assert_eq!(markers("", "thai", 1), ["[๑. ]"]);
     assert_eq!(markers("", "disclosure-closed", 1), ["[\u{25B8} ]"]);
-    // Unknown names, and the §7 styles that are not implemented, are decimal.
-    assert_eq!(markers("", "japanese-informal", 2), ["[1. ]", "[2. ]"]);
+    // Complex East Asian styles (CSS Counter Styles 3 §7.1) in markers.
+    assert_eq!(
+        markers("", "japanese-informal", 2),
+        ["[一\u{3001}]", "[二\u{3001}]"]
+    );
+    assert_eq!(
+        markers("", "simp-chinese-formal", 2),
+        ["[壹\u{3001}]", "[贰\u{3001}]"]
+    );
+    assert_eq!(markers("", "korean-hangul-formal", 2), ["[일, ]", "[이, ]"]);
+    assert_eq!(
+        markers("", "trad-chinese-informal", 2),
+        ["[一\u{3001}]", "[二\u{3001}]"]
+    );
+    // Unknown names are decimal.
     assert_eq!(markers("", "no-such-style", 1), ["[1. ]"]);
+    assert_eq!(markers("", "ethiopic-numeric", 1), ["[1. ]"]);
     // Strings are the marker as is.
     assert_eq!(markers("", "'→ '", 2), ["[→ ]", "[→ ]"]);
     // The shorthand takes the same values.
     let t = texts("ol{list-style:lower-greek inside}", &items(2));
     assert_eq!(t, ["α. x", "β. x"]);
+}
+
+#[test]
+fn complex_styles_in_counters_and_markers() {
+    // `counter()` uses the representation only; `counters()` joins nested counters.
+    let t = texts(
+        "p{counter-reset:c 10}p::before{display:block;content:counter(c,simp-chinese-informal) '|' \
+         counter(c,japanese-informal) '|' counter(c,korean-hangul-formal) '|' \
+         counter(c,korean-hanja-informal) '|' counter(c,trad-chinese-formal)}",
+        "<p>x</p>",
+    );
+    assert_eq!(t, ["十|十|일십|十|壹拾", "x"], "{t:?}");
+    let t = texts(
+        "p{counter-reset:c 2}p::before{display:block;content:counters(c,'.',simp-chinese-informal)}",
+        "<p>x</p>",
+    );
+    assert_eq!(t, ["二", "x"], "{t:?}");
+    // `::marker` content can format a counter with a complex style too.
+    let t = texts(
+        "ol{margin:0;padding:0}li::marker{content:counter(list-item,simp-chinese-informal) ') '}",
+        &items(2),
+    );
+    assert_eq!(t, ["[一) ]", "x", "[二) ]", "x"], "{t:?}");
+    // Inside markers and `extends` of a complex style work end to end.
+    let t = texts(
+        "@counter-style mine{system:extends japanese-formal;suffix:'! '}\
+         ol{margin:0;padding:0;list-style:mine inside}",
+        &items(2),
+    );
+    assert_eq!(t, ["壱! x", "弐! x"], "{t:?}");
 }
 
 #[test]
