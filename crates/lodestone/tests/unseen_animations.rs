@@ -40,6 +40,8 @@ fn run(v: &mut View, start: Instant, time: Duration) -> usize {
 }
 
 const FADE: &str = "@keyframes fade {from {opacity: 1} to {opacity: 0}}
+    @keyframes shine {from {background-position: 100% 0} to {background-position: 0 0}}
+    @keyframes paint {from {background-color: red} to {background-color: blue}}
     @keyframes move {from {transform: none} to {transform: translateY(-2000px)}}
     body {margin: 0} div {height: 20px} #a {margin-top: 2000px; animation: fade 4s linear infinite}";
 
@@ -80,6 +82,29 @@ fn only_what_cannot_come_into_view_rests() {
         ("#a {filter: blur(2px)}", "<div id=a></div>"),
         // It is near.
         ("#a {margin-top: 300px}", "<div id=a></div>"),
+        // A generated box in view, or that can be.
+        (
+            "#a {animation: none} #a::after {content: ''; position: absolute; top: 0; animation: fade 4s infinite}",
+            "<div id=a></div>",
+        ),
+        (
+            "#a {animation: none; position: relative}
+             #a::after {content: ''; position: absolute; top: -1950px; animation: fade 4s infinite}",
+            "<div id=a></div>",
+        ),
+        (
+            "#a {animation: none} #a::before {content: ''; position: fixed; animation: fade 4s infinite}",
+            "<div id=a></div>",
+        ),
+        (
+            "#a {animation: none} #a::before {content: 'x'; text-shadow: 0 -1950px red; animation: fade 4s infinite}",
+            "<div id=a></div>",
+        ),
+        // The background of the canvas.
+        (
+            "#a {animation: none} body {margin-top: 2000px; animation: paint 4s infinite}",
+            "<div id=a></div>",
+        ),
     ] {
         let mut v = load(&format!("<style>{FADE} {css}</style>{html}"));
         let t0 = Instant::now();
@@ -87,6 +112,45 @@ fn only_what_cannot_come_into_view_rests() {
         let pumps = run(&mut v, t0 + ms(201), ms(500));
         assert!(pumps >= 25, "{css}: {pumps}");
     }
+}
+
+#[test]
+fn what_is_out_of_view_rests() {
+    for css in [
+        "#a {animation-name: paint}",
+        "#a {background: linear-gradient(red, blue) 0 0 / 250% no-repeat; animation-name: shine}",
+        "#a {animation: none} #a::after {content: ''; display: block; height: 9px; animation: paint 4s infinite}",
+        "#a {animation: none} #a::before {content: 'x'; animation: fade 4s infinite}",
+        "#a {animation: none; position: relative}
+         #a::before {content: 'x'; position: absolute; top: 9px; animation: fade 4s infinite}",
+    ] {
+        let mut v = load(&format!("<style>{FADE} {css}</style><div id=a></div>"));
+        let t0 = Instant::now();
+        run(&mut v, t0, ms(200));
+        let pumps = run(&mut v, t0 + ms(201), ms(3000));
+        assert!((2..=6).contains(&pumps), "{css}: {pumps}");
+        // In view it goes on where the time is.
+        v.send_input(InputEvent::Wheel { delta_y: 5000.0 });
+        v.pump(t0 + ms(3400));
+        let pumps = run(&mut v, t0 + ms(3401), ms(500));
+        assert!(pumps >= 25, "{css}: {pumps}");
+    }
+}
+
+/// A script reads the value of a generated box as of the last pump, too.
+#[test]
+fn a_resting_generated_box_is_read_as_it_is() {
+    let mut v = load(&format!(
+        "<style>{FADE} #a {{animation: none}} #a::after {{content: 'x'; animation: fade 4s linear}}
+         </style><div id=a></div>"
+    ));
+    let t0 = Instant::now();
+    run(&mut v, t0, ms(200));
+    v.pump(t0 + ms(900));
+    v.pump(t0 + ms(1000));
+    let read = "getComputedStyle(document.querySelector('#a'), '::after').opacity";
+    let opacity: f32 = eval(&mut v, read).parse().unwrap();
+    assert!((opacity - 0.75).abs() < 0.01, "{opacity}");
 }
 
 #[test]

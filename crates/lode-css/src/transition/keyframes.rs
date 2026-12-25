@@ -20,10 +20,12 @@ pub(super) struct Animations {
 /// How long an animation that nobody sees goes without a new value.
 const REST: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// What [`Transitions::tick_seen`] asks about animations that only change colours or opacity.
+/// What [`Transitions::tick_seen`] asks about animations that only change colours, opacity or
+/// where a background is.
 pub struct Unseen<'a> {
-    /// Whether nothing the element and its descendants paint can be in view.
-    pub unseen: &'a mut dyn FnMut(NodeId) -> bool,
+    /// Whether nothing that the element and its descendants, or that a box generated in it,
+    /// paint can be in view.
+    pub unseen: &'a mut dyn FnMut(NodeId, Option<PseudoElement>) -> bool,
     /// Whether the page listens to the events of animations: they come in time then.
     pub heard: &'a mut dyn FnMut() -> bool,
 }
@@ -81,10 +83,20 @@ impl Playing {
                 now.saturating_duration_since(t).as_secs_f64() * self.effect.rate()
             })
     }
-    /// Whether it only paints other colours: no box moves, whatever its progress.
+    /// Whether it only paints other colours, or a background elsewhere in its box: no box moves,
+    /// whatever its progress.
     fn only_paints(&self) -> bool {
         let e = &self.effect;
-        let paint = |p: Prop| matches!(p, Prop::Opacity | Prop::Color | Prop::BackgroundColor);
+        let paint = |p: Prop| {
+            matches!(
+                p,
+                Prop::Opacity
+                    | Prop::Color
+                    | Prop::BackgroundColor
+                    | Prop::BackgroundPositionX
+                    | Prop::BackgroundPositionY
+            )
+        };
         e.variables.is_empty() && e.tracks.iter().all(|t| paint(t.prop))
     }
     /// Seconds from `now` to its next event, `None` without one or when that is not told.
@@ -542,9 +554,8 @@ impl Animations {
                 (stack.due, stack.told) = (None, None);
                 continue;
             }
-            let rests = key.1.is_none()
-                && stack.can_rest()
-                && unseen.as_mut().is_some_and(|u| (u.unseen)(key.0));
+            let rests =
+                stack.can_rest() && unseen.as_mut().is_some_and(|u| (u.unseen)(key.0, key.1));
             if rests && !due && stack.due.is_some() {
                 if stack.told.is_some_and(|told| told <= now) {
                     stack.tell(key, now, events);
@@ -589,13 +600,13 @@ impl Animations {
         now: Instant,
         mut of: impl FnMut(NodeId) -> bool,
         events: &mut Vec<TransitionEvent>,
-    ) -> Vec<NodeId> {
+    ) -> Vec<Target> {
         let mut changed = Vec::new();
         for (key, stack) in &mut self.targets {
             if stack.due.is_some() && of(key.0) {
                 self.running -= stack.running();
                 if stack.sample(*key, Some(now), events) {
-                    changed.push(key.0);
+                    changed.push(*key);
                 }
                 self.running += stack.running();
             }

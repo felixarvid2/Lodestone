@@ -4108,10 +4108,10 @@ impl Transitions {
             return Vec::new();
         };
         let changed = self.animations.catch_up(now, of, &mut self.events);
-        for &n in &changed {
-            self.refresh_override((n, None));
+        for &t in &changed {
+            self.refresh_override(t);
         }
-        changed
+        changed.into_iter().map(|t| t.0).collect()
     }
 
     fn advance(&mut self, now: Instant, unseen: Option<Unseen<'_>>) -> Vec<NodeId> {

@@ -68,6 +68,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use lode_css::PseudoElement;
 use lode_dom::NodeId;
 
 use crate::{Page, View};
@@ -81,13 +82,14 @@ const UNSEEN_ELEMENTS: usize = 64;
 /// How long the answers of [`Unseen`] hold while the layout changes.
 const UNSEEN_FOR: Duration = Duration::from_millis(100);
 
-/// Which animated elements are out of view, with all they paint: the animations that only change
-/// colours or opacity rest there (`lode_css::Transitions::tick_seen`).
+/// Which animated elements and generated boxes are out of view, with all they paint: the animations
+/// that only change colours, opacity or where a background is rest there
+/// (`lode_css::Transitions::tick_seen`).
 #[derive(Default)]
 pub(crate) struct Unseen {
     /// The layout and the scroll position of the answers, and when they were made.
     at: Option<(Place, Instant)>,
-    known: HashMap<NodeId, bool>,
+    known: HashMap<(NodeId, Option<PseudoElement>), bool>,
     /// The answers may be older than the layout: another look is due then.
     again: Option<Instant>,
 }
@@ -109,6 +111,14 @@ fn paints_far(style: &lode_css::ComputedStyle) -> bool {
         || (style.text_shadow.iter()).any(|s| shadow(s.offset_x, s.offset_y, s.blur, 0.0))
 }
 
+/// Whether the box at `[x, y, width, height]` in the viewport is out of view.
+fn far([x, y, w, h]: [f64; 4], size: lode_layout::Size) -> bool {
+    x + w < -UNSEEN_MARGIN
+        || y + h < -UNSEEN_MARGIN
+        || x > f64::from(size.width) + UNSEEN_MARGIN
+        || y > f64::from(size.height) + UNSEEN_MARGIN
+}
+
 /// Whether a change that is only painted moves what the element shows, or lets it reach from out of
 /// view into it: what decides a [`Place`] without a layout.
 pub(crate) fn moves(old: &lode_css::ComputedStyle, new: &lode_css::ComputedStyle) -> bool {
@@ -122,6 +132,14 @@ pub(crate) fn moves(old: &lode_css::ComputedStyle, new: &lode_css::ComputedStyle
 }
 
 impl Page {
+    /// Whether the background of `node` may be the one of the canvas, which is everywhere.
+    fn paints_canvas(&self, node: NodeId) -> bool {
+        let root = self.document.document_element();
+        Some(node) == root
+            || (self.document.element(node)).is_some_and(|e| e.name == "body")
+                && self.document.dom_parent(node) == root
+    }
+
     /// See [`Place`].
     pub(crate) fn place(&self, counters: &crate::DebugCounters, scroll_y: f32) -> Place {
         (
@@ -296,8 +314,11 @@ impl View {
             let scrolled = std::cell::OnceCell::new();
             let known = &mut unseen.known;
             let scroll = (page.scroll_x, self.scroll_y);
-            let mut look = |node: NodeId| {
-                *known.entry(node).or_insert_with(|| {
+            let mut look = |node: NodeId, pseudo: Option<PseudoElement>| {
+                *known.entry((node, pseudo)).or_insert_with(|| {
+                    if page.paints_canvas(node) {
+                        return false;
+                    }
                     let layout = if page.offsets.is_empty() {
                         &page.layout
                     } else {
@@ -305,6 +326,13 @@ impl View {
                             .get_or_init(|| lode_layout::apply_scroll(&page.layout, &page.offsets))
                     };
                     let doc = (&page.document, &page.styles, &*page.fonts.ctx);
+                    let layout = (layout, &page.boxes);
+                    if let Some(which) = pseudo {
+                        let style = page.styles.pseudo(node, which);
+                        return style.is_some_and(|s| !paints_far(s))
+                            && crate::cssom::generated_near(doc, layout, scroll, (node, which))
+                                .is_some_and(|boxes| boxes.into_iter().all(|b| far(b, size)));
+                    }
                     let below = page.document.flat_descendants(node);
                     let all = std::iter::once(node).chain(below);
                     let mut left = UNSEEN_ELEMENTS;
@@ -314,16 +342,8 @@ impl View {
                             let Some(style) = page.styles.get(n) else {
                                 return left > 0;
                             };
-                            let at =
-                                crate::cssom::viewport_box(doc, (layout, &page.boxes), scroll, n);
-                            left > 0
-                                && !paints_far(style)
-                                && at.is_none_or(|[x, y, w, h]| {
-                                    x + w < -UNSEEN_MARGIN
-                                        || y + h < -UNSEEN_MARGIN
-                                        || x > f64::from(size.width) + UNSEEN_MARGIN
-                                        || y > f64::from(size.height) + UNSEEN_MARGIN
-                                })
+                            let at = crate::cssom::viewport_box(doc, layout, scroll, n);
+                            left > 0 && !paints_far(style) && at.is_none_or(|b| far(b, size))
                         })
                 })
             };

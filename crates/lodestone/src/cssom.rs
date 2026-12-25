@@ -143,6 +143,52 @@ pub(crate) fn viewport_box(
     snapshot.laid_out(node, true)
 }
 
+/// Most boxes [`generated_near`] tells of.
+const MAX_GENERATED_NEAR: u32 = 64;
+
+/// Boxes like those of [`viewport_box`], the `::before` or `::after` `which` of `node` among them:
+/// all in the box that it is in, for the layout does not tell which box is generated. `None` when
+/// it can be elsewhere, or when they are many.
+pub(crate) fn generated_near(
+    (doc, styles, fonts): (&Document, &StyledDocument, &FontContext),
+    (layout, boxes): (&LayoutTree, &Boxes),
+    (scroll_x, scroll_y): (f32, f32),
+    (node, which): (NodeId, lode_css::PseudoElement),
+) -> Option<Vec<[f64; 4]>> {
+    use lode_css::PseudoElement::{After, Before};
+    let (own, generated) = (styles.get(node)?, styles.pseudo(node, which)?);
+    // A box out of flow is in the box of what it is placed against.
+    let inside = match generated.position {
+        Position::Static | Position::Relative | Position::Sticky => true,
+        Position::Absolute => own.position != Position::Static || own.has_transform(),
+        Position::Fixed => false,
+    };
+    let first = boxes.first(layout, node)?;
+    let end = boxes.end(layout, first);
+    if !matches!(which, Before | After)
+        || !inside
+        || end - first > MAX_GENERATED_NEAR
+        || boxes.outermost(layout, node).len() != 1
+    {
+        return None;
+    }
+    let snapshot = Snapshot {
+        doc,
+        styles,
+        fonts,
+        layout,
+        boxes,
+        scroll_x,
+        scroll_y,
+    };
+    let rect = |at| {
+        let p = snapshot.place(at, true)?;
+        let r = (p.matrix).bounds_rect(lode_layout::placed(p.b, p.frame).border_box())?;
+        Some([r.x, r.y, r.width, r.height].map(f64::from))
+    };
+    (first..end).map(rect).collect()
+}
+
 /// Where a box is, as the walks below see it.
 struct Found<'a> {
     b: &'a LayoutBox,
