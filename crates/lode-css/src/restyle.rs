@@ -779,6 +779,15 @@ pub fn restyle_animated_with_environment(
     let list = SheetList::new(doc, sheets);
     let registry = Registry::from_sheets(list.document(), inc.vp, &inc.env);
     all.extend(sheet_roots(doc, inc, sheets, &registry, styled)?);
+    // The styles of elements with a transition of a registered property keep its value, whatever
+    // rules they have.
+    let registered = registry.differing(&inc.registry);
+    if !registered.is_empty() {
+        for node in styled.elements_that_transition(doc, &registered) {
+            styled.forget_inputs(node);
+            all.push(DirtyRoot::new(node).with(DirtyKind::Own));
+        }
+    }
     let outcome = restyle_from(doc, sheets, viewport, styled, &all, &[], fonts, anim, env)?;
     let inc = styled.inc_mut()?;
     if !inc.sets.fits(doc, &list) {

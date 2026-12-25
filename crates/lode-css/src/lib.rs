@@ -6743,11 +6743,29 @@ impl StyledDocument {
 
     /// The elements with an `animation-name`, or with a generated box that has one.
     pub(crate) fn animated_elements(&self, doc: &Document) -> Vec<NodeId> {
-        let has_one = |s: &SharedStyle| s.animation.is_some();
+        self.elements_with(doc, |s| s.animation.is_some())
+    }
+
+    /// The elements that have a transition of one of the custom properties `names`, should they be
+    /// registered, or with a generated box that has one.
+    pub(crate) fn elements_that_transition(&self, doc: &Document, names: &[&str]) -> Vec<NodeId> {
+        self.elements_with(doc, |s| {
+            s.transition
+                .as_ref()
+                .is_some_and(|t| names.iter().any(|n| t.names_variable(n)))
+        })
+    }
+
+    /// The elements with such a style, their own or that of a generated box.
+    fn elements_with(
+        &self,
+        doc: &Document,
+        has_one: impl Fn(&ComputedStyle) -> bool,
+    ) -> Vec<NodeId> {
         let boxes = self.pseudo.iter().filter(|(_, s)| has_one(s));
         let boxes = boxes.map(|((node, _), _)| *node);
         doc.descendants(doc.root())
-            .filter(|&n| self.get(n).is_some_and(|s| s.animation.is_some()))
+            .filter(|&n| self.get(n).is_some_and(&has_one))
             .chain(boxes.filter(|&n| doc.contains(n)))
             .collect()
     }
@@ -6813,6 +6831,13 @@ impl StyledDocument {
     pub(crate) fn inputs(&self, id: NodeId) -> Option<cascade::Inputs> {
         let (g, inputs) = self.inputs.get(id.index())?.as_ref()?;
         (*g == id.generation()).then_some(*inputs)
+    }
+
+    /// The style of `id` is computed again at the next visit, also if it has the same rules then.
+    pub(crate) fn forget_inputs(&mut self, id: NodeId) {
+        if let Some(Some((_, inputs))) = self.inputs.get_mut(id.index()) {
+            inputs.keys = None;
+        }
     }
 
     /// Stores what the style of `id` was computed from: `keys` is `None` when it cannot be told.

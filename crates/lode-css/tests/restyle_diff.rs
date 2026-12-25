@@ -2425,6 +2425,13 @@ fn a_registered_property_restyles_everything_only_when_it_is_known() {
             "@container style(--p: 1px) { i { top: 1px } }",
             false,
         ),
+        // An element with a transition of it remembers its value.
+        ("class=c", "div { transition: all 1s }", true),
+        (
+            "class=c",
+            "div::before { content: ''; transition: --p 1s }",
+            true,
+        ),
         // The same registration again.
         (
             "class=c",
