@@ -196,6 +196,7 @@ impl ScriptFetch {
             url,
             origin: self.origin.ascii_serialization(),
             eval: policy.allows_eval() && !policy.requires_trusted_types(),
+            wasm: policy.allows_wasm(),
             imports: !policy.requires_trusted_types(),
             module_bytes: self.module_bytes,
             guards: lode_js::dom::fetch::Guards {

@@ -444,6 +444,8 @@ pub struct Source {
     pub origin: String,
     /// Whether the creator's CSP permits dynamic compilation.
     pub eval: bool,
+    /// Whether it permits compiling WebAssembly.
+    pub wasm: bool,
     /// Whether `importScripts` takes strings: not under a policy that requires Trusted Types.
     pub imports: bool,
     /// Bytes of module source the worker may load (`import` and a module worker's script).

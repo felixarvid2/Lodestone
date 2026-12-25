@@ -1178,8 +1178,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   breaks, so the break moves earlier; the margins stay outside every fragment's border box). `clone`
   is not applied in a bidi paragraph (right-to-left block or mixed-direction text), which slices,
   and not to multi-column column fragments (those always slice: multicol column fragments are not
-  done); inline fragments are rectangular, so there is no per-fragment `border-radius`,
-  `box-shadow` or `border-image` for `clone` to repeat. Each line gets one fragment per element
+  done); inline fragments are rectangular, so there is no per-fragment `border-radius` or
+  `box-shadow` for `clone` to repeat (`border-image` follows the fragments: sliced at the break
+  edges or repeated per fragment with `clone`). Each line gets one fragment per element
   that paints a background or border (`LineBox::inline_boxes`), covering the element's own font
   ascent above to descent below the baseline plus vertical padding and border, painted outer
   first, before the element's text (background, then solid borders with per-side colours; the
@@ -2527,8 +2528,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   are scaled down together (§6.4). It replaces the border styles' painting (border widths still lay out), is
   not clipped by `border-radius` (box-shadow and background still use it) and follows `opacity`. Limits: at
   most 64 tiles per region (more: stretched), `calc()` not accepted for the plain numbers of the slice, width
-  and outset, no `url()`/image sources, not painted on inline (non-atomic) elements or `::first-letter`,
-  collapsed table borders ignore it; pieces are snapped to device pixels (no anti-aliasing).
+  and outset, no `image()` or `cross-fade()`, not painted on `::first-line`, collapsed table borders ignore
+  it; pieces are snapped to device pixels (no anti-aliasing). Inline (non-atomic) fragments and `::first-letter`
+  boxes paint it too: with `box-decoration-break: slice` the image is cut at the fragment break edges from the
+  assembled box, with `clone` every fragment repeats the whole box; an inline fragment's gradient stops share
+  the `MAX_INLINE_GRADIENT_STOPS` budget.
 - `border-radius` (all longhands, the shorthand with `/`, §5.5 overlap scaling, calc): **Implemented**.
   Rounded backgrounds and borders (solid, dashed, dotted and double; see "Border styles"). Mixed
   side colours are clipped per side. Descendants of a box with `overflow` other than `visible` on
@@ -3347,9 +3351,9 @@ Next, in order (the milestone each item serves in brackets):
 - `<input type=file>` has a button and a text after it; `::file-selector-button` is not supported.
   Date and time fields are still text fields for the value as it is submitted.
 - An inline element without a box of its own shows `url()` images, `border-radius`, `box-shadow`,
-  `background-clip: text`, `mask-image` and `clip-path` (`InlineLook`): cut over several lines it
-  is one box in parts, or a whole one on each with `box-decoration-break: clone`. Its text is not
-  masked or clipped, and `border-image` is not drawn.
+  `background-clip: text`, `mask-image`, `clip-path` and `border-image` (`InlineLook`): cut over
+  several lines it is one box in parts, or a whole one on each with `box-decoration-break: clone`.
+  Its text is not masked or clipped. `::first-letter` boxes paint `border-image` as well.
 - An image, a video, a frame or another replaced element with a percentage `width` or `max-width`
   adds nothing to the min-content width of its container (CSS Box Sizing 3 §5.2.2), so a flex item
   with a wide banner can shrink. As a flex item itself it keeps its size as its automatic minimum.

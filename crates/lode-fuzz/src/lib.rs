@@ -9,6 +9,7 @@ mod ipc;
 mod net;
 pub mod rng;
 mod script;
+mod wasm;
 mod websocket;
 pub mod wire;
 
@@ -16,6 +17,7 @@ pub use csp::fuzz_csp;
 pub use ipc::fuzz_ipc;
 pub use net::{fuzz_http_headers, fuzz_redirects, fuzz_sniff, fuzz_url_policy};
 pub use script::fuzz_script;
+pub use wasm::fuzz_wasm;
 pub use websocket::fuzz_websocket;
 
 use lode_css::Origin;
@@ -47,6 +49,7 @@ pub const TARGETS: &[(&str, FuzzFn)] = &[
     ("ipc", fuzz_ipc),
     ("websocket", fuzz_websocket),
     ("script", fuzz_script),
+    ("wasm", fuzz_wasm),
 ];
 
 /// Looks a target up by name.
@@ -1666,6 +1669,7 @@ mod tests {
         ipc,
         websocket,
         script[s0 = 0, s1 = 1, s2 = 2],
+        wasm,
     );
 
     #[test]

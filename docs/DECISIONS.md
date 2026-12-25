@@ -40,6 +40,7 @@ revised by adding a new entry that supersedes it; old entries are kept.
 | D29 | A sandboxed frame uses the network as a stranger | Accepted |
 | D30 | `'strict-dynamic'` passes trust on | Accepted |
 | D31 | A blank frame has a document its page can fill | Accepted |
+| D32 | WebAssembly: our own interpreter, `wasmparser` to validate | Accepted |
 
 ## D1: Separate repository, no Ferrite dependency
 
@@ -793,3 +794,35 @@ frames that hold nothing. Answering `null`: what broke the pages.
 the page puts on its nodes do not hear the user. Something changed beside scripts that have run is not shown
 until the document is opened again, so that nothing runs twice. A frame loads at most 64 such documents, and a
 page keeps 64.
+
+## D32: WebAssembly in our own interpreter
+
+Date: 2026-12-24
+
+**Context.** Sites such as duolingo.com do not start without `WebAssembly`. The owner asked for it.
+D9 allows an existing WebAssembly compiler, but a compiler needs `unsafe` and executable memory,
+which the sandbox's rules do not give a renderer today.
+
+**Decision.** `lode-wasm` is an interpreter in safe Rust. The crate `wasmparser` decodes and
+validates modules: it is the Bytecode Alliance's, is Apache-2.0 WITH LLVM-exception, MIT or
+Apache-2.0, has no `unsafe` with the features used here, and is the one that most engines in Rust
+trust with hostile modules. Each function is translated on its first call to code on registers. The
+JavaScript interface is in `lode-js` (`src/dom/web/wasm`).
+
+**What it has.** WebAssembly 2.0 without vectors, and extended constant expressions. A module that
+needs vectors, threads, exceptions, tail calls, garbage collection, several memories or 64-bit
+memories does not validate, which is how pages find out and fall back.
+
+**Measured.** The specification's tests for that set pass (27,000 assertions), but for two that
+version 3.0 changed. 24,512 generated modules gave the same results, traps, memories and globals as
+the interpreter `wasmi`, at about its speed: `fib(32)` 112 ms and 121 ms, a sieve 20 ms and 26 ms. A
+call from script takes 0.2 µs. A compiler would be several times faster.
+
+**Alternatives.** `wasmi`: `unsafe` inside, a store of its own for the memory that script and module
+share, and no faster. `wasmtime` with Cranelift: fast, but it is the executable memory that the
+decision about a compiled tier for script has to settle first. A validator of our own: more code for
+hostile input, for nothing a page would notice.
+
+**Consequences.** Memories are ordinary buffers of the script engine while script runs, and the
+interpreter's while a module does: their bytes move between the two without a copy. Nothing a store
+holds is freed before the document ends, but for the values of `externref`s.

@@ -6507,6 +6507,7 @@ impl StyledDocument {
         let mut s = ComputedStyle::inherit_from(base);
         let mut decoration = false;
         let mut background = false;
+        let mut border_image = false;
         for p in declared {
             match p {
                 Prop::Color => s.color = fl.color,
@@ -6629,6 +6630,11 @@ impl StyledDocument {
                 Prop::BorderBottomLeftRadius => {
                     s.border_radius.bottom_left = fl.border_radius.bottom_left.clone()
                 }
+                Prop::BorderImageSource
+                | Prop::BorderImageSlice
+                | Prop::BorderImageWidth
+                | Prop::BorderImageOutset
+                | Prop::BorderImageRepeat => border_image = true,
                 _ => {}
             }
         }
@@ -6639,6 +6645,9 @@ impl StyledDocument {
             s.background_sets = fl.background_sets.clone();
             s.background_layers = fl.background_layers.clone();
             s.background_color_clip = fl.background_color_clip;
+        }
+        if border_image {
+            s.border_image = fl.border_image.clone();
         }
         if decoration {
             s.text_decoration_line = fl.text_decoration_line;

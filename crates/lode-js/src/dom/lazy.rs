@@ -70,6 +70,7 @@ static BINDINGS: &[&Binding] = &[
     &super::web::STREAMS,
     &super::web::PATTERN,
     &super::web::intl::BINDING,
+    &super::web::wasm::BINDING,
     &super::geometry::VIEW,
     &super::geometry::LAYOUT_OBSERVERS,
     &super::idle::BINDING,
