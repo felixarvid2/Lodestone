@@ -8,7 +8,7 @@
 // lives in records and arrays without prototype that are changed by index, so
 // that no page-replaced Array method, iterator, index accessor or `toJSON` sees
 // them (see JS_BINDINGS.md).
-(function(P,expose,meta,epochOf,valid,paint,measure,pixels,bitmap,track,step,append,svgPath,clip){
+(function(P,expose,meta,epochOf,valid,paint,measure,pixels,bitmap,track,step,append,svgPath,clip,fontOf){
     "use strict";
     const def=P.defineProperty, stringify=P.stringify;
     const E=P.DOMException,T=P.TypeError, str=P.String, finite=P.isFinite, pi=P.PI;
@@ -152,6 +152,7 @@
     function defaults(){
         return {__proto__:null,fillStyle:"#000000",strokeStyle:"#000000",lineWidth:1,lineCap:"butt",lineJoin:"miter",
             miterLimit:10,lineDashOffset:0,dash:fresh(),globalAlpha:1,globalCompositeOperation:"source-over",
+            imageSmoothingEnabled:true,imageSmoothingQuality:"low",
             shadowColor:"rgba(0, 0, 0, 0)",shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,filter:"none",
             letterSpacing:"0px",wordSpacing:"0px",direction:"inherit",fontKerning:"auto",fontStretch:"normal",fontVariantCaps:"normal",textRendering:"auto",
             font:"10px sans-serif",textAlign:"start",textBaseline:"alphabetic",matrix:bare([1,0,0,1,0,0]),clip:null};
@@ -204,10 +205,15 @@
         if(op!==IMAGE&&typeof style!=="string"&&!(more&&more.hit)){
             more??={__proto__:null};
             const pattern=op===CLEAR?null:get(patterns,style);
-            if(pattern){source=pattern.src;more.pattern=pattern.matrix;more.repeat=pattern.repeat}
+            if(pattern){
+                source=pattern.src;more.pattern=pattern.matrix;more.repeat=pattern.repeat;
+                if(!d.imageSmoothingEnabled)more.sharp=true;
+            }
             else more.style=get(gradients,style);
             style=undefined;
         }
+        if(op!==CLEAR&&d.globalCompositeOperation!=="source-over"){more??={__proto__:null};more.op=d.globalCompositeOperation}
+        if(op===IMAGE&&!d.imageSmoothingEnabled)more.sharp=true;
         if(op===STROKE&&d.dash.length){more??={__proto__:null};more.dash=d.dash;more.lineDashOffset=d.lineDashOffset}
         if(d.filter!=="none"||d.shadowBlur||d.shadowOffsetX||d.shadowOffsetY){
             more??={__proto__:null};
@@ -227,16 +233,11 @@
         add(scratch,EMPTY);add(scratch,RECT,x,y,w,h);
         draw(s,op,scratch.path);
     }
-    function unquoted(s){
-        let r="";
-        for(let i=0;i<s.length;i++)if(s[i]!=="'"&&s[i]!=='"')r+=s[i];
-        return r;
-    }
     function text(s,value,x,y,op){
-        const d=s.d,font=d.font,match=P.regexpExec(/([\d.]+)px\s+(.+)/i,font);
-        const info={__proto__:null,text:str(value),size:match?+match[1]:10,family:match?unquoted(match[2]):"sans-serif",
+        const d=s.d,font=d.font,match=P.regexpExec(/([\d.]+)px /,font);
+        const info={__proto__:null,text:str(value),font,size:+match[1],
             letter:parseFloat(d.letterSpacing),word:parseFloat(d.wordSpacing),kerning:d.fontKerning,rtl:d.direction==="rtl",
-            stretch:d.fontStretch,caps:d.fontVariantCaps,render:d.textRendering,bold:!!P.regexpExec(/bold|[6-9]00/,font),italic:!!P.regexpExec(/italic|oblique/,font)};
+            stretch:d.fontStretch,caps:d.fontVariantCaps,render:d.textRendering};
         const r=measure(s.el,stringify(info));
         const width=r[0],ascent=r[1],descent=r[2],align=d.textAlign;
         const dx=align==="center"?width/2:align==="right"||align===(info.rtl?"start":"end")?width:0;
@@ -456,9 +457,12 @@
         fontStretch:["ultra-condensed","extra-condensed","condensed","semi-condensed","normal","semi-expanded","expanded","extra-expanded","ultra-expanded"],
         fontVariantCaps:["normal","small-caps","all-small-caps","petite-caps","all-petite-caps","unicase","titling-caps"],
         textRendering:["auto","optimizeSpeed","optimizeLegibility","geometricPrecision"],
-        globalCompositeOperation:["source-over"],textAlign:["start","end","left","right","center"],
+        globalCompositeOperation:["source-over","source-in","source-out","source-atop","destination-over","destination-in","destination-out","destination-atop",
+            "lighter","copy","xor","multiply","screen","overlay","darken","lighten","color-dodge","color-burn","hard-light","soft-light","difference","exclusion",
+            "hue","saturation","color","luminosity"],imageSmoothingQuality:["low","medium","high"],
+        textAlign:["start","end","left","right","center"],
         textBaseline:["top","middle","bottom","alphabetic","hanging","ideographic"]};
-    const plain=["filter","shadowBlur","shadowOffsetX","shadowOffsetY","shadowColor","wordSpacing","letterSpacing","fillStyle","strokeStyle","font","globalAlpha","lineWidth","miterLimit","lineDashOffset"];
+    const plain=["filter","shadowBlur","shadowOffsetX","shadowOffsetY","shadowColor","wordSpacing","letterSpacing","fillStyle","strokeStyle","font","globalAlpha","lineWidth","miterLimit","lineDashOffset","imageSmoothingEnabled"];
     const listed=P.keys(options);
     for(let i=0;i<plain.length+listed.length;i++){
         const name=i<plain.length?plain[i]:listed[i-plain.length];
@@ -467,6 +471,7 @@
             return typeof v==="string"&&(name==="fillStyle"||name==="strokeStyle"||name==="shadowColor")?valid(v,"text"):v;
         },set(value){
             if(options[name]){if(!oneOf(value,options[name]))return}
+            else if(name==="imageSmoothingEnabled")value=!!value;
             else if(name==="filter"){value=str(value);if(!valid(value,true))return}
             else if(name==="shadowColor"){value=str(value);if(!valid(value))return}
             else if(name==="wordSpacing"||name==="letterSpacing"){
@@ -475,7 +480,7 @@
             else if(name==="shadowOffsetX"||name==="shadowOffsetY"||name==="shadowBlur"){
                 value=+value;if(!finite(value)||(name==="shadowBlur"&&value<0))return;
             }
-            else if(name==="font"){value=str(value);if(value.length>1024||P.regexpExec(/[\d]px\s+/i,value)===null)return}
+            else if(name==="font"){value=fontOf(str(value));if(value===undefined)return}
             else if(name==="fillStyle"||name==="strokeStyle"){
                 if(!get(gradients,value)&&!get(patterns,value)){value=str(value);if(!valid(value))return}
             }

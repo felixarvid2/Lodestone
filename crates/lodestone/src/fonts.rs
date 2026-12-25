@@ -596,6 +596,14 @@ impl Drop for PageFonts {
 }
 
 impl PageFonts {
+    /// Connects the script's `document.fonts`, and the text of its canvases, to these fonts.
+    pub(crate) fn connect(&mut self, script: Option<Registry>) {
+        if let Some(registry) = &script {
+            registry.set_context(self.ctx.clone());
+        }
+        self.script = script;
+    }
+
     /// An empty loader for a page of `document_url`, with a fork of the engine's `fonts`.
     pub(crate) fn new(
         fonts: &FontContext,

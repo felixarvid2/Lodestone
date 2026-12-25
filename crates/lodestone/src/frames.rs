@@ -4546,7 +4546,7 @@ impl FrameDoc {
             env.allow_file,
             (Some(font_net), referrer_policy),
         );
-        fonts.script = script.as_ref().map(|s| s.font_registry());
+        fonts.connect(script.as_ref().map(|s| s.font_registry()));
         let mut layout_cache = lode_layout::LayoutCache::new();
         let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());

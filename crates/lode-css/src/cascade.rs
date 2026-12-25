@@ -1616,7 +1616,7 @@ pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
 }
 
 /// A computed `calc()` against a known basis (font-size and line-height percentages).
-fn calc_px(c: &SCalc, ctx: &Ctx, base: f32) -> f32 {
+pub(crate) fn calc_px(c: &SCalc, ctx: &Ctx, base: f32) -> f32 {
     match resolve_calc(c, ctx) {
         Resolved::Px(p) => p,
         Resolved::Percent(p) => p / 100.0 * base,

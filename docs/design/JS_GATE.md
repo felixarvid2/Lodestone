@@ -1436,9 +1436,12 @@ a complete, filtered Fetch response. Incremental network transport remains unsup
 as replaced content. Changing either dimension resets the bitmap, drawing state, current
 path and origin-clean flag, even when setting the same dimension. `getContext("2d")`
 supports transforms, save/restore, rectangles, paths, clipping, dashed strokes, solid CSS
-colours, linear and radial gradients and global alpha. Curved arcs are tessellated. Only
-`source-over` compositing is supported. Text uses `lode-text` outlines, a px size and
-bundled families. `drawImage` accepts loaded page images and canvas bitmaps. Pixel reads
+colours, linear and radial gradients and global alpha. Curved arcs are tessellated.
+Every `globalCompositeOperation` is supported; a shadow is composited together with what casts
+it. Scaled images are smoothed (`imageSmoothingEnabled`, bilinear, halved first when they get
+much smaller; the three qualities are the same). Text uses `lode-text` outlines in
+the fonts of the document, web fonts included (using one loads it). `font` is parsed as the CSS
+shorthand; relative sizes refer to the initial 10px, not to the style of the element. `drawImage` accepts loaded page images and canvas bitmaps. Pixel reads
 and writes use unpremultiplied RGBA. `toDataURL` encodes PNG.
 
 The drawing state is in `canvas.js`. Paths and clips are native (`dom/canvas/path.rs`), and a

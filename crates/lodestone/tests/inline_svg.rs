@@ -337,7 +337,7 @@ fn pictures_of_styles_that_start_to_apply() {
 
 #[test]
 fn an_alt_attribute_does_not_make_an_svg_a_broken_image() {
-    let v = load(
+    let mut v = load(
         "<svg alt='Choose a language' width=50 height=50>\
          <rect width=50 height=50 fill=#f00></rect></svg>",
     );
