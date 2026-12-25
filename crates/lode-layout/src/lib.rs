@@ -88,6 +88,7 @@ mod inline;
 mod intrinsic;
 mod line_clamp;
 mod list;
+mod marks;
 mod multicol;
 mod repaint;
 mod replaced;
@@ -464,7 +465,13 @@ impl From<Vec<LineBox>> for Lines {
 /// a write through it copies a shared list first (one level: what is below stays shared until it
 /// is written to), so walks that write should look before they borrow for writing.
 #[derive(Clone, Default)]
-pub struct Children(Option<std::sync::Arc<Vec<LayoutBox>>>);
+pub struct Children(Option<std::sync::Arc<Kids>>);
+
+#[derive(Clone, Default)]
+struct Kids {
+    boxes: Vec<LayoutBox>,
+    marks: marks::Known,
+}
 
 static NO_CHILDREN: Vec<LayoutBox> = Vec::new();
 
@@ -481,14 +488,24 @@ impl Children {
     /// The boxes as a list of their own (copied when shared).
     pub fn into_vec(self) -> Vec<LayoutBox> {
         self.0
-            .map_or_else(Vec::new, std::sync::Arc::unwrap_or_clone)
+            .map_or_else(Vec::new, |k| std::sync::Arc::unwrap_or_clone(k).boxes)
+    }
+
+    /// What is in the boxes, see the `marks` module.
+    pub(crate) fn marks(&self) -> u8 {
+        self.0.as_ref().map_or(0, |k| k.marks.get(&k.boxes))
     }
 }
 
 impl From<Vec<LayoutBox>> for Children {
     fn from(v: Vec<LayoutBox>) -> Children {
         // A leaf needs no allocation. A list with room for what is still to come keeps it.
-        Children((v.capacity() != 0).then(|| std::sync::Arc::new(v)))
+        Children((v.capacity() != 0).then(|| {
+            std::sync::Arc::new(Kids {
+                boxes: v,
+                marks: Default::default(),
+            })
+        }))
     }
 }
 
@@ -525,13 +542,15 @@ impl<'a> IntoIterator for &'a mut Children {
 impl std::ops::Deref for Children {
     type Target = Vec<LayoutBox>;
     fn deref(&self) -> &Vec<LayoutBox> {
-        self.0.as_deref().unwrap_or(&NO_CHILDREN)
+        self.0.as_ref().map_or(&NO_CHILDREN, |k| &k.boxes)
     }
 }
 
 impl std::ops::DerefMut for Children {
     fn deref_mut(&mut self) -> &mut Vec<LayoutBox> {
-        std::sync::Arc::make_mut(self.0.get_or_insert_default())
+        let kids = std::sync::Arc::make_mut(self.0.get_or_insert_default());
+        kids.marks.forget();
+        &mut kids.boxes
     }
 }
 
@@ -1060,7 +1079,7 @@ pub(crate) fn document_size(root: Option<&LayoutBox>, viewport: Size) -> (f32, f
 pub fn container_sizes(tree: &LayoutTree) -> Vec<(NodeId, f32, f32)> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
+    let mut stack: Vec<&LayoutBox> = marks::root(tree, marks::SIZES).into_iter().collect();
     while let Some(b) = stack.pop() {
         if let Some(n) = b.node
             && b.style.container_type.has_size_query()
@@ -1071,10 +1090,8 @@ pub fn container_sizes(tree: &LayoutTree) -> Vec<(NodeId, f32, f32)> {
             let size = b.style.container_type.has_full_size();
             out.push((n, c.width, if size { c.height } else { 0.0 }));
         }
-        for line in &b.lines {
-            stack.extend(line.atomics.iter().map(|a| &a.layout));
-        }
-        stack.extend(b.children.iter().rev());
+        stack.extend(marks::atomics(b, marks::SIZES));
+        stack.extend(marks::children(b, marks::SIZES).rev());
     }
     out
 }
@@ -1092,7 +1109,7 @@ pub fn background_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>
             out.push(std::sync::Arc::clone(url));
         }
     };
-    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
+    let mut stack: Vec<&LayoutBox> = marks::root(tree, marks::IMAGES).into_iter().collect();
     while let Some(b) = stack.pop() {
         let marker = b.marker.as_ref().and(b.style.list_style_image.as_ref());
         b.style
@@ -1116,9 +1133,9 @@ pub fn background_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>
                     .chain(s.border_image.source_url.iter())
                     .for_each(&mut add);
             }
-            stack.extend(line.atomics.iter().map(|a| &a.layout));
         }
-        stack.extend(b.children.iter().rev());
+        stack.extend(marks::atomics(b, marks::IMAGES));
+        stack.extend(marks::children(b, marks::IMAGES).rev());
     }
     out
 }
@@ -1139,16 +1156,16 @@ pub fn shape_outside_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<s
             out.push(std::sync::Arc::clone(url));
         }
     };
-    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
+    let mut stack: Vec<&LayoutBox> = marks::root(tree, marks::IMAGES).into_iter().collect();
     while let Some(b) = stack.pop() {
         add(&b.style);
         for line in &b.lines {
             for look in line.inline_boxes.iter().filter_map(|i| i.look.as_ref()) {
                 add(&look.style);
             }
-            stack.extend(line.atomics.iter().map(|a| &a.layout));
         }
-        stack.extend(b.children.iter().rev());
+        stack.extend(marks::atomics(b, marks::IMAGES));
+        stack.extend(marks::children(b, marks::IMAGES).rev());
     }
     out
 }
@@ -1157,14 +1174,14 @@ pub fn shape_outside_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<s
 /// on the sizes of these images (see [`ImageMap::urls`]). Iterative.
 pub fn content_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>> {
     let mut out = Vec::new();
-    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
+    let mut stack: Vec<&LayoutBox> = marks::root(tree, marks::IMAGES).into_iter().collect();
     while let Some(b) = stack.pop() {
         if out.len() == max {
             break;
         }
         out.extend(b.style.content_image().cloned());
-        stack.extend(b.lines.iter().flat_map(|l| &l.atomics).map(|a| &a.layout));
-        stack.extend(&b.children);
+        stack.extend(marks::atomics(b, marks::IMAGES));
+        stack.extend(marks::children(b, marks::IMAGES));
     }
     out
 }
@@ -1173,7 +1190,7 @@ pub fn content_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>> {
 /// content box.
 pub fn svg_boxes(tree: &LayoutTree, max: usize) -> Vec<(NodeId, (f32, f32))> {
     let mut out = Vec::new();
-    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
+    let mut stack: Vec<&LayoutBox> = marks::root(tree, marks::SVG).into_iter().collect();
     while let Some(b) = stack.pop() {
         if out.len() == max {
             break;
@@ -1182,10 +1199,8 @@ pub fn svg_boxes(tree: &LayoutTree, max: usize) -> Vec<(NodeId, (f32, f32))> {
             let c = b.dimensions.content;
             out.push((node, (c.width, c.height)));
         }
-        for line in &b.lines {
-            stack.extend(line.atomics.iter().map(|a| &a.layout));
-        }
-        stack.extend(b.children.iter().rev());
+        stack.extend(marks::atomics(b, marks::SVG));
+        stack.extend(marks::children(b, marks::SVG).rev());
     }
     out
 }

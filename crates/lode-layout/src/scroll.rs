@@ -27,6 +27,7 @@ use lode_dom::{NodeId, NodeMap, NodeSet};
 
 use crate::coords::{shift_children, shift_own_content};
 use crate::edits::{BoxPath, Edits, Slot, inside};
+use crate::marks;
 use crate::text_system::{finite, non_negative};
 use crate::transform::{BoxTransform, placed_transform};
 use crate::{LayoutBox, LayoutTree, Point, Rect, content_origin, placed};
@@ -565,17 +566,15 @@ fn frames_where(
 /// must be the unscrolled layout.
 pub fn scroll_containers(tree: &LayoutTree) -> Vec<ScrollContainer> {
     let mut out = Vec::new();
-    let mut stack: Vec<(&LayoutBox, Point)> =
-        tree.root.iter().map(|b| (b, Point::default())).collect();
+    let mut stack: Vec<(&LayoutBox, Point)> = (marks::root(tree, marks::SCROLLS)
+        .map(|b| (b, Point::default())))
+    .into_iter()
+    .collect();
     while let Some((b, frame)) = stack.pop() {
         out.extend(container_of(b, frame));
         let own = content_origin(b, frame);
-        stack.extend(
-            b.lines
-                .iter()
-                .flat_map(|l| l.atomics.iter().map(|a| (&a.layout, own))),
-        );
-        stack.extend(b.children.iter().rev().map(|c| (c, own)));
+        stack.extend(marks::atomics(b, marks::SCROLLS).map(|c| (c, own)));
+        stack.extend(marks::children(b, marks::SCROLLS).rev().map(|c| (c, own)));
     }
     out
 }

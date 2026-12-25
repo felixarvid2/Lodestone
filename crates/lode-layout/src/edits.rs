@@ -5,7 +5,7 @@
 //! the walks that place sticky boxes and scroll containers read the original and note what is to
 //! change ([`Edits::to`]); [`Edits::apply`] then copies the way to those boxes only.
 
-use crate::{LayoutBox, LayoutTree, Point, content_origin};
+use crate::{LayoutBox, LayoutTree, Point, content_origin, marks};
 
 /// Which box of its parent a box is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,6 +220,15 @@ impl<E> Edits<E> {
         };
         self.edits.iter().map(path).collect()
     }
+}
+
+/// Those of [`inside`] that have one of `marks`, on them or in them.
+pub(crate) fn inside_with(b: &LayoutBox, marks: u8) -> impl Iterator<Item = (Slot, &LayoutBox)> {
+    let skip = match b.children.marks() & marks {
+        0 => b.children.len(),
+        _ => 0,
+    };
+    (inside(b).skip(skip)).filter(move |(_, c)| marks::of(c) & marks != 0)
 }
 
 /// The boxes directly in `b` with their slots: the children, then the atomic inline boxes.
