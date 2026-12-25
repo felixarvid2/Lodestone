@@ -95,6 +95,8 @@ struct Entry {
     /// `sticky` tells those two apart.
     activated_at: Option<Instant>,
     sticky: bool,
+    /// The user has put the focus in this document, with a press or Tab.
+    entered: bool,
 }
 
 /// How long an activation stays transient (HTML "transient activation duration"). The same
@@ -112,6 +114,14 @@ pub(crate) enum Work {
     },
     /// The iframe navigation settled, possibly without a usable document.
     IframeLoad { parent: WindowId, iframe: NodeId },
+}
+
+impl Work {
+    /// Whether it is a message to `window` itself, not to a port.
+    fn is_mail_for(&self, window: WindowId) -> bool {
+        matches!(self, Work::Message { target, data, .. }
+            if *target == window && data.route().is_none())
+    }
 }
 
 /// A document's place in the tree as that of its window, for as long as it lives.
@@ -210,6 +220,7 @@ impl WindowTree {
                 url,
                 activated_at: None,
                 sticky: false,
+                entered: false,
             },
         );
         if parent.is_none() {
@@ -338,6 +349,18 @@ impl WindowTree {
             .get(&id)
             .and_then(|e| e.activated_at)
             .is_some_and(|at| now.saturating_duration_since(at) < TRANSIENT_ACTIVATION)
+    }
+
+    pub(crate) fn enter(&mut self, id: WindowId) {
+        if let Some(e) = self.windows.get_mut(&id) {
+            e.entered = true;
+        }
+    }
+
+    /// Whether the user went into the document of `id` and did something there: a key that lands
+    /// in it because its script took the focus is not that.
+    pub(crate) fn used(&self, id: WindowId) -> bool {
+        (self.windows.get(&id)).is_some_and(|e| e.entered && e.sticky)
     }
 
     /// Whether the window `id` has sticky activation (`hasBeenActive`).
@@ -762,6 +785,20 @@ impl WindowTree {
     pub(crate) fn proxy(&mut self, proxy: WindowId, peer: WindowId) {
         self.remote.insert(proxy, (peer, Vec::new()));
     }
+    /// The window of a frame in another process is one of `url` from now on.
+    pub(crate) fn rehome(&mut self, proxy: WindowId, url: &Url) {
+        if let Some(entry) = self.windows.get_mut(&proxy) {
+            // A sandbox stays opaque wherever it goes.
+            if !entry.origin.is_opaque() {
+                entry.origin = Origin::of(url);
+            }
+            entry.url = url.clone();
+        }
+        if let Some((_, out)) = self.remote.get_mut(&proxy) {
+            out.clear();
+        }
+        self.queue.retain(|w| !w.is_mail_for(proxy));
+    }
     /// Called only after message_for verified the actual target origin.
     pub(crate) fn forward_remote(&mut self, target: WindowId, init: &MessageEventInit) -> bool {
         let Some((peer, out)) = self.remote.get_mut(&target) else {
@@ -779,6 +816,16 @@ impl WindowTree {
     /// Takes in `input` and gives what waits for the other side, as much as goes at once (see
     /// [`MAX_MAIL`]). The rest goes with the next exchange.
     pub(crate) fn exchange(&mut self, proxy: WindowId, input: &[String]) -> Option<Vec<String>> {
+        // What was written in this turn goes along: there is no next one for a page that leaves.
+        let (mail, rest) = std::mem::take(&mut self.queue)
+            .into_iter()
+            .partition(|w| w.is_mail_for(proxy));
+        self.queue = rest;
+        for work in mail {
+            if let Some((_, init)) = self.message_for(&work) {
+                self.forward_remote(proxy, &init);
+            }
+        }
         let (target, out) = self.remote.get_mut(&proxy)?;
         let target = *target;
         let mut left = MAX_MAIL_BYTES;
@@ -800,6 +847,16 @@ impl WindowTree {
             });
         }
         Some(output)
+    }
+}
+
+impl crate::Page {
+    /// The user has put the focus in the frame document that has it now, if one has.
+    pub(crate) fn user_enters(&self, windows: &Tree) {
+        let frame = (self.focused_frame.as_ref()).and_then(|p| self.subframes.frame_at(p));
+        if let Some(window) = frame.and_then(|f| f.window()) {
+            windows.borrow_mut().enter(window);
+        }
     }
 }
 

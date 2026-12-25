@@ -1,7 +1,7 @@
 //! Broker-owned remote surfaces. A child pipe never reaches a sibling or
 //! the parent renderer. The latter gets neither pixels nor response bytes.
-use super::{Settings, Site, Source, invalid, network};
-use lode_ipc::{Input, Message, Size, Surface};
+use super::{Post, Settings, Site, Source, invalid, network};
+use lode_ipc::{Input, Leave, Message, Size, Surface};
 use lode_net::AddressSpace;
 use lodestone::{Frame, Url};
 use std::io;
@@ -13,7 +13,11 @@ use std::time::Duration;
 
 /// Frames in processes of their own at a time, in the whole page.
 const MAX_FRAMES: usize = 8;
+/// Of these, frames without a place in their document that one document may start.
+const MAX_HIDDEN: usize = 4;
 const MAX_STARTS: usize = 48;
+/// The path of the inert page that holds a frame in the frame's renderer.
+const WRAPPER: &str = ".lodestone-frame";
 
 #[derive(Default)]
 pub(super) struct Children {
@@ -28,6 +32,8 @@ pub(super) struct Children {
     ancestors: Vec<String>,
     /// The addresses the frames may be loaded from, besides what the owner's own URL says.
     pub(super) within: Option<AddressSpace>,
+    /// Where a frame sends the tab.
+    pub(super) tab: Option<Source>,
     /// The last [`Children::sync`] found that what the frames show has changed.
     pub(super) changed: bool,
     /// When a frame, or its owner because of one, has something to do.
@@ -46,7 +52,12 @@ enum Focus {
 }
 struct Child {
     surface: Surface,
+    /// A URL of the origin it is at now: that of the surface until it leaves.
     target: Url,
+    /// Where it goes in another origin, with the body of a form.
+    leaving: Option<Leaving>,
+    /// The user has clicked or typed in it since it came to its origin.
+    activated: bool,
     site: Option<Site>,
     exposed: Vec<bool>,
     stride: usize,
@@ -59,6 +70,8 @@ struct Child {
     /// It had a renderer at the last [`Children::sync`].
     alive: bool,
 }
+type Leaving = (Leave, Vec<u8>);
+
 fn letters(
     site: &mut Site,
     url: &Url,
@@ -79,14 +92,10 @@ impl Child {
         owner: &Url,
         settings: &Settings,
         surface: &Surface,
-        target: &Url,
-        (ancestors, reach): (&[String], AddressSpace),
-    ) -> io::Result<Site> {
-        let mut source = Source::remote(target.clone(), settings.network)?;
-        source.within = Some(reach);
-        source.referrer = (surface.names_owner)
-            .then(|| network::introduce(owner, target))
-            .flatten();
+        source: &Source,
+        ancestors: &[String],
+    ) -> io::Result<(Site, Option<Leaving>)> {
+        let target = &source.url;
         let boxed = (surface.sandbox.as_ref()).is_some_and(|s| {
             !s.split_ascii_whitespace()
                 .any(|t| t.eq_ignore_ascii_case("allow-same-origin"))
@@ -96,40 +105,152 @@ impl Child {
             && network::same_site(owner, target)
             && (ancestors.iter())
                 .all(|a| Url::parse(a).is_ok_and(|a| network::same_site(&a, target)));
-        let mut site = Site::start(&source, settings, false, near)?;
+        let mut site = Site::start(source, settings, false, near)?;
         site.boxed = boxed;
         // Give the child only the embedding origin. The original path,
         // query, DOM and any parent capabilities stay in the top renderer.
+        // The frame can come to be at a page of that origin, so this names none.
         let msg = Message::Open {
             zoom: 1., // Already included in the child surface scale.
-            url: format!("{}/", owner.origin().ascii_serialization()),
-            referrer: None,
+            url: format!("{}/{WRAPPER}", owner.origin().ascii_serialization()),
+            referrer: source.referrer.clone(),
             size: surface.size,
             local: false,
             remote: false,
-            container: Some(surface.clone()),
+            container: Some(Surface {
+                url: target.to_string(),
+                post: None,
+                ..surface.clone()
+            }),
             ancestors: ancestors.to_vec(),
             scripts: settings.scripts,
             full: false,
             events: false,
             window: settings.window,
         };
-        let (Message::Update { .. }, _) = site.request(target, (msg, vec![]))? else {
+        let (Message::Update { leave, .. }, body) = site.request(target, (msg, vec![]))? else {
             return Err(invalid());
         };
         if settings.events {
             eprintln!("iframe {} renderer pid: {}", surface.id, site.renderer.id());
         }
-        Ok(site)
+        Ok((site, leave.map(|leave| (leave, body))))
+    }
+    /// Where it sends the tab, if it may: into the page's own origin from there, else only after the
+    /// user has clicked or typed in it, and from a sandbox only with the flag for it.
+    fn sends(&self, (leave, body): Leaving, settings: &Settings) -> Option<Source> {
+        let url = Url::parse(&leave.url).ok()?;
+        let top = self.children.ancestors.first()?;
+        let own = self.target.origin().ascii_serialization();
+        let flag = |name: &str| {
+            let flags = self.surface.sandbox.as_deref().unwrap_or_default();
+            (flags.split_ascii_whitespace()).any(|f| f.eq_ignore_ascii_case(name))
+        };
+        let may = if self.surface.sandbox.is_some() {
+            flag("allow-top-navigation")
+                || (self.activated && flag("allow-top-navigation-by-user-activation"))
+        } else {
+            self.activated || own == *top
+        };
+        if !may || !network::can_navigate(&self.target, &url) {
+            return None;
+        }
+        let mut source = Source::remote(url, settings.network).ok()?;
+        source.foreign = !network::same_site(&self.target, &source.url);
+        source.within = Some(network::reach(&self.target, self.children.within));
+        let boxed = self.site.as_ref().is_some_and(|s| s.boxed);
+        source.foreign |= boxed;
+        let named = leave.named && !(boxed && leave.post.is_some());
+        source.referrer = named
+            .then(|| network::introduce(&self.target, &source.url))
+            .flatten();
+        if let Some(kind) = leave.post {
+            // The page's own origin is no other one to name, but the form is from there.
+            let home = !boxed && self.target.origin() == source.url.origin();
+            let from = (source.referrer.clone()).or_else(|| home.then(|| format!("{own}/")));
+            source.post = Some(Post::new(kind, body, from)?);
+        }
+        Some(source)
+    }
+    /// Goes on to another origin, where its document asked to go: a new renderer and new services
+    /// take the place of the old ones, with nothing of them. Its owner learns the origin, and can refuse it.
+    fn leave(
+        &mut self,
+        (leave, body): Leaving,
+        owner: &Url,
+        parent: &mut Site,
+        settings: &Settings,
+    ) -> io::Result<()> {
+        let url = Url::parse(&leave.url).map_err(|_| invalid())?;
+        if url.origin() == self.target.origin()
+            || !network::can_navigate(&self.target, &url)
+            || !network::can_enter(owner, &url)
+            || self.children.starts.fetch_add(1, Ordering::Relaxed) >= MAX_STARTS
+        {
+            return Err(invalid());
+        }
+        let mut source = Source::remote(url, settings.network)?;
+        // One that another site led here, and whose answers so far were redirects, is still that.
+        source.foreign = !network::same_site(&self.target, &source.url)
+            || self.site.as_ref().is_some_and(|s| s.entered);
+        source.within = Some(network::reach(&self.target, self.children.within));
+        // It is a page of the frame that leads on, or a redirect before the first, and then who
+        // led to that one.
+        let led = (self.site.as_ref()).and_then(|s| Url::parse(s.from.as_deref()?).ok());
+        // The `Origin` of a sandboxed frame is `null`, and then the form names no other.
+        let boxed = self.site.as_ref().is_some_and(|s| s.boxed);
+        let from = (leave.named && !(boxed && leave.post.is_some()))
+            .then(|| network::introduce(led.as_ref().unwrap_or(&self.target), &source.url))
+            .flatten();
+        source.referrer = from.clone();
+        if let Some(kind) = leave.post {
+            source.post = Some(Post::new(kind, body, from).ok_or_else(invalid)?);
+        }
+        // A redirect that wants the form sent on: as for a page, a body never goes along.
+        if source.post.is_none() && self.site.as_ref().is_some_and(|s| s.posting) {
+            return Err(invalid());
+        }
+        // The old processes end first.
+        self.site = None;
+        let (id, origin) = (self.surface.id, source.url.origin().ascii_serialization());
+        let moved = parent.request(owner, (Message::Move { id, origin }, vec![]))?;
+        if !matches!(moved, (Message::Moved(true), _)) {
+            return Err(invalid());
+        }
+        self.inbox.clear();
+        self.exposed.clear();
+        self.children = Children {
+            within: source.within,
+            starts: Arc::clone(&self.children.starts),
+            ancestors: std::mem::take(&mut self.children.ancestors),
+            ..Default::default()
+        };
+        (self.loaded, self.activated) = (false, false);
+        let above = self.children.ancestors.len().saturating_sub(1);
+        let above = &self.children.ancestors[..above];
+        let (site, leaving) = Self::open(owner, settings, &self.surface, &source, above)?;
+        (self.site, self.leaving) = (Some(site), leaving);
+        self.target = source.url;
+        Ok(())
     }
     /// Whether what it shows stays the same, and when it has something to do.
     fn command(&mut self, cmd: Message) -> io::Result<(bool, Option<Duration>)> {
         let site = self.site.as_mut().ok_or_else(invalid)?;
-        let (Message::Update { quiet, next_ms, .. }, _) =
-            site.request(&self.target, (cmd, vec![]))?
+        let (
+            Message::Update {
+                quiet,
+                next_ms,
+                leave,
+                ..
+            },
+            body,
+        ) = site.request(&self.target, (cmd, vec![]))?
         else {
             return Err(invalid());
         };
+        if let Some(leave) = leave {
+            self.leaving = Some((leave, body));
+        }
         Ok((quiet, next_ms.map(|n| Duration::from_millis(n.into()))))
     }
     fn disable(&mut self) {
@@ -137,7 +258,22 @@ impl Child {
         self.site = None;
         self.exposed.clear();
     }
-    fn pump(&mut self, owner: &Url, parent: &mut Site) -> io::Result<(bool, Option<Duration>)> {
+    fn pump(
+        &mut self,
+        owner: &Url,
+        parent: &mut Site,
+        settings: &Settings,
+    ) -> io::Result<(bool, Option<Duration>)> {
+        if let Some(leaving) = self.leaving.take() {
+            // What it wrote to its owner before it left.
+            self.answer(owner, parent)?;
+            if leaving.0.top {
+                self.children.tab = self.sends(leaving, settings);
+            } else {
+                self.leave(leaving, owner, parent, settings)?;
+            }
+            return Ok((false, Some(Duration::ZERO)));
+        }
         let id = self.surface.id;
         if self.inbox.is_empty() {
             (_, self.inbox) = letters(parent, owner, id, false, vec![])?;
@@ -148,7 +284,7 @@ impl Child {
         let late = !self.inbox.is_empty();
         let wrote = self.answer(owner, parent)? || before;
         let next = next.map(|n| n.max(PACE));
-        let more = wrote || late || !self.inbox.is_empty();
+        let more = wrote || late || !self.inbox.is_empty() || self.leaving.is_some();
         Ok((quiet, if more { Some(Duration::ZERO) } else { next }))
     }
     /// Gives it its mail and its owner what it wrote before. Whether there was something.
@@ -158,10 +294,11 @@ impl Child {
             let mail = std::mem::take(&mut self.inbox);
             letters(site, &self.target, 0, false, mail)?
         };
-        let news = (loaded && !self.loaded) || !reply.is_empty();
+        // Each document in it that has loaded is news once.
+        let first = loaded && !std::mem::replace(&mut self.loaded, loaded);
+        let news = first || !reply.is_empty();
         if news {
-            self.loaded |= loaded;
-            (_, self.inbox) = letters(parent, owner, self.surface.id, loaded, reply)?;
+            (_, self.inbox) = letters(parent, owner, self.surface.id, first, reply)?;
         }
         Ok(news)
     }
@@ -308,12 +445,8 @@ impl Children {
             }
             let mut child = if let Some(i) = self.list.iter().position(|c| c.surface.id == s.id) {
                 let mut c = self.list.swap_remove(i);
-                if c.target != target || c.surface.sandbox != s.sandbox {
+                if c.surface.url != s.url || c.surface.sandbox != s.sandbox {
                     return Err(invalid());
-                }
-                if c.surface.allow_navigation && !s.allow_navigation {
-                    // A later meta policy revokes the previous delegation.
-                    c.disable();
                 }
                 if c.surface != s {
                     self.changed = true;
@@ -330,18 +463,41 @@ impl Children {
                 {
                     continue;
                 }
+                let hidden = |c: &&Child| !c.surface.shown;
+                if !s.shown && self.list.iter().chain(&next).filter(hidden).count() >= MAX_HIDDEN {
+                    continue;
+                }
                 self.starts.fetch_add(1, Ordering::Relaxed);
                 let reach = network::reach(owner, self.within);
-                let above = (&self.ancestors[..], reach);
-                let site = Child::open(owner, settings, &s, &target, above)
+                let mut open = || {
+                    let mut source = Source::remote(target.clone(), settings.network)?;
+                    source.within = Some(reach);
+                    source.foreign = s.foreign;
+                    source.referrer = (s.names_owner)
+                        .then(|| network::introduce(owner, &target))
+                        .flatten();
+                    if let Some(kind) = &s.post {
+                        let form = parent.request(owner, (Message::TakeForm(s.id), vec![]))?;
+                        let (Message::Form, body) = form else {
+                            return Err(invalid());
+                        };
+                        let from = source.referrer.clone();
+                        let post = Post::new(kind.clone(), body, from).ok_or_else(invalid)?;
+                        source.post = Some(post);
+                    }
+                    Child::open(owner, settings, &s, &source, &self.ancestors)
+                };
+                let (site, leaving) = open()
                     .inspect_err(|e| {
                         if settings.events {
                             eprintln!("iframe {} unavailable: {}", s.id, e);
                         }
                     })
-                    .ok();
+                    .map_or((None, None), |(site, leaving)| (Some(site), leaving));
                 Child {
                     target,
+                    leaving,
+                    activated: false,
                     site,
                     surface: s,
                     exposed: vec![],
@@ -364,12 +520,17 @@ impl Children {
                 }
             };
             if child.site.is_some() {
-                match child.pump(owner, parent) {
+                match child.pump(owner, parent, settings) {
                     Ok((quiet, wake)) => {
                         self.changed |= !quiet;
                         self.next = self.next.into_iter().chain(wake).min();
                     }
-                    Err(_) => child.disable(),
+                    Err(e) => {
+                        if settings.events {
+                            eprintln!("iframe {} unavailable: {}", child.surface.id, e);
+                        }
+                        child.disable();
+                    }
                 }
             }
             // The broker supplies the real ancestor chain, never a renderer.
@@ -384,6 +545,8 @@ impl Children {
             {
                 child.disable();
             }
+            // The frames inside it have the same tab.
+            self.tab = child.children.tab.take().or(self.tab.take());
             self.changed |= child.children.changed || child.alive != child.site.is_some();
             child.alive = child.site.is_some();
             self.next = self.next.into_iter().chain(child.children.next).min();
@@ -424,7 +587,7 @@ impl Children {
     ) -> io::Result<()> {
         self.canvas = Some(size);
         for c in &mut self.list {
-            if c.site.is_some() && c.draw(parent, owner, size, frame).is_err() {
+            if c.surface.shown && c.site.is_some() && c.draw(parent, owner, size, frame).is_err() {
                 c.disable();
             }
         }
@@ -698,6 +861,10 @@ impl Child {
         let Some(site) = self.site.as_mut() else {
             return;
         };
+        self.activated |= matches!(
+            input,
+            Input::Button { down: true, .. } | Input::Key { pressed: true, .. }
+        );
         let routed = self.children.route(site, &self.target, &input);
         if routed.is_err()
             || (matches!(routed, Ok(false)) && self.command(Message::Input(input)).is_err())

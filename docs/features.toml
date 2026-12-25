@@ -884,7 +884,7 @@ name = "Browser platform"
 [[category.feature]]
 name = "Renderer process isolation"
 status = "supported"
-note = "Linux x86-64 and AArch64, lode-shell --isolated. Separate CPU renderer, bounded IPC, seccomp, Landlock where available, a service for the page's own origin and one for GET subresources of other origins (no cookies, no private addresses), top-level redirects to other origins, and one automatic restart in headless captures. A timed-out or broken IPC exchange retires the channel so that late replies cannot satisfy later requests. Nested cross-origin frames (four slots across the tree) can opt into separate processes and bounded postMessage with --allow-network --remote-frames. The parent can present bitmaps via --gpu. The library and default shell still run in one process."
+note = "Linux x86-64 and AArch64, lode-shell --isolated. Separate CPU renderer, bounded IPC, seccomp, Landlock where available, a service for the page's own origin, one for other origins of its site and one for strangers (no cookies, no private addresses), pages and frames that go on to other origins with new processes, and one automatic restart in headless captures. A timed-out or broken IPC exchange retires the channel so that late replies cannot satisfy later requests. Nested cross-origin frames (eight slots across the tree) can opt into separate processes and structured clones by postMessage with --allow-network --remote-frames. The parent can present bitmaps via --gpu. The library and default shell still run in one process."
 
 [[category.feature]]
 name = "Local files (`file:`) and in-memory HTML"

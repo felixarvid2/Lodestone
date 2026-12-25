@@ -37,6 +37,16 @@ pub(super) struct Post {
     /// The `Origin` header: the form's page, or `null` when it is not named.
     sender: String,
 }
+impl Post {
+    /// `None` for a body that no form sends.
+    pub(super) fn new(content_type: String, body: Vec<u8>, from: Option<String>) -> Option<Self> {
+        network::form_type(&content_type).then(|| Self {
+            content_type,
+            body,
+            sender: from.unwrap_or_else(|| "null".into()),
+        })
+    }
+}
 impl Source {
     fn reach(&self) -> AddressSpace {
         network::reach(&self.url, self.within)
@@ -385,13 +395,13 @@ impl Site {
         if self.boxed && *method != lode_ipc::Method::Get {
             return Ok(None);
         }
-        let entry = self.entered && document;
         let first = document || (!self.top && *kind == lode_ipc::Kind::Frame);
+        let entry = self.entered && first;
         if first && *method == lode_ipc::Method::Get {
             from.clone_from(&self.from);
         }
         // The renderer asks for the page, and the form that led to it is sent.
-        if document
+        if first
             && *method == lode_ipc::Method::Get
             && std::mem::take(&mut self.posting)
             && let Some(post) = &self.post
@@ -406,6 +416,7 @@ impl Site {
         // Everything here is of the page's own origin, except what led to it.
         let context = match (entry, method) {
             (false, _) => SiteContext::SameSite,
+            _ if !document => SiteContext::CrossSite,
             (true, lode_ipc::Method::Get) => SiteContext::CrossSiteNavigation,
             (true, _) => SiteContext::CrossSiteUnsafeNavigation,
         };
@@ -1009,11 +1020,7 @@ impl Session {
                 .then(|| network::introduce(&self.source.url, &url))
                 .flatten();
             if let Ok(mut target) = self.led(url, from.clone(), replaces) {
-                target.post = post.map(|content_type| Post {
-                    content_type,
-                    body,
-                    sender: from.unwrap_or_else(|| "null".into()),
-                });
+                target.post = post.and_then(|kind| Post::new(kind, body, from));
                 if user_click && link {
                     // The user may go wherever a link leads.
                     target.within = None;
@@ -1033,6 +1040,9 @@ impl Session {
                 scale,
             )?;
             self.quiet &= !self.children.changed;
+            // The page's own way elsewhere comes first.
+            let tab = self.children.tab.take().map(|target| (target, false));
+            leaving = leaving.or(tab);
         }
         let title = clean(&title);
         if self.title != title && !title.is_empty() {

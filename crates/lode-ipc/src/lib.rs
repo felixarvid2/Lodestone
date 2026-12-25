@@ -77,20 +77,27 @@ pub struct Surface {
     pub url: String,
     /// The embedding page's Referrer Policy lets the request for the frame name its origin.
     pub names_owner: bool,
+    /// What led to the frame is no document of the embedding page's origin.
+    pub foreign: bool,
+    /// The type of a form's body that asks for the frame. [`Message::TakeForm`] gets the body.
+    pub post: Option<String>,
     /// The frame's `window.name`.
     pub name: Option<String>,
     pub sandbox: Option<String>,
     /// CSS matrix linear terms. Translation is in parent device pixels.
     pub linear: [f32; 4],
     pub pointer: bool,
-    pub allow_navigation: bool,
     pub inert: bool,
+    /// Whether it has a place in the document. Else it is one pixel large and never drawn.
+    pub shown: bool,
     pub x: i32,
     pub y: i32,
     pub size: Size,
 }
 /// Frames in other processes that one document shows.
 pub const MAX_SURFACES: usize = 16;
+/// Pixels of one of them. A larger one is cut off at the bottom.
+pub const MAX_SURFACE_PIXELS: usize = 4 << 20;
 /// Documents above one in another process.
 pub const MAX_ANCESTORS: usize = 4;
 /// Messages, and bytes of them, between a document and a frame in another process in one exchange.
@@ -112,7 +119,15 @@ impl Surface {
             && self.url.len() <= MAX_URL
             && self.name.as_ref().is_none_or(|n| fits(n))
             && self.sandbox.as_ref().is_none_or(|s| s.len() <= 512)
-            && self.size.bytes().is_ok_and(|bytes| bytes <= 4 << 20)
+            && self.post.as_ref().is_none_or(|p| p.len() <= 1024)
+            && (self.size.bytes()).is_ok_and(|bytes| {
+                bytes
+                    <= if self.shown {
+                        4 * MAX_SURFACE_PIXELS
+                    } else {
+                        4
+                    }
+            })
             && self.x.unsigned_abs() <= 1_000_000
             && self.y.unsigned_abs() <= 1_000_000
     }
@@ -257,7 +272,8 @@ pub struct Cookie {
     pub same_site: char,
 }
 
-/// A navigation of the page to another origin. This renderer ends then.
+/// A navigation of the page or frame to another origin, or of the tab by a frame. This renderer
+/// ends then.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Leave {
@@ -270,6 +286,9 @@ pub struct Leave {
     pub replaces: bool,
     /// The content type of a form's POST.
     pub post: Option<String>,
+    /// A frame that sends the tab elsewhere, not itself.
+    #[serde(default)]
+    pub top: bool,
 }
 
 /// Bytes of the JSON [`Content`] in the payload of [`Message::Content`].
@@ -341,6 +360,16 @@ pub enum Message {
     Letters {
         loaded: bool,
     },
+    /// Frame `id` goes on to another origin, and its mail so far is void. The answer is `Moved`:
+    /// whether the policy of its owner lets it.
+    Move {
+        id: u64,
+        origin: String,
+    },
+    Moved(bool),
+    /// The body of the form that asks for frame `id`, which the payload of `Form` holds.
+    TakeForm(u64),
+    Form,
     Ready {
         landlock: bool,
         // The kernel limits the renderer's threads.
@@ -349,7 +378,7 @@ pub enum Message {
     Open {
         zoom: f32,
         url: String,
-        /// The origin of the page that led here, for `document.referrer`.
+        /// The origin of the page that led to this page or frame, for `document.referrer`.
         referrer: Option<String>,
         size: Size,
         local: bool,
@@ -527,7 +556,7 @@ impl Message {
                     || (*remote && *local)
                     || (!ancestors.is_empty() && container.is_none())
                     || ancestors.len() >= MAX_ANCESTORS
-                    || (referrer.is_some() && (*local || container.is_some()))
+                    || (referrer.is_some() && *local)
                     || ancestors.iter().chain(referrer).any(|a| a.len() > MAX_URL)
                     || container
                         .as_ref()
@@ -560,6 +589,7 @@ impl Message {
             Self::Socket { act, .. } if !act.fits(len) => return Err(bad()),
             Self::Content if len > MAX_CONTENT => return Err(bad()),
             Self::Fetch { .. } | Self::Foreign { .. } if len > MAX_REQUEST => return Err(bad()),
+            Self::Form if len > MAX_REQUEST => return Err(bad()),
             Self::Paste if len > MAX_CLIPBOARD => return Err(bad()),
             Self::Update {
                 leave: Some(Leave { post: Some(_), .. }),
@@ -570,6 +600,7 @@ impl Message {
                 && !matches!(
                     self,
                     Self::Paste
+                        | Self::Form
                         | Self::Update { .. }
                         | Self::Content
                         | Self::Fetch { .. }
@@ -618,6 +649,7 @@ impl Message {
             {
                 return Err(bad());
             }
+            Self::Move { origin, .. } if origin.len() > MAX_URL => return Err(bad()),
             Self::Exchange { .. } | Self::Letters { .. } if len > MAX_MAIL_BYTES => {
                 return Err(bad());
             }
@@ -1011,13 +1043,15 @@ mod tests {
         let mut s = Surface {
             id: 1,
             pointer: true,
-            allow_navigation: false,
             inert: false,
+            shown: true,
             linear: [1., 0., 0., 1.],
             x: 0,
             y: 0,
             url: "https://child.example".into(),
             names_owner: true,
+            foreign: false,
+            post: None,
             name: Some("a \"b\"".into()),
             size: Size {
                 width: 1024,
@@ -1063,9 +1097,16 @@ mod tests {
         };
         assert!(open(MAX_ANCESTORS - 1).check(0).is_ok());
         assert!(open(MAX_ANCESTORS).check(0).is_err());
+        s.size.width = 4096;
+        assert!(s.valid());
         s.size.width += 1;
         assert!(!s.valid());
-        s.size.width = 1;
+        // Without a place it has one pixel.
+        (s.shown, s.size.width) = (false, 1);
+        assert!(!s.valid());
+        s.size.height = 1;
+        assert!(s.valid());
+        s.shown = true;
         s.linear = [1., 2., 2., 4.];
         assert!(!s.valid());
         s.linear = [f32::INFINITY, 0., 0., 1.];

@@ -429,9 +429,20 @@ pub(crate) fn code_partition(top_level: Option<&Url>, origin: &Origin) -> CodePa
     }
 }
 
+/// Whether the scripts of a document of `origin` may use the network at all.
+pub(crate) fn has_network(net: &ScriptNet, origin: &Origin) -> bool {
+    net.strangers || !origin.is_opaque()
+}
+
+/// Whether `document` is an address that a document of `origin` can have on the web. One that is
+/// sandboxed has the address that it was loaded from.
+pub(crate) fn speaks_at(origin: &Origin, document: &Url) -> bool {
+    valid_url(document) && (origin.is_opaque() || origin.same_origin(&Origin::of(document)))
+}
+
 impl Loader {
     pub(crate) fn new(net: &ScriptNet, origin: Origin, referrer: ReferrerPolicy) -> Option<Self> {
-        if origin.is_opaque() {
+        if !has_network(net, &origin) {
             return None;
         }
         let (tx, rx) = mpsc::channel();
@@ -565,7 +576,7 @@ impl Loader {
         id: NodeId,
         csp: &Csp,
     ) -> Option<(Request, FetchRequest)> {
-        if !self.origin.same_origin(&Origin::of(document)) || !valid_url(document) {
+        if !speaks_at(&self.origin, document) {
             return None;
         }
         let el = doc.element(id)?;

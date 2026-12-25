@@ -2950,11 +2950,12 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         height: 2,
         scale: 1.,
     };
+    let shown = rng.below(4) != 0;
     let surface = lode_ipc::Surface {
         id: 1,
         pointer: rng.below(2) == 0,
-        allow_navigation: rng.below(2) == 0,
         inert: rng.below(2) == 0,
+        shown,
         linear: match rng.below(4) {
             0 => [0., 1., -1., 0.],
             1 => [2., 0.5, -1., 0.25],
@@ -2963,9 +2964,19 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         },
         x: rng.below(2_000_001) as i32 - 1_000_000,
         y: 1,
-        size,
+        size: if shown {
+            size
+        } else {
+            Size {
+                width: 1,
+                height: 1,
+                ..size
+            }
+        },
         url: "https://child.example/".into(),
         names_owner: rng.below(2) == 0,
+        foreign: rng.below(2) == 0,
+        post: (rng.below(2) == 0).then(|| "text/plain".into()),
         name: (rng.below(2) == 0).then(|| "\"".repeat(rng.below(2049) as usize)),
         sandbox: Some("allow-scripts".into()),
     };
@@ -3062,8 +3073,8 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
             Message::Open {
                 zoom: 1.,
                 url: "https://owner.example/".into(),
-                referrer: None,
-                size,
+                referrer: (rng.below(2) == 0).then(|| "https://other.test/".into()),
+                size: surface.size,
                 local: false,
                 remote: false,
                 container: Some(surface),
@@ -3084,9 +3095,19 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         13 if rng.below(2) == 0 => {
             return br#"{"Update":{"zoom":1,"title":"","events":"","pending":false,"leave":
                 {"url":"https://other.test/","named":true,"link":false,"replaces":true,
-                "post":"text/plain"},"url":"https://owner.example/"}}"#
+                "top":true,"post":"text/plain"},"url":"https://owner.example/"}}"#
                 .to_vec();
         }
+        13 if rng.below(2) == 0 => (
+            Message::Move {
+                id: 2,
+                origin: "https://other.test".into(),
+            },
+            vec![],
+        ),
+        13 if rng.below(3) == 0 => (Message::Moved(true), vec![]),
+        13 if rng.below(3) == 0 => (Message::TakeForm(2), vec![]),
+        13 if rng.below(3) == 0 => (Message::Form, b"a=1".to_vec()),
         13 => (Message::Survey, vec![]),
         4 => (Message::Surfaces(vec![surface]), vec![]),
         5 => (
