@@ -1967,7 +1967,9 @@ fn reporting_preserves_constraints_and_observes_only_the_refusing_list() {
         .unwrap();
     assert_eq!(&*report.original_policy, refusing);
     assert!(report.report_sample);
-    let other = csp.refused_inline_script_with(None, false, |_| false).unwrap();
+    let other = csp
+        .refused_inline_script_with(None, false, |_| false)
+        .unwrap();
     assert_eq!(&*other.original_policy, first);
     assert!(!other.report_sample);
     assert!(
@@ -2004,11 +2006,15 @@ fn reporting_obeys_first_directive_and_overflow_without_echoing_oversized_polici
     let policy = Csp::parse_meta(
         "script-src-elem 'none'; script-src-elem 'report-sample'; script-src 'unsafe-eval'",
     );
-    let r = policy.refused_inline_script_with(None, false, |_| false).unwrap();
+    let r = policy
+        .refused_inline_script_with(None, false, |_| false)
+        .unwrap();
     assert!(!r.report_sample);
     assert!(policy.allows_eval() && policy.script_reporting(false).is_none());
     let huge = Csp::parse_headers([&*"X".repeat(MAX_HEADER_BYTES + 1)]);
-    let r = huge.refused_inline_script_with(None, false, |_| false).unwrap();
+    let r = huge
+        .refused_inline_script_with(None, false, |_| false)
+        .unwrap();
     assert!(r.original_policy.is_empty() && !r.report_sample);
     assert!(!huge.allows_eval() && !huge.allows_inline_handler());
 }
@@ -2186,9 +2192,8 @@ fn blob_workers_require_an_explicit_scheme_in_each_effective_list() {
 fn strict_dynamic_decides_by_who_asks() {
     let page = Url::parse("https://a.test/").unwrap();
     let other = Url::parse("https://b.test/s.js").unwrap();
-    let script = |c: &Csp, nonce, inserted| {
-        c.allows_script_url(&other, &page, false, nonce, &[], inserted)
-    };
+    let script =
+        |c: &Csp, nonce, inserted| c.allows_script_url(&other, &page, false, nonce, &[], inserted);
     let c = Csp::parse_meta("script-src 'nonce-n' 'strict-dynamic' https: 'unsafe-inline'");
     assert!(c.passes_trust_on());
     assert!(script(&c, None, true) && !script(&c, None, false) && script(&c, Some("n"), false));

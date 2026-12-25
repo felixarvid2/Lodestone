@@ -719,7 +719,9 @@ impl ScriptHost {
             Kind::Module(source) => {
                 return self.prepare_module(doc, script, source, &policy, inserted, start);
             }
-            Kind::ImportMap(text) => return self.import_map(doc, script, text, &policy, inserted.is_some()),
+            Kind::ImportMap(text) => {
+                return self.import_map(doc, script, text, &policy, inserted.is_some());
+            }
             Kind::Skip => return,
             Kind::External => {
                 let url = self.url();

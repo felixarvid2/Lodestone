@@ -253,6 +253,11 @@ impl Child {
         }
         Ok((quiet, next_ms.map(|n| Duration::from_millis(n.into()))))
     }
+    /// Its process ended or said something it may not. Its owner goes on without it.
+    fn stop(&mut self, why: &io::Error) {
+        eprintln!("Frame stopped: {why}");
+        self.disable();
+    }
     fn disable(&mut self) {
         self.children = Children::default();
         self.site = None;
@@ -345,8 +350,8 @@ impl Child {
             height: size.height,
             rgba,
         };
-        if self.draw(parent, owner, size, &mut frame).is_err() {
-            self.disable();
+        if let Err(e) = self.draw(parent, owner, size, &mut frame) {
+            self.stop(&e);
             return Ok(false);
         }
         Ok(self.exposed.contains(&true))
@@ -451,8 +456,10 @@ impl Children {
                 if c.surface != s {
                     self.changed = true;
                     c.exposed.clear();
-                    if c.surface.size != s.size && c.command(Message::Resize(s.size)).is_err() {
-                        c.disable();
+                    if c.surface.size != s.size
+                        && let Err(e) = c.command(Message::Resize(s.size))
+                    {
+                        c.stop(&e);
                     }
                     c.surface = s;
                 }
@@ -525,12 +532,7 @@ impl Children {
                         self.changed |= !quiet;
                         self.next = self.next.into_iter().chain(wake).min();
                     }
-                    Err(e) => {
-                        if settings.events {
-                            eprintln!("iframe {} unavailable: {}", child.surface.id, e);
-                        }
-                        child.disable();
-                    }
+                    Err(e) => child.stop(&e),
                 }
             }
             // The broker supplies the real ancestor chain, never a renderer.
@@ -538,12 +540,9 @@ impl Children {
             if child.surface.sandbox.is_none()
                 && child.children.ancestors.len() < lode_ipc::MAX_ANCESTORS
                 && let Some(site) = child.site.as_mut()
-                && child
-                    .children
-                    .sync(site, &child.target, settings, scale)
-                    .is_err()
+                && let Err(e) = (child.children).sync(site, &child.target, settings, scale)
             {
-                child.disable();
+                child.stop(&e);
             }
             // The frames inside it have the same tab.
             self.tab = child.children.tab.take().or(self.tab.take());
@@ -587,8 +586,11 @@ impl Children {
     ) -> io::Result<()> {
         self.canvas = Some(size);
         for c in &mut self.list {
-            if c.surface.shown && c.site.is_some() && c.draw(parent, owner, size, frame).is_err() {
-                c.disable();
+            if c.surface.shown
+                && c.site.is_some()
+                && let Err(e) = c.draw(parent, owner, size, frame)
+            {
+                c.stop(&e);
             }
         }
         if self.list.iter().any(|c| {
@@ -604,9 +606,9 @@ impl Children {
         if let Focus::Child(id) = self.focused
             && let Some(c) = self.list.iter_mut().find(|c| c.surface.id == id)
             && let Some(child) = c.site.as_mut()
-            && c.children.blur(child, &c.target).is_err()
+            && let Err(e) = c.children.blur(child, &c.target)
         {
-            c.disable();
+            c.stop(&e);
         }
     }
     fn blur(&mut self, site: &mut Site, url: &Url) -> io::Result<()> {
@@ -635,8 +637,8 @@ impl Children {
             };
             match c.children.tab(child, &c.target, forward, input) {
                 Ok(false) => return Ok(false),
-                Err(_) => {
-                    c.disable();
+                Err(e) => {
+                    c.stop(&e);
                     self.focused = Focus::Lost;
                     return Ok(false);
                 }
@@ -672,7 +674,7 @@ impl Children {
                         return Ok(false);
                     }
                     Ok(true) => {}
-                    Err(_) => c.disable(),
+                    Err(e) => c.stop(&e),
                 }
             }
             next = Message::Advance(forward);
@@ -711,8 +713,8 @@ impl Children {
                     Ok(None) => Ok(None),
                     Ok(Some(Focus::Lost)) => Ok(Some(Focus::Lost)),
                     Ok(Some(_)) => Ok(Some(Focus::Child(id))),
-                    Err(_) => {
-                        c.disable();
+                    Err(e) => {
+                        c.stop(&e);
                         Ok(Some(Focus::Lost))
                     }
                 }
@@ -746,8 +748,8 @@ impl Children {
         }
         match site.request(&c.target, packet) {
             Ok((Message::Update { .. }, bytes)) => bytes,
-            _ => {
-                c.disable();
+            other => {
+                c.stop(&other.err().unwrap_or_else(invalid));
                 vec![]
             }
         }
@@ -866,10 +868,12 @@ impl Child {
             Input::Button { down: true, .. } | Input::Key { pressed: true, .. }
         );
         let routed = self.children.route(site, &self.target, &input);
-        if routed.is_err()
-            || (matches!(routed, Ok(false)) && self.command(Message::Input(input)).is_err())
-        {
-            self.disable();
+        let sent = match routed {
+            Ok(false) => self.command(Message::Input(input)).map(|_| ()),
+            other => other.map(|_| ()),
+        };
+        if let Err(e) = sent {
+            self.stop(&e);
         }
     }
 }

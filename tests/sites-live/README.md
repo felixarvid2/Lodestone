@@ -39,7 +39,37 @@ site, and `results.csv` with what a script can tell:
 The reviewer fills in `task_result`, `first_view` (readable or not), `usable` and `reason`,
 following the rule in the exit test: the primary content is readable in the first view, the
 task completes with an observable result, nothing covers the main content, and the browser
-stays responsive. Tasks are not automated yet.
+stays responsive.
+
+## The tasks
+
+`tasks.py` does the task of each site as a person would, in a window through the browser's own
+MCP server: it reads what the page shows, clicks, types and scrolls. The steps are in
+[tasks.txt](tasks.txt), and each one waits up to 30 s for its result.
+
+```sh
+python3 -B tests/sites-live/tasks.py target/release/lode-shell
+python3 -B tests/sites-live/tasks.py target/release/lode-shell --only 011,029
+```
+
+It needs a display, or Xvfb to start one of its own. Every site gets a new profile. It buys
+nothing and signs in nowhere: a shop's task ends with the cart, a login's with the message about
+an empty form. The run writes `site-results/live-tasks/<date>/`: for each site a picture of
+the first view, a picture and the text of the last page, the browser's log, and a row in
+`results.csv`:
+
+| Column | Meaning |
+| --- | --- |
+| `task_result` | `done` when every step had its result, else `failed` |
+| `failed_step` | the step that did not, and what it waited for |
+| `seconds` | wall time, start of the browser to the last picture |
+| `answer_p95_ms`, `longest_ms` | how long the browser took to answer (waits for the page left out) |
+| `renderer_ends` | processes of tabs and frames that ended before their page did |
+| `address`, `title` | the page it ended at |
+
+For a counted run of gate 2 a person then looks at the pictures and fills in `first_view`,
+`usable` and `reason` by the rule above. `done` alone is not `usable`. When a site changes, change
+its steps, not what its task asks for.
 
 ## Changing the list
 
