@@ -95,6 +95,7 @@ mod link_preload;
 mod reading;
 mod referrer;
 mod refresh;
+mod repaint;
 mod responsive;
 mod script;
 mod script_fetch;
@@ -1210,6 +1211,11 @@ struct Page {
     /// styles or the layout changed, or a frame's document did, which that brings up to date (see
     /// the `frames` module).
     paint_stale: bool,
+    /// The boxes that look different since the last paint, when those and the drawings of inline
+    /// `<svg>` elements are all that changed, and what is kept of that paint (see the [`repaint`]
+    /// module).
+    repainted: Option<Vec<lode_layout::BoxPath>>,
+    painted: Option<repaint::Painted>,
     /// Frames are lent to a script (see `frames::shared`): they are not synchronised, which
     /// `frames_missed` notes, for the paint after the run.
     frames_lent: bool,
@@ -1530,17 +1536,19 @@ impl Page {
         };
         self.images
             .draw_inline(&self.document, &self.styles, &self.layout);
-        let (mut list, hits) = lode_paint::build_display_list_with_layers(
-            tree,
-            Some(&self.document),
-            &self.images.backgrounds,
-            &self.subframes.paint_map(),
-            &self.sticky_shifts,
-            &self.scroll_layers,
-        );
-        if let Some(item) = forms::caret_item(&self.document, &self.styles, tree)
-            .or_else(|| interaction::edit_caret(&self.document, &self.styles, tree))
-        {
+        let frames = self.subframes.paint_map();
+        let inputs = lode_paint::PaintInputs {
+            doc: Some(&self.document),
+            images: &self.images.backgrounds,
+            frames: &frames,
+            sticky: &self.sticky_shifts,
+            scrollers: &self.scroll_layers,
+        };
+        let (mut list, hits) = lode_paint::build_display_list_again(tree, &inputs, &self.hit_map);
+        let caret = forms::caret_item(&self.document, &self.styles, tree)
+            .or_else(|| interaction::edit_caret(&self.document, &self.styles, tree));
+        let has_caret = caret.is_some();
+        if let Some(item) = caret {
             // In a fixed box the caret stays with the box, and in a sticky box the rasterizer
             // places, it moves with the box.
             let focus = self.document.focus();
@@ -1568,6 +1576,7 @@ impl Page {
         self.bar_items = 0;
         self.set_bars(scroll_y);
         self.display_index = lode_paint::DisplayIndex::build(&self.display_list);
+        self.keep_painted((sticky.or(scrolled), frames), scroll_y, has_caret);
     }
 }
 
@@ -5598,6 +5607,8 @@ impl View {
             pointer_rules,
             target_rules,
             paint_stale: false,
+            repainted: None,
+            painted: None,
             frames_lent: false,
             frames_missed: false,
             unseen: Default::default(),
@@ -5933,14 +5944,14 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             break;
         }
     }
-    if !page.paint_stale || env.for_script {
+    if !page.needs_paint() || env.for_script {
         return;
     }
     if env.updating.is_some_and(|u| u != Update::Now) {
         env.updating = Some(Update::Deferred);
         return;
     }
-    page.rebuild_paint(env.scroll_y);
+    page.refresh_paint(env.scroll_y);
     env.counters.display_list_builds += 1;
     if notify {
         env.invalidate_frame(page);
@@ -6133,6 +6144,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
     let arrived = page.dirty.take_images();
     let drawn = page.dirty.take_canvases();
     let redraw = page.dirty.needs_redraw();
+    page.paint_stale |= page.dirty.needs_new_paint();
     page.dirty.clear();
     let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
     sheets.extend(page.author.iter());
@@ -6258,9 +6270,8 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                     nodes,
                 )
                 .and_then(|shown| {
-                    let shown =
-                        images::load_backgrounds(&mut page.images, &page.document, &page.layout)
-                            | shown;
+                    page.paint_stale |=
+                        images::load_backgrounds(&mut page.images, &page.document, &page.layout);
                     if images::load_shapes(&mut page.images, &page.layout)
                         || images::take_content(&mut page.images, &page.layout)
                     {
@@ -6268,37 +6279,45 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                     }
                     Some(shown)
                 }),
-                None => Some(false),
+                None => Some(Vec::new()),
             })
             .flatten()
-            .and_then(|shown| {
+            .and_then(|mut shown| {
                 let drawn = lode_layout::place_canvases(&mut page.layout, &page.document, &drawn)?;
-                Some(shown | drawn)
+                shown.extend(drawn);
+                Some(shown)
             });
-        if let Some(shown) = shown {
+        if let Some(mut boxes) = shown {
+            let shown = !boxes.is_empty() || page.paint_stale;
             let repaint = o.kind != lode_css::ChangeKind::None;
             if !repaint && !shown && !redraw {
                 // The styles came out as they were: nothing to lay out or paint.
                 page.place_new_scroll_animations(env);
                 return;
             }
-            if !repaint
-                || lode_layout::repaint_styles(
+            let restyled = if repaint {
+                lode_layout::repaint_styles(
                     &mut page.layout,
                     &page.document,
                     &page.styles,
                     &o.painted,
                 )
-            {
+            } else {
+                Some(Vec::new())
+            };
+            if let Some(restyled) = restyled {
                 env.counters.paint_only_updates += 1;
-                page.paint_stale = true;
-                let moved = o.painted.iter().any(|(node, which, old)| {
+                boxes.extend(restyled);
+                page.boxes_changed(boxes);
+                let mut moved = false;
+                for (node, which, old) in &o.painted {
                     let new = match which {
                         None => page.styles.get(*node),
                         Some(which) => page.styles.pseudo(*node, *which),
                     };
-                    new.is_none_or(|new| transitions::moves(old, new))
-                });
+                    moved |= new.is_none_or(|new| transitions::moves(old, new));
+                    page.paint_stale |= !new.is_some_and(|new| lode_paint::same_effects(old, new));
+                }
                 page.moves += u64::from(shown || redraw || moved);
                 page.place_new_scroll_animations(env);
                 return;

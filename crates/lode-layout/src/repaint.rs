@@ -7,11 +7,14 @@
 //! decorations, shadows, inline boxes) or resolved against neighbours (collapsed table borders),
 //! so they are not patched: [`repaint_styles`] refuses and the caller lays out again.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use lode_css::{ComputedStyle, Display, PseudoElement, SharedStyle};
 use lode_dom::{Document, NodeId, NodeMap, NodeSet};
 
+use crate::edits::{BoxPath, Edits, Slot, edit_where, inside};
 use crate::{LayoutBox, LayoutTree};
 
 /// What differs between two styles of an element, or of its `::before` or `::after`.
@@ -33,7 +36,8 @@ struct Change<'a> {
 /// in `styles`, so that the tree equals a fresh [`crate::layout`] of the restyled document,
 /// without laying out.
 ///
-/// Returns `false`, leaving the tree unchanged, when that cannot be guaranteed:
+/// Returns where the boxes that changed are, or `None`, leaving the tree unchanged, when that
+/// cannot be guaranteed:
 ///
 /// - anything else differs between an element's two styles;
 /// - an element is transformed in only one of them;
@@ -56,14 +60,11 @@ pub fn repaint_styles(
     doc: &Document,
     styles: &lode_css::StyledDocument,
     changed: &[(NodeId, Option<PseudoElement>, SharedStyle)],
-) -> bool {
+) -> Option<Vec<BoxPath>> {
     let root_el = doc.document_element();
-    // The boxes of generated content have no node: they are known by their place in tree order.
     let orders = match changed.iter().any(|(_, which, _)| which.is_some()) {
-        true => root_el.map_or(Vec::new(), |r| {
-            crate::box_gen::tree_order_keys(doc, styles, r)
-        }),
-        false => Vec::new(),
+        true => tree.tree_order.keys(doc, styles),
+        false => Default::default(),
     };
     let mut wanted: HashMap<BoxOf, Change<'_>> = HashMap::new();
     for &(n, which, ref old) in changed {
@@ -71,13 +72,11 @@ pub fn repaint_styles(
             None => styles.shared(n),
             Some(p) => styles.pseudo_shared(n, p),
         };
-        let Some(new) = new else {
-            return false;
-        };
+        let new = new?;
         let key = match (which, orders.get(n.index())) {
             (None, _) => BoxOf::Element(n),
             (Some(p), Some(k)) => BoxOf::Generated(k[1 + usize::from(p == PseudoElement::After)]),
-            (Some(_), None) => return false,
+            (Some(_), None) => return None,
         };
         if new.display == Display::None || **new == **old || wanted.contains_key(&key) {
             continue;
@@ -86,7 +85,7 @@ pub fn repaint_styles(
             .element(n)
             .is_some_and(|e| e.name == "body" && e.namespace == lode_dom::Namespace::Html);
         if which.is_none() && (Some(n) == root_el || is_body) {
-            return false;
+            return None;
         }
         let change = Change {
             node: n,
@@ -100,36 +99,81 @@ pub fn repaint_styles(
             seen: false,
         };
         if !change.is_svg_content(doc) && (!change.is_all() || !change.applies(doc, styles)) {
-            return false;
+            return None;
         }
         wanted.insert(key, change);
     }
-    // First pass: check everything, change nothing.
-    let mut ok = true;
+    // First check everything, and change nothing.
     let mut pictures: Vec<NodeId> = Vec::new();
-    visit(tree, &mut |b| {
+    let mut edits: Edits<BoxOf> = Edits::new();
+    let mut stack: Vec<(&LayoutBox, u32)> = Vec::new();
+    if let Some(root) = &tree.root {
+        stack.push((root, edits.enter(0, Slot::Root)));
+    }
+    while let Some((b, at)) = stack.pop() {
         if b.replaced.as_ref().is_some_and(|r| r.svg.is_some()) {
             pictures.extend(b.node);
         }
-        if ok && let Some(change) = wanted.get_mut(&BoxOf::of(b)) {
-            ok = !change.is_svg_content(doc) && change.fits(b);
+        let of = BoxOf::of(b);
+        if let Some(change) = wanted.get_mut(&of) {
+            if change.is_svg_content(doc) || !change.fits(b) {
+                return None;
+            }
             change.seen = true;
+            edits.to(at, of);
         }
-    });
-    if !ok || (wanted.values()).any(|c| !c.seen && !(c.in_picture(doc, &pictures))) {
-        return false;
+        for (slot, c) in inside(b) {
+            stack.push((c, edits.enter(at, slot)));
+        }
     }
-    visit(tree, &mut |b| {
-        if let Some(change) = wanted.get(&BoxOf::of(b)) {
-            change.apply(b);
-        }
-    });
-    true
+    if (wanted.values()).any(|c| !c.seen && !(c.in_picture(doc, &pictures))) {
+        return None;
+    }
+    let mut paths = edits.paths();
+    for (path, of) in paths.iter_mut().zip(edits.edits()) {
+        path.own = wanted.get(of).is_some_and(Change::is_own);
+    }
+    if let Some(root) = &mut tree.root {
+        edits.apply(root, |b, of| {
+            if let Some(change) = wanted.get(&of) {
+                change.apply(b);
+            }
+        });
+    }
+    Some(paths)
+}
+
+/// The tree-order keys of the elements of a layout, made when they are first asked for. They
+/// hold as long as the layout does.
+#[derive(Clone, Default)]
+pub struct TreeOrder(OnceLock<Arc<Vec<[u32; 3]>>>);
+
+impl TreeOrder {
+    fn keys(&self, doc: &Document, styles: &lode_css::StyledDocument) -> Arc<Vec<[u32; 3]>> {
+        let make = || {
+            let keys = |r| crate::box_gen::tree_order_keys(doc, styles, r);
+            Arc::new(doc.document_element().map_or(Vec::new(), keys))
+        };
+        self.0.get_or_init(make).clone()
+    }
+}
+
+/// Whether they are there says nothing about the layout.
+impl PartialEq for TreeOrder {
+    fn eq(&self, _: &TreeOrder) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for TreeOrder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TreeOrder")
+    }
 }
 
 /// Shows the images of the `<img>` elements `nodes`, which have changed in `images`, in a finished
 /// layout, so that it equals a fresh [`crate::layout_with_images`] without laying out. Returns
-/// whether a box shows another image, or `None` when the layout can depend on the image: only a
+/// where the boxes that show another image are, or `None` when the layout can depend on the image: only a
 /// box whose `width` and `height` are lengths is known not to.
 pub fn place_images(
     tree: &mut LayoutTree,
@@ -137,76 +181,69 @@ pub fn place_images(
     styles: &lode_css::StyledDocument,
     images: &crate::ImageMap,
     nodes: &[NodeId],
-) -> Option<bool> {
+) -> Option<Vec<BoxPath>> {
     if nodes.is_empty() {
-        return Some(false);
+        return Some(Vec::new());
     }
     let nodes: NodeSet = nodes.iter().copied().collect();
-    let mut ok = true;
-    let mut any = false;
-    // A tree with nothing to change is not touched: boxes that others share would be copied.
-    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
-    while let Some(b) = stack.pop() {
-        if let Some(n) = b.node.filter(|n| nodes.contains(n)) {
-            any = true;
-            ok &= has_own_size(doc, styles, b, n)
-                && images.get(&n).is_some_and(|e| e.image.is_some());
-        }
-        stack.extend(b.children.iter());
-        stack.extend(b.lines.iter().flat_map(|l| &l.atomics).map(|a| &a.layout));
-    }
-    if !ok {
-        return None;
-    }
-    if any {
-        visit(tree, &mut |b| {
-            if let Some(n) = b.node.filter(|n| nodes.contains(n))
-                && let (Some(entry), Some(r)) = (images.get(&n), &mut b.replaced)
+    let ok = Cell::new(true);
+    let changed = edit_where(
+        tree,
+        |b| {
+            let Some(n) = b.node.filter(|n| nodes.contains(n)) else {
+                return false;
+            };
+            let known = images.get(&n).is_some_and(|e| e.image.is_some());
+            ok.set(ok.get() && known && has_own_size(doc, styles, b, n));
+            ok.get()
+        },
+        |b| {
+            if let (Some(n), Some(r)) = (b.node, &mut b.replaced)
+                && let Some(entry) = images.get(&n).filter(|_| ok.get())
             {
                 r.image = entry.image_for(b.style.image_orientation);
                 r.density = crate::replaced::sane_density(entry.density);
             }
-        });
-    }
-    Some(any)
+        },
+    );
+    ok.get().then_some(changed)
 }
 
 /// Shows what is drawn on the `<canvas>` elements `nodes` in a finished layout, so that it equals
-/// a fresh [`crate::layout_with_images`] without laying out. Returns whether a box shows another
-/// image, or `None` when one has another size than the canvas has now.
-pub fn place_canvases(tree: &mut LayoutTree, doc: &Document, nodes: &NodeSet) -> Option<bool> {
-    let mut any = false;
-    // As above, only a tree with something to change is touched.
-    let mut stack: Vec<&LayoutBox> = match nodes.is_empty() {
-        true => Vec::new(),
-        false => tree.root.iter().collect(),
-    };
-    while let Some(b) = stack.pop() {
-        if let Some(n) = b.node.filter(|n| nodes.contains(n))
-            && let Some(r) = &b.replaced
-        {
-            any = true;
-            if r.canvas_size != Some(doc.canvas_size(n)) {
-                return None;
-            }
-        }
-        stack.extend(b.children.iter());
-        stack.extend(b.lines.iter().flat_map(|l| &l.atomics).map(|a| &a.layout));
+/// a fresh [`crate::layout_with_images`] without laying out. Returns where the boxes that show
+/// another image are, or `None` when one has another size than the canvas has now.
+pub fn place_canvases(
+    tree: &mut LayoutTree,
+    doc: &Document,
+    nodes: &NodeSet,
+) -> Option<Vec<BoxPath>> {
+    if nodes.is_empty() {
+        return Some(Vec::new());
     }
-    if any {
-        let mut images: NodeMap<_> = NodeMap::default();
-        visit(tree, &mut |b| {
-            if let Some(n) = b.node.filter(|n| nodes.contains(n))
-                && let Some(r) = &mut b.replaced
+    let ok = Cell::new(true);
+    let mut drawn: NodeMap<_> = NodeMap::default();
+    let changed = edit_where(
+        tree,
+        |b| {
+            let Some(n) = b.node.filter(|n| nodes.contains(n)) else {
+                return false;
+            };
+            let Some(r) = &b.replaced else { return false };
+            ok.set(ok.get() && r.canvas_size == Some(doc.canvas_size(n)));
+            ok.get()
+        },
+        |b| {
+            if let (Some(n), Some(r)) = (b.node, &mut b.replaced)
+                && ok.get()
             {
-                r.image = images
+                r.image = drawn
                     .entry(n)
                     .or_insert_with(|| doc.canvas(n).and_then(crate::box_gen::canvas_image))
                     .clone();
             }
-        });
-    }
-    Some(any)
+        },
+    );
+    ok.get().then_some(changed)
 }
 
 /// Whether the replaced box `b` of the element `node` has a size that its image has no part in,
@@ -249,7 +286,7 @@ fn has_own_size(
 }
 
 /// Whose box a [`LayoutBox`] is.
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
 enum BoxOf {
     Element(NodeId),
     /// A box without a node, by its [`LayoutBox::order`].
@@ -289,6 +326,24 @@ impl Change<'_> {
     }
 
     /// Whether the new opacity and transform belong to the box as they are.
+    /// See [`BoxPath::own`].
+    fn is_own(&self) -> bool {
+        if self.opacity || self.transform {
+            return false;
+        }
+        let mut t = (**self.old).clone();
+        t.background_color = self.new.background_color;
+        t.background_color_clip = self.new.background_color_clip;
+        t.background_image.clone_from(&self.new.background_image);
+        t.background_urls.clone_from(&self.new.background_urls);
+        t.background_sets.clone_from(&self.new.background_sets);
+        t.background_layers.clone_from(&self.new.background_layers);
+        t.border_color = self.new.border_color;
+        t.box_shadow.clone_from(&self.new.box_shadow);
+        t.transition.clone_from(&self.new.transition);
+        t == **self.new
+    }
+
     fn applies(&self, doc: &Document, styles: &lode_css::StyledDocument) -> bool {
         if self.transform && (!self.old.has_transform() || !self.new.has_transform()) {
             return false;
@@ -411,17 +466,4 @@ fn same_surface(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.mask == b.mask
         && a.clip_path == b.clip_path
         && a.transform_origin == b.transform_origin
-}
-
-/// Calls `f` for every box of the tree, including the boxes of atomic inlines.
-fn visit(tree: &mut LayoutTree, f: &mut dyn FnMut(&mut LayoutBox)) {
-    let mut stack: Vec<&mut LayoutBox> = tree.root.iter_mut().collect();
-    while let Some(b) = stack.pop() {
-        f(b);
-        let LayoutBox {
-            children, lines, ..
-        } = b;
-        stack.extend(children.iter_mut());
-        stack.extend(lines.atomics_mut().map(|a| &mut a.layout));
-    }
 }

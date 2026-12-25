@@ -287,7 +287,7 @@ impl InlineSvgs {
     }
 
     /// Puts the drawings for the boxes in `tree` in `images`. The page has `decoded_bytes` of
-    /// other images.
+    /// other images. Returns the elements whose drawing is another one than before.
     fn draw(
         &mut self,
         (document, styles, tree): (
@@ -298,15 +298,16 @@ impl InlineSvgs {
         scale: f32,
         decoded_bytes: u64,
         images: &mut lode_paint::BackgroundImages,
-    ) {
+    ) -> NodeSet {
+        let mut redrawn = NodeSet::default();
         if !std::mem::take(&mut self.stale) {
-            return;
+            return redrawn;
         }
         let changed = std::mem::take(&mut self.changed);
         let touched = std::mem::take(&mut self.touched);
         let boxes = lode_layout::svg_boxes(tree, MAX_INLINE_SVGS);
         if boxes.is_empty() && self.drawn.is_empty() {
-            return;
+            return redrawn;
         }
         let ids: std::cell::OnceCell<HashMap<&str, NodeId>> = std::cell::OnceCell::new();
         // Whether what is drawn now asked for an element outside of it.
@@ -353,6 +354,7 @@ impl InlineSvgs {
             let Some(xml) = lode_svg::inline::painted_source(
                 document, styles, node, &mut bytes, &self.css, by_id, &outside,
             ) else {
+                redrawn.insert(node);
                 continue;
             };
             let of = SvgSnapshot { xml, size };
@@ -367,6 +369,7 @@ impl InlineSvgs {
                 drawn.insert(node, same);
                 continue;
             }
+            redrawn.insert(node);
             let of = Arc::new(of);
             let known = |d: &DrawnSvg| (d.of.clone(), d.image.clone());
             let image = same
@@ -407,6 +410,7 @@ impl InlineSvgs {
             images.remove(&gone.key);
         }
         self.drawn = drawn;
+        redrawn
     }
 }
 
@@ -885,19 +889,19 @@ impl PageImages {
     }
 
     /// Draws the inline `<svg>` elements that have a box in `tree` for the next paint, those
-    /// that changed since the last time.
+    /// that changed since the last time. Returns those that look different now.
     pub(crate) fn draw_inline(
         &mut self,
         document: &Document,
         styles: &lode_css::StyledDocument,
         tree: &lode_layout::LayoutTree,
-    ) {
+    ) -> NodeSet {
         self.inline.draw(
             (document, styles, tree),
             self.viewport.device_pixel_ratio,
             self.stats.decoded_bytes,
             &mut self.backgrounds,
-        );
+        )
     }
 
     /// What [`PageImages::draw_inline`] gives when nothing is drawn yet, for the check of the
@@ -2001,7 +2005,8 @@ pub(crate) fn take_content(images: &mut PageImages, tree: &lode_layout::LayoutTr
 /// What an `<svg>` that is drawn again needs.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum SvgChange {
-    /// Only attributes for the styles changed, which tell themselves what else they change.
+    /// Only attributes for the styles changed, which tell themselves what else they change, and
+    /// attributes that nothing but the drawing reads.
     Paint,
     Layout,
 }
@@ -2019,6 +2024,17 @@ fn svgs_around(document: &Document, node: NodeId, svgs: &mut NodeSet) {
     );
 }
 
+/// Whether the attribute `name` of `node` can only change the drawing that it is part of: the
+/// element is inside of an `<svg>`, where nothing is laid out, and the attribute names no file.
+pub(crate) fn only_drawn(document: &Document, node: NodeId, name: &str) -> bool {
+    let svg = |n: NodeId| {
+        document
+            .element(n)
+            .is_some_and(|e| e.namespace == lode_dom::Namespace::Svg)
+    };
+    svg(node) && document.flat_parent(node).is_some_and(svg) && !name.ends_with("href")
+}
+
 /// Whether the mutations in `batch` changed something in an `<svg>`, which is then drawn again,
 /// and in which.
 pub(crate) fn affects_svg(
@@ -2030,7 +2046,7 @@ pub(crate) fn affects_svg(
         let mut change = SvgChange::Layout;
         let node = match m {
             lode_dom::Mutation::Attribute { node, name } => {
-                if matches!(name.as_str(), "class" | "style") {
+                if matches!(name.as_str(), "class" | "style") || only_drawn(document, *node, name) {
                     change = SvgChange::Paint;
                 }
                 Some(*node)

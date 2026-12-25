@@ -1385,8 +1385,8 @@ impl PageHost {
 
     /// Makes the display list and the hit map that the flush left stale.
     fn fresh_paint(&mut self) {
-        if self.page.paint_stale {
-            self.page.rebuild_paint(self.env.scroll_y);
+        if self.page.needs_paint() {
+            self.page.refresh_paint(self.env.scroll_y);
             self.env.counters.display_list_builds += 1;
             self.env.invalidate_frame(&self.page);
         }
@@ -1820,11 +1820,11 @@ impl View {
         // for what has changed since.
         if self.anim_now.is_none()
             && let Some(page) = &mut self.page
-            && page.paint_stale
+            && page.needs_paint()
             && page.dirty.is_clean()
             && !page.document.has_pending_mutations()
         {
-            page.rebuild_paint(self.scroll_y);
+            page.refresh_paint(self.scroll_y);
             self.counters.display_list_builds += 1;
             self.invalidate_frame();
         }
@@ -2267,7 +2267,8 @@ fn update(
     let kept = !dirty.needs_layout()
         && (outcome.kind == lode_css::ChangeKind::None
             || (outcome.kind < lode_css::ChangeKind::Layout
-                && lode_layout::repaint_styles(&mut layout, doc, &styles, &outcome.painted)));
+                && lode_layout::repaint_styles(&mut layout, doc, &styles, &outcome.painted)
+                    .is_some()));
     if !kept {
         (layout, _) = lode_layout::layout_with_images(
             doc,

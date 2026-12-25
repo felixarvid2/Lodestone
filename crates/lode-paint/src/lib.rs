@@ -112,6 +112,7 @@ mod image;
 mod mask;
 mod png_encode;
 mod shade;
+mod spots;
 mod targets;
 pub mod transform;
 
@@ -130,6 +131,7 @@ pub use mask::{
     MAX_MASK_PIXELS, MAX_MASK_TILES, MAX_MASK_WORK, MaskBorderLayer, MaskGradient, MaskImage,
     MaskLayer,
 };
+pub use spots::{PaintInputs, build_display_list_again, repaint_boxes, same_effects};
 pub use targets::PaintedTarget;
 pub use transform::Matrix;
 
@@ -838,7 +840,7 @@ impl Image {
 }
 
 /// Bounding box accumulator for the items of one open layer.
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 struct Extent {
     x0: f32,
     y0: f32,
@@ -949,6 +951,13 @@ struct ListBuilder {
     sticky: lode_dom::NodeMap<lode_layout::StickyShift>,
     /// The scroll containers whose content the rasterizer moves, by node.
     scrollers: lode_dom::NodeMap<ScrollLayer>,
+    /// Where the stacking contexts are that can be painted again alone (with `record_hits`).
+    spots: Vec<spots::Spot>,
+    motion: Vec<Candidate>,
+    /// The boxes whose own items get a spot, too.
+    wanted: Vec<spots::Of>,
+    /// What the part that it paints is in, when it is not the whole page.
+    outside: Option<spots::Around>,
 }
 
 /// Most outline rings painted for inline element fragments (one per line fragment of an inline
@@ -972,6 +981,53 @@ impl HitTransform {
 }
 
 impl ListBuilder {
+    fn new(
+        tree: &lode_layout::LayoutTree,
+        record_hits: bool,
+        sticky: &lode_dom::NodeMap<lode_layout::StickyShift>,
+        scrollers: &lode_dom::NodeMap<ScrollLayer>,
+    ) -> ListBuilder {
+        ListBuilder {
+            items: Vec::new(),
+            open: Vec::new(),
+            clips: Vec::new(),
+            record_hits,
+            hits: Vec::new(),
+            hit_owners: Vec::new(),
+            saved_clips: Vec::new(),
+            hit_open: Vec::new(),
+            inline_outlines: 0,
+            viewport: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: tree.viewport.width,
+                height: tree.viewport.height,
+            },
+            scrolled: tree.scroll_offsets.clone(),
+            no_fixed: 0,
+            inline_stops: MAX_INLINE_GRADIENT_STOPS,
+            fixed_blocked: 0,
+            sticky: sticky.clone(),
+            scrollers: scrollers.clone(),
+            spots: Vec::new(),
+            motion: Vec::new(),
+            wanted: Vec::new(),
+            outside: None,
+        }
+    }
+
+    /// Whether a sticky group is open.
+    fn in_sticky(&self) -> bool {
+        let sticky = |i| matches!(self.items.get(i), Some(DisplayItem::PushSticky { .. }));
+        self.outside.is_some_and(|o| o.sticky) || self.open.iter().any(|&(i, _)| sticky(i))
+    }
+
+    /// Takes the items from `start` on out again.
+    fn drop_items(&mut self, start: usize) {
+        self.items.truncate(start);
+        self.drop_spots(|s| s.items.start >= start);
+    }
+
     /// Records the area `rect` (rounded by `radii`) of `node` as a hit target at the current
     /// paint position. Empty and non-finite areas are skipped.
     fn hit_region(&mut self, rect: Rect, radii: CornerRadii, node: lode_dom::NodeId) {
@@ -1070,7 +1126,7 @@ impl ListBuilder {
         };
         self.hit_clip(DisplayItem::PopClip);
         if self.items.len() == idx + 1 {
-            self.items.truncate(idx);
+            self.drop_items(idx);
         } else {
             self.items.push(DisplayItem::PopClip);
         }
@@ -1331,10 +1387,7 @@ impl ListBuilder {
     fn push_sticky(&mut self, shift: lode_layout::StickyShift) {
         // Inside another sticky group the rasterizer has moved the boxes around this one
         // already: the group moves by its own step (`StickyShift::own`).
-        let nested = self
-            .open
-            .iter()
-            .any(|&(i, _)| matches!(self.items.get(i), Some(DisplayItem::PushSticky { .. })));
+        let nested = self.in_sticky();
         let shift = if nested { shift.own() } else { shift };
         self.saved_clips.push(std::mem::take(&mut self.clips));
         if self.record_hits {
@@ -1398,6 +1451,7 @@ impl ListBuilder {
         if let Some((start, _)) = group {
             self.hits.truncate(start);
             self.hit_owners.truncate(start);
+            self.drop_spots(|s| s.hits.start >= start);
         }
     }
 
@@ -1454,7 +1508,7 @@ impl ListBuilder {
                 DisplayItem::PopFixed
             };
             if extent.is_none() {
-                self.items.truncate(idx);
+                self.drop_items(idx);
                 // Boxes that paint nothing (a scroll container's empty wrapper, a box inside
                 // it) can still be hit: the hit list keeps the group around them.
                 match hit_group {
@@ -1509,7 +1563,7 @@ impl ListBuilder {
                 .zip(bounds.and_then(Extent::of_rect))
                 .and_then(|(e, b)| e.intersect(b));
             let Some(visible) = visible else {
-                self.items.truncate(idx);
+                self.drop_items(idx);
                 return;
             };
             if let Some(DisplayItem::PushClipPath { bounds, .. }) = self.items.get_mut(idx) {
@@ -1533,7 +1587,7 @@ impl ListBuilder {
                 (None, Some(_)) => None,
             };
             let Some(visible) = visible else {
-                self.items.truncate(idx);
+                self.drop_items(idx);
                 return;
             };
             if let Some(DisplayItem::PushMask { bounds, .. }) = self.items.get_mut(idx) {
@@ -1567,7 +1621,7 @@ impl ListBuilder {
             }
         }
         let Some(e) = extent else {
-            self.items.truncate(idx);
+            self.drop_items(idx);
             return;
         };
         if filter {
@@ -1583,7 +1637,7 @@ impl ListBuilder {
                 (g, _) => g,
             };
             let Some(visible) = visible else {
-                self.items.truncate(idx);
+                self.drop_items(idx);
                 return;
             };
             if let Some(DisplayItem::PushFilter { bounds, .. }) = self.items.get_mut(idx) {
@@ -1599,7 +1653,7 @@ impl ListBuilder {
             // The group covers its content and its border box; the clips outside limit what it
             // adds to the parent scope.
             let Some(e) = extent else {
-                self.items.truncate(idx);
+                self.drop_items(idx);
                 return;
             };
             let visible = match self.clips.last() {
@@ -1607,7 +1661,7 @@ impl ListBuilder {
                 None => Some(e),
             };
             let Some(visible) = visible else {
-                self.items.truncate(idx);
+                self.drop_items(idx);
                 return;
             };
             if let Some(DisplayItem::PushBackdropFilter { bounds, .. }) = self.items.get_mut(idx) {
@@ -1665,7 +1719,7 @@ impl ListBuilder {
                 if visible.is_some() {
                     self.items.push(DisplayItem::PopTransform);
                 } else {
-                    self.items.truncate(idx);
+                    self.drop_items(idx);
                 }
                 visible
             }
@@ -1777,6 +1831,10 @@ fn flattens_3d(style: &lode_css::ComputedStyle) -> bool {
 
 /// Painting work still to do, in reverse order on a stack.
 enum Work<'a> {
+    /// The end of the stacking context with this spot (see the `spots` module).
+    EndSpot(usize),
+    /// What the box paints before its contents and nothing else.
+    Own(&'a lode_layout::LayoutBox, Point, Phase),
     // Roll back only paint (and layer candidates), preserving hit geometry.
     DiscardTransparent(usize),
     EndMotion(lode_dom::NodeId, usize, usize, Rect),
@@ -1853,25 +1911,30 @@ enum Work<'a> {
 /// `isolation` are not containing blocks for positioned descendants (unlike `filter`,
 /// `backdrop-filter`, `transform` and `perspective`), so layout is unaffected by them.
 fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
-    b.style.animated_layer()
-        || sane_opacity(b.style.opacity) < 1.0
-        || b.style.has_transform()
-        || b.style.perspective.is_some()
-        || !b.style.filter.is_empty()
-        || !b.style.backdrop_filter.is_empty()
-        || b.style.clip_path.is_some()
-        || !b.style.mask.is_empty()
-        || b.style.mask_border.source.is_some()
-        || b.style.mask_border.source_url.is_some()
-        || b.style.mix_blend_mode != lode_css::BlendMode::Normal
-        || b.style.isolate
-        || b.style.has_layout_containment()
-        || b.style.will_change_stacking_context()
+    style_makes_context(&b.style)
+}
+
+/// See [`is_stacking_context`].
+fn style_makes_context(style: &lode_css::ComputedStyle) -> bool {
+    style.animated_layer()
+        || sane_opacity(style.opacity) < 1.0
+        || style.has_transform()
+        || style.perspective.is_some()
+        || !style.filter.is_empty()
+        || !style.backdrop_filter.is_empty()
+        || style.clip_path.is_some()
+        || !style.mask.is_empty()
+        || style.mask_border.source.is_some()
+        || style.mask_border.source_url.is_some()
+        || style.mix_blend_mode != lode_css::BlendMode::Normal
+        || style.isolate
+        || style.has_layout_containment()
+        || style.will_change_stacking_context()
         || matches!(
-            b.style.position,
+            style.position,
             lode_css::Position::Sticky | lode_css::Position::Fixed
         )
-        || (b.style.position != lode_css::Position::Static && b.style.z_index.is_some())
+        || (style.position != lode_css::Position::Static && style.z_index.is_some())
 }
 
 /// Whether `c`, a child of `parent`, is a flex or grid item that `z-index` makes a stacking
@@ -2261,16 +2324,14 @@ fn collect_entries<'a>(
 /// open clips.
 /// Iterative, so arbitrarily deep trees cannot overflow the stack.
 pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
-    build_lists(
-        tree,
-        false,
-        None,
-        &BackgroundImages::new(),
-        &FrameMap::default(),
-        &Default::default(),
-        &Default::default(),
-    )
-    .0
+    let inputs = PaintInputs {
+        doc: None,
+        images: &BackgroundImages::new(),
+        frames: &FrameMap::default(),
+        sticky: &Default::default(),
+        scrollers: &Default::default(),
+    };
+    build_lists(tree, &inputs, None).0
 }
 
 /// [`build_display_list`] together with the [`HitMap`] of the same paint order, for hit testing.
@@ -2376,52 +2437,87 @@ pub fn build_display_list_with_layers(
     sticky: &lode_dom::NodeMap<lode_layout::StickyShift>,
     scrollers: &lode_dom::NodeMap<ScrollLayer>,
 ) -> (DisplayList, HitMap) {
-    let (list, hits) = build_lists(tree, true, doc, images, frames, sticky, scrollers);
-    (list, hits.unwrap_or_default())
+    let inputs = PaintInputs {
+        doc,
+        images,
+        frames,
+        sticky,
+        scrollers,
+    };
+    build_display_list_again(tree, &inputs, &HitMap::default())
 }
 
+/// Builds the list, and with `before` (the hit map of the list before, or an empty one) the hit
+/// map.
 fn build_lists(
     tree: &lode_layout::LayoutTree,
-    record_hits: bool,
-    doc: Option<&lode_dom::Document>,
-    images: &BackgroundImages,
-    frames: &FrameMap,
-    sticky: &lode_dom::NodeMap<lode_layout::StickyShift>,
-    scrollers: &lode_dom::NodeMap<ScrollLayer>,
+    inputs: &PaintInputs<'_>,
+    before: Option<&HitMap>,
 ) -> (DisplayList, Option<HitMap>) {
-    let mut motion = Vec::new();
-    let mut out = ListBuilder {
-        items: Vec::new(),
-        open: Vec::new(),
-        clips: Vec::new(),
-        record_hits,
-        hits: Vec::new(),
-        hit_owners: Vec::new(),
-        saved_clips: Vec::new(),
-        hit_open: Vec::new(),
-        inline_outlines: 0,
-        viewport: Rect {
-            x: 0.0,
-            y: 0.0,
-            width: tree.viewport.width,
-            height: tree.viewport.height,
-        },
-        scrolled: tree.scroll_offsets.clone(),
-        no_fixed: 0,
-        inline_stops: MAX_INLINE_GRADIENT_STOPS,
-        fixed_blocked: 0,
-        sticky: sticky.clone(),
-        scrollers: scrollers.clone(),
-    };
+    let PaintInputs {
+        doc,
+        images,
+        frames,
+        sticky,
+        scrollers,
+    } = *inputs;
+    let mut out = ListBuilder::new(tree, before.is_some(), sticky, scrollers);
+    if let Some(before) = before {
+        out.wanted.clone_from(&before.wanted);
+    }
     let adopted = match (&tree.root, doc) {
         (Some(root), Some(doc)) => adopt::find(root, doc, scrollers),
         _ => Default::default(),
     };
-    let mut stack: Vec<Work> = tree
+    let stack: Vec<Work> = tree
         .root
         .iter()
         .map(|b| Work::Context(b, Point::default(), Incoming::Flat(None)))
         .collect();
+    let inputs = (tree, doc, images, frames, &adopted);
+    paint_works(&mut out, stack, inputs, None);
+    loop {
+        while !out.clips.is_empty() {
+            out.pop_clip();
+        }
+        if out.open.is_empty() {
+            break;
+        }
+        out.pop_group();
+    }
+    let list = DisplayList {
+        background: tree.canvas_background,
+        items: out.items,
+    };
+    let hits = before.is_some().then(|| {
+        let mut map = HitMap::new(out.hits, out.hit_owners);
+        map.motion = out.motion;
+        map.wanted = out.wanted;
+        map.spots = out.spots;
+        map.adopts = !adopted.moved.is_empty() || !adopted.beside.is_empty();
+        map
+    });
+    (list, hits)
+}
+
+/// What a tree is painted from besides its boxes.
+type Inputs<'t, 'a> = (
+    &'a lode_layout::LayoutTree,
+    Option<&'t lode_dom::Document>,
+    &'t BackgroundImages,
+    &'t FrameMap,
+    &'t adopt::Adopted<'a>,
+);
+
+/// Paints the works in `stack`, the last one first, inside the outline scope `scope` (the open
+/// groups and clips of it). Returns how many outlines wait for the end of that.
+fn paint_works<'a>(
+    out: &mut ListBuilder,
+    mut stack: Vec<Work<'a>>,
+    (tree, doc, images, frames, adopted): Inputs<'_, 'a>,
+    scope: Option<(usize, usize)>,
+) -> usize {
+    let record_hits = out.record_hits;
     // The root box's background images cover the whole canvas (CSS Backgrounds 3 §2.11.2) while
     // being positioned in the root box.
     let canvas = Rect {
@@ -2444,7 +2540,10 @@ fn build_lists(
         Block(Box<DisplayItem>),
         Inline(&'a lode_layout::InlineBoxFragment, Point),
     }
-    let mut outline_scopes = Vec::<(usize, usize, usize)>::new();
+    let mut outline_scopes: Vec<(usize, usize, usize)> = scope
+        .map(|(open, clips)| (open, clips, 0))
+        .into_iter()
+        .collect();
     let mut outlines = Vec::new();
     while let Some(work) = stack.pop() {
         if matches!(work, Work::FlowOutline(_) | Work::InlineOutline(..))
@@ -2467,13 +2566,13 @@ fn build_lists(
                 if let Some((_, _, start)) = outline_scopes.pop() {
                     for w in outlines.drain(start..) {
                         match w {
-                            Deferred::Inline(f, at) => push_inline_outline(&mut out, f, at),
-                            Deferred::Block(item) => push_outline_item(&mut out, *item),
+                            Deferred::Inline(f, at) => push_inline_outline(out, f, at),
+                            Deferred::Block(item) => push_outline_item(out, *item),
                         }
                     }
                 }
             }
-            Work::FlowOutline(item) => push_outline_item(&mut out, *item),
+            Work::FlowOutline(item) => push_outline_item(out, *item),
             Work::Pseudo(b, frame, ctx3d, away) => {
                 let acc = ctx3d.filter(|m| m.iter().all(|v| v.is_finite()));
                 let away = match &acc {
@@ -2498,7 +2597,7 @@ fn build_lists(
                 // The group stays open through the box's content and outline (the outline
                 // work pops before `PopTransform`): no second wrapper around the outline.
                 paint_head(
-                    &mut out,
+                    out,
                     &mut stack,
                     b,
                     frame,
@@ -2507,7 +2606,7 @@ fn build_lists(
                     canvas_of(b),
                     None,
                 );
-                let mut floats = collect_entries(b, frame, false, doc, None, &adopted).floats;
+                let mut floats = collect_entries(b, frame, false, doc, None, adopted).floats;
                 for f in &mut floats {
                     f.away = away;
                 }
@@ -2518,7 +2617,7 @@ fn build_lists(
                     continue;
                 }
                 paint_head(
-                    &mut out,
+                    out,
                     &mut stack,
                     b,
                     frame,
@@ -2534,7 +2633,7 @@ fn build_lists(
                     continue;
                 }
                 paint_head(
-                    &mut out,
+                    out,
                     &mut stack,
                     b,
                     frame,
@@ -2550,12 +2649,17 @@ fn build_lists(
                 if let Some(p) = projection {
                     out.push_box_transform(p);
                 }
-                push_outline_item(&mut out, *item);
+                push_outline_item(out, *item);
                 if projection.is_some() {
                     out.pop_group();
                 }
             }
             Work::Context(b, frame, incoming) => {
+                let alone = canvas_of(b).is_none()
+                    && matches!(incoming, Incoming::Flat(None))
+                    && outlines.is_empty();
+                let spot = out.begin_spot(b, frame, None, alone);
+                stack.extend(spot.map(Work::EndSpot));
                 let d = lode_layout::placed(b, frame);
                 let border = d.border_box();
                 let opacity = sane_opacity(b.style.opacity);
@@ -2567,7 +2671,7 @@ fn build_lists(
                     // extents too, so no transparent child expands a parent layer.
                     out.push_layer(0.0);
                     out.begin_transparent_hits();
-                    stack.push(Work::DiscardTransparent(motion.len()));
+                    stack.push(Work::DiscardTransparent(out.motion.len()));
                 }
                 // A transform or parent perspective that is not invertible (or not finite)
                 // paints the box and everything inside it as nothing; the identity needs no
@@ -2629,7 +2733,7 @@ fn build_lists(
                         out.push_box_transform(p);
                     }
                     paint_head(
-                        &mut out,
+                        out,
                         &mut stack,
                         b,
                         frame,
@@ -2650,7 +2754,7 @@ fn build_lists(
                     let Collected {
                         layered: mut entries,
                         floats,
-                    } = collect_entries(b, frame, true, doc, root_ctx, &adopted);
+                    } = collect_entries(b, frame, true, doc, root_ctx, adopted);
                     entries.sort_by_key(Entry::key);
                     let first_zero = entries.partition_point(|e| e.key().0 < 0);
                     let first_positive = entries.partition_point(|e| e.key().0 <= 0);
@@ -2749,7 +2853,7 @@ fn build_lists(
                 if record_hits
                     && mask.is_none()
                     && clip_shape.is_none()
-                    && motion.len() < 32
+                    && out.motion.len() < MAX_MOTION
                     && out.open.is_empty()
                     && out.clips.is_empty()
                     && outermost
@@ -2797,7 +2901,7 @@ fn build_lists(
                     stack.push(Work::PopClipPath);
                 }
                 if let Some(clip) = css_clip(b, frame) {
-                    push_overflow_clip(&mut out, &mut stack, &clip);
+                    push_overflow_clip(out, &mut stack, &clip);
                 }
                 // The filter is innermost: it runs in the box's own coordinates, before the
                 // transform moves the result and the opacity fades it (Filter Effects 1 §2).
@@ -2806,7 +2910,7 @@ fn build_lists(
                     stack.push(Work::PopFilter);
                 }
                 paint_head(
-                    &mut out,
+                    out,
                     &mut stack,
                     b,
                     frame,
@@ -2818,7 +2922,7 @@ fn build_lists(
                 let Collected {
                     layered: mut entries,
                     floats,
-                } = collect_entries(b, frame, true, doc, None, &adopted);
+                } = collect_entries(b, frame, true, doc, None, adopted);
                 if let Some(p) = persp {
                     for e in &mut entries {
                         if e.direct && e.stacking && matches!(e.incoming, Incoming::Flat(_)) {
@@ -2847,7 +2951,7 @@ fn build_lists(
                     stack.push(Work::PopTransform);
                 }
                 for c in &e.clips {
-                    push_overflow_clip(&mut out, &mut stack, c);
+                    push_overflow_clip(out, &mut stack, c);
                 }
                 // The clips pop after the box: the box runs first (it is on top).
                 stack.push(if e.stacking {
@@ -2911,7 +3015,7 @@ fn build_lists(
                             Extent::of_rect(rect),
                         );
                     }
-                    Some(ListMarker::Text(f)) => push_fragment(&mut out, f, at),
+                    Some(ListMarker::Text(f)) => push_fragment(out, f, at),
                     None => {}
                 }
             }
@@ -2926,29 +3030,29 @@ fn build_lists(
                     out.inline_hit(rect, f.node, f.opacity);
                 }
                 if f.visible && f.option_hovered {
-                    push_list_highlight(&mut out, f, line, lode_layout::LIST_BOX_HOVER);
+                    push_list_highlight(out, f, line, lode_layout::LIST_BOX_HOVER);
                 }
                 if f.visible && f.option_selected {
-                    push_list_highlight(&mut out, f, line, lode_layout::LIST_BOX_HIGHLIGHT);
+                    push_list_highlight(out, f, line, lode_layout::LIST_BOX_HIGHLIGHT);
                 }
                 if f.visible && !f.find.is_empty() {
-                    push_find_highlights(&mut out, f, line, at);
+                    push_find_highlights(out, f, line, at);
                 }
                 if f.visible
                     && let Some(marks) = &f.custom
                 {
-                    highlight::paint(&mut out, f, marks, line, at);
+                    highlight::paint(out, f, marks, line, at);
                     continue;
                 }
                 match &f.selection {
                     Some(sel) if f.visible && !f.glyphs.is_empty() => {
-                        push_selected_fragment(&mut out, f, sel, line, at);
+                        push_selected_fragment(out, f, sel, line, at);
                     }
-                    _ => push_fragment(&mut out, f, at),
+                    _ => push_fragment(out, f, at),
                 }
             }
-            Work::InlineBox(f, line, at) => push_inline_box(&mut out, f, (line, at), images),
-            Work::InlineOutline(f, at) => push_inline_outline(&mut out, f, at),
+            Work::InlineBox(f, line, at) => push_inline_box(out, f, (line, at), images),
+            Work::InlineOutline(f, at) => push_inline_outline(out, f, at),
             Work::EndNoFixed => {
                 out.no_fixed -= 1;
                 out.fixed_blocked -= 1;
@@ -2959,15 +3063,15 @@ fn build_lists(
             }
             Work::DiscardTransparent(keep) => {
                 if let Some((start, _)) = out.open.pop() {
-                    out.items.truncate(start);
+                    out.drop_items(start);
                 }
-                motion.truncate(keep);
+                out.motion.truncate(keep);
                 out.hit_clip(DisplayItem::PopLayer);
             }
             Work::EndMotion(node, start, skip, rect) => {
                 let end = out.items.len();
-                if end > start + skip * 2 && motion.len() < 32 {
-                    motion.push(Candidate {
+                if end > start + skip * 2 && out.motion.len() < MAX_MOTION {
+                    out.motion.push(Candidate {
                         node,
                         outer: start..end,
                         inner: start + skip..end - skip,
@@ -2984,27 +3088,13 @@ fn build_lists(
             | Work::PopMask
             | Work::PopBlend => out.pop_group(),
             Work::PopClip => out.pop_clip(),
+            Work::EndSpot(i) => out.end_spot(i),
+            Work::Own(b, frame, phase) => {
+                paint_own(out, b, frame, phase, (images, frames), None);
+            }
         }
     }
-    loop {
-        while !out.clips.is_empty() {
-            out.pop_clip();
-        }
-        if out.open.is_empty() {
-            break;
-        }
-        out.pop_group();
-    }
-    let list = DisplayList {
-        background: tree.canvas_background,
-        items: out.items,
-    };
-    let hits = record_hits.then(|| {
-        let mut map = HitMap::new(out.hits, out.hit_owners);
-        map.motion = motion;
-        map
-    });
-    (list, hits)
+    outlines.len()
 }
 
 /// Emits the box's own items (shadows, background, border), opens its overflow clip and queues
@@ -3032,6 +3122,39 @@ fn paint_head<'a>(
     {
         return;
     }
+    let (rect, clipped) = paint_own(out, b, frame, phase, (images, frames), canvas);
+    let visible = b.style.visibility == lode_css::Visibility::Visible;
+    let area = visible && rect.width > 0.0 && rect.height > 0.0;
+    // The outline paints after everything else of the box (own content and descendants),
+    // outside its overflow clip; it follows the rounded border edge.
+    if area
+        && phase != Phase::Block
+        && let Some(item) = outline_item(&b.style, rect)
+    {
+        if phase == Phase::Inline {
+            stack.push(Work::FlowOutline(Box::new(item)));
+        } else {
+            stack.push(Work::Outline(Box::new(item), outline_projection));
+        }
+    }
+    if b.style.overflow_x.clips() || b.style.overflow_y.clips() || b.style.has_paint_containment() {
+        push_overflow_clip(out, stack, &overflow_clip(b, &clipped));
+    }
+}
+
+/// Paints what a box paints before its contents. Returns its border box and the box that its
+/// `overflow` clips to.
+fn paint_own(
+    out: &mut ListBuilder,
+    b: &lode_layout::LayoutBox,
+    frame: Point,
+    phase: Phase,
+    (images, frames): (&BackgroundImages, &FrameMap),
+    canvas: Option<Rect>,
+) -> (Rect, lode_layout::Dimensions) {
+    let spot = (phase != Phase::Inline && out.wants(b))
+        .then(|| out.begin_spot(b, frame, Some(phase), canvas.is_none()))
+        .flatten();
     // The box model in document px: the content rectangle at its position, the rest derived.
     let wrapper = lode_layout::placed(b, frame);
     let mut dims = b.table_grid_dimensions(wrapper);
@@ -3252,21 +3375,10 @@ fn paint_head<'a>(
             out.pop_group();
         }
     }
-    // The outline paints after everything else of the box (own content and descendants),
-    // outside its overflow clip; it follows the rounded border edge.
-    if area
-        && phase != Phase::Block
-        && let Some(item) = outline_item(&b.style, rect)
-    {
-        if phase == Phase::Inline {
-            stack.push(Work::FlowOutline(Box::new(item)));
-        } else {
-            stack.push(Work::Outline(Box::new(item), outline_projection));
-        }
+    if let Some(spot) = spot {
+        out.end_spot(spot);
     }
-    if b.style.overflow_x.clips() || b.style.overflow_y.clips() || b.style.has_paint_containment() {
-        push_overflow_clip(out, stack, &overflow_clip(b, &clipped));
-    }
+    (rect, clipped)
 }
 
 /// The `overflow` clip of a box: the padding-box rectangle and, when the box has rounded
@@ -3589,7 +3701,7 @@ fn overflow_clip_rect_of(padding_box: Rect, clip_x: bool, clip_y: bool) -> Rect 
 }
 
 /// What [`paint_head`] paints of a box.
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Phase {
     /// Everything: the box paints atomically.
     Full,
@@ -8719,6 +8831,12 @@ pub struct HitMap {
     list: DisplayList,
     owners: Vec<Option<lode_dom::NodeId>>,
     index: DisplayIndex,
+    /// Where the stacking contexts are in the display list and here (see [`repaint_boxes`]).
+    spots: Vec<spots::Spot>,
+    /// Whether a context paints boxes that are elsewhere in the tree.
+    adopts: bool,
+    /// The boxes that were painted again and have a spot for their own items since.
+    wanted: Vec<spots::Of>,
 }
 
 impl Default for HitMap {
@@ -8739,6 +8857,9 @@ impl HitMap {
             list,
             owners,
             index,
+            spots: Vec::new(),
+            adopts: false,
+            wanted: Vec::new(),
         }
     }
 
@@ -8959,7 +9080,7 @@ fn in_rounded(r: Rect, radii: &CornerRadii, x: f32, y: f32) -> bool {
 /// push/pop items (they are cheap and keep every subset of the list balanced and identically
 /// nested). The vertical extents are exactly the ones the rasterizer culls against, so the
 /// painted output is identical to the unindexed path.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DisplayIndex {
     item_count: usize,
     /// Push/pop items and unbounded leaves (always returned), ascending.
@@ -10854,6 +10975,7 @@ mod tests {
             document_width: 100.0,
             canvas_background: Color::WHITE,
             scroll_offsets: Default::default(),
+            tree_order: Default::default(),
         }
     }
 
@@ -15183,7 +15305,10 @@ pub fn canvas_conic_pixel(
     gradient::conic_pixel(stops, position)
 }
 
-#[derive(Clone, Debug)]
+/// Most layers of a page that are offered to a compositor to move by itself.
+const MAX_MOTION: usize = 32;
+
+#[derive(Clone, Debug, PartialEq)]
 struct Candidate {
     node: lode_dom::NodeId,
     outer: std::ops::Range<usize>,

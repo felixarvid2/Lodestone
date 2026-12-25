@@ -1,0 +1,224 @@
+//! Painting a part again must give what painting everything gives: `Page::repaint` checks that
+//! itself in a build with debug assertions, for the display list and for the hit map.
+
+use std::time::Instant;
+
+use crate::{AllowAll, Engine, EngineConfig, Url, View, ViewConfig};
+
+fn loaded(html: &str) -> View {
+    let mut v = Engine::new(EngineConfig::default()).create_view(
+        ViewConfig {
+            width: 400,
+            height: 300,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    v.load_html(html, Url::parse("https://a.test/").unwrap());
+    v.pump(Instant::now());
+    v
+}
+
+/// How many paints of a part followed the last whole one.
+fn parts(v: &View) -> u32 {
+    let page = v.page.as_ref().unwrap();
+    page.painted.as_ref().map_or(0, |p| p.parts)
+}
+
+/// Sets the attribute `name` of the element with the id `id` and paints.
+fn set(v: &mut View, id: &str, name: &str, value: &str) {
+    v.mutate(|d| {
+        let el = d.element_by_id(id).unwrap();
+        d.set_attribute(el, name, value);
+    });
+    v.pump(Instant::now());
+}
+
+#[test]
+fn a_box_that_fades_is_painted_alone() {
+    let mut v = loaded(
+        "<p>before</p><div id=a style='opacity:.5'><b>x</b></div><p>after</p>\
+         <div id=b style='position:relative;z-index:1'><i id=c style='display:block'>y</i></div>",
+    );
+    set(&mut v, "a", "style", "opacity:.6");
+    assert_eq!(parts(&v), 1);
+    // A box in a context, and one that gets an item more.
+    set(&mut v, "c", "style", "display:block;background-color:red");
+    assert_eq!(parts(&v), 2);
+    set(&mut v, "a", "style", "opacity:.7;background-color:blue");
+    assert_eq!(parts(&v), 3);
+    // The effects of the box changed, and with them what is around it.
+    set(&mut v, "a", "style", "");
+    assert_eq!(parts(&v), 0);
+}
+
+#[test]
+fn the_background_of_a_box_in_no_context_is_painted_alone() {
+    let mut v = loaded(
+        "<p>before</p><p id=a style='background-color:red'>x</p>\
+         <div style='overflow:hidden;height:20px'><svg width=40 height=40>\
+         <rect id=r width=10 height=10 /></svg></div>",
+    );
+    // The first time tells which boxes to have an eye on.
+    set(&mut v, "a", "style", "background-color:blue");
+    set(&mut v, "r", "width", "20");
+    assert_eq!(parts(&v), 0);
+    for i in 1..4 {
+        let color = format!("background-color:rgb({i},2,3)");
+        set(&mut v, "a", "style", &color);
+        set(&mut v, "r", "width", &format!("{}", 20 + i));
+        assert_eq!(parts(&v), 2 * i);
+    }
+}
+
+#[test]
+fn a_drawing_that_changes_is_painted_alone() {
+    let mut v = loaded(
+        "<p>before</p><div style='position:relative;z-index:0'><svg width=40 height=40>\
+         <rect id=r width=10 height=10 /></svg></div><p>after</p>",
+    );
+    let before = v.render();
+    set(&mut v, "r", "width", "30");
+    assert_eq!(parts(&v), 1);
+    assert_ne!(v.render().rgba, before.rgba);
+}
+
+#[test]
+fn a_part_of_a_page_with_scrolled_boxes_is_painted() {
+    let mut v = loaded(
+        "<style>.s{overflow:auto;height:50px}.t{height:900px}</style><div class=s id=s>\
+         <div class=t>in</div></div><div id=a style='transform:scale(2)'><p>x</p></div>\
+         <div style='position:sticky;top:0'>sticky</div><div class=t>",
+    );
+    for (i, scale) in ["1.5", "1.6", "1.7"].into_iter().enumerate() {
+        set(&mut v, "a", "style", &format!("transform:scale({scale})"));
+        assert_eq!(parts(&v), i as u32 + 1);
+    }
+}
+
+/// Numbers that look random.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 20) as usize % sides
+    }
+
+    fn pick<'a>(&mut self, of: &[&'a str]) -> &'a str {
+        of[self.roll(of.len())]
+    }
+}
+
+/// What makes a box paint in another place or in a group.
+const KINDS: &[&str] = &[
+    "",
+    "",
+    "",
+    "position:relative",
+    "position:relative;z-index:1",
+    "position:relative;z-index:-1",
+    "position:absolute;top:5px;left:9px",
+    "position:absolute;z-index:2",
+    "position:fixed;top:20px",
+    "position:sticky;top:0",
+    "float:left",
+    "display:flex",
+    "display:inline-block;z-index:3",
+    "overflow:hidden;height:20px",
+    "overflow:auto;height:20px;position:relative",
+    "clip-path:inset(1px)",
+    "filter:blur(1px)",
+    "outline:2px solid green",
+    "transform-style:preserve-3d;transform:rotateY(20deg)",
+    "perspective:100px",
+    "contain:layout",
+    "contain:paint",
+    "mix-blend-mode:multiply",
+    "isolation:isolate",
+    "will-change:transform",
+    "will-change:opacity",
+    "visibility:hidden",
+    "backdrop-filter:blur(2px)",
+    "z-index:1",
+];
+
+/// What the edits change: the looks of one box are of one of these.
+const LOOKS: &[&[&str]] = &[
+    &["opacity:0", "opacity:.3", "opacity:.8", "opacity:.99"],
+    &["opacity:1", "opacity:.3"],
+    &[
+        "transform:translate(5px,3px)",
+        "transform:translate(9px,300px)",
+        "transform:rotate(10deg)",
+        "transform:scale(0)",
+        "transform:translateX(0)",
+        "transform:rotateY(170deg)",
+    ],
+    &[
+        "backface-visibility:hidden;transform:rotateY(170deg)",
+        "backface-visibility:hidden;transform:rotateY(10deg)",
+    ],
+    &[
+        "background-color:red",
+        "background-color:blue",
+        "background-color:transparent",
+    ],
+    &[
+        "background:linear-gradient(red,blue)",
+        "background:linear-gradient(blue,red)",
+    ],
+    &[
+        "outline:1px solid blue",
+        "outline:3px solid red",
+        "outline:none",
+    ],
+    &[
+        "box-shadow:0 0 5px black",
+        "box-shadow:0 0 9px red,inset 0 0 3px blue",
+    ],
+    &[
+        "opacity:.5;transform:scale(1.1)",
+        "opacity:.6;transform:scale(1.2)",
+        "opacity:1;transform:scale(1.3)",
+    ],
+    &["filter:blur(1px)", "filter:blur(3px)"],
+    &["clip-path:inset(1px)", "clip-path:inset(4px)"],
+];
+
+#[test]
+fn random_pages_are_painted_in_parts() {
+    let mut painted = 0;
+    for seed in 1..=60 {
+        let mut dice = Dice(0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(seed));
+        let mut html = String::new();
+        let mut kinds = Vec::new();
+        let mut depth = 0;
+        for i in 0..14 {
+            let kind = [dice.pick(KINDS), dice.pick(KINDS)].join(";");
+            let looks = LOOKS[dice.roll(LOOKS.len())];
+            let look = dice.pick(looks);
+            html += &format!("<div id=e{i} style='{kind};{look}'>text {i}");
+            kinds.push((kind, looks));
+            depth += 1;
+            while depth > 0 && dice.roll(3) == 0 {
+                html += "</div>";
+                depth -= 1;
+            }
+        }
+        let mut v = loaded(&html);
+        for step in 0..25 {
+            let i = dice.roll(kinds.len());
+            let (kind, looks) = &kinds[i];
+            let style = format!("{kind};{}", dice.pick(looks));
+            set(&mut v, &format!("e{i}"), "style", &style);
+            painted += usize::from(parts(&v) > 0);
+            if step % 8 == 7 {
+                v.scroll_page_to(v.scroll_y() + 30.0);
+            }
+        }
+    }
+    assert!(painted > 300, "{painted} paints of a part");
+}

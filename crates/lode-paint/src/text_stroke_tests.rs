@@ -288,6 +288,7 @@ fn list_kinds(b: LayoutBox) -> Vec<&'static str> {
         document_width: 200.0,
         canvas_background: Color::WHITE,
         scroll_offsets: Default::default(),
+        tree_order: Default::default(),
     };
     build_display_list(&tree)
         .items
@@ -344,6 +345,7 @@ fn render_box(b: LayoutBox, f: &FontContext) -> Image {
         document_width: 200.0,
         canvas_background: Color::WHITE,
         scroll_offsets: Default::default(),
+        tree_order: Default::default(),
     };
     let list = build_display_list(&tree);
     rasterize(&list, f, 200, 140, 1.0)

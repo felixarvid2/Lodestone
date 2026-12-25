@@ -75,6 +75,7 @@ fn list_of(children: Vec<LayoutBox>, size: u32) -> DisplayList {
         document_width: size,
         canvas_background: Color::WHITE,
         scroll_offsets: Default::default(),
+        tree_order: Default::default(),
     })
 }
 
@@ -639,6 +640,7 @@ fn a_box_translated_into_view_is_not_culled() {
         document_width: 100.0,
         canvas_background: Color::WHITE,
         scroll_offsets: Default::default(),
+        tree_order: Default::default(),
     });
     let fonts = FontContext::with_bundled_fonts();
     let direct = rasterize(&l, &fonts, 100, 100, 1.0);

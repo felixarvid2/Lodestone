@@ -5218,7 +5218,7 @@ impl FrameDoc {
                 lode_layout::place_canvases(&mut self.layout, &self.document, &drawn)
         {
             if o.kind == lode_css::ChangeKind::None {
-                self.stale |= shown || redraw;
+                self.stale |= !shown.is_empty() || redraw;
                 return;
             }
             if lode_layout::repaint_styles(
@@ -5226,7 +5226,9 @@ impl FrameDoc {
                 &self.document,
                 &self.styles,
                 &o.painted,
-            ) {
+            )
+            .is_some()
+            {
                 self.stale = true;
                 return;
             }
