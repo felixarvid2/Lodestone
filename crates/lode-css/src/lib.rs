@@ -130,9 +130,9 @@ pub use content::{
     MAX_QUOTE_PAIRS, Quotes,
 };
 pub use counter_style::{
-    CounterRuleText, CounterStyleRule, CounterStyles, MAX_COUNTER_STYLE_RULES,
-    MAX_COUNTER_STYLES_TOTAL, MAX_COUNTER_SYMBOLS, MAX_EXTENDS_DEPTH, MAX_PAD, MAX_RANGES,
-    MAX_REPRESENTATION_SYMBOLS, MAX_SYMBOL_BYTES, System as CounterSystem,
+    ComplexStyle as CounterComplexStyle, CounterRuleText, CounterStyleRule, CounterStyles,
+    MAX_COUNTER_STYLE_RULES, MAX_COUNTER_STYLES_TOTAL, MAX_COUNTER_SYMBOLS, MAX_EXTENDS_DEPTH,
+    MAX_PAD, MAX_RANGES, MAX_REPRESENTATION_SYMBOLS, MAX_SYMBOL_BYTES, System as CounterSystem,
     builtin_names as builtin_counter_style_names, builtin_rules as builtin_counter_style_rules,
 };
 pub use emphasis::{
@@ -305,7 +305,7 @@ impl BorderRadius {
 /// Like [`LengthPercentage`], 16 bytes with the `calc()`, `anchor()` and `anchor-size()`
 /// values out of line. [`LengthPercentageAuto::Anchor`] only occurs in the inset properties
 /// (`top`, `right`, `bottom` and `left`; CSS Anchor Positioning 1 §3.1), and
-/// [`LengthPercentageAuto::AnchorSize`] in the sizing and margin properties (CSS Anchor
+/// [`LengthPercentageAuto::AnchorSize`] in the sizing, margin and inset properties (CSS Anchor
 /// Positioning 1 §5.1).
 #[derive(Clone, Debug, PartialEq)]
 pub enum LengthPercentageAuto {
@@ -318,7 +318,7 @@ pub enum LengthPercentageAuto {
     /// the anchor box and the positioned box's containing block.
     Anchor(Arc<AnchorFunction>),
     /// An `anchor-size()` function (CSS Anchor Positioning 1 §5.1), resolved by layout to
-    /// the anchor box's size in the property's axis.
+    /// the anchor box's size in the property's axis (also allowed in the inset properties).
     AnchorSize(Arc<AnchorSizeFunction>),
 }
 

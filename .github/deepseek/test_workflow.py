@@ -175,7 +175,8 @@ class WorkflowTest(unittest.TestCase):
         self.conflicting_agent("main\\nagent\\n", extra="rm other.md")
         self.agent("passed")
         self.assertEqual((self.out / "base").read_text().strip(), start)
-        self.assertIn("resolving the conflicts failed", (self.out / "checks.md").read_text())
+        self.assertIn("failed: main's changes were dropped in: other.md",
+                      (self.out / "checks.md").read_text())
         self.assertNotIn("other.md", (self.out / "change.patch").read_text())
         self.assertFalse((self.out / "sync-paths").exists())
 
@@ -185,6 +186,61 @@ class WorkflowTest(unittest.TestCase):
         self.agent("passed")
         self.assertEqual((self.out / "base").read_text().strip(), main)
         self.assertNotIn("other.md", (self.out / "change.patch").read_text())
+
+    def with_submodule(self):
+        """Gives main a submodule at an old commit; returns its path and the newer commit."""
+        engine = self.root / "engine"
+        engine.mkdir()
+        self.env["GIT_CONFIG_COUNT"] = "1"
+        self.env["GIT_CONFIG_KEY_0"] = "protocol.file.allow"
+        self.env["GIT_CONFIG_VALUE_0"] = "always"
+        def git(*args):
+            return self.git("-C", str(engine), "-c", "user.name=T", "-c", "user.email=t@example.org", *args)
+        git("init", "-q", "-b", "main")
+        git("commit", "-q", "--allow-empty", "-m", "old")
+        self.git("submodule", "add", "-q", str(engine), "engine")
+        self.git("commit", "-qm", "engine")
+        self.git("push", "-q", str(self.remote), "HEAD:refs/heads/main")
+        self.env["BASE_SHA"] = self.git("rev-parse", "HEAD").strip()
+        old = git("rev-parse", "HEAD").strip()
+        git("commit", "-q", "--allow-empty", "-m", "new")
+        return old, git("rev-parse", "HEAD").strip()
+
+    def move_main_and_submodule(self, new):
+        self.git("checkout", "-q", "-b", "mainline")
+        self.git("-C", "engine", "fetch", "-q")
+        self.git("-C", "engine", "checkout", "-q", new)
+        self.write("notes.md", "main\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "main moved, with a newer engine")
+        self.git("push", "-q", str(self.remote), "HEAD:refs/heads/main")
+        main = self.git("rev-parse", "HEAD").strip()
+        self.git("checkout", "-q", "--detach", self.env["BASE_SHA"])
+        self.git("submodule", "update", "-q")
+        return main
+
+    def test_a_submodule_that_moved_on_main_is_not_a_dropped_change(self):
+        _, new = self.with_submodule()
+        main = self.move_main_and_submodule(new)
+        # The checks must run against main's submodule as well.
+        self.conflicting_agent("main\\nagent\\n")
+        self.stub("checks.sh", 'git -C engine rev-parse HEAD >"$AGENT_OUT/engine"; echo "ok: checks"')
+        self.agent("passed")
+        self.assertIn("resolved the conflicts", (self.out / "checks.md").read_text())
+        self.assertEqual((self.out / "base").read_text().strip(), main)
+        self.assertEqual((self.out / "engine").read_text().strip(), new)
+        self.assertNotIn("Subproject", (self.out / "change.patch").read_text())
+
+    def test_a_failed_resolution_puts_the_submodule_back(self):
+        old, new = self.with_submodule()
+        start = self.env["BASE_SHA"]
+        self.move_main_and_submodule(new)
+        self.conflicting_agent("main\\nagent\\n", result="error_max_turns")
+        self.agent("passed")
+        self.assertEqual((self.out / "base").read_text().strip(), start)
+        self.assertIn("the session failed", (self.out / "checks.md").read_text())
+        self.assertNotIn("Subproject", (self.out / "change.patch").read_text())
+        self.assertEqual(self.git("-C", "engine", "rev-parse", "HEAD").strip(), old)
 
     def test_a_failed_session_leaves_nothing_behind(self):
         start = self.env["BASE_SHA"]

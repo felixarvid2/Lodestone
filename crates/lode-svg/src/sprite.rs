@@ -4,7 +4,7 @@
 //! not: the matching rules are written into their `style`.
 use crate::inline::{COMPUTED, escape, name};
 use crate::style::{Rule, Style, rules};
-use crate::{MAX_DEPTH, MAX_INPUT, N, svg, without_doctype};
+use crate::{MAX_DEPTH, MAX_INPUT, MAX_STYLE_WORK, MAX_XML_NODES, N, svg, without_doctype};
 use roxmltree::{Document, ParsingOptions};
 use std::collections::{HashMap, HashSet};
 
@@ -32,10 +32,10 @@ fn taken(
     if bytes.len() as u64 > MAX_INPUT {
         return None;
     }
-    let text = without_doctype(std::str::from_utf8(bytes).ok()?);
+    let text = without_doctype(std::str::from_utf8(bytes).ok()?)?;
     let options = ParsingOptions {
         allow_dtd: false,
-        nodes_limit: 8192,
+        nodes_limit: MAX_XML_NODES,
         ..Default::default()
     };
     let doc = Document::parse_with_options(&text, options).ok()?;
@@ -63,7 +63,7 @@ fn taken(
             file: &file,
             xml: String::new(),
             left: *budget,
-            work: 8 * 1024 * 1024,
+            work: MAX_STYLE_WORK,
             there: HashSet::new(),
             wanted: Vec::new(),
         };

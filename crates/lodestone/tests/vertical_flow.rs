@@ -389,3 +389,149 @@ fn vertical_emphasis_triangle_marks_stay_upright() {
         );
     }
 }
+
+/// The columns (x) of `f` that hold pixels of colour `c` inside `box`.
+fn color_columns(f: &Frame, (x0, _y0, x1, _y1): (u32, u32, u32, u32), c: [u8; 3]) -> Vec<u32> {
+    (x0..=x1)
+        .filter(|&x| (0..f.height).any(|y| is_col(f, x, y, c)))
+        .collect()
+}
+
+/// The rows (y) of `f` that hold pixels of colour `c` inside `box`.
+fn color_rows(f: &Frame, (x0, y0, x1, y1): (u32, u32, u32, u32), c: [u8; 3]) -> Vec<u32> {
+    (y0..=y1)
+        .filter(|&y| (x0..=x1).any(|x| is_col(f, x, y, c)))
+        .collect()
+}
+
+/// The number of contiguous runs of rows in `rows`.
+fn row_runs(rows: &[u32]) -> usize {
+    if rows.is_empty() {
+        0
+    } else {
+        1 + rows.windows(2).filter(|w| w[1] != w[0] + 1).count()
+    }
+}
+
+/// The count of pixels of colour `c` in `f`.
+fn color_count(f: &Frame, c: [u8; 3]) -> usize {
+    (0..f.width)
+        .flat_map(|x| (0..f.height).map(move |y| (x, y)))
+        .filter(|&(x, y)| is_col(f, x, y, c))
+        .count()
+}
+
+#[test]
+fn vertical_decoration_styles_and_thickness_paint_along_the_column() {
+    for mode in ["vertical-rl", "vertical-lr"] {
+        let paint = |deco: &str| -> Frame {
+            render(&format!(
+                "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+                 p{{margin:10px;width:120px;height:200px;writing-mode:{mode};\
+                 font:32px sans-serif;color:#fff}}\
+                 span{{{deco}}}</style><p><span>HgH</span></p>"
+            ))
+        };
+        let solid = paint("text-decoration:underline red 2px solid");
+        let sb = color_box(&solid, RED).expect("solid underline");
+        let solid_count = color_count(&solid, RED);
+        let solid_cols = color_columns(&solid, sb, RED);
+        assert_eq!(solid_cols.len(), 2, "{mode}: solid columns {solid_cols:?}");
+        assert!(
+            sb.3 - sb.1 > 40 && solid_count > 80,
+            "{mode}: solid line {sb:?} count {solid_count} does not run along the column"
+        );
+
+        // Thickness is the width across the column (physical x), not along it.
+        let thick = paint("text-decoration:underline red 6px solid");
+        let tb = color_box(&thick, RED).expect("thick underline");
+        assert!(
+            tb.2 - tb.0 >= sb.2 - sb.0 + 4,
+            "{mode}: 6px line {tb:?} vs 2px line {sb:?}"
+        );
+        assert!(
+            color_count(&thick, RED) > solid_count * 2,
+            "{mode}: thick line has too few pixels"
+        );
+
+        // Dotted and dashed cut the line into pieces along the column (physical y).
+        let dotted = paint("text-decoration:underline red 2px dotted");
+        let dashed = paint("text-decoration:underline red 2px dashed");
+        let db = color_box(&dotted, RED).expect("dotted underline");
+        let hab = color_box(&dashed, RED).expect("dashed underline");
+        let dc = color_count(&dotted, RED);
+        let hc = color_count(&dashed, RED);
+        assert!(dc > 0 && hc > 0, "{mode}: no dotted/dashed pixels");
+        assert!(
+            dc < solid_count && hc < solid_count,
+            "{mode}: dotted {dc} / dashed {hc} vs solid {solid_count}"
+        );
+        assert!(
+            row_runs(&color_rows(&dotted, db, RED)) >= 4,
+            "{mode}: dotted line is not broken along the column"
+        );
+        assert!(
+            row_runs(&color_rows(&dashed, hab, RED)) >= 4,
+            "{mode}: dashed line is not broken along the column"
+        );
+
+        // Double draws two strokes across the column with a gap between them.
+        let double = paint("text-decoration:underline red 2px double");
+        let bb = color_box(&double, RED).expect("double underline");
+        let cols = color_columns(&double, bb, RED);
+        assert!(
+            cols.len() >= solid_cols.len() + 2 && cols.len() < bb.2 as usize - bb.0 as usize + 1,
+            "{mode}: double line columns {cols:?} in {bb:?}"
+        );
+        let gap = (bb.0 + 1..bb.2).find(|&x| !cols.contains(&x));
+        assert!(gap.is_some(), "{mode}: double line {cols:?} has no gap");
+
+        // Wavy steps across the column, so it reaches more than one side of its centre.
+        let wavy = paint("text-decoration:underline red 2px wavy");
+        let wb = color_box(&wavy, RED).expect("wavy underline");
+        let wcols = color_columns(&wavy, wb, RED);
+        assert!(
+            wcols.len() >= solid_cols.len() + 2,
+            "{mode}: wavy line columns {wcols:?} vs solid {solid_cols:?}"
+        );
+    }
+}
+
+#[test]
+fn vertical_skip_ink_cuts_the_underline_around_the_glyph_ink() {
+    let page = |mode: &str, skip: &str| -> Frame {
+        render(&format!(
+            "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+             p{{margin:10px;width:120px;height:200px;writing-mode:{mode};\
+             font:32px sans-serif;color:transparent;text-underline-offset:-6px;\
+             text-decoration-skip-ink:{skip}}}\
+             span{{text-decoration:underline red 2px}}</style>\
+             <p><span>HHHH</span></p>"
+        ))
+    };
+    for mode in ["vertical-rl", "vertical-lr"] {
+        // With skip-ink off the underline is one continuous line along the column.
+        let none = page(mode, "none");
+        let nb = color_box(&none, RED).expect("underline painted");
+        let nrows = color_rows(&none, nb, RED);
+        assert!(
+            row_runs(&nrows) == 1 && nrows.len() > 80,
+            "{mode}: underline without skip-ink {nb:?} is not continuous"
+        );
+        // With skip-ink auto the glyph ink cuts gaps along the column, leaving only the small
+        // pieces between the four characters.
+        let auto = page(mode, "auto");
+        let ab = color_box(&auto, RED).expect("skipped underline pieces painted");
+        let arows = color_rows(&auto, ab, RED);
+        let ac = color_count(&auto, RED);
+        let nc = color_count(&none, RED);
+        assert!(
+            ac * 4 < nc,
+            "{mode}: skip-ink painted {ac} px, without it {nc} px"
+        );
+        assert!(
+            row_runs(&arows) >= 2 && arows.len() < nrows.len() / 4,
+            "{mode}: skip-ink rows {arows:?} vs none {nrows:?}"
+        );
+    }
+}

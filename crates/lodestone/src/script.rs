@@ -719,7 +719,9 @@ impl ScriptHost {
             Kind::Module(source) => {
                 return self.prepare_module(doc, script, source, &policy, inserted, start);
             }
-            Kind::ImportMap(text) => return self.import_map(doc, script, text, &policy),
+            Kind::ImportMap(text) => {
+                return self.import_map(doc, script, text, &policy, inserted.is_some());
+            }
             Kind::Skip => return,
             Kind::External => {
                 let url = self.url();
@@ -746,7 +748,7 @@ impl ScriptHost {
                 return;
             }
         };
-        if !self.inline_allowed(&policy, doc, script, &source) {
+        if !self.inline_allowed(&policy, doc, script, inserted.is_some(), &source) {
             return;
         }
         self.execute(doc, script, &source, false, None, start);
@@ -778,7 +780,7 @@ impl ScriptHost {
             let nonce = doc.element(script).and_then(|el| el.attr("nonce"));
             if doc.in_template_contents(script)
                 || !policy.trusted_types_sink_violations().is_empty()
-                || crate::script_integrity::inline_refusal(&policy, nonce, &source).is_some()
+                || crate::script_integrity::inline_refusal(&policy, nonce, true, &source).is_some()
             {
                 return None;
             }
@@ -797,11 +799,13 @@ impl ScriptHost {
         policy: &Csp,
         doc: &Document,
         script: NodeId,
+        inserted: bool,
         source: &str,
     ) -> bool {
         if let Some(refusal) = crate::script_integrity::inline_refusal(
             policy,
             doc.element(script).and_then(|el| el.attr("nonce")),
+            inserted,
             source,
         ) {
             self.reports
@@ -863,7 +867,7 @@ impl ScriptHost {
                 && let Ok(url) = base.join(source)
                 && let Some(hashes) =
                     crate::script_integrity::parse(el.attr("integrity").unwrap_or(""))
-                && let Some(options) = modules.options(ahead, id, document, csp)
+                && let Some(options) = modules.options(ahead, id, document, csp, false)
             {
                 modules.look_ahead(url, options, hashes);
             }
@@ -904,13 +908,14 @@ impl ScriptHost {
             return;
         }
         let asynchronous = preload || inserted.is_some() || el.attr("async").is_some();
-        let Some(options) = modules.options(doc, script, &document, policy) else {
+        let Some(options) = modules.options(doc, script, &document, policy, inserted.is_some())
+        else {
             self.script_event(doc, script, "error");
             return;
         };
         match source {
             Some(source) => {
-                if !self.inline_allowed(policy, doc, script, &source) {
+                if !self.inline_allowed(policy, doc, script, inserted.is_some(), &source) {
                     return;
                 }
                 let Some(modules) = &mut self.modules else {
@@ -967,6 +972,7 @@ impl ScriptHost {
         script: NodeId,
         text: Option<String>,
         policy: &Csp,
+        inserted: bool,
     ) {
         let Some(text) = text else {
             self.out.console(
@@ -976,7 +982,7 @@ impl ScriptHost {
             self.script_event(doc, script, "error");
             return;
         };
-        if !self.inline_allowed(policy, doc, script, &text) {
+        if !self.inline_allowed(policy, doc, script, inserted, &text) {
             return;
         }
         let urls = self.document_urls(doc);
@@ -1378,7 +1384,7 @@ impl ScriptHost {
     /// evaluates to is not used (HTML would show a string as a document in place of this one).
     fn run_link_script(&mut self, doc: &mut Document, code: &str) {
         let policy = self.refresh_policy(doc);
-        if let Some(refusal) = policy.refused_inline_script_with(None, |_| false) {
+        if let Some(refusal) = policy.refused_inline_script_with(None, false, |_| false) {
             self.reports.inline("script-src-elem", Some(refusal), code);
             self.out
                 .events

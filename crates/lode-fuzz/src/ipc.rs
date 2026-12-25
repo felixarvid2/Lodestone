@@ -4,11 +4,16 @@ use lode_ipc::{MAGIC, MAX_META, receive, send};
 pub fn fuzz_ipc(data: &[u8]) {
     check(data);
     if let Ok(text) = std::str::from_utf8(data)
-        && let Some(message) = lode_js::dom::windows::Message::from_remote(text)
+        && let Some(message) = lode_js::dom::windows::Message::from_remote(text, vec![1, 2])
         && let Some(wire) = message.to_remote()
     {
-        assert!(lode_js::dom::windows::Message::from_remote(&wire).is_some());
+        assert!(lode_js::dom::windows::Message::from_remote(&wire, vec![1, 2]).is_some());
     }
+    if let Ok(mail) = lode_ipc::split_mail(data) {
+        lodestone::exercise_mail(&[mail]);
+    }
+    let mail: Vec<_> = data.chunks(16).take(64).map(lines).collect();
+    lodestone::exercise_mail(&mail);
     if data.len() <= MAX_META {
         let mut wire = MAGIC.to_vec();
         wire.extend_from_slice(&(data.len() as u32).to_le_bytes());
@@ -16,6 +21,25 @@ pub fn fuzz_ipc(data: &[u8]) {
         wire.extend_from_slice(data);
         check(&wire);
     }
+}
+
+/// Lines of mail about a few ports, so that many of them name one that exists.
+fn lines(data: &[u8]) -> Vec<String> {
+    let line = |b: &[u8]| {
+        let (kind, a) = (b[0] % 8, b[1 % b.len()] % 48);
+        let c = b[0] / 8;
+        match kind {
+            0 => format!("@:{a} {{\"root\":[\"port\",0]}}"),
+            1 => format!("@:{a},{c} {{\"root\":[\"port\",1]}}"),
+            2 => format!("@o{a}: {{\"root\":1}}"),
+            3 => format!("@y{a}: {{\"root\":1}}"),
+            4 => format!("@o{a}:{c} {{\"root\":1}}"),
+            5 => format!("!o{a}"),
+            6 => format!("!y{a}"),
+            _ => "{\"root\":1}".into(),
+        }
+    };
+    data.chunks(2).map(line).collect()
 }
 
 fn check(data: &[u8]) {

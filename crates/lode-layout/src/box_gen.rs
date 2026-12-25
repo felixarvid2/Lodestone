@@ -85,7 +85,7 @@ pub(crate) struct BoxNode {
     pub kind: BoxKind,
     pub node: Option<NodeId>,
     /// The tree-order key of the box (see [`crate::LayoutBox::order`]); 0 for anonymous boxes.
-    pub order: u32,
+    pub order: crate::BoxOrder,
     /// Boxed: `ComputedStyle` is large (inline `calc()` data), and box generation recurses
     /// up to [`MAX_DEPTH`] levels, so values moved through those frames must stay small.
     pub style: SharedStyle,
@@ -228,7 +228,7 @@ pub(crate) struct OpenItem {
 /// are paired into atomic boxes.
 struct RubyPart {
     node: Option<NodeId>,
-    order: u32,
+    order: crate::BoxOrder,
     style: SharedStyle,
     children: Vec<Child>,
 }
@@ -330,7 +330,10 @@ pub(crate) fn build_root(
             ps.z_index = Some(i32::MAX);
             layers.push(BoxNode {
                 node: None,
-                order: u32::MAX - 64 + layers.len() as u32,
+                order: crate::BoxOrder {
+                    key: u32::MAX - 64 + layers.len() as u32,
+                    pseudo: Some(id),
+                },
                 style: ps,
                 kind: BoxKind::Block,
                 content: BoxContent::Blocks(vec![]),
@@ -348,7 +351,7 @@ pub(crate) fn build_root(
         }
         builder.enter(id, &s);
         let mut b = builder.block(id, &s, 1);
-        b.order = u32::MAX - 64 + layers.len() as u32;
+        b.order = (u32::MAX - 64 + layers.len() as u32).into();
         layers.push(b);
     }
     Some((base, layers))
@@ -436,10 +439,9 @@ fn reorder_items(items: &mut [BoxNode]) {
         .map(|b| {
             let mut range: Option<(u32, u32)> = None;
             for_each_box_mut(b, &mut |n| {
-                if n.order != 0 {
-                    range = Some(range.map_or((n.order, n.order), |(lo, hi)| {
-                        (lo.min(n.order), hi.max(n.order))
-                    }));
+                let key = n.order.key;
+                if key != 0 {
+                    range = Some(range.map_or((key, key), |(lo, hi)| (lo.min(key), hi.max(key))));
                 }
             });
             range
@@ -455,8 +457,9 @@ fn reorder_items(items: &mut [BoxNode]) {
         let delta = next - i64::from(lo);
         next += i64::from(hi - lo) + 1;
         for_each_box_mut(b, &mut |n| {
-            if n.order != 0 {
-                n.order = u32::try_from(i64::from(n.order) + delta).unwrap_or(n.order);
+            let key = &mut n.order.key;
+            if *key != 0 {
+                *key = u32::try_from(i64::from(*key) + delta).unwrap_or(*key);
             }
         });
     }
@@ -540,18 +543,21 @@ const MAX_SPARE_CHILDREN: usize = 4 * RESERVED_CHILDREN;
 
 impl Builder<'_> {
     /// The tree-order key of the box of element `el`.
-    fn order(&self, el: NodeId) -> u32 {
-        self.orders.get(el.index()).map_or(0, |k| k[0])
+    fn order(&self, el: NodeId) -> crate::BoxOrder {
+        self.orders.get(el.index()).map_or(0, |k| k[0]).into()
     }
 
     /// The tree-order key of the box of `el`'s `::before` or `::after`.
-    fn pseudo_order(&self, el: NodeId, which: PseudoElement) -> u32 {
+    fn pseudo_order(&self, el: NodeId, which: PseudoElement) -> crate::BoxOrder {
         let k = self.orders.get(el.index());
-        match which {
-            PseudoElement::After => k.map_or(0, |k| k[2]),
-            // Between `::before` (k[1]) and the descendants written after it.
-            PseudoElement::DetailsContent => k.map_or(0, |k| k[1].saturating_add(1)),
-            _ => k.map_or(0, |k| k[1]),
+        crate::BoxOrder {
+            key: match which {
+                PseudoElement::After => k.map_or(0, |k| k[2]),
+                // Between `::before` (k[1]) and the descendants written after it.
+                PseudoElement::DetailsContent => k.map_or(0, |k| k[1].saturating_add(1)),
+                _ => k.map_or(0, |k| k[1]),
+            },
+            pseudo: Some(el),
         }
     }
 
@@ -2344,7 +2350,7 @@ impl Builder<'_> {
                 }
                 self.collect(c, cs, a, depth + 1, out);
                 if boxed {
-                    out.push(Child::Inline(InlineItem::Close));
+                    push_close(out);
                 }
                 break 'element;
             }
@@ -2362,12 +2368,12 @@ impl Builder<'_> {
                 }
                 self.collect_use(c, cs, a, depth, out);
                 if boxed {
-                    out.push(Child::Inline(InlineItem::Close));
+                    push_close(out);
                 }
                 break 'element;
             }
             if is_br(e) && self.generates_boxes(e, cs) {
-                out.push(Child::Inline(InlineItem::LineBreak(cs.clear)));
+                push_line_break(out, cs);
                 break 'element;
             }
             match cs.display {
@@ -2410,10 +2416,10 @@ impl Builder<'_> {
                     }
                     self.collect(c, cs, a, depth + 1, out);
                     if e.name == "wbr" && e.namespace == lode_dom::Namespace::Html {
-                        out.push(Self::word_break(c, cs));
+                        Self::push_word_break(c, cs, out);
                     }
                     if boxed {
-                        out.push(Child::Inline(InlineItem::Close));
+                        push_close(out);
                     }
                 }
                 Display::Flex | Display::Grid | Display::Table => {
@@ -2434,7 +2440,7 @@ impl Builder<'_> {
                     );
                 }
                 Display::TableColumn | Display::TableColumnGroup => {
-                    out.push(Child::Table(self.column_box(c, cs), false));
+                    self.push_column(c, cs, out);
                 }
                 Display::InlineBlock
                 | Display::InlineFlex
@@ -2461,7 +2467,7 @@ impl Builder<'_> {
                     }
                     self.collect(c, cs, a, depth + 1, out);
                     if boxed {
-                        out.push(Child::Inline(InlineItem::Close));
+                        push_close(out);
                     }
                 }
             }
@@ -2469,6 +2475,18 @@ impl Builder<'_> {
         if scoped {
             self.counters.borrow_mut().exit_style_scope();
         }
+    }
+
+    /// See [`push_close`].
+    #[inline(never)]
+    fn push_word_break(c: NodeId, cs: &SharedStyle, out: &mut Vec<Child>) {
+        out.push(Self::word_break(c, cs));
+    }
+
+    /// See [`push_close`].
+    #[inline(never)]
+    fn push_column(&self, c: NodeId, cs: &SharedStyle, out: &mut Vec<Child>) {
+        out.push(Child::Table(self.column_box(c, cs), false));
     }
 
     /// Number of ruby containers around `el`, for `ruby-position: alternate`.
@@ -2527,7 +2545,13 @@ impl Builder<'_> {
                     }
                     match cs.display {
                         Display::RubyBase => {
-                            self.flush_ruby_base(&mut bases, &mut current, style, None, 0);
+                            self.flush_ruby_base(
+                                &mut bases,
+                                &mut current,
+                                style,
+                                None,
+                                Default::default(),
+                            );
                             let mut tmp = Vec::new();
                             self.enter(c, &cs);
                             self.collect(c, &cs, 1.0, depth + 1, &mut tmp);
@@ -2540,7 +2564,13 @@ impl Builder<'_> {
                             text_styles = None;
                         }
                         Display::RubyBaseContainer => {
-                            self.flush_ruby_base(&mut bases, &mut current, style, None, 0);
+                            self.flush_ruby_base(
+                                &mut bases,
+                                &mut current,
+                                style,
+                                None,
+                                Default::default(),
+                            );
                             self.enter(c, &cs);
                             let mut base_style = boxed_clone(&cs);
                             let mut base_text: Option<TextStyles> = None;
@@ -2574,7 +2604,7 @@ impl Builder<'_> {
                                                 &mut current,
                                                 &base_style,
                                                 None,
-                                                0,
+                                                Default::default(),
                                             );
                                             let mut tmp = Vec::new();
                                             self.enter(ch, &ccs);
@@ -2602,12 +2632,24 @@ impl Builder<'_> {
                                     _ => {}
                                 }
                             }
-                            self.flush_ruby_base(&mut bases, &mut current, &base_style, None, 0);
+                            self.flush_ruby_base(
+                                &mut bases,
+                                &mut current,
+                                &base_style,
+                                None,
+                                Default::default(),
+                            );
                             let _ = &mut base_style;
                             text_styles = None;
                         }
                         Display::RubyText => {
-                            self.flush_ruby_base(&mut bases, &mut current, style, None, 0);
+                            self.flush_ruby_base(
+                                &mut bases,
+                                &mut current,
+                                style,
+                                None,
+                                Default::default(),
+                            );
                             let mut tmp = Vec::new();
                             self.enter(c, &cs);
                             self.collect(c, &cs, 1.0, depth + 1, &mut tmp);
@@ -2620,7 +2662,13 @@ impl Builder<'_> {
                             text_styles = None;
                         }
                         Display::RubyTextContainer => {
-                            self.flush_ruby_base(&mut bases, &mut current, style, None, 0);
+                            self.flush_ruby_base(
+                                &mut bases,
+                                &mut current,
+                                style,
+                                None,
+                                Default::default(),
+                            );
                             self.enter(c, &cs);
                             let mut pending: Vec<Child> = Vec::new();
                             let mut pending_text: Option<TextStyles> = None;
@@ -2652,7 +2700,7 @@ impl Builder<'_> {
                                             if !pending.is_empty() {
                                                 anns.push(RubyPart {
                                                     node: None,
-                                                    order: 0,
+                                                    order: Default::default(),
                                                     style: boxed_clone(&cs),
                                                     children: std::mem::take(&mut pending),
                                                 });
@@ -2687,7 +2735,7 @@ impl Builder<'_> {
                             if !pending.is_empty() {
                                 anns.push(RubyPart {
                                     node: None,
-                                    order: 0,
+                                    order: Default::default(),
                                     style: boxed_clone(&cs),
                                     children: pending,
                                 });
@@ -2704,7 +2752,7 @@ impl Builder<'_> {
                 _ => {}
             }
         }
-        self.flush_ruby_base(&mut bases, &mut current, style, None, 0);
+        self.flush_ruby_base(&mut bases, &mut current, style, None, Default::default());
         if bases.is_empty() && anns.is_empty() {
             return;
         }
@@ -2713,7 +2761,7 @@ impl Builder<'_> {
             for _ in 0..n {
                 bases.push(RubyPart {
                     node: None,
-                    order: 0,
+                    order: Default::default(),
                     style: boxed_clone(style),
                     children: Vec::new(),
                 });
@@ -2736,7 +2784,7 @@ impl Builder<'_> {
         for i in 0..n {
             let base = bases.get_mut(i).and_then(Option::take).unwrap_or(RubyPart {
                 node: None,
-                order: 0,
+                order: Default::default(),
                 style: boxed_clone(style),
                 children: Vec::new(),
             });
@@ -2753,7 +2801,7 @@ impl Builder<'_> {
         current: &mut Vec<Child>,
         style: &SharedStyle,
         node: Option<NodeId>,
-        order: u32,
+        order: crate::BoxOrder,
     ) {
         if !current.is_empty() {
             bases.push(RubyPart {
@@ -4017,7 +4065,7 @@ impl Builder<'_> {
         &self,
         item: &lode_css::ContentItem,
         ps: &SharedStyle,
-        order: u32,
+        order: crate::BoxOrder,
         opacity: f32,
     ) -> InlineItem {
         let mut style = boxed_inherit(ps);
@@ -4266,7 +4314,7 @@ impl Builder<'_> {
 }
 
 /// The empty principal box of a column or a content-hidden element.
-fn column_leaf(el: NodeId, order: u32, style: &SharedStyle) -> BoxNode {
+fn column_leaf(el: NodeId, order: crate::BoxOrder, style: &SharedStyle) -> BoxNode {
     BoxNode {
         first_line: None,
         kind: BoxKind::Block,
@@ -4351,6 +4399,20 @@ fn plain_br(e: &lode_dom::ElementData, cs: &ComputedStyle) -> bool {
         && cs.counter_reset.is_empty()
         && cs.counter_increment.is_empty()
         && cs.counter_set.is_empty()
+}
+
+/// Ends an inline element. Out of line, as the functions that push a [`Child`] for
+/// [`Builder::collect_element`] are: a debug build gives each of them room in the frame, which
+/// there is one of for every level of the document.
+#[inline(never)]
+fn push_close(out: &mut Vec<Child>) {
+    out.push(Child::Inline(InlineItem::Close));
+}
+
+/// See [`push_close`].
+#[inline(never)]
+fn push_line_break(out: &mut Vec<Child>, style: &ComputedStyle) {
+    out.push(Child::Inline(InlineItem::LineBreak(style.clear)));
 }
 
 /// Whether an inline element needs its own box in the item list: it paints a background or
@@ -4636,7 +4698,7 @@ pub(crate) fn anonymous_block(style: &SharedStyle, items: Vec<InlineItem>) -> Bo
         first_line: None,
         kind: BoxKind::AnonymousBlock,
         node: None,
-        order: 0,
+        order: Default::default(),
         style: boxed_anonymous(style),
         content: BoxContent::Inline(items),
         extra: None,
@@ -4748,7 +4810,7 @@ fn insert_inside_marker(b: &mut BoxNode, item: InlineItem) {
                             first_line: None,
                             kind: BoxKind::AnonymousBlock,
                             node: None,
-                            order: 0,
+                            order: Default::default(),
                             style,
                             content: BoxContent::Inline(vec![item]),
                             extra: None,
@@ -4882,7 +4944,7 @@ fn group_from(
             first_line: None,
             kind: BoxKind::AnonymousBlock,
             node: None,
-            order: 0,
+            order: Default::default(),
             style: boxed_anonymous(style),
             content: BoxContent::Inline(items),
             extra: None,
@@ -5169,7 +5231,7 @@ fn blocks_insert_run_in(target: &mut BoxNode, moved: Vec<InlineItem>, abs: Vec<A
             first_line: None,
             kind: BoxKind::AnonymousBlock,
             node: None,
-            order: 0,
+            order: Default::default(),
             style,
             content: BoxContent::Inline(moved),
             extra: None,
@@ -5389,7 +5451,7 @@ fn flush_anonymous(
         first_line: None,
         kind: BoxKind::AnonymousBlock,
         node: None,
-        order: 0,
+        order: Default::default(),
         style: boxed_inherit(style),
         content: BoxContent::Inline(taken),
         extra: None,
@@ -5528,7 +5590,7 @@ fn anonymous_table_box(
         first_line: None,
         kind: BoxKind::AnonymousBlock,
         node: None,
-        order: 0,
+        order: Default::default(),
         style: table_part_style(display, style),
         content,
         extra: None,
@@ -5733,7 +5795,7 @@ mod tests {
         BoxNode {
             kind: BoxKind::Block,
             node: None,
-            order: 0,
+            order: Default::default(),
             style: style.clone(),
             content,
             first_line: None,

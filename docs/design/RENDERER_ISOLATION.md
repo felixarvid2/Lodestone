@@ -357,7 +357,7 @@ syscall filter applies even when the kernel lacks Landlock.
   range a child viewport can reproduce. F9 and --readable only try a
   reflow from 100% when both presets fit. Only a response to this request
   may report a changed zoom of 110% or 150%. The broker requires child
-  surfaces to use the combined scale and still enforces the 4 MiB limit
+  surfaces to use the combined scale and still enforces the limit
   per surface. Pointer coordinates and pixel deltas are converted in queue
   order. Line deltas remain in CSS units.
 - The native find dialog owns its input. Only the top renderer receives
@@ -392,7 +392,7 @@ syscall filter applies even when the kernel lacks Landlock.
 
 `--remote-frames` requires both `--isolated` and `--allow-network`. The top
 HTTP(S) page and a delegated document can each delegate a direct cross-origin
-iframe src. Same-origin children of the top page stay local. An intervening
+iframe src. Children of the document's own origin stay local. An intervening
 local frame cannot delegate. Sandboxed and opaque owners cannot delegate.
 A sandboxed remote child can still run as a leaf. The owner checks frame-src before offering a slot. The
 broker checks the scheme, credentials, origin difference and core frame
@@ -406,21 +406,25 @@ three earlier origins from its own admitted tree. The child checks canonical
 HTTP(S) origins and includes them before the immediate parent in the loader's
 ancestor list. It receives no parent page, path, query or cookie data.
 The ordinary frame loader applies X-Frame-Options,
-frame-ancestors and iframe sandbox restrictions. When the embedding document
-has no CSP, the broker can delegate redirects, links and GET forms within
-the child's locked HTTP(S) origin. The service constructs each GET itself.
-The child loader checks form-action, sandbox
-and ancestor constraints. A replacement must commit in the wrapper's sole
-current slot and gets a new mailbox. A parent with CSP retains exact-URL
-binding because the wrapper does not own its policy. A later parent CSP
-revokes the earlier delegation. The broker
+frame-ancestors and iframe sandbox restrictions. Redirects, links, scripts and
+forms lead the frame within the child's locked HTTP(S) origin. The child loader
+checks form-action, sandbox and ancestor constraints. A replacement must commit
+in the wrapper's sole current slot and gets a new mailbox. To another origin the
+frame goes with [a new renderer](#a-frame-that-goes-on-to-another-origin). The broker
 retires removed slots and rejects changes of URL or sandbox under a live ID.
 A failed child leaves an empty slot. It does not get an automatic restart.
 
-- Up to four simultaneous slots and 16 start attempts across the whole tree
+A frame without a place on the page (`display: none`, no width or height, a transform to
+nothing) runs too, as in browsers: silent logins and the first check of a card payment are such
+frames. Its viewport is one device pixel, since a bitmap cannot be empty. It is never drawn and gets no
+input. It keeps its document when the page shows or hides it. Those that are seen come first, and of the
+others one document may start four, so they cannot take all eight slots.
+
+- Up to eight simultaneous slots and 48 start attempts across the whole tree
   per top renderer including failures. Depth is also capped at four delegated
   edges. A child cannot obtain a fresh budget by requesting grandchildren.
-  Each has at most 1,048,576 pixels (4 MiB), coordinates
+  Each has at most 4,194,304 pixels (16 MiB, a full page of 2560 x 1600), and a taller one
+  is cut off at the bottom. Coordinates are
   within ±1,000,000 device pixels, the parent scale and at most 512 bytes
   of sandbox tokens. The ordinary URL, IPC and per-process limits also apply.
   Commands are sequential, so delays and resource use add up across children.
@@ -452,12 +456,77 @@ A failed child leaves an empty slot. It does not get an automatic restart.
   window registration. Opaque frames require a wildcard and report "null".
   The broker pairs pipes by slot. A remote message carries no origin, window
   handle or graph index. Delivery follows the pump and can be delayed.
-- The wire subset covers null, booleans, finite numbers, Unicode strings,
-  plain objects and dense arrays. Limit depth to 24, graphs to 1024 nodes
-  and outgoing graph charge to 32768 bytes. Each direction carries up to
-  16 messages per exchange, 4096 bytes each and 8192 in total before outer
-  IPC encoding. Unsupported or excessive messages are dropped. Cycles,
-  repeated references, ports and transfers are unsupported.
+- A message is a structured clone, written as the JSON text of its graph:
+  Map, Set, Date, RegExp, BigInt, errors, buffers and their views, holes,
+  repeated references and cycles arrive as they were. Blobs do
+  not cross, and a message that holds one is dropped. The text comes from
+  another renderer, so the receiver takes only a graph that a page could
+  have made: indices within the nodes, and for each kind the fields that
+  the codec writes. Other text is skipped.
+- A `MessagePort` crosses with a message. The side that sends it keeps it as a port of the
+  proxy window, and the other side makes a new pair with one end there, so a port can go on to a
+  third process and messages follow it. A line of mail names a port by the number that its first side
+  gave it, and only ports that crossed the same proxy can be named: a compromised renderer reaches
+  no other port. A proxy holds at most 32, all windows of a renderer 128 together. When a port has nobody
+  left, the other side is told and forgets it, and a frame that goes to another origin loses all.
+- Each document that has loaded in the slot fires the iframe's `load` event once.
+- A message is at most 1 MiB of text. The payload of a packet carries the
+  mail, one message per line, at most 256 messages and 4 MiB in each
+  direction per exchange. The rest waits for the next exchange, up to 1024
+  messages and 8 MiB for each frame. More are dropped.
+
+### A frame that goes on to another origin
+
+A payment goes from the shop's provider to the buyer's bank and back, a login by way of another host.
+A frame does that by a redirect, a link, a script, a refresh or a form (D27). Its renderer never
+asks for the address. It ends the load and names the address to the parent, with the body of a form.
+The parent then:
+
+1. checks the address as for a link of the old origin and as for a frame of the owner (scheme,
+   credentials, mixed content), and the type of a form's body as for a page that leaves;
+2. counts a start against the 48 of the page, so two servers that send a frame back and forth end;
+3. ends the old renderer with its services, sockets, storage and the frames inside it;
+4. tells the owner's renderer the new origin (`Move`), and goes on only if the CSP of the owner lets
+   a redirect lead there. The owner first gets what the old document wrote before it left. It does not learn the address. Its messages to the old document that
+   still wait are dropped, and from here `event.origin` and `targetOrigin` mean the new origin;
+5. starts a renderer and services for the new origin, with the same sandbox flags and ancestors.
+   `X-Frame-Options` and `frame-ancestors` of the new page apply.
+
+The parent writes who led there: `Referer` and `Origin` hold the old origin at most, a sandboxed frame
+stays opaque, and the first request has no cookies when another site led to it, also by way of a
+redirect. A frame of a public page still reaches no private address through any of the pages it was
+at. A 307 or 308 that wants the body of a form at yet another origin is refused, as for a page. The
+way may lead back to the owner's own origin. That page runs apart from the owner, which reaches it by
+messages but not through `contentDocument`.
+
+A refused address leaves the slot empty.
+
+The owner sends its frame to another origin in the same way as by `src`: with `contentWindow.location`,
+with a link or form that has the frame as its `target`, or by a redirect of its own server. The slot
+gets a new number, so the parent ends the old child and starts one at the new address. The body of
+a form comes with a message of its own (`TakeForm`) and has the types and size of any form. `Origin`
+and `Referer` are the owner's origin, or nothing if the Referrer Policy says so or a document of another
+origin in the owner's process led there. `form-action` holds for the address of the form and for the
+redirects within the owner's origin, not for those that come after.
+
+### A frame that sends the tab elsewhere
+
+The last step of a payment or a login is often a link, form or script in the frame with the target
+`_top`, or `top.location` (D28). In the frame's renderer the inert page around it stands for the tab.
+The renderer names the address to the parent, and it is the parent that decides:
+
+1. A frame without a sandbox may do it if it has the origin of the page in the tab, or after a press or
+   key that the parent itself sent into it since it came to its origin. No message of the renderer
+   counts as one.
+2. A frame with a sandbox needs `allow-top-navigation`, or `allow-top-navigation-by-user-activation`
+   and such a press or key.
+3. The address is checked as for a link of the frame's origin that leaves a page.
+
+The tab then goes there as from a page of the frame's origin: that origin at most in `Referer` and
+`Origin`, no `SameSite=Strict` cookies if the page is of another site than the frame, and the address
+space the frame could reach. If the page leaves at the same time, the page's own way counts. The
+page itself is not asked, as in other browsers; Back leads to it. `_parent` reaches only a tab that is
+the frame's parent, never a frame in between.
 
 ## Presentation and security review
 
@@ -515,8 +584,8 @@ refused. The renderer may name up to 64 request headers of 16 KiB together.
 The parent and the service each refuse Fetch's forbidden names, `User-Agent`
 and values with control characters. The service adds its own `User-Agent`, the framing and, on a
 request with a body, `Origin` with the origin it is locked to. `Authorization` is a header like any other here, since the server
-is the page's own; another origin's server has to name it in its answer to a preflight. A renderer
-for a frame of another origin keeps GET only.
+is the page's own; another origin's server has to name it in its answer to a preflight. A frame
+of another origin may do the same as a page.
 
 Requests run in parallel, as they do for other origins below. The renderer numbers them, the
 parent answers at once that a request is queued, and the renderer polls for finished ones while
@@ -559,20 +628,21 @@ renderer gets, so a renderer never sees an HttpOnly cookie. `document.cookie` an
 ask the parent, which answers for the locked origin only and applies the jar's rules: a script can
 neither read nor replace an HttpOnly cookie.
 
-Third-party cookies are blocked: a renderer for a frame of another origin gets, sends and stores
-none. When a link on another site opens a page, `SameSite=Strict` cookies are withheld until its
+Third-party cookies are blocked: a renderer for a frame of another site gets, sends and stores
+none. One of the page's site has them when every frame between the two is of that site and none of
+them is sandboxed (D25). When a link on another site opens a page, `SameSite=Strict` cookies are withheld until its
 document has answered, redirects included, and again when that same address is reloaded.
 
 ## Subresources and redirects of other origins
 
 Images, styles, fonts, scripts and `fetch()` may come from other origins, for the page and for a
-frame of another origin. The page itself may also send a body, another method and headers of its
+frame of another origin. A script may also send a body, another method and headers of its
 own with `fetch()`, once the server has allowed it. The parent starts one more service process for
 them when the first is asked for (`--foreign-service`, up to three times per renderer after a
 crash). So the answers of strangers are never parsed in the process that handles the page's
 cookies.
 
-- The `Foreign` message has no room for a cookie. The parent and the
+- A `Foreign` message with a cookie from a renderer ends the load. The parent and the
   service each check that the target is a web URL of another origin, that the destination is a
   subresource and that the URL policy allows it, mixed content included. Files are fetched with
   GET or HEAD, and only `Accept` and `Accept-Language` pass, with values that need no CORS
@@ -585,10 +655,15 @@ cookies.
   POST and one in `no-cors` mode are asked about too, so a server that does not know CORS never
   gets one. Each redirect hop is asked about again. The body is at most 16 MiB. A request that needs cookies is allowed only by
   an answer that allows cookies, though none are sent. There is no preflight cache. An upload
-  listener of `XMLHttpRequest` forces no preflight for a GET or HEAD here. The parent refuses all
-  of this, and HEAD, from a frame of another origin.
-- No cookie is sent and none is stored, also when the other origin belongs to the same site. The
-  service removes `Set-Cookie`. The renderer can ask for no `Origin`,
+  listener of `XMLHttpRequest` forces no preflight for a GET or HEAD here.
+- **Cookies.** None is sent and none is stored, with one exception (D24): what the page's own script
+  asks for with cookies (`credentials: 'include'`, `withCredentials`) at another origin of the page's
+  site, such as `api.shop.example` from `www.shop.example`, and a WebSocket there. The parent adds the
+  cookies, as for the page's own origin, and hands the request to a third service (`--kin-service`),
+  which makes no others. So the servers of strangers are still answered in a process that never
+  sees a cookie. That service makes the CORS check itself. Of an answer that the server does not let
+  the page read only the cookies go on, to the jar. So even a compromised renderer cannot read it.
+  Images, styles, fonts, scripts and frames of the same site still go without cookies. The renderer can ask for no `Origin`,
   `null` or its own, which the service writes. It cannot name another.
 - **`Referer`.** Requests to the page's own origin, navigations within it too, name the document as its
   Referrer Policy says. The parent and the service each check that the address belongs to that
@@ -615,12 +690,14 @@ cookies.
   name that later leads to this machine or the local network is refused (DNS rebinding). If its
   service has to be started again, a public page's gets public addresses only; an intranet page
   with a name must then be reloaded. Frames reach at most what the page that owns them reaches.
+- A sandboxed document without `allow-same-origin` is a stranger to the page's own origin too (D29). All
+  its subresources go this way, without cookies and with `Origin: null` or none. The service refuses
+  a request to the page's own origin that names the page.
 - The engine still applies CORS, CSP, integrity, `nosniff` and the opaque response rules. They
   protect a page from its own scripts, not from a compromised renderer: that one can read every
   public answer. Without cookies and private addresses this is what anyone can fetch, except for
   servers that trust the user's IP address.
-- Eight requests run at a time, apart from the eight to the page's own origin, and at most 1024 in
-  total. Each gets 10 s with its body, and a preflight 10 s of its own. An origin that let one time
+- Eight requests run at a time, apart from the eight to the page's own origin. Each gets 10 s with its body, and a preflight 10 s of its own. An origin that let one time
   out is left alone for 30 s, except by `fetch()`. So silent hosts cannot end the page. One
   finished answer (at most 16 MiB) waits in the parent and one more per service is being read. The
   rest wait in the services.
@@ -635,19 +712,33 @@ this machine. Intranet sites with names count as public, so their redirects to e
 when they lead to private addresses. 307 and 308 after a POST are refused, as they would send the form on. The new address
 replaces the redirecting one in the history. `SameSite=Strict` cookies are withheld when the hop
 crosses sites. A tab follows at most 20 such hops without a click or a new address. A
-click whose redirects end in a file offers the download and returns to the page. A page can
-therefore leave for another origin without a gesture by going through a redirect on its own
-server. A direct `location` change to another origin is still refused.
+click whose redirects end in a file offers the download and returns to the page.
 
-A frame that is redirected to another origin is refused, as before.
+A page also leaves for another origin by script (`location`, `link.click()`), a refresh or a form
+(D23). The renderer hands over the URL, whether the page may be named, whether the entry is replaced,
+and what a form posts. It ends then, and the parent opens the address in new processes under
+the rules of a redirect: the policy of a link, no narrower address space than the page's
+own, 20 hops without a click (counted anew when a page was open for 10 s) and `SameSite` by
+site. Only a link that the user clicks may lead to an address on the local network. What goes while
+the page still loads, without a click, replaces its entry, so that the way back does not lead
+straight on again.
+
+A form's POST goes with the first request for the new page. The parent takes only the three types
+that a form can send, writes `Origin` itself (the old page's, or `null` when its policy does not name
+it) and sends only `SameSite=None` cookies to another site. The new renderer sees a GET of the address
+and never the body. 307 and 308 within the new origin send the form on, no other answer does, and
+neither a reload nor the way back sends it again.
+
+A frame goes on to another origin [in its own way](#a-frame-that-goes-on-to-another-origin).
 
 ## WebSockets
 
-Only the page itself may open a `WebSocket`: in a frame of another origin every one fails. The renderer sends `Open` with a URL and subprotocols, and the parent checks the URL
+The renderer sends `Open` with a URL and subprotocols, and the parent checks the URL
 as it does for a fetch. A socket to the page's own origin runs in the service that is locked to it,
-with the jar's cookies for that request. Every other one runs in the service for strangers, without
-cookies and under the page's address space. `Set-Cookie` in the answer goes to the jar, for the own
-origin only, and is removed before the renderer hears that the socket is open. The renderer cannot
+with the jar's cookies for that request. One to another origin of the page's site runs in the service
+for those, with cookies too, and every other one in the service for strangers, without
+cookies. Both keep to the page's address space. `Set-Cookie` in the answer goes to the jar, not from
+strangers, and is removed before the renderer hears that the socket is open. The renderer cannot
 name an `Origin`, and one that names cookies is ended.
 
 The service makes the handshake, checks the frames and passes on whole messages, so the renderer
@@ -657,12 +748,8 @@ renderer that breaks one of these rules is ended. When it ends, so do its socket
 
 ## Remaining work
 
-A form that posts to another origin is refused, and so is every `fetch()` from a frame of another
-origin that does more than GET.
-
-Changing the locked origin during frame navigation, delegating an owner's
-CSP, perspective transforms, partial coverage and blending, touch capture,
-cross-process restoration of script state and complete structured cloning remain open. Script
+Perspective transforms, partial coverage and blending, touch capture,
+cross-process restoration of script state, and Blobs in messages remain open. Script
 cannot grant keyboard routing to a different process. GPU
 presentation still rasterizes and combines frames on the CPU. Private fonts,
 HTTP authentication, benchmarking and non-Linux sandboxes are

@@ -75,7 +75,7 @@ Last updated: 2026-12-24
 | `lode-image` | Bounded image decoding (BMP, PNG, JPEG, GIF, WebP, AVIF) to premultiplied RGBA8 | **Implemented** (31 tests) |
 | `lode-net` | URL policy, origins, fetch types, limits, `data:` and `file:` loading, opt-in cookie jar (no transport of its own) | **Implemented** (minimal scope; 250 tests) |
 | `lode-js` | Bounded script context on our own engine, [JavaScript-lodestone](https://github.com/felixarvid2/JavaScript-lodestone) (D21): limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers, core DOM bindings: interfaces, lookup, selectors, tree mutation, `DOMException`, D17). Wired into `lodestone` behind the opt-in `EngineConfig::scripting` (off by default, D16): classic scripts | **Partial** (648 tests; inline and external scripts, core DOM, timers, events, navigation, storage, Fetch and CSSOM basics) (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
-| `lode-wasm` | WebAssembly interpreter in safe Rust, `wasmparser` as validator (D23) |
+| `lode-wasm` | WebAssembly interpreter in safe Rust, `wasmparser` as validator (D31) |
 | `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 427 tests) |
 | `lode-gpu` | wgpu compositor: CPU-rastered tiles composited on the GPU on a thread of its own, scrolling without painting, tiles kept across display lists (D13, steps 1–3) | **Partial** (91 tests; used by `lode-shell --window --gpu`) |
 | `lodestone` | Public embedding API | **Implemented** (minimal scope; 2393 tests) |
@@ -213,7 +213,7 @@ and highlighting does not change it.
 - The default shell and library run in a single process. On Linux, try
   `lode-shell --isolated --events --png page.png example.html` for a separate CPU renderer,
   a mandatory syscall filter and origin-restricted networking. With `--allow-network`,
-  add `--remote-frames` for nested cross-origin iframes in separate processes (four slots total).
+  add `--remote-frames` for nested cross-origin iframes in separate processes (eight slots total).
   Isolated windows use wgpu in the parent with CPU fallback. Use `--cpu` for CPU display
   or `--gpu` to request GPU readback for an isolated PNG. `--mcp` lets an AI agent use the window
   as a person does ([MCP server](docs/MCP.md)). See the
@@ -226,7 +226,8 @@ and highlighting does not change it.
 - Form controls: `<input>` (text-like types, checkbox, radio, buttons, hidden), `<textarea>`,
   `<button>` and `<select>` (closed state) are drawn from their attributes, and `:checked`, `:disabled`,
   `:required` and the other form pseudo-classes match. Controls take focus (click, Tab) and can be
-  edited: typing, Backspace / Delete, arrows, Home / End, a caret placed by click, selection inside
+  edited: typing, Backspace / Delete, arrows, Home / End, undo and redo (Ctrl / Meta + Z,
+  Ctrl / Meta + Y or Shift + Z), a caret placed by click, selection inside
   fields (Shift + keys, Shift + click, drag, double click, Ctrl + A / C / X), long values scrolling, `maxlength`, `readonly`, a
   textarea's Enter; a click or Space toggles a checkbox and checks a radio (its group unchecks);
   the arrow keys change a select's option (no pop-up). A list box (`<select multiple>` or `size`
@@ -248,7 +249,7 @@ and highlighting does not change it.
   `target` or `<base target>` names an `<iframe name>` of the page loads in that frame; every other
   target navigates this view. Forms inside frame documents submit too (buttons, Enter, Space,
   `requestSubmit()`), under the frame's own `form-action`, `allow-forms` and the frame link rules
-  for their target; `<base target>` also applies to links of the page and of frames. Not supported: IME, undo, spellcheck, a
+  for their target; `<base target>` also applies to links of the page and of frames. Not supported: IME, spellcheck, a
   clipboard API (copy is an event, paste is `InputEvent::Text`), bidi-aware caret movement in
   fields, the select pop-up, built-in `date` / `time` /
   colour / file pickers (`date` and `time` are drawn as text, `color` as a swatch and `file` as a
@@ -340,7 +341,7 @@ and highlighting does not change it.
   (`relative`, `sticky`, `absolute` and
   `fixed` are implemented; `fixed` stays in the viewport, in an `<iframe>` document in the frame's), no
   replaced elements other than `<img>` and `<iframe>` (nested documents without scripts; links inside a frame navigate it by `target` (a sandboxed frame only itself and its descendants, the page with `allow-top-navigation`, a new view with `allow-popups` and `allow-popups-to-escape-sandbox`; a name reaches only frames the link's document is familiar with), the pointer's `:hover` / `:active` and a press's focus apply there, its focus takes the scroll keys, Enter and Tab across the page's and every frame's focusables, a frame's own scroll covers both axes (wheel and ArrowLeft / ArrowRight, its viewport and scroll containers; it chains horizontally to the page's containers only), and with `EngineConfig::show_scrollbars` a frame shows its own overlay scrollbars for its document's scroll and its scroll containers, no frame history, see `docs/ENGINE_ROADMAP.md`). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
-  `column-fill`) cuts between blocks and lines only: `column-span: all` only on direct block children of the container (not promoted from nested blocks), `break-before` / `break-after` / `break-inside` (with the legacy `page-break-*` aliases) (`column`, `always` and `all` force a column break, also in nested blocks; `avoid` / `avoid-column` avoid a break before, after or inside the box, moving a box that fits a column whole to the next column and still cutting one taller than a column; a forced break wins over avoid; `page`, `avoid-page` and `avoid-region` have no effect on screen), no `orphans` / `widows`, and tables, flex
+  `column-fill`) cuts between blocks and lines only: `column-span: all` on block children and in-flow block or float descendants (nested spanners are promoted; flex, grid, table, replaced, out-of-flow and inner multicol boxes are boundaries), `break-before` / `break-after` / `break-inside` (with the legacy `page-break-*` aliases) (`column`, `always` and `all` force a column break, also in nested blocks; `avoid` / `avoid-column` avoid a break before, after or inside the box, moving a box that fits a column whole to the next column and still cutting one taller than a column; a forced break wins over avoid; `page`, `avoid-page` and `avoid-region` have no effect on screen), no `orphans` / `widows`, and tables, flex
   and grid containers and inner multicol containers are not cut. Grid supports explicit tracks, `repeat(auto-fill | auto-fit)`, named lines and areas, line, name and `span` placement,
   row / column and `dense` auto-placement and `justify-content` / `align-content` (`align-items: baseline` supported; an item's `aspect-ratio` sizes an auto row from its width and an intrinsic `height` keyword keeps its content block size; `grid-template-rows/columns: subgrid` takes the parent's tracks across the item's span with the parent's gap and line names, subtracts the subgrid's own edges, and its items size the parent's tracks per track on both axes (its own `grid-template-areas` name its lines); no `last baseline`; `grid-lanes` column and row lanes are laid out (see CSS above); `grid` and `grid-template` shorthands are supported). Tables support `table-layout: fixed`, percentage column
   widths and `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), `colspan` /
@@ -365,7 +366,7 @@ and highlighting does not change it.
   level, bounded, and `math-depth` transitions and animates as an integer; the UA sheet sets
   `math-style: compact` on `math` and the script-depth rules on script and fraction children;
   MathML layout, `math-shift`, `math-auto` and the OpenType MATH table constants are not
-  supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow` with `clip`, `ellipsis`, `<string>` and two values included). `writing-mode: vertical-rl | vertical-lr` lays out block-level boxes with block-level children or inline content in vertical columns, lays out a horizontal box inside a vertical one in its own axes (nested orthogonal boxes up to 8 deep), and paints text rotated 90° clockwise or upright per character (`text-orientation`), with a small Unicode Vertical_Orientation table; logical properties resolve their axes through the writing mode and direction; inline-block, floats, tables, flex and grid in vertical modes, text decorations, emphasis, shadows, ellipsis and bidi in vertical text are not supported.
+  supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow` with `clip`, `ellipsis`, `<string>` and two values included). `writing-mode: vertical-rl | vertical-lr` lays out block-level boxes with block-level children or inline content in vertical columns, lays out a horizontal box inside a vertical one in its own axes (nested orthogonal boxes up to 8 deep), supports inline-blocks and floats on vertical lines, and paints text rotated 90° clockwise or upright per character (`text-orientation`), with a small Unicode Vertical_Orientation table; logical properties resolve their axes through the writing mode and direction; `text-decoration` lines (with styles, thickness and `text-decoration-skip-ink`), `text-emphasis`, shadows, overflow markers, bidi and ellipsis follow the columns; tables, flex, grid, multicol, list items, `::first-line`, `initial-letter` and relative inline positioning in vertical modes are not supported.
 - Floats accept `shape-outside` (`inset()` with round, `circle()`, `ellipse()`, `polygon()`
   with nonzero or evenodd fill and at most 1024 points, a reference box
   `margin-box | border-box | padding-box | content-box`, and an image: `url()` or a

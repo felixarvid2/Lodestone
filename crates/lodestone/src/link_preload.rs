@@ -133,7 +133,9 @@ pub(crate) fn key(
     let usable = matches!(url.scheme(), "http" | "https")
         && match kind {
             As::Font => cors == CrossOrigin::Anonymous,
-            As::Script => csp.is_empty() || csp.allows_script_url(&url, document, false, None, &[]),
+            As::Script => {
+                csp.is_empty() || csp.allows_script_url(&url, document, false, None, &[], false)
+            }
             As::Image => true,
         };
     usable.then_some((url, cors, kind))

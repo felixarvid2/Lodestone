@@ -258,7 +258,7 @@ enum BoxOf {
 
 impl BoxOf {
     fn of(b: &LayoutBox) -> BoxOf {
-        b.node.map_or(BoxOf::Generated(b.order), BoxOf::Element)
+        b.node.map_or(BoxOf::Generated(b.order.key), BoxOf::Element)
     }
 }
 

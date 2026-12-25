@@ -8,7 +8,7 @@ mod process;
 #[path = "requests.rs"]
 mod requests;
 use super::network;
-use lode_ipc::{Input, Message, Size, Socket};
+use lode_ipc::{Input, Leave, Message, Size, Socket};
 use lode_net::{AddressSpace, CookieJar, SameSite, SiteContext};
 use lodestone::{Frame, Url};
 use process::Process;
@@ -25,10 +25,42 @@ pub(super) struct Source {
     pub(super) within: Option<AddressSpace>,
     /// The page of another origin that led here, as the first request names it.
     pub(super) referrer: Option<String>,
+    /// The form of a page of another origin that led here. Not again for a reload or on the way
+    /// back.
+    pub(super) post: Option<Post>,
+}
+/// What a form sends to a page of another origin.
+#[derive(Clone)]
+pub(super) struct Post {
+    content_type: String,
+    body: Vec<u8>,
+    /// The `Origin` header: the form's page, or `null` when it is not named.
+    sender: String,
+}
+impl Post {
+    /// `None` for a body that no form sends.
+    pub(super) fn new(content_type: String, body: Vec<u8>, from: Option<String>) -> Option<Self> {
+        network::form_type(&content_type).then(|| Self {
+            content_type,
+            body,
+            sender: from.unwrap_or_else(|| "null".into()),
+        })
+    }
 }
 impl Source {
     fn reach(&self) -> AddressSpace {
         network::reach(&self.url, self.within)
+    }
+    /// `target` as a redirect to another origin or the page itself leads there, without a click.
+    fn leads(&self, target: Self, from: Option<String>, replaces: bool) -> Self {
+        Self {
+            foreign: self.local.is_some()
+                || (replaces && self.foreign)
+                || lode_net::Site::of(&self.url) != lode_net::Site::of(&target.url),
+            within: Some(self.reach()),
+            referrer: from,
+            ..target
+        }
     }
     pub(super) fn remote(url: Url, allow: bool) -> io::Result<Self> {
         if !allow {
@@ -45,6 +77,7 @@ impl Source {
             foreign: false,
             within: None,
             referrer: None,
+            post: None,
         })
     }
 }
@@ -68,6 +101,8 @@ pub(super) struct Settings {
 type Packet = (Message, Vec<u8>);
 /// Redirects between origins that a tab follows on its own, without a click or a new address.
 const MAX_HOPS: usize = 20;
+/// A page that was open for this long is not one of a chain of redirects.
+const STAY: Duration = Duration::from_secs(10);
 /// How long the renderer waits here for a request before its page goes on.
 const POLL: Duration = Duration::from_millis(10);
 /// How often a page of a site is asked at least, however little it has to do.
@@ -138,6 +173,40 @@ fn download_requires_a_live_exact_same_origin_response() {
 }
 
 #[test]
+fn a_renderer_names_neither_cookies_nor_what_led_to_a_request() {
+    let foreign = |cookie| Message::Foreign {
+        id: 1,
+        url: "https://api.a.test/".into(),
+        kind: lode_ipc::Kind::Connect,
+        method: lode_ipc::Method::Get,
+        headers: vec![],
+        content_type: None,
+        credentials: true,
+        cookie,
+        sender: lode_ipc::Sender::Own,
+        referrer: None,
+    };
+    let fetch = |cookie| Message::Fetch {
+        id: 1,
+        url: "https://a.test/".into(),
+        kind: lode_ipc::Kind::Connect,
+        method: lode_ipc::Method::Get,
+        headers: vec![],
+        content_type: None,
+        referrer: None,
+        credentials: true,
+        discreet: false,
+        cookie,
+        from: None,
+        posted: None,
+    };
+    for message in [&foreign as &dyn Fn(Option<String>) -> Message, &fetch] {
+        assert!(!forged(&message(None)));
+        assert!(forged(&message(Some("id=1".to_owned()))));
+    }
+}
+
+#[test]
 fn a_redirect_reaches_no_narrower_address_space_than_any_page_before_it() {
     let page = |url: &str, within| Source {
         within,
@@ -149,6 +218,12 @@ fn a_redirect_reaches_no_narrower_address_space_than_any_page_before_it() {
     assert_eq!(page("http://localhost/", None).reach(), Loopback);
     assert_eq!(page("http://localhost/", Some(Public)).reach(), Public);
     assert_eq!(page("http://localhost/", Some(Private)).reach(), Private);
+    // The same for a script, a refresh and a form of a page.
+    let led = |from: &str, to: &str| page(from, None).leads(page(to, None), None, false);
+    let there = led("https://a.example/", "http://localhost/");
+    assert_eq!((there.within, there.foreign), (Some(Public), true));
+    let there = led("https://a.example/", "https://b.a.example/");
+    assert_eq!((there.within, there.foreign), (Some(Public), false));
 }
 
 struct Site {
@@ -166,14 +241,20 @@ struct Site {
     /// last of those counts.
     asked: usize,
     documents: usize,
-    /// The page itself. A frame of another origin gets no cookies (third-party cookies are
-    /// blocked) and only GET.
+    /// The page itself, not a frame of another origin.
     top: bool,
+    /// A sandboxed frame without an origin: what it sends must not have that of its address.
+    boxed: bool,
+    /// `None` in a frame of another site: third-party cookies are blocked.
     cookies: Option<CookieJar>,
     /// The first document was reached from another site and has not answered yet.
     entered: bool,
     /// Who led to it from another origin or embeds it, until it has answered.
     from: Option<String>,
+    /// What the next request for the document sends, and whether it still has to: only a 307 or
+    /// 308 answer has it sent again.
+    post: Option<Post>,
+    posting: bool,
 }
 /// The script-visible cookies of a page of `root`'s origin, never the HttpOnly ones.
 fn visible(jar: &CookieJar, root: &Url, url: &str) -> Vec<lode_ipc::Cookie> {
@@ -206,7 +287,8 @@ impl Drop for Site {
     }
 }
 impl Site {
-    fn start(source: &Source, settings: &Settings, top: bool) -> io::Result<Self> {
+    /// `near`: this page, and all that it is a frame in, are of one site.
+    fn start(source: &Source, settings: &Settings, top: bool, near: bool) -> io::Result<Self> {
         settings.size.bytes()?;
         let requests = if source.local.is_none() {
             if !settings.network || !network::allowed(&source.url) {
@@ -259,11 +341,14 @@ impl Site {
             asked: 0,
             documents: 0,
             top,
-            cookies: settings.cookies.clone().filter(|_| top),
+            boxed: false,
+            cookies: settings.cookies.clone().filter(|_| near),
             entered: source.foreign,
             from: source.referrer.clone(),
             redirect: None,
             document_status: None,
+            post: source.post.clone(),
+            posting: source.post.is_some(),
         })
     }
     fn loading(&self) -> bool {
@@ -286,12 +371,14 @@ impl Site {
             from,
             referrer,
             discreet,
+            content_type,
+            posted,
             ..
         } = message
         else {
             return Ok(None);
         };
-        let (method, credentials) = (*method, *credentials);
+        let credentials = *credentials;
         let document = *kind == lode_ipc::Kind::Document;
         if document {
             // A newer navigation takes the place of the one before it.
@@ -302,21 +389,34 @@ impl Site {
                 candidate.response = None;
             }
         }
-        if !self.top && method != lode_ipc::Method::Get {
-            return Ok(None);
-        }
         let Some(target) = target else {
             return Ok(None);
         };
-        let entry = self.entered && document;
+        if self.boxed && *method != lode_ipc::Method::Get {
+            return Ok(None);
+        }
         let first = document || (!self.top && *kind == lode_ipc::Kind::Frame);
-        if first && method == lode_ipc::Method::Get {
+        let entry = self.entered && first;
+        if first && *method == lode_ipc::Method::Get {
             from.clone_from(&self.from);
         }
+        // The renderer asks for the page, and the form that led to it is sent.
+        if first
+            && *method == lode_ipc::Method::Get
+            && std::mem::take(&mut self.posting)
+            && let Some(post) = &self.post
+        {
+            *method = lode_ipc::Method::Post;
+            *content_type = Some(post.content_type.clone());
+            *posted = Some(post.sender.clone());
+            *referrer = None;
+        }
+        let (method, posted) = (*method, posted.is_some());
         let named = (from.clone().or(referrer.clone())).filter(|_| !*discreet);
         // Everything here is of the page's own origin, except what led to it.
         let context = match (entry, method) {
             (false, _) => SiteContext::SameSite,
+            _ if !document => SiteContext::CrossSite,
             (true, lode_ipc::Method::Get) => SiteContext::CrossSiteNavigation,
             (true, _) => SiteContext::CrossSiteUnsafeNavigation,
         };
@@ -329,11 +429,30 @@ impl Site {
             credentials,
             entry,
             document: document.then_some(self.documents),
+            posted,
             from: named,
         }))
     }
-    /// Opens a WebSocket for the page itself. A frame of another origin gets none: it keeps GET
-    /// only. Those to the page's own origin have its cookies.
+    /// Adds the cookies to a request for another origin of the page's site, which then goes to a
+    /// service of its own. `None` for any other request, which has none.
+    fn kin(&mut self, root: &Url, message: &mut Message) -> Option<Own> {
+        let target = network::kin(root, message).filter(|_| self.cookies.is_some())?;
+        self.catch_up(root);
+        let Message::Foreign { method, cookie, .. } = message else {
+            return None;
+        };
+        *cookie = (self.cookies.as_ref())?.cookie_header(&target, SiteContext::SameSite);
+        Some(Own {
+            target,
+            method: *method,
+            credentials: true,
+            entry: false,
+            document: None,
+            posted: false,
+            from: None,
+        })
+    }
+    /// Opens a WebSocket. Those to the origins of the page's site have their cookies.
     fn open_socket(&mut self, root: &Url, id: u32, mut act: Socket) -> io::Result<Packet> {
         let Socket::Open { url, cookie, .. } = &mut act else {
             return Err(invalid());
@@ -346,14 +465,17 @@ impl Site {
         let target = Url::parse(url)
             .ok()
             .and_then(|url| network::socket(root, &url))
-            .filter(|_| self.top);
+            .filter(|_| !self.boxed);
         let (Some(target), Some(requests)) = (target, &mut self.requests) else {
             return Ok(ended(id));
         };
-        let own = Some(target).filter(|t| t.origin() == root.origin());
+        // The server sees who asks: the service writes `Origin`.
+        let near = target.origin() == root.origin()
+            || (self.cookies.is_some() && network::related(root, &target));
+        let own = near.then_some(target);
         *cookie = (self.cookies.as_ref().zip(own.as_ref()))
             .and_then(|(jar, target)| jar.cookie_header(target, SiteContext::SameSite));
-        Ok(requests.open(id, act, own))
+        Ok(requests.open(root, id, act, own))
     }
     /// Reads what has finished, up to the first answer for the renderer. The rest is of requests
     /// that it no longer waits for, but their cookies count.
@@ -423,6 +545,12 @@ impl Site {
             if !(300..400).contains(status) && (own.document.is_some() || !self.top) {
                 self.from = None;
             }
+            if own.posted {
+                self.posting = matches!(status, 307 | 308);
+                if !self.posting {
+                    self.post = None;
+                }
+            }
             let last = id.is_some() && own.document == Some(self.documents);
             if last {
                 self.document_status = Some(*status);
@@ -454,6 +582,9 @@ impl Site {
         self.catch_up(root);
         loop {
             let (mut msg, bytes) = self.renderer.exchange(packet, deadline)?;
+            if forged(&msg) {
+                return Err(invalid());
+            }
             match msg {
                 Message::Cookies { .. } | Message::SetCookie { .. } => {
                     if Instant::now() >= deadline {
@@ -483,24 +614,26 @@ impl Site {
                     return Err(ErrorKind::TimedOut.into());
                 }
                 Message::Foreign { id, .. } => {
-                    // A frame of another origin keeps GET only.
-                    let allowed = (self.top || network::only_gets(&msg))
-                        && network::foreign(root, &msg).is_some();
+                    let allowed = network::foreign(root, &msg).is_some();
+                    let kin = if allowed {
+                        self.kin(root, &mut msg)
+                    } else {
+                        None
+                    };
                     packet = match &mut self.requests {
                         Some(requests) if allowed && limit > Instant::now() => {
-                            requests.ask(msg, bytes, None)
+                            requests.ask(msg, bytes, kin)
                         }
                         _ => refusal(id),
                     };
                 }
-                // Only the broker chooses the cookies of a request and says who led to it.
-                Message::Fetch {
-                    cookie: Some(_), ..
-                }
-                | Message::Fetch { from: Some(_), .. } => return Err(invalid()),
                 Message::Fetch { id, .. } => {
                     let own = self.own(root, &mut msg)?;
                     let page = own.as_ref().is_some_and(|o| o.document.is_some());
+                    let bytes = match &self.post {
+                        Some(post) if own.as_ref().is_some_and(|o| o.posted) => post.body.clone(),
+                        _ => bytes,
+                    };
                     let limit = if page { deadline - PAGE_RESERVE } else { limit };
                     packet = match (&mut self.requests, own) {
                         (Some(requests), Some(own)) if limit > Instant::now() => {
@@ -540,7 +673,13 @@ impl Site {
                     }
                     packet = (Message::Queued, vec![]);
                 }
-                Message::Update { .. } if !bytes.is_empty() && !copying => return Err(invalid()),
+                Message::Update { ref leave, .. }
+                    if !bytes.is_empty()
+                        && !copying
+                        && leave.as_ref().is_none_or(|l| l.post.is_none()) =>
+                {
+                    return Err(invalid());
+                }
                 Message::Failure(error) => return Err(io::Error::other(clean(&error))),
                 _ => return Ok((msg, bytes)),
             }
@@ -549,6 +688,20 @@ impl Site {
 }
 fn clean(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).collect()
+}
+/// Whether a renderer's message holds what only the broker says: the cookies of a request, and the
+/// page or the form that led to it.
+fn forged(msg: &Message) -> bool {
+    match msg {
+        Message::Fetch {
+            cookie,
+            from,
+            posted,
+            ..
+        } => cookie.is_some() || from.is_some() || posted.is_some(),
+        Message::Foreign { cookie, .. } => cookie.is_some(),
+        _ => false,
+    }
 }
 fn invalid() -> io::Error {
     io::Error::new(ErrorKind::InvalidData, "unexpected renderer response")
@@ -591,6 +744,10 @@ pub(super) struct Session {
     settings: Settings,
     recovered: bool,
     hops: usize,
+    /// When the page was opened.
+    opened: Instant,
+    /// Where the page goes on its own with the next step, and whether that replaces its entry.
+    leaving: Option<(Source, bool)>,
     pub(super) zoom: f32,
     pub(super) pending: bool,
     pub(super) find: Option<lode_ipc::FindCount>,
@@ -616,6 +773,8 @@ impl Session {
             settings,
             recovered: false,
             hops: 0,
+            opened: Instant::now(),
+            leaving: None,
             zoom: 1.,
             title: String::new(),
             pending: false,
@@ -665,6 +824,7 @@ impl Session {
         self.find = None;
         self.pending = false;
         self.next = None;
+        self.leaving = None;
     }
     fn resize(&mut self, size: Size) -> io::Result<()> {
         size.bytes()?;
@@ -687,11 +847,15 @@ impl Session {
         self.hops = 0;
         self.open(None)
     }
-    /// Continues at the address another origin's redirect led to, with a new renderer. It
-    /// `replaces` the current entry unless a page was already open there.
+    fn led(&self, url: Url, from: Option<String>, replaces: bool) -> io::Result<Source> {
+        let target = Source::remote(url, self.settings.network)?;
+        Ok(self.source.leads(target, from, replaces))
+    }
+    /// Continues there with a new renderer. It `replaces` the current entry unless a page was
+    /// already open there.
     fn follow(
         &mut self,
-        (url, from): (Url, Option<String>),
+        target: Source,
         replaces: bool,
         candidate: Option<Candidate>,
     ) -> io::Result<()> {
@@ -700,11 +864,6 @@ impl Session {
             self.stop();
             return Err(io::Error::other("too many redirects"));
         }
-        let mut target = Source::remote(url, self.settings.network)?;
-        target.foreign = (replaces && self.source.foreign)
-            || lode_net::Site::of(&self.source.url) != lode_net::Site::of(&target.url);
-        target.within = Some(self.source.reach());
-        target.referrer = from;
         if replaces {
             self.source = target;
         } else {
@@ -722,11 +881,13 @@ impl Session {
     /// `candidate`: the click that led here can still end in a download.
     fn open(&mut self, candidate: Option<Candidate>) -> io::Result<()> {
         self.stop();
+        self.opened = Instant::now();
         self.children.within = self.source.within;
-        let mut site = Site::start(&self.source, &self.settings, true)?;
+        let mut site = Site::start(&self.source, &self.settings, true, true)?;
         site.candidate = candidate;
         // Not again for a reload or on the way back.
         let referrer = self.source.referrer.take();
+        self.source.post = None;
         let Settings {
             size,
             scripts,
@@ -753,17 +914,17 @@ impl Session {
             &self.source.url,
             (msg, self.source.local.clone().unwrap_or_default()),
         );
-        if let Some(next) = site.redirect.take() {
+        if let Some((url, from)) = site.redirect.take() {
             let candidate = site.candidate.take();
             drop(site);
-            return self.follow(next, true, candidate);
+            return self.follow(self.led(url, from, true)?, true, candidate);
         }
-        let (reply, _) = reply?;
+        let (reply, body) = reply?;
         self.site = Some(site);
         if events && let Some(id) = self.renderer_id() {
             eprintln!("renderer pid: {id}");
         }
-        self.update(reply, false, false)
+        self.update((reply, body), false, false)
     }
     fn recover(&mut self, e: io::Error) -> io::Result<()> {
         self.stop();
@@ -782,7 +943,7 @@ impl Session {
             .ok_or_else(invalid)?
             .request(&self.source.url, (cmd, vec![]))
     }
-    fn update(&mut self, reply: Message, user_click: bool, reading: bool) -> io::Result<()> {
+    fn update(&mut self, (reply, body): Packet, user_click: bool, reading: bool) -> io::Result<()> {
         let Message::Update {
             quiet,
             history,
@@ -793,7 +954,7 @@ impl Session {
             next_ms,
             pending,
             download,
-            link,
+            leave,
             url,
         } = reply
         else {
@@ -806,7 +967,7 @@ impl Session {
         // This is a presentation hint only. The broker always validates the
         // reply, runs its timers and applies all changes to session state.
         self.quiet = quiet
-            && link.is_none()
+            && leave.is_none()
             && self.source.url == current
             && self.title == title
             && self.find == find
@@ -840,20 +1001,35 @@ impl Session {
             self.source.foreign = false;
         }
         self.history.observe(history, &self.source);
-        if user_click
-            && let Some((link, named)) = link
-            && let Ok(url) = Url::parse(&link)
+        let mut leaving = None;
+        if let Some(leave) = leave
+            && let Ok(url) = Url::parse(&leave.url)
             && network::can_navigate(&self.source.url, &url)
-            && let Ok(mut target) = Source::remote(url, self.settings.network)
+            && (url.origin() != self.source.url.origin() || self.source.local.is_some())
+            && (leave.post.as_deref()).is_none_or(network::form_type)
         {
-            target.referrer = named
-                .then(|| network::introduce(&self.source.url, &target.url))
+            let Leave {
+                named,
+                link,
+                replaces,
+                post,
+                ..
+            } = leave;
+            let replaces = replaces || (pending && !user_click);
+            let from = named
+                .then(|| network::introduce(&self.source.url, &url))
                 .flatten();
-            target.foreign = self.source.local.is_some()
-                || lode_net::Site::of(&self.source.url) != lode_net::Site::of(&target.url);
-            self.history.visit(&mut self.source, target);
-            self.recovered = false;
-            return self.start();
+            if let Ok(mut target) = self.led(url, from.clone(), replaces) {
+                target.post = post.and_then(|kind| Post::new(kind, body, from));
+                if user_click && link {
+                    // The user may go wherever a link leads.
+                    target.within = None;
+                    self.history.visit(&mut self.source, target);
+                    self.recovered = false;
+                    return self.start();
+                }
+                leaving = Some((target, replaces));
+            }
         }
         if self.settings.remote && self.source.local.is_none() {
             let scale = self.scale();
@@ -864,6 +1040,9 @@ impl Session {
                 scale,
             )?;
             self.quiet &= !self.children.changed;
+            // The page's own way elsewhere comes first.
+            let tab = self.children.tab.take().map(|target| (target, false));
+            leaving = leaving.or(tab);
         }
         let title = clean(&title);
         if self.title != title && !title.is_empty() {
@@ -876,6 +1055,11 @@ impl Session {
             eprintln!("{}", clean(line));
         }
         self.next = next_ms.map(|n| Duration::from_millis(n.clamp(1, 60000).into()));
+        if leaving.is_some() {
+            self.leaving = leaving;
+            self.pending = true;
+            self.next = Some(Duration::from_millis(1));
+        }
         if self.source.local.is_none() {
             let next = self.next.into_iter().chain(self.children.next);
             self.next = Some(next.fold(REST, Duration::min));
@@ -902,14 +1086,20 @@ impl Session {
             None => (Message::Copy, vec![]),
         };
         let bytes = if self.children.parent_focused() {
+            let copying = packet.0 == Message::Copy;
             let response = self
                 .site
                 .as_mut()
                 .ok_or_else(invalid)?
                 .request(&self.source.url, packet);
             match response.and_then(|(msg, bytes)| {
-                self.update(msg, false, false)?;
-                Ok(bytes)
+                let (text, body) = if copying {
+                    (bytes, vec![])
+                } else {
+                    (vec![], bytes)
+                };
+                self.update((msg, body), false, false)?;
+                Ok(text)
             }) {
                 Ok(data) => data,
                 Err(e) => {
@@ -957,6 +1147,17 @@ impl Session {
         if let Message::Resize(size) = cmd {
             self.resize(size)?;
         }
+        if let Some((target, replaces)) = self.leaving.take() {
+            if self.opened.elapsed() > STAY {
+                self.hops = 0;
+            }
+            let candidate = self.site.as_mut().and_then(|s| s.candidate.take());
+            let candidate = candidate.filter(|c| Instant::now() < c.expires);
+            // A file that comes instead of a page needs the page to come back to.
+            let replaces = replaces && candidate.is_none();
+            let result = self.follow(target, replaces, candidate);
+            return result.or_else(|e| self.recover(e));
+        }
         let cmd = if let Message::Input(ref event) = cmd
             && self.settings.remote
             && self.source.local.is_none()
@@ -1002,8 +1203,10 @@ impl Session {
         let redirect =
             (self.site.as_mut()).and_then(|s| Some((s.redirect.take()?, s.candidate.take())));
         let result = match redirect {
-            Some((url, candidate)) => self.follow(url, false, candidate),
-            None => reply.and_then(|(msg, _)| self.update(msg, user_click, reading)),
+            Some(((url, from), candidate)) => self
+                .led(url, from, false)
+                .and_then(|target| self.follow(target, false, candidate)),
+            None => reply.and_then(|packet| self.update(packet, user_click, reading)),
         };
         if let Err(e) = result {
             self.recover(e)?;

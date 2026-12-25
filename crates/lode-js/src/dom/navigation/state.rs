@@ -3,6 +3,8 @@
 
 use std::{collections::HashMap, sync::Arc};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+
 use boa_engine::{
     Context, JsObject, JsResult, JsString, JsValue, js_string, object::builtins::JsArray,
     property::PropertyKey,
@@ -470,112 +472,255 @@ impl HistoryState {
     }
 }
 
-// The cross-process subset is a tree of plain JSON values. Keep the
-// structured-clone graph private: no port ids, codec tags or untrusted
-// graph indices ever enter the deserializer.
+// Between processes a copy is the JSON text of its graph: `{"root": value, "nodes": [node…]}`.
+// `null`, booleans, finite numbers and strings are themselves, other values are arrays with a
+// tag. The text comes from another renderer, so `from_remote` takes only graphs that a page could
+// have made: indices within the nodes and the ports that came along, and for each kind the fields
+// that the codec writes. Blobs do not cross.
 impl HistoryState {
+    /// The longest text of one copy, in bytes.
+    pub(in crate::dom) const MAX_REMOTE: usize = 1 << 20;
+
     pub(in crate::dom) fn to_remote(&self) -> Option<String> {
-        use serde_json::Value as Json;
-        fn encode(g: &Graph, v: &Value, seen: &mut [bool], depth: usize) -> Option<Json> {
-            if depth > 24 {
-                return None;
-            }
+        use serde_json::{Value as Json, json};
+        fn encode(v: &Value) -> Option<Json> {
             Some(match v {
                 Value::Null => Json::Null,
                 Value::Bool(b) => Json::Bool(*b),
-                Value::Number(n) => Json::Number(serde_json::Number::from_f64(*n)?),
-                Value::Text(s) => Json::String(String::from_utf16(s).ok()?),
-                Value::Ref(index) => {
-                    if std::mem::replace(seen.get_mut(*index)?, true) {
-                        return None;
-                    }
-                    let n = g.nodes.get(*index)?;
-                    if n.bytes.is_some() || !n.kind.is_empty() {
-                        return None;
-                    }
-                    if let Some(len) = n.length {
-                        if len as usize != n.properties.len() {
-                            return None;
-                        }
-                        let mut array = Vec::new();
-                        for (i, (key, val)) in n.properties.iter().enumerate() {
-                            if String::from_utf16(key).ok()? != i.to_string() {
-                                return None;
-                            }
-                            array.push(encode(g, val, seen, depth + 1)?);
-                        }
-                        Json::Array(array)
-                    } else {
-                        let mut map = serde_json::Map::new();
-                        for (key, val) in &n.properties {
-                            map.insert(
-                                String::from_utf16(key).ok()?,
-                                encode(g, val, seen, depth + 1)?,
-                            );
-                        }
-                        Json::Object(map)
-                    }
-                }
-                _ => return None,
+                Value::Number(n) => match serde_json::Number::from_f64(*n) {
+                    Some(n) => Json::Number(n),
+                    None => json!(["number", n.to_string()]),
+                },
+                Value::Text(s) => match String::from_utf16(s) {
+                    Ok(s) => Json::String(s),
+                    // A lone surrogate is no text in JSON.
+                    Err(_) => json!(["units", s]),
+                },
+                Value::Undefined => json!(["undefined"]),
+                Value::BigInt(digits) => json!(["bigint", digits]),
+                Value::Ref(index) => json!(["ref", index]),
+                Value::Port(index) => json!(["port", index]),
             })
         }
-        if self.charge() > 32768 || self.0.nodes.len() > 1024 {
+        if self.0.charge > Self::MAX_REMOTE {
             return None;
         }
-        let data = encode(
-            &self.0,
-            &self.0.root,
-            &mut vec![false; self.0.nodes.len()],
-            0,
-        )?;
-        let text = serde_json::to_string(&data).ok()?;
-        (text.len() <= 4096).then_some(text)
+        let nodes = self.0.nodes.iter().map(|n| {
+            if let Some(bytes) = &n.bytes {
+                return Some(json!({"bytes": BASE64.encode(bytes)}));
+            }
+            let mut node = serde_json::Map::new();
+            if !n.kind.is_empty() {
+                let fields = n.fields.iter().map(encode).collect::<Option<Vec<_>>>()?;
+                node.insert("kind".into(), Json::String(n.kind.clone()));
+                node.insert("fields".into(), Json::Array(fields));
+            }
+            if let Some(length) = n.length {
+                node.insert("length".into(), length.into());
+            }
+            let properties = n.properties.iter().map(|(key, value)| {
+                Some(Json::Array(vec![
+                    encode(&Value::Text(key.clone()))?,
+                    encode(value)?,
+                ]))
+            });
+            let properties = properties.collect::<Option<Vec<_>>>()?;
+            if !properties.is_empty() {
+                node.insert("properties".into(), Json::Array(properties));
+            }
+            Some(Json::Object(node))
+        });
+        let nodes = nodes.collect::<Option<Vec<_>>>()?;
+        let graph = json!({"root": encode(&self.0.root)?, "nodes": nodes});
+        let text = serde_json::to_string(&graph).ok()?;
+        (text.len() <= Self::MAX_REMOTE).then_some(text)
     }
-    pub(in crate::dom) fn from_remote(s: &str) -> Option<Self> {
+
+    /// The copy that `s` holds, of a message that transfers `ports` ports.
+    pub(in crate::dom) fn from_remote(s: &str, ports: usize) -> Option<Self> {
         use serde_json::Value as Json;
-        fn decode(v: Json, nodes: &mut Vec<Node>, depth: usize) -> Option<Value> {
-            if depth > 24 || nodes.len() >= 1024 {
-                return None;
-            }
-            let mut node = Node::default();
-            match v {
-                Json::Null => return Some(Value::Null),
-                Json::Bool(b) => return Some(Value::Bool(b)),
-                Json::Number(n) => return Some(Value::Number(n.as_f64()?)),
-                Json::String(s) => return Some(Value::Text(s.encode_utf16().collect())),
-                Json::Array(values) => {
-                    node.length = Some(values.len() as u32);
-                    for (i, item) in values.into_iter().enumerate() {
-                        node.properties.push((
-                            i.to_string().encode_utf16().collect(),
-                            decode(item, nodes, depth + 1)?,
-                        ));
+        fn decode(v: Json, (count, ports): (usize, usize)) -> Option<Value> {
+            Some(match v {
+                Json::Null => Value::Null,
+                Json::Bool(b) => Value::Bool(b),
+                Json::Number(n) => Value::Number(n.as_f64()?),
+                Json::String(s) => Value::Text(s.encode_utf16().collect()),
+                Json::Object(_) => return None,
+                Json::Array(tagged) => {
+                    let mut parts = tagged.into_iter();
+                    let tag = parts.next()?;
+                    let given = parts.next();
+                    if parts.next().is_some() {
+                        return None;
+                    }
+                    match (tag.as_str()?, given) {
+                        ("undefined", None) => Value::Undefined,
+                        ("number", Some(Json::String(s))) => Value::Number(match s.as_str() {
+                            "NaN" => f64::NAN,
+                            "inf" => f64::INFINITY,
+                            "-inf" => f64::NEG_INFINITY,
+                            _ => return None,
+                        }),
+                        ("bigint", Some(Json::String(s))) => {
+                            let digits = s.strip_prefix('-').unwrap_or(&s);
+                            let good = !digits.is_empty()
+                                && digits.len() <= 1 << 14
+                                && digits.bytes().all(|b| b.is_ascii_hexdigit());
+                            Value::BigInt(good.then_some(s)?)
+                        }
+                        ("units", Some(units)) => Value::Text(serde_json::from_value(units).ok()?),
+                        ("ref", Some(index)) => {
+                            let index = usize::try_from(index.as_u64()?).ok()?;
+                            Value::Ref(Some(index).filter(|i| *i < count)?)
+                        }
+                        ("port", Some(index)) => {
+                            let index = usize::try_from(index.as_u64()?).ok()?;
+                            Value::Port(Some(index).filter(|i| *i < ports)?)
+                        }
+                        _ => return None,
                     }
                 }
-                Json::Object(map) => {
-                    for (key, item) in map {
-                        node.properties.push((
-                            key.encode_utf16().collect(),
-                            decode(item, nodes, depth + 1)?,
-                        ));
-                    }
-                }
-            }
-            if nodes.len() >= 1024 {
-                return None;
-            }
-            nodes.push(node);
-            Some(Value::Ref(nodes.len() - 1))
+            })
         }
-        if s.len() > 4096 {
+        let list = |v: Option<Json>| match v {
+            None => Some(vec![]),
+            Some(Json::Array(list)) => Some(list),
+            Some(_) => None,
+        };
+        if s.len() > Self::MAX_REMOTE {
             return None;
         }
-        let mut nodes = Vec::new();
-        let root = decode(serde_json::from_str(s).ok()?, &mut nodes, 0)?;
-        Some(Self(Arc::new(Graph {
-            root,
-            nodes,
-            charge: s.len() * 2,
-        })))
+        let Json::Object(mut graph) = serde_json::from_str(s).ok()? else {
+            return None;
+        };
+        let given = list(graph.remove("nodes"))?;
+        let count = (given.len(), ports);
+        let root = decode(graph.remove("root")?, count)?;
+        // Holes of arrays cost the sender what elements do, and no less here.
+        let mut slots = MAX_ITEMS;
+        let mut nodes = Vec::with_capacity(given.len());
+        for node in given {
+            let Json::Object(mut node) = node else {
+                return None;
+            };
+            let mut out = Node::default();
+            if let Some(bytes) = node.remove("bytes") {
+                out.bytes = Some(BASE64.decode(bytes.as_str()?).ok()?);
+                nodes.push(out);
+                continue;
+            }
+            if let Some(kind) = node.remove("kind") {
+                out.kind = kind.as_str()?.to_owned();
+            }
+            for field in list(node.remove("fields"))? {
+                out.fields.push(decode(field, count)?);
+            }
+            if let Some(length) = node.remove("length") {
+                let length = u32::try_from(length.as_u64()?).ok()?;
+                slots = slots.checked_sub(length as usize)?;
+                out.length = Some(length);
+            }
+            for pair in list(node.remove("properties"))? {
+                let [key, value]: [Json; 2] = list(Some(pair))?.try_into().ok()?;
+                let Value::Text(key) = decode(key, count)? else {
+                    return None;
+                };
+                out.properties.push((key, decode(value, count)?));
+            }
+            nodes.push(out);
+        }
+        nodes.iter().all(|n| n.made_by_codec(&nodes)).then(|| {
+            Self(Arc::new(Graph {
+                root,
+                nodes,
+                charge: s.len() * 2,
+            }))
+        })
+    }
+}
+
+impl Node {
+    /// Whether the kind and the fields are such as the codec (`clone.js`) writes.
+    fn made_by_codec(&self, nodes: &[Node]) -> bool {
+        let buffer = |v: &Value| match v {
+            Value::Ref(i) => nodes[*i].bytes.is_some(),
+            _ => false,
+        };
+        let text = |v: &Value| matches!(v, Value::Text(_));
+        let optional = |v: &Value| matches!(v, Value::Text(_) | Value::Undefined);
+        let count =
+            |v: &Value| matches!(v, Value::Number(n) if (0. ..=MAX_DATA_BYTES as f64).contains(n));
+        let plain = self.length.is_none() && self.properties.is_empty();
+        match (self.kind.as_str(), self.fields.as_slice()) {
+            ("", fields) => fields.is_empty(),
+            _ if !plain => false,
+            ("Map", fields) => fields.len().is_multiple_of(2),
+            ("Set", _) | ("Date", [Value::Number(_)]) => true,
+            ("RegExp", [source, flags]) => text(source) && text(flags),
+            ("Box", [v]) => !matches!(
+                v,
+                Value::Ref(_) | Value::Port(_) | Value::Undefined | Value::Null
+            ),
+            ("Exception", [message, name]) => text(message) && text(name),
+            ("View", [kind, data, offset, length]) => {
+                count(kind) && buffer(data) && count(offset) && count(length)
+            }
+            ("ImageData", [data, numbers @ ..]) => {
+                numbers.len() == 4 && buffer(data) && numbers.iter().all(count)
+            }
+            ("Error", [Value::Number(kind), message, Value::Bool(_), _, _, stack]) => {
+                (0. ..8.).contains(kind) && optional(message) && optional(stack)
+            }
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_remote_copy_holds_only_what_a_page_could_have_made() {
+        for good in [
+            r#"{"root":1}"#,
+            r#"{"root":["undefined"],"nodes":[]}"#,
+            r#"{"root":["ref",0],"nodes":[{"properties":[["self",["ref",0]]]}]}"#,
+            r#"{"root":["ref",0],"nodes":[{"length":3}]}"#,
+            r#"{"root":["ref",1],"nodes":[{"bytes":"AAAA"},{"kind":"View","fields":[0,["ref",0],0,3]}]}"#,
+            r#"{"root":["bigint","-ff"]}"#,
+        ] {
+            let copy = HistoryState::from_remote(good, 0).expect(good);
+            let text = copy.to_remote().expect(good);
+            assert!(HistoryState::from_remote(&text, 0).is_some(), "{good}");
+        }
+        let port = r#"{"root":["port",1]}"#;
+        let copy = HistoryState::from_remote(port, 2).unwrap();
+        assert!(HistoryState::from_remote(&copy.to_remote().unwrap(), 2).is_some());
+        assert!(HistoryState::from_remote(port, 1).is_none());
+        for bad in [
+            "",
+            "1",
+            r#"{"root":["ref",0]}"#,
+            r#"{"root":["port",1],"nodes":[{}]}"#,
+            r#"{"root":1,"nodes":[{"kind":"Box","fields":[["port",0]]}]}"#,
+            r#"{"root":["bigint","xyz"]}"#,
+            r#"{"root":["bigint","-"]}"#,
+            r#"{"root":["number","1"]}"#,
+            r#"{"root":["undefined",1]}"#,
+            r#"{"root":1,"nodes":[{"length":4294967295}]}"#,
+            r#"{"root":1,"nodes":[{"length":200000},{"length":200000}]}"#,
+            r#"{"root":1,"nodes":[{"kind":"View","fields":[0,1000000000,0,0]}]}"#,
+            r#"{"root":1,"nodes":[{"kind":"View","fields":[0,["ref",0],0,0]}]}"#,
+            r#"{"root":1,"nodes":[{"kind":"Blob","fields":[1,"text/html"]}]}"#,
+            r#"{"root":1,"nodes":[{"kind":"Map","fields":[1]}]}"#,
+            r#"{"root":1,"nodes":[{"kind":"Date","fields":["1"]}]}"#,
+            r#"{"root":1,"nodes":[{"kind":"Error","fields":[8,"a",false,1,1,"b"]}]}"#,
+            r#"{"root":1,"nodes":[{"kind":"Date","fields":[1],"length":1}]}"#,
+        ] {
+            assert!(HistoryState::from_remote(bad, 1).is_none(), "{bad}");
+        }
+        let long = format!(r#"{{"root":"{}"}}"#, "a".repeat(HistoryState::MAX_REMOTE));
+        assert!(HistoryState::from_remote(&long, 0).is_none());
     }
 }

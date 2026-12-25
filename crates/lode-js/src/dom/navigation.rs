@@ -58,6 +58,11 @@ pub enum Request {
         iframe: NodeId,
         url: Url,
     },
+    /// The same of `window.top`, or of `window.parent` where that is another.
+    Above {
+        top: bool,
+        url: Url,
+    },
     /// A link a script clicked (`a.click()`) or `window.open()`.
     Follow(Follow),
     /// A script clicked this link, whose URL is a `javascript:` one.
@@ -93,6 +98,8 @@ pub struct Navigation {
     revision: u64,
     edits: Vec<Edit>,
     actions: usize,
+    /// The window's `load` event has been dispatched.
+    loaded: bool,
     base: fn(&Document, &Url) -> Url,
     can_rewrite: fn(&Url, &Url) -> bool,
     schedule: Box<Schedule>,
@@ -120,10 +127,16 @@ impl Navigation {
             revision: 0,
             edits: vec![],
             actions: 0,
+            loaded: false,
             base,
             can_rewrite,
             schedule: Box::new(schedule),
         }
+    }
+    /// The window's `load` event is over: what the page navigates to from now on gets a history
+    /// entry of its own.
+    pub fn set_loaded(&mut self) {
+        self.loaded = true;
     }
     /// Current document URL, including synchronous same-document edits.
     pub fn url(&self) -> &Url {
@@ -160,6 +173,13 @@ impl Navigation {
         let doc = s.doc()?;
         (self.schedule)(&doc, &self.url, req);
         Ok(JsValue::undefined())
+    }
+    /// Navigates the page as `location` does. A page that goes on before it has loaded, without
+    /// the user having asked for it, replaces its history entry (HTML, "Location-object
+    /// navigate"): Back would only lead to a page that leaves again.
+    fn go(&mut self, s: &Shared, url: Url, replace: bool, ctx: &Context) -> JsResult<JsValue> {
+        let replace = replace || !(self.loaded || super::permissions::activation(ctx).0);
+        self.request(s, Request::Load { url, replace })
     }
     fn edit(
         &mut self,
@@ -278,17 +298,25 @@ fn navigate(
     let mut n = handle.borrow_mut();
     let url = resolve(shared, &n, &input)?;
     check_url(shared, &url)?;
-    n.request(shared, Request::Load { url, replace })
+    n.go(shared, url, replace, ctx)
 }
 
 fn href(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (_, n) = location(this, ctx)?;
     Ok(string(n.borrow().url.as_str()))
 }
-/// Navigates the window of `iframe`, an element of this document, for `location` of its stub.
-pub(super) fn navigate_frame(
+/// Another window that a script can send elsewhere with `location`.
+pub(super) enum Other {
+    /// The window of an iframe of this document.
+    Frame(NodeId),
+    Top,
+    Parent,
+}
+
+/// Navigates the window `other`, for `location` of its stub.
+pub(super) fn navigate_other(
     shared: &Shared,
-    iframe: Option<NodeId>,
+    other: Option<Other>,
     url: &JsValue,
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
@@ -297,11 +325,14 @@ pub(super) fn navigate_frame(
     let mut n = handle.borrow_mut();
     let url = resolve(shared, &n, &input)?;
     check_url(shared, &url)?;
-    match iframe {
-        Some(iframe) => n.request(shared, Request::Frame { iframe, url }),
-        // A window this document does not show: an ancestor, or a frame of a frame.
-        None => Ok(JsValue::undefined()),
-    }
+    let request = match other {
+        Some(Other::Frame(iframe)) => Request::Frame { iframe, url },
+        Some(Other::Top) => Request::Above { top: true, url },
+        Some(Other::Parent) => Request::Above { top: false, url },
+        // Another ancestor, or a frame that this document does not show.
+        None => return Ok(JsValue::undefined()),
+    };
+    n.request(shared, request)
 }
 
 /// The nodes searched for a `<base target>`.
@@ -427,13 +458,7 @@ fn location_members(b: &mut Builder<'_>) {
             if url == n.url {
                 return Ok(JsValue::undefined());
             }
-            n.request(
-                &s,
-                Request::Load {
-                    url,
-                    replace: false,
-                },
-            )
+            n.go(&s, url, false, ctx)
         },
     );
     getter(b, "protocol", |this, _, ctx| {
@@ -514,13 +539,7 @@ fn set_part(this: &JsValue, args: &[JsValue], ctx: &mut Context, query: bool) ->
         url.set_path(&input);
     }
     check_url(&s, &url)?;
-    n.request(
-        &s,
-        Request::Load {
-            url,
-            replace: false,
-        },
-    )
+    n.go(&s, url, false, ctx)
 }
 
 fn update(this: &JsValue, args: &[JsValue], replace: bool, ctx: &mut Context) -> JsResult<JsValue> {

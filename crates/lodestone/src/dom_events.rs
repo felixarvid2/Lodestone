@@ -92,6 +92,34 @@ pub(crate) fn button_bit(button: PointerButton) -> u16 {
     }
 }
 
+/// Where the viewport point `(x, y)` is from the padding edge of the first box of `target`, or
+/// from its first text when it has no box of its own: `offsetX` and `offsetY`.
+pub(crate) fn offset_in(
+    (doc, styles, hits): (
+        &lode_dom::Document,
+        &lode_css::StyledDocument,
+        &lode_paint::HitMap,
+    ),
+    target: NodeId,
+    (x, y): (f32, f32),
+    (scroll_x, scroll_y): (f32, f32),
+) -> Option<(f64, f64)> {
+    let point = (x + scroll_x, y + scroll_y);
+    let scroll = lode_layout::Point {
+        x: scroll_x,
+        y: scroll_y,
+    };
+    let (at, border) = match hits.point_from(point, scroll, |n| n == target) {
+        Some(at) => (at, styles.get(target).map(|s| s.border_width)),
+        None => {
+            let text = |n| doc.element(n).is_none() && doc.flat_parent(n) == Some(target);
+            (hits.point_from(point, scroll, text)?, None)
+        }
+    };
+    let (left, top) = border.map_or((0.0, 0.0), |b| (b.left, b.top));
+    Some((f64::from(at.x - left), f64::from(at.y - top)))
+}
+
 /// A trusted mouse event at the viewport point `(x, y)`.
 pub(crate) fn mouse_event(
     ty: &str,
@@ -306,7 +334,7 @@ impl View {
             _ => 1,
         };
         let mut event = mouse_event(ty, point, button, held, modifiers, detail);
-        self.event_position(path, point, &mut event);
+        self.event_position(path, node, point, &mut event);
         let pointer_type = match ty {
             "mousedown" => Some("pointerdown"),
             "mouseup" => Some("pointerup"),
@@ -338,14 +366,19 @@ impl View {
     pub(crate) fn event_position(
         &self,
         path: &[NodeId],
-        (x, y): (f32, f32),
+        target: NodeId,
+        point: (f32, f32),
         event: &mut HostEvent,
     ) {
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
         if path.is_empty() {
-            event.scroll = (0.0, self.scroll_y.into());
-            event.offset = self.locate(x, y).map(|(_, (x, y), _)| (x.into(), y.into()));
-        } else if let Some(frame) = self.page.as_ref().and_then(|p| p.subframes.frame_at(path)) {
-            frame.event_position(event, x, y);
+            event.scroll = (page.scroll_x.into(), self.scroll_y.into());
+            let look = (&page.document, &page.styles, &page.hit_map);
+            event.offset = offset_in(look, target, point, (page.scroll_x, self.scroll_y));
+        } else if let Some(frame) = page.subframes.frame_at(path) {
+            frame.event_position(event, target, point);
         }
     }
 
@@ -378,7 +411,7 @@ impl View {
         );
         event.kind = HostEventKind::Wheel;
         event.delta = (dx.into(), dy.into());
-        self.event_position(&path, client, &mut event);
+        self.event_position(&path, node, client, &mut event);
         self.dom_event_at(&path, node, &event)
     }
 
@@ -724,6 +757,11 @@ impl View {
         self.fire_sheet_events();
         self.run_in_page(|host, doc| host.set_ready(doc, lode_js::dom::ReadyState::Complete));
         self.dom_dispatch(HostTarget::Window, &HostEvent::new("load", false, false));
+        if let Some(host) = self.page.as_ref().and_then(|p| p.script.as_ref())
+            && let Some(navigation) = &host.navigation
+        {
+            navigation.model.borrow_mut().set_loaded();
+        }
         self.dom_dispatch(
             HostTarget::Window,
             &HostEvent::new("pageshow", false, false),

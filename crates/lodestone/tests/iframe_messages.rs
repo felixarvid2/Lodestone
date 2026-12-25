@@ -8,7 +8,8 @@ use std::{
 
 use lode_net::MockFetcher;
 use lodestone::{
-    AllowAll, Engine, EngineConfig, LoadMode, View, ViewConfig, ViewEvent, ViewServices,
+    AllowAll, Engine, EngineConfig, InputEvent, LoadMode, Modifiers, PointerButton, View,
+    ViewConfig, ViewEvent, ViewServices,
 };
 
 const PAGE: &str = "https://a.test/page";
@@ -665,6 +666,57 @@ fn iframe_src_completes_once_even_on_denial_or_unsupported_content() {
 }
 
 #[test]
+fn a_frame_takes_the_page_along_from_its_own_origin_or_after_a_click() {
+    big_stack(|| {
+        let run = |html: &str| {
+            let mock = page(html);
+            let body = b"<script>console.log('ready'); top.location = 'https://b.test/top';\
+                onclick = () => parent.location.href = 'https://b.test/parent'</script>";
+            for url in ["https://a.test/own", "https://b.test/other"] {
+                mock.respond(url, 200, &[HTML], body);
+            }
+            for url in ["https://b.test/top", "https://b.test/parent"] {
+                mock.respond(url, 200, &[HTML], b"there");
+            }
+            let mut v = view(mock);
+            let _ = run_until(&mut v, 1);
+            let before = v.url().unwrap().to_string();
+            let _ = v.render();
+            let (x, y) = (30.0, 30.0);
+            let (button, modifiers) = (PointerButton::Primary, Modifiers::default());
+            v.send_input(InputEvent::PointerDown {
+                x,
+                y,
+                button,
+                modifiers,
+            });
+            v.send_input(InputEvent::PointerUp {
+                x,
+                y,
+                button,
+                modifiers,
+            });
+            let _ = run_until(&mut v, 0);
+            [before, v.url().unwrap().to_string()]
+        };
+        let to = |path: &str| format!("https://b.test/{path}");
+        let own = "<body style='margin:0'><iframe src=own></iframe>";
+        let other = own.replace("own", "https://b.test/other");
+        assert_eq!(run(own), [to("top"), to("top")]);
+        assert_eq!(run(&other), [PAGE.to_string(), to("parent")]);
+        // A sandbox needs the flag for it; a script needs the plain one.
+        let boxed = |flag: &str| {
+            let sandbox = format!("<iframe sandbox='allow-scripts {flag}'");
+            run(&other.replace("<iframe", &sandbox))
+        };
+        let stays = [PAGE; 2];
+        assert_eq!(boxed(""), stays);
+        assert_eq!(boxed("allow-top-navigation-by-user-activation"), stays);
+        assert_eq!(boxed("allow-top-navigation"), [to("top"), to("top")]);
+    });
+}
+
+#[test]
 fn a_page_navigates_its_frames_through_their_location() {
     big_stack(|| {
         let mock = page(
@@ -688,10 +740,12 @@ fn a_page_navigates_its_frames_through_their_location() {
             "https://b.test/two?1",
             "https://b.test/lost",
             "https://b.test/taken",
-            "https://a.test/three",
         ] {
             mock.respond(url, 200, &[HTML], body);
         }
+        // A frame of the page's own origin could take it along.
+        let own = b"<script>console.log(location.href)</script>";
+        mock.respond("https://a.test/three", 200, &[HTML], own);
         let mut v = view(mock.clone());
         let events = run_until(&mut v, 6);
         assert_eq!(errors(&events), [""; 0]);

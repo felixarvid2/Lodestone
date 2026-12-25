@@ -793,6 +793,174 @@ fn anchor_size_respects_anchor_scope() {
     assert_eq!(rect(&tree, outside).width, 7.0);
 }
 
+#[test]
+fn anchor_size_works_in_inset_properties() {
+    // left: the anchor width 40; right: 40 from the right with a 10 px box -> x = 150.
+    let r = sized_anchor_size(|s| {
+        s.inset.left = anchor_size(Some("--a"), None, None);
+    });
+    assert_eq!((r.x, r.y), (40.0, 0.0));
+    let r = sized_anchor_size(|s| {
+        s.inset.left = AUTO;
+        s.inset.right = anchor_size(Some("--a"), None, None);
+    });
+    assert_eq!((r.x, r.y), (150.0, 0.0));
+    // top: the anchor height 20; bottom: 20 from the bottom with a 10 px box -> y = 70.
+    let r = sized_anchor_size(|s| {
+        s.inset.top = anchor_size(Some("--a"), None, None);
+    });
+    assert_eq!((r.x, r.y), (0.0, 20.0));
+    let r = sized_anchor_size(|s| {
+        s.inset.top = AUTO;
+        s.inset.bottom = anchor_size(Some("--a"), None, None);
+    });
+    assert_eq!((r.x, r.y), (0.0, 70.0));
+    // Explicit keywords work across axes: left: anchor height = 20; top: anchor width = 40.
+    let r = sized_anchor_size(|s| {
+        s.inset.left = anchor_size(Some("--a"), Some(AnchorSize::Height), None);
+    });
+    assert_eq!(r.x, 20.0);
+    let r = sized_anchor_size(|s| {
+        s.inset.top = anchor_size(Some("--a"), Some(AnchorSize::Width), None);
+    });
+    assert_eq!(r.y, 40.0);
+    // An omitted name uses the default anchor (`position-anchor: --a`), and `auto` has none.
+    let r = sized_anchor_size(|s| {
+        s.position_anchor = Some(Arc::from("--a"));
+        s.inset.left = anchor_size(None, Some(AnchorSize::Width), None);
+    });
+    assert_eq!(r.x, 40.0);
+    let r = sized_anchor_size(|s| {
+        s.inset.left = anchor_size(None, Some(AnchorSize::Width), Some(px(12.0)));
+    });
+    assert_eq!(r.x, 12.0);
+}
+
+#[test]
+fn anchor_size_in_insets_logical_keywords_use_the_writing_modes() {
+    let run = |cb_wm: WritingMode, own_wm: WritingMode, size: AnchorSize| -> Rect {
+        let mut cb = relative_cb();
+        cb.writing_mode = cb_wm;
+        let mut s = ComputedStyle {
+            position: Position::Absolute,
+            inset: Edges {
+                top: px(0.0),
+                right: AUTO,
+                bottom: AUTO,
+                left: px(0.0),
+            },
+            width: px(10.0),
+            height: px(10.0),
+            writing_mode: own_wm,
+            ..block()
+        };
+        s.inset.left = anchor_size(Some("--a"), Some(size), None);
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", cb);
+        d.el(c, "div", anchor_style());
+        let t = d.el(c, "div", s);
+        let tree = d.layout();
+        rect(&tree, t)
+    };
+    // `block` / `inline` use the containing block's writing mode axis.
+    for (cb_wm, block_x, inline_x) in [
+        (WritingMode::HorizontalTb, 20.0, 40.0),
+        (WritingMode::VerticalRl, 40.0, 20.0),
+        (WritingMode::VerticalLr, 40.0, 20.0),
+    ] {
+        assert_eq!(
+            run(cb_wm, WritingMode::HorizontalTb, AnchorSize::Block).x,
+            block_x,
+            "{cb_wm:?} block"
+        );
+        assert_eq!(
+            run(cb_wm, WritingMode::HorizontalTb, AnchorSize::Inline).x,
+            inline_x,
+            "{cb_wm:?} inline"
+        );
+    }
+    // `self-block` / `self-inline` use the positioned box's own writing mode.
+    for (cb_wm, own_wm, self_block_x, self_inline_x) in [
+        (
+            WritingMode::HorizontalTb,
+            WritingMode::HorizontalTb,
+            20.0,
+            40.0,
+        ),
+        (
+            WritingMode::HorizontalTb,
+            WritingMode::VerticalRl,
+            40.0,
+            20.0,
+        ),
+        (
+            WritingMode::VerticalRl,
+            WritingMode::HorizontalTb,
+            20.0,
+            40.0,
+        ),
+        (WritingMode::VerticalRl, WritingMode::VerticalLr, 40.0, 20.0),
+    ] {
+        assert_eq!(
+            run(cb_wm, own_wm, AnchorSize::SelfBlock).x,
+            self_block_x,
+            "{cb_wm:?} {own_wm:?} self-block"
+        );
+        assert_eq!(
+            run(cb_wm, own_wm, AnchorSize::SelfInline).x,
+            self_inline_x,
+            "{cb_wm:?} {own_wm:?} self-inline"
+        );
+    }
+}
+
+#[test]
+fn anchor_size_in_insets_falls_back_when_unresolvable() {
+    // A missing anchor uses the fallback: percentages resolve against the inset's own axis
+    // of the containing block (width for left/right, height for top/bottom).
+    let r = sized_anchor_size(|s| {
+        s.inset.left = anchor_size(
+            Some("--nope"),
+            Some(AnchorSize::Width),
+            Some(LPA::Percent(25.0)),
+        );
+    });
+    assert_eq!(r.x, 50.0);
+    let r = sized_anchor_size(|s| {
+        s.inset.top = anchor_size(
+            Some("--nope"),
+            Some(AnchorSize::Height),
+            Some(LPA::Percent(25.0)),
+        );
+    });
+    assert_eq!(r.y, 25.0);
+    // Negative fallbacks are allowed in insets.
+    let r = sized_anchor_size(|s| {
+        s.inset.left = anchor_size(Some("--nope"), Some(AnchorSize::Width), Some(px(-10.0)));
+    });
+    assert_eq!(r.x, -10.0);
+    // With no fallback the initial `auto` applies: the layout matches explicit auto insets.
+    let auto = sized_anchor_size(|s| {
+        s.inset.left = AUTO;
+        s.inset.top = AUTO;
+    });
+    let missing = sized_anchor_size(|s| {
+        s.inset.left = anchor_size(Some("--nope"), Some(AnchorSize::Width), None);
+        s.inset.top = anchor_size(Some("--nope"), Some(AnchorSize::Height), None);
+    });
+    assert_eq!((missing.x, missing.y), (auto.x, auto.y));
+    // Outside an absolutely positioned box's layout `anchor-size()` is unresolvable and
+    // uses its fallback, else `auto`.
+    let with_fallback = anchor_size(Some("--a"), Some(AnchorSize::Width), Some(px(7.0)));
+    assert_eq!(
+        crate::block::resolve_inset(&with_fallback, Some(100.0)),
+        Some(7.0)
+    );
+    let no_fallback = anchor_size(Some("--a"), Some(AnchorSize::Width), None);
+    assert_eq!(crate::block::resolve_inset(&no_fallback, Some(100.0)), None);
+}
+
 // ---------- position-area (CSS Anchor Positioning 1 §3.1) ----------
 
 /// The border box of a 10 x 10 absolutely positioned box with `position-anchor: --a`

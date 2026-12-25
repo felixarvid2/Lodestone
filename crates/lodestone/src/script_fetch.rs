@@ -34,6 +34,7 @@ use crate::{
     ResourceDecision, ResourcePolicy, ResourceRequest,
     net::{POOL_RETRY_DELAY, Place, ScriptNet, SubmitError, WakeHub, WorkerPool},
     referrer,
+    script_loader::{has_network, speaks_at},
 };
 
 /// Requests of one document that run at a time. More wait their turn, as in other browsers.
@@ -125,7 +126,7 @@ impl ScriptFetch {
             client: net
                 .fetcher
                 .as_ref()
-                .filter(|_| !origin.is_opaque())
+                .filter(|_| has_network(net, &origin))
                 .map(|fetcher| network::Client {
                     reports: net.reports.clone(),
                     origin,
@@ -429,7 +430,7 @@ impl ScriptFetch {
     ) -> Result<(network::Client, lode_net::FetchRequest, Arc<Csp>), Failure> {
         let mut client = self.client.clone().ok_or(Failure::Network)?;
         client.script = request.script;
-        if oversized(&request) || !client.origin.same_origin(&Origin::of(source)) {
+        if oversized(&request) || !speaks_at(&client.origin, source) {
             return Err(Failure::Network);
         }
         let (csp, policy) = self.policy.borrow().clone();

@@ -43,6 +43,59 @@ impl HitMap {
     /// scrolled to `scroll`. Linear in the list; targets of the same node come in the order of
     /// its fragments.
     pub fn painted_targets(&self, scroll: Point) -> Vec<PaintedTarget> {
+        let mut out = Vec::new();
+        self.walk_targets(scroll, |node, rect, now, transparent| {
+            if transparent {
+                return false;
+            }
+            let rect = now.map.bounds_rect(rect);
+            let visible = rect
+                .map(|r| now.clip.map_or(r, |c| intersect(c, r)))
+                .filter(|r| r.width > 0.0 && r.height > 0.0);
+            out.push(PaintedTarget {
+                node,
+                rect,
+                visible,
+            });
+            false
+        });
+        out
+    }
+
+    /// Where the document point `(x, y)` is from the top left corner of the first target that
+    /// `of` picks, in its own coordinates and whether it is inside or not. `None` without such a
+    /// target, or under a transform that cannot be undone.
+    pub fn point_from(
+        &self,
+        (x, y): (f32, f32),
+        scroll: Point,
+        of: impl Fn(lode_dom::NodeId) -> bool,
+    ) -> Option<Point> {
+        let mut found = None;
+        self.walk_targets(scroll, |node, rect, now, _| {
+            if !of(node) {
+                return false;
+            }
+            found = now
+                .map
+                .project_inverse(f64::from(x), f64::from(y))
+                .map(|(x, y)| Point {
+                    x: x as f32 - rect.x,
+                    y: y as f32 - rect.y,
+                })
+                .filter(|p| p.x.is_finite() && p.y.is_finite());
+            true
+        });
+        found
+    }
+
+    /// Gives `visit` every target in paint order with the state it is painted in and whether it
+    /// is transparent, until it answers true.
+    fn walk_targets(
+        &self,
+        scroll: Point,
+        mut visit: impl FnMut(lode_dom::NodeId, Rect, State, bool) -> bool,
+    ) {
         let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
         let (sx, sy) = (clean(scroll.x), clean(scroll.y));
         let mut now = State {
@@ -54,7 +107,6 @@ impl HitMap {
         let mut clips: Vec<Option<Rect>> = Vec::new();
         let mut fixed: Vec<Vec<Option<Rect>>> = Vec::new();
         let mut bases: Vec<f32> = Vec::new();
-        let mut out = Vec::new();
         const NOTHING: Rect = Rect {
             x: 0.0,
             y: 0.0,
@@ -66,7 +118,6 @@ impl HitMap {
             match item {
                 DisplayItem::PushLayer { .. } => transparent += 1,
                 DisplayItem::PopLayer => transparent = transparent.saturating_sub(1),
-                _ if transparent != 0 => continue,
                 DisplayItem::PushFixed => {
                     groups.push(now);
                     fixed.push(std::mem::take(&mut clips));
@@ -126,19 +177,12 @@ impl HitMap {
                 }
                 DisplayItem::SolidRect { rect, .. } | DisplayItem::RoundedRect { rect, .. } => {
                     let Some(node) = *owner else { continue };
-                    let rect = now.map.bounds_rect(*rect);
-                    let visible = rect
-                        .map(|r| now.clip.map_or(r, |c| intersect(c, r)))
-                        .filter(|r| r.width > 0.0 && r.height > 0.0);
-                    out.push(PaintedTarget {
-                        node,
-                        rect,
-                        visible,
-                    });
+                    if visit(node, *rect, now, transparent != 0) {
+                        return;
+                    }
                 }
                 _ => {}
             }
         }
-        out
     }
 }

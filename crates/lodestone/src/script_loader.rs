@@ -98,6 +98,9 @@ pub(crate) struct Request {
     pub(crate) csp: Csp,
     pub(crate) nonce: Option<String>,
     pub(crate) hashes: Vec<String>,
+    /// A script asked for it, not the parser, under a policy to which that matters
+    /// (`Csp::passes_trust_on`).
+    pub(crate) inserted: bool,
     pub(crate) mode: RequestMode,
     /// Only classic scripts may load without a MIME type.
     pub(crate) module: Option<lode_js::modules::ModuleType>,
@@ -126,6 +129,7 @@ impl Request {
         self.document == other.document
             && self.csp == other.csp
             && self.nonce == other.nonce
+            && self.inserted == other.inserted
             && self.hashes == other.hashes
             && self.encoding == other.encoding
     }
@@ -179,6 +183,7 @@ impl Request {
                 redirected,
                 self.nonce.as_deref(),
                 &self.hashes,
+                self.inserted,
             ),
             || {
                 self.csp.refused_script_url(
@@ -187,6 +192,7 @@ impl Request {
                     redirected,
                     self.nonce.as_deref(),
                     &self.hashes,
+                    self.inserted,
                 )
             },
         ) && self.policy.as_ref().is_none_or(|policy| {
@@ -429,9 +435,20 @@ pub(crate) fn code_partition(top_level: Option<&Url>, origin: &Origin) -> CodePa
     }
 }
 
+/// Whether the scripts of a document of `origin` may use the network at all.
+pub(crate) fn has_network(net: &ScriptNet, origin: &Origin) -> bool {
+    net.strangers || !origin.is_opaque()
+}
+
+/// Whether `document` is an address that a document of `origin` can have on the web. One that is
+/// sandboxed has the address that it was loaded from.
+pub(crate) fn speaks_at(origin: &Origin, document: &Url) -> bool {
+    valid_url(document) && (origin.is_opaque() || origin.same_origin(&Origin::of(document)))
+}
+
 impl Loader {
     pub(crate) fn new(net: &ScriptNet, origin: Origin, referrer: ReferrerPolicy) -> Option<Self> {
-        if origin.is_opaque() {
+        if !has_network(net, &origin) {
             return None;
         }
         let (tx, rx) = mpsc::channel();
@@ -500,6 +517,7 @@ impl Loader {
             return Err(());
         }
         let (mut request, req) = self.request(doc, document, id, csp).ok_or(())?;
+        request.inserted = inserted.is_some() && csp.passes_trust_on();
         let el = doc.element(id).ok_or(())?;
         let asynchronous = inserted.is_some() || el.attr("async").is_some();
         let ordered = inserted == Some(false) && el.attr("async").is_none();
@@ -565,7 +583,7 @@ impl Loader {
         id: NodeId,
         csp: &Csp,
     ) -> Option<(Request, FetchRequest)> {
-        if !self.origin.same_origin(&Origin::of(document)) || !valid_url(document) {
+        if !speaks_at(&self.origin, document) {
             return None;
         }
         let el = doc.element(id)?;
@@ -603,6 +621,7 @@ impl Loader {
             csp: csp.clone(),
             nonce: el.attr("nonce").map(str::to_owned),
             hashes: script_integrity::parse(el.attr("integrity").unwrap_or(""))?,
+            inserted: false,
             mode: req.mode,
             module: None,
             encoding: el
