@@ -3,7 +3,8 @@
 use super::{cssom::query, events::shared_of, illegal, lazy};
 use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArrayBuffer};
 use lode_css::{FontFaceRule, FontFaceStyle};
-use std::{cell::RefCell, rc::Rc};
+use lode_text::FontContext;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
@@ -35,6 +36,8 @@ pub struct Set {
     max_faces: usize,
     max_bytes: u64,
     left: u64,
+    /// The fonts the document's text is set in, which the text of a canvas uses too.
+    context: Option<Arc<FontContext>>,
 }
 
 impl Registry {
@@ -48,7 +51,13 @@ impl Registry {
             max_faces,
             max_bytes,
             left: total,
+            context: None,
         })))
+    }
+
+    /// The fonts of the document, once it has them.
+    pub fn set_context(&self, context: Arc<FontContext>) {
+        self.0.borrow_mut().context = Some(context);
     }
 }
 
@@ -277,6 +286,16 @@ fn snapshot(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         })
         .collect::<Vec<_>>();
     Ok(JsString::from(serde_json::json!([set.committed, rows]).to_string()).into())
+}
+
+/// The fonts of the document of the script context, if it has any yet.
+pub(super) fn context(ctx: &Context) -> Option<Arc<FontContext>> {
+    ctx.get_data::<Registry>()?
+        .0
+        .try_borrow()
+        .ok()?
+        .context
+        .clone()
 }
 
 impl crate::JsContext {

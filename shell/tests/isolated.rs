@@ -3949,7 +3949,8 @@ fn messages_to_a_frame_of_another_origin_are_structured_clones() {
     let script = r#"<script>
         const sent = {undef: undefined, nan: NaN, big: -255n, when: new Date(5), rx: /a+/gi,
             map: new Map([['k', new Set([1])]]), bytes: new Uint8Array([1, 2, 255]).subarray(1),
-            lone: '\ud800', err: new TypeError('no'), long: 'å\n"'.repeat(60000), hole: [, 1]};
+            lone: '\ud800', err: new TypeError('no'), long: 'å\n"'.repeat(60000), hole: [, 1],
+            file: new File(['a\xe5'], 'n.txt', {type: 'text/plain', lastModified: 7})};
         sent.me = sent;
         sent.twice = sent.map;
         slot.onload = () => {
@@ -3957,19 +3958,23 @@ fn messages_to_a_frame_of_another_origin_are_structured_clones() {
             slot.contentWindow.postMessage('many', '*');
         };
         let first, next = 0;
-        onmessage = ({data}) => {
+        const done = () => { if (first && next === 600) document.title = first };
+        onmessage = async ({data}) => {
             if (data.echo) {
-                const d = data.echo;
+                const d = data.echo, text = await d.file.text();
                 first = ['undef' in d, d.nan, d.big, d.when.getTime(), d.rx, d.map.get('k').has(1),
                     d.bytes.join(), d.bytes.constructor.name, d.lone === '\ud800',
                     d.err instanceof TypeError, d.err.message, d.long === sent.long, 0 in d.hole,
-                    d.hole.length, d.me === d, d.twice === d.map].join(' ');
-            } else if (data.i === next && ++next === 600) document.title = first;
+                    d.hole.length, d.me === d, d.twice === d.map,
+                    d.file instanceof File, d.file.name, d.file.type, d.file.lastModified,
+                    text].join(' ');
+                done();
+            } else if (data.i === next && ++next === 600) done();
         }</script>"#;
     let mut s = remote(fixture(format!("{}{script}", embed(&child, ""))));
     until(
         &mut s,
-        "true NaN -255 5 /a+/gi true 2,255 Uint8Array true true no true false 2 true true",
+        "true NaN -255 5 /a+/gi true 2,255 Uint8Array true true no true false 2 true true true n.txt text/plain 7 a\u{e5}",
     );
 }
 

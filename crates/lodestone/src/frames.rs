@@ -4434,6 +4434,9 @@ impl FrameDoc {
             let outer = env.outer_origins.iter().flatten();
             page.frame(&origin, outer.chain(owner.origins))
         });
+        if let (Some(storage), Some(window), Some(tree)) = (&storage, &window, &env.windows) {
+            crate::windows::WindowTree::set_storage(tree, window.id(), storage);
+        }
         let mut script = script_net.map(|net| {
             crate::frame_script::FrameScript::new(
                 window.as_ref().map(crate::windows::WindowHandle::context),
@@ -4543,7 +4546,7 @@ impl FrameDoc {
             env.allow_file,
             (Some(font_net), referrer_policy),
         );
-        fonts.script = script.as_ref().map(|s| s.font_registry());
+        fonts.connect(script.as_ref().map(|s| s.font_registry()));
         let mut layout_cache = lode_layout::LayoutCache::new();
         let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());

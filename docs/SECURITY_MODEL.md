@@ -1707,7 +1707,8 @@ storage and databases apart from these, by its origin. They are in memory and en
 (D25), so that no site finds a reader again in the frames of another. It has `document.cookie` only
 when the page and every frame between them are of its site. A frame without a tuple origin, or
 sandboxed without `allow-same-origin`, has neither.
-No `storage` event tells one document of another's changes. A frame's requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
+A change to storage that documents of one view share is told to the others by a `storage` event, queued
+like a message, with the address of the document that made it; views (tabs) do not tell each other. A frame's requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
 carry the top-level page's URL, so the third-party cookie rule applies to them: a frame of another
 site sends and stores no cookies, even towards its own site. The navigations a frame script asks
 for (`location`, `link.click()`, `form.submit()`, `requestSubmit()`; the last one counts) are

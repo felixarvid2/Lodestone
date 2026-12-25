@@ -3,17 +3,20 @@
 //! A script receives a handle for the page's actual origin before parsing.
 
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::{HashMap, HashSet},
     fmt,
     rc::Rc,
     sync::Arc,
 };
 
-use lode_js::dom::storage::{Area, MAX_STORAGE_BYTES, StorageHost};
+use lode_js::dom::{
+    storage::{Area, MAX_STORAGE_BYTES, StorageHost, StorageNews},
+    windows::WindowId,
+};
 use lode_net::cookies::DocumentCookies;
 
-use crate::{Engine, Origin, StorageChange, StorageError, Url};
+use crate::{Engine, Origin, StorageChange, StorageError, Url, windows::Tree};
 
 const MAX_ORIGINS: usize = 64;
 const MAX_ENTRIES: usize = 4096;
@@ -225,6 +228,8 @@ pub(crate) struct PageStorage {
     /// The local and session storage of frames that do not share the page's, by their origin. It
     /// ends with the page.
     apart: (Rc<Partition>, Rc<Partition>),
+    /// The window of the document, whose changes the other documents hear of.
+    window: OnceCell<(Tree, WindowId)>,
 }
 
 impl PageStorage {
@@ -236,6 +241,7 @@ impl PageStorage {
             local: view.local_storage.clone(),
             session: view.session_storage.clone(),
             apart: (view.local_storage.session(), view.local_storage.session()),
+            window: OnceCell::new(),
         }
     }
 
@@ -266,6 +272,47 @@ impl PageStorage {
             session: session.clone(),
             cookies: (self.cookies.clone()).filter(|_| near && !origin.is_opaque()),
             apart: self.apart.clone(),
+            window: OnceCell::new(),
+        })
+    }
+
+    pub(crate) fn shown_in(&self, tree: &Tree, window: WindowId) {
+        let _ = self.window.set((tree.clone(), window));
+    }
+
+    /// Whether `other` finds the same entries in `area`.
+    pub(crate) fn shares(&self, other: &Self, area: Area) -> bool {
+        std::ptr::eq(self.partition(area), other.partition(area))
+            && self.origin.same_origin(&other.origin)
+    }
+
+    /// The change that the others are told of, if it is one, and who they are.
+    fn news(&self, area: Area, change: StorageChange<'_>) -> Option<(Vec<WindowId>, StorageNews)> {
+        let (tree, own) = self.window.get()?;
+        let others = tree.try_borrow().ok()?.sharing(*own, self, area);
+        if others.is_empty() {
+            return None;
+        }
+        let (key, new) = match change {
+            StorageChange::Set { key, value } => (Some(key), Some(value)),
+            StorageChange::Remove { key } => (Some(key), None),
+            StorageChange::Clear => (None, None),
+        };
+        let old = match key {
+            Some(key) => self.get(area, key).ok()?,
+            None if self.len(area).ok()? == 0 => return None,
+            None => None,
+        };
+        let same = key.is_some() && old.as_deref() == new;
+        (!same).then(|| {
+            let news = StorageNews {
+                area,
+                key: key.map(<[u16]>::to_vec),
+                old,
+                new: new.map(<[u16]>::to_vec),
+                url: String::new(),
+            };
+            (others, news)
         })
     }
 
@@ -345,6 +392,7 @@ impl StorageHost for PageStorage {
 
     fn change(&self, area: Area, change: StorageChange<'_>) -> Result<(), StorageError> {
         let partition = self.partition(area);
+        let news = self.news(area, change);
         partition.with(&self.origin, |values| {
             values.change(change, partition.limit, || {
                 if let Some(backend) = &partition.backend {
@@ -352,7 +400,11 @@ impl StorageHost for PageStorage {
                 }
                 Ok(())
             })
-        })
+        })?;
+        if let (Some((others, news)), Some((tree, own))) = (news, self.window.get()) {
+            tree.borrow_mut().storage_changed(*own, others, news);
+        }
+        Ok(())
     }
 
     fn cookies_enabled(&self) -> bool {

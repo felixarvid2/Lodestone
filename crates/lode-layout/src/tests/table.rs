@@ -850,3 +850,34 @@ fn character_alignment_uses_per_column_stops_and_keeps_cell_edges() {
         }
     }
 }
+
+#[test]
+fn padding_and_border_of_a_row_do_not_add_to_its_height() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let table = d.el(body, "table", table_style(0.0));
+    let mut row = |height: Option<f32>, box_sizing| {
+        let style = with(disp(Display::TableRow), |s| {
+            s.padding = Edges::all(LP::Px(16.0));
+            s.border_width = Edges::all(3.0);
+            s.box_sizing = box_sizing;
+            if let Some(h) = height {
+                s.height = LPA::Px(h);
+            }
+        });
+        let tr = d.el(table, "tr", style);
+        let td = d.el(tr, "td", disp(Display::TableCell));
+        d.text(td, "ab");
+        tr
+    };
+    let rows = [
+        (row(None, BoxSizing::ContentBox), 19.2),
+        (row(Some(0.0), BoxSizing::BorderBox), 19.2),
+        (row(Some(40.0), BoxSizing::BorderBox), 40.0),
+        (row(Some(40.0), BoxSizing::ContentBox), 40.0),
+    ];
+    let t = d.layout();
+    for (row, height) in rows {
+        assert_close(content(&t, row).height, height);
+    }
+}

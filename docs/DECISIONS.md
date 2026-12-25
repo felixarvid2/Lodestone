@@ -676,8 +676,8 @@ Date: 2026-12-24
 processes a message was plain JSON of at most 4096 bytes, and others vanished without an error. A
 payment form, a map or a login widget sends `undefined`, dates, buffers and longer texts.
 
-**Decision.** Eight frames at a time and 48 starts per page. A message is any structured clone without
-ports and Blobs, up to 1 MiB. What does not fit in one exchange goes with the next.
+**Decision.** Eight frames at a time and 48 starts per page. A message is any structured clone, up to
+1 MiB (at first without ports and Blobs; a Blob crosses as its bytes and type). What does not fit in one exchange goes with the next.
 
 **Alternatives.** A frame per origin without a limit: each is a process with its services, and a page
 could take the machine's memory. A binary format for the clones: faster for large buffers, but one

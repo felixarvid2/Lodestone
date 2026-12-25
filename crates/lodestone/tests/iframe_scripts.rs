@@ -1611,3 +1611,52 @@ fn what_a_page_writes_into_a_frame_is_under_the_pages_policy() {
         assert_eq!(console(&events), ["nonce"]);
     });
 }
+
+#[test]
+fn documents_that_share_storage_hear_of_each_others_changes() {
+    big_stack(|| {
+        let tell = |name: &str| {
+            format!(
+                "addEventListener('storage', e => console.log('{name}', e.key, e.oldValue, e.newValue, \
+                 e.url, e.storageArea === localStorage, e instanceof StorageEvent, e.isTrusted));"
+            )
+        };
+        let frame = format!(
+            "<script>{} onmessage = () => {{ localStorage.b = 'x'; localStorage.b = 'x' }}</script>",
+            tell("frame")
+        );
+        let mock = page(&format!(
+            r#"<!doctype html><script>{}</script>
+            <iframe srcdoc="{f}"></iframe>
+            <iframe sandbox="allow-scripts" srcdoc="{f}"></iframe>
+            <script>
+              onload = () => {{
+                localStorage.a = 1;
+                localStorage.a = 1;
+                localStorage.a = 2;
+                sessionStorage.s = 'q';
+                delete localStorage.none;
+                delete localStorage.a;
+                localStorage.clear();
+                frames[0].postMessage(0, '*');
+              }};
+            </script>"#,
+            tell("page"),
+            f = srcdoc(&frame)
+        ));
+        let (mut v, mut events) = run(mock);
+        wait_for(&mut v, &mut events, 5);
+        settle_more(&mut v, &mut events);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            console(&events),
+            [
+                "frame a null 1 https://a.test/page true true true",
+                "frame a 1 2 https://a.test/page true true true",
+                "frame s null q https://a.test/page false true true",
+                "frame a 2 null https://a.test/page true true true",
+                "page b null x about:srcdoc true true true",
+            ]
+        );
+    });
+}

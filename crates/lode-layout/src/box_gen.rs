@@ -880,10 +880,14 @@ impl Builder<'_> {
         }
     }
 
-    /// The `alt` text of a broken `<img>` `el` that shows it: non-empty after trimming ASCII
+    /// The `alt` text of a broken `<img>` or image button `el` that shows it: non-empty after trimming ASCII
     /// white space, cut to [`crate::replaced::MAX_ALT_CHARS`] characters.
     fn alt_text(&self, el: NodeId) -> Option<Arc<str>> {
         let e = self.doc.element(el)?;
+        // `alt` means nothing on other elements, such as the `<svg>` of an icon library.
+        if !(self.doc.is_element(el, "img") || self.doc.is_element(el, "input")) {
+            return None;
+        }
         let alt = match e.attr("alt") {
             Some(alt) => alt,
             None if e.name == "input" => "Submit",

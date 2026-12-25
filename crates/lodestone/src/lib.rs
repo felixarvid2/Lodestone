@@ -2655,6 +2655,11 @@ impl View {
                     HostTarget::Node(*iframe),
                     HostEvent::new("load", false, false),
                 ),
+                windows::Work::Storage { target, news } => {
+                    let mut event = HostEvent::new("storage", false, false);
+                    event.storage = Some(news.clone());
+                    (*target, HostTarget::Window, event)
+                }
             };
             if window == own {
                 delivered = true;
@@ -5173,7 +5178,11 @@ impl View {
                 if host.modules.is_none() {
                     self.set_loaders(host, &origin, encoding, self.header_referrer_policy);
                 }
-                host.storage = Some(Rc::new(storage::PageStorage::new(self, origin.clone())));
+                let storage = Rc::new(storage::PageStorage::new(self, origin.clone()));
+                if let Some(window) = &window {
+                    windows::WindowTree::set_storage(&self.windows, window.id(), &storage);
+                }
+                host.storage = Some(storage);
                 let fetch = Rc::new(script_fetch::ScriptFetch::new(
                     &script_net,
                     origin.clone(),
@@ -5400,7 +5409,7 @@ impl View {
             self.engine_config.allow_file_urls,
             (Some(font_net), referrer_policy),
         );
-        fonts.script = script.as_ref().map(|h| h.fonts.clone());
+        fonts.connect(script.as_ref().map(|h| h.fonts.clone()));
         fonts.preloads = early_fonts.unwrap_or_default();
         // A new document starts with an empty cache: nothing is kept across a rebuild.
         let mut layout_cache = lode_layout::LayoutCache::with_block_reuse();
