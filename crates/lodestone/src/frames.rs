@@ -5970,11 +5970,16 @@ impl FrameDoc {
         (rest_x, rest_y)
     }
 
-    pub(crate) fn event_position(&self, event: &mut lode_js::dom::HostEvent, x: f32, y: f32) {
+    pub(crate) fn event_position(
+        &self,
+        event: &mut lode_js::dom::HostEvent,
+        target: NodeId,
+        point: (f32, f32),
+    ) {
         event.scroll = (self.scroll_x.into(), self.scroll_y.into());
-        event.offset = self
-            .hit_node(x + self.scroll_x, y + self.scroll_y)
-            .map(|(_, (x, y))| (x.into(), y.into()));
+        let look = (&self.document, &self.styles, &self.hits);
+        event.offset =
+            crate::dom_events::offset_in(look, target, point, (self.scroll_x, self.scroll_y));
     }
 
     /// The element under the document point and the point in its box, for nested frames.

@@ -132,6 +132,12 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-25, morning: gate 2, the 50 tasks run by themselves
+  ([tasks.py](../tests/sites-live/README.md#the-tasks)), and 41 are done in one development run. The
+  other nine are refused to this container by its proxy or by the sites. What stopped tasks before:
+  policies with `'strict-dynamic'` (Bing, D30), and links stretched over a card by an empty `::after`,
+  which no click hit (Elgiganten). Kjell's search (027) needs a fix of `for…in` in the script engine that
+  is not on `main` yet. Counted runs need an ordinary internet connection, a week apart.
 - 2026-12-25: gate 1, Ferrite Lodestone 0.1.0-alpha.2 is published, with scripts on in the sandbox and a
   profile of its own. A new user can start it, and it and an installed Ferrite do not notice each other
   ([the record](M6_VERIFICATION.md#gate-1-delivery)). It takes another release, from the tested commit.

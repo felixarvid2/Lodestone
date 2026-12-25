@@ -706,7 +706,7 @@ pub struct LayoutBox {
     /// in-flow ones of their containing block, so the order of `children` is not the tree
     /// order; painting sorts the positioned boxes of a stacking context by this key. 0 for
     /// anonymous and synthetic boxes (never layered) and in hand-built trees.
-    pub order: u32,
+    pub order: BoxOrder,
     /// Boxed to keep `LayoutBox` small; `ComputedStyle` is large.
     pub style: SharedStyle,
     pub dimensions: Dimensions,
@@ -720,6 +720,21 @@ pub struct LayoutBox {
     pub replaced: Option<ReplacedContent>,
     /// The used tracks of a grid container (`None` for every other box), for scripts that ask.
     pub tracks: Option<std::sync::Arc<GridTracks>>,
+}
+
+/// Where a box is in the document's tree order, see [`LayoutBox::order`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BoxOrder {
+    pub key: u32,
+    /// The element whose pseudo-element the box is, for those that have a box of their own.
+    /// It is what a pointer over the box is over.
+    pub pseudo: Option<NodeId>,
+}
+
+impl From<u32> for BoxOrder {
+    fn from(key: u32) -> BoxOrder {
+        BoxOrder { key, pseudo: None }
+    }
 }
 
 /// The used track sizes of a grid container, implicit tracks included.

@@ -216,7 +216,7 @@ fn box_with_fragment(
     let (font, glyphs) = shaped(f, "H", SIZE);
     let style = lode_css::ComputedStyle::default();
     let mut b = LayoutBox {
-        order: 0,
+        order: Default::default(),
         kind: BoxKind::Block,
         node: None,
         style: lode_css::SharedStyle::new(style),

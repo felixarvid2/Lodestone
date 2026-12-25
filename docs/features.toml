@@ -908,7 +908,7 @@ note = "A URL that only changes the fragment (link click, load_url, back/forward
 [[category.feature]]
 name = "Hit testing"
 status = "supported"
-note = "View::hit_test: topmost element by paint order, inline elements and links per line fragment, clips, visibility, pointer-events, scroll, border-radius and 2D transforms; reports whether the point is over text and the nearest a[href] as a resolved URL; opacity:0 and unpainted transformed targets remain hittable, including inline padding. Visibility and pointer-events still apply"
+note = "View::hit_test: topmost element by paint order, inline elements and links per line fragment, `::before`, `::after` and `::backdrop` as their element, clips, visibility, pointer-events, scroll, border-radius and 2D transforms; reports whether the point is over text and the nearest a[href] as a resolved URL; opacity:0 and unpainted transformed targets remain hittable, including inline padding. Visibility and pointer-events still apply"
 
 [[category.feature]]
 name = "Downloads"

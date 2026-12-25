@@ -648,6 +648,44 @@ fn a_runaway_listener_ends_scripting_but_not_the_page() {
 }
 
 #[test]
+fn offsets_count_from_the_padding_edge_of_the_target() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<style>body{margin:0;font:16px/20px sans-serif}
+            div{position:absolute;box-sizing:border-box;border:5px solid;padding:10px}
+            #a::after{content:"";position:absolute;right:0;bottom:0;width:20px;height:20px}
+            </style><div id=a style="left:0;top:0;width:100px;height:60px">text</div>
+            <div id=b style="left:100px;top:0;width:80px;height:80px;transform:scale(.5)">b</div>
+            <div id=c style="left:0;top:100px;width:100px;height:60px;overflow:scroll">
+            <p id=d style="margin:0;height:200px">long</p></div><script>
+            c.scrollTop=30;
+            onclick=e=>console.log(e.target.id+' '+[e.offsetX,e.offsetY]);
+            a.onmouseleave=e=>console.log('left '+[e.offsetX,e.offsetY]);
+            </script>"#,
+        );
+        for (x, y) in [(20., 20.), (2., 2.), (90., 50.), (140., 40.), (20., 120.)] {
+            v.send_input(InputEvent::PointerMove { x, y });
+            click_at(&mut v, x, y);
+        }
+        let events = settle(&mut v);
+        assert_eq!(
+            messages(&events),
+            [
+                "a 15,15",
+                "a -3,-3",
+                "a 85,45",
+                "left 135,35",
+                "b 35,35",
+                "d 5,35"
+            ],
+            "{:?}",
+            errors(&events)
+        );
+    });
+}
+
+#[test]
 fn trusted_pointer_clicks_and_cancelable_context_menu() {
     big_stack(|| {
         let (mut v, _) = load(

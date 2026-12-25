@@ -459,12 +459,13 @@ impl Store {
         // Children end before their parent does.
         for (at, &(parent, place, _, b)) in boxes.iter().enumerate().rev() {
             let first = open[at].order;
-            let order = if b.order != 0 { b.order } else { first };
+            let own = b.order.key;
+            let order = if own != 0 { own } else { first };
             let o = &mut open[at];
             // Tree-order keys count by their distances, from one box to the next.
             o.hash.word(u64::from(first.wrapping_sub(order)));
             o.hash
-                .word(u64::from(first == 0) | (u64::from(b.order == 0) << 1));
+                .word(u64::from(first == 0) | (u64::from(own == 0) << 1));
             let key = o.known.then(|| o.hash.end());
             let weight = o.weight;
             self.marks
@@ -657,8 +658,8 @@ fn control(m: crate::replaced::ControlMark) -> u64 {
 fn move_orders(b: &mut LayoutBox, by: u32) {
     let mut stack = vec![b];
     while let Some(b) = stack.pop() {
-        if b.order != 0 {
-            b.order = b.order.wrapping_add(by);
+        if b.order.key != 0 {
+            b.order.key = b.order.key.wrapping_add(by);
         }
         let LayoutBox {
             children, lines, ..
