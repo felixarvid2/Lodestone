@@ -33,6 +33,7 @@ fn the_predefined_styles_cover_the_spec_list() {
         "cambodian",
         "khmer",
         "cjk-decimal",
+        "ethiopic-numeric",
         "devanagari",
         "georgian",
         "gujarati",
@@ -86,10 +87,96 @@ fn the_predefined_styles_cover_the_spec_list() {
         assert!(names.iter().any(|x| &**x == n), "{n} is predefined");
     }
     assert_eq!(names.len(), builtin_counter_style_rules().len());
-    // §7.2 ethiopic-numeric is still not implemented: the name is unknown and renders as decimal.
     let b = builtin();
-    assert!(!b.is_defined("ethiopic-numeric"));
-    assert_eq!(f(&b, "ethiopic-numeric", 12), "12");
+    assert!(b.is_defined("ethiopic-numeric"));
+    assert_eq!(f(&b, "ethiopic-numeric", 12), "፲፪");
+}
+
+#[test]
+fn ethiopic_numeric_style() {
+    let b = builtin();
+    // Across 1, 10, 100 and 10000, including the spec's own examples (§7.2) and the group
+    // separators of zero groups.
+    for (n, want) in [
+        (1, "፩"),
+        (2, "፪"),
+        (9, "፱"),
+        (10, "፲"),
+        (11, "፲፩"),
+        (19, "፲፱"),
+        (20, "፳"),
+        (21, "፳፩"),
+        (99, "፺፱"),
+        (100, "፻"),
+        (101, "፻፩"),
+        (110, "፻፲"),
+        (111, "፻፲፩"),
+        (199, "፻፺፱"),
+        (200, "፪፻"),
+        (1000, "፲፻"),
+        (1001, "፲፻፩"),
+        (1010, "፲፻፲"),
+        (1011, "፲፻፲፩"),
+        (1999, "፲፱፻፺፱"),
+        (2000, "፳፻"),
+        (9999, "፺፱፻፺፱"),
+        (10000, "፼"),
+        (10001, "፼፩"),
+        (10010, "፼፲"),
+        (10100, "፼፻"),
+        (11000, "፼፲፻"),
+        (100000, "፲፼"),
+        (1000000, "፻፼"),
+        (999999999, "፱፼፺፱፻፺፱፼፺፱፻፺፱"),
+        (78010092, "፸፰፻፩፼፺፪"),
+        (i32::MAX, "፳፩፼፵፯፻፵፰፼፴፮፻፵፯"),
+        // The range is 1 to infinity: zero and negatives use the decimal fallback.
+        (0, "0"),
+        (-1, "-1"),
+        (-10000, "-10000"),
+        (i32::MIN, "-2147483648"),
+    ] {
+        assert_eq!(f(&b, "ethiopic-numeric", n), want, "ethiopic {n}");
+    }
+    // The suffix is "/ " (U+002F SPACE); counter() shows only the representation.
+    let m = |n| b.marker_text(&ListStyleType::Named("ethiopic-numeric".into()), n);
+    assert_eq!(m(1), "፩/ ");
+    assert_eq!(m(100), "፻/ ");
+    assert_eq!(
+        b.counter_text(&ListStyleType::Named("ethiopic-numeric".into()), 12),
+        "፲፪"
+    );
+    // An author rule can extend it and inherit its algorithm.
+    let s = styles(
+        "@counter-style mine { system: extends ethiopic-numeric; prefix: '('; suffix: ')' }",
+    );
+    assert_eq!(
+        s.marker_text(&ListStyleType::Named("mine".into()), 12),
+        "(፲፪)"
+    );
+    // The output is bounded for every value.
+    for n in [
+        i32::MIN,
+        -1,
+        0,
+        1,
+        2,
+        99,
+        100,
+        9999,
+        10000,
+        99_999_999,
+        i32::MAX,
+    ] {
+        assert!(f(&b, "ethiopic-numeric", n).chars().count() <= 15);
+    }
+    // Author rules cannot select the custom algorithm.
+    let sheet = parse_stylesheet(
+        "@counter-style x { system: ethiopic-numeric; symbols: x }",
+        Origin::Author,
+    );
+    let s = CounterStyles::from_sheets(&[&sheet], Viewport::default());
+    assert_eq!(f(&s, "x", 2), "xx");
 }
 
 #[test]
