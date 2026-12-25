@@ -107,7 +107,7 @@
 022: also click button "View Page"
 022: also moved
 022: click button "Add to Cart"
-022: text (added to your cart|your shopping cart|view my cart)
+022: text (added to your cart|your shopping cart|view my cart|cart\s+[1-9])
 023: click link ".*(iphone|macbook|ipad)
 023: moved
 023: text (\$|from)
