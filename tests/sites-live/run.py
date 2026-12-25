@@ -113,7 +113,7 @@ def command(shell, url, png, in_process):
         args += ["--wait", str(IN_PROCESS_WAIT_MS)]
     else:
         args += ["--isolated", "--remote-frames"]
-    return args + ["--allow-network", "--enable-javascript", "--events", "--width", "1280",
+    return args + ["--allow-network", "--enable-javascript", "--system-fonts", "--events", "--width", "1280",
                    "--height", "800", "--png", str(png), url]
 
 

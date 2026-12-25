@@ -124,7 +124,8 @@ class Browser:
 
     def __init__(self, shell, log):
         command = [str(shell), "--mcp", "--allow-network", "--enable-javascript",
-                   "--remote-frames", "--width", "1280", "--height", "800"]
+                   "--remote-frames", "--system-fonts", "--width", "1280", "--height",
+                   "800"]
         env = dict(os.environ)
         self.display = None
         if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):

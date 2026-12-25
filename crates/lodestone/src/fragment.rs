@@ -34,7 +34,7 @@ use crate::{
 /// time. KMP retains only the prefix table and the origins of the last
 /// needle-length characters. A match can span text nodes, comments and inline
 /// markup, but never a block, a hard break or a non-searchable subtree.
-fn first_text_match(
+pub(crate) fn first_text_match(
     doc: &lode_dom::Document,
     styles: &lode_css::StyledDocument,
     query: &str,
@@ -270,6 +270,8 @@ impl View {
             }
             _ => return false,
         };
+        let mut url = url;
+        let text = crate::text_fragment::take_directive(&mut url);
         let request = NavigationRequest {
             url: url.clone(),
             cause,
@@ -302,7 +304,10 @@ impl View {
                 if current.url == url {
                     entry.state = current.state.clone();
                 }
-                let y = self.scroll_to_fragment(url.fragment().unwrap_or(""));
+                let y = match self.show_text_fragment(text.as_deref()) {
+                    Some(y) => y,
+                    None => self.scroll_to_fragment(url.fragment().unwrap_or("")),
+                };
                 if replace {
                     self.history[cur] = entry;
                 } else {
@@ -338,7 +343,7 @@ impl View {
     /// fragment, an empty one or one that names nothing) when an author sheet uses `:target` or
     /// `:target-within`. Returns whether the target changed; the document logs the state change,
     /// so the next rendering update restyles the elements the old and new chains reach.
-    fn set_fragment_target(&mut self, fragment: Option<&str>) -> bool {
+    pub(crate) fn set_fragment_target(&mut self, fragment: Option<&str>) -> bool {
         let Some(page) = self.page.as_mut() else {
             return false;
         };
@@ -388,7 +393,7 @@ impl View {
     }
 
     // Snapshot ids, then validate them again after every beforematch handler.
-    fn reveal_until_found(&mut self, node: NodeId) {
+    pub(crate) fn reveal_until_found(&mut self, node: NodeId) {
         let Some(page) = self.page.as_ref() else {
             return;
         };
@@ -510,7 +515,7 @@ impl View {
 
     /// Aligns the fragment's target to the top of each scroll container around it and returns
     /// the page offset that does the same for the viewport (`0` for no target).
-    fn scroll_to_fragment(&mut self, fragment: &str) -> f32 {
+    pub(crate) fn scroll_to_fragment(&mut self, fragment: &str) -> f32 {
         let Some(page) = self.page.as_ref() else {
             return 0.0;
         };

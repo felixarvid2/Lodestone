@@ -733,6 +733,7 @@ pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -
     let (ascent, descent) = (finite(m.ascent), finite(m.descent));
     let content = finite(ascent + descent);
     let line_height = match style.line_height {
+        LineHeight::Normal if style.appearance == crate::box_gen::MENU_LINE => content,
         LineHeight::Normal => finite(content + finite(m.line_gap)),
         LineHeight::Px(v) => non_negative(v),
     };
@@ -1239,9 +1240,14 @@ fn is_fullwidth_opening(c: char) -> bool {
 
 /// Trims the blank half between adjacent fullwidth punctuation characters in `text` (CSS Text 4
 /// `text-spacing-trim`): an opening punctuation after any punctuation, else the punctuation
-/// before an opening, loses half its advance. Returns the total width removed, px.
+/// before an opening, loses half its advance, where the face `trims`. Returns the total width
+/// removed, px.
 #[inline(never)]
-fn trim_punctuation_pairs(text: &str, glyphs: &mut [ShapedGlyph]) -> f32 {
+fn trim_punctuation_pairs(
+    text: &str,
+    glyphs: &mut [ShapedGlyph],
+    trims: impl Fn(FontId) -> bool,
+) -> f32 {
     let mut removed = 0.0f32;
     let mut prev: Option<(char, usize)> = None;
     for (start, c) in text.char_indices() {
@@ -1250,7 +1256,9 @@ fn trim_punctuation_pairs(text: &str, glyphs: &mut [ShapedGlyph]) -> f32 {
             && is_fullwidth_punctuation(c)
         {
             if is_fullwidth_opening(c) {
-                if let Some(g) = glyphs.iter_mut().find(|g| g.cluster as usize == start) {
+                if let Some(g) = glyphs.iter_mut().find(|g| g.cluster as usize == start)
+                    && trims(g.font)
+                {
                     let trim = 0.5 * g.x_advance.max(0.0);
                     g.x_advance -= trim;
                     g.x_offset -= trim;
@@ -1260,6 +1268,7 @@ fn trim_punctuation_pairs(text: &str, glyphs: &mut [ShapedGlyph]) -> f32 {
                 .iter_mut()
                 .rev()
                 .find(|g| (g.cluster as usize) >= p_start && (g.cluster as usize) < start)
+                .filter(|g| trims(g.font))
             {
                 let trim = 0.5 * g.x_advance.max(0.0);
                 g.x_advance -= trim;
@@ -1745,6 +1754,57 @@ impl<T: TextSystem> InlineContext<'_, T> {
             *slot = Some(f);
         }
         f
+    }
+
+    /// Makes `f`, the font of the text `item`, as high as the lines of every face that its
+    /// `glyphs` are from, where its `line-height` is `normal`: a fallback face may be taller
+    /// (CSS 2.1 §10.8.1 leaves it open; this is what the other engines do). `seen` is the face
+    /// asked for last, with its size and extent.
+    fn fit_fallback(
+        &self,
+        item: usize,
+        glyphs: &[ShapedGlyph],
+        small: bool,
+        f: &mut ItemFont,
+        seen: &mut Option<(FontId, f32, f32, f32)>,
+    ) {
+        let mut own = f.font;
+        if self.vertical.is_some()
+            || glyphs.iter().all(|g| g.font == own)
+            || !(self.item_style(item)).is_some_and(|s| {
+                // The one line of a text field or drop-down is that of its own font.
+                s.line_height == LineHeight::Normal && !s.appearance.draws_native()
+            })
+        {
+            return;
+        }
+        let size = if small {
+            f.size * SMALL_CAPS_SCALE
+        } else {
+            f.size
+        };
+        for g in glyphs {
+            if g.font == own {
+                continue;
+            }
+            own = g.font;
+            let (above, below) = match *seen {
+                Some((font, at, above, below)) if font == own && at == size => (above, below),
+                _ => {
+                    let m = self.text.metrics(own, size);
+                    let mut over = non_negative(m.line_gap) / 2.0;
+                    if self.text.whole_pixels() {
+                        over = over.floor();
+                    }
+                    let above = finite(m.ascent + over);
+                    let below = finite(m.descent + non_negative(m.line_gap) - over);
+                    *seen = Some((own, size, above, below));
+                    (above, below)
+                }
+            };
+            f.above = f.above.max(above);
+            f.below = f.below.max(below);
+        }
     }
 
     /// The font of a drop cap: `base` (the metrics at the letter's font size) scaled so
@@ -2510,7 +2570,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                     }
                                     if style.text_spacing_trim != TextSpacingTrim::SpaceAll {
                                         width = non_negative(
-                                            width - trim_punctuation_pairs(body, &mut glyphs),
+                                            width
+                                                - trim_punctuation_pairs(
+                                                    body,
+                                                    &mut glyphs,
+                                                    |font| self.trims(font),
+                                                ),
                                         );
                                     }
                                 }
@@ -2941,7 +3006,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
             stack.push(placed);
         }
         placed_runs.reserve(runs.len());
-        for (item, ..) in runs {
+        let mut fallback = None;
+        for (item, _, glyphs, _, small, ..) in runs {
             let (frame, dy) = match self.items.get(self.real(*item)) {
                 Some(InlineItem::Open(_)) => {
                     let placed = self.enter_element(*item, &stack, &mut frames, root_dominant);
@@ -2984,8 +3050,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                 (f, place)
                             }
                             _ => {
-                                let f = self.item_font(*item);
+                                let mut f = self.item_font(*item);
                                 let place = place_box(&VerticalAlign::Baseline, &f, &parent);
+                                self.fit_fallback(*item, glyphs, *small, &mut f, &mut fallback);
                                 (f, place)
                             }
                         }
@@ -3144,6 +3211,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
     }
 
+    /// Whether `text-spacing-trim` applies to `font`: it says itself where the blank halves of its
+    /// punctuation are. One that does not may draw in them (CSS Text 4 §8.4).
+    fn trims(&self, font: FontId) -> bool {
+        self.text.has_spacing_halves(font, self.vertical.is_some())
+    }
+
     /// Whether `pieces` make no line: they are nothing but the edges of inline elements that take
     /// no space (CSS 2.1 §9.4.2), and markers of out-of-flow boxes.
     fn makes_no_line(&self, pieces: &[Piece]) -> bool {
@@ -3184,7 +3257,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
         if !is_fullwidth_opening(c) {
             return;
         }
-        if let Some(g) = p.glyphs.iter_mut().next() {
+        if let Some(g) = p.glyphs.iter_mut().next()
+            && self.trims(g.font)
+        {
             let trim = 0.5 * g.x_advance.max(0.0);
             g.x_advance -= trim;
             g.x_offset -= trim;
@@ -3314,9 +3389,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 line_bidi,
             );
         }
-        // (item, text, glyphs, width, small capitals, combine scale, bidi level). Pieces at an
-        // odd level are not merged: their glyphs are in visual order, so joining two would swap
-        // them. Combined pieces are never merged (each is its own one-em cell).
+        // (item, text, glyphs, width, small capitals, combine scale, bidi level). The glyphs of
+        // pieces at an odd level are in visual order, so those of the last piece come first.
+        // Combined pieces are never merged (each is its own one-em cell).
         let mut runs: Vec<LineRun> = std::mem::take(&mut self.run_spare);
         runs.clear();
         let mut joined_glyphs = std::mem::take(&mut self.joined_spare);
@@ -3329,7 +3404,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 pieces[i].combine,
             );
             let mut j = i + 1;
-            if level % 2 == 0 && combine.is_none() {
+            if combine.is_none() {
                 while pieces.get(j).is_some_and(|p| {
                     p.item == item && p.small == small && p.level == level && p.combine.is_none()
                 }) {
@@ -3360,13 +3435,25 @@ impl<T: TextSystem> InlineContext<'_, T> {
             joined_glyphs.clear();
             joined_glyphs.reserve(group.iter().map(|p| p.glyphs.len()).sum());
             let mut len = 0usize;
-            for p in group.iter() {
-                let offset = u32::try_from(len).unwrap_or(u32::MAX);
+            let mut join = |p: &Piece, offset: usize| {
+                let offset = u32::try_from(offset).unwrap_or(u32::MAX);
                 joined_glyphs.extend(p.glyphs.iter().map(|g| ShapedGlyph {
                     cluster: g.cluster.saturating_add(offset),
                     ..*g
                 }));
-                len += p.text.get(para).len();
+            };
+            if level % 2 == 0 {
+                for p in group.iter() {
+                    join(p, len);
+                    len += p.text.get(para).len();
+                }
+            } else {
+                len = group.iter().map(|p| p.text.get(para).len()).sum();
+                let mut offset = len;
+                for p in group.iter().rev() {
+                    offset -= p.text.get(para).len();
+                    join(p, offset);
+                }
             }
             // One copy, straight into the slice the fragment keeps.
             let glyphs = PieceGlyphs::Shared(std::sync::Arc::from(&joined_glyphs[..]));

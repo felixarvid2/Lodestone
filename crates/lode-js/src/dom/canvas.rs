@@ -87,8 +87,7 @@ fn font(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
 /// What the 2D contexts of a script context share.
 #[derive(Default)]
 struct Kit {
-    /// For the text of a canvas without a document that has fonts: a worker's, or one that a
-    /// script draws on while the document is parsed.
+    /// For the text of a canvas without a document that has fonts: a worker's.
     fonts: RefCell<Option<Arc<lode_text::FontContext>>>,
     /// The `font` of the text that was measured or drawn last.
     font: RefCell<Option<(String, Arc<lode_css::CanvasFont>)>>,

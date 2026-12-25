@@ -1887,9 +1887,10 @@ pub enum TextCombineUpright {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TextAutospace {
     /// Add 1/8 em between ideographs and non-ideographic letters or digits.
-    #[default]
     Normal,
-    /// Add no automatic spacing.
+    /// Add no automatic spacing: the initial value here and in the other engines (the
+    /// specification says `normal`).
+    #[default]
     NoAutospace,
     Alpha,
     Numeric,
@@ -5060,7 +5061,7 @@ impl Default for ComputedStyle {
             writing_mode: WritingMode::HorizontalTb,
             text_orientation: TextOrientation::Mixed,
             text_combine_upright: TextCombineUpright::None,
-            text_autospace: TextAutospace::Normal,
+            text_autospace: TextAutospace::NoAutospace,
             text_spacing_trim: TextSpacingTrim::Normal,
             ruby_position: RubyPosition::Over,
             ruby_align: RubyAlign::SpaceAround,

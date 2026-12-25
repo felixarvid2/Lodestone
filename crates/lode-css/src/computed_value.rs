@@ -2919,7 +2919,7 @@ mod tests {
             ("shape-margin", "0px"),
             ("shape-outside", "none"),
             ("text-align-last", "auto"),
-            ("text-autospace", "normal"),
+            ("text-autospace", "no-autospace"),
             ("text-combine-upright", "none"),
             ("text-spacing-trim", "normal"),
             ("text-decoration-thickness", "auto"),

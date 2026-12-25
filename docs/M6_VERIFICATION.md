@@ -6,19 +6,20 @@ commit.
 
 ## Gate 1: delivery
 
-[Ferrite Lodestone alpha 0.1.0-alpha.2](https://github.com/felixarvid2/Ferrite/releases/tag/lodestone-alpha-v0.1.0-alpha.2),
-published on 2026-12-25 as a prerelease of Lodestone `498f754d`. The archive was downloaded from the
+[Ferrite Lodestone alpha 0.1.0-alpha.3](https://github.com/felixarvid2/Ferrite/releases/tag/lodestone-alpha-v0.1.0-alpha.3),
+published on 2026-12-25 as a prerelease of Lodestone `d79ca73e`. The archive was downloaded from the
 release, its checksum compared, and tried on x86-64 Linux under Xvfb:
 
 | Check | Result |
 | --- | --- |
 | A user account made for this, nothing but the archive | starts, loads a page over HTTP and runs its script in the sandbox (`smoke-test.sh`) |
-| Next to Ferrite 0.6.1 from its `.deb`, both open at once, each with a page and its script | both run; closing Lodestone leaves Ferrite open |
+| Next to Ferrite 0.9.0 from its `.deb`, both open at once, each with a page and its script | both run; closing Lodestone leaves Ferrite open |
 | Profiles | `~/.config/ferrite-lodestone` and `~/.local/share/ferrite-lodestone`, mode 700, beside Ferrite's `~/.local/share/ferrite`; each had its own cookie |
 | Lodestone's folders taken away | Ferrite starts, and makes none of them again |
 | Ferrite's package purged | Lodestone starts and loads a page |
 
-The release that counts is the one built from the tested commit.
+0.1.0-alpha.2 (`498f754d`) passed the same checks, next to Ferrite 0.6.1. The release that counts is
+the one built from the tested commit.
 
 ## Gate 4: everyday features
 

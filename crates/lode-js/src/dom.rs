@@ -142,6 +142,7 @@ mod motion;
 mod scripts;
 mod shadow;
 mod sheets;
+mod text_directive;
 pub(crate) use sheets::module_sheet;
 pub mod storage;
 mod svg;
@@ -1016,6 +1017,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     fetch::install_signals(ctx)?;
     sheets::install(ctx, &lazy, &protos)?;
     motion::install(ctx, &lazy, &protos)?;
+    text_directive::install(ctx, &lazy, &protos)?;
     custom::install(ctx, &lazy, &protos)?;
     aria::install(ctx, &lazy, &protos.element, &custom::form_controls(ctx)?)?;
     markup::xml::install(ctx, &lazy, &protos)?;
