@@ -2453,10 +2453,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   whole frame at any scroll position (white when there is none), and the gradient / `url()` layers
   are painted over the whole canvas (`viewport` width by document height), positioned in the root
   element's box (a propagated `<body>` list moves onto the root box in the layout tree); the
-  element that supplied them does not paint them again. A `display: none` root generates no box
+  element that supplied them does not paint them again. Each canvas image layer is clipped by its
+  `background-clip` value relative to the canvas: `border-box` (and `text`) clips to the whole
+  canvas, `padding-box` to the canvas inset by the root's border, and `content-box` to the canvas
+  inset by its border and padding (a propagated `<body>` background is treated as specified on
+  the root, so those insets are the root's). The canvas colour is never clipped: it still fills
+  the whole frame. Canvas image corners stay square (the root's `border-radius` is not applied to
+  the canvas). A `display: none` root generates no box
   but its `background-color` still colours the canvas (an image on it paints nothing; its `<body>`
-  is not consulted). Not done: `background-clip` of the root does not apply to the canvas images
-  (they always cover it). `background-attachment: fixed` on the root works (see below).
+  is not consulted). `background-attachment: fixed` on the root works (see below).
 - Gradient backgrounds (`background-image` and the `background` shorthand): `linear-gradient()`, `radial-gradient()`,
   `conic-gradient()` and the three `repeating-` forms: **Implemented**.
   CSS Images 3 §3.1: `<angle>` (deg, grad, rad, turn, unitless 0) or `to <side-or-corner>` (default

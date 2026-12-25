@@ -821,7 +821,7 @@ demo = "color"
 [[category.feature]]
 name = "Canvas background propagation"
 status = "supported"
-note = "Root (or, when the root has no background, body) colour fills the whole frame at any scroll position and its gradient/url() layers cover the canvas, positioned in the root box; a display:none root still colours the canvas. `background-attachment: fixed` on the root keeps the layer in the viewport at any scroll; root background-clip is ignored for the canvas (`text` is `border-box` there)"
+note = "Root (or, when the root has no background, body) colour fills the whole frame at any scroll position and its gradient/url() layers cover the canvas, positioned in the root box; a display:none root still colours the canvas. Each canvas image layer is clipped by its `background-clip`: `border-box` (and `text`) to the whole canvas, `padding-box` to the canvas inset by the root border, `content-box` by its border and padding; the canvas colour still fills the frame and canvas corners stay square. `background-attachment: fixed` on the root keeps the layer in the viewport at any scroll"
 
 [[category.feature]]
 name = "`outline` (width, style, color, offset)"

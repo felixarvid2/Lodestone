@@ -5803,11 +5803,19 @@ task that grows past about 800 changed lines.
   `border-image` URL sources are collected for loading. Tests in
   `lodestone/tests/border_image.rs`, `image_url_sources.rs`, `lode-layout` and `lode-css`.
   Not painted on `::first-line`; collapsed table borders ignore it.
-- [ ] Root `background-clip` applies to promoted canvas images (CSS Backgrounds 3 §2.11.2)
+- [x] Root `background-clip` applies to promoted canvas images (CSS Backgrounds 3 §2.11.2)
   The root element's `background-clip` (border-box, padding-box, content-box) clips the gradient
   and `url()` layers that are promoted to the canvas, while the canvas colour still fills the
   frame; paint tests for each clip value and for a `<body>` background used as the canvas, with
   the existing resource caps.
+  Done: `lode_paint::canvas_clip` clips each canvas image layer of the root (or of a `<body>`
+  background propagated to it, whose layers carry their own clip values) against the canvas:
+  `border-box` (and `text`) is the whole canvas, `padding-box` is the canvas inset by the root's
+  border, and `content-box` inset by its border and padding; the canvas colour still fills the
+  whole frame, corners stay square, and the existing tile and layer caps apply unchanged. Tests
+  in `lodestone/tests/visibility_canvas.rs` (gradient, body propagation, hostile insets/tiny
+  tiles/layer cap) and `lodestone/tests/background_images.rs` (`url()` PNG layers); roadmap and
+  `features.toml` updated.
 - [ ] `@font-face` font collections (`.ttc`/`.otc` and collections inside WOFF2)
   Load a TrueType/OpenType collection as a web font face by selecting a usable face from it per
   the existing family/weight/style rules, under the existing font size and face caps, with
