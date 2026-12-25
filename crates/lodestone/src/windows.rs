@@ -38,6 +38,11 @@ const MAX_MAIL_BYTES: usize = 4 << 20;
 const MAX_WAITING: usize = 1024;
 const MAX_WAITING_BYTES: usize = 8 << 20;
 
+/// Ports that one proxy holds for the page on its other side. A message with more is dropped.
+const MAX_LINKS: usize = 32;
+/// Ports of all the windows together.
+const MAX_PORTS: usize = 128;
+
 /// The most that the queued messages may charge together.
 const MAX_QUEUED_BYTES: usize = 64 << 20;
 
@@ -51,6 +56,9 @@ pub(crate) type Tree = Rc<RefCell<WindowTree>>;
 pub(crate) struct WindowTree {
     // Target proxy -> its one local peer and a bounded outbox.
     remote: HashMap<WindowId, (WindowId, Vec<String>)>,
+    /// The ports that a proxy holds for the page on its other side, by that proxy and the name
+    /// they have on the way there.
+    links: HashMap<(WindowId, PortName), u64>,
     dialogs: u8,
     next_port: u64,
     ports: HashMap<u64, Port>,
@@ -121,6 +129,66 @@ impl Work {
     fn is_mail_for(&self, window: WindowId) -> bool {
         matches!(self, Work::Message { target, data, .. }
             if *target == window && data.route().is_none())
+    }
+}
+
+/// The name of a port on the way between two processes: the number that the process gave it that
+/// sent it over, and whether that is this one.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct PortName {
+    ours: bool,
+    number: u64,
+}
+impl PortName {
+    /// `o7` for a port of the sender of the text, `y7` for one of its reader.
+    fn text(self) -> String {
+        format!("{}{}", if self.ours { 'o' } else { 'y' }, self.number)
+    }
+    /// As the reader of the text sees it.
+    fn read(text: &str) -> Option<Self> {
+        let (ours, number) = match text.strip_prefix('y') {
+            Some(number) => (true, number),
+            None => (false, text.strip_prefix('o')?),
+        };
+        let plain = number.bytes().all(|b| b.is_ascii_digit());
+        let number = number.parse().ok().filter(|_| plain)?;
+        Some(PortName { ours, number })
+    }
+}
+
+/// One line of mail between two processes. A plain message is the text of its data alone, which
+/// starts with `{`. `@to:3,4 {…}` is for the port `to` (none: for the window) and brings the
+/// sender's ports 3 and 4 along. `!o7` says that nobody listens at that port any more.
+enum Line<'a> {
+    Message {
+        to: Option<PortName>,
+        ports: Vec<u64>,
+        data: &'a str,
+    },
+    Closed(PortName),
+}
+impl<'a> Line<'a> {
+    fn read(text: &'a str) -> Option<Self> {
+        if let Some(name) = text.strip_prefix('!') {
+            return PortName::read(name).map(Line::Closed);
+        }
+        let Some(rest) = text.strip_prefix('@') else {
+            return Some(Line::Message {
+                to: None,
+                ports: vec![],
+                data: text,
+            });
+        };
+        let (head, data) = rest.split_once(' ')?;
+        let (to, ports) = head.split_once(':')?;
+        let to = match to {
+            "" => None,
+            name => Some(PortName::read(name)?),
+        };
+        let ports = (ports.split(',').filter(|p| !p.is_empty()))
+            .map(|p| p.parse().ok())
+            .collect::<Option<Vec<u64>>>()?;
+        Some(Line::Message { to, ports, data })
     }
 }
 
@@ -227,6 +295,7 @@ impl WindowTree {
             t.remote.clear();
             t.dialogs = 0;
             t.ports.clear();
+            t.links.clear();
             t.queue.clear();
             t.top = Some(id);
         }
@@ -263,6 +332,7 @@ impl WindowTree {
         self.remote
             .retain(|target, (peer, _)| *target != id && *peer != id);
         self.ports.retain(|_, p| p.owner != Some(id));
+        self.links.retain(|(proxy, _), _| *proxy != id);
         self.queue.retain(|w| match w {
             Work::Message { target, data, .. } => *target != id || data.route().is_some(),
             Work::IframeLoad { parent, .. } => *parent != id,
@@ -565,7 +635,7 @@ impl WindowsHost for ContextWindows {
         let broadcast = name.is_some();
         let n = if broadcast { 1 } else { 2 };
         if name.as_ref().is_some_and(|s| s.len() > 1024)
-            || t.ports.len() + n > 128
+            || t.ports.len() + n > MAX_PORTS
             || !t.windows.contains_key(&self.own)
         {
             return None;
@@ -798,34 +868,164 @@ impl WindowTree {
             out.clear();
         }
         self.queue.retain(|w| !w.is_mail_for(proxy));
+        self.ports.retain(|_, p| p.owner != Some(proxy));
+        self.links.retain(|(window, _), _| *window != proxy);
     }
-    /// Called only after message_for verified the actual target origin.
+    /// Called only after message_for verified the actual target origin. The ports that the message
+    /// transfers stay here as those of the proxy, and what comes to them goes the same way.
     pub(crate) fn forward_remote(&mut self, target: WindowId, init: &MessageEventInit) -> bool {
-        let Some((peer, out)) = self.remote.get_mut(&target) else {
+        let Some((peer, out)) = self.remote.get(&target) else {
             return false;
         };
-        if init.source == Some(*peer)
-            && out.len() < MAX_WAITING
-            && let Some(data) = init.data.to_remote()
-            && out.iter().map(String::len).sum::<usize>() + data.len() <= MAX_WAITING_BYTES
-        {
-            out.push(data);
+        let (route, ports) = (init.data.route(), init.data.ports());
+        let to = route.and_then(|(id, _)| {
+            let mut links = self.links.iter();
+            let link = links.find(|((proxy, _), port)| *proxy == target && **port == id);
+            link.map(|((_, name), _)| *name)
+        });
+        let linked = self.links.keys().filter(|(p, _)| *p == target).count();
+        let fits = match route {
+            Some(_) => to.is_some(),
+            None => init.source == Some(*peer),
+        } && out.len() < MAX_WAITING
+            && linked + ports.len() <= MAX_LINKS
+            && (ports.iter()).all(|id| self.ports.get(id).is_some_and(|p| p.owner.is_none()));
+        let Some(data) = fits.then(|| init.data.to_remote()).flatten() else {
+            return true;
+        };
+        let text = if to.is_none() && ports.is_empty() {
+            data
+        } else {
+            let to = to.map(PortName::text).unwrap_or_default();
+            let ports: Vec<String> = ports.iter().map(u64::to_string).collect();
+            format!("@{to}:{} {data}", ports.join(","))
+        };
+        if out.iter().map(String::len).sum::<usize>() + text.len() > MAX_WAITING_BYTES {
+            return true;
+        }
+        for id in ports {
+            if let Some(port) = self.ports.get_mut(id) {
+                (port.owner, port.started) = (Some(target), true);
+                let name = PortName {
+                    ours: true,
+                    number: *id,
+                };
+                self.links.insert((target, name), *id);
+            }
+        }
+        if let Some((_, out)) = self.remote.get_mut(&target) {
+            out.push(text);
         }
         true
     }
+
+    /// Sends what waits for `proxy` and its ports now, and says which of those ports have nobody
+    /// here any more.
+    fn hand_over(&mut self, proxy: WindowId) {
+        loop {
+            // A message can take the port along that others wait for.
+            let queue = std::mem::take(&mut self.queue);
+            let (mail, rest): (VecDeque<_>, VecDeque<_>) = queue.into_iter().partition(|w| {
+                let Work::Message { data, .. } = w else {
+                    return false;
+                };
+                match data.route() {
+                    Some((id, _)) => self.ports.get(&id).is_some_and(|p| p.owner == Some(proxy)),
+                    None => w.is_mail_for(proxy),
+                }
+            });
+            self.queue = rest;
+            if mail.is_empty() {
+                break;
+            }
+            for work in mail {
+                if let Some((_, init)) = self.message_for(&work) {
+                    self.forward_remote(proxy, &init);
+                }
+            }
+        }
+        let mut closed = self.links.clone();
+        closed.retain(|(window, _), id| {
+            let peer = self.ports.get(id).and_then(|p| p.peer);
+            *window == proxy && !peer.is_some_and(|p| self.ports.contains_key(&p))
+        });
+        for ((_, name), id) in closed {
+            let Some((_, out)) = self.remote.get_mut(&proxy) else {
+                return;
+            };
+            if out.len() < MAX_WAITING {
+                out.push(format!("!{}", name.text()));
+                self.links.remove(&(proxy, name));
+                self.ports.remove(&id);
+            }
+        }
+    }
+
+    /// Takes in one line from the other side of `proxy`, for the window `target` or a port. The
+    /// other side checks what it writes, so what is no message was not written by a page.
+    fn take_in(&mut self, (proxy, target): (WindowId, WindowId), line: &str) -> Option<()> {
+        let sender_origin = self.windows.get(&proxy)?.origin.clone();
+        let (to, ports, data) = match Line::read(line)? {
+            Line::Closed(name) => {
+                let id = self.links.remove(&(proxy, name))?;
+                self.ports.remove(&id);
+                return Some(());
+            }
+            Line::Message { to, ports, data } => (to, ports, data),
+        };
+        // Only a port that went this way can be named, and what comes is for its peer here.
+        let to = match to {
+            Some(name) => Some(self.ports.get(self.links.get(&(proxy, name))?)?.peer?),
+            None => None,
+        };
+        let names: Vec<_> = (ports.iter())
+            .map(|&number| {
+                let ours = false;
+                (proxy, PortName { ours, number })
+            })
+            .collect();
+        let linked = self.links.keys().filter(|(p, _)| *p == proxy).count();
+        let new = names.iter().enumerate();
+        if linked + names.len() > MAX_LINKS
+            || self.ports.len() + 2 * names.len() > MAX_PORTS
+            || !{ new }.all(|(i, n)| !self.links.contains_key(n) && !names[..i].contains(n))
+        {
+            return None;
+        }
+        let first = self.next_port;
+        let last = first.checked_add(2 * names.len() as u64)?;
+        let ports: Vec<u64> = (first..last).step_by(2).map(|n| n + 1).collect();
+        let mut data = Message::from_remote(data, ports.clone())?;
+        if let Some(id) = to {
+            data = data.to(id, false);
+        }
+        self.next_port = last;
+        for (name, id) in names.into_iter().zip(ports) {
+            let port = |owner, peer| Port {
+                owner,
+                peer: Some(peer),
+                name: None,
+                started: owner.is_some(),
+            };
+            self.ports.insert(id, port(None, id + 1));
+            self.ports.insert(id + 1, port(Some(proxy), id));
+            self.links.insert(name, id + 1);
+        }
+        self.push(Work::Message {
+            target,
+            target_origin: TargetOrigin::Any,
+            sender: proxy,
+            sender_origin,
+            data,
+        });
+        Some(())
+    }
+
     /// Takes in `input` and gives what waits for the other side, as much as goes at once (see
     /// [`MAX_MAIL`]). The rest goes with the next exchange.
     pub(crate) fn exchange(&mut self, proxy: WindowId, input: &[String]) -> Option<Vec<String>> {
         // What was written in this turn goes along: there is no next one for a page that leaves.
-        let (mail, rest) = std::mem::take(&mut self.queue)
-            .into_iter()
-            .partition(|w| w.is_mail_for(proxy));
-        self.queue = rest;
-        for work in mail {
-            if let Some((_, init)) = self.message_for(&work) {
-                self.forward_remote(proxy, &init);
-            }
-        }
+        self.hand_over(proxy);
         let (target, out) = self.remote.get_mut(&proxy)?;
         let target = *target;
         let mut left = MAX_MAIL_BYTES;
@@ -835,16 +1035,8 @@ impl WindowTree {
         };
         let count = out.iter().take(MAX_MAIL).take_while(fits).count();
         let output = out.drain(..count).collect();
-        let origin = self.windows.get(&proxy)?.origin.clone();
-        // The other side checks what it writes, so one that is no message was not written by a page.
-        for data in input.iter().filter_map(|text| Message::from_remote(text)) {
-            self.push(Work::Message {
-                target,
-                target_origin: TargetOrigin::Any,
-                sender: proxy,
-                sender_origin: origin.clone(),
-                data,
-            });
+        for line in input {
+            self.take_in((proxy, target), line);
         }
         Some(output)
     }
@@ -948,7 +1140,7 @@ mod tests {
             (top.parent_of(id), top.frame_of(id)),
             (Some(f.top.id()), Some(node))
         );
-        let message = || Message::from_remote(r#"{"root":1}"#).expect("a number");
+        let message = || Message::from_remote(r#"{"root":1}"#, vec![]).expect("a number");
         top.post(id, TargetOrigin::Any, message());
         assert!(f.tree.borrow().has_work());
         let b = || at(origin("https://b.test/"));
@@ -1080,5 +1272,105 @@ mod tests {
         assert!(!f.tree.borrow().transient_activation(f.same.id(), now));
         f.tree.borrow_mut().notify_activation(new_top.id(), now);
         assert!(!f.tree.borrow().transient_activation(f.top.id(), now));
+    }
+
+    /// The tree of a page with a frame in another process: the page's window and its proxy.
+    fn linked() -> (WindowTree, WindowId, WindowId) {
+        let mut tree = WindowTree::default();
+        for (id, url) in [(1, "https://a.test/"), (2, "https://b.test/")] {
+            let entry = Entry {
+                document: id,
+                parent: (id == 2).then_some(1),
+                iframe: None,
+                origin: origin(url),
+                url: Url::parse(url).unwrap(),
+                activated_at: None,
+                sticky: false,
+                entered: false,
+            };
+            tree.windows.insert(id, entry);
+        }
+        tree.proxy(2, 1);
+        (tree, 1, 2)
+    }
+    fn mail(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn a_port_from_another_process_is_one_of_that_link_only() {
+        let (mut tree, page, proxy) = linked();
+        tree.exchange(proxy, &mail(&[r#"@:5 {"root":["port",0]}"#]))
+            .unwrap();
+        let Some(Work::Message { data, target, .. }) = tree.queue.pop_front() else {
+            panic!("no message");
+        };
+        let port = data.ports()[0];
+        assert_eq!((target, tree.ports.len()), (page, 2));
+        // Its peer hears what comes to it, and nothing comes to any other port.
+        let own = 1000;
+        for id in [own, own + 1] {
+            let peer = Some(if id == own { own + 1 } else { own });
+            let port = Port {
+                owner: Some(page),
+                peer,
+                name: None,
+                started: true,
+            };
+            tree.ports.insert(id, port);
+        }
+        let lines = [
+            r#"@o5: {"root":1}"#,
+            r#"@y5: {"root":2}"#,
+            r#"@o6: {"root":2}"#,
+            r#"@y1000: {"root":2}"#,
+            r#"@o1000: {"root":2}"#,
+            r#"@o+5: {"root":2}"#,
+            r#"@:5 {"root":2}"#,
+            r#"@:7,7 {"root":2}"#,
+            r#"@:8 {"root":["port",1]}"#,
+            r#"@:-1 {"root":2}"#,
+            r#"@: "#,
+            r#"@"#,
+            "!y1000",
+            "!o6",
+            "!",
+        ];
+        tree.exchange(proxy, &mail(&lines)).unwrap();
+        assert_eq!((tree.queue.len(), tree.ports.len()), (1, 4));
+        let Some(Work::Message { data, .. }) = tree.queue.pop_front() else {
+            panic!("no message");
+        };
+        assert_eq!(data.route(), Some((port, false)));
+        // The page answers, and closes it.
+        let peer = tree.ports[&port].peer.unwrap();
+        tree.push(Work::Message {
+            target: page,
+            target_origin: TargetOrigin::Any,
+            sender: page,
+            sender_origin: origin("https://a.test/"),
+            data: Message::from_remote(r#"{"root":3}"#, vec![])
+                .unwrap()
+                .to(peer, false),
+        });
+        tree.ports.remove(&port);
+        let out = tree.exchange(proxy, &[]).unwrap();
+        assert_eq!(out, [r#"@y5: {"nodes":[],"root":3.0}"#, "!y5"]);
+        assert_eq!((tree.ports.len(), tree.links.len()), (2, 0));
+    }
+
+    #[test]
+    fn another_process_cannot_take_all_the_ports() {
+        let (mut tree, _, proxy) = linked();
+        for i in 0..100 {
+            let line = format!(r#"@:{} {{"root":1}}"#, i);
+            tree.exchange(proxy, &[line]).unwrap();
+        }
+        assert_eq!(tree.links.len(), MAX_LINKS);
+        assert_eq!(tree.ports.len(), 2 * MAX_LINKS);
+        // Another document in the frame starts afresh.
+        tree.rehome(proxy, &Url::parse("https://c.test/").unwrap());
+        assert!(tree.links.is_empty());
+        assert!(tree.ports.values().all(|p| p.owner.is_none()));
     }
 }
