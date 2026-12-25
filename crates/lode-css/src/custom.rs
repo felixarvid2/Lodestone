@@ -315,6 +315,12 @@ pub(crate) fn contains_var_env(toks: &[Token]) -> bool {
     })
 }
 
+/// True when `toks` contain an `if()` function anywhere.
+pub(crate) fn contains_if(toks: &[Token]) -> bool {
+    toks.iter()
+        .any(|t| matches!(t, Token::Function(n) if n.eq_ignore_ascii_case("if")))
+}
+
 /// True when `toks` contain an `attr()` function anywhere.
 pub(crate) fn contains_attr(toks: &[Token]) -> bool {
     toks.iter()

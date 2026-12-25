@@ -542,9 +542,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   substituted; when none matches and there is no `else`, an empty token stream is substituted
   (invalid at computed-value time for a normal property, an empty value for a custom property).
   `var()`/`env()`/`attr()`, sibling functions and nested `if()` work inside branches, and `if()`
-  works in custom properties, `var()` fallbacks, `calc()` and `@supports`. Malformed conditions,
+  works in custom properties, `var()` fallbacks, `calc()`, `@supports` and generated `content`
+  (the chosen branch is parsed as a content list at computed-value time, and untyped `attr()`
+  there stays lazy for box generation). Malformed conditions,
   empty branches, unsupported tests and non-custom-property `style()` features make the
-  declaration invalid at parse time. Not supported: `if()` in `content`, in `@property`
+  declaration invalid at parse time. Not supported: `if()` in `@property`
   `initial-value`, and in `@media`/`@container` conditions; `style()` queries on regular
   properties; general-enclosed tests (invalid instead of false); media/print media other than
   the screen view. Style ranges compare one numeric custom property with one or two

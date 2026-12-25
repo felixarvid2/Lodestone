@@ -65,6 +65,9 @@ Last updated: 2026-12-24
   entry uses the image's laid-out width from the most recent layout (its last width when not
   rendered, otherwise the rest of the list or `100vw`), and the source is chosen again when a
   re-layout changes that width, in a bounded number of layout passes.
+- CSS `if()` (CSS Values 5) also substitutes in generated `content` (`::before` / `::after`):
+  its `style()`, `media()` and `supports()` conditions select a content list at computed-value
+  time, keeping untyped `attr()` lazy and the existing branch, nesting and token caps.
 - Test results (2026-12-17, Linux x86_64, Rust 1.97, `cargo test --workspace` on `main` at `9eb3c29`): 6280 passed, 0 failed, 13 ignored. `cargo fmt --all --check` and
   `cargo clippy --workspace --all-targets -- -D warnings` pass; `cargo deny check bans licenses
   sources` passes in CI.

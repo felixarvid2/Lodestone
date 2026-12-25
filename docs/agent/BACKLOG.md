@@ -5929,3 +5929,89 @@ that grows past about 800 changed lines.
   flip a query; `View::theme_color()` reads the current colour. Tests in
   `lodestone/tests/theme_color.rs` and `lode-fuzz/tests/regressions.rs`; caps in
   `docs/SECURITY_MODEL.md`.
+
+## CSS, layout and paint, part 36
+
+Ten tasks for the DeepSeek agent drawn from the gaps recorded in `docs/ENGINE_ROADMAP.md` (the
+feature status entries and next steps). The rules of part 28 apply: parsing and computed-value
+tests in `lode-css`, layout or pixel tests where the feature draws, a robustness test for every
+new parser path, bounded work with any new caps in `docs/SECURITY_MODEL.md`, an entry in
+`docs/features.toml`, and a plain note of what is not supported instead of a stub. Split a task
+that grows past about 800 changed lines.
+
+- [x] `if()` in generated `content` (CSS Values 5)
+  Make `content` accept `if()` substitution: parse the chosen branch's tokens as a content list
+  at computed-value time (with its `style()`/`media()`/`supports()` conditions, nesting, `var()`
+  and untyped `attr()` still lazy), keep malformed conditions invalid at parse time, and leave
+  token/branch/depth caps in place. Tests in `lode-css` and `lodestone` (including an incremental update and a robustness
+  case), updating the `if()` docs and feature note.
+  Done: `content` values containing `if()` now take the existing substitution-template path in
+  `physical_declarations` (`lode-css/src/custom.rs` `contains_if`, `parser.rs`); the selected
+  branch is parsed by the `content` parser at computed-value time, untyped `attr(name)` stays
+  lazy, a missing branch is invalid at computed-value time, and `@supports (content: if(...))`
+  holds. Tests in `lode-css/tests/if_function.rs`, `lodestone/tests/generated_content.rs` and
+  `incremental_relayout.rs`; roadmap and `features.toml` updated.
+- [ ] `@property` literal keyword syntax components
+  Accept literal identifier components in `@property` `syntax` strings (`auto | <length>`,
+  `none | auto`, with `+` and `#` multipliers) per CSS Properties and Values API 1 §2.1: match
+  identifiers ASCII case-insensitively, validate initial values and computed values, reject
+  malformed syntax and CSS-wide keyword components, and keep the existing rule and token caps.
+  Tests in `lode-css` and through `lodestone`, updating the `@property` docs and feature note.
+- [ ] Block containers: `justify-items` and direction-aware `justify-self` sides
+  In normal flow, apply the container's `justify-items` to block children whose `justify-self`
+  is `auto`, and resolve `justify-self`'s `left`, `right`, `self-start` and `self-end` against
+  the container's and item's directions (CSS Box Alignment 3 §6.1), including shrink-to-fit
+  widths when the effective alignment is not `stretch`, auto margins and overflow; floats stay
+  unaligned as before. Tests in `lode-layout` and `lodestone` for both directions, explicit and
+  auto widths, auto margins and the initial value; update docs and the feature note.
+- [ ] `::file-selector-button` for `<input type=file>`
+  Support the `::file-selector-button` pseudo-element (CSS Pseudo-Elements 4): match it on file
+  inputs, cascade the properties that apply to it (font, color, background, border, padding,
+  border-radius and the other box properties), keep the UA default look and disabled state, and
+  expose it to `getComputedStyle`. Tests in `lode-css`, `lode-layout`, `lode-paint` and
+  `lodestone` for author styles, pseudo-classes, incremental restyle and other elements,
+  with bounded matching; update docs and the feature note.
+- [ ] `path()` in `clip-path` and `shape-outside`
+  Accept `path()` with the SVG path grammar (absolute and relative move/line/horizontal/vertical
+  curve/smooth/quadratic/arc/close commands, implicit repeats, exponents) in `clip-path` and
+  `shape-outside` (CSS Shapes 1 §3.1, CSS Masking 1 §5), flatten it with the existing bounded
+  shape flattener and apply it to painting, hit testing and float exclusions under the existing
+  point limits; `url()`, `rect()`, `xywh()` and the SVG geometry boxes stay unsupported. Tests
+  for parsing, serialization, paint, hit tests and hostile path data; update docs and the
+  feature note.
+- [ ] `anchor-size()` inside `calc()`, `min()`, `max()` and `clamp()`
+  Allow `anchor-size()` terms inside the math functions in the sizing, margin and inset
+  properties CSS Anchor Positioning 1 §5.1 permits, resolving them against the chosen anchor
+  box during layout with the existing anchor work budgets and a fallback when the anchor is
+  missing or the work budget is spent. Tests in `lode-css`, `lode-layout` and `lodestone` for
+  each function, missing anchors, cycles and caps; update docs and the feature note.
+- [ ] `stretch` and `stretch()` on the inline-size properties
+  Accept `stretch` and `stretch(<length-percentage>)` on `width`, `min-width`, `max-width`,
+  `inline-size`, `min-inline-size` and `max-inline-size` (CSS Box Sizing 3 §3.2, Box Sizing 4
+  §4.2): the stretch-fit size is the containing block's width minus margins and box edges, a
+  percentage resolves against the containing block, floors and caps work as on the block axis,
+  and boxes without a definite containing block width keep `auto`; vertical writing modes stay
+  documented. Tests in `lode-css`, `lode-layout` and `lodestone`; update docs and the feature
+  note.
+- [ ] `url()` image sources in `mask-image`
+  Support `url()` sources in `mask-image` and the `mask` shorthand (CSS Masking 1 §6), loaded
+  through the existing image loader, policy checks and decode limits and painted with
+  `mask-mode` (`alpha`, `luminance` and `match-source`), `mask-repeat`, `mask-position`,
+  `mask-size`, `mask-origin`, `mask-clip` and `mask-composite` under the existing layer, tile
+  and pixel caps; masks stay hit-test neutral. Tests for loading, painting, layer composition
+  and caps; SVG `<mask>` references stay unsupported and are documented; update docs and the
+  feature note.
+- [ ] `CSS.registerProperty()` in script
+  Implement `CSS.registerProperty({name, syntax, inherits, initialValue})` (CSS Properties and
+  Values API 1 §4): validate the descriptor, register into the document's existing `@property`
+  registry, reject duplicates and invalid descriptors with the specified DOMException, make the
+  registered property visible to `var()`, `getComputedStyle`, transitions and incremental
+  restyles, and enforce the registration caps. Tests in `lode-css` and `lodestone` with
+  scripting, plus robustness for hostile descriptor objects; update docs and the feature note.
+- [ ] `calc()` in registered `<percentage>`, `<angle>` and `<integer>` values
+  Extend `@property` typed values to accept `calc()` (and percentage-with-calc in
+  `<length-percentage>`) for `<percentage>`, `<angle>`, `<integer>` and `<length-percentage>`
+  per CSS Properties and Values API 1 §2.1 and CSS Values 4: fold absolute calculations when the
+  initial value is registered, resolve relative units at computed-value time into the canonical
+  token, and reject non-computationally-independent initial values under the existing caps.
+  Tests in `lode-css` and through `lodestone`; update docs and the feature note.
