@@ -951,3 +951,15 @@ fn explicit_zero_slant_disables_the_implicit_axis_and_italic_faces_use_ital() {
         );
     }
 }
+
+#[test]
+fn an_icon_font_without_an_x_has_its_ascent_as_x_height() {
+    let ctx = FontContext::with_bundled_fonts();
+    let face = desc("Icons", (400, 400), WebStyle::Normal, &[]);
+    ctx.add_web_face(face, &font(OPSZ)).unwrap();
+    let icons = ctx.select_named(&q(400, false), &["Icons"]);
+    assert_ne!(ctx.shape(icons, 100.0, "x").glyphs[0].font, icons);
+    let ascent = ctx.metrics(icons, 100.0).ascent;
+    assert!(ascent > 0.0);
+    assert_eq!(ctx.x_height(icons, 100.0), ascent);
+}

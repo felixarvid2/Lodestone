@@ -1010,18 +1010,15 @@ pub(crate) fn menu_labels(doc: &Document, select: NodeId) -> u64 {
 }
 
 /// Which axes have size containment (CSS Containment 2 §3): `(inline, block)`. A box whose
-/// contents are skipped (`content-visibility: hidden`) and a `container-type: size` or `contain:
-/// size` box have both; `container-type: inline-size` and `contain: inline-size` have the inline
-/// axis only (writing mode is horizontal-tb, so the inline axis is the width).
+/// contents are skipped (`content-visibility: hidden`) has both; otherwise this is
+/// [`ComputedStyle::has_size_containment`], so `container-type: size` and `contain: size` have
+/// both axes, `inline-size` the inline axis only (writing mode is horizontal-tb, so the inline
+/// axis is the width), and non-atomic inline and internal table/ruby boxes are excluded.
 pub(crate) fn size_containment(style: &ComputedStyle) -> (bool, bool) {
     if style.content_visibility == lode_css::ContentVisibility::Hidden {
         return (true, true);
     }
-    let both =
-        style.container_type.has_full_size() || style.has_containment(lode_css::Contain::SIZE);
-    let inline = style.container_type.has_inline_size()
-        || style.has_containment(lode_css::Contain::INLINE_SIZE);
-    (both || inline, both)
+    style.has_size_containment()
 }
 
 /// Whether the style alone makes a block box establish a new block formatting context (CSS 2.1
@@ -1042,6 +1039,55 @@ pub(crate) fn establishes_bfc(style: &ComputedStyle) -> bool {
         || scrolls(style.overflow_y)
         || style.is_multicol()
         || style.align_content != lode_css::AlignContent::Stretch
+}
+
+/// Whether the children of a box with this style stack up as blocks do, with margins that collapse.
+pub(crate) fn holds_blocks(style: &ComputedStyle) -> bool {
+    matches!(
+        style.display,
+        Display::Block
+            | Display::ListItem
+            | Display::FlowRoot
+            | Display::FlowRootListItem
+            | Display::InlineBlock
+            | Display::TableCell
+    ) && !style.is_multicol()
+}
+
+/// The margins below the last content of the laid-out block container `b`, which does not let
+/// them out: those of its last in-flow blocks, and of the last boxes in these, that collapse (CSS
+/// 2.1 §8.3.1). Also the child they come after: `None` when no child has any height.
+pub(crate) fn end_margins(b: &crate::LayoutBox) -> (CollapsedMargin, Option<&crate::LayoutBox>) {
+    let mut set = CollapsedMargin::default();
+    let mut after = None;
+    let mut list = &b.children;
+    loop {
+        let last = list
+            .iter()
+            .rev()
+            .filter(|c| c.style.float == Float::None && !crate::box_gen::is_out_of_flow(&c.style))
+            .find(|c| {
+                set = set.join(c.dimensions.margin.bottom);
+                let through = c.dimensions.border_box().height <= 0. && !establishes_bfc(&c.style);
+                if through {
+                    set = set.join(c.dimensions.margin.top);
+                }
+                !through
+            });
+        after = after.or(last);
+        let Some(b) = last else { break };
+        let (d, s) = (&b.dimensions, &b.style);
+        let open = matches!(s.display, Display::Block | Display::ListItem)
+            && !establishes_bfc(s)
+            && matches!(s.height, LengthPercentageAuto::Auto)
+            && d.border.bottom == 0.
+            && d.padding.bottom == 0.;
+        if !open {
+            break;
+        }
+        list = &b.children;
+    }
+    (set, after)
 }
 
 /// Whether a block's block-start / block-end margin would be adjoining to its parent's if the

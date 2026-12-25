@@ -3,10 +3,11 @@
 use std::rc::Rc;
 
 use super::path::Clip;
-use lode_text::{Family, FontContext, FontQuery, PathCmd};
+use lode_css::{CanvasFont, FontStyle, GenericFamily};
+use lode_text::{FaceStyle, Family, FontContext, FontQuery, PathCmd};
 use serde_json::Value;
 use tiny_skia::{
-    self as sk, FillRule, Mask, Paint, Path, PathBuilder, PixmapMut, Point, Transform,
+    self as sk, BlendMode, FillRule, Mask, Paint, Path, PathBuilder, PixmapMut, Point, Transform,
 };
 
 pub(super) fn clamped(v: f64) -> f32 {
@@ -65,10 +66,59 @@ pub(super) struct Op<'a> {
 }
 
 impl Op<'_> {
+    /// `globalCompositeOperation`.
+    fn blend(&self) -> BlendMode {
+        use BlendMode as B;
+        match self.more["op"].as_str().unwrap_or_default() {
+            "source-in" => B::SourceIn,
+            "source-out" => B::SourceOut,
+            "source-atop" => B::SourceAtop,
+            "destination-over" => B::DestinationOver,
+            "destination-in" => B::DestinationIn,
+            "destination-out" => B::DestinationOut,
+            "destination-atop" => B::DestinationAtop,
+            "lighter" => B::Plus,
+            "copy" => B::Source,
+            "xor" => B::Xor,
+            "multiply" => B::Multiply,
+            "screen" => B::Screen,
+            "overlay" => B::Overlay,
+            "darken" => B::Darken,
+            "lighten" => B::Lighten,
+            "color-dodge" => B::ColorDodge,
+            "color-burn" => B::ColorBurn,
+            "hard-light" => B::HardLight,
+            "soft-light" => B::SoftLight,
+            "difference" => B::Difference,
+            "exclusion" => B::Exclusion,
+            "hue" => B::Hue,
+            "saturation" => B::Saturation,
+            "color" => B::Color,
+            "luminosity" => B::Luminosity,
+            _ => B::SourceOver,
+        }
+    }
+
+    /// Whether the operation changes the canvas outside what is drawn too: what is there goes
+    /// where the drawing is transparent.
+    fn unbounded(&self) -> bool {
+        use BlendMode as B;
+        let blend = self.blend();
+        [
+            B::SourceIn,
+            B::SourceOut,
+            B::DestinationIn,
+            B::DestinationAtop,
+            B::Source,
+        ]
+        .contains(&blend)
+    }
+
     /// Whether the command needs a surface of its own, or a conic gradient's.
     pub(super) fn needs_layer(&self) -> bool {
         let v = self.more;
-        v["filter"].is_string()
+        self.unbounded()
+            || v["filter"].is_string()
             || is_conic(&v["style"])
             || ["sx", "sy", "blur"].iter().any(|k| number(&v[*k]) != 0.)
     }
@@ -161,27 +211,37 @@ fn clip_mask(w: u32, h: u32, clip: &Clip) -> Option<Mask> {
 /// The metrics of a text, and its outline mapped by `matrix` if there is one.
 pub(super) fn text(
     fonts: &FontContext,
+    style: &CanvasFont,
     v: &Value,
     matrix: Option<Transform>,
 ) -> ([f32; 7], Option<Path>) {
-    let size = number(&v["size"]).clamp(0.1, 1024.);
-    let family = v["family"].as_str().unwrap_or("sans-serif");
+    let size = style.size.clamp(0.1, 1024.);
     let query = FontQuery {
-        family: match family {
-            "monospace" => Family::Monospace,
-            "serif" => Family::Serif,
-            _ => Family::SansSerif,
+        family: match style.family {
+            GenericFamily::Monospace => Family::Monospace,
+            GenericFamily::Serif => Family::Serif,
+            GenericFamily::SansSerif => Family::SansSerif,
         },
-        weight: if v["bold"] == true { 700 } else { 400 },
-        italic: v["italic"] == true,
+        weight: style.weight.clamp(100, 900),
+        italic: style.style != FontStyle::Normal,
     };
-    let font = fonts.select_named(&query, &[family]);
+    let face = FaceStyle {
+        weight: style.weight,
+        width: style.stretch,
+        slant: style.style.slant(),
+        synthesize_bold: true,
+    };
+    let font = fonts.select_styled(&query, &style.names, &face);
     let input = v["text"].as_str().unwrap_or("");
     let mut features = Vec::new();
     if v["kerning"] == "none" || (v["kerning"] == "auto" && v["render"] == "optimizeSpeed") {
         features.push((*b"kern", 0))
     }
-    let tag = match v["caps"].as_str().unwrap_or("") {
+    let caps = match v["caps"].as_str().unwrap_or("") {
+        "" | "normal" if style.small_caps => "small-caps",
+        caps => caps,
+    };
+    let tag = match caps {
         "small-caps" | "all-small-caps" => Some(*b"smcp"),
         "petite-caps" | "all-petite-caps" => Some(*b"pcap"),
         "titling-caps" => Some(*b"titl"),
@@ -308,8 +368,8 @@ pub(super) fn paint(canvas: &mut lode_dom::canvas::Canvas, op: &Op) {
             });
         }
     }
-    if filters.is_empty() {
-        raster(canvas, op, op.mask.as_deref());
+    if filters.is_empty() && !op.unbounded() {
+        raster(canvas, op, op.mask.as_deref(), op.blend());
         return;
     }
     let mut layer = lode_dom::canvas::Canvas {
@@ -318,30 +378,104 @@ pub(super) fn paint(canvas: &mut lode_dom::canvas::Canvas, op: &Op) {
         pixels: vec![0; canvas.pixels.len()],
         tainted: false,
     };
-    raster(&mut layer, op, None);
+    raster(&mut layer, op, None, BlendMode::SourceOver);
     let Some(size) = sk::IntSize::from_wh(w, h) else {
         return;
     };
     let Some(mut layer) = sk::Pixmap::from_vec(layer.pixels, size) else {
         return;
     };
-    if !lode_paint::filter_canvas(&mut layer, &filters) {
+    if !filters.is_empty() && !lode_paint::filter_canvas(&mut layer, &filters) {
         return;
     }
+    // A mask thins the source out, which is not what a clip means for an operation that also
+    // changes what the source leaves transparent: then the clip chooses between before and after.
+    let mask = op.mask.as_deref();
+    let before = mask
+        .filter(|_| op.unbounded())
+        .map(|m| (m, canvas.pixels.clone()));
     if let Some(mut dest) = PixmapMut::from_bytes(&mut canvas.pixels, w, h) {
         dest.draw_pixmap(
             0,
             0,
             layer.as_ref(),
-            &sk::PixmapPaint::default(),
+            &sk::PixmapPaint {
+                blend_mode: op.blend(),
+                ..Default::default()
+            },
             Transform::identity(),
-            op.mask.as_deref(),
+            mask.filter(|_| before.is_none()),
         );
+    }
+    if let Some((mask, before)) = before {
+        let pixels = canvas
+            .pixels
+            .chunks_exact_mut(4)
+            .zip(before.chunks_exact(4));
+        for ((after, before), &m) in pixels.zip(mask.data()) {
+            for (a, b) in after.iter_mut().zip(before) {
+                let sum = u32::from(*a) * u32::from(m) + u32::from(*b) * u32::from(255 - m);
+                *a = ((sum + 127) / 255) as u8;
+            }
+        }
     }
 }
 
+/// Whether pixels drawn with `t` fall on pixels.
+fn is_whole(t: &Transform) -> bool {
+    t.sx == 1. && t.sy == 1. && t.kx == 0. && t.ky == 0. && t.tx.fract() == 0. && t.ty.fract() == 0.
+}
+
+/// The pixels `part` of an image, halved as long as `t` draws them at half their size or less:
+/// reading four pixels for each that is drawn would skip most of the others. Returns them with
+/// the transform that draws them where `t` draws the image.
+fn reduced(src: sk::PixmapRef, part: sk::Rect, t: Transform) -> Option<(sk::Pixmap, Transform)> {
+    let (left, top) = (part.left().floor(), part.top().floor());
+    let mut w = (part.right().ceil() - left) as usize;
+    let mut h = (part.bottom().ceil() - top) as usize;
+    let stride = src.width() as usize;
+    let mut data = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        let start = ((top as usize + y) * stride + left as usize) * 4;
+        data.extend_from_slice(src.data().get(start..start + w * 4)?);
+    }
+    let mut t = t.pre_translate(left, top);
+    while w > 1 && t.sx.hypot(t.ky) <= 0.5 {
+        let half = w.div_ceil(2);
+        let mut next = Vec::with_capacity(half * h * 4);
+        for row in data.chunks_exact(w * 4) {
+            for pair in row.chunks(8) {
+                for c in 0..4 {
+                    let (a, b) = (pair[c], pair.get(4 + c).copied().unwrap_or(pair[c]));
+                    next.push((u16::from(a) + u16::from(b)).div_ceil(2) as u8);
+                }
+            }
+        }
+        (data, w, t) = (next, half, t.pre_scale(2., 1.));
+    }
+    while h > 1 && t.kx.hypot(t.sy) <= 0.5 {
+        let half = h.div_ceil(2);
+        let mut next = Vec::with_capacity(w * half * 4);
+        for rows in data.chunks(w * 8) {
+            let (a, b) = rows.split_at(w * 4);
+            let b = if b.is_empty() { a } else { b };
+            let sums = a.iter().zip(b).map(|(a, b)| u16::from(*a) + u16::from(*b));
+            next.extend(sums.map(|s| (s / 2) as u8));
+        }
+        (data, h, t) = (next, half, t.pre_scale(1., 2.));
+    }
+    let size = sk::IntSize::from_wh(w as u32, h as u32)?;
+    Some((sk::Pixmap::from_vec(data, size)?, t))
+}
+
 /// Draws the part of an image that the command names.
-fn image(pix: &mut PixmapMut, op: &Op, src: &lode_image::DecodedImage, mask: Option<&Mask>) {
+fn image(
+    pix: &mut PixmapMut,
+    op: &Op,
+    src: &lode_image::DecodedImage,
+    mask: Option<&Mask>,
+    blend_mode: BlendMode,
+) {
     let mut a: Vec<_> = op.more["image"]
         .as_array()
         .into_iter()
@@ -380,21 +514,42 @@ fn image(pix: &mut PixmapMut, op: &Op, src: &lode_image::DecodedImage, mask: Opt
         .pre_translate(dx, dy)
         .pre_scale(dw / sw, dh / sh)
         .pre_translate(-sx, -sy);
+    let smooth = op.more["sharp"] != true && !is_whole(&tr);
+    let small = if smooth {
+        let Some(small) = reduced(pixels, part, tr) else {
+            return;
+        };
+        Some(small)
+    } else {
+        None
+    };
+    let (pixels, quality, local) = match &small {
+        // The shader is in the coordinates of the image, which the rectangle is in.
+        Some((small, t)) => {
+            let Some(back) = tr.invert() else { return };
+            (
+                small.as_ref(),
+                sk::FilterQuality::Bilinear,
+                back.pre_concat(*t),
+            )
+        }
+        None => (pixels, sk::FilterQuality::Nearest, Transform::identity()),
+    };
     let paint = Paint {
-        shader: sk::Pattern::new(
-            pixels,
-            sk::SpreadMode::Pad,
-            sk::FilterQuality::Nearest,
-            op.alpha,
-            Transform::identity(),
-        ),
-        anti_alias: false,
+        shader: sk::Pattern::new(pixels, sk::SpreadMode::Pad, quality, op.alpha, local),
+        anti_alias: smooth,
+        blend_mode,
         ..Default::default()
     };
     pix.fill_rect(part, &paint, tr, mask);
 }
 
-fn raster(canvas: &mut lode_dom::canvas::Canvas, op: &Op, mask: Option<&Mask>) {
+fn raster(
+    canvas: &mut lode_dom::canvas::Canvas,
+    op: &Op,
+    mask: Option<&Mask>,
+    blend_mode: BlendMode,
+) {
     let v = op.more;
     let (tile, own);
     let mut mask = mask;
@@ -405,14 +560,17 @@ fn raster(canvas: &mut lode_dom::canvas::Canvas, op: &Op, mask: Option<&Mask>) {
     let (alpha, matrix) = (op.alpha, op.matrix);
     if op.kind == Kind::Image {
         if let Some(src) = op.source {
-            image(&mut pix, op, src, mask);
+            image(&mut pix, op, src, mask, blend_mode);
         }
         return;
     }
     let Some(p) = &op.path else {
         return;
     };
-    let mut paint = Paint::default();
+    let mut paint = Paint {
+        blend_mode,
+        ..Default::default()
+    };
     if op.kind == Kind::Clear {
         paint.blend_mode = sk::BlendMode::Clear
     } else if let Some(src) = op.source {
@@ -454,7 +612,11 @@ fn raster(canvas: &mut lode_dom::canvas::Canvas, op: &Op, mask: Option<&Mask>) {
         paint.shader = sk::Pattern::new(
             tile,
             sk::SpreadMode::Repeat,
-            sk::FilterQuality::Nearest,
+            if v["sharp"] == true || is_whole(&tr) {
+                sk::FilterQuality::Nearest
+            } else {
+                sk::FilterQuality::Bilinear
+            },
             alpha,
             tr,
         );

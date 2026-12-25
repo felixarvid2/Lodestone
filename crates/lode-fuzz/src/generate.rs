@@ -2979,6 +2979,7 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         post: (rng.below(2) == 0).then(|| "text/plain".into()),
         name: (rng.below(2) == 0).then(|| "\"".repeat(rng.below(2049) as usize)),
         sandbox: Some("allow-scripts".into()),
+        scrolls: true,
     };
     let page = "https://site.test/a?b".to_string();
     let (message, body) = match rng.below(30) {

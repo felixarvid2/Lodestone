@@ -337,6 +337,34 @@ pub(super) fn not_hidden(doc: &Document, nodes: &[NodeId]) -> Vec<bool> {
         .collect()
 }
 
+/// The answers for a document that is never rendered: no element has a box, and a computed
+/// style is empty.
+struct Unrendered;
+
+impl LayoutHost for Unrendered {
+    fn bounding_rect(&mut self, _: &mut Document, _: NodeId) -> Result<[f64; 4], LayoutError> {
+        Ok([0.0; 4])
+    }
+    fn client_rects(&mut self, _: &mut Document, _: NodeId) -> Result<Vec<[f64; 4]>, LayoutError> {
+        Ok(Vec::new())
+    }
+    fn computed_value(
+        &mut self,
+        _: &mut Document,
+        _: NodeId,
+        _: Pseudo,
+        _: &str,
+    ) -> Result<Option<String>, LayoutError> {
+        Ok(Some(String::new()))
+    }
+}
+
+/// The slot of a document that is never rendered.
+pub(super) fn unrendered() -> LayoutSlot {
+    let host: Box<dyn LayoutHost> = Box::new(Unrendered);
+    Rc::new(RefCell::new(Some(host)))
+}
+
 /// The page lease: holds the host while a script runs, `None` otherwise.
 pub type LayoutSlot = Rc<RefCell<Option<Box<dyn LayoutHost>>>>;
 

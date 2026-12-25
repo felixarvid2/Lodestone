@@ -26,6 +26,20 @@ const MAX_WRITTEN: usize = 4 << 20;
 pub(super) struct InsertionPoint {
     open: Option<String>,
     total: usize,
+    /// How many times the document of a blank frame was opened.
+    pub(super) opened: u32,
+}
+
+impl InsertionPoint {
+    /// `document.open()` of a blank frame's document.
+    pub(super) fn start(&mut self) {
+        self.open = Some(String::new());
+        self.opened = self.opened.wrapping_add(1);
+    }
+    /// `document.close()` of one.
+    pub(super) fn finish(&mut self) {
+        self.open = None;
+    }
 }
 
 impl crate::JsContext {
@@ -64,6 +78,10 @@ fn write(this: &JsValue, args: &[JsValue], line: bool, ctx: &mut Context) -> JsR
         text.push('\n');
     }
     let mut point = s.insertion.borrow_mut();
+    let frame = s.frame.get().is_some();
+    if frame && point.open.is_none() {
+        point.start();
+    }
     let total = point.total + text.len();
     let Some(open) = &mut point.open else {
         return Ok(JsValue::undefined());
@@ -75,6 +93,14 @@ fn write(this: &JsValue, args: &[JsValue], line: bool, ctx: &mut Context) -> JsR
         ));
     }
     open.push_str(&text);
+    if frame {
+        // Nothing else parses this document: what is written so far is its content.
+        let text = open.clone();
+        point.total = total;
+        drop(point);
+        markup::replace_document(&s, &text)?;
+        return Ok(JsValue::undefined());
+    }
     point.total = total;
     Ok(JsValue::undefined())
 }

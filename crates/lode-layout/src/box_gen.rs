@@ -880,10 +880,14 @@ impl Builder<'_> {
         }
     }
 
-    /// The `alt` text of a broken `<img>` `el` that shows it: non-empty after trimming ASCII
+    /// The `alt` text of a broken `<img>` or image button `el` that shows it: non-empty after trimming ASCII
     /// white space, cut to [`crate::replaced::MAX_ALT_CHARS`] characters.
     fn alt_text(&self, el: NodeId) -> Option<Arc<str>> {
         let e = self.doc.element(el)?;
+        // `alt` means nothing on other elements, such as the `<svg>` of an icon library.
+        if !(self.doc.is_element(el, "img") || self.doc.is_element(el, "input")) {
+            return None;
+        }
         let alt = match e.attr("alt") {
             Some(alt) => alt,
             None if e.name == "input" => "Submit",
@@ -2829,6 +2833,11 @@ impl Builder<'_> {
         out: &mut Vec<Child>,
     ) {
         let mut outer = boxed_clone(style);
+        // The segment is an anonymous box, not the ruby element's principal box: containment
+        // does not apply to ruby boxes (CSS Containment 2 §3), so it must not leak into the
+        // synthetic boxes cloned from their styles.
+        outer.contain = lode_css::Contain::NONE;
+        outer.container_type = lode_css::ContainerType::Normal;
         outer.display = Display::InlineBlock;
         outer.width = LengthPercentageAuto::Auto;
         outer.height = LengthPercentageAuto::Auto;
@@ -2878,6 +2887,8 @@ impl Builder<'_> {
     /// A synthetic block box for one ruby base or annotation.
     fn ruby_box(&self, part: RubyPart, text_align: TextAlign) -> BoxNode {
         let mut s = boxed_clone(&part.style);
+        s.contain = lode_css::Contain::NONE;
+        s.container_type = lode_css::ContainerType::Normal;
         s.display = Display::Block;
         s.width = LengthPercentageAuto::Auto;
         s.height = LengthPercentageAuto::Auto;

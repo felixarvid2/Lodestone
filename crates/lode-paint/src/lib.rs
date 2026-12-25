@@ -63,7 +63,8 @@
 //! is composited onto the surface below (the backdrop) with the mode. A group that does not fit
 //! the layer caps is painted straight into the surface below with normal blending, so its
 //! content shows, unblended and not isolated. `isolation: isolate` on a box that already has a
-//! group (opacity < 1, transform, filter) adds no extra surface.
+//! group (opacity < 1, transform, filter) adds no extra surface. Any other stacking context
+//! is a group in the same way when a box that blends paints in it, except the root.
 //!
 //! Painting order: CSS 2.1 Appendix E. Positioned boxes and stacking contexts with the same
 //! `z-index` paint in document tree order ([`lode_layout::LayoutBox::order`]), although layout puts
@@ -113,7 +114,7 @@ mod mask;
 mod png_encode;
 mod shade;
 mod targets;
-pub mod transform;
+pub use lode_layout::transform;
 
 pub use damage::{Damage, DamageRect, damage, paint_bounds, paint_rects_in};
 
@@ -2700,6 +2701,18 @@ fn build_lists(
                     || has_backdrop
                     || clip_shape.is_some()
                     || mask.is_some();
+                let Collected {
+                    layered: mut entries,
+                    floats,
+                } = collect_entries(b, frame, true, doc, None, &adopted);
+                // A stacking context is an isolated group (Compositing and Blending 1 §3.2): what
+                // blends inside it never blends with what is behind it. The surface is only
+                // needed when something does. The root's group holds the canvas.
+                let isolated = b.style.isolate
+                    || (canvas_of(b).is_none()
+                        && entries
+                            .iter()
+                            .any(|e| e.b.style.mix_blend_mode != lode_css::BlendMode::Normal));
                 // A fixed box is placed relative to the viewport: its whole subtree, outside every
                 // other group, is moved by the scroll at raster time. Inside a transformed or
                 // filtered ancestor (or another fixed box) it is placed relative to that
@@ -2755,7 +2768,7 @@ fn build_lists(
                     && outermost
                     && !has_backdrop
                     && b.style.mix_blend_mode == lode_css::BlendMode::Normal
-                    && !b.style.isolate
+                    && !isolated
                     && b.style.perspective.is_none()
                     && matches!(incoming, Incoming::Flat(None))
                     && !matches!(projection, Some(transform::BoxTransform::Projective(_)))
@@ -2772,7 +2785,7 @@ fn build_lists(
                     ));
                 }
                 let mode = b.style.mix_blend_mode;
-                if mode != lode_css::BlendMode::Normal || (b.style.isolate && !grouped) {
+                if mode != lode_css::BlendMode::Normal || (isolated && !grouped) {
                     out.push_blend(mode);
                     stack.push(Work::PopBlend);
                 }
@@ -2815,10 +2828,6 @@ fn build_lists(
                     canvas_of(b),
                     None,
                 );
-                let Collected {
-                    layered: mut entries,
-                    floats,
-                } = collect_entries(b, frame, true, doc, None, &adopted);
                 if let Some(p) = persp {
                     for e in &mut entries {
                         if e.direct && e.stacking && matches!(e.incoming, Incoming::Flat(_)) {

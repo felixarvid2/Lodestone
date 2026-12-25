@@ -1616,7 +1616,7 @@ pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
 }
 
 /// A computed `calc()` against a known basis (font-size and line-height percentages).
-fn calc_px(c: &SCalc, ctx: &Ctx, base: f32) -> f32 {
+pub(crate) fn calc_px(c: &SCalc, ctx: &Ctx, base: f32) -> f32 {
     match resolve_calc(c, ctx) {
         Resolved::Px(p) => p,
         Resolved::Percent(p) => p / 100.0 * base,
@@ -6256,6 +6256,32 @@ fn animate_pseudo(
     has_transition
 }
 
+/// Whether `el` generates a replaced box (HTML `img`, form controls, `canvas`, `video` or
+/// `iframe`, or an outermost SVG `svg`). These are atomic inline-level boxes when `display` is
+/// `inline`, not non-atomic inlines (CSS Display 3 §2.2), so containment applies to them.
+fn is_replaced_element(doc: &Document, el: lode_dom::NodeId, inside_svg: bool) -> bool {
+    let Some(e) = doc.element(el) else {
+        return false;
+    };
+    match e.namespace {
+        lode_dom::Namespace::Html => matches!(
+            e.name.as_str(),
+            "img"
+                | "canvas"
+                | "video"
+                | "iframe"
+                | "input"
+                | "textarea"
+                | "select"
+                | "button"
+                | "meter"
+                | "progress"
+        ),
+        lode_dom::Namespace::Svg => !inside_svg && e.name == "svg",
+        _ => false,
+    }
+}
+
 /// `d` as it is computed for elements that have no choice of an inner display type. A form control
 /// is a block or an atomic inline whatever table part or list item its style makes it, as in
 /// browsers, and what has no contents to show has no box with `contents` (CSS Display 3 §2.5.1).
@@ -7557,6 +7583,14 @@ impl<'a, 'o> Pass<'a, 'o> {
             *next_id += 1;
             result_id = *next_id;
         }
+        let replaced = is_replaced_element(doc, el, inside_svg);
+        if replaced != style.replaced {
+            style.replaced = replaced;
+            // It follows from the name of the element, like `display` above.
+            share_source = None;
+            *next_id += 1;
+            result_id = *next_id;
+        }
         // A native check box or radio button has no room for a frame of its own.
         let no_padding = || Edges::all(LengthPercentage::Px(0.0));
         if data.name == "input"
@@ -7712,6 +7746,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     inside_svg,
                 );
                 spare.give(c2);
+                fs.replaced = is_replaced_element(doc, el, inside_svg);
                 if !f.tactic.is_none() {
                     apply_try_tactic(&mut fs, f.tactic);
                 }
@@ -7781,6 +7816,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 // The root's box is blockified in its starting style too (the other display
                 // fix-ups, of floats and out-of-flow boxes, are in `compute_element_into`).
                 ss.display = own_display(doc, el, ss.display);
+                ss.replaced = is_replaced_element(doc, el, inside_svg);
                 if Some(el) == *root_el {
                     ss.display = root_display(ss.display);
                 }
