@@ -14,9 +14,12 @@
 //! (`japanese`, `korean-hangul`, `korean-hanja`, `simp-chinese`, `trad-chinese`,
 //! `cjk-ideographic`). The Korean styles space their groups as §7.1.2 specifies.
 //!
+//! The predefined `ethiopic-numeric` style of §7.2 is its own custom algorithm over the range
+//! 1 to infinity with the suffix `"/ "`; zero and negative values use the `decimal` fallback.
+//!
 //! Deviations, all deliberate:
-//! - `ethiopic-numeric` (§7.2) and additional styles such as `lower-hexadecimal` are not defined:
-//!   they are unknown names and render as `decimal`.
+//! - Additional styles such as `lower-hexadecimal` are not defined: they are unknown names and
+//!   render as `decimal`.
 //! - `speak-as` is parsed (an invalid value is dropped) and ignored. `symbols()` and images
 //!   (`url()` symbols) are not supported: a descriptor with an image is invalid.
 //! - Pad lengths count `char`s, not grapheme clusters, and not the `negative` sign (the sign is
@@ -102,6 +105,9 @@ pub enum System {
     /// The custom algorithm of a complex predefined East Asian style (§7.1); author rules
     /// cannot select it.
     Complex(ComplexStyle),
+    /// The custom algorithm of the predefined `ethiopic-numeric` style (§7.2); author rules
+    /// cannot select it.
+    EthiopicNumeric,
 }
 
 /// An inclusive range; `i64::MIN` / `i64::MAX` stand for `infinite`.
@@ -393,8 +399,8 @@ pub(crate) fn parse_counter_style_rule(
         System::Numeric | System::Alphabetic => have(2),
         System::Additive => r.additive.as_ref().is_some_and(|a| !a.is_empty()),
         System::Extends(_) => r.symbols.is_none() && r.additive.is_none(),
-        // Author rules cannot select the complex predefined algorithm.
-        System::Complex(_) => false,
+        // Author rules cannot select the custom predefined algorithms.
+        System::Complex(_) | System::EthiopicNumeric => false,
     };
     if !valid {
         diags.push(format!(
@@ -451,6 +457,7 @@ impl<'a> Resolved<'a> {
                 | System::Numeric
                 | System::Additive
                 | System::Complex(_)
+                | System::EthiopicNumeric
         )
     }
     fn in_range(&self, n: i64) -> bool {
@@ -714,6 +721,7 @@ fn generate(r: &Resolved<'_>, n: i64) -> Option<String> {
         }
         System::Extends(_) => None,
         System::Complex(kind) => complex_repr(*kind, n),
+        System::EthiopicNumeric => ethiopic_repr(n),
     }
 }
 
@@ -914,6 +922,71 @@ fn complex_repr(kind: ComplexStyle, n: i64) -> Option<String> {
     Some(out)
 }
 
+/// The tens symbols of `ethiopic-numeric` (10 to 90), CSS Counter Styles 3 §7.2.
+const ETHIOPIC_TENS: [char; 9] = [
+    '\u{1372}', '\u{1373}', '\u{1374}', '\u{1375}', '\u{1376}', '\u{1377}', '\u{1378}', '\u{1379}',
+    '\u{137A}',
+];
+/// The unit symbols of `ethiopic-numeric` (1 to 9).
+const ETHIOPIC_UNITS: [char; 9] = [
+    '\u{1369}', '\u{136A}', '\u{136B}', '\u{136C}', '\u{136D}', '\u{136E}', '\u{136F}', '\u{1370}',
+    '\u{1371}',
+];
+/// ፻ (U+137B): after each odd-indexed non-zero two-digit group.
+const ETHIOPIC_HUNDRED: char = '\u{137B}';
+/// ፼ (U+137C): after each even-indexed group except the least significant.
+const ETHIOPIC_TEN_THOUSAND: char = '\u{137C}';
+
+/// The representation of `n` in `ethiopic-numeric`, by the algorithm of CSS Counter Styles 3
+/// §7.2: split into groups of two digits from the least significant digit; if a group is zero,
+/// is the most significant group and valued 1, or has an odd index and is valued 1, drop its
+/// digits; replace the remaining tens and units digits with their Ethiopic characters; put ፻
+/// after each odd-indexed group that was not originally zero and ፼ after each even-indexed
+/// group except group zero; concatenate from the most significant group. `None` below 1 (the
+/// style's range starts at 1, so zero and negatives use the fallback). An `i64` has at most
+/// ten groups, so the work and output are bounded independent of the value.
+fn ethiopic_repr(n: i64) -> Option<String> {
+    if n < 1 {
+        return None;
+    }
+    if n == 1 {
+        return Some(ETHIOPIC_UNITS[0].to_string());
+    }
+    // Least significant two-digit group first; an `i64` has at most ten groups.
+    let mut groups = [0u8; 10];
+    let mut len = 0;
+    let mut left = n;
+    while left > 0 {
+        groups[len] = (left % 100) as u8;
+        len += 1;
+        left /= 100;
+    }
+    let last = len - 1;
+    let mut out = String::with_capacity(len * 3);
+    for i in (0..len).rev() {
+        let value = groups[i];
+        let remove = value == 0 || (value == 1 && (i == last || i % 2 == 1));
+        if !remove {
+            let tens = value / 10;
+            let units = value % 10;
+            if tens > 0 {
+                out.push(ETHIOPIC_TENS[usize::from(tens - 1)]);
+            }
+            if units > 0 {
+                out.push(ETHIOPIC_UNITS[usize::from(units - 1)]);
+            }
+        }
+        if i % 2 == 1 {
+            if value != 0 {
+                out.push(ETHIOPIC_HUNDRED);
+            }
+        } else if i != 0 {
+            out.push(ETHIOPIC_TEN_THOUSAND);
+        }
+    }
+    Some(out)
+}
+
 // ---------- the predefined counter styles (CSS Counter Styles 3 §6) ----------
 
 fn builtin_map() -> &'static HashMap<Arc<str>, CounterStyleRule> {
@@ -981,6 +1054,15 @@ fn complex(name: &str, kind: ComplexStyle) -> CounterStyleRule {
     r.suffix = Some(Arc::from(d.suffix));
     r.range = Some(vec![COMPLEX_RANGE]);
     r.fallback = Some(Arc::from("cjk-decimal"));
+    r
+}
+
+/// The predefined `ethiopic-numeric` style of §7.2: its own algorithm over the range 1 to
+/// infinity with the suffix `"/ "` and the initial values of the other descriptors.
+fn ethiopic_numeric(name: &str) -> CounterStyleRule {
+    let mut r = CounterStyleRule::blank(name, System::EthiopicNumeric);
+    r.range = Some(vec![(1, i64::MAX)]);
+    r.suffix = Some(Arc::from("/ "));
     r
 }
 
@@ -1280,6 +1362,7 @@ pub fn builtin_rules() -> Vec<CounterStyleRule> {
         // §6.4 gives no `fallback`, so values outside the symbols use decimal.
         v.push(r);
     }
+    v.push(ethiopic_numeric("ethiopic-numeric"));
     // The complex longhand East Asian styles of §7.1 with the legacy names of §7.1, then the
     // current names and aliases of the editor's draft.
     for (name, kind) in [
@@ -1342,6 +1425,23 @@ mod tests {
         assert_eq!(
             repr("japanese-informal", -10_000_000_000_000_000),
             "-10000000000000000"
+        );
+    }
+
+    #[test]
+    fn ethiopic_numeric_is_bounded_and_handles_i64_extremes() {
+        // The spec's examples (§7.2), including the second one beyond an i32.
+        assert_eq!(repr("ethiopic-numeric", 78010092), "፸፰፻፩፼፺፪");
+        assert_eq!(repr("ethiopic-numeric", 780100000092), "፸፰፻፩፼፼፺፪");
+        assert_eq!(repr("ethiopic-numeric", 0), "0");
+        assert_eq!(repr("ethiopic-numeric", -1), "-1");
+        assert_eq!(repr("ethiopic-numeric", i64::MIN), i64::MIN.to_string());
+        // Ten two-digit groups: the work and output stay bounded for any i64.
+        let max = repr("ethiopic-numeric", i64::MAX);
+        assert_eq!(max, "፱፻፳፪፼፴፫፻፸፪፼፫፻፷፰፼፶፬፻፸፯፼፶፰፻፯");
+        assert_eq!(
+            repr("ethiopic-numeric", 8_888_888_888_888_888_888),
+            "፰፻፹፰፼፹፰፻፹፰፼፹፰፻፹፰፼፹፰፻፹፰፼፹፰፻፹፰"
         );
     }
 }
