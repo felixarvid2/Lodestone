@@ -594,7 +594,9 @@ lists the shared properties in definition order. Examples include
   after a list has a listener or the page has read the screen orientation.
 - `ranges.js` installs `Range`, `Selection`, the selection getters and the document factories,
   `CaretPosition`, `StaticRange`, `Highlight`, `HighlightRegistry` and `CSS.highlights` together.
-  They share private position handles. The editor uses a private snapshot
+  They share private position handles. A range uses a private CSSOM View factory
+  for rectangle lists. Creating a range alone leaves that binding lazy.
+  The editor uses a private snapshot
   of both live endpoints and their direction. A `beforeinput` listener can
   move the selection. The editor reads it again and checks the editing
   host before committing a change.
@@ -902,7 +904,9 @@ Grid reports the computed track list, retaining fr units and auto repeats. Layou
 per-track used-value list for CSSOM. Layers follow the lists retained by the cascade.
 Grid area serialization stops at 1 MiB.
 
-`getClientRects()` returns up to 16,384 viewport-relative fragments. Offset and client
+`getClientRects()` on elements and ranges returns a snapshot of up to 16,384
+viewport-relative fragments. The iterable `DOMRectList` supports indexing,
+`length` and `item()`. The individual `DOMRect` objects are mutable. Offset and client
 metrics use untransformed layout. Element scroll offsets support both axes and clamp
 to the layout scroll range. The top-level viewport scrolls vertically (`scrollX` is
 zero). `scrollTo`, `scrollBy` and `scrollIntoView` honor the host's scroll behavior.
@@ -1335,6 +1339,9 @@ false. These are compatibility values independent of the host. A document gets
 
 A node iterator follows removals and cross-document adoption of its root.
 Each document has 256 live iterator slots and a separate 256 live range slots.
+An attribute can hold a live range at offset zero. It is its own root and has
+no children. The range keeps its slot and has no painted extent. Static ranges
+reject attribute and doctype endpoints with `InvalidNodeTypeError`.
 Adoption reserves every required iterator slot before copying any node. If the
 destination is full it throws `QuotaExceededError` without detaching the source.
 Importing a copy takes no iterator slots. If a filter removes a candidate it

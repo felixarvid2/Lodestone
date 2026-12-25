@@ -81,14 +81,32 @@
             }
         });
     }
-    method(proto, "getClientRects", function () {
-        const list = fragments(this);
-        define(list, "item", {__proto__:null,value(i){
+    const rectLists=new P.WeakMap();
+    function entries(list){
+        const values=P.weakMapGet(rectLists,list);
+        if(!values)throw new P.TypeError("Expected DOMRectList");
+        return values;
+    }
+    class DOMRectList {
+        constructor(){
+            const key=arguments[0],values=arguments[1];
+            if(key!==token)throw new P.TypeError("Illegal constructor");
+            P.weakMapSet(rectLists,this,values);
+            for(let i=0;i<values.length;i++)
+                define(this,i,{__proto__:null,value:values[i],enumerable:true});
+        }
+        get length(){return entries(this).length}
+        item(i){
+            const values=entries(this);
+            if(!arguments.length)throw new P.TypeError("Missing index");
             const index=i>>>0;
-            return index<list.length&&P.hasOwn(list,index)?list[index]:null;
-        }});
-        return list;
-    });
+            return index<values.length?values[index]:null;
+        }
+        [P.iterator](){return P.arrayValues(entries(this))}
+    }
+    const rectList=values=>new DOMRectList(token,values);
+    expose(window,"DOMRectList",{__proto__:null,value:DOMRectList,writable:true,configurable:true});
+    method(proto, "getClientRects", function () {return rectList(fragments(this))});
     function behaviorOf(value){
         if(value===undefined)return "auto";
         const s=P.String(value);
@@ -175,4 +193,5 @@
                 g[5] + (y >= 0 && y+r.height <= g[3] ? 0 : delta(y, r.height, g[3], place)));
         }
     });
+    return {__proto__:null,fragments,rectList};
 })

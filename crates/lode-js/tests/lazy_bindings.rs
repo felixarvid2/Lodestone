@@ -118,7 +118,7 @@ const NAMES: &str = r#"(() => {
         "Headers","FormData","FormDataEvent","Request","Response","fetch",
         "CustomElementRegistry","customElements",
         "PerformanceObserver","PerformanceObserverEntryList","PerformanceEntry","PerformanceMark","PerformanceMeasure","PerformanceResourceTiming",
-        "PerformanceNavigationTiming","PerformancePaintTiming","VisualViewport","scroll","scrollTo","scrollBy","DOMMatrix","DOMMatrixReadOnly","DOMPoint","DOMPointReadOnly","DOMQuad",
+        "PerformanceNavigationTiming","PerformancePaintTiming","VisualViewport","DOMRectList","scroll","scrollTo","scrollBy","DOMMatrix","DOMMatrixReadOnly","DOMPoint","DOMPointReadOnly","DOMQuad",
         "FontFace","FontFaceSet","FontFaceSetLoadEvent","IdleDeadline",
         "requestIdleCallback","cancelIdleCallback","CanvasRenderingContext2D", "Gamepad", "GamepadEvent", "GamepadButton", "GamepadHapticActuator", "SpeechSynthesis", "SpeechSynthesisVoice", "SpeechSynthesisUtterance", "SpeechSynthesisEvent", "SpeechSynthesisErrorEvent", "CSSStyleValue", "CSSKeywordValue", "CSSNumericValue", "CSSUnitValue", "CSSMathValue", "CSSMathSum", "CSSMathProduct", "CSSMathNegate", "CSSMathInvert", "CSSMathMin", "CSSMathMax", "CSSMathClamp", "CSSUnparsedValue", "CSSImageValue", "CSSTransformValue", "CSSMatrixComponent", "CSSTranslate", "CSSScale", "CSSRotate", "StylePropertyMap", "StylePropertyMapReadOnly", "CSSPropertyRule", "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory", "SecurityPolicyViolationEvent", "ReportingObserver", "Sanitizer", "TextMetrics", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
         "ImageBitmap", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "CSSGroupingRule", "CSSConditionRule",
@@ -239,6 +239,7 @@ fn touch(c: &mut Page) {
         "typeof CustomElementRegistry",
         "typeof PerformanceObserver",
         "typeof VisualViewport",
+        "typeof DOMRectList",
         "typeof DOMMatrix",
         "typeof FontFace",
         "typeof IdleDeadline",
@@ -876,6 +877,7 @@ const TRIGGERS: &[&str] = &[
     "performance.getEntries()",
     "typeof visualViewport.width",
     "typeof VisualViewport",
+    "typeof DOMRectList",
     // This bare realm has no layout lease. A layout read installs
     // the binding before the native query reports InvalidStateError.
     "try { void scrollX; throw 1 } catch(e) { if(e.name!=='InvalidStateError') throw e }",

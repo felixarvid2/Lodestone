@@ -1,8 +1,9 @@
 // Live boundaries are owned by lode_dom. Build private edit plans before
 // touching the tree. The lazy installer uses only the original node operations,
 // primordials and immutable captures made before any page script.
-(function (P, share, K, track, access, textRects, paintSelection, paintHighlights, caret, parse) {
+(function (P, share, captured, track, access, textRects, paintSelection, paintHighlights, caret, parse) {
     "use strict";
+    const K=captured[0],view=captured[1];
     const states=new P.WeakMap(), selections=new P.WeakMap(), selectionStates=new P.WeakMap(), token={};
     const get=P.weakMapGet, set=P.weakMapSet, cmp=K.cmp, root=K.root;
     const contains=K.contains, dispatch=P.dispatchEvent, document=P.page;
@@ -39,7 +40,13 @@
     function state(r){const s=get(states,r);if(!s)throw new Invalid("Illegal invocation");return s;}
     function selected(s){return get(selectionStates,s)??failReceiver()}
     function failReceiver(){throw new Invalid("Illegal invocation")}
-    const points=r=>access(state(r).handle);
+    // An Attr is its own root with length zero. It has a wrapper but no
+    // tree slot. Keep charging the live position and collapse its painted
+    // extent to the document while both endpoints are on the attribute.
+    function points(r){
+        const s=state(r);
+        return s.attr?[s.attr,0,s.attr,0]:access(s.handle);
+    }
     function changed(s){
         paintSelection(s.doc,s.range?state(s.range).handle:null);
         if(s.queued)return;
@@ -49,7 +56,10 @@
     function assign(r,a,x,b,y){
         const s=state(r),doc=owner(a);
         if(doc!==s.doc){s.handle=track(doc,false);s.doc=doc;}
-        access(s.handle,a,x,b,y);
+        const attr=type(a)===2?a:null;
+        if(attr)access(s.handle,doc,0,doc,0);
+        else access(s.handle,a,x,b,y);
+        s.attr=attr;
         const sel=get(selections,doc);
         if(sel && selected(sel).range===r)changed(selected(sel));
     }
@@ -124,7 +134,7 @@
         flatten(plan(points(r)),it=>{
             const n=it.node;
             let list;
-            if(type(n)===1)list=K.rects(n);
+            if(type(n)===1)list=view().fragments(n);
             else if(isText(n))list=textRects(n,it.from??0,it.to??length(n));
             else return;
             for(let i=0;i<list.length&&out.length<16384;i++)push(out,list[i]);
@@ -145,7 +155,7 @@
         constructor(t,doc){
             super(token);
             if(t!==token)doc=document;
-            set(states,this,{__proto__:null,doc,handle:track(doc,false)});
+            set(states,this,{__proto__:null,doc,attr:null,handle:track(doc,false)});
         }
         get commonAncestorContainer(){const p=points(this);return common(p[0],p[2]);}
         setStart(n,x){boundary(this,n,x,false);}
@@ -167,8 +177,10 @@
             return compare(p[i],p[i+1],q[j],q[j+1]);
         }
         comparePoint(n,x){
-            x>>>=0;valid(n,x);
+            x>>>=0;
             const q=points(this),a=q[0],i=q[1],b=q[2],j=q[3];
+            if(root(n)!==root(a))fail("WrongDocumentError");
+            valid(n,x);
             return compare(n,x,a,i)<0?-1:compare(n,x,b,j)>0?1:0;
         }
         isPointInRange(n,x){return root(n)===root(this.startContainer) && this.comparePoint(n,x)===0;}
@@ -186,7 +198,7 @@
         detach(){}
         insertNode(n){
             const value=points(this),a=value[0],x=value[1];
-            if(type(a)===8||type(a)===7||a===n||contains(n,a)||type(n)===9)fail("HierarchyRequestError");
+            if(type(a)===2||type(n)===2||type(a)===8||type(a)===7||a===n||contains(n,a)||type(n)===9)fail("HierarchyRequestError");
             const text=isText(a),p=text?parent(a):a;
             if(!p)fail("HierarchyRequestError");
             if(owner(n)!==owner(p))fail("WrongDocumentError");
@@ -200,11 +212,12 @@
         createContextualFragment(markup){
             const start=points(this)[0];
             if(!arguments.length)throw new Invalid("Missing markup");
-            return parse(start,markup);
+            return parse(type(start)===2?owner(start):start,markup);
         }
         surroundContents(wrapper){
             const t=type(wrapper);
             if(t===9||t===10||t===11)fail("InvalidNodeTypeError");
+            if(t===2||type(points(this)[0])===2)fail("HierarchyRequestError");
             const items=plan(points(this));
             for(let i=0;i<items.length;i++)if(items[i].children)fail("InvalidStateError");
             const content=edit(this,"extract");
@@ -224,9 +237,7 @@
             return out;
         }
         getClientRects(){
-            const out=P.setPrototypeOf(rectangles(this),P.arrayPrototype);
-            def(out,"item",{__proto__:null,value:i=>{i>>>=0;return i<out.length?out[i]:null}});
-            return out;
+            return view().rectList(rectangles(this));
         }
         getBoundingClientRect(){
             const list=rectangles(this);
@@ -406,7 +417,7 @@
             if(start===undefined)throw new Invalid("Missing start offset");
             const x=start>>>0;
             root(a);root(b);
-            if(type(a)===10||type(b)===10)fail("InvalidNodeTypeError");
+            if(type(a)===2||type(b)===2||type(a)===10||type(b)===10)fail("InvalidNodeTypeError");
             set(fixed,this,{__proto__:null,a,x,b,y});
         }
     }
