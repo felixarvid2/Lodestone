@@ -784,3 +784,36 @@ fn a_picture_shown_much_smaller_is_averaged() {
         assert_px(&f, x, 8, [255, 223, 223, 255]);
     }
 }
+
+#[test]
+fn canvas_url_layer_follows_the_root_background_clip() {
+    let tile = solid(10, 10, RED);
+    let page = |clip: &str| {
+        format!(
+            "<!DOCTYPE html><style>html{{margin:0;box-sizing:border-box;width:100px;\
+             height:100px;border:10px solid transparent;padding:10px;\
+             background-image:{tile};background-size:10px 10px;background-repeat:repeat;\
+             background-clip:{clip}}}body{{margin:0}}</style><body></body>"
+        )
+    };
+    let render = |clip: &str| {
+        let (_e, mut v) = view(100, 100);
+        v.load_html(&page(clip), Url::parse("https://example.test/").unwrap());
+        v.render()
+    };
+    let f = render("border-box");
+    assert_px(&f, 5, 5, RED);
+    assert_px(&f, 50, 50, RED);
+    assert_px(&f, 99, 99, RED);
+    let f = render("padding-box");
+    assert_px(&f, 5, 5, WHITE);
+    assert_px(&f, 15, 15, RED);
+    assert_px(&f, 50, 50, RED);
+    assert_px(&f, 95, 95, WHITE);
+    let f = render("content-box");
+    assert_px(&f, 5, 5, WHITE);
+    assert_px(&f, 15, 15, WHITE);
+    assert_px(&f, 25, 25, RED);
+    assert_px(&f, 75, 75, RED);
+    assert_px(&f, 85, 85, WHITE);
+}
