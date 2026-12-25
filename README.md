@@ -35,10 +35,12 @@ Last updated: 2026-12-24
   subject compound of `:not()`/`:is()`/`:where()`, and attribute namespaces resolve from
   `xmlns` declarations under the matcher budget.
 - List boxes (`<select multiple>` or `size > 1`) style `option` and `optgroup` rows with the
-  author's CSS (background, colour, font, padding and the other box properties), paint a
-  disabled option greyed (`option:disabled`, overridable by author rules) and a hovered row with
-  a hover highlight that leaves the selection unchanged; click and keyboard selection are
-  unchanged.
+  author's CSS (background, colour, font, padding and the other box properties), show each
+  shown `optgroup`'s `label` as a non-selectable row above its options (inheriting the group's
+  text properties and greyed when the group is disabled, `optgroup:disabled`), paint a disabled
+  option greyed (`option:disabled`, overridable by author rules) and a hovered row with a hover
+  highlight that leaves the selection unchanged; click and keyboard selection skip group label
+  rows, and clicking a label changes no selection.
 - The CSS `contain` property (CSS Containment 2): `none | strict | content | [ size ||
   inline-size || layout || style || paint ]`, with `layout` and `paint` establishing a
   formatting context, stacking context and positioned containing block, `paint` clipping to
