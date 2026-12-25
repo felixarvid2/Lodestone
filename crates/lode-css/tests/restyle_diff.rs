@@ -1230,10 +1230,10 @@ fn what_a_has_answered_is_known_after_children_come_and_go() {
         assert_eq!(styled.first_difference(&full, doc), None);
         done.recomputed
     };
-    // The first time, every card is asked.
+    // Nothing is known yet, but only the card that it came to can have another answer.
     let b = doc.create_element("b", vec![]);
     doc.append_child(card(&doc, 3), b).unwrap();
-    step(&mut doc);
+    assert!(step(&mut doc) <= 6);
     for (parent, name) in [(body, "u"), (main, "u"), (main, "img"), (x, "b")] {
         let n = doc.create_element(name, vec![]);
         doc.append_child(parent, n).unwrap();

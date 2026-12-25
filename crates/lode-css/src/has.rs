@@ -14,7 +14,9 @@
 //!
 //! Where elements only came or went, most arguments (`:has(.badge)`) need not be matched again:
 //! a match that was not there needs a new element with that class, and one that was there stays
-//! if nothing went (see [`HasRule::stays`]).
+//! if nothing went (see [`HasRule::stays`]). The same tells what an answer was that is not known.
+//! And most `:has()` of a big sheet look for something that the page does not have at all: the
+//! names of the document say so for every anchor at once.
 
 use std::collections::{HashMap, HashSet};
 
@@ -23,7 +25,7 @@ use lode_dom::{Document, ElementData, NodeId};
 use crate::invalidation::Targets;
 use crate::restyle::DirtyRoot;
 use crate::selector::{
-    AnchorKey, HasRule, HasRules, MatchBudget, NamesOfNew, SiblingIndex, has_matches,
+    AnchorKey, HasRule, HasRules, MatchBudget, NamesOfNew, SiblingIndex, has_matches, names_of,
 };
 
 /// `:has()` node visits that one restyle spends on finding out what changed. The anchors after
@@ -33,10 +35,28 @@ const VISITS: u64 = 200_000;
 const MAX_ANSWERS: usize = 8192;
 /// Most inserted elements whose names are looked at.
 const MAX_NEW: usize = 2000;
+/// Most names kept of the document. They are looked up again when there are more.
+const MAX_NAMES: usize = 1 << 16;
 
 /// Whether an element had what the `:has()` rule with this index asks for, at the last restyle.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Answers(HashMap<(NodeId, u32), bool, lode_dom::NodeHashing>);
+pub(crate) struct Answers {
+    known: HashMap<(NodeId, u32), bool, lode_dom::NodeHashing>,
+    /// Every name that an element of the document has, once a change asked for it, and maybe
+    /// some that one had.
+    names: Option<NamesOfNew>,
+}
+
+/// Whether an element has a name that is needed for a match of a `:has()`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Needed {
+    /// Maybe.
+    There,
+    /// None has now.
+    Missing,
+    /// None has now, and none had at the last restyle.
+    NeverThere,
+}
 
 /// What must be recomputed for an anchor.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -84,6 +104,7 @@ pub(crate) fn invalidate(
     mut reach: impl FnMut(NodeId, Reach, &Targets),
 ) -> Option<()> {
     if rules.is_empty() {
+        answers.names = None;
         return Some(());
     }
     answers.forget_changed(doc, rules, roots, classes.as_deref());
@@ -108,9 +129,21 @@ pub(crate) fn invalidate(
         }
         sibling_rules |= rule.sibling;
     }
+    let had_names = answers.follow_names(doc, roots, concerned.contains(&true));
     if !concerned.contains(&true) {
         return Some(());
     }
+    let needed: Vec<Needed> = rules
+        .all()
+        .iter()
+        .map(|rule| match &answers.names {
+            Some(names) if !rule.host && rule.is_without(names) => match had_names {
+                true => Needed::NeverThere,
+                false => Needed::Missing,
+            },
+            _ => Needed::There,
+        })
+        .collect();
     // Only elements came and went, and nothing about the others that the rule reads changed.
     let new = (changed.tree && !roots.iter().any(|r| r.subtree))
         .then(|| {
@@ -132,26 +165,44 @@ pub(crate) fn invalidate(
             (!read).then(|| [false, true].map(|known| rule.stays(known, names, removed)))
         })
         .collect();
+    let came: lode_dom::NodeSet = roots.iter().flat_map(|r| r.added.iter().copied()).collect();
+    let is_new = |node: NodeId| {
+        !came.is_empty()
+            && std::iter::successors(Some(node), |&n| doc.node(n).parent())
+                .any(|n| came.contains(&n))
+    };
     let mut budget = MatchBudget::new(VISITS).with_has_budget(VISITS);
     let mut anchor = |node: NodeId, data: &ElementData, as_sibling: bool| {
         rules.for_anchor(data, |i| {
             let rule = &rules.all()[i as usize];
-            if !concerned[i as usize] || (as_sibling && !rule.sibling) {
+            let needed = needed[i as usize];
+            if !concerned[i as usize]
+                || (as_sibling && !rule.sibling)
+                || needed == Needed::NeverThere
+            {
                 return;
             }
-            if let Some(stays) = stays[i as usize]
-                && let Some(&known) = answers.0.get(&(node, i))
+            let stays = stays[i as usize];
+            if let Some(stays) = stays
+                && let Some(&known) = answers.known.get(&(node, i))
                 && stays[usize::from(known)]
             {
                 return;
             }
-            let now = (!rule.host)
-                .then(|| has_matches(&rule.args, doc, node, siblings, &mut budget))
-                .flatten();
+            let now = match needed {
+                Needed::There if rule.host => None,
+                Needed::There => has_matches(&rule.args, doc, node, siblings, &mut budget),
+                Needed::Missing | Needed::NeverThere => Some(false),
+            };
             let before = match now {
-                Some(now) => answers.0.insert((node, i), now),
+                Some(now) => {
+                    let known = answers.known.insert((node, i), now);
+                    // What would have stayed if it had been the other was not.
+                    let told = stays.is_some_and(|s| s[usize::from(!now)]);
+                    known.or_else(|| (told && !is_new(node)).then_some(now))
+                }
                 None => {
-                    answers.0.remove(&(node, i));
+                    answers.known.remove(&(node, i));
                     None
                 }
             };
@@ -188,16 +239,40 @@ pub(crate) fn invalidate(
             }
         }
     }
-    if answers.0.len() > MAX_ANSWERS {
-        answers.0.clear();
+    if answers.known.len() > MAX_ANSWERS {
+        answers.known.clear();
     }
     Some(())
 }
 
 impl Answers {
+    /// Brings the names of the document up to date with what `roots` changed. Whether they were
+    /// known before; `find`: they are looked up if not.
+    fn follow_names(&mut self, doc: &Document, roots: &[&DirtyRoot], find: bool) -> bool {
+        if self.names.as_ref().is_some_and(|n| n.len() > MAX_NAMES) {
+            self.names = None;
+        }
+        let Some(names) = &mut self.names else {
+            if find {
+                self.names = NamesOfNew::of(doc, std::iter::once(doc.root()), usize::MAX);
+            }
+            return false;
+        };
+        let below = roots.iter().filter(|r| r.subtree).map(|r| r.node);
+        let came = roots.iter().flat_map(|r| r.added.iter().copied());
+        for top in below.chain(came).filter(|&n| doc.get(n).is_some()) {
+            let elements = doc.descendants(top).filter_map(|n| doc.element(n));
+            names.add(elements.flat_map(names_of));
+        }
+        let other = roots.iter().filter(|r| !r.attrs.is_empty());
+        let other = other.filter_map(|r| doc.element(r.node));
+        names.add(other.flat_map(names_of));
+        true
+    }
+
     /// Keeps the answers of the rules `old` for those of them that are among the rules `new`.
     pub(crate) fn renumber(&mut self, old: &HasRules, new: &HasRules) {
-        if self.0.is_empty() {
+        if self.known.is_empty() {
             return;
         }
         let now: Vec<Option<u32>> = old
@@ -206,7 +281,7 @@ impl Answers {
             .map(|a| new.all().iter().position(|b| a.asks_the_same(b)))
             .map(|i| i.map(|i| i as u32))
             .collect();
-        self.0 = std::mem::take(&mut self.0)
+        self.known = std::mem::take(&mut self.known)
             .into_iter()
             .filter_map(|((node, i), known)| Some(((node, now[i as usize]?), known)))
             .collect();
@@ -222,7 +297,7 @@ impl Answers {
         roots: &[&DirtyRoot],
         classes: Option<&[String]>,
     ) {
-        if self.0.is_empty() {
+        if self.known.is_empty() {
             return;
         }
         let with = |name: &str| -> lode_dom::NodeSet {
@@ -233,7 +308,7 @@ impl Answers {
         // Where nothing more is known, anything below may have come.
         let below: lode_dom::NodeSet = roots.iter().filter(|r| r.subtree).map(|r| r.node).collect();
         let came: lode_dom::NodeSet = roots.iter().flat_map(|r| r.added.iter().copied()).collect();
-        self.0.retain(|(node, i), _| {
+        self.known.retain(|(node, i), _| {
             let renamed = match rules.all().get(*i as usize).map(HasRule::key) {
                 Some(AnchorKey::Any | AnchorKey::Tag(_)) => false,
                 Some(AnchorKey::Class(c)) => {

@@ -1681,6 +1681,8 @@ pub(crate) struct HasRule {
     /// arguments look at names and states, not at places (`:has(p:empty)`) or at any element
     /// (`:has(> *)`).
     subjects: Option<Subjects>,
+    /// Names of which the last element of every match has one, if there are such.
+    last: Option<Vec<Name>>,
 }
 
 impl HasRule {
@@ -1701,6 +1703,12 @@ impl HasRule {
             Pos::Anc => Some(crate::has::Reach::Subtree),
             Pos::Sib | Pos::Both => Some(crate::has::Reach::Siblings),
         }
+    }
+
+    /// Whether no element can match the arguments when all have only `names`.
+    pub(crate) fn is_without(&self, names: &NamesOfNew) -> bool {
+        let last = self.last.as_ref();
+        last.is_some_and(|any| !any.iter().any(|n| names.0.contains(n)))
     }
 
     /// Whether an answer that is `known` stays when elements with `names` are inserted, and
@@ -1735,11 +1743,19 @@ pub(crate) enum Name {
     Attr(u32),
 }
 
-/// The names that inserted elements have.
-#[derive(Debug, Default)]
+/// The names that inserted elements have, or those of the document.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct NamesOfNew(std::collections::HashSet<Name>);
 
 impl NamesOfNew {
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn add(&mut self, other: impl Iterator<Item = Name>) {
+        self.0.extend(other);
+    }
+
     /// Of the elements `added` and those below them; `None` when they are more than `most`.
     pub(crate) fn of(
         doc: &Document,
@@ -1768,6 +1784,20 @@ pub(crate) fn names_of(e: &ElementData) -> impl Iterator<Item = Name> + '_ {
         .chain(e.classes().map(|c| Name::Class(folded(c))))
         .chain(e.id().map(|id| Name::Id(folded(id))))
         .chain(e.attrs.iter().map(|a| Name::Attr(folded(&a.name))))
+        // What a selector names is without the prefix.
+        .chain(e.attrs.iter().filter_map(|a| {
+            let (_, local) = a.name.split_once(':')?;
+            Some(Name::Attr(folded(local)))
+        }))
+}
+
+/// See [`HasRule::last`].
+fn last_of(args: &[Relative]) -> Option<Vec<Name>> {
+    let mut any_of = Vec::new();
+    for r in args {
+        name_of(&r.parts.last()?.compound, &mut any_of)?;
+    }
+    Some(any_of)
 }
 
 /// See [`HasRule::subjects`].
@@ -2151,6 +2181,7 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                         )
                     }),
                     subjects: subjects_of(rels),
+                    last: last_of(rels),
                 };
                 f.global |= !f.has.add(rule, to);
             }
