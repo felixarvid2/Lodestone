@@ -481,7 +481,7 @@ The parent then:
 2. counts a start against the 48 of the page, so two servers that send a frame back and forth end;
 3. ends the old renderer with its services, sockets, storage and the frames inside it;
 4. tells the owner's renderer the new origin (`Move`), and goes on only if the CSP of the owner lets
-   a redirect lead there. The owner does not learn the address. Its messages to the old document that
+   a redirect lead there. The owner first gets what the old document wrote before it left. It does not learn the address. Its messages to the old document that
    still wait are dropped, and from here `event.origin` and `targetOrigin` mean the new origin;
 5. starts a renderer and services for the new origin, with the same sandbox flags and ancestors.
    `X-Frame-Options` and `frame-ancestors` of the new page apply.
@@ -684,6 +684,9 @@ cookies.
   name that later leads to this machine or the local network is refused (DNS rebinding). If its
   service has to be started again, a public page's gets public addresses only; an intranet page
   with a name must then be reloaded. Frames reach at most what the page that owns them reaches.
+- A sandboxed document without `allow-same-origin` is a stranger to the page's own origin too (D29). All
+  its subresources go this way, without cookies and with `Origin: null` or none. The service refuses
+  a request to the page's own origin that names the page.
 - The engine still applies CORS, CSP, integrity, `nosniff` and the opaque response rules. They
   protect a page from its own scripts, not from a compromised renderer: that one can read every
   public answer. Without cookies and private addresses this is what anyone can fetch, except for

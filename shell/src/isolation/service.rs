@@ -497,7 +497,11 @@ fn get_foreign(
         req.mode = RequestMode::Cors;
         req.cors_tainting = true;
         req.tainted_origin = *sender == Sender::Null;
-        req.initiator = Some(Origin::of(root));
+        req.initiator = Some(if *sender == Sender::Null {
+            Origin::opaque()
+        } else {
+            Origin::of(root)
+        });
     }
     let mut bytes = Vec::new();
     let careful = Preflight {

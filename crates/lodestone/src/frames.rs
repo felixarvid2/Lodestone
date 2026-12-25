@@ -4407,6 +4407,7 @@ impl FrameDoc {
                 window.as_ref().map(crate::windows::WindowHandle::context),
                 &crate::net::ScriptNet {
                     top_level: top_level.cloned(),
+                    strangers: (owner.origins.first()).is_some_and(|page| !page.is_opaque()),
                     fetcher: fetcher.clone(),
                     ..net.clone()
                 },

@@ -1143,9 +1143,9 @@ documents is not consulted, by design).
   `same-origin` credentials mode, no `no-cors` image or sheet is origin-clean), and
   `X-Frame-Options: SAMEORIGIN` refuses a frame such a document embeds. Unchanged on purpose: CSP
   `'self'`, mixed content and the referrer still use the document URL (the policy's self-origin, as
-  browsers do for sandboxed documents); a script in an opaque document has no network client at all
-  (no `fetch()`, XHR, external scripts or modules: stricter than browsers, which would send
-  `Origin: null`); and an opaque document's canvas treats every non-`data:` image as tainted, even a
+  browsers do for sandboxed documents); the scripts of such a frame load
+  classic scripts and modules and use `fetch()` and XHR as `Origin: null` when the page in the tab has a
+  real origin (D29), but no WebSocket, worker or `blob:` script; and an opaque document's canvas treats every non-`data:` image as tainted, even a
   CORS-approved one (stricter). Credentials
   mode `omit` (and `same-origin` towards another origin) sends and stores no cookies, on top of the cookie
   jar's own third-party policy. The CORS origin and credentials checks cap each value at
@@ -1645,8 +1645,10 @@ started, plus the pool-refusal deadline (10 s) if the full worker queue held it 
 The frame's script services use the frame's own origin: the response URL's for `http(s)`, the
 owner's origin value (never one recomputed from a URL) for `srcdoc`, `about:blank` and `blob:`, a fresh
 opaque origin for `data:` and for a `sandbox` without `allow-same-origin`. A `srcdoc` frame of a
-page loaded with `load_html` (opaque) is therefore opaque too. An opaque origin gets no
-`fetch()`, no external classic scripts and no modules. Scripts, `fetch()` and modules follow the
+page loaded with `load_html` (opaque) is therefore opaque too, and neither the page nor
+any opaque frame in it gets `fetch()`, external classic scripts or modules. An opaque frame of a page
+from the web gets them as a stranger: every server, its own included, sees `Origin: null`, or no
+`Origin` for a classic script, and must answer `*` or `null` for what a script may read (D29). Scripts, `fetch()` and modules follow the
 frame's own CSP (header and `<meta>`, or the parent's for `srcdoc`, `about:blank` and `blob:`), and the
 embedder's `ResourcePolicy`. The parent's policy is the one in force when the frame is created
 (`csp::InForce`): its policy when it was built, plus every `<meta>` policy seen among the
@@ -3400,7 +3402,8 @@ these facts:
   request has a 10 second deadline. `View::stop` and page destruction cancel pending
   work. The host tracks at most 1000 script elements created by script. Integrity
   metadata is capped at 16 KiB and 64 tokens.
-- **Script Fetch.** Available to HTTP(S) documents with a transport. Opaque pages have no client.
+- **Script Fetch.** Available to HTTP(S) documents with a transport. Opaque pages have no client; an opaque
+  frame of a page from the web has one that sends `Origin: null` (D29).
   Only HTTP(S) URLs without embedded credentials are accepted. Each hop is constrained by URL
   policy, `connect-src` with `default-src` fallback and the embedder's resource policy.
   Removing a CSP meta element cannot revoke restrictions already seen by a script.

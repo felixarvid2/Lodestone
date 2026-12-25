@@ -116,6 +116,14 @@ pub(crate) enum Work {
     IframeLoad { parent: WindowId, iframe: NodeId },
 }
 
+impl Work {
+    /// Whether it is a message to `window` itself, not to a port.
+    fn is_mail_for(&self, window: WindowId) -> bool {
+        matches!(self, Work::Message { target, data, .. }
+            if *target == window && data.route().is_none())
+    }
+}
+
 /// A document's place in the tree as that of its window, for as long as it lives.
 pub(crate) struct WindowHandle {
     tree: Tree,
@@ -789,6 +797,7 @@ impl WindowTree {
         if let Some((_, out)) = self.remote.get_mut(&proxy) {
             out.clear();
         }
+        self.queue.retain(|w| !w.is_mail_for(proxy));
     }
     /// Called only after message_for verified the actual target origin.
     pub(crate) fn forward_remote(&mut self, target: WindowId, init: &MessageEventInit) -> bool {
@@ -807,6 +816,16 @@ impl WindowTree {
     /// Takes in `input` and gives what waits for the other side, as much as goes at once (see
     /// [`MAX_MAIL`]). The rest goes with the next exchange.
     pub(crate) fn exchange(&mut self, proxy: WindowId, input: &[String]) -> Option<Vec<String>> {
+        // What was written in this turn goes along: there is no next one for a page that leaves.
+        let (mail, rest) = std::mem::take(&mut self.queue)
+            .into_iter()
+            .partition(|w| w.is_mail_for(proxy));
+        self.queue = rest;
+        for work in mail {
+            if let Some((_, init)) = self.message_for(&work) {
+                self.forward_remote(proxy, &init);
+            }
+        }
         let (target, out) = self.remote.get_mut(&proxy)?;
         let target = *target;
         let mut left = MAX_MAIL_BYTES;

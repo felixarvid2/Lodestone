@@ -407,7 +407,11 @@ impl Fetcher for Transport {
                 Box::new(Cursor::new(bytes)),
             ))
         };
-        if r.url.origin() != self.own.origin() && !matches!(kind, Kind::Document | Kind::Frame) {
+        // The page's own service speaks in its name, which a sandboxed document must not have.
+        let boxed = (r.initiator.as_ref()).is_some_and(lode_net::Origin::is_opaque);
+        if (boxed || r.url.origin() != self.own.origin())
+            && !matches!(kind, Kind::Document | Kind::Frame)
+        {
             return answer(self.foreign(r, kind, cancel)?);
         }
         let going =
@@ -887,8 +891,12 @@ impl Page {
         self.left |= self.lock.left();
         if self.left {
             match cmd {
-                Message::Exchange { .. } => {
-                    return Ok((Message::Letters { loaded: false }, vec![]));
+                // But for what it wrote before it left.
+                Message::Exchange { id, .. } => {
+                    let last = (self.embedded.filter(|_| id == 0))
+                        .and_then(|token| self.view.embedded_messages(token, &[]));
+                    let (loaded, mail) = last.unwrap_or_default();
+                    return Ok((Message::Letters { loaded }, lode_ipc::join_mail(&mail)));
                 }
                 Message::Survey => return Ok((Message::Surfaces(vec![]), vec![])),
                 _ => {}

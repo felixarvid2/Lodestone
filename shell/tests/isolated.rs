@@ -2762,7 +2762,7 @@ fn a_public_page_cannot_reach_this_machine_through_another_name() {
     use lode_ipc::{Kind, Message, Sender, receive, send};
     let sink = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = sink.local_addr().unwrap().port();
-    let ask = |root: &str, urls: &[String]| {
+    let ask_as = |sender: Sender, root: &str, urls: &[String]| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
             .args(["--foreign-service", "--allow-network", root])
             .stdin(Stdio::piped())
@@ -2783,7 +2783,7 @@ fn a_public_page_cannot_reach_this_machine_through_another_name() {
                     content_type: None,
                     credentials: false,
                     cookie: None,
-                    sender: Sender::Unnamed,
+                    sender,
                     referrer: None,
                 };
                 send(&mut input, &message, &[]).unwrap();
@@ -2797,6 +2797,7 @@ fn a_public_page_cannot_reach_this_machine_through_another_name() {
         assert!(!child.wait().unwrap().success());
         answers
     };
+    let ask = |root: &str, urls: &[String]| ask_as(Sender::Unnamed, root, urls);
     let here = [
         format!("http://127.0.0.1:{port}/"),
         format!("http://localhost:{port}/"),
@@ -2810,10 +2811,15 @@ fn a_public_page_cannot_reach_this_machine_through_another_name() {
         sink.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
-    // The page's own origin has a service of its own.
+    // The page's own origin has a service of its own. This one asks there for a sandboxed document,
+    // which is a stranger to it: never in the name of the page, and by the same rule for addresses.
     let site = Accounts::new("127.0.0.1", |_, _| page("", "ok"));
     let own = site.url.origin().ascii_serialization();
-    assert_eq!(ask(&own, &[site.url.to_string()]), [false]);
+    let urls = [site.url.to_string()];
+    assert_eq!(ask_as(Sender::Own, &own, &urls), [false]);
+    assert!(site.seen("").is_empty());
+    assert_eq!(ask(&own, &urls), [true]);
+    assert_eq!(site.seen(""), ["GET / | - | - | - | - | "]);
     assert_eq!(ask("http://127.0.0.1:8", &[site.url.to_string()]), [true]);
 }
 
@@ -4104,7 +4110,8 @@ fn the_beginning_of_a_page_is_enough_to_ask_for_its_script() {
 }
 
 /// As when a payment goes by way of a bank: the frame of a shop goes to a third origin with a form,
-/// and from there back to the shop. Each page is told apart by its own origin.
+/// and from there back to the shop. Each page is told apart by its own origin. Each goes on in the turn
+/// in which it wrote its last message, which arrives all the same.
 #[test]
 fn a_frame_of_another_origin_goes_on_to_others_and_back_to_its_owners() {
     static URLS: std::sync::OnceLock<[String; 3]> = std::sync::OnceLock::new();
@@ -4137,7 +4144,7 @@ fn a_frame_of_another_origin_goes_on_to_others_and_back_to_its_owners() {
             "",
             &format!(
                 "<form method=post action='{}bank'><input name=sum value='1 2'></form><script>{SAY}
-                 setTimeout(()=>document.forms[0].submit(),150)</script>",
+                 addEventListener('message',()=>document.forms[0].submit())</script>",
                 url(2)
             ),
         )
@@ -4146,7 +4153,7 @@ fn a_frame_of_another_origin_goes_on_to_others_and_back_to_its_owners() {
         "POST /bank" => page(
             "",
             &format!(
-                "<script>{SAY}setTimeout(()=>location='{}back',150)</script>",
+                "<script>{SAY}addEventListener('message',()=>location='{}back')</script>",
                 url(2)
             ),
         ),
@@ -4314,6 +4321,47 @@ fn a_page_sends_its_frame_to_another_origin_by_form_script_link_and_redirect() {
             format!("GET /seen | {own}/ | iframe"),
             format!("GET /end | {own}/ | iframe"),
         ]
+    );
+}
+
+/// A sandboxed document in the sandbox process: its scripts and requests have neither the cookies nor
+/// the name of the origin it came from.
+#[test]
+fn a_sandboxed_frames_scripts_have_no_cookies_and_no_name() {
+    let site = Accounts::new("127.0.0.1", |request, _| match request {
+        "GET /" => page(
+            "",
+            "<script>onmessage=e=>document.title=e.data</script>
+             <iframe sandbox=allow-scripts src=/box></iframe>",
+        ),
+        "GET /box" => page(
+            "",
+            "<img src=/a.png><link rel=stylesheet href=/a.css>
+             <script src=/a.js></script><script>
+             const get=(u,o)=>fetch(u,o).then(r=>r.text(),e=>e.name);
+             (async()=>parent.postMessage([a,await get('/closed'),await get('/open'),
+               await get('/open',{method:'POST',body:'x'})].join(),'*'))()</script>",
+        ),
+        "GET /a.js" => page("", "var a='script'").replace("text/html", "text/javascript"),
+        "GET /open" | "POST /open" | "OPTIONS /open" => {
+            page("Access-Control-Allow-Origin: null\r\n", "open")
+        }
+        _ => page("", "closed"),
+    });
+    let jar = lode_net::CookieJar::new();
+    jar.store_response(&site.url, &["who=me; SameSite=Lax"]);
+    let source = broker::Source::remote(site.url.clone(), true).unwrap();
+    let mut s = broker::Session::new(source, cookie_settings(&jar)).unwrap();
+    until(&mut s, "script,TypeError,open,open");
+    for path in ["GET /a.png", "GET /a.css", "GET /a.js"] {
+        assert_eq!(site.seen(path), [format!("{path} | - | - | - | - | ")]);
+    }
+    for path in ["GET /closed", "GET /open"] {
+        assert_eq!(site.seen(path), [format!("{path} | - | null | - | - | ")]);
+    }
+    assert_eq!(
+        site.seen("POST /open"),
+        ["POST /open | - | null | text/plain;charset=UTF-8 | - | x"]
     );
 }
 

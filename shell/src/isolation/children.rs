@@ -265,6 +265,8 @@ impl Child {
         settings: &Settings,
     ) -> io::Result<(bool, Option<Duration>)> {
         if let Some(leaving) = self.leaving.take() {
+            // What it wrote to its owner before it left.
+            self.answer(owner, parent)?;
             if leaving.0.top {
                 self.children.tab = self.sends(leaving, settings);
             } else {

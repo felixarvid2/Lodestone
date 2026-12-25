@@ -720,3 +720,24 @@ the reader away unasked, which other browsers stop too.
 **Consequences.** A frame that the user has clicked in can take the tab to any address that a link in
 it could. The address bar shows where. A key that lands in a frame because a script in it took the
 focus does not count.
+
+## D29: A sandboxed frame uses the network as a stranger
+
+Date: 2026-12-25
+
+**Context.** The scripts of a frame with `sandbox` but without `allow-same-origin` had no network at
+all. Widgets, players and advertisements that a page keeps apart this way stayed empty.
+
+**Decision.** Such a frame of a page from the web loads scripts and modules and uses `fetch()` and XHR.
+Its origin is `null` to every server, the one it came from included. In the process sandbox all its
+subresources go through the service for other origins, which has no cookies, never through the one that
+speaks for the page.
+
+**Alternatives.** The page's own service with a mark on each request: a mistake there would give the
+frame the user's cookies, and the sandbox is there to prevent just that. Text that the embedder loads
+with `load_html` stays without a network, and so do opaque frames in it.
+
+**Consequences.** What the frame may read is what a server gives to anyone (`*` or `null`). In the
+process sandbox its images and style sheets come without cookies too, also those with `SameSite=None`.
+Because that service checks addresses, a sandboxed frame of a site that a public name gives a local
+address loads nothing there. WebSockets, workers and `blob:` scripts stay refused in such a frame.

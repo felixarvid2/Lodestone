@@ -171,7 +171,11 @@ pub(super) fn foreign(root: &Url, message: &Message) -> Option<Url> {
     (fits
         && (referrer.is_none() || *referrer == introduce(root, &target))
         && !matches!(kind, Kind::Document | Kind::Frame)
-        && can_borrow(root, &target, destination(*kind)))
+        && (can_borrow(root, &target, destination(*kind))
+            // A sandboxed document of this origin is a stranger to it.
+            || (*sender != Sender::Own
+                && root.origin() == target.origin()
+                && allowed(&target))))
     .then_some(target)
 }
 
