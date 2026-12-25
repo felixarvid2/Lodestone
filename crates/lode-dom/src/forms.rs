@@ -1195,18 +1195,25 @@ pub fn select_display_size(d: &ElementData) -> u32 {
         .min(MAX_SELECT_ROWS)
 }
 
-/// One row a list box paints: the `option` and its label.
+/// One row a list box paints: a non-selectable `optgroup` label or an `option` with its label.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ListBoxRow {
-    pub option: NodeId,
-    pub text: String,
-    pub selected: bool,
+pub enum ListBoxRow {
+    /// The label row of a shown `optgroup` (its `label` attribute, whitespace collapsed).
+    Group { group: NodeId, text: String },
+    /// An `option` row with its label and selectedness.
+    Option {
+        option: NodeId,
+        text: String,
+        selected: bool,
+    },
 }
 
-/// The rows a list box `select` paints, in tree order: every `option` with its label
-/// ([`option_label`]) and whether it is selected ([`selected_options`]). Empty for a drop-down
-/// and for any other node. At most [`MAX_SCAN_NODES`] options and [`MAX_LIST_BOX_CHARS`]
-/// characters of labels are returned.
+/// The rows a list box `select` paints, in tree order: every shown `optgroup`'s label
+/// (HTML §4.10.10, when its `label` is present and non-empty) followed by the `option`s of the
+/// select and of its groups, each with its label ([`option_label`]) and whether it is selected
+/// ([`selected_options`]). Empty for a drop-down and for any other node. The scan visits at
+/// most [`MAX_SCAN_NODES`] nodes and returns at most [`MAX_LIST_BOX_CHARS`] characters of
+/// option and group labels; later rows are not returned.
 pub fn list_box_rows(doc: &Document, select: NodeId) -> Vec<ListBoxRow> {
     let Some(d) = doc.element(select) else {
         return Vec::new();
@@ -1215,20 +1222,64 @@ pub fn list_box_rows(doc: &Document, select: NodeId) -> Vec<ListBoxRow> {
         return Vec::new();
     }
     let chosen = selected_options(doc, select);
+    let is = |n: NodeId, name: &str| doc.element(n).is_some_and(|e| html(e) && e.name == name);
     let mut chars = 0usize;
     let mut rows = Vec::new();
-    for option in options(doc, select) {
-        let text = option_label(doc, option);
-        let len = text.chars().count();
+    let mut budget = MAX_SCAN_NODES;
+    // Adds `row` unless its label would pass the total label cap; false means the cap is
+    // reached and the scan stops.
+    let mut push = |rows: &mut Vec<ListBoxRow>, row: ListBoxRow| {
+        let len = match &row {
+            ListBoxRow::Group { text, .. } | ListBoxRow::Option { text, .. } => {
+                text.chars().count()
+            }
+        };
         if !rows.is_empty() && chars + len > MAX_LIST_BOX_CHARS {
-            break;
+            return false;
         }
         chars += len;
-        rows.push(ListBoxRow {
-            option,
-            selected: chosen.contains(&option),
-            text,
-        });
+        rows.push(row);
+        true
+    };
+    'rows: for c in doc.children(select) {
+        if budget == 0 {
+            break;
+        }
+        budget -= 1;
+        if is(c, "option") {
+            let row = ListBoxRow::Option {
+                option: c,
+                text: option_label(doc, c),
+                selected: chosen.contains(&c),
+            };
+            if !push(&mut rows, row) {
+                break 'rows;
+            }
+        } else if is(c, "optgroup") {
+            let text = optgroup_label(doc, c);
+            if !text.is_empty() && !push(&mut rows, ListBoxRow::Group { group: c, text }) {
+                break 'rows;
+            }
+            for o in doc.children(c) {
+                if budget == 0 {
+                    break;
+                }
+                budget -= 1;
+                if is(o, "option") {
+                    let row = ListBoxRow::Option {
+                        option: o,
+                        text: option_label(doc, o),
+                        selected: chosen.contains(&o),
+                    };
+                    if !push(&mut rows, row) {
+                        break 'rows;
+                    }
+                }
+            }
+            if budget == 0 {
+                break 'rows;
+            }
+        }
     }
     rows
 }
@@ -1890,6 +1941,24 @@ pub fn option_label(doc: &Document, option: NodeId) -> String {
             s
         }
     };
+    collapse_label(&raw)
+}
+
+/// The label of an `optgroup` (HTML §4.10.10): its `label` attribute with white space
+/// collapsed, or empty when absent or empty. At most [`MAX_LABEL_CHARS`] characters.
+fn optgroup_label(doc: &Document, group: NodeId) -> String {
+    let Some(d) = doc.element(group) else {
+        return String::new();
+    };
+    let Some(label) = d.attr("label").filter(|l| !l.is_empty()) else {
+        return String::new();
+    };
+    let raw: String = label.chars().take(MAX_LABEL_CHARS).collect();
+    collapse_label(&raw)
+}
+
+/// Runs of non-whitespace joined by one space, at most [`MAX_LABEL_CHARS`] characters.
+fn collapse_label(raw: &str) -> String {
     let mut out = String::new();
     for w in raw.split(|c: char| c.is_ascii_whitespace()) {
         if w.is_empty() {
@@ -2517,15 +2586,30 @@ mod tests {
         let o3 = el(&mut d, g, "option", &[]);
         let rows = list_box_rows(&d, s);
         assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0].option, o1);
-        assert_eq!(rows[0].text, "One two");
-        assert!(!rows[0].selected);
-        assert_eq!(rows[1].option, o2);
-        assert_eq!(rows[1].text, "Two");
-        assert!(rows[1].selected);
-        assert_eq!(rows[2].option, o3);
-        assert!(rows[2].text.is_empty());
-        assert!(!rows[2].selected);
+        assert_eq!(
+            rows[0],
+            ListBoxRow::Option {
+                option: o1,
+                text: "One two".into(),
+                selected: false,
+            }
+        );
+        assert_eq!(
+            rows[1],
+            ListBoxRow::Option {
+                option: o2,
+                text: "Two".into(),
+                selected: true,
+            }
+        );
+        assert_eq!(
+            rows[2],
+            ListBoxRow::Option {
+                option: o3,
+                text: String::new(),
+                selected: false,
+            }
+        );
         // A `multiple` list box has every selected option selected.
         let m = el(&mut d, r, "select", &[("multiple", "")]);
         let a = el(&mut d, m, "option", &[("selected", "")]);
@@ -2533,9 +2617,79 @@ mod tests {
         let c = el(&mut d, m, "option", &[("selected", "")]);
         let rows: Vec<(NodeId, bool)> = list_box_rows(&d, m)
             .into_iter()
-            .map(|r| (r.option, r.selected))
+            .filter_map(|r| match r {
+                ListBoxRow::Option {
+                    option, selected, ..
+                } => Some((option, selected)),
+                ListBoxRow::Group { .. } => None,
+            })
             .collect();
         assert_eq!(rows, vec![(a, true), (b, false), (c, true)]);
+    }
+
+    #[test]
+    fn list_box_group_labels_lead_their_options() {
+        let (mut d, r) = root();
+        let s = el(&mut d, r, "select", &[("size", "4")]);
+        let before = el(&mut d, s, "option", &[]);
+        d.append_text(before, "Before");
+        let g = el(&mut d, s, "optgroup", &[("label", "  Group \t one ")]);
+        let o1 = el(&mut d, g, "option", &[]);
+        d.append_text(o1, "One");
+        let o2 = el(&mut d, g, "option", &[("selected", "")]);
+        d.append_text(o2, "Two");
+        let empty = el(&mut d, s, "optgroup", &[("label", "")]);
+        let o3 = el(&mut d, empty, "option", &[]);
+        d.append_text(o3, "Three");
+        let no_label = el(&mut d, s, "optgroup", &[]);
+        let o4 = el(&mut d, no_label, "option", &[]);
+        d.append_text(o4, "Four");
+        let rows = list_box_rows(&d, s);
+        assert_eq!(rows.len(), 6);
+        assert!(matches!(
+            &rows[0],
+            ListBoxRow::Option { option, text, selected: false } if *option == before && text == "Before"
+        ));
+        assert_eq!(
+            rows[1],
+            ListBoxRow::Group {
+                group: g,
+                text: "Group one".into(),
+            }
+        );
+        assert_eq!(
+            rows[2],
+            ListBoxRow::Option {
+                option: o1,
+                text: "One".into(),
+                selected: false,
+            }
+        );
+        assert_eq!(
+            rows[3],
+            ListBoxRow::Option {
+                option: o2,
+                text: "Two".into(),
+                selected: true,
+            }
+        );
+        // Empty and missing labels produce no group row; their options still do.
+        assert_eq!(
+            rows[4],
+            ListBoxRow::Option {
+                option: o3,
+                text: "Three".into(),
+                selected: false,
+            }
+        );
+        assert_eq!(
+            rows[5],
+            ListBoxRow::Option {
+                option: o4,
+                text: "Four".into(),
+                selected: false,
+            }
+        );
     }
 
     #[test]
@@ -2553,9 +2707,33 @@ mod tests {
             el(&mut d, s2, "option", &[("label", long.as_str())]);
         }
         let rows = list_box_rows(&d, s2);
-        let total: usize = rows.iter().map(|r| r.text.chars().count()).sum();
+        let total: usize = rows
+            .iter()
+            .map(|r| match r {
+                ListBoxRow::Option { text, .. } | ListBoxRow::Group { text, .. } => {
+                    text.chars().count()
+                }
+            })
+            .sum();
         assert!(total <= MAX_LIST_BOX_CHARS);
         assert_eq!(rows.len(), MAX_LIST_BOX_CHARS / MAX_LABEL_CHARS);
+        // Group labels count against the same caps as option labels.
+        let s3 = el(&mut d, r, "select", &[("multiple", "")]);
+        for _ in 0..40 {
+            let g = el(&mut d, s3, "optgroup", &[("label", long.as_str())]);
+            el(&mut d, g, "option", &[("label", "x")]);
+        }
+        let rows = list_box_rows(&d, s3);
+        let total: usize = rows
+            .iter()
+            .map(|r| match r {
+                ListBoxRow::Option { text, .. } | ListBoxRow::Group { text, .. } => {
+                    text.chars().count()
+                }
+            })
+            .sum();
+        assert!(total <= MAX_LIST_BOX_CHARS);
+        assert!(rows.len() < 80);
     }
 
     #[test]

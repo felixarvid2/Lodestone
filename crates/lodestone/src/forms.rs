@@ -1532,8 +1532,8 @@ pub(crate) fn caret_item(
 
 impl Page {
     /// The list-box `select` option row at the viewport height `y` (`None` when `select` is
-    /// not a list box, it has no shown rows, or `y` is outside the rows). Rows are laid out
-    /// as one line per shown option, in the same order as
+    /// not a list box, it has no shown option rows, `y` is outside the rows, or `y` is on a
+    /// non-selectable `optgroup` label row). Options are in the same order as
     /// [`lode_dom::forms::list_box_rows`].
     pub(crate) fn list_box_option_at(
         &self,
@@ -1606,8 +1606,12 @@ pub(crate) fn list_option(
     }
     let shown: Vec<NodeId> = f::list_box_rows(doc, select)
         .into_iter()
-        .filter(|row| option_shown(doc, styles, row.option))
-        .map(|row| row.option)
+        .filter_map(|row| match row {
+            f::ListBoxRow::Option { option, .. } if option_shown(doc, styles, option) => {
+                Some(option)
+            }
+            _ => None,
+        })
         .collect();
     if shown.is_empty() {
         return None;
