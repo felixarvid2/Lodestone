@@ -576,6 +576,12 @@ fn scroller_block(b: &LayoutBox, frame: Point, tree: &LayoutTree) -> Rect {
     }
 }
 
+/// Whether how far sticky boxes in `b` can move depends on what its content overflows it by, which
+/// the transforms in it are a part of.
+pub fn sticks_in_overflow(b: &LayoutBox) -> bool {
+    is_scroll_container(b) && inside(b).any(|(_, c)| is_sticky(c))
+}
+
 /// What [`project`] does to a box.
 enum Edit {
     Move(f32, f32),
@@ -701,7 +707,7 @@ fn project(
         let scroller = is_scroll_container(b);
         // Only a sticky box asks for its containing block, and all in the scroller is measured
         // for this one.
-        let content = if scroller && inside(b).any(|(_, c)| is_sticky(c)) {
+        let content = if sticks_in_overflow(b) {
             scroller_block(b, frame, tree)
         } else {
             placed(b, frame).content

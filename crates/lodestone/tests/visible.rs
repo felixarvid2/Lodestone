@@ -221,6 +221,42 @@ fn transforms_and_scrolled_boxes_are_read_where_they_are_painted() {
 }
 
 #[test]
+fn controls_scrolled_out_of_a_box_are_in_the_whole_page_and_can_be_clicked() {
+    let list = |style: &str| {
+        let items: String = (0..60)
+            .map(|i| format!("<button style='display:block;height:20px'>Year {i}</button>"))
+            .collect();
+        format!("<div style='height:100px;width:200px;{style}'>{items}</div>")
+    };
+    let mut v = view(&list("overflow:auto"));
+    assert_eq!(v.read_page(false).controls.len(), 5);
+    let all = v.read_page(true);
+    assert_eq!(all.controls.len(), 60);
+    assert_eq!(lines(&all).len(), 5);
+    let at = index(&all, "Year 50");
+    assert_eq!(all.controls[at].point, None);
+    assert!(v.reveal_control(at));
+    let (_, y) = v.control_point(at).expect("scrolled in");
+    assert!(y < 100.0, "{y}");
+    // Those before the part in view are still there.
+    let all = v.read_page(true);
+    assert_eq!(all.controls.len(), 60);
+    assert!(v.reveal_control(index(&all, "Year 0")));
+
+    // A person cannot scroll to these.
+    let gone = "<a href=x style='position:absolute;left:-900px'>Skip</a>";
+    for html in [
+        list("overflow:hidden"),
+        format!("<div style='position:relative;height:50px;overflow:auto'>Text{gone}</div>"),
+    ] {
+        let all = view(&html).read_page(true);
+        assert!(all.controls.len() <= 5, "{:?}", all.controls);
+    }
+    let closed = view(&list("overflow:auto;height:0")).read_page(true);
+    assert!(closed.controls.is_empty());
+}
+
+#[test]
 fn frames_are_read_with_their_address_and_clicked_through() {
     let mut v = view(
         "<p>outer</p><iframe style='border:5px solid;width:300px;height:100px' srcdoc=\"

@@ -565,6 +565,8 @@ struct NodeWrapper {
 /// collector sees both ways.
 #[derive(Default, Trace, Finalize)]
 struct Parts {
+    /// The event listeners of a node in a document without a window.
+    listeners: Option<events::Held>,
     style: Option<JsObject>,
     /// By `reflection::ATTRIBUTES`.
     tokens: [Option<JsObject>; 7],
@@ -782,6 +784,17 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
     *cell.obj.borrow_mut() = Some(obj.clone());
     shared.map.borrow_mut().insert(id, WeakGc::new(&cell));
     Ok(obj.into())
+}
+
+/// [`wrap`] for native code that keeps the wrapper to itself. A wrapper gets its place in the heap
+/// when script gets it, and before that the collector cannot see that it and its [`WrapCell`]
+/// refer to nothing but each other: they would keep their document for good.
+fn wrap_inside(shared: &Rc<Shared>, id: NodeId, ctx: &mut Context) -> JsResult<JsValue> {
+    let wrapper = wrap(shared, id)?;
+    if let Some(object) = wrapper.object() {
+        object.is_extensible(ctx)?;
+    }
+    Ok(wrapper)
 }
 
 fn wrap_opt(shared: &Rc<Shared>, id: Option<NodeId>) -> JsResult<JsValue> {
