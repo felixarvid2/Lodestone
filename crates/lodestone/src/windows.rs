@@ -1042,6 +1042,81 @@ impl WindowTree {
     }
 }
 
+/// The tree of a page with a frame in another process: the page's window and its proxy.
+fn linked() -> (WindowTree, WindowId, WindowId) {
+    let mut tree = WindowTree::default();
+    for (id, url) in [(1, "https://a.test/"), (2, "https://b.test/")] {
+        let url = Url::parse(url).expect("a constant");
+        let entry = Entry {
+            document: id,
+            parent: (id == 2).then_some(1),
+            iframe: None,
+            origin: Origin::of(&url),
+            url,
+            activated_at: None,
+            sticky: false,
+            entered: false,
+        };
+        tree.windows.insert(id, entry);
+    }
+    tree.proxy(2, 1);
+    (tree, 1, 2)
+}
+
+/// Gives `mail` to the page of a frame in another process, for the fuzzer. The page keeps the ports
+/// of one round and writes to them, and sends those of the next back. Panics when a bound does not
+/// hold.
+#[doc(hidden)]
+pub fn exercise_mail(mail: &[Vec<String>]) {
+    let (mut tree, page, proxy) = linked();
+    for (round, lines) in mail.iter().enumerate() {
+        let out = tree.exchange(proxy, lines).expect("a live frame");
+        assert!(out.iter().all(|line| Line::read(line).is_some()));
+        for work in tree.take_work() {
+            let Work::Message { data, .. } = &work else {
+                continue;
+            };
+            // One for a port that is gone is dropped.
+            let Some((to, init)) = tree.message_for(&work) else {
+                assert!(data.route().is_some());
+                continue;
+            };
+            // One for a port that the page sent back goes out again.
+            if tree.forward_remote(to, &init) {
+                continue;
+            }
+            assert_eq!(to, page);
+            let mut answers = vec![];
+            if round % 2 == 1 {
+                answers.push((proxy, data.clone()));
+            } else {
+                for id in data.ports() {
+                    let port = tree.ports.get_mut(id).expect("a port on its way");
+                    assert!(port.owner.is_none());
+                    (port.owner, port.started) = (Some(page), true);
+                    let peer = port.peer.expect("a pair");
+                    let answer = Message::from_remote("{\"root\":1}", vec![]).expect("a number");
+                    answers.push((page, answer.to(peer, false)));
+                }
+            }
+            for (target, data) in answers {
+                tree.push(Work::Message {
+                    target,
+                    target_origin: TargetOrigin::Any,
+                    sender: page,
+                    sender_origin: Origin::opaque(),
+                    data,
+                });
+            }
+        }
+        assert!(tree.links.len() <= MAX_LINKS && tree.ports.len() <= MAX_PORTS);
+        for ((window, _), id) in &tree.links {
+            assert_eq!((*window, tree.ports[id].owner), (proxy, Some(proxy)));
+        }
+        tree.hold(vec![]);
+    }
+}
+
 impl crate::Page {
     /// The user has put the focus in the frame document that has it now, if one has.
     pub(crate) fn user_enters(&self, windows: &Tree) {
@@ -1274,25 +1349,6 @@ mod tests {
         assert!(!f.tree.borrow().transient_activation(f.top.id(), now));
     }
 
-    /// The tree of a page with a frame in another process: the page's window and its proxy.
-    fn linked() -> (WindowTree, WindowId, WindowId) {
-        let mut tree = WindowTree::default();
-        for (id, url) in [(1, "https://a.test/"), (2, "https://b.test/")] {
-            let entry = Entry {
-                document: id,
-                parent: (id == 2).then_some(1),
-                iframe: None,
-                origin: origin(url),
-                url: Url::parse(url).unwrap(),
-                activated_at: None,
-                sticky: false,
-                entered: false,
-            };
-            tree.windows.insert(id, entry);
-        }
-        tree.proxy(2, 1);
-        (tree, 1, 2)
-    }
     fn mail(lines: &[&str]) -> Vec<String> {
         lines.iter().map(ToString::to_string).collect()
     }
