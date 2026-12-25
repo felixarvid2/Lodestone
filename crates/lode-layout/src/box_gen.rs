@@ -4459,6 +4459,8 @@ pub(crate) fn has_inline_box(s: &ComputedStyle) -> bool {
         || s.unicode_bidi != lode_css::UnicodeBidi::Normal
         || !s.background_color.is_transparent()
         || !s.background_image.is_empty()
+        // A `border-image` is drawn on every fragment (replacing the border styles).
+        || crate::inline::has_border_image(s)
         // An outline is drawn around each line fragment of the element.
         || s.outline_style != lode_css::BorderStyle::None
         || b.top > 0.0

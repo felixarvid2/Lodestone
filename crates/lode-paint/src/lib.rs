@@ -4704,17 +4704,78 @@ fn push_inline_look(
     if shadows {
         push_shadows(out, &b, rect, radii, true);
     }
+    // A `border-image` replaces the border styles' painting, as on a block box. Its gradient
+    // stops share the inline stop budget so a long inline cannot multiply them without bound.
+    let mut border_image_capped = false;
+    let border_image = if style.border_image.source.is_some() && out.inline_stops == 0 {
+        border_image_capped = true;
+        None
+    } else if rect.width > 0.0 && rect.height > 0.0 {
+        let item = border_image_item(&b, rect, images);
+        if let Some(DisplayItem::BorderImage { stops, .. }) = &item {
+            out.inline_stops = out.inline_stops.saturating_sub(stops.len());
+        }
+        item
+    } else {
+        None
+    };
     let edges = [border.top, border.right, border.bottom, border.left];
     let st = f.border_style;
-    if [st.top, st.right, st.bottom, st.left]
-        .iter()
-        .zip(edges)
-        .any(|(s, w)| w > 0.0 && s.paints())
+    if border_image.is_none()
+        && !border_image_capped
+        && [st.top, st.right, st.bottom, st.left]
+            .iter()
+            .zip(edges)
+            .any(|(s, w)| w > 0.0 && s.paints())
     {
         shade::push_border(out, rect, border, f.border_color, st, radii);
     }
     if look.slice.is_some() {
         out.pop_clip();
+    }
+    if let Some(item) = border_image {
+        // With `box-decoration-break: slice` the pieces are cut at the fragment's break edges
+        // only: the outer edges keep the outset, and the top and bottom are never cut.
+        let clip = look.slice.and_then(|(left, all)| {
+            let area = match &item {
+                DisplayItem::BorderImage { rect, .. }
+                | DisplayItem::BorderImageUrl { rect, .. } => *rect,
+                _ => return None,
+            };
+            let eps = 0.01;
+            let x0 = if left <= eps {
+                area.x.min(part.x)
+            } else {
+                part.x
+            };
+            let right = part.x + part.width;
+            let x1 = if left + part.width >= all - eps {
+                (area.x + area.width).max(right)
+            } else {
+                right
+            };
+            let y0 = area.y.min(part.y);
+            let y1 = (area.y + area.height).max(part.y + part.height);
+            (x1 > x0 && y1 > y0).then_some(Rect {
+                x: x0,
+                y: y0,
+                width: x1 - x0,
+                height: y1 - y0,
+            })
+        });
+        if let Some(clip) = clip {
+            out.push_clip(clip);
+        }
+        let extent = match &item {
+            DisplayItem::BorderImage { rect, .. } | DisplayItem::BorderImageUrl { rect, .. } => {
+                Extent::of_rect(*rect)
+            }
+            _ => None,
+        };
+        out.push(item, extent);
+        if clip.is_some() {
+            out.pop_clip();
+        }
     }
     for _ in 0..groups {
         out.pop_group();

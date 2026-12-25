@@ -935,17 +935,21 @@ In place or being built:
   samples and rows; coordinates and `shape-margin` are clamped to 10^7 px and the dilated rows
   are clipped to the float's margin box. A missing, failed or fully transparent image is an empty
   shape that shortens no line.
-- `border-image` (gradient sources only): a region of a border image (one of the four edges or
-  the `fill` middle) in the `repeat`, `round` or `space` modes paints at most
+- `border-image` (gradient and `url()` image sources): a region of a border image (one of the
+  four edges or the `fill` middle) in the `repeat`, `round` or `space` modes paints at most
   `lode_paint::MAX_BORDER_IMAGE_TILES` (64) tiles (the middle: 64 in total over both axes); a
   region that would need more is stretched instead, so tiny slices on a huge box cost at most
   8 x 64 + 4 fills per item. Nothing is rasterised at the image's size: linear and radial
   sources are shaders mapped onto each piece, a conic source is evaluated per pixel into a
   scratch pixmap no larger than the target surface per piece (the pieces do not overlap, so the
-  total stays about the surface size). Slice offsets are clamped to the image, widths that
-  overflow the area are scaled down together (§6.4), outsets and widths are clamped to 10^7 px
-  like every computed length, a non-finite or empty area paints nothing, `url()` and other
-  image functions are invalid at parse time and `calc()` takes the usual `calc()` limits.
+  total stays about the surface size); `url()` images use the image loader's caps. Slice offsets
+  are clamped to the image, widths that overflow the area are scaled down together (§6.4), outsets
+  and widths are clamped to 10^7 px like every computed length, a non-finite or empty area paints
+  nothing, and `calc()` takes the usual `calc()` limits. Non-atomic inline fragments and
+  `::first-letter` boxes paint the same pieces per fragment, bounded by `MAX_INLINE_BOX_FRAGMENTS`
+  in layout; their gradient stops are charged to `MAX_INLINE_GRADIENT_STOPS` (65 536 per display
+  list), shared with inline background gradients, so a long inline cannot multiply its stops
+  without bound, and a fragment after the budget is spent paints no border image.
 
 - Out-of-flow boxes in inline content: each box is one zero-width marker item in its block's line
   items; the work is linear in the markers and lines. The `position: relative` inline elements

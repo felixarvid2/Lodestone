@@ -5795,11 +5795,14 @@ task that grows past about 800 changed lines.
   layout, intrinsic and replaced sizing use it, synthetic ruby boxes drop copied containment, and
   `lode-css/tests/contain.rs` plus `lodestone/tests/containment.rs` cover both included and
   excluded box kinds. Docs and `features.toml` aligned.
-- [ ] `border-image` on non-atomic inline fragments and `::first-letter` (CSS Backgrounds 3 §6)
-  Give inline elements (cut over lines, honouring `box-decoration-break`) and `::first-letter`
-  boxes a border image in the paint path with the existing nine-slice geometry, tiles and caps;
-  pixel tests for an inline across lines in slice and clone modes and for `::first-letter`, and a
-  note for what stays unsupported.
+- [x] `border-image` on non-atomic inline fragments and `::first-letter` (CSS Backgrounds 3 §6)
+  Done: border-image is painted on inline box fragments and `::first-letter` boxes with the
+  existing nine-slice geometry, tiles and caps; `box-decoration-break: slice` cuts the image at
+  the fragment break edges from the assembled box and `clone` repeats the whole box on every
+  fragment, inline fragments' gradient stops share `MAX_INLINE_GRADIENT_STOPS`, and inline
+  `border-image` URL sources are collected for loading. Tests in
+  `lodestone/tests/border_image.rs`, `image_url_sources.rs`, `lode-layout` and `lode-css`.
+  Not painted on `::first-line`; collapsed table borders ignore it.
 - [ ] Root `background-clip` applies to promoted canvas images (CSS Backgrounds 3 §2.11.2)
   The root element's `background-clip` (border-box, padding-box, content-box) clips the gradient
   and `url()` layers that are promoted to the canvas, while the canvas colour still fills the

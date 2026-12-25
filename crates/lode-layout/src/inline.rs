@@ -3940,10 +3940,16 @@ fn has_url(s: &ComputedStyle) -> bool {
     s.background_urls.iter().any(Option::is_some)
 }
 
+/// Whether `s` sets a `border-image` source that paints (a gradient or an image reference).
+pub(crate) fn has_border_image(s: &ComputedStyle) -> bool {
+    s.border_image.source.is_some() || s.border_image.source_url.is_some()
+}
+
 /// Whether an inline element with the style `s` needs an [`crate::InlineLook`].
 fn has_look(s: &ComputedStyle) -> bool {
     !s.background_image.is_empty()
         || has_url(s)
+        || has_border_image(s)
         || s.border_radius != lode_css::BorderRadius::ZERO
         || !s.box_shadow.is_empty()
         || !s.mask.is_empty()

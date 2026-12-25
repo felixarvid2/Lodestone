@@ -5689,6 +5689,67 @@ fn empty_inline_element_with_padding_makes_a_fragment() {
 }
 
 #[test]
+fn border_image_gives_inline_and_first_letter_boxes_a_fragment() {
+    // A `border-image` alone (no border width, background, outline or padding) still needs a
+    // fragment on an inline element, and one for `::first-letter`.
+    let mut d = Document::new();
+    let root = d.root();
+    let html = d.create_element("html", vec![]);
+    d.append_child(root, html).unwrap();
+    let head = d.create_element("head", vec![]);
+    d.append_child(html, head).unwrap();
+    let style = d.create_element("style", vec![]);
+    d.append_child(head, style).unwrap();
+    let css = d.create_text(
+        "html,body{margin:0}p,div{margin:0;width:200px;font-size:16px;line-height:16px}\
+         span{border-image:linear-gradient(red,red) 0 fill / 4px}\
+         p::first-letter{border-image:linear-gradient(red,red) 0 fill / 4px}\
+         b{border-image:url(a.png)}",
+    );
+    d.append_child(style, css).unwrap();
+    let body = d.create_element("body", vec![]);
+    d.append_child(html, body).unwrap();
+    let div = d.create_element("div", vec![]);
+    d.append_child(body, div).unwrap();
+    let span = d.create_element("span", vec![]);
+    d.append_child(div, span).unwrap();
+    let t = d.create_text("x");
+    d.append_child(span, t).unwrap();
+    let p = d.create_element("p", vec![]);
+    d.append_child(body, p).unwrap();
+    let t = d.create_text("Y");
+    d.append_child(p, t).unwrap();
+    let b = d.create_element("b", vec![]);
+    d.append_child(p, b).unwrap();
+    let t = d.create_text("z");
+    d.append_child(b, t).unwrap();
+    let author = lode_css::author_stylesheets(&d);
+    let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+    sheets.extend(author.iter());
+    let styles = lode_css::compute_styles(&d, &sheets);
+    let tree = layout_with(&d, &styles, &FakeText, VIEWPORT, None);
+    let lb = get(&tree, div).lines[0]
+        .inline_boxes
+        .iter()
+        .find(|b| b.node == span)
+        .expect("fragment of the span");
+    assert!(!lb.silent);
+    let look = lb.look.as_ref().expect("look of the span");
+    assert!(look.style.border_image.source.is_some());
+    let lb = get(&tree, p).lines[0]
+        .inline_boxes
+        .iter()
+        .find(|b| b.node == p)
+        .expect("fragment of ::first-letter");
+    assert!(!lb.silent);
+    let look = lb.look.as_ref().expect("look of ::first-letter");
+    assert!(look.style.border_image.source.is_some());
+    // The URL source of an inline element's border image reaches the loader list.
+    let urls = crate::background_urls(&tree, 16);
+    assert!(urls.iter().any(|u| &**u == "a.png"), "{urls:?}");
+}
+
+#[test]
 fn br_inside_an_inline_box_splits_its_fragments() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
