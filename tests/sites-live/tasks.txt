@@ -118,18 +118,24 @@
 025: address /product/
 025: text \d kr
 025: click button ".*(lägg i|köp|lägg till)
-025: text (varukorg|kundvagn|kassa)
+025: control "cart [1-9]\d* varukorg
 026: maybe button ".*(neka|avvisa|endast nödvändiga)
 026: type (combobox|searchbox|textbox) ".*sök.* <- lampa
 026: key Enter
-026: click button "Lägg i kundvagn: .*lampa
-026: text (kundvagn|kassa)
+026: click link ".*lampa.*" -> https://www\.biltema\.se/.*-20000\d+
+026: moved
+026: text lampa[\s\S]*\d
+026: click button "Lägg i kundvagn
+026: text kundvagn\s+[1-9]
 027: maybe button ".*(endast nödvändiga|neka|avvisa)
 027: type (combobox|searchbox|textbox) ".*söker.* <- usb kabel
 027: key Enter
 027: text sökresultat|träffar
-027: click button "Lägg .*kabel.* i varukorgen"
-027: control button "Varukorgen? .*(1|en) 
+027: click link ".*kabel.*" -> https://www\.kjell\.com/se/produkter/.*-p\d+
+027: address -p\d+
+027: text kabel[\s\S]*\d+(:|kr)
+027: click button "Lägg .*i varukorg
+027: control button "[1-9]\d* produkte?r? i varukorgen
 028: maybe button "Avvisa alla"
 028: type (combobox|searchbox|textbox) ".*sök.* <- mus
 028: key Enter
