@@ -1394,6 +1394,29 @@ fn native_begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
             "events are dispatched from listeners too deeply",
         ));
     }
+    // DOM, "dispatch": a click of a script activates as one of the user does. `layers.js` does
+    // what comes before and after the listeners, and dispatches the event again in between.
+    if ty == "click"
+        && let Recv::Key(Tk::Node(id)) = &recv
+    {
+        let ev = event.downcast_ref::<EventData>().ok_or_else(illegal)?;
+        let mut st = ev.st.borrow_mut();
+        let script = !st.trusted
+            && matches!(
+                st.kind,
+                event_types::Kind::Mouse | event_types::Kind::Pointer
+            );
+        if std::mem::take(&mut st.activating) {
+        } else if script
+            && super::layers::activation_target(&*owner.doc()?, *id, st.bubbles).is_some()
+        {
+            st.activating = true;
+            drop(st);
+            return ctx
+                .global_object()
+                .get(boa_engine::js_string!("__lodeActivate"), ctx);
+        }
+    }
     let path = {
         let ev = event.downcast_ref::<EventData>().ok_or_else(illegal)?;
         let related = ev

@@ -84,6 +84,8 @@ pub(super) struct EvState {
     /// Made by `createEvent()` and not initialized: it cannot be dispatched yet.
     pub uninitialized: bool,
     pub trusted: bool,
+    /// A script's click that its activation behaviour is dispatching (`layers.js`).
+    pub activating: bool,
     /// `eventPhase`: 0 none, 1 capturing, 2 at target, 3 bubbling.
     pub phase: u8,
     pub time: f64,
@@ -408,6 +410,14 @@ impl HostEvent {
             ..Self::default()
         }
     }
+}
+
+/// Makes the event object `event` one of the browser's.
+pub(super) fn trust(event: &JsValue) -> JsResult<()> {
+    let object = event.as_object().ok_or_else(illegal)?;
+    let data = object.downcast_ref::<EventData>().ok_or_else(illegal)?;
+    data.st.borrow_mut().trusted = true;
+    Ok(())
 }
 
 /// Builds the event object of a [`HostEvent`] (trusted).
