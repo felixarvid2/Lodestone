@@ -59,11 +59,13 @@ fn bbox(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     {
         return Err(illegal());
     }
-    // A shape has its box in its attributes, unless they depend on the viewport.
-    let own = doc.element(id).is_some_and(|e| {
-        let shape = "rect circle ellipse line polyline polygon path";
-        shape.split(' ').any(|s| s == e.name) && !e.attrs.iter().any(|a| a.value.contains('%'))
-    });
+    // A shape has its box in its attributes, unless they depend on the viewport or a rule can
+    // give others.
+    let own = !lode_css::has_geometry_rules()
+        && doc.element(id).is_some_and(|e| {
+            let shape = "rect circle ellipse line polyline polygon path";
+            shape.split(' ').any(|s| s == e.name) && !e.attrs.iter().any(|a| a.value.contains('%'))
+        });
     let shape = |doc: &lode_dom::Document| {
         let mut budget = 65536;
         lode_svg::inline::source(doc, id, true, &mut budget)

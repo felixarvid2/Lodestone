@@ -5580,7 +5580,7 @@ fn presentational_hints(css: &str) -> Vec<Declaration> {
     if css.is_empty() {
         return Vec::new();
     }
-    parse_declarations(&tokenize(css), &mut Vec::new())
+    crate::svg::parsing_attributes(|| parse_declarations(&tokenize(css), &mut Vec::new()))
 }
 
 /// The largest `cellspacing` / `cellpadding` (px) that is used (larger ones are clamped).

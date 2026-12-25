@@ -357,6 +357,8 @@ fn rules_give_shapes_their_geometry() {
              <rect id=r width=1 height=1 fill=lime /></svg>"
         ));
         let f = v.render();
+        let at = v.evaluate_script_string("const at=c.getBBox();[at.x,at.y,at.width].join()");
+        assert_eq!(at.as_deref(), Some("1,1,2"));
         assert_eq!(px(&f, 20, 20), RED);
         assert_eq!(px(&f, 35, 20), WHITE);
         assert_eq!(px(&f, 75, 15), BLUE);

@@ -12,8 +12,10 @@
 //!
 //! Not supported: `context-fill` / `context-stroke` and `marker-*`.
 
+use std::cell::Cell;
 use std::fmt::Write;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use lode_dom::ElementData;
 
@@ -232,7 +234,34 @@ fn length(toks: &[Token], negative: bool) -> Option<Lp> {
     parse_lp(toks, negative)
 }
 
+/// Whether a rule or a `style` with one of the geometry properties has been read.
+static GEOMETRY_RULES: AtomicBool = AtomicBool::new(false);
+
+/// Whether the geometry of a shape can be another than its attributes say. While no sheet has
+/// had such a rule, a shape can be measured without its style.
+pub fn has_geometry_rules() -> bool {
+    GEOMETRY_RULES.load(Ordering::Relaxed)
+}
+
+/// Runs `parse` on declarations that are the attributes themselves.
+pub(crate) fn parsing_attributes<T>(parse: impl FnOnce() -> T) -> T {
+    IN_ATTRIBUTES.with(|on| {
+        let before = on.replace(true);
+        let out = parse();
+        on.set(before);
+        out
+    })
+}
+
+thread_local! {
+    static IN_ATTRIBUTES: Cell<bool> = const { Cell::new(false) };
+}
+
 pub(crate) fn parse(p: Prop, toks: &[Token]) -> Option<SvgValue> {
+    let geometry = p == Prop::D || SvgOwnStyle::initial().geometry.length(p).is_some();
+    if geometry && !IN_ATTRIBUTES.with(Cell::get) {
+        GEOMETRY_RULES.store(true, Ordering::Relaxed);
+    }
     let toks = match toks {
         [Token::Whitespace, rest @ ..] => rest,
         t => t,

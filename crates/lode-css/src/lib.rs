@@ -175,7 +175,7 @@ pub use sizes::{
     source_size_with_environment,
 };
 pub use supports::css_supports;
-pub use svg::{SvgColor, SvgGeometry, SvgOwnStyle, SvgPaint, SvgStyle};
+pub use svg::{SvgColor, SvgGeometry, SvgOwnStyle, SvgPaint, SvgStyle, has_geometry_rules};
 pub use text_stroke::{MAX_TEXT_STROKE_WIDTH, PaintOrder, PaintOrderComponent};
 pub use transform::{MAX_TRANSFORM_FUNCTIONS, geometry_transforms};
 
