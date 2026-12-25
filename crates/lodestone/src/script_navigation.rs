@@ -217,7 +217,7 @@ impl ScriptNavigation {
         let frame_queue = Rc::clone(&frames);
         let scripts = LinkScripts::default();
         let script_queue = Rc::clone(&scripts);
-        let model = Navigation::new(
+        let mut model = Navigation::new(
             url,
             position,
             document_base,
@@ -291,6 +291,7 @@ impl ScriptNavigation {
                 enqueue(&mut queue.borrow_mut(), action);
             },
         );
+        model.fragments_at_once();
         Self {
             model: Rc::new(RefCell::new(model)),
             pending,
@@ -500,18 +501,118 @@ impl View {
         }
     }
 
+    /// Takes over what the page's scripts did to the history. Edits from a fragment on wait for
+    /// the next pump, which scrolls and dispatches (see [`View::go_to_script_fragments`]).
     pub(crate) fn apply_script_history(&mut self) {
         let Some(nav) = self.script_navigation().filter(|n| n.active) else {
             return;
         };
-        if !nav.pending.borrow().is_empty() || nav.has_link_script() {
+        let fragments = nav.model.borrow().has_fragment_edit();
+        if fragments || !nav.pending.borrow().is_empty() || nav.has_link_script() {
             self.wake();
         }
+        if !fragments {
+            self.take_script_edits();
+        }
+    }
+
+    /// The history edits of the page's scripts, in order; then the page scrolls to the last
+    /// fragment they went to, and hears `hashchange` for each.
+    fn go_to_script_fragments(&mut self) {
+        let waits = self
+            .script_navigation()
+            .is_some_and(|n| n.active && n.model.borrow().has_fragment_edit());
+        if !waits {
+            return;
+        }
+        let moves = self.take_script_edits();
+        let Some((_, last, text)) = moves.last().cloned() else {
+            return;
+        };
+        let y = match self.show_text_fragment(text.as_deref()) {
+            Some(y) => y,
+            None => self.scroll_to_fragment(last.fragment().unwrap_or("")),
+        };
+        let target_changed = self.set_fragment_target(last.fragment());
+        let before = self.scroll_y;
+        self.set_scroll(y);
+        self.save_scroll();
+        for (old, new, _) in moves {
+            self.fragment_events(old, new, false);
+        }
+        if self.scroll_y != before || target_changed {
+            self.invalidate_frame();
+        }
+    }
+
+    /// Goes to a fragment as far as the history and the document's URL are concerned; `None`:
+    /// the embedder refused, and the scripts have the address before it again.
+    fn commit_script_fragment(&mut self, mut url: Url, replace: bool) -> Option<Option<String>> {
+        let i = self.history_index?;
+        let text = crate::text_fragment::take_directive(&mut url);
+        let id = NavigationId(self.next_navigation);
+        self.next_navigation += 1;
+        let request = crate::NavigationRequest {
+            url: url.clone(),
+            cause: NavigationCause::Script,
+            referrer: None,
+            replaces: false,
+            post: None,
+        };
+        if self.delegate.navigation_request(&request) == crate::NavigationDecision::Deny {
+            self.fail_load(id, url.to_string(), crate::LoadError::Denied);
+            if let (Some(nav), Some(page)) = (self.script_navigation(), self.page.as_ref()) {
+                let position = self.history[i].position(i, self.history.len());
+                nav.model.borrow_mut().restore(page.url.clone(), position);
+            }
+            self.navigation_signal("denied");
+            return None;
+        }
+        self.save_scroll();
+        let current = &self.history[i];
+        let mut entry = HistoryEntry::new(url.clone(), current.source.clone());
+        entry.doc = current.doc;
+        entry.manual = current.manual;
+        if current.url == url {
+            entry.state = current.state.clone();
+        }
+        if replace {
+            self.history[i] = entry;
+        } else {
+            self.history.truncate(i + 1);
+            self.history.push(entry);
+            self.history_index = Some(i + 1);
+        }
+        if let Some(page) = self.page.as_mut() {
+            page.base = document_base(&page.document, &url);
+            page.url = url.clone();
+        }
+        self.events
+            .push_back(ViewEvent::UrlChanged { nav: id, url });
+        Some(text)
+    }
+
+    /// Applies the edits; returns the fragments gone to: the address before and after, and the
+    /// text of the second (see the `text_fragment` module).
+    fn take_script_edits(&mut self) -> Vec<(Url, Url, Option<String>)> {
+        let mut moves = Vec::new();
+        let Some(nav) = self.script_navigation() else {
+            return moves;
+        };
         let edits = nav.model.borrow_mut().take_edits();
         for edit in edits {
-            let Some(i) = self.history_index else { return };
+            let Some(i) = self.history_index else {
+                return moves;
+            };
             match edit {
                 Edit::Restoration(manual) => self.history[i].manual = manual,
+                Edit::Fragment { old, url, replace } => {
+                    if let Some(text) = self.commit_script_fragment(url.clone(), replace) {
+                        let mut url = url;
+                        crate::text_fragment::take_directive(&mut url);
+                        moves.push((old, url, text));
+                    }
+                }
                 Edit::State {
                     url,
                     replace,
@@ -547,6 +648,7 @@ impl View {
                 }
             }
         }
+        moves
     }
 
     pub(crate) fn navigation_signal(&mut self, reason: &str) {
@@ -572,6 +674,11 @@ impl View {
         nav.model
             .borrow_mut()
             .restore(new.clone(), self.history[i].position(i, self.history.len()));
+        self.fragment_events(old, new, traversal);
+    }
+
+    /// `popstate` (of a traversal) and `hashchange`, for a page that listens.
+    fn fragment_events(&mut self, old: Url, new: Url, traversal: bool) {
         if !self.dom_listening() {
             return;
         }
@@ -602,6 +709,7 @@ impl View {
     pub(crate) fn has_script_request(&self) -> bool {
         self.script_navigation().is_some_and(|nav| {
             !nav.pending.borrow().is_empty()
+                || nav.model.borrow().has_fragment_edit()
                 || !nav.frames.borrow().is_empty()
                 || nav.has_link_script()
         })
@@ -678,6 +786,7 @@ impl View {
     }
 
     pub(crate) fn run_script_request(&mut self) {
+        self.go_to_script_fragments();
         let frames = self
             .script_navigation()
             .map(|nav| std::mem::take(&mut *nav.frames.borrow_mut()));

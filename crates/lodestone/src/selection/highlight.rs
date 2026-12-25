@@ -163,6 +163,40 @@ fn marks(p: &Page) -> Marks {
     }
     result
 }
+/// Marks the text the URL names, above the page's own highlights.
+fn mark_passages(p: &Page, marks: &mut Marks) {
+    let mut wanted: HashMap<NodeId, Vec<(usize, usize)>> = HashMap::new();
+    for piece in p.text_fragments.found().iter().flatten() {
+        wanted.entry(piece.node()).or_default().push(piece.range());
+    }
+    let style = Arc::new(HighlightStyle {
+        color: Some(crate::text_fragment::TEXT),
+        background: Some(crate::text_fragment::BACKGROUND),
+        decoration: None,
+        shadows: None,
+    });
+    let runs = collect_runs(&p.document, &p.styles, &p.layout);
+    for (i, r) in runs.iter().enumerate().filter(|(_, r)| r.len > 0) {
+        let Some(ranges) = wanted.get(&r.node) else {
+            continue;
+        };
+        let stops = boundaries(r.frag);
+        for &(a, b) in ranges {
+            let (a, b) = (
+                a.saturating_sub(r.start),
+                b.saturating_sub(r.start).min(r.len),
+            );
+            let (true, Some(&l), Some(&h)) = (a < b, stops.get(a), stops.get(b)) else {
+                continue;
+            };
+            marks.entry(i).or_default().push(HighlightSpan {
+                start: l.min(h),
+                end: l.max(h),
+                style: style.clone(),
+            });
+        }
+    }
+}
 fn attach(b: &mut LayoutBox, marks: &mut Marks, i: &mut usize) {
     for line in &mut b.lines {
         for f in &mut line.fragments {
@@ -180,10 +214,14 @@ fn attach(b: &mut LayoutBox, marks: &mut Marks, i: &mut usize) {
 impl Page {
     pub(crate) fn apply_custom_marks(&mut self) {
         let any = self.document.highlights().next().is_some();
-        if !any && !self.custom_marked {
+        let passages = !self.text_fragments.found().is_empty();
+        if !any && !passages && !self.custom_marked {
             return;
         }
         let mut spans = if any { marks(self) } else { Marks::new() };
+        if passages {
+            mark_passages(self, &mut spans);
+        }
         self.custom_marked = !spans.is_empty();
         if let Some(root) = self.layout.root.as_mut() {
             attach(root, &mut spans, &mut 0);

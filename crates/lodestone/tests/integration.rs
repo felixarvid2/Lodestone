@@ -447,6 +447,8 @@ mod text_decoration_skip_ink;
 mod text_decoration_style;
 #[path = "text_emphasis.rs"]
 mod text_emphasis;
+#[path = "text_fragments.rs"]
+mod text_fragments;
 #[path = "text_overflow.rs"]
 mod text_overflow;
 #[path = "text_processing.rs"]

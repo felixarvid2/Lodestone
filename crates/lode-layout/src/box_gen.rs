@@ -1065,6 +1065,13 @@ impl Builder<'_> {
         })
     }
 
+    /// Whether `el` is an `input` that text is typed into.
+    fn is_text_input(&self, el: NodeId) -> bool {
+        (self.doc.element(el)).is_some_and(|d| {
+            lode_dom::forms::input_type(d).is_some_and(lode_dom::forms::InputType::is_text_field)
+        })
+    }
+
     /// Whether `el` is a `select` that is a drop-down.
     fn is_menu(&self, el: NodeId) -> bool {
         self.doc.element(el).is_some_and(|d| {
@@ -1091,8 +1098,8 @@ impl Builder<'_> {
     /// Returns false for other elements, which lay out their children.
     #[inline(never)]
     fn control_children(&self, el: NodeId, style: &SharedStyle, out: &mut Vec<Child>) -> bool {
-        if style.appearance.draws_native() && self.is_menu(el) {
-            // The label is in a box of its own, with room for the arrow after it.
+        if self.is_menu(el) {
+            // The label is in a box of its own, with room for the arrow after it when it is drawn.
             let label = SharedStyle::derived(style, derive::MENU_LABEL, menu_label_style);
             let mut inner = Vec::new();
             self.control_text_items(el, &label, &mut inner);
@@ -1188,7 +1195,7 @@ impl Builder<'_> {
         };
         {
             let mut wrap = false;
-            let ts = match has_placeholder
+            let mut ts = match has_placeholder
                 .then(|| self.styles.placeholder_style(el))
                 .flatten()
             {
@@ -1220,6 +1227,13 @@ impl Builder<'_> {
                     ts
                 }
             };
+            // One line as high as the control's own font (see `InlineContext::fit_fallback`); no
+            // other text has an `appearance`.
+            if self.is_menu(el) {
+                ts.appearance = MENU_LINE;
+            } else if self.is_text_input(el) {
+                ts.appearance = lode_css::Appearance::Auto;
+            }
             out.push(Child::Inline(InlineItem::Text {
                 node: el,
                 style: ts,
@@ -4669,10 +4683,19 @@ fn date_field_style(s: &ComputedStyle) -> ComputedStyle {
     b
 }
 
+/// The `appearance` of the label of a drop-down: a normal line of it is as high as its font,
+/// without the line gap (see `vertical_metrics`), as in Chromium.
+pub(crate) const MENU_LINE: lode_css::Appearance =
+    lode_css::Appearance::Compat(lode_css::CompatAppearance::Menulist);
+
 /// The style of the box around the label of the drop-down `s`. Its lines have the height of the
-/// font, whatever the `line-height` is.
+/// font, whatever the `line-height` is; without a native appearance the `line-height` counts.
 fn menu_label_style(s: &ComputedStyle) -> ComputedStyle {
     let mut label = anonymous_style(s);
+    label.appearance = MENU_LINE;
+    if !s.appearance.draws_native() {
+        return label;
+    }
     let px = |v: f32| lode_css::LengthPercentage::Px(v * s.effective_zoom);
     let p = MENU_PADDING;
     let (left, right) = if s.direction == lode_css::Direction::Rtl {

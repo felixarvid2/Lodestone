@@ -238,8 +238,61 @@ fn hash_updates_replace_or_push_and_removing_a_fragment_does_not_reload() {
         assert!(messages(&mut v).is_empty());
         run(&mut v, "location.hash=''");
         pump(&mut v);
-        assert_eq!(messages(&mut v), ["https://a.test/dir/page?a=1 3"]);
+        assert_eq!(messages(&mut v), ["https://a.test/dir/page?a=1# 3"]);
         assert!(mock.calls().is_empty());
+    });
+}
+
+/// A script that goes to a fragment reads the new address on its next line, and each one is an
+/// entry of the history. The page scrolls and hears `hashchange` afterwards.
+#[test]
+fn going_to_a_fragment_changes_the_address_at_once() {
+    big_stack(|| {
+        let (mut v, mock) =
+            loaded("<div style='height:3000px'></div><p id=a>a</p><div style='height:3000px'>");
+        run(
+            &mut v,
+            "onhashchange=e=>console.log('event',e.oldURL.split('?')[1],e.newURL.split('?')[1]);
+             location.hash='a';console.log(location.hash,document.URL===location.href,history.length);
+             history.pushState('s','','#b');console.log(location.hash,history.state,history.length);
+             location.href='#a';console.log(location.hash,history.state,history.length);
+             location.hash='#a';console.log(history.length);
+             location.replace('#c');console.log(location.hash,history.length);location.hash='a'",
+        );
+        assert_eq!(
+            messages(&mut v),
+            ["#a true 2", "#b s 3", "#a null 4", "4", "#c 4"]
+        );
+        pump(&mut v);
+        assert_eq!(
+            messages(&mut v),
+            [
+                "event a=1#start a=1#a",
+                "event a=1#b a=1#a",
+                "event a=1#a a=1#c",
+                "event a=1#c a=1#a"
+            ]
+        );
+        assert!(v.scroll_y() > 2900., "{}", v.scroll_y());
+        assert_eq!(v.history_position(), Some((4, 5)));
+        for hash in ["c", "b", "a", "start"] {
+            v.go_back().unwrap();
+            pump(&mut v);
+            assert_eq!(v.url().unwrap().fragment(), Some(hash));
+        }
+        assert!(mock.calls().is_empty());
+    });
+}
+
+/// What was asked for before a fragment still happens: only another load replaces a load.
+#[test]
+fn a_fragment_does_not_stop_a_load() {
+    big_stack(|| {
+        let (mut v, mock) = loaded("");
+        respond(&mock, "https://a.test/go", "gone");
+        run(&mut v, "location.href='/go';location.hash='x'");
+        pump(&mut v);
+        assert_eq!(url(&v), "https://a.test/go");
     });
 }
 

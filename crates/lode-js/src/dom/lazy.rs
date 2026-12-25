@@ -65,6 +65,7 @@ static BINDINGS: &[&Binding] = &[
     &super::svg::BINDING,
     &super::sheets::BINDING,
     &super::motion::BINDING,
+    &super::text_directive::BINDING,
     &super::storage::indexed::BINDING,
     &super::web::SUBTLE,
     &super::web::STREAMS,

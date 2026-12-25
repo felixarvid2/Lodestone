@@ -495,7 +495,7 @@ note = "`font-palette: normal | light | dark | <custom-ident>` computes and inhe
 [[category.feature]]
 name = "`font` shorthand, `font-size`, `font-weight`, `font-family`, `line-height`"
 status = "supported"
-note = "Families map to serif, sans-serif and monospace (bundled faces); the initial font is a serif one, as in browsers, and a name without a font counts only when nothing after it in the list has one (Consolas alone is monospace, `Consolas, sans-serif` is not); `monospace` on its own has 13px as its `medium` size; named families are also matched against system fonts when the embedder opts in"
+note = "Families map to serif, sans-serif and monospace (bundled faces); the initial font is a serif one, as in browsers, and a name without a font counts only when nothing after it in the list has one (Consolas alone is monospace, `Consolas, sans-serif` is not); `monospace` on its own has 13px as its `medium` size; named families are also matched against system fonts when the embedder opts in; a character that the font lacks comes from another one, emboldened in bold text, and a line of `line-height: normal` is as high as the fonts in it; Han characters, kana and their punctuation come from one font where one has them all"
 demo = "text"
 
 [[category.feature]]
@@ -677,7 +677,7 @@ demo = "text"
 [[category.feature]]
 name = "`text-autospace` and `text-spacing-trim`"
 status = "supported"
-note = "Both inherited and serialized. `text-autospace: normal | no-autospace` (other values invalid): `normal` adds 1/8 em between adjacent CJK ideographs/kana/Hangul and non-ideographic letters or digits in either order, in line widths, breaking and painting; `no-autospace` adds none. `text-spacing-trim: normal | space-all | space-first | trim-start`: `space-all` trims nothing; `normal` trims half the advance of the blank side between adjacent fullwidth punctuation and keeps opening punctuation full-width at line start; `trim-start` also trims opening punctuation at every line start; `space-first` trims line-start openings except on a block's first line and after a forced break (the line after a soft wrap is trimmed). Trimming changes line widths and breaking; line-start trimming is applied when a line is finished. Not supported: spacing at boundaries between inline elements or across forced breaks, trimming across separate shaped runs, values `punctuation`, `trim-both`, `trim-all` (invalid here), and CJK vertical-metric tailoring beyond the 1/8 em / half-advance rule. Auto uses normal spacing. Ideograph-alpha and ideograph-numeric select the two classes separately or together."
+note = "Both inherited and serialized. `text-autospace` is `no-autospace` at first, as in the other engines (the specification says `normal`): `normal` adds 1/8 em between adjacent CJK ideographs/kana/Hangul and non-ideographic letters or digits in either order, in line widths, breaking and painting; `no-autospace` adds none. `text-spacing-trim: normal | space-all | space-first | trim-start`: `space-all` trims nothing; `normal` trims half the advance of the blank side between adjacent fullwidth punctuation and keeps opening punctuation full-width at line start; `trim-start` also trims opening punctuation at every line start; `space-first` trims line-start openings except on a block's first line and after a forced break (the line after a soft wrap is trimmed). Only glyphs of a face with the OpenType features `halt` or `chws` (`vhal` or `vchw` in vertical text) are trimmed. Trimming changes line widths and breaking; line-start trimming is applied when a line is finished. Not supported: spacing at boundaries between inline elements or across forced breaks, trimming across separate shaped runs, values `punctuation`, `trim-both`, `trim-all` (invalid here), and CJK vertical-metric tailoring beyond the 1/8 em / half-advance rule. Auto uses normal spacing. Ideograph-alpha and ideograph-numeric select the two classes separately or together."
 demo = "typography"
 
 [[category.feature]]
@@ -899,6 +899,11 @@ status = "supported"
 name = "History: back, forward, reload"
 status = "supported"
 note = "Each entry remembers its scroll position; back and forward restore it (re-fetched pages after layout, fragment entries without a rebuild); reload starts at the top or the fragment target and revalidates a cached document (an HTTP cache is opt-in, see Networking); no bfcache"
+
+[[category.feature]]
+name = "Links to text (`#:~:text=`)"
+status = "partial"
+note = "`text=[prefix-,]start[,end][,-suffix]`, several joined with `&`: the first passage found is scrolled to the middle of the viewport and every one found is marked (violet, black text); whole words, whatever the case and accents; text that scripts bring is waited for up to 5 s unless the user scrolls; text in a closed `<details>` or `hidden=until-found` is revealed. `document.fragmentDirective`; `location`, `document.URL` and `hashchange` never have the directive. Not in frames, and not when script, a form or a refresh leads to another origin. `::target-text` parses but has no effect"
 
 [[category.feature]]
 name = "Networking (HTTP/HTTPS)"

@@ -132,6 +132,9 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-25, late afternoon: gate 1, Ferrite Lodestone 0.1.0-alpha.3 is published, and passed every
+  check of the gate ([the record](M6_VERIFICATION.md#gate-1-delivery)). It is the release for the first counted
+  runs of gates 2 and 7.
 - 2026-12-25, afternoon: gate 2, 41 of the 50 tasks are done in a development run with stricter
   steps, and the nine others are refused to the container by its proxy or by the sites. Forum posts, Discord's
   sign-in form and Biltema's cart are what was mended. [The counted runs](../tests/sites-live/README.md#a-counted-run-of-gate-2)

@@ -1291,6 +1291,19 @@ impl FontContext {
             .is_ok()
     }
 
+    /// Whether the face advertises this GPOS feature.
+    pub fn has_positioning(&self, font: FontId, tag: [u8; 4]) -> bool {
+        use skrifa::raw::TableProvider;
+        let Some(face) = self.face(font) else {
+            return false;
+        };
+        let gpos = face.font.tables().gpos().and_then(|g| g.feature_list());
+        gpos.is_ok_and(|features| {
+            let tag = skrifa::Tag::new(&tag);
+            (features.feature_records().iter()).any(|record| record.feature_tag() == tag)
+        })
+    }
+
     /// The regular face a synthetic bold id is made from.
     fn synthetic_base(&self, font: FontId) -> Option<usize> {
         match font {
@@ -1354,7 +1367,6 @@ impl FontContext {
         synthesize_bold: bool,
         width: f32,
     ) -> FontId {
-        use skrifa::raw::TableProvider;
         let width = if width.is_finite() && width >= 0.0 {
             width
         } else {
@@ -1370,20 +1382,27 @@ impl FontContext {
                 _ => {}
             }
         }
-        if synthesize_bold
-            && query.weight >= 600
-            && id.is_system_face()
-            && let Some(face) = self.face(id)
-            && face.font.axes().is_empty()
-            && face
-                .font
-                .tables()
-                .os2()
-                .is_ok_and(|t| t.us_weight_class() < 600)
-        {
+        if synthesize_bold && query.weight >= 600 && self.can_embolden(id) {
             return FontId(id.0 + SYSTEM_BOLD_OFFSET);
         }
         id
+    }
+
+    /// Whether `id` is a system face of one regular weight with outlines, of which there is a
+    /// synthetic bold.
+    fn can_embolden(&self, id: FontId) -> bool {
+        use skrifa::raw::TableProvider;
+        id.is_system_face()
+            && self.face(id).is_some_and(|face| {
+                face.font.axes().is_empty()
+                    && !face.is_color()
+                    && (face.font.tables().os2()).is_ok_and(|t| t.us_weight_class() < 600)
+            })
+    }
+
+    /// Whether the text of `id`, a face or a synthetic bold, is bold.
+    fn is_bold_face(&self, id: FontId) -> bool {
+        self.synthetic_base(id).is_some() || self.face(id).is_some_and(|f| stack::is_bold_file(&f))
     }
 
     /// The first available named face for `ex` and `ch` (CSS Fonts 3 §5.1). A web face
@@ -2006,6 +2025,18 @@ impl FontContext {
             }
             self.face(id).is_some_and(|f| f.covers(c))
         };
+        // A regular face of the system that stands in for a bold one is emboldened.
+        let bold = match &stack {
+            Some(request) => request.wants_synthetic_bold(),
+            None => self.is_bold_face(own),
+        };
+        let embolden = |id: FontId| {
+            if bold && id != own && self.can_embolden(id) {
+                FontId(id.0 + SYSTEM_BOLD_OFFSET)
+            } else {
+                id
+            }
+        };
         // The faces of a stack as its style wants them, made when a character needs one.
         let mut styled: Vec<(FontId, FontId)> = Vec::new();
         let mut style = |id: FontId| match &stack {
@@ -2017,7 +2048,7 @@ impl FontContext {
                 styled.push((id, face));
                 face
             }
-            _ => id,
+            _ => embolden(id),
         };
         let mut runs: Vec<(usize, FontId)> = Vec::new();
         // White space before any text is that of the first face with a space.
@@ -2082,6 +2113,22 @@ impl FontContext {
                     .or_else(|| {
                         let base = required().next()?;
                         order.iter().copied().find(|&id| covers(id, base))
+                    })
+                    .map(|id| {
+                        // Loaded for another script: a better face may have this one.
+                        let Some(system) = &self.system else {
+                            return id;
+                        };
+                        let better = (required().next())
+                            .filter(|&c| system::is_east_asian(c) && !covers(id, system::HAN))
+                            .filter(|_| system.fallback_ids().contains(&id.0))
+                            .and_then(|c| self.system_fallback(c))
+                            .filter(|&other| required().all(|c| covers(other, c)));
+                        let face = better.unwrap_or(id);
+                        if !order.contains(&face) {
+                            order.push(face);
+                        }
+                        face
                     })
                     .or_else(|| {
                         // No loaded face has the base character: ask the system's fallback.
