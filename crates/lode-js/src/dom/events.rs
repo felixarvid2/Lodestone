@@ -531,8 +531,7 @@ fn wrapper_of(shared: &Shared, recv: &Recv) -> Option<JsObject> {
         return None;
     };
     let cell = shared.map.borrow().get(id)?.upgrade()?;
-    let wrapper = cell.obj.borrow().clone();
-    wrapper
+    cell.obj.borrow().clone()
 }
 
 /// Whether a wrapper has listeners with it.
