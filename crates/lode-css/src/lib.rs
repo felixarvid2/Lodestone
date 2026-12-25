@@ -1469,7 +1469,7 @@ impl ScrollState {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ContainerSizes {
     sizes: lode_dom::NodeMap<(f32, f32)>,
-    scroll: lode_dom::NodeMap<ScrollState>,
+    pub(crate) scroll: lode_dom::NodeMap<ScrollState>,
 }
 
 impl ContainerSizes {
@@ -6204,6 +6204,16 @@ impl StyledDocument {
         self.shown.clear();
         self.restyled.clear();
         self.restyled_all = true;
+    }
+
+    /// Forgets what an incremental restyle noted of the styles before it, which nobody has seen: a
+    /// restyle for the container sizes of the first layout of these. They then are what a full
+    /// restyle with those sizes gives.
+    pub fn forget_changes(&mut self) {
+        self.before_change.clear();
+        self.pseudo_before_change.clear();
+        self.first_styles.clear();
+        self.shown.clear();
     }
 
     pub(crate) fn take_before_change(&mut self) -> transition::BeforeChange {

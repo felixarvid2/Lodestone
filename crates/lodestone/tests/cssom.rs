@@ -1748,6 +1748,30 @@ fn a_script_that_asks_for_layout_leaves_the_paint_to_the_update() {
     });
 }
 
+/// The scroll state of a container that an update gives or takes, and the sizes of nested ones,
+/// which take a pass each.
+#[test]
+fn an_update_reaches_what_asks_for_scroll_states_and_nested_sizes() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>#s{container-type:scroll-state;overflow-y:auto;height:100px}
+             #m{color:red}@container scroll-state(scrollable: bottom){#m{color:lime}}
+             .c{container-type:inline-size}#o{width:300px}
+             @container (min-width:250px){#i{width:80px}}
+             @container (max-width:100px){#t{color:lime}}#t{transition:color 9s}</style>
+             <div id=s><p id=m>x</p><div id=g></div></div>
+             <div id=o class=c><div id=i class=c><b id=t>x</b></div></div>",
+        );
+        let of = "console.log([m, t].map(e => getComputedStyle(e).color).join())";
+        // The first styles start no transition, however many passes they took.
+        assert_eq!(one(&mut v, of), "rgb(255, 0, 0),rgb(0, 255, 0)");
+        let grow = format!("g.style.height = '500px'; {of}");
+        assert_eq!(one(&mut v, &grow), "rgb(0, 255, 0),rgb(0, 255, 0)");
+        let shrink = format!("g.style.height = '5px'; {of}");
+        assert_eq!(one(&mut v, &shrink), "rgb(255, 0, 0),rgb(0, 255, 0)");
+    });
+}
+
 /// A question about the styles leaves the layout for the first that needs it.
 #[test]
 fn styles_and_sizes_asked_in_turns_while_it_parses() {

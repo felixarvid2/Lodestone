@@ -6816,7 +6816,7 @@ fn container_sizes_hold(
 /// sizes of the pass before and lays out again. The loop stops as soon as the sizes stop
 /// changing; when they still change after the last pass (queries that resize their own
 /// containers' ancestors can oscillate) the final pass wins: its styles and layout are used as
-/// they are. A document without `@container` rules or `cq` units (see
+/// they are. A further pass restyles only what the new sizes change, if the styles allow it. A document without `@container` rules or `cq` units (see
 /// [`lode_css::needs_container_pass`]) always takes exactly one pass.
 pub const MAX_STYLE_LAYOUT_PASSES: usize = 4;
 
@@ -6901,6 +6901,8 @@ fn style_and_layout_animated(
     };
     let mut pass = 0;
     let mut previous = lode_css::StyledDocument::new(0);
+    // The styles for `sizes`, when they came from those of the pass before.
+    let mut kept = None;
     // Decides the transitions of `styles` (see `transitions::settle`); whether any animated
     // value changed.
     let settle = |anim: &mut Anim<'_>,
@@ -6952,16 +6954,18 @@ fn style_and_layout_animated(
             Anim::Live { old, .. } if pass == 1 => &**old,
             _ => &previous,
         };
-        let mut styles = lode_css::compute_styles_again(
-            document,
-            sheets,
-            viewport,
-            &sizes,
-            &units,
-            overrides,
-            &environment,
-            before,
-        );
+        let mut styles = kept.take().unwrap_or_else(|| {
+            lode_css::compute_styles_again(
+                document,
+                sheets,
+                viewport,
+                &sizes,
+                &units,
+                overrides,
+                &environment,
+                before,
+            )
+        });
         if let Anim::Live { old, .. } = &anim {
             styles.share_equal(old);
         }
@@ -6981,7 +6985,37 @@ fn style_and_layout_animated(
             return (styles, layout, style_time, layout_time);
         }
         let mut next = container_sizes(document, &styles, &layout, view);
-        if next == sizes {
+        let mut holds = next == sizes;
+        if !holds {
+            // Only what asks for the sizes that changed.
+            let t = Instant::now();
+            let overrides = match &anim {
+                Anim::Fixed(o) => *o,
+                Anim::Live { transitions, .. } => transitions.overrides(),
+            };
+            let changed = lode_css::restyle_for_container_sizes(
+                document,
+                sheets,
+                viewport,
+                &mut styles,
+                next.clone(),
+                &units,
+                overrides,
+                &environment,
+            );
+            style_time += t.elapsed();
+            if let Some(outcome) = changed {
+                styles.forget_changes();
+                sizes = next.clone();
+                // A layout of the same styles is the same.
+                holds = outcome.kind == lode_css::ChangeKind::None;
+                if !holds {
+                    kept = Some(styles);
+                    continue;
+                }
+            }
+        }
+        if holds {
             if !settle(&mut anim, &mut styles, &sizes) {
                 return (styles, layout, style_time, layout_time);
             }

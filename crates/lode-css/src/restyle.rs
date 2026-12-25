@@ -822,6 +822,10 @@ pub fn restyle_for_container_sizes(
         return None;
     }
     let old = inc.sizes.as_ref()?;
+    // What asks for those is not kept apart.
+    if old.scroll != sizes.scroll {
+        return None;
+    }
     let resized: Vec<NodeId> = sizes
         .nodes()
         .chain(old.nodes().filter(|&n| sizes.get(n).is_none()))
