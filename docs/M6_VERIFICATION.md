@@ -1,7 +1,7 @@
 # M6 verification on Linux
 
-The record of measurements for the [M6 exit test](M6_EXIT_TEST.md). So far gates 1 and
-5 have one, and they are development runs: a gate counts when its pass rule is checked on the tested
+The record of measurements for the [M6 exit test](M6_EXIT_TEST.md). So far gates 1, 4
+and 5 have one, and they are development runs: a gate counts when its pass rule is checked on the tested
 commit.
 
 ## Gate 1: delivery
@@ -19,6 +19,32 @@ release, its checksum compared, and tried on x86-64 Linux under Xvfb:
 | Ferrite's package purged | Lodestone starts and loads a page |
 
 The release that counts is the one built from the tested commit.
+
+## Gate 4: everyday features
+
+Every item has a test that CI runs in the sandboxed mode (the job `test`). Those in
+[`isolated.rs`](../shell/tests/isolated.rs) drive the broker and its processes, those in
+[`mcp.rs`](../shell/tests/mcp.rs) the real window on a private X server.
+
+| Feature | Tests |
+| --- | --- |
+| Address bar, search | `an_agent_browses_reads_fills_a_form_and_goes_back`, `isolated_history_typed_navigation_checks_policy_and_preserves_back`; `address_rejects_non_web_targets_and_never_switches_to_search` for the address a search opens |
+| Back, forward and reload across origins | `isolated_history_across_origins_reload_and_new_branch` |
+| Tabs with a renderer each | `isolated_tabs_keep_separate_renderers_and_live_history_on_the_same_origin`, `an_agent_uses_tabs_and_answers_a_download` |
+| POST and a login's round trip | `a_login_form_posts_and_its_cookies_come_back_without_reaching_scripts` |
+| Cookies in memory, or kept across restarts | `an_agent_logs_in_and_stays_logged_in_across_a_restart_when_cookies_are_kept` |
+| Third-party cookies blocked | `a_link_from_another_site_withholds_strict_cookies_and_a_foreign_frame_has_none`, `a_page_takes_subresources_from_other_origins_without_cookies_or_unchecked_reads` |
+| Downloads that ask, to a chosen folder | `an_agent_uses_tabs_and_answers_a_download`, `isolated_download_only_offers_the_confirmed_navigation_response` |
+| Copy and paste | `isolated_clipboard_round_trip_uses_paste_events_and_respects_cancellation`, `an_agent_scrolls_finds_zooms_and_copies` |
+| Find in page | `indexed_find_snapshots_agree_and_invalid_index_never_writes` and the one above |
+| Zoom and the reading reflow | `isolated_zoom_reflows_and_restores_across_restart`, `reading_mode_matches_manual_reflow_in_both_process_models` |
+| `Content-Type` charset, system fonts | `isolated_http_charset_precedence_matches_script_text_and_rendered_pixels`, `isolated_named_fonts_use_only_the_supplied_snapshot` |
+| GPU by default, the CPU without one | `only_isolated_windows_default_to_gpu`, `a_window_without_a_gpu_driver_falls_back_to_the_cpu` |
+
+The checks with real keys, mouse and clipboard (`shell/tests/isolated_*.py`, which need `xdotool` and
+`xclip` and are not in CI) passed on 2026-12-25 with a release build of `780bf71d`: clipboard,
+downloads, navigation with search, zoom and find, tabs (on the GPU path, on the CPU, and falling back),
+input and wheel.
 
 ## Gate 5: performance
 

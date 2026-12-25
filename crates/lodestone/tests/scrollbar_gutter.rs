@@ -170,3 +170,35 @@ fn rtl_overlay_tracks_use_reserved_gutters_and_leave_the_corner_free() {
             .any(|b| b.track.x == 8.0 && b.track.width == 92.0)
     );
 }
+
+#[test]
+fn the_page_paints_nothing_in_the_gutter_but_its_canvas() {
+    let page = |root: &str| {
+        format!(
+            "<!DOCTYPE html><style>html{{background:#fff;{root}}}body{{margin:0;height:600px}}\
+             div{{height:20px;background:#f00}}#a{{position:absolute;left:100%;width:5px;top:0}}\
+             #f{{position:fixed;left:100%;width:5px;top:40px}}#o{{margin:80px -5px 0}}</style>\
+             <div id=a></div><div id=f></div><div id=o></div>"
+        )
+    };
+    let mut v = view(&page("scrollbar-gutter:stable;overflow-x:clip"));
+    let f = v.render();
+    for (y, inside) in [(5, WHITE), (45, WHITE), (85, RED)] {
+        assert_eq!(px(&f, 191, y), inside, "{y}");
+        assert_eq!(px(&f, 193, y), WHITE, "gutter at {y}");
+    }
+    // The clip is as tall as the page: scrolled, the fixed box is still cut and the rest shown.
+    v.send_input(InputEvent::Wheel { delta_y: 60.0 });
+    let f = v.render();
+    assert_eq!(px(&f, 191, 25), RED);
+    assert_eq!(px(&f, 193, 25), WHITE);
+    assert_eq!(px(&f, 193, 45), WHITE);
+    let f = view(&page(
+        "scrollbar-gutter:stable both-edges;overflow-x:hidden",
+    ))
+    .render();
+    assert_eq!([px(&f, 5, 85), px(&f, 9, 85)], [WHITE, RED]);
+    // Without a gutter the edge of the viewport is the edge.
+    let f = view(&page("overflow-x:hidden")).render();
+    assert_eq!(px(&f, 199, 85), RED);
+}

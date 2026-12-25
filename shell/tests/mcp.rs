@@ -48,10 +48,14 @@ struct Agent {
 }
 impl Agent {
     fn start(args: &[&str]) -> Self {
+        let mut shell = Command::new(env!("CARGO_BIN_EXE_lode-shell"));
+        shell.args(["--mcp", "--cpu"]).args(args);
+        Self::run(shell)
+    }
+    fn run(mut shell: Command) -> Self {
         let screen = Screen::new();
-        let mut browser = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
-            .args(["--mcp", "--cpu", "--width", "600", "--height", "400"])
-            .args(args)
+        let mut browser = shell
+            .args(["--width", "600", "--height", "400"])
             .env("DISPLAY", &screen.1)
             .env_remove("WAYLAND_DISPLAY")
             .stdin(Stdio::piped())
@@ -430,6 +434,34 @@ fn an_agent_clicks_a_control_that_moves_when_it_scrolls_to_it() {
     let facts = agent.call("click", json!({"control": n}));
     assert!(facts[0].contains("/there"), "{facts:?}");
     agent.finish();
+}
+
+/// The window asks for a GPU unless it is told not to, and shows the page without one.
+#[test]
+fn a_window_without_a_gpu_driver_falls_back_to_the_cpu() {
+    let origin = serve(site);
+    let mut shell = Command::new(env!("CARGO_BIN_EXE_lode-shell"));
+    shell
+        .args(["--mcp", "--allow-network", &format!("{origin}/")])
+        // Neither a Vulkan driver nor one for OpenGL.
+        .env("VK_ICD_FILENAMES", "/nonexistent.json")
+        .env("VK_DRIVER_FILES", "/nonexistent.json")
+        .env("LIBGL_DRIVERS_PATH", "/nonexistent")
+        .env("GBM_BACKENDS_PATH", "/nonexistent")
+        .env("__EGL_VENDOR_LIBRARY_FILENAMES", "/nonexistent.json")
+        .stderr(Stdio::piped());
+    let mut a = Agent::run(shell);
+    let mut errors = BufReader::new(a.browser.stderr.take().unwrap());
+    let mut line = String::new();
+    while !line.contains("using isolated CPU display") {
+        line.clear();
+        assert_ne!(errors.read_line(&mut line).unwrap(), 0, "no word of it");
+    }
+    let top = a.screenshot();
+    a.call("scroll", json!({"down": 5000}));
+    assert_ne!(a.screenshot(), top);
+    assert!(a.read().0.contains("The end"));
+    a.finish();
 }
 
 #[test]
