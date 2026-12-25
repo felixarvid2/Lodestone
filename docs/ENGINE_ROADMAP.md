@@ -3100,24 +3100,31 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (partial). A list box is N rows high (`size` when positive, else 4 with `multiple`, capped at
   `MAX_SELECT_ROWS` 1000), with presentational hints `line-height: 1.2`,
   `height: calc(N * 1.2em + 2px)` (the 1px border on each side, with the UA `border-box`) and
-  `padding: 0 4px` (no arrow room, and no arrow). Each shown option is a block box of its own
-  (`lode_dom::forms::list_box_rows`: options in tree order, including those of `optgroup`s,
-  each label capped at `MAX_CONTROL_CHARS`, at most `MAX_SCAN_NODES` options and
-  `MAX_LIST_BOX_CHARS` 64 KiB of labels per list box), styled by the option's computed style
-  (author background, colour, font, padding, borders and margins; `optgroup`s wrap their
-  options in a box of their own), white space preserved and clipped to the rows; a selected
-  option's row is painted with the selection highlight (`LIST_BOX_HIGHLIGHT`, `#3390FF` at
-  alpha 0.4) behind the row. A disabled option (also through its `optgroup`) is greyed by the
-  UA sheet (`option:disabled`, which author rules override), and a hovered row gets a hover
-  highlight (`LIST_BOX_HOVER`) without changing the selection; author `:hover` rules on the
-  option apply. Options and `optgroup`s inside a list box get a lowest-priority
+  `padding: 0 4px` (no arrow room, and no arrow). Each shown `optgroup` with a non-empty
+  `label` has a non-selectable label row above its options: an anonymous block box inheriting
+  the group's computed text properties (colour, font, line height, white space, decoration) in
+  a group box that keeps the group's background, padding, borders and margins. Each shown
+  option and group label is a block row box
+  (`lode_dom::forms::list_box_rows`: rows in tree order, including `optgroup` labels and the
+  options of `optgroup`s, each capped at `MAX_LABEL_CHARS`, at most `MAX_SCAN_NODES` nodes and
+  `MAX_LIST_BOX_CHARS` 64 KiB of option and group labels per list box), options styled by
+  their computed style (author background, colour, font, padding, borders and margins;
+  `optgroup`s wrap their label and options in a box of their own), white space preserved and
+  clipped to the rows. The label rows are in the group box and in the list box's scroll
+  extent. A selected option's row is painted with the selection highlight
+  (`LIST_BOX_HIGHLIGHT`, `#3390FF` at alpha 0.4) behind the row. A disabled option (also
+  through its `optgroup`) and a disabled group's label are greyed by the UA sheet
+  (`option:disabled` and `optgroup:disabled`, which author rules override), and a hovered row
+  gets a hover highlight (`LIST_BOX_HOVER`) without changing the selection; author `:hover`
+  rules on the option apply. Options and `optgroup`s inside a list box get a lowest-priority
   `display: block` hint (so options show, and an author `display: none` on either hides the
-  option or the group's options). A list box has no implicit first selection (only `multiple`
-  keeps several selected options); a click on a row selects it (a plain click replaces the
-  selection, Ctrl/Cmd + click toggles a row in a `multiple` list box, Shift + click selects
-  the range from the anchor), and ArrowUp/ArrowDown move the selection (skipping disabled
-  options; Shift extends a `multiple` selection from the anchor). Not done: the
-  drop-down pop-up, `<optgroup>` labels, `<label>`, `<fieldset>` / `<legend>`
+  option or the group's label and options). A list box has no implicit first selection (only
+  `multiple` keeps several selected options); a click on a row selects it (a plain click
+  replaces the selection, Ctrl/Cmd + click toggles a row in a `multiple` list box, Shift +
+  click selects the range from the anchor), a click on a group label row changes no selection,
+  and ArrowUp/ArrowDown move the selection (skipping disabled options and group label rows;
+  Shift extends a `multiple` selection from the anchor). Not done: the
+  drop-down pop-up, `<label>`, `<fieldset>` / `<legend>`
   borders beyond the generic block UA style, `<datalist>`, the `form` attribute,
   `:valid` / `:invalid` / `:in-range`, `:user-valid`. `field-sizing: fixed | content` (CSS UI 4, not
   inherited) is parsed, computed and serialized: with `content` on `input`, `textarea` or

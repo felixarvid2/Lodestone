@@ -159,6 +159,8 @@ mod form_frames;
 mod form_history;
 #[path = "form_list_box_style.rs"]
 mod form_list_box_style;
+#[path = "form_optgroup_labels.rs"]
+mod form_optgroup_labels;
 #[path = "form_selection.rs"]
 mod form_selection;
 #[path = "form_submission.rs"]
