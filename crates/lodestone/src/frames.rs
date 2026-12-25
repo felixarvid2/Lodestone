@@ -4998,8 +4998,11 @@ impl FrameDoc {
         {
             self.images.sync(&self.document);
         }
-        if !full && mutated && images::affects_svg(&self.document, &batch).is_some() {
-            self.images.touch_inline();
+        if !full
+            && mutated
+            && let Some((_, svgs)) = images::affects_svg(&self.document, &batch)
+        {
+            self.images.touch_inline_in(svgs);
             self.dirty.relayout(&self.document);
         }
         if full {
@@ -5207,9 +5210,8 @@ impl FrameDoc {
             return;
         };
         cx.counts.incremental += 1;
-        if images::restyles_svg(&self.document, &o.changes) {
-            self.images.touch_inline();
-        }
+        let svgs = images::restyled_svgs(&self.document, &o.changes);
+        self.images.touch_inline_in(svgs);
         if !layout_needed
             && o.kind < lode_css::ChangeKind::Layout
             && let Some(shown) =

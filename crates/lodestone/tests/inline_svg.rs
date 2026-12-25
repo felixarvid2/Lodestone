@@ -334,3 +334,46 @@ fn pictures_of_styles_that_start_to_apply() {
     assert_eq!(px(&f, 25, 75), BLUE, "content");
     assert_eq!(px(&f, 25, 125), LIME, "inline");
 }
+
+/// Whatever changes, in which one or beside them, each shows what one drawn from scratch does.
+#[test]
+fn only_those_that_changed_are_drawn_again() {
+    big_stack(|| {
+        let mut v = load(
+            r##"<style>.a rect { fill: red } .b { color: blue } .c > g { opacity: .5 } rect { width: 9px }</style>
+<svg class=x style="display:none"><symbol id=s viewBox="0 0 9 9"><rect class=y width=9 height=9 /></symbol>
+<linearGradient id=g><stop stop-color=red /><stop offset=1 stop-color=currentColor /></linearGradient></svg>
+<div class=x><svg class=x width=20 height=20><g class=y><rect class=y width=9 height=9 fill=currentColor /></g></svg>
+<svg class=x width=20 height=20><use href="#s"/></svg></div>
+<div class=x><svg class=x width=20 height=20><rect class=y width=9 height=9 style="fill:url(#g)"/></svg>
+<svg class=x width=20 height=20><foreignObject class=y width=20 height=20><p class=x><svg class=x width=9 height=9><rect class=y width=9 height=9 /></svg></p></foreignObject></svg></div>
+<p class=x>text</p>
+<script>
+var n = 7;
+function r(k) { n = (n * 1103515245 + 12345) % 2147483648; return (n >> 8) % k; }
+function any(s) { var all = document.querySelectorAll(s); return all[r(all.length)]; }
+function step() {
+  var e = any('.x, .y'), y = any('.y');
+  switch (r(9)) {
+    case 0: e.classList.toggle('a'); break;
+    case 1: e.classList.toggle('b'); break;
+    case 2: e.classList.toggle('c'); break;
+    case 3: e.style.color = ['red', 'lime', ''][r(3)]; break;
+    case 4: y.setAttribute(['x', 'height', 'fill'][r(3)], r(9)); break;
+    case 5: y.style.opacity = r(3) / 2; break;
+    case 6: e.style.display = r(2) ? 'none' : ''; break;
+    case 7: { var to = any('svg.x, g.y, symbol'); if (!y.contains(to)) to.append(r(2) ? y : y.cloneNode(true)); break; }
+    case 8: { var s = document.getElementById('s'); s.id = ''; any('g.y, symbol').id = 's'; break; }
+  }
+}
+</script>"##,
+        );
+        for step in 0..400 {
+            v.evaluate_script("step(); if (r(3) == 0) step()");
+            v.render();
+            if let Err(e) = v.debug_check_incremental_layout() {
+                panic!("after step {step}: {e}");
+            }
+        }
+    });
+}

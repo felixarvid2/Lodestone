@@ -241,6 +241,8 @@ struct InlineSvgs {
     stale: bool,
     /// More than the layout may have: what is drawn is worked out again.
     changed: bool,
+    /// The SVG elements where something changed, when nothing else did.
+    touched: NodeSet,
     drawn: NodeMap<DrawnSvg>,
     sprites: Sprites,
 }
@@ -301,12 +303,16 @@ impl InlineSvgs {
             return;
         }
         let changed = std::mem::take(&mut self.changed);
+        let touched = std::mem::take(&mut self.touched);
         let boxes = lode_layout::svg_boxes(tree, MAX_INLINE_SVGS);
         if boxes.is_empty() && self.drawn.is_empty() {
             return;
         }
         let ids: std::cell::OnceCell<HashMap<&str, NodeId>> = std::cell::OnceCell::new();
+        // Whether what is drawn now asked for an element outside of it.
+        let refers = std::cell::Cell::new(false);
         let by_id = |id: &str| {
+            refers.set(true);
             let ids = ids.get_or_init(|| {
                 let mut ids = HashMap::new();
                 for n in document.descendants(document.root()) {
@@ -333,12 +339,17 @@ impl InlineSvgs {
         let pictures = |key: &str| keyed.get(key).map(|&i| i.clone());
         for (node, (w, h)) in boxes {
             let size = [w, h, scale].map(f32::to_bits);
-            if !changed && old.get(&node).is_some_and(|d| d.of.size == size) {
+            let stays = |d: &DrawnSvg| {
+                let same = touched.is_empty() || !(d.refers || touched.contains(&node));
+                same && d.of.size == size
+            };
+            if !changed && old.get(&node).is_some_and(stays) {
                 let kept = old.remove_entry(&node);
                 bytes = bytes.saturating_sub(kept.as_ref().map_or(0, |(_, d)| d.of.xml.len()));
                 drawn.extend(kept);
                 continue;
             }
+            refers.set(false);
             let Some(xml) = lode_svg::inline::painted_source(
                 document, styles, node, &mut bytes, &self.css, by_id, &outside,
             ) else {
@@ -346,8 +357,9 @@ impl InlineSvgs {
             };
             let of = SvgSnapshot { xml, size };
             if old.get(&node).is_some_and(|d| *d.of == of)
-                && let Some(same) = old.remove(&node)
+                && let Some(mut same) = old.remove(&node)
             {
+                same.refers = refers.get();
                 // A new base URL empties `images`.
                 if let Some(image) = &same.image {
                     images.insert(same.key.clone(), image.clone());
@@ -380,7 +392,16 @@ impl InlineSvgs {
                     images.remove(&key);
                 }
             }
-            drawn.insert(node, DrawnSvg { of, key, image });
+            let refers = refers.get();
+            drawn.insert(
+                node,
+                DrawnSvg {
+                    of,
+                    key,
+                    image,
+                    refers,
+                },
+            );
         }
         for gone in old.values() {
             images.remove(&gone.key);
@@ -394,6 +415,8 @@ struct DrawnSvg {
     key: Arc<str>,
     /// `None` when it could not be drawn.
     image: Option<Arc<DecodedImage>>,
+    /// It asked for an element that is not in it, which other changes can matter to.
+    refers: bool,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -738,6 +761,12 @@ impl PageImages {
         self.inline.touch();
     }
 
+    /// Notes that something in the SVG elements `svgs` changed, and in no other.
+    pub(crate) fn touch_inline_in(&mut self, svgs: NodeSet) {
+        self.inline.stale |= !svgs.is_empty();
+        self.inline.touched.extend(svgs);
+    }
+
     /// Notes that there is another layout, where the inline `<svg>` elements can have boxes of
     /// other sizes.
     pub(crate) fn place_inline(&mut self) {
@@ -884,6 +913,7 @@ impl PageImages {
             css: self.inline.css.clone(),
             stale: true,
             changed: true,
+            touched: NodeSet::default(),
             drawn: Default::default(),
             sprites: self.inline.sprites.clone(),
         };
@@ -1976,11 +2006,26 @@ pub(crate) enum SvgChange {
     Layout,
 }
 
-/// Whether the mutations in `batch` changed something in an `<svg>`, which is then drawn again.
+/// Adds the SVG elements to `svgs` that `node` is in, itself included: every `<svg>` that shows
+/// it, and what another one can refer to. What is in a `<foreignObject>` is of another namespace,
+/// and can be an `<svg>` with a drawing of its own.
+fn svgs_around(document: &Document, node: NodeId, svgs: &mut NodeSet) {
+    svgs.extend(
+        std::iter::successors(Some(node), |&n| document.get(n)?.parent()).filter(|&n| {
+            document
+                .element(n)
+                .is_some_and(|e| e.namespace == lode_dom::Namespace::Svg)
+        }),
+    );
+}
+
+/// Whether the mutations in `batch` changed something in an `<svg>`, which is then drawn again,
+/// and in which.
 pub(crate) fn affects_svg(
     document: &Document,
     batch: &lode_dom::MutationBatch,
-) -> Option<SvgChange> {
+) -> Option<(SvgChange, NodeSet)> {
+    let mut svgs = NodeSet::default();
     let changes = batch.records.iter().filter_map(|m| {
         let mut change = SvgChange::Layout;
         let node = match m {
@@ -1995,26 +2040,26 @@ pub(crate) fn affects_svg(
             _ => None,
         };
         let element = document.element(node?)?;
-        (element.namespace == lode_dom::Namespace::Svg).then_some(change)
+        if element.namespace != lode_dom::Namespace::Svg {
+            return None;
+        }
+        svgs_around(document, node?, &mut svgs);
+        Some(change)
     });
-    changes.max()
+    let change = changes.max()?;
+    Some((change, svgs))
 }
 
-/// Whether other styles for the elements in `changes`, in boxes that stay as they are, can change
-/// what an inline `<svg>` shows.
-pub(crate) fn restyles_svg(
+/// The SVG elements in which the styles of something in `changes` changed.
+pub(crate) fn restyled_svgs(
     document: &Document,
     changes: &[(NodeId, lode_css::ChangeKind)],
-) -> bool {
-    let is_svg = |n: NodeId| {
-        document
-            .element(n)
-            .is_some_and(|e| e.namespace == lode_dom::Namespace::Svg)
-    };
-    // What is in a `<foreignObject>` is of another namespace.
-    changes
-        .iter()
-        .any(|&(n, _)| std::iter::successors(Some(n), |&n| document.get(n)?.parent()).any(is_svg))
+) -> NodeSet {
+    let mut svgs = NodeSet::default();
+    for &(n, _) in changes {
+        svgs_around(document, n, &mut svgs);
+    }
+    svgs
 }
 
 /// Whether the mutations in `batch` can change the page's images: an overflowed log, a child

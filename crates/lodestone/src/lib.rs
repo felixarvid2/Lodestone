@@ -5984,8 +5984,8 @@ fn take_in_changes(page: &mut Page, env: &mut FlushEnv) {
         {
             page.images.sync(&page.document);
         }
-        if let Some(change) = images::affects_svg(&page.document, &batch) {
-            page.images.touch_inline();
+        if let Some((change, svgs)) = images::affects_svg(&page.document, &batch) {
+            page.images.touch_inline_in(svgs);
             match change {
                 images::SvgChange::Paint => page.dirty.redraw(),
                 images::SvgChange::Layout => page.dirty.relayout(&page.document),
@@ -6245,9 +6245,8 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
     };
     if let Some(o) = &outcome {
         env.counters.incremental_restyles += 1;
-        if images::restyles_svg(&page.document, &o.changes) {
-            page.images.touch_inline();
-        }
+        let svgs = images::restyled_svgs(&page.document, &o.changes);
+        page.images.touch_inline_in(svgs);
         // The images that arrived, where the layout does not depend on them.
         let shown = (!layout_needed && o.kind < lode_css::ChangeKind::Layout)
             .then(|| match &arrived {
