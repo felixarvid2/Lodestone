@@ -123,6 +123,8 @@ struct Writer<'a> {
     styled: Option<Styled<'a>>,
     /// The elements written so far, when each gets its number.
     marks: Option<Vec<NodeId>>,
+    /// The styles that give a single shape its geometry.
+    measured: Option<&'a StyledDocument>,
     xml: String,
     nodes: usize,
     bytes: usize,
@@ -183,7 +185,8 @@ impl Writer<'_> {
                 }
                 let mut link = None;
                 let mut outer = false;
-                let mut shape_of = Vec::new();
+                let measured = self.measured.and_then(|styles| styles.get(id));
+                let mut shape_of = measured.map_or_else(Vec::new, |s| geometry(&e.name, s));
                 if let Some(styled) = &mut self.styled {
                     outer = styled.shared;
                     match e.name.as_str() {
@@ -315,6 +318,20 @@ pub fn source(d: &Document, id: NodeId, shape: bool, budget: &mut usize) -> Opti
     styled_source(d, id, shape, budget, "")
 }
 
+/// The shape `id` with the geometry of its style, to be measured.
+pub fn measured_source(d: &Document, styles: &StyledDocument, id: NodeId) -> Option<String> {
+    let mut w = Writer {
+        css: "",
+        styled: None,
+        marks: None,
+        measured: Some(styles),
+        xml: String::new(),
+        nodes: MAX_ELEMENTS,
+        bytes: 65536,
+    };
+    w.visit(d, id, 0, true).map(|()| w.xml)
+}
+
 /// Author rules have already gone through the embedding document's sheet loader.
 pub fn styled_source(
     d: &Document,
@@ -328,6 +345,7 @@ pub fn styled_source(
         css,
         styled: None,
         marks: None,
+        measured: None,
         xml: String::new(),
         nodes: MAX_ELEMENTS,
         bytes,
@@ -395,6 +413,7 @@ fn snapshot<'a>(
             uses: Vec::new(),
         }),
         marks,
+        measured: None,
         xml: String::new(),
         nodes: MAX_ELEMENTS,
         bytes,
@@ -562,7 +581,7 @@ fn fragment(v: &str) -> Option<&str> {
 }
 
 /// The attributes of the shape `name` that its style gives. The attributes of the element are
-/// part of the style, except `d`, `width` and `height`: those stay when no rule has another.
+/// part of the style, except `d`: that stays when no rule has another.
 fn geometry(name: &str, s: &ComputedStyle) -> Vec<(&'static str, String)> {
     use lode_css::{LengthPercentage as Lp, LengthPercentageAuto as Lpa};
     let text = |v: &Lp| match v {

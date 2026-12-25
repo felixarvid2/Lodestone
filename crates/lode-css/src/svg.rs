@@ -312,12 +312,11 @@ pub(crate) fn parse(p: Prop, toks: &[Token]) -> Option<SvgValue> {
         )?),
         Prop::TextAnchor => SvgValue::Keyword(keyword(one()?, &["start", "middle", "end"])?),
         Prop::VectorEffect => SvgValue::Keyword(keyword(one()?, &["none", "non-scaling-stroke"])?),
-        // Unlike the ones for a stroke, these have a unit outside an attribute.
-        Prop::Cx | Prop::Cy | Prop::X | Prop::Y => SvgValue::Length(parse_lp(toks, true)?),
-        Prop::R => SvgValue::Length(parse_lp(toks, false)?),
+        Prop::Cx | Prop::Cy | Prop::X | Prop::Y => SvgValue::Length(length(toks, true)?),
+        Prop::R => SvgValue::Length(length(toks, false)?),
         Prop::Rx | Prop::Ry => match one().and_then(|t| keyword(t, &["auto"])) {
             Some(_) => SvgValue::None,
-            None => SvgValue::Length(parse_lp(toks, false)?),
+            None => SvgValue::Length(length(toks, false)?),
         },
         Prop::D => match toks {
             [t] if keyword(t, &["none"]).is_some() => SvgValue::None,
@@ -615,8 +614,9 @@ pub(crate) fn hints(data: &ElementData, inner: bool, css: &mut String) {
         let geometry = match data.name.as_str() {
             "circle" => matches!(name, "cx" | "cy" | "r"),
             "ellipse" => matches!(name, "cx" | "cy" | "rx" | "ry"),
-            "rect" => matches!(name, "x" | "y" | "rx" | "ry"),
-            "image" | "foreignObject" | "use" => matches!(name, "x" | "y"),
+            "rect" => matches!(name, "x" | "y" | "rx" | "ry" | "width" | "height"),
+            "image" | "foreignObject" => matches!(name, "x" | "y" | "width" | "height"),
+            "use" => matches!(name, "x" | "y"),
             "svg" => inner && matches!(name, "x" | "y"),
             _ => false,
         };

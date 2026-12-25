@@ -359,6 +359,8 @@ fn rules_give_shapes_their_geometry() {
         let f = v.render();
         let at = v.evaluate_script_string("const at=c.getBBox();[at.x,at.y,at.width].join()");
         assert_eq!(at.as_deref(), Some("1,1,2"));
+        let long = v.evaluate_script_string("String([p,r].map(e=>e.getTotalLength()))");
+        assert_eq!(long.as_deref(), Some("16,14"));
         assert_eq!(px(&f, 20, 20), RED);
         assert_eq!(px(&f, 35, 20), WHITE);
         assert_eq!(px(&f, 75, 15), BLUE);

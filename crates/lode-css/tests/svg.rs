@@ -164,8 +164,7 @@ fn geometry_comes_from_attributes_and_from_rules() {
         ("", "x", "0px"),
         ("", "rx", "auto"),
         ("circle { r: 5px }", "r", "5px"),
-        // Only an attribute goes without a unit.
-        ("circle { r: 5 }", "r", "32px"),
+        ("circle { r: 5 }", "r", "5px"),
         ("circle { r: -5px }", "r", "32px"),
         ("circle { cy: calc(1px + 2px) }", "cy", "3px"),
     ] {
@@ -173,6 +172,9 @@ fn geometry_comes_from_attributes_and_from_rules() {
     }
     // The centre of a gradient is no property.
     assert_eq!(computed("", "radialGradient", &circle, "cx"), "0px");
+    let rect = [("width", "7"), ("height", "50%")];
+    assert_eq!(computed("", "rect", &rect, "width"), "7px");
+    assert_eq!(computed("", "rect", &rect, "height"), "50%");
     let path = [("d", "M0 0h9")];
     let rule = "path { d: path('M1 1h2') }";
     assert_eq!(computed(rule, "path", &path, "d"), "path(\"M1 1h2\")");

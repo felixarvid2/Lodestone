@@ -86,9 +86,16 @@ fn bbox(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
 /// `getTotalLength()` of a shape, or with a distance the point there as `[x, y]`.
 fn outline(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let styled = if lode_css::has_geometry_rules() {
+        super::cssom::query(&s, |host, doc| host.shape_source(doc, id))?
+    } else {
+        None
+    };
     let outline = {
         let mut budget = 65536;
-        lode_svg::inline::source(&*s.doc()?, id, true, &mut budget)
+        let doc = s.doc()?;
+        styled
+            .or_else(|| lode_svg::inline::source(&doc, id, true, &mut budget))
             .and_then(|xml| lode_svg::bounds::Outline::of(&xml, (300., 150.)))
     };
     let Some(distance) = args.get(1).and_then(JsValue::as_number) else {

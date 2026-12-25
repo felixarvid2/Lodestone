@@ -879,6 +879,7 @@ callback is bounded by the loop limit but the deadline is only checked between j
 
 `Element.getBoundingClientRect()` (a `DOMRect`) and `window.getComputedStyle(el, pseudo?)` (a
 read-only `CSSStyleDeclaration` with resolved values) need layout, which the context cannot own.
+The names by index (`style[0]`) are on one object between the declarations and their prototype.
 Like the document lease, a second lease hands the context a `LayoutHost` (`LayoutSlot`, filled only
 during a run; outside a run the queries throw `InvalidStateError`). A query swaps the real
 document into the page, runs the view's own rendering update (`flush_page`, the same code `pump`

@@ -305,6 +305,11 @@ pub trait LayoutHost {
         Ok(None)
     }
 
+    /// The shape `node` of an inline `<svg>` as SVG text with the geometry of its style.
+    fn shape_source(&mut self, _: &mut Document, _: NodeId) -> Result<Option<String>, LayoutError> {
+        Ok(None)
+    }
+
     /// Scroll the viewport or a scrolling box to an absolute position in CSS pixels.
     fn scroll_to(
         &mut self,
