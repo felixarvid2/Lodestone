@@ -5771,11 +5771,19 @@ task that grows past about 800 changed lines.
   multicol boxes are boundaries. Tests in
   `lode-layout/src/tests/multicol.rs` (nested, deep, float, float-only segment columns, cap,
   slice edges) and `lodestone/tests/multicol.rs` (nested and float pixels).
-- [ ] `text-decoration` in vertical writing modes
+- [x] `text-decoration` in vertical writing modes
   Paint and lay out `text-decoration-line`, `text-decoration-style`, `-thickness` and
   `-skip-ink` on vertical lines (vertical columns), with the decoration running along the inline
   axis of the column; layout and pixel tests for underline, overline and line-through in
   `vertical-rl` and `vertical-lr`, and update the documented vertical-text limits.
+  Done: the vertical-text work in part 28 already lays vertical lines out with decoration lines
+  along the column; this adds the missing coverage of styles, thickness and skip-ink in both
+  vertical modes (`crates/lode-layout/src/tests/vertical.rs`: whole-pixel thickness and style
+  through the transposition, skip-ink auto/all/none cutting around glyph ink in the transposed
+  frame; `crates/lodestone/tests/vertical_flow.rs`: pixel tests for solid, dotted, dashed,
+  double and wavy column strokes, thickness across the column and skip-ink gaps along it) and
+  corrects the stale vertical-text support limits in `README.md`, `docs/ENGINE_ROADMAP.md` and
+  `docs/features.toml`.
 - [ ] Size containment excludes non-atomic inline and internal table/ruby boxes (CSS Containment 2 §3.1)
   `contain: size | inline-size` and `container-type: size | inline-size` do not apply their size
   containment to non-atomic inline boxes or internal table/ruby boxes, while block, inline-block,
