@@ -526,6 +526,57 @@ fn dynamic_scripts_from_timers_use_the_same_csp_and_sri() {
     });
 }
 
+/// What a script with the nonce brings in, and what the parser and the page's markup do, under
+/// `csp`: the names of what ran, and `no` before what was refused.
+fn brought_in(csp: &str) -> String {
+    let mock = setup(
+        r##"<!DOCTYPE html><html><body><script nonce=n>
+var ran = [];
+function log(name) { ran.push(name); }
+function add(name, src, text) {
+    var s = document.createElement("script");
+    s.onerror = function () { log("no " + name); };
+    if (src) s.src = src; else s.textContent = text;
+    document.body.append(s);
+}
+add("inserted", "inserted.js");
+add("data", "data:text/javascript,log('data')");
+add("text", null, "log('text')");
+document.write('<script src=written.js></' + 'script><script>log("written text")</' + 'script>');
+document.body.insertAdjacentHTML("beforeend", "<b onclick=\"log('handler')\">x</b>");
+document.querySelector("b").click();
+addEventListener("load", function () { console.log(ran.sort().join()); });
+</script><script src=parsed.js></script><script>log("parsed text")</script></body></html>"##,
+        csp,
+    );
+    for name in ["inserted", "written", "parsed"] {
+        let url = format!("https://a.test/dir/{name}.js");
+        mock.respond(&url, 200, &[JS], format!("log('{name}')").as_bytes());
+    }
+    let events = settle(&mut view(mock, None));
+    lines(&events).last().copied().unwrap_or("").to_owned()
+}
+
+#[test]
+fn strict_dynamic_trusts_what_a_script_inserts_and_nothing_the_parser_finds() {
+    big_stack(|| {
+        for csp in [
+            "script-src 'nonce-n' 'strict-dynamic'",
+            // The other sources have no say then.
+            "script-src 'nonce-n' 'strict-dynamic' 'self' 'unsafe-inline' https:",
+            "default-src 'nonce-n' 'strict-dynamic'",
+        ] {
+            assert_eq!(brought_in(csp), "data,inserted,text", "{csp}");
+        }
+        assert_eq!(brought_in("script-src 'nonce-n'"), "no data,no inserted");
+        // Every policy has to allow it.
+        assert_eq!(
+            brought_in("script-src 'nonce-n' 'strict-dynamic', script-src 'nonce-n' 'self'"),
+            "inserted,no data"
+        );
+    });
+}
+
 #[test]
 fn eval_and_function_follow_script_src_independently_of_element_and_handler_policy() {
     big_stack(|| {

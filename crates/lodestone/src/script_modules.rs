@@ -54,6 +54,8 @@ pub(crate) struct Options {
     pub(crate) document: Url,
     pub(crate) csp: Csp,
     pub(crate) nonce: Option<String>,
+    /// See `script_loader::Request::inserted`.
+    pub(crate) inserted: bool,
     pub(crate) credentials: CredentialsMode,
     pub(crate) referrer_policy: ReferrerPolicy,
 }
@@ -274,6 +276,7 @@ impl Modules {
         id: NodeId,
         document: &Url,
         csp: &Csp,
+        inserted: bool,
     ) -> Option<Options> {
         if self
             .net
@@ -287,6 +290,7 @@ impl Modules {
             document: document.clone(),
             csp: csp.clone(),
             nonce: el.attr("nonce").map(str::to_owned),
+            inserted: inserted && csp.passes_trust_on(),
             credentials: match el.attr("crossorigin") {
                 Some(v) if v.eq_ignore_ascii_case("use-credentials") => CredentialsMode::Include,
                 _ => CredentialsMode::SameOrigin,
@@ -339,12 +343,14 @@ impl Modules {
                     document: document.clone(),
                     csp: policy.clone(),
                     nonce: None,
+                    inserted: true,
                     credentials: CredentialsMode::SameOrigin,
                     referrer_policy: referrer::document_policy(doc, self.referrer),
                 },
             };
             // A policy added since the referring module loaded must apply too.
             options.csp = policy.clone();
+            options.inserted = policy.passes_trust_on();
             options.document = document.clone();
             if self
                 .net
@@ -656,6 +662,7 @@ impl Modules {
             reports: net.reports.clone(),
             csp: options.csp.clone(),
             nonce: options.nonce.clone(),
+            inserted: options.inserted,
             hashes,
             mode: RequestMode::Cors,
             module: Some(ModuleType::split(&key).0),

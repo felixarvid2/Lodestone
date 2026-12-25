@@ -33,10 +33,11 @@ pub(crate) fn style_hashes(text: &str) -> Vec<String> {
 pub(crate) fn inline_refusal<'a>(
     csp: &'a Csp,
     nonce: Option<&str>,
+    inserted: bool,
     source: &str,
 ) -> Option<&'a lode_net::csp::Refusal> {
     let mut computed: Vec<String> = Vec::new();
-    csp.refused_inline_script_with(nonce, |token| {
+    csp.refused_inline_script_with(nonce, inserted, |token| {
         let Some((name, _)) = token.split_once('-') else {
             return false;
         };

@@ -692,6 +692,17 @@ impl Policy {
             .cloned()
     }
 
+    /// The list for worker scripts, and whether `'strict-dynamic'` allows them all: it does in
+    /// the lists for scripts, since only a script that runs starts a worker.
+    fn worker_list(&self) -> Option<(&SourceList, bool)> {
+        if let Some(list) = self.list(&[Directive::Worker, Directive::Child]) {
+            return Some((list, false));
+        }
+        let scripts = self.script_src.as_ref();
+        let list = scripts.or_else(|| self.list(&[Directive::Default]))?;
+        Some((list, list.strict_dynamic))
+    }
+
     fn list(&self, chain: &[Directive]) -> Option<&SourceList> {
         chain
             .iter()
@@ -1061,7 +1072,8 @@ impl Csp {
 
     /// Whether every policy allows a load of `url` for `destination` by `document`. `redirected`
     /// is true for a redirect hop: the path of a source expression is then ignored (CSP3).
-    /// `Document` destinations are not restricted.
+    /// `Document` destinations are not restricted. A `Script` here is one that a running script
+    /// asks for (`importScripts`); [`Self::allows_script_url`] is for elements and modules.
     pub fn allows_url(
         &self,
         destination: Destination,
@@ -1070,7 +1082,7 @@ impl Csp {
         redirected: bool,
     ) -> bool {
         if destination == Destination::Script {
-            return self.allows_script_url(url, document, redirected, None, &[]);
+            return self.allows_script_url(url, document, redirected, None, &[], true);
         }
         self.policies
             .iter()
@@ -1120,7 +1132,7 @@ impl Csp {
         redirected: bool,
     ) -> Option<&Refusal> {
         if destination == Destination::Script {
-            return self.refused_script_url(url, document, redirected, None, &[]);
+            return self.refused_script_url(url, document, redirected, None, &[], true);
         }
         self.policies
             .iter()
@@ -1173,16 +1185,24 @@ impl Csp {
 
     /// An inline script without a matching nonce or hash.
     pub fn allows_inline_script(&self) -> bool {
-        self.allows_inline_script_with(None, |_| false)
+        self.allows_inline_script_with(None, false, |_| false)
     }
 
-    /// The caller computes digests only for algorithms the policy uses.
+    /// Whether a policy lets the scripts it allows bring in others (`'strict-dynamic'`), so that
+    /// `inserted` below makes a difference.
+    pub fn passes_trust_on(&self) -> bool {
+        self.scripts.iter().any(|list| list.strict_dynamic)
+    }
+
+    /// `inserted`: a script made the element, not the parser. The caller computes digests only
+    /// for algorithms the policy uses.
     pub fn allows_inline_script_with(
         &self,
         nonce: Option<&str>,
+        inserted: bool,
         matches_hash: impl FnMut(&str) -> bool,
     ) -> bool {
-        self.refused_inline_script_with(nonce, matches_hash)
+        self.refused_inline_script_with(nonce, inserted, matches_hash)
             .is_none()
     }
 
@@ -1190,6 +1210,7 @@ impl Csp {
     pub fn refused_inline_script_with(
         &self,
         nonce: Option<&str>,
+        inserted: bool,
         mut matches_hash: impl FnMut(&str) -> bool,
     ) -> Option<&Refusal> {
         self.scripts.iter().find_map(|list| {
@@ -1197,6 +1218,7 @@ impl Csp {
                 && !list.strict_dynamic
                 && list.nonces.is_empty()
                 && list.hashes.is_empty())
+                || (list.strict_dynamic && inserted)
                 || nonce.is_some_and(|n| list.nonces.iter().any(|v| v == n))
                 || list.hashes.iter().any(|hash| matches_hash(hash));
             (!allowed).then_some(&list.observation.0)
@@ -1206,6 +1228,8 @@ impl Csp {
     /// CSP script-src-elem with script-src and default-src fallback.
     /// An integrity grant requires every supported digest in the attribute.
     /// The caller must additionally check the bytes against those digests.
+    /// `inserted`: a script that runs asks for it, not the parser. Under `'strict-dynamic'`
+    /// that alone decides without a nonce or digest (CSP 3 §6.7.1.1).
     pub fn allows_script_url(
         &self,
         url: &Url,
@@ -1213,8 +1237,9 @@ impl Csp {
         redirected: bool,
         nonce: Option<&str>,
         integrity: &[String],
+        inserted: bool,
     ) -> bool {
-        self.refused_script_url(url, document, redirected, nonce, integrity)
+        self.refused_script_url(url, document, redirected, nonce, integrity, inserted)
             .is_none()
     }
 
@@ -1226,6 +1251,7 @@ impl Csp {
         redirected: bool,
         nonce: Option<&str>,
         integrity: &[String],
+        inserted: bool,
     ) -> Option<&Refusal> {
         self.scripts.iter().find_map(|list| {
             let allowed = nonce.is_some_and(|n| list.nonces.iter().any(|v| v == n))
@@ -1233,7 +1259,10 @@ impl Csp {
                     && integrity
                         .iter()
                         .all(|h| list.hashes.contains(&canonical_hash(h))))
-                || (!list.strict_dynamic && list.matches(url, document, redirected));
+                || match list.strict_dynamic {
+                    true => inserted,
+                    false => list.matches(url, document, redirected),
+                };
             (!allowed).then_some(&list.observation.0)
         })
     }
@@ -1244,17 +1273,15 @@ impl Csp {
     }
 
     /// Classic blob workers require an explicit scheme in every effective
-    /// list. The first present directive wins, even with no source expressions.
+    /// list, or `'strict-dynamic'` where [`Policy::worker_list`] says. The first present
+    /// directive wins, even with no source expressions.
     pub fn allows_blob_worker(&self) -> bool {
         self.policies.iter().all(|p| {
-            p.list(&[Directive::Worker, Directive::Child])
-                .or(p.script_src.as_ref())
-                .or_else(|| p.list(&[Directive::Default]))
-                .is_none_or(|list| {
-                    list.sources
-                        .iter()
+            p.worker_list().is_none_or(|(list, trusted)| {
+                trusted
+                    || (list.sources.iter())
                         .any(|s| matches!(s, Source::Scheme(scheme) if scheme == "blob"))
-                })
+            })
         })
     }
 
@@ -1267,11 +1294,9 @@ impl Csp {
         redirected: bool,
     ) -> Option<&Refusal> {
         self.policies.iter().find_map(|p| {
-            p.list(&[Directive::Worker, Directive::Child])
-                .or(p.script_src.as_ref())
-                .or_else(|| p.list(&[Directive::Default]))
-                .filter(|list| !list.matches(url, document, redirected))
-                .map(|list| &list.observation.0)
+            p.worker_list()
+                .filter(|(list, trusted)| !trusted && !list.matches(url, document, redirected))
+                .map(|(list, _)| &list.observation.0)
         })
     }
 
@@ -1938,11 +1963,13 @@ fn reporting_preserves_constraints_and_observes_only_the_refusing_list() {
     let refusing = "default-src 'none'; script-src 'nonce-efgh' 'report-sample'; style-src-attr 'report-sample'";
     let mut csp = Csp::parse_headers([first, refusing]);
     let report = csp
-        .refused_inline_script_with(Some("abcd"), |_| false)
+        .refused_inline_script_with(Some("abcd"), false, |_| false)
         .unwrap();
     assert_eq!(&*report.original_policy, refusing);
     assert!(report.report_sample);
-    let other = csp.refused_inline_script_with(None, |_| false).unwrap();
+    let other = csp
+        .refused_inline_script_with(None, false, |_| false)
+        .unwrap();
     assert_eq!(&*other.original_policy, first);
     assert!(!other.report_sample);
     assert!(
@@ -1979,11 +2006,15 @@ fn reporting_obeys_first_directive_and_overflow_without_echoing_oversized_polici
     let policy = Csp::parse_meta(
         "script-src-elem 'none'; script-src-elem 'report-sample'; script-src 'unsafe-eval'",
     );
-    let r = policy.refused_inline_script_with(None, |_| false).unwrap();
+    let r = policy
+        .refused_inline_script_with(None, false, |_| false)
+        .unwrap();
     assert!(!r.report_sample);
     assert!(policy.allows_eval() && policy.script_reporting(false).is_none());
     let huge = Csp::parse_headers([&*"X".repeat(MAX_HEADER_BYTES + 1)]);
-    let r = huge.refused_inline_script_with(None, |_| false).unwrap();
+    let r = huge
+        .refused_inline_script_with(None, false, |_| false)
+        .unwrap();
     assert!(r.original_policy.is_empty() && !r.report_sample);
     assert!(!huge.allows_eval() && !huge.allows_inline_handler());
 }
@@ -2155,6 +2186,33 @@ fn blob_workers_require_an_explicit_scheme_in_each_effective_list() {
     c.retain_constraints(&Csp::parse_meta("worker-src blob:"));
     assert!(!c.allows_blob_worker());
     assert!(Csp::default().allows_blob_worker());
+}
+
+#[test]
+fn strict_dynamic_decides_by_who_asks() {
+    let page = Url::parse("https://a.test/").unwrap();
+    let other = Url::parse("https://b.test/s.js").unwrap();
+    let script =
+        |c: &Csp, nonce, inserted| c.allows_script_url(&other, &page, false, nonce, &[], inserted);
+    let c = Csp::parse_meta("script-src 'nonce-n' 'strict-dynamic' https: 'unsafe-inline'");
+    assert!(c.passes_trust_on());
+    assert!(script(&c, None, true) && !script(&c, None, false) && script(&c, Some("n"), false));
+    assert!(c.allows_inline_script_with(None, true, |_| false));
+    assert!(!c.allows_inline_script() && !c.allows_inline_handler());
+    assert!(c.allows_blob_worker() && c.refused_worker_url(&other, &page, false).is_none());
+    assert!(c.allows_url(Destination::Script, &other, &page, false));
+    // Lists of other directives keep their sources, and `'none'` stays `'none'`.
+    let c = Csp::parse_meta("script-src 'strict-dynamic'; worker-src 'self'; img-src 'self'");
+    assert!(!c.allows_blob_worker() && c.refused_worker_url(&other, &page, false).is_some());
+    assert!(!c.allows_url(Destination::Image, &other, &page, false));
+    for rule in ["script-src 'none'", "script-src 'nonce-n' 'self'"] {
+        let mut c = Csp::parse_meta(rule);
+        assert!(!c.passes_trust_on() && !script(&c, None, true));
+        assert!(!c.allows_inline_script_with(None, true, |_| false));
+        c.extend(Csp::parse_meta("script-src 'strict-dynamic'"));
+        assert!(c.passes_trust_on() && !script(&c, None, true), "{rule}");
+        assert!(!c.allows_blob_worker());
+    }
 }
 
 #[test]

@@ -741,3 +741,23 @@ with `load_html` stays without a network, and so do opaque frames in it.
 process sandbox its images and style sheets come without cookies too, also those with `SameSite=None`.
 Because that service checks addresses, a sandboxed frame of a site that a public name gives a local
 address loads nothing there. WebSockets, workers and `blob:` scripts stay refused in such a frame.
+
+## D30: `'strict-dynamic'` passes trust on
+
+Date: 2026-12-25
+
+**Context.** A policy with `'strict-dynamic'` turned its sources by URL off and gave nothing in their
+place. Pages with such a policy load a first script by nonce and the rest from it. On bing.com the search
+field had no suggestions and Enter put a line break in it, because the scripts for it were refused.
+
+**Decision.** As in CSP 3 and other browsers: a script, module or worker that a running script asks for is
+allowed under such a policy without a nonce or digest of its own. What the parser finds still needs one, the
+markup of `document.write` included. Handler attributes and `javascript:` links get no trust this way.
+Every policy of the page has to allow the script, so another without the keyword still decides for itself.
+
+**Alternatives.** To keep the refusal: stricter than what the page's author asked for, and it breaks the
+pages that follow the usual advice for a strict policy.
+
+**Consequences.** Under such a policy, a page's own script that inserts a script from data an attacker
+controls runs it, as in other browsers. Trusted Types is there for that. An `import()` in a classic script
+still has no nonce of that script, so a policy with nonces alone refuses it, where Chromium allows it.
