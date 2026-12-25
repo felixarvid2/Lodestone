@@ -666,3 +666,21 @@ fn a_frame_that_hides_its_overflow_leaves_the_wheel_to_the_page() {
         assert_eq!(frame_scroll(&v) > 0.0, moves, "{css}");
     }
 }
+
+#[test]
+fn a_frame_whose_element_says_no_scrolling_has_no_bar_and_takes_no_wheel() {
+    for (value, moves) in [("no", false), ("OFF", false), ("auto", true), ("yes", true)] {
+        let frame = framed(TALL_DOC, "").replace("<iframe", &format!("<iframe scrolling={value}"));
+        let mut v = view(&(frame + "<div style='height:900px'></div>"));
+        let thumb = px(&v.render(), 96, 12);
+        assert_eq!(thumb != RED, moves, "{value}: {thumb:?}");
+        v.send_input(InputEvent::WheelAt {
+            x: 10.0,
+            y: 10.0,
+            delta_x: 0.0,
+            delta_y: 40.0,
+        });
+        assert_eq!(v.scroll_y() == 0.0, moves, "{value}");
+        assert_eq!(frame_scroll(&v) > 0.0, moves, "{value}");
+    }
+}

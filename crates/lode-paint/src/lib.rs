@@ -113,7 +113,7 @@ mod mask;
 mod png_encode;
 mod shade;
 mod targets;
-pub mod transform;
+pub use lode_layout::transform;
 
 pub use damage::{Damage, DamageRect, damage, paint_bounds, paint_rects_in};
 

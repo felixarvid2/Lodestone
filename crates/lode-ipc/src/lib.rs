@@ -84,6 +84,8 @@ pub struct Surface {
     /// The frame's `window.name`.
     pub name: Option<String>,
     pub sandbox: Option<String>,
+    /// The element lets the user scroll the document.
+    pub scrolls: bool,
     /// CSS matrix linear terms. Translation is in parent device pixels.
     pub linear: [f32; 4],
     pub pointer: bool,
@@ -1059,6 +1061,7 @@ mod tests {
                 scale: 1.,
             },
             sandbox: None,
+            scrolls: true,
         };
         assert!(s.valid());
         assert!(
