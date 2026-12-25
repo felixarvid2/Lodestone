@@ -4503,6 +4503,7 @@ impl FrameDoc {
             }
             None => crate::net::parse_source(&loaded.html, loaded.xml, &loaded.url).document,
         };
+        document.set_charset(loaded.encoding.name());
         details::ensure_exclusivity(&mut document);
         // `about:blank`, `about:srcdoc` and `blob:` documents keep the policies of their parent.
         let header_csp = if inherits_policy {
@@ -6005,7 +6006,7 @@ impl FrameDoc {
                 && (el.name == "a" || (el.name == "area" && doc.is_html_element(n)))
                 && let Some(href) = el.attr("href")
             {
-                return lode_net::join_url(&self.base, href.trim())
+                return crate::charset::join(&self.base, href.trim(), doc)
                     .filter(|u| matches!(u.scheme(), "http" | "https" | "file" | "blob"))
                     .map(|u| (n, u));
             }

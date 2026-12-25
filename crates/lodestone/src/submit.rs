@@ -106,7 +106,8 @@
 //! text field, `select` or `textarea` takes focus, a button is clicked (a submit button
 //! submits). A disabled control does nothing. Not done: `output`, `meter`, `progress` as
 //! labeled elements; `<input type=image>` coordinates; `dirname`; file names of file controls in
-//! the urlencoded and `text/plain` encodings (left out there); charsets other than UTF-8.
+//! the urlencoded and `text/plain` encodings (left out there); charsets other than UTF-8 in
+//! `multipart/form-data`.
 
 use lode_dom::forms::{self as f, FormEnctype, FormMethod};
 use lode_dom::{Document, FocusBy, NodeId};
@@ -305,7 +306,7 @@ pub(crate) fn plan(
     let mut url = if action.is_empty() {
         document_url.clone()
     } else {
-        match lode_net::join_url(base, action) {
+        match crate::charset::join(base, action, doc) {
             Some(u) => u,
             None => return Plan::Blocked(SubmissionBlocked::InvalidAction),
         }
@@ -333,6 +334,13 @@ pub(crate) fn plan(
         },
     };
 
+    let charset = crate::charset::of_form(doc, form_node);
+    let encode = crate::charset::encoder(charset);
+    let encode_text = |text: &str| match &encode {
+        Some(f) => f(text),
+        None => text.as_bytes().to_vec(),
+    };
+
     let mut entry;
     if method == FormMethod::Post && enctype == FormEnctype::Multipart {
         let body = match multipart(doc, form_node, submitter, edited, files) {
@@ -351,20 +359,21 @@ pub(crate) fn plan(
         };
         if method == FormMethod::Post {
             let (body, content_type) = if enctype == FormEnctype::TextPlain {
-                (form::text_plain(&entries), form::TEXT_PLAIN)
+                (encode_text(&form::text_plain(&entries)), form::TEXT_PLAIN)
             } else {
-                (form::urlencoded(&entries), form::URLENCODED)
+                let body = form::urlencoded_in(&entries, encode.as_deref());
+                (body.into_bytes(), form::URLENCODED)
             };
             if body.len() > MAX_REQUEST_BODY_BYTES {
                 return Plan::Blocked(too_large);
             }
             entry = HistoryEntry::new(url, Source::Url);
             entry.submission = Some(Submission {
-                body: body.into_bytes(),
+                body,
                 content_type: content_type.to_owned(),
             });
         } else {
-            let query = form::urlencoded(&entries);
+            let query = form::urlencoded_in(&entries, encode.as_deref());
             if query.len() > MAX_REQUEST_BODY_BYTES {
                 return Plan::Blocked(too_large);
             }

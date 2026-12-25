@@ -289,9 +289,21 @@ fn text(shared: &Shared, v: &JsValue, ctx: &mut Context) -> JsResult<String> {
 
 fn resolve(shared: &Shared, n: &Navigation, input: &str) -> JsResult<Url> {
     let doc = shared.doc()?;
-    (n.base)(&doc, &n.url)
-        .join(input)
-        .map_err(|_| shared.exc("SyntaxError", "invalid URL"))
+    join(&doc, &(n.base)(&doc, &n.url), input)
+        .ok_or_else(|| shared.exc("SyntaxError", "invalid URL"))
+}
+
+/// A reference of the document `doc`: its query is in the encoding of that.
+fn join(doc: &lode_dom::Document, base: &Url, input: &str) -> Option<Url> {
+    let charset = doc.charset();
+    if input.is_ascii() || !super::encodes(charset) {
+        return base.join(input).ok();
+    }
+    Url::options()
+        .base_url(Some(base))
+        .encoding_override(Some(&|text: &str| super::encode_text(text, charset).into()))
+        .parse(input)
+        .ok()
 }
 
 fn check_url(shared: &Shared, url: &Url) -> JsResult<()> {
@@ -687,6 +699,11 @@ pub(super) fn request_url(s: &Shared, input: &str) -> JsResult<Url> {
 }
 
 pub(super) fn font_url(s: &Shared, input: &str) -> Option<Url> {
+    base_uri(s)?.join(input).ok()
+}
+
+/// Where the `href` of a link goes.
+pub(super) fn link_url(s: &Shared, input: &str) -> Option<Url> {
     let navigation = s.navigation.borrow();
     resolve(s, &navigation.as_ref()?.borrow(), input).ok()
 }

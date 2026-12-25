@@ -64,6 +64,7 @@ mod animations;
 mod base_url;
 mod boundary;
 mod boxes;
+mod charset;
 mod context;
 mod crossorigin;
 mod csp;
@@ -5361,6 +5362,7 @@ impl View {
         };
         let script_events = script.as_ref().map(|h| h.take_events()).unwrap_or_default();
         let mut document = parsed.document;
+        document.set_charset(encoding.name());
         details::ensure_exclusivity(&mut document);
         let mut csp = csp::document_csp(&document, header_csp);
         if let Some(host) = &script {

@@ -153,6 +153,7 @@ pub use trusted::{
     TrustedTypesReport,
 };
 pub(crate) mod web;
+pub use web::{encode_text, encodes};
 pub mod windows;
 pub mod workers;
 mod written;

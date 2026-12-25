@@ -22,11 +22,23 @@ use url::Url;
 /// Resolves `input` against `base` like [`Url::join`]. `None` when the reference does not parse,
 /// or when the `url` crate panics on it (see the module documentation).
 pub fn join_url(base: &Url, input: &str) -> Option<Url> {
+    join_url_in(base, input, None)
+}
+
+/// [`join_url`] for a reference in a document that is not UTF-8: the query of an `http(s)` or
+/// `file` URL is in its encoding.
+pub fn join_url_in(base: &Url, input: &str, encode: Option<&crate::form::Encode>) -> Option<Url> {
     let rebased = drive_letter_safe_base(base, input);
     let base = rebased.as_ref().unwrap_or(base);
-    catch_unwind(AssertUnwindSafe(|| base.join(input)))
-        .ok()?
-        .ok()
+    catch_unwind(AssertUnwindSafe(|| match encode {
+        Some(encode) if !input.is_ascii() => Url::options()
+            .base_url(Some(base))
+            .encoding_override(Some(&|s: &str| std::borrow::Cow::Owned(encode(s))))
+            .parse(input),
+        _ => base.join(input),
+    }))
+    .ok()?
+    .ok()
 }
 
 /// The base to resolve `input` against instead of `base`, when `base` is a `file:` URL whose

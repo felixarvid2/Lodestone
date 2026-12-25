@@ -677,6 +677,8 @@ pub struct Document {
     edit_range: Option<positions::PositionHandle>,
     highlights: Vec<(std::sync::Arc<str>, positions::HighlightRange)>,
     design_mode: bool,
+    /// The name of the encoding it was read in; `None` is UTF-8.
+    charset: Option<&'static str>,
     tree_revision: u64,
     canvas_epochs: NodeMap<u32>,
     layers: Vec<(NodeId, Layer)>,
@@ -773,6 +775,7 @@ impl Document {
             edit_range: None,
             highlights: vec![],
             design_mode: false,
+            charset: None,
             tree_revision: 0,
             canvas_epochs: NodeMap::default(),
             layers: vec![],

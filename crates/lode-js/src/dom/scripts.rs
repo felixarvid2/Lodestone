@@ -385,7 +385,7 @@ macro_rules! hyperlink {
                 let Some(raw) = get(this, $tag, "href")? else {
                     return Ok(JsString::from("").into());
                 };
-                let href = navigation::font_url(&s, &raw)
+                let href = navigation::link_url(&s, &raw)
                     .or_else(|| url::Url::parse(&raw).ok())
                     .map_or(raw, Into::into);
                 Ok(JsString::from(href).into())

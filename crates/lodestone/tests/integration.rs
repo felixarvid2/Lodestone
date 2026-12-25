@@ -251,6 +251,8 @@ mod keyboard;
 mod layout_cache;
 #[path = "lazy_images.rs"]
 mod lazy_images;
+#[path = "legacy_charset.rs"]
+mod legacy_charset;
 #[path = "legacy_html.rs"]
 mod legacy_html;
 #[path = "legacy_scripts.rs"]
