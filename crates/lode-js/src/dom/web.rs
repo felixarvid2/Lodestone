@@ -67,15 +67,38 @@ use base64::{
 };
 use boa_engine::{
     Context, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, js_string,
+    object::{ConstructorBuilder, FunctionObjectBuilder},
+    property::Attribute,
 };
 
 use super::{
-    errors, illegal,
+    Native, errors, illegal,
     lazy::{self, Lazy},
     navigation::state::{HistoryState, MAX_DATA_BYTES},
+    observer,
     transferables::Transferables,
     type_error,
 };
+
+/// Web IDL gives accessor functions their own names and arities.
+fn attribute(b: &mut ConstructorBuilder<'_>, name: &str, read: Native, write: Option<Native>) {
+    let get = FunctionObjectBuilder::new(b.context().realm(), NativeFunction::from_fn_ptr(read))
+        .name(JsString::from(format!("get {name}")))
+        .length(0)
+        .build();
+    let set = write.map(|f| {
+        FunctionObjectBuilder::new(b.context().realm(), observer::native(f))
+            .name(JsString::from(format!("set {name}")))
+            .length(1)
+            .build()
+    });
+    b.accessor(
+        JsString::from(name),
+        Some(get),
+        set,
+        Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
+    );
+}
 
 /// Most text or data that one call converts, and most that one `Blob` holds: as much as a
 /// document or a picture has.

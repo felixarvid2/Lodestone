@@ -879,7 +879,7 @@
         }
     }
     // Never pass a private transformer to a page-replaced superclass.
-    const build=C.construct,Encoder=C.TextEncoder,Decoder=C.TextDecoder,string=C.String;
+    const Encoder=C.TextEncoder,Decoder=C.TextDecoder,string=C.String;
     const encode=C.encode,decode=C.decode;
     const code=C.charCodeAt,cut=C.stringSlice;
     const encoding=C.decoderEncoding;
@@ -888,20 +888,23 @@
     class TextEncoderStream {
         constructor(){
             const encoder=new Encoder();let lead="";
-            return build(TransformStream,[{__proto__:null,transform(value,c){
+            const stream=new TransformStream({__proto__:null,transform(value,c){
                 if(typeof value==="symbol")throw err();
                 let s=lead+string(value);lead="";
                 const last=code(s,s.length-1);
                 if(last>=0xd800&&last<=0xdbff){lead=cut(s,-1);s=cut(s,0,-1)}
                 if(s)enqueueOutput(c,encode(encoder,s));
-            },flush(c){if(lead)enqueueOutput(c,encode(encoder,lead))}}],new.target);
+            },flush(c){if(lead)enqueueOutput(c,encode(encoder,lead))}});
+            remember(this,TextEncoderStream,stream);
         }
-        get encoding(){return "utf-8"}
+        get encoding(){state(this,TextEncoderStream);return "utf-8"}
+        get readable(){return state(this,TextEncoderStream).readable}
+        get writable(){return state(this,TextEncoderStream).writable}
     }
     class TextDecoderStream {
-        constructor(label,options){
+        constructor(label=undefined,options=undefined){
             const d=new Decoder(label,options);
-            const stream=build(TransformStream,[{__proto__:null,
+            const stream=new TransformStream({__proto__:null,
                 transform(value,c){
                     // decode() permits an omitted input for flushing. Every
                     // transform chunk must instead be a BufferSource.
@@ -910,13 +913,22 @@
                     if(s)enqueueOutput(c,s);
                 },
                 flush(c){const s=decode(d);if(s)enqueueOutput(c,s)}
-            }],new.target);
-            define(stream,"encoding",{__proto__:null,value:encoding(d)});
-            define(stream,"fatal",{__proto__:null,value:fatal(d)});
-            define(stream,"ignoreBOM",{__proto__:null,value:bom(d)});
-            return stream;
+            });
+            remember(this,TextDecoderStream,{__proto__:null,stream,decoder:d});
+        }
+        get encoding(){return encoding(state(this,TextDecoderStream).decoder)}
+        get fatal(){return fatal(state(this,TextDecoderStream).decoder)}
+        get ignoreBOM(){return bom(state(this,TextDecoderStream).decoder)}
+        get readable(){return state(this,TextDecoderStream).stream.readable}
+        get writable(){return state(this,TextDecoderStream).stream.writable}
+    }
+    function exposeAttributes(proto,names){
+        for(let i=0;i<names.length;++i){
+            define(proto,names[i],{__proto__:null,enumerable:true});
         }
     }
+    exposeAttributes(TextEncoderStream.prototype,["encoding","readable","writable"]);
+    exposeAttributes(TextDecoderStream.prototype,["encoding","fatal","ignoreBOM","readable","writable"]);
     function strategy(target,kind,init){
         const value=init?.highWaterMark;
         if(value===undefined)throw new Type("Missing highWaterMark");

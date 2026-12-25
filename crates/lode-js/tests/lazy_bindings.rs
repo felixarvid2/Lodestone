@@ -1160,6 +1160,35 @@ fn typed_factories_keep_their_names_order_and_units() {
 }
 
 #[test]
+fn text_stream_attributes_are_branded_and_keep_the_original_codec() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        page.eval(
+            r###"
+            function ok(test){if(!test)throw Error("text stream")}
+            const original=TextDecoder.prototype;
+            Object.defineProperty(original,"encoding",{get(){throw Error("public getter")}});
+            class Child extends TextDecoderStream {}
+            const d=new Child("latin1",{fatal:true,ignoreBOM:true}),e=new TextEncoderStream();
+            ok(TextDecoderStream.length===0&&d.encoding==="windows-1252"&&d.fatal&&d.ignoreBOM);
+            ok(d instanceof Child&&e.encoding==="utf-8");
+            for(const [ctor,instance,other] of [[TextDecoderStream,d,e],[TextEncoderStream,e,d]]){
+                for(const name of ["encoding","readable","writable"]){
+                    const desc=Object.getOwnPropertyDescriptor(ctor.prototype,name);
+                    ok(desc.get.name==="get "+name&&desc.enumerable&&desc.configurable);
+                    ok(!Object.hasOwn(instance,name)&&desc.get.call(instance)===instance[name]);
+                    let denied=false;
+                    try{desc.get.call(other)}catch(error){denied=error instanceof TypeError}
+                    ok(denied);
+                }
+            }
+            "###,
+        )
+        .unwrap();
+    });
+}
+
+#[test]
 fn web37_headers_iterator() {
     on_big_stack(|| {
         let mut page = context(false, Limits::default());
