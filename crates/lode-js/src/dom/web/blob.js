@@ -84,12 +84,17 @@
             set(files,out,{__proto__:null,name:name??"blob",last:f?.last??now()});
             return out;
         }
-        if(mode==="fromBytes"){
+        if(mode==="fromBytes"||mode==="serializedBytes"){
             const file=name!==undefined,out=create(file?File.prototype:Blob.prototype);
             const data=allocate();
             try{
                 const size=append(data,s?s.data:o);
-                set(blobs,out,{__proto__:null,data,type:mime(type),size});
+                // Fetch and XHR have already serialized a parsed MIME type.
+                // Parameter values (a multipart boundary, for example) keep case.
+                // Check the byte range on restore from structured clone too.
+                const kind=mode==="serializedBytes"
+                    ?(exec(/[^\t\x20-\x7e\x80-\xff]/,type)?"":type):mime(type);
+                set(blobs,out,{__proto__:null,data,type:kind,size});
                 if(file)set(files,out,{__proto__:null,name,last});
                 return out;
             }catch(e){discard(data);throw e}

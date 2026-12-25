@@ -23,6 +23,7 @@ workspace = true
 test-panic = []
 
 [dependencies]
+lode-mime.workspace = true
 # Newest 0.x on crates.io at the time of the gate (D11). The default features (float16, xsum,
 # temporal) are off: the gate needs only the core language. `annex-b` (web-legacy built-ins such
 # as `substr` and `escape`, HTML-like comments) is on, as in every browser. See

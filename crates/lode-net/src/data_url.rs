@@ -8,157 +8,14 @@ use std::fmt;
 
 use url::Url;
 
-/// A parsed MIME type (MIME Sniffing "parse a MIME type"). Type, subtype and parameter names are
-/// ASCII lower-case; parameters keep their first occurrence and source order.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MimeType {
-    pub type_: String,
-    pub subtype: String,
-    pub parameters: Vec<(String, String)>,
-}
+pub use lode_mime::{MimeType, parse_mime_type};
 
-impl MimeType {
-    /// `type/subtype`.
-    pub fn essence(&self) -> String {
-        format!("{}/{}", self.type_, self.subtype)
+fn fallback() -> MimeType {
+    MimeType {
+        type_: "text".into(),
+        subtype: "plain".into(),
+        parameters: vec![("charset".into(), "US-ASCII".into())],
     }
-
-    /// The value of the parameter `name`, if present.
-    pub fn parameter(&self, name: &str) -> Option<&str> {
-        self.parameters
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| v.as_str())
-    }
-
-    fn fallback() -> MimeType {
-        MimeType {
-            type_: "text".into(),
-            subtype: "plain".into(),
-            parameters: vec![("charset".into(), "US-ASCII".into())],
-        }
-    }
-}
-
-/// MIME type serialization (MIME Sniffing "serialize a MIME type").
-impl fmt::Display for MimeType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.type_, self.subtype)?;
-        for (n, v) in &self.parameters {
-            write!(f, ";{n}=")?;
-            if v.is_empty() || !v.chars().all(is_token_char) {
-                f.write_str("\"")?;
-                for c in v.chars() {
-                    if c == '"' || c == '\\' {
-                        f.write_str("\\")?;
-                    }
-                    write!(f, "{c}")?;
-                }
-                f.write_str("\"")?;
-            } else {
-                f.write_str(v)?;
-            }
-        }
-        Ok(())
-    }
-}
-
-fn is_token_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c)
-}
-
-fn is_quoted_string_token_char(c: char) -> bool {
-    matches!(c, '\t' | ' '..='~' | '\u{80}'..='\u{FF}')
-}
-
-/// HTTP whitespace: tab, LF, CR, space.
-fn is_http_ws(c: char) -> bool {
-    matches!(c, '\t' | '\n' | '\r' | ' ')
-}
-
-/// Parses a MIME type. `None` is the spec's failure.
-pub fn parse_mime_type(input: &str) -> Option<MimeType> {
-    let input = input.trim_matches(is_http_ws);
-    let (type_, rest) = input.split_once('/')?;
-    if type_.is_empty() || !type_.chars().all(is_token_char) {
-        return None;
-    }
-    let (subtype, mut rest) = match rest.find(';') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, ""),
-    };
-    let subtype = subtype.trim_end_matches(is_http_ws);
-    if subtype.is_empty() || !subtype.chars().all(is_token_char) {
-        return None;
-    }
-    let mut mime = MimeType {
-        type_: type_.to_ascii_lowercase(),
-        subtype: subtype.to_ascii_lowercase(),
-        parameters: Vec::new(),
-    };
-    while !rest.is_empty() {
-        // rest starts with ';'
-        rest = rest[1..].trim_start_matches(is_http_ws);
-        let name_end = rest.find([';', '=']).unwrap_or(rest.len());
-        let name = rest[..name_end].to_ascii_lowercase();
-        rest = &rest[name_end..];
-        if rest.starts_with(';') {
-            continue;
-        }
-        if rest.is_empty() {
-            break;
-        }
-        rest = &rest[1..]; // '='
-        if rest.is_empty() {
-            break;
-        }
-        let value: String;
-        if let Some(quoted) = rest.strip_prefix('"') {
-            let (v, after) = collect_quoted(quoted);
-            value = v;
-            // Discard anything up to the next ';'.
-            rest = match after.find(';') {
-                Some(i) => &after[i..],
-                None => "",
-            };
-        } else {
-            let end = rest.find(';').unwrap_or(rest.len());
-            value = rest[..end].trim_end_matches(is_http_ws).to_string();
-            rest = &rest[end..];
-            if value.is_empty() {
-                continue;
-            }
-        }
-        if !name.is_empty()
-            && name.chars().all(is_token_char)
-            && value.chars().all(is_quoted_string_token_char)
-            && !mime.parameters.iter().any(|(n, _)| *n == name)
-        {
-            mime.parameters.push((name, value));
-        }
-    }
-    Some(mime)
-}
-
-/// Collects an HTTP quoted string body (after the opening quote) and returns it with the rest
-/// after the closing quote.
-fn collect_quoted(s: &str) -> (String, &str) {
-    let mut out = String::new();
-    let mut chars = s.char_indices();
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '"' => return (out, &s[i + 1..]),
-            '\\' => match chars.next() {
-                Some((_, n)) => out.push(n),
-                None => {
-                    out.push('\\');
-                    return (out, "");
-                }
-            },
-            _ => out.push(c),
-        }
-    }
-    (out, "")
 }
 
 /// Why a `data:` URL could not be decoded.
@@ -225,7 +82,7 @@ pub fn decode_data_url_input(input: &str, limit: u64) -> Result<DataUrl, DataUrl
     if mime_str.starts_with(';') {
         mime_str.insert_str(0, "text/plain");
     }
-    let mime = parse_mime_type(&mime_str).unwrap_or_else(MimeType::fallback);
+    let mime = parse_mime_type(&mime_str).unwrap_or_else(fallback);
     Ok(DataUrl { mime, body })
 }
 

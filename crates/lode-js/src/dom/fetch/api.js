@@ -1,10 +1,10 @@
 // Trusted bootstrap. Keep the network constructors private and route every
 // request and every request-header edit through the host's normalizer.
-(function (P, expose, C, beacon, blobBytes, encodeParts, uploadBytes, formControls, decodeForm) {
+(function (P, expose, C, beacon, blobBytes, encodeParts, uploadBytes, formControls, decodeForm, mediaType) {
     "use strict";
     const RawRequest=C.RawRequest, start=C.start, streams=C.streams;
     const get=P.weakMapGet, set=P.weakMapSet, WeakMap=P.WeakMap;
-    const str=P.String, lower=P.lower, trim=P.trim, sort=P.sort;
+    const str=P.String, lower=P.lower, sort=P.sort;
     // Internal lists (header and form entries) have no prototype and are only read and written
     // by index here, so that no page method, species constructor or index accessor sees them.
     const bare = P.setPrototypeOf, tuple = (a, b) => {
@@ -57,22 +57,37 @@
         return str(value);
     }
     const scalar=value=>P.wellFormed(domString(value));
-    function headerName(name) {
-        const k = domString(name);
-        if (k.length > 65536 || !token(/^[!#$%&'*+.^_\x60|~0-9A-Za-z-]+$/, k))
-            throw new Type("Invalid header name");
+    function byteString(value) {
+        const text=domString(value);
+        if(text.length>65536 || token(/[^\x00-\xff]/,text))throw new Type("Expected a byte string");
+        return text;
+    }
+    function invalidHeader(xhr) {
+        if(xhr)throw new P.DOMException("Invalid header","SyntaxError");
+        throw new Type("Invalid header");
+    }
+    function headerName(k,xhr) {
+        if (!token(/^[!#$%&'*+.^_\x60|~0-9A-Za-z-]+$/, k)) invalidHeader(xhr);
         return lower(k);
     }
-    function headerValue(value) {
-        const v = domString(value);
-        if (v.length > 65536 || token(/[^\t\x20-\x7e]/, v)) throw new Type("Invalid header value");
-        return trim(v);
+    const whitespace=c=>c===" " || c==="\t" || c==="\r" || c==="\n";
+    function headerValue(value,xhr) {
+        // HTTP whitespace is narrower than ECMAScript whitespace. The
+        // transport separately enforces its own stricter request policy.
+        let start=0,end=value.length;
+        while(start<end && whitespace(value[start]))++start;
+        while(end>start && whitespace(value[end-1]))--end;
+        const v=P.stringSlice(value,start,end);
+        if(token(/[\x00\r\n]/,v))invalidHeader(xhr);
+        return v;
     }
 
     // One entry per name except Set-Cookie. The transport never exposes cookies.
-    function edit(h, name, value, mode) {
+    function edit(h, name, value, mode, xhr=false) {
         const data = required(headerData, h);
-        const k = headerName(name), v = mode === "delete" ? "" : headerValue(value);
+        name=byteString(name);
+        value=mode==="delete"?"":byteString(value);
+        const k = headerName(name,xhr), v = headerValue(value,xhr);
         if (data.guard === "immutable") throw new Type("Immutable headers");
         if (data.guard === "response" && (k === "set-cookie" || k === "set-cookie2")) return;
         let list = copy(data.list);
@@ -102,31 +117,38 @@
         if (init === undefined) return;
         if (init === null || (typeof init !== "object" && typeof init !== "function"))
             throw new Type("Invalid headers");
-        let count = 0;
+        const pairs=bare([],null);
         const method = init[iterator];
         if (method != null) {
             if (typeof method !== "function") throw new Type("Invalid headers iterator");
             const source = {__proto__:null, [iterator]() { return apply(method,init,[]) }};
             for (const pair of source) {
-                if (++count > 128) throw new Type("Too many headers");
-                if (!pair || typeof pair !== "object") throw new Type("Expected a header pair");
+                if (pairs.length===128) throw new Type("Too many headers");
+                if (!pair || (typeof pair !== "object" && typeof pair !== "function")) throw new Type("Expected a header pair");
                 const fields = bare([], null);
                 for (const field of pair) {
                     if (fields.length === 2) throw new Type("Expected two fields");
-                    add(fields,field);
+                    add(fields,byteString(field));
                 }
                 if (fields.length !== 2) throw new Type("Expected two fields");
-                edit(h,fields[0],fields[1],"append");
+                add(pairs,fields);
             }
         } else {
-            const names = keys(init);
-            if (names.length > 128) throw new Type("Too many headers");
-            for (let i = 0; i < names.length; ++i) edit(h,names[i],init[names[i]],"append");
+            // Web IDL reads each descriptor immediately before that value.
+            // An earlier getter can change whether a later key is enumerable.
+            const names=P.reflectOwnKeys(init);
+            for(let i=0;i<names.length;++i){
+                const key=names[i];
+                if(!P.getOwnPropertyDescriptor(init,key)?.enumerable)continue;
+                if(pairs.length===128)throw new Type("Too many headers");
+                add(pairs,tuple(byteString(key),byteString(init[key])));
+            }
         }
+        for(let i=0;i<pairs.length;++i)edit(h,pairs[i][0],pairs[i][1],"append");
     }
     function find(h, name) {
         const data = required(headerData,h);
-        return joined(data.list, headerName(name));
+        return joined(data.list, headerName(byteString(name)));
     }
     function joined(list, k) {
         let value = null;
@@ -136,13 +158,25 @@
         }
         return value;
     }
-    function* iterate(data, which) {
-        for (let i = 0; i < data.list.length; ++i) {
-            const pair = data.list[i];
-            yield which === 2 ? [pair[0],pair[1]] : pair[which];
-        }
-    }
     function iterable(proto, store, name) {
+        // Web IDL pair iterators read the current list on every next(),
+        // including after an earlier call reached the end of the list.
+        const positions=new WeakMap(), cursor=create(C.iteratorPrototype);
+        const next={
+            next() {
+                const state=required(positions,this), list=state.data.list;
+                if(state.index>=list.length)return {value:undefined,done:true};
+                const pair=list[state.index++];
+                return {value:state.which===2?[pair[0],pair[1]]:pair[state.which],done:false};
+            }
+        }.next;
+        define(cursor,"next",{__proto__:null,value:next,configurable:true,writable:true,enumerable:true});
+        define(cursor,tag,{__proto__:null,value:name+" Iterator",configurable:true});
+        function iterate(data,which) {
+            const result=create(cursor);
+            set(positions,result,{__proto__:null,data,which,index:0});
+            return result;
+        }
         const methods = {
             entries() { return iterate(required(store,this),2); },
             keys() { return iterate(required(store,this),0); },
@@ -159,7 +193,7 @@
         const names=keys(methods);
         for(let i=0;i<names.length;i++){
             const key=names[i];
-            define(proto,key,{__proto__:null,value:methods[key],configurable:true,writable:true});
+            define(proto,key,{__proto__:null,value:methods[key],configurable:true,writable:true,enumerable:true});
         }
         define(proto,iterator,{__proto__:null,value:methods.entries,configurable:true,writable:true});
         define(proto,tag,{__proto__:null,value:name,configurable:true});
@@ -379,10 +413,11 @@
         if(!isView(chunk)||viewKind(chunk)!=="Uint8Array")throw new Type("Expected Uint8Array");
         return byteCount(chunk);
     }
-    function cloneChunk(chunk){
-        if(chunkSize(chunk)>16777216)throw new Type("Body stream limit");
-        return new Bytes(chunk);
-    }
+    // Default streams may carry any cloneable value. Only a body reader
+    // (including upload) requires Uint8Array. Use the captured, bounded
+    // structured clone for the second branch, retaining view offsets and
+    // the graph of shared buffers. Byte streams copy in the tee itself.
+    const cloneChunk=P.structuredClone;
     function bodyUsed(s){
         return s.used||!!s.stream&&streamApi().disturbed(s.stream);
     }
@@ -654,7 +689,9 @@
             },
             async blob(){
                 const s=required(store,this);
-                return blobBytes(s.streaming?(await owned(bufferStream(s))).data:consume(s),"fromBytes",find(s.headers,"content-type")??"");
+                const data=s.streaming?(await owned(bufferStream(s))).data:consume(s);
+                const type=mediaType(find(s.headers,"content-type"),false);
+                return blobBytes(data,"serializedBytes",type===null?"":type[0]);
             },
             async bytes(){
                 const s=required(store,this),data=s.streaming?(await owned(bufferStream(s))).data:consume(s);
@@ -764,7 +801,8 @@
         },
         text:decodeText,
         copy:snapshot,
-        blob:(bytes,type)=>blobBytes(bytes,"fromBytes",type)
+        mediaType,
+        blob:(bytes,type)=>blobBytes(bytes,"serializedBytes",type)
     };
     const accessor=(ctor,k)=>P.uncurry(P.getOwnPropertyDescriptor(ctor.prototype,k).get);
     const xhr=P.freeze({__proto__:null,
@@ -775,7 +813,7 @@
         },
         readXHR,Request,Controller:C.Controller,progress:C.progress,
         timer:C.timer,clear:C.clear,now:C.now,min:C.min,
-        append:P.uncurry(Headers.prototype.append),header:P.uncurry(Headers.prototype.get),
+        append:(h,k,v)=>edit(h,k,v,"append",true),header:P.uncurry(Headers.prototype.get),
         each:P.uncurry(Headers.prototype.forEach),cancel:C.cancel,signal:C.signal,
         requestHeaders:accessor(Request,"headers"),requestMethod:accessor(Request,"method"),
         responseHeaders:accessor(Response,"headers"),responseStatus:accessor(Response,"status"),

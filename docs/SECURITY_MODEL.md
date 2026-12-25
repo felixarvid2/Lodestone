@@ -3509,6 +3509,9 @@ these facts:
   Text, names and media types count UTF-16 units and file contents count bytes.
   FileReader uses the same 16 MiB Blob limit for binary strings. It ignores charset
   hints in Blob types above 64 KiB and never follows metadata to another resource.
+  Fetch and XHR parse at most 65,536 UTF-16 code units of MIME metadata. A longer
+  XHR override falls back to `application/octet-stream`. Only the response metadata
+  exposed by the host is available. Overrides do not change transport decisions.
   `Request.formData()` and `Response.formData()` read at most 16 MiB of encoded bytes
   and use the same field and Blob limits. Multipart decoding accepts a 1–70 byte
   boundary, at most 128 header lines and 64 KiB of headers per part. It checks the

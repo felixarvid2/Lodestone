@@ -769,6 +769,35 @@ fn encode_parts(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     Ok(JsArray::from_iter([buffer, JsString::from(content_type).into()], ctx).into())
 }
 
+/// Script-visible metadata only. An XHR override is one MIME type. A
+/// Content-Type field may contain several comma-separated values.
+fn media_type(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use boa_engine::object::builtins::JsArray;
+    let Some(input) = args
+        .first()
+        .and_then(JsValue::as_string)
+        .filter(|s| s.len() <= MAX_HEADER_BYTES)
+    else {
+        return Ok(JsValue::null());
+    };
+    let input = input.to_std_string_lossy();
+    let ty = if args.get(1).and_then(JsValue::as_boolean) == Some(true) {
+        lode_mime::parse_mime_type(&input)
+    } else {
+        lode_mime::extract_mime_type(&input)
+    };
+    let Some(ty) = ty else {
+        return Ok(JsValue::null());
+    };
+    let fields = [
+        JsString::from(ty.to_string()).into(),
+        JsString::from(ty.essence()).into(),
+        ty.parameter("charset")
+            .map_or_else(JsValue::undefined, |s| JsString::from(s).into()),
+    ];
+    Ok(JsArray::from_iter(fields, ctx).into())
+}
+
 pub(super) static API: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("fetch/api.js"),
     hooks: &[
@@ -778,6 +807,7 @@ pub(super) static API: super::lazy::Binding = super::lazy::Binding {
         upload_bytes,
         controls::snapshot,
         form_read::decode,
+        media_type,
     ],
 };
 
