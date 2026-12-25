@@ -344,3 +344,35 @@ fn an_alt_attribute_does_not_make_an_svg_a_broken_image() {
     assert_eq!(px(&v.render(), 5, 5), RED);
     assert_eq!(px(&v.render(), 45, 45), RED);
 }
+
+/// `cx`, `r`, `d` and the others are properties too: a rule wins over the attribute, a script can
+/// set them in a style, and what is measured follows.
+#[test]
+fn rules_give_shapes_their_geometry() {
+    big_stack(|| {
+        let mut v = load(&format!(
+            "<style>#c{{cx:2px;cy:20%;r:1px}}#c.big{{r:2px}}#p{{d:path('M5 0h5v3h-5z')}}
+             #r{{x:5px;y:50%;width:4px;height:3px}}</style>
+             <svg id=s {BOX}><circle id=c cx=9 r=9 fill=red /><path id=p d='M0 9h1v1z' fill=blue />
+             <rect id=r width=1 height=1 fill=lime /></svg>"
+        ));
+        let f = v.render();
+        let at = v.evaluate_script_string("const at=c.getBBox();[at.x,at.y,at.width].join()");
+        assert_eq!(at.as_deref(), Some("1,1,2"));
+        let long = v.evaluate_script_string("String([p,r].map(e=>e.getTotalLength()))");
+        assert_eq!(long.as_deref(), Some("16,14"));
+        assert_eq!(px(&f, 20, 20), RED);
+        assert_eq!(px(&f, 35, 20), WHITE);
+        assert_eq!(px(&f, 75, 15), BLUE);
+        assert_eq!(px(&f, 5, 95), WHITE);
+        assert_eq!(px(&f, 85, 75), LIME);
+        assert_eq!(px(&f, 95, 75), WHITE);
+        assert_eq!(after(&mut v, "c.classList.add('big')", 35, 20), RED);
+        assert_eq!(after(&mut v, "p.style.d='none'", 75, 15), WHITE);
+        assert_eq!(after(&mut v, "c.style.cx='8px'", 85, 15), RED);
+        let said = v.evaluate_script_string(
+            "const s=getComputedStyle(c),b=c.getBBox();[s.cx,s.cy,s.r,s.d,b.x,b.y,b.width].join()",
+        );
+        assert_eq!(said.as_deref(), Some("8px,20%,2px,none,6,0,4"));
+    });
+}
