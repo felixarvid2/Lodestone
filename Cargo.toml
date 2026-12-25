@@ -13,6 +13,7 @@ members = [
     "crates/lode-av1",
     "crates/lode-image",
     "crates/lode-svg",
+    "crates/lode-wasm",
     "crates/lode-js",
     "crates/lode-paint",
     "crates/lode-gpu",
@@ -39,6 +40,7 @@ lode-net = { path = "crates/lode-net" }
 lode-av1 = { path = "crates/lode-av1" }
 lode-image = { path = "crates/lode-image" }
 lode-svg = { path = "crates/lode-svg" }
+lode-wasm = { path = "crates/lode-wasm" }
 lode-js = { path = "crates/lode-js" }
 lode-paint = { path = "crates/lode-paint" }
 lode-gpu = { path = "crates/lode-gpu" }
@@ -82,6 +84,8 @@ opt-level = 3
 [profile.dev.package.quickjs-oxide-core]
 opt-level = 3
 [profile.dev.package.quickjs-oxide-regexp]
+opt-level = 3
+[profile.dev.package.lode-wasm]
 opt-level = 3
 [profile.dev.package.icu_collections]
 opt-level = 3

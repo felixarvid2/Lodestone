@@ -1420,3 +1420,25 @@ fn terminating_or_leaving_ends_a_module_workers_loading() {
         pump(&mut view, &|events| console(events) == ["ready"; 4]);
     });
 }
+
+#[test]
+fn webassembly_runs_in_a_worker_under_the_creators_policy() {
+    let source = r#"
+        const u=url(`onmessage=async e=>{
+            try{postMessage((await WebAssembly.instantiate(e.data)).instance.exports.f())}catch(e){postMessage(e.name)}
+        }`);
+        watch(new Worker(u)).postMessage(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,7,5,1,1,102,0,0,10,6,1,4,0,65,42,11]));
+    "#;
+    big_stack(move || {
+        check(
+            source,
+            "script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:",
+            &["42"],
+        );
+        check(
+            source,
+            "script-src 'unsafe-inline' blob:",
+            &["CompileError"],
+        );
+    });
+}

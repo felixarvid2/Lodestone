@@ -882,6 +882,11 @@ note = "Step 1 of the compositor (`lode-gpu`, docs/design/GPU_COMPOSITOR.md): th
 name = "Browser platform"
 
 [[category.feature]]
+name = "WebAssembly"
+status = "partial"
+note = "`WebAssembly` with modules, instances, memories, tables, globals, streaming compilation and `'wasm-unsafe-eval'`, in pages and workers. Version 2.0 without vectors (SIMD), plus extended constant expressions; no threads, exceptions, tail calls or garbage collection, which validation says. An interpreter (D32). A `WebAssembly.Module` cannot be posted to a worker"
+
+[[category.feature]]
 name = "Renderer process isolation"
 status = "supported"
 note = "Linux x86-64 and AArch64, lode-shell --isolated. Separate CPU renderer, bounded IPC, seccomp, Landlock where available, a service for the page's own origin, one for other origins of its site and one for strangers (no cookies, no private addresses), pages and frames that go on to other origins with new processes, and one automatic restart in headless captures. A timed-out or broken IPC exchange retires the channel so that late replies cannot satisfy later requests. Nested cross-origin frames (eight slots across the tree) can opt into separate processes and structured clones by postMessage with --allow-network --remote-frames. The parent can present bitmaps via --gpu. The library and default shell still run in one process."

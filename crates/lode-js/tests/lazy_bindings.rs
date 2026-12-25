@@ -259,6 +259,7 @@ fn touch(c: &mut Page) {
         "typeof XPathResult",
         "typeof Attr",
         "typeof Intl",
+        "typeof WebAssembly",
         "typeof TreeWalker",
         "typeof matchMedia",
         "typeof Range",

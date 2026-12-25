@@ -3152,10 +3152,11 @@ receives bytes only after the read completes and the abort state is checked agai
 (measurements in `docs/design/JS_GATE.md`):
 
 - Source size: 1 MiB (`Limits::max_source_bytes`), checked in bytes before parsing.
-- Parser stack: source is refused before parsing when bracket nesting exceeds 128 (`max_nesting`) or
+- Parser stack: source is refused before parsing when bracket nesting exceeds 1024 (`max_nesting`) or
   a run of prefix-operator characters exceeds 128 (`max_operator_run`). The scan is lexical and does
-  not cover every recursive construct; for the rest (a 100 000-long `a?b:` chain) the parser itself
-  throws a `SyntaxError`. Scripts still run on a thread with a large explicit stack (64 MiB or more).
+  not cover every recursive construct. What keeps the stack safe is the parser's own guard: it throws
+  a `SyntaxError` before the thread's stack ends, whatever nests (brackets at the limit, a
+  100 000-long `a?b:` chain). Scripts still run on a thread with a large explicit stack (64 MiB or more).
 - Runtime: the engine (D21) bounds recursion itself, in plain calls and through native code, and
   throws a `RangeError` that the page can catch. This is tested on a worker's 64 MiB stack in a
   debug build, for each kind of native call. `Limits::recursion_limit`, `native_recursion_limit` and
@@ -3168,6 +3169,29 @@ receives bytes only after the read completes and the abort state is checked agai
 - **Not bounded**: memory. The engine has a heap cap (`HeapLimits`) that `lode-js` does not set yet,
   so a script can take what it can allocate before its deadline, and an allocation failure aborts
   the process. That needs the sandboxed renderer or an address-space limit (D12).
+
+#### WebAssembly (`lode-wasm`, D32)
+
+A module is hostile input and so is what it does when it runs. `wasmparser` validates it before
+anything else reads it, and the interpreter is safe Rust: an index that validation should have ruled
+out would be a panic, not a read outside a memory.
+
+- **Policy**: compiling needs `'wasm-unsafe-eval'` or `'unsafe-eval'` when the CSP governs scripts,
+  in a page and in its workers (`Csp::allows_wasm`). `validate` compiles nothing that can run.
+- **Size**: 64 MiB for a module; the validator's own limits on functions, locals and types.
+- **Memory**: the memories of one context hold 1 GiB together, each grow is checked against it, and a
+  table 10,000,000 elements.
+- **Time**: a module asks the script's deadline each 65,536 jumps or calls, also in its start
+  function; filling and copying memories and tables, and calls out of the module, count as many
+  (`crates/lode-wasm/tests/time.rs`). No `catch` of the page sees that stop.
+- **Stack**: calls use a stack of their own (1,048,576 values, 50,000 calls deep) and end in a
+  `RangeError`; calls that go through script are bounded by the script engine's stack guard.
+- **Sharing**: a module reaches only its own memories and what the page gave it. The page cannot
+  detach or transfer the buffer of a memory. There is no shared memory, so no clock from a counting
+  thread.
+- **Tests**: the specification's tests (`crates/lode-wasm/tests/spec.rs`), the interface
+  (`crates/lode-js/tests/web_assembly.rs`) and the fuzz target `wasm`, which runs damaged and valid
+  modules.
 
 #### Event loop and DOM wrapper caps (`lode-js`, phase 7 groundwork)
 
@@ -3565,7 +3589,7 @@ these facts:
     reserves 64 MiB of that space.
     Worker sources have the 16 MiB cap of scripted responses in both.
   - Per script: the `lode-js` limits (1 MiB source unless `ScriptLimits::source_bytes` says
-    otherwise, nesting 128, 1 000 000 loop iterations, recursion
+    otherwise, nesting 1024, 1 000 000 loop iterations, recursion
     256, 1 s deadline). A script that reaches the loop limit, the deadline or a microtask cap
     **ends scripting for the page** ("script stopped: ...; scripting is disabled for this page");
     the context is dropped with the page and the page still renders.

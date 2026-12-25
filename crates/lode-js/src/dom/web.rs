@@ -30,6 +30,7 @@ mod crypto;
 pub(super) mod intl;
 mod subtle;
 mod time_zones;
+pub(super) mod wasm;
 pub(super) use subtle::SUBTLE;
 struct Secure(bool);
 pub(super) fn secure(ctx: &Context) -> bool {
@@ -207,6 +208,11 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
             (&d, "toLocaleDateString", lazy::METHOD | lazy::LANGUAGE),
             (&d, "toLocaleTimeString", lazy::METHOD | lazy::LANGUAGE),
         ],
+    )?;
+    lazy.defer(
+        ctx,
+        &wasm::BINDING,
+        &[(&global, "WebAssembly", lazy::HIDDEN)],
     )?;
     lazy.defer(ctx, &PATTERN, &[(&global, "URLPattern", lazy::HIDDEN)])?;
     blob::install(ctx)?;

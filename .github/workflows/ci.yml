@@ -150,8 +150,8 @@ jobs:
       matrix:
         include: >-
           ${{ fromJSON(github.event_name == 'pull_request' &&
-          '[{"shard":"all","runs":"script:20000:1 relayout:20000:1 pipeline:20000:1 restyle:20000:1 frames:300:1 html:20000:1 xhtml:20000:1 css:20000:1 style_attr:20000:1 decode:20000:1 data_url:20000:1 image_decode:20000:1 svg:20000:1 woff2:20000:1 sniff:20000:1 redirects:20000:1 url_policy:20000:1 http_headers:20000:1 csp:20000:1 ipc:20000:1 websocket:20000:1"}]' ||
-          '[{"shard":"script-1","runs":"script:5000:1"},{"shard":"script-2","runs":"script:5000:2"},{"shard":"script-3","runs":"script:5000:3"},{"shard":"script-4","runs":"script:5000:4"},{"shard":"relayout-1","runs":"relayout:10000:1"},{"shard":"relayout-2","runs":"relayout:10000:2"},{"shard":"pipeline-restyle-frames","runs":"pipeline:20000:1 restyle:20000:1 frames:300:1"},{"shard":"others","runs":"html:20000:1 xhtml:20000:1 css:20000:1 style_attr:20000:1 decode:20000:1 data_url:20000:1 image_decode:20000:1 svg:20000:1 woff2:20000:1 sniff:20000:1 redirects:20000:1 url_policy:20000:1 http_headers:20000:1 csp:20000:1 ipc:20000:1 websocket:20000:1"}]') }}
+          '[{"shard":"all","runs":"script:20000:1 relayout:20000:1 pipeline:20000:1 restyle:20000:1 frames:300:1 html:20000:1 xhtml:20000:1 css:20000:1 style_attr:20000:1 decode:20000:1 data_url:20000:1 image_decode:20000:1 svg:20000:1 woff2:20000:1 sniff:20000:1 redirects:20000:1 url_policy:20000:1 http_headers:20000:1 csp:20000:1 ipc:20000:1 websocket:20000:1 wasm:20000:1"}]' ||
+          '[{"shard":"script-1","runs":"script:5000:1"},{"shard":"script-2","runs":"script:5000:2"},{"shard":"script-3","runs":"script:5000:3"},{"shard":"script-4","runs":"script:5000:4"},{"shard":"relayout-1","runs":"relayout:10000:1"},{"shard":"relayout-2","runs":"relayout:10000:2"},{"shard":"pipeline-restyle-frames","runs":"pipeline:20000:1 restyle:20000:1 frames:300:1"},{"shard":"others","runs":"html:20000:1 xhtml:20000:1 css:20000:1 style_attr:20000:1 decode:20000:1 data_url:20000:1 image_decode:20000:1 svg:20000:1 woff2:20000:1 sniff:20000:1 redirects:20000:1 url_policy:20000:1 http_headers:20000:1 csp:20000:1 ipc:20000:1 websocket:20000:1 wasm:20000:1"}]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -187,8 +187,8 @@ jobs:
       matrix:
         targets: >-
           ${{ fromJSON(github.event_name == 'pull_request' &&
-          '["script html css style_attr pipeline decode data_url image_decode woff2 sniff redirects url_policy http_headers csp xhtml ipc websocket"]' ||
-          '["script html css style_attr", "pipeline decode data_url image_decode", "woff2 sniff redirects url_policy", "http_headers csp xhtml ipc websocket"]') }}
+          '["script html css style_attr pipeline decode data_url image_decode woff2 sniff redirects url_policy http_headers csp xhtml ipc websocket wasm"]' ||
+          '["script html css style_attr", "pipeline decode data_url image_decode", "woff2 sniff redirects url_policy", "http_headers csp xhtml ipc websocket wasm"]') }}
     env:
       RUSTFLAGS: ""
       TARGETS: ${{ matrix.targets }}
