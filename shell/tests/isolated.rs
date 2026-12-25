@@ -558,7 +558,7 @@ fn drive(
         if left.is_zero() {
             break;
         }
-        let wait = s.next.unwrap_or(Duration::from_secs(1));
+        let wait = s.rest();
         std::thread::sleep(wait.max(Duration::from_millis(16)).min(left));
         s.step(lode_ipc::Message::Tick).unwrap();
         ticks += 1;
@@ -1841,7 +1841,7 @@ fn an_answer_reaches_the_page_when_it_comes() {
     let start = std::time::Instant::now();
     let mut s = remote(lodestone::Url::parse(&url).unwrap());
     while s.title != "done" && start.elapsed() < Duration::from_secs(30) {
-        std::thread::park_timeout(s.next.unwrap_or(Duration::from_secs(1)));
+        std::thread::park_timeout(s.rest());
         s.step(lode_ipc::Message::Tick).unwrap();
     }
     assert_eq!(s.title, "done");

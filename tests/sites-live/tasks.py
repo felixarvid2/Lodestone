@@ -12,9 +12,11 @@ import argparse
 import base64
 import csv
 import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -22,6 +24,7 @@ import sys
 import threading
 import time
 
+import review
 from run import SITES, check, parse
 
 HERE = Path(__file__).resolve().parent
@@ -34,7 +37,7 @@ PATIENCE = 30
 MAYBE = 6
 ANSWER = 60
 # Steps and whether each takes an argument.
-STEPS = {"open": True, "click": True, "maybe": True, "type": True, "key": True, "scroll": True,
+STEPS = {"open": True, "click": True, "maybe": True, "also": True, "type": True, "key": True, "scroll": True,
          "text": True, "control": True, "address": True, "title": True, "moved": False,
          "follow": True, "named": False, "article": False}
 
@@ -52,6 +55,14 @@ def parse_tasks(text, sites):
             raise ValueError(f"line {number}: expected id: step argument")
         if m[1] not in known:
             raise ValueError(f"line {number}: no site {m[1]}")
+        step = (m[2], m[3])
+        if m[2] == "also":
+            if not any(name == "maybe" for name, _ in tasks.get(m[1], [])):
+                raise ValueError(f"line {number}: also without a maybe before it")
+            m = re.fullmatch(r"([0-9]{3}): ([a-z]+)(?: (.+))?", f"{m[1]}: {m[3]}")
+            if not m or m[2] in ("also", "maybe") or m[2] not in STEPS \
+                    or (m[3] is not None) != STEPS[m[2]]:
+                raise ValueError(f"line {number}: expected also STEP")
         if m[2] == "type":
             pattern, sep, _ = m[3].partition(" <- ")
             if not sep:
@@ -65,7 +76,7 @@ def parse_tasks(text, sites):
             re.compile(pattern)
         except re.error as e:
             raise ValueError(f"line {number}: {e}") from None
-        tasks.setdefault(m[1], []).append((m[2], m[3]))
+        tasks.setdefault(m[1], []).append(step)
     missing = known - tasks.keys()
     if missing:
         raise ValueError(f"no task for {', '.join(sorted(missing))}")
@@ -91,6 +102,13 @@ def says(text, name):
     """Whether `text` has most of the words of `name`: sites shorten and dress them up."""
     wanted = set(words(name))
     return bool(wanted) and len(wanted & set(words(text))) >= 0.6 * len(wanted)
+
+
+def is_article(title, text, link):
+    """Whether the page shows a headline, and more text than that. A front page often words its
+    link in another way than the article does, and then the page's own title is its headline."""
+    top = text[:3000]
+    return len(words(text)) > 80 and (says(title + " " + top, link) or says(top, title))
 
 
 class Failed(Exception):
@@ -193,6 +211,7 @@ class Task:
         self.patience = patience
         self.before = None
         self.name = ""
+        self.found = False
 
     def until(self, look, what):
         """What `look` finds in the part in view, or else in the whole page."""
@@ -237,13 +256,19 @@ class Task:
             self.press(argument)
         elif name == "maybe":
             # A question about cookies that not every visitor gets.
+            self.found = False
             end = time.monotonic() + MAYBE
             while time.monotonic() < end:
                 found = self.pick(browser.read(True)[3], argument)
                 if found:
                     browser.call("click", control=found[0])
+                    self.found = True
                     break
                 browser.call("wait", seconds=0.5)
+        elif name == "also":
+            if self.found:
+                also, _, argument = argument.partition(" ")
+                self.step(also, argument)
         elif name == "follow":
             line = self.press(argument)
             quoted = re.search(r'"(.*?)"', line)
@@ -260,11 +285,12 @@ class Task:
             browser.call("scroll", down=float(argument))
         elif name == "moved":
             self.until(lambda a, t, x, c: a != self.before, f"still at {self.before}")
-        elif name in ("named", "article"):
-            # An article shows its headline, and more text than that.
-            enough = 80 if name == "article" else 0
-            self.until(lambda a, t, x, c: says(t + " " + x[:3000], self.name)
-                       and len(words(x)) > enough, f"no {name} {self.name[:80]!r}")
+        elif name == "named":
+            self.until(lambda a, t, x, c: says(t + " " + x[:3000], self.name),
+                       f"no {name} {self.name[:80]!r}")
+        elif name == "article":
+            self.until(lambda a, t, x, c: is_article(t, x, self.name),
+                       f"no {name} {self.name[:80]!r}")
         else:
             part = {"address": 0, "title": 1, "text": 2, "control": 3}[name]
 
@@ -308,24 +334,55 @@ def run(shell, site, steps, out):
     return row
 
 
+def find(path):
+    """The `lode-shell` at `path`, or in the unpacked Ferrite Lodestone release there."""
+    inside = path / "lib" / "lode-shell"
+    return inside if path.is_dir() and inside.exists() else path
+
+
+def about(shell):
+    """The build and the machine, for the record of a counted run."""
+    revision = None
+    # A release says which commit it is of; a build of one's own does not.
+    note = shell.resolve().parent.parent / "LODESTONE_REV"
+    if note.exists():
+        revision = note.read_text().strip()
+    processor = ""
+    try:
+        m = re.search(r"^model name\s*: (.*)", Path("/proc/cpuinfo").read_text(), re.M)
+        processor = m[1] if m else ""
+    except OSError:
+        pass
+    return {"started": datetime.datetime.now().isoformat(timespec="seconds"),
+            "revision": revision, "sha256": hashlib.sha256(shell.read_bytes()).hexdigest(),
+            "system": platform.platform(), "processor": processor, "cores": os.cpu_count(),
+            "window": "display" if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+            else "Xvfb"}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("shell", type=Path, help="path to lode-shell")
+    parser.add_argument("shell", type=Path, help="path to lode-shell, or to an unpacked release")
     parser.add_argument("--only", help="comma-separated site ids, e.g. 011,029")
     parser.add_argument("--output", type=Path, default=Path("site-results/live-tasks"))
     args = parser.parse_args()
+    shell = find(args.shell)
+    if not os.access(shell, os.X_OK) or shell.is_dir():
+        parser.error(f"no lode-shell at {args.shell}")
     sites = parse(SITES.read_text())
     check(sites)
+    asks = {s["id"]: s["task"] for s in sites}
     tasks = parse_tasks(TASKS.read_text(), sites)
     if args.only:
         wanted = set(args.only.split(","))
         sites = [s for s in sites if s["id"] in wanted]
     out = args.output / datetime.date.today().isoformat()
     out.mkdir(parents=True, exist_ok=True)
+    (out / "run.json").write_text(json.dumps(about(shell), indent=1) + "\n")
     rows = []
     for site in sites:
-        rows.append(row := run(args.shell, site, tasks[site["id"]], out))
+        rows.append(row := run(shell, site, tasks[site["id"]], out))
         print(row["id"], row["task_result"], row["seconds"], "s, p95", row["answer_p95_ms"],
               "ms, longest", row["longest_ms"], "ms", row["failed_step"], flush=True)
         with open(out / "results.csv", "w", newline="") as f:
@@ -333,7 +390,7 @@ def main():
             writer.writeheader()
             writer.writerows(rows)
     done = sum(r["task_result"] == "done" for r in rows)
-    print(f"{done} of {len(rows)} tasks done; look at the pictures in {out}")
+    print(f"{done} of {len(rows)} tasks done; open {review.page(out, asks)} to review them")
     return 0
 
 
