@@ -2544,6 +2544,8 @@ fn paint_works<'a>(
             .is_some_and(|r| std::ptr::eq(r, b))
             .then_some(canvas)
     };
+    let gutter = gutter_clip(tree);
+    let page_clip = gutter.filter(|_| tree.document_width <= tree.viewport.width);
     // Delay ordinary flow outlines until after the positive layers of their
     // own stacking context. Never transport a ring out of an intervening
     // overflow clip, transform or effect group. A group's own outline already
@@ -2757,6 +2759,10 @@ fn paint_works<'a>(
                     if projection.is_some() {
                         out.pop_group();
                     }
+                    if let Some(clip) = page_clip.filter(|_| canvas_of(b).is_some()) {
+                        out.push_clip(clip);
+                        stack.push(Work::PopClip);
+                    }
                     let child_acc = total.compose(persp.unwrap_or(transform::Matrix4::IDENTITY));
                     let root_ctx = Some(RootCtx {
                         acc: child_acc,
@@ -2847,6 +2853,11 @@ fn paint_works<'a>(
                     out.push_fixed();
                     out.fixed_blocked += 1;
                     stack.push(Work::PopFixed);
+                    // The clips outside do not apply in a fixed group.
+                    if let Some(clip) = gutter {
+                        out.push_clip(clip);
+                        stack.push(Work::PopClip);
+                    }
                 }
                 let outermost = out.no_fixed == 0 && out.fixed_blocked == 0;
                 if b.style.has_transform()
@@ -2943,6 +2954,10 @@ fn paint_works<'a>(
                     canvas_of(b),
                     None,
                 );
+                if let Some(clip) = page_clip.filter(|_| canvas_of(b).is_some()) {
+                    out.push_clip(clip);
+                    stack.push(Work::PopClip);
+                }
                 if let Some(p) = persp {
                     for e in &mut entries {
                         if e.direct && e.stacking && matches!(e.incoming, Incoming::Flat(_)) {
@@ -3414,6 +3429,20 @@ struct OverflowClip {
     /// The padding edge with the inner radii (CSS Backgrounds 3 §5.3: the outer radii minus the
     /// border widths, floored at 0); `None` for square corners.
     shape: Option<ClipShape>,
+}
+
+/// The clip that keeps the page's content, fixed boxes too, out of the gutter that
+/// `scrollbar-gutter: stable` on the root reserves at the sides of the viewport; the canvas
+/// covers the gutter. It is in document coordinates, so outside a fixed group it does not hold
+/// for a document wider than the viewport, which may be scrolled sideways.
+fn gutter_clip(tree: &lode_layout::LayoutTree) -> Option<Rect> {
+    let [left, right, ..] = lode_layout::scrollbar_gutters(&tree.root.as_ref()?.style);
+    (left > 0.0 || right > 0.0).then(|| Rect {
+        x: left,
+        y: -UNBOUNDED_CLIP,
+        width: (tree.viewport.width - left - right).max(0.0),
+        height: 2.0 * UNBOUNDED_CLIP,
+    })
 }
 
 /// The rectangle of `clip: rect()` for an absolutely positioned box (Masking 1 §8.1): the sides

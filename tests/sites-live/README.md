@@ -67,9 +67,24 @@ the first view, a picture and the text of the last page, the browser's log, and 
 | `renderer_ends` | processes of tabs and frames that ended before their page did |
 | `address`, `title` | the page it ended at |
 
-For a counted run of gate 2 a person then looks at the pictures and fills in `first_view`,
-`usable` and `reason` by the rule above. `done` alone is not `usable`. When a site changes, change
-its steps, not what its task asks for.
+`run.json` records the build (the commit, when it is a release), the machine and the time.
+
+When a site changes, change its steps, not what its task asks for.
+
+### A counted run of gate 2
+
+Two of them are needed, at least 7 days apart, on an ordinary computer with an ordinary
+connection. The path can be the unpacked archive of a release. Python 3 is all it takes besides.
+
+1. `python3 -B tests/sites-live/tasks.py ferrite-lodestone-alpha-0.1.0-alpha.3-linux-x86_64`
+   takes about 20 minutes. Leave its window alone meanwhile.
+2. Open `site-results/live-tasks/<date>/review.html` in a web browser. It shows each site's two
+   pictures and how its task went, and asks whether the first view is readable and the site
+   usable, by the rule above. `done` alone is not `usable`. It keeps the answers while you work.
+3. "Save reviewed.csv" and move the file into the run's directory.
+4. `python3 -B tests/sites-live/review.py check RUN1 RUN2` says whether gate 2 passes, and what
+   the runs say of gate 3: processes that ended and answers over 5 s. With one run it checks that
+   one. It refuses a `usable` whose task failed or that answered slower than the exit test allows.
 
 ## Changing the list
 
@@ -97,6 +112,7 @@ Runs of `tasks.py`:
 | Date | Where | Tasks done | Notes |
 | --- | --- | ---: | --- |
 | 2026-12-25 | Agent container, in the sandbox (development run, does not count) | 41 / 50 | The nine others are refused here: 001, 004–007 and 009 by the container's egress proxy, 024, 028 (the cart) and 036 by the sites' own protection. 027 needs a fix of `for…in` in the script engine that is not on `main` yet. No process of a tab or frame ended. The browser answered within 252 ms at the longest, and 95 % within 161 ms on all sites but 020 and 022 (229 and 250 ms). |
+| 2026-12-25 | Agent container, in the sandbox (development run, does not count) | 38 / 50 | A build of 780bf71d. The same eight hosts and shops are refused as before. 008 was done: its article words the headline in another way than the front page, which the check now allows. 022 and 042 are new, and not looked into yet. The steps of 026 and 027 now open the product first, and those of 025–027 look for the count in the cart. That showed that an agent that reads a page twice a second kept its timers from running, which is fixed. |
 
 ## Paired performance comparison (gate 5)
 

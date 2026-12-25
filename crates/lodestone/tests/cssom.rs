@@ -2787,9 +2787,9 @@ fn a_computed_style_lists_its_properties_by_index() {
             one(
                 &mut v,
                 "const s=getComputedStyle(a),names=Array.prototype.slice.call(s);
-                 const copy=names.map(n=>n+':'+s.getPropertyValue(n));
+                 const copy=names.map(n=>n+':'+s.getPropertyValue(n)),spread=[...s];
                  console.log(names.length===s.length,s[0]===s.item(0),s[s.length],
-                   names.every((n,i)=>n===s.item(i)&&n===[...s][i]),copy.includes('color:rgb(255, 0, 0)'),
+                   names.every((n,i)=>n===s.item(i)&&n===spread[i]),copy.includes('color:rgb(255, 0, 0)'),
                    0 in s,s instanceof CSSStyleDeclaration,getComputedStyle(document.body)[3]===s[3],
                    'use strict'&&(()=>{'use strict';try{s[0]='x';return 'set'}catch(e){return e.name}})())"
             ),
