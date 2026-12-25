@@ -6386,6 +6386,10 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 env.counters.paint_only_updates += 1;
                 boxes.extend(restyled);
                 page.boxes_changed(boxes);
+                if scroll::moves_scrolled(&o.painted, &page.document, &page.styles, &page.scrollers)
+                {
+                    page.refresh_scroll(env.scroll_y);
+                }
                 let mut moved = false;
                 for (node, which, old) in &o.painted {
                     let new = match which {
@@ -6396,6 +6400,10 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                     page.paint_stale |= !new.is_some_and(|new| lode_paint::same_effects(old, new));
                 }
                 page.moves += u64::from(shown || redraw || moved);
+                if moved {
+                    page.scroll_x = page.scroll_x.clamp(0.0, page.max_scroll_x());
+                    env.clamp_scroll(page);
+                }
                 page.place_new_scroll_animations(env);
                 return;
             }
