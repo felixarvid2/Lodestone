@@ -37,7 +37,7 @@ PATIENCE = 30
 MAYBE = 6
 ANSWER = 60
 # Steps and whether each takes an argument.
-STEPS = {"open": True, "click": True, "maybe": True, "type": True, "key": True, "scroll": True,
+STEPS = {"open": True, "click": True, "maybe": True, "also": True, "type": True, "key": True, "scroll": True,
          "text": True, "control": True, "address": True, "title": True, "moved": False,
          "follow": True, "named": False, "article": False}
 
@@ -55,6 +55,14 @@ def parse_tasks(text, sites):
             raise ValueError(f"line {number}: expected id: step argument")
         if m[1] not in known:
             raise ValueError(f"line {number}: no site {m[1]}")
+        step = (m[2], m[3])
+        if m[2] == "also":
+            if not any(name == "maybe" for name, _ in tasks.get(m[1], [])):
+                raise ValueError(f"line {number}: also without a maybe before it")
+            m = re.fullmatch(r"([0-9]{3}): ([a-z]+)(?: (.+))?", f"{m[1]}: {m[3]}")
+            if not m or m[2] in ("also", "maybe") or m[2] not in STEPS \
+                    or (m[3] is not None) != STEPS[m[2]]:
+                raise ValueError(f"line {number}: expected also STEP")
         if m[2] == "type":
             pattern, sep, _ = m[3].partition(" <- ")
             if not sep:
@@ -68,7 +76,7 @@ def parse_tasks(text, sites):
             re.compile(pattern)
         except re.error as e:
             raise ValueError(f"line {number}: {e}") from None
-        tasks.setdefault(m[1], []).append((m[2], m[3]))
+        tasks.setdefault(m[1], []).append(step)
     missing = known - tasks.keys()
     if missing:
         raise ValueError(f"no task for {', '.join(sorted(missing))}")
@@ -203,6 +211,7 @@ class Task:
         self.patience = patience
         self.before = None
         self.name = ""
+        self.found = False
 
     def until(self, look, what):
         """What `look` finds in the part in view, or else in the whole page."""
@@ -247,13 +256,19 @@ class Task:
             self.press(argument)
         elif name == "maybe":
             # A question about cookies that not every visitor gets.
+            self.found = False
             end = time.monotonic() + MAYBE
             while time.monotonic() < end:
                 found = self.pick(browser.read(True)[3], argument)
                 if found:
                     browser.call("click", control=found[0])
+                    self.found = True
                     break
                 browser.call("wait", seconds=0.5)
+        elif name == "also":
+            if self.found:
+                also, _, argument = argument.partition(" ")
+                self.step(also, argument)
         elif name == "follow":
             line = self.press(argument)
             quoted = re.search(r'"(.*?)"', line)

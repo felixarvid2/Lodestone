@@ -5,6 +5,7 @@
 # open URL            go to an address
 # click CONTROL       press the first control whose line fits, as `link "Name"`
 # maybe CONTROL       press it if it is there now, as the answer to a question about cookies
+# also STEP           do another step, when the `maybe` before it found its control
 # follow CONTROL      press a link and remember its name
 # named               the page shows most of the words of that name
 # article             it also shows an article's worth of text
@@ -69,19 +70,19 @@
 013: text The Python Standard Library
 014: click link "File system"
 014: address /fs\.html
-014: text File system
+014: title File system
 015: click link "Thinking in React"
 015: address /thinking-in-react
-015: text Thinking in React
+015: title Thinking in React
 016: click link "Concepts"
 016: address /docs/concepts
-016: text Concepts
+016: title Concepts
 017: click link "Effective Go"
 017: address effective_go
-017: text Effective Go
+017: title Effective Go
 018: click link "Get started
 018: address /get-started
-018: text Get started
+018: title get started
 019: click link ".*SQL Commands"
 019: address sql-commands
 019: text ABORT
@@ -97,6 +98,11 @@
 021: control link "Varukorg, 1
 022: click link ".*" -> https://store\.steampowered\.com/app/
 022: address /app/
+022: maybe combobox "20\d\d"
+022: also type combobox "20\d\d" <- 1990
+022: also key Enter
+022: also click button "View Page"
+022: also moved
 022: click button "Add to Cart"
 022: text (added to your cart|your shopping cart|view my cart)
 023: click link ".*(iphone|macbook|ipad)

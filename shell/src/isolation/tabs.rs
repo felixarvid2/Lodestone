@@ -134,11 +134,7 @@ impl Tab {
                         } else {
                             Duration::from_millis(1)
                         };
-                        let wait = (session.next)
-                            .map_or(Duration::from_secs(1), |at| {
-                                at.saturating_duration_since(std::time::Instant::now())
-                            })
-                            .max(least);
+                        let wait = session.rest().max(least);
                         let wait = Some((least, wait));
                         let Some(cmd) = rx.next(wait) else {
                             break;

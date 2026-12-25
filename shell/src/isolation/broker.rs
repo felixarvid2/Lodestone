@@ -1069,6 +1069,10 @@ impl Session {
         self.next = next.map(|wait| Instant::now() + wait);
         Ok(())
     }
+    /// How long the page can be left alone from now.
+    pub(super) fn rest(&self) -> Duration {
+        (self.next).map_or(REST, |at| at.saturating_duration_since(Instant::now()))
+    }
     pub(super) fn scale(&self) -> f32 {
         self.settings.size.scale.clamp(0.25, 8.) * self.zoom
     }

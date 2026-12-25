@@ -80,9 +80,34 @@ class TasksTest(unittest.TestCase):
                          {"001": [("type", "box <- a <- b"), ("key", "Enter")],
                           "002": [("moved", None)]})
 
+    def test_a_step_can_depend_on_the_question_before_it(self):
+        text = "001: maybe button\n001: also type box <- a\n001: moved\n002: moved\n"
+        steps = tasks.parse_tasks(text, self.sites)["001"]
+        self.assertEqual(steps[1], ("also", "type box <- a"))
+        for step in ["also click", "also maybe x", "also also moved", "also press x"]:
+            with self.assertRaises(ValueError, msg=step):
+                tasks.parse_tasks(f"001: maybe x\n001: {step}\n002: moved\n", self.sites)
+        done = []
+
+        class Page:
+            def read(self, whole=False):
+                return "", "", "", ['[3] button "Yes"']
+
+            def call(self, tool, **arguments):
+                done.append((tool, arguments))
+
+        task = tasks.Task(Page())
+        for pattern, clicks in [('button "Yes"', [3, 3]), ('button "No"', [])]:
+            done.clear()
+            tasks.MAYBE, kept = 0.01, tasks.MAYBE
+            task.step("maybe", pattern)
+            tasks.MAYBE = kept
+            task.step("also", 'click button "Yes"')
+            self.assertEqual([a["control"] for t, a in done if t == "click"], clicks)
+
     def test_malformed_steps_are_refused(self):
         for line in ["001 click x", "1: click x", "001: press x", "001: click", "001: moved x",
-                     "001: type x", "001: click (", "001: scroll far", "009: moved"]:
+                     "001: type x", "001: also click x", "001: click (", "001: scroll far", "009: moved"]:
             with self.assertRaises(ValueError, msg=line):
                 tasks.parse_tasks(f"001: moved\n002: moved\n{line}\n", self.sites)
         with self.assertRaisesRegex(ValueError, "002"):
