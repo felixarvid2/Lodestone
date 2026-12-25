@@ -5,7 +5,8 @@ use super::{
     collections::{self, Source},
     getter, method, navigation, node, read, this_document, tree, wrap_opt,
 };
-use boa_engine::{Context, JsResult, JsString, JsValue};
+use boa_engine::property::Attribute;
+use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction};
 use lode_dom::Document;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,8 +107,52 @@ fn list(this: &JsValue, ctx: &mut Context, tag: &str) -> JsResult<JsValue> {
     collections::new_by_tag_name(ctx, &s, root, tag)
 }
 
+/// `document.bgColor` and the like (HTML §16.3): the attribute of the body, `""` without one.
+fn body_color(b: &mut Builder<'_>, name: &'static str, attribute: &'static str) {
+    let realm = b.context().realm().clone();
+    let get = NativeFunction::from_copy_closure(move |this, _, _| {
+        let (_, s) = this_document(this)?;
+        let d = s.doc()?;
+        let body = super::node::document_body(&d).filter(|&n| d.is_element(n, "body"));
+        let value = body.and_then(|n| d.element(n)?.attr(attribute));
+        Ok(JsString::from(value.unwrap_or("")).into())
+    })
+    .to_js_function(&realm);
+    let set = NativeFunction::from_copy_closure(move |this, args, ctx| {
+        this_document(this)?;
+        let value = match args.first() {
+            Some(v) if v.is_null() => String::new(),
+            _ => arg_string(args, 0, ctx)?,
+        };
+        let (_, s) = this_document(this)?;
+        let body = {
+            let d = s.doc()?;
+            super::node::document_body(&d).filter(|&n| d.is_element(n, "body"))
+        };
+        if let Some(body) = body {
+            super::node::set_named_attribute(&s, body, attribute, &value)?;
+            super::observer::after_mutation(ctx)?;
+        }
+        Ok(JsValue::undefined())
+    })
+    .to_js_function(&realm);
+    let shown = Attribute::CONFIGURABLE | Attribute::ENUMERABLE;
+    b.accessor(JsString::from(name), Some(get), Some(set), shown);
+}
+
 pub(super) fn members(b: &mut Builder<'_>) {
     accessor(b, "title", title, set_title);
+    for (name, attribute) in [
+        ("fgColor", "text"),
+        ("bgColor", "bgcolor"),
+        ("linkColor", "link"),
+        ("vlinkColor", "vlink"),
+        ("alinkColor", "alink"),
+    ] {
+        body_color(b, name, attribute);
+    }
+    // No element has this name: the list is empty, as HTML says.
+    getter(b, "applets", |t, _, c| list(t, c, " "));
     getter(b, "forms", |t, _, c| list(t, c, "form"));
     getter(b, "images", |t, _, c| list(t, c, "img"));
     getter(b, "embeds", |t, _, c| list(t, c, "embed"));

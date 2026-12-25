@@ -116,6 +116,8 @@ pub(super) struct EvState {
     pub tangential_pressure: f64,
     pub tilt_x: i32,
     pub tilt_y: i32,
+    /// The altitude and the azimuth that script gave a pointer event, else from the tilt.
+    pub angles: (Option<f64>, Option<f64>),
     pub twist: u32,
     pub width: f64,
     pub delta_mode: u32,
@@ -593,6 +595,46 @@ pub(super) fn create_host_event(
     Ok(obj)
 }
 
+/// The altitude and the azimuth, in radians, of a pen tilted by this many degrees (Pointer Events
+/// §8.1).
+fn tilt_angles(x: i32, y: i32) -> (f64, f64) {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let (x, y) = (f64::from(x).to_radians(), f64::from(y).to_radians());
+    let flat = |v: f64| (v.abs() - FRAC_PI_2).abs() < 1e-9;
+    let azimuth = match (x == 0.0, y == 0.0) {
+        (true, true) => 0.0,
+        (true, false) => {
+            if y > 0.0 {
+                FRAC_PI_2
+            } else {
+                1.5 * PI
+            }
+        }
+        (false, true) => {
+            if x > 0.0 {
+                0.0
+            } else {
+                PI
+            }
+        }
+        // Flat on the surface: the other angle does not say where it points.
+        _ if flat(x) || flat(y) => 0.0,
+        _ => y.tan().atan2(x.tan()).rem_euclid(2.0 * PI),
+    };
+    let altitude = if flat(x) || flat(y) {
+        0.0
+    } else {
+        (1.0 / (x.tan().powi(2) + y.tan().powi(2)).sqrt()).atan()
+    };
+    (altitude, azimuth)
+}
+
+/// The tilt in degrees of a pen at this altitude and azimuth (Pointer Events §8.1).
+fn angles_tilt(altitude: f64, azimuth: f64) -> (i32, i32) {
+    let tilt = |part: f64| part.atan2(altitude.tan()).to_degrees().round() as i32;
+    (tilt(azimuth.cos()), tilt(azimuth.sin()))
+}
+
 // ---- receivers ----
 
 fn with_event<R>(this: &JsValue, f: impl FnOnce(&EventData) -> R) -> JsResult<R> {
@@ -876,10 +918,26 @@ fn construct(
                         st.pointer_type = str_member(&d, "pointerType", ctx)?.unwrap_or_default();
                         st.pressure = finite_member(&d, "pressure", 0.0, ctx)?;
                         st.tangential_pressure = finite_member(&d, "tangentialPressure", 0.0, ctx)?;
-                        if let Some(v) = member(&d, "tiltX", ctx)? {
+                        for (name, azimuth) in [("altitudeAngle", false), ("azimuthAngle", true)] {
+                            if member(&d, name, ctx)?.is_some() {
+                                let angle = finite_member(&d, name, 0.0, ctx)?;
+                                *(if azimuth {
+                                    &mut st.angles.1
+                                } else {
+                                    &mut st.angles.0
+                                }) = Some(angle);
+                            }
+                        }
+                        let (x, y) = (member(&d, "tiltX", ctx)?, member(&d, "tiltY", ctx)?);
+                        if x.is_none() && y.is_none() && st.angles != (None, None) {
+                            let altitude = st.angles.0.unwrap_or(std::f64::consts::FRAC_PI_2);
+                            (st.tilt_x, st.tilt_y) =
+                                angles_tilt(altitude, st.angles.1.unwrap_or(0.0));
+                        }
+                        if let Some(v) = x {
                             st.tilt_x = v.to_i32(ctx)?;
                         }
-                        if let Some(v) = member(&d, "tiltY", ctx)? {
+                        if let Some(v) = y {
                             st.tilt_y = v.to_i32(ctx)?;
                         }
                         if let Some(v) = member(&d, "twist", ctx)? {
@@ -1134,8 +1192,8 @@ pub(super) fn create_event(
                 "The provided event type ('touchevent') is invalid.",
             ));
         }
-        "beforeunloadevent"
-        | "compositionevent"
+        "beforeunloadevent" => Kind::Event,
+        "compositionevent"
         | "devicemotionevent"
         | "deviceorientationevent"
         | "dragevent"
@@ -1151,7 +1209,6 @@ pub(super) fn create_event(
                 "messageevent" => "MessageEvent",
                 "storageevent" => "StorageEvent",
                 "touchevent" => "TouchEvent",
-                "beforeunloadevent" => "BeforeUnloadEvent",
                 "devicemotionevent" => "DeviceMotionEvent",
                 _ => "DeviceOrientationEvent",
             };
@@ -1185,7 +1242,12 @@ pub(super) fn create_event(
         uninitialized: true,
         ..EvState::default()
     };
-    let proto = shared.protos.events.of(kind).clone();
+    let protos = &shared.protos.events;
+    let proto = match name.as_str() {
+        "beforeunloadevent" => protos.records.get("beforeunload"),
+        _ => None,
+    };
+    let proto = proto.unwrap_or_else(|| protos.of(kind)).clone();
     Ok(JsObject::from_proto_and_data(proto, EventData::new(st)).into())
 }
 
@@ -1461,6 +1523,30 @@ fn pointer_event_members(b: &mut ConstructorBuilder<'_>) {
             this,
             |k| k == Kind::Pointer,
             |_, st| JsValue::from(st.tangential_pressure),
+        )
+    });
+    getter(b, "altitudeAngle", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Pointer,
+            |_, st| {
+                let given = st.angles.0;
+                given
+                    .unwrap_or_else(|| tilt_angles(st.tilt_x, st.tilt_y).0)
+                    .into()
+            },
+        )
+    });
+    getter(b, "azimuthAngle", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Pointer,
+            |_, st| {
+                let given = st.angles.1;
+                given
+                    .unwrap_or_else(|| tilt_angles(st.tilt_x, st.tilt_y).1)
+                    .into()
+            },
         )
     });
     getter(b, "tiltX", |this, _, _| {
@@ -1843,7 +1929,7 @@ pub(super) fn install(ctx: &mut Context, dispatch: JsObject) -> JsResult<EventPr
             records.insert(record.1, proto);
         }
     }
-    // `beforeunload` has an interface without a constructor; its `returnValue` is `Event`'s.
+    // `beforeunload` has an interface without a constructor.
     let illegal_ctor =
         NativeFunction::from_fn_ptr(|_, _, _| Err(type_error("Illegal constructor")));
     let (_, unload_p) = define(
@@ -1852,7 +1938,29 @@ pub(super) fn install(ctx: &mut Context, dispatch: JsObject) -> JsResult<EventPr
         illegal_ctor,
         0,
         Some((&event_c, &event_p)),
-        |_| {},
+        |b| {
+            // A trusted event with a text asks whether to stay: the host reads that as canceled.
+            super::accessor(
+                b,
+                "returnValue",
+                |this, _, _| {
+                    with_event(this, |e| match &*e.detail.borrow() {
+                        v if v.is_string() => v.clone(),
+                        _ => js_string!("").into(),
+                    })
+                },
+                |this, args, ctx| {
+                    let text = args.first().cloned().unwrap_or_default().to_string(ctx)?;
+                    with_event(this, |e| {
+                        *e.detail.borrow_mut() = text.into();
+                        if e.st.borrow().trusted {
+                            e.cancel();
+                        }
+                        JsValue::undefined()
+                    })
+                },
+            );
+        },
     )?;
     records.insert("beforeunload", unload_p);
     Ok(EventProtos {
