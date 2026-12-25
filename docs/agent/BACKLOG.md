@@ -5784,11 +5784,17 @@ task that grows past about 800 changed lines.
   double and wavy column strokes, thickness across the column and skip-ink gaps along it) and
   corrects the stale vertical-text support limits in `README.md`, `docs/ENGINE_ROADMAP.md` and
   `docs/features.toml`.
-- [ ] Size containment excludes non-atomic inline and internal table/ruby boxes (CSS Containment 2 §3.1)
+- [x] Size containment excludes non-atomic inline and internal table/ruby boxes (CSS Containment 2 §3.1)
   `contain: size | inline-size` and `container-type: size | inline-size` do not apply their size
   containment to non-atomic inline boxes or internal table/ruby boxes, while block, inline-block,
   flex, grid and atomic replaced boxes keep it; layout tests for each excluded and included box
   kind, and align the documented deviation.
+  Done: `ComputedStyle::has_size_containment` now unions `contain` and `container-type` through a
+  shared eligibility check (excluding non-atomic inline, internal table/ruby, table and cell
+  boxes, including captions; atomic replaced inlines keep it via a cascade-set `replaced` flag);
+  layout, intrinsic and replaced sizing use it, synthetic ruby boxes drop copied containment, and
+  `lode-css/tests/contain.rs` plus `lodestone/tests/containment.rs` cover both included and
+  excluded box kinds. Docs and `features.toml` aligned.
 - [ ] `border-image` on non-atomic inline fragments and `::first-letter` (CSS Backgrounds 3 §6)
   Give inline elements (cut over lines, honouring `box-decoration-break`) and `::first-letter`
   boxes a border image in the paint path with the existing nine-slice geometry, tiles and caps;

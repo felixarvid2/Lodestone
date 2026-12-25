@@ -23,6 +23,7 @@ fn img_box(natural: Option<(u32, u32)>, f: impl FnOnce(&mut ComputedStyle)) -> L
     let (_, body) = d.html_body();
     let p = para(&mut d, body, Some(400.0));
     let mut s = inline();
+    s.replaced = true;
     f(&mut s);
     let img = d.el(p, "img", s);
     let mut images = ImageMap::new();
@@ -43,6 +44,7 @@ fn image_box(image: Arc<DecodedImage>, f: impl FnOnce(&mut ComputedStyle)) -> La
     let (_, body) = d.html_body();
     let p = para(&mut d, body, Some(400.0));
     let mut s = inline();
+    s.replaced = true;
     f(&mut s);
     let img = d.el(p, "img", s);
     let mut images = ImageMap::new();
@@ -361,6 +363,7 @@ fn dense_box(w: u32, h: u32, density: f32, f: impl FnOnce(&mut ComputedStyle)) -
     let (_, body) = d.html_body();
     let p = para(&mut d, body, Some(400.0));
     let mut s = inline();
+    s.replaced = true;
     f(&mut s);
     let img = d.el(p, "img", s);
     let mut images = ImageMap::new();
@@ -541,6 +544,7 @@ fn frame_box(f: impl FnOnce(&mut ComputedStyle)) -> LayoutBox {
     let (_, body) = d.html_body();
     let p = para(&mut d, body, Some(400.0));
     let mut s = inline();
+    s.replaced = true;
     f(&mut s);
     let el = d.el(p, "iframe", s);
     let t = d.layout();
@@ -601,6 +605,7 @@ fn abs_img_box(natural: Option<(u32, u32)>, f: impl FnOnce(&mut ComputedStyle)) 
         },
     );
     let mut s = inline();
+    s.replaced = true;
     // `position: absolute` blockifies the display (CSS Display 3 §2.7).
     s.display = Display::Block;
     s.position = Position::Absolute;

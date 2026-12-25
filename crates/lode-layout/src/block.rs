@@ -1010,18 +1010,15 @@ pub(crate) fn menu_labels(doc: &Document, select: NodeId) -> u64 {
 }
 
 /// Which axes have size containment (CSS Containment 2 §3): `(inline, block)`. A box whose
-/// contents are skipped (`content-visibility: hidden`) and a `container-type: size` or `contain:
-/// size` box have both; `container-type: inline-size` and `contain: inline-size` have the inline
-/// axis only (writing mode is horizontal-tb, so the inline axis is the width).
+/// contents are skipped (`content-visibility: hidden`) has both; otherwise this is
+/// [`ComputedStyle::has_size_containment`], so `container-type: size` and `contain: size` have
+/// both axes, `inline-size` the inline axis only (writing mode is horizontal-tb, so the inline
+/// axis is the width), and non-atomic inline and internal table/ruby boxes are excluded.
 pub(crate) fn size_containment(style: &ComputedStyle) -> (bool, bool) {
     if style.content_visibility == lode_css::ContentVisibility::Hidden {
         return (true, true);
     }
-    let both =
-        style.container_type.has_full_size() || style.has_containment(lode_css::Contain::SIZE);
-    let inline = style.container_type.has_inline_size()
-        || style.has_containment(lode_css::Contain::INLINE_SIZE);
-    (both || inline, both)
+    style.has_size_containment()
 }
 
 /// Whether the style alone makes a block box establish a new block formatting context (CSS 2.1

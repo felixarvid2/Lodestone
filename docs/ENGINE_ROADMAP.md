@@ -703,10 +703,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (`compute_styles_with_containers`) and lays out again, until the sizes stop changing or
   `MAX_STYLE_LAYOUT_PASSES` (4) passes have run; the last pass wins as it is. A document without
   `@container` rules takes one pass. **Deviations:** layer order declared inside `@container`
-  counts whether or not the query holds; `@counter-style` inside `@container` is dropped; size
-  containment is not applied to table cells' own sizing algorithms; `scroll-state(scrolled)` is
-  not supported (unknown); a scrollable query with a bare/`none` value requires a user-scrollable
-  axis; `snapped` uses the settled snap position; snap state is not computed for the initial
+  counts whether or not the query holds; `@counter-style` inside `@container` is dropped;
+  `scroll-state(scrolled)` is not supported (unknown); a scrollable query with a bare/`none`
+  value requires a user-scrollable axis; `snapped` uses the settled snap position; snap state
+  is not computed for the initial
   `style_and_layout` of an `<iframe>` document until its first refresh.
   **`contain` property** (CSS Containment 2 §2): **Implemented**. `none | strict | content |
   [ [size | inline-size] || layout || style || paint ]`, with `strict` = `size layout style
@@ -723,8 +723,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   depth to the subtree (the element itself is outside) and has no effect without a
   principal box; blocks with `contain: style` are not reused by box reuse and styles with
   containment are not cached by the layout caches. `layout`, `paint` and size containment
-  exclude non-atomic inline boxes and internal table and ruby boxes (size containment also
-  tables and cells); style containment applies to any element with a principal box.
+  exclude non-atomic inline boxes and internal table (other than cells) and ruby boxes
+  (size containment also tables and cells); atomic inline replaced boxes keep size
+  containment and the size containment of `container-type` follows the same exclusions, and
+  synthetic ruby boxes do not apply the element's containment; style containment applies to
+  any element with a principal box. Tests: `lode-css/tests/contain.rs` and
+  `crates/lodestone/tests/containment.rs`.
   **Container query length units** (CSS Containment 3 §6): `cqw`, `cqh`, `cqi`, `cqb`, `cqmin`
   and `cqmax` are valid wherever lengths are (also in `calc()`, `min()`, `max()`, `clamp()`,
   `font-size`, custom properties and `style` attributes). Physical units (`cqw`, `cqh`) and logical units
