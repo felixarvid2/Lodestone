@@ -1,7 +1,8 @@
 //! The specified declarations of a style attribute, before layout or var()
-//! substitution. Use the same parser as the cascade for acceptance. Retain
-//! spelling from the token boundaries so strings, URLs and escapes round-trip.
+//! substitution. Use the same parser as the cascade for acceptance. The text
+//! of a value is the one that `specified` gives it, whatever its spelling was.
 use crate::{
+    MAX_RULE_LIST_BYTES,
     custom::trim_whitespace,
     parser,
     properties::Prop,
@@ -13,6 +14,7 @@ use std::sync::OnceLock;
 
 mod cssom;
 mod shorthand;
+mod specified;
 pub use cssom::{CssomBlock, cssom_prelude};
 pub(crate) use cssom::{nested_selector_text, selector_text};
 
@@ -73,11 +75,13 @@ fn parse_entry(tokens: &[Token], ends: &[usize], chars: &[char], quirks: bool) -
             .iter()
             .collect::<String>();
         let raw = raw.trim_matches(|c: char| c.is_ascii_whitespace());
-        if parsed.iter().any(|d| d.quirk) {
-            crate::quirks::plain_text(&canonical(name), body).unwrap_or_else(|| raw.to_owned())
-        } else {
-            raw.to_owned()
-        }
+        let property = canonical(name);
+        let quirk = parsed.iter().any(|d| d.quirk);
+        let text = match quirk.then(|| crate::quirks::plain_text(&property, body)) {
+            Some(Some(plain)) => specified::text(&property, &plain, MAX_RULE_LIST_BYTES),
+            _ => specified::value(&property, raw, trimmed, MAX_RULE_LIST_BYTES),
+        };
+        text.unwrap_or_else(|| raw.to_owned())
     };
     let name = canonical(name);
     Some(Entry {
@@ -531,7 +535,7 @@ mod tests {
             ),
             (
                 &["flex: 1", "flex-basis: 10px"],
-                "flex: 1; flex-basis: 10px;",
+                "flex: 1 1 0%; flex-basis: 10px;",
             ),
             (&["margin: var(--x)", "margin-left"], "margin: var(--x);"),
             (&["display: flex", "display"], ""),

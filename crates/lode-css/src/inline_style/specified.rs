@@ -1,0 +1,460 @@
+//! The text of a specified value, as CSSOM gives it ("serialize a CSS value"): one spelling for
+//! what can be written in many. Keywords, functions and units are in lower case, numbers in
+//! their shortest form, a length of zero has its unit, sRGB colours are `rgb()`, and there is
+//! one space where one can be. A value with `var()` and a custom property stay as written.
+use super::shorthand;
+use crate::{
+    attr::is_math,
+    computed_value::{color, ident, number, string},
+    parser,
+    tokenizer::{self, Token},
+    values::{ColorValue, parse_single_color},
+};
+
+// Keep small nonzero values and avoid expanding e.g. 1e300 to 301 digits.
+pub(super) fn numeric(v: f64) -> String {
+    if v == 0.0 {
+        return "0".into();
+    }
+    if (1e-6..1e21).contains(&v.abs()) {
+        return v.to_string();
+    }
+    let exp = format!("{v:e}");
+    let (a, b) = exp.split_once('e').unwrap_or((&exp, "0"));
+    format!("{a}e{:+03}", b.parse::<i32>().unwrap_or(0))
+}
+
+pub(super) fn token_text(out: &mut String, t: &Token, units: bool) {
+    use Token::*;
+    match t {
+        Ident(v) => out.push_str(&ident(v)),
+        Function(v) => {
+            out.push_str(&ident(v));
+            out.push('(');
+        }
+        String(v) => out.push_str(&string(v)),
+        Url(v) => {
+            out.push_str("url(");
+            out.push_str(&string(v));
+            out.push(')');
+        }
+        Number { value, .. } => out.push_str(&numeric(*value)),
+        Percentage(v) => {
+            out.push_str(&numeric(*v));
+            out.push('%');
+        }
+        Dimension { value, unit, .. } => {
+            out.push_str(&numeric(*value));
+            if units {
+                out.push_str(&ident(&unit.to_ascii_lowercase()));
+            } else {
+                out.push_str(&ident(unit));
+            }
+        }
+        Delim(c) => out.push(*c),
+        _ => out.push_str(&crate::computed_value::tokens_text(std::slice::from_ref(t))),
+    }
+}
+
+/// Whether a number that is not in a function is a length there, so that it is zero.
+fn length(name: &str) -> bool {
+    matches!(
+        name,
+        "width"
+            | "min-width"
+            | "max-width"
+            | "height"
+            | "min-height"
+            | "max-height"
+            | "left"
+            | "right"
+            | "top"
+            | "bottom"
+            | "inline-size"
+            | "block-size"
+            | "min-inline-size"
+            | "max-inline-size"
+            | "min-block-size"
+            | "max-block-size"
+            | "flex-basis"
+            | "font-size"
+            | "text-indent"
+            | "letter-spacing"
+            | "word-spacing"
+            | "outline"
+            | "outline-width"
+            | "outline-offset"
+            | "gap"
+            | "row-gap"
+            | "column-gap"
+            | "column-width"
+            | "margin"
+            | "size"
+            | "bleed"
+            | "padding"
+            | "inset"
+            | "border"
+            | "border-top"
+            | "border-right"
+            | "border-bottom"
+            | "border-left"
+            | "border-width"
+            | "border-spacing"
+            | "border-radius"
+            | "box-shadow"
+            | "text-shadow"
+            | "background-position"
+            | "background-position-x"
+            | "background-position-y"
+            | "background-size"
+            | "object-position"
+            | "perspective"
+            | "perspective-origin"
+            | "transform-origin"
+            | "translate"
+    ) || name.starts_with("margin-")
+        || name.starts_with("padding-")
+        || name.starts_with("inset-")
+        || name.starts_with("scroll-margin")
+        || name.starts_with("scroll-padding")
+        || name.starts_with("border-") && (name.ends_with("-width") || name.ends_with("-radius"))
+}
+
+/// The unit that a zero has among the arguments of `function`.
+fn unit_in(function: &str) -> &'static str {
+    match function {
+        "translate" | "translateX" | "translateY" | "translateZ" | "translate3d"
+        | "perspective" | "blur" | "drop-shadow" | "inset" | "polygon" => "px",
+        "rotate" | "rotateX" | "rotateY" | "rotateZ" | "skew" | "skewX" | "skewY"
+        | "hue-rotate" => "deg",
+        _ => "",
+    }
+}
+
+/// The name of a function: in lower case, but for the transforms along one axis.
+fn function(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    match lower.strip_suffix(['x', 'y', 'z']) {
+        Some(stem @ ("translate" | "scale" | "rotate" | "skew")) => {
+            format!("{stem}{}", lower[stem.len()..].to_ascii_uppercase())
+        }
+        _ => lower,
+    }
+}
+
+/// Whether the names in the value are those of the author, which keep their case.
+fn names(property: &str) -> bool {
+    matches!(
+        property,
+        "font"
+            | "font-family"
+            | "font-palette"
+            | "font-variant-alternates"
+            | "animation"
+            | "animation-name"
+            | "animation-timeline"
+            | "will-change"
+            | "transition"
+            | "transition-property"
+            | "content"
+            | "page"
+            | "anchor-name"
+            | "anchor-scope"
+            | "position-anchor"
+            | "position-area"
+            | "position-try"
+            | "position-try-fallbacks"
+            | "quotes"
+            | "timeline-scope"
+            | "view-transition-name"
+            | "view-transition-class"
+    ) || [
+        "grid",
+        "counter-",
+        "container",
+        "list-style",
+        "scroll-timeline",
+        "view-timeline",
+    ]
+    .iter()
+    .any(|p| property.starts_with(p))
+}
+
+fn wide(keyword: &str) -> bool {
+    ["inherit", "initial", "unset", "revert", "revert-layer"]
+        .iter()
+        .any(|w| keyword.eq_ignore_ascii_case(w))
+}
+
+/// The sRGB colour written at the start of `tokens`, and how many of them it takes. A keyword
+/// is none of them: it stays one.
+fn srgb(tokens: &[Token]) -> Option<(String, usize)> {
+    let end = match &tokens[0] {
+        Token::Hash { .. } => 1,
+        Token::Function(f)
+            if ["rgb", "rgba", "hsl", "hsla", "hwb"]
+                .iter()
+                .any(|n| f.eq_ignore_ascii_case(n)) =>
+        {
+            parser::skip_block(tokens, 0).0
+        }
+        _ => return None,
+    };
+    // The parsers of colours take no spaces.
+    let own = tokens[..end].iter().filter(|t| **t != Token::Whitespace);
+    match parse_single_color(&own.cloned().collect::<Vec<_>>())? {
+        ColorValue::Color(c) => Some((color(c), end)),
+        _ => None,
+    }
+}
+
+/// A family name of one word needs no quotes, unless it means something else without them.
+fn family(name: &str) -> String {
+    const GENERIC: [&str; 14] = [
+        "serif",
+        "sans-serif",
+        "monospace",
+        "cursive",
+        "fantasy",
+        "system-ui",
+        "ui-serif",
+        "ui-sans-serif",
+        "ui-monospace",
+        "ui-rounded",
+        "math",
+        "emoji",
+        "fangsong",
+        "default",
+    ];
+    let plain = name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        && !wide(name)
+        && !GENERIC.iter().any(|g| name.eq_ignore_ascii_case(g));
+    match plain {
+        true => name.to_owned(),
+        false => string(name),
+    }
+}
+
+/// The text of `source` as the value of `property`, whose name is known and in lower case.
+/// `tokens` are those of `source`. `None` when it is longer than `limit`.
+pub(super) fn value(
+    property: &str,
+    source: &str,
+    tokens: &[Token],
+    limit: usize,
+) -> Option<String> {
+    if property.starts_with("--")
+        || matches!(property, "initial-value" | "unicode-range")
+        || tokens.iter().any(|t| {
+            matches!(t, Token::Function(n)
+                if ["var", "env", "attr"].iter().any(|f| n.eq_ignore_ascii_case(f)))
+        })
+    {
+        return Some(source.to_owned());
+    }
+    // A descriptor of an at-rule has names of its own.
+    let known = matches!(property, "size" | "inherits")
+        || crate::properties::longhands_of(property).is_some();
+    let own_names = !known || names(property);
+    let one = tokens.len() == 1;
+    let zero = length(property);
+    let families = matches!(property, "font" | "font-family");
+    let mut out = String::with_capacity(source.len() + 8);
+    // The functions and brackets around the token; the names in some of them are the author's.
+    let mut around: Vec<(&'static str, bool, bool)> = Vec::new();
+    // Where each part between spaces outside functions starts, and each comma.
+    let mut parts = vec![0];
+    let mut space = false;
+    let mut prev = &Token::Comma;
+    let mut i = 0;
+    while i < tokens.len() {
+        use Token::*;
+        let t = &tokens[i];
+        i += 1;
+        if t == &Whitespace {
+            space = true;
+            continue;
+        }
+        let &(unit, inner_names, math) = around.last().unwrap_or(&("", own_names, false));
+        let slash = matches!(t, Delim('/')) || math && matches!(t, Delim('*'));
+        let closed = matches!(prev, RParen | RBracket | Url(_) | String(_));
+        if (space || slash || closed)
+            && !out.is_empty()
+            && !matches!(t, Comma | RParen | RBracket)
+            && !out.ends_with(['(', '['])
+        {
+            out.push(' ');
+            if around.is_empty() {
+                parts.push(out.len());
+            }
+        }
+        space = slash || t == &Comma;
+        prev = t;
+        if let Some((text, n)) = srgb(&tokens[i - 1..]) {
+            out.push_str(&text);
+            i += n - 1;
+            prev = &RParen;
+            continue;
+        }
+        match t {
+            Ident(v) if !v.starts_with("--") && (!inner_names || one && wide(v)) => {
+                out.push_str(&ident(&v.to_ascii_lowercase()))
+            }
+            String(v) if families && around.is_empty() => out.push_str(&family(v)),
+            Number { value: 0.0, .. } if around.is_empty() && zero => out.push_str("0px"),
+            Number { value: 0.0, .. } => {
+                out.push('0');
+                out.push_str(unit);
+            }
+            Function(f) => {
+                let f = function(f);
+                let math = math || is_math(&f);
+                let names = own_names
+                    || matches!(
+                        f.as_str(),
+                        "counter" | "counters" | "anchor" | "anchor-size"
+                    );
+                out.push_str(&ident(&f));
+                out.push('(');
+                around.push((unit_in(&f), names, math));
+            }
+            LParen | LBrace => {
+                around.push(("", inner_names, math));
+                token_text(&mut out, t, true);
+            }
+            LBracket => {
+                around.push(("", true, false));
+                out.push('[');
+            }
+            RParen | RBrace | RBracket => {
+                around.pop();
+                token_text(&mut out, t, true);
+            }
+            _ => token_text(&mut out, t, true),
+        }
+        if out.len() > limit {
+            return None;
+        }
+    }
+    let list: Vec<&str> = parts
+        .iter()
+        .zip(parts[1..].iter().chain([&out.len()]))
+        .map(|(&from, &to)| out[from..to].trim_end())
+        .collect();
+    Some(whole(property, &list).unwrap_or(out))
+}
+
+/// Whether `part` is a length: what a border has as its width, and a shadow for its place.
+fn is_length(part: &str) -> bool {
+    part.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '+' | '.'))
+        || matches!(part, "thin" | "medium" | "thick")
+        || part.split_once('(').is_some_and(|(f, _)| is_math(f))
+}
+
+/// The text of a value of these parts where that is not the parts as they are.
+fn whole(property: &str, parts: &[&str]) -> Option<String> {
+    let simple = |parts: &[&str]| !parts.iter().any(|p| *p == "/" || p.ends_with(','));
+    Some(match property {
+        "flex" => match shorthand::longhands(property, &parts.join(" ")) {
+            Some(all) if !wide(parts[0]) => {
+                let zero = |v: &str| if v == "0" { "0px".into() } else { v.to_owned() };
+                format!("{} {} {}", all[0].1, all[1].1, zero(&all[2].1))
+            }
+            _ => return None,
+        },
+        "opacity" | "fill-opacity" | "stroke-opacity" | "stop-opacity" | "flood-opacity" => {
+            let percent: f64 = parts[0].strip_suffix('%')?.parse().ok()?;
+            number(percent / 100.0)
+        }
+        "background-repeat" => match parts {
+            ["repeat", "no-repeat"] => "repeat-x".into(),
+            ["no-repeat", "repeat"] => "repeat-y".into(),
+            [a, b] if a == b => (*a).into(),
+            _ => return None,
+        },
+        "background-position" | "object-position" => match parts {
+            ["top" | "bottom"] => format!("center {}", parts[0]),
+            [one] if !wide(one) => format!("{one} center"),
+            _ => return None,
+        },
+        "outline" | "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
+            const STYLES: [&str; 11] = [
+                "none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge",
+                "inset", "outset", "auto",
+            ];
+            let place = |part: &&&str| match **part {
+                p if is_length(p) => 0,
+                p if STYLES.contains(&p) => 1,
+                _ => 2,
+            };
+            if parts.is_sorted_by_key(|p| place(&p)) {
+                return None;
+            }
+            let mut sorted: Vec<&&str> = parts.iter().collect();
+            sorted.sort_by_key(place);
+            sorted.into_iter().copied().collect::<Vec<_>>().join(" ")
+        }
+        "box-shadow" | "text-shadow" => {
+            let place = |part: &&str| match part.trim_end_matches(',') {
+                "inset" => 2,
+                p if is_length(p) => 1,
+                _ => 0,
+            };
+            let mut shadows = Vec::new();
+            for shadow in parts.split_inclusive(|p| p.ends_with(',')) {
+                let mut sorted = shadow.to_vec();
+                sorted.sort_by_key(place);
+                let sorted: Vec<&str> = sorted.iter().map(|p| p.trim_end_matches(',')).collect();
+                shadows.push(sorted.join(" "));
+            }
+            shadows.join(", ")
+        }
+        "margin" | "padding" | "inset" | "border-width" | "border-style" | "border-color"
+        | "border-radius" | "scroll-margin" | "scroll-padding"
+            if simple(parts) =>
+        {
+            let mut parts = parts.to_vec();
+            if parts.len() == 4 && parts[1] == parts[3] {
+                parts.pop();
+            }
+            if parts.len() == 3 && parts[0] == parts[2] {
+                parts.pop();
+            }
+            if parts.len() == 2 && parts[0] == parts[1] {
+                parts.pop();
+            }
+            parts.join(" ")
+        }
+        "gap"
+        | "overflow"
+        | "overscroll-behavior"
+        | "place-content"
+        | "place-items"
+        | "place-self"
+        | "margin-block"
+        | "margin-inline"
+        | "padding-block"
+        | "padding-inline"
+        | "inset-block"
+        | "inset-inline"
+        | "scale" => match parts {
+            [a, b] if a == b => (*a).into(),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+/// [`value`] of a text that has no tokens yet.
+pub(super) fn text(property: &str, source: &str, limit: usize) -> Option<String> {
+    // A comment before the first token is outside the value. Keep comments that separate the
+    // tokens of a custom property.
+    let mut source = source;
+    while let Some((_, tail)) = source.strip_prefix("/*").and_then(|s| s.split_once("*/")) {
+        source = tail.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    }
+    value(property, source, &tokenizer::tokenize(source), limit)
+}
