@@ -3,7 +3,7 @@
 use super::{
     Builder, MAX_DOC_NODES, MAX_TEXT_BYTES, accessor, arg_string, arg_string_required,
     collections::{self, Source},
-    getter, method, navigation, node, read, this_document, tree, wrap, wrap_opt,
+    getter, method, navigation, node, read, this_document, tree, wrap_opt,
 };
 use boa_engine::{Context, JsResult, JsString, JsValue};
 use lode_dom::Document;
@@ -97,7 +97,8 @@ fn set_title(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
             id
         }
     };
-    tree::set_text_content(&wrap(&s, id)?, &[JsString::from(value).into()], ctx)
+    let title = super::wrap_inside(&s, id, ctx)?;
+    tree::set_text_content(&title, &[JsString::from(value).into()], ctx)
 }
 
 fn list(this: &JsValue, ctx: &mut Context, tag: &str) -> JsResult<JsValue> {

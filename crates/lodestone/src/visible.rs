@@ -14,9 +14,11 @@
 //!   none. A `<label>` stands in for a control that is not painted itself.
 //! - **Frames**: an iframe's text follows the page's under a line with its URL, its controls
 //!   follow the page's. A frame under a rotation or a scale is read as if it were not.
-//! - **Scope**: the part in the viewport, or the whole document as it is painted now: not what is
-//!   scrolled out of a box inside it, and nothing that a scroll or a click would load. At most [`MAX_READ_TEXT`] bytes and
-//!   [`MAX_READ_CONTROLS`] controls, a label or a value of at most 200 characters.
+//! - **Scope**: the part in the viewport, or the whole document as it is painted now, with nothing
+//!   that a scroll or a click would load. Of a box inside it that a person can scroll (a list that
+//!   drops down, a menu at the side) the whole document has every control, but only the text that
+//!   shows. At most [`MAX_READ_TEXT`] bytes and [`MAX_READ_CONTROLS`] controls, a label or a value
+//!   of at most 200 characters.
 //!
 //! Nothing here changes the page or runs scripts, and it tells nothing about markup.
 
@@ -81,6 +83,8 @@ struct Doc<'a> {
     base: &'a Url,
     /// What the hit map is asked with (see `HitMap::hit_scrolled`).
     scroll: Point,
+    /// How far each box inside it is scrolled.
+    offsets: &'a NodeMap<(f32, f32)>,
     /// Viewport position of the document's origin, and the part of the viewport it shows in.
     origin: (f32, f32),
     window: Option<Rect>,
@@ -137,6 +141,43 @@ impl Doc<'_> {
             Some(w) => intersect(r, w),
             None => Some(r),
         }
+    }
+
+    /// Whether a scroll of the box around `node` brings its painted box `r` into that box, which
+    /// is at `boxes` of its element.
+    fn scrolls_in(&self, node: NodeId, r: Rect, boxes: &NodeMap<Rect>) -> bool {
+        use lode_css::Overflow::{Auto, Scroll};
+        let around = self.doc.flat_ancestors(node).take(256).find_map(|n| {
+            let style = self.styles.get(n)?;
+            let (x, y) = (style.overflow_x, style.overflow_y);
+            (x.clips() || y.clips()).then_some((n, x, y))
+        });
+        let Some((n, x, y)) = around else {
+            return false;
+        };
+        let Some(&at) = boxes.get(&n) else {
+            return false;
+        };
+        let (left, top) = self.offsets.get(&n).copied().unwrap_or_default();
+        let axis = |scrolls, offset: f32, (r0, r1): (f32, f32), (a0, a1): (f32, f32)| {
+            // Nothing scrolls to what is before the start.
+            let start = if scrolls { a0 - offset } else { a0 };
+            r1 > start && (scrolls || r0 < a1)
+        };
+        at.width >= 10.0
+            && at.height >= 10.0
+            && axis(
+                matches!(x, Auto | Scroll),
+                left,
+                (r.x, r.x + r.width),
+                (at.x, at.x + at.width),
+            )
+            && axis(
+                matches!(y, Auto | Scroll),
+                top,
+                (r.y, r.y + r.height),
+                (at.y, at.y + at.height),
+            )
     }
 
     /// Whether the text node `text` shows at the middle of `r` (viewport coordinates).
@@ -505,8 +546,27 @@ impl Reader<'_> {
         // Where each control is painted, itself or through what is inside it.
         let mut rects: NodeMap<Vec<Rect>> = Default::default();
         let mut hands: NodeSet = Default::default();
+        // The controls that are scrolled out of the box around them, and the boxes that show.
+        let mut away: NodeMap<Rect> = Default::default();
+        let mut boxes: NodeMap<Rect> = Default::default();
+        if self.whole {
+            for t in targets.iter().filter(|t| t.visible.is_some()) {
+                if let Some(r) = t.rect {
+                    boxes.entry(t.node).or_insert(r);
+                }
+            }
+        }
         for t in targets {
             let Some(r) = t.visible.and_then(|r| d.place(r)) else {
+                if self.whole
+                    && t.visible.is_none()
+                    && roles.contains_key(&t.node)
+                    && let Some(r) = t.rect.filter(|r| r.width >= 2.0 && r.height >= 2.0)
+                    && d.scrolls_in(t.node, r, &boxes)
+                    && let Some(r) = d.place(r)
+                {
+                    away.entry(t.node).or_insert(r);
+                }
                 continue;
             };
             if r.width < 2.0 || r.height < 2.0 {
@@ -539,7 +599,10 @@ impl Reader<'_> {
             }
         }
         for &n in &tree {
-            let Some(boxes) = rects.get(&n) else { continue };
+            let hidden = away.get(&n).map(std::slice::from_ref);
+            let Some(boxes) = rects.get(&n).map(Vec::as_slice).or(hidden) else {
+                continue;
+            };
             let (role, of) = if let Some(role) = roles.get(&n) {
                 (role.clone(), n)
             } else if let Some(&t) = label_targets.get(&n) {
@@ -632,6 +695,7 @@ impl Reader<'_> {
                 frames,
                 base: frame.urls().1,
                 scroll: Point { x: sx, y: sy },
+                offsets: frame.offsets(),
                 origin: (content.x - sx, content.y - sy),
                 window: if self.whole {
                     None
@@ -767,6 +831,7 @@ impl View {
                 x: page.scroll_x,
                 y: self.scroll_y,
             },
+            offsets: &page.offsets,
             origin: (-page.scroll_x, -self.scroll_y),
             window: (!whole).then(|| self.screen()),
         });

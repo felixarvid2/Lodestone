@@ -132,6 +132,10 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-25, afternoon: gate 2, 41 of the 50 tasks are done in a development run with stricter
+  steps, and the nine others are refused to the container by its proxy or by the sites. Forum posts, Discord's
+  sign-in form and Biltema's cart are what was mended. [The counted runs](../tests/sites-live/README.md#a-counted-run-of-gate-2)
+  have a page for the review and a check of the rules.
 - 2026-12-25, midday: gate 4, every item has its test in CI
   ([the list](M6_VERIFICATION.md#gate-4-everyday-features)). The one that was missing was a window without a
   GPU driver. And gate 2: Kjell's search (027) works with the script engine that is on `main` now, and

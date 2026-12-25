@@ -7,6 +7,8 @@
 mod call_time_builtins;
 #[path = "canvas_drawing.rs"]
 mod canvas_drawing;
+#[path = "created_document_events.rs"]
+mod created_document_events;
 #[path = "custom_elements.rs"]
 mod custom_elements;
 #[path = "dom_core.rs"]

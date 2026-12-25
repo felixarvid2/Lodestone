@@ -962,4 +962,38 @@ fn an_icon_font_without_an_x_has_its_ascent_as_x_height() {
     let ascent = ctx.metrics(icons, 100.0).ascent;
     assert!(ascent > 0.0);
     assert_eq!(ctx.x_height(icons, 100.0), ascent);
+    let style = FaceStyle {
+        weight: 400,
+        width: 100.0,
+        slant: 0.0,
+        synthesize_bold: false,
+    };
+    let listed = ctx.select_styled(&q(400, false), &["Icons", "Arial"], &style);
+    assert_eq!(ctx.x_height(listed, 100.0), ascent);
+}
+
+#[test]
+fn a_list_of_families_has_the_letter_heights_of_its_first_face() {
+    let ctx = FontContext::with_bundled_fonts();
+    let face = desc("Text", (400, 400), WebStyle::Normal, &[]);
+    ctx.add_web_face(face, &font(SERIF)).unwrap();
+    let plain = ctx.select_named(&q(400, false), &["Text"]);
+    let style = FaceStyle {
+        weight: 400,
+        width: 100.0,
+        slant: 0.0,
+        synthesize_bold: false,
+    };
+    let listed = ctx.select_styled(&q(400, false), &["Text", "Arial"], &style);
+    // The id of the list is not the id its glyphs have.
+    assert_eq!(ctx.shape(listed, 100.0, "x").glyphs[0].font, plain);
+    assert_ne!(listed, plain);
+    let ascent = ctx.metrics(plain, 100.0).ascent;
+    for (list, face) in [
+        (ctx.x_height(listed, 100.0), ctx.x_height(plain, 100.0)),
+        (ctx.cap_height(listed, 100.0), ctx.cap_height(plain, 100.0)),
+    ] {
+        assert_eq!(list, face);
+        assert!(list > 0.0 && list < 0.9 * ascent);
+    }
 }

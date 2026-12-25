@@ -1539,6 +1539,14 @@ impl FontContext {
         if size.is_finite() { size } else { 0.0 }
     }
 
+    /// Whether the face itself has a glyph for `ch`. The glyphs of a run do not tell: a font that
+    /// stands for a list of families gives them the id of the face they come from.
+    fn has_char(&self, font: FontId, ch: char) -> bool {
+        (self.face(font))
+            .and_then(|face| face.font.charmap().map_unicode(ch))
+            .is_some_and(|id| id.to_u32() != 0)
+    }
+
     /// The x-height at `size_px`, in px: the height of the lowercase `x` outline above the
     /// baseline (the bundled faces carry no usable `OS/2` `sxHeight`). A face without
     /// the glyph (an icon font) has its ascent, like Chromium: `vertical-align: middle` of its
@@ -1554,7 +1562,7 @@ impl FontContext {
             .shape(font, specified, "x")
             .glyphs
             .first()
-            .filter(|g| g.font == font)
+            .filter(|_| self.has_char(font, 'x'))
             .and_then(|g| self.glyph_outline(g.font, g.glyph_id, specified))
             .and_then(|o| {
                 // y-down: the highest point has the smallest y.
@@ -1599,7 +1607,7 @@ impl FontContext {
             .shape(font, specified, "H")
             .glyphs
             .first()
-            .filter(|g| g.font == font)
+            .filter(|_| self.has_char(font, 'H'))
             .and_then(|g| self.glyph_outline(g.font, g.glyph_id, specified))
             .and_then(|o| {
                 // y-down: the highest point has the smallest y.

@@ -4284,6 +4284,11 @@ impl FrameDoc {
         (&self.hits, (self.scroll_x, self.scroll_y))
     }
 
+    /// How far each box of the frame is scrolled.
+    pub(crate) fn offsets(&self) -> &NodeMap<(f32, f32)> {
+        &self.offsets
+    }
+
     /// The document's URL as its scripts know it, `pushState()` included.
     pub(crate) fn location(&self) -> Option<Url> {
         self.script.as_ref()?.location()

@@ -243,14 +243,17 @@ pub(super) fn adopt_argument(
         is_kind(&doc, id, Kind::Fragment).then(|| visible_children(&doc, id).collect::<Vec<_>>())
     };
     let root = dest.doc()?.root();
-    let owner = wrap(dest, root)?;
+    let owner = crate::dom::wrap_inside(dest, root, ctx)?;
     let Some(children) = children else {
         transfer(&owner, std::slice::from_ref(value), ctx, true)?;
         return Ok(None);
     };
     children
         .into_iter()
-        .map(|child| transfer(&owner, &[wrap(&source, child)?], ctx, true))
+        .map(|child| {
+            let child = crate::dom::wrap_inside(&source, child, ctx)?;
+            transfer(&owner, &[child], ctx, true)
+        })
         .collect::<JsResult<Vec<_>>>()
         .map(Some)
 }
@@ -359,6 +362,10 @@ pub(super) fn transfer(
         drop(from);
         drop(to);
         let queued = crate::dom::observer::harvest(ctx);
+        let listeners: Vec<_> = (nodes.iter().zip(&ids))
+            .map(|(&(old, ..), &new)| (new, crate::dom::events::take_moved(&source, old)))
+            .filter(|(_, list)| !list.is_empty())
+            .collect();
         let mut to = dest.doc_mut()?;
         let moved = nodes.iter().map(|n| n.0).zip(ids.iter().copied());
         for (old, new) in moved.clone() {
@@ -381,6 +388,9 @@ pub(super) fn transfer(
             }
         }
         drop(to);
+        for (node, list) in listeners {
+            crate::dom::events::put_moved(&dest, node, list, ctx)?;
+        }
         crate::dom::observer::adopted(ctx, &source, &dest, moved)?;
         queued?;
     } else {

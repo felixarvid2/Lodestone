@@ -1008,7 +1008,14 @@ element's context and no script hook. `insertAdjacentElement` moves an existing 
 returns a separate inert document. Its nodes support the tree and query methods, including
 `ownerDocument`, `document.body` and `document.head`. An insertion adopts a
 node of another document, and the children of its fragment, as `adoptNode` does; the scripts of a
-parsed document stay inert. Event dispatch and layout in such a document remain unsupported.
+parsed document stay inert. Layout in such a document remains unsupported.
+
+Event listeners and handlers work in every document that script made, and go with a node that moves
+to another document. There is no window on the event path there, and no handler content attribute
+runs: `onclick` is `null` until the element is in a document with a window, and the handlers a
+`body` has for its window do nothing. The listeners are part of the node's wrapper, not of the
+document's table: a created document lives as long as script refers to it or into it, and a listener
+that refers to its own document does not change that.
 
 ### Navigation and forms
 
