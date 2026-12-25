@@ -86,6 +86,35 @@ fn mentioned(declarations: &[Declaration], names: &mut HashSet<Arc<str>>) {
     declarations.iter().for_each(|d| one(&d.kind, names));
 }
 
+/// Whether the attributes or the animations of `el` can mention one of `names`.
+fn itself_mentions<'n, N: Iterator<Item = &'n str>>(
+    doc: &Document,
+    el: NodeId,
+    data: &ElementData,
+    names: impl Fn() -> N,
+) -> bool {
+    let named = |text: &str| {
+        // An escape can spell a name in another way.
+        text.contains("--") && names().any(|n| text.contains(n)) || text.contains('\\')
+    };
+    // `style`, and what `attr()` and presentation attributes read.
+    data.attrs.iter().any(|a| named(&a.value)) || !doc.web_animations(el).is_empty()
+}
+
+/// Whether the rules of `sheets`, or an element of `doc` by itself, can mention one of the custom
+/// properties `names`.
+pub(crate) fn are_mentioned<'s>(
+    doc: &Document,
+    mut sheets: impl Iterator<Item = &'s Stylesheet>,
+    names: &[&str],
+) -> bool {
+    sheets.any(|s| s.has_style_queries() || names.iter().any(|&n| s.mentions().0.contains_key(n)))
+        || doc.descendants(doc.root()).any(|el| {
+            doc.element(el)
+                .is_some_and(|data| itself_mentions(doc, el, data, || names.iter().copied()))
+        })
+}
+
 /// The custom properties that the elements below another one inherit differently from before,
 /// when that is all that changed for them.
 pub(crate) struct VarChange {
@@ -125,14 +154,8 @@ impl VarChange {
 
     /// Whether the style of `el` can depend on them.
     pub(crate) fn can_reach(&self, doc: &Document, el: NodeId, data: &ElementData) -> bool {
-        let named = |text: &str| {
-            // An escape can spell a name in another way.
-            text.contains("--") && self.names().any(|n| text.contains(n)) || text.contains('\\')
-        };
         !self.readers.is_empty() && names_of(data).any(|n| self.readers.contains(&n))
-            // `style`, and what `attr()` and presentation attributes read.
-            || data.attrs.iter().any(|a| named(&a.value))
-            || !doc.web_animations(el).is_empty()
+            || itself_mentions(doc, el, data, || self.names())
     }
 
     /// `old` with the new values.

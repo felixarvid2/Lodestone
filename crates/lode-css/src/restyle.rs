@@ -67,6 +67,7 @@ use std::rc::Rc;
 use crate::cascade::{IncState, LayerKeys, MAX_INDEXED_SELECTORS, Pass, candidates, layer_keys};
 use crate::has::Reach;
 use crate::invalidation::Targets;
+use crate::registered::Registry;
 use crate::selector::{Features, SiblingIndex};
 use crate::trees::{KeptSets, RuleSets, SheetList};
 use crate::var_change::VarChange;
@@ -775,10 +776,11 @@ pub fn restyle_animated_with_environment(
     // The names that matter to the sheets from before decide what the mutations reach. What
     // only a new sheet asks for is an element it can match, which is recomputed anyway.
     let mut all = roots.to_vec();
-    all.extend(sheet_roots(doc, inc, sheets, styled)?);
+    let list = SheetList::new(doc, sheets);
+    let registry = Registry::from_sheets(list.document(), inc.vp, &inc.env);
+    all.extend(sheet_roots(doc, inc, sheets, &registry, styled)?);
     let outcome = restyle_from(doc, sheets, viewport, styled, &all, &[], fonts, anim, env)?;
     let inc = styled.inc_mut()?;
-    let list = SheetList::new(doc, sheets);
     if !inc.sets.fits(doc, &list) {
         // Nothing was recomputed.
         inc.sets = KeptSets::build(doc, &list, inc.vp, inc.env, Some(&inc.sets));
@@ -787,6 +789,7 @@ pub fn restyle_animated_with_environment(
     // They are of the `:has()` of the sheets before.
     inc.has.renumber(&before.has, &inc.features.has);
     inc.sheets = sheets.iter().map(|&s| s.clone()).collect();
+    inc.registry = registry;
     Some(outcome)
 }
 
@@ -832,11 +835,13 @@ pub fn restyle_for_container_sizes(
 }
 
 /// The elements that style sheets which came or went can change, when they only have style
-/// rules and `@media`, `@keyframes`, `@font-face` and `@page` rules. `None`: everything.
+/// rules and `@media`, `@keyframes`, `@font-face` and `@page` rules, or register custom
+/// properties (as in `registry`) that nothing else mentions. `None`: everything.
 fn sheet_roots(
     doc: &Document,
     inc: &IncState,
     all: &[&Stylesheet],
+    registry: &Registry,
     styled: &StyledDocument,
 ) -> Option<Vec<DirtyRoot>> {
     // Indexes leave out rules above a limit, which these would move.
@@ -894,6 +899,15 @@ fn sheet_roots(
     }
     if !same_layer_order(old, new, inc) {
         return None;
+    }
+    // What the sheets that differ do with a property is up to their rules.
+    let registered = registry.differing(&inc.registry);
+    if !registered.is_empty() {
+        let kept = all.iter().copied();
+        let kept = kept.filter(|a| !differ.iter().any(|d| d.is(a)));
+        if crate::var_change::are_mentioned(doc, kept, &registered) {
+            return None;
+        }
     }
     let mut nodes = candidates(doc, &differ, &SiblingIndex::build(doc), MAX_RESTYLE_ROOTS)?;
     if differ.iter().any(|s| !s.keyframes.is_empty()) {

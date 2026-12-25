@@ -7363,7 +7363,8 @@ impl Stylesheet {
             pages: _,
             palettes,
             feature_values,
-            properties,
+            // Compared by the caller.
+            properties: _,
             // Compared by the caller (see `Stylesheet::asks_containers`).
             cq_units: _,
             // Sheets of their own.
@@ -7380,8 +7381,7 @@ impl Stylesheet {
         let names_nothing = counter_styles.is_empty()
             && position_tries.is_empty()
             && palettes.is_empty()
-            && feature_values.is_empty()
-            && properties.is_empty();
+            && feature_values.is_empty();
         *origin == Origin::Author
             && scopes.is_empty()
             && (of_tree || names_nothing)

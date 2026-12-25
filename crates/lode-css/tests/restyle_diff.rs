@@ -2312,6 +2312,17 @@ fn sheets_that_come_and_go_restyle_what_they_can_change() {
             "@property --x { syntax: '<length>'; inherits: true; initial-value: 1px }",
             false,
         ),
+        (
+            "@property --y { syntax: '<length>'; inherits: false; initial-value: 2px }
+             .a { --y: 5px } .b, .a li { right: var(--y) }",
+            false,
+        ),
+        (
+            "@property --y { syntax: '<length>'; inherits: true; initial-value: 3px }
+             .c { height: var(--y, 4px); --y: 8q }",
+            false,
+        ),
+        (".d { bottom: var(--y, 6px) }", true),
     ];
     let pool: Vec<Stylesheet> = POOL
         .iter()
@@ -2347,6 +2358,14 @@ fn sheets_that_come_and_go_restyle_what_they_can_change() {
             for _ in 0..edits {
                 mutate(&mut rng, &mut doc);
             }
+            if seed % 3 == 0 && edits > 0 && rng.below(4) == 0 {
+                let n = *rng.pick(&elements(&doc));
+                match rng.below(3) {
+                    0 => _ = doc.remove_attribute(n, "style"),
+                    1 => _ = doc.set_attribute(n, "style", "--y: 1in"),
+                    _ => _ = doc.set_attribute(n, "style", "left: var(--y, 7px)"),
+                }
+            }
             let batch = doc.take_mutations();
             let sheets = list(&used);
             let reference = full(&doc, &sheets);
@@ -2369,12 +2388,74 @@ fn sheets_that_come_and_go_restyle_what_they_can_change() {
                 None,
                 "seed {seed} step {step}: {used:?}"
             );
+            for n in elements(&doc) {
+                for name in ["--x", "--y"] {
+                    assert_eq!(
+                        styled.custom_property(n, name),
+                        reference.custom_property(n, name),
+                        "seed {seed} step {step}: {used:?} {name}"
+                    );
+                }
+            }
         }
     }
     assert!(managed > 300, "{managed}");
     assert!(recomputed * 2 < all, "{recomputed} of {all}");
     // Some of what a sheet or a change could reach is computed from what it was before.
     assert!(kept * 8 > recomputed, "{kept} of {recomputed}");
+}
+
+/// A custom property that a sheet registers is one for the elements that its rules can match,
+/// when nothing that was there names it.
+#[test]
+fn a_registered_property_restyles_everything_only_when_it_is_known() {
+    let html = format!("<p class=a><b></b></p>{}", "<p><i></i></p>".repeat(30));
+    let css = "@property --p { syntax: '<length>'; inherits: true; initial-value: 1px }
+        .a { --p: 2em } b { width: var(--p) }";
+    let vp = VP;
+    for (attr, before, managed) in [
+        ("class=c", "p { top: 1px }", true),
+        ("title='--pp'", "p { top: 1px }", false),
+        ("style='left: var(--p)'", "", false),
+        ("class=c", "i { --p: 2em }", false),
+        ("class=c", "i { left: var(--q, var(--p)) }", false),
+        ("class=c", "@keyframes k { to { --p: 2em } }", false),
+        (
+            "class=c",
+            "@container style(--p: 1px) { i { top: 1px } }",
+            false,
+        ),
+        // The same registration again.
+        (
+            "class=c",
+            "i { width: var(--p) }
+             @property --p { inherits: true; initial-value: 1px; syntax: '<length>' }",
+            true,
+        ),
+    ] {
+        let mut doc = lode_html::parse_document(&format!("<div {attr}></div>{html}")).document;
+        let before = parse_stylesheet(before, Origin::Author);
+        let sheet = parse_stylesheet(css, Origin::Author);
+        let with: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &before, &sheet];
+        let without = &with[..2];
+        let mut styled = compute_styles_with_containers(&doc, without, vp, &ContainerSizes::new());
+        doc.enable_mutation_log();
+        for sheets in [&with[..], without] {
+            let done = restyle(&doc, sheets, vp, &mut styled, &[]);
+            assert_eq!(done.is_some(), managed, "{attr} {before:?}");
+            let full = compute_styles_with_containers(&doc, sheets, vp, &ContainerSizes::new());
+            match done {
+                Some(done) => assert!(done.recomputed <= 3, "{}", done.recomputed),
+                None => styled = full.clone(),
+            }
+            assert_eq!(styled.first_difference(&full, &doc), None);
+            let body = doc.elements_by_tag_name(doc.root(), "body").next().unwrap();
+            assert_eq!(
+                styled.custom_property(body, "--p"),
+                full.custom_property(body, "--p")
+            );
+        }
+    }
 }
 
 /// An element that is asked for again is only computed again when something that its styles are
