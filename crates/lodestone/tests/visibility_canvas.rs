@@ -260,3 +260,99 @@ fn a_root_image_stops_the_body_background_from_propagating() {
     assert_eq!(px(&f, 30, 10), BLUE);
     assert_eq!(px(&f, 30, 50), WHITE, "the canvas is not blue");
 }
+
+#[test]
+fn root_background_clip_clips_the_canvas_images() {
+    let page = |clip: &str| {
+        format!(
+            "<!DOCTYPE html><style>html{{margin:0;box-sizing:border-box;width:100px;height:100px;\
+             border:10px solid transparent;padding:10px;background-color:#00f;\
+             background-image:linear-gradient(red,red);background-size:20px 20px;\
+             background-repeat:repeat;background-clip:{clip}}}body{{margin:0}}</style>\
+             <body></body>"
+        )
+    };
+    // The root's border box is the canvas, so border-box (and text) cover all of it.
+    let f = render(&page("border-box"), 100, 100);
+    assert_eq!(px(&f, 5, 5), RED);
+    assert_eq!(px(&f, 50, 50), RED);
+    assert_eq!(px(&f, 99, 99), RED);
+    let f = render(&page("text"), 100, 100);
+    assert_eq!(px(&f, 5, 5), RED);
+    assert_eq!(px(&f, 99, 99), RED);
+
+    // padding-box insets the canvas by the root's border: the canvas colour still fills
+    // the border area.
+    let f = render(&page("padding-box"), 100, 100);
+    assert_eq!(px(&f, 5, 5), BLUE);
+    assert_eq!(px(&f, 15, 15), RED);
+    assert_eq!(px(&f, 50, 50), RED);
+    assert_eq!(px(&f, 95, 95), BLUE);
+
+    // content-box insets it by the border and the padding.
+    let f = render(&page("content-box"), 100, 100);
+    assert_eq!(px(&f, 5, 5), BLUE);
+    assert_eq!(px(&f, 15, 15), BLUE, "padding area");
+    assert_eq!(px(&f, 25, 25), RED);
+    assert_eq!(px(&f, 75, 75), RED);
+    assert_eq!(px(&f, 85, 85), BLUE, "padding area at the far edge");
+    assert_eq!(px(&f, 95, 95), BLUE);
+}
+
+#[test]
+fn body_background_clip_applies_to_the_propagated_canvas_images() {
+    let f = render(
+        "<!DOCTYPE html><style>html{margin:0;box-sizing:border-box;width:100px;height:100px;\
+         border:10px solid transparent;padding:10px}body{margin:0;background-color:#00f;\
+         background-image:linear-gradient(red,red);background-size:10px 10px;\
+         background-repeat:repeat;background-clip:content-box}</style><body></body>",
+        100,
+        100,
+    );
+    // The propagated body colour still fills the frame; the body's clip applies to the
+    // image layers promoted to the canvas, in the root's box.
+    assert_eq!(px(&f, 5, 5), BLUE);
+    assert_eq!(px(&f, 15, 15), BLUE);
+    assert_eq!(px(&f, 25, 25), RED);
+    assert_eq!(px(&f, 75, 75), RED);
+    assert_eq!(px(&f, 85, 85), BLUE);
+}
+
+#[test]
+fn canvas_clip_stays_bounded_on_hostile_styles() {
+    // An inset larger than the canvas paints no image and leaves the canvas colour.
+    let f = render(
+        "<!DOCTYPE html><style>html{margin:0;height:2000px;padding:1000px;\
+         background-color:#00f;background-image:linear-gradient(red,red);\
+         background-size:1px 1px;background-repeat:repeat;background-clip:content-box}\
+         body{margin:0}</style>",
+        160,
+        120,
+    );
+    assert_eq!(px(&f, 5, 5), BLUE);
+    assert_eq!(px(&f, 80, 60), BLUE);
+    // Tiny tiles on a tall clipped canvas stay within the existing tile cap.
+    let f = render(
+        "<!DOCTYPE html><style>html{margin:0;height:2000px;padding:10px;\
+         background-color:#00f;background-image:linear-gradient(red,red);\
+         background-size:0.0001px 0.0001px;background-repeat:repeat;\
+         background-clip:content-box}body{margin:0}</style>",
+        160,
+        120,
+    );
+    assert_eq!(px(&f, 5, 5), BLUE);
+    // More layers than the cap parse as at most MAX_BACKGROUND_LAYERS (16).
+    let layers = vec!["linear-gradient(red,red)"; 16].join(",");
+    let f = render(
+        &format!(
+            "<!DOCTYPE html><style>html{{margin:0;box-sizing:border-box;width:60px;height:60px;\
+             border:5px solid transparent;padding:5px;background-color:#00f;\
+             background-image:{layers};background-clip:content-box}}\
+             body{{margin:0}}</style>",
+        ),
+        60,
+        60,
+    );
+    assert_eq!(px(&f, 2, 2), BLUE);
+    assert_eq!(px(&f, 30, 30), RED);
+}
