@@ -426,6 +426,32 @@ fn timers_in_a_frame_run_and_change_its_rendering() {
 }
 
 #[test]
+fn data_frame_fragments_are_document_targets_and_never_part_of_the_payload() {
+    big_stack(|| {
+        for style in ["", "<style>:target {color:green}</style>"] {
+            let mock = page(&format!(
+                r#"<iframe src="data:text/html,{style}<script>
+                    addEventListener('load', () => {{
+                        const el=document.getElementById('foo');
+                        console.log(location.hash,el.matches(':target'),
+                            document.querySelector(':target')===el,document.body.innerHTML);
+                    }});
+                </script><p id=foo>text</p>#f%6Fo"></iframe>
+                <script>onload=()=>console.log(document.querySelector('iframe').contentDocument===null)</script>"#
+            ));
+            let (mut v, mut events) = run(mock.clone());
+            wait_for(&mut v, &mut events, 2);
+            assert_eq!(
+                sorted(&events),
+                ["#f%6Fo true true <p id=\"foo\">text</p>", "true"],
+                "{style}"
+            );
+            assert_eq!(mock.calls().len(), 1);
+        }
+    });
+}
+
+#[test]
 fn a_sandbox_without_allow_scripts_runs_nothing_and_renders_noscript() {
     big_stack(|| {
         let frame = r#"<noscript>fallback shown</noscript><script>console.log('ran')</script>
