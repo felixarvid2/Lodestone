@@ -39,17 +39,16 @@ installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property
     // page code. They are changed only by index (push, insertAt, removeAt).
     const array=()=>setProto([],null);
     const push=(a,v)=>{a[a.length]=v;};
-    // A dense private array with a null prototype cannot run an indexed
-    // getter or a species constructor during the overlap-safe move.
+    // A dense private array with a null prototype cannot run an indexed getter or a species
+    // constructor while its elements move, which the engine does in one go. (Style libraries put
+    // each new rule in the middle of thousands.)
     function insertAt(a,i,v){
-        const n=a.length;
-        if(i<n){a[n]=a[n-1];if(i+1<n)P.arrayCopyWithin(a,i+1,i,n-1);}
-        a[i]=v;
+        if(i<a.length)P.arraySplice(a,i,0,v);
+        else a[i]=v;
     }
     function removeAt(a,i){
-        const v=a[i],n=a.length;
-        if(i+1<n)P.arrayCopyWithin(a,i,i+1);
-        a.length=n-1;
+        const v=a[i];
+        P.arraySplice(a,i,1);
         return v;
     }
     function includes(a,v){for(let i=0;i<a.length;i++)if(a[i]===v)return true;return false;}

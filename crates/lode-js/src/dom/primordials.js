@@ -73,7 +73,7 @@
         arrayFrom: Array.from,
         arrayPush: uncurry(Array.prototype.push),
         arrayValues: uncurry(Array.prototype.values),
-        arrayCopyWithin: uncurry(Array.prototype.copyWithin),
+        arraySplice: uncurry(Array.prototype.splice),
         wellFormed: uncurry(String.prototype.toWellFormed),
         toStringTag: Symbol.toStringTag,
         iterator: Symbol.iterator,
