@@ -1000,8 +1000,10 @@ pub(crate) fn place_atomic(
     let r = *r;
     let m = r.layout.dimensions.margin_box();
     let height = finite(m.height);
-    // Scroll containers use the bottom margin edge. Overflow: clip suppresses
-    // painting outside the box without making it a scroll container.
+    // An inline-block that is a scroll container uses its bottom margin edge (CSS 2.2 §10.8.1);
+    // overflow: clip suppresses painting outside the box without making it one. The baseline of a
+    // flex, grid or table container that scrolls is that of its content where it starts, not
+    // outside its border box (CSS Align 3 §9.1).
     // `baseline-source` (CSS Inline Layout 3 §4.2.1) picks the first or last baseline of the
     // box's contents; `auto` keeps what the box's own baseline is (the last line of an
     // inline-block, the first baseline of an inline flex, grid or table box). A box without
@@ -1011,10 +1013,20 @@ pub(crate) fn place_atomic(
         lode_css::BaselineSource::First => r.first_baseline,
         lode_css::BaselineSource::Last => r.last_baseline,
     };
+    let scrolls = style.overflow_x.is_scrollable() || style.overflow_y.is_scrollable();
     let above = match control.or(baseline) {
-        Some(b) if control.is_some() => finite(b - m.y),
-        Some(b) if !style.overflow_x.is_scrollable() && !style.overflow_y.is_scrollable() => {
-            finite(b - m.y)
+        Some(b) if control.is_some() || !scrolls => finite(b - m.y),
+        Some(b)
+            if matches!(
+                style.display,
+                lode_css::Display::InlineFlex
+                    | lode_css::Display::InlineGrid
+                    | lode_css::Display::InlineTable
+            ) =>
+        {
+            let border = r.layout.dimensions.border_box();
+            let end = border.y + non_negative(border.height);
+            finite(b.min(end).max(border.y) - m.y)
         }
         _ => height,
     };

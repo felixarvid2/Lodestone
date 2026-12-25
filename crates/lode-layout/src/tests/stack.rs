@@ -66,7 +66,7 @@ const KINDS: [(&str, Display, Option<u32>); 8] = [
 #[test]
 fn maximum_nesting_fits_in_the_stack_budget() {
     // The budget is 1.5 MiB (25% below the 2 MiB default of a spawned thread); a debug build
-    // needs at most about 1.4 MiB for the deepest kind (`inline-table`, 5.4 KiB a level). glibc
+    // needs at most 1481 KiB for the deepest kind (`inline-table`, 5.6 KiB a level). glibc
     // may hand the thread a larger cached stack left by an earlier test, which can hide an
     // overflow in a full run: check a change with this test run alone.
     const KIB: usize = 1500;
