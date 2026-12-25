@@ -365,3 +365,50 @@ fn memory_faces_match_and_fall_back_without_platform_discovery() {
     let c = FontContext::with_font_data(files);
     assert!(c.is_bundled(c.select_named(&q(400, false), &["DejaVu Serif"])));
 }
+
+#[test]
+fn a_fallback_face_of_bold_text_is_emboldened() {
+    // Only the supplied face has the letter, and only in a regular weight.
+    let c = FontContext::with_font_data(vec![
+        include_bytes!("../fonts/NotoSans-Regular.ttf").to_vec(),
+    ]);
+    let shape = |font: FontId| {
+        let run = c.shape(font, 40.0, "a\u{526}");
+        assert_eq!(run.glyphs[0].font, font);
+        let g = run.glyphs.last().unwrap();
+        assert!(g.font != font && !c.is_bundled(g.font));
+        format!("{:?}", c.glyph_outline(g.font, g.glyph_id, 40.0).unwrap())
+    };
+    let (regular, bold) = (shape(LIBERATION_SANS), shape(LIBERATION_SANS_BOLD));
+    assert!(regular != bold);
+    // The face is loaded by now: the same again.
+    assert!(shape(LIBERATION_SANS) == regular && shape(LIBERATION_SANS_BOLD) == bold);
+}
+
+/// With the fonts of the machine that runs the test, where it has them.
+#[test]
+fn japanese_text_is_in_one_face_whatever_was_shown_before() {
+    let dir = std::path::Path::new("/usr/share/fonts");
+    let files = [
+        "truetype/freefont/FreeSans.ttf",
+        "truetype/wqy/wqy-zenhei.ttc",
+    ];
+    let read = |f: &str| std::fs::read(dir.join(f)).ok();
+    let Some(files) = files.into_iter().map(read).collect::<Option<Vec<_>>>() else {
+        eprintln!("FreeSans or WenQuanYi is not installed here: not exercised");
+        return;
+    };
+    // The first face has kana but no Han characters, the second has both.
+    for before in ["", "\u{0915}"] {
+        let c = FontContext::with_font_data(files.clone());
+        c.shape(LIBERATION_SANS, 16.0, before);
+        let run = c.shape(LIBERATION_SANS, 16.0, "ネコ（猫）は、");
+        let first = run.glyphs[0].font;
+        assert!(!c.is_bundled(first));
+        assert!(
+            run.glyphs
+                .iter()
+                .all(|g| g.font == first && g.glyph_id != 0)
+        );
+    }
+}

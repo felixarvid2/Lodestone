@@ -3455,7 +3455,7 @@ fn compute_element_into(
         Act::Inherit | Act::Value(_) => parent.text_combine_upright,
     };
     s.text_autospace = match act(cascaded, Prop::TextAutospace) {
-        Act::Initial => TextAutospace::Normal,
+        Act::Initial => TextAutospace::NoAutospace,
         Act::Value(Value::TextAutospace(v)) => *v,
         Act::Inherit | Act::Value(_) => parent.text_autospace,
     };

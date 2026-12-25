@@ -24,7 +24,7 @@ fn one(decl: &str) -> ComputedStyle {
 fn initial_values_and_keywords() {
     let s = one("");
     assert_eq!(s.text_combine_upright, TextCombineUpright::None);
-    assert_eq!(s.text_autospace, TextAutospace::Normal);
+    assert_eq!(s.text_autospace, TextAutospace::NoAutospace);
     assert_eq!(s.text_spacing_trim, TextSpacingTrim::Normal);
 
     assert_eq!(
@@ -139,7 +139,7 @@ fn properties_are_inherited_and_serialize() {
     }
     let s = st.get(reset).unwrap();
     assert_eq!(s.text_combine_upright, TextCombineUpright::None);
-    assert_eq!(s.text_autospace, TextAutospace::Normal);
+    assert_eq!(s.text_autospace, TextAutospace::NoAutospace);
     assert_eq!(s.text_spacing_trim, TextSpacingTrim::Normal);
 
     let s = one(

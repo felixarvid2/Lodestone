@@ -185,15 +185,37 @@ struct DocMatches {
 /// One searched char: the (comparison form of the) char and where it came from; `off` is
 /// `VIRTUAL` for the space that stands for a soft wrap.
 #[derive(Clone, Copy)]
-struct Cell {
-    ch: char,
+pub(crate) struct Cell {
+    pub(crate) ch: char,
     node: NodeId,
     off: u32,
 }
 
 const VIRTUAL: u32 = u32::MAX;
 
-fn accent(c: char) -> bool {
+impl Cell {
+    /// A cell of no text that stands after this one, as `ch`.
+    pub(crate) fn followed_by(&self, ch: char) -> Cell {
+        Cell {
+            ch,
+            node: self.node,
+            off: VIRTUAL,
+        }
+    }
+}
+
+impl Piece {
+    pub(crate) fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// The chars of the node's rendered text.
+    pub(crate) fn range(&self) -> (usize, usize) {
+        (self.start, self.end)
+    }
+}
+
+pub(crate) fn accent(c: char) -> bool {
     !c.is_ascii() && icu_normalizer::properties::CanonicalCombiningClassMap::new().get_u8(c) != 0
 }
 
@@ -231,7 +253,7 @@ fn fold(c: char, options: FindOptions) -> char {
 
 /// The query as chars to compare (white space runs collapsed); empty when it is empty or over
 /// [`MAX_QUERY_CHARS`].
-fn normalize_query(query: &str, options: FindOptions) -> Vec<char> {
+pub(crate) fn normalize_query(query: &str, options: FindOptions) -> Vec<char> {
     if options.regex {
         if query.chars().take(MAX_QUERY_CHARS + 1).count() > MAX_QUERY_CHARS {
             return Vec::new();
@@ -259,7 +281,7 @@ fn normalize_query(query: &str, options: FindOptions) -> Vec<char> {
     out
 }
 
-fn is_word(c: char) -> bool {
+pub(crate) fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
@@ -330,7 +352,7 @@ fn search(
 }
 
 /// The pieces of a match's cells (virtual spaces are not part of a piece).
-fn pieces(cells: &[Cell]) -> Match {
+pub(crate) fn pieces(cells: &[Cell]) -> Match {
     let mut out: Match = Vec::new();
     for c in cells.iter().filter(|c| c.off != VIRTUAL) {
         let off = c.off as usize;
@@ -457,19 +479,13 @@ impl Pattern {
     }
 }
 
-/// All matches of `needle` in `doc`'s rendered text, in layout order, at most `room`.
-fn find_matches(
+/// The rendered text of `doc`, one list per block in layout order (see the module documentation).
+pub(crate) fn blocks(
     doc: &Document,
     styles: &lode_css::StyledDocument,
     layout: &LayoutTree,
-    needle: &[char],
     options: FindOptions,
-    room: usize,
-    pattern: &mut Option<Pattern>,
-) -> Vec<Match> {
-    if needle.is_empty() || room == 0 {
-        return Vec::new();
-    }
+) -> Vec<Vec<Cell>> {
     let runs = collect_runs(doc, styles, layout);
     // Open segment per block: (order key, cells, line of the last run).
     let mut open: HashMap<usize, (usize, Vec<Cell>, usize)> = HashMap::new();
@@ -516,8 +532,25 @@ fn find_matches(
     }
     done.extend(open.into_values().map(|(k, c, _)| (k, c)));
     done.sort_by_key(|(k, _)| *k);
+    done.into_iter().map(|(_, cells)| cells).collect()
+}
+
+/// All matches of `needle` in `doc`'s rendered text, in layout order, at most `room`.
+fn find_matches(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    layout: &LayoutTree,
+    needle: &[char],
+    options: FindOptions,
+    room: usize,
+    pattern: &mut Option<Pattern>,
+) -> Vec<Match> {
+    if needle.is_empty() || room == 0 {
+        return Vec::new();
+    }
+    let done = blocks(doc, styles, layout, options);
     let mut out: Vec<Match> = Vec::new();
-    for (_, cells) in &done {
+    for cells in &done {
         let left = room - out.len();
         let ranges = match pattern {
             Some(p) if p.remaining == 0 => break,
@@ -924,7 +957,17 @@ pub(crate) fn target(
     layout: &LayoutTree,
     local: &LocalFind,
 ) -> Option<(NodeId, Rect)> {
-    let p = *local.matches.get(local.active?)?.first()?;
+    place(doc, styles, layout, local.matches.get(local.active?)?)
+}
+
+/// The text node and box (unscrolled layout coordinates) of the start of `found`.
+pub(crate) fn place(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    layout: &LayoutTree,
+    found: &Match,
+) -> Option<(NodeId, Rect)> {
+    let p = *found.first()?;
     let runs = collect_runs(doc, styles, layout);
     let r = runs
         .iter()
@@ -1128,7 +1171,12 @@ impl View {
     /// Brings a match into view: through its document's scroll containers and its own scroll,
     /// then through each enclosing frame's (see `View::reveal_stop`). Returns its rect in the
     /// page's document px (the page's scroll is not applied), `None` when the frame is gone.
-    fn reveal_match(&mut self, path: &[NodeId], node: NodeId, rect: Rect) -> Option<Rect> {
+    pub(crate) fn reveal_match(
+        &mut self,
+        path: &[NodeId],
+        node: NodeId,
+        rect: Rect,
+    ) -> Option<Rect> {
         if path.is_empty() {
             return Some(self.reveal_in_containers(node, rect, false));
         }
@@ -1150,6 +1198,19 @@ impl View {
     }
 }
 
+/// The cells of a block that has only `s`, all of it in `node`.
+#[cfg(test)]
+pub(crate) fn cells_of(node: NodeId, s: &str, options: FindOptions) -> Vec<Cell> {
+    s.chars()
+        .enumerate()
+        .map(|(i, c)| Cell {
+            ch: fold(c, options),
+            node,
+            off: i as u32,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1159,15 +1220,7 @@ mod tests {
     }
 
     fn cells(s: &str, opts: FindOptions) -> Vec<Cell> {
-        let n = node();
-        s.chars()
-            .enumerate()
-            .map(|(i, c)| Cell {
-                ch: fold(c, opts),
-                node: n,
-                off: i as u32,
-            })
-            .collect()
+        cells_of(node(), s, opts)
     }
 
     fn find(hay: &str, q: &str, opts: FindOptions) -> Vec<(usize, usize)> {
