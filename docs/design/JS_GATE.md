@@ -1044,7 +1044,8 @@ Interactive validation runs before the submit event.
 
 `localStorage` and `sessionStorage` implement `length`, `key`, `getItem`, `setItem`,
 `removeItem` and `clear`, including named reads, writes, deletion and enumeration.
-Names on the prototype remain accessible through `getItem`. Storage events remain open.
+Names on the prototype remain accessible through `getItem`. A `storage` event
+tells the other documents of the view that share the storage of a change.
 String keys and values preserve UTF-16 code units. An optional `StorageBackend` provides
 local persistence. Private storage and session storage stay in memory.
 `document.cookie` reads and writes through the transport's `CookieJar`. The host checks

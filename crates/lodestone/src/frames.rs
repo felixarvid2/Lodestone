@@ -4434,6 +4434,9 @@ impl FrameDoc {
             let outer = env.outer_origins.iter().flatten();
             page.frame(&origin, outer.chain(owner.origins))
         });
+        if let (Some(storage), Some(window), Some(tree)) = (&storage, &window, &env.windows) {
+            crate::windows::WindowTree::set_storage(tree, window.id(), storage);
+        }
         let mut script = script_net.map(|net| {
             crate::frame_script::FrameScript::new(
                 window.as_ref().map(crate::windows::WindowHandle::context),

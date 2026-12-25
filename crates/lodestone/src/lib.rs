@@ -2655,6 +2655,11 @@ impl View {
                     HostTarget::Node(*iframe),
                     HostEvent::new("load", false, false),
                 ),
+                windows::Work::Storage { target, news } => {
+                    let mut event = HostEvent::new("storage", false, false);
+                    event.storage = Some(news.clone());
+                    (*target, HostTarget::Window, event)
+                }
             };
             if window == own {
                 delivered = true;
@@ -5173,7 +5178,11 @@ impl View {
                 if host.modules.is_none() {
                     self.set_loaders(host, &origin, encoding, self.header_referrer_policy);
                 }
-                host.storage = Some(Rc::new(storage::PageStorage::new(self, origin.clone())));
+                let storage = Rc::new(storage::PageStorage::new(self, origin.clone()));
+                if let Some(window) = &window {
+                    windows::WindowTree::set_storage(&self.windows, window.id(), &storage);
+                }
+                host.storage = Some(storage);
                 let fetch = Rc::new(script_fetch::ScriptFetch::new(
                     &script_net,
                     origin.clone(),
