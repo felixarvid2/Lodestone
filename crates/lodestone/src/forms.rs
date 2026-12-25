@@ -18,7 +18,8 @@
 //!   Delete remove one extended grapheme cluster; ArrowLeft and ArrowRight move the caret by a
 //!   grapheme cluster; Home and End go to the start and end of the line (the value of a field,
 //!   a newline-separated line of a `textarea`); ArrowUp and ArrowDown move a `textarea` caret
-//!   between newline-separated lines and a field's caret to its start and end. Enter inserts a
+//!   along its laid-out visual lines (soft wraps and newlines alike), keeping the preferred
+//!   column across consecutive presses, and a field's caret to its start and end. Enter inserts a
 //!   newline in a `textarea` only. Space is sent as [`Key::Space`] (not as text) and inserts a
 //!   space. `maxlength` counts characters (not UTF-16 units) and cuts what is typed, not a value
 //!   set with [`View::set_form_value`]. A `number` field accepts only `0-9 + - . e E`.
@@ -28,8 +29,8 @@
 //!   goes to the last, past the end of a line to its end), as `selection` maps x to offsets.
 //! - **Selection in a field**: the control has an anchor next to the caret (the caret is the
 //!   focus, [`lode_dom::Document::control_selection`]). Shift + ArrowLeft, ArrowRight, Home and
-//!   End extend it, and Shift + ArrowUp / ArrowDown in a `textarea` (between newline-separated
-//!   lines, like the unshifted keys; Left or Right without Shift collapses a selection to its
+//!   End extend it, and Shift + ArrowUp / ArrowDown in a `textarea` (along its visual lines,
+//!   like the unshifted keys; Left or Right without Shift collapses a selection to its
 //!   start or end); a drag with the primary button selects; a double click selects the word
 //!   (UAX #29), a triple click the line of a `textarea` or the whole field; Ctrl or Meta + A
 //!   selects the text of the focused field (not the document). Typing, Backspace and Delete
@@ -92,9 +93,8 @@
 //!   focused control (PageUp, PageDown, ...) still scroll.
 //! - **Caret**: a 1 CSS px wide line in the text colour, as high as the line, painted over the
 //!   focused editable control at the caret (it does not blink), not while a selection exists.
-//!   Not done: wrapped-line (visual) caret movement in a `textarea` (ArrowUp / ArrowDown move
-//!   between newline-separated lines), bidi-aware caret movement and selection (arrows move in
-//!   logical order, a mixed-direction value highlights in logical order), IME,
+//!   Not done: bidi-aware caret movement and selection (arrows move in logical order, a mixed-
+//!   direction value highlights in logical order), IME,
 //!   spellcheck, drag and drop of text, `input` / `change` events for scripts.
 
 mod frame;
@@ -123,6 +123,15 @@ enum Control {
     Select,
     /// A `button` or an `input` push button (`submit`, `reset`, `button`).
     Button,
+}
+
+/// The preferred x of consecutive ArrowUp / ArrowDown moves in one `textarea`: the control,
+/// the caret the move left behind, and the x (in document px) to aim for on the next line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct VerticalGoal {
+    pub(crate) node: NodeId,
+    pub(crate) caret: usize,
+    pub(crate) x: f32,
 }
 
 /// A step of text editing.
@@ -439,7 +448,13 @@ fn edit_date(doc: &mut Document, node: NodeId, edit: &Edit) -> Edited {
     }
 }
 
-fn edit_field(doc: &mut Document, node: NodeId, edit: &Edit, extend: bool) -> Edited {
+fn edit_field(
+    doc: &mut Document,
+    node: NodeId,
+    edit: &Edit,
+    extend: bool,
+    visual: Option<usize>,
+) -> Edited {
     if is_date(doc, node) {
         return edit_date(doc, node, edit);
     }
@@ -462,7 +477,12 @@ fn edit_field(doc: &mut Document, node: NodeId, edit: &Edit, extend: bool) -> Ed
         }
         Some((s, _)) if !extend && *edit == Edit::Left => (value.clone(), s),
         Some((_, e)) if !extend && *edit == Edit::Right => (value.clone(), e),
-        _ => apply_edit(&value, caret, edit, limit),
+        _ => match (visual, edit) {
+            (Some(target), Edit::Up | Edit::Down) => {
+                (value.clone(), target.min(value.chars().count()))
+            }
+            _ => apply_edit(&value, caret, edit, limit),
+        },
     };
     let new_anchor = extend.then_some(anchor);
     if new != value {
@@ -613,6 +633,7 @@ impl View {
             false
         };
         if ok {
+            page.vertical_goal = None;
             page.reveal = Some(id);
             self.state_changed();
         }
@@ -843,10 +864,35 @@ impl View {
         }
     }
 
+    /// The caret target of ArrowUp / ArrowDown in the textarea `node` for `edit`: flushes the
+    /// rendering so the layout matches the value, then moves one visual line, keeping the
+    /// preferred x of a previous vertical move. `None` for another edit, a one-line field or a
+    /// control without a box.
+    fn page_vertical_move(&mut self, node: NodeId, edit: &Edit) -> Option<(usize, Option<f32>)> {
+        if !matches!(edit, Edit::Up | Edit::Down) {
+            return None;
+        }
+        self.flush_rendering(false);
+        let page = self.page.as_ref()?;
+        if f::text_control(&page.document, node) != Some(true) {
+            return None;
+        }
+        let caret = page.document.control_caret(node);
+        let goal = page
+            .vertical_goal
+            .filter(|g| g.node == node && g.caret == caret)
+            .map(|g| g.x);
+        visual_target(&page.document, &page.layout, node, *edit == Edit::Up, goal)
+    }
+
     /// Applies `edit` to the control. `extend` (Shift) keeps the anchor, so the move selects;
     /// otherwise a selection is replaced by an insertion, removed by Backspace or Delete,
     /// collapsed by Left and Right, and dropped by the other moves.
     fn edit_text(&mut self, node: NodeId, edit: &Edit, extend: bool, kind: &str) {
+        let vertical = matches!(edit, Edit::Up | Edit::Down);
+        if !vertical && let Some(page) = self.page.as_mut() {
+            page.vertical_goal = None;
+        }
         let input = edit_input(edit, kind);
         // Listeners can change the selection, value, editability and focus.
         // Re-read them after dispatch before applying the default edit.
@@ -858,10 +904,26 @@ impl View {
         {
             return;
         }
+        let visual = if vertical {
+            self.page_vertical_move(node, edit)
+        } else {
+            None
+        };
         let Some(page) = self.page.as_mut() else {
             return;
         };
-        match edit_field(&mut page.document, node, edit, extend) {
+        let target = visual.as_ref().map(|(caret, _)| *caret);
+        let result = edit_field(&mut page.document, node, edit, extend, target);
+        if vertical {
+            page.vertical_goal = visual.and_then(|(_, goal)| {
+                goal.map(|x| VerticalGoal {
+                    node,
+                    caret: page.document.control_caret(node),
+                    x,
+                })
+            });
+        }
+        match result {
             Edited::Unchanged => {}
             Edited::Value => {
                 page.reveal = Some(node);
@@ -911,6 +973,7 @@ impl View {
                 let all = (0, value.chars().count());
                 doc.set_control_anchor(node, Some(0));
                 doc.set_control_caret(node, all.1);
+                page.vertical_goal = None;
                 if sel != Some(all) {
                     page.reveal = Some(node);
                     self.clear_selection();
@@ -966,6 +1029,7 @@ impl View {
             page.document.undo_control(node)
         };
         if changed {
+            page.vertical_goal = None;
             page.reveal = Some(node);
             self.notify_control(node, Some((kind, None)));
             self.control_event(node, "selectionchange");
@@ -1121,6 +1185,7 @@ impl View {
         page.document.set_control_anchor(t, Some(anchor));
         page.document.set_control_caret(t, caret);
         page.document.activate_date_field(t, boundary);
+        page.vertical_goal = None;
         page.reveal = Some(t);
         self.clear_selection();
         self.caret_moved();
@@ -1180,6 +1245,7 @@ impl View {
         };
         if page.document.control_caret(t) != boundary {
             page.document.set_control_caret(t, boundary);
+            page.vertical_goal = None;
             page.reveal = Some(t);
             self.clear_selection();
             self.caret_moved();
@@ -1375,6 +1441,8 @@ fn moved(r: Rect, own: Point) -> Rect {
 struct Span {
     /// The line's rectangle.
     line: Rect,
+    /// The index of the line in the box (visual lines in layout order).
+    line_index: usize,
     /// Indices of the line and of the fragment in it; `None` for a line without text.
     at: Option<(usize, usize)>,
     start: usize,
@@ -1402,6 +1470,7 @@ fn spans(shown: &str, bx: &LayoutBox, node: NodeId, own: Point) -> Vec<Span> {
             pos = end;
             out.push(Span {
                 line: moved(line.rect, own),
+                line_index: li,
                 at: Some((li, fi)),
                 start,
                 end,
@@ -1414,6 +1483,7 @@ fn spans(shown: &str, bx: &LayoutBox, node: NodeId, own: Point) -> Vec<Span> {
             }
             out.push(Span {
                 line: moved(line.rect, own),
+                line_index: li,
                 at: None,
                 start: pos,
                 end: pos,
@@ -1421,6 +1491,135 @@ fn spans(shown: &str, bx: &LayoutBox, node: NodeId, own: Point) -> Vec<Span> {
         }
     }
     out
+}
+
+/// The x (document px) of byte offset `b` of the shown text in `sp`, the first x
+/// (`first_x`) for a line without text.
+fn span_caret_x(shown: &str, bx: &LayoutBox, own: Point, sp: &Span, b: usize, first_x: f32) -> f32 {
+    match sp.at {
+        Some((li, fi)) => {
+            let fr = &bx.lines[li].fragments[fi];
+            let k = shown[sp.start..b.min(sp.end).max(sp.start)].chars().count();
+            let bounds = boundaries(fr);
+            own.x + fr.origin.x + bounds[k.min(bounds.len() - 1)]
+        }
+        None => first_x,
+    }
+}
+
+/// The caret of `node` after moving one laid-out visual line up or down, from `tree`:
+/// `(new caret, preferred x)`. The preferred x is the `goal` of an earlier move in the same
+/// sequence, or the caret's current x; it is `None` when the move went past the first or last
+/// line (to the start or the end of the value). `None` when the control has no laid-out box.
+fn visual_target(
+    doc: &Document,
+    tree: &LayoutTree,
+    node: NodeId,
+    up: bool,
+    goal: Option<f32>,
+) -> Option<(usize, Option<f32>)> {
+    let shown = shown_text(doc, node);
+    let caret = doc.control_caret(node);
+    let total = shown.chars().count();
+    let b = byte_of(&shown, caret);
+    let (bx, own) = find_box(tree.root.as_ref()?, node, Point::default())?;
+    let content = Rect {
+        x: own.x,
+        y: own.y,
+        ..bx.dimensions.content
+    };
+    let first = bx.lines.first()?;
+    let first_x = first
+        .fragments
+        .iter()
+        .find(|fr| fr.node == node)
+        .map_or(content.x, |fr| own.x + fr.origin.x);
+    let list = spans(&shown, bx, node, own);
+    // The line the caret is on and its x.
+    let mut current: Option<(f32, usize)> = None;
+    for sp in &list {
+        if b < sp.start || b > sp.end {
+            continue;
+        }
+        let x = span_caret_x(&shown, bx, own, sp, b, first_x);
+        current = Some((x, sp.line_index));
+        if b < sp.end {
+            break;
+        }
+    }
+    let (cur_x, cur_line) = match current {
+        Some(c) => c,
+        None => {
+            // Past the last fragment (trailing line breaks the layout gave no line): a line
+            // below the last one.
+            let last = list.last()?;
+            (first_x, last.line_index.saturating_add(1))
+        }
+    };
+    let goal_x = goal.unwrap_or(cur_x);
+    let target = if up {
+        cur_line.checked_sub(1)
+    } else if cur_line + 1 < bx.lines.len() {
+        Some(cur_line + 1)
+    } else {
+        None
+    };
+    let Some(target_line) = target else {
+        return Some((if up { 0 } else { total }, None));
+    };
+    // The caret boundary of the target line nearest to `goal_x`. Only grapheme cluster
+    // boundaries are candidates (and the ends of the line's fragments).
+    let clusters = lode_text::grapheme_boundaries(&shown);
+    let is_cluster =
+        |pos: usize| pos == 0 || pos == shown.len() || clusters.binary_search(&pos).is_ok();
+    let mut best: Option<(usize, f32)> = None;
+    let mut best_d = f32::INFINITY;
+    let mut empty_line: Option<usize> = None;
+    for sp in &list {
+        if sp.line_index != target_line {
+            continue;
+        }
+        let Some((li, fi)) = sp.at else {
+            let at = shown[..sp.start.min(shown.len())].chars().count();
+            empty_line.get_or_insert(at);
+            continue;
+        };
+        let fr = &bx.lines[li].fragments[fi];
+        let bounds = boundaries(fr);
+        let chars = fr.text.chars().count();
+        let before = shown[..sp.start.min(shown.len())].chars().count();
+        // The byte offset of each char boundary of the fragment, in order (linear in its
+        // characters; `boundaries` has one entry per char boundary).
+        let mut next_byte = fr
+            .text
+            .char_indices()
+            .map(|(b, _)| b)
+            .chain(std::iter::once(fr.text.len()));
+        for (k, &local) in bounds.iter().enumerate() {
+            if k > chars {
+                break;
+            }
+            let Some(byte) = next_byte.next() else {
+                break;
+            };
+            let pos = sp.start + byte;
+            if k != 0 && k != chars && !is_cluster(pos) {
+                continue;
+            }
+            let local = if local.is_finite() { local } else { 0.0 };
+            let x = own.x + fr.origin.x + local;
+            let d = (x - goal_x).abs();
+            if best.is_none() || d < best_d {
+                best_d = d;
+                best = Some((before + k, x));
+            }
+        }
+    }
+    let caret = match best {
+        Some((at, _)) => at,
+        None => empty_line.unwrap_or(0),
+    };
+    Some((caret.min(total), Some(goal_x)))
 }
 
 /// Where the caret of a control is in a layout.

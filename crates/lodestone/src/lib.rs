@@ -1270,6 +1270,8 @@ struct Page {
     hover_option_marked: Option<lode_dom::NodeId>,
     /// A control whose caret must be scrolled into view at the next layout (see `forms`).
     reveal: Option<lode_dom::NodeId>,
+    /// The preferred x of consecutive ArrowUp / ArrowDown moves in a `textarea` (see `forms`).
+    vertical_goal: Option<forms::VerticalGoal>,
     /// Whether scrollbars are on and the viewport's size (see [`scrollbar`]).
     bar_env: scrollbar::BarEnv,
     /// Horizontal viewport offset in document CSS pixels, reset on navigation.
@@ -5734,6 +5736,7 @@ impl View {
             hover_option: None,
             hover_option_marked: None,
             reveal: None,
+            vertical_goal: None,
             scroll_x: 0.,
             bar_env: scrollbar::BarEnv {
                 on: self.engine_config.show_scrollbars,

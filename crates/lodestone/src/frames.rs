@@ -959,6 +959,8 @@ pub(crate) struct FrameDoc {
     hover_option: Option<NodeId>,
     hover_option_marked: Option<NodeId>,
     reveal_field: bool,
+    /// The preferred x of consecutive ArrowUp / ArrowDown moves in a `textarea` (see `forms`).
+    vertical_goal: Option<crate::forms::VerticalGoal>,
     /// The frame's share of the page's find (see the `find` module): its matches and the
     /// active one.
     find: Option<crate::find::LocalFind>,
@@ -1244,6 +1246,18 @@ impl FrameSet {
             slot.doc.as_deref_mut()
         } else {
             slot.doc.as_mut()?.frames.frame_mut(rest)
+        }
+    }
+
+    /// Sets (or clears) the preferred x of consecutive vertical caret moves in a frame
+    /// textarea.
+    pub(crate) fn set_vertical_goal(
+        &mut self,
+        path: &[NodeId],
+        goal: Option<crate::forms::VerticalGoal>,
+    ) {
+        if let Some(frame) = self.frame_mut(path) {
+            frame.vertical_goal = goal;
         }
     }
 
@@ -3698,6 +3712,16 @@ impl FrameDoc {
         &self.document
     }
 
+    /// The document's layout (unscrolled), for form caret movement.
+    pub(crate) fn form_layout(&self) -> &LayoutTree {
+        &self.layout
+    }
+
+    /// The preferred x of consecutive ArrowUp / ArrowDown moves in a frame textarea.
+    pub(crate) fn vertical_goal(&self) -> Option<crate::forms::VerticalGoal> {
+        self.vertical_goal
+    }
+
     /// The plan for submitting `form` with `submitter` from this document: its base URL,
     /// Referrer Policy and URL (the URL policy checks use, `about:srcdoc` stands for the
     /// owner's).
@@ -4823,6 +4847,7 @@ impl FrameDoc {
             hover_option: None,
             hover_option_marked: None,
             reveal_field: false,
+            vertical_goal: None,
             find: None,
             find_marked: false,
             laid_out: true,

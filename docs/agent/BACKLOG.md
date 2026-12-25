@@ -5892,11 +5892,17 @@ that grows past about 800 changed lines.
   frame styles (with `dir` attributes as fallback), and script-planned submissions use HTML
   directionality; the script `FormData` snapshot includes `dirname` entries too. Tests in
   `lode-dom/src/forms.rs`, `lodestone/tests/form_submission.rs` and `form_frames.rs`.
-- [ ] Visual-line caret movement in textareas
+- [x] Visual-line caret movement in textareas
   ArrowUp and ArrowDown in a focused textarea move the caret along the laid-out wrapped lines
   (keeping the preferred column) instead of newline-separated lines, including with soft
   wraps, preserved newlines and Shift selection, in page and frame documents; tests in
   `lodestone`.
+  Done: `forms::visual_target` maps the caret's character offset to the control's laid-out
+  visual lines and picks the grapheme cluster boundary nearest the preferred x, keeping that
+  x across consecutive vertical moves (including when a shorter line clamps the caret); a
+  rendering flush makes the layout current for page and frame documents, boundary moves go to
+  the start or end of the value, and Shift keeps the anchor while extending. Tests in
+  `lodestone/tests/form_selection.rs` and `iframe_input.rs`.
 - [ ] Auto-scroll while dragging a selection in a text field or textarea
   A primary drag whose pointer leaves the content box scrolls the field's scroll container
   toward the pointer and moves the selection to the nearest visible grapheme boundary, bounded
