@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::WritingMode;
@@ -33,6 +34,7 @@ use crate::tokenizer::{Token, tokenize};
 use crate::transform::SpecFn;
 use crate::trees::{OWN_RANK, RuleSets, Seen, SheetList, TreeStack, View, Views};
 use crate::values::{ColorValue, Ctx, Length, Lp, Lpa};
+use crate::var_change::VarChange;
 use crate::varmap::VarMap;
 use crate::{
     AlignContent, AlignItems, AutoRepeat, BackgroundAttachment, BackgroundBox,
@@ -316,6 +318,19 @@ impl Buckets {
             && self.by_tag.is_empty()
             && self.universal.is_empty()
     }
+    /// The class with the fewest selectors so far. Style sheets with a common class in every
+    /// selector (`.dir.x1`, `.dir.x2` and so on) would have them all in one list by the first.
+    fn rarest<'c>(&self, classes: &'c [String]) -> Option<&'c str> {
+        match classes {
+            [] => None,
+            [only] => Some(only),
+            _ => classes
+                .iter()
+                .min_by_key(|c| self.by_class.get(c.as_str()).map_or(0, Vec::len))
+                .map(String::as_str),
+        }
+    }
+
     fn insert(&mut self, sel: &Selector, entry: Entry) {
         let c = sel.rightmost();
         let e = Candidate {
@@ -324,8 +339,8 @@ impl Buckets {
         };
         let (map, kind, name) = if let Some(id) = c.ids.first() {
             (&mut self.by_id, Feature::Id, id.as_str())
-        } else if let Some(cl) = c.classes.first() {
-            (&mut self.by_class, Feature::Class, cl.as_str())
+        } else if let Some(cl) = self.rarest(&c.classes) {
+            (&mut self.by_class, Feature::Class, cl)
         } else if let Some(t) = &c.tag {
             // Tags are bucketed in lower case; inert XML names match case-sensitively in
             // `matches_compound`, so a shared bucket is only a false positive there.
@@ -1014,25 +1029,43 @@ impl CascadedPool {
     }
 }
 
-/// Properties that are often animated and that nothing below the element takes from it unless it
-/// says `inherit`: while nothing does (see [`StyledDocument::inherits`]), a change of these alone
+/// Properties that scripts often change or animate, and that nothing below the element takes from
+/// it unless it says `inherit`: while nothing does (see [`StyledDocument::inherits`]), a change of these alone
 /// recomputes no child.
-const LONERS: [Prop; 6] = [
+const LONERS: [Prop; 24] = [
     Prop::Opacity,
     Prop::Transform,
     Prop::BackgroundColor,
     Prop::Translate,
     Prop::Rotate,
     Prop::Scale,
+    Prop::Width,
+    Prop::Height,
+    Prop::MinWidth,
+    Prop::MinHeight,
+    Prop::MaxWidth,
+    Prop::MaxHeight,
+    Prop::MarginTop,
+    Prop::MarginRight,
+    Prop::MarginBottom,
+    Prop::MarginLeft,
+    Prop::PaddingTop,
+    Prop::PaddingRight,
+    Prop::PaddingBottom,
+    Prop::PaddingLeft,
+    Prop::Top,
+    Prop::Right,
+    Prop::Bottom,
+    Prop::Left,
 ];
 
 /// The bit of `p` among the [`LONERS`], 0 for any other property.
-fn loner(p: Prop) -> u8 {
+fn loner(p: Prop) -> u32 {
     LONERS.iter().position(|&l| l == p).map_or(0, |i| 1 << i)
 }
 
 /// The [`LONERS`] that `cascaded` takes from the parent by `inherit`.
-fn inherited_loners(cascaded: &Cascaded) -> u8 {
+fn inherited_loners(cascaded: &Cascaded) -> u32 {
     LONERS
         .into_iter()
         .filter(|&p| matches!(cascaded[p as usize], Some(DeclValue::Inherit)))
@@ -1040,7 +1073,7 @@ fn inherited_loners(cascaded: &Cascaded) -> u8 {
 }
 
 /// Whether `old` and `new` differ in nothing but [`LONERS`] that are not in `inherits`.
-fn only_loners_differ(old: &ComputedStyle, new: &ComputedStyle, inherits: u8) -> bool {
+fn only_loners_differ(old: &ComputedStyle, new: &ComputedStyle, inherits: u32) -> bool {
     use crate::transition::{read, write};
     let mut old = old.clone();
     for p in LONERS.into_iter().filter(|&p| loner(p) & inherits == 0) {
@@ -1092,7 +1125,7 @@ fn resolve_animations(
     left: &mut usize,
     marker: bool,
     web: &[lode_dom::WebAnimation],
-) -> u8 {
+) -> u32 {
     let mut inherits = 0;
     use crate::animation::{Composite, Part, Track, variables};
     let vars = important.base.as_ref().unwrap_or(v.vars);
@@ -6524,8 +6557,10 @@ pub(crate) struct Visit {
     /// Its pseudo-element styles before.
     pub old_pseudos: crate::PseudoSet,
     /// Whether anything its children inherit or read from it differs from before: its computed
-    /// style, the extra inherited data, or its custom properties.
+    /// style, the extra inherited data, or its custom properties (without `var_change`).
     pub influence: bool,
+    /// What its children inherit differently, when that is only a few custom properties.
+    pub var_change: Option<Rc<VarChange>>,
     /// Its style before was `display: none` and its style now is not.
     pub shown: bool,
     /// Its style now is `display: none`.
@@ -6544,7 +6579,18 @@ pub(crate) struct Inputs {
     pub result: u64,
     /// Hashes of everything that the element's own style and those of its generated boxes and
     /// parts of the text are a function of. `None` when they are computed from more than that.
-    pub keys: Option<(u64, u64)>,
+    pub keys: Option<Keys>,
+}
+
+/// See [`Inputs::keys`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Keys {
+    /// What the element's own style is computed from, except for its parent.
+    pub own: u64,
+    /// The result of its parent.
+    pub parent: u64,
+    /// The generated boxes and the parts of the text.
+    pub parts: u64,
 }
 
 /// The two halves of `x * y`, folded.
@@ -6693,6 +6739,8 @@ pub(crate) struct IncState {
     pub sets: Arc<crate::trees::KeptSets>,
     /// What is known of the `:has()` anchors.
     pub has: crate::has::Answers,
+    /// The states of the form controls, once one may have changed.
+    pub forms: Option<crate::restyle::FormStates>,
     /// The container sizes the styles were computed with, when they can depend on them (see
     /// [`crate::needs_container_pass`]).
     pub sizes: Option<std::sync::Arc<crate::ContainerSizes>>,
@@ -6803,7 +6851,7 @@ pub(crate) struct Pass<'a, 'o> {
     out: &'o mut StyledDocument,
     rem: f32,
     cq: crate::container::CqState<'a>,
-    budget: MatchBudget,
+    pub(crate) budget: MatchBudget,
     hasher: RandomState,
     input_hasher: InputHasher,
     var_budget: Budget,
@@ -6852,6 +6900,10 @@ pub(crate) struct Pass<'a, 'o> {
     animation_left: usize,
     /// Position try fallback styles this pass may still compute.
     try_left: usize,
+    /// Every element below the next one is visited, whatever it inherits.
+    pub(crate) all_below: bool,
+    /// The last custom properties that changed, from and to: siblings often have the same.
+    last_change: Option<(VarMap, VarMap, Option<Rc<VarChange>>)>,
     /// The `@font-palette-values` rules of `sheets` whose enclosing media conditions match this
     /// pass, in source order.
     palettes: Vec<crate::FontPaletteValues>,
@@ -6978,6 +7030,8 @@ impl<'a, 'o> Pass<'a, 'o> {
             starting_left: MAX_STARTING_STYLES_PER_PASS,
             animation_left: 65_536,
             try_left: MAX_POSITION_TRY_STYLES_PER_PASS,
+            all_below: false,
+            last_change: None,
         }
     }
 
@@ -7095,6 +7149,28 @@ impl<'a, 'o> Pass<'a, 'o> {
         true
     }
 
+    /// Gives `el`, whose parent has other custom properties, the ones it inherits, and walks by.
+    /// `false` when its style can depend on them: it has to be visited.
+    pub(crate) fn carry(&mut self, el: lode_dom::NodeId, change: &VarChange) -> bool {
+        let doc = self.doc;
+        let (Some(data), Some(vars)) = (doc.element(el), self.out.vars_of(el)) else {
+            return false;
+        };
+        if change.can_reach(doc, el, data)
+            || self.out.has_sampled_variables(el)
+            || self
+                .anim
+                .is_some_and(|a| a.has_variables(el) || a.has_pseudos(el))
+        {
+            return false;
+        }
+        let vars = change.apply(vars);
+        self.leave_to(doc.flat_parent(el));
+        let parent = self.input_path.last().copied();
+        self.out.set_vars(el, vars, parent);
+        self.walk_by(el)
+    }
+
     /// [`Pass::visit`] for an element of which nothing changed but its animated values: they
     /// replace those of the last visit in the style it has, and nothing is matched or cascaded.
     /// `None` when that is not enough and it has to be visited: other properties are animated
@@ -7110,7 +7186,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             return None;
         }
         // Whether nothing below it reads what is animated.
-        let only_loners = |inherits: u8| values.iter().all(|&(p, _)| loner(p) & !inherits != 0);
+        let only_loners = |inherits: u32| values.iter().all(|&(p, _)| loner(p) & !inherits != 0);
         let alone = only_loners(self.out.inherits);
         // The generated boxes are computed with the element: they stay when they are not
         // animated either (one that the element has not got can be: a transition of `display`
@@ -7156,6 +7232,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             old: Some(prev),
             old_pseudos: pseudos,
             influence,
+            var_change: None,
             shown: false,
             hidden,
             container: false,
@@ -7235,6 +7312,8 @@ impl<'a, 'o> Pass<'a, 'o> {
             starting_left,
             animation_left,
             try_left,
+            all_below,
+            last_change,
             ..
         } = self;
         let data = doc.element(el)?;
@@ -7315,7 +7394,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         inputs.add(PART_SELF, &matched, &sets.sheet_ids);
         (&hint_css, inline_css, rem_bits).hash(&mut inputs.hasher);
         inputs.add_units(cq_units);
-        let own_key = own_inputs.map(|&parent| inputs.below(parent));
+        let own_key = own_inputs.map(|&parent| (inputs.finish(), parent));
         if let (
             Some(own_key),
             Some(Inputs {
@@ -7323,7 +7402,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 keys: Some(before),
             }),
         ) = (own_key, out.inputs(el))
-            && before.0 == own_key
+            && (before.own, before.parent) == own_key
             && let (Some(style), Some(extra), Some(vars)) =
                 (out.shared(el), out.extra_of(el), out.vars_of(el))
         {
@@ -7358,7 +7437,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             if sets.has_selection {
                 add(PART_SELECTION, PseudoElement::Selection);
             }
-            if h.finish() == before.1 {
+            if h.finish() == before.parts {
                 let hidden = style.display == Display::None;
                 let mut moves = style.has_motion();
                 if moves {
@@ -7383,6 +7462,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     old: None,
                     old_pseudos: crate::PseudoSet::default(),
                     influence: false,
+                    var_change: None,
                     shown: false,
                     hidden,
                     container: false,
@@ -8759,12 +8839,27 @@ impl<'a, 'o> Pass<'a, 'o> {
             });
         }
         id_path.push(result_id);
-        let influence = !alike
-            || old_extra.as_ref() != Some(&extra)
-            || old_vars.as_ref().is_none_or(|v| !v.ptr_eq(&vars));
-        let influence = influence || old.is_none();
+        let same_vars = old_vars.as_ref().is_some_and(|v| v.ptr_eq(&vars));
+        let same_but_vars = alike && old.is_some() && old_extra.as_ref() == Some(&extra);
+        let influence = !(same_vars && same_but_vars);
+        // Style queries ask for them anywhere, and a registration can end the inheritance.
+        let var_change = old_vars
+            .filter(|_| influence && same_but_vars && !container && !cq.styles && !*all_below)
+            .and_then(|old| {
+                if !matches!(last_change, Some((a, b, _)) if a.ptr_eq(&old) && b.ptr_eq(&vars)) {
+                    let change = VarChange::new(&old, &vars, sheets)
+                        .filter(|c| c.names().all(|n| registry.get(n).is_none()));
+                    *last_change = Some((old, vars.clone(), change.map(Rc::new)));
+                }
+                last_change.as_ref()?.2.clone()
+            });
         let keys = own_key.filter(|_| plain && !font_units);
-        input_path.push(out.set_inputs(el, keys.map(|k| (k, parts.finish())), influence));
+        let keys = keys.map(|(own, parent)| Keys {
+            own,
+            parent,
+            parts: parts.finish(),
+        });
+        input_path.push(out.set_inputs(el, keys, influence));
         var_path.push(vars);
         extra_path.push(extra);
         fl_frames.push(frame);
@@ -8776,7 +8871,8 @@ impl<'a, 'o> Pass<'a, 'o> {
         Some(Visit {
             old,
             old_pseudos,
-            influence,
+            influence: influence && var_change.is_none(),
+            var_change,
             shown,
             hidden,
             container,
@@ -8839,6 +8935,8 @@ fn run_with_budget(
     if !share {
         pass = pass.without_sharing();
     }
+    let has = crate::has::Answers::new(doc, &kept.features.has);
+    pass.budget.set_names(has.names());
     if let Some(anim) = anim {
         pass = pass.with_animations(anim);
     }
@@ -8881,10 +8979,37 @@ fn run_with_budget(
         features: kept.features.clone(),
         sheets: sheets.iter().map(|&s| s.clone()).collect(),
         sets: kept,
-        has: crate::has::Answers::default(),
+        has,
+        forms: None,
         sizes: crate::needs_container_pass(doc, sheets)
             .then(|| std::sync::Arc::new(containers.clone())),
         ok,
     });
     (out, var_budget, tried, hits)
+}
+
+#[cfg(test)]
+mod bucket_tests {
+    use super::*;
+
+    #[test]
+    fn a_class_that_every_selector_has_does_not_gather_them() {
+        let css: String = (0..100)
+            .map(|i| format!(".dir.x{i}, .x{i}.dir.y {{ color: red }}"))
+            .collect();
+        let sheet = crate::parse_stylesheet(&css, Origin::Author);
+        let mut b = Buckets::default();
+        for sel in sheet.rules.iter().flat_map(|r| &r.selectors) {
+            b.insert(
+                sel,
+                Entry {
+                    sheet: 0,
+                    rule: 0,
+                    sel: 0,
+                },
+            );
+        }
+        assert_eq!(b.by_class.values().map(Vec::len).sum::<usize>(), 200);
+        assert!(b.by_class.values().all(|list| list.len() <= 3));
+    }
 }

@@ -139,6 +139,19 @@ pub fn classify(old: &ComputedStyle, new: &ComputedStyle) -> ChangeKind {
     }
 }
 
+/// [`classify`] for a shape in an `<svg>`. Its `width` and `height` are only drawn: it has no box
+/// of its own, and the size of the picture does not depend on it.
+pub(crate) fn classify_shape(old: &ComputedStyle, new: &ComputedStyle) -> ChangeKind {
+    let kind = classify(old, new);
+    if kind != ChangeKind::Layout || (old.width == new.width && old.height == new.height) {
+        return kind;
+    }
+    let mut sized = old.clone();
+    sized.width = new.width.clone();
+    sized.height = new.height.clone();
+    classify(&sized, new).max(ChangeKind::Paint)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +159,19 @@ mod tests {
 
     fn base() -> ComputedStyle {
         ComputedStyle::default()
+    }
+
+    #[test]
+    fn the_size_of_a_shape_is_paint() {
+        let mut new = base();
+        new.width = crate::LengthPercentageAuto::Px(20.0);
+        assert_eq!(classify(&base(), &new), ChangeKind::Layout);
+        assert_eq!(classify_shape(&base(), &new), ChangeKind::Paint);
+        new.color = Color::rgb(1, 2, 3);
+        assert_eq!(classify_shape(&base(), &new), ChangeKind::Paint);
+        new.font_size += 1.0;
+        assert_eq!(classify_shape(&base(), &new), ChangeKind::Layout);
+        assert_eq!(classify_shape(&new, &new), ChangeKind::None);
     }
 
     #[test]

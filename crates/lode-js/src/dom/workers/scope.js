@@ -21,6 +21,7 @@
         "FileList", "FileReader", "CryptoKey", "SubtleCrypto", "AbortController", "AbortSignal",
         "TaskController", "TaskSignal", "Scheduler", "scheduler",
         "Headers", "FormData", "Request", "Response", "fetch",
+        "Cache", "CacheStorage", "caches",
         "XMLHttpRequest", "XMLHttpRequestEventTarget", "XMLHttpRequestUpload",
         "PerformanceObserver", "PerformanceObserverEntryList", "PerformanceEntry", "PerformanceMark",
         "PerformanceMeasure", "PerformanceResourceTiming",

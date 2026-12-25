@@ -4136,10 +4136,10 @@ impl Transitions {
             return Vec::new();
         };
         let changed = self.animations.catch_up(now, of, &mut self.events);
-        for &n in &changed {
-            self.refresh_override((n, None));
+        for &t in &changed {
+            self.refresh_override(t);
         }
-        changed
+        changed.into_iter().map(|t| t.0).collect()
     }
 
     fn advance(&mut self, now: Instant, unseen: Option<Unseen<'_>>) -> Vec<NodeId> {
@@ -5064,7 +5064,12 @@ mod tests {
         // frame recomputes only get another animated value.
         for (css, recomputed, animated) in [
             (".m { opacity: .1 } .m.to { opacity: .9 }", 1, 1),
-            (".m { width: 10px } .m.to { width: 90px }", 2, 1),
+            (".m { width: 10px } .m.to { width: 90px }", 1, 1),
+            (
+                ".m { width: 10px } .m.to { width: 90px } span { width: inherit }",
+                3,
+                1,
+            ),
             // `span` reads it, and `em` is asked since something reads it.
             (
                 ".m { opacity: .1 } .m.to { opacity: .9 } span { opacity: inherit }",
@@ -5091,7 +5096,7 @@ mod tests {
             ),
             (
                 ".m { width: 10px } .m.to { width: 90px } .m::after { content: 'x'; width: inherit }",
-                2,
+                1,
                 0,
             ),
             (
@@ -5606,6 +5611,34 @@ mod tests {
         next.keep_before_change(&mut styles);
         tr.after_style(&doc, &mut next, None);
         assert_eq!(tr.running(), 0);
+    }
+
+    /// A sheet that comes with an element is there for its first style, and restyles the others
+    /// without starting anything for them.
+    #[test]
+    fn a_new_sheet_has_starting_styles_for_what_comes_with_it() {
+        let ua = crate::user_agent_stylesheet();
+        let sheet = crate::parse_stylesheet(
+            ".a { transition: opacity 1s } @starting-style { .a { opacity: 0 } }",
+            crate::Origin::Author,
+        );
+        let (mut doc, els) = divs(3);
+        let new = els[2];
+        let parent = doc.node(new).parent().unwrap();
+        doc.detach(new);
+        let mut styles = crate::compute_styles(&doc, &[ua]);
+        let mut tr = Transitions::new();
+        tr.after_style(&doc, &mut styles, None);
+        doc.enable_mutation_log();
+        doc.append_child(parent, new).unwrap();
+        let batch = doc.take_mutations();
+        let roots = crate::roots_from_mutations(&doc, &batch).unwrap();
+        tr.note_mutations(&batch);
+        let vp = crate::Viewport::default();
+        crate::restyle(&doc, &[ua, &sheet], vp, &mut styles, &roots).unwrap();
+        tr.after_style(&doc, &mut styles, None);
+        assert_eq!(tr.running(), 1);
+        assert!(tr.records.contains_key(&(new, None)));
     }
 
     /// After an overflowed mutation log every element counts as inserted, but only one that

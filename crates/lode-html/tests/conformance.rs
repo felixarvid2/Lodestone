@@ -11,13 +11,26 @@
 //! expected tree contains SVG or MathML elements run too.
 
 use lode_html::{
-    ParserOptions, parse_fragment_with_options, parse_with_options, serialize_html5lib,
-    serialize_html5lib_fragment,
+    Parser, ParserOptions, Step, parse_fragment_with_options, parse_with_options,
+    serialize_html5lib, serialize_html5lib_fragment,
 };
 use std::path::PathBuf;
 
 /// Non-regression floor: the number of cases that pass today.
 const BASELINE: usize = 1877;
+
+/// Parses `text` as it comes, a character at a time.
+fn in_parts(text: &str, options: ParserOptions) -> lode_dom::Document {
+    let mut doc = lode_dom::Document::new();
+    let mut parser = Parser::open(options);
+    for c in text.chars() {
+        parser.push(c.encode_utf8(&mut [0; 4]));
+        while parser.run(&mut doc) != Step::More {}
+    }
+    parser.finish();
+    while parser.run(&mut doc) != Step::End {}
+    doc
+}
 
 struct Case {
     data: String,
@@ -143,6 +156,10 @@ fn tree_construction_conformance() {
                     ),
                     None => serialize_html5lib(&parse_with_options(&case.data, options)),
                 };
+                if case.context.is_none() && !case.data.contains('\r') {
+                    let parts = serialize_html5lib(&in_parts(&case.data, options));
+                    assert_eq!(parts, got, "a character at a time: {:?}", case.data);
+                }
                 if got == case.expected {
                     passed += 1;
                 } else {

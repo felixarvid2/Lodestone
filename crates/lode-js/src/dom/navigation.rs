@@ -5,7 +5,7 @@ pub(super) mod form;
 pub(super) mod state;
 pub(super) use form::{form_members, install_request_submit};
 pub use state::{HistoryState, MAX_STATE_BYTES};
-pub(super) use state::{clone_images, install_copier};
+pub(super) use state::{install_copier, lend};
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -94,6 +94,8 @@ type Schedule = dyn Fn(&Document, &Url, Request);
 
 pub struct Navigation {
     url: Url,
+    /// What script reads for `url`, if that only stands for it (see [`Navigation::show`]).
+    shown: Option<Url>,
     position: Position,
     revision: u64,
     edits: Vec<Edit>,
@@ -123,6 +125,7 @@ impl Navigation {
     ) -> Self {
         Self {
             url,
+            shown: None,
             position,
             revision: 0,
             edits: vec![],
@@ -143,17 +146,37 @@ impl Navigation {
         &self.url
     }
 
+    /// `location` and `document.URL` say `shown`: an `about:` or `blob:` document has the URL of
+    /// the document that made it for its requests and navigations, not for script to see.
+    pub fn show(&mut self, shown: Url) {
+        self.shown = (shown != self.url).then_some(shown);
+    }
+
+    /// The URL script reads.
+    fn shown(&self) -> &Url {
+        self.shown.as_ref().unwrap_or(&self.url)
+    }
+
+    fn move_to(&mut self, url: Url) {
+        if let Some(mut shown) = self.shown.take() {
+            shown.set_fragment(url.fragment());
+            let mut here = self.url.clone();
+            here.set_fragment(url.fragment());
+            self.shown = (here == url).then_some(shown);
+        }
+        self.url = url;
+        self.revision += 1;
+    }
+
     pub fn take_edits(&mut self) -> Vec<Edit> {
         std::mem::take(&mut self.edits)
     }
     pub fn set_url(&mut self, url: Url) {
-        self.url = url;
-        self.revision += 1;
+        self.move_to(url);
     }
     pub fn restore(&mut self, url: Url, position: Position) {
-        self.url = url;
         self.position = position;
-        self.revision += 1;
+        self.move_to(url);
     }
     /// Refuses once the page has made [`MAX_ACTIONS`] navigation requests, without charging one:
     /// work done for a request (reading a form's files) waits until it can be made.
@@ -202,9 +225,8 @@ impl Navigation {
             self.position.index += 1;
             self.position.length = self.position.index + 1;
         }
-        self.url = url.clone();
         self.position.state = state.clone();
-        self.revision += 1;
+        self.move_to(url.clone());
         self.edits.push(Edit::State {
             url,
             state,
@@ -303,7 +325,7 @@ fn navigate(
 
 fn href(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (_, n) = location(this, ctx)?;
-    Ok(string(n.borrow().url.as_str()))
+    Ok(string(n.borrow().shown().as_str()))
 }
 /// Another window that a script can send elsewhere with `location`.
 pub(super) enum Other {
@@ -464,18 +486,23 @@ fn location_members(b: &mut Builder<'_>) {
     getter(b, "protocol", |this, _, ctx| {
         Ok(string(&format!(
             "{}:",
-            location(this, ctx)?.1.borrow().url.scheme()
+            location(this, ctx)?.1.borrow().shown().scheme()
         )))
     });
     getter(b, "host", |this, _, ctx| {
         Ok(string(
-            &location(this, ctx)?.1.borrow().url
+            &location(this, ctx)?.1.borrow().shown()
                 [url::Position::BeforeHost..url::Position::AfterPort],
         ))
     });
     getter(b, "hostname", |this, _, ctx| {
         Ok(string(
-            location(this, ctx)?.1.borrow().url.host_str().unwrap_or(""),
+            location(this, ctx)?
+                .1
+                .borrow()
+                .shown()
+                .host_str()
+                .unwrap_or(""),
         ))
     });
     getter(b, "port", |this, _, ctx| {
@@ -483,7 +510,7 @@ fn location_members(b: &mut Builder<'_>) {
             &location(this, ctx)?
                 .1
                 .borrow()
-                .url
+                .shown()
                 .port()
                 .map(|p| p.to_string())
                 .unwrap_or_default(),
@@ -494,7 +521,7 @@ fn location_members(b: &mut Builder<'_>) {
             &location(this, ctx)?
                 .1
                 .borrow()
-                .url
+                .shown()
                 .origin()
                 .ascii_serialization(),
         ))
@@ -502,7 +529,7 @@ fn location_members(b: &mut Builder<'_>) {
     accessor(
         b,
         "pathname",
-        |this, _, ctx| Ok(string(location(this, ctx)?.1.borrow().url.path())),
+        |this, _, ctx| Ok(string(location(this, ctx)?.1.borrow().shown().path())),
         |this, args, ctx| set_part(this, args, ctx, false),
     );
     accessor(
@@ -512,8 +539,8 @@ fn location_members(b: &mut Builder<'_>) {
             let (_, n) = location(this, ctx)?;
             let n = n.borrow();
             Ok(string(
-                n.url.query().filter(|v| !v.is_empty()).map_or("", |_| {
-                    &n.url[url::Position::AfterPath..url::Position::AfterQuery]
+                n.shown().query().filter(|v| !v.is_empty()).map_or("", |_| {
+                    &n.shown()[url::Position::AfterPath..url::Position::AfterQuery]
                 }),
             ))
         },
@@ -671,6 +698,11 @@ pub(super) fn base_uri(s: &Shared) -> Option<Url> {
     Some((n.base)(&d, &n.url))
 }
 
+/// `document.URL`: what script reads for [`document_url`].
+pub(super) fn shown_url(s: &Shared) -> Option<Url> {
+    Some(s.navigation.borrow().as_ref()?.borrow().shown().clone())
+}
+
 pub(super) fn document_url(s: &Shared) -> Option<Url> {
     Some(s.navigation.borrow().as_ref()?.borrow().url.clone())
 }
@@ -696,7 +728,7 @@ pub(super) fn document_members(b: &mut Builder<'_>) {
     );
 }
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     /// Connects an active page to its session history. No capability is
     /// installed on a document created by DOMParser.
     pub fn attach_navigation(&mut self, nav: Nav) -> Result<(), crate::JsError> {

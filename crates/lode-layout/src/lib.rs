@@ -115,17 +115,18 @@ use lode_text::{FontId, ShapedGlyph};
 
 pub use box_gen::MAX_DEPTH;
 pub use coords::{content_origin, placed, placed_border_box};
+pub use edits::{BoxPath, box_paths, copy_boxes};
 pub use emphasis::{EmphasisMarks, MAX_EMPHASIS_MARKS};
 pub use inline::content_area;
 pub use list::{BulletShape, ListMarker, MarkerImage};
-pub use repaint::{place_canvases, place_images, repaint_styles};
+pub use repaint::{TreeOrder, place_canvases, place_images, repaint_styles};
 pub use replaced::{
     ControlMark, FRAME_HEIGHT, FRAME_WIDTH, ImageEntry, ImageMap, MAX_ALT_CHARS, MAX_DENSITY,
     MIN_DENSITY, ReplacedContent,
 };
 pub use scroll::{
     MIN_OVERFLOW, SCROLLBAR_GUTTER, ScrollContainer, ScrollFrame, THIN_SCROLLBAR_GUTTER,
-    apply_scroll, box_frames, container_gutter, container_gutters, overflow_area,
+    apply_scroll, box_frames, container_gutter, container_gutters, is_container, overflow_area,
     scroll_containers, scroll_frames, scrollable_area, scrollbar_gutter, scrollbar_gutters,
     viewport_user_scrolls,
 };
@@ -786,6 +787,8 @@ pub struct LayoutTree {
     /// ones only; empty for an unscrolled layout). Painting needs them to place
     /// `background-attachment: local` layers (see [`scrollable_area`]).
     pub scroll_offsets: NodeMap<(f32, f32)>,
+    /// Kept for [`repaint_styles`]; the default will do.
+    pub tree_order: TreeOrder,
 }
 
 /// Lays out the document for a viewport. Never panics on any DOM/style input.
@@ -1027,6 +1030,7 @@ pub(crate) fn layout_images<T: TextSystem>(
         document_width,
         canvas_background,
         scroll_offsets: Default::default(),
+        tree_order: Default::default(),
     }
 }
 

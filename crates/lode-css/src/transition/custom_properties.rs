@@ -14,6 +14,11 @@ pub(super) type Variable = Run<Key, CustomValue>;
 pub(super) type Snapshot = Vec<(Key, CustomValue)>;
 
 impl TransitionStyle {
+    /// Whether the custom property `name` has transitions here, when it is registered.
+    pub(crate) fn names_variable(&self, name: &str) -> bool {
+        self.variable_params(name).is_some()
+    }
+
     fn variable_params(&self, name: &str) -> Option<Params> {
         let i = self.property.iter().rposition(|p| match p {
             TransitionTarget::All => true,

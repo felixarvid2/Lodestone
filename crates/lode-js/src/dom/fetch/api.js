@@ -126,7 +126,9 @@
     }
     function find(h, name) {
         const data = required(headerData,h);
-        const k = headerName(name), list = data.list;
+        return joined(data.list, headerName(name));
+    }
+    function joined(list, k) {
         let value = null;
         for (let i = 0; i < list.length; ++i) {
             const pair = list[i];
@@ -785,5 +787,30 @@
         for(let i=0;i<entries.length;i++)data.size=appendPair(data.list,data.size,entries[i]);
         return result;
     }
-    return {__proto__:null,xhr,submit,formSnapshot,restoreForm};
+    // For the Cache API: what a response is made of, and responses made of that.
+    const cacheable=P.freeze({__proto__:null,
+        Request,fetch,owned,
+        request:v=>get(requests,v),
+        response:v=>get(responses,v),
+        // The value of a header by its name in lower case, which may be none that is valid.
+        find:(headers,name)=>joined(get(headerData,headers).list,name),
+        // Reads the body to its end, as any reader does.
+        async take(response,limit){
+            const s=required(responses,response),streaming=s.streaming;
+            if(unavailable(s))throw new Type("Body already used");
+            const empty=!streaming&&s.body===null;
+            const data=streaming?(await owned(bufferStream(s))).data:empty?null:consume(s);
+            const body=empty?null:blobBytes(data,"isBlob")?blobBytes(data,true)[1]:data;
+            const list=get(headerData,s.headers).list;
+            let size=empty?0:bufferLength(body);
+            for(let i=0;i<list.length;i++)size+=list[i][0].length+list[i][1].length;
+            if(size>limit)throw new P.DOMException("Cache limit","QuotaExceededError");
+            return {__proto__:null,status:s.status,statusText:s.statusText,type:s.type,url:s.url,
+                redirected:s.redirected,headers:copied(list,"immutable"),body,size};
+        },
+        give:r=>makeResponse({__proto__:null,status:r.status,statusText:r.statusText,type:r.type,url:r.url,
+            redirected:r.redirected,headers:copied(get(headerData,r.headers).list,"immutable"),
+            body:r.body,used:false})
+    });
+    return {__proto__:null,xhr,cacheable,submit,formSnapshot,restoreForm};
 })

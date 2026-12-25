@@ -266,7 +266,7 @@ pub(super) fn document_members(b: &mut Builder<'_>) {
     );
 }
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     /// Install storage only on an active document, with the embedding page's origin.
     pub fn attach_storage(&mut self, host: Host) -> Result<(), crate::JsError> {
         let shared = self
@@ -397,7 +397,7 @@ fn snapshot(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         .collect::<Vec<_>>();
     Ok(JsArray::from_iter(rows, ctx).into())
 }
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     pub fn flush_cookie_changes(&mut self) -> Option<Result<crate::Value, crate::JsError>> {
         let watch = self.ctx.get_data::<CookieWatch>()?;
         let same = {

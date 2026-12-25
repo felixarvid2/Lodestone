@@ -95,6 +95,7 @@ mod link_preload;
 mod reading;
 mod referrer;
 mod refresh;
+mod repaint;
 mod responsive;
 mod script;
 mod script_fetch;
@@ -1224,6 +1225,17 @@ struct Page {
     /// styles or the layout changed, or a frame's document did, which that brings up to date (see
     /// the `frames` module).
     paint_stale: bool,
+    /// The boxes that look different since the last paint, when those and the drawings of inline
+    /// `<svg>` elements are all that changed, and what is kept of that paint (see the [`repaint`]
+    /// module).
+    repainted: Option<Vec<lode_layout::BoxPath>>,
+    /// The documents of the frames may look different: [`Page::refresh_paint`] sees which.
+    frames_changed: bool,
+    painted: Option<repaint::Painted>,
+    /// Frames are lent to a script (see `frames::shared`): they are not synchronised, which
+    /// `frames_missed` notes, for the paint after the run.
+    frames_lent: bool,
+    frames_missed: bool,
     /// Sheet results of a frame whose sheet cache was in use when they arrived: applied at the
     /// next pump (`View::apply_sheet_results`).
     held_sheets: Vec<stylesheets::SheetResult>,
@@ -1361,6 +1373,10 @@ impl Page {
     /// module). Returns whether a frame's document was laid out (its find matches must then be
     /// searched again).
     fn sync_frames(&mut self) -> bool {
+        if self.frames_lent {
+            self.frames_missed = true;
+            return false;
+        }
         let mut set = std::mem::take(&mut self.subframes);
         let mut laid_out = false;
         if !set.is_empty() || self.layout.root.is_some() {
@@ -1397,6 +1413,15 @@ impl Page {
         }
         self.subframes = set;
         laid_out
+    }
+
+    /// The frames whose scripts reach another document (see the `frames::shared` module).
+    fn shared_frames(&self) -> Vec<lode_js::dom::windows::WindowId> {
+        if self.subframes.is_empty() {
+            return Vec::new();
+        }
+        let page = self.script.as_ref().filter(|s| !s.disabled);
+        self.subframes.shared(page.and_then(|s| s.agent.as_ref()))
     }
 
     /// What a frame's document is brought up to date with when its script asks for layout.
@@ -1527,17 +1552,19 @@ impl Page {
         };
         self.images
             .draw_inline(&self.document, &self.styles, &self.layout);
-        let (mut list, hits) = lode_paint::build_display_list_with_layers(
-            tree,
-            Some(&self.document),
-            &self.images.backgrounds,
-            &self.subframes.paint_map(),
-            &self.sticky_shifts,
-            &self.scroll_layers,
-        );
-        if let Some(item) = forms::caret_item(&self.document, &self.styles, tree)
-            .or_else(|| interaction::edit_caret(&self.document, &self.styles, tree))
-        {
+        let frames = self.subframes.paint_map();
+        let inputs = lode_paint::PaintInputs {
+            doc: Some(&self.document),
+            images: &self.images.backgrounds,
+            frames: &frames,
+            sticky: &self.sticky_shifts,
+            scrollers: &self.scroll_layers,
+        };
+        let (mut list, hits) = lode_paint::build_display_list_again(tree, &inputs, &self.hit_map);
+        let caret = forms::caret_item(&self.document, &self.styles, tree)
+            .or_else(|| interaction::edit_caret(&self.document, &self.styles, tree));
+        let has_caret = caret.is_some();
+        if let Some(item) = caret {
             // In a fixed box the caret stays with the box, and in a sticky box the rasterizer
             // places, it moves with the box.
             let focus = self.document.focus();
@@ -1565,6 +1592,7 @@ impl Page {
         self.bar_items = 0;
         self.set_bars(scroll_y);
         self.display_index = lode_paint::DisplayIndex::build(&self.display_list);
+        self.keep_painted((sticky.or(scrolled), frames), scroll_y, has_caret);
     }
 }
 
@@ -2568,7 +2596,18 @@ impl View {
         run.hidden = self.hidden;
         run.max_touch = self.max_touch;
         run.online = self.online;
-        page.subframes.run_scripts(&page.document, now, &mut run);
+        run.shared = page.shared_frames();
+        for longest_waiting in [true, false] {
+            let Some(page) = self.page.as_mut() else {
+                break;
+            };
+            page.subframes
+                .run_scripts_pass(&page.document, now, &mut run, longest_waiting);
+            for window in std::mem::take(&mut run.later) {
+                self.run_shared_frame(window, now, &mut run);
+            }
+        }
+        let page = self.page.as_mut()?;
         if run.skipped {
             run.next_wakeup = Some(now);
         }
@@ -2583,6 +2622,53 @@ impl View {
             self.apply_frame_action(&path, action);
         }
         run.next_wakeup
+    }
+
+    /// The turn of a frame whose script reaches other documents.
+    fn run_shared_frame(
+        &mut self,
+        window: lode_js::dom::windows::WindowId,
+        now: Instant,
+        run: &mut frame_script::FrameRun,
+    ) {
+        use frames::shared::Site;
+        if run.ran_one && Instant::now() >= run.deadline {
+            run.skipped = true;
+            return;
+        }
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        // One that ran before it may have removed its iframe.
+        if !page.subframes.shows(&page.document, window) {
+            return;
+        }
+        let mut site = frames::shared::Among(self, window);
+        let Some(ready) = site.doc().and_then(|d| d.take_turn(run.turn)) else {
+            return;
+        };
+        run.ran_one = true;
+        frames::FrameSet::run_frame(&mut site, ready, now, run);
+    }
+
+    /// Hands `event` to the document of the frame whose window is `window`, with that document's
+    /// URL. `None` if it is gone, or about to go.
+    fn deliver_to_frame(
+        &mut self,
+        window: lode_js::dom::windows::WindowId,
+        target: lode_js::dom::HostTarget,
+        event: &lode_js::dom::HostEvent,
+    ) -> Option<(frame_script::Delivery, Url)> {
+        let page = self.page.as_mut()?;
+        if page.shared_frames().contains(&window) {
+            return (page.subframes.shows(&page.document, window)).then(|| {
+                let mut site = frames::shared::Among(self, window);
+                frames::FrameDoc::deliver(&mut site, target, event)
+            })?;
+        }
+        let env = page.layout_env();
+        page.subframes
+            .deliver_to_window(&page.document, window, target, event, &env)
     }
 
     /// Queues what frame scripts reported: view events, and blocked scripts as
@@ -2674,14 +2760,7 @@ impl View {
                 });
                 continue;
             }
-            let Some(page) = self.page.as_mut() else {
-                break;
-            };
-            let env = page.layout_env();
-            match page
-                .subframes
-                .deliver_to_window(&page.document, window, target, &event, &env)
-            {
+            match self.deliver_to_frame(window, target, &event) {
                 Some((
                     frame_script::Delivery::Done {
                         mutated, events, ..
@@ -2689,7 +2768,9 @@ impl View {
                     url,
                 )) => {
                     delivered = true;
-                    page.paint_stale |= mutated;
+                    if let Some(page) = self.page.as_mut() {
+                        page.paint_stale |= mutated;
+                    }
                     self.frame_events(events.into_iter().map(|e| (url.clone(), e)).collect());
                 }
                 Some((frame_script::Delivery::NotReady, _)) => held.push(item),
@@ -2902,13 +2983,15 @@ impl View {
 
     /// Brings the styles up to date as a script that reads one does, which leaves the layout to
     /// the next update, and checks them. For tests and fuzzing; returns whether a layout waits.
+    /// `of_body`: only the styles of the body are asked for.
     #[doc(hidden)]
-    pub fn debug_read_styles(&mut self) -> Result<bool, String> {
+    pub fn debug_read_styles(&mut self, of_body: bool) -> Result<bool, String> {
         let Some(mut page) = self.page.take() else {
             return Ok(false);
         };
         let mut env = self.take_flush_env();
         (env.for_script, env.styles_only) = (true, true);
+        env.styles_of = page.document.body().filter(|_| of_body);
         flush_page(&mut page, &mut env, false);
         self.put_flush_env(env);
         let checked = self.debug_check_styles(&page);
@@ -5171,6 +5254,7 @@ impl View {
                 }
                 host.charset = encoding.name();
                 host.windows = window.as_ref().map(windows::WindowHandle::context);
+                host.agent = window.as_ref().map(windows::WindowHandle::agent);
                 host.limits = self.engine_config.script_limits;
                 let mut script_net = self.net.script_net();
                 script_net.reports = host.reports.clone();
@@ -5201,6 +5285,29 @@ impl View {
                     self.next_script_position.take(),
                     self.header_referrer_policy,
                 ));
+                if let Some(window) = &window {
+                    window.set_nursery(frames::early::Nursery {
+                        services: frames::early::Services {
+                            fetcher: self.net.fetcher.clone(),
+                            net: crate::net::ScriptNet {
+                                limits: self.engine_config.script_limits,
+                                ..self.net.script_net()
+                            },
+                            storage: host.storage.clone(),
+                            outer_origins: self.outer_origins.clone(),
+                            environment: self.environment,
+                        },
+                        sandbox: frames::Sandbox::default(),
+                        origin: origin.clone(),
+                        origin_url: url.clone(),
+                        referrer_url: url.clone(),
+                        fallback_base: url.clone(),
+                        policy: host.policy_so_far(),
+                        referrer_policy: self.header_referrer_policy,
+                        chain: vec![frames::without_fragment(&url)],
+                        origins: vec![origin.clone()],
+                    });
+                }
                 // The scripts and sheets that the source names are requested before the parser
                 // gets to them.
                 let early_sheets = early_sheets.take().flatten();
@@ -5570,6 +5677,11 @@ impl View {
             pointer_rules,
             target_rules,
             paint_stale: false,
+            repainted: None,
+            frames_changed: false,
+            painted: None,
+            frames_lent: false,
+            frames_missed: false,
             unseen: Default::default(),
             moves: 0,
             held_sheets: Vec::new(),
@@ -5795,6 +5907,7 @@ impl View {
             updating: self.updating,
             for_script: false,
             styles_only: false,
+            styles_of: None,
         }
     }
 
@@ -5838,6 +5951,8 @@ pub(crate) struct FlushEnv {
     /// Only the styles have to be up to date: a layout that they ask for waits, as a dirty bit,
     /// for what needs it.
     pub(crate) styles_only: bool,
+    /// With `styles_only`: the element whose styles are asked for, if only one is.
+    pub(crate) styles_of: Option<lode_dom::NodeId>,
 }
 
 /// The rendering update of a [`View::pump`], while it runs.
@@ -5901,19 +6016,19 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
         flush_page_once(page, env);
         if (page.dirty.is_clean() && !page.new_sheets)
             || env.updating == Some(Update::Deferred)
-            || (env.styles_only && page.styles_hold())
+            || (env.styles_only && page.styles_hold(env.styles_of))
         {
             break;
         }
     }
-    if !page.paint_stale || env.for_script {
+    if !page.needs_paint() || env.for_script {
         return;
     }
     if env.updating.is_some_and(|u| u != Update::Now) {
         env.updating = Some(Update::Deferred);
         return;
     }
-    page.rebuild_paint(env.scroll_y);
+    page.refresh_paint(env.scroll_y);
     env.counters.display_list_builds += 1;
     if notify {
         env.invalidate_frame(page);
@@ -5957,8 +6072,8 @@ fn take_in_changes(page: &mut Page, env: &mut FlushEnv) {
         {
             page.images.sync(&page.document);
         }
-        if let Some(change) = images::affects_svg(&page.document, &batch) {
-            page.images.touch_inline();
+        if let Some((change, svgs)) = images::affects_svg(&page.document, &batch) {
+            page.images.touch_inline_in(svgs);
             match change {
                 images::SvgChange::Paint => page.dirty.redraw(),
                 images::SvgChange::Layout => page.dirty.relayout(&page.document),
@@ -5987,6 +6102,9 @@ fn take_in_changes(page: &mut Page, env: &mut FlushEnv) {
     }
 }
 
+/// So many changed elements are looked at to tell whether one is in a query container.
+const MAX_CHANGES_APART: usize = 4096;
+
 /// One pass of [`flush_page`]: brings styles and layout up to date and marks the paint stale if
 /// that changed what is shown.
 fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
@@ -5995,7 +6113,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
     if page.dirty.is_clean() && !page.new_sheets {
         return;
     }
-    if env.styles_only && page.styles_hold() {
+    if env.styles_only && page.styles_hold(env.styles_of) {
         return;
     }
     page.layout_waits = false;
@@ -6103,6 +6221,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
     let arrived = page.dirty.take_images();
     let drawn = page.dirty.take_canvases();
     let redraw = page.dirty.needs_redraw();
+    page.paint_stale |= page.dirty.needs_new_paint();
     page.dirty.clear();
     let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
     sheets.extend(page.author.iter());
@@ -6132,7 +6251,16 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
     // is below when they do not come to rest. The transitions are decided on the final styles.
     let anchors = scroll_anchor::capture(page, env.scroll_y);
     let mut laid_out = false;
+    // Not for the styles of an element that no container is around, while nothing changed in one:
+    // what the layout then finds is a change of its own.
+    let apart = env.styles_only
+        && outcome.as_ref().is_some_and(|o| {
+            o.changes.len() <= MAX_CHANGES_APART
+                && env.styles_of.is_some_and(|n| page.outside_containers(n))
+                && o.changes.iter().all(|c| page.boxes_outside_containers(c.0))
+        });
     if let Some(o) = &mut outcome
+        && !apart
         && page.styles.container_sizes().is_some()
         && (layout_needed || o.kind >= lode_css::ChangeKind::Layout)
     {
@@ -6206,9 +6334,8 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
     };
     if let Some(o) = &outcome {
         env.counters.incremental_restyles += 1;
-        if images::restyles_svg(&page.document, &o.changes) {
-            page.images.touch_inline();
-        }
+        let svgs = images::restyled_svgs(&page.document, &o.changes);
+        page.images.touch_inline_in(svgs);
         // The images that arrived, where the layout does not depend on them.
         let shown = (!layout_needed && o.kind < lode_css::ChangeKind::Layout)
             .then(|| match &arrived {
@@ -6220,9 +6347,8 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                     nodes,
                 )
                 .and_then(|shown| {
-                    let shown =
-                        images::load_backgrounds(&mut page.images, &page.document, &page.layout)
-                            | shown;
+                    page.paint_stale |=
+                        images::load_backgrounds(&mut page.images, &page.document, &page.layout);
                     if images::load_shapes(&mut page.images, &page.layout)
                         || images::take_content(&mut page.images, &page.layout)
                     {
@@ -6230,37 +6356,45 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                     }
                     Some(shown)
                 }),
-                None => Some(false),
+                None => Some(Vec::new()),
             })
             .flatten()
-            .and_then(|shown| {
+            .and_then(|mut shown| {
                 let drawn = lode_layout::place_canvases(&mut page.layout, &page.document, &drawn)?;
-                Some(shown | drawn)
+                shown.extend(drawn);
+                Some(shown)
             });
-        if let Some(shown) = shown {
+        if let Some(mut boxes) = shown {
+            let shown = !boxes.is_empty() || page.paint_stale;
             let repaint = o.kind != lode_css::ChangeKind::None;
             if !repaint && !shown && !redraw {
                 // The styles came out as they were: nothing to lay out or paint.
                 page.place_new_scroll_animations(env);
                 return;
             }
-            if !repaint
-                || lode_layout::repaint_styles(
+            let restyled = if repaint {
+                lode_layout::repaint_styles(
                     &mut page.layout,
                     &page.document,
                     &page.styles,
                     &o.painted,
                 )
-            {
+            } else {
+                Some(Vec::new())
+            };
+            if let Some(restyled) = restyled {
                 env.counters.paint_only_updates += 1;
-                page.paint_stale = true;
-                let moved = o.painted.iter().any(|(node, which, old)| {
+                boxes.extend(restyled);
+                page.boxes_changed(boxes);
+                let mut moved = false;
+                for (node, which, old) in &o.painted {
                     let new = match which {
                         None => page.styles.get(*node),
                         Some(which) => page.styles.pseudo(*node, *which),
                     };
-                    new.is_none_or(|new| transitions::moves(old, new))
-                });
+                    moved |= new.is_none_or(|new| transitions::moves(old, new));
+                    page.paint_stale |= !new.is_some_and(|new| lode_paint::same_effects(old, new));
+                }
                 page.moves += u64::from(shown || redraw || moved);
                 page.place_new_scroll_animations(env);
                 return;
@@ -6277,7 +6411,9 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
             full = true;
         }
     }
-    if env.styles_only && !full && !laid_out && !page.styles_need_layout() {
+    let waits = !page.transitions.has_scroll_timelines()
+        && (apart || page.styles.container_sizes().is_none());
+    if env.styles_only && !full && !laid_out && waits {
         page.dirty.relayout(&page.document);
         page.layout_waits = true;
         return;
@@ -6416,9 +6552,37 @@ impl Page {
         self.fonts.set_referrer_policy(policy);
     }
 
-    /// Whether the styles are those of the document as it is, and at most a layout is missing.
-    fn styles_hold(&self) -> bool {
-        self.layout_waits && self.dirty.styles_hold() && !self.new_sheets
+    /// Whether the styles (of the element `of`, or all) are those of the document as it is, and
+    /// at most a layout is missing.
+    fn styles_hold(&self, of: Option<lode_dom::NodeId>) -> bool {
+        self.layout_waits
+            && self.dirty.styles_hold()
+            && !self.new_sheets
+            && (self.styles.container_sizes().is_none()
+                || of.is_some_and(|n| self.outside_containers(n)))
+    }
+
+    /// [`Page::outside_containers`] for `n` and the boxes generated in it.
+    fn boxes_outside_containers(&self, n: lode_dom::NodeId) -> bool {
+        use lode_css::PseudoElement::{After, Before, DetailsContent, Marker};
+        let holds_none = || {
+            let generated = [Before, After, Marker, DetailsContent];
+            let mut styles = generated.iter().map(|&p| self.styles.pseudo(n, p));
+            styles.all(|s| s.is_none())
+        };
+        let own = self.styles.get(n);
+        self.outside_containers(n)
+            && (own.is_none_or(|s| s.container_type.is_normal()) || holds_none())
+    }
+
+    /// Whether nothing around `n` is a query container: no layout changes its styles then, but for
+    /// scroll-driven animations. (The size of a container is for what is in it, which its
+    /// generated boxes are.)
+    fn outside_containers(&self, n: lode_dom::NodeId) -> bool {
+        self.document.flat_ancestors(n).all(|a| {
+            let style = self.styles.get(a);
+            style.is_none_or(|s| s.container_type.is_normal())
+        })
     }
 
     /// A scroll-driven animation that started in an update without a new layout: nothing else
@@ -6427,11 +6591,6 @@ impl Page {
         if self.transitions.scroll_timelines_stale() {
             self.refresh_scroll_animations(env.scroll_y, env.viewport.css_size());
         }
-    }
-
-    /// Whether a layout can change the styles: container queries and scroll-driven animations.
-    fn styles_need_layout(&self) -> bool {
-        self.styles.container_sizes().is_some() || self.transitions.has_scroll_timelines()
     }
 }
 

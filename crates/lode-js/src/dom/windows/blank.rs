@@ -1,4 +1,6 @@
-//! The documents of blank frames.
+//! The documents of blank frames that share no engine with the page: those that run no scripts
+//! (`sandbox="allow-same-origin"`), which has the page's own context stand in. The document of any
+//! other blank frame is the real one (see [`super::names`]).
 //!
 //! An `iframe` that has loaded nothing shows `about:blank`, a document of this page's own
 //! origin that only this page's scripts can fill: `contentDocument` and
@@ -106,7 +108,7 @@ pub(in crate::dom) fn sweep(s: &Shared) {
     }
 }
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     /// The blank frames whose documents scripts changed since the last call.
     pub fn written_frames(&self) -> Vec<WrittenFrame> {
         let Some(s) = &self.dom else {
@@ -122,7 +124,7 @@ impl crate::JsContext {
             Some(WrittenFrame {
                 iframe: b.iframe,
                 html: markup::document_text(&doc)?,
-                opened: b.doc.insertion.borrow().opened,
+                opened: b.doc.insertion.borrow().opens,
             })
         });
         changed.collect()

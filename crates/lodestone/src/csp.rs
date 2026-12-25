@@ -497,7 +497,7 @@ impl Reports {
     }
 }
 
-pub(crate) fn compilation_reports(js: &mut lode_js::JsContext, csp: &Csp) {
+pub(crate) fn compilation_reports(js: &mut lode_js::JsCtx<'_>, csp: &Csp) {
     let report = |handler| {
         csp.script_reporting(handler)
             .map(|r| (r.original_policy.clone(), r.report_sample))
@@ -533,7 +533,7 @@ impl lode_js::dom::TrustedTypesPolicy for TrustedTypes {
 
 /// Hands the Trusted Types part of `csp` to the context (next to `set_eval_allowed`): sink checks
 /// and policy creation. Without a Trusted Types directive nothing is checked.
-pub(crate) fn trusted_types(js: &mut lode_js::JsContext, csp: &Csp) {
+pub(crate) fn trusted_types(js: &mut lode_js::JsCtx<'_>, csp: &Csp) {
     let policy: Option<std::rc::Rc<dyn lode_js::dom::TrustedTypesPolicy>> = csp
         .has_trusted_types()
         .then(|| std::rc::Rc::new(TrustedTypes(csp.clone())) as _);

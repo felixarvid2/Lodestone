@@ -824,3 +824,43 @@ fn crossing_the_range_fires_the_animation_events() {
     assert_eq!(events(40.0), ["animationstart"]);
     assert_eq!(events(80.0), ["animationend"]);
 }
+
+/// The styles are looked through again whenever something else in the document is restyled: an
+/// animation that rests has the values of its last tick then, too, and others start.
+#[test]
+fn a_resting_animation_keeps_its_values_when_others_are_restyled() {
+    use std::time::{Duration, Instant};
+    let (d, _, scroller, target) = animation_doc();
+    let sheet = |css: &str| {
+        let fade = "@keyframes fade { from { opacity: 0 } to { opacity: 1 } }";
+        parse_stylesheet(&format!("{fade} {css}"), Origin::Author)
+    };
+    let resting = sheet("#t { animation: fade 10s linear }");
+    let mut running = Transitions::new();
+    let t0 = Instant::now();
+    running.after_style(&d, &mut compute_styles(&d, &[&resting]), Some(t0));
+    let at = |ms| t0 + Duration::from_millis(ms);
+    let tick = |running: &mut Transitions, ms| {
+        let unseen = &mut |n, _| n == target;
+        let heard = &mut || false;
+        running.tick_seen(at(ms), Unseen { unseen, heard })
+    };
+    let opacity = |running: &Transitions| match running.overrides().value(target, "opacity") {
+        Some(&AnimValue::Number(n)) => (n * 100.0).round(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(tick(&mut running, 100), [target]);
+    assert!(tick(&mut running, 500).is_empty());
+    let changed = running.after_style(&d, &mut compute_styles(&d, &[&resting]), Some(at(500)));
+    assert!(changed.is_empty());
+    assert_eq!(opacity(&running), 1.0);
+
+    // Another starts, and its own rules change.
+    let more = sheet("#t { animation: fade 10s linear } div { animation: fade 1s }");
+    let changed = running.after_style(&d, &mut compute_styles(&d, &[&more]), Some(at(600)));
+    assert_eq!(changed, [scroller]);
+    let faster = sheet("#t { animation: fade 5s linear }");
+    let changed = running.after_style(&d, &mut compute_styles(&d, &[&faster]), Some(at(800)));
+    assert!(changed.contains(&target), "{changed:?}");
+    assert_eq!(opacity(&running), 16.0);
+}

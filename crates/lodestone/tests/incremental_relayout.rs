@@ -207,7 +207,7 @@ fn same_viewport_finishes_edits_without_forcing_another_layout() {
         let p = d.elements_by_tag("p")[0];
         d.set_attribute(p, "class", "tall");
     });
-    assert!(v.debug_read_styles().unwrap());
+    assert!(v.debug_read_styles(false).unwrap());
     v.resize(size);
     v.debug_check_incremental_layout().unwrap();
     assert_eq!(v.document_height(), height + 200.0);
@@ -230,7 +230,7 @@ fn same_viewport_paints_what_a_style_read_laid_out() {
         let t = d.children(d.elements_by_tag("p")[0])[0];
         d.set_text(t, "another word");
     });
-    assert!(!v.debug_read_styles().unwrap());
+    assert!(!v.debug_read_styles(false).unwrap());
     v.resize(size);
     v.debug_check_incremental_layout().unwrap();
     assert!(v.drain_events().is_empty());

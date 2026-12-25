@@ -28,7 +28,7 @@ fn status(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
     )
     .into())
 }
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     pub(super) fn pending_images(&self) -> bool {
         self.ctx
             .get_data::<Delivery>()

@@ -318,6 +318,16 @@ impl Registry {
         self.map.is_empty()
     }
 
+    /// The names that are registered in another way in `other`, or in one of the two.
+    pub(crate) fn differing<'r>(&'r self, other: &'r Registry) -> Vec<&'r str> {
+        let gone = other.names.iter().filter(|n| !self.map.contains_key(*n));
+        let names = self.names.iter().chain(gone);
+        names
+            .filter(|n| self.map.get(*n) != other.map.get(*n))
+            .map(|n| &**n)
+            .collect()
+    }
+
     pub(crate) fn get(&self, name: &str) -> Option<&Registration> {
         self.map.get(name)
     }

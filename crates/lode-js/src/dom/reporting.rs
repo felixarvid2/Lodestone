@@ -27,7 +27,7 @@ fn canceled(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     }
     Ok(JsValue::undefined())
 }
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     pub(crate) fn notify_rejections(&mut self, rows: Vec<Row>) -> Vec<usize> {
         self.ctx
             .insert_data(Pending(RefCell::new(rows), RefCell::default()));
@@ -178,7 +178,7 @@ pub(crate) fn eval_denied(ctx: &mut Context, body: &boa_engine::JsString) {
     }
 }
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     /// Set only the data used by the passive report queue. This never enables compilation.
     pub fn set_compilation_reporting(
         &mut self,

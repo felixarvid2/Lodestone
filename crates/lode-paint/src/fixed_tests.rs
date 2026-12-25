@@ -348,6 +348,7 @@ fn build(root: lode_layout::LayoutBox) -> DisplayList {
         document_width: 100.0,
         canvas_background: Color::WHITE,
         scroll_offsets: Default::default(),
+        tree_order: Default::default(),
     })
 }
 

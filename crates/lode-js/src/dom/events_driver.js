@@ -1,8 +1,9 @@
 (function (begin, step, end, report, reported, takeHost, settle, evaluate) {
   var call = Function.prototype.call.bind(Function.prototype.call);
   function run(target, event) {
-    if (!begin(target, event)) return end(event);
-    var s, r;
+    var s = begin(target, event), r;
+    if (typeof s === 'function') return call(s, target, event);
+    if (!s) return end(event);
     for (;;) {
       s = step(r);
       if (s === undefined) break;

@@ -3,7 +3,7 @@
 //! previews show only shallow data properties without invoking getters.
 //! Lodestone separately bounds the number of messages per page.
 
-use crate::{JsContext, JsError, convert_error};
+use crate::{JsCtx, JsError, convert_error};
 use boa_engine::{
     Context, JsResult, JsString, JsValue, NativeFunction, js_string,
     object::ObjectInitializer,
@@ -317,7 +317,7 @@ fn group_end(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
     Ok(JsValue::undefined())
 }
 
-impl JsContext {
+impl JsCtx<'_> {
     /// Defines the global `console` (see the [module](self)); messages are delivered to
     /// `sink`, on the thread that runs the script, while the script is running. The sink must not
     /// call back into this context. Errors if the realm refuses the definition (not expected).
@@ -375,6 +375,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::JsContext;
     use crate::Limits;
 
     type Log = Rc<RefCell<Vec<(ConsoleLevel, String)>>>;

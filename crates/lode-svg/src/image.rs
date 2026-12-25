@@ -9,6 +9,7 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use lode_image::{DecodedImage, ImageLimits};
 use tiny_skia::{self as sk, Pixmap, Transform};
 
+use crate::canvas::Canvas;
 use crate::style::Style;
 use crate::{DEFAULT_SIZE, MAX_SIDE, N, Scene, Space, attr, fit, length};
 
@@ -111,7 +112,7 @@ impl<'a> Scene<'a> {
     #[inline(never)]
     pub(crate) fn image(
         &mut self,
-        pix: &mut Pixmap,
+        pix: &mut Canvas,
         n: N<'a>,
         s: &Style<'a>,
         sp: Space,
@@ -175,7 +176,7 @@ impl<'a> Scene<'a> {
             shader: sk::Pattern::new(source, sk::SpreadMode::Pad, quality, fade, t),
             ..Default::default()
         };
-        pix.fill_path(&path, &paint, sk::FillRule::Winding, sp.t, None);
+        pix.fill_path(&path, &paint, sk::FillRule::Winding, sp.t);
         Some(())
     }
 }

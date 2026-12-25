@@ -5,7 +5,7 @@ use super::{
     events::{self, EventTargetData, Recv},
     illegal, lazy, type_error,
 };
-use crate::{JsContext, JsError, Value};
+use crate::{JsCtx, JsError, Value};
 use boa_engine::{Context, JsObject, JsResult, JsString, JsValue, object::builtins::JsArray};
 use lode_css::{MediaCondition, Viewport};
 use std::cell::{Cell, RefCell};
@@ -225,7 +225,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
     lazy::delivery(ctx, "__lodeMediaChange", ensure)
 }
 
-impl JsContext {
+impl JsCtx<'_> {
     /// Set the initial CSS viewport before the page's first script.
     pub fn init_viewport(&mut self, viewport: Viewport) {
         if let Some(state) = self.ctx.get_data::<State>() {

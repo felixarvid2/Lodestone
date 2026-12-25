@@ -474,6 +474,59 @@ pub(crate) enum FormState {
     Optional,
 }
 
+/// Those that a change of another control, or what a control belongs to, can change.
+const SHARED_FORM_STATES: [FormState; 9] = [
+    FormState::Checked,
+    FormState::Default,
+    FormState::Indeterminate,
+    FormState::Validity(true, false),
+    FormState::Validity(false, false),
+    FormState::Validity(true, true),
+    FormState::Validity(false, true),
+    FormState::InRange(true),
+    FormState::InRange(false),
+];
+
+impl FormState {
+    /// Its bit in [`Features::form`].
+    fn bit(self) -> u16 {
+        let at = SHARED_FORM_STATES.iter().position(|&s| s == self);
+        at.map_or(0, |i| 1 << i)
+    }
+
+    fn matches(self, doc: &Document, n: NodeId, data: &ElementData) -> bool {
+        use lode_dom::forms as form;
+        match self {
+            FormState::Checked => form::is_checked(doc, n),
+            FormState::Disabled => form::is_disabled(doc, n),
+            FormState::Enabled => form::is_enabled(doc, n),
+            FormState::PlaceholderShown => form::is_placeholder_shown(doc, n),
+            FormState::Default => form::is_default(doc, n),
+            FormState::Indeterminate => form::is_indeterminate(doc, n),
+            FormState::ReadWrite => form::is_read_write(doc, n),
+            // Every HTML element that is not read-write (Selectors 4 / HTML §4.16.3).
+            FormState::ReadOnly => {
+                data.namespace == lode_dom::Namespace::Html && !form::is_read_write(doc, n)
+            }
+            FormState::Validity(valid, user) => doc.matches_validity(n, valid, user),
+            FormState::InRange(inside) => doc.in_range(n) == Some(inside),
+            FormState::Required => form::matches_required(doc, n, true),
+            FormState::Optional => form::matches_required(doc, n, false),
+        }
+    }
+}
+
+/// Which of the form states `asked` (see [`Features::form`]) the element `n` matches.
+pub(crate) fn form_states(doc: &Document, n: NodeId, asked: u16) -> u16 {
+    let Some(data) = doc.element(n) else {
+        return 0;
+    };
+    SHARED_FORM_STATES
+        .iter()
+        .filter(|s| asked & s.bit() != 0 && s.matches(doc, n, data))
+        .fold(0, |bits, s| bits | s.bit())
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Pseudo {
     CustomState(String),
@@ -625,6 +678,13 @@ impl AttrSelector {
 }
 
 impl Compound {
+    /// The class that says most about the elements it matches: the longest, as the one that many
+    /// have is mostly a short prefix (`.dir.x1b2c3`, `.btn.btn-primary`).
+    pub(crate) fn telling_class(&self) -> Option<&str> {
+        let longest = self.classes.iter().max_by_key(|c| c.len());
+        longest.map(String::as_str)
+    }
+
     /// Whether it is of a pseudo-element that has no box here.
     fn is_unrendered(&self) -> bool {
         self.pseudos.contains(&Pseudo::State(State::Unrendered))
@@ -1372,6 +1432,39 @@ fn complex_contains_has(parts: &[Part]) -> bool {
     parts.iter().any(|p| compound_contains_has(&p.compound))
 }
 
+/// `c` without the `S` of `:nth-child(.. of S)` where that is one compound, and that one: of
+/// something below an anchor the siblings are below it too.
+fn own_and_beside(c: &Compound) -> Vec<Compound> {
+    fn split(c: &Compound, beside: &mut Vec<Compound>) -> Compound {
+        let mut own = c.clone();
+        for p in &mut own.pseudos {
+            match p {
+                Pseudo::NthOf { of, .. } => of.retain(|s| match &s[..] {
+                    [only] => {
+                        let s = split(&only.compound, beside);
+                        beside.push(s);
+                        false
+                    }
+                    _ => true,
+                }),
+                Pseudo::Logical(_, args) => {
+                    for a in args {
+                        if let [only] = &mut a[..] {
+                            only.compound = split(&only.compound, beside);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        own
+    }
+    let mut all = Vec::new();
+    let own = split(c, &mut all);
+    all.push(own);
+    all
+}
+
 /// Whether an argument of `:is()` and the like in `c` asks for the place among its siblings of
 /// something other than its subject.
 fn asks_for_places_above(c: &Compound) -> bool {
@@ -1383,7 +1476,7 @@ fn asks_for_places_above(c: &Compound) -> bool {
         })
     }
     c.pseudos.iter().any(|p| match p {
-        Pseudo::Logical(_, args) => args.iter().any(|parts| {
+        Pseudo::Logical(_, args) | Pseudo::NthOf { of: args, .. } => args.iter().any(|parts| {
             let Some((last, above)) = parts.split_last() else {
                 return false;
             };
@@ -1627,8 +1720,9 @@ pub(crate) struct Features {
     /// Something that can depend on any element: too many different `:has()`.
     pub global: bool,
     /// `:checked`, `:default`, `:indeterminate` or validity, also in `:has()`: a change to a form
-    /// control can change them for others (its group, form or fieldset).
-    pub form: bool,
+    /// control can change them for others (its group, form or fieldset). A bit for each (see
+    /// [`FormState::bit`]).
+    pub form: u16,
     /// `:user-valid` or `:user-invalid`, which a state of a control changes.
     pub user_validity: bool,
     pub has: HasRules,
@@ -1677,6 +1771,16 @@ pub(crate) struct HasRule {
 }
 
 impl HasRule {
+    /// What an element needs to be an anchor of it.
+    pub(crate) fn key(&self) -> &AnchorKey {
+        &self.key
+    }
+
+    /// Whether the answer for an anchor is always the same as that of `other`.
+    pub(crate) fn asks_the_same(&self, other: &HasRule) -> bool {
+        (&self.key, self.host, &self.args) == (&other.key, other.host, &other.args)
+    }
+
     /// What the answer for an anchor changes besides the anchor's own style, if anything.
     pub(crate) fn reach(&self) -> Option<crate::has::Reach> {
         match self.pos {
@@ -1684,6 +1788,11 @@ impl HasRule {
             Pos::Anc => Some(crate::has::Reach::Subtree),
             Pos::Sib | Pos::Both => Some(crate::has::Reach::Siblings),
         }
+    }
+
+    /// Whether no element can match the arguments when all have only `names`.
+    pub(crate) fn is_without(&self, names: &NamesOfNew) -> bool {
+        self.args.iter().all(|r| lacks(&r.parts, names))
     }
 
     /// Whether an answer that is `known` stays when elements with `names` are inserted, and
@@ -1711,18 +1820,26 @@ struct Subjects {
 
 /// A name that an element has, the hash of it without its case (see [`folded`]).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-enum Name {
+pub(crate) enum Name {
     Tag(u32),
     Class(u32),
     Id(u32),
     Attr(u32),
 }
 
-/// The names that inserted elements have.
-#[derive(Debug, Default)]
+/// The names that inserted elements have, or those of the document.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct NamesOfNew(std::collections::HashSet<Name>);
 
 impl NamesOfNew {
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn add(&mut self, other: impl Iterator<Item = Name>) {
+        self.0.extend(other);
+    }
+
     /// Of the elements `added` and those below them; `None` when they are more than `most`.
     pub(crate) fn of(
         doc: &Document,
@@ -1738,14 +1855,44 @@ impl NamesOfNew {
                     return None;
                 }
                 let Some(e) = doc.element(n) else { continue };
-                names.insert(Name::Tag(folded(element_local_name(e))));
-                names.extend(e.classes().map(|c| Name::Class(folded(c))));
-                names.extend(e.id().map(|id| Name::Id(folded(id))));
-                names.extend(e.attrs.iter().map(|a| Name::Attr(folded(&a.name))));
+                names.extend(names_of(e));
             }
         }
         Some(NamesOfNew(names))
     }
+}
+
+/// The names that `e` has.
+pub(crate) fn names_of(e: &ElementData) -> impl Iterator<Item = Name> + '_ {
+    std::iter::once(Name::Tag(folded(element_local_name(e))))
+        .chain(e.classes().map(|c| Name::Class(folded(c))))
+        .chain(e.id().map(|id| Name::Id(folded(id))))
+        .chain(e.attrs.iter().map(|a| Name::Attr(folded(&a.name))))
+        // What a selector names is without the prefix.
+        .chain(e.attrs.iter().filter_map(|a| {
+            let (_, local) = a.name.split_once(':')?;
+            Some(Name::Attr(folded(local)))
+        }))
+}
+
+/// Whether a match of `parts` needs an element with a name that is not one of `names`.
+fn lacks(parts: &[Part], names: &NamesOfNew) -> bool {
+    let missing = |n: Name| !names.0.contains(&n);
+    parts.iter().any(|p| {
+        let c = &p.compound;
+        c.ids.iter().any(|id| missing(Name::Id(folded(id))))
+            || c.classes.iter().any(|n| missing(Name::Class(folded(n))))
+            || c.attrs.iter().any(|a| missing(Name::Attr(folded(&a.name))))
+            || c.tag
+                .as_ref()
+                .is_some_and(|t| missing(Name::Tag(folded(t))))
+            || c.pseudos.iter().any(|p| match p {
+                // What is counted is one of what is counted.
+                Pseudo::Logical(Logical::Is | Logical::Where, args)
+                | Pseudo::NthOf { of: args, .. } => args.iter().all(|a| lacks(a, names)),
+                _ => false,
+            })
+    })
 }
 
 /// See [`HasRule::subjects`].
@@ -1766,10 +1913,10 @@ fn subjects_of(args: &[Relative]) -> Option<Subjects> {
 }
 
 /// Adds names of which every element that `c` matches has one; `None` when it asks for none.
-fn name_of(c: &Compound, any_of: &mut Vec<Name>) -> Option<()> {
+pub(crate) fn name_of(c: &Compound, any_of: &mut Vec<Name>) -> Option<()> {
     if let Some(id) = c.ids.first() {
         any_of.push(Name::Id(folded(id)));
-    } else if let Some(class) = c.classes.first() {
+    } else if let Some(class) = c.telling_class() {
         any_of.push(Name::Class(folded(class)));
     } else if let Some(a) = c.attrs.first() {
         any_of.push(Name::Attr(folded(&a.name)));
@@ -1816,7 +1963,7 @@ fn only_names_and_states(c: &Compound) -> bool {
 
 /// Something every anchor of a `:has()` has.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-enum AnchorKey {
+pub(crate) enum AnchorKey {
     #[default]
     Any,
     Tag(String),
@@ -2009,8 +2156,8 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
             AnchorKey::Any
         } else if let Some(id) = c.ids.first() {
             AnchorKey::Id(id.clone())
-        } else if let Some(class) = c.classes.first() {
-            AnchorKey::Class(class.clone())
+        } else if let Some(class) = c.telling_class() {
+            AnchorKey::Class(class.to_string())
         } else if let Some(o) = outer.filter(|o| o.key != AnchorKey::Any) {
             o.key.clone()
         } else {
@@ -2098,7 +2245,9 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                 for part in rels.iter().flat_map(|r| &r.parts) {
                     let to = Targets::default();
                     scan_compound(&part.compound, Pos::Both, None, &to, &mut all);
-                    scan_compound(&part.compound, Pos::Own, None, &to, &mut beyond);
+                    for c in own_and_beside(&part.compound) {
+                        scan_compound(&c, Pos::Own, None, &to, &mut beyond);
+                    }
                 }
                 let mut outer = beyond.anc;
                 outer.add(beyond.sib);
@@ -2106,8 +2255,8 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                 names.add(all.sib);
                 f.text |= all.text;
                 f.dir |= all.dir;
-                // The text next to an anchor can change what is in it (`dir=auto` above both).
-                f.global |= all.dir;
+                // The text next to an anchor can change what is in it, but only below something
+                // that takes its direction from its text, where any change restyles everything.
                 f.form |= all.form;
                 f.user_validity |= all.user_validity;
                 let rule = HasRule {
@@ -2134,7 +2283,7 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
             }
             Pseudo::State(State::Form(s)) => match s {
                 FormState::Checked | FormState::Default | FormState::Indeterminate => {
-                    f.form = true;
+                    f.form |= s.bit();
                     mark(f, pos, |n| n.form_state(to));
                 }
                 FormState::Disabled
@@ -2148,12 +2297,12 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                     mark(f, pos, |n| n.add_state(States::OTHER, to));
                 }
                 FormState::Validity(_, user) => {
-                    f.form = true;
+                    f.form |= s.bit();
                     f.user_validity |= user;
                     mark(f, pos, |n| n.form_state(to));
                 }
                 FormState::InRange(_) => {
-                    f.form = true;
+                    f.form |= s.bit();
                     mark(f, pos, |n| n.form_state(to));
                 }
                 FormState::Required | FormState::Optional => mark(f, pos, |n| {
@@ -3819,7 +3968,7 @@ impl<'a> ElementInfo<'a> {
     /// The element's namespace URI; `None` when it is in no namespace. An inert XML element
     /// resolves its prefix from `xmlns` declarations on itself and its ancestors, spending one
     /// unit of the ancestor budget per element visited; `Err` when the budget runs out.
-    fn namespace_uri(&self, m: &Meter) -> Result<Option<&'a str>, ()> {
+    fn namespace_uri(&self, m: &Meter<'_>) -> Result<Option<&'a str>, ()> {
         match self.data.namespace {
             lode_dom::Namespace::Html => Ok(Some(XHTML_NS)),
             lode_dom::Namespace::Svg => Ok(Some(SVG_NS)),
@@ -3831,7 +3980,7 @@ impl<'a> ElementInfo<'a> {
     /// The namespace URI of an inert XML element from the nearest matching `xmlns`
     /// declaration on the element or an ancestor. The `xml` prefix is fixed; `xmlns` may not
     /// prefix an element. A declaration with an empty URI means no namespace.
-    fn xml_namespace_uri(&self, m: &Meter) -> Result<Option<&'a str>, ()> {
+    fn xml_namespace_uri(&self, m: &Meter<'_>) -> Result<Option<&'a str>, ()> {
         // Namespace-aware trees retain the original expanded name on moves.
         if let Some(uri) = self.doc.xml_namespace(self.node) {
             return Ok((!uri.is_empty()).then_some(uri));
@@ -3872,7 +4021,11 @@ impl<'a> ElementInfo<'a> {
     /// its ancestors, spending one unit of the ancestor budget per element visited (`Err` when
     /// the budget runs out). An unprefixed attribute is in no namespace: the default
     /// namespace never applies to attributes.
-    fn attribute_namespace_uri(&self, a: &'a Attribute, m: &Meter) -> Result<Option<&'a str>, ()> {
+    fn attribute_namespace_uri(
+        &self,
+        a: &'a Attribute,
+        m: &Meter<'_>,
+    ) -> Result<Option<&'a str>, ()> {
         if let Some(uri) = &a.namespace {
             return Ok(Some(&**uri));
         }
@@ -3889,7 +4042,7 @@ impl<'a> ElementInfo<'a> {
     /// The namespace URI bound to `prefix` by the nearest `xmlns:prefix` declaration on the
     /// element or an ancestor; `xml` and `xmlns` are fixed. An empty declaration means no
     /// namespace. Spends one unit of the ancestor budget per element visited.
-    fn xml_prefix_uri(&self, prefix: &str, m: &Meter) -> Result<Option<&'a str>, ()> {
+    fn xml_prefix_uri(&self, prefix: &str, m: &Meter<'_>) -> Result<Option<&'a str>, ()> {
         if prefix == "xml" {
             return Ok(Some(XML_NS));
         }
@@ -3932,7 +4085,7 @@ impl<'a> ElementInfo<'a> {
     /// `xml:lang`) attribute at or above it, trimmed, which an empty value leaves unknown. A
     /// path element inherited it from its parent at construction; a light element looks it up,
     /// one budget unit per ancestor visited.
-    fn language(&self, m: &Meter) -> Option<&'a str> {
+    fn language(&self, m: &Meter<'_>) -> Option<&'a str> {
         if !self.light {
             return self.lang;
         }
@@ -4020,7 +4173,7 @@ fn own_language(data: &ElementData) -> Option<Option<&str>> {
 /// to at most [`MAX_LANG_TAG_BYTES`] bytes and [`MAX_LANG_SUBTAGS`] subtags (see
 /// [`truncate_language_tag`]) and split once: the work per range is then bounded by the range
 /// and the caps, not by the attribute.
-fn matches_lang(ranges: &[String], el: &ElementInfo<'_>, m: &Meter) -> bool {
+fn matches_lang(ranges: &[String], el: &ElementInfo<'_>, m: &Meter<'_>) -> bool {
     let Some(lang) = el.language(m) else {
         return false;
     };
@@ -4122,6 +4275,8 @@ pub(crate) struct MatchBudget {
     remaining: u64,
     /// Node visits left for `:has()` walks, shared by all elements of the document.
     has_remaining: u64,
+    /// The names of the document, if known: what a `:has()` can find.
+    names: Option<std::sync::Arc<NamesOfNew>>,
 }
 
 impl MatchBudget {
@@ -4129,12 +4284,18 @@ impl MatchBudget {
         MatchBudget {
             remaining: steps,
             has_remaining: DEFAULT_HAS_BUDGET,
+            names: None,
         }
     }
 
     /// Whether a budget ran out (results after that depend on the order of the walk).
     pub(crate) fn exhausted(&self) -> bool {
         self.remaining == 0 || self.has_remaining == 0
+    }
+
+    /// Every name that an element of the document has is one of `names`.
+    pub(crate) fn set_names(&mut self, names: Option<std::sync::Arc<NamesOfNew>>) {
+        self.names = names;
     }
 
     /// Sets the per-document budget of `:has()` node visits.
@@ -4149,7 +4310,7 @@ fn is_media(el: &ElementInfo<'_>) -> bool {
         && matches!(el.data.name.as_str(), "audio" | "video")
 }
 
-fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
+fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter<'_>) -> bool {
     match p {
         Pseudo::Nth(n) => {
             let e = el.sibling_index.get(el.doc, el.node);
@@ -4189,27 +4350,7 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
             el.doc.focus_visible() && el.doc.focus() == Some(el.node)
         }
         Pseudo::State(State::FocusWithin) => el.doc.in_chain_of(el.node, el.doc.focus()),
-        Pseudo::State(State::Form(f)) => {
-            use lode_dom::forms as form;
-            let (doc, n) = (el.doc, el.node);
-            match f {
-                FormState::Checked => form::is_checked(doc, n),
-                FormState::Disabled => form::is_disabled(doc, n),
-                FormState::Enabled => form::is_enabled(doc, n),
-                FormState::PlaceholderShown => form::is_placeholder_shown(doc, n),
-                FormState::Default => form::is_default(doc, n),
-                FormState::Indeterminate => form::is_indeterminate(doc, n),
-                FormState::ReadWrite => form::is_read_write(doc, n),
-                // Every HTML element that is not read-write (Selectors 4 / HTML §4.16.3).
-                FormState::ReadOnly => {
-                    el.data.namespace == lode_dom::Namespace::Html && !form::is_read_write(doc, n)
-                }
-                FormState::Validity(valid, user) => doc.matches_validity(n, *valid, *user),
-                FormState::InRange(inside) => doc.in_range(n) == Some(*inside),
-                FormState::Required => form::matches_required(doc, n, true),
-                FormState::Optional => form::matches_required(doc, n, false),
-            }
-        }
+        Pseudo::State(State::Form(f)) => f.matches(el.doc, el.node, el.data),
         Pseudo::State(State::Visited | State::Never | State::Unrendered) => false,
         Pseudo::State(State::Open) => {
             el.data.namespace == lode_dom::Namespace::Html
@@ -4237,9 +4378,11 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
         }
         Pseudo::Logical(Logical::Not, args) => !args.iter().any(|c| matches_complex(c, el, m)),
         Pseudo::Logical(_, args) => args.iter().any(|c| matches_complex(c, el, m)),
-        Pseudo::Has(rels) => rels
-            .iter()
-            .any(|r| !m.exhausted.get() && has_step(&r.parts, 0, r.lead, el, m)),
+        Pseudo::Has(rels) => rels.iter().any(|r| {
+            !m.exhausted.get()
+                && !m.names.is_some_and(|names| lacks(&r.parts, names))
+                && has_step(&r.parts, 0, r.lead, el, m)
+        }),
         // Only the host of the sheet's own tree (see `matches_host`).
         Pseudo::Host(_) | Pseudo::HostContext(_) => false,
         // Always resolved at parse time; matches nothing if one ever slipped through.
@@ -4256,7 +4399,7 @@ fn has_step(
     idx: usize,
     comb: Combinator,
     from: &ElementInfo<'_>,
-    m: &Meter,
+    m: &Meter<'_>,
 ) -> bool {
     let doc = from.doc;
     let candidate = |n: NodeId| -> bool {
@@ -4340,7 +4483,7 @@ fn has_step(
 /// budget, exactly like a `+`/`~` step; when either is spent the whole match call fails
 /// (see [`Meter::exhausted`]), so a long sibling list cannot cost more than
 /// [`MAX_SIBLING_STEPS`] steps per match call, shared with all combinators and nested `of S`.
-fn matches_nth_of(nth: &Nth, of: &[Complex], el: &ElementInfo<'_>, m: &Meter) -> bool {
+fn matches_nth_of(nth: &Nth, of: &[Complex], el: &ElementInfo<'_>, m: &Meter<'_>) -> bool {
     if !of.iter().any(|c| matches_complex(c, el, m)) {
         return false;
     }
@@ -4372,7 +4515,7 @@ fn matches_nth_of(nth: &Nth, of: &[Complex], el: &ElementInfo<'_>, m: &Meter) ->
 
 /// Whether `el` matches the complex argument `c` of a logical pseudo-class, on its own: the
 /// rightmost compound against `el`, then the combinators against the DOM around `el`.
-fn matches_complex(c: &Complex, el: &ElementInfo<'_>, m: &Meter) -> bool {
+fn matches_complex(c: &Complex, el: &ElementInfo<'_>, m: &Meter<'_>) -> bool {
     let last = c.len() - 1;
     if !matches_compound(&c[last].compound, el, m) {
         return false;
@@ -4388,7 +4531,7 @@ fn matches_complex(c: &Complex, el: &ElementInfo<'_>, m: &Meter) -> bool {
 }
 
 /// Parent step of [`dom_left`]: spends one global unit and one complex-argument step.
-fn spend_ancestor(m: &Meter) -> bool {
+fn spend_ancestor(m: &Meter<'_>) -> bool {
     match m.complex_steps.get().checked_sub(1) {
         Some(r) if m.spend() => {
             m.complex_steps.set(r);
@@ -4404,7 +4547,7 @@ fn spend_ancestor(m: &Meter) -> bool {
 /// Like [`match_left`] but for arguments of logical pseudo-classes: `parts[idx]` matches
 /// `cur`, and the parts left of it are matched against the DOM around `cur` (its parent chain
 /// and previous siblings), not against the cascade's path.
-fn dom_left(parts: &[Part], idx: usize, cur: &ElementInfo<'_>, m: &Meter) -> Outcome {
+fn dom_left(parts: &[Part], idx: usize, cur: &ElementInfo<'_>, m: &Meter<'_>) -> Outcome {
     if idx == 0 {
         return Outcome::Match;
     }
@@ -4496,7 +4639,7 @@ fn can_match_host(s: &Complex) -> bool {
 /// Whether the host `el`, seen from inside its tree, matches `c`: only what is made of `:host`,
 /// `:host()`, `:host-context()` and `:scope`, also inside `:is()`, `:where()` and `:not()`, and
 /// narrowed by `:has()`.
-fn matches_host(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
+fn matches_host(c: &Compound, el: &ElementInfo<'_>, m: &Meter<'_>) -> bool {
     if c.tag.is_some()
         || c.root
         || !(c.ids.is_empty() && c.classes.is_empty() && c.attrs.is_empty())
@@ -4549,7 +4692,7 @@ fn matches_host(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
     named
 }
 
-fn matches_compound(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
+fn matches_compound(c: &Compound, el: &ElementInfo<'_>, m: &Meter<'_>) -> bool {
     if el.host {
         return matches_host(c, el, m);
     }
@@ -4643,7 +4786,7 @@ enum Outcome {
 /// Work counters of one [`matches`] call. Interior mutability lets compound tests (which
 /// can walk siblings for `:nth-child(.. of S)`) spend from the same budget as the combinator
 /// walk. The global budget is copied in at the start and written back at the end.
-struct Meter {
+struct Meter<'n> {
     /// Remaining global budget (a copy of [`MatchBudget`]).
     global: Cell<u64>,
     /// Sibling steps still allowed for this match call ([`MAX_SIBLING_STEPS`] at the start).
@@ -4659,9 +4802,11 @@ struct Meter {
     has_call: Cell<u32>,
     /// The scoping root that `:scope` matches; `None` makes it match the document element.
     scope: Option<NodeId>,
+    /// See [`MatchBudget::names`].
+    names: Option<&'n NamesOfNew>,
 }
 
-impl Meter {
+impl Meter<'_> {
     /// Spends one `:has()` node visit; running out of the call or document budget fails the
     /// match as a whole.
     fn spend_has(&self) -> bool {
@@ -4708,7 +4853,7 @@ impl Meter {
 /// Immutable path plus counters of one [`matches`] call.
 struct Walk<'p, 'a, 'm> {
     path: &'p [ElementInfo<'a>],
-    m: &'m Meter,
+    m: &'m Meter<'m>,
 }
 
 impl Walk<'_, '_, '_> {
@@ -4853,7 +4998,7 @@ pub(crate) fn matches_across(
 fn metered(
     budget: &mut MatchBudget,
     scope: Option<NodeId>,
-    f: impl FnOnce(&Meter) -> bool,
+    f: impl FnOnce(&Meter<'_>) -> bool,
 ) -> bool {
     let meter = Meter {
         global: Cell::new(budget.remaining),
@@ -4863,6 +5008,7 @@ fn metered(
         has_global: Cell::new(budget.has_remaining),
         has_call: Cell::new(MAX_HAS_VISITS),
         scope,
+        names: budget.names.as_deref(),
     };
     let result = f(&meter);
     budget.remaining = meter.global.get();
@@ -4874,7 +5020,7 @@ fn matches_with(
     sel: &Selector,
     path: &[ElementInfo<'_>],
     filter: &AncestorFilter,
-    meter: &Meter,
+    meter: &Meter<'_>,
     pos: usize,
     last: usize,
 ) -> bool {

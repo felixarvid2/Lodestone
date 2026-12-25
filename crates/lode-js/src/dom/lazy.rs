@@ -105,6 +105,7 @@ static BINDINGS: &[&Binding] = &[
     &super::fetch::TASKS,
     &super::fetch::API,
     &super::fetch::XHR,
+    &super::fetch::CACHES,
     &super::fetch::EVENT_SOURCE,
     &super::fetch::WEB_SOCKET,
     &super::workers::BINDING,
