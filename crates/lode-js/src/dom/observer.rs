@@ -263,7 +263,11 @@ fn record(
         .property(js_string!("type"), JsString::from(kind), attr)
         .property(js_string!("target"), wrap(doc, r.target())?, attr)
         .property(js_string!("attributeName"), string_or_null(name), attr)
-        .property(js_string!("attributeNamespace"), JsValue::null(), attr)
+        .property(
+            js_string!("attributeNamespace"),
+            string_or_null(r.attribute_namespace.clone()),
+            attr,
+        )
         .property(
             js_string!("oldValue"),
             if old {
@@ -366,7 +370,9 @@ impl State {
                         continue;
                     }
                     let cost = match &r.mutation {
-                        Mutation::Attribute { name, .. } => name.len(),
+                        Mutation::Attribute { name, .. } => {
+                            name.len() + r.attribute_namespace.as_ref().map_or(0, String::len)
+                        }
                         Mutation::Children { added, removed, .. } => {
                             (added.len() + removed.len()) * size_of::<NodeId>()
                         }

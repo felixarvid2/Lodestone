@@ -81,7 +81,11 @@ impl Registration {
         }
         match &r.mutation {
             Mutation::Attribute { name, .. }
-                if opt.attributes && opt.filter.as_ref().is_none_or(|f| f.contains(name)) =>
+                if opt.attributes
+                    && opt
+                        .filter
+                        .as_ref()
+                        .is_none_or(|f| r.attribute_namespace.is_none() && f.contains(name)) =>
             {
                 Some(opt.old_attribute)
             }

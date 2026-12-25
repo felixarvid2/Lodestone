@@ -1419,6 +1419,17 @@ impl Document {
         previous: Option<NodeId>,
         next: Option<NodeId>,
     ) {
+        self.record_change(m, old, previous, next, None);
+    }
+
+    fn record_change(
+        &mut self,
+        m: Mutation,
+        old: Option<&str>,
+        previous: Option<NodeId>,
+        next: Option<NodeId>,
+        attribute: Option<observations::AttributeName>,
+    ) {
         if let Mutation::Attribute { node, name } = &m {
             // Another value of an attribute that stays names nothing new (and see
             // `remove_matching_attribute`).
@@ -1470,7 +1481,7 @@ impl Document {
         self.forget_style_sheets(&m);
         self.shadow_change(&m);
         self.react(&m, old);
-        self.observe_change(&m, old, previous, next);
+        self.observe_change(&m, old, previous, next, attribute);
         self.log_only(m);
     }
 
@@ -1668,6 +1679,8 @@ impl Document {
         from_cssom: bool,
     ) -> bool {
         let blocked = self.inline_styles_blocked;
+        let observing = self.log.observations.is_some();
+        let mut observed = None;
         let lowered = name.to_ascii_lowercase();
         // Attribute writes clear an explicit reference, including same-value writes.
         self.clear_invoker_attribute(id, &lowered);
@@ -1687,6 +1700,7 @@ impl Document {
             Lookup::Plain => a.is_plain() && a.matches_dom(ns, name),
             Lookup::Folded => a.is_plain() && a.name.eq_ignore_ascii_case(name),
         }) {
+            observed = observing.then(|| observations::AttributeName::capture(a, ns));
             let counts = std::mem::replace(&mut a.from_cssom, from_cssom);
             if a.value == value && (counts == from_cssom || !blocked) {
                 // A same-value write is observable but needs no restyle.
@@ -1694,14 +1708,16 @@ impl Document {
                     self.reset_canvas(id, name)
                 }
                 self.react(&change, Some(&value));
-                self.observe_change(&change, Some(&value), None, None);
+                self.observe_change(&change, Some(&value), None, None, observed);
                 return true;
             }
             local = a.prefix.is_some().then(|| a.name.to_ascii_lowercase());
             Some(std::mem::replace(&mut a.value, value))
         } else {
             if by != Lookup::Folded && ns != Namespace::Html {
-                e.attrs.push(Attribute::adjusted(None, name, value));
+                let a = Attribute::adjusted(None, name, value);
+                observed = observing.then(|| observations::AttributeName::capture(&a, ns));
+                e.attrs.push(a);
             } else {
                 e.set_attr(name, value);
             }
@@ -1712,7 +1728,7 @@ impl Document {
         };
         let opened = name.eq_ignore_ascii_case("open") && old.is_none();
         let regroup = name.eq_ignore_ascii_case("name");
-        self.record_detail(change, old.as_deref(), None, None);
+        self.record_change(change, old.as_deref(), None, None, observed);
         self.log_local_name(id, local);
         if (opened || regroup)
             && self.is_details(id)
@@ -1749,9 +1765,11 @@ impl Document {
     /// is written with [`Document::set_qualified_attribute`]. Returns false if `id` is not an
     /// element.
     pub fn set_namespaced_attribute(&mut self, id: NodeId, new: Attribute) -> bool {
+        let observing = self.log.observations.is_some();
         let Some(NodeData::Element(e)) = self.get_mut(id).map(|n| &mut n.data) else {
             return false;
         };
+        let observed = observing.then(|| observations::AttributeName::capture(&new, e.namespace));
         let change = Mutation::Attribute {
             node: id,
             name: new.qualified_name().to_ascii_lowercase(),
@@ -1770,7 +1788,7 @@ impl Document {
                 None
             }
         };
-        self.record_detail(change, old.as_deref(), None, None);
+        self.record_change(change, old.as_deref(), None, None, observed);
         self.log_local_name(id, local);
         true
     }
@@ -1800,17 +1818,20 @@ impl Document {
         id: NodeId,
         matches: impl Fn(&Attribute, Namespace) -> bool,
     ) -> bool {
+        let observing = self.log.observations.is_some();
         let Some(NodeData::Element(e)) = self.get_mut(id).map(|n| &mut n.data) else {
             return false;
         };
         match e.attrs.iter().position(|a| matches(a, e.namespace)) {
             Some(i) => {
                 let removed = e.attrs.remove(i);
+                let observed =
+                    observing.then(|| observations::AttributeName::capture(&removed, e.namespace));
                 self.names_changed(id);
                 self.clear_invoker_attribute(id, &removed.name);
                 self.forget_attribute_start(id, &removed.name);
                 self.aria.clear(id, &removed.name, false);
-                self.record_detail(
+                self.record_change(
                     Mutation::Attribute {
                         node: id,
                         name: removed.name.to_ascii_lowercase(),
@@ -1818,6 +1839,7 @@ impl Document {
                     Some(&removed.value),
                     None,
                     None,
+                    observed,
                 );
                 if removed.prefix.is_some() {
                     // Observers have the local name. Selectors ask for the whole name, by which
@@ -1891,7 +1913,7 @@ impl Document {
             let old = std::mem::replace(t, text);
             self.record_detail(change, Some(&old), None, None);
         } else {
-            self.observe_change(&change, Some(&text), None, None);
+            self.observe_change(&change, Some(&text), None, None, None);
         }
         true
     }
