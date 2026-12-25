@@ -555,7 +555,11 @@ fn replace(shared: &Shared, parent: NodeId, node: NodeId, child: NodeId) -> JsRe
     doc.detach(child);
     doc.insert_before(parent, node, reference)
         .map_err(|e| dom_error(shared, e))?;
-    doc.finish_replacement(start, parent, previous, reference);
+    // Replacing a child with itself adopts it first. Its removal and
+    // reinsertion are separately observable, even though its position stays.
+    if node != child {
+        doc.finish_replacement(start, parent, previous, reference);
+    }
     shared.scripts.borrow_mut().inserted(&doc, parent, node);
     Ok(())
 }
