@@ -7341,9 +7341,9 @@ impl Stylesheet {
         self.cq_units || self.has_container_queries()
     }
     /// Whether all that the sheet does to the styles is that its rules match elements, that its
-    /// keyframes have a name, and that its layers have an order (see [`restyle`]). `across`: the
-    /// elements may also be in other trees than the sheet.
-    pub(crate) fn only_adds_rules(&self, across: bool) -> bool {
+    /// keyframes have a name, and that its layers have an order (see [`restyle`]). `of_tree`: the
+    /// sheet is of a shadow tree, of which everything is restyled.
+    pub(crate) fn only_adds_rules(&self, of_tree: bool) -> bool {
         let SheetContent {
             // Read by the caller, for the SVG images of the page.
             svg_presentation: _,
@@ -7374,15 +7374,17 @@ impl Stylesheet {
             mentions: _,
         } = &*self.content;
         let plain = |s: &selector::Selector| {
-            s.highlight_name.is_none() && (across || s.crosses().is_none())
+            s.highlight_name.is_none() && (of_tree || s.crosses().is_none())
         };
-        *origin == Origin::Author
-            && scopes.is_empty()
-            && counter_styles.is_empty()
+        // Only those of the document count, but for `@position-try`, which its tree uses.
+        let names_nothing = counter_styles.is_empty()
             && position_tries.is_empty()
             && palettes.is_empty()
             && feature_values.is_empty()
-            && properties.is_empty()
+            && properties.is_empty();
+        *origin == Origin::Author
+            && scopes.is_empty()
+            && (of_tree || names_nothing)
             && rules
                 .iter()
                 .all(|r| !r.starting && r.selectors.iter().all(plain))

@@ -426,15 +426,20 @@ fn sheets_of_trees_that_come_and_go_restyle_their_trees() {
         ":host { --k: var(--m); left: var(--m) } p { width: var(--k) }",
         "::slotted(.a) { height: var(--k) } slot { --m: 8px } b { height: var(--m) }",
         ".a { margin: var(--m) } :host(.h) > * { padding: var(--k) } ::part(q) { top: var(--k) }",
+        // Rules that count in the document only, and one for its tree.
+        "@property --m { syntax: '<length>'; inherits: true; initial-value: 5px } \
+         @counter-style c { system: cyclic; symbols: x } p { list-style-type: c; left: var(--m) }",
+        "@position-try --t { left: anchor(right); width: 7px } \
+         .a { position: absolute; position-try-fallbacks: --t }",
     ];
     let pool: Vec<Stylesheet> = css
         .iter()
         .map(|c| parse_stylesheet(c, Origin::Author))
         .collect();
     // For each sheet: whether the document has it, and which trees do.
-    let mut places = [[false; 5]; 8];
+    let mut places = [[false; 5]; 10];
     places[0][0] = true;
-    let sheets = |places: &[[bool; 5]; 8]| {
+    let sheets = |places: &[[bool; 5]; 10]| {
         let mut out = Vec::new();
         for (sheet, at) in pool.iter().zip(places) {
             if at[0] {
@@ -463,8 +468,8 @@ fn sheets_of_trees_that_come_and_go_restyle_their_trees() {
         seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
         (seed >> 16) as usize % n
     };
-    for step in 0..240 {
-        let (i, j) = (next(8), next(5));
+    for step in 0..320 {
+        let (i, j) = (next(10), next(5));
         if next(2) == 0 {
             places[i][j] = !places[i][j];
         }

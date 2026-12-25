@@ -474,6 +474,59 @@ pub(crate) enum FormState {
     Optional,
 }
 
+/// Those that a change of another control, or what a control belongs to, can change.
+const SHARED_FORM_STATES: [FormState; 9] = [
+    FormState::Checked,
+    FormState::Default,
+    FormState::Indeterminate,
+    FormState::Validity(true, false),
+    FormState::Validity(false, false),
+    FormState::Validity(true, true),
+    FormState::Validity(false, true),
+    FormState::InRange(true),
+    FormState::InRange(false),
+];
+
+impl FormState {
+    /// Its bit in [`Features::form`].
+    fn bit(self) -> u16 {
+        let at = SHARED_FORM_STATES.iter().position(|&s| s == self);
+        at.map_or(0, |i| 1 << i)
+    }
+
+    fn matches(self, doc: &Document, n: NodeId, data: &ElementData) -> bool {
+        use lode_dom::forms as form;
+        match self {
+            FormState::Checked => form::is_checked(doc, n),
+            FormState::Disabled => form::is_disabled(doc, n),
+            FormState::Enabled => form::is_enabled(doc, n),
+            FormState::PlaceholderShown => form::is_placeholder_shown(doc, n),
+            FormState::Default => form::is_default(doc, n),
+            FormState::Indeterminate => form::is_indeterminate(doc, n),
+            FormState::ReadWrite => form::is_read_write(doc, n),
+            // Every HTML element that is not read-write (Selectors 4 / HTML §4.16.3).
+            FormState::ReadOnly => {
+                data.namespace == lode_dom::Namespace::Html && !form::is_read_write(doc, n)
+            }
+            FormState::Validity(valid, user) => doc.matches_validity(n, valid, user),
+            FormState::InRange(inside) => doc.in_range(n) == Some(inside),
+            FormState::Required => form::matches_required(doc, n, true),
+            FormState::Optional => form::matches_required(doc, n, false),
+        }
+    }
+}
+
+/// Which of the form states `asked` (see [`Features::form`]) the element `n` matches.
+pub(crate) fn form_states(doc: &Document, n: NodeId, asked: u16) -> u16 {
+    let Some(data) = doc.element(n) else {
+        return 0;
+    };
+    SHARED_FORM_STATES
+        .iter()
+        .filter(|s| asked & s.bit() != 0 && s.matches(doc, n, data))
+        .fold(0, |bits, s| bits | s.bit())
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Pseudo {
     CustomState(String),
@@ -1634,8 +1687,9 @@ pub(crate) struct Features {
     /// Something that can depend on any element: too many different `:has()`.
     pub global: bool,
     /// `:checked`, `:default`, `:indeterminate` or validity, also in `:has()`: a change to a form
-    /// control can change them for others (its group, form or fieldset).
-    pub form: bool,
+    /// control can change them for others (its group, form or fieldset). A bit for each (see
+    /// [`FormState::bit`]).
+    pub form: u16,
     /// `:user-valid` or `:user-invalid`, which a state of a control changes.
     pub user_validity: bool,
     pub has: HasRules,
@@ -2194,7 +2248,7 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
             }
             Pseudo::State(State::Form(s)) => match s {
                 FormState::Checked | FormState::Default | FormState::Indeterminate => {
-                    f.form = true;
+                    f.form |= s.bit();
                     mark(f, pos, |n| n.form_state(to));
                 }
                 FormState::Disabled
@@ -2208,12 +2262,12 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                     mark(f, pos, |n| n.add_state(States::OTHER, to));
                 }
                 FormState::Validity(_, user) => {
-                    f.form = true;
+                    f.form |= s.bit();
                     f.user_validity |= user;
                     mark(f, pos, |n| n.form_state(to));
                 }
                 FormState::InRange(_) => {
-                    f.form = true;
+                    f.form |= s.bit();
                     mark(f, pos, |n| n.form_state(to));
                 }
                 FormState::Required | FormState::Optional => mark(f, pos, |n| {
@@ -4261,27 +4315,7 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter<'_>) -> bool {
             el.doc.focus_visible() && el.doc.focus() == Some(el.node)
         }
         Pseudo::State(State::FocusWithin) => el.doc.in_chain_of(el.node, el.doc.focus()),
-        Pseudo::State(State::Form(f)) => {
-            use lode_dom::forms as form;
-            let (doc, n) = (el.doc, el.node);
-            match f {
-                FormState::Checked => form::is_checked(doc, n),
-                FormState::Disabled => form::is_disabled(doc, n),
-                FormState::Enabled => form::is_enabled(doc, n),
-                FormState::PlaceholderShown => form::is_placeholder_shown(doc, n),
-                FormState::Default => form::is_default(doc, n),
-                FormState::Indeterminate => form::is_indeterminate(doc, n),
-                FormState::ReadWrite => form::is_read_write(doc, n),
-                // Every HTML element that is not read-write (Selectors 4 / HTML §4.16.3).
-                FormState::ReadOnly => {
-                    el.data.namespace == lode_dom::Namespace::Html && !form::is_read_write(doc, n)
-                }
-                FormState::Validity(valid, user) => doc.matches_validity(n, *valid, *user),
-                FormState::InRange(inside) => doc.in_range(n) == Some(*inside),
-                FormState::Required => form::matches_required(doc, n, true),
-                FormState::Optional => form::matches_required(doc, n, false),
-            }
-        }
+        Pseudo::State(State::Form(f)) => f.matches(el.doc, el.node, el.data),
         Pseudo::State(State::Visited | State::Never | State::Unrendered) => false,
         Pseudo::State(State::Open) => {
             el.data.namespace == lode_dom::Namespace::Html

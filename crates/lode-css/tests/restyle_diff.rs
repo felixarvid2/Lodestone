@@ -2051,6 +2051,31 @@ fn form_states_follow_controls_that_come_and_go() {
     assert!(incremental > 600, "{incremental}");
 }
 
+/// Once the states of the controls are known, only those that changed are restyled.
+#[test]
+fn form_controls_whose_state_stays_are_not_restyled() {
+    let html = "<form>".to_string() + &"<p><input type=checkbox><b><i></i></b></p>".repeat(50);
+    let css = "input:checked + b { left: 1px } :checked ~ .no { left: 2px }";
+    let sheet = parse_stylesheet(css, Origin::Author);
+    let sheets = [user_agent_stylesheet(), &sheet];
+    let mut doc = lode_html::parse_document(&html).document;
+    doc.enable_mutation_log();
+    let inputs: Vec<NodeId> = elements(&doc)
+        .into_iter()
+        .filter(|&n| doc.is_element(n, "input"))
+        .collect();
+    let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+    for (i, &n) in inputs.iter().enumerate().take(5) {
+        doc.set_attribute(n, "checked", "");
+        let batch = doc.take_mutations();
+        let roots = roots_from_mutations(&doc, &batch).unwrap();
+        let done = restyle(&doc, &sheets, VP, &mut styled, &roots).unwrap();
+        assert!(i == 0 || done.recomputed < 6, "{i}: {}", done.recomputed);
+        let full = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+        assert_eq!(styled.first_difference(&full, &doc), None);
+    }
+}
+
 #[test]
 fn the_answer_of_a_has_is_not_kept_while_nobody_asks() {
     // While `a` is no anchor, its answer changes unseen.

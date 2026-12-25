@@ -445,21 +445,42 @@ fn is_form_attribute(name: &str) -> bool {
     )
 }
 
-/// Every element that can match a form state, as changed by [`FORM_STATE`].
-fn form_state_roots(doc: &Document) -> Vec<DirtyRoot> {
-    let mut found = Vec::new();
-    let mut stack = vec![doc.flat_children(doc.root())];
-    while let Some(top) = stack.last_mut() {
-        let Some(n) = top.next() else {
-            stack.pop();
-            continue;
-        };
-        if has_form_state(doc, n) {
-            found.push(DirtyRoot::new(n).attr(FORM_STATE));
+/// The form states of the controls when the styles were computed.
+#[derive(Clone, Debug)]
+pub(crate) struct FormStates {
+    /// The states that were looked at (see `Features::form`).
+    asked: u16,
+    of: lode_dom::NodeMap<u16>,
+}
+
+impl FormStates {
+    /// The elements in the flat tree that can match one of the states `asked`.
+    fn now(doc: &Document, asked: u16) -> FormStates {
+        let mut of = lode_dom::NodeMap::default();
+        let mut stack = vec![doc.flat_children(doc.root())];
+        while let Some(top) = stack.last_mut() {
+            let Some(n) = top.next() else {
+                stack.pop();
+                continue;
+            };
+            if has_form_state(doc, n) {
+                of.insert(n, crate::selector::form_states(doc, n, asked));
+            }
+            stack.push(doc.flat_children(n));
         }
-        stack.push(doc.flat_children(n));
+        FormStates { asked, of }
     }
-    found
+
+    /// The elements of which a state is not known to be what it was in `before`, as changed by
+    /// [`FORM_STATE`].
+    fn changed_from(&self, before: Option<&FormStates>) -> Vec<DirtyRoot> {
+        let before = before.filter(|b| b.asked == self.asked);
+        self.of
+            .iter()
+            .filter(|&(n, now)| before.and_then(|b| b.of.get(n)) != Some(now))
+            .map(|(&n, _)| DirtyRoot::new(n).attr(FORM_STATE))
+            .collect()
+    }
 }
 
 /// The `Features` of every selector of `sheets` (and of their `@scope` preludes).
@@ -921,7 +942,12 @@ fn tree_roots(doc: &Document, old: &[Stylesheet], new: &[&Stylesheet]) -> Option
         if a.len() == b.len() && a.iter().zip(b).all(same) {
             continue;
         }
-        if !a.iter().chain(b).all(|s| s.1.only_adds_rules(true)) {
+        let in_other = |s: &(u32, &Stylesheet), other: &[(u32, &Stylesheet)]| {
+            other.iter().any(|o| same((s, o)))
+        };
+        let mut differ =
+            (a.iter().filter(|s| !in_other(s, b))).chain(b.iter().filter(|s| !in_other(s, a)));
+        if !differ.all(|s| s.1.only_adds_rules(true)) {
             return None;
         }
         if let Some(host) = doc.get(root).and_then(|r| r.parent())
@@ -1003,6 +1029,7 @@ fn restyle_from(
             sheets: Vec::new(),
             sets: inc.sets.clone(),
             has: Default::default(),
+            forms: None,
             sizes: inc.sizes.clone(),
             ok: inc.ok,
         }
@@ -1047,9 +1074,12 @@ fn restyle_from(
     }
     // Which controls are checked or valid can have changed anywhere in the document.
     let mut with_forms = Vec::new();
-    let roots = if features.form && roots.iter().any(form) {
+    let roots = if features.form != 0 && roots.iter().any(form) {
+        let now = FormStates::now(doc, features.form);
+        let kept = &mut styled.inc_mut()?.forms;
         with_forms.extend_from_slice(roots);
-        with_forms.extend(form_state_roots(doc));
+        with_forms.extend(now.changed_from(kept.as_ref()));
+        *kept = Some(now);
         &with_forms[..]
     } else {
         roots
@@ -1480,17 +1510,17 @@ mod tests {
     fn form_states_are_told_apart_and_has_is_not_global() {
         let f =
             features("details:not(:has(> summary)) { color: red } .x:has(+ .a) p { color: red }");
-        assert!(!f.global && !f.form && !f.text);
+        assert!(!f.global && f.form == 0 && !f.text);
         assert_eq!(f.has.all().len(), 2);
         assert_eq!(f.has.all()[0].reach(), None);
         assert_eq!(f.has.all()[1].reach(), Some(Reach::Subtree));
         assert!(features(".x:has(.a:empty) { color: red }").text);
-        assert!(features("form:has(input:checked) { color: red }").form);
-        assert!(features("input:checked { color: red }").form);
+        assert!(features("form:has(input:checked) { color: red }").form != 0);
+        assert!(features("input:checked { color: red }").form != 0);
         assert!(!features("input:invalid { color: red }").user_validity);
         assert!(features("input:user-invalid { color: red }").user_validity);
         let f = features("input:required { color: red }");
-        assert!(!f.form && !f.global);
+        assert!(f.form == 0 && !f.global);
     }
 
     #[test]

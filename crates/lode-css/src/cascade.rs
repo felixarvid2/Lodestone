@@ -6705,6 +6705,8 @@ pub(crate) struct IncState {
     pub sets: Arc<crate::trees::KeptSets>,
     /// What is known of the `:has()` anchors.
     pub has: crate::has::Answers,
+    /// The states of the form controls, once one may have changed.
+    pub forms: Option<crate::restyle::FormStates>,
     /// The container sizes the styles were computed with, when they can depend on them (see
     /// [`crate::needs_container_pass`]).
     pub sizes: Option<std::sync::Arc<crate::ContainerSizes>>,
@@ -8934,6 +8936,7 @@ fn run_with_budget(
         sheets: sheets.iter().map(|&s| s.clone()).collect(),
         sets: kept,
         has,
+        forms: None,
         sizes: crate::needs_container_pass(doc, sheets)
             .then(|| std::sync::Arc::new(containers.clone())),
         ok,
