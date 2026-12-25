@@ -1748,6 +1748,41 @@ fn a_script_that_asks_for_layout_leaves_the_paint_to_the_update() {
     });
 }
 
+/// A question about the styles leaves the layout for the first that needs it.
+#[test]
+fn styles_and_sizes_asked_in_turns_while_it_parses() {
+    big_stack(|| {
+        let (_v, m) = load(
+            "<style>#a{width:50%;color:red}#a.b{width:25%;color:blue;display:flow-root}
+             #c{height:auto}</style>
+             <div style='width:400px'><div id=a><p id=c style='margin:0;height:10px'></p></div></div>
+             <script>
+             const out = [], a = document.getElementById('a'), c = document.getElementById('c');
+             const s = getComputedStyle(a);
+             out.push(s.color, a.offsetWidth, s.width);
+             a.className = 'b';
+             out.push(s.color, s.display, s.width, a.offsetWidth);
+             c.style.height = '30px';
+             out.push(s.display, a.offsetHeight);
+             a.style.color = 'lime';
+             out.push(s.color, a.offsetHeight);
+             a.append(document.createElement('hr'));
+             out.push(getComputedStyle(a.lastChild).display, a.lastChild.offsetTop > 29);
+             c.style.height = '20px';
+             out.push(s.color); a.className = ''; out.push(s.display, s.width, c.offsetHeight);
+             console.log(out.join())
+             </script>",
+        );
+        assert_eq!(
+            m,
+            [
+                "rgb(255, 0, 0),200,200px,rgb(0, 0, 255),flow-root,100px,100,flow-root,30,\
+              rgb(0, 255, 0),30,block,true,rgb(0, 255, 0),block,200px,20"
+            ]
+        );
+    });
+}
+
 #[test]
 fn a_small_page_can_measure_often_while_it_parses() {
     big_stack(|| {
