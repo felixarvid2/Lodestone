@@ -139,6 +139,8 @@ checked on the tested commit.
   origins at a time instead of four, and messages between them are structured clones of up to 1 MiB
   (D26). SVG files may define entities of plain text and be 4 MiB. Gate 3: the fuzzer found text left
   as it was painted when the host repeated its size after a script had read a style, corrected.
+  Images that nothing shows make room for new ones once a page has used half of its budget. A page that
+  goes on before it has loaded replaces its history entry, so Back does not lead to it.
 - 2026-12-24, late evening: gate 2 and gate 6, limits and policies the owner left to the agent.
   A page in the sandbox may leave for another origin by script, refresh and form (D23). A site is a
   registrable domain, so a form from `www` to `login` of one shop keeps its cookies. `style-src` hashes match.

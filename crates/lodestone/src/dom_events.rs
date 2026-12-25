@@ -724,6 +724,11 @@ impl View {
         self.fire_sheet_events();
         self.run_in_page(|host, doc| host.set_ready(doc, lode_js::dom::ReadyState::Complete));
         self.dom_dispatch(HostTarget::Window, &HostEvent::new("load", false, false));
+        if let Some(host) = self.page.as_ref().and_then(|p| p.script.as_ref())
+            && let Some(navigation) = &host.navigation
+        {
+            navigation.model.borrow_mut().set_loaded();
+        }
         self.dom_dispatch(
             HostTarget::Window,
             &HostEvent::new("pageshow", false, false),

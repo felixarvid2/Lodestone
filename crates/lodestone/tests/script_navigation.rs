@@ -43,6 +43,13 @@ fn page(html: &str) -> (View, Arc<MockFetcher>) {
     (v, mock)
 }
 
+/// [`page`] after its `load` event: what a script navigates to then gets a history entry.
+fn loaded(html: &str) -> (View, Arc<MockFetcher>) {
+    let (mut v, mock) = page(html);
+    pump(&mut v);
+    (v, mock)
+}
+
 fn respond(mock: &MockFetcher, url: &str, body: &str) {
     mock.respond(url, 200, &[("Content-Type", "text/html")], body.as_bytes());
 }
@@ -212,7 +219,7 @@ fn traversal_dispatches_state_before_hash_and_keeps_the_realm() {
 #[test]
 fn hash_updates_replace_or_push_and_removing_a_fragment_does_not_reload() {
     big_stack(|| {
-        let (mut v, mock) = page("");
+        let (mut v, mock) = loaded("");
         run(
             &mut v,
             "window.onhashchange=()=>console.log(location.href, history.length); location.hash='one two'",
@@ -250,7 +257,7 @@ fn assignments_resolve_at_call_time_and_only_the_latest_navigation_runs() {
                 "https://a.test/dir/page?a=b%20c#start",
             ),
         ] {
-            let (mut v, mock) = page("<base href='/other/'>");
+            let (mut v, mock) = loaded("<base href='/other/'>");
             respond(
                 &mock,
                 target,
@@ -268,6 +275,39 @@ fn assignments_resolve_at_call_time_and_only_the_latest_navigation_runs() {
             assert_eq!(url(&v), "https://a.test/third");
             v.go_back().unwrap();
             assert_eq!(url(&v), PAGE);
+        }
+    });
+}
+
+/// As in browsers: Back does not lead to a page that only passed the user on.
+#[test]
+fn a_page_that_goes_on_before_it_has_loaded_replaces_its_history_entry() {
+    big_stack(|| {
+        for (html, back) in [
+            ("<script>location.href='/next'</script>", false),
+            ("<script>location='/next'</script>", false),
+            (
+                "<script>onload=()=>location.assign('/next')</script>",
+                false,
+            ),
+            (
+                "<script>onload=()=>setTimeout(()=>location.assign('/next'))</script>",
+                true,
+            ),
+        ] {
+            let (mut v, mock) = loaded("<p>first</p>");
+            respond(&mock, "https://a.test/next", "<p>next</p>");
+            respond(&mock, "https://a.test/pass", html);
+            run(&mut v, "location.href='/pass'");
+            for _ in 0..6 {
+                pump(&mut v);
+            }
+            assert_eq!(url(&v), "https://a.test/next", "{html}");
+            v.go_back();
+            pump(&mut v);
+            // A page that goes on by itself after it has loaded does so again.
+            let entry = if back { "/pass" } else { "/dir/page?a=1#start" };
+            assert!(url(&v).ends_with(entry), "{html}: {}", url(&v));
         }
     });
 }
@@ -385,7 +425,7 @@ fn script_reload_is_bounded_to_one_per_pump_and_timers_wake_the_view() {
 fn manual_scroll_restoration_leaves_the_current_position_alone() {
     big_stack(|| {
         for manual in [false, true] {
-            let (mut v, _) = page(
+            let (mut v, _) = loaded(
                 "<div style='height:1400px'></div><div id=end style='height:1100px'>end</div>",
             );
             if manual {
@@ -679,7 +719,7 @@ fn lifecycle_order_name_and_modified_header() {
 #[test]
 fn navigation_entries_track_history_fragment_and_traversal() {
     big_stack(|| {
-        let (mut v, mock) = page("");
+        let (mut v, mock) = loaded("");
         run(
             &mut v,
             r#"
