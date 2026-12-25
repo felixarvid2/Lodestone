@@ -22,10 +22,9 @@
 //! A trusted value is only ever accepted as input: what a sink then does with it (load a script
 //! URL, compile a script) is decided by the CSP checks of that operation, as for a string.
 //!
-//! Boa passes the compilation hook strings, not the arguments of `eval` and `Function`
-//! (no HostGetCodeForEval). `eval(trustedScript)` therefore returns its argument without running
-//! it (as `eval` of any object does), and `Function` is trusted when every source string it
-//! compiles is the data of a `TrustedScript` a policy created in this context (the newest
+//! `eval(trustedScript)` runs the data of the value ([`code_for_eval`], HostGetCodeForEval). The
+//! compilation hook gets strings, not the arguments of `Function`, so `Function` is trusted when
+//! every source string it compiles is the data of a `TrustedScript` a policy created in this context (the newest
 //! [`MAX_TRUSTED_SCRIPTS`] values, at most [`MAX_TRUSTED_SCRIPT_BYTES`] in all; an older or
 //! larger one goes through the default policy as a string). The default policy sees the body,
 //! with the sink `eval`, for a compilation without parameters.
@@ -91,6 +90,8 @@ struct Inner {
     /// `TrustedScript` data (policy-made or default-policy conversions), for compilation and
     /// script-inserted scripts.
     scripts: Values,
+    /// The data of the `TrustedScript` that `eval` is about to compile.
+    evaluated: Option<JsString>,
     /// `TrustedScriptURL` data, for script-inserted scripts.
     urls: Values,
     /// Default-policy conversions at the script text and script URL sinks: they count for a
@@ -322,6 +323,16 @@ pub(crate) fn compliant(
     Ok(Some(input))
 }
 
+/// HostGetCodeForEval: the code of a `TrustedScript`, which the compilation that follows then
+/// accepts. Any other object is what `eval` returns.
+pub(crate) fn code_for_eval(ctx: &mut Context, value: &JsValue) -> JsResult<Option<JsString>> {
+    let data = unwrap(ctx, value, Kind::Script)?;
+    if let Some(data) = &data {
+        state(ctx).0.borrow_mut().evaluated = Some(data.clone());
+    }
+    Ok(data)
+}
+
 /// The Trusted Types check of a string compilation (`eval`, `Function`, after the
 /// `'unsafe-eval'` check passed). Refused with an `EvalError`.
 pub(crate) fn compilation(
@@ -329,8 +340,11 @@ pub(crate) fn compilation(
     parameters: &[JsString],
     body: &JsString,
 ) -> JsResult<()> {
+    let evaluated = ctx
+        .get_data::<State>()
+        .and_then(|s| s.0.borrow_mut().evaluated.take());
     let violations = sink_violations(ctx);
-    if violations.is_empty() {
+    if violations.is_empty() || (parameters.is_empty() && evaluated.as_ref() == Some(body)) {
         return Ok(());
     }
     let s = state(ctx);

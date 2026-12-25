@@ -431,6 +431,14 @@ impl HostHooks for Rejections {
         job.callback().call(this, args, ctx)
     }
 
+    fn code_for_eval(
+        &self,
+        argument: &JsValue,
+        ctx: &mut Context,
+    ) -> JsResult<Option<boa_engine::JsString>> {
+        crate::dom::trusted::code_for_eval(ctx, argument)
+    }
+
     fn ensure_can_compile_strings(
         &self,
         _: boa_engine::realm::Realm,

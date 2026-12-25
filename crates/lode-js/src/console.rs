@@ -95,6 +95,21 @@ fn string(arg: &JsValue, ctx: &mut Context) -> JsResult<String> {
     }
 }
 
+/// What the console shows for `arg` where no format asks for something else: an error with where it
+/// was made, a plain object or an array with what is in it.
+fn shown(arg: &JsValue, ctx: &mut Context) -> JsResult<String> {
+    let Some(o) = arg.as_object() else {
+        return string(arg, ctx);
+    };
+    if let Some(text) = ctx.error_text(arg) {
+        return Ok(text.to_string());
+    }
+    if o.is_ordinary() || o.is_array() {
+        return preview(arg, ctx);
+    }
+    string(arg, ctx)
+}
+
 fn preview(arg: &JsValue, ctx: &mut Context) -> JsResult<String> {
     let Some(o) = arg.as_object() else {
         return string(arg, ctx);
@@ -218,7 +233,7 @@ fn format_args(args: &[JsValue], ctx: &mut Context) -> JsResult<String> {
         if n > 0 || i > 0 {
             out.push(' ')
         }
-        out.push_str(&string(v, ctx)?);
+        out.push_str(&shown(v, ctx)?);
     }
     truncate_message(&mut out, MAX_MESSAGE_BYTES);
     Ok(out)
@@ -400,7 +415,7 @@ mod tests {
             [
                 (
                     ConsoleLevel::Log,
-                    "a 1 true null undefined 1,2 [object Object]".to_string()
+                    "a 1 true null undefined [1, 2] {}".to_string()
                 ),
                 (ConsoleLevel::Info, "i".to_string()),
                 (ConsoleLevel::Warn, "w".to_string()),
@@ -408,6 +423,28 @@ mod tests {
                 (ConsoleLevel::Debug, "d".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn errors_are_shown_with_where_they_were_made_and_objects_with_what_is_in_them() {
+        let (mut js, log) = with_console();
+        js.eval(
+            "function f() { return new TypeError('no'); }
+             console.error(f());
+             console.error('failed:', f());
+             console.log({ a: 1, b: 'x', c: {}, get d() { throw 1; } });
+             console.log(new Map());",
+        )
+        .unwrap();
+        let got: Vec<String> = log.borrow().iter().map(|(_, m)| m.clone()).collect();
+        assert!(
+            got[0].starts_with("TypeError: no\n    at f ("),
+            "{}",
+            got[0]
+        );
+        assert!(got[1].starts_with("failed: TypeError: no\n    at f ("));
+        assert_eq!(got[2], "{a: 1, b: \"x\", c: [object], d: [Getter]}");
+        assert_eq!(got[3], "[object Map]");
     }
 
     #[test]

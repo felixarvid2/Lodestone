@@ -1182,7 +1182,14 @@ fn custom_element_reactions_of_a_cross_origin_definition_do_not_reach_the_page()
             });
         "#,
         );
-        check(mock, &["Error: SECRET-CE", "page ran"]);
+        let events = settle(&mut view(mock, None));
+        // The host sees where it was thrown too, but not in which file.
+        let [error, ran] = lines(&events)[..] else {
+            panic!("{events:?}")
+        };
+        let thrown = "Error: SECRET-CE\n    at connectedCallback (cross-origin script)\n";
+        assert!(error.starts_with(thrown) && !error.contains(CDN), "{error}");
+        assert_eq!(ran, "page ran");
     });
 }
 
