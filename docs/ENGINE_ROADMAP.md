@@ -1214,8 +1214,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   generated summary handles Tab, Enter and Space. Find and fragment navigation can reveal hidden
   matches. Remaining deviations include disclosure animations and transitions on `::details-content`.
 - List markers for `display: list-item`: **Implemented**. `list-style-type` none, any counter
-  style (see "CSS Counter Styles 3" below: every predefined style of §6 and `@counter-style`
-  rules) or a string; the `list-style` shorthand; `ol start`, `li value`, `ol reversed`. `list-style-position: outside` draws
+  style (see "CSS Counter Styles 3" below: every predefined style of §6 and §7.1 and
+  `@counter-style` rules) or a string; the `list-style` shorthand; `ol start`, `li value`, `ol reversed`. `list-style-position: outside` draws
   the marker left of the content box; `inside` makes it the first inline of the first line (in the
   first line of the first plain block descendant; before a table, flex container, scroll container
   or atomic box it gets an anonymous line of its own), with bullets as the glyphs U+2022 / U+25E6 /
@@ -1276,14 +1276,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   khmer / cambodian, mongolian, cjk-decimal), lower- / upper-alpha and -latin, lower-greek,
   lower- / upper-roman, armenian / upper-armenian / lower-armenian, georgian, hebrew, hiragana,
   hiragana-iroha, katakana, katakana-iroha, cjk-earthly-branch, cjk-heavenly-stem, and the
-  bullets disc, circle, square, disclosure-open, disclosure-closed. Used by `list-style-type`
+  bullets disc, circle, square, disclosure-open, disclosure-closed. The complex longhand East
+  Asian styles of §7.1 are implemented with the extended-range algorithm of §7.1.2:
+  `japanese-informal`, `japanese-formal`, `korean-hangul-formal`, `korean-hanja-informal`,
+  `korean-hanja-formal`, `simp-chinese-informal`, `simp-chinese-formal`, `trad-chinese-informal`
+  and `trad-chinese-formal`, plus their current names and aliases (`japanese`, `korean-hangul`,
+  `korean-hanja`, `simp-chinese`, `trad-chinese`, `cjk-ideographic`). They use groups of four
+  digits, digit and group markers, the drop-ones and zero rules (and Korean spaces between
+  groups) over the range ±(10^16 − 1), with `cjk-decimal` outside; an author rule can `extends`
+  one of them. Used by `list-style-type`
   (and the shorthand, with strings), `counter()` / `counters()` and `::marker`; a marker is
   `prefix` + representation + `suffix` of the named style (suffix `" "` for the bullets, `、` for
-  the Japanese and CJK branch/stem styles). An unknown name is `decimal`. Not supported: the
-  complex styles of §7 (`japanese-informal`, `japanese-formal`, `simp-chinese-*`,
-  `trad-chinese-*`, `korean-*`, `ethiopic-numeric`) and additional styles such as
-  `lower-hexadecimal` (all unknown names, so decimal), `symbols()`, image symbols, speech.
-  Deviations: pad counts `char`s and not the negative sign (`-03`); `lower-latin` /
+  the Japanese and CJK branch/stem styles and the §7.1 Japanese and Chinese styles, `, ` for the
+  Korean styles). An unknown name is `decimal`. Not supported: `ethiopic-numeric` (§7.2), the
+  additional styles such as `lower-hexadecimal` (unknown names, so decimal), `symbols()`, image
+  symbols, speech.
+  Deviations: implementing the optional extended range of §7.1.2 means values above 9999 use
+  longhand groups rather than the required implementation's `cjk-decimal`; pad counts `char`s
+  and not the negative sign (`-03`); `lower-latin` /
   `upper-latin` are the same value as `lower-alpha` / `upper-alpha`, so an author rule named
   `lower-latin` is not used. Caps: 256 rules per stylesheet and 1024 per document, 256 symbols
   per rule, 64 bytes per symbol, 16 ranges, pad at most 64, `extends` / `fallback` chains of 16,

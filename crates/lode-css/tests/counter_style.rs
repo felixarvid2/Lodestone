@@ -67,23 +67,29 @@ fn the_predefined_styles_cover_the_spec_list() {
         "disclosure-closed",
         "cjk-earthly-branch",
         "cjk-heavenly-stem",
+        "japanese-informal",
+        "japanese-formal",
+        "korean-hangul-formal",
+        "korean-hanja-informal",
+        "korean-hanja-formal",
+        "simp-chinese-informal",
+        "simp-chinese-formal",
+        "trad-chinese-informal",
+        "trad-chinese-formal",
+        "japanese",
+        "korean-hangul",
+        "korean-hanja",
+        "simp-chinese",
+        "trad-chinese",
+        "cjk-ideographic",
     ] {
         assert!(names.iter().any(|x| &**x == n), "{n} is predefined");
     }
     assert_eq!(names.len(), builtin_counter_style_rules().len());
-    // §7 is not implemented: those names are unknown and render as decimal.
+    // §7.2 ethiopic-numeric is still not implemented: the name is unknown and renders as decimal.
     let b = builtin();
-    for n in [
-        "japanese-informal",
-        "japanese-formal",
-        "korean-hangul-formal",
-        "simp-chinese-informal",
-        "trad-chinese-formal",
-        "ethiopic-numeric",
-    ] {
-        assert!(!b.is_defined(n), "{n}");
-        assert_eq!(f(&b, n, 12), "12", "{n}");
-    }
+    assert!(!b.is_defined("ethiopic-numeric"));
+    assert_eq!(f(&b, "ethiopic-numeric", 12), "12");
 }
 
 #[test]
@@ -198,6 +204,283 @@ fn additive_predefined_styles() {
     assert_eq!(f(&b, "hebrew", 400), "ת");
     assert_eq!(f(&b, "hebrew", 5784), "ה׳תשפד");
     assert_eq!(f(&b, "hebrew", 11000), "11000");
+}
+
+#[test]
+fn complex_japanese_styles() {
+    let b = builtin();
+    let informal = [
+        (0, "〇"),
+        (10, "十"),
+        (11, "十一"),
+        (19, "十九"),
+        (100, "百"),
+        (110, "百十"),
+        (1000, "千"),
+        (1010, "千十"),
+        (1100, "千百"),
+        (9999, "九千九百九十九"),
+        (10000, "一万"),
+        (10001, "一万一"),
+        (10010, "一万十"),
+        (10100, "一万百"),
+        (11000, "一万千"),
+        (12345, "一万二千三百四十五"),
+        (99999, "九万九千九百九十九"),
+        (1_000_000, "百万"),
+        (100_000_000, "一億"),
+        (100_000_001, "一億一"),
+        (100_100_000, "一億十万"),
+        (110_000_000, "一億千万"),
+        (123_456_789, "一億二千三百四十五万六千七百八十九"),
+        (1_000_000_000, "十億"),
+        (i32::MAX, "二十一億四千七百四十八万三千六百四十七"),
+        (-1, "マイナス一"),
+        (-12345, "マイナス一万二千三百四十五"),
+        (i32::MIN, "マイナス二十一億四千七百四十八万三千六百四十八"),
+    ];
+    for (n, want) in informal {
+        assert_eq!(f(&b, "japanese-informal", n), want, "informal {n}");
+        assert_eq!(f(&b, "japanese", n), want, "japanese {n}");
+    }
+    let formal = [
+        (0, "零"),
+        (10, "壱拾"),
+        (11, "壱拾壱"),
+        (19, "壱拾九"),
+        (100, "壱百"),
+        (110, "壱百壱拾"),
+        (1000, "壱阡"),
+        (1100, "壱阡壱百"),
+        (9999, "九阡九百九拾九"),
+        (10000, "壱萬"),
+        (12345, "壱萬弐阡参百四拾伍"),
+        (1_000_000_000, "壱拾億"),
+        (-12345, "マイナス壱萬弐阡参百四拾伍"),
+    ];
+    for (n, want) in formal {
+        assert_eq!(f(&b, "japanese-formal", n), want, "formal {n}");
+    }
+}
+
+#[test]
+fn complex_korean_styles() {
+    let b = builtin();
+    for (n, want) in [
+        (0, "영"),
+        (10, "일십"),
+        (11, "일십일"),
+        (100, "일백"),
+        (1000, "일천"),
+        (9999, "구천구백구십구"),
+        (10000, "일만"),
+        (10001, "일만 일"),
+        (12345, "일만 이천삼백사십오"),
+        (99_999, "구만 구천구백구십구"),
+        (100_000_000, "일억"),
+        (100_000_001, "일억 일"),
+        (123_456_789, "일억 이천삼백사십오만 육천칠백팔십구"),
+        (1_000_000_000, "일십억"),
+        (-1, "마이너스 일"),
+        (-12345, "마이너스 일만 이천삼백사십오"),
+    ] {
+        assert_eq!(f(&b, "korean-hangul-formal", n), want, "hangul {n}");
+        assert_eq!(f(&b, "korean-hangul", n), want, "korean-hangul {n}");
+    }
+    for (n, want) in [
+        (0, "零"),
+        (10, "十"),
+        (100, "百"),
+        (1100, "千百"),
+        (9999, "九千九百九十九"),
+        (10000, "萬"),
+        (10001, "萬 一"),
+        (12345, "萬 二千三百四十五"),
+        (99_999, "九萬 九千九百九十九"),
+        (100_000_000, "一億"),
+        (100_000_001, "一億 一"),
+        (100_010_000, "一億 萬"),
+        (123_456_789, "一億 二千三百四十五萬 六千七百八十九"),
+        (1_000_000_000, "十億"),
+        (-10000, "마이너스 萬"),
+        (-12345, "마이너스 萬 二千三百四十五"),
+    ] {
+        assert_eq!(f(&b, "korean-hanja-informal", n), want, "hanja {n}");
+        assert_eq!(f(&b, "korean-hanja", n), want, "korean-hanja {n}");
+    }
+    for (n, want) in [
+        (0, "零"),
+        (10, "壹拾"),
+        (110, "壹百壹拾"),
+        (1100, "壹仟壹百"),
+        (9999, "九仟九百九拾九"),
+        (10000, "壹萬"),
+        (10001, "壹萬 壹"),
+        (12345, "壹萬 貳仟參百四拾五"),
+        (123_456_789, "壹億 貳仟參百四拾五萬 六仟七百八拾九"),
+        (1_000_000_000, "壹拾億"),
+        (-12345, "마이너스 壹萬 貳仟參百四拾五"),
+    ] {
+        assert_eq!(f(&b, "korean-hanja-formal", n), want, "formal {n}");
+    }
+}
+
+#[test]
+fn complex_chinese_styles() {
+    let b = builtin();
+    for (n, want) in [
+        (0, "零"),
+        (10, "十"),
+        (11, "十一"),
+        (19, "十九"),
+        (20, "二十"),
+        (100, "一百"),
+        (101, "一百零一"),
+        (110, "一百一十"),
+        (1000, "一千"),
+        (1001, "一千零一"),
+        (1010, "一千零一十"),
+        (1100, "一千一百"),
+        (6001, "六千零一"),
+        (9999, "九千九百九十九"),
+        (10000, "一万"),
+        (10001, "一万零一"),
+        (10010, "一万零十"),
+        (10100, "一万零一百"),
+        (11000, "一万一千"),
+        (12345, "一万二千三百四十五"),
+        (1_000_000, "一百万"),
+        (100_000_000, "一亿"),
+        (100_000_001, "一亿零一"),
+        (100_100_000, "一亿零十万"),
+        (110_000_000, "一亿一千万"),
+        (1_000_000_000, "十亿"),
+        (-1, "负一"),
+        (-12345, "负一万二千三百四十五"),
+    ] {
+        assert_eq!(f(&b, "simp-chinese-informal", n), want, "simp {n}");
+        assert_eq!(f(&b, "simp-chinese", n), want, "simp alias {n}");
+    }
+    for (n, want) in [
+        (10, "壹拾"),
+        (11, "壹拾壹"),
+        (19, "壹拾玖"),
+        (100, "壹佰"),
+        (101, "壹佰零壹"),
+        (1010, "壹仟零壹拾"),
+        (6001, "陆仟零壹"),
+        (9999, "玖仟玖佰玖拾玖"),
+        (10000, "壹万"),
+        (10001, "壹万零壹"),
+        (10010, "壹万零壹拾"),
+        (100_100_000, "壹亿零壹拾万"),
+        (123_456_789, "壹亿贰仟叁佰肆拾伍万陆仟柒佰捌拾玖"),
+        (1_000_000_000, "壹拾亿"),
+        (-1, "负壹"),
+    ] {
+        assert_eq!(f(&b, "simp-chinese-formal", n), want, "simp formal {n}");
+    }
+    for (n, want) in [
+        (0, "零"),
+        (10, "十"),
+        (101, "一百零一"),
+        (1010, "一千零一十"),
+        (6001, "六千零一"),
+        (10000, "一萬"),
+        (10001, "一萬零一"),
+        (10010, "一萬零十"),
+        (100_000_000, "一億"),
+        (100_000_001, "一億零一"),
+        (100_100_000, "一億零十萬"),
+        (110_000_000, "一億一千萬"),
+        (1_000_000_000, "十億"),
+        (-1, "負一"),
+    ] {
+        assert_eq!(f(&b, "trad-chinese-informal", n), want, "trad {n}");
+        assert_eq!(f(&b, "trad-chinese", n), want, "trad alias {n}");
+        assert_eq!(f(&b, "cjk-ideographic", n), want, "ideographic {n}");
+    }
+    for (n, want) in [
+        (10, "壹拾"),
+        (6001, "陸仟零壹"),
+        (9999, "玖仟玖佰玖拾玖"),
+        (10000, "壹萬"),
+        (10001, "壹萬零壹"),
+        (10010, "壹萬零壹拾"),
+        (12345, "壹萬貳仟參佰肆拾伍"),
+        (100_100_000, "壹億零壹拾萬"),
+        (1_000_000_000, "壹拾億"),
+        (-1, "負壹"),
+    ] {
+        assert_eq!(f(&b, "trad-chinese-formal", n), want, "trad formal {n}");
+    }
+}
+
+#[test]
+fn complex_styles_markers_extends_and_aliases() {
+    let b = builtin();
+    let m = |name: &str, n| b.marker_text(&ListStyleType::Named(name.into()), n);
+    // The suffix is the style's own: `、` for Japanese and Chinese, `, ` for Korean.
+    assert_eq!(m("japanese-informal", 10), "十、");
+    assert_eq!(m("japanese-formal", 10), "壱拾、");
+    assert_eq!(m("simp-chinese-informal", 10), "十、");
+    assert_eq!(m("trad-chinese-formal", 10), "壹拾、");
+    assert_eq!(m("korean-hangul-formal", 10), "일십, ");
+    assert_eq!(m("korean-hanja-informal", 10000), "萬, ");
+    assert_eq!(m("korean-hanja-formal", 10), "壹拾, ");
+    assert_eq!(
+        b.counter_text(&ListStyleType::Named("simp-chinese-informal".into()), 10),
+        "十"
+    );
+    // An author rule can extend a complex style, keeping its algorithm and descriptors.
+    let s = styles(
+        "@counter-style mine { system: extends japanese-informal; suffix: '!'; }
+         @counter-style small { system: extends simp-chinese-informal; range: -5 5;
+             negative: '<' '>'; }",
+    );
+    assert_eq!(f(&s, "mine", 1100), "千百");
+    assert_eq!(
+        s.marker_text(&ListStyleType::Named("mine".into()), 1100),
+        "千百!"
+    );
+    assert_eq!(f(&s, "small", 4), "四");
+    assert_eq!(f(&s, "small", -3), "<三>");
+    // Outside the extended range the style's fallback is cjk-decimal.
+    assert_eq!(f(&s, "small", 6), "六");
+    assert_eq!(f(&s, "small", -6), "-6");
+    // Author rules cannot select the complex system itself: the descriptor is dropped and the
+    // rule keeps the default symbolic system.
+    let sheet = parse_stylesheet(
+        "@counter-style x { system: complex; symbols: x }",
+        Origin::Author,
+    );
+    assert_eq!(sheet.counter_style_count(), 1);
+    let s = CounterStyles::from_sheets(&[&sheet], Viewport::default());
+    assert_eq!(f(&s, "x", 2), "xx");
+    // Every complex style and alias is bounded for extreme i32 values.
+    for name in [
+        "japanese-informal",
+        "japanese-formal",
+        "korean-hangul-formal",
+        "korean-hanja-informal",
+        "korean-hanja-formal",
+        "simp-chinese-informal",
+        "simp-chinese-formal",
+        "trad-chinese-informal",
+        "trad-chinese-formal",
+        "japanese",
+        "korean-hangul",
+        "korean-hanja",
+        "simp-chinese",
+        "trad-chinese",
+        "cjk-ideographic",
+    ] {
+        for n in [i32::MIN, -1, 0, 1, 9999, 10000, i32::MAX] {
+            let s = f(&b, name, n);
+            assert!(!s.is_empty(), "{name} {n}");
+            assert!(s.chars().count() < 64, "{name} {n}: {s}");
+        }
+    }
 }
 
 #[test]
@@ -621,6 +904,39 @@ fn list_style_values_parse_names_and_strings() {
 
 /// Every predefined style gives the same text as the normative rule in the spec text, parsed by
 /// the `@counter-style` code (tests/data/counter_styles_spec.css).
+/// Over the limited range −9999..9999 the complex algorithm agrees with the normative additive
+/// `@counter-style` rules the spec gives for the Japanese and Korean styles (§7.1.1–7.1.2).
+#[test]
+fn complex_japanese_and_korean_match_the_spec_additive_rules() {
+    let s = styles(include_str!("data/counter_styles_spec.css"));
+    let mut mismatches = Vec::new();
+    for name in [
+        "japanese-informal",
+        "japanese-formal",
+        "korean-hangul-formal",
+        "korean-hanja-informal",
+        "korean-hanja-formal",
+    ] {
+        let spec = format!("zz-{name}");
+        assert!(
+            s.is_defined(&spec),
+            "the spec rule for {name} did not parse"
+        );
+        for n in -9999..=9999 {
+            let (ours, theirs) = (f(&s, name, n), f(&s, &spec, n));
+            if ours != theirs {
+                mismatches.push(format!("{name} {n}: {ours:?} != {theirs:?}"));
+            }
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "{} mismatches, e.g. {:?}",
+        mismatches.len(),
+        &mismatches[..mismatches.len().min(10)]
+    );
+}
+
 #[test]
 fn the_predefined_styles_match_the_spec_rules() {
     let s = styles(include_str!("data/counter_styles_spec.css"));
