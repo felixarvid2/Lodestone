@@ -62,7 +62,7 @@ Options:
                   --allow-network, listen for replies for the full interval. By default
                   process only work already due before taking the snapshot.
   --system-fonts  Match font-family names against the system's fonts (output then
-                  depends on the machine). Isolated Linux uses up to 32 MiB from
+                  depends on the machine). Isolated Linux uses up to 40 MiB from
                   /usr/share/fonts. By default only bundled fonts are used.
   --bench [N]     Time parse/style/layout/paint/raster on a generated page of N
                   elements (default 10000, at most 1000000); needs no file

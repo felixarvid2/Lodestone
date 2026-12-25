@@ -1439,10 +1439,11 @@ impl FontContext {
                 return Some(id);
             }
             // Use one private UI default on all platforms. It does not expose
-            // the host's UI family or make system font discovery mandatory.
+            // the host's UI family or make system font discovery mandatory. Two older names
+            // mean the same, as in Chromium: many sites begin their list of fonts with them.
             let is = |aliases: &[&str]| aliases.iter().any(|a| name.eq_ignore_ascii_case(a));
             let bold = query.weight >= 600;
-            let id = if is(&["system-ui"]) {
+            let id = if is(&["system-ui", "-apple-system", "BlinkMacSystemFont"]) {
                 if bold { NOTO_SANS_BOLD } else { NOTO_SANS }
             } else if is(&["Open Sans"]) {
                 match (bold, query.italic) {

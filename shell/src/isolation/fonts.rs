@@ -77,7 +77,8 @@ mod linux {
             | "LiberationSans-Regular.ttf"
             | "LiberationSerif-Regular.ttf"
             | "LiberationMono-Regular.ttf" => 0,
-            "NotoSansCJK-Regular.ttc"
+            "NotoColorEmoji.ttf"
+            | "NotoSansCJK-Regular.ttc"
             | "NotoSansArabic-Regular.ttf"
             | "NotoSansDevanagari-Regular.ttf"
             | "NotoSansHebrew-Regular.ttf"
@@ -137,6 +138,16 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test]
+        fn a_page_can_show_emoji_before_the_weights_of_other_families() {
+            let of = |name: &str| priority(&Path::new("/usr/share/fonts").join(name));
+            assert_eq!(of("NotoColorEmoji.ttf"), of("NotoSansCJK-Regular.ttc"));
+            assert!(of("NotoColorEmoji.ttf") < of("Lato-Regular.ttf"));
+            assert!(of("LiberationSans-Regular.ttf") < of("NotoColorEmoji.ttf"));
+            // Every one of these fits, with room for the usual families (sizes in Debian 13).
+            let sizes = [19_484_784, 10_788_068, 8_000_000];
+            assert!(sizes.iter().sum::<usize>() < MAX_FONT_SET);
+        }
         #[test]
         fn system_snapshot_is_bounded_even_on_a_machine_without_fonts() {
             let set = load();
