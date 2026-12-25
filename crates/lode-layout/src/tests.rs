@@ -8278,7 +8278,7 @@ mod absolute {
         );
         let last = d.el(w, "div", container(10.0, 10.0));
         let t = d.layout();
-        let key = |n| get(&t, n).order;
+        let key = |n| get(&t, n).order.key;
         // Layout puts `a` after `r` among the container's children; the keys keep the document order.
         let kids = &get(&t, w).children;
         assert_eq!(kids.iter().position(|c| c.node == Some(a)), Some(2));

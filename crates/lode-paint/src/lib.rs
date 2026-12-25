@@ -1723,7 +1723,7 @@ impl Entry<'_> {
     /// (`LayoutBox::order`): layout puts out-of-flow boxes after the in-flow siblings, so the
     /// order of the tree is not the document order.
     fn key(&self) -> (i32, u32, i8, i32, u32) {
-        let order = self.b.order;
+        let order = self.b.order.key;
         match self.beside {
             None => (self.z, order, 0, 0, 0),
             Some((z, at)) => (z, at, if self.z < 0 { -1 } else { 1 }, self.z, order),
@@ -3064,7 +3064,7 @@ fn paint_head<'a>(
     if has_area
         && hittable
         && out.record_hits
-        && let Some(node) = b.node
+        && let Some(node) = b.node.or(b.order.pseudo)
     {
         out.hit_region(rect, radii, node);
     }
@@ -4636,7 +4636,7 @@ fn push_inline_look(
     let b = lode_layout::LayoutBox {
         kind: lode_layout::BoxKind::InlineBlock,
         node: None,
-        order: 0,
+        order: Default::default(),
         style: style.clone(),
         dimensions: dims,
         children: Default::default(),
@@ -10827,7 +10827,7 @@ mod tests {
             ..Default::default()
         };
         LayoutBox {
-            order: 0,
+            order: Default::default(),
             kind: BoxKind::Block,
             node: None,
             style: lode_css::SharedStyle::new(style),

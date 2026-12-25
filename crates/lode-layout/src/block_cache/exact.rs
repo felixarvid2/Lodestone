@@ -11,7 +11,7 @@ enum Token {
     Block(
         BoxKind,
         Option<NodeId>,
-        u32,
+        crate::BoxOrder,
         SharedStyle,
         Option<ReplacedContent>,
     ),

@@ -118,13 +118,13 @@ pub(super) fn find<'a>(
             return;
         };
         // The box of a pseudo-element has the node of its element and comes after it.
-        if entry.is_some_and(|s| s.b.order <= b.order) {
+        if entry.is_some_and(|s| s.b.order.key <= b.order.key) {
             return;
         }
         let context = if is_item_context(parent, b) {
-            Some((b.style.z_index.unwrap_or(0), b.order))
+            Some((b.style.z_index.unwrap_or(0), b.order.key))
         } else {
-            is_stacking_context(b).then(|| (z_layer(b), b.order))
+            is_stacking_context(b).then(|| (z_layer(b), b.order.key))
         };
         *entry = Some(Step { b, parent, context });
     });

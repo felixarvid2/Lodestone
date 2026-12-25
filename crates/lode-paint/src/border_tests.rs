@@ -408,7 +408,7 @@ fn pattern_segments_are_capped() {
 
 fn outline_box(style: ComputedStyle, rect: Rect) -> LayoutBox {
     LayoutBox {
-        order: 0,
+        order: Default::default(),
         kind: BoxKind::Block,
         node: None,
         style: lode_css::SharedStyle::new(style),

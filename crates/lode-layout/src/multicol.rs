@@ -704,7 +704,7 @@ fn column_box(rect: Rect, children: Vec<LayoutBox>, lines: Vec<LineBox>) -> Layo
     LayoutBox {
         kind: BoxKind::AnonymousBlock,
         node: None,
-        order: 0,
+        order: Default::default(),
         style,
         dimensions: Dimensions {
             content: rect,
@@ -729,7 +729,7 @@ fn rule_box(style: &ComputedStyle, x: f32, y: f32, height: f32) -> LayoutBox {
     LayoutBox {
         kind: BoxKind::AnonymousBlock,
         node: None,
-        order: 0,
+        order: Default::default(),
         style: s,
         dimensions: Dimensions {
             content: Rect {

@@ -1611,7 +1611,7 @@ impl<'b> ClaimQueue<'b> {
         let heap = work
             .iter()
             .enumerate()
-            .filter_map(|(i, p)| p.as_ref().map(|p| Reverse((p.node.order, i))))
+            .filter_map(|(i, p)| p.as_ref().map(|p| Reverse((p.node.order.key, i))))
             .collect();
         ClaimQueue {
             work,
@@ -1623,7 +1623,7 @@ impl<'b> ClaimQueue<'b> {
 
     fn push(&mut self, p: PendingAbs<'b>) {
         let i = self.work.len();
-        self.heap.push(Reverse((p.node.order, i)));
+        self.heap.push(Reverse((p.node.order.key, i)));
         self.work.push(Some(p));
     }
 
@@ -1706,7 +1706,7 @@ impl AnchorIndex {
                 let i = idx.ancestors.len();
                 idx.ancestors.push(Anc {
                     node,
-                    order: b.order,
+                    order: b.order.key,
                     abs: matches!(b.style.position, Position::Absolute | Position::Fixed),
                     parent,
                 });
@@ -1752,7 +1752,7 @@ impl AnchorIndex {
                 let i = self.ancestors.len();
                 self.ancestors.push(Anc {
                     node,
-                    order: b.order,
+                    order: b.order.key,
                     abs: matches!(b.style.position, Position::Absolute | Position::Fixed),
                     parent,
                 });
@@ -5996,7 +5996,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     ) -> (Flow, ContainingBlock, Option<f32>, AbsVertical, Rect) {
         let node = p.node;
         let pos_node = p.node.node;
-        let pos_order = p.node.order;
+        let pos_order = p.node.order.key;
         let pa = self.resolve_position_area(own, cb, owner, anchors, pos_node, pos_order);
         let cb = pa.as_ref().map_or(cb, |a| a.rect);
         let resolved = self.resolved_anchor_sizes(own, owner, anchors, pos_node, pos_order);

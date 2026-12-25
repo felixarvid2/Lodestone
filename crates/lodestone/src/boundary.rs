@@ -103,7 +103,6 @@ impl View {
                 if same {
                     e.related = other.nodes.first().copied()
                 }
-                view.event_position(&b.path, point, &mut e);
                 let changed = &b.nodes[..b.nodes.len() - common];
                 for prefix in ["pointer", "mouse"] {
                     let pointer = prefix == "pointer";
@@ -120,6 +119,7 @@ impl View {
                     e.cancelable = true;
                     e.type_ = format!("{prefix}{}", if enter { "over" } else { "out" });
                     if e.related != Some(node) {
+                        view.event_position(&b.path, node, point, &mut e);
                         view.dom_event_at(&b.path, node, &e);
                     }
                     e.bubbles = false;
@@ -127,6 +127,7 @@ impl View {
                     e.type_ = format!("{prefix}{}", if enter { "enter" } else { "leave" });
                     for i in 0..changed.len() {
                         let id = changed[if enter { changed.len() - 1 - i } else { i }];
+                        view.event_position(&b.path, id, point, &mut e);
                         view.dom_event_at(&b.path, id, &e);
                     }
                 }

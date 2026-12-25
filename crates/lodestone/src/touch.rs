@@ -141,7 +141,7 @@ impl View {
             touch_pointer: Some((c.pointer, c.primary)),
             ..HostEvent::new(pt, true, phase != Cancel)
         };
-        self.event_position(&[], (x, y), &mut e);
+        self.event_position(&[], target, (x, y), &mut e);
         if !self.dom_event_at(&[], target, &e) {
             c.tap = false
         }

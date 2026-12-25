@@ -33,7 +33,7 @@ fn context_with_size_adjust(
             features: Vec::new(),
             variations: Vec::new(),
             unicode_ranges: Vec::new(),
-            order: 0,
+            order: Default::default(),
             ascent_override,
             descent_override,
             line_gap_override,
