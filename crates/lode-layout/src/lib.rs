@@ -1107,6 +1107,7 @@ pub fn background_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>
                     .iter()
                     .flatten()
                     .chain(s.mask.iter().filter_map(|l| l.url.as_ref()))
+                    .chain(s.border_image.source_url.iter())
                     .for_each(&mut add);
             }
             stack.extend(line.atomics.iter().map(|a| &a.layout));

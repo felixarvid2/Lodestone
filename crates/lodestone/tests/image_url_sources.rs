@@ -165,6 +165,28 @@ fn border_image_url_percentage_slices_and_auto_widths() {
 }
 
 #[test]
+fn border_image_url_on_an_inline_fragment() {
+    let image = slices();
+    let html = format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+         p{{width:300px;margin:0;padding:20px 0 0 20px;font:16px/40px DejaVu Sans}}\
+         span{{border:20px solid transparent;border-image:{image} 1 / 20px}}</style>\
+         <p><span></span></p>"
+    );
+    let f = render(&html);
+    // The empty inline box is its own 20 px border ring at x 20..60, y about 10..69: the four
+    // corners are the image's corners and the sides its middle pixels.
+    assert_px(&f, 30, 20, RED);
+    assert_px(&f, 50, 20, BLUE);
+    assert_px(&f, 30, 60, CYAN);
+    assert_px(&f, 50, 60, ORANGE);
+    assert_px(&f, 30, 39, YELLOW);
+    assert_px(&f, 50, 39, MAGENTA);
+    // The border style is transparent, not painted.
+    assert_px(&f, 10, 39, WHITE);
+}
+
+#[test]
 fn mask_image_url_uses_alpha() {
     // A 2x1 image: opaque black on the left, fully transparent on the right.
     let left_opaque = data_url(&png(2, 1, |x, _| {

@@ -422,3 +422,132 @@ fn hostile_inputs_finish() {
         let _ = render(&page(&style), 200, 120);
     }
 }
+
+/// Wraps `content` in an inline element with a 20 px border image (red left half, blue right
+/// half) on a paragraph of 60 px lines, `decoration` wide.
+fn inline_border_image_page(decoration: &str, content: &str) -> String {
+    format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+         p{{width:300px;margin:0;padding-left:20px;font:16px/60px DejaVu Sans}}\
+         span{{border:20px solid #0f0;\
+         border-image:{LR} 20 / 20px;box-decoration-break:{decoration}}}</style>\
+         <p><span>{content}</span></p>"
+    )
+}
+
+/// Contiguous non-white pixel runs `(start, end)` of row `y` (`end` exclusive).
+fn row_runs(f: &Frame, y: u32) -> Vec<(u32, u32)> {
+    let mut runs = Vec::new();
+    let mut start = None;
+    for x in 0..f.width {
+        let white = px(f, x, y) == WHITE;
+        match (start, white) {
+            (None, false) => start = Some(x),
+            (Some(s), true) => {
+                runs.push((s, x));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        runs.push((s, f.width));
+    }
+    runs
+}
+
+fn nbsp_line() -> String {
+    "&nbsp;".repeat(20)
+}
+
+#[test]
+fn inline_border_image_slice_cuts_the_edges_at_the_breaks() {
+    // The inline element has two fragments, each 20 px border + the content. With `slice` the
+    // start edge exists on the first line only and the end edge on the second, and the border
+    // image is cut continuously from the assembled box across the line break.
+    let content = format!("{}<br>{}", nbsp_line(), nbsp_line());
+    let f = render(&inline_border_image_page("slice", &content), 200, 200);
+    // Middle of line 1: only the left edge, the red (left) side of the border image.
+    let first = row_runs(&f, 30);
+    assert_eq!(first.len(), 1, "line 1 middle: {first:?}");
+    let (a, b) = first[0];
+    assert!(
+        (a..=24).contains(&a) && a <= 24,
+        "starts at the paragraph: {a}"
+    );
+    assert!(b > a && b - a <= 24, "left edge only: {a}..{b}");
+    assert_eq!(px(&f, (a + b) / 2, 30), RED);
+    // Middle of line 2: only the right edge, the blue (right) side, far right of the content.
+    let second = row_runs(&f, 90);
+    assert_eq!(second.len(), 1, "line 2 middle: {second:?}");
+    let (c, d) = second[0];
+    assert!(c > 70, "no start edge on line 2: {c}..{d}");
+    assert!(d > c && d - c <= 24, "right edge only: {c}..{d}");
+    assert_eq!(px(&f, (c + d) / 2, 90), BLUE);
+    // The top border spans each line fragment: red over line 1, blue over line 2. The split of
+    // the gradient falls at the end of the first fragment.
+    let top1 = row_runs(&f, 10);
+    assert_eq!(top1.len(), 1, "line 1 top: {top1:?}");
+    let (e, g) = top1[0];
+    assert!(g > 70, "line 1 top has the width of its fragment: {e}..{g}");
+    assert_eq!(px(&f, (e + g) / 2, 10), RED);
+    let top2 = row_runs(&f, 70);
+    assert_eq!(top2.len(), 1, "line 2 top: {top2:?}");
+    let (h, k) = top2[0];
+    assert!(k > 70, "line 2 top has the width of its fragment: {h}..{k}");
+    assert_eq!(px(&f, (h + k) / 2, 70), BLUE);
+    // The green border style is replaced by the image.
+    assert_ne!(px(&f, 22, 30), LIME);
+    assert_ne!(px(&f, (h + k) / 2, 70), LIME);
+}
+
+#[test]
+fn inline_border_image_clone_repeats_the_box_on_every_line() {
+    let content = format!("{}<br>{}", nbsp_line(), nbsp_line());
+    let f = render(&inline_border_image_page("clone", &content), 200, 200);
+    for y in [30, 90] {
+        let runs = row_runs(&f, y);
+        assert_eq!(runs.len(), 2, "row {y}: {runs:?}");
+        let (a, b) = runs[0];
+        let (c, d) = runs[1];
+        assert!(a <= 24 && b > a && b - a <= 24, "row {y} left: {a}..{b}");
+        assert!(c > b + 20, "row {y} content between the edges: {b}..{c}");
+        assert!(d > c && d - c <= 24, "row {y} right: {c}..{d}");
+        assert_eq!(px(&f, (a + b) / 2, y), RED);
+        assert_eq!(px(&f, (c + d) / 2, y), BLUE);
+    }
+    let (first, second) = (row_runs(&f, 30), row_runs(&f, 90));
+    assert_eq!(first, second, "the same box on both lines");
+    // The top border of each clone box is red on the left and blue on the right.
+    for y in [10, 70] {
+        let runs = row_runs(&f, y);
+        assert_eq!(runs.len(), 1, "row {y} top: {runs:?}");
+        let (a, b) = runs[0];
+        assert!(b > 70, "row {y} top width: {a}..{b}");
+        assert_eq!(px(&f, 22, y), RED);
+        assert_eq!(px(&f, b - 10, y), BLUE);
+    }
+}
+
+#[test]
+fn first_letter_border_image() {
+    let html = format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+         p{{width:300px;margin:0;padding:20px 0 0 20px;font:16px/40px DejaVu Sans}}\
+         p::first-letter{{border:20px solid #0f0;\
+         border-image:{LR} 20 / 20px}}</style>\
+         <p>Hello</p>"
+    );
+    let f = render(&html, 200, 160);
+    // The first letter's box starts at the paragraph content edge (x = 20) and is made of the
+    // letter plus a 20 px border on each side: red left border, blue right border.
+    assert_eq!(px(&f, 25, 40), RED);
+    assert_eq!(px(&f, 60, 40), BLUE);
+    // The border style (green) is replaced.
+    assert_ne!(px(&f, 25, 40), LIME);
+    // The text after the first letter has no border image.
+    assert!(
+        (70..200).all(|x| px(&f, x, 40) != RED),
+        "no red border image past the first letter"
+    );
+}

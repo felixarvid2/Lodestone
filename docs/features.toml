@@ -335,7 +335,7 @@ note = "`alignment-baseline: baseline | <baseline-metric>` (not inherited, initi
 [[category.feature]]
 name = "Inline elements' own background, border and padding"
 status = "supported"
-note = "Per line fragment; `box-decoration-break: slice | clone` (clone: both edges on every fragment, reserved in line breaking, margins outside the painted box; sliced in bidi paragraphs and in multicol column fragments); images, `border-radius`, `box-shadow`, `background-clip: text`, `mask-image` and `clip-path` on the fragments (the text of the element is not masked or clipped; no `border-image`)"
+note = "Per line fragment; `box-decoration-break: slice | clone` (clone: both edges on every fragment, reserved in line breaking, margins outside the painted box; sliced in bidi paragraphs and in multicol column fragments); images, `border-radius`, `box-shadow`, `background-clip: text`, `mask-image`, `clip-path` and `border-image` on the fragments (slice cuts the border image at the break edges, clone repeats the whole box on every fragment; the text of the element is not masked or clipped)"
 
 [[category.feature]]
 name = "Lists (`list-item`, markers, `<ol start reversed>`, `<li value>`)"
@@ -855,7 +855,7 @@ demo = "tables"
 [[category.feature]]
 name = "`border-image` with gradient and image sources"
 status = "supported"
-note = "border-image-source (none, a gradient or a url() image), -slice (with fill), -width, -outset, -repeat (stretch, repeat, round, space) and the shorthand; nine-slice drawing per CSS Backgrounds 3 §6.5 with width scaling, not clipped by border-radius; max 64 tiles per region (then stretched). A url() image loads through the resource map like background-image (data:, file:, async http(s) with policy checks and restyle on arrival); slices are in the image's natural pixels (numbers are image px, percentages of the natural size, width auto is the slice size), drawn bilinearly; a missing or failed image paints nothing, so the border style shows. No image() or cross-fade(), not painted on inline elements or ::first-letter Image-set sources share the background candidate limits and density selection. The computed value retains all candidates. Only the selected URL enters the existing loader."
+note = "border-image-source (none, a gradient or a url() image), -slice (with fill), -width, -outset, -repeat (stretch, repeat, round, space) and the shorthand; nine-slice drawing per CSS Backgrounds 3 §6.5 with width scaling, not clipped by border-radius; max 64 tiles per region (then stretched). A url() image loads through the resource map like background-image (data:, file:, async http(s) with policy checks and restyle on arrival); slices are in the image's natural pixels (numbers are image px, percentages of the natural size, width auto is the slice size), drawn bilinearly; a missing or failed image paints nothing, so the border style shows. Painted on block boxes, inline (non-atomic) fragments and ::first-letter boxes: inline fragments cut the image at their break edges with box-decoration-break: slice or repeat the whole box on each fragment with clone; their gradient stops share the MAX_INLINE_GRADIENT_STOPS budget with inline backgrounds. No image() or cross-fade(); not painted on ::first-line, and collapsed table borders ignore it. Image-set sources share the background candidate limits and density selection. The computed value retains all candidates. Only the selected URL enters the existing loader."
 demo = "paint"
 
 [[category.feature]]
