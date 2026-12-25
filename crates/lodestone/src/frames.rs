@@ -3694,6 +3694,7 @@ impl FrameDoc {
         edited: Option<Vec<(String, String)>>,
         files: crate::submit::Files,
     ) -> crate::submit::Plan {
+        let direction = crate::submit::control_direction(&self.document, &self.styles);
         crate::submit::plan(
             &self.document,
             &self.url,
@@ -3703,6 +3704,7 @@ impl FrameDoc {
             submitter,
             edited,
             files,
+            &direction,
             self.referrer_policy,
         )
     }

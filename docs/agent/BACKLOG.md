@@ -5866,11 +5866,19 @@ that grows past about 800 changed lines.
   computed text properties, the UA sheet greys `optgroup:disabled`, and list-box hit testing
   and keyboard selection skip label rows. Tests in `lode-dom/src/forms.rs`,
   `lode-layout/src/tests/forms.rs` and `lodestone/tests/form_optgroup_labels.rs`.
-- [ ] `dirname` form submission entries
+- [x] `dirname` form submission entries
   A text field or textarea with a non-empty `dirname` attribute contributes an extra
   `dirname=<ltr|rtl>` entry to the entry list, from the control's computed direction, for GET
   and POST (urlencoded, text/plain and multipart) in page and frame documents, within the
   existing entry-count and size caps; tests in `lode-dom` and `lodestone`.
+  Done: `lode_dom::forms::entry_list` and `entry_list_with_files` take a direction lookup and
+  append the `dirname` entry (`TextDirection::Ltr` / `Rtl`) right after a named text field or
+  textarea's own entry, within the existing `MAX_FORM_CONTROLS` and byte caps, skipping empty
+  `dirname`, unnamed fields and non-text controls; `html_direction` and `submitted_dirname`
+  serve callers without computed styles. The view reads computed `direction` from page and
+  frame styles (with `dir` attributes as fallback), and script-planned submissions use HTML
+  directionality; the script `FormData` snapshot includes `dirname` entries too. Tests in
+  `lode-dom/src/forms.rs`, `lodestone/tests/form_submission.rs` and `form_frames.rs`.
 - [ ] Visual-line caret movement in textareas
   ArrowUp and ArrowDown in a focused textarea move the caret along the laid-out wrapped lines
   (keeping the preferred column) instead of newline-separated lines, including with soft

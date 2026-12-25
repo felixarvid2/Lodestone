@@ -112,6 +112,9 @@ pub(super) fn snapshot(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
             }
         } else if e.name == "textarea" {
             out.text(name, &forms::current_text(&doc, id))?;
+            if let Some(dir) = forms::submitted_dirname(&doc, id) {
+                out.text(dir, forms::html_direction(&doc, id).as_str())?;
+            }
         } else if let Some(ty) = forms::input_type(e) {
             match ty {
                 InputType::Button | InputType::Reset | InputType::Submit | InputType::Image => {}
@@ -132,7 +135,12 @@ pub(super) fn snapshot(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
                 InputType::Range | InputType::Color => {
                     out.text(name, &forms::control_value(&doc, id).unwrap_or_default())?
                 }
-                _ => out.text(name, &forms::current_text(&doc, id))?,
+                _ => {
+                    out.text(name, &forms::current_text(&doc, id))?;
+                    if let Some(dir) = forms::submitted_dirname(&doc, id) {
+                        out.text(dir, forms::html_direction(&doc, id).as_str())?;
+                    }
+                }
             }
         }
     }

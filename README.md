@@ -245,7 +245,8 @@ and highlighting does not change it.
   Space) or Enter in a field sends the form with `GET` (query replaced) or `POST`
   (`application/x-www-form-urlencoded`, `text/plain` or `multipart/form-data` with the files chosen
   through the host picker, 16 MiB at most) through the view's `Fetcher`, with
-  `formaction` / `formmethod` / `formenctype`, the `form` attribute, redirects as in Fetch (a POST
+  `formaction` / `formmethod` / `formenctype`, the `form` attribute, a text field or textarea
+  `dirname` entry (`ltr` or `rtl` from its computed `direction`), redirects as in Fetch (a POST
   followed by 301, 302 or 303 becomes a GET), reset buttons, and `<label>` clicks that toggle or focus
   the labelled control; reload and back / forward never re-submit. Constraint validation
   (`required`, `pattern`, `novalidate` / `formnovalidate`, `:valid` / `:invalid`) blocks a
