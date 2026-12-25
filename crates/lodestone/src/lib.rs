@@ -3442,7 +3442,7 @@ impl View {
                         .map(|p| p.offsets.clone())
                         .unwrap_or_default();
                     let before_y = self.scroll_y;
-                    self.scroll_page_by(delta_y);
+                    self.scroll_viewport_step(0., delta_y);
                     self.snap_after_scroll(&before, before_y);
                 }
             }
