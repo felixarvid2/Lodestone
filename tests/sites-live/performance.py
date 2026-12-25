@@ -101,7 +101,7 @@ def shell_report(data, stdout):
 
 def lodestone(binary, url, png):
     cmd = [str(binary), "--isolated", "--remote-frames", "--enable-javascript",
-           "--allow-network", "--measure-paint", "--width", "1280", "--height", "800",
+           "--allow-network", "--system-fonts", "--measure-paint", "--width", "1280", "--height", "800",
            "--png", str(png), url]
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
         try:
