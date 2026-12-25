@@ -424,7 +424,7 @@
         s.body=null;
         if(s.controller)streamApi().finishConsumed(s.controller);
     }
-    function makeRequest(target,input,init,clone) {
+    function makeRequest(target,input,init,clone,xhrOpen=false) {
         const previous=get(requests,input);
         if (init == null) init={__proto__:null};
         if (typeof init !== "object") throw new Type("Invalid request options");
@@ -444,7 +444,7 @@
         const body=stream?new AB(0):item==null?previous?.body??null:upload(item,h);
         const options={__proto__:null,method:init.method,mode:init.mode,credentials:init.credentials,
             referrerPolicy:init.referrerPolicy,signal:init.signal,headers:get(headerData,h).list,body};
-        const raw=new RawRequest(previous ? previous.raw : input,options);
+        const raw=new RawRequest(previous ? previous.raw : input,options,xhrOpen);
         // Option getters and conversions can consume or lock the source.
         if(inherit&&(get(requests,input)!==previous||unavailable(previous)))throw new Type("Body already used");
         if(supplied&&(locked(stream)||streamApi().disturbed(stream)))throw new Type("Invalid request stream");
@@ -768,6 +768,11 @@
     };
     const accessor=(ctor,k)=>P.uncurry(P.getOwnPropertyDescriptor(ctor.prototype,k).get);
     const xhr=P.freeze({__proto__:null,
+        openRequest(url,method){
+            const request=create(Request.prototype);
+            makeRequest(request,url,{__proto__:null,method},false,true);
+            return request;
+        },
         readXHR,Request,Controller:C.Controller,progress:C.progress,
         timer:C.timer,clear:C.clear,now:C.now,min:C.min,
         append:P.uncurry(Headers.prototype.append),header:P.uncurry(Headers.prototype.get),

@@ -81,6 +81,40 @@ fn url_parts_and_params_are_live_in_both_directions() {
 }
 
 #[test]
+fn url_accessors_and_the_default_iterator_have_web_idl_descriptors() {
+    check(
+        r#"
+        const desc = Object.getOwnPropertyDescriptor;
+        const href = desc(URL.prototype, "href");
+        const origin = desc(URL.prototype, "origin");
+        const params = URLSearchParams.prototype, it = desc(params, Symbol.iterator);
+        [href.get.name, href.get.length, href.set.name, href.set.length,
+         origin.get.name, origin.set === undefined, desc(params, "size").get.name,
+         it.value === params.entries, it.enumerable, it.writable, it.configurable].join("|")
+        "#,
+        "get href|0|set href|1|get origin|true|get size|true|false|true|true",
+    );
+}
+
+#[test]
+fn url_params_enumerate_dom_exception_constants_in_idl_order() {
+    check(
+        r#"
+        const values = new URLSearchParams(DOMException);
+        const proto = Object.keys(DOMException.prototype).filter(key => key.endsWith("_ERR"));
+        let brand;
+        try { new URLSearchParams(DOMException.prototype) } catch(e) { brand = e.name }
+        [values.size, [...values].every(([key, n], i) => key === proto[i] && n === String(i + 1)),
+         values.get("DOMSTRING_SIZE_ERR"), values.get("NO_DATA_ALLOWED_ERR"),
+         values.get("VALIDATION_ERR"), brand,
+         ["", "DOMStringSizeError", "NoDataAllowedError", "ValidationError"].every(
+             name => new DOMException("", name).code === 0)].join("|")
+        "#,
+        "25|true|2|6|16|TypeError|true",
+    );
+}
+
+#[test]
 fn params_iterate_live_and_accept_sequences_and_records() {
     check(
         r#"
