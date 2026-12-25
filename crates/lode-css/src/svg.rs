@@ -1,17 +1,21 @@
 //! The properties that paint SVG (SVG 2 §13 "Painting", §14.2.4 gradient stops, CSS Masking 1
 //! `clip-rule`): `fill`, `stroke` and their longhands, `text-anchor`, `stop-color`,
-//! `stop-opacity` and `vector-effect`. In an SVG element they are also attributes, author
-//! declarations below every rule (see [`hints`]).
+//! `stop-opacity` and `vector-effect`, and the geometry of its shapes (SVG 2 §7): `cx`, `cy`,
+//! `r`, `rx`, `ry`, `x`, `y` and `d`. In an SVG element they are also attributes, author
+//! declarations below every rule (see [`hints`]). The attribute `d` is none of the
+//! declarations: it is long and nearly every path has one, so the drawing reads it when no
+//! rule has another path.
 //!
 //! The boxes of HTML do not use them. The snapshot of an inline `<svg>` (lode-svg) is drawn with
 //! them. A style holds them behind two pointers, which are `None` while everything has its
 //! initial value: that is so for nearly every element.
 //!
-//! Not supported: `context-fill` / `context-stroke`, `marker-*`, and the geometry properties
-//! (`cx`, `r`, `d`, ...) in style sheets.
+//! Not supported: `context-fill` / `context-stroke` and `marker-*`.
 
+use std::cell::Cell;
 use std::fmt::Write;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use lode_dom::ElementData;
 
@@ -26,6 +30,8 @@ const MAX_DASHES: usize = 64;
 const MAX_URL: usize = 1024;
 /// Longest attribute that is read.
 const MAX_ATTR: usize = 2048;
+/// Longest path in a declaration of `d` that is kept.
+const MAX_PATH: usize = 1 << 16;
 
 /// A colour of these properties. `currentcolor` inherits as the keyword.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -78,6 +84,51 @@ pub struct SvgOwnStyle {
     pub stop_color: SvgColor,
     pub stop_opacity: f32,
     pub vector_effect: &'static str,
+    pub geometry: SvgGeometry,
+}
+
+/// The geometry of a shape. `None` is what nothing in the cascade gives.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SvgGeometry {
+    pub cx: Option<LengthPercentage>,
+    pub cy: Option<LengthPercentage>,
+    pub r: Option<LengthPercentage>,
+    /// Also `None` for `auto`.
+    pub rx: Option<LengthPercentage>,
+    pub ry: Option<LengthPercentage>,
+    pub x: Option<LengthPercentage>,
+    pub y: Option<LengthPercentage>,
+    /// The path data; empty for `none`.
+    pub d: Option<Arc<str>>,
+}
+
+impl SvgGeometry {
+    /// The length `p`, when it is one of these.
+    pub(crate) fn length(&self, p: Prop) -> Option<&Option<LengthPercentage>> {
+        Some(match p {
+            Prop::Cx => &self.cx,
+            Prop::Cy => &self.cy,
+            Prop::R => &self.r,
+            Prop::Rx => &self.rx,
+            Prop::Ry => &self.ry,
+            Prop::X => &self.x,
+            Prop::Y => &self.y,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn length_mut(&mut self, p: Prop) -> Option<&mut Option<LengthPercentage>> {
+        Some(match p {
+            Prop::Cx => &mut self.cx,
+            Prop::Cy => &mut self.cy,
+            Prop::R => &mut self.r,
+            Prop::Rx => &mut self.rx,
+            Prop::Ry => &mut self.ry,
+            Prop::X => &mut self.x,
+            Prop::Y => &mut self.y,
+            _ => return None,
+        })
+    }
 }
 
 impl SvgStyle {
@@ -105,10 +156,21 @@ impl SvgStyle {
 impl SvgOwnStyle {
     /// The initial values.
     pub fn initial() -> &'static SvgOwnStyle {
+        const NONE: Option<LengthPercentage> = None;
         &SvgOwnStyle {
             stop_color: SvgColor::Color(Color::BLACK),
             stop_opacity: 1.0,
             vector_effect: "none",
+            geometry: SvgGeometry {
+                cx: NONE,
+                cy: NONE,
+                r: NONE,
+                rx: NONE,
+                ry: NONE,
+                x: NONE,
+                y: NONE,
+                d: None,
+            },
         }
     }
 }
@@ -123,6 +185,7 @@ pub(crate) enum SvgValue {
     Keyword(&'static str),
     Length(Lp),
     Dashes(Arc<[Lp]>),
+    Path(Arc<str>),
 }
 
 /// The property called `name`, if it is one of these.
@@ -144,6 +207,14 @@ pub(crate) fn prop(name: &str) -> Option<Prop> {
         "stop-color" => Prop::StopColor,
         "stop-opacity" => Prop::StopOpacity,
         "vector-effect" => Prop::VectorEffect,
+        "cx" => Prop::Cx,
+        "cy" => Prop::Cy,
+        "r" => Prop::R,
+        "rx" => Prop::Rx,
+        "ry" => Prop::Ry,
+        "x" => Prop::X,
+        "y" => Prop::Y,
+        "d" => Prop::D,
         _ => return None,
     })
 }
@@ -163,7 +234,34 @@ fn length(toks: &[Token], negative: bool) -> Option<Lp> {
     parse_lp(toks, negative)
 }
 
+/// Whether a rule or a `style` with one of the geometry properties has been read.
+static GEOMETRY_RULES: AtomicBool = AtomicBool::new(false);
+
+/// Whether the geometry of a shape can be another than its attributes say. While no sheet has
+/// had such a rule, a shape can be measured without its style.
+pub fn has_geometry_rules() -> bool {
+    GEOMETRY_RULES.load(Ordering::Relaxed)
+}
+
+/// Runs `parse` on declarations that are the attributes themselves.
+pub(crate) fn parsing_attributes<T>(parse: impl FnOnce() -> T) -> T {
+    IN_ATTRIBUTES.with(|on| {
+        let before = on.replace(true);
+        let out = parse();
+        on.set(before);
+        out
+    })
+}
+
+thread_local! {
+    static IN_ATTRIBUTES: Cell<bool> = const { Cell::new(false) };
+}
+
 pub(crate) fn parse(p: Prop, toks: &[Token]) -> Option<SvgValue> {
+    let geometry = p == Prop::D || SvgOwnStyle::initial().geometry.length(p).is_some();
+    if geometry && !IN_ATTRIBUTES.with(Cell::get) {
+        GEOMETRY_RULES.store(true, Ordering::Relaxed);
+    }
     let toks = match toks {
         [Token::Whitespace, rest @ ..] => rest,
         t => t,
@@ -214,6 +312,21 @@ pub(crate) fn parse(p: Prop, toks: &[Token]) -> Option<SvgValue> {
         )?),
         Prop::TextAnchor => SvgValue::Keyword(keyword(one()?, &["start", "middle", "end"])?),
         Prop::VectorEffect => SvgValue::Keyword(keyword(one()?, &["none", "non-scaling-stroke"])?),
+        Prop::Cx | Prop::Cy | Prop::X | Prop::Y => SvgValue::Length(length(toks, true)?),
+        Prop::R => SvgValue::Length(length(toks, false)?),
+        Prop::Rx | Prop::Ry => match one().and_then(|t| keyword(t, &["auto"])) {
+            Some(_) => SvgValue::None,
+            None => SvgValue::Length(length(toks, false)?),
+        },
+        Prop::D => match toks {
+            [t] if keyword(t, &["none"]).is_some() => SvgValue::None,
+            [Token::Function(f), Token::String(d), Token::RParen]
+                if f.eq_ignore_ascii_case("path") && d.len() <= MAX_PATH =>
+            {
+                crate::clip_path::is_path(d).then(|| SvgValue::Path(d.as_str().into()))?
+            }
+            _ => return None,
+        },
         Prop::StrokeWidth => SvgValue::Length(length(toks, false)?),
         Prop::StrokeDashoffset => SvgValue::Length(length(toks, true)?),
         Prop::StrokeDasharray => {
@@ -288,7 +401,19 @@ pub(crate) fn compute<'v>(
         Prop::StrokeDashoffset,
         Prop::TextAnchor,
     ];
-    const OWN: [Prop; 3] = [Prop::StopColor, Prop::StopOpacity, Prop::VectorEffect];
+    const OWN: [Prop; 11] = [
+        Prop::StopColor,
+        Prop::StopOpacity,
+        Prop::VectorEffect,
+        Prop::Cx,
+        Prop::Cy,
+        Prop::R,
+        Prop::Rx,
+        Prop::Ry,
+        Prop::X,
+        Prop::Y,
+        Prop::D,
+    ];
     let paint_color = |c: &ColorValue| match c {
         ColorValue::CurrentColor => SvgColor::Current,
         c => SvgColor::Color(c.resolve(current, dark)),
@@ -359,7 +484,19 @@ pub(crate) fn compute<'v>(
             (Prop::StopOpacity, Some(SvgValue::Number(n))) => s.stop_opacity = *n,
             (Prop::VectorEffect, None) => s.vector_effect = from.vector_effect,
             (Prop::VectorEffect, Some(SvgValue::Keyword(k))) => s.vector_effect = k,
-            _ => {}
+            (Prop::D, None) => s.geometry.d.clone_from(&from.geometry.d),
+            (Prop::D, Some(SvgValue::Path(d))) => s.geometry.d = Some(d.clone()),
+            (Prop::D, Some(_)) => s.geometry.d = Some("".into()),
+            (p, v) => {
+                let inherited = from.geometry.length(p).cloned().flatten();
+                if let Some(at) = s.geometry.length_mut(p) {
+                    *at = match v {
+                        None => inherited,
+                        Some(SvgValue::Length(l)) => Some(lp(l)),
+                        Some(_) => None,
+                    };
+                }
+            }
         }
     }
     // Equal styles share, and compare fast.
@@ -443,7 +580,16 @@ pub(crate) fn value(
         Prop::StopColor => paint_color(own.stop_color),
         Prop::StopOpacity => num(own.stop_opacity),
         Prop::VectorEffect => own.vector_effect.into(),
-        _ => return None,
+        Prop::D => match own.geometry.d.as_deref() {
+            None | Some("") => "none".into(),
+            // A path has no character that ends a string.
+            Some(d) => format!("path(\"{d}\")"),
+        },
+        p => match (own.geometry.length(p)?, p) {
+            (Some(v), _) => length_css(v),
+            (None, Prop::Rx | Prop::Ry) => "auto".into(),
+            (None, _) => "0px".into(),
+        },
     })
 }
 
@@ -464,7 +610,20 @@ pub(crate) fn hints(data: &ElementData, inner: bool, css: &mut String) {
             continue;
         }
         let name = a.name.as_str();
-        let known = prop(name).is_some()
+        // On other elements, a gradient or a text, these are plain attributes.
+        let geometry = match data.name.as_str() {
+            "circle" => matches!(name, "cx" | "cy" | "r"),
+            "ellipse" => matches!(name, "cx" | "cy" | "rx" | "ry"),
+            "rect" => matches!(name, "x" | "y" | "rx" | "ry" | "width" | "height"),
+            "image" | "foreignObject" => matches!(name, "x" | "y" | "width" | "height"),
+            "use" => matches!(name, "x" | "y"),
+            "svg" => inner && matches!(name, "x" | "y"),
+            _ => false,
+        };
+        let known = geometry
+            || prop(name).is_some_and(|p| {
+                p != Prop::D && SvgOwnStyle::initial().geometry.length(p).is_none()
+            })
             || matches!(
                 name,
                 "color"
@@ -499,10 +658,12 @@ pub(crate) fn hints(data: &ElementData, inner: bool, css: &mut String) {
             // The names SVG 1.1 has for them.
             ("dominant-baseline", "text-before-edge") => "text-top",
             ("dominant-baseline", "text-after-edge") => "text-bottom",
-            _ => a.value.as_str(),
+            (_, value) => value,
         };
         let _ = write!(css, "{name}:{value}");
-        if matches!(name, "font-size" | "letter-spacing") && a.value.trim().parse::<f32>().is_ok() {
+        if (geometry || matches!(name, "font-size" | "letter-spacing"))
+            && value.parse::<f32>().is_ok()
+        {
             css.push_str("px");
         }
         css.push(';');

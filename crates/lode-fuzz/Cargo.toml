@@ -21,7 +21,11 @@ lode-net.workspace = true
 lode-image.workspace = true
 lode-svg.workspace = true
 lode-text.workspace = true
+lode-wasm.workspace = true
 lodestone.workspace = true
+# Valid WebAssembly modules from random bytes; random bytes alone are never one.
+arbitrary = "1"
+wasm-smith = { version = "0.264", default-features = false }
 
 [[bin]]
 name = "lode-fuzz"

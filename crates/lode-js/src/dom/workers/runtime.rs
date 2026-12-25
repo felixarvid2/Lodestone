@@ -226,6 +226,7 @@ fn realm(
     })()
     .map_err(crate::convert_error)?;
     el.js_mut().set_eval_allowed(source.eval);
+    el.js_mut().set_wasm_allowed(source.wasm);
     el.js_mut()
         .set_module_resolver(source.url.as_str(), resolver());
     el.enable_imports(graphs.host());
@@ -498,6 +499,7 @@ mod tests {
             url: Url::parse("https://a.test/worker.js").unwrap(),
             origin: "https://a.test".into(),
             eval: false,
+            wasm: false,
             imports: true,
             module_bytes: 0,
             guards: fetch::Guards {

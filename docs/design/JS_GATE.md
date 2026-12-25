@@ -309,7 +309,7 @@ What the limits are and are not:
   builds overflow at roughly 30 to 50 levels of `({a:` or `(function(){return` per 2 MiB (about 40 KiB
   per level), ~3 KB per `!` in a prefix chain; **debug builds need roughly 100 to 250 KiB per level** (40
   levels of `({a:` do not fit in 8 MiB). An overflow is a process abort, not a panic. `lode-js` refuses source that
-  nests more than `max_nesting` = 128 brackets (64 until M6; obfuscated reCAPTCHA code nests 112 deep, and 128 levels of the costliest constructs parse on a 16 MiB thread in a debug build) or has more than `max_operator_run` = 128 prefix
+  nests more than `max_nesting` = 1024 brackets (64 until M6, then 128; salesforce.com nests 237 deep. Since D21 the parser has a stack guard of its own and answers with a `SyntaxError`: 20 000 levels of any construct `probe` knows end that way, on a 4 MiB thread too) or has more than `max_operator_run` = 128 prefix
   operator characters (a lexical scan that skips string literals, template text, comments and
   regular expression literals; minified bundles keep parser tables with hundreds of unmatched
   brackets in strings. Whether a `/` starts a regular expression is guessed from the token before
@@ -323,7 +323,7 @@ What the limits are and are not:
 | Cap | Default | Notes |
 |---|---|---|
 | source size | 1 MiB | checked before parsing, counts bytes |
-| bracket nesting | 128 | lexical guard |
+| bracket nesting | 1024 | lexical guard; the parser's own stack guard comes first for most constructs |
 | prefix operator run | 128 | lexical guard |
 | loop iterations per call frame | 1 000 000 | Boa `RuntimeLimits` |
 | recursion depth | 256 | Boa `RuntimeLimits` (Boa's own default is 512) |
@@ -879,6 +879,7 @@ callback is bounded by the loop limit but the deadline is only checked between j
 
 `Element.getBoundingClientRect()` (a `DOMRect`) and `window.getComputedStyle(el, pseudo?)` (a
 read-only `CSSStyleDeclaration` with resolved values) need layout, which the context cannot own.
+The names by index (`style[0]`) are on one object between the declarations and their prototype.
 Like the document lease, a second lease hands the context a `LayoutHost` (`LayoutSlot`, filled only
 during a run; outside a run the queries throw `InvalidStateError`). A query swaps the real
 document into the page, runs the view's own rendering update (`flush_page`, the same code `pump`
@@ -907,7 +908,8 @@ to the layout scroll range. The top-level viewport scrolls vertically (`scrollX`
 zero). `scrollTo`, `scrollBy` and `scrollIntoView` honor the host's scroll behavior.
 `scrollIntoView` reads its options once before moving any ancestor. The default container
 is `all`. Choosing `nearest` stops after the first scroll container identified by layout.
-Invalid behavior, alignment or container values throw a TypeError. The host coalesces
+Invalid behavior, alignment or container values throw a TypeError. `scrollIntoViewIfNeeded`
+leaves an element in full view where it is. The host coalesces
 `scroll` notifications per pump and delivers up to 128 changed containers per turn.
 
 The top-level View samples `ResizeObserver` and `IntersectionObserver` after layout.
@@ -993,7 +995,8 @@ plain objects. The members of `window` and `document` that say the same for ever
 `legacy.rs`.
 
 `innerText` reads the text as rendered (`crates/lodestone/src/inner_text.rs`); an element that is
-not rendered, and every element in a frame, gives its `textContent`. `document.write()` works for the script the
+not rendered, and every element in a frame, gives its `textContent`. `outerText` reads the same
+and puts its text in the place of the element. `document.write()` works for the script the
 parser waits for, in the top-level document; elsewhere it does nothing.
 
 ### HTML from script

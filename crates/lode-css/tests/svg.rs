@@ -145,6 +145,46 @@ fn own_values_are_not_inherited() {
     assert!(own(circle).is_none());
 }
 
+#[test]
+fn geometry_comes_from_attributes_and_from_rules() {
+    let computed = |css: &str, name: &str, attrs: &[(&str, &str)], ask: &str| {
+        let sheet = parse_stylesheet_with_base(css, Origin::Author, &[], None);
+        let mut d = Document::new();
+        let root = d.root();
+        let svg = el(&mut d, root, "svg", &[]);
+        let shape = el(&mut d, svg, name, attrs);
+        let st = compute_styles(&d, &[&sheet]);
+        computed_property_value(st.get(shape).unwrap(), ask, None).unwrap()
+    };
+    let circle = [("cx", "10%"), ("cy", " 4 "), ("r", "2em")];
+    for (css, ask, want) in [
+        ("", "cx", "10%"),
+        ("", "cy", "4px"),
+        ("", "r", "32px"),
+        ("", "x", "0px"),
+        ("", "rx", "auto"),
+        ("circle { r: 5px }", "r", "5px"),
+        ("circle { r: 5 }", "r", "5px"),
+        ("circle { r: -5px }", "r", "32px"),
+        ("circle { cy: calc(1px + 2px) }", "cy", "3px"),
+    ] {
+        assert_eq!(computed(css, "circle", &circle, ask), want, "{css} {ask}");
+    }
+    // The centre of a gradient is no property.
+    assert_eq!(computed("", "radialGradient", &circle, "cx"), "0px");
+    let rect = [("width", "7"), ("height", "50%")];
+    assert_eq!(computed("", "rect", &rect, "width"), "7px");
+    assert_eq!(computed("", "rect", &rect, "height"), "50%");
+    let path = [("d", "M0 0h9")];
+    let rule = "path { d: path('M1 1h2') }";
+    assert_eq!(computed(rule, "path", &path, "d"), "path(\"M1 1h2\")");
+    assert_eq!(computed("path { d: none }", "path", &path, "d"), "none");
+    assert_eq!(
+        computed("path { d: path('x') }", "path", &path, "d"),
+        "none"
+    );
+}
+
 /// What `getComputedStyle()` gives for `name: value` on the path.
 fn computed(name: &str, value: &str) -> String {
     let (st, [_, _, path, _]) = page(&format!("path {{ {name}: {value} }}"), &[], &[]);

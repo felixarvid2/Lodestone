@@ -1,6 +1,6 @@
 //! Stable-toolchain fuzz driver.
 //!
-//! `lode-fuzz <html|xhtml|css|style_attr|pipeline|restyle|relayout|frames|decode|data_url|image_decode|svg|woff2|sniff|redirects|url_policy|http_headers|csp|ipc|script|all> [--iterations N] [--seed S] [--max-len L]
+//! `lode-fuzz <html|xhtml|css|style_attr|pipeline|restyle|relayout|frames|decode|data_url|image_decode|svg|woff2|sniff|redirects|url_policy|http_headers|csp|ipc|script|wasm|all> [--iterations N] [--seed S] [--max-len L]
 //! [--slow-ms MS] [--artifacts DIR]`
 //!
 //! `all` runs every target but `frames` (see `NOT_IN_ALL`).
@@ -173,7 +173,7 @@ fn corpus(target: &str) -> Vec<Vec<u8>> {
             .map(|i| generate::woff2(&mut Rng::new(i), 4096))
             .collect(),
         "sniff" | "redirects" | "url_policy" | "http_headers" | "csp" | "script" | "relayout"
-        | "ipc" | "websocket" | "frames" => (0..16)
+        | "ipc" | "websocket" | "wasm" | "frames" => (0..16)
             .map(|i| generated(target, &mut Rng::new(0x5eed + i), 4096))
             .collect(),
         "style_attr" => STYLE_SNIPPETS
@@ -221,6 +221,15 @@ fn generated(target: &str, rng: &mut Rng, max_len: usize) -> Vec<u8> {
             s.into_bytes()
         }
         "woff2" => generate::woff2(rng, max_len),
+        "wasm" => (0..200 + rng.below(4000))
+            .map(|_| {
+                if rng.chance(12) {
+                    0
+                } else {
+                    rng.next_u32() as u8
+                }
+            })
+            .collect(),
         "sniff" => generate::sniff(rng),
         "redirects" => generate::redirects(rng),
         "url_policy" => generate::url_policy(rng),
@@ -415,7 +424,7 @@ fn main() -> ExitCode {
         Ok(a) => a,
         Err(e) => {
             eprintln!(
-                "error: {e}\nusage: lode-fuzz <html|xhtml|css|style_attr|pipeline|restyle|relayout|frames|decode|data_url|image_decode|svg|woff2|sniff|redirects|url_policy|http_headers|csp|ipc|script|all> [--iterations N] [--seed S] [--max-len L] [--slow-ms MS] [--artifacts DIR] [--replay FILE]..."
+                "error: {e}\nusage: lode-fuzz <html|xhtml|css|style_attr|pipeline|restyle|relayout|frames|decode|data_url|image_decode|svg|woff2|sniff|redirects|url_policy|http_headers|csp|ipc|script|wasm|all> [--iterations N] [--seed S] [--max-len L] [--slow-ms MS] [--artifacts DIR] [--replay FILE]..."
             );
             return ExitCode::from(2);
         }

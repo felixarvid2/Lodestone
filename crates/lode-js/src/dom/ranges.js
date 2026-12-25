@@ -293,6 +293,11 @@
         get focusNode(){return endpoint(this,true,0)??null}
         get anchorOffset(){return endpoint(this,false,1)??0}
         get focusOffset(){return endpoint(this,true,1)??0}
+        // The older names of WebKit.
+        get baseNode(){return this.anchorNode}
+        get baseOffset(){return this.anchorOffset}
+        get extentNode(){return this.focusNode}
+        get extentOffset(){return this.focusOffset}
         setBaseAndExtent(a,x,b,y){
             const s=selected(this);
             if(root(a)!==s.doc||root(b)!==s.doc)return;

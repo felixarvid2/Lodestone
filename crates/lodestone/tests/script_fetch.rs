@@ -3513,3 +3513,63 @@ fn a_script_uploads_a_photo_and_a_large_json_body() {
         assert_eq!(sent[2].body.as_ref().unwrap().len(), (10 << 20) + 2);
     });
 }
+
+/// `(module (func (export "f") (result i32) i32.const 42))`
+const MODULE: &[u8] = b"\0asm\x01\0\0\0\x01\x05\x01\x60\0\x01\x7f\x03\x02\x01\0\x07\x05\x01\x01f\0\0\x0a\x06\x01\x04\0\x41\x2a\x0b";
+
+#[test]
+fn webassembly_streams_from_a_response_of_its_type() {
+    let (mut v, mock) = setup("<p>x");
+    let wasm = [("Content-Type", "Application/WASM ")];
+    mock.respond("https://a.test/m.wasm", 200, &wasm, MODULE);
+    mock.respond("https://a.test/gone.wasm", 404, &wasm, MODULE);
+    let plain = [("Content-Type", "text/plain")];
+    mock.respond("https://a.test/m.txt", 200, &plain, MODULE);
+    let lines = run(
+        &mut v,
+        r#"(async()=>{
+            const {instance}=await WebAssembly.instantiateStreaming(fetch("/m.wasm"));
+            const out=[instance.exports.f()];
+            const module=await WebAssembly.compileStreaming(await fetch("/m.wasm"));
+            out.push(WebAssembly.Module.exports(module)[0].name);
+            for(const url of ["/gone.wasm","/m.txt"])
+                try{await WebAssembly.instantiateStreaming(fetch(url));out.push("ran")}catch(e){out.push(e.name)}
+            const bytes=await (await fetch("/m.txt")).arrayBuffer();
+            out.push((await WebAssembly.instantiate(bytes,{})).instance.exports.f());
+            console.log(out.join())
+        })()"#,
+    );
+    assert_eq!(lines, ["42,f,TypeError,TypeError,42"]);
+}
+
+#[test]
+fn a_policy_without_an_eval_source_blocks_webassembly() {
+    for (policy, expected) in [
+        ("script-src 'unsafe-inline'", "CompileError,CompileError"),
+        ("default-src 'unsafe-inline'", "CompileError,CompileError"),
+        (
+            "script-src 'unsafe-inline' 'wasm-unsafe-eval'",
+            "42,EvalError",
+        ),
+        ("script-src 'unsafe-inline' 'unsafe-eval'", "42,1"),
+        ("img-src 'none'", "42,1"),
+    ] {
+        let html = format!(
+            r#"<!doctype html><script>
+            const bytes=new Uint8Array({MODULE:?}), out=[];
+            try{{out.push(new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports.f());
+                try{{out.push(eval("1"))}}catch(e){{out.push(e.name)}}
+                console.log(out.join())
+            }}catch(e){{WebAssembly.instantiate(bytes).catch(f=>console.log(e.name+","+f.name))}}
+            </script>"#
+        );
+        let mock = Arc::new(MockFetcher::new());
+        let headers = [
+            ("Content-Type", "text/html"),
+            ("Content-Security-Policy", policy),
+        ];
+        mock.respond(PAGE, 200, &headers, html.as_bytes());
+        let mut v = view(mock, None);
+        assert_eq!(wait(&mut v, 1), [expected], "{policy}");
+    }
+}

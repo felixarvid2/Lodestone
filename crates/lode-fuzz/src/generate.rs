@@ -834,6 +834,14 @@ const PROPS: &[&str] = &[
     "stop-color",
     "stop-opacity",
     "vector-effect",
+    "cx",
+    "cy",
+    "r",
+    "rx",
+    "ry",
+    "x",
+    "y",
+    "d",
 ];
 const VALUES: &[&str] = &[
     "balance",

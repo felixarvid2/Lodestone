@@ -69,6 +69,8 @@ mod traversal;
 mod trusted_types;
 #[path = "url_patterns.rs"]
 mod url_patterns;
+#[path = "web_assembly.rs"]
+mod web_assembly;
 #[path = "web_globals.rs"]
 mod web_globals;
 #[path = "web_platform24.rs"]

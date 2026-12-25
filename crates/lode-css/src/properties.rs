@@ -378,9 +378,17 @@ pub(crate) enum Prop {
     StopColor,
     StopOpacity,
     VectorEffect,
+    Cx,
+    Cy,
+    R,
+    Rx,
+    Ry,
+    X,
+    Y,
+    D,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::VectorEffect as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::D as usize + 1;
 
 /// Every longhand, in declaration order (`ALL_PROPS[p as usize] == p`, checked by a test).
 pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
@@ -702,6 +710,14 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::StopColor,
     Prop::StopOpacity,
     Prop::VectorEffect,
+    Prop::Cx,
+    Prop::Cy,
+    Prop::R,
+    Prop::Rx,
+    Prop::Ry,
+    Prop::X,
+    Prop::Y,
+    Prop::D,
 ];
 
 /// The `mask-border` longhands.
@@ -2817,6 +2833,14 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "stop-color" => vec![Prop::StopColor],
         "stop-opacity" => vec![Prop::StopOpacity],
         "vector-effect" => vec![Prop::VectorEffect],
+        "cx" => vec![Prop::Cx],
+        "cy" => vec![Prop::Cy],
+        "r" => vec![Prop::R],
+        "rx" => vec![Prop::Rx],
+        "ry" => vec![Prop::Ry],
+        "x" => vec![Prop::X],
+        "y" => vec![Prop::Y],
+        "d" => vec![Prop::D],
         "appearance" => vec![Prop::Appearance],
         "color-scheme" => vec![Prop::ColorScheme],
         "animation-name" => vec![Prop::AnimationName],
@@ -8099,7 +8123,7 @@ fn parse_specified(
         "fill" | "stroke" | "fill-opacity" | "stroke-opacity" | "fill-rule" | "clip-rule"
         | "stroke-width" | "stroke-linecap" | "stroke-linejoin" | "stroke-miterlimit"
         | "stroke-dasharray" | "stroke-dashoffset" | "text-anchor" | "stop-color"
-        | "stop-opacity" | "vector-effect" => {
+        | "stop-opacity" | "vector-effect" | "cx" | "cy" | "r" | "rx" | "ry" | "x" | "y" | "d" => {
             let p = crate::svg::prop(name)?;
             spec(out, p, Value::Svg(crate::svg::parse(p, toks)?));
         }

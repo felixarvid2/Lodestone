@@ -131,6 +131,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "wasm"
+path = "fuzz_targets/wasm.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ipc"
 path = "fuzz_targets/ipc.rs"
 test = false

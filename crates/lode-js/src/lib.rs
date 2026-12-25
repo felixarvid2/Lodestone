@@ -64,9 +64,10 @@ use boa_engine::{Context, JsError as BoaError, JsValue, Script, Source};
 pub struct Limits {
     /// Largest accepted source, in bytes. Checked before parsing. Default 1 MiB.
     pub max_source_bytes: usize,
-    /// Deepest bracket nesting accepted, counted lexically (see [`check_nesting`]). Default 128:
-    /// obfuscated reCAPTCHA code nests 112 deep, and 128 levels of the costliest constructs parse
-    /// on a 64 MiB thread (a worker's) in a debug build.
+    /// Deepest bracket nesting accepted, counted lexically (see [`check_nesting`]). Default 1024:
+    /// salesforce.com ships a script that nests 237 deep. The engine's parser has a stack guard of
+    /// its own, which answers with a `SyntaxError` before the thread's stack ends, so this one only
+    /// turns away what no parser would take.
     pub max_nesting: usize,
     /// Longest run of prefix-operator characters (`! ~ + -`, whitespace ignored) accepted.
     /// Default 128.
@@ -90,7 +91,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_source_bytes: 1 << 20,
-            max_nesting: 128,
+            max_nesting: 1024,
             max_operator_run: 128,
             loop_iteration_limit: u64::MAX,
             recursion_limit: 8192,
@@ -1151,8 +1152,7 @@ impl JsContext {
 /// strings before (`((")))"((`), and the guard is a stack-safety mitigation for honest code,
 /// not a boundary: hostile script can abort an in-process engine anyway (see
 /// `docs/design/JS_GATE.md`). It does **not** bound every recursive construct of the parser
-/// (`a?b:a?b:...`, `a=a=a=...`, `new new ...`, `**` chains). Phase 7 needs a real depth limit in
-/// the parser, or a sandboxed process.
+/// (`a?b:a?b:...`, `a=a=a=...`, `new new ...`, `**` chains): the parser's own stack guard does.
 pub fn check_nesting(source: &str, max_nesting: usize, max_operator_run: usize) -> bool {
     scan(source, max_nesting, max_operator_run, |_, _| {})
 }
@@ -1857,35 +1857,49 @@ mod tests {
     }
 
     #[test]
-    fn the_costliest_nesting_at_the_limit_fits_a_worker_stack() {
-        // Workers run on 64 MiB threads, the smallest that script runs on.
+    fn deep_nesting_runs_or_is_a_syntax_error_on_a_worker_stack() {
+        // Workers run on 64 MiB threads, the smallest that script runs on. A stack overflow would
+        // abort the test process.
         thread::Builder::new()
             .stack_size(64 << 20)
             .spawn(|| {
                 let limits = Limits::default();
-                let depth = limits.max_nesting / 2;
-                for (open, close) in [("({a:", "})"), ("(function(){return ", "})()")] {
-                    // Each of these opens two brackets per level.
-                    let src = format!("{}1{}", open.repeat(depth), close.repeat(depth));
-                    assert!(check_nesting(&src, limits.max_nesting, 8), "{open}");
-                    assert!(JsContext::new(limits).eval(&src).is_ok(), "{open}");
-                }
-                // One bracket per level.
-                let n = limits.max_nesting;
-                for (open, close) in [
-                    ("(", ")"),
-                    ("[", "]"),
-                    ("f(", ")"),
-                    ("{a:", "}"),
-                    ("`${", "}`"),
+                // The parser uses 1 MiB of a stack whose size it was not told. That is enough
+                // for 600 brackets of every construct in an optimised build; the frames of an
+                // unoptimised one on Windows are so large that it ends short of 256.
+                let runs = if cfg!(all(windows, debug_assertions)) {
+                    128
+                } else {
+                    256
+                };
+                // The brackets each construct opens per level.
+                for (open, close, per_level) in [
+                    ("({a:", "})", 2),
+                    ("(function(){return ", "})()", 2),
+                    ("(", ")", 1),
+                    ("[", "]", 1),
+                    ("f(", ")", 1),
+                    ("{a:", "}", 1),
+                    ("`${", "}`", 1),
                 ] {
-                    let src = format!(
-                        "function f(x) {{ return x }} var x = {}1{}",
-                        open.repeat(n),
-                        close.repeat(n)
-                    );
-                    assert!(check_nesting(&src, n, 8), "{open}");
-                    assert!(JsContext::new(limits).eval(&src).is_ok(), "{open}");
+                    for brackets in [128, 256, 512, limits.max_nesting] {
+                        let depth = brackets / per_level;
+                        let src = format!(
+                            "function f(x) {{ return x }} var x = {}1{}",
+                            open.repeat(depth),
+                            close.repeat(depth)
+                        );
+                        assert!(check_nesting(&src, limits.max_nesting, 8), "{open}");
+                        let result = JsContext::new(limits).eval(&src);
+                        assert!(
+                            result.is_ok()
+                                || brackets > runs
+                                    && result
+                                        .as_ref()
+                                        .is_err_and(|e| e.to_string().contains("stack overflow")),
+                            "{open} {brackets}: {result:?}"
+                        );
+                    }
                 }
             })
             .unwrap()
@@ -1932,34 +1946,5 @@ mod tests {
         }
         // Template text after a substitution is skipped again.
         assert!(check_nesting(&format!("x = `${{a}}{deep}`"), 8, 8));
-    }
-
-    #[test]
-    fn nesting_at_the_limit_evaluates_on_a_big_stack() {
-        // Debug builds of Boa's parser use well over 100 KiB of native stack per level, hence the
-        // explicit 256 MiB (reserved, not committed) stack.
-        thread::Builder::new()
-            .stack_size(256 << 20)
-            .spawn(|| {
-                let limits = Limits::default();
-                let src = format!(
-                    "{}1{}",
-                    "(".repeat(limits.max_nesting),
-                    ")".repeat(limits.max_nesting)
-                );
-                assert_eq!(JsContext::new(limits).eval(&src), Ok(Value::Number(1.0)));
-                let src = format!(
-                    "{}1{}",
-                    "[".repeat(limits.max_nesting),
-                    "]".repeat(limits.max_nesting)
-                );
-                assert!(matches!(
-                    JsContext::new(limits).eval(&src),
-                    Ok(Value::Other(_))
-                ));
-            })
-            .unwrap()
-            .join()
-            .unwrap();
     }
 }

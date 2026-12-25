@@ -3456,7 +3456,8 @@ Next, in order (the milestone each item serves in brackets):
 
 - Inline `<svg>` is painted with the computed styles of its elements: 16 SVG properties (`fill`,
   `stroke`, `stroke-width`, `stop-color` and so on) are real ones in the cascade, with their
-  presentation attributes below every author rule (`lode-css/src/svg.rs`). It is drawn after layout,
+  presentation attributes below every author rule (`lode-css/src/svg.rs`). So has its geometry
+  (`cx`, `cy`, `r`, `rx`, `ry`, `x`, `y`; `d` only from rules). It is drawn after layout,
   at the size of its box and the pixels of the screen, and takes gradients, symbols and masks from
   the rest of the document. Without a size of its own it is as wide as a block (CSS 2.2 §10.3.2).
   Not done: `<foreignObject>`, drawing outside the box, a gradient in a `display: none`

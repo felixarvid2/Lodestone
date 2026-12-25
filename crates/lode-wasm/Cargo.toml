@@ -1,0 +1,21 @@
+[package]
+name = "lode-wasm"
+description = "Lodestone: a WebAssembly interpreter in safe Rust."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Decodes and validates modules (Bytecode Alliance; no `unsafe`, one small dependency). A mistake in
+# validation is a security bug, and this validator is the one other engines use. D32.
+wasmparser = { version = "0.264", default-features = false, features = ["std", "validate", "features"] }
+
+[dev-dependencies]
+# The specification's own tests (Apache-2.0), with the parser for their format.
+# Pinned: the files change between versions, and the test names those it leaves out.
+wasm-testsuite = "=0.7.5"

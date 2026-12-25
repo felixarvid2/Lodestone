@@ -1143,6 +1143,7 @@ impl ScriptHost {
         }
         if let Some(el) = self.el.as_mut() {
             el.js_mut().set_eval_allowed(policy.allows_eval());
+            el.js_mut().set_wasm_allowed(policy.allows_wasm());
             crate::csp::compilation_reports(el.js_mut(), &policy);
             crate::csp::trusted_types(el.js_mut(), &policy);
             el.js_mut().set_inline_handlers_allowed(self.inline_ok);
@@ -1586,6 +1587,8 @@ impl ScriptHost {
             }
             el.js_mut()
                 .set_eval_allowed(self.observed_csp.allows_eval());
+            el.js_mut()
+                .set_wasm_allowed(self.observed_csp.allows_wasm());
             crate::csp::compilation_reports(el.js_mut(), &self.observed_csp);
             crate::csp::trusted_types(el.js_mut(), &self.observed_csp);
             el.js_mut().set_inline_handlers_allowed(self.inline_ok);
@@ -1642,12 +1645,14 @@ impl ScriptHost {
         let base = self.document_urls(doc).map(|(_, base)| base);
         let cell = self.cell.clone();
         let eval = self.observed_csp.allows_eval();
+        let wasm = self.observed_csp.allows_wasm();
         let inline = self.inline_ok;
         let Some(el) = self.event_loop() else { return };
         if let Some(base) = base {
             el.js_mut().set_module_base(base.as_str())
         }
         el.js_mut().set_eval_allowed(eval);
+        el.js_mut().set_wasm_allowed(wasm);
         el.js_mut().set_inline_handlers_allowed(inline);
         let start = Instant::now();
         let report = {
