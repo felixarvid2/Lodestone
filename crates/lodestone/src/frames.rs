@@ -772,6 +772,8 @@ pub(crate) struct FrameDoc {
     origin: lode_net::Origin,
     /// The sandboxing flags of the document (inherited by its frames).
     sandbox: Sandbox,
+    /// See [`scrolls`].
+    scrolls: bool,
     /// The document's scripts (see the `frame_script` module); `None` without scripting.
     script: Option<crate::frame_script::FrameScript>,
     /// The frame has reached the ordinary load notification, including pending resources.
@@ -1722,6 +1724,8 @@ impl FrameSet {
                 changed = true;
             }
             if let Some(frame) = slot.doc.as_mut() {
+                let scrolls = scrolls(el);
+                frame.stale |= std::mem::replace(&mut frame.scrolls, scrolls) != scrolls;
                 changed |= frame.refresh(size, cx);
                 self.laid_out |= std::mem::take(&mut frame.laid_out);
             }
@@ -3533,6 +3537,15 @@ fn run_fetch(
     }))
 }
 
+/// Whether the frame element `el` lets the user scroll its document: its `scrolling` attribute
+/// is not one of the values that mean no (HTML §15.3.10). Scripts scroll it all the same.
+fn scrolls(el: &lode_dom::ElementData) -> bool {
+    let value = el.attr("scrolling").unwrap_or_default();
+    !["no", "off", "noscroll"]
+        .iter()
+        .any(|no| value.eq_ignore_ascii_case(no))
+}
+
 impl FrameDoc {
     /// The sandboxing flags the document runs under.
     pub(crate) fn sandbox(&self) -> Sandbox {
@@ -4584,6 +4597,7 @@ impl FrameDoc {
             fetcher,
             origin,
             sandbox,
+            scrolls: true,
             notified: false,
             unscripted_load: script.is_none() && window.is_some(),
             script,
@@ -4788,8 +4802,11 @@ impl FrameDoc {
         (self.layout.document_height - self.size.height).max(0.0)
     }
 
-    /// See [`lode_layout::viewport_user_scrolls`].
+    /// See [`lode_layout::viewport_user_scrolls`] and [`scrolls`].
     fn user_scrolls(&self) -> (bool, bool) {
+        if !self.scrolls {
+            return (false, false);
+        }
         lode_layout::viewport_user_scrolls(&self.document, &self.styles)
     }
 
