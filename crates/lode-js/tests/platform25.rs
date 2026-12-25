@@ -39,8 +39,12 @@ fn select_and_option_lists() {
         r#"
  m.innerHTML='<form><select name=pet><optgroup label=Pets><option id=cat>Cat</option></optgroup></select><datalist></datalist></form>';
  const f=d.forms[0],s=f.pet,l=s.options, selected=s.selectedOptions;
+ ok(s[Symbol.iterator]===Array.prototype.values&&f[Symbol.iterator]===Array.prototype.values,"iterator");
+ ok([...f][0]===s&&[...s][0]===l.cat,"indexed elements");
+ const live=s[Symbol.iterator]();
  ok(l instanceof HTMLOptionsCollection&&s[0]===l.cat&&s.namedItem("cat")===s.item(0),"option lookup");
  const o=new Option("Dog","d",true,true);s.add(o,0);
+ ok(live.next().value===o&&live.next().value===l.cat&&live.next().done,"live iteration");
  ok(o.index===0&&o.text==="Dog"&&o.label==="Dog"&&o.form===f&&o.defaultSelected,"new option");
  l.selectedIndex=1;ok(selected.length===1&&selected[0]===l.cat&&s.value==="Cat","select");
  s.multiple=true;s.size=4;l[0]=new Option("Fish");s[3]=new Option("X");
