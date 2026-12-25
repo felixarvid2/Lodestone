@@ -726,14 +726,14 @@ impl WindowTree {
         true
     }
 
-    /// Takes the work of one pump.
-    pub(crate) fn take_work(&mut self) -> Vec<Work> {
+    /// Takes work that is ready, so many of it.
+    pub(crate) fn take_work(&mut self, most: usize) -> Vec<Work> {
         let mut work = vec![];
         for _ in 0..self.queue.len() {
             let Some(w) = self.queue.pop_front() else {
                 break;
             };
-            if work.len() < MAX_DELIVERED_PER_PUMP && self.ready(&w) {
+            if work.len() < most && self.ready(&w) {
                 work.push(w)
             } else {
                 self.queue.push_back(w)
@@ -1343,7 +1343,7 @@ pub fn exercise_mail(mail: &[Vec<String>]) {
     for (round, lines) in mail.iter().enumerate() {
         let out = tree.exchange(proxy, lines).expect("a live frame");
         assert!(out.iter().all(|line| Line::read(line).is_some()));
-        for work in tree.take_work() {
+        for work in tree.take_work(MAX_DELIVERED_PER_PUMP) {
             let Work::Message { data, .. } = &work else {
                 continue;
             };

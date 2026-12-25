@@ -1110,7 +1110,7 @@ impl View {
 
     /// Scrolls the active match into view, repaints and reports the state.
     fn find_changed(&mut self) -> FindResult {
-        let target = self.page.as_ref().and_then(Page::active_target);
+        let target = self.page.as_ref().and_then(|p| p.active_target());
         if let Some((path, node, rect)) = target
             && let Some(at) = self.reveal_match(&path, node, rect)
         {
@@ -1122,7 +1122,7 @@ impl View {
         self.offsets_changed();
         self.page
             .as_ref()
-            .map_or(FindResult::default(), Page::find_result)
+            .map_or(FindResult::default(), |p| p.find_result())
     }
 
     /// Brings a match into view: through its document's scroll containers and its own scroll,

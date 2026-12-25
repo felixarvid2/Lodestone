@@ -2092,7 +2092,7 @@ pub struct View {
     next_script_position: Option<(Url, lode_js::dom::navigation::Position)>,
     /// Source of `HistoryEntry::doc` numbers.
     next_document: u64,
-    page: Option<Page>,
+    page: Option<Box<Page>>,
     scroll_y: f32,
     events: VecDeque<ViewEvent>,
     load_mode: LoadMode,
@@ -2699,7 +2699,9 @@ impl View {
 
     /// Delivers queued messages and iframe `load` events to their windows' contexts (see the
     /// `windows` module), at most [`windows::MAX_DELIVERED_PER_PUMP`] and for at most the frame
-    /// script budget per pump (at least one). Returns whether work is left.
+    /// script budget per pump (at least one). A message that a listener sends is delivered in the
+    /// same pump: a page that divides its work with them runs one after the other. Returns whether
+    /// work is left.
     fn deliver_windows(&mut self) -> bool {
         use lode_js::dom::{HostEvent, HostTarget};
         let Some((page, window)) = self
@@ -2711,13 +2713,20 @@ impl View {
         };
         window.set_url(&page.url);
         let own = window.id();
-        let work = self.windows.borrow_mut().take_work();
+        let mut room = windows::MAX_DELIVERED_PER_PUMP;
+        let mut work: VecDeque<_> = self.windows.borrow_mut().take_work(room).into();
         // Counted from here: the page's and the frames' scripts ran before in this pump.
         let deadline = Instant::now() + frame_script::FRAME_PUMP_BUDGET;
         let mut held = Vec::new();
-        let mut work = work.into_iter();
         let mut delivered = false;
-        for item in work.by_ref() {
+        loop {
+            if work.is_empty() {
+                work = self.windows.borrow_mut().take_work(room).into();
+            }
+            let Some(item) = work.pop_front() else {
+                break;
+            };
+            room = room.saturating_sub(1);
             if delivered && Instant::now() >= deadline {
                 held.push(item);
                 break;
@@ -4049,7 +4058,7 @@ impl View {
 
     fn invalidate_frame(&mut self) {
         // The first paint waits for the stylesheets pending at the build: nothing to show yet.
-        if self.page.as_ref().is_some_and(Page::unpainted) {
+        if self.page.as_ref().is_some_and(|p| p.unpainted()) {
             return;
         }
         self.frame_wanted = true;
@@ -5017,7 +5026,7 @@ impl View {
             html_errors = 0;
         }
         let started = std::mem::take(&mut page.started_at_build);
-        self.page = Some(page);
+        self.page = Some(Box::new(page));
         self.pointer.reset();
         self.touches = Default::default();
         self.sel_input.reset();

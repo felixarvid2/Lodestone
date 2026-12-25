@@ -1287,7 +1287,7 @@ type GeometryKey = (u64, u64, u64, [u32; 2]);
 
 /// The page and the rendering environment of a script run, in the layout slot of the context.
 pub(crate) struct PageHost {
-    page: Page,
+    page: Box<Page>,
     env: FlushEnv,
     /// The scrolled and sticky tree, with the counters it was made at.
     tree: Option<(GeometryKey, LayoutTree)>,
