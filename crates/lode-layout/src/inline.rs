@@ -733,6 +733,7 @@ pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -
     let (ascent, descent) = (finite(m.ascent), finite(m.descent));
     let content = finite(ascent + descent);
     let line_height = match style.line_height {
+        LineHeight::Normal if style.appearance == crate::box_gen::MENU_LINE => content,
         LineHeight::Normal => finite(content + finite(m.line_gap)),
         LineHeight::Px(v) => non_negative(v),
     };

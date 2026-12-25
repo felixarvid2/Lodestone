@@ -172,6 +172,30 @@ fn a_line_of_normal_height_fits_its_fallback_faces() {
     });
 }
 
+/// The line of a drop-down is as high as its own font without the line gap (17px here). The heights
+/// are those of Chromium.
+#[test]
+fn the_line_of_a_drop_down_is_as_high_as_its_font() {
+    scripted(|| {
+        let config = EngineConfig {
+            scripting: true,
+            ..Default::default()
+        };
+        let out = output_of(
+            &Engine::new(config),
+            "<style>div { font: 16px Arial; width: 100px }
+            select { font: inherit; display: block }</style>
+            <div><select><option>\u{2713}</select></div>
+            <div><select style='appearance: none'><option>a</select></div>
+            <div><select style='appearance: none; line-height: 30px'><option>a</select></div>
+            <p id=out></p><script>onload = () => out.textContent =
+                [...document.querySelectorAll('div')].map((d) => d.offsetHeight);
+            </script>",
+        );
+        assert_eq!(out.as_deref(), Some("21,19,32"));
+    });
+}
+
 /// A line of right-to-left text is one piece, with its words from the right.
 #[test]
 fn the_words_of_a_right_to_left_line_are_one_rectangle() {
