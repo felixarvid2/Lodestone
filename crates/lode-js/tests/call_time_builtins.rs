@@ -787,7 +787,8 @@ fn bindings_fire_events_without_a_swapped_parent() {
                 reader.readAsText(new Blob(["x"]));
                 reader.abort();
                 cookieStore.onchange = e => seen.push(e.type, e.changed.length, e.changed[0].name,
-                    e.deleted.length, Object.isFrozen(e.changed), e instanceof CookieChangeEvent);
+                    Object.getOwnPropertyDescriptor(CookieChangeEvent.prototype, "deleted").get.call(e).length,
+                    Object.isFrozen(e.changed), e instanceof CookieChangeEvent);
                 cookieStore.set("k", "v");
                 const mine = new ProgressEvent("p", { loaded: 3 });
                 globalThis.report = () => got.join(" ") + "|" + seen.join() + "|" + mine.loaded;

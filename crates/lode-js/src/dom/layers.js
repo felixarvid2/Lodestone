@@ -10,7 +10,7 @@
     const local=C.local,root=C.root,Invalid=P.TypeError;
     const composed=P.freeze({__proto__:null,composed:true});
     const onPage=el=>root(el,composed)===page,open=el=>attr(el,"open")!==null;
-    const Exception=P.DOMException, returns=new P.WeakMap(), previous=new P.WeakMap(), sources=new P.WeakMap();
+    const Exception=P.DOMException, returns=new P.WeakMap(), previous=new P.WeakMap(), sources=new P.WeakMap(), toggles=new P.WeakMap();
     const busy=new P.WeakMap(), page=P.page;
     const dialog=el=>layer(el,10);
     function method(p,k,value){share(p,k,{__proto__:null,value,writable:true,configurable:true})}
@@ -23,9 +23,19 @@
     }
     class ToggleEvent extends E {
         constructor(type,init){super(type,init);setProto(this,new.target.prototype);
-            def(this,"oldState",{__proto__:null,value:str(init?.oldState??"")});
-            def(this,"newState",{__proto__:null,value:str(init?.newState??"")});
-            def(this,"source",{__proto__:null,value:init?.source??null})}
+            save(toggles,this,{__proto__:null,oldState:str(init?.oldState??""),newState:str(init?.newState??""),
+                source:init?.source??null})}
+        get oldState(){return toggled(this).oldState}
+        get newState(){return toggled(this).newState}
+        get source(){return toggled(this).source}
+    }
+    def(ToggleEvent.prototype,"oldState",{__proto__:null,enumerable:true});
+    def(ToggleEvent.prototype,"newState",{__proto__:null,enumerable:true});
+    def(ToggleEvent.prototype,"source",{__proto__:null,enumerable:true});
+    function toggled(e){
+        const t=get(toggles,e);
+        if(!t)throw new Invalid("Illegal invocation");
+        return t;
     }
     // The toggle events the bindings fire are made by the original Event constructor, so that a
     // parent the page swaps under ToggleEvent never runs and never gets the init record.
@@ -33,9 +43,7 @@
     function toggleEvent(type,init){
         const e=construct(E,[type,init],ToggleEvent);
         setProto(e,ToggleEvent.prototype);
-        def(e,"oldState",{__proto__:null,value:init.oldState});
-        def(e,"newState",{__proto__:null,value:init.newState});
-        def(e,"source",{__proto__:null,value:init.source??null});
+        save(toggles,e,{__proto__:null,oldState:init.oldState,newState:init.newState,source:init.source??null});
         return e;
     }
     method(P.global,"SubmitEvent",SubmitEvent);

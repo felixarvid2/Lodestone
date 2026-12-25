@@ -502,3 +502,21 @@ fn known_and_custom_namespaces_survive_a_round_trip_together() {
  "###,
     );
 }
+/// Consent and sandbox scripts take the getters from the prototypes before a page script runs.
+#[test]
+fn the_attributes_of_a_toggle_event_are_accessors_of_the_prototype() {
+    check(
+        r#"
+ const getter=(C,k)=>{const d=Object.getOwnPropertyDescriptor(C.prototype,k);ok(d&&d.get&&d.enumerable&&d.configurable,C.name+"."+k);return d.get};
+ const toggle=new ToggleEvent("toggle",{oldState:"open",source:a});
+ ok(getter(ToggleEvent,"oldState").call(toggle)==="open"&&getter(ToggleEvent,"newState").call(toggle)==="","states");
+ ok(getter(ToggleEvent,"source").call(toggle)===a,"source");
+ ok(!Object.hasOwn(toggle,"oldState"),"own");
+ throws("TypeError",()=>ToggleEvent.prototype.oldState);
+ for(const [C,k] of [[MessageChannel,"port1"],[MessageChannel,"port2"],[BroadcastChannel,"name"]]){
+   getter(C,k);
+   throws("TypeError",()=>C.prototype[k]);
+ }
+ "#,
+    );
+}

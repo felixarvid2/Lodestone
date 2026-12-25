@@ -946,6 +946,9 @@ fn channel_methods_check_receiver_and_message_before_transfer_options() {
             r#"<script>
             const c=new MessageChannel(), b=new BroadcastChannel("x");
             let reads=0,errors=0;
+            // What scripts take from the prototypes answers for the object.
+            const own=(o,k)=>Object.getOwnPropertyDescriptor(Object.getPrototypeOf(o),k).get.call(o);
+            if(own(c,"port1")!==c.port1||own(c,"port2")===c.port1||own(b,"name")!=="x")errors=-1;
             const options={get transfer(){++reads;return []}};
             for(const f of [()=>new BroadcastChannel(),()=>b.postMessage(),()=>c.port1.postMessage(),
                 ()=>c.port1.postMessage.call(b,1,options),()=>b.close.call(c.port2)]){
