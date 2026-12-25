@@ -665,10 +665,19 @@ fn a_page_submits_a_form_in_its_frame() {
              }</script>";
         let frame = b"<title>F</title><form method=post action=/sent></form>";
         // The element has its `load` event whether the answer is a document or not.
-        for (status, line) in [(200, "load 2 S"), (404, "load 2 undefined")] {
+        for (status, line) in [
+            (200, "load 2 S"),
+            (404, "load 2 S"),
+            (500, "load 2 undefined"),
+        ] {
             let mock = page(html);
             mock.respond("https://a.test/f", 200, &[HTML], frame);
-            mock.respond("https://a.test/sent", status, &[HTML], b"<title>S</title>");
+            let sent: &[u8] = if status == 500 {
+                b""
+            } else {
+                b"<title>S</title>"
+            };
+            mock.respond("https://a.test/sent", status, &[HTML], sent);
             assert_eq!(lines(mock, 1).1, [line], "{status}");
         }
     });

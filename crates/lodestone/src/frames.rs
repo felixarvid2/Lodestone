@@ -32,18 +32,18 @@
 //! `Frame`: schemes, bad ports, `file:` gating, mixed content); every `src` then through the
 //! page's CSP `frame-src` (fallback `child-src`, then `default-src`, evaluated by the page's
 //! wrapped resource policy together with the embedder's policy; `blob:` matches only an
-//! explicit `blob:` scheme source). A blocked, failed (no fetcher, network error, a non-2xx status, a type
-//! that is not HTML or plain text, too large) or forbidden (`X-Frame-Options: DENY`, or
+//! explicit `blob:` scheme source). A blocked, failed (no fetcher, network error, an error status without a
+//! body, a type that is not HTML or plain text, too large) or forbidden (`X-Frame-Options: DENY`, or
 //! `SAMEORIGIN` from another origin) load leaves the frame empty: nothing is painted
 //! inside its border (the page shows through, unlike `about:blank`, whose document has a white
-//! canvas) and it has no frame hits; no error page is invented. The outcome is remembered per
+//! canvas) and it has no frame hits; no error page is invented (that of the server is shown). The outcome is remembered per
 //! iframe and source, so a rebuild of the display list never fetches again.
 //!
 //! Blocked frames are reported: a frame the URL policy, the CSP, the embedder's policy (on the
 //! first URL or a redirect hop), `X-Frame-Options`, the recursion guard or a cap kept from
 //! loading queues `ViewEvent::ResourceBlocked` with [`Destination::Frame`] and the requested
 //! URL, once per URL and page (`srcdoc` and `about:blank` frames have no URL to report). A
-//! network error, a non-2xx status or a wrong type raises no `ResourceBlocked`. An HTTP(S) load
+//! network error, an error status or a wrong type raises no `ResourceBlocked`. An HTTP(S) load
 //! (the `src`, or a link or form that navigates the frame) still completes the element's `load`
 //! when blocked or failed.
 //!
@@ -794,7 +794,7 @@ enum Outcome {
     /// It is for a process of its own to ask for.
     Remote(Box<remote::Start>),
     Doc(Box<Loaded>),
-    /// A network error, a non-2xx status, a type that is not a document, too large.
+    /// A network error, an error status without a body, a type that is not a document, too large.
     Failed,
     /// The URL policy, the CSP, the embedder's policy or `X-Frame-Options` refused it.
     Blocked,
@@ -3582,9 +3582,6 @@ fn run_fetch(
             Outcome::Failed
         };
     };
-    if !(200..300).contains(&response.response.status) {
-        return Outcome::Failed;
-    }
     // `X-Frame-Options`: DENY forbids framing, SAMEORIGIN allows the same origin only.
     // A header `frame-ancestors` supersedes it (CSP 3 §6.4.2), so it is read first.
     let final_url = response.url.clone();
@@ -3635,6 +3632,10 @@ fn run_fetch(
     let Ok(body) = response.read_body() else {
         return Outcome::Failed;
     };
+    // What a server says of an error is a document as any other; without that there is none.
+    if body.is_empty() && !(200..300).contains(&response.response.status) {
+        return Outcome::Failed;
+    }
     let kind = sniff_document(response.content_type(), response.nosniff(), &body);
     let hint = response
         .content_type()
