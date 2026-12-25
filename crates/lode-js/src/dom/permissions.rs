@@ -132,7 +132,7 @@ struct Access {
     input: Cell<Option<Instant>>,
     remaining: Cell<usize>,
 }
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     pub fn set_permission_handler(
         &mut self,
         fullscreen: bool,

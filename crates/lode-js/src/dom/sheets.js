@@ -1,7 +1,7 @@
 // External response bytes reach this module only through linkText, which
 // returns the text of a <link> sheet when the core attests that its final
 // (post-redirect) result is origin-clean, and null otherwise (SecurityError).
-// A mutation of a clean link sheet hands the new text to the core (setLinkText),
+// A mutation of a clean link sheet hands the new rules to the core (linkRules),
 // which checks the sheet is still clean and applies it at the next rendering update.
 // Installed lazily (lazy.rs): until the function returns, read built-ins only
 // from the primordials record `P`, define on shared objects only through
@@ -10,7 +10,7 @@
 // arrays, the adoptedStyleSheets target, a rule's inner style declaration)
 // reach only built-ins from `P`: state records and internal arrays have no
 // prototype, and no method is called on them (see JS_BINDINGS.md).
-installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts,cssomText,mediaList,counterFields,pageStyle,featureFields,splitNestedBody,nestedSelector) {
+installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts,linkRules,cssomText,mediaList,counterFields,pageStyle,featureFields,splitNestedBody,nestedSelector) {
     "use strict";
     const sheetsByObject=new P.WeakMap(),rulesByObject=new P.WeakMap();
     const mediaByObject=new P.WeakMap(),ruleLists=new P.WeakMap(),sheetLists=new P.WeakMap();
@@ -39,17 +39,16 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
     // page code. They are changed only by index (push, insertAt, removeAt).
     const array=()=>setProto([],null);
     const push=(a,v)=>{a[a.length]=v;};
-    // A dense private array with a null prototype cannot run an indexed
-    // getter or a species constructor during the overlap-safe move.
+    // A dense private array with a null prototype cannot run an indexed getter or a species
+    // constructor while its elements move, which the engine does in one go. (Style libraries put
+    // each new rule in the middle of thousands.)
     function insertAt(a,i,v){
-        const n=a.length;
-        if(i<n){a[n]=a[n-1];if(i+1<n)P.arrayCopyWithin(a,i+1,i,n-1);}
-        a[i]=v;
+        if(i<a.length)P.arraySplice(a,i,0,v);
+        else a[i]=v;
     }
     function removeAt(a,i){
-        const v=a[i],n=a.length;
-        if(i+1<n)P.arrayCopyWithin(a,i,i+1);
-        a.length=n-1;
+        const v=a[i];
+        P.arraySplice(a,i,1);
         return v;
     }
     function includes(a,v){for(let i=0;i<a.length;i++)if(a[i]===v)return true;return false;}
@@ -305,20 +304,24 @@ installFeatures=>(function (P, share, split, adopt, linkText, setLinkText, pageP
         }
         const kept=s.texts;
         s.texts=null;
+        if(s.external){
+            // The core rechecks: the link may have changed to a sheet that is not clean.
+            const now=linkRules(kept,at,gone,texts,s.owner);
+            if(now===null)fail("SecurityError");
+            s.texts=now[0];
+            s.mark=now[1];
+            // Only the core has the text. Another one after it is new here.
+            s.last=null;
+            return;
+        }
         const joined=joinTexts(kept,at,gone,texts);
         const previous=s.css;
         s.css=joined[1];
         try{
-            if(s.external){
-                // The core rechecks: the link may have changed to a sheet that is not clean.
-                if(!setLinkText(s.owner,s.css))fail("SecurityError");
-                s.last=s.css;
-            }else{
-                const a=get(adopted,s.doc);
-                if(a && includes(a.list,s.sheet))
-                    adopt(s.doc,styles(s.doc,a.list),s.number,s.number?sheetCSS(s):null);
-                else if(s.number)sheetText(s.number,sheetCSS(s));
-            }
+            const a=get(adopted,s.doc);
+            if(a && includes(a.list,s.sheet))
+                adopt(s.doc,styles(s.doc,a.list),s.number,s.number?sheetCSS(s):null);
+            else if(s.number)sheetText(s.number,sheetCSS(s));
         }catch(e){s.css=previous;throw e;}
         s.texts=joined[0];
     }

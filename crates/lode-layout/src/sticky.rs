@@ -699,7 +699,9 @@ fn project(
             continue;
         }
         let scroller = is_scroll_container(b);
-        let content = if scroller {
+        // Only a sticky box asks for its containing block, and all in the scroller is measured
+        // for this one.
+        let content = if scroller && inside(b).any(|(_, c)| is_sticky(c)) {
             scroller_block(b, frame, tree)
         } else {
             placed(b, frame).content

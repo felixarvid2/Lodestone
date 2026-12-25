@@ -735,6 +735,8 @@ pub(crate) struct TreeBuilder {
     links: usize,
     /// The end of the input was parsed.
     ended: bool,
+    /// More input may come after what is there.
+    more: bool,
     /// Where the values of the `on*` attributes of the start tag being processed start
     /// (document parsing only, see [`TreeBuilder::note_attribute_starts`]).
     attr_starts: Vec<crate::AttributeStart>,
@@ -758,6 +760,9 @@ pub struct Parser {
 pub enum Step {
     /// After this script element, whose text starts there, or this module preload link.
     Script(NodeId, Option<crate::ScriptStart>),
+    /// At the end of what there is of the input, for a parser that gets more
+    /// ([`Parser::open`]).
+    More,
     /// At the end of the document.
     End,
 }
@@ -779,6 +784,24 @@ impl Parser {
         }
     }
 
+    /// The parser of a document whose text comes in parts, with [`Parser::push`], as with
+    /// `document.open()` and `document.write()`.
+    pub fn open(options: ParserOptions) -> Self {
+        let mut parser = Parser::new("", options);
+        parser.builder.more = true;
+        parser
+    }
+
+    /// Puts `text` after the input.
+    pub fn push(&mut self, text: &str) {
+        self.builder.tok.push(text);
+    }
+
+    /// No more input comes: [`Parser::run`] goes on to the end of the document.
+    pub fn finish(&mut self) {
+        self.builder.more = false;
+    }
+
     /// Parses into `doc` up to the next script (see
     /// [`parse_document_with_script_hook`](crate::parse_document_with_script_hook)) or to the end.
     pub fn run(&mut self, doc: &mut Document) -> Step {
@@ -786,10 +809,14 @@ impl Parser {
         std::mem::swap(&mut self.builder.doc, doc);
         let step = match self.builder.next_script() {
             Some((script, start)) => {
-                self.held = self.builder.hold(script);
+                self.held = self.builder.hold(Some(script));
                 Step::Script(script, start)
             }
-            None => Step::End,
+            None if self.builder.ended => Step::End,
+            None => {
+                self.held = self.builder.hold(None);
+                Step::More
+            }
         };
         std::mem::swap(&mut self.builder.doc, doc);
         step
@@ -852,6 +879,7 @@ impl TreeBuilder {
             preload_links: false,
             links: 0,
             ended: false,
+            more: false,
             attr_starts: Vec::new(),
             errors: Vec::new(),
         }
@@ -916,7 +944,7 @@ impl TreeBuilder {
         self.begin(hook.is_some());
         while let Some((script, start)) = self.next_script() {
             if let Some(hook) = hook.as_mut() {
-                let held = self.hold(script);
+                let held = self.hold(Some(script));
                 if let Some(text) = hook(&mut self.doc, script, start) {
                     self.tok.insert(&text);
                 }
@@ -942,13 +970,18 @@ impl TreeBuilder {
     }
 
     /// Parses up to the next finished script or module preload link that is not in the contents
-    /// of a template, and to the end when there is none.
+    /// of a template, and to the end when there is none; or to the end of what is there when more
+    /// may come.
     fn next_script(&mut self) -> Option<(NodeId, Option<crate::ScriptStart>)> {
         while !self.ended {
             // The tokenizer needs the adjusted current node for `<![CDATA[`.
             self.tok
                 .set_foreign(self.adjusted_namespace() != Namespace::Html);
-            let tok = self.tok.next_token();
+            let tok = if self.more {
+                self.tok.next_available()?
+            } else {
+                self.tok.next_token()
+            };
             self.attr_starts = if matches!(tok, Token::StartTag { .. }) {
                 self.tok.take_attribute_starts()
             } else {
@@ -980,7 +1013,7 @@ impl TreeBuilder {
     /// (detach, move or remove any node, even free detached ones with [`Document::collect`]).
     /// Ids stay valid, and the builder goes on inserting into nodes that script detached, as the
     /// spec says. Returns what to unpin.
-    fn hold(&mut self, script: NodeId) -> Vec<NodeId> {
+    fn hold(&mut self, script: Option<NodeId>) -> Vec<NodeId> {
         self.stack
             .iter()
             .copied()
@@ -991,7 +1024,7 @@ impl TreeBuilder {
             .chain(self.shadow_templates.iter().map(|t| t.1))
             .chain(self.head)
             .chain(self.form)
-            .chain([script])
+            .chain(script)
             .filter(|&id| self.doc.pin(id))
             .collect()
     }
@@ -3298,6 +3331,10 @@ impl TreeBuilder {
         }
         if !self.current_is(&["colgroup"]) {
             self.err("unexpected-token-in-colgroup");
+            // In a template each character is on its own: the white space stays.
+            if let Token::Character(text) = tok {
+                self.insert_text(only_ws(&text));
+            }
             return None;
         }
         self.pop();

@@ -221,7 +221,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     lazy::delivery(ctx, DELIVER, ensure)
 }
 
-impl crate::EventLoop {
+impl crate::Loop<'_> {
     /// Deliver one WebSocket notification under a normal task's time and job limits.
     pub fn deliver_socket(
         &mut self,

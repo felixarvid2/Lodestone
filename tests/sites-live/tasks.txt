@@ -5,6 +5,7 @@
 # open URL            go to an address
 # click CONTROL       press the first control whose line fits, as `link "Name"`
 # maybe CONTROL       press it if it is there now, as the answer to a question about cookies
+# also STEP           do another step, when the `maybe` before it found its control
 # follow CONTROL      press a link and remember its name
 # named               the page shows most of the words of that name
 # article             it also shows an article's worth of text
@@ -69,19 +70,19 @@
 013: text The Python Standard Library
 014: click link "File system"
 014: address /fs\.html
-014: text File system
+014: title File system
 015: click link "Thinking in React"
 015: address /thinking-in-react
-015: text Thinking in React
+015: title Thinking in React
 016: click link "Concepts"
 016: address /docs/concepts
-016: text Concepts
+016: title Concepts
 017: click link "Effective Go"
 017: address effective_go
-017: text Effective Go
+017: title Effective Go
 018: click link "Get started
 018: address /get-started
-018: text Get started
+018: title get started
 019: click link ".*SQL Commands"
 019: address sql-commands
 019: text ABORT
@@ -97,6 +98,11 @@
 021: control link "Varukorg, 1
 022: click link ".*" -> https://store\.steampowered\.com/app/
 022: address /app/
+022: maybe combobox "20\d\d"
+022: also type combobox "20\d\d" <- 1990
+022: also key Enter
+022: also click button "View Page"
+022: also moved
 022: click button "Add to Cart"
 022: text (added to your cart|your shopping cart|view my cart)
 023: click link ".*(iphone|macbook|ipad)
@@ -118,18 +124,24 @@
 025: address /product/
 025: text \d kr
 025: click button ".*(lägg i|köp|lägg till)
-025: text (varukorg|kundvagn|kassa)
+025: control "cart [1-9]\d* varukorg
 026: maybe button ".*(neka|avvisa|endast nödvändiga)
 026: type (combobox|searchbox|textbox) ".*sök.* <- lampa
 026: key Enter
-026: click button "Lägg i kundvagn: .*lampa
-026: text (kundvagn|kassa)
+026: click link ".*lampa.*" -> https://www\.biltema\.se/.*-20000\d+
+026: moved
+026: text lampa[\s\S]*\d
+026: click button "Lägg i kundvagn
+026: text kundvagn\s+[1-9]
 027: maybe button ".*(endast nödvändiga|neka|avvisa)
 027: type (combobox|searchbox|textbox) ".*söker.* <- usb kabel
 027: key Enter
 027: text sökresultat|träffar
-027: click button "Lägg .*kabel.* i varukorgen"
-027: control button "Varukorgen? .*(1|en) 
+027: click link ".*kabel.*" -> https://www\.kjell\.com/se/produkter/.*-p\d+
+027: address -p\d+
+027: text kabel[\s\S]*\d+(:|kr)
+027: click button "Lägg .*i varukorg
+027: control button "[1-9]\d* produkte?r? i varukorgen
 028: maybe button "Avvisa alla"
 028: type (combobox|searchbox|textbox) ".*sök.* <- mus
 028: key Enter
@@ -194,6 +206,7 @@
 042: text message at the field
 043: click button "(continue|log in|next)
 043: text (please enter|enter your|fyll i|ange)
+044: maybe button "Decline
 044: click button "(continue|log in|sign in)"
 044: text (please enter|enter your|fyll i|ange)
 045: click button "next"
@@ -207,13 +220,14 @@
 047: follow link "(benefits|housing|immigration|travel|jobs|money|taxes|health|disasters)
 047: moved
 047: named
-048: maybe button "(neka|endast nödvändiga|avvisa|jag godkänner)
+048: maybe button "(neka|(tillåt )?endast nödvändiga|avvisa|jag godkänner)
 048: type (combobox|searchbox|textbox).*sök.* <- deklaration
 048: key Enter
 048: control link ".*deklar
+049: maybe button "endast nödvändiga
 049: follow link ".*" -> https://www\.krisinformation\.se/aktuellt/aktuella-amnen/.
 049: address /aktuella-amnen/.
 049: named
-050: maybe button "(accept only essential|refuse|reject)
+050: maybe link "(accept only essential|refuse|reject)
 050: click link "(live, work.*|.*travel.*|.*priorities.*|.*climate.*|topics|.*education.*)"
 050: moved

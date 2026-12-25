@@ -154,15 +154,15 @@ fn window_references_are_stubs_with_a_stable_identity() {
         let frame = srcdoc(&format!(
             r#"<iframe srcdoc="{inner}"></iframe>
             <script>
-            const p = parent;
+            const p = parent, address = w => {{ try {{ return w.location + "" }} catch (e) {{ return e.name }} }};
             console.log('frame', p === parent, p === top, p !== window, Object.isFrozen(p),
-                Object.getPrototypeOf(p), p.document, p.location + "", p.self === p,
+                Object.getPrototypeOf(p), p.document, address(p), p.self === p,
                 p.frames === p, p.closed, typeof p.postMessage);
             </script>"#
         ));
         let (_v, events) = run(
             &format!(
-                r#"<iframe srcdoc="{frame}"></iframe><iframe></iframe>
+                r#"<iframe sandbox=allow-scripts srcdoc="{frame}"></iframe><iframe></iframe>
                 <script>
                 console.log('page', parent === window, top === window, frames === window,
                     window.length, document.createElement('iframe').contentWindow);
@@ -174,7 +174,7 @@ fn window_references_are_stubs_with_a_stable_identity() {
         assert_eq!(
             sorted(console(&events)),
             [
-                "frame true true true true null undefined https://a.test/page true true false function",
+                "frame true true true true null undefined SecurityError true true false function",
                 "inner true 2 1 true true 0",
                 "page true true true 2 null",
             ],
@@ -732,8 +732,9 @@ fn a_page_navigates_its_frames_through_their_location() {
                console.log(frames_()[0].src);\
              }</script>",
         );
+        // Not the one of the page's own origin, which may.
         let body: &[u8] = b"<script>console.log(location.href);\
-            parent.location.href = 'https://b.test/taken'; top.location = 'https://b.test/taken'</script>";
+            if (location.host !== 'a.test') parent.location.href = top.location = 'https://b.test/taken'</script>";
         for url in [
             "https://b.test/one",
             "https://b.test/two",
@@ -945,6 +946,9 @@ fn channel_methods_check_receiver_and_message_before_transfer_options() {
             r#"<script>
             const c=new MessageChannel(), b=new BroadcastChannel("x");
             let reads=0,errors=0;
+            // What scripts take from the prototypes answers for the object.
+            const own=(o,k)=>Object.getOwnPropertyDescriptor(Object.getPrototypeOf(o),k).get.call(o);
+            if(own(c,"port1")!==c.port1||own(c,"port2")===c.port1||own(b,"name")!=="x")errors=-1;
             const options={get transfer(){++reads;return []}};
             for(const f of [()=>new BroadcastChannel(),()=>b.postMessage(),()=>c.port1.postMessage(),
                 ()=>c.port1.postMessage.call(b,1,options),()=>b.close.call(c.port2)]){

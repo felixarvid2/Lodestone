@@ -237,6 +237,8 @@ pub(super) struct EventsShared {
     inline_allowed: Cell<bool>,
     limits: Cell<Limits>,
     global: JsObject,
+    /// What script has for it: `window` (see [`super::windows::names`]).
+    window: JsObject,
     clock: Rc<crate::event_loop::PageClock>,
     last_live: Cell<usize>,
     /// The event loop's location cell ([`crate::event_loop::CurrentLocation`]), if any.
@@ -263,6 +265,7 @@ impl EventsShared {
             inline_allowed: Cell::new(true),
             limits: Cell::new(Limits::default()),
             global: ctx.global_object(),
+            window: super::windows::names::window(ctx),
             clock: crate::event_loop::PageClock::of(ctx),
             last_live: Cell::new(usize::MAX),
             location: ctx
@@ -363,8 +366,14 @@ impl EventsShared {
         self.inline_allowed.get()
     }
 
-    pub(super) fn global(&self) -> &JsObject {
-        &self.global
+    /// `window`.
+    pub(super) fn window(&self) -> &JsObject {
+        &self.window
+    }
+
+    /// Whether `object` is the window: what script has for it, or the global object behind that.
+    pub(super) fn is_window(&self, object: &JsObject) -> bool {
+        object == &self.window || object == &self.global
     }
 
     /// The clock of `performance.now()` and `Event.timeStamp`.
@@ -433,9 +442,30 @@ fn quota(shared: &Shared, what: &str) -> BoaError {
 
 // ---- listener lists ----
 
+/// The target `obj` is, if it is an `EventTarget` of this context or of another document's: a
+/// window or a node of a same-origin frame, or a node this context's script made and moved there.
+/// With the bindings of the document that has its listeners.
+pub(super) fn target_of(
+    shared: &Rc<Shared>,
+    obj: &JsObject,
+    ctx: &Context,
+) -> Option<(Recv, Rc<Shared>)> {
+    if let Some(recv) = recv_of_object(shared, obj) {
+        return Some((recv, shared.clone()));
+    }
+    if let Some(w) = obj.downcast_ref::<NodeWrapper>() {
+        // A document without a window has no listeners.
+        return (w.shared.scripting()).then(|| (Recv::Key(Tk::Node(w.id)), w.shared.clone()));
+    }
+    Some((
+        Recv::Key(Tk::Window),
+        super::windows::names::other_window(obj, ctx)?,
+    ))
+}
+
 /// The target `obj` is, if it is an `EventTarget` of this context.
 pub(super) fn recv_of_object(shared: &Rc<Shared>, obj: &JsObject) -> Option<Recv> {
-    if JsObject::equals(obj, shared.events.global()) {
+    if shared.events.is_window(obj) {
         return Some(Recv::Key(Tk::Window));
     }
     if let Some(w) = obj.downcast_ref::<NodeWrapper>() {
@@ -452,10 +482,10 @@ pub(super) fn this_recv(this: &JsValue, ctx: &mut Context) -> JsResult<(Recv, Rc
     let shared = shared_of(ctx)?;
     let obj = match this.as_object() {
         Some(o) => o,
-        None if this.is_null_or_undefined() => shared.events.global().clone(),
+        None if this.is_null_or_undefined() => shared.events.window().clone(),
         None => return Err(illegal()),
     };
-    let recv = recv_of_object(&shared, &obj).ok_or_else(illegal)?;
+    let (recv, shared) = target_of(&shared, &obj, ctx).ok_or_else(illegal)?;
     if let Recv::Key(Tk::Node(id)) = &recv {
         read(&shared, *id, |_| ())?;
     }
@@ -965,6 +995,15 @@ fn build_driver(ctx: &mut Context) -> JsResult<(JsObject, JsObject)> {
     };
     let inserted = get(2, ctx)?;
     ctx.insert_data(super::scripts::Runner(inserted));
+    let resume = native_fn(ctx, |_, _, ctx| {
+        super::written::pump(&shared_of(ctx)?, ctx)?;
+        Ok(JsValue::undefined())
+    });
+    ctx.register_global_property(
+        boa_engine::js_string!(super::written::RESUME),
+        resume,
+        Attribute::NON_ENUMERABLE,
+    )?;
     Ok((get(0, ctx)?, get(1, ctx)?))
 }
 
@@ -986,7 +1025,11 @@ pub(super) fn install_interfaces(ctx: &mut Context) -> JsResult<(Interface, Even
         "removeEventListener",
         2,
     );
-    b.property(JsString::from("dispatchEvent"), dispatch, Attribute::all());
+    b.property(
+        JsString::from("dispatchEvent"),
+        dispatch.clone(),
+        Attribute::all(),
+    );
     let c = b.build();
     let ctor: JsObject = c.constructor();
     ctx.register_global_property(
@@ -996,7 +1039,7 @@ pub(super) fn install_interfaces(ctx: &mut Context) -> JsResult<(Interface, Even
     )?;
     let proto = c.prototype();
     let event_target = Interface { ctor, proto };
-    let protos = event_types::install(ctx)?;
+    let protos = event_types::install(ctx, dispatch)?;
     ctx.register_global_property(
         boa_engine::js_string!(HOST_ENTRY),
         host_entry,
@@ -1129,7 +1172,7 @@ pub(super) fn build_path(
 fn recv_object(shared: &Rc<Shared>, r: &Recv) -> JsResult<JsValue> {
     match r {
         Recv::Key(Tk::Node(id)) => wrap(shared, *id),
-        Recv::Key(Tk::Window) => Ok(shared.events.global().clone().into()),
+        Recv::Key(Tk::Window) => Ok(shared.events.window().clone().into()),
         Recv::Obj(o) => Ok(o.clone().into()),
     }
 }
@@ -1144,10 +1187,14 @@ fn native_begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
             // A call without a receiver means `window`.
             args.first()
                 .filter(|v| v.is_null_or_undefined())
-                .map(|_| shared.events.global().clone())
+                .map(|_| shared.events.window().clone())
         })
         .ok_or_else(illegal)?;
-    let recv = recv_of_object(&shared, &target).ok_or_else(illegal)?;
+    let (recv, owner) = target_of(&shared, &target, ctx).ok_or_else(illegal)?;
+    if !Rc::ptr_eq(&owner, &shared) {
+        // Its own document's driver does it, with that one's listeners and state.
+        return Ok(owner.protos.events.dispatch.clone().into());
+    }
     let event = args
         .get(1)
         .and_then(JsValue::as_object)

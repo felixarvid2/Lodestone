@@ -49,7 +49,7 @@ fn remaining(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
     Ok((ms as f64).into())
 }
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     /// Whether a callback is waiting for the end of a rendering update.
     pub fn pending_idle(&self) -> bool {
         self.ctx.get_data::<Idle>().is_some_and(|s| s.pending.get())

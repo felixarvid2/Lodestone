@@ -10,7 +10,7 @@ use boa_engine::{
     property::PropertyKey,
 };
 
-use super::super::{errors::exception, illegal, storage::indexed::Key};
+use super::super::{errors::exception, illegal, storage::indexed::Key, web::wasm};
 use boa_engine::{
     JsBigInt, Script, Source,
     object::builtins::{JsArrayBuffer, JsProxy},
@@ -29,20 +29,22 @@ pub(in crate::dom) fn install_copier(ctx: &mut Context, blob: JsValue) -> JsResu
     Ok(())
 }
 
-/// The record of what the lazy bindings add to the codec (`clones` in `primordials_dom.js`).
+/// The record of what the lazy bindings add to the codec (`clones` in `primordials.js`).
 struct Lent(JsObject);
 
-/// Lets the codec copy `ImageData`, whose class the canvas binding defines when `ensure` runs.
-pub(in crate::dom) fn clone_images(
+/// Lets the codec copy what a lazy binding defines, once `ensure` ran: `ImageData` ("canvas") and
+/// `WebAssembly.Module` ("wasm").
+pub(in crate::dom) fn lend(
     ctx: &mut Context,
     record: &JsObject,
+    name: &str,
     ensure: JsObject,
 ) -> JsResult<()> {
     let lent = record
         .get(js_string!("clones"), ctx)?
         .as_object()
         .ok_or_else(illegal)?;
-    lent.set(js_string!("canvas"), ensure, true, ctx)?;
+    lent.set(JsString::from(name), ensure, true, ctx)?;
     ctx.insert_data(Lent(lent));
     Ok(())
 }
@@ -85,6 +87,7 @@ struct Graph {
 #[derive(Debug, Default)]
 struct Node {
     bytes: Option<Vec<u8>>,
+    module: Option<Arc<lode_wasm::Module>>,
     kind: String,
     fields: Vec<Value>,
     length: Option<u32>,
@@ -112,6 +115,8 @@ struct Writer<'a> {
     todo: Vec<(JsObject, usize)>,
     depth: usize,
     items: usize,
+    /// Modules can be copied: the copy is for a script that runs now, and is not stored.
+    modules: bool,
 }
 
 impl Writer<'_> {
@@ -188,6 +193,16 @@ impl Writer<'_> {
             self.charge(data.len())?;
             return Ok(Node {
                 bytes: Some(data),
+                ..Default::default()
+            });
+        }
+        if let Some(module) = wasm::module_of(o) {
+            if !self.modules {
+                let message = "A WebAssembly.Module cannot be stored";
+                return Err(exception(self.proto, "DataCloneError", message));
+            }
+            return Ok(Node {
+                module: Some(module),
                 ..Default::default()
             });
         }
@@ -295,11 +310,33 @@ impl HistoryState {
         Self::bounded_copy(value, proto, ctx, &[], MAX_STATE_BYTES)
     }
 
+    /// A copy to keep (`StructuredSerializeForStorage`).
     pub(in crate::dom) fn bounded_copy(
         value: &JsValue,
         proto: &JsObject,
         ctx: &mut Context,
         ports: &[JsObject],
+        available: usize,
+    ) -> JsResult<Self> {
+        Self::make(value, proto, ctx, (ports, false), available)
+    }
+
+    /// A copy for another script, or the same one.
+    pub(in crate::dom) fn message_copy(
+        value: &JsValue,
+        proto: &JsObject,
+        ctx: &mut Context,
+        ports: &[JsObject],
+        available: usize,
+    ) -> JsResult<Self> {
+        Self::make(value, proto, ctx, (ports, true), available)
+    }
+
+    fn make(
+        value: &JsValue,
+        proto: &JsObject,
+        ctx: &mut Context,
+        (ports, modules): (&[JsObject], bool),
         available: usize,
     ) -> JsResult<Self> {
         let limit = available.min(MAX_DATA_BYTES);
@@ -311,6 +348,7 @@ impl HistoryState {
             todo: vec![],
             depth: 0,
             items: 0,
+            modules,
         };
         let root = writer.value(value)?;
         let mut nodes = Vec::new();
@@ -326,6 +364,21 @@ impl HistoryState {
     }
     pub(in crate::dom) fn charge(&self) -> usize {
         self.0.charge
+    }
+    /// Whether a module is in it, which only scripts of the same origin can have.
+    pub(in crate::dom) fn holds_module(&self) -> bool {
+        self.0.nodes.iter().any(|n| n.module.is_some())
+    }
+    /// What another origin gets of a copy it cannot have: reading it fails.
+    pub(in crate::dom) fn unreadable() -> Self {
+        Self(Arc::new(Graph {
+            charge: 0,
+            root: Value::Ref(0),
+            nodes: vec![Node {
+                kind: "Nothing".into(),
+                ..Default::default()
+            }],
+        }))
     }
     /// Whether `self` and `other` are the same copy.
     pub(in crate::dom) fn same(&self, other: &Self) -> bool {
@@ -345,6 +398,8 @@ impl HistoryState {
             let o = if let Some(bytes) = &node.bytes {
                 let b = JsArrayBuffer::from_bytes(bytes, ctx)?;
                 JsObject::from(b)
+            } else if let Some(module) = &node.module {
+                wasm::handle(module.clone())
             } else if let Some(len) = node.length {
                 let array = JsArray::new(ctx)?;
                 array.set(js_string!("length"), len, true, ctx)?;
@@ -508,6 +563,10 @@ impl HistoryState {
         let nodes = self.0.nodes.iter().map(|n| {
             if let Some(bytes) = &n.bytes {
                 return Some(json!({"bytes": BASE64.encode(bytes)}));
+            }
+            // A module stays in its agent cluster.
+            if n.module.is_some() {
+                return None;
             }
             let mut node = serde_json::Map::new();
             if !n.kind.is_empty() {

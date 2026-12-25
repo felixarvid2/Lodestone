@@ -2,21 +2,23 @@
 //!
 //! A frame document with scripting gets its own [`ScriptHost`] and so its own JavaScript
 //! context, event loop, module map and loaders, created for the frame's origin (see
-//! `frames::FrameDoc::origin`). No object crosses two contexts: a frame's script sees only its
-//! own `document` and `window`, other windows are stubs that can only be posted to (see the
-//! `windows` module), and there is no `contentDocument`.
+//! `frames::FrameDoc::origin`). The contexts of documents of one origin share an engine and reach
+//! each other's objects (see `frames::shared`); the windows of others are stubs that can only be
+//! posted to (see the `windows` module).
 //!
 //! # When frame scripts run
 //!
 //! A frame document is built while the page's frames are synchronised, which can happen in the
 //! middle of a page script (a forced layout). A script must never run inside another one, so the
 //! frame is parsed with the scripting flag on (its `noscript` content is not rendered) and the
-//! parser only records its `script` elements. The first [`crate::View::pump`] after the build
-//! runs them in document order, each as if the parser had just reached it (parser-blocking
-//! external scripts are waited for, `defer` scripts and modules run after them), then dispatches
-//! `DOMContentLoaded` and, once its scripts, sheets, images and fonts settle, `load` at the frame's
-//! `window`. A frame script therefore sees the whole frame document, not the part parsed before
-//! it. Later pumps run the frame's timers and animation frames. Scripts these (or a delivered event)
+//! parser stops at the first `script` element. (A frame without a source has nothing to parse: its
+//! document and context are made when a script asks for them, see `frames::early`.) The [`crate::View::pump`]s after
+//! the build go on with the parse and run them in document order (see `script_parse`): the parser
+//! waits for the external scripts that block it, `defer` scripts and modules run after its end,
+//! and then come `DOMContentLoaded` and, once its scripts, sheets, images and fonts settle, `load`
+//! at the frame's `window`. A frame script therefore sees the part of the frame document that is
+//! parsed before it, and `document.write()` writes there. What the parser adds reaches the frame's
+//! layout like what a script adds. Later pumps run the frame's timers and animation frames. Scripts these (or a delivered event)
 //! insert are prepared right after, as the page prepares its own
 //! (`ScriptHost::schedule_inserted`). One pump spends about 16 ms on frame
 //! scripts; the frames it does not reach run at the next pump, which comes at once.
@@ -28,7 +30,7 @@
 //! bytes, time, console messages), counted separately; a runaway script ends scripting for its
 //! own frame only. A frame context has `console`, the DOM, events, timers, `fetch()` (for a
 //! tuple origin), classic and module scripts, and a `location` and `history` that read the
-//! frame's URL (the parent's for `srcdoc`, `about:blank` and `blob:`). A navigation a frame script asks
+//! frame's URL (`about:srcdoc`, `about:blank` or `blob:` for a document its page made). A navigation a frame script asks
 //! for (`location.href = ...`, `link.click()`) is carried out at the next pump under the rules of
 //! the frame's links, as without user activation; `history.back()` does nothing and a
 //! `javascript:` URL throws (a link to one runs, when clicked). A form
@@ -67,6 +69,7 @@ use crate::{
     script_loader::Loader,
     script_modules::Modules,
     script_navigation::ScriptNavigation,
+    script_parse::{Paused, Pausing, Turn},
     stylesheets::SheetCache,
 };
 
@@ -108,7 +111,12 @@ impl FrameSheets {
     }
 
     /// The CSSOM's replacement of that text; `false`: refused.
-    pub(crate) fn set_link_text(&mut self, doc: &Document, node: NodeId, text: &str) -> bool {
+    pub(crate) fn set_link_text(
+        &mut self,
+        doc: &Document,
+        node: NodeId,
+        text: std::sync::Arc<str>,
+    ) -> bool {
         self.cache.prune_overrides(doc, &self.base);
         let taken = self
             .cache
@@ -193,6 +201,8 @@ impl FrameRun {
     pub(crate) fn new(turn: u64, oldest: u64, layout: Rc<LayoutEnv>) -> Self {
         FrameRun {
             layout,
+            shared: Vec::new(),
+            later: Vec::new(),
             hidden: false,
             max_touch: 0,
             online: true,
@@ -208,18 +218,14 @@ impl FrameRun {
     }
 }
 
-/// A parser-inserted `script` element and where its text starts in the document's source.
-pub(crate) type ParsedScript = (NodeId, Option<lode_html::ScriptStart>);
-
 /// The script side of one frame document.
 pub(crate) struct FrameScript {
-    host: ScriptHost,
+    pub(crate) host: ScriptHost,
     /// The frame document's sheets, for its layout host (see the module documentation).
     sheets: Rc<RefCell<FrameSheets>>,
-    /// The parser-inserted `script` elements in document order, with where their text starts,
-    /// until the first run.
-    parsed: Vec<ParsedScript>,
     started: bool,
+    /// A run waits for the scripts that the parser needs.
+    waits: bool,
     /// The run (`FrameRun::turn`) this frame's scripts last ran in; 0 before the first.
     pub(crate) last_turn: u64,
     /// The document's changes by script since the frame's last refresh (see [`take_mutated`]).
@@ -239,6 +245,10 @@ pub(crate) struct OneRun {
 pub(crate) struct FrameRun {
     /// What a frame's document is brought up to date with when its script asks for layout.
     pub layout: Rc<LayoutEnv>,
+    /// The frames whose scripts reach other documents (see `frames::shared`): a pass only
+    /// collects those that are due, in `later`, for the view to run.
+    pub shared: Vec<lode_js::dom::windows::WindowId>,
+    pub later: Vec<lode_js::dom::windows::WindowId>,
     pub hidden: bool,
     pub max_touch: u8,
     pub online: bool,
@@ -287,7 +297,7 @@ impl FrameScript {
         (self.host.navigation.as_ref()).is_some_and(|n| n.click_link_script(doc, node))
     }
 
-    /// The URL its `location` says, and the change of that by a fragment navigation.
+    /// The URL that stands for its document, and the change of that by a fragment navigation.
     pub(crate) fn location(&self) -> Option<Url> {
         self.host.url()
     }
@@ -370,19 +380,19 @@ impl FrameScript {
         self.sheets.try_borrow().is_ok_and(|s| s.dirty)
     }
 
-    /// The scripts of a frame document at `url` (what stands for it in policy checks, also what
-    /// its `location` reports: the parent's URL for `srcdoc`, `about:blank` and `blob:`) with
+    /// The scripts of a frame document at `url` (what stands for it in policy checks: the
+    /// parent's URL for `srcdoc`, `about:blank` and `blob:`), whose `location` says `shown`, with
     /// `origin`, under the response's (or the inherited) `header_csp`. `referrer_url` is the
     /// referrer source of the form submissions its scripts start (a `blob:` URL sends none;
     /// `net`'s transport already strips the `Referer` of its fetches then).
     pub(crate) fn new(
-        windows: Option<std::rc::Rc<dyn lode_js::dom::windows::WindowsHost>>,
+        window: Option<&crate::windows::WindowHandle>,
         net: &ScriptNet,
         origin: Origin,
-        (url, referrer_url): (Url, Url),
+        (url, shown, referrer_url): (Url, Url, Url),
         header_csp: Csp,
         referrer: ReferrerPolicy,
-        (parsed, sheets): (Vec<ParsedScript>, Rc<RefCell<FrameSheets>>),
+        sheets: Rc<RefCell<FrameSheets>>,
     ) -> Self {
         let mut host = ScriptHost::new(header_csp);
         host.limits = net.limits;
@@ -397,13 +407,18 @@ impl FrameScript {
         host.modules = Some(modules);
         host.fetch = Some(fetch);
         let referrer_source = (referrer_url != url).then_some(referrer_url);
-        host.navigation = Some(ScriptNavigation::frame(url, referrer_source, referrer));
-        host.windows = windows;
+        host.navigation = Some(ScriptNavigation::frame(
+            (url, shown),
+            referrer_source,
+            referrer,
+        ));
+        host.windows = window.map(crate::windows::WindowHandle::context);
+        host.agent = window.map(crate::windows::WindowHandle::agent);
         FrameScript {
             host,
             sheets,
-            parsed,
             started: false,
+            waits: true,
             last_turn: 0,
             log: lode_dom::MutationBatch::default(),
         }
@@ -437,6 +452,39 @@ impl FrameScript {
     pub(crate) fn set_environment(&mut self, environment: lode_css::Environment) {
         self.host.environment = environment;
     }
+    /// Takes the parser that stopped at the document's first script. `pooled`: the runs do not
+    /// wait for what comes over the network.
+    pub(crate) fn with_parser(
+        mut self,
+        paused: Option<Box<Paused>>,
+        doc: &Document,
+        pooled: bool,
+    ) -> Self {
+        self.host.go_on_with(paused, doc);
+        self.waits = !pooled;
+        if pooled {
+            self.host.pausing = Pausing::Always;
+            if let Some(loader) = &mut self.host.loader {
+                loader.wakes = true;
+            }
+        }
+        self
+    }
+
+    /// Requests the scripts that the parser has not come to.
+    pub(crate) fn preload(&mut self, scan: &crate::preload::Scan, url: &Url) {
+        self.host
+            .preload_modules(&scan.document, url, &scan.modules);
+        if let Some(loader) = &mut self.host.loader {
+            loader.preload(&scan.document, url, &scan.scripts);
+        }
+    }
+
+    /// Whether the document's parser stopped before the end.
+    pub(crate) fn parsing(&self) -> bool {
+        self.host.parse_paused()
+    }
+
     /// The encoding the frame's document was decoded with: what its `document.characterSet`
     /// reports and what its classic scripts fall back to.
     pub(crate) fn with_encoding(mut self, encoding: lode_html::Encoding) -> Self {
@@ -508,19 +556,15 @@ impl FrameScript {
         let lease = Lease::new(self.host.layout_slot(), layout);
         if !self.started {
             self.started = true;
-            // What the parser made of each script, before the first of them runs.
-            for &(id, start) in &self.parsed {
-                self.host.note_parsed(doc, id, start);
+            self.host.start_frame(doc);
+        }
+        let mut turn = Turn::Rest;
+        if self.host.finishing() {
+            if self.waits {
+                self.host.finish_waiting(doc);
+            } else {
+                turn = self.host.finish_ready(doc, FRAME_PUMP_BUDGET);
             }
-            for (id, start) in std::mem::take(&mut self.parsed) {
-                if self.host.disabled {
-                    break;
-                }
-                self.host.script_ended(doc, id, start);
-            }
-            self.host.finish(doc);
-            // `finish` empties the slot (it ends the parse's host): fill it again.
-            lease.fill(layout);
         }
         let tick = self.host.tick(doc, now);
         self.host.dispatch_sheet_events(doc, sheet_events);
@@ -541,7 +585,9 @@ impl FrameScript {
         };
         OneRun {
             mutated: false,
-            next_wakeup: if self.host.disabled {
+            next_wakeup: if turn != Turn::Rest {
+                Some(now)
+            } else if self.host.disabled {
                 None
             } else {
                 next_wakeup
@@ -553,6 +599,7 @@ impl FrameScript {
     /// Scripts have finished. The caller also checks resources after rendering changes.
     pub(crate) fn load_due(&self) -> bool {
         self.started
+            && !self.host.finishing()
             && !self.host.load_fired
             && !self.host.disabled
             && self.host.pending_loads() == 0
@@ -654,5 +701,6 @@ impl FrameScript {
     /// Gives up every script load of the frame (`View::stop`).
     pub(crate) fn cancel(&mut self, doc: &mut Document) {
         self.host.cancel_loads(doc);
+        self.host.guarded(doc, |host, doc| host.abandon_parse(doc));
     }
 }

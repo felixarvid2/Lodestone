@@ -677,7 +677,7 @@ fn an_endless_promise_chain_ends_scripting_for_the_page() {
         let html = "<script>function f() { Promise.resolve().then(f); } f();</script>\
                     <script>console.log('must not run')</script>";
         let (_v, events) = load(true, html);
-        // A debug build may reach the 1 s deadline before the 100 000 jobs of one checkpoint.
+        // A debug build may reach the 1 s deadline before the 2 000 000 jobs of one checkpoint.
         let errs = errors(&events);
         assert_eq!(errs.len(), 1, "{errs:?}");
         assert!(
@@ -1252,6 +1252,8 @@ fn frame_media_queries_use_the_content_box_instead_of_the_parent_size() {
         view.pump(Instant::now());
         let events = view.drain_events();
         assert_eq!(messages(&events), ["frame 100 80 false"], "{events:?}");
+        // The rest of its document, and then its load.
+        view.pump(Instant::now());
         view.resize(ViewConfig {
             width: 400,
             ..config()

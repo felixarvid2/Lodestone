@@ -3573,3 +3573,162 @@ fn a_policy_without_an_eval_source_blocks_webassembly() {
         assert_eq!(wait(&mut v, 1), [expected], "{policy}");
     }
 }
+
+/// Runs `body` in an async function where `is(name, value, expected)` notes what differs and
+/// `fails(name, error, promise)` what is not rejected with that error.
+fn check_caches(v: &mut View, body: &str) {
+    let script = format!(
+        r#"(async()=>{{
+            const bad=[],a='https://a.test/';
+            const is=(n,x,y)=>{{if(JSON.stringify(x)!==JSON.stringify(y))bad.push(n+': '+JSON.stringify(x))}};
+            const fails=async(n,e,p)=>{{let got='none';try{{await p}}catch(x){{got=x.name}}is(n,got,e)}};
+            {body}
+            console.log('done '+bad.join('; '));
+        }})().catch(e=>console.log(e.name,e.message));"#
+    );
+    assert_eq!(run(v, &script), ["done "]);
+}
+
+#[test]
+fn caches_keep_responses_and_give_them_out_again() {
+    big_stack(|| {
+        let (mut v, m) = setup("<body>");
+        m.respond("https://a.test/one", 200, &[("X-Kind", "first")], b"one");
+        m.respond("https://a.test/two", 200, &[], b"two");
+        m.respond("https://a.test/no", 404, &[], b"gone");
+        check_caches(
+            &mut v,
+            r"
+            is('classes',[caches instanceof CacheStorage,typeof Cache,String(caches)],[true,'function','[object CacheStorage]']);
+            is('has',await caches.has('v1'),false);
+            const c=await caches.open('v1');
+            is('cache',[c instanceof Cache,await caches.has('v1'),await caches.keys()],[true,true,['v1']]);
+            await c.add('/one');
+            // As often as wanted, and none reads the body of another.
+            for(let i=0;i<2;i++){
+                const r=await c.match('/one#part');
+                is('match',[r.status,r.url,r.type,r.headers.get('x-kind'),await r.text()],[200,a+'one','basic','first','one']);
+                await fails('headers','TypeError',(async()=>r.headers.set('a','b'))());
+            }
+            is('absent',await c.match('/other'),undefined);
+            // One that fails keeps all out.
+            await fails('addAll','TypeError',c.addAll(['/two','/no']));
+            is('none',await c.match('/two'),undefined);
+            await fails('twice','InvalidStateError',c.addAll(['/two','/two#x']));
+            await c.addAll(['/two','/one']);
+            is('keys',(await c.keys()).map(r=>r instanceof Request&&r.url),[a+'two',a+'one']);
+            // The other caches of the document have the same entries.
+            is('storage',await(await caches.match('/two')).text(),'two');
+            is('by name',await caches.match('/two',{cacheName:'v2'}),undefined);
+            is('again',(await(await caches.open('v1')).keys()).length,2);
+            is('delete',[await c.delete('/two'),await c.delete('/two')],[true,false]);
+            is('drop',[await caches.delete('v1'),await caches.delete('v1'),await caches.keys()],[true,false,[]]);
+            // Whoever holds it goes on with it.
+            is('held',await(await c.match('/one')).text(),'one');
+            is('fresh',await(await caches.open('v1')).match('/one'),undefined);
+            const code=`(async()=>{const c=await caches.open('w');await c.put('https://a.test/w',new Response('own'));
+                postMessage([await caches.keys(),await(await c.match('https://a.test/w')).text(),c instanceof Cache])})()`;
+            const w=new Worker(URL.createObjectURL(new Blob([code])));
+            is('worker',await new Promise((r,f)=>{w.onmessage=e=>r(e.data);w.onerror=e=>f(new Error(e.message))}),[['w'],'own',true]);
+            w.terminate();",
+        );
+    })
+}
+
+#[test]
+fn caches_compare_requests_as_the_standard_says() {
+    big_stack(|| {
+        let (mut v, _) = setup("<body>");
+        check_caches(
+            &mut v,
+            r"
+            const c=await caches.open(''),made=new Response('a',{status:201,statusText:'Made',headers:{'Content-Type':'text/x',Vary:'Accept, X-B'}});
+            await c.put(new Request('/p?q=1',{headers:{accept:'text/x'}}),made);
+            is('used',made.bodyUsed,true);
+            await fails('body','TypeError',c.put('/p',made));
+            is('vary',await c.match('/p?q=1'),undefined);
+            const like=new Request('/p?q=1',{headers:{accept:'text/x'}});
+            is('same',[(await c.match(like)).status,(await c.match(like)).statusText],[201,'Made']);
+            is('ignoreVary',(await c.matchAll('/p?q=1',{ignoreVary:true})).length,1);
+            is('search',(await c.matchAll('/p',{ignoreVary:true})).length,0);
+            is('ignoreSearch',(await c.matchAll('/p?z',{ignoreVary:true,ignoreSearch:true})).length,1);
+            const post=new Request('/p?q=1',{method:'POST',body:'x'});
+            is('method',await c.match(post),undefined);
+            is('ignoreMethod',(await c.keys(post,{ignoreVary:true,ignoreMethod:true})).length,1);
+            await c.put(like,new Response('b'));
+            is('replaced',await(await c.match('/p?q=1')).text(),'b');
+            await fails('post','TypeError',c.put(post,new Response('')));
+            await fails('scheme','TypeError',c.put('data:,x',new Response('')));
+            await fails('star','TypeError',c.put('/s',new Response('',{headers:{vary:'a, *'}})));
+            await fails('part','TypeError',c.put('/s',new Response('',{status:206})));
+            await fails('response','TypeError',c.put('/s',{}));
+            await fails('brand','TypeError',Cache.prototype.match.call({},'/s'));
+            await fails('brand 2','TypeError',CacheStorage.prototype.keys.call(c));
+            await c.put('/s',new Response(new ReadableStream({start(s){s.enqueue(new Uint8Array([104,105]));s.close()}})));
+            await c.put('/n',new Response(null,{status:204,headers:{vary:'not a name'}}));
+            await c.put('/b',new Response(new Blob(['blob'],{type:'text/y'})));
+            is('stream',await(await c.match('/s')).text(),'hi');
+            is('null',[(await c.match('/n')).status,(await c.match('/n')).body],[204,null]);
+            is('blob',(await(await c.match('/b')).blob()).type,'text/y');
+            is('all',(await c.matchAll()).length,4);",
+        );
+    })
+}
+
+#[test]
+fn caches_have_room_for_so_much_and_are_not_for_insecure_pages() {
+    big_stack(|| {
+        let (mut v, m) = setup("<body>");
+        check_caches(
+            &mut v,
+            r"
+            const c=await caches.open('big'),part=new Uint8Array(12<<20);
+            await c.put('/1',new Response(part));
+            await c.put('/2',new Response(part));
+            await fails('full','QuotaExceededError',c.put('/3',new Response(part)));
+            is('kept',(await c.keys()).length,2);
+            await c.delete('/1');
+            await c.put('/3',new Response(part));
+            await caches.delete('big');
+            // The entries of a deleted cache are free once, whatever its holder does then.
+            await c.delete('/2');await c.delete('/3');
+            const d=await caches.open('next');
+            await d.put('/1',new Response(part));
+            await d.put('/2',new Response(part));
+            await fails('full again','QuotaExceededError',d.put('/3',new Response(part)));",
+        );
+        let url = "http://untrusted.test/";
+        let html = b"<script>console.log(typeof caches,typeof Cache,'caches' in window)</script>";
+        m.respond(url, 200, &[("Content-Type", "text/html")], html);
+        v.load_url(url);
+        assert_eq!(wait(&mut v, 1), ["undefined undefined false"]);
+    })
+}
+
+#[test]
+fn performance_entries_answer_through_accessors_of_their_interfaces() {
+    big_stack(|| {
+        let (mut v, m) = setup("<body>");
+        m.respond("https://a.test/one", 200, &[], b"one");
+        check_caches(
+            &mut v,
+            r"
+            const get=(C,k,o)=>Object.getOwnPropertyDescriptor(C.prototype,k).get.call(o);
+            await (await fetch('/one')).text();
+            const [r]=performance.getEntriesByName(a+'one'),[n]=performance.getEntriesByType('navigation');
+            const mark=performance.mark('m',{startTime:5,detail:{x:1}}),own=new PerformanceMark('o',{startTime:7});
+            is('own',[r,n,mark,own].map(e=>Object.getOwnPropertyNames(e).length),[0,0,0,0]);
+            is('entry',[get(PerformanceEntry,'name',r),get(PerformanceEntry,'entryType',r)],[a+'one','resource']);
+            is('times',[get(PerformanceEntry,'startTime',mark),get(PerformanceEntry,'startTime',own)],[5,7]);
+            is('detail',get(PerformanceMark,'detail',mark),{x:1});
+            is('type',[get(PerformanceResourceTiming,'initiatorType',r),get(PerformanceNavigationTiming,'type',n)],['fetch','navigate']);
+            is('duration',n.duration,n.loadEventEnd);
+            is('json',Object.keys(mark.toJSON()),['name','entryType','startTime','duration','detail']);
+            is('json 2',n.toJSON().domInteractive,n.domInteractive);
+            await fails('brand','TypeError',(async()=>get(PerformanceEntry,'name',{}))());
+            // What a page puts in their place is not asked.
+            Object.defineProperty(PerformanceEntry.prototype,'entryType',{get(){bad.push('asked');return 'x'}});
+            is('marks',performance.getEntriesByType('mark').length,1);",
+        );
+    })
+}

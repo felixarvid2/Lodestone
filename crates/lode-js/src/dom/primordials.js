@@ -73,11 +73,14 @@
         arrayFrom: Array.from,
         arrayPush: uncurry(Array.prototype.push),
         arrayValues: uncurry(Array.prototype.values),
-        arrayCopyWithin: uncurry(Array.prototype.copyWithin),
+        arraySplice: uncurry(Array.prototype.splice),
         wellFormed: uncurry(String.prototype.toWellFormed),
         toStringTag: Symbol.toStringTag,
         iterator: Symbol.iterator,
         asyncIterator: Symbol.asyncIterator,
     };
+    // What structured clones need of the lazy bindings: how to install them, and their classes
+    // once they are.
+    record.clones = {__proto__: null};
     return O.freeze(record);
 })

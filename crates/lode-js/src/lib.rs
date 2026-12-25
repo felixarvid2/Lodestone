@@ -31,6 +31,7 @@
 //! so every later call returns [`JsError::Poisoned`] and the caller must drop the context. All
 //! other errors leave the context usable.
 
+mod agent;
 pub mod console;
 pub mod dom;
 pub mod event_loop;
@@ -44,9 +45,10 @@ pub mod test_panic;
 /// The scripts in this crate as build.rs compiled them.
 static IMAGES: &[boa_engine::images::Image] = include!(concat!(env!("OUT_DIR"), "/images.rs"));
 
+pub use agent::{Agent, Awake, WeakAgent};
 pub use console::ConsoleLevel;
 pub use dom::cssom::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo, VisiblePart};
-pub use event_loop::{EventLoop, LoopLimits, QueueError, TaskReport, TaskSource};
+pub use event_loop::{EventLoop, Loop, LoopLimits, QueueError, TaskReport, TaskSource};
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -173,8 +175,12 @@ pub enum Value {
 
 /// A Boa context with [`Limits`]. One realm; no host objects until [`JsContext::attach_document`]
 /// or an [`EventLoop`] adds some; no I/O.
-pub struct JsContext {
-    pub(crate) ctx: Context<'static>,
+pub type JsContext = JsCtx<'static>;
+
+/// A [`JsContext`], or one that is being set up while a script of another document of its agent
+/// runs ([`EventLoop::new_within`]).
+pub struct JsCtx<'c> {
+    pub(crate) ctx: Context<'c>,
     limits: Limits,
     poisoned: bool,
     /// The original throw is retained for one evaluation so ErrorEvent.error
@@ -189,6 +195,8 @@ pub struct JsContext {
     checkpoint_job: Option<event_loop::JobError>,
     /// The bounded promise-job queue, when the context belongs to an [`EventLoop`].
     micro: Option<Rc<event_loop::Microtasks>>,
+    /// Whose engine it runs on, when it shares one.
+    agent: Option<Agent>,
     /// Promises rejected without a handler (only under an [`EventLoop`]).
     rejections: Option<Rc<event_loop::Rejections>>,
     pub(crate) dom: Option<Rc<dom::Shared>>,
@@ -251,7 +259,7 @@ pub(crate) fn take_padding(ctx: &Context, len: usize) -> bool {
     })
 }
 
-impl std::fmt::Debug for JsContext {
+impl std::fmt::Debug for JsCtx<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("JsContext")
             .field("limits", &self.limits)
@@ -260,10 +268,21 @@ impl std::fmt::Debug for JsContext {
     }
 }
 
-impl Drop for JsContext {
+impl Drop for JsCtx<'_> {
     fn drop(&mut self) {
-        if let Some(dom) = &self.dom {
-            dom.close();
+        match &self.agent {
+            Some(agent) => {
+                let engine = self.ctx.take_engine();
+                if let Some(dom) = self.dom.take() {
+                    self.ctx.insert_data(agent::Closing(dom));
+                }
+                agent.drop_context(self.ctx.realm_handle(), engine);
+            }
+            None => {
+                if let Some(dom) = &self.dom {
+                    dom.close();
+                }
+            }
         }
     }
 }
@@ -290,20 +309,139 @@ impl JsContext {
 
     /// A context whose promise jobs go to `micro` (the event loop's bounded queue).
     pub(crate) fn with_microtasks(limits: Limits, micro: Rc<event_loop::Microtasks>) -> Self {
-        let rejections = Rc::new(event_loop::Rejections::tracking());
-        let modules = Rc::new(modules::WebModuleLoader::new(limits));
-        let ctx = Self::builder(&modules)
-            .job_executor(micro.clone())
-            .host_hooks(rejections.clone())
-            .build()
-            .expect("a default context builds");
-        let mut js = Self::with_context(ctx, limits, Some(micro), modules);
-        js.rejections = Some(rejections);
+        let parts = Parts::new(limits, micro);
+        let ctx = parts.builder().build().expect("a default context builds");
+        Self::of_parts(ctx, parts, None)
+    }
+
+    /// A context of `agent`, which has the agent's engine until it rests. `None` while another
+    /// one has it.
+    pub(crate) fn of_agent(limits: Limits, agent: &Agent) -> Option<Self> {
+        if !agent.at_rest() {
+            return None;
+        }
+        let engine = agent.take();
+        let parts = Parts::new(limits, agent.0.micro.clone());
+        let builder = parts.builder();
+        let ctx = match engine {
+            None => builder.build().expect("a default context builds"),
+            Some(mut engine) => {
+                let made = engine.create_context(builder);
+                let mut ctx = made.expect("a default context builds");
+                ctx.set_engine(engine);
+                ctx
+            }
+        };
+        Some(JsCtx::of_parts(ctx, parts, Some(agent)))
+    }
+
+    /// Takes the engine of the context's agent; whether the context has one then.
+    pub fn wake(&mut self) -> bool {
+        if let Some(agent) = &self.agent
+            && !self.ctx.has_engine()
+            && let Some(engine) = agent.take()
+        {
+            self.ctx.set_engine(engine);
+        }
+        self.ctx.has_engine()
+    }
+
+    /// Gives the engine back to the context's agent, if it has one.
+    pub fn rest(&mut self) {
+        if let Some(agent) = &self.agent
+            && let Some(engine) = self.ctx.take_engine()
+        {
+            agent.put(engine);
+        }
+    }
+}
+
+/// A script that runs, for a host that makes another document of its agent in the middle of it
+/// (see [`EventLoop::new_within`]).
+pub struct Entry<'a>(pub(crate) Context<'a>);
+
+impl std::fmt::Debug for Entry<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Entry")
+    }
+}
+
+/// What a context whose promise jobs are bounded is made with.
+struct Parts {
+    limits: Limits,
+    micro: Rc<event_loop::Microtasks>,
+    rejections: Rc<event_loop::Rejections>,
+    modules: Rc<modules::WebModuleLoader>,
+}
+
+impl Parts {
+    fn new(limits: Limits, micro: Rc<event_loop::Microtasks>) -> Self {
+        Self {
+            limits,
+            micro,
+            rejections: Rc::new(event_loop::Rejections::tracking()),
+            modules: Rc::new(modules::WebModuleLoader::new(limits)),
+        }
+    }
+
+    fn builder(&self) -> ContextBuilder {
+        JsContext::builder(&self.modules)
+            .job_executor(self.micro.clone())
+            .host_hooks(self.rejections.clone())
+    }
+}
+
+impl<'c> JsCtx<'c> {
+    /// `ctx` was built by the parts' builder.
+    fn of_parts(ctx: Context<'c>, parts: Parts, agent: Option<&Agent>) -> Self {
+        let mut js = Self::with_context(ctx, parts.limits, Some(parts.micro), parts.modules);
+        js.rejections = Some(parts.rejections);
+        if let Some(agent) = agent {
+            js.ctx.insert_data(agent.0.origins.clone());
+            agent.0.names.enter(&mut js.ctx);
+            js.agent = Some(agent.clone());
+        }
         js
     }
 
+    /// This context as the host keeps it between runs: without the engine, which goes on running
+    /// the script that it was made in.
+    fn at_rest(mut self) -> Option<JsContext> {
+        Some(JsCtx {
+            ctx: Context::of_realm(&self.ctx.realm_handle())?,
+            limits: self.limits,
+            poisoned: self.poisoned,
+            last_throw: self.last_throw.take(),
+            checkpoint_error: self.checkpoint_error,
+            checkpoint_job: self.checkpoint_job.take(),
+            micro: self.micro.take(),
+            agent: self.agent.take(),
+            rejections: self.rejections.take(),
+            dom: self.dom.take(),
+            modules: self.modules.clone(),
+            calls: std::mem::take(&mut self.calls),
+        })
+    }
+
+    /// Ends the dispatches that a runaway left open, in the agent's other documents too.
+    fn abort_dispatches(&mut self) {
+        if let Some(d) = &self.dom {
+            dom::host::abort(d);
+        }
+        let others = dom::windows::names::in_others(&mut self.ctx, |_, d| {
+            dom::host::abort(d);
+            Ok(())
+        });
+        debug_assert!(others.is_ok());
+    }
+
+    /// The agent the context is of.
+    pub fn agent(&self) -> Option<&Agent> {
+        self.agent.as_ref()
+    }
+
     fn with_context(
-        mut ctx: Context<'static>,
+        mut ctx: Context<'c>,
         limits: Limits,
         micro: Option<Rc<event_loop::Microtasks>>,
         modules: Rc<modules::WebModuleLoader>,
@@ -327,6 +465,7 @@ impl JsContext {
             checkpoint_job: None,
             calls: Vec::new(),
             micro,
+            agent: None,
             rejections: None,
             dom: None,
             modules,
@@ -408,9 +547,7 @@ impl JsContext {
         self.checkpoint_job = None;
         let result = self.eval_module_inner(key, meta_url, line, column);
         self.set_current_script(None);
-        if let Some(d) = &self.dom {
-            dom::host::abort(d);
-        }
+        self.abort_dispatches();
         result
     }
 
@@ -868,9 +1005,7 @@ impl JsContext {
         // Also clear it on syntax errors and early limits.
         self.set_current_script(None);
         // A runaway unwinds past the event driver without closing its dispatches.
-        if let Some(d) = &self.dom {
-            dom::host::abort(d);
-        }
+        self.abort_dispatches();
         result
     }
 

@@ -126,6 +126,34 @@ fn fuzz_html_script_hook(data: &[u8]) {
         tree(&doc) == tree(&whole.document) && errors.len() == whole.errors.len(),
         "a parse in steps differs, seed {seed:#x}: {text}"
     );
+    fuzz_html_in_parts(&text, options, seed);
+}
+
+/// A document that comes in parts, as with `document.write()`, is the one of the whole text.
+fn fuzz_html_in_parts(text: &str, options: lode_html::ParserOptions, seed: u64) {
+    // A line break that is cut in two is two of them.
+    let text = text.replace('\r', "\n");
+    let mut rng = rng::Rng::new(seed);
+    let mut doc = lode_dom::Document::new();
+    let mut parser = lode_html::Parser::open(options);
+    let (mut rest, mut parts) = (&*text, 0);
+    while !rest.is_empty() {
+        parts += 1;
+        let longest = if parts > 100 { rest.len() } else { 12 };
+        let at = rest.floor_char_boundary(1 + rng.below(longest as u32) as usize);
+        let (part, after) = rest.split_at(at.max(rest.chars().next().map_or(1, char::len_utf8)));
+        rest = after;
+        parser.push(part);
+        while parser.run(&mut doc) != lode_html::Step::More {}
+    }
+    parser.finish();
+    while parser.run(&mut doc) != lode_html::Step::End {}
+    let whole = lode_html::parse_document_with_options(&text, options).document;
+    let tree = lode_html::serialize_html5lib;
+    assert!(
+        tree(&doc) == tree(&whole),
+        "a parse in parts differs, seed {seed:#x}: {text}"
+    );
 }
 
 /// Changes `doc` as a script may (see [`fuzz_html_script_hook`]).
@@ -1228,9 +1256,11 @@ pub fn relayout_run(data: &[u8]) -> [u64; 4] {
         // A script reads a style: the layout is left for later. Then at times more edits come
         // before it is made.
         if reads.chance(30) {
+            let of_body = reads.chance(50);
             let mut read = |view: &mut lodestone::View, log: &mut Vec<String>| {
-                log.push(format!("{step}: read the styles"));
-                match view.debug_read_styles() {
+                let whose = if of_body { " of the body" } else { "" };
+                log.push(format!("{step}: read the styles{whose}"));
+                match view.debug_read_styles(of_body) {
                     Ok(waits) => style_reads += u64::from(waits),
                     Err(e) => fail(log, &format!("reading a style in step {step}"), &e),
                 }

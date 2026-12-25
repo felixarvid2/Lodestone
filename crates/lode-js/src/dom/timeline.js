@@ -33,15 +33,31 @@
     let loaded=false;
     const milestones={__proto__:null,domInteractive:0,domContentLoadedEventStart:0,domContentLoadedEventEnd:0,
         domComplete:0,loadEventStart:0,loadEventEnd:0};
-    const order=(a,b)=>a.startTime-b.startTime;
+    const order=(a,b)=>data(a).startTime-data(b).startTime;
     const milestoneNames=bare(["domInteractive","domContentLoadedEventStart","domContentLoadedEventEnd",
         "domComplete","loadEventStart","loadEventEnd"],null);
-    const brands=new P.WeakMap(), wrappers=new P.WeakMap();
+    // What an entry says, by the entry: a record without a prototype. The interfaces have accessors
+    // for it; the code here reads the record, never what a page can replace.
+    const said=new P.WeakMap(), wrappers=new P.WeakMap();
+    function data(entry){
+        const d=get(said,entry);
+        if(!d)throw new Type("Illegal invocation");
+        return d;
+    }
+    function value(d,k){
+        if(d.entryType==="navigation"){
+            const k2=k==="duration"?"loadEventEnd":k;
+            if(k2 in milestones){drain();return milestones[k2]}
+        }
+        return d[k];
+    }
     class PerformanceEntry{
         constructor(){throw new Type("Illegal constructor")}
         toJSON(){
-            if(!get(brands,this))throw new Type("Illegal invocation");
-            return fill({},this);
+            const d=data(this),k=keysOf(d),out={};
+            for(let i=0;i<k.length;i++)
+                def(out,k[i],{__proto__:null,value:value(d,k[i]),writable:true,enumerable:true,configurable:true});
+            return out;
         }
     }
     class PerformanceMark extends PerformanceEntry{
@@ -49,7 +65,7 @@
             if(!arguments.length)throw new Type("Missing mark name");
             const proto=new.target.prototype;
             const valid=proto!==null&&(typeof proto==="object"||typeof proto==="function");
-            return publish(fill(create(valid?proto:PerformanceMark.prototype),C.detached(name,options)));
+            return publish(create(valid?proto:PerformanceMark.prototype),record(C.detached(name,options)));
         }
     }
     class PerformanceMeasure extends PerformanceEntry{}
@@ -67,15 +83,15 @@
         getEntries(){return select(listOf(this),()=>true)}
         getEntriesByType(type){
             const list=listOf(this), key=required(type,arguments.length);
-            return select(list,e=>e.entryType===key);
+            return select(list,e=>data(e).entryType===key);
         }
         getEntriesByName(name,type=undefined){
             const list=listOf(this), key=required(name,arguments.length), kind=type===undefined?undefined:str(type);
-            return select(list,e=>e.name===key&&(kind===undefined||e.entryType===kind));
+            return select(list,e=>data(e).name===key&&(kind===undefined||data(e).entryType===kind));
         }
     }
     function enqueue(s,e){
-        if(!s.types[e.entryType]||s.list.length>=512)return;
+        if(!s.types[data(e).entryType]||s.list.length>=512)return;
         add(s.list,e);
         if(!pending){
             pending=true;
@@ -176,6 +192,7 @@
             return take(s);
         }
     }
+    const keysOf=P.keys;
     const classes=[PerformanceObserver,PerformanceObserverEntryList,PerformanceEntry,PerformanceMark,PerformanceMeasure,PerformanceResourceTiming,
         PerformanceNavigationTiming,PerformancePaintTiming];
     for(let i=0;i<classes.length;i++){
@@ -183,23 +200,34 @@
         def(c.prototype,P.toStringTag,{__proto__:null,value:c.name,configurable:true});
         expose(P.global,c.name,{__proto__:null,value:c,writable:true,configurable:true});
     }
-    // Copies own fields with defineProperty: Object.assign would run setters the page put on
-    // Object.prototype with the new entry.
-    const keysOf=P.keys;
-    const fill=(o,props)=>{
-        const k=keysOf(props);
-        for(let i=0;i<k.length;i++)def(o,k[i],{__proto__:null,value:props[k[i]],writable:true,enumerable:true,configurable:true});
-        return o;
-    };
+    function accessors(c,names){
+        for(let i=0;i<names.length;i++){
+            const k=names[i];
+            def(c.prototype,k,{__proto__:null,enumerable:true,configurable:true,get(){return value(data(this),k)}});
+        }
+    }
+    accessors(PerformanceEntry,bare(["name","entryType","startTime","duration"],null));
+    accessors(PerformanceMark,bare(["detail"],null));
+    accessors(PerformanceMeasure,bare(["detail"],null));
+    accessors(PerformanceResourceTiming,bare(["initiatorType","nextHopProtocol","workerStart","redirectStart","redirectEnd",
+        "fetchStart","domainLookupStart","domainLookupEnd","connectStart","connectEnd","secureConnectionStart",
+        "requestStart","firstInterimResponseStart","finalResponseHeadersStart","responseStart","responseEnd",
+        "transferSize","encodedBodySize","decodedBodySize","responseStatus","serverTiming","contentType",
+        "contentEncoding","deliveryType","renderBlockingStatus"],null));
+    accessors(PerformanceNavigationTiming,bare(["type","redirectCount","unloadEventStart","unloadEventEnd"],null));
+    accessors(PerformanceNavigationTiming,milestoneNames);
+    // A mark or measure of the event loop as such a record.
+    const record=raw=>({__proto__:null,name:raw.name,entryType:raw.entryType,startTime:raw.startTime,
+        duration:raw.duration,detail:raw.detail});
     const create=P.create;
-    function publish(entry){set(brands,entry,true);return freeze(entry)}
-    const make=(ctor,props)=>publish(fill(create(ctor.prototype),props));
+    function publish(entry,d){set(said,entry,d);return entry}
+    const make=(ctor,d)=>publish(create(ctor.prototype),d);
     // The event loop also works without DOM bindings. Keep its frozen raw
     // entries as weak keys so repeated queries return the same public object.
     function publicEntry(raw){
         let entry=get(wrappers,raw);
         if(!entry){
-            entry=make(raw.entryType==="mark"?PerformanceMark:PerformanceMeasure,raw);
+            entry=make(raw.entryType==="mark"?PerformanceMark:PerformanceMeasure,record(raw));
             set(wrappers,raw,entry);
         }
         return entry;
@@ -208,9 +236,9 @@
     // in the order of `phaseNames`; without it they stay 0 and fetchStart is startTime.
     const phaseNames=bare(["redirectStart","redirectEnd","fetchStart","domainLookupStart","domainLookupEnd",
         "connectStart","connectEnd","secureConnectionStart","requestStart","responseStart"],null);
-    function record(name,initiatorType,startTime,end,status,transferSize,encodedBodySize,decodedBodySize,d){
+    function fetched(name,initiatorType,startTime,end,status,transferSize,encodedBodySize,decodedBodySize,d){
         const nav=initiatorType==="navigation", responseEnd=max(startTime,end);
-        const obj={__proto__:null,name,entryType:nav?"navigation":"resource",initiatorType,startTime,responseEnd,duration:responseEnd-startTime,
+        const obj={__proto__:null,name,entryType:nav?"navigation":"resource",startTime,duration:responseEnd-startTime,initiatorType,responseEnd,
             fetchStart:startTime,workerStart:0,domainLookupStart:0,domainLookupEnd:0,connectStart:0,connectEnd:0,
             secureConnectionStart:0,requestStart:0,responseStart:0,firstInterimResponseStart:0,finalResponseHeadersStart:0,
             redirectStart:0,redirectEnd:0,
@@ -221,11 +249,10 @@
             obj.finalResponseHeadersStart=obj.responseStart;
         }
         if(nav){
-            const entry=fill(fill(create(PerformanceNavigationTiming.prototype),obj),
-                {__proto__:null,type:"navigate",redirectCount:0,unloadEventStart:0,unloadEventEnd:0});
-            for(let i=0;i<milestoneNames.length;i++){const k=milestoneNames[i];def(entry,k,{__proto__:null,enumerable:true,get(){drain();return milestones[k]}})}
-            def(entry,"duration",{__proto__:null,enumerable:true,get(){return this.loadEventEnd}});
-            return publish(entry);
+            obj.type="navigate";
+            obj.redirectCount=obj.unloadEventStart=obj.unloadEventEnd=0;
+            for(let i=0;i<milestoneNames.length;i++)obj[milestoneNames[i]]=0;
+            return make(PerformanceNavigationTiming,obj);
         }
         return make(PerformanceResourceTiming,obj);
     }
@@ -283,13 +310,13 @@
             // The host tells of the fetch of the document before any script runs.
             let own=[initialURL(),"",0,0,0,0,0,0,null];
             for(let i=0;i<batch.length;i++)if(batch[i][1]==="navigation")own=batch[i];
-            navigation=record(own[0],"navigation",0,own[5],own[3],own[2],own[6],own[7],own[8]);
+            navigation=fetched(own[0],"navigation",0,own[5],own[3],own[2],own[6],own[7],own[8]);
         }
         for(let i=0;i<batch.length;i++){
             const item=batch[i],name=item[0],kind=item[1],status=item[3],start=item[4],end=item[5];
             if(kind==="paint"){
                 let seen=false;
-                for(let j=0;j<paint.length;j++)if(paint[j].name===name)seen=true;
+                for(let j=0;j<paint.length;j++)if(data(paint[j]).name===name)seen=true;
                 if(!seen)add(paint,emit(make(PerformancePaintTiming,
                     {__proto__:null,name,entryType:"paint",startTime:end,duration:0})));
             }else if(kind==="navigation"){
@@ -301,7 +328,7 @@
                     emit(navigation);
                 }
             }else{
-                const e=record(name,kind,min(end,start),end,status,item[2],item[6],item[7],item[8]);
+                const e=fetched(name,kind,min(end,start),end,status,item[2],item[6],item[7],item[8]);
                 emit(e);
                 keepResource(e);
             }
@@ -318,7 +345,7 @@
     }
     const byType=(type,name)=>{
         const all=entries();
-        return select(all,e=>(name===undefined||e.name===name)&&(type===undefined||e.entryType===type));
+        return select(all,e=>(name===undefined||data(e).name===name)&&(type===undefined||data(e).entryType===type));
     };
     const methods={
         mark(...args){return emit(publicEntry(apply(mark,undefined,args)))},

@@ -487,6 +487,48 @@ fn internals_association_and_validity() {
     );
 }
 
+/// Only changes that can matter are looked at, so each kind of them is here.
+#[test]
+fn a_form_associated_element_hears_of_every_change_of_its_owner() {
+    check(
+        r###"
+    {let calls=[];
+    class Field extends HTMLElement {
+        static formAssociated=true;
+        formAssociatedCallback(f){calls.push(f?.className??"-")}
+        formDisabledCallback(v){calls.push(v)}
+    }
+    customElements.define("x-field",Field);
+    const said=(want,what)=>{ok(calls.join()===want,what+": "+calls);calls=[]};
+    m.innerHTML='<div><x-field></x-field></div><form class=a id=a></form><form class=b></form>';
+    const [box,a,b]=m.children,x=box.firstChild;
+    said("","no form");
+    a.append(box);said("a","moved with its parent");
+    b.append(box);said("b","from form to form");
+    x.setAttribute("form","a");said("a","named");
+    b.id="a";a.removeAttribute("id");said("b","an id moved");
+    b.removeAttribute("id");said("-","no such form");
+    const c=document.createElement("form");c.className="c";c.id="a";
+    m.prepend(c);said("c","a form came");
+    const p=document.createElement("p");p.id="a";
+    c.before(p);said("-","another element has the id");
+    p.remove();said("c","and went");
+    c.remove();said("-","the form went");
+    x.removeAttribute("form");said("b","its ancestor again");
+    const set=document.createElement("fieldset"),legend=document.createElement("legend");
+    b.append(set);set.append(box);said("","a fieldset");
+    set.disabled=true;said("true","disabled");
+    set.append(legend);legend.append(box);said("false","in the legend");
+    const first=document.createElement("legend");
+    set.prepend(first);said("true","in the second legend");
+    first.remove();said("false","in the first");
+    x.toggleAttribute("disabled");said("true","itself");
+    box.title="t";box.className="k";b.append(document.createElement("i"));said("","nothing");
+    x.remove();said("-","out of the tree")}
+    "###,
+    );
+}
+
 /// Element wrappers are weak, so a `<style>` the page holds no reference to gets a new wrapper
 /// after a collection. Its sheet and the rules' materialized styles stay the same.
 #[test]

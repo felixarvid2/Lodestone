@@ -511,15 +511,15 @@ fn the_blob_url_never_stands_for_the_document_in_policy_checks() {
 }
 
 #[test]
-fn a_blob_frame_resolves_relative_urls_and_reports_location_as_its_creator() {
+fn a_blob_frame_resolves_relative_urls_as_its_creator() {
     big_stack(|| {
-        // Like `srcdoc`: `location` and the base URL are the creator's (a relative script and
-        // image load from the creator's directory); a hit test reports the `blob:` URL.
+        // Like `srcdoc`: the base URL is the creator's (a relative script and image load from the
+        // creator's directory); `location` and a hit test report the `blob:` URL.
         let mock = page(&with_csp(
             "",
             r#"frame(doc(`<style>body{margin:0}img{display:block;width:50px;height:50px}</style>
                 <img src="i.svg"><script src="r.js"><\/script>
-                <script>console.log("location", location.href)<\/script>`));"#,
+                <script>console.log("location", location.protocol, location.origin)<\/script>`));"#,
         ));
         mock.respond(
             "https://a.test/i.svg",
@@ -536,7 +536,7 @@ fn a_blob_frame_resolves_relative_urls_and_reports_location_as_its_creator() {
         let mut v = view(mock);
         assert_eq!(
             wait(&mut v, 2).sorted(),
-            [&format!("location {PAGE}"), "relative script"]
+            ["location blob: https://a.test", "relative script"]
         );
         assert_eq!(pixel(&mut v, 25, 25), BLUE);
         let hit = v

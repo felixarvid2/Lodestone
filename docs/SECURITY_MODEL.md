@@ -1622,17 +1622,25 @@ script changed it, a CSSOM edit of one of its link sheets, a pointer or focus ch
 resize) loads the images of inserted or changed `<img>` elements under the same rules (the
 frame's CSP, the embedder's policy, the frame's caps and its own `blob:` store); before, a
 frame loaded only the images present at its build.
-Frame scripts (`lodestone::frame_script`, decision D18). A frame document with scripting gets its
-own script context, event loop, module map and script loaders; no JavaScript object or value is
-shared between two contexts, and no context has a handle on another's document. Another window
+Frame scripts (`lodestone::frame_script`, decisions D18 and D33). A frame document with scripting gets
+its own script context, event loop, module map and script loaders. The contexts of documents with the
+same origin value (`lode_net::Origin`, as the host computed it, never compared by URL) are realms of
+one engine and use each other's objects; HTML makes them one agent. Documents of different origins are
+in different engines, an engine refuses the objects of another, and no context has a handle on the
+document of another engine. A document with an opaque origin (a `sandbox` without
+`allow-same-origin`, `data:`) shares with nobody, not even a `srcdoc` frame of its own. A page
+that frames its own origin with both `allow-scripts` and `allow-same-origin` gives the sandbox away, as
+in every browser: such a frame can run code of the page. What script holds of a frame's window is
+looked up at each access (`lode_js::dom::windows::names`): once the frame shows another origin, a
+reference taken before gives the stub below; objects taken out of the old document reach that
+document only, which has no layout and no window any more. Another window of another origin
 (`parent`, `top`, `iframe.contentWindow`, `event.source`) is a frozen stub with a `null`
 prototype, made in the caller's own realm, that holds only the host's window id and has
 `postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length`, `closed` and `location`; anything else
-reads as `undefined`, for a same-origin window too, and `contentDocument` is `null`. The exception is a
-frame that has loaded nothing (decision D31): its `document` is an inert one in the caller's own
-context, and what the page writes there reaches the frame as text, loaded like a `srcdoc` under the
-page's CSP and origin (64 documents a frame, 64 frames a page). A sandboxed frame without
-`allow-same-origin` has none.
+reads as `undefined`, and `contentDocument` and `frameElement` are `null`. The exception is a frame that
+has loaded nothing and runs no scripts (`sandbox="allow-same-origin"`, decision D31): its `document` is an
+inert one in the caller's own context, and what the page writes there reaches the frame as text, loaded like
+a `srcdoc` under the page's CSP and origin (64 documents a frame, 64 frames a page).
 `postMessage` copies the message as plain data (no functions or DOM nodes; an accessor is read once;
 16 MiB and 262,144 properties, else `DataCloneError` or `QuotaExceededError`), and the host
 (`lodestone::windows`) queues it; `View::pump` delivers it as a `message` event, never inside
@@ -2257,16 +2265,17 @@ frame of `b.test` cannot read the page's `a.test` sheet through its own `<link>`
 `sandbox` without `allow-same-origin` reads none. The host is in the frame context's layout
 slot only while that frame's own scripts run (a guard empties it, also on a panic). For the
 sheets it holds only that frame's cache, base URL and origin, and reads the document the query
-passes in, which is the frame context's own. No handle reaches another document's sheets: other windows
-are stubs (`parent.document`, `top.document`, `frameElement`, `contentDocument` and
-`contentWindow.document` give nothing of another context), and a `NodeId` is looked up only in the caller's
-document.
+passes in, which is the frame context's own. No handle reaches the sheets of a document of another
+origin: its window is a stub (`parent.document`, `top.document`, `frameElement`, `contentDocument` and
+`contentWindow.document` give nothing), and a `NodeId` is looked up only in the document of the
+wrapper it came from. A sheet that is opaque to its own document is so to every other.
 
 The same host answers the other layout queries of a frame script (geometry, computed style, hit
 testing, scrolling, canvas images, font rules) about the frame's own document. For a run the
 frame's document state (styles, layout, images, fonts, scroll offsets) moves out of the page
-into that lease, so nothing of the page or of another frame is reachable through it, and no
-object or `NodeId` crosses two contexts (decision D18 stands). Coordinates are relative to the
+into that lease, so nothing of the page or of another frame is reachable through it. For a run in one
+of several documents that share an engine (D33), each has its own lease with its own frame's state
+(`frames::shared::Loans`), and a query about a node goes to the lease of the node's document. Coordinates are relative to the
 frame's own viewport: a frame learns nothing of where the page shows it, and its
 `IntersectionObserver` with the implicit root reports it visible even where the page clips it or
 has scrolled it away. A frame draws its own images to its own canvas under the same origin-clean
@@ -3212,11 +3221,13 @@ out would be a panic, not a read outside a memory.
   Timer ids are never reused and stop at 2^31 - 1. A timer delay is clamped to `i32::MAX` ms; a
   timer nested more than 5 levels deep waits at least 4 ms, so a self-re-arming `setTimeout(f, 0)`
   cannot spin. Extra `setTimeout` arguments: 64 (`max_timer_args`).
-- Promise jobs queued: 65 536 (`max_microtasks`); one more drops the job and **poisons** the
-  context. Promise jobs per microtask checkpoint: 100 000 (`max_microtasks_per_checkpoint`; stops
-  `function f(){ Promise.resolve().then(f) }`), one more poisons the context. The checkpoint also
-  checks the task's wall-clock deadline between jobs (a single long job is still only bounded by
-  the gate's limits).
+- Promise jobs queued: 524 288 (`max_microtasks`); one more drops the job and **poisons** the
+  context. Promise jobs per microtask checkpoint: 2 000 000 (`max_microtasks_per_checkpoint`), one
+  more poisons the context. The checkpoint also checks the task's wall-clock deadline between jobs (a
+  single long job is still only bounded by the gate's limits), and that is what normally stops
+  `function f(){ Promise.resolve().then(f) }`: the counts are for a host without a deadline. They
+  were 65 536 and 100 000, but the code sandbox of react.dev unpacks its files with an `await` for
+  each value: 408 000 jobs, 161 000 of them waiting at a time.
 - Tasks one `run_until_idle` / `run_until` call runs: 10 000 (`max_tasks_per_run`); the rest stay
   queued, so the host regains control.
 - Queued `requestAnimationFrame` callbacks: 512 (`max_animation_callbacks`); one more throws a
@@ -3382,9 +3393,19 @@ these facts:
 - **`document.write()`.** Text written by a script the parser waits for becomes the parser's next
   input, before the rest of the source. Scripts in it pass the same CSP, Trusted Types, count, byte
   and time limits as any other parser-inserted script. One document can write 4 MiB
-  (`MAX_WRITTEN`). Outside that point (a deferred, async, module or inserted script, a timer, a
-  loaded document, a frame) nothing is written, and a document is never replaced. Written text
-  has no position in the source, so it does not move the lines of later errors.
+  (`MAX_WRITTEN`). Written text has no position in the source, so it does not move the lines of
+  later errors. A loaded document is only replaced after `document.open()`, or when a script of
+  another document of its origin writes to a frame: a parser of its own then takes what is
+  written, under the same bound and the node cap. Its inline scripts pass the gate of inserted
+  ones and run in the document's own context, the others are the host's to load. The document
+  keeps its origin and every policy observed so far. Everywhere else (a deferred, async, module or
+  inserted script, a timer, the scripts of a frame that is parsed) `write()` does nothing.
+- **A frame that script just inserted.** The empty document of a frame without a source is made when a
+  script of its origin first asks for it (`frames::early`), with what the page would give it when it
+  takes the frame in: the origin, the sandbox, the policy in force, the referrer and the storage of
+  the document it is in, and the caps on depth and on documents that run scripts. An opaque origin,
+  or a sandbox without `allow-scripts` and `allow-same-origin`, gets none. Such a document has no
+  layout, and it goes with its frame.
 - **Links and windows from script.** `a.click()` and `window.open()` go through
   `View::follow_link`, the path of a user's click, with cause `Script`, so the delegate, the URL
   policy, the `blob:` rule and the download rule apply. A `javascript:` link that is clicked, by
@@ -3491,6 +3512,11 @@ these facts:
   `normalize` and again in `start`, before transport, whatever binding built it.
   Script File and Blob parts use this path. ArrayBuffer and view inputs are copied
   from their native byte ranges. Native multipart form navigation uses the same encoder.
+  **Cache API** (`caches`, secure contexts only, `fetch/cache.js`). A document or worker has caches of
+  its own that end with it and never reach a disk or another document: nothing in them can follow a
+  reader. Per context: 32 MiB with headers and URLs, 4096 entries and 256 names, past which a
+  `QuotaExceededError` says so. `add()` fetches through the same host as `fetch()`, and a response
+  comes out as it went in, with its type and filtered headers: an opaque one stays opaque.
   `XMLHttpRequest` uses the same Fetch host, cancellation, guards and filtered headers.
   A `document` response is parsed into an inert document: nothing in it runs or loads. An
   overridden MIME type changes only how the page's own copy is decoded.

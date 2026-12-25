@@ -44,6 +44,21 @@ fn view(engine: &Engine, fetcher: Arc<dyn Fetcher>) -> View {
     )
 }
 
+/// For a script with so much to do that a debug build on a busy machine can need more than the
+/// default deadline.
+fn engine_within(task_deadline: Duration) -> Engine {
+    Engine::new(EngineConfig {
+        scripting: true,
+        script_limits: ScriptLimits {
+            task_deadline,
+            load_time: task_deadline.max(ScriptLimits::default().load_time),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .with_web_storage(StorageConfig::default())
+}
+
 fn pages(urls: &[&str]) -> Arc<MockFetcher> {
     let mock = Arc::new(MockFetcher::new());
     for url in urls {
@@ -886,15 +901,7 @@ fn check_handles_within(
     expected: &'static [&'static str],
 ) {
     big_stack(move || {
-        let engine = Engine::new(EngineConfig {
-            scripting: true,
-            script_limits: ScriptLimits {
-                task_deadline,
-                ..Default::default()
-            },
-            ..Default::default()
-        })
-        .with_web_storage(StorageConfig::default());
+        let engine = engine_within(task_deadline);
         let mut page = view(&engine, pages(&[PAGE]));
         page.load_url(PAGE);
         let script = format!(
@@ -1776,7 +1783,8 @@ t.onabort=()=>console.log(t.error.name);
 #[test]
 fn indexeddb_stays_quick_with_thousands_of_records_and_hundreds_of_transactions() {
     big_stack(|| {
-        let mut v = view(&engine(StorageConfig::default()), pages(&[PAGE]));
+        // Half of the default deadline in a debug build, and more than it next to other tests.
+        let mut v = view(&engine_within(Duration::from_secs(10)), pages(&[PAGE]));
         v.load_url(PAGE);
         let start = std::time::Instant::now();
         let lines = run(

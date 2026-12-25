@@ -451,7 +451,7 @@ fn contains(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
 /// The page fetches what a `<link rel=preload>` names, and reports it.
 struct Preloads;
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     /// Lets `link.relList.supports("preload")` say yes.
     pub fn set_preloads(&mut self) {
         self.ctx.insert_data(Preloads);

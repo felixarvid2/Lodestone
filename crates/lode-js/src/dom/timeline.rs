@@ -213,7 +213,7 @@ pub(super) fn fetched(ctx: &Context, c: &mut super::fetch::Completion) {
     };
     t.push(entry);
 }
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     pub fn record_timing(&mut self, name: &str, kind: &'static str) {
         if let Some(t) = self.ctx.get_data::<Timeline>()
             && name.len() <= 4096

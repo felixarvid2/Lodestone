@@ -1459,7 +1459,7 @@ fn a_script_that_reads_a_style_needs_no_layout() {
         let m = run(
             &mut v,
             &format!(
-                "{read} const seen = [];
+                "{read} var seen = [];
                  for (let i = 0; i < 10; i++) {{
                      a.className = i % 2 ? '' : 'big';
                      b.className = i % 2 ? 'off' : '';
@@ -1474,6 +1474,29 @@ fn a_script_that_reads_a_style_needs_no_layout() {
         // The layout that waits is made for the end of the script, once.
         assert!(v.debug_counters().relayouts - before.relayouts <= 1);
 
+        // Nor does one that asks for a length that the styles tell, of a box or of none.
+        let before = v.debug_counters();
+        let m = run(
+            &mut v,
+            &format!(
+                "{read} const got = [], t = getComputedStyle(b);
+                 for (let i = 0; i < 10; i++) {{
+                     a.style.cssText = `padding: ${{i}}px 5%; max-width: ${{i + 40}}%;
+                         border-left: ${{i}}px solid; margin-top: ${{i}}px`;
+                     b.className = 'off'; b.style.width = i + '%';
+                     got[i] = [s.paddingTop, s.maxWidth, s.borderLeftWidth, s.marginTop,
+                         s.transform, t.width, t.paddingLeft].join();
+                 }}
+                 a.style.cssText = b.className = ''; b.style.width = '';
+                 console.log(got[0] + ' ' + got[7])"
+            ),
+        );
+        assert_eq!(
+            m,
+            ["0px,40%,0px,0px,none,0%,0px 7px,47%,7px,7px,none,7%,0px"]
+        );
+        assert!(v.debug_counters().relayouts - before.relayouts <= 1);
+
         // What a layout decides is fresh after a read that made none, whatever comes first.
         for (last, want) in [
             ("s.height + ' ' + s.width", "70px 200px"),
@@ -1483,6 +1506,7 @@ fn a_script_that_reads_a_style_needs_no_layout() {
             ),
             ("s.height + ' ' + s.display", "70px block"),
             ("s.transformOrigin", "100px 35px"),
+            ("(a.style.padding = '0 5%', s.paddingLeft)", "20px"),
             ("document.elementFromPoint(5, 60).id", "a"),
         ] {
             let src = format!(
@@ -1518,6 +1542,60 @@ fn a_style_that_depends_on_the_layout_is_read_with_it() {
              c.style.width = '250px'; seen.push(s.color); console.log(seen.join(' '))",
         );
         assert_eq!(m, ["rgb(0, 0, 0) rgb(255, 0, 0) rgb(0, 0, 0)"]);
+    });
+}
+
+/// The styles of what no query container is around are read without a layout, also on a page with
+/// container queries, and those of what is in one are right after that.
+#[test]
+fn only_what_is_in_a_container_waits_for_its_size() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>#c{container-type:inline-size;width:50%} .wide{width:80%}
+              body {container-type:inline-size}
+              @container (max-width: 200px) { #a { color: red } body::before { width: 7px } }
+              </style><body style='margin:0'><div id=c><div id=a>x</div></div>",
+        );
+        let ids = "var [a, b, c] = [document.getElementById('a'), document.body,
+             document.getElementById('c')], s = getComputedStyle(b), t = getComputedStyle(a);";
+        let before = v.debug_counters();
+        let m = run(
+            &mut v,
+            &format!(
+                "{ids} var seen = [];
+                 for (let i = 0; i < 10; i++) {{
+                     b.style.cssText = `margin:0; padding: 0 ${{i}}px`;
+                     seen.push(s.paddingLeft);
+                 }}
+                 console.log(seen[0] + ' ' + seen[9])"
+            ),
+        );
+        assert_eq!(m, ["0px 9px"]);
+        assert!(v.debug_counters().relayouts - before.relayouts <= 1);
+        // What is in the container is asked for while a layout waits, and after it.
+        let m = run(
+            &mut v,
+            &format!(
+                "{ids} var seen = [];
+                 for (const wide of [true, false, true]) {{
+                     b.style.cssText = 'margin:0; color:' + (wide ? 'lime' : 'blue');
+                     seen.push(s.color);
+                     c.className = wide ? 'wide' : '';
+                     c.style.width = wide ? '80%' : '';
+                     seen.push(s.color, t.color);
+                 }}
+                 const before = getComputedStyle(b, '::before');
+                 b.style.padding = '0 150px'; seen.push(s.paddingLeft, t.color, before.width);
+                 console.log(seen.join(' '))"
+            ),
+        );
+        let (lime, blue, red) = ("rgb(0, 255, 0)", "rgb(0, 0, 255)", "rgb(255, 0, 0)");
+        let wide = format!("{lime} {lime} {lime}");
+        assert_eq!(
+            m,
+            [format!("{wide} {blue} {blue} {red} {wide} 150px {red} 7px")]
+        );
+        v.debug_check_incremental_layout().unwrap();
     });
 }
 
@@ -2650,9 +2728,9 @@ fn a_computed_style_lists_its_properties_by_index() {
             one(
                 &mut v,
                 "const s=getComputedStyle(a),names=Array.prototype.slice.call(s);
-                 const copy=names.map(n=>n+':'+s.getPropertyValue(n));
+                 const copy=names.map(n=>n+':'+s.getPropertyValue(n)),spread=[...s];
                  console.log(names.length===s.length,s[0]===s.item(0),s[s.length],
-                   names.every((n,i)=>n===s.item(i)&&n===[...s][i]),copy.includes('color:rgb(255, 0, 0)'),
+                   names.every((n,i)=>n===s.item(i)&&n===spread[i]),copy.includes('color:rgb(255, 0, 0)'),
                    0 in s,s instanceof CSSStyleDeclaration,getComputedStyle(document.body)[3]===s[3],
                    'use strict'&&(()=>{'use strict';try{s[0]='x';return 'set'}catch(e){return e.name}})())"
             ),

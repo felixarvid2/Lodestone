@@ -6,7 +6,7 @@ use super::{
     this_wrapper, wrap,
 };
 use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArray};
-use lode_dom::{Document, Namespace, NodeData, NodeId};
+use lode_dom::{Document, ElementData, Namespace, NodeData, NodeId};
 use std::collections::HashSet;
 fn revision(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let (_, s) = this_wrapper(args.first().ok_or_else(illegal)?)?;
@@ -28,14 +28,79 @@ fn following(d: &Document, top: NodeId, mut id: NodeId, skip: bool) -> Option<No
     None
 }
 
+/// Whether `name`, or what is after its last colon, is `wanted` in any case.
+fn is_named(name: &str, wanted: &str) -> bool {
+    let (name, wanted) = (name.as_bytes(), wanted.as_bytes());
+    let Some(before) = name.len().checked_sub(wanted.len()) else {
+        return false;
+    };
+    name[before..].eq_ignore_ascii_case(wanted)
+        && (before == 0 || name[before - 1] == b':' && !wanted.contains(&b':'))
+}
+
+/// The attribute `name` of `e` in no namespace, in any case on an HTML element if `html`.
+fn value_of<'e>(e: &'e ElementData, name: &str, html: bool) -> Option<&'e str> {
+    let html = html && e.namespace == Namespace::Html;
+    let found = e.attrs.iter().find(|a| {
+        if a.namespace.is_some() || a.prefix.is_some() || a.name == "xmlns" {
+            false
+        } else if html {
+            a.name.eq_ignore_ascii_case(name)
+        } else {
+            a.name == name
+        }
+    });
+    found.map(|a| a.value.as_str())
+}
+
+/// A predicate that asks for the value of an attribute.
+struct Quick {
+    how: fn(&str, &str) -> bool,
+    attr: String,
+    text: String,
+    html: bool,
+}
+
+impl Quick {
+    fn from_args(args: &[JsValue]) -> JsResult<Option<Self>> {
+        let [how, attr, text, html] = args else {
+            return Ok(None);
+        };
+        let string = |v: &JsValue| {
+            let v = v.as_string().ok_or_else(illegal)?;
+            JsResult::Ok(v.to_std_string_lossy())
+        };
+        Ok(Some(Quick {
+            how: match &*string(how)? {
+                "has" => |_, _| true,
+                "=" => |value, text| value == text,
+                "contains" => |value, text| value.contains(text),
+                "starts-with" => |value, text| value.starts_with(text),
+                _ => return Err(illegal()),
+            },
+            attr: string(attr)?,
+            text: string(text)?,
+            html: html.to_boolean(),
+        }))
+    }
+
+    fn holds(&self, d: &Document, n: NodeId) -> bool {
+        d.element(n)
+            .and_then(|e| value_of(e, &self.attr, self.html))
+            .is_some_and(|value| (self.how)(value, &self.text))
+    }
+}
+
 /// `walk(node, axis, kind, name)`: the nodes on `axis` of `node` that have the `nodeType` `kind`
 /// (0 for any but a doctype). With a `name` also the elements only that may have it: in any case
 /// and with any prefix; the caller looks closer. At the end, how many nodes were
-/// visited, below zero if all it found are HTML elements of just that name.
+/// visited, below zero if all it found are HTML elements of just that name. With `how, attribute,
+/// text, html` after it, only the elements for whose attribute that holds (see [`Quick`]).
 fn walk(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let [node, axis, kind, name] = args else {
+    let [node, axis, kind, name, quick @ ..] = args else {
         return Err(illegal());
     };
+    let quick = Quick::from_args(quick)?;
     let axis = axis.as_string().ok_or_else(illegal)?.to_std_string_lossy();
     let kind = kind.to_u32(ctx)?;
     let name = name.as_string().map(|n| n.to_std_string_lossy());
@@ -54,11 +119,8 @@ fn walk(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
                 NodeData::Element(e) => {
                     matches!(kind, 0 | 1)
                         && name.as_ref().is_none_or(|name| {
-                            let local = e.name.rsplit(':').next().unwrap_or_default();
-                            let is = local.eq_ignore_ascii_case(name)
-                                || e.name.eq_ignore_ascii_case(name);
-                            plain &= !is
-                                || e.namespace == Namespace::Html && local.len() == e.name.len();
+                            let is = is_named(&e.name, name);
+                            plain &= !is || e.namespace == Namespace::Html && !e.name.contains(':');
                             is
                         })
                 }
@@ -70,7 +132,7 @@ fn walk(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
                     kind == 0
                 }
             };
-            if wanted {
+            if wanted && quick.as_ref().is_none_or(|q| q.holds(&d, n)) {
                 found.push(n);
             }
         };
@@ -136,17 +198,8 @@ fn attribute(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue
     let (id, shared) = this_wrapper(element)?;
     let d = shared.doc()?;
     let e = d.element(id).ok_or_else(|| shared.stale())?;
-    let html = html.to_boolean() && e.namespace == Namespace::Html;
-    let found = e.attrs.iter().find(|a| {
-        if a.namespace.is_some() || a.prefix.is_some() || a.name == "xmlns" {
-            false
-        } else if html {
-            a.name.eq_ignore_ascii_case(&name)
-        } else {
-            a.name == name
-        }
-    });
-    Ok(found.map_or(JsValue::null(), |a| JsString::from(a.value.as_str()).into()))
+    let found = value_of(e, &name, html.to_boolean());
+    Ok(found.map_or(JsValue::null(), |value| JsString::from(value).into()))
 }
 
 /// `arrange(nodes)`: each of `nodes` once, in document order; `null` if they are not all nodes of
@@ -252,4 +305,18 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, p: &Protos, nodes: JsValue
         Some(captured),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn names_in_any_case_and_with_any_prefix() {
+    for name in [
+        "div", "a:div", "a:b:DIV", ":", "a:", "", "é:div", "xdiv", "di",
+    ] {
+        for wanted in ["div", "DIV", "a:div", "b:div", "", ":", "é", "iv"] {
+            let local = name.rsplit(':').next().unwrap();
+            let is = local.eq_ignore_ascii_case(wanted) || name.eq_ignore_ascii_case(wanted);
+            assert_eq!(is_named(name, wanted), is, "{name} {wanted}");
+        }
+    }
 }

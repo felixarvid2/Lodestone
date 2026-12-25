@@ -20,7 +20,7 @@ fn kind(d: &Document, n: NodeId) -> Option<String> {
     let k = e.attr("type")?.to_ascii_lowercase();
     matches!(k.as_str(), "file" | "color" | "date" | "time").then_some(k)
 }
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     pub(crate) fn sweep_selections(&self) {
         selection::sweep(&self.ctx);
     }

@@ -132,7 +132,7 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
             Instant::now() + Duration::from_millis(options.wait_ms.unwrap_or(5000).into());
         while (options.wait_ms.is_some() || s.pending)
             && Instant::now() < deadline
-            && let Some(delay) = s.next
+            && let Some(next) = s.next
         {
             // The ordinary PNG path takes only a final frame. During an
             // opt-in measurement, also sample while resources are pending.
@@ -149,9 +149,7 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
                     first = Some(elapsed);
                 }
             }
-            std::thread::park_timeout(
-                delay.min(deadline.saturating_duration_since(Instant::now())),
-            );
+            std::thread::park_timeout(next.min(deadline).saturating_duration_since(Instant::now()));
             s.step(Message::Tick).map_err(|e| e.to_string())?;
         }
         if options.readable {
@@ -159,10 +157,10 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
             let limit = Instant::now() + Duration::from_secs(5);
             while s.pending
                 && Instant::now() < limit
-                && let Some(delay) = s.next
+                && let Some(next) = s.next
             {
                 std::thread::park_timeout(
-                    delay.min(limit.saturating_duration_since(Instant::now())),
+                    next.min(limit).saturating_duration_since(Instant::now()),
                 );
                 s.step(Message::Tick).map_err(|e| e.to_string())?;
             }

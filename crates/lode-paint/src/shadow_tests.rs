@@ -416,6 +416,7 @@ fn tree(root: LayoutBox) -> LayoutTree {
         document_width: 200.0,
         canvas_background: Color::WHITE,
         scroll_offsets: Default::default(),
+        tree_order: Default::default(),
     }
 }
 

@@ -48,10 +48,14 @@ struct Agent {
 }
 impl Agent {
     fn start(args: &[&str]) -> Self {
+        let mut shell = Command::new(env!("CARGO_BIN_EXE_lode-shell"));
+        shell.args(["--mcp", "--cpu"]).args(args);
+        Self::run(shell)
+    }
+    fn run(mut shell: Command) -> Self {
         let screen = Screen::new();
-        let mut browser = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
-            .args(["--mcp", "--cpu", "--width", "600", "--height", "400"])
-            .args(args)
+        let mut browser = shell
+            .args(["--width", "600", "--height", "400"])
             .env("DISPLAY", &screen.1)
             .env_remove("WAYLAND_DISPLAY")
             .stdin(Stdio::piped())
@@ -268,6 +272,10 @@ fn site(path: &str) -> Option<(&'static str, String)> {
             "<a href=/form>To the form</a><div style='height:3000px'></div>
              <img src=/never>",
         ),
+        "/late" => page(
+            "Late",
+            "<p id=p>early</p><script>setTimeout(()=>p.textContent='late',1500)</script>",
+        ),
         "/get" => page("Get", "<a href=/file download=notes.txt>Get file</a>"),
         _ => None,
     }
@@ -391,6 +399,20 @@ fn an_agent_looks_around_quickly_on_a_page_that_never_stops_fetching() {
     a.finish();
 }
 
+/// Each question is answered without a turn of the page, and none may put its next turn off.
+#[test]
+fn an_agent_that_keeps_reading_does_not_hold_up_the_timers() {
+    let origin = serve(site);
+    let mut a = Agent::start(&["--allow-network", "--enable-javascript"]);
+    a.call("open_url", json!({"url": format!("{origin}/late")}));
+    let start = std::time::Instant::now();
+    while !a.read().0.contains("late") {
+        assert!(start.elapsed().as_secs() < 15, "the timer never ran");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    a.finish();
+}
+
 #[test]
 fn an_agent_sees_what_is_missing_in_a_form() {
     let origin = serve(site);
@@ -430,6 +452,34 @@ fn an_agent_clicks_a_control_that_moves_when_it_scrolls_to_it() {
     let facts = agent.call("click", json!({"control": n}));
     assert!(facts[0].contains("/there"), "{facts:?}");
     agent.finish();
+}
+
+/// The window asks for a GPU unless it is told not to, and shows the page without one.
+#[test]
+fn a_window_without_a_gpu_driver_falls_back_to_the_cpu() {
+    let origin = serve(site);
+    let mut shell = Command::new(env!("CARGO_BIN_EXE_lode-shell"));
+    shell
+        .args(["--mcp", "--allow-network", &format!("{origin}/")])
+        // Neither a Vulkan driver nor one for OpenGL.
+        .env("VK_ICD_FILENAMES", "/nonexistent.json")
+        .env("VK_DRIVER_FILES", "/nonexistent.json")
+        .env("LIBGL_DRIVERS_PATH", "/nonexistent")
+        .env("GBM_BACKENDS_PATH", "/nonexistent")
+        .env("__EGL_VENDOR_LIBRARY_FILENAMES", "/nonexistent.json")
+        .stderr(Stdio::piped());
+    let mut a = Agent::run(shell);
+    let mut errors = BufReader::new(a.browser.stderr.take().unwrap());
+    let mut line = String::new();
+    while !line.contains("using isolated CPU display") {
+        line.clear();
+        assert_ne!(errors.read_line(&mut line).unwrap(), 0, "no word of it");
+    }
+    let top = a.screenshot();
+    a.call("scroll", json!({"down": 5000}));
+    assert_ne!(a.screenshot(), top);
+    assert!(a.read().0.contains("The end"));
+    a.finish();
 }
 
 #[test]
