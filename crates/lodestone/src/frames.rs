@@ -5366,19 +5366,18 @@ impl FrameDoc {
                 self.stale |= !shown.is_empty() || redraw;
                 return;
             }
-            if lode_layout::repaint_styles(
+            if let Some(boxes) = lode_layout::repaint_styles(
                 &mut self.layout,
                 &self.document,
                 &self.styles,
                 &o.painted,
-            )
-            .is_some()
-            {
-                if crate::scroll::moves_scrolled(
-                    &o.painted,
-                    &self.document,
-                    &self.styles,
-                    &self.scrollers,
+            ) {
+                if !crate::scroll::refresh_moved(
+                    &self.layout,
+                    &boxes,
+                    &mut self.scrollers,
+                    &mut self.offsets,
+                    (&self.snaps, &self.author, false),
                 ) {
                     self.refresh_scroll();
                 }

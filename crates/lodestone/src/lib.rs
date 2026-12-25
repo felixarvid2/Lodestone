@@ -6129,7 +6129,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
         return;
     }
     page.layout_waits = false;
-    page.boxes = boxes::Boxes::default();
+    let boxes_before = std::mem::take(&mut page.boxes);
     page.layout_cache.forget_nodes(&page.dirty.take_text());
     let mut blocked = Vec::new();
     let sheets_dirty = page.dirty.sheets_dirty();
@@ -6381,6 +6381,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
             let repaint = o.kind != lode_css::ChangeKind::None;
             if !repaint && !shown && !redraw {
                 // The styles came out as they were: nothing to lay out or paint.
+                page.boxes = boxes_before.repainted();
                 page.place_new_scroll_animations(env);
                 return;
             }
@@ -6395,13 +6396,21 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 Some(Vec::new())
             };
             if let Some(restyled) = restyled {
+                page.boxes = boxes_before.repainted();
                 env.counters.paint_only_updates += 1;
-                boxes.extend(restyled);
-                page.boxes_changed(boxes);
-                if scroll::moves_scrolled(&o.painted, &page.document, &page.styles, &page.scrollers)
-                {
+                // A field that is to be revealed, and what is found, are looked for again.
+                let more = page.reveal.is_some() || page.find.is_some();
+                if !scroll::refresh_moved(
+                    &page.layout,
+                    &restyled,
+                    &mut page.scrollers,
+                    &mut page.offsets,
+                    (&page.snaps, &page.author, more),
+                ) {
                     page.refresh_scroll(env.scroll_y);
                 }
+                boxes.extend(restyled);
+                page.boxes_changed(boxes);
                 let mut moved = false;
                 for (node, which, old) in &o.painted {
                     let new = match which {

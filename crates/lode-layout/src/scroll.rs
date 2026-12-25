@@ -26,7 +26,7 @@ use lode_css::{ComputedStyle, Overflow, ScrollbarGutter, ScrollbarWidth};
 use lode_dom::{NodeId, NodeMap, NodeSet};
 
 use crate::coords::{shift_children, shift_own_content};
-use crate::edits::{Edits, Slot, inside};
+use crate::edits::{BoxPath, Edits, Slot, inside};
 use crate::text_system::{finite, non_negative};
 use crate::transform::{BoxTransform, placed_transform};
 use crate::{LayoutBox, LayoutTree, Point, Rect, content_origin, placed};
@@ -568,6 +568,38 @@ pub fn scroll_containers(tree: &LayoutTree) -> Vec<ScrollContainer> {
         stack.extend(b.children.iter().rev().map(|c| (c, own)));
     }
     out
+}
+
+/// The [`scroll_containers`] that another transform of the boxes at `paths` can give another area.
+pub fn scroll_containers_around(tree: &LayoutTree, paths: &[&BoxPath]) -> Vec<ScrollContainer> {
+    let mut out: Vec<ScrollContainer> = Vec::new();
+    for path in paths {
+        let mut way: Vec<_> = path.framed(tree).collect();
+        // It has the place of its own area, and holds the fixed boxes in it as before.
+        way.pop();
+        while let Some((b, frame)) = way.pop() {
+            if b.node.is_some_and(|n| out.iter().all(|c| c.node != n)) {
+                out.extend(container_of(b, frame));
+            }
+            if keeps_overflow(b) {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Whether nothing around `b` scrolls to what is in it.
+fn keeps_overflow(b: &LayoutBox) -> bool {
+    let s = &b.style;
+    s.has_paint_containment() || (s.overflow_x.clips() && s.overflow_y.clips())
+}
+
+/// Whether the box at `path` is one that [`content_extent`] of the root box comes to.
+pub(crate) fn reaches_document(tree: &LayoutTree, path: &BoxPath) -> bool {
+    let way: Vec<_> = path.boxes(tree).collect();
+    // The root and the box itself have no part in it.
+    !way.iter().skip(1).rev().skip(1).any(|b| keeps_overflow(b))
 }
 
 /// The scrollable overflow area of `b` if it is a scroll container, in the coordinates of the

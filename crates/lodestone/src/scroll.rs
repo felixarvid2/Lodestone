@@ -214,30 +214,42 @@ fn align_position(align: SnapAlign, area: Rect, region: Rect, horizontal: bool, 
     }
 }
 
-/// Whether a change that is only painted moves something in a scroll container, so that how far it
-/// scrolls may be another: a transform counts for that.
-pub(crate) fn moves_scrolled(
-    painted: &[(
-        NodeId,
-        Option<lode_css::PseudoElement>,
-        lode_css::SharedStyle,
-    )],
-    doc: &lode_dom::Document,
-    styles: &lode_css::StyledDocument,
-    scrollers: &NodeMap<ScrollContainer>,
+/// Brings the areas of `scrollers` up to date, and `offsets` with them, where all that changed in
+/// `layout` is how the boxes at `boxes` are painted: a transform there moves what a container
+/// scrolls to. Returns false when more than that depends on it, as with `more`.
+pub(crate) fn refresh_moved(
+    layout: &LayoutTree,
+    boxes: &[lode_layout::BoxPath],
+    scrollers: &mut NodeMap<ScrollContainer>,
+    offsets: &mut NodeMap<(f32, f32)>,
+    (snaps, author, more): (&SnapData, &[lode_css::Stylesheet], bool),
 ) -> bool {
-    !scrollers.is_empty()
-        && painted.iter().any(|(n, which, old)| {
-            let new = match which {
-                None => styles.get(*n),
-                Some(which) => styles.pseudo(*n, *which),
-            };
-            let transformed = old.has_transform() || new.is_some_and(|new| new.has_transform());
-            // A generated box can be scrolled by its own element.
-            transformed
-                && (which.is_some() && scrollers.contains_key(n)
-                    || doc.flat_ancestors(*n).any(|a| scrollers.contains_key(&a)))
-        })
+    let transformed = |path: &&lode_layout::BoxPath| {
+        let last = path.boxes(layout).last();
+        last.is_some_and(|b| b.style.has_transform())
+    };
+    let moved: Vec<_> = boxes.iter().filter(transformed).collect();
+    if scrollers.is_empty() || moved.is_empty() {
+        return true;
+    }
+    if more || !snaps.groups.is_empty() || author.iter().any(|s| s.has_scroll_state_queries()) {
+        return false;
+    }
+    for c in lode_layout::scroll_containers_around(layout, &moved) {
+        if let Some(off) = offsets.get_mut(&c.node) {
+            *off = c.clamp(*off);
+            if *off == (0.0, 0.0) {
+                offsets.remove(&c.node);
+            }
+        }
+        scrollers.insert(c.node, c);
+    }
+    if cfg!(debug_assertions) {
+        let all = lode_layout::scroll_containers(layout).into_iter();
+        let all: NodeMap<_> = all.map(|c| (c.node, c)).collect();
+        assert!(all == *scrollers, "a container scrolls elsewhere");
+    }
+    true
 }
 
 /// Snap positions of every snap container (and of the viewport) from the unscrolled
@@ -1425,6 +1437,24 @@ pub(crate) fn paint_spaces(tree: &LayoutTree, nodes: &NodeSet) -> NodeMap<Option
         }
     }
     out
+}
+
+/// Whether the box of one of `nodes` is in (or is) a box at `paths` in `tree`.
+pub(crate) fn holds_any<'a>(
+    tree: &LayoutTree,
+    paths: impl Iterator<Item = &'a lode_layout::BoxPath>,
+    nodes: &NodeMap<Option<PaintSpace>>,
+) -> bool {
+    let mut stack: Vec<_> = paths.filter_map(|p| p.boxes(tree).last()).collect();
+    while let Some(b) = stack.pop() {
+        if b.node.is_some_and(|n| nodes.contains_key(&n)) {
+            return true;
+        }
+        let atomics = b.lines.iter().flat_map(|l| &l.atomics);
+        stack.extend(atomics.map(|a| &a.layout));
+        stack.extend(b.children.iter());
+    }
+    false
 }
 
 /// Whether `node` is painted in the viewport's coordinates: it or an ancestor is a fixed box

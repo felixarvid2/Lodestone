@@ -2575,6 +2575,42 @@ fn contain_has_all_its_kinds() {
 
 /// The scroll size of a 100 x 60 px box with 10 / 12 / 14 / 16 px of padding, with `overflow`
 /// `visible` and with `auto`. The numbers are Chromium's.
+/// The answers of Chromium, while the page parses and after that.
+#[test]
+fn a_moving_box_changes_how_far_what_holds_it_scrolls_and_no_more() {
+    big_stack(|| {
+        const GO: &str = "var g=i=>document.getElementById(i);\
+            var go=(i,x)=>{g(i).style.transform=`translateX(${x}px)`;\
+            var r=document.documentElement;\
+            console.log([g('o').scrollWidth,g('o').scrollLeft,g('h').scrollWidth,\
+            r.scrollWidth-r.clientWidth,g(i).getBoundingClientRect().left].join())};\
+            go('t',500);go('t',300);go('u',700);go('u',30);go('t',400);g('o').scrollLeft=999;\
+            go('t',90);go('d',5000);go('d',5);g('o').scrollLeft=0;g('t').style.transform='none'";
+        let page = format!(
+            "<!DOCTYPE html><style>body{{margin:0}}#o,#h{{height:50px}}\
+             #o{{width:100px;overflow:auto}}#h{{width:80px;overflow:hidden}}\
+             #t,#u,#d{{height:9px;transform:translateX(1px)}}\
+             #t{{width:50px}}#u{{width:40px}}#d{{width:30px}}</style>\
+             <div id=o><p style=margin:0><b id=t style=display:block></b></p>\
+             <div id=h><div id=u></div></div></div><div id=d></div><script>{GO}</script>"
+        );
+        let (mut v, parsing) = load(&page);
+        let expected = [
+            "550,0,80,0,500",
+            "350,0,80,0,300",
+            "350,0,740,0,700",
+            "350,0,80,0,30",
+            "450,0,80,0,400",
+            "140,40,80,0,50",
+            "140,40,80,4630,5000",
+            "140,40,80,0,5",
+        ];
+        assert_eq!(parsing, expected);
+        v.render();
+        assert_eq!(run(&mut v, GO), expected);
+    });
+}
+
 #[test]
 fn a_box_scrolls_to_what_its_content_shows_and_past_its_own_flow_by_its_padding() {
     big_stack(|| {

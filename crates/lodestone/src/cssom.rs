@@ -2044,6 +2044,8 @@ pub(crate) struct ParseHost {
     cache: Option<(StyledDocument, LayoutTree, Boxes)>,
     /// The layout in `cache` is older than its styles.
     layout_waits: bool,
+    /// The scroll offsets may be past the end of what is there now.
+    unclamped: bool,
     /// Where the styles go in the end, for the page that is built then.
     left: Rc<RefCell<Option<ParseStyles>>>,
 }
@@ -2120,6 +2122,7 @@ impl ParseHost {
             inline_styles: true,
             cache: None,
             layout_waits: false,
+            unclamped: false,
         }
     }
 
@@ -2133,6 +2136,11 @@ impl ParseHost {
             *layout = lay_out(doc, styles, &self.fonts, self.viewport, &self.blocks);
             *boxes = Boxes::default();
             self.layout_waits = false;
+        }
+        if std::mem::take(&mut self.unclamped)
+            && let Some((_, layout, _)) = &self.cache
+        {
+            self.scroll.borrow_mut().clamp(layout);
         }
         Ok(())
     }
@@ -2224,6 +2232,7 @@ impl ParseHost {
             (styles, layout, false)
         });
         self.layout_waits = waits;
+        self.unclamped = true;
         self.dirty.clear();
         self.inline_styles = inline_styles;
         self.faces = author
@@ -2383,6 +2392,19 @@ impl ScrollState {
     /// Whether anything is scrolled, or on its way.
     pub(crate) fn moved(&self) -> bool {
         self.x != 0.0 || self.y != 0.0 || !self.offsets.is_empty() || self.smooth.active()
+    }
+
+    /// Takes back what is scrolled past the end in another `layout`.
+    fn clamp(&mut self, layout: &LayoutTree) {
+        let (width, height) = (layout.viewport.width, layout.viewport.height);
+        self.x = self.x.min((layout.document_width - width).max(0.));
+        self.y = self.y.min((layout.document_height - height).max(0.));
+        if !self.offsets.is_empty() {
+            let containers = lode_layout::scroll_containers(layout).into_iter();
+            let old = std::mem::take(&mut self.offsets);
+            let kept = containers.filter_map(|c| Some((c.node, c.clamp(*old.get(&c.node)?))));
+            self.offsets = kept.filter(|(_, off)| *off != (0.0, 0.0)).collect();
+        }
     }
 }
 

@@ -59,6 +59,14 @@ pub(crate) struct Line {
 }
 
 impl Boxes {
+    /// The index of the same boxes with other styles.
+    pub(crate) fn repainted(self) -> Boxes {
+        Boxes {
+            svgs: RefCell::default(),
+            ..self
+        }
+    }
+
     fn places(&self, tree: &LayoutTree) -> &[Place] {
         self.boxes.get_or_init(|| {
             let mut places: Vec<Place> = Vec::new();
