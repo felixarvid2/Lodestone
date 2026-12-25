@@ -2229,8 +2229,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `transform-origin` takes one to three values (keywords, lengths, percentages; the z length is parsed
   and ignored) relative to the border box. Applies to block-level boxes and `inline-block`; non-replaced
   inline boxes ignore it. Painted by compositing an offscreen surface of the box and its descendants
-  through the matrix (bilinear, exact when pixel-aligned), so layout, hit areas and scrollable overflow
-  are unaffected. A transformed box is a stacking context (like `opacity < 1`; at layer 0 unless it is
+  through the matrix (bilinear, exact when pixel-aligned), so layout and hit areas are unaffected; the
+  scrollable overflow around it includes it where it is shown. A transformed box is a stacking context (like `opacity < 1`; at layer 0 unless it is
   positioned, then its `z-index`): the whole context, negative and positive z layers included, paints
   inside one transform group. It is also the containing block of `absolute` and `fixed` descendants. A non-invertible, non-finite or absurd matrix (also `skewX(90deg)`) paints nothing for the
   box. **Deviations:** upscaling resamples the 1x surface (blurry rather than re-rasterized); a surface
@@ -2548,9 +2548,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   computed length including math is clamped to 0–1e7 px. Percentages and negative literals are invalid.
 - Scroll containers (CSS Overflow 3 §2): **Implemented** (partial). Boxes with `overflow-x/y` of `auto`,
   `scroll` or `hidden` have a scroll offset per element (`lode_layout::scroll_containers` gives each box's
-  padding box and scrollable overflow area: padding box united with the descendants' border boxes and line
-  extents, plus the end padding; a nested box clipping both axes contributes its border box only; start
-  overflow and transforms are not scrollable/followed). Offsets are clamped, re-clamped after layout, kept
+  padding box and scrollable overflow area: padding box united with the non-empty border boxes and lines of
+  the descendants, where their transforms show them, and with the margin boxes of the in-flow children and
+  floats plus the end padding; a nested box contributes nothing past the axes it clips; start
+  overflow is not scrollable). The viewport scrolls to positioned and transformed boxes too. Offsets are clamped, re-clamped after layout, kept
   across restyle and relayout (resize) and dropped on navigation; the content is painted translated inside
   the clip (`lode_layout::apply_scroll`) and hit tests agree. `InputEvent::WheelAt` (position and both
   deltas) chains innermost box, ancestors, page; `overflow: hidden` is not user-scrollable but

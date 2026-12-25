@@ -14,13 +14,13 @@
 //! shrinks by the gutter, and the scrollport excludes it. A `scrollbar-width: none` box reserves
 //! none. Vertical writing retains the physical right edge or both sides.
 //!
-//! The scrollable overflow area is the padding box united with the border boxes of the
-//! descendants (text lines through their fragments and inline boxes), extended at the end edges
-//! by the container's end padding when the content reaches past the padding box (as browsers
-//! do). Content that overflows to the start (negative offsets) is not scrollable. A nested box
-//! that clips on both axes contributes its border box only; boxes are not followed through
-//! transforms (the untransformed box counts), and out-of-flow boxes count where layout put
-//! them. Everything is iterative and linear in the size of the tree.
+//! The scrollable overflow area (CSS Overflow 3 §2.2) is the padding box united with the border
+//! boxes of the descendants (text lines through their fragments and inline boxes) that are not
+//! empty, and, for a scroll container, with the margin boxes of its in-flow children and floats
+//! extended at the end edges by its padding. Content that overflows to the start (negative
+//! offsets) is not scrollable. A nested box
+//! that clips on both axes contributes its border box only. A box with a transform counts where
+//! that shows it, and out-of-flow boxes count where layout put them. Everything is iterative and linear in the size of the tree.
 
 use lode_css::{ComputedStyle, Overflow, ScrollbarGutter, ScrollbarWidth};
 use lode_dom::{NodeId, NodeMap, NodeSet};
@@ -28,6 +28,7 @@ use lode_dom::{NodeId, NodeMap, NodeSet};
 use crate::coords::{shift_children, shift_own_content};
 use crate::edits::{Edits, Slot, inside};
 use crate::text_system::{finite, non_negative};
+use crate::transform::{BoxTransform, placed_transform};
 use crate::{LayoutBox, LayoutTree, Point, Rect, content_origin, placed};
 
 /// Width of a reserved scrollbar gutter with `scrollbar-width: auto`, in CSS px (the width
@@ -191,68 +192,95 @@ fn is_container(b: &LayoutBox) -> bool {
     b.node.is_some() && (scrolls(b.style.overflow_x) || scrolls(b.style.overflow_y))
 }
 
-/// Far edges in document coordinates. The viewport includes visible in-flow
-/// overflow below the root, while a container also scrolls its positioned content.
-pub(crate) struct Extent {
-    pub right: f32,
-    bottom: f32,
-    pub flow_bottom: f32,
+/// Where what [`content_extent`] visits is: in the boxes with a transform around it.
+#[derive(Default)]
+struct Reach {
+    /// The far edges so far, without a transform around them.
+    far: Option<Point>,
+    /// Every transform met. Number `n` is `spaces[n - 1]`; 0 is the space without one.
+    spaces: Vec<Space>,
 }
 
-/// Visit each descendant once. A clipped or out-of-flow subtree still contributes
-/// to the existing horizontal and container measurements, but cannot extend
-/// document height. The clipping box's own border still counts. A fixed box whose containing
-/// block is the viewport does not scroll, so nothing scrolls to it or to what is in it.
-pub(crate) fn content_extent(root: &LayoutBox, own: Point) -> Option<Extent> {
-    let mut acc: Option<Extent> = None;
-    let mut add = |r: Rect, flow: bool| {
-        if !(r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite()) {
-            return;
-        }
-        let (right, bottom) = (r.x + r.width, r.y + r.height);
-        let edges = acc.get_or_insert(Extent {
-            right,
-            bottom,
-            flow_bottom: 0.,
-        });
-        edges.right = edges.right.max(right);
-        edges.bottom = edges.bottom.max(bottom);
-        if flow {
-            edges.flow_bottom = edges.flow_bottom.max(bottom);
-        }
-    };
-    let mut stack = vec![(root, own, true, crate::sticky::holds_fixed(root))];
-    while let Some((b, own, flow, held)) = stack.pop() {
-        for line in &b.lines {
-            for f in &line.fragments {
-                add(
-                    if line.vertical {
-                        Rect {
-                            x: own.x + line.rect.x,
-                            y: own.y + f.origin.y,
-                            width: line.rect.width,
-                            height: f.width,
-                        }
-                    } else {
-                        Rect {
-                            x: own.x + f.origin.x,
-                            y: own.y + line.rect.y,
-                            width: f.width,
-                            height: line.rect.height,
-                        }
-                    },
-                    flow,
-                );
+struct Space {
+    /// The transform into the space around, number `outer`.
+    transform: BoxTransform,
+    outer: usize,
+    /// The far edges of the clips around the box in that space.
+    limit: Point,
+}
+
+const NO_LIMIT: Point = Point {
+    x: f32::INFINITY,
+    y: f32::INFINITY,
+};
+
+impl Reach {
+    /// Adds `r`, given in the space `at` with the clips `limit` in it.
+    fn add(&mut self, mut r: Rect, mut limit: Point, mut at: usize) {
+        loop {
+            r.width = r.width.min(limit.x - r.x);
+            r.height = r.height.min(limit.y - r.y);
+            if !(r.width > 0. && r.height > 0.) {
+                return;
             }
+            let Some(space) = at.checked_sub(1).map(|i| &self.spaces[i]) else {
+                break;
+            };
+            let Some(shown) = space.transform.bounds_rect(r) else {
+                return;
+            };
+            (r, limit, at) = (shown, space.limit, space.outer);
+        }
+        let (x, y) = (r.x + r.width, r.y + r.height);
+        if x.is_finite() && y.is_finite() {
+            let far = self.far.get_or_insert(Point { x, y });
+            (far.x, far.y) = (far.x.max(x), far.y.max(y));
+        }
+    }
+
+    /// The space of a box with `transform` in the space `outer` and the clips `limit` in it.
+    fn enter(&mut self, transform: BoxTransform, limit: Point, outer: usize) -> usize {
+        let mut new = Space {
+            transform,
+            outer,
+            limit,
+        };
+        // Two in one, so that many of them inside each other cost no more than one.
+        if limit == NO_LIMIT
+            && let Some(around) = outer.checked_sub(1).map(|i| &self.spaces[i])
+            && let (BoxTransform::Affine(a), BoxTransform::Affine(b)) =
+                (around.transform, transform)
+        {
+            new = Space {
+                transform: BoxTransform::Affine(a.compose(b)),
+                ..*around
+            };
+        }
+        self.spaces.push(new);
+        self.spaces.len()
+    }
+}
+
+/// The far edges of what a box scrolls to besides its own flow (see [`flow_extent`]): the border
+/// boxes, lines and inline boxes in it that are not empty, where their transforms show them (CSS
+/// Overflow 3 §2.2). `own` is the document position of the origin of its content box. A box that
+/// clips counts itself but, on the axes it clips, not what is in it. A fixed box whose containing
+/// block is the viewport does not scroll, so nothing scrolls to it or to what is in it. Visits
+/// each box once.
+pub(crate) fn content_extent(root: &LayoutBox, own: Point) -> Option<Point> {
+    let mut reach = Reach::default();
+    let holds = crate::sticky::holds_fixed(root);
+    let mut stack = vec![(root, own, holds, NO_LIMIT, 0)];
+    while let Some((b, own, held, limit, space)) = stack.pop() {
+        for line in &b.lines {
+            reach.add(line_area(line, own), limit, space);
             for ib in line.inline_boxes.iter().filter(|ib| !ib.silent) {
-                add(
-                    Rect {
-                        x: own.x + ib.rect.x,
-                        y: own.y + ib.rect.y,
-                        ..ib.rect
-                    },
-                    flow,
-                );
+                let r = Rect {
+                    x: own.x + ib.rect.x,
+                    y: own.y + ib.rect.y,
+                    ..ib.rect
+                };
+                reach.add(r, limit, space);
             }
         }
         let atomics = b
@@ -263,18 +291,148 @@ pub(crate) fn content_extent(root: &LayoutBox, own: Point) -> Option<Extent> {
             if !held && child.style.position == lode_css::Position::Fixed {
                 continue;
             }
-            let in_flow = flow && !crate::box_gen::is_out_of_flow(&child.style);
-            add(placed(child, own).border_box(), in_flow);
-            let paint = child.style.has_paint_containment();
-            let clip_x = child.style.overflow_x.clips() || paint;
-            let clip_y = child.style.overflow_y.clips() || paint;
-            if !(clip_x && clip_y) {
-                let held = held || crate::sticky::holds_fixed(child);
-                stack.push((child, content_origin(child, own), in_flow && !clip_y, held));
+            let (d, s) = (placed(child, own), &child.style);
+            let border = d.border_box();
+            let (mut limit, mut space) = (limit, space);
+            if s.has_transform() {
+                let mut around = b.dimensions;
+                (around.content.x, around.content.y) = (own.x, own.y);
+                let around = (&*b.style, around.border_box());
+                let Some(t) = placed_transform(s, border, around) else {
+                    continue;
+                };
+                space = reach.enter(t, limit, space);
+                limit = NO_LIMIT;
             }
+            reach.add(border, limit, space);
+            let paint = s.has_paint_containment();
+            let clip_x = s.overflow_x.clips() || paint;
+            let clip_y = s.overflow_y.clips() || paint;
+            if clip_x && clip_y {
+                continue;
+            }
+            let p = d.padding_box();
+            if clip_x {
+                limit.x = limit.x.min(p.x + p.width);
+            }
+            if clip_y {
+                limit.y = limit.y.min(p.y + p.height);
+            }
+            let held = held || crate::sticky::holds_fixed(child);
+            stack.push((child, content_origin(child, own), held, limit, space));
         }
     }
-    acc
+    reach.far
+}
+
+/// What is on `line`, its atomic boxes with their margins, as tall as the line; `own` is the
+/// origin of the content box that holds it. Empty when nothing on it has a width.
+fn line_area(line: &crate::LineBox, own: Point) -> Rect {
+    let r = line.rect;
+    if line.vertical {
+        let (mut top, mut bottom) = (f32::INFINITY, f32::NEG_INFINITY);
+        for f in &line.fragments {
+            top = top.min(f.origin.y);
+            bottom = bottom.max(f.origin.y + f.width);
+        }
+        for a in &line.atomics {
+            let m = a.layout.dimensions.margin_box();
+            top = top.min(m.y);
+            bottom = bottom.max(m.y + m.height);
+        }
+        return Rect {
+            x: own.x + r.x,
+            y: own.y + top.min(bottom),
+            width: r.width,
+            height: non_negative(bottom - top),
+        };
+    }
+    let (mut left, mut right) = (f32::INFINITY, f32::NEG_INFINITY);
+    for f in &line.fragments {
+        left = left.min(f.origin.x);
+        right = right.max(f.origin.x + f.width);
+    }
+    for a in &line.atomics {
+        let m = a.layout.dimensions.margin_box();
+        left = left.min(m.x);
+        right = right.max(m.x + m.width);
+    }
+    for ib in &line.inline_boxes {
+        left = left.min(ib.rect.x);
+        right = right.max(ib.rect.x + ib.rect.width);
+    }
+    Rect {
+        x: own.x + left.min(right),
+        y: own.y + r.y,
+        width: non_negative(right - left),
+        height: r.height,
+    }
+}
+
+/// The far edges `(right, bottom)` of the margin boxes of the in-flow children and floats of `b`
+/// where they are without `position: relative`, and of its lines: what the end padding of a
+/// scroll container comes after (CSS Overflow 3 §2.2). `own` is the origin of its content box.
+/// The margins at the end of a block container collapse as in a box as tall as its content.
+fn flow_extent(b: &LayoutBox, own: Point) -> Option<(f32, f32)> {
+    let c = b.dimensions.content;
+    let cb = crate::block::ContainingBlock {
+        x: 0.,
+        width: c.width,
+        height: Some(c.height),
+        rtl: false,
+        trim_start: false,
+        trim_end: false,
+    };
+    let mut far: Option<(f32, f32)> = None;
+    let mut add = |right: f32, bottom: f32| {
+        if right.is_finite() && bottom.is_finite() {
+            let (r, b) = far.unwrap_or((right, bottom));
+            far = Some((r.max(right), b.max(bottom)));
+        }
+    };
+    for line in &b.lines {
+        let r = line_area(line, own);
+        let end = own.y + line.rect.y + line.rect.height;
+        if line.vertical {
+            add(own.x + line.rect.x + line.rect.width, r.y + r.height);
+        } else if r.width > 0. {
+            add(r.x + r.width, end);
+        } else {
+            add(own.x, end);
+        }
+    }
+    let block = crate::block::holds_blocks(&b.style);
+    for child in &b.children {
+        let s = &child.style;
+        if crate::box_gen::is_out_of_flow(s) {
+            continue;
+        }
+        let (dx, dy) = if s.position == lode_css::Position::Relative {
+            crate::block::relative_offset(s, cb)
+        } else {
+            (0., 0.)
+        };
+        let (d, m) = (placed(child, own), child.dimensions.margin);
+        let border = d.border_box();
+        let (right, bottom) = (border.x + border.width - dx, border.y + border.height - dy);
+        if !block || s.float != lode_css::Float::None {
+            add(right + m.right, bottom + m.bottom);
+            continue;
+        }
+        let margin = crate::block::resolve_margin(&s.margin.right, c.width).unwrap_or(0.);
+        add(right + margin, bottom + m.bottom.min(0.));
+    }
+    if block && b.lines.is_empty() {
+        let (margins, after) = crate::block::end_margins(b);
+        let bottom = after.map_or(0., |c| {
+            let r = c.dimensions.border_box();
+            let up = (c.style.position == lode_css::Position::Relative)
+                .then(|| crate::block::relative_offset(&c.style, cb).1);
+            r.y + r.height - up.unwrap_or(0.)
+        });
+        add(own.x, own.y + bottom + margins.resolve());
+    }
+    far
 }
 
 /// The container `b` is, if it is one; `frame` is the document position of the content-box
@@ -472,11 +630,17 @@ fn shifted_area(b: &LayoutBox, frame: Point, offset: (f32, f32)) -> Rect {
         non_negative(finite(p.width - gl - gr)) + x0,
         y0 + non_negative(finite(p.height - gt - gb)),
     );
-    if let Some(edges) = content_extent(b, content_origin(b, frame)) {
+    let own = content_origin(b, frame);
+    if let Some(far) = content_extent(b, own) {
+        x1 = x1.max(far.x + offset.0);
+        y1 = y1.max(far.y + offset.1);
+    }
+    if (scrolls(b.style.overflow_x) || scrolls(b.style.overflow_y))
+        && let Some((right, bottom)) = flow_extent(b, own)
+    {
         // The gutter is not end padding: only the padding right of the content extends it.
-        let pr = non_negative(finite(d.padding.right - gr));
-        x1 = x1.max(edges.right + offset.0 + pr);
-        y1 = y1.max(edges.bottom + offset.1 + non_negative(d.padding.bottom - gb));
+        x1 = x1.max(right + offset.0 + non_negative(finite(d.padding.right - gr)));
+        y1 = y1.max(bottom + offset.1 + non_negative(d.padding.bottom - gb));
     }
 
     Rect {
