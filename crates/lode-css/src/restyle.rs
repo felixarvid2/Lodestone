@@ -274,8 +274,9 @@ pub fn roots_from_mutations(doc: &Document, batch: &MutationBatch) -> Option<Vec
         return None;
     }
     let mut roots: lode_dom::NodeMap<DirtyRoot> = lode_dom::NodeMap::default();
+    let torn = form_controls_torn_out(doc, &batch.records);
     for m in &batch.records {
-        let form = changes_form_state(doc, m);
+        let form = changes_form_state(doc, m, torn);
         match m {
             Mutation::Attribute { node, name } if connected(doc, *node) => {
                 let root = roots.entry(*node).or_insert_with(|| DirtyRoot::new(*node));
@@ -355,8 +356,8 @@ fn has_form_state(doc: &Document, n: NodeId) -> bool {
 
 /// Whether the mutation can change what `:checked`, `:default`, `:indeterminate` or the validity
 /// pseudo-classes match, for its own element or for others: it concerns a form control, or what
-/// form controls belong to. For [`DirtyRoot::form`].
-pub fn changes_form_state(doc: &Document, m: &Mutation) -> bool {
+/// form controls belong to. For [`DirtyRoot::form`]. `torn`: see [`form_controls_torn_out`].
+pub fn changes_form_state(doc: &Document, m: &Mutation, torn: bool) -> bool {
     let of_form = |n: NodeId| has_form_state(doc, n);
     // An `<option>` and a `<textarea>` have their value from the text in them.
     let holds_value = |n: Option<NodeId>| {
@@ -390,10 +391,32 @@ pub fn changes_form_state(doc: &Document, m: &Mutation) -> bool {
                 || added
                     .iter()
                     .chain(removed)
-                    .any(|&n| !doc.contains(n) || doc.descendants(n).any(of_form) || of_form(n))
+                    .any(|&n| (torn && !connected(doc, n)) || holds_form_control(doc, n))
         }
         _ => true,
     }
+}
+
+/// Whether `n` is or has something for [`changes_form_state`], or is gone.
+fn holds_form_control(doc: &Document, n: NodeId) -> bool {
+    doc.get(n).is_none()
+        || has_form_state(doc, n)
+        || doc.descendants(n).any(|n| has_form_state(doc, n))
+}
+
+/// Whether a form control was taken out of something that is not in the document itself: what
+/// went from the document with a control in it then does not show that any more.
+pub fn form_controls_torn_out(doc: &Document, records: &[Mutation]) -> bool {
+    records.iter().any(|m| match m {
+        Mutation::Children {
+            parent, removed, ..
+        } => {
+            !removed.is_empty()
+                && !connected(doc, *parent)
+                && removed.iter().any(|&n| holds_form_control(doc, n))
+        }
+        _ => false,
+    })
 }
 
 /// Whether the checkedness or validity of any form control can depend on the attribute `name` of
@@ -739,9 +762,9 @@ pub fn restyle_animated_with_environment(
         // Nothing was recomputed.
         inc.sets = KeptSets::build(doc, &list, inc.vp, inc.env, Some(&inc.sets));
     }
-    inc.features = inc.sets.features.clone();
+    let before = std::mem::replace(&mut inc.features, inc.sets.features.clone());
     // They are of the `:has()` of the sheets before.
-    inc.has = Default::default();
+    inc.has.renumber(&before.has, &inc.features.has);
     inc.sheets = sheets.iter().map(|&s| s.clone()).collect();
     Some(outcome)
 }

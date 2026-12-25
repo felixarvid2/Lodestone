@@ -1241,6 +1241,10 @@ fn what_a_has_answered_is_known_after_children_come_and_go() {
         doc.detach(n);
         assert!(step(&mut doc) <= 4, "{name}");
     }
+    // The class that makes it an anchor stays.
+    let first = card(&doc, 0);
+    doc.set_attribute(first, "class", "card on");
+    assert_eq!(step(&mut doc), 1);
     // One that came with something in it is not known.
     let moved = card(&doc, 3);
     doc.append_child(x, moved).unwrap();
@@ -1941,6 +1945,74 @@ fn a_has_whose_arguments_look_above_the_anchor_follows_changes_there() {
     );
 }
 
+/// Form controls that come and go, also with what they are in, and out of it when that is gone
+/// already: which of the others are checked, valid or indeterminate follows.
+#[test]
+fn form_states_follow_controls_that_come_and_go() {
+    let row = "<div><p><input type=radio name=g required><i></i></p>\
+         <input required><b></b><select required><option value=''>a<option>b</select></div>";
+    let html = format!("<form>{}</form><section></section>", row.repeat(4));
+    let css = "input:indeterminate { top: 1px } :invalid + b { top: 2px } form:invalid { top: 3px }
+         :checked { left: 1px } form:valid > div { left: 2px } :invalid i { left: 3px }";
+    let sheet = parse_stylesheet(css, Origin::Author);
+    let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+    let mut incremental = 0;
+    for seed in 1..=60 {
+        let mut rng = Rng(seed * 104_729);
+        let mut doc = lode_html::parse_document(&html).document;
+        doc.enable_mutation_log();
+        let all: Vec<NodeId> = elements(&doc)
+            .into_iter()
+            .filter(|&n| {
+                !["html", "head", "body"]
+                    .iter()
+                    .any(|t| doc.is_element(n, t))
+            })
+            .collect();
+        let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+        for step in 0..12 {
+            for _ in 0..1 + rng.below(4) {
+                let n = *rng.pick(&all);
+                match rng.below(8) {
+                    0 | 1 => doc.detach(n),
+                    2 => {
+                        // The one that is checked goes with what it is in, and then out of that.
+                        let is_checked = |n: &NodeId| {
+                            let e = doc.element(*n);
+                            e.is_some_and(|e| e.name == "input" && e.attr("checked").is_some())
+                        };
+                        let checked = all.iter().copied().find(is_checked);
+                        if let Some(n) = checked
+                            && let Some(p) = doc.get(n).and_then(|x| x.parent())
+                            && doc.is_element(p, "p")
+                        {
+                            doc.detach(p);
+                            doc.detach(n);
+                        }
+                    }
+                    3..=5 => _ = doc.append_child(*rng.pick(&all), n),
+                    6 => _ = doc.set_attribute(n, rng.pick(&["checked", "disabled"]), ""),
+                    _ => _ = doc.set_attribute(n, "value", *rng.pick(&["", "x"])),
+                }
+            }
+            let batch = doc.take_mutations();
+            let roots = roots_from_mutations(&doc, &batch).unwrap();
+            let full = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+            match restyle(&doc, &sheets, VP, &mut styled, &roots) {
+                Some(_) => incremental += 1,
+                None => styled = full.clone(),
+            }
+            let differs = styled.first_difference(&full, &doc);
+            assert_eq!(
+                differs, None,
+                "seed {seed} step {step}: {:?}",
+                batch.records
+            );
+        }
+    }
+    assert!(incremental > 600, "{incremental}");
+}
+
 #[test]
 fn the_answer_of_a_has_is_not_kept_while_nobody_asks() {
     // While `a` is no anchor, its answer changes unseen.
@@ -2121,6 +2193,11 @@ fn sheets_that_come_and_go_restyle_what_they_can_change() {
         (".b { width: 10cqw } .c { height: 1cqh }", false),
         ("li:has(b) { color: gold }", true),
         (".a:has(.b) li, p:has(+ .c) ~ .d { left: 5px }", true),
+        (
+            ":has(> .e) .c { top: 6px } li:has(b) .a { color: olive }",
+            true,
+        ),
+        ("#i1:has(.a) *, .a:has(.b) { bottom: 5px }", true),
         ("@counter-style z { system: cyclic; symbols: x }", false),
         (
             "@property --x { syntax: '<length>'; inherits: true; initial-value: 1px }",

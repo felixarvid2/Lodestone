@@ -1684,6 +1684,16 @@ pub(crate) struct HasRule {
 }
 
 impl HasRule {
+    /// What an element needs to be an anchor of it.
+    pub(crate) fn key(&self) -> &AnchorKey {
+        &self.key
+    }
+
+    /// Whether the answer for an anchor is always the same as that of `other`.
+    pub(crate) fn asks_the_same(&self, other: &HasRule) -> bool {
+        (&self.key, self.host, &self.args) == (&other.key, other.host, &other.args)
+    }
+
     /// What the answer for an anchor changes besides the anchor's own style, if anything.
     pub(crate) fn reach(&self) -> Option<crate::has::Reach> {
         match self.pos {
@@ -1828,7 +1838,7 @@ fn only_names_and_states(c: &Compound) -> bool {
 
 /// Something every anchor of a `:has()` has.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-enum AnchorKey {
+pub(crate) enum AnchorKey {
     #[default]
     Any,
     Tag(String),

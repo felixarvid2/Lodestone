@@ -264,8 +264,9 @@ impl DirtySet {
         }
         // The subtrees that were looked through: those of a loop that moves one are the same.
         let mut seen = NodeSet::default();
+        let torn = lode_css::form_controls_torn_out(doc, &batch.records);
         for m in &batch.records {
-            let form = || lode_css::changes_form_state(doc, m);
+            let form = || lode_css::changes_form_state(doc, m, torn);
             match m {
                 Mutation::Attribute { node, name } => {
                     if !connected(doc, *node) {

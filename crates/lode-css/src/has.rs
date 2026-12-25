@@ -22,7 +22,9 @@ use lode_dom::{Document, ElementData, NodeId};
 
 use crate::invalidation::Targets;
 use crate::restyle::DirtyRoot;
-use crate::selector::{HasRule, HasRules, MatchBudget, NamesOfNew, SiblingIndex, has_matches};
+use crate::selector::{
+    AnchorKey, HasRule, HasRules, MatchBudget, NamesOfNew, SiblingIndex, has_matches,
+};
 
 /// `:has()` node visits that one restyle spends on finding out what changed. The anchors after
 /// that count as changed.
@@ -84,7 +86,7 @@ pub(crate) fn invalidate(
     if rules.is_empty() {
         return Some(());
     }
-    answers.forget_changed(doc, roots);
+    answers.forget_changed(doc, rules, roots, classes.as_deref());
     let changed = Changed {
         classes,
         attrs: roots
@@ -193,23 +195,55 @@ pub(crate) fn invalidate(
 }
 
 impl Answers {
-    /// Forgets what was known of elements that may have been out of sight: changes are only
-    /// followed for elements in the document, and only for the anchors that they are by their
-    /// class and id.
-    fn forget_changed(&mut self, doc: &Document, roots: &[&DirtyRoot]) {
+    /// Keeps the answers of the rules `old` for those of them that are among the rules `new`.
+    pub(crate) fn renumber(&mut self, old: &HasRules, new: &HasRules) {
         if self.0.is_empty() {
             return;
         }
-        let renamed: lode_dom::NodeSet = roots
+        let now: Vec<Option<u32>> = old
+            .all()
             .iter()
-            .filter(|r| r.attrs.iter().any(|a| a == "class" || a == "id"))
-            .map(|r| r.node)
+            .map(|a| new.all().iter().position(|b| a.asks_the_same(b)))
+            .map(|i| i.map(|i| i as u32))
             .collect();
+        self.0 = std::mem::take(&mut self.0)
+            .into_iter()
+            .filter_map(|((node, i), known)| Some(((node, now[i as usize]?), known)))
+            .collect();
+    }
+
+    /// Forgets what was known of elements that may have been out of sight: changes are only
+    /// followed for elements in the document, and only for the anchors that they are by their
+    /// class and id.
+    fn forget_changed(
+        &mut self,
+        doc: &Document,
+        rules: &HasRules,
+        roots: &[&DirtyRoot],
+        classes: Option<&[String]>,
+    ) {
+        if self.0.is_empty() {
+            return;
+        }
+        let with = |name: &str| -> lode_dom::NodeSet {
+            let has = |r: &&&DirtyRoot| r.attrs.iter().any(|a| a == name);
+            roots.iter().filter(has).map(|r| r.node).collect()
+        };
+        let (other_class, other_id) = (with("class"), with("id"));
         // Where nothing more is known, anything below may have come.
         let below: lode_dom::NodeSet = roots.iter().filter(|r| r.subtree).map(|r| r.node).collect();
         let came: lode_dom::NodeSet = roots.iter().flat_map(|r| r.added.iter().copied()).collect();
-        self.0.retain(|(node, _), _| {
-            if renamed.contains(node) || came.contains(node) || !doc.contains(*node) {
+        self.0.retain(|(node, i), _| {
+            let renamed = match rules.all().get(*i as usize).map(HasRule::key) {
+                Some(AnchorKey::Any | AnchorKey::Tag(_)) => false,
+                Some(AnchorKey::Class(c)) => {
+                    other_class.contains(node)
+                        && classes.is_none_or(|all| all.iter().any(|k| k.eq_ignore_ascii_case(c)))
+                }
+                Some(AnchorKey::Id(_)) => other_id.contains(node),
+                None => true,
+            };
+            if renamed || came.contains(node) || !doc.contains(*node) {
                 return false;
             }
             (below.is_empty() && came.is_empty()) || {
