@@ -13,7 +13,8 @@
 //! `location`. The location of a window of this document's own origin can be read (strings, no
 //! object of the other context); every other throws `SecurityError`. Setting it navigates the
 //! frame of an `iframe` of this document, and no other window. Anything else reads as `undefined`
-//! (a browser throws `SecurityError`). Stubs are cached per id, so
+//! (a browser throws `SecurityError`), except the `document` of a frame that has loaded nothing
+//! and runs no scripts (see [`blank`]). Stubs are cached per id, so
 //! `event.source === iframe.contentWindow` holds.
 //!
 //! `postMessage` copies the message as plain data (the history-state copy: no functions, DOM
@@ -22,6 +23,7 @@
 //! check at delivery, and the delivery itself as a task of the target's own event loop (the host
 //! dispatches a `message` [`HostEvent`](super::HostEvent) with a [`MessageEventInit`]).
 
+pub(super) mod blank;
 pub(crate) mod names;
 
 use std::{collections::HashMap, ops::Range, rc::Rc};
@@ -212,6 +214,15 @@ pub trait WindowsHost {
 pub(super) struct Windows {
     host: Option<Rc<dyn WindowsHost>>,
     stubs: HashMap<WindowId, JsObject>,
+    blank: Vec<blank::Blank>,
+}
+
+impl Windows {
+    /// Lets go of every object, before the context is dropped.
+    pub(super) fn close(&mut self) {
+        self.stubs.clear();
+        self.blank.clear();
+    }
 }
 
 pub(super) fn host_of(s: &Shared) -> Option<Rc<dyn WindowsHost>> {
@@ -385,6 +396,18 @@ fn stub(id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
         };
         Ok((taken_out || host.closed(id)).into())
     });
+    let document = stub_getter(ctx, id, |s, id, ctx| {
+        let iframe = host_of(s).and_then(|h| h.frame_of(id));
+        let document = match iframe {
+            Some(iframe) => blank::document(s, iframe, ctx)?,
+            None => JsValue::null(),
+        };
+        Ok(if document.is_null() {
+            JsValue::undefined()
+        } else {
+            document
+        })
+    });
     let location = location_stub(id, ctx)?;
     let set_location = navigator(id).to_js_function(ctx.realm());
     let get_location = NativeFunction::from_copy_closure_with_captures(
@@ -407,7 +430,8 @@ fn stub(id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
         .accessor(js_string!("window"), Some(this.clone()), None, flags)
         .accessor(js_string!("frames"), Some(this), None, flags)
         .accessor(js_string!("length"), Some(length), None, flags)
-        .accessor(js_string!("closed"), Some(closed), None, flags);
+        .accessor(js_string!("closed"), Some(closed), None, flags)
+        .accessor(js_string!("document"), Some(document), None, flags);
     let object = init.build();
     object.set_prototype_of(None, ctx)?;
     object.set_integrity_level(IntegrityLevel::Frozen, ctx)?;
@@ -601,7 +625,11 @@ pub(super) fn iframe_members(b: &mut Builder<'_>) {
         if window.is_some() {
             names::fill(&s, id, ctx)?;
         }
-        names::content_document(&s, window, ctx)
+        let document = names::content_document(&s, window, ctx)?;
+        if document.is_null() {
+            return blank::document(&s, id, ctx);
+        }
+        Ok(document)
     });
     getter(b, "contentWindow", |this, _, ctx| {
         let (id, s) = super::this_element(this)?;

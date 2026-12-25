@@ -463,7 +463,7 @@ mod tests {
         assert_eq!(
             run(&mut page, source),
             ",,,,true,true,true,,SecurityError,\
-             closed frames length location parent postMessage self top window,false,,TypeError,0,,"
+             closed document frames length location parent postMessage self top window,false,,TypeError,0,,"
         );
         assert_eq!(*tree.posted.borrow(), [(1, 3)]);
     }

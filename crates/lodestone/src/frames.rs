@@ -527,6 +527,8 @@ impl<'a> SyncCx<'a> {
 enum Source {
     /// `about:blank` (also no `src`), or a source that cannot be loaded.
     Blank,
+    /// `about:blank` as the scripts of the document around it filled it.
+    Written(crate::windows::Written),
     Srcdoc {
         text: String,
         base: Url,
@@ -826,6 +828,8 @@ pub(crate) struct FrameDoc {
     origin: lode_net::Origin,
     /// The sandboxing flags of the document (inherited by its frames).
     sandbox: Sandbox,
+    /// See [`scrolls`].
+    scrolls: bool,
     /// The document's scripts (see the `frame_script` module); `None` without scripting.
     script: Option<crate::frame_script::FrameScript>,
     /// The frame has reached the ordinary load notification, including pending resources.
@@ -834,6 +838,8 @@ pub(crate) struct FrameDoc {
     parsing: bool,
     /// A frame without a script context still owes its parent one iframe load event.
     unscripted_load: bool,
+    /// Its `load` is no event for the document around it.
+    quiet: bool,
     /// The document's place in the view's window tree (see the `windows` module); `None` when
     /// the page runs no scripts.
     window: Option<crate::windows::WindowHandle>,
@@ -1632,7 +1638,13 @@ impl FrameSet {
                 }
                 continue;
             }
-            let attr = source_of(el, owner, cx.env.max_document_bytes);
+            let mut attr = source_of(el, owner, cx.env.max_document_bytes);
+            if attr == Source::Blank
+                && let (Some(tree), Some(window)) = (&cx.env.windows, owner.window)
+                && let Some(written) = tree.borrow().written(window, node)
+            {
+                attr = Source::Written(written);
+            }
             if slot.attr_seen.as_ref().is_some_and(|seen| *seen != attr) {
                 // The iframe's own `src` or `srcdoc` changed: it wins over an earlier click.
                 slot.nav = None;
@@ -1748,14 +1760,19 @@ impl FrameSet {
                             }
                             None => owner,
                         };
-                        Some(Box::new(FrameDoc::build(
-                            &desired,
-                            *loaded,
-                            from,
-                            (path, sandbox),
-                            size,
-                            cx,
-                        )))
+                        // A script that writes into a blank frame that has had its `load`
+                        // event makes no other, unless it opens the document.
+                        let quiet = match (&slot.loaded, &desired) {
+                            (Some((Source::Blank, _)), Source::Written(w)) => w.opened == 0,
+                            (Some((Source::Written(a), _)), Source::Written(b)) => {
+                                a.opened == b.opened
+                            }
+                            _ => false,
+                        } && slot.doc.as_ref().is_none_or(|d| d.notified);
+                        let mut frame =
+                            FrameDoc::build(&desired, *loaded, from, (path, sandbox), size, cx);
+                        frame.quiet = quiet;
+                        Some(Box::new(frame))
                     }
                     Outcome::Blocked | Outcome::Failed => {
                         if matches!(o, Outcome::Blocked)
@@ -1779,6 +1796,8 @@ impl FrameSet {
                 changed = true;
             }
             if let Some(frame) = slot.doc.as_mut() {
+                let scrolls = scrolls(el);
+                frame.stale |= std::mem::replace(&mut frame.scrolls, scrolls) != scrolls;
                 changed |= frame.refresh(size, cx);
                 self.laid_out |= std::mem::take(&mut frame.laid_out);
             }
@@ -3131,6 +3150,7 @@ fn load(
     };
     match source {
         Source::Blank => loaded(blank_url(), String::new()),
+        Source::Written(w) => loaded(blank_url(), w.text.to_string()),
         Source::Srcdoc { text, .. } => loaded(srcdoc_url(), text.clone()),
         Source::Url(url) if url.scheme() == "blob" => {
             // A `POST` goes to `http(s)` only (the `submit` module refuses others; defence in
@@ -3632,6 +3652,15 @@ fn run_fetch(
         referrer,
         name: String::new(),
     }))
+}
+
+/// Whether the frame element `el` lets the user scroll its document: its `scrolling` attribute
+/// is not one of the values that mean no (HTML §15.3.10). Scripts scroll it all the same.
+fn scrolls(el: &lode_dom::ElementData) -> bool {
+    let value = el.attr("scrolling").unwrap_or_default();
+    !["no", "off", "noscroll"]
+        .iter()
+        .any(|no| value.eq_ignore_ascii_case(no))
 }
 
 impl FrameDoc {
@@ -4628,7 +4657,7 @@ impl FrameDoc {
             env.allow_file,
             (Some(font_net), referrer_policy),
         );
-        fonts.script = script.as_ref().map(|s| s.font_registry());
+        fonts.connect(script.as_ref().map(|s| s.font_registry()));
         let mut layout_cache = lode_layout::LayoutCache::new();
         let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
@@ -4712,9 +4741,11 @@ impl FrameDoc {
             fetcher,
             origin,
             sandbox,
+            scrolls: true,
             notified: false,
             parsing: script.as_ref().is_some_and(|s| s.parsing()),
             unscripted_load: script.is_none() && window.is_some(),
+            quiet: false,
             script,
             window,
             blobs,
@@ -4933,8 +4964,11 @@ impl FrameDoc {
         (self.layout.document_height - self.size.height).max(0.0)
     }
 
-    /// See [`lode_layout::viewport_user_scrolls`].
+    /// See [`lode_layout::viewport_user_scrolls`] and [`scrolls`].
     fn user_scrolls(&self) -> (bool, bool) {
+        if !self.scrolls {
+            return (false, false);
+        }
         lode_layout::viewport_user_scrolls(&self.document, &self.styles)
     }
 
@@ -4965,6 +4999,11 @@ impl FrameDoc {
             .unwrap_or_default();
         cx.counts.full += std::mem::take(&mut self.counted.full);
         cx.counts.incremental += std::mem::take(&mut self.counted.incremental);
+        if let (Some(script), Some(window), Some(tree)) =
+            (&mut self.script, &self.window, &cx.env.windows)
+        {
+            script.write_frames(window.id(), tree);
+        }
         if self.update(size, log, cx)
             && let Some(script) = self.script.as_mut()
         {
@@ -5467,7 +5506,9 @@ impl FrameDoc {
     fn notify_parent(&mut self) {
         self.notified = true;
         self.unscripted_load = false;
-        if let Some(window) = &self.window {
+        if let Some(window) = &self.window
+            && !self.quiet
+        {
             window.iframe_loaded();
         }
     }

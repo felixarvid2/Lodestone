@@ -2513,3 +2513,209 @@ fn contain_has_all_its_kinds() {
         );
     });
 }
+
+/// The scroll size of a 100 x 60 px box with 10 / 12 / 14 / 16 px of padding, with `overflow`
+/// `visible` and with `auto`. The numbers are Chromium's.
+#[test]
+fn a_box_scrolls_to_what_its_content_shows_and_past_its_own_flow_by_its_padding() {
+    big_stack(|| {
+        let abs = "position:absolute;left:300px;top:200px";
+        let cases = [
+            ("", "<b style='WIDE'></b>", "216,190", "228,204"),
+            (
+                "",
+                "<b style='WIDE;margin:7px 9px 11px 5px'></b>",
+                "221,197",
+                "242,222",
+            ),
+            (
+                "",
+                "<b style='WIDE;margin:0 -20px -30px 0'></b>",
+                "216,190",
+                "216,190",
+            ),
+            (
+                "",
+                "<b style='WIDE;position:relative;left:30px;top:20px'></b>",
+                "246,210",
+                "246,210",
+            ),
+            (
+                "",
+                "<b style='WIDE;position:absolute;left:0;top:0'></b>",
+                "200,180",
+                "200,180",
+            ),
+            (
+                "",
+                "<b style='position:absolute;inset:0'></b>",
+                "100,60",
+                "100,60",
+            ),
+            ("", "<b style='ABS;width:10px'></b>", "100,60", "100,60"),
+            (
+                "",
+                "<b style='height:10px;width:10px'><b style='WIDE'></b></b>",
+                "216,190",
+                "216,190",
+            ),
+            (
+                "",
+                "<b style='float:left;width:120px;height:90px;margin:5px 6px 7px 8px'></b>",
+                "144,105",
+                "162,126",
+            ),
+            (
+                "",
+                "<b><b style='float:left;width:120px;height:90px;margin:5px'></b></b>",
+                "141,105",
+                "141,105",
+            ),
+            // The margins at the end collapse and count for a scroll container only.
+            (
+                "",
+                "<b><b style='height:80px'></b><b style='margin:0 0 20px;height:20px'></b></b>",
+                "100,110",
+                "100,144",
+            ),
+            (
+                "",
+                "<b style='height:80px'></b><b style='margin:30px 0'></b>",
+                "100,90",
+                "100,134",
+            ),
+            (
+                "",
+                "<b style='height:80px;margin-bottom:9px'></b><b></b>",
+                "100,90",
+                "100,113",
+            ),
+            (
+                "",
+                "<b style='height:80px'></b><b style='width:300px'></b>",
+                "100,90",
+                "328,104",
+            ),
+            // Transforms move what counts, also inside a clip on the other axis.
+            (
+                "",
+                "<b style='height:90px;width:120px;transform:scale(2)'></b>",
+                "196,145",
+                "196,145",
+            ),
+            (
+                "",
+                "<b style='height:90px;width:120px;transform:scale(0)'></b>",
+                "100,60",
+                "148,114",
+            ),
+            (
+                "",
+                "<b style='height:20px;width:120px;transform:rotate(90deg)'></b>",
+                "100,80",
+                "148,80",
+            ),
+            (
+                "",
+                "<b style='height:20px;width:80px;transform:translateX(100%)'></b>",
+                "176,60",
+                "176,60",
+            ),
+            (
+                "",
+                "<b style='height:20px;width:20px;transform:translateX(50px)'><b style='width:200px;height:200px'></b></b>",
+                "266,210",
+                "266,210",
+            ),
+            (
+                "",
+                "<b style='height:20px;width:80px;transform:perspective(100px) translate3d(50px,0,20px)'></b>",
+                "169,60",
+                "169,60",
+            ),
+            (
+                "",
+                "<b style='height:20px;width:20px;overflow-x:clip'><b style='width:200px;height:200px'></b></b>",
+                "100,210",
+                "100,210",
+            ),
+            (
+                "display:flex;flex-direction:column",
+                "<b style='WIDE;flex:none;margin:7px 9px 11px 5px'></b>",
+                "221,197",
+                "242,222",
+            ),
+            (
+                "display:grid",
+                "<b style='WIDE;margin:7px 9px 11px 5px'></b>",
+                "221,197",
+                "242,222",
+            ),
+            (
+                "display:grid",
+                "<b style='position:absolute;inset:0'></b>",
+                "100,60",
+                "100,60",
+            ),
+        ];
+        let mut page = String::from(
+            "<!DOCTYPE html><style>section{display:flow-root}b{display:block}.s{position:relative;width:100px;height:60px;\
+             padding:10px 12px 14px 16px;box-sizing:border-box}</style>",
+        );
+        let mut want = Vec::new();
+        for (style, content, visible, auto) in cases {
+            let content = (content.replace("WIDE", "width:200px;height:180px")).replace("ABS", abs);
+            for (overflow, size) in [("visible", visible), ("clip", visible), ("auto", auto)] {
+                page += &format!(
+                    "<section><div class=s style='{style};overflow:{overflow}'>{content}</div></section>"
+                );
+                want.push(format!("{size} {overflow} {content}"));
+            }
+        }
+        let (mut v, _) = load(&page);
+        let got = run(
+            &mut v,
+            "document.querySelectorAll('.s').forEach(e => console.log(e.scrollWidth + ',' + \
+             e.scrollHeight + ' ' + e.style.overflow + ' ' + e.innerHTML.replace(/\"/g, \"'\")))",
+        );
+        let differ: Vec<_> = got.iter().zip(&want).filter(|(a, b)| a != b).collect();
+        assert!(differ.is_empty() && got.len() == want.len(), "{differ:#?}");
+    });
+}
+
+#[test]
+fn a_page_scrolls_to_positioned_and_transformed_boxes() {
+    big_stack(|| {
+        let size = "var d=document.documentElement;console.log(d.scrollWidth+','+d.scrollHeight)";
+        for (style, want) in [
+            ("position:absolute;left:1500px;top:1500px", "1550,1550"),
+            ("position:absolute;right:-300px;bottom:-200px", "700,500"),
+            ("position:fixed;left:1500px;top:1500px", "400,300"),
+            ("transform:translate(1500px,1500px)", "1550,1550"),
+            (
+                "position:fixed;right:0;transform:translateX(100%)",
+                "400,300",
+            ),
+        ] {
+            let (mut v, _) = load(&format!(
+                "<!DOCTYPE html><style>body{{margin:0}}div{{width:50px;height:50px}}</style>\
+                 <div style='{style}'></div>"
+            ));
+            assert_eq!(one(&mut v, size), want, "{style}");
+        }
+        // A transform changes that without a layout.
+        let (mut v, _) = load(
+            "<!DOCTYPE html><style>body{margin:0}div{width:50px;height:50px;\
+             transform:translateY(900px)}</style><div id=d></div>",
+        );
+        assert_eq!(one(&mut v, size), "400,950");
+        v.render();
+        let set = |s: &str| format!("document.getElementById('d').style.transform='{s}';");
+        assert_eq!(one(&mut v, &(set("translateY(700px)") + size)), "400,750");
+        run(&mut v, &set("none"));
+        v.render();
+        assert_eq!(one(&mut v, size), "400,300");
+        let layouts = v.debug_counters().paint_only_updates;
+        assert!(layouts > 0, "the changes were not only painted");
+    });
+}

@@ -32,6 +32,8 @@ pub(super) struct InsertionPoint {
     ended: bool,
     /// `document.open()` emptied the document since the host asked.
     anew: bool,
+    /// How many times `document.open()` emptied it.
+    pub(super) opens: u32,
 }
 
 struct Stream {
@@ -110,6 +112,7 @@ pub(super) fn open(s: &Rc<Shared>) -> JsResult<()> {
     s.opened.set(true);
     *point = InsertionPoint {
         anew: true,
+        opens: point.opens.wrapping_add(1),
         ..InsertionPoint::default()
     };
     doc.set_quirks_mode(false);

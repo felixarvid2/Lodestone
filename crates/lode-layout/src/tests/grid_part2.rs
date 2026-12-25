@@ -580,8 +580,9 @@ fn content_sized_auto_repeats_count_from_the_items() {
     };
     let hyp = hypothetical_repeat(Some(&extra), [100.0; 5].into_iter());
     assert_eq!(hyp, Some(vec![100.0]));
+    let before = [px(100.0)];
     let t = axis_template(
-        &[px(100.0)],
+        &before,
         Some(&extra),
         None,
         Some(300.0),
@@ -590,7 +591,7 @@ fn content_sized_auto_repeats_count_from_the_items() {
     );
     assert_eq!(t.tracks.len(), 3);
     // Without the items' content the track counts for nothing: one repetition.
-    let t = axis_template(&[px(100.0)], Some(&extra), None, Some(300.0), 0.0, None);
+    let t = axis_template(&before, Some(&extra), None, Some(300.0), 0.0, None);
     assert_eq!(t.tracks.len(), 2);
     // Item `i` reaches entry `i % len` of the repeat (explicit placement is ignored), so a
     // three-item listing of two tracks puts the first and third item in the first one.

@@ -1611,7 +1611,7 @@ script changed it, a CSSOM edit of one of its link sheets, a pointer or focus ch
 resize) loads the images of inserted or changed `<img>` elements under the same rules (the
 frame's CSP, the embedder's policy, the frame's caps and its own `blob:` store); before, a
 frame loaded only the images present at its build.
-Frame scripts (`lodestone::frame_script`, decisions D18 and D32). A frame document with scripting gets
+Frame scripts (`lodestone::frame_script`, decisions D18 and D33). A frame document with scripting gets
 its own script context, event loop, module map and script loaders. The contexts of documents with the
 same origin value (`lode_net::Origin`, as the host computed it, never compared by URL) are realms of
 one engine and use each other's objects; HTML makes them one agent. Documents of different origins are
@@ -1626,7 +1626,10 @@ document only, which has no layout and no window any more. Another window of ano
 (`parent`, `top`, `iframe.contentWindow`, `event.source`) is a frozen stub with a `null`
 prototype, made in the caller's own realm, that holds only the host's window id and has
 `postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length`, `closed` and `location`; anything else
-reads as `undefined`, and `contentDocument` and `frameElement` are `null`.
+reads as `undefined`, and `contentDocument` and `frameElement` are `null`. The exception is a frame that
+has loaded nothing and runs no scripts (`sandbox="allow-same-origin"`, decision D31): its `document` is an
+inert one in the caller's own context, and what the page writes there reaches the frame as text, loaded like
+a `srcdoc` under the page's CSP and origin (64 documents a frame, 64 frames a page).
 `postMessage` copies the message as plain data (no functions or DOM nodes; an accessor is read once;
 16 MiB and 262,144 properties, else `DataCloneError` or `QuotaExceededError`), and the host
 (`lodestone::windows`) queues it; `View::pump` delivers it as a `message` event, never inside
@@ -1712,7 +1715,8 @@ storage and databases apart from these, by its origin. They are in memory and en
 (D25), so that no site finds a reader again in the frames of another. It has `document.cookie` only
 when the page and every frame between them are of its site. A frame without a tuple origin, or
 sandboxed without `allow-same-origin`, has neither.
-No `storage` event tells one document of another's changes. A frame's requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
+A change to storage that documents of one view share is told to the others by a `storage` event, queued
+like a message, with the address of the document that made it; views (tabs) do not tell each other. A frame's requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
 carry the top-level page's URL, so the third-party cookie rule applies to them: a frame of another
 site sends and stores no cookies, even towards its own site. The navigations a frame script asks
 for (`location`, `link.click()`, `form.submit()`, `requestSubmit()`; the last one counts) are
@@ -2259,7 +2263,7 @@ The same host answers the other layout queries of a frame script (geometry, comp
 testing, scrolling, canvas images, font rules) about the frame's own document. For a run the
 frame's document state (styles, layout, images, fonts, scroll offsets) moves out of the page
 into that lease, so nothing of the page or of another frame is reachable through it. For a run in one
-of several documents that share an engine (D32), each has its own lease with its own frame's state
+of several documents that share an engine (D33), each has its own lease with its own frame's state
 (`frames::shared::Loans`), and a query about a node goes to the lease of the node's document. Coordinates are relative to the
 frame's own viewport: a frame learns nothing of where the page shows it, and its
 `IntersectionObserver` with the implicit root reports it visible even where the page clips it or
@@ -3171,7 +3175,7 @@ receives bytes only after the read completes and the abort state is checked agai
   so a script can take what it can allocate before its deadline, and an allocation failure aborts
   the process. That needs the sandboxed renderer or an address-space limit (D12).
 
-#### WebAssembly (`lode-wasm`, D31)
+#### WebAssembly (`lode-wasm`, D32)
 
 A module is hostile input and so is what it does when it runs. `wasmparser` validates it before
 anything else reads it, and the interpreter is safe Rust: an index that validation should have ruled

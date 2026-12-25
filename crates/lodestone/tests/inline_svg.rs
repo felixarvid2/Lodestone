@@ -377,3 +377,13 @@ function step() {
         }
     });
 }
+
+#[test]
+fn an_alt_attribute_does_not_make_an_svg_a_broken_image() {
+    let mut v = load(
+        "<svg alt='Choose a language' width=50 height=50>\
+         <rect width=50 height=50 fill=#f00></rect></svg>",
+    );
+    assert_eq!(px(&v.render(), 5, 5), RED);
+    assert_eq!(px(&v.render(), 45, 45), RED);
+}

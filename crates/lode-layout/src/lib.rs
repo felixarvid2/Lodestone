@@ -101,6 +101,7 @@ mod table_grid;
 mod text_system;
 mod text_transform;
 mod timing;
+pub mod transform;
 mod vertical;
 mod whitespace;
 mod zoom;
@@ -1021,18 +1022,7 @@ pub(crate) fn layout_images<T: TextSystem>(
             .map(|s| s.background_color)
             .unwrap_or(Color::TRANSPARENT),
     };
-    // A definite root height (often 100%) can be shorter than its contents.
-    // Preserve the root margin box as well as visible overflow from normal flow.
-    let (content_right, content_bottom) = root.as_ref().map_or((0., 0.), |r| {
-        let m = r.dimensions.margin_box();
-        let bottom = m.y + m.height;
-        scroll::content_extent(r, content_origin(r, Point::default()))
-            .map_or((0., bottom), |edges| {
-                (edges.right, bottom.max(edges.flow_bottom))
-            })
-    });
-    let document_height = viewport.height.max(non_negative(content_bottom));
-    let document_width = viewport.width.max(non_negative(content_right));
+    let (document_width, document_height) = document_size(root.as_ref(), viewport);
     LayoutTree {
         root,
         viewport,
@@ -1042,6 +1032,22 @@ pub(crate) fn layout_images<T: TextSystem>(
         scroll_offsets: Default::default(),
         tree_order: Default::default(),
     }
+}
+
+/// The size of the scrollable overflow area of the viewport. A definite root height (often 100%)
+/// can be shorter than its contents: the margin box of the root counts as well as what overflows
+/// it.
+pub(crate) fn document_size(root: Option<&LayoutBox>, viewport: Size) -> (f32, f32) {
+    let (right, bottom) = root.map_or((0., 0.), |r| {
+        let m = r.dimensions.margin_box();
+        let bottom = m.y + m.height;
+        scroll::content_extent(r, content_origin(r, Point::default()))
+            .map_or((0., bottom), |far| (far.x, bottom.max(far.y)))
+    });
+    (
+        viewport.width.max(non_negative(right)),
+        viewport.height.max(non_negative(bottom)),
+    )
 }
 
 /// The content-box size `(node, width, height)` of every size query container (`container-type`

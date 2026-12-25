@@ -676,11 +676,13 @@ pub(super) fn document_members(b: &mut Builder<'_>) {
     });
     // Only the page document has a browsing context; inert documents (DOMParser and the like)
     // answer null, as in browsers.
-    getter(b, "defaultView", |this, _, _| {
+    getter(b, "defaultView", |this, _, ctx| {
         let (id, shared) = this_document(this)?;
         let page = shared.parsed.is_some() && read(&shared, id, |doc| doc.root() == id)?;
         Ok(if page {
             shared.events.window().clone().into()
+        } else if let Some(iframe) = shared.frame.get() {
+            super::windows::content_window(&*super::events::shared_of(ctx)?, iframe, ctx)?
         } else {
             JsValue::null()
         })

@@ -33,6 +33,46 @@ pub enum StorageChange<'a> {
     Clear,
 }
 
+/// A change that another document made to storage it shares with this one: what a `storage`
+/// event tells.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StorageNews {
+    pub area: Area,
+    /// `None` when everything was cleared.
+    pub key: Option<Vec<u16>>,
+    pub old: Option<Vec<u16>>,
+    pub new: Option<Vec<u16>>,
+    /// The address of the document that made it.
+    pub url: String,
+}
+
+/// The members of the `StorageEvent` `event`.
+pub(super) fn event_members(
+    event: &JsObject,
+    news: &StorageNews,
+    ctx: &mut Context,
+) -> JsResult<()> {
+    let text = |t: &Option<Vec<u16>>| match t {
+        Some(t) => JsString::from(t.as_slice()).into(),
+        None => JsValue::null(),
+    };
+    let area = match news.area {
+        Area::Local => js_string!("localStorage"),
+        Area::Session => js_string!("sessionStorage"),
+    };
+    let area = ctx.global_object().get(area, ctx)?;
+    for (name, value) in [
+        ("key", text(&news.key)),
+        ("newValue", text(&news.new)),
+        ("oldValue", text(&news.old)),
+        ("storageArea", area),
+        ("url", JsString::from(news.url.as_str()).into()),
+    ] {
+        event.create_data_property_or_throw(JsString::from(name), value, ctx)?;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StorageError {
     QuotaExceeded,

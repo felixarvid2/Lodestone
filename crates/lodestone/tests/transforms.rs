@@ -373,7 +373,7 @@ fn opacity_and_transform_together() {
 }
 
 #[test]
-fn transforms_do_not_extend_scrollable_overflow() {
+fn a_page_scrolls_to_where_a_transform_shows_a_box() {
     let engine = Engine::new(EngineConfig::default());
     let mut view = engine.create_view(
         ViewConfig {
@@ -389,11 +389,8 @@ fn transforms_do_not_extend_scrollable_overflow() {
          </style><div id=b></div>",
         Url::parse("https://example.test/").unwrap(),
     );
-    assert!(
-        view.document_height() <= 200.0,
-        "{}",
-        view.document_height()
-    );
+    // 400 px tall around its middle, 5000 px down (CSS Overflow 3 §2.2; the same in Chromium).
+    assert_eq!(view.document_height(), 5220.0);
 }
 
 #[test]

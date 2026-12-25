@@ -26,13 +26,22 @@ revised by adding a new entry that supersedes it; old entries are kept.
 | D15 | `unicode-bidi` for UAX #9 | Accepted |
 | D16 | Scripting wiring: document lease, parse-time scripts, off by default | Accepted |
 | D17 | JavaScript bindings: hand-written over Boa's builders, with a small helper layer | Accepted |
-| D18 | One script context per frame document | Accepted; same-origin access by D32 |
+| D18 | One script context per frame document | Accepted; same-origin access by D33 |
 | D19 | Ferrite gets Lodestone first as a separate alpha download | Accepted (narrows D14 for now) |
 | D20 | A patched copy of Boa | Superseded by D21 |
 | D21 | Our own JavaScript engine, JavaScript-lodestone | Accepted (supersedes D11 and D20) |
 | D22 | `javascript:` links run, other `javascript:` URLs do not | Accepted |
-| D31 | WebAssembly: our own interpreter, `wasmparser` to validate | Accepted |
-| D32 | Documents of one origin in a page share a script engine | Accepted (supersedes D18 in part) |
+| D23 | A page in the sandbox may leave for another origin on its own | Accepted |
+| D24 | Scripts reach other origins of the page's site with cookies | Accepted |
+| D25 | Frames of other origins work like pages, with storage that ends with the page | Accepted |
+| D26 | Eight frames of other origins at a time, and whole structured clones between them | Accepted |
+| D27 | A frame of another origin may go on to a third, in a new process | Accepted |
+| D28 | A frame may send the tab elsewhere after the user has used it | Accepted |
+| D29 | A sandboxed frame uses the network as a stranger | Accepted |
+| D30 | `'strict-dynamic'` passes trust on | Accepted |
+| D31 | A blank frame has a document its page can fill | Accepted; the real one by D33 where the frame runs scripts |
+| D32 | WebAssembly: our own interpreter, `wasmparser` to validate | Accepted |
+| D33 | Documents of one origin in a page share a script engine | Accepted (supersedes D18 and D31 in part) |
 
 ## D1: Separate repository, no Ferrite dependency
 
@@ -669,8 +678,8 @@ Date: 2026-12-24
 processes a message was plain JSON of at most 4096 bytes, and others vanished without an error. A
 payment form, a map or a login widget sends `undefined`, dates, buffers and longer texts.
 
-**Decision.** Eight frames at a time and 48 starts per page. A message is any structured clone without
-ports and Blobs, up to 1 MiB. What does not fit in one exchange goes with the next.
+**Decision.** Eight frames at a time and 48 starts per page. A message is any structured clone, up to
+1 MiB (at first without ports and Blobs; a Blob crosses as its bytes and type). What does not fit in one exchange goes with the next.
 
 **Alternatives.** A frame per origin without a limit: each is a process with its services, and a page
 could take the machine's memory. A binary format for the clones: faster for large buffers, but one
@@ -765,7 +774,29 @@ pages that follow the usual advice for a strict policy.
 controls runs it, as in other browsers. Trusted Types is there for that. An `import()` in a classic script
 still has no nonce of that script, so a policy with nonces alone refuses it, where Chromium allows it.
 
-## D31: WebAssembly in our own interpreter
+## D31: A blank frame has a document its page can fill
+
+Date: 2026-12-25
+
+**Context.** Pages make an `iframe` without an address and fill it from outside, in the same task: airbnb.se
+measures the font size in one and stayed on its placeholders, since `contentWindow.document` was `undefined`.
+D18 gives every frame document a context of its own, so none can reach into another.
+
+**Decision.** `contentDocument` and `contentWindow.document` give a document for a frame that has loaded
+nothing (no `srcdoc`, no address or `about:blank`, no `sandbox` without `allow-same-origin`). It is an inert
+document in the page's own context, like that of a `DOMParser`: no scripts, no layout, every box zero. What the
+page makes of it crosses to the frame as markup, which the frame loads as it does a `srcdoc`: under the page's
+policy and origin, with scripts in the frame's own context. D18 stands: no object crosses two contexts.
+
+**Alternatives.** Synchronous access between contexts of one origin: all of D18 again, for the sake of
+frames that hold nothing. Answering `null`: what broke the pages.
+
+**Consequences.** Two copies: what the frame's own scripts do is not seen in the page's document, and listeners
+the page puts on its nodes do not hear the user. Something changed beside scripts that have run is not shown
+until the document is opened again, so that nothing runs twice. A frame loads at most 64 such documents, and a
+page keeps 64.
+
+## D32: WebAssembly in our own interpreter
 
 Date: 2026-12-24
 
@@ -797,7 +828,7 @@ hostile input, for nothing a page would notice.
 interpreter's while a module does: their bytes move between the two without a copy. Nothing a store
 holds is freed before the document ends, but for the values of `externref`s.
 
-## D32: Documents of one origin share an engine
+## D33: Documents of one origin share an engine
 
 Date: 2026-12-24
 
@@ -825,7 +856,8 @@ origins is still that no object exists that crosses it, not a check at each acce
 tree: no globals or built-ins of the frame, and two wrappers for a node.
 
 **Consequences.** Documents of one origin in a page have to stay in one process. A document that does
-not run scripts (`sandbox=allow-same-origin`) has no context, so its `contentDocument` is `null`.
+not run scripts (`sandbox=allow-same-origin`) has no context: a blank one has the inert document of D31,
+and the `contentDocument` of any other is `null`.
 A frame's function that the page calls runs on the page's time limit, and the other way round.
 `document.domain` stays without effect. A frame without a source has its empty document from the
 moment a script asks for it, so its context can be made inside a call (`frames::early`); a frame that

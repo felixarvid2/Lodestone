@@ -324,8 +324,13 @@ fn container_html(surface: &lode_ipc::Surface) -> String {
     };
     let sandbox = attribute("sandbox", &surface.sandbox);
     let name = attribute("name", &surface.name);
+    let scrolling = if surface.scrolls {
+        ""
+    } else {
+        r#" scrolling="no""#
+    };
     format!(
-        r#"<!doctype html><body style="margin:0;overflow:hidden"><iframe style="display:block;width:100vw;height:100vh;border:0" src="{}"{sandbox}{name}></iframe>"#,
+        r#"<!doctype html><body style="margin:0;overflow:hidden"><iframe style="display:block;width:100vw;height:100vh;border:0" src="{}"{sandbox}{name}{scrolling}></iframe>"#,
         escape(&surface.url)
     )
 }
@@ -975,6 +980,7 @@ impl Page {
                         post: f.post,
                         name: Some(f.name).filter(|n| !n.is_empty() && lode_ipc::fits(n)),
                         sandbox: f.sandbox,
+                        scrolls: f.scrolls,
                         x: (f.rect.x * scale).round() as i32,
                         y: (f.rect.y * scale).round() as i32,
                         shown: f.shown,
@@ -1461,5 +1467,42 @@ pub(super) fn serve() -> io::Result<()> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod container_tests {
+    #[test]
+    fn the_wrapper_has_what_the_element_says_of_the_frame() {
+        let mut s = lode_ipc::Surface {
+            id: 1,
+            url: "https://child.example/?a=\"<b>".into(),
+            names_owner: true,
+            foreign: false,
+            post: None,
+            name: None,
+            sandbox: None,
+            scrolls: true,
+            linear: [1., 0., 0., 1.],
+            pointer: true,
+            inert: false,
+            shown: true,
+            x: 0,
+            y: 0,
+            size: lode_ipc::Size {
+                width: 10,
+                height: 10,
+                scale: 1.,
+            },
+        };
+        let end = |s: &lode_ipc::Surface| {
+            let html = super::container_html(s);
+            html[html.find("src=").unwrap()..].to_owned()
+        };
+        let src = r#"src="https://child.example/?a=&quot;&lt;b&gt;""#;
+        assert_eq!(end(&s), format!("{src}></iframe>"));
+        (s.scrolls, s.sandbox) = (false, Some("allow-scripts".into()));
+        let more = r#" sandbox="allow-scripts" scrolling="no""#;
+        assert_eq!(end(&s), format!("{src}{more}></iframe>"));
     }
 }

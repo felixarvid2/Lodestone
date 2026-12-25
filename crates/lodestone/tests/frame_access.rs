@@ -529,7 +529,8 @@ fn a_filled_frame_has_the_policy_of_its_page() {
                 "undefined EvalErrortrue",
                 "null undefined",
                 "null undefined",
-                "null undefined",
+                // It runs no scripts: the page's context has a document for it.
+                "[object HTMLDocument] [object HTMLDocument]",
                 "true"
             ]
         );

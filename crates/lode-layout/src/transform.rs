@@ -8,8 +8,8 @@
 //! that establishes one stays on the CPU. A box with a corner on or behind the viewer plane
 //! (`w <= 0`) paints nothing.
 
+use crate::Rect;
 use lode_css::{ComputedStyle, LengthPercentage, TransformFunction, TransformOrigin};
-use lode_layout::Rect;
 
 /// Matrix entries `a`..`d` larger than this make the transform invalid (the box paints
 /// nothing), as do `e` and `f` beyond [`MAX_TRANSLATION`]. This keeps every coordinate far
@@ -631,6 +631,20 @@ pub fn project_matrix(m: &Matrix4) -> Option<BoxTransform> {
         let h = Homography::from_matrix4(m);
         h.is_paintable().then_some(BoxTransform::Projective(h))
     }
+}
+
+/// The transform of a box with `border_box` in a box with `parent` (its style and border box),
+/// whose `perspective` counts: `None` when nothing of the box has an area.
+pub(crate) fn placed_transform(
+    style: &ComputedStyle,
+    border_box: Rect,
+    parent: (&ComputedStyle, Rect),
+) -> Option<BoxTransform> {
+    let own = matrix4(&style.transform_list(), &style.transform_origin, border_box)?;
+    project_matrix(&match perspective_matrix4(parent.0, parent.1) {
+        Some(p) => p.compose(own),
+        None => own,
+    })
 }
 
 /// Whether `m` turns the front face away (the z component of the transformed normal is

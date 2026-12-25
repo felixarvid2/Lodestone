@@ -193,6 +193,11 @@ pub fn repaint_styles(
             }
         });
     }
+    // What a transform moves is where it is shown for scrolling too.
+    if (wanted.values()).any(|c| c.old.has_transform() || c.new.has_transform()) {
+        (tree.document_width, tree.document_height) =
+            crate::document_size(tree.root.as_ref(), tree.viewport);
+    }
     Some(paths)
 }
 

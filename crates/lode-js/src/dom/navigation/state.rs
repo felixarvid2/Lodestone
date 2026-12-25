@@ -531,7 +531,7 @@ impl HistoryState {
 // `null`, booleans, finite numbers and strings are themselves, other values are arrays with a
 // tag. The text comes from another renderer, so `from_remote` takes only graphs that a page could
 // have made: indices within the nodes and the ports that came along, and for each kind the fields
-// that the codec writes. Blobs do not cross.
+// that the codec writes. A blob is its bytes and its type, not an entry of the sender's store.
 impl HistoryState {
     /// The longest text of one copy, in bytes.
     pub(in crate::dom) const MAX_REMOTE: usize = 1 << 20;
@@ -724,6 +724,10 @@ impl Node {
             ("View", [kind, data, offset, length]) => {
                 count(kind) && buffer(data) && count(offset) && count(length)
             }
+            ("Blob", [data, kind]) => buffer(data) && text(kind),
+            ("File", [data, kind, name, Value::Number(_)]) => {
+                buffer(data) && text(kind) && text(name)
+            }
             ("ImageData", [data, numbers @ ..]) => {
                 numbers.len() == 4 && buffer(data) && numbers.iter().all(count)
             }
@@ -748,6 +752,8 @@ mod tests {
             r#"{"root":["ref",0],"nodes":[{"length":3}]}"#,
             r#"{"root":["ref",1],"nodes":[{"bytes":"AAAA"},{"kind":"View","fields":[0,["ref",0],0,3]}]}"#,
             r#"{"root":["bigint","-ff"]}"#,
+            r#"{"root":["ref",1],"nodes":[{"bytes":"AAAA"},{"kind":"Blob","fields":[["ref",0],"text/html"]}]}"#,
+            r#"{"root":["ref",1],"nodes":[{"bytes":"AAAA"},{"kind":"File","fields":[["ref",0],"","a.txt",5]}]}"#,
         ] {
             let copy = HistoryState::from_remote(good, 0).expect(good);
             let text = copy.to_remote().expect(good);
@@ -772,6 +778,8 @@ mod tests {
             r#"{"root":1,"nodes":[{"kind":"View","fields":[0,1000000000,0,0]}]}"#,
             r#"{"root":1,"nodes":[{"kind":"View","fields":[0,["ref",0],0,0]}]}"#,
             r#"{"root":1,"nodes":[{"kind":"Blob","fields":[1,"text/html"]}]}"#,
+            r#"{"root":1,"nodes":[{"kind":"File","fields":[["ref",0],"","a",1]}]}"#,
+            r#"{"root":1,"nodes":[{"bytes":""},{"kind":"File","fields":[["ref",0],"",1,1]}]}"#,
             r#"{"root":1,"nodes":[{"kind":"Map","fields":[1]}]}"#,
             r#"{"root":1,"nodes":[{"kind":"Date","fields":["1"]}]}"#,
             r#"{"root":1,"nodes":[{"kind":"Error","fields":[8,"a",false,1,1,"b"]}]}"#,

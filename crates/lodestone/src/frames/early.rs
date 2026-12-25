@@ -97,6 +97,9 @@ impl Side<'_> {
             let outer = self.services.outer_origins.iter().flatten();
             page.frame(self.origin, outer.chain(self.above))
         });
+        if let (Some(storage), Some(window)) = (&storage, self.window) {
+            window.set_storage(storage);
+        }
         let sandbox = self.sandbox;
         let mut script = FrameScript::new(
             self.window,

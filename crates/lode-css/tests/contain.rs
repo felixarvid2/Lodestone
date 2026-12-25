@@ -202,3 +202,120 @@ fn containment_applies_only_to_principal_boxes_of_eligible_display_types() {
     let row = style_of("#c{display:table-row;contain:layout}");
     assert!(!row.has_layout_containment());
 }
+
+fn style_of_element(tag: &str, css: &str) -> ComputedStyle {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let c = el(&mut d, body, tag, &[("id", "c")]);
+    let s = parse_stylesheet(css, Origin::Author);
+    compute_styles(&d, &[&s]).get(c).unwrap().clone()
+}
+
+#[test]
+fn size_containment_comes_from_contain_and_container_type_on_eligible_boxes() {
+    // CSS Containment 2 §3.1 and CSS Containment 3 §2: `contain: size | inline-size` and
+    // `container-type: size | inline-size` give the same size containment on the axes they
+    // name, for the principal box of a block, inline-block, flex or grid container.
+    for display in [
+        "block",
+        "flow-root",
+        "list-item",
+        "inline-block",
+        "flex",
+        "inline-flex",
+        "grid",
+        "inline-grid",
+    ] {
+        for (decl, expected) in [
+            ("", (false, false)),
+            ("contain:size", (true, true)),
+            ("contain:inline-size", (true, false)),
+            ("container-type:size", (true, true)),
+            ("container-type:inline-size", (true, false)),
+            ("contain:size;container-type:inline-size", (true, true)),
+            ("contain:inline-size;container-type:size", (true, true)),
+        ] {
+            let style = style_of(&format!("#c{{display:{display};{decl}}}"));
+            assert_eq!(
+                style.has_size_containment(),
+                expected,
+                "display:{display};{decl}"
+            );
+        }
+    }
+}
+
+#[test]
+fn size_containment_excludes_non_atomic_inline_internal_table_and_ruby_boxes() {
+    // CSS Containment 2 §3: size containment (from `contain` or `container-type`) does not
+    // apply to non-atomic inline boxes or internal table and ruby boxes, tables or cells.
+    let excluded = [
+        "inline",
+        "contents",
+        "none",
+        "table",
+        "inline-table",
+        "table-row-group",
+        "table-header-group",
+        "table-footer-group",
+        "table-row",
+        "table-column-group",
+        "table-column",
+        "table-cell",
+        "table-caption",
+        "ruby",
+        "ruby-base",
+        "ruby-base-container",
+        "ruby-text",
+        "ruby-text-container",
+    ];
+    for display in excluded {
+        for decl in [
+            "contain:size",
+            "contain:inline-size",
+            "container-type:size",
+            "container-type:inline-size",
+            "contain:strict",
+        ] {
+            let style = style_of(&format!("#c{{display:{display};{decl}}}"));
+            assert_eq!(
+                style.has_size_containment(),
+                (false, false),
+                "display:{display};{decl}"
+            );
+        }
+    }
+}
+
+#[test]
+fn atomic_replaced_inline_boxes_keep_size_containment() {
+    // CSS Display 3 §2.2: a replaced box with `display: inline` is an atomic inline-level box,
+    // not a non-atomic inline, so containment applies. Form controls compute to inline-block;
+    // replaced HTML elements and an outermost SVG keep their containment either way.
+    for tag in [
+        "img", "canvas", "video", "iframe", "input", "select", "button",
+    ] {
+        for (decl, expected) in [
+            ("contain:size", (true, true)),
+            ("contain:inline-size", (true, false)),
+            ("container-type:size", (true, true)),
+            ("container-type:inline-size", (true, false)),
+            ("contain:strict", (true, true)),
+        ] {
+            let style = style_of_element(tag, &format!("#c{{display:inline;{decl}}}"));
+            assert_eq!(style.has_size_containment(), expected, "{tag} {decl}");
+        }
+    }
+    // The same declarations on a non-replaced inline box still do nothing.
+    let span = style_of_element(
+        "span",
+        "#c{display:inline;contain:size;container-type:size}",
+    );
+    assert_eq!(span.has_size_containment(), (false, false));
+    assert!(!span.has_containment(Contain::SIZE));
+    let img = style_of_element("img", "#c{display:inline;contain:paint layout}");
+    assert!(img.has_paint_containment());
+    assert!(img.has_layout_containment());
+}

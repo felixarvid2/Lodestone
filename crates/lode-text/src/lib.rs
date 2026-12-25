@@ -1540,8 +1540,9 @@ impl FontContext {
     }
 
     /// The x-height at `size_px`, in px: the height of the lowercase `x` outline above the
-    /// baseline (the bundled faces carry no usable `OS/2` `sxHeight`). Falls back to 0.5 em
-    /// when the face has no such glyph.
+    /// baseline (the bundled faces carry no usable `OS/2` `sxHeight`). A face without
+    /// the glyph (an icon font) has its ascent, like Chromium: `vertical-align: middle` of its
+    /// icons depends on it, and the fallback face says nothing about them.
     pub fn x_height(&self, font: FontId, size_px: f32) -> f32 {
         let specified = sanitize_size(size_px);
         // The unemboldened face: `ex` does not change with a synthetic bold.
@@ -1553,6 +1554,7 @@ impl FontContext {
             .shape(font, specified, "x")
             .glyphs
             .first()
+            .filter(|g| g.font == font)
             .and_then(|g| self.glyph_outline(g.font, g.glyph_id, specified))
             .and_then(|o| {
                 // y-down: the highest point has the smallest y.
@@ -1569,14 +1571,14 @@ impl FontContext {
             });
         match top {
             Some(y) if y.is_finite() && y < 0.0 => -y,
-            _ => 0.5 * size,
+            _ => self.missing_letter_height(font, size),
         }
     }
 
     /// The cap height at `size_px`, in px: the height of a capital letter above the baseline.
     /// Uses the font's `OS/2` `sCapHeight` when it is usable (positive, finite and at most
     /// 2 em), otherwise measures the height of the uppercase `H` outline (like
-    /// [`FontContext::x_height`] measures `x`). Falls back to 0.7 em when the face has no such
+    /// [`FontContext::x_height`] measures `x`). Falls back to the ascent when the face has no such
     /// glyph or an unusable value.
     pub fn cap_height(&self, font: FontId, size_px: f32) -> f32 {
         let specified = sanitize_size(size_px);
@@ -1597,6 +1599,7 @@ impl FontContext {
             .shape(font, specified, "H")
             .glyphs
             .first()
+            .filter(|g| g.font == font)
             .and_then(|g| self.glyph_outline(g.font, g.glyph_id, specified))
             .and_then(|o| {
                 // y-down: the highest point has the smallest y.
@@ -1613,7 +1616,20 @@ impl FontContext {
             });
         match top {
             Some(y) if y.is_finite() && y < 0.0 && -y <= 2.0 * size => -y,
-            _ => 0.7 * size,
+            _ => self.missing_letter_height(font, size),
+        }
+    }
+
+    /// What stands for the height of `x` or `H` in a face without it: the font's own ascent.
+    fn missing_letter_height(&self, font: FontId, size: f32) -> f32 {
+        let ascent = self.face(font).map_or(0.0, |face| {
+            let line = face.font.metrics().h_line();
+            line.map_or(0.0, |l| l.ascender.to_f32() * size / face.units_per_em)
+        });
+        if ascent.is_finite() && ascent > 0.0 {
+            ascent.min(2.0 * size)
+        } else {
+            0.5 * size
         }
     }
 

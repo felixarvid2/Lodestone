@@ -386,6 +386,8 @@ pub(crate) struct Shared {
     storage: RefCell<Option<Rc<dyn storage::StorageHost>>>,
     /// The other windows (see [`windows`]); no host until one is attached.
     windows: RefCell<windows::Windows>,
+    /// The `iframe` of the page whose blank document this is (see [`windows::blank`]).
+    frame: std::cell::Cell<Option<NodeId>>,
     names: named_window::Names,
     texts: node::Texts,
     events: events::EventsShared,
@@ -426,6 +428,7 @@ impl Shared {
             navigation: RefCell::new(None),
             storage: RefCell::new(None),
             windows: RefCell::default(),
+            frame: std::cell::Cell::new(None),
             names: Default::default(),
             texts: Default::default(),
             events,
@@ -450,6 +453,7 @@ impl Shared {
                 true
             });
         }
+        windows::blank::sweep(self);
         events::purge_stale(self, false);
         let ids = std::mem::take(&mut *self.released.borrow_mut());
         if ids.is_empty() {
@@ -481,6 +485,7 @@ impl Shared {
             }
             self.protos.attributes.close();
         }
+        self.windows.borrow_mut().close();
         let map = std::mem::take(&mut *self.map.borrow_mut());
         map.values().for_each(WrapCell::close);
         self.events.close();

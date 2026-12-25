@@ -254,7 +254,7 @@ const RECORDS: &[Record] = &[
     ),
     (
         "StorageEvent",
-        "",
+        "storage",
         &[
             ("key", Member::Nullable),
             ("newValue", Member::Nullable),
@@ -385,6 +385,8 @@ pub struct HostEvent {
     pub hash_urls: Option<(String, String)>,
     /// What a `message` event carries (`data`, `origin`, `source`).
     pub message: Option<super::windows::MessageEventInit>,
+    /// What a `storage` event tells.
+    pub storage: Option<std::rc::Rc<super::storage::StorageNews>>,
     /// A transition event's `propertyName` and `elapsedTime` (seconds): the event is a
     /// `TransitionEvent` (whatever `kind` says).
     pub transition: Option<(String, f64)>,
@@ -580,6 +582,9 @@ pub(super) fn create_host_event(
     }
     if let Some(init) = &h.message {
         super::windows::message_members(shared, &obj, init, ctx)?;
+    }
+    if let Some(news) = &h.storage {
+        super::storage::event_members(&obj, news, ctx)?;
     }
     if h.type_ == "submit" {
         let value = super::wrap_opt(shared, h.submitter)?;

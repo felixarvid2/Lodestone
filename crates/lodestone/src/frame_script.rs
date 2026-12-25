@@ -321,6 +321,15 @@ impl FrameScript {
         (&self.host.observed_csp, self.host.observed_version)
     }
 
+    /// See [`ScriptHost::write_frames`].
+    pub(crate) fn write_frames(
+        &self,
+        own: lode_js::dom::windows::WindowId,
+        tree: &crate::windows::Tree,
+    ) -> bool {
+        self.host.write_frames(own, tree)
+    }
+
     /// Takes the document's changes by script since the last call (see [`take_mutated`]).
     pub(crate) fn take_log(&mut self) -> lode_dom::MutationBatch {
         std::mem::take(&mut self.log)

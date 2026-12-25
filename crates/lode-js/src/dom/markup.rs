@@ -186,6 +186,11 @@ fn import(
     Ok(())
 }
 
+/// The markup of the whole document, its doctype too; `None` when it is too large.
+pub(super) fn document_text(doc: &Document) -> Option<String> {
+    serialize::write_tree(doc, doc.root(), false, false, false, &|_| false).ok()
+}
+
 #[derive(Clone, Copy)]
 enum Change {
     Inner,

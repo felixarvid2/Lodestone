@@ -19,13 +19,15 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
-    rc::Rc,
+    rc::{Rc, Weak},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use lode_dom::{Document, NodeId};
-use lode_js::dom::windows::{
-    BlankFrame, Message, MessageEventInit, TargetOrigin, WindowId, WindowsHost,
+use lode_js::dom::{
+    storage::{Area, StorageNews},
+    windows::{BlankFrame, Message, MessageEventInit, TargetOrigin, WindowId, WindowsHost},
 };
 use lode_js::{Agent, LoopLimits, WeakAgent};
 use lode_net::Origin;
@@ -35,6 +37,7 @@ use crate::frames::{
     self,
     early::{Early, Nursery},
 };
+use crate::storage::PageStorage;
 
 /// Messages (and iframe `load` events) that can wait for delivery; more are dropped.
 pub(crate) const MAX_QUEUED: usize = 4096;
@@ -105,6 +108,28 @@ struct FrameWindow {
     id: WindowId,
     /// Nothing has been loaded in the frame yet: it shows `about:blank`.
     blank: bool,
+    /// What the scripts of the parent document made of that `about:blank`.
+    written: Option<Written>,
+}
+
+/// The markup that scripts gave a blank frame (see `lode_js::dom::windows::blank`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Written {
+    pub(crate) text: Arc<str>,
+    /// How many times the document was opened: each makes a `load` event of its own.
+    pub(crate) opened: u32,
+    /// How many such documents the frame has been given.
+    count: u32,
+}
+
+/// Documents that scripts can give one blank frame. Later changes are not shown.
+const MAX_WRITTEN_DOCUMENTS: u32 = 64;
+
+/// The scripts in `html`, the start tags with what follows up to the end tag.
+fn script_texts(html: &str) -> impl Iterator<Item = &str> {
+    html.split("<script")
+        .skip(1)
+        .map(|s| s.split("</script").next().unwrap_or(s))
 }
 struct Entry {
     /// Which document of the window this is: a later one may take its place before the handle
@@ -123,6 +148,8 @@ struct Entry {
     sticky: bool,
     /// The user has put the focus in this document, with a press or Tab.
     entered: bool,
+    /// Its web storage: the other documents that share it hear of its changes.
+    storage: Weak<PageStorage>,
 }
 
 /// How long an activation stays transient (HTML "transient activation duration"). The same
@@ -140,6 +167,11 @@ pub(crate) enum Work {
     },
     /// The iframe navigation settled, possibly without a usable document.
     IframeLoad { parent: WindowId, iframe: NodeId },
+    /// Another document changed the storage of the window `target`.
+    Storage {
+        target: WindowId,
+        news: Rc<StorageNews>,
+    },
 }
 
 impl Work {
@@ -278,6 +310,11 @@ impl WindowHandle {
 }
 
 impl WindowHandle {
+    /// See [`WindowTree::set_storage`].
+    pub(crate) fn set_storage(&self, storage: &Rc<PageStorage>) {
+        WindowTree::set_storage(&self.tree, self.id, storage);
+    }
+
     /// What the document gives to those of its frames. The page's scripts can then use a frame
     /// that they insert at once (see `frames::early`).
     pub(crate) fn set_nursery(&self, nursery: Nursery) {
@@ -343,6 +380,7 @@ impl WindowTree {
                 activated_at: None,
                 sticky: false,
                 entered: false,
+                storage: Weak::new(),
             },
         );
         if parent.is_none() {
@@ -372,8 +410,42 @@ impl WindowTree {
             FrameWindow {
                 id: *next,
                 blank: true,
+                written: None,
             }
         })
+    }
+
+    /// The scripts of the window `parent` changed the document of its blank frame `iframe`.
+    /// Returns whether the frame loads it. Scripts in there that have run are not run again
+    /// because something beside them changed.
+    pub(crate) fn write(
+        &mut self,
+        parent: WindowId,
+        iframe: NodeId,
+        text: String,
+        opened: u32,
+    ) -> bool {
+        let written = &mut self.frame_window(parent, iframe).written;
+        let count = written.as_ref().map_or(0, |w| w.count);
+        let ran = written.as_ref().is_some_and(|w| {
+            w.opened == opened
+                && w.text.contains("<script")
+                && script_texts(&w.text).eq(script_texts(&text))
+        });
+        if ran || count >= MAX_WRITTEN_DOCUMENTS {
+            return false;
+        }
+        *written = Some(Written {
+            text: text.into(),
+            opened,
+            count: count + 1,
+        });
+        true
+    }
+
+    /// What the scripts of `parent` gave its blank frame `iframe`.
+    pub(crate) fn written(&self, parent: WindowId, iframe: NodeId) -> Option<Written> {
+        self.frames.get(&(parent, iframe))?.written.clone()
     }
 
     /// The parent window and element of the frame whose window is `id`.
@@ -397,6 +469,7 @@ impl WindowTree {
         self.queue.retain(|w| match w {
             Work::Message { target, data, .. } => *target != id || data.route().is_some(),
             Work::IframeLoad { parent, .. } => *parent != id,
+            Work::Storage { target, .. } => *target != id,
         });
     }
 
@@ -553,6 +626,48 @@ impl WindowTree {
         true
     }
 
+    /// The document of the window `id` has `storage`.
+    pub(crate) fn set_storage(tree: &Tree, id: WindowId, storage: &Rc<PageStorage>) {
+        if let Some(entry) = tree.borrow_mut().windows.get_mut(&id) {
+            entry.storage = Rc::downgrade(storage);
+            storage.shown_in(tree, id);
+        }
+    }
+
+    /// The windows other than `own` whose documents share the storage `area` of `storage`.
+    pub(crate) fn sharing(
+        &self,
+        own: WindowId,
+        storage: &PageStorage,
+        area: Area,
+    ) -> Vec<WindowId> {
+        let shares = |e: &Entry| (e.storage.upgrade()).is_some_and(|s| s.shares(storage, area));
+        (self.windows.iter())
+            .filter(|&(&id, e)| id != own && shares(e))
+            .map(|(&id, _)| id)
+            .collect()
+    }
+
+    /// Queues the `storage` events of a change by the document of the window `own`.
+    pub(crate) fn storage_changed(
+        &mut self,
+        own: WindowId,
+        mut targets: Vec<WindowId>,
+        mut news: StorageNews,
+    ) {
+        if let Some(entry) = self.windows.get(&own) {
+            news.url = entry.url.to_string();
+        }
+        targets.sort_unstable();
+        let news = Rc::new(news);
+        for target in targets {
+            self.push(Work::Storage {
+                target,
+                news: news.clone(),
+            });
+        }
+    }
+
     pub(crate) fn iframe_settled(&mut self, parent: WindowId, iframe: NodeId) {
         self.frame_window(parent, iframe).blank = false;
         self.push(Work::IframeLoad { parent, iframe });
@@ -562,14 +677,17 @@ impl WindowTree {
         if self.queue.len() >= MAX_QUEUED {
             return;
         }
-        if let Work::Message { data, .. } = &work {
-            let queued = self.queue.iter().map(|w| match w {
-                Work::Message { data, .. } => data.charge(),
-                _ => 0,
-            });
-            if queued.sum::<usize>() + data.charge() > MAX_QUEUED_BYTES {
-                return;
+        let charge = |w: &Work| match w {
+            Work::Message { data, .. } => data.charge(),
+            Work::Storage { news, .. } => {
+                let size = |t: &Option<Vec<u16>>| t.as_ref().map_or(0, |t| t.len() * 2);
+                size(&news.key) + size(&news.old) + size(&news.new)
             }
+            Work::IframeLoad { .. } => 0,
+        };
+        let new = charge(&work);
+        if new > 0 && self.queue.iter().map(charge).sum::<usize>() + new > MAX_QUEUED_BYTES {
+            return;
         }
         self.queue.push_back(work);
     }
@@ -1174,6 +1292,7 @@ fn linked() -> (WindowTree, WindowId, WindowId) {
             activated_at: None,
             sticky: false,
             entered: false,
+            storage: Weak::new(),
         };
         tree.windows.insert(id, entry);
     }

@@ -72,10 +72,26 @@ fn valid(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     Ok(valid.into())
 }
 
+/// `font(text)`: the serialization of a `font`, or undefined if it is none.
+fn font(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let Some(text) = args.first().and_then(JsValue::as_string) else {
+        return Ok(JsValue::undefined());
+    };
+    if text.len() > 1024 {
+        return Ok(JsValue::undefined());
+    }
+    let font = kit(ctx).font(&text.to_std_string_lossy());
+    Ok(font.map_or_else(JsValue::undefined, |f| JsString::from(f.to_string()).into()))
+}
+
 /// What the 2D contexts of a script context share.
 #[derive(Default)]
 struct Kit {
-    fonts: RefCell<Option<lode_text::FontContext>>,
+    /// For the text of a canvas without a document that has fonts: a worker's, or one that a
+    /// script draws on while the document is parsed.
+    fonts: RefCell<Option<Arc<lode_text::FontContext>>>,
+    /// The `font` of the text that was measured or drawn last.
+    font: RefCell<Option<(String, Arc<lode_css::CanvasFont>)>>,
     /// The colours that were parsed last: a chart draws a series in one, with
     /// others for its lines and labels.
     colors: RefCell<Vec<(JsString, Option<lode_css::Color>)>>,
@@ -97,6 +113,20 @@ impl Kit {
         last.truncate(KEPT - 1);
         last.insert(0, (text.clone(), color));
         color
+    }
+}
+
+impl Kit {
+    fn font(&self, text: &str) -> Option<Arc<lode_css::CanvasFont>> {
+        let mut last = self.font.borrow_mut();
+        if let Some((known, font)) = &*last
+            && known == text
+        {
+            return Some(font.clone());
+        }
+        let font = Arc::new(lode_css::canvas_font(text)?);
+        *last = Some((text.to_owned(), font.clone()));
+        Some(font)
     }
 }
 
@@ -162,9 +192,15 @@ fn text(
         return Err(s.exc("QuotaExceededError", "Canvas text limit"));
     }
     let kit = kit(ctx);
-    let mut fonts = kit.fonts.borrow_mut();
-    let fonts = fonts.get_or_insert_with(lode_text::FontContext::with_bundled_fonts);
-    Ok(draw::text(fonts, v, matrix))
+    let fonts = super::fonts::context(ctx).unwrap_or_else(|| {
+        let mut own = kit.fonts.borrow_mut();
+        own.get_or_insert_with(|| Arc::new(lode_text::FontContext::with_bundled_fonts()))
+            .clone()
+    });
+    let font = kit
+        .font(v["font"].as_str().unwrap_or(""))
+        .ok_or_else(illegal)?;
+    Ok(draw::text(&fonts, &font, v, matrix))
 }
 
 /// `measure(canvas, options)`: width, ascent, descent and the four sides of the ink.
@@ -370,6 +406,7 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         path::append,
         path::svg,
         path::clip,
+        font,
     ],
 };
 

@@ -689,7 +689,7 @@ fn canvas_option_lists_do_not_ask_page_methods() {
                 String.prototype.endsWith = () => false; RegExp.prototype.test = () => true;
                 RegExp.prototype.exec = () => [];
                 const ctx = document.querySelector("canvas").getContext("2d");
-                ctx.lineCap = "bogus"; ctx.textAlign = "nowhere"; ctx.globalCompositeOperation = "xor";
+                ctx.lineCap = "bogus"; ctx.textAlign = "nowhere"; ctx.globalCompositeOperation = "bogus";
                 ctx.font = "no size here"; ctx.fillStyle = 5;
                 ctx.setTransform(NaN, 0, 0, 1, 0, 0);
                 let threw = "no";
