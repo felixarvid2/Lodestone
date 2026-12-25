@@ -549,3 +549,63 @@ fn fixed_gradient_follows_the_horizontal_scroll_and_the_scale() {
     assert_eq!(img.pixel(15, 25), [255, 255, 255, 255]);
     assert_eq!(img.pixel(62, 25), [255, 255, 255, 255]);
 }
+
+#[test]
+fn canvas_clip_insets_the_canvas_by_border_and_padding() {
+    let canvas = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 80.0,
+    };
+    let sizes = |v: f32| lode_layout::EdgeSizes {
+        top: v,
+        right: v,
+        bottom: v,
+        left: v,
+    };
+    let d = lode_layout::Dimensions {
+        content: Rect {
+            x: 20.0,
+            y: 20.0,
+            width: 60.0,
+            height: 40.0,
+        },
+        padding: sizes(5.0),
+        border: sizes(10.0),
+        margin: sizes(0.0),
+    };
+    assert_eq!(
+        canvas_clip(canvas, lode_css::BackgroundBox::BorderBox, &d),
+        canvas
+    );
+    assert_eq!(
+        canvas_clip(canvas, lode_css::BackgroundBox::Text, &d),
+        canvas
+    );
+    assert_eq!(
+        canvas_clip(canvas, lode_css::BackgroundBox::PaddingBox, &d),
+        Rect {
+            x: 10.0,
+            y: 10.0,
+            width: 80.0,
+            height: 60.0
+        }
+    );
+    assert_eq!(
+        canvas_clip(canvas, lode_css::BackgroundBox::ContentBox, &d),
+        Rect {
+            x: 15.0,
+            y: 15.0,
+            width: 70.0,
+            height: 50.0
+        }
+    );
+    // A larger inset than the canvas makes an empty (negative) clip, which paints nothing.
+    let big = lode_layout::Dimensions {
+        padding: sizes(60.0),
+        ..d
+    };
+    let clip = canvas_clip(canvas, lode_css::BackgroundBox::ContentBox, &big);
+    assert!(clip.width < 0.0 && clip.height < 0.0);
+}

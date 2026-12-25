@@ -2423,8 +2423,8 @@ fn build_lists(
         .iter()
         .map(|b| Work::Context(b, Point::default(), Incoming::Flat(None)))
         .collect();
-    // The root box's background images cover the whole canvas (CSS Backgrounds 3 §2.11.2) while
-    // being positioned in the root box.
+    // The root box's background images are positioned in the root box and painted over the
+    // whole canvas (CSS Backgrounds 3 §2.11.2), clipped per layer by [`canvas_clip`].
     let canvas = Rect {
         x: 0.0,
         y: 0.0,
@@ -3033,8 +3033,9 @@ fn build_lists(
 
 /// Emits the box's own items (shadows, background, border), opens its overflow clip and queues
 /// the work that closes the clip and paints the outline after its content. `canvas` is the
-/// canvas rectangle for the root box, whose background images are clipped to it instead of to
-/// the box (the colour is the display list's background).
+/// canvas rectangle for the root box: its background images are clipped by each layer's
+/// `background-clip` relative to the canvas (see [`canvas_clip`]) instead of the box, and the
+/// colour is the display list's background.
 #[allow(clippy::too_many_arguments)]
 fn paint_head<'a>(
     out: &mut ListBuilder,
@@ -3922,7 +3923,7 @@ fn paint_backgrounds(
             pinned = pin;
         }
         let (clip, clip_radii) = match canvas {
-            Some(c) => (c, CornerRadii::ZERO),
+            Some(c) => (canvas_clip(c, layer.clip, dims), CornerRadii::ZERO),
             None => area(area_of(layer.clip, layer.attachment)),
         };
         let (mut origin, _) = boxes.get(layer.origin);
@@ -4081,6 +4082,32 @@ impl BackgroundBoxes {
             lode_css::BackgroundBox::BorderBox | lode_css::BackgroundBox::Text => self.border,
         }
     }
+}
+
+/// The painting clip of a background image layer promoted to the canvas (CSS Backgrounds 3
+/// §2.11.2): the root's border box extends over the whole canvas, so `border-box` (and `text`,
+/// which the canvas treats as `border-box`) is the canvas and `padding-box` / `content-box`
+/// are the canvas inset by the root's border, or border and padding. The canvas colour is not
+/// clipped by this: it fills the whole frame as the display list's background.
+fn canvas_clip(canvas: Rect, which: lode_css::BackgroundBox, d: &lode_layout::Dimensions) -> Rect {
+    let inset = match which {
+        lode_css::BackgroundBox::BorderBox | lode_css::BackgroundBox::Text => {
+            return canvas;
+        }
+        lode_css::BackgroundBox::PaddingBox => d.border,
+        lode_css::BackgroundBox::ContentBox => EdgeSizes {
+            top: d.border.top + d.padding.top,
+            right: d.border.right + d.padding.right,
+            bottom: d.border.bottom + d.padding.bottom,
+            left: d.border.left + d.padding.left,
+        },
+    };
+    canvas.expanded_by(EdgeSizes {
+        top: -inset.top,
+        right: -inset.right,
+        bottom: -inset.bottom,
+        left: -inset.left,
+    })
 }
 
 /// The positioning area of a `background-attachment: local` layer: the scrollable overflow
