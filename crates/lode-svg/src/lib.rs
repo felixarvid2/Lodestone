@@ -2,6 +2,7 @@
 //! There is no browsing context, script engine, resource callback or font
 //! lookup outside the bundled faces. Only local fragment links are followed.
 pub mod bounds;
+mod clip_shape;
 mod doctype;
 mod filter;
 mod image;
@@ -224,6 +225,8 @@ struct Scene<'a> {
     layers: u64,
     /// The opacity of the shape that is drawn next.
     fade: f32,
+    /// Whether the strokes count in the boxes that are looked for.
+    strokes: bool,
     /// The pictures of the `<image>` elements so far, by their `href`, and where they come from.
     pictures: HashMap<&'a str, Option<Arc<DecodedImage>>>,
     given: Option<Pictures<'a>>,
@@ -249,6 +252,7 @@ impl<'a> Scene<'a> {
             work,
             layers,
             fade: 1.,
+            strokes: false,
             pictures: HashMap::new(),
             given: None,
             limits: ImageLimits::default(),
@@ -453,30 +457,67 @@ impl<'a> Scene<'a> {
         }
         Some(())
     }
+    /// Where a box of `n` is and its size, in its own coordinates. A stroke counts as if it went
+    /// half its width out on every side.
+    fn reference_box(
+        &mut self,
+        n: N<'a>,
+        s: &Style<'a>,
+        sp: Space,
+        reference: clip_shape::Reference,
+    ) -> Option<((f32, f32), (f32, f32))> {
+        if reference == clip_shape::Reference::View {
+            return Some(((0., 0.), sp.size));
+        }
+        if let Some(p) = shapes::shape(n, sp.size, &mut self.segments) {
+            let b = p.bounds();
+            let stroke = if reference == clip_shape::Reference::Stroke {
+                s.stroke_extent()
+            } else {
+                0.
+            };
+            return Some((
+                (b.x() - stroke / 2., b.y() - stroke / 2.),
+                (b.width() + stroke, b.height() + stroke),
+            ));
+        }
+        let strokes = reference == clip_shape::Reference::Stroke;
+        let before = std::mem::replace(&mut self.strokes, strokes);
+        let found = self.untransformed_box(n, s, sp);
+        self.strokes = before;
+        let [l, t, r, b] = found?;
+        Some(((l, t), (r - l, b - t)))
+    }
+    /// The shape that the `clip-path` of `n` is, if it is one. A viewport has none.
+    #[inline(never)]
+    fn clip_shape(&mut self, n: N<'a>, s: &Style<'a>, sp: Space) -> Option<Vec<Clip>> {
+        if n.has_tag_name("svg") {
+            return None;
+        }
+        let value = clip_shape::value(s.get("clip-path"))?;
+        let (at, size) = self.reference_box(n, s, sp, value.reference)?;
+        let (path, rule) = value.outline(at, size, &mut self.segments)?;
+        Some(
+            path.into_iter()
+                .map(|path| Clip { path, rule, sp })
+                .collect(),
+        )
+    }
     /// The coordinates in `n`, whose style is `s`, in the coordinates `sp`: its transform, and
     /// the viewport of a nested `<svg>`.
     fn placed(&mut self, n: N<'a>, s: &Style<'a>, mut sp: Space) -> Space {
-        let mut origin = (0., 0.);
-        let mut size = sp.size;
+        let (mut origin, mut size) = ((0., 0.), sp.size);
         // A box is only looked for where something turns about it: that of a group takes a walk
         // through all that is in it.
-        if matches!(s.get("transform-box"), "fill-box" | "stroke-box")
-            && !matches!(s.get("transform"), "" | "none")
+        let reference = match s.get("transform-box") {
+            "fill-box" => clip_shape::Reference::Fill,
+            "stroke-box" => clip_shape::Reference::Stroke,
+            _ => clip_shape::Reference::View,
+        };
+        if !matches!(s.get("transform"), "" | "none")
+            && let Some(b) = self.reference_box(n, s, sp, reference)
         {
-            if let Some(p) = shapes::shape(n, size, &mut self.segments) {
-                let b = p.bounds();
-                let stroke = if s.get("transform-box") == "stroke-box"
-                    && s.get("vector-effect") != "non-scaling-stroke"
-                {
-                    s.stroke(&p).map_or(0., |s| s.width)
-                } else {
-                    0.
-                };
-                origin = (b.x() - stroke / 2., b.y() - stroke / 2.);
-                size = (b.width() + stroke, b.height() + stroke);
-            } else if let Some([l, t, r, b]) = self.untransformed_box(n, s, sp) {
-                (origin, size) = ((l, t), (r - l, b - t));
-            }
+            (origin, size) = b;
         }
         // One value leaves the other in the middle, and two names of sides come in any order.
         let mut pos = s.get("transform-origin").split_ascii_whitespace();
@@ -557,13 +598,18 @@ impl<'a> Scene<'a> {
             .and_then(|id| self.ids.get(id))
             .copied()
             .filter(|n| n.has_tag_name("clipPath"));
+        let mut clips = match s.get("clip-path") {
+            "" | "none" => None,
+            _ if clip.is_some() => Some(Vec::new()),
+            _ => self.clip_shape(n, &s, sp),
+        };
         let luminance = fragment(s.get("mask"))
             .and_then(|id| self.ids.get(id))
             .copied()
             .filter(|n| n.has_tag_name("mask"));
         let (w, h) = (pix.width(), pix.height());
         let filter = self.filter(n, &s, sp, (w, h));
-        if clip.is_none() && luminance.is_none() && filter.is_none() {
+        if clips.is_none() && luminance.is_none() && filter.is_none() {
             if opacity == 1. {
                 return self.content(pix, n, &s, sp, instance);
             }
@@ -574,23 +620,24 @@ impl<'a> Scene<'a> {
                 return done;
             }
         }
-        let mut clips = Vec::new();
-        if let Some(root) = clip {
-            self.clip(&mut clips, root, sp)?;
+        if let Some(clips) = &mut clips {
+            if let Some(root) = clip {
+                self.clip(clips, root, sp)?;
+            }
             if luminance.is_none() && filter.is_none() {
-                return self.clipped(pix, n, &s, sp, (&clips, opacity, instance));
+                return self.clipped(pix, n, &s, sp, (clips, opacity, instance));
             }
         }
         let area = u64::from(w) * u64::from(h);
         let before = self.layers;
-        self.layers = self.layers.checked_sub(area * u64::from(clip.is_some()))?;
+        self.layers = self.layers.checked_sub(area * u64::from(clips.is_some()))?;
         let Some((layer, at)) = self.layer(filter, n, &s, sp, (w, h), instance)? else {
             self.layers = before;
             return Some(());
         };
         let mut mask = None;
-        if clip.is_some() {
-            mask = Some(self.clip_mask(&clips, (0, 0), (w, h))?);
+        if let Some(clips) = &clips {
+            mask = Some(self.clip_mask(clips, (0, 0), (w, h))?);
         }
         if let Some(root) = luminance {
             self.layers = self.layers.checked_sub(area * 5)?;

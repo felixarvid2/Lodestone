@@ -881,3 +881,80 @@ fn a_large_file_has_a_smaller_raster_and_its_own_size() {
     let i = decode(b"<svg viewBox='0 0 6 6' width='60'/>", &limits).unwrap();
     assert!(i.width() * i.height() <= 100 && i.width() >= 9);
 }
+
+/// Whether each point is painted in a 40 px image with `content` in it.
+fn painted<const N: usize>(content: &str, points: [(u32, u32); N]) -> [bool; N] {
+    let i = image(&format!("<svg width='40' height='40'>{content}</svg>"));
+    points.map(|(x, y)| px(&i, x, y)[3] > 127)
+}
+
+#[test]
+fn a_clip_path_can_be_a_shape_of_css() {
+    let at = [(12, 12), (20, 20), (28, 28), (28, 12)];
+    let rect = |clip: &str| {
+        format!("<rect x='10' y='10' width='20' height='20' style='clip-path:{clip}'/>")
+    };
+    // From the corner of the box of the element, not that of the viewport.
+    for (clip, shown) in [
+        ("path(\"M0 0h10v10h-10z\")", [true, false, false, false]),
+        ("polygon(0 0,100% 0,100% 110%)", [true; 4]),
+        (
+            "polygon(evenodd, 0 0, 100% 0, 0 100%)",
+            [true, false, false, false],
+        ),
+        ("circle(25%)", [false, true, false, false]),
+        ("circle(5px at right top)", [false, false, false, true]),
+        ("ellipse(12px 6px at 50% 100%)", [false, false, true, false]),
+        ("inset(0 0 50% 50%)", [false, false, false, true]),
+        ("inset(0 0 60%) view-box", [true, false, false, true]),
+        ("circle(0)", [false; 4]),
+        ("fill-box", [true; 4]),
+        // Not a value: as `none`.
+        ("path(\"M0 0h10v10h-10z)", [true; 4]),
+        ("polygon(0 0, 1)", [true; 4]),
+        ("circle(1px 2px)", [true; 4]),
+        ("star(5)", [true; 4]),
+        ("url(#missing)", [true; 4]),
+    ] {
+        assert_eq!(painted(&rect(clip), at), shown, "{clip}");
+    }
+}
+
+#[test]
+fn the_shape_of_a_group_clips_all_in_it_with_its_fill_rule() {
+    let group = |clip: &str| {
+        format!(
+            "<g opacity='.9' style='clip-path:{clip}'><rect width='20' height='40'/>\
+             <rect x='20' width='20' height='40'/></g>"
+        )
+    };
+    let ring = "\"M0 0h40v40h-40zM10 10h20v20h-20z\"";
+    let at = [(5, 5), (20, 20), (35, 35)];
+    let rule = |r: &str| painted(&group(&format!("path({r}{ring})")), at);
+    assert_eq!(rule("evenodd, "), [true, false, true]);
+    assert_eq!(rule(""), [true; 3]);
+    // The box with the stroke is the default.
+    let stroked = |clip: &str| {
+        let s = "stroke='red' stroke-width='10'";
+        let r = format!("<rect x='10' y='10' width='20' height='20' {s} clip-path='{clip}'/>");
+        painted(&r, [(7, 7), (17, 17)])
+    };
+    assert_eq!(stroked("inset(0 20px 20px 0)"), [true, false]);
+    assert_eq!(stroked("inset(0 10px 10px 0) fill-box"), [false, true]);
+    let of_group = |clip: &str| {
+        let r = "<rect x='10' y='10' width='20' height='20' stroke='red' stroke-width='10'/>";
+        painted(
+            &format!("<g clip-path='{clip}'>{r}</g>"),
+            [(7, 7), (17, 17)],
+        )
+    };
+    assert_eq!(of_group("inset(0 20px 20px 0)"), [true, false]);
+    assert_eq!(of_group("inset(0 10px 10px 0) fill-box"), [false, true]);
+    // Without a stroke the two are the same.
+    let r = "<rect x='10' y='10' width='20' height='20' stroke-width='10' \
+             clip-path='inset(0 10px 10px 0)'/>";
+    assert_eq!(
+        painted(r, [(7, 7), (17, 17), (22, 22)]),
+        [false, true, false]
+    );
+}

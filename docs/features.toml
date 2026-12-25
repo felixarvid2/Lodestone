@@ -775,7 +775,7 @@ note = "`auto | rect(<top>, <right>, <bottom>, <left>)`, with or without commas,
 [[category.feature]]
 name = "`clip-path` (basic shapes)"
 status = "supported"
-note = "inset() (with round), circle(), ellipse(), polygon() (at most 1024 points) and a geometry box (border/padding/content/margin-box, alone or with a shape); anti-aliased, clips descendants and hit testing; a stacking context, not a containing block; `path()` (computes to the same `shape()`) and the SVG boxes (which stand for the CSS boxes); no url(), ignored on non-atomic inline elements; past the layer limits the element paints nothing"
+note = "inset() (with round), circle(), ellipse(), polygon() (at most 1024 points) and a geometry box (border/padding/content/margin-box, alone or with a shape); anti-aliased, clips descendants and hit testing; a stacking context, not a containing block; `path()` (computes to the same `shape()`) and the SVG boxes (which stand for the CSS boxes); inside an `<svg>` elements take `url()` of a `<clipPath>`, `path()`, `polygon()`, `circle()`, `ellipse()`, `inset()` (corners not rounded) and the SVG boxes, by default the stroke box; elsewhere no url(), ignored on non-atomic inline elements; past the layer limits the element paints nothing"
 
 [[category.feature]]
 name = "`mask-image` and the `mask-*` properties (gradient and image masks)"
