@@ -42,6 +42,7 @@ revised by adding a new entry that supersedes it; old entries are kept.
 | D31 | A blank frame has a document its page can fill | Accepted; the real one by D33 where the frame runs scripts |
 | D32 | WebAssembly: our own interpreter, `wasmparser` to validate | Accepted |
 | D33 | Documents of one origin in a page share a script engine | Accepted (supersedes D18 and D31 in part) |
+| D34 | A page's dates are in the machine's time zone | Accepted |
 
 ## D1: Separate repository, no Ferrite dependency
 
@@ -864,3 +865,19 @@ moment a script asks for it, so its context can be made inside a call (`frames::
 loads something has none until that is there. `document.write()` writes the document of a frame.
 The parser of a frame stops at its scripts, as the page's does, so a frame script no longer sees the
 whole frame document as D18 says.
+
+## D34: A page's dates are in the machine's time zone
+
+Date: 2026-12-25
+
+**Context.** `Intl` used UTC unless a page named a zone, so that a page would not learn the machine's.
+But `Date` follows the machine (`getHours()`, `getTimezoneOffset()`), so a page learned the offset
+anyway, while the dates it wrote with `toLocaleString()` were an hour or two wrong in Sweden.
+
+**Decision.** `Intl` and `document.lastModified` use the machine's zone, as other browsers do. The owner
+chose it. The name comes from `TZ`, `/etc/localtime` or `/etc/timezone`, and counts only if it has the
+offset that `Date` has. The offsets are those of `Date`, so that the two never disagree.
+
+**Consequences.** A page can read the name of the zone (`Europe/Stockholm`), which says more than the
+offset. The language stays `en-US` whatever the machine's is. On Windows the engine does not read the
+system's zone, so dates there are in UTC unless `TZ` is set.
