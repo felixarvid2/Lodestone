@@ -2255,8 +2255,8 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                 names.add(all.sib);
                 f.text |= all.text;
                 f.dir |= all.dir;
-                // The text next to an anchor can change what is in it (`dir=auto` above both).
-                f.global |= all.dir;
+                // The text next to an anchor can change what is in it, but only below something
+                // that takes its direction from its text, where any change restyles everything.
                 f.form |= all.form;
                 f.user_validity |= all.user_validity;
                 let rule = HasRule {

@@ -267,6 +267,14 @@ const DIR_SHEET: &str = "
     li:not(:dir(ltr)) li { width: 5px }
     ";
 
+/// The direction of what an element has in it; `run` changes `dir` attributes with it too.
+const HAS_DIR_SHEET: &str = "
+    .a:has(.b:dir(ltr)) { margin: 3px }
+    .a:has(.b:dir(rtl)) > * { color: #f00 }
+    :has(+ :dir(rtl)) { padding: 2px }
+    li:has(~ .c :not(:dir(ltr))) span { height: 4px }
+    ";
+
 /// Namespaces in every position; only with this sheet `run` also adds XML elements and changes
 /// `xmlns` attributes.
 const NAMESPACE_SHEET: &str = "
@@ -542,7 +550,7 @@ fn run(seed: u64, css: &str, size: usize, steps: usize) -> Stats {
         let before = snapshot(&doc, &styled);
         for _ in 0..batch_len {
             mutate(&mut rng, &mut doc);
-            if css == DIR_SHEET && rng.below(3) == 0 {
+            if (css == DIR_SHEET || css == HAS_DIR_SHEET) && rng.below(3) == 0 {
                 let n = *rng.pick(&elements(&doc));
                 match rng.below(4) {
                     0 => _ = doc.remove_attribute(n, "dir"),
@@ -1107,6 +1115,11 @@ fn incremental_equals_full_with_directions() {
         stats.add(&run(seed, DIR_SHEET, 30, 40));
     }
     assert!(stats.incremental > stats.fallback, "{stats:?}");
+    let mut stats = Stats::default();
+    for seed in 700..=760 {
+        stats.add(&run(seed, HAS_DIR_SHEET, 30, 40));
+    }
+    assert!(stats.incremental > 200, "{stats:?}");
 }
 
 /// The namespace of an XML element, which its ancestors declare.

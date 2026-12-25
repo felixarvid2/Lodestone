@@ -1542,7 +1542,8 @@ mod tests {
         let f = features("p:dir(rtl) { color: red }");
         assert!(f.anc.attr_matters("dir") && f.sib.attr_matters("dir"));
         assert!(f.dir && f.text && !f.global);
-        assert!(features(":has(:dir(rtl)) { color: red }").global);
+        let f = features(":has(:dir(rtl)) { color: red }");
+        assert!(f.dir && f.text && !f.global);
     }
 
     #[test]
