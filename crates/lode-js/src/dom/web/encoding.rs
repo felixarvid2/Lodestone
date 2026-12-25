@@ -14,8 +14,8 @@ use boa_engine::{
 use boa_gc::{Finalize, Trace};
 use encoding_rs::{CoderResult, Decoder, DecoderResult, Encoding};
 
-use super::{MAX_BYTES, input, limit};
-use crate::dom::{getter, illegal, method, type_error};
+use super::{MAX_BYTES, attribute, input, limit};
+use crate::dom::{illegal, method, type_error};
 
 #[derive(JsData, Trace, Finalize)]
 struct Encoder;
@@ -157,29 +157,70 @@ pub(super) fn bytes(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
     bytes_up_to(value, MAX_BYTES, ctx)?.ok_or_else(limit)
 }
 
+/// File API and Encoding copy the bytes available after argument conversion.
+/// A detached source contributes zero bytes. Transfer callers still reject it.
+pub(super) fn available_bytes(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
+    copy_bytes(value, MAX_BYTES, Detached::Empty, ctx)?.ok_or_else(limit)
+}
+
 /// The bytes of a buffer or a view of one, `None` when they are more than `max`.
 pub(super) fn bytes_up_to(
     value: &JsValue,
     max: usize,
     ctx: &mut Context,
 ) -> JsResult<Option<Vec<u8>>> {
+    copy_bytes(value, max, Detached::Reject, ctx)
+}
+
+enum Detached {
+    Reject,
+    Empty,
+}
+
+fn copy_bytes(
+    value: &JsValue,
+    max: usize,
+    detached: Detached,
+    ctx: &mut Context,
+) -> JsResult<Option<Vec<u8>>> {
     let o = value.as_object().ok_or_else(illegal)?;
-    let (buf, offset, len) = if let Ok(a) = JsTypedArray::from_object(o.clone()) {
+    // DataView properties can be shadowed on the instance. Use the original
+    // accessors even when a page has also replaced the prototype getters.
+    let view_field = |name: &'static str, ctx: &mut Context| {
+        super::Lazy::of(ctx)?
+            .record()
+            .get(JsString::from(name), ctx)?
+            .as_callable()
+            .ok_or_else(illegal)?
+            .call(&JsValue::undefined(), std::slice::from_ref(value), ctx)
+    };
+    let typed = JsTypedArray::from_object(o.clone()).ok();
+    let view = typed.is_none() && JsDataView::from_object(o.clone()).is_ok();
+    let backing = if let Some(array) = &typed {
+        array.buffer(ctx)?.as_object().ok_or_else(illegal)?
+    } else if view {
+        view_field("dataViewBuffer", ctx)?
+            .as_object()
+            .ok_or_else(illegal)?
+    } else {
+        o
+    };
+    let buf = JsArrayBuffer::from_object(backing)?;
+    if buf.is_detached(ctx) {
+        return match detached {
+            Detached::Empty => Ok(Some(Vec::new())),
+            Detached::Reject => Err(illegal()),
+        };
+    }
+    let (offset, len) = if let Some(array) = typed {
+        (array.byte_offset(ctx)?, array.byte_length(ctx)?)
+    } else if view {
         (
-            JsArrayBuffer::from_object(a.buffer(ctx)?.as_object().ok_or_else(illegal)?)?,
-            a.byte_offset(ctx)?,
-            a.byte_length(ctx)?,
-        )
-    } else if let Ok(v) = JsDataView::from_object(o.clone()) {
-        (
-            JsArrayBuffer::from_object(v.buffer(ctx)?.as_object().ok_or_else(illegal)?)?,
-            v.byte_offset(ctx)? as usize,
-            v.byte_length(ctx)? as usize,
+            view_field("dataViewOffset", ctx)?.to_length(ctx)? as usize,
+            view_field("dataViewLength", ctx)?.to_length(ctx)? as usize,
         )
     } else {
-        let b = JsArrayBuffer::from_object(o)?;
-        let len = b.byte_length(ctx);
-        (b, 0, len)
+        (0, buf.byte_length(ctx))
     };
     if len > max {
         return Ok(None);
@@ -209,7 +250,13 @@ fn decode(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
         }
     }
     let stream = option(args.get(1), "stream", ctx)?;
-    let bytes = bytes(input, ctx)?;
+    // A BufferSource detached during dictionary conversion contributes
+    // no bytes. Still run the decoder to flush any pending sequence.
+    let bytes = if input.is_undefined() {
+        Vec::new()
+    } else {
+        available_bytes(input, ctx)?
+    };
     decoder(this, |d| {
         let mut engine = d.stream.take().unwrap_or_else(|| {
             if d.ignore_bom {
@@ -250,27 +297,43 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
         }),
     );
     e.name("TextEncoder").length(0);
-    getter(&mut e, "encoding", |this, _, _| {
-        encoder(this)?;
-        Ok(js_string!("utf-8").into())
-    });
+    attribute(
+        &mut e,
+        "encoding",
+        |this, _, _| {
+            encoder(this)?;
+            Ok(js_string!("utf-8").into())
+        },
+        None,
+    );
     method(&mut e, "encode", 0, encode);
     method(&mut e, "encodeInto", 2, encode_into);
     let ctor = e.build().constructor();
     ctx.register_global_property(js_string!("TextEncoder"), ctor, attr)?;
     let mut d = ConstructorBuilder::new(ctx, NativeFunction::from_fn_ptr(construct));
     d.name("TextDecoder").length(0);
-    getter(&mut d, "encoding", |this, _, _| {
-        decoder(this, |d| {
-            Ok(JsString::from(d.encoding.name().to_ascii_lowercase()).into())
-        })
-    });
-    getter(&mut d, "fatal", |this, _, _| {
-        decoder(this, |d| Ok(d.fatal.into()))
-    });
-    getter(&mut d, "ignoreBOM", |this, _, _| {
-        decoder(this, |d| Ok(d.ignore_bom.into()))
-    });
+    attribute(
+        &mut d,
+        "encoding",
+        |this, _, _| {
+            decoder(this, |d| {
+                Ok(JsString::from(d.encoding.name().to_ascii_lowercase()).into())
+            })
+        },
+        None,
+    );
+    attribute(
+        &mut d,
+        "fatal",
+        |this, _, _| decoder(this, |d| Ok(d.fatal.into())),
+        None,
+    );
+    attribute(
+        &mut d,
+        "ignoreBOM",
+        |this, _, _| decoder(this, |d| Ok(d.ignore_bom.into())),
+        None,
+    );
     method(&mut d, "decode", 0, decode);
     let ctor = d.build().constructor();
     ctx.register_global_property(js_string!("TextDecoder"), ctor, attr)

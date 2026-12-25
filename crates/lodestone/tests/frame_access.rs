@@ -417,6 +417,46 @@ fn a_frame_a_script_took_out_is_closed_at_once() {
 }
 
 #[test]
+fn discarded_blank_frames_leave_room_in_the_same_script_but_live_frames_still_count() {
+    big_stack(|| {
+        // Create the other live documents before the turn under test. Even a
+        // debug build then needs to initialize only two new realms in it.
+        let mut html = "<body>".to_string();
+        for _ in 1..lodestone::MAX_SCRIPTED_FRAMES {
+            html.push_str("<iframe srcdoc='<title>kept</title>'></iframe>");
+        }
+        let (mut v, _) = lines(page(&html), 0);
+        let log = eval(
+            &mut v,
+            r#"
+            const kept = document.querySelector("iframe"), w = kept.contentWindow;
+            const add = () => document.body.appendChild(document.createElement("iframe"));
+            const first = add(), old = first.contentWindow, oldDoc = first.contentDocument;
+            oldDoc.title = "gone";
+            const next = add();
+            // An inert blank document can still exist without a script realm.
+            console.log(next.contentWindow.DOMException === undefined);
+            first.remove();
+            const fresh = next.contentWindow;
+            console.log(fresh !== old, old.closed, oldDoc.title, fresh.document.title === "");
+            try { fresh.location = "http://[" }
+            catch(e) { console.log(e instanceof fresh.DOMException, e.name) }
+            console.log(kept.contentWindow === w, w.closed, w.document.title);
+        "#,
+        );
+        assert_eq!(
+            log,
+            [
+                "true",
+                "true true gone true",
+                "true SyntaxError",
+                "true false kept"
+            ]
+        );
+    });
+}
+
+#[test]
 fn a_frame_without_a_source_can_be_filled_at_once() {
     big_stack(|| {
         let mock = page(

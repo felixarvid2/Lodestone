@@ -424,7 +424,19 @@ pub(super) fn attribute_value(
     {
         return Ok(s.to_std_string_escaped());
     }
-    Ok(value.to_string(ctx)?.to_std_string_escaped())
+    let value = value.to_string(ctx)?;
+    // URL attributes are read as scalar values. A lone surrogate is a
+    // replacement character, never a backslash followed by a path segment.
+    if name.eq_ignore_ascii_case("href")
+        && read(shared, id, |d| {
+            d.element(id).is_some_and(|e| {
+                e.namespace == Namespace::Html && matches!(e.name.as_str(), "a" | "area" | "base")
+            })
+        })?
+    {
+        return Ok(value.to_std_string_lossy());
+    }
+    Ok(value.to_std_string_escaped())
 }
 
 /// The Trusted Types sink of setting the attribute `name` of the element (Trusted

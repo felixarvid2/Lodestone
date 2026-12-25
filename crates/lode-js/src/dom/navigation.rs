@@ -702,12 +702,6 @@ pub(super) fn font_url(s: &Shared, input: &str) -> Option<Url> {
     base_uri(s)?.join(input).ok()
 }
 
-/// Where the `href` of a link goes.
-pub(super) fn link_url(s: &Shared, input: &str) -> Option<Url> {
-    let navigation = s.navigation.borrow();
-    resolve(s, &navigation.as_ref()?.borrow(), input).ok()
-}
-
 pub(super) fn base_uri(s: &Shared) -> Option<Url> {
     let navigation = s.navigation.borrow();
     let n = navigation.as_ref()?.borrow();

@@ -507,6 +507,21 @@ impl WindowTree {
         WindowTree::bury(tree);
     }
 
+    /// Before the next layout, a script can insert and remove many blank
+    /// frames. Only inspect the caller's early windows, a set bounded by
+    /// the scripted-frame limit. Keep other documents' node IDs separate.
+    fn discard_detached_blanks(&mut self, owner: WindowId, doc: &Document) -> bool {
+        let before = self.gone.len();
+        let stale = self.early.extract_if(|&(parent, node), _| {
+            parent == owner && (!doc.contains(node) || !doc.is_inclusive_ancestor(doc.root(), node))
+        });
+        for (key, early) in stale {
+            self.frames.remove(&key);
+            self.gone.push(early);
+        }
+        self.gone.len() != before
+    }
+
     /// Drops the documents that [`WindowTree::gone`] has.
     fn bury(tree: &Tree) {
         // The borrow ends before the documents do.
@@ -1089,8 +1104,23 @@ impl WindowsHost for ContextWindows {
                 let frame = tree.frame_window(self.own, iframe);
                 frame.blank.then_some(frame.id)?
             };
-            if tree.windows.contains_key(&id) || !frames::early::fits(tree.nurseries.len()) {
+            if tree.windows.contains_key(&id) {
                 return None;
+            }
+            if !frames::early::fits(tree.nurseries.len()) {
+                if !tree.discard_detached_blanks(self.own, doc) {
+                    return None;
+                }
+                // Dropping a window releases its slot and can close nested
+                // windows. Never hold the tree borrow through that work.
+                drop(tree);
+                WindowTree::bury(&self.tree);
+                tree = self.tree.borrow_mut();
+                if !frames::early::fits(tree.nurseries.len())
+                    || tree.windows.get(&self.own)?.document != self.document
+                {
+                    return None;
+                }
             }
             tree.nurseries.get(&self.own)?.clone()
         };

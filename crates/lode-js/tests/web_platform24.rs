@@ -113,6 +113,34 @@ fn web_crypto_vectors_and_key_usage() {
 }
 
 #[test]
+fn urlpattern_groups_are_web_idl_records_and_capture_names_are_own_data_properties() {
+    check(
+        r###"
+        const p=new URLPattern({pathname:"/:__proto__/:constructor/:capture/:last?"});
+        let writes=0,groups;
+        Object.defineProperty(Object.prototype,"capture",{configurable:true,set(){writes++}});
+        try {
+            groups=p.exec({pathname:"/one/two/three"}).pathname.groups;
+        } finally {
+            delete Object.prototype.capture;
+        }
+        ok(Object.getPrototypeOf(groups)===Object.prototype,"ordinary record");
+        ok(groups.hasOwnProperty("__proto__")&&groups.__proto__==="one","prototype key");
+        ok(groups.constructor==="two"&&groups.capture==="three"&&writes===0,"data keys");
+        ok(groups.hasOwnProperty("last")&&groups.last===undefined,"unmatched capture");
+        for(const key of ["__proto__","constructor","capture","last"]){
+            const d=Object.getOwnPropertyDescriptor(groups,key);
+            ok(d.enumerable&&d.writable&&d.configurable,key);
+        }
+        groups.capture="changed";
+        const r=p.exec({pathname:"/one/two/three"});
+        ok(r.pathname.groups.capture==="three","fresh result");
+        ok(r.protocol.groups.hasOwnProperty(0),"unnamed capture");
+        "###,
+    );
+}
+
+#[test]
 fn urlpattern_components_modifiers_and_limits() {
     check(
         r###"

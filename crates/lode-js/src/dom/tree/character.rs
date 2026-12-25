@@ -282,6 +282,7 @@ pub(in crate::dom) fn text_members(b: &mut Builder<'_>) {
 
 /// `ProcessingInstruction.prototype`. No instruction applies a style sheet through `sheet`.
 pub(in crate::dom) fn instruction_members(b: &mut Builder<'_>) {
+    super::instruction::members(b);
     getter(b, "target", |this, _, _| {
         let (id, s) = this_wrapper(this)?;
         let target = read(&s, id, |d| match d.data(id) {
