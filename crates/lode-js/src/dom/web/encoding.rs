@@ -142,6 +142,12 @@ pub(super) fn bytes(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
     bytes_up_to(value, MAX_BYTES, ctx)?.ok_or_else(limit)
 }
 
+/// File API and Encoding copy the bytes available after argument conversion.
+/// A detached source contributes zero bytes. Transfer callers still reject it.
+pub(super) fn available_bytes(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
+    copy_bytes(value, MAX_BYTES, Detached::Empty, ctx)?.ok_or_else(limit)
+}
+
 /// The bytes of a buffer or a view of one, `None` when they are more than `max`.
 pub(super) fn bytes_up_to(
     value: &JsValue,
@@ -234,7 +240,7 @@ fn decode(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     let bytes = if input.is_undefined() {
         Vec::new()
     } else {
-        copy_bytes(input, MAX_BYTES, Detached::Empty, ctx)?.ok_or_else(limit)?
+        available_bytes(input, ctx)?
     };
     decoder(this, |d| {
         let mut engine = d.stream.take().unwrap_or_else(|| {

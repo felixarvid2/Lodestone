@@ -39,6 +39,38 @@ fn run(script: &'static str) {
 }
 
 #[test]
+fn blob_parts_convert_before_options_but_copy_after_getters() {
+    run(r#"
+const log=[],view=new Uint8Array([5,6]);
+const part={toString(){log.push("part");return "!\r\n"}};
+const name={toString(){log.push("name");return "file.txt"}};
+const file=new File([view,part],name,{
+    get endings(){log.push("endings");return "native"},
+    get type(){log.push("type");return null},
+    get lastModified(){log.push("time");view[0]=8;return 7}
+});
+check(log.join()==="part,name,endings,type,time","order");
+check(file instanceof Blob&&file.name==="file.txt"&&file.lastModified===7&&file.type==="null","metadata");
+check((await file.bytes()).join()==="8,6,33,10","copy");
+const detached=new Blob([file,new DataView(view.buffer),view,"?"],{
+    get type(){structuredClone(view.buffer,{transfer:[view.buffer]});return ""}
+});
+check((await detached.bytes()).join()==="8,6,33,10,63","detached");
+const b=new Blob(["abcdef"]);
+check(await b.slice(1.5,4.5).text()==="cd","even");
+check(await b.slice(-3.5,-1.5).text()==="cd","negative");
+check(await b.slice(-Infinity,Infinity).text()==="abcdef","infinite");
+for(const fn of [()=>new File(undefined,"x"),()=>new Blob([],true),
+    ()=>new File([],"",{endings:null}),()=>b.slice(0,1,Symbol()),
+    ()=>new Blob([Symbol()],{get type(){throw Error("early getter")}})]){
+    try {fn();throw Error("accepted bad arguments")}catch(e){check(e instanceof TypeError,"conversion")}
+}
+try{new Blob(Array(4097).fill(""));throw Error("accepted too many parts")}
+catch(e){check(e.name==="QuotaExceededError","parts cap")}
+"#);
+}
+
+#[test]
 fn blob_streams_read_private_ranges_and_flush_split_utf8() {
     run(r#"
 const source=new File(["\uFEFF","a".repeat(65532),"😀",new Uint8Array([0xe2,0x82])],"file",

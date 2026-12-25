@@ -2441,9 +2441,12 @@ A detached ARIA lookup examines at most 8192 descendant elements for each of 256
 
 Immutable blob data is limited to 4096 parts and 16 MiB per object with a
 64 MiB per-context total: a page can hold as much in its own arrays, and the renderer's
-address space bounds both. Failed part conversion releases the partial allocation.
-Blob data stays in memory. There is no filesystem access or binary request
-upload path. The idle queue has 4096 slots. Remaining frame
+address space bounds both. Argument conversion stages at most 32 Mi UTF-16
+code units of text across the parts, allowing for CRLF pairs that become a
+single byte. Failed part conversion releases the partial allocation.
+Blob streams copy at most 1 MiB per byte pull or 64 KiB per text pull.
+Blob data stays in memory. Uploads go through the Fetch host and do not
+grant filesystem access. The idle queue has 4096 slots. Remaining frame
 time is rounded down to whole milliseconds.
 
 ### `blob:` URLs (`lode_net::blob`, `lodestone::script_fetch`, `lodestone::images`, `lodestone::script_loader`, `lodestone::stylesheets`, `lodestone::fonts`, `lodestone::frames`)

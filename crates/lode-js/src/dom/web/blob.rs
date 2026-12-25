@@ -59,19 +59,27 @@ fn append(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
         .ok_or_else(illegal)?;
     let value = args.get(1).ok_or_else(illegal)?;
     let part = if let Some(s) = value.as_string() {
-        if s.len() > MAX_BYTES {
+        let native = args.get(2).and_then(JsValue::as_boolean) == Some(true);
+        // Each CRLF pair may become one byte. Bound the input before
+        // conversion and charge only the resulting bytes below.
+        if s.len() > if native { 2 * MAX_BYTES } else { MAX_BYTES } {
             return Err(errors::exception(
                 &exception_proto(ctx)?,
                 "QuotaExceededError",
                 "Blob byte limit",
             ));
         }
-        s.to_std_string_lossy().into_bytes()
+        let text = s.to_std_string_lossy();
+        if native && text.contains('\r') {
+            text.replace("\r\n", "\n").replace('\r', "\n").into_bytes()
+        } else {
+            text.into_bytes()
+        }
     } else if let Some(obj) = value.as_object().filter(|o| o.is::<Data>()) {
         let d = obj.downcast_ref::<Data>().ok_or_else(illegal)?;
         range(&d.bytes.borrow(), &args[2..])?.to_vec()
     } else {
-        encoding::bytes(value, ctx)?
+        encoding::available_bytes(value, ctx)?
     };
     let d = target.downcast_ref::<Data>().ok_or_else(illegal)?;
     let mut b = d.bytes.borrow_mut();
