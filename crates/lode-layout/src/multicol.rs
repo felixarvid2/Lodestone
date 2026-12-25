@@ -41,10 +41,11 @@
 use std::collections::BTreeMap;
 
 use lode_css::{
-    BorderRadius, BreakBetween, BreakInside, ColumnFill, ComputedStyle, Display, Float,
-    MAX_COLUMN_COUNT, Overflow, Position,
+    BorderRadius, BreakBetween, BreakInside, ColumnFill, ColumnSpan, ComputedStyle, Display, Float,
+    LengthPercentage, LengthPercentageAuto, MAX_COLUMN_COUNT, Overflow, Position,
 };
 
+use crate::box_gen::{AbsChild, BoxContent, BoxNode};
 use crate::text_system::{finite, non_negative};
 use crate::{BoxKind, Children, Dimensions, EdgeSizes, LayoutBox, LineBox, Rect, translate};
 
@@ -54,7 +55,7 @@ pub(crate) const MAX_COLUMNS: usize = MAX_COLUMN_COUNT as usize;
 /// act as `column-span: none`.
 pub(crate) const MAX_SPANNERS: usize = 64;
 /// Boxes nested deeper than this inside a container are not cut across columns.
-const MAX_FRAG_DEPTH: usize = 64;
+pub(crate) const MAX_FRAG_DEPTH: usize = 64;
 /// Bisection steps of the balancing search.
 const BALANCE_STEPS: usize = 40;
 /// Tolerance for comparing positions.
@@ -103,6 +104,355 @@ pub(crate) fn resolve_columns(
         count: n as usize,
         width: non_negative(finite(width)),
     }
+}
+
+/// A block-level in-flow child with `column-span: all` (a float is not a spanner).
+pub(crate) fn is_spanner(child: &BoxNode) -> bool {
+    child.style.column_span == ColumnSpan::All && child.style.float == Float::None
+}
+
+/// Whether `s` is a multicol container laid out by [`crate::block`]: flex, grid and table
+/// containers are laid out by their own modules even when they set `column-count` or
+/// `column-width`.
+fn is_multicol_container(s: &ComputedStyle) -> bool {
+    s.is_multicol()
+        && !s.display.is_table()
+        && !s.display.is_table_internal()
+        && !s.is_grid_layout()
+        && !matches!(s.display, Display::Flex | Display::InlineFlex)
+}
+
+/// Whether a `column-span: all` descendant can be promoted through `w`: an in-flow block-level
+/// box (a float included) whose children are block boxes. Flex, grid, table, replaced, inner
+/// multicol and out-of-flow boxes are boundaries: a spanner inside one stays there.
+fn promotes_through(w: &BoxNode) -> bool {
+    let s = &w.style;
+    matches!(
+        s.display,
+        Display::Block
+            | Display::FlowRoot
+            | Display::ListItem
+            | Display::FlowRootListItem
+            | Display::RunIn
+    ) && !s.is_multicol()
+        && !crate::box_gen::is_out_of_flow(s)
+        && !matches!(
+            w.extra.as_deref(),
+            Some(crate::box_gen::BoxExtra::Replaced(_))
+        )
+        && matches!(&w.content, BoxContent::Blocks(_))
+}
+
+/// A box that [`split_wrapper`] produces for the parent of a split wrapper: a fragment of the
+/// wrapper, or a promoted spanner that escapes it.
+enum Piece {
+    Normal(BoxNode),
+    Span(BoxNode),
+}
+
+/// What [`split_wrapper`] produces while walking a wrapper's children: an ordinary child box or
+/// a spanner that escapes the wrapper, each with the index of the original child it came from.
+enum Step {
+    Child(BoxNode),
+    Span(BoxNode),
+}
+
+/// One fragment of a split wrapper before it becomes a [`BoxNode`].
+struct Fragment {
+    children: Vec<BoxNode>,
+    abs: Vec<AbsChild>,
+}
+
+/// Promotes `column-span: all` spanners nested in in-flow block boxes and floats to direct
+/// children of the multicol container `b` (CSS Multicol 1 §3.1), splitting each ancestor box
+/// around them into fragments. Direct spanners and the first [`MAX_SPANNERS`] descendants in
+/// tree order are promoted; later ones stay where they are and act as `column-span: none`.
+///
+/// The work is a single iterative pre-order walk of the box tree, and each wrapper is visited
+/// once by [`split_wrapper`], so promotion is linear in the boxes of the container. Promotion
+/// descends at most [`MAX_FRAG_DEPTH`] wrapper levels (like the column cut). An ancestor split
+/// into several fragments loses its margin, border, padding and rounded corners on the cut side
+/// (like a box sliced across columns), keeps its out-of-flow children with the fragment they
+/// were anchored in, and is dropped on a side that holds no child unless it has a visible edge
+/// there. A spanner inside a flex, grid, table, replaced, out-of-flow or inner multicol box, or
+/// nested deeper than [`MAX_FRAG_DEPTH`] wrappers, is not promoted (those are boundaries).
+pub(crate) fn promote_spanners(root: &mut BoxNode) {
+    // Pre-order, iterative: an outer multicol container is transformed before its children,
+    // and the boxes it leaves in the tree (including inner multicol containers) are then
+    // visited and transformed in turn. An explicit stack keeps the walk within a fixed frame.
+    let mut stack = vec![root];
+    while let Some(b) = stack.pop() {
+        if is_multicol_container(&b.style) {
+            promote_container(b);
+        }
+        match &mut b.content {
+            BoxContent::Blocks(children) => stack.extend(children.iter_mut()),
+            BoxContent::Inline(items) => {
+                for item in items.iter_mut() {
+                    if let crate::box_gen::InlineItem::Atomic(a) = item {
+                        stack.push(&mut a.node);
+                    }
+                }
+            }
+        }
+        stack.extend(b.abs.iter_mut().map(|a| &mut a.node));
+    }
+}
+
+/// Promotes the nested spanners of the multicol container `b` into its direct children.
+fn promote_container(b: &mut BoxNode) {
+    let BoxNode {
+        content,
+        abs: box_abs,
+        ..
+    } = b;
+    let BoxContent::Blocks(children) = content else {
+        return;
+    };
+    let old = std::mem::take(children);
+    let mut cap = MAX_SPANNERS;
+    let mut out = Vec::with_capacity(old.len());
+    // Where each boundary between the original children ends up after fragments and promoted
+    // spanners are inserted (the out-of-flow children anchor to these boundaries).
+    let mut bounds = Vec::with_capacity(old.len() + 1);
+    for child in old {
+        bounds.push(out.len());
+        if cap > 0 && is_spanner(&child) {
+            cap -= 1;
+            out.push(child);
+        } else if cap > 0 && promotes_through(&child) {
+            for piece in split_wrapper(child, &mut cap, 1) {
+                match piece {
+                    Piece::Normal(c) | Piece::Span(c) => out.push(c),
+                }
+            }
+        } else {
+            out.push(child);
+        }
+    }
+    bounds.push(out.len());
+    for a in box_abs.iter_mut() {
+        let at = a.anchor.min(bounds.len().saturating_sub(1));
+        a.anchor = bounds.get(at).copied().unwrap_or(0);
+    }
+    *children = out;
+}
+
+/// Splits the wrapper `w` around the `column-span: all` descendants it contains, returning the
+/// order in which its fragments and promoted spanners take its place (a single unchanged
+/// [`Piece::Normal`] when it holds none). `cap` is the remaining spanner budget of the multicol
+/// container and is decremented for each spanner promoted. `depth` bounds the recursion at
+/// [`MAX_FRAG_DEPTH`] levels, like the fragment depth of the column cut.
+fn split_wrapper(mut w: BoxNode, cap: &mut usize, depth: usize) -> Vec<Piece> {
+    let BoxContent::Blocks(children) =
+        std::mem::replace(&mut w.content, BoxContent::Blocks(Vec::new()))
+    else {
+        return vec![Piece::Normal(w)];
+    };
+    let n = children.len();
+    let mut steps: Vec<(usize, Step)> = Vec::with_capacity(n);
+    for (k, child) in children.into_iter().enumerate() {
+        if *cap > 0 && is_spanner(&child) {
+            *cap -= 1;
+            steps.push((k, Step::Span(child)));
+        } else if *cap > 0 && depth < MAX_FRAG_DEPTH && promotes_through(&child) {
+            let pieces = split_wrapper(child, cap, depth + 1);
+            let mut split = false;
+            for piece in &pieces {
+                if matches!(piece, Piece::Span(_)) {
+                    split = true;
+                }
+            }
+            if split {
+                for piece in pieces {
+                    match piece {
+                        Piece::Normal(c) => steps.push((k, Step::Child(c))),
+                        Piece::Span(s) => steps.push((k, Step::Span(s))),
+                    }
+                }
+            } else if let Some(Piece::Normal(c)) = pieces.into_iter().next() {
+                steps.push((k, Step::Child(c)));
+            }
+        } else {
+            steps.push((k, Step::Child(child)));
+        }
+    }
+    if !steps.iter().any(|(_, s)| matches!(s, Step::Span(_))) {
+        let children: Vec<BoxNode> = steps
+            .into_iter()
+            .filter_map(|(_, step)| match step {
+                Step::Child(c) => Some(c),
+                Step::Span(_) => None,
+            })
+            .collect();
+        w.content = BoxContent::Blocks(children);
+        return vec![Piece::Normal(w)];
+    }
+    // The out-of-flow children of the wrapper, grouped by the boundary they anchor to.
+    let mut buckets: BTreeMap<usize, Vec<AbsChild>> = BTreeMap::new();
+    for a in std::mem::take(&mut w.abs) {
+        buckets.entry(a.anchor.min(n)).or_default().push(a);
+    }
+    // A side of the wrapper with no content but with a visible block-start / block-end edge
+    // still gets an empty fragment, so that the edge stays on its side of the spanner.
+    let top_edge = has_vertical_edge(&w.style, true);
+    let bottom_edge = has_vertical_edge(&w.style, false);
+    enum Slot {
+        Frag(Fragment),
+        Span(BoxNode),
+    }
+    let mut slots: Vec<Slot> = Vec::with_capacity(steps.len());
+    let mut cur_children: Vec<BoxNode> = Vec::new();
+    let mut cur_abs: Vec<AbsChild> = Vec::new();
+    let flush =
+        |slots: &mut Vec<Slot>, cur_children: &mut Vec<BoxNode>, cur_abs: &mut Vec<AbsChild>| {
+            if !cur_children.is_empty() || !cur_abs.is_empty() {
+                slots.push(Slot::Frag(Fragment {
+                    children: std::mem::take(cur_children),
+                    abs: std::mem::take(cur_abs),
+                }));
+            }
+        };
+    for (origin, step) in steps {
+        while let Some(&key) = buckets.keys().next() {
+            if key > origin {
+                break;
+            }
+            if let Some(v) = buckets.remove(&key) {
+                for mut a in v {
+                    a.anchor = cur_children.len();
+                    cur_abs.push(a);
+                }
+            }
+        }
+        match step {
+            Step::Child(c) => cur_children.push(c),
+            Step::Span(s) => {
+                flush(&mut slots, &mut cur_children, &mut cur_abs);
+                if slots.is_empty() && top_edge {
+                    slots.push(Slot::Frag(Fragment {
+                        children: Vec::new(),
+                        abs: Vec::new(),
+                    }));
+                }
+                slots.push(Slot::Span(s));
+            }
+        }
+    }
+    for (_, v) in std::mem::take(&mut buckets) {
+        for mut a in v {
+            a.anchor = cur_children.len();
+            cur_abs.push(a);
+        }
+    }
+    if cur_children.is_empty() && cur_abs.is_empty() {
+        if bottom_edge && matches!(slots.last(), Some(Slot::Span(_))) {
+            slots.push(Slot::Frag(Fragment {
+                children: Vec::new(),
+                abs: Vec::new(),
+            }));
+        }
+    } else {
+        slots.push(Slot::Frag(Fragment {
+            children: cur_children,
+            abs: cur_abs,
+        }));
+    }
+    let BoxNode {
+        kind,
+        node,
+        order,
+        style,
+        mut extra,
+        inline_relative,
+        mut first_line,
+        content: _,
+        abs: _,
+    } = w;
+    let fragments = slots.iter().filter(|s| matches!(s, Slot::Frag(_))).count();
+    let mut seen = 0usize;
+    let mut out = Vec::with_capacity(slots.len());
+    for slot in slots {
+        match slot {
+            Slot::Span(s) => out.push(Piece::Span(s)),
+            Slot::Frag(f) => {
+                let first = seen == 0;
+                let last = seen + 1 == fragments;
+                seen += 1;
+                out.push(Piece::Normal(BoxNode {
+                    kind,
+                    node,
+                    order,
+                    style: fragment_style(&style, first, last),
+                    content: BoxContent::Blocks(f.children),
+                    extra: if first { extra.take() } else { None },
+                    abs: f.abs,
+                    inline_relative: inline_relative
+                        .as_ref()
+                        .map(|e| e.to_vec().into_boxed_slice()),
+                    first_line: if first { first_line.take() } else { None },
+                }));
+            }
+        }
+    }
+    out
+}
+
+/// Whether a computed length is zero.
+fn lp_zero(v: &LengthPercentage) -> bool {
+    match v {
+        LengthPercentage::Px(x) => *x == 0.0,
+        LengthPercentage::Percent(p) => *p == 0.0,
+        LengthPercentage::Calc(_) => false,
+    }
+}
+
+/// Whether a computed length or `auto` is zero.
+fn lpa_zero(v: &LengthPercentageAuto) -> bool {
+    match v {
+        LengthPercentageAuto::Px(x) => *x == 0.0,
+        LengthPercentageAuto::Percent(p) => *p == 0.0,
+        LengthPercentageAuto::Auto => true,
+        _ => false,
+    }
+}
+
+/// Whether the block-start (`top`) or block-end edge of `s` would take space or paint when the
+/// box has no content: a border, padding or margin there.
+fn has_vertical_edge(s: &ComputedStyle, top: bool) -> bool {
+    let (border, padding, margin) = if top {
+        (s.border_width.top, &s.padding.top, &s.margin.top)
+    } else {
+        (s.border_width.bottom, &s.padding.bottom, &s.margin.bottom)
+    };
+    border > 0.0 || !lp_zero(padding) || !lpa_zero(margin)
+}
+
+/// The style of a fragment of a wrapper split by `column-span: all`: a side it continues from
+/// keeps its margin, border, padding and rounded corners; a cut side loses them, as in
+/// [`slice_box`].
+fn fragment_style(style: &lode_css::SharedStyle, first: bool, last: bool) -> lode_css::SharedStyle {
+    let cut_top = !first;
+    let cut_bottom = !last;
+    if !cut_top && !cut_bottom {
+        return style.clone();
+    }
+    let mut s = style.clone();
+    if cut_top {
+        s.margin.top = LengthPercentageAuto::Px(0.0);
+        s.padding.top = LengthPercentage::Px(0.0);
+        s.border_width.top = 0.0;
+        s.border_radius.top_left = BorderRadius::ZERO.top_left;
+        s.border_radius.top_right = BorderRadius::ZERO.top_right;
+    }
+    if cut_bottom {
+        s.margin.bottom = LengthPercentageAuto::Px(0.0);
+        s.padding.bottom = LengthPercentage::Px(0.0);
+        s.border_width.bottom = 0.0;
+        s.border_radius.bottom_left = BorderRadius::ZERO.bottom_left;
+        s.border_radius.bottom_right = BorderRadius::ZERO.bottom_right;
+    }
+    s
 }
 
 /// What [`layout_columns`] needs to know about the container.

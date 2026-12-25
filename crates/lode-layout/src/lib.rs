@@ -875,8 +875,12 @@ pub(crate) fn layout_images<T: TextSystem>(
             cache.and_then(|c| c.boxes.as_ref()),
         )
     };
-    let mut root = built.and_then(|(mut root_box, layers)| {
+    let mut root = built.and_then(|(mut root_box, mut layers)| {
         propagate_overflow_boxes(doc, styles, &mut root_box);
+        multicol::promote_spanners(&mut root_box);
+        for layer in &mut layers {
+            multicol::promote_spanners(layer);
+        }
         let cb = ContainingBlock {
             x: gutter_left,
             width: inner_width,
