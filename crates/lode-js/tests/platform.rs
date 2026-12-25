@@ -1532,6 +1532,33 @@ fn registration_uses_the_document_after_reading_options() {
 }
 
 #[test]
+fn mutation_observation_captures_namespace_and_local_name_at_the_write() {
+    check(
+        r###"
+    const all=new MutationObserver(()=>{}), filtered=new MutationObserver(()=>{});
+    const element=d.createElementNS("http://www.w3.org/2000/svg","svg");
+    all.observe(element,{attributeOldValue:true});
+    filtered.observe(element,{attributeFilter:["Key","p:Key","lang"]});
+    element.setAttributeNS("urn:a","p:Key","one");
+    element.setAttributeNS("urn:a","p:Key","two");
+    element.removeAttributeNS("urn:a","Key");
+    element.setAttributeNS("urn:b","p:Key","three");
+    element.setAttributeNS("http://www.w3.org/XML/1998/namespace","xml:lang","sv");
+    element.removeAttributeNS("http://www.w3.org/XML/1998/namespace","lang");
+    element.setAttribute("Key","x");
+    element.setAttribute("Key","x");
+    element.removeAttribute("Key");
+    const r=all.takeRecords(), f=filtered.takeRecords();
+    ok(r.length===9&&r.slice(0,4).every(v=>v.attributeName==="Key"),"local name");
+    ok(r.slice(0,3).every(v=>v.attributeNamespace==="urn:a")&&r[3].attributeNamespace==="urn:b","snapshot");
+    ok(r[1].oldValue==="one"&&r[2].oldValue==="two"&&r[3].oldValue===null,"old value");
+    ok(r.slice(4,6).every(v=>v.attributeNamespace==="http://www.w3.org/XML/1998/namespace"&&v.attributeName==="lang"),"xml");
+    ok(f.length===3&&f.every(v=>v.attributeNamespace===null&&v.attributeName==="Key"),"filter");
+    "###,
+    );
+}
+
+#[test]
 fn mutation_observation_spans_multiple_transient_documents() {
     check(
         r###"

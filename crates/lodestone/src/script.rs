@@ -658,6 +658,24 @@ impl ScriptHost {
     ) {
         // Before any other script can run (an async one, below): what the parser made.
         self.note_parsed(doc, script, start);
+        // The script end tag is a microtask checkpoint. The observer sees
+        // the completed element and can alter it before prepare() checks
+        // its source against the parser snapshot and the current policy.
+        if !self.disabled
+            && self.el.is_some()
+            && doc.has_observations()
+            && doc.is_element(script, "script")
+        {
+            self.refresh_policy(doc);
+            let url = self.url();
+            self.run_task(
+                doc,
+                false,
+                url.as_ref().map_or("", |u| u.as_str()),
+                EventLoop::parser_checkpoint,
+            );
+            self.schedule_inserted(doc);
+        }
         self.run_async(doc, Duration::from_millis(4));
         self.at_insertion_point(doc, |host, doc| host.prepare(doc, script, None));
     }
@@ -699,6 +717,11 @@ impl ScriptHost {
             Some(_) => None,
         };
         if self.disabled || !doc.contains(script) || doc.in_template_contents(script) {
+            return;
+        }
+        // A callback can have removed the parser's script while a wrapper
+        // still holds its node in the arena.
+        if parsed.is_some() && !doc.is_inclusive_ancestor(doc.root(), script) {
             return;
         }
         let kind = if doc.is_element(script, "link") {

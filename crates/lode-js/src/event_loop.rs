@@ -1417,6 +1417,29 @@ impl<'c> Loop<'c> {
         self.run_script_at(source, line, column)
     }
 
+    /// Run pending microtasks at the parser's script end tag, before the
+    /// script is prepared. No timer, import or other queued task runs here.
+    pub fn parser_checkpoint(&mut self) -> Result<TaskReport, QueueError> {
+        if self.js.is_poisoned() {
+            return Err(QueueError::Poisoned);
+        }
+        self.state.nesting.set(0);
+        self.js.last_throw = None;
+        self.js.checkpoint_error = false;
+        self.js.checkpoint_job = None;
+        self.js.set_current_script(None);
+        let deadline = self.js.limits.deadline.map(|d| Instant::now() + d);
+        let drained = self.js.drain_jobs(deadline);
+        self.js.mark_checkpoint_error(&drained);
+        self.js.abort_dispatches();
+        let result = self.handle_exception(drained.map(|()| Value::Undefined));
+        self.end_of_task();
+        Ok(TaskReport {
+            source: TaskSource::Script,
+            result,
+        })
+    }
+
     /// Enable on-demand module imports without allowing I/O in the engine.
     pub fn enable_imports(&mut self, host: crate::modules::ImportHost) {
         self.js.modules.set_host(host);
