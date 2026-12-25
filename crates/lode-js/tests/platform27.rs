@@ -1873,3 +1873,36 @@ throws("TypeError",()=>get.call(form));
 "###,
     );
 }
+
+/// The walk answers a first predicate on an attribute itself. The same question put so that it
+/// does not has to give the same nodes.
+#[test]
+fn xpath_predicates_on_attributes_go_along_with_the_walk() {
+    check_within(
+        r#"
+ m.innerHTML=`<div class="one two" ID=x>t<p class=two>a</p><!--c--><svg viewBox="0 0 1 1" class="two one"><g CLASS=two /></svg></div>
+   <div class=""><p title=one class="on">b</p><b data-a="'">c</b></div><div>d</div><p class="one">e</p>`;
+ const all=(x,n=d)=>{const r=d.evaluate(x,n,null,7,null),a=[];for(let i=0;i<r.snapshotLength;i++)a.push(r.snapshotItem(i));return a};
+ const nodes=[d,...all("//node()"),...all("//@*")];
+ let some=0;
+ for(const [quick,slow] of [["@class","boolean(@class)"],["@CLASS","boolean(@CLASS)"],["@viewbox","boolean(@viewbox)"],
+   ["@viewBox","boolean(@viewBox)"],["@class='two'","string(@class)='two'"],["@class=''","@class and string(@class)=''"],
+   ["contains(@class,'one')","contains(string(@class),'one')"],["contains(@class,'')","contains(string(@class),'')"],
+   ["starts-with(@class,'one')","starts-with(string(@class),'one')"],['@data-a="\'"','string(@data-a)="\'"'],
+   ["contains(@class,'\ud83d')","contains(string(@class),'\ud83d')"]])
+   for(const step of ["//div","//*","//node()","//p","descendant-or-self::node()","following::*","ancestor::*","self::node()","..","preceding-sibling::*","*"])
+     for(const rest of ["","[2]","[last()]","/@class","[@title]"])
+       for(const n of nodes){
+         const x=all(step+"["+quick+"]"+rest,n),y=all(step+"["+slow+"]"+rest,n);
+         some+=x.length;
+         ok(x.length===y.length&&x.every((v,i)=>v===y[i]),step+"["+quick+"]"+rest);
+       }
+ ok(some>1000,"found "+some);
+ "#,
+        // As above.
+        Limits {
+            deadline: Some(std::time::Duration::from_secs(30)),
+            ..Limits::default()
+        },
+    );
+}
