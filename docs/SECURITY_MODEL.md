@@ -866,7 +866,10 @@ In place or being built:
   computed arithmetically, never by looping on the value): a huge value such as 2^31 - 1 is out of
   the style's reach and uses the fallback (ending in decimal). Numeric and alphabetic output is
   at most 32 symbols for an `i32`. `range` limits apply before the algorithm; a value outside
-  every range uses the fallback. A representation is at most 512 x 64 bytes plus 64 x 64 bytes of
+  every range uses the fallback. The complex longhand East Asian styles of CSS Counter Styles 3
+  §7.1 work on at most four four-digit groups (range ±(10^16 − 1)) and append at most a bounded
+  number of digit and group markers per group (under 64 characters for any value), so their work
+  is constant and independent of the value's magnitude. A representation is at most 512 x 64 bytes plus 64 x 64 bytes of
   padding and counts towards the existing 64 KiB per generated string and 4 MiB computed text
   budgets. `url()` and other non-string, non-identifier symbols are invalid, so no resource is
   ever requested.
