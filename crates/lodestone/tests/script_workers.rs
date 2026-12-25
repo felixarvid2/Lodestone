@@ -731,6 +731,21 @@ fn a_worker_fetches_through_its_page() {
 }
 
 #[test]
+fn a_timer_in_a_worker_calls_its_callback_on_the_worker() {
+    big_stack(|| {
+        let shown = served(
+            r#"const w = watch(new Worker(url(`"use strict";
+                setTimeout(function () { postMessage(this === self); }, 0);
+            `)));"#,
+            "",
+            &[],
+            1,
+        );
+        assert_eq!(shown, ["true"]);
+    });
+}
+
+#[test]
 fn timers_run_in_a_worker_and_an_error_does_not_end_it() {
     big_stack(|| {
         let shown = served(

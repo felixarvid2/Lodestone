@@ -618,6 +618,7 @@ struct Timer {
 
 struct Pending {
     callback: JsObject,
+    this: JsValue,
     args: Vec<JsValue>,
 }
 
@@ -1005,6 +1006,7 @@ fn take_pending(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     Ok(ObjectInitializer::new(ctx)
         .property(js_string!("f"), p.callback, Attribute::all())
         .property(js_string!("a"), args, Attribute::all())
+        .property(js_string!("t"), p.this, Attribute::all())
         .build()
         .into())
 }
@@ -1739,8 +1741,12 @@ impl<'c> Loop<'c> {
             };
             self.state.nesting.set(0);
             let location = crate::origin::resolve(&mut self.js.ctx, &callback, location);
-            let result =
-                self.call_via_trampoline(callback, vec![JsValue::from(timestamp)], location);
+            let result = self.call_via_trampoline(
+                callback,
+                JsValue::undefined(),
+                vec![JsValue::from(timestamp)],
+                location,
+            );
             self.end_of_task();
             out.push(TaskReport {
                 source: TaskSource::AnimationFrame { id },
@@ -1750,15 +1756,20 @@ impl<'c> Loop<'c> {
         out
     }
 
-    /// Calls `callback(...args)` through the trampoline, inside a budgeted evaluation.
+    /// Calls `callback` with `this` and `args` through the trampoline, inside a budgeted evaluation.
     fn call_via_trampoline(
         &mut self,
         callback: JsObject,
+        this: JsValue,
         args: Vec<JsValue>,
         location: Option<ScriptLocation>,
     ) -> Result<Value, JsError> {
         let old = self.state.location.replace(location);
-        *self.state.pending.borrow_mut() = Some(Pending { callback, args });
+        *self.state.pending.borrow_mut() = Some(Pending {
+            callback,
+            this,
+            args,
+        });
         let result = self
             .js
             .eval(&format!("{TRAMPOLINE}()"))
@@ -1797,7 +1808,13 @@ impl<'c> Loop<'c> {
         } else {
             crate::origin::resolve(&mut self.js.ctx, &callback, location)
         };
-        let result = self.call_via_trampoline(callback, args, location);
+        // HTML, "timer initialization steps": the callback's `this` is the global's proxy.
+        let this = if internal {
+            JsValue::undefined()
+        } else {
+            crate::dom::windows::names::window(&self.js.ctx).into()
+        };
+        let result = self.call_via_trampoline(callback, this, args, location);
         if let Some(interval) = repeating {
             // Re-arm unless the callback cleared the timer (or the context is finished).
             let mut timers = st.timers.borrow_mut();
