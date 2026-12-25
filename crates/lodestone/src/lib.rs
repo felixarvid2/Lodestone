@@ -113,6 +113,7 @@ mod sheet_events;
 mod storage;
 mod stylesheets;
 mod submit;
+mod text_fragment;
 mod transitions;
 mod visible;
 mod wheel_blockers;
@@ -346,6 +347,7 @@ impl Engine {
             load_finished_waiting: None,
             counters: DebugCounters::default(),
             header_refresh: None,
+            text_directive: None,
             header_modified: None,
             document_referrer: None,
             header_referrer_policy: lode_net::ReferrerPolicy::Default,
@@ -1257,6 +1259,8 @@ struct Page {
     /// module), and the page's own share of it.
     find: Option<find::FindState>,
     find_local: Option<find::LocalFind>,
+    /// The text the URL's fragment directive names (see the `text_fragment` module).
+    text_fragments: text_fragment::TextFragments,
     /// Whether some fragment of `layout` carries a find mark that must be cleared.
     find_marked: bool,
     /// The form control whose fragments carry a selection highlight (see the `forms` module).
@@ -2113,6 +2117,8 @@ pub struct View {
     counters: DebugCounters,
     /// The `Refresh` header of the document being committed, taken by `commit_page`.
     header_refresh: Option<String>,
+    /// The fragment directive of the document being committed (see `text_fragment`).
+    text_directive: Option<String>,
     header_modified: Option<i64>,
     document_referrer: Option<Url>,
     /// The `Referrer-Policy` header of the document being committed, taken by `build_page`.
@@ -2411,6 +2417,7 @@ impl View {
         self.flush_rendering(true);
         let deferred = self.updating.take() == Some(Update::Deferred);
         if self.counters.display_list_builds != layouts {
+            self.retry_text_fragment();
             self.last_update = Some((now, now + began.elapsed()));
         }
         if let (true, Some(wake)) = (deferred, waits) {
@@ -4431,6 +4438,10 @@ impl View {
     ) {
         let doc = self.next_document;
         self.next_document += 1;
+        let final_url = final_url.map(|mut url| {
+            text_fragment::take_directive(&mut url);
+            url
+        });
         let restore = match target {
             NavTarget::Push(mut entry) => {
                 if let Some(url) = final_url {
@@ -4495,7 +4506,9 @@ impl View {
             }
             NavTarget::Invalid { .. } => return,
         };
-        if let Some(y) = restore {
+        let text = self.text_directive.take();
+        let shown = self.show_text_fragment(text.as_deref());
+        if let Some(y) = restore.or(shown) {
             self.set_scroll(y);
         } else if self
             .page
@@ -4504,6 +4517,9 @@ impl View {
         {
             let y = self.fragment_scroll_y();
             self.set_scroll(y);
+        }
+        if restore.is_none() {
+            self.await_text_fragment();
         }
         self.activate_script_history();
     }
@@ -4514,7 +4530,13 @@ impl View {
     }
 
     /// Queues a navigation; in [`LoadMode::Immediate`] runs it right away.
-    fn request(&mut self, cause: NavigationCause, target: NavTarget) -> NavigationId {
+    fn request(&mut self, cause: NavigationCause, mut target: NavTarget) -> NavigationId {
+        if let NavTarget::Push(e) | NavTarget::Replace(e) = &mut target
+            && !text_fragment::by_user(cause)
+            && (self.page.as_ref()).is_none_or(|p| p.origin != Origin::of(&e.url))
+        {
+            text_fragment::take_directive(&mut e.url);
+        }
         let id = NavigationId(self.next_navigation);
         self.next_navigation += 1;
         self.cancel_script_request();
@@ -4802,7 +4824,7 @@ impl View {
         redirect: Option<NavigationDecision>,
         outcome: Result<net::FetchedDocument, LoadError>,
     ) -> LoadOutcome {
-        let doc = match outcome {
+        let mut doc = match outcome {
             Ok(doc) => doc,
             Err(e) => return LoadOutcome::Failed(e),
         };
@@ -4825,6 +4847,12 @@ impl View {
                 download::suggest_filename(meta.disposition.as_deref(), download_hint, &doc.url);
             self.finish_download(nav, doc.url.clone(), suggested_filename, meta.mime.clone());
             return LoadOutcome::Download;
+        }
+        // Who may learn from the scroll position whether a page has some text: see the module.
+        if !text_fragment::by_user(cause)
+            && (self.page.as_ref()).is_none_or(|p| p.origin != Origin::of(&doc.url))
+        {
+            text_fragment::take_directive(&mut doc.url);
         }
         // An image response is an image document: the body is the image, not fetched again.
         if let Some(image_doc) = image_document::build(&doc) {
@@ -4961,7 +4989,8 @@ impl View {
 
     /// Builds and installs the page for `nav` and queues the commit events, ending with
     /// `LoadFinished`.
-    fn commit_load(&mut self, nav: NavigationId, url: Url, html: Rc<str>, encoding: Encoding) {
+    fn commit_load(&mut self, nav: NavigationId, mut url: Url, html: Rc<str>, encoding: Encoding) {
+        self.text_directive = text_fragment::take_directive(&mut url);
         let origin = Origin::of(&url);
         self.commit_page(nav, url, html, encoding, origin, true);
     }
@@ -5695,6 +5724,7 @@ impl View {
             custom_marked: false,
             find: None,
             find_local: None,
+            text_fragments: Default::default(),
             find_marked: false,
             field_marked: None,
             hover_option: None,
@@ -5812,6 +5842,7 @@ impl View {
         if let Some(s) = &page.selection {
             keep.extend([s.anchor.node, s.focus.node]);
         }
+        keep.extend(text_fragment::nodes(&page.text_fragments));
         if let Some(f) = &page.find_local {
             keep.extend(f.nodes());
         }
