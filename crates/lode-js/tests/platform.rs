@@ -3680,6 +3680,35 @@ fn attribute_copies_keep_names_values_and_the_destination_document() {
 }
 
 #[test]
+fn namespace_attributes_keep_their_owner_base_and_qualified_name() {
+    check(
+        r###"
+        const x=d.implementation.createHTMLDocument();
+        const base=x.createElement("base");
+        base.setAttribute("href","https://example.test/");x.head.appendChild(base);
+        const src=x.createAttributeNS("urn:alpha","å:Key");
+        src.value="before";
+        const copy=src.cloneNode();
+        src.value="after";
+        ok(copy.name==="å:Key"&&copy.localName==="Key"&&copy.prefix==="å","qualified name");
+        ok(copy.value==="before"&&copy.namespaceURI==="urn:alpha","detached value");
+        ok(copy.baseURI==="https://example.test/"&&d.importNode(copy).baseURI===d.baseURI,"owner base");
+        ok(base.getAttributeNode("href").baseURI===copy.baseURI,"attached base");
+        ok(x.createAttributeNS(null,"MiXeD").name==="MiXeD","preserve case");
+        throws("NotSupportedError",()=>a.setAttributeNodeNS(copy));
+        throws("NamespaceError",()=>d.createAttributeNS(null,"p:k"));
+        throws("NamespaceError",()=>d.createAttributeNS("urn:x","xml:k"));
+        throws("InvalidCharacterError",()=>d.createAttributeNS("x","a b"));
+        throws("QuotaExceededError",()=>d.createAttributeNS("a".repeat(4097),"x"));
+        throws("TypeError",()=>d.createAttributeNS("x"));
+        const div=d.createElementNS("http://www.w3.org/1999/xhtml","p:div");
+        ok(div instanceof HTMLDivElement&&div.cloneNode() instanceof HTMLDivElement,"interface");
+        ok(div.prefix==="p"&&div.localName==="div","element name");
+    "###,
+    );
+}
+
+#[test]
 fn attribute_copies_use_private_state_and_keep_the_plain_name() {
     check(
         r###"

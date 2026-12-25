@@ -178,14 +178,19 @@
         required(arguments.length,2);
         return byNS(s,ns,local);
     }
-    function makeDetached(doc,source){
-        const attr=detached(doc,source,Attr.prototype);
+    function makeDetached(doc,source,ns){
+        const attr=detached(doc,source,Attr.prototype,ns);
         set(attrs,attr,{__proto__:null,el:null,name:status(attr,5),prefix:status(attr,4)});
         return attr;
     }
     function createAttribute(name){
         required(arguments.length,1);
         return makeDetached(this,string(name));
+    }
+    function createAttributeNS(ns,name){
+        required(arguments.length,2);
+        ns=ns==null?"":string(ns);
+        return makeDetached(this,string(name),ns);
     }
     function setAttributeNode(attr){
         required(arguments.length,1);
@@ -209,6 +214,7 @@
         return setAttributeNode.call(this,attr);
     }});
     share(D,"createAttribute",{__proto__:null,enumerable:true,configurable:true,writable:true,value:createAttribute});
+    share(D,"createAttributeNS",{__proto__:null,enumerable:true,configurable:true,writable:true,value:createAttributeNS});
     share(P.global,"NamedNodeMap",{__proto__:null,value:NamedNodeMap,writable:true,configurable:true});
     share(P.global,"Attr",{__proto__:null,value:Attr,writable:true,configurable:true});
     // XPath reads the wrappers by name without consulting the public proxy.

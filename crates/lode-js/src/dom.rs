@@ -726,32 +726,40 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
         let p = &shared.protos;
         let proto = match doc.get(id).map(|n| n.data()) {
             None => return Err(shared.stale()),
-            Some(NodeData::Element(e)) if e.namespace == Namespace::Html => match e.name.as_str() {
-                "input" => &p.input,
-                "textarea" => &p.textarea,
-                "select" => &p.select,
-                "option" => &p.option,
-                "button" => &p.button,
-                "fieldset" => &p.fieldset,
-                "output" => &p.output,
-                "object" => &p.object,
-                "form" => &p.form,
-                "script" => &p.script,
-                "link" => &p.link,
-                "style" => &p.style_element,
-                "details" => &p.details,
-                "dialog" => &p.dialog,
-                "canvas" => &p.canvas,
-                "iframe" => &p.iframe,
-                "template" => &p.template,
-                tag => p.extra_html.get(tag).unwrap_or_else(|| {
-                    if idl::is_plain(tag) {
-                        &p.html_element
-                    } else {
-                        &p.extra_html["?"]
-                    }
-                }),
-            },
+            // Prefixed XHTML elements retain their qualified name in the XML
+            // arena. Interface selection uses the namespace and local name.
+            Some(NodeData::Element(e))
+                if e.namespace == Namespace::Html
+                    || (e.namespace == Namespace::Xml
+                        && doc.xml_namespace(id) == Some(markup::xml::XHTML)) =>
+            {
+                match node::local_name(e) {
+                    "input" => &p.input,
+                    "textarea" => &p.textarea,
+                    "select" => &p.select,
+                    "option" => &p.option,
+                    "button" => &p.button,
+                    "fieldset" => &p.fieldset,
+                    "output" => &p.output,
+                    "object" => &p.object,
+                    "form" => &p.form,
+                    "script" => &p.script,
+                    "link" => &p.link,
+                    "style" => &p.style_element,
+                    "details" => &p.details,
+                    "dialog" => &p.dialog,
+                    "canvas" => &p.canvas,
+                    "iframe" => &p.iframe,
+                    "template" => &p.template,
+                    tag => p.extra_html.get(tag).unwrap_or_else(|| {
+                        if idl::is_plain(tag) {
+                            &p.html_element
+                        } else {
+                            &p.extra_html["?"]
+                        }
+                    }),
+                }
+            }
             Some(NodeData::Element(e)) if e.namespace == Namespace::Svg => {
                 p.extra_svg.get(e.name.as_str()).unwrap_or(&p.svg_element)
             }

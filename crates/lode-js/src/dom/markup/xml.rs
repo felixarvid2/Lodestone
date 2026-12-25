@@ -6,7 +6,7 @@ use crate::dom::{
 use boa_engine::{Context, JsResult, JsString, JsValue};
 use lode_dom::{Attribute, Document, ElementData, Namespace, NodeData, NodeId};
 
-const XHTML: &str = "http://www.w3.org/1999/xhtml";
+pub(in crate::dom) const XHTML: &str = "http://www.w3.org/1999/xhtml";
 const SVG: &str = "http://www.w3.org/2000/svg";
 const MATHML: &str = "http://www.w3.org/1998/Math/MathML";
 
