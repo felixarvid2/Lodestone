@@ -629,3 +629,132 @@ fn a_read_only_field_selects_with_shift_click() {
     type_text(&mut v, "X");
     assert_eq!(v.form_value(a).unwrap(), "abcdef");
 }
+
+#[test]
+fn soft_wrapped_textarea_arrows_follow_visual_lines() {
+    let value = "abcdefghijklmnopqrstuvwxyz";
+    // 16 chars fit on each visual line at width 200px (20 px monospace).
+    let mut v = view(&format!(
+        "<textarea id=t style='width:200px'>{value}</textarea>"
+    ));
+    let t = node(&mut v, "t");
+    click(&mut v, bx(4.0), 4.0 + 12.0);
+    key(&mut v, Key::ArrowDown);
+    type_text(&mut v, "X");
+    assert_eq!(
+        v.form_value(t).unwrap(),
+        "abcdefghijklmnopqrstXuvwxyz",
+        "Down moves to the same column on the wrapped line"
+    );
+
+    let mut v = view(&format!(
+        "<textarea id=t style='width:200px'>{value}</textarea>"
+    ));
+    let t = node(&mut v, "t");
+    click(&mut v, bx(10.0), 4.0 + 24.0 + 12.0);
+    key(&mut v, Key::ArrowUp);
+    type_text(&mut v, "X");
+    assert_eq!(v.form_value(t).unwrap(), "abcdefghijXklmnopqrstuvwxyz");
+
+    // Down on the last visual line goes to the end of the value.
+    let mut v = view(&format!(
+        "<textarea id=t style='width:200px'>{value}</textarea>"
+    ));
+    let t = node(&mut v, "t");
+    click(&mut v, bx(2.0), 4.0 + 24.0 + 12.0);
+    key(&mut v, Key::ArrowDown);
+    type_text(&mut v, "X");
+    assert_eq!(v.form_value(t).unwrap(), format!("{value}X"));
+}
+
+#[test]
+fn textarea_arrows_keep_the_preferred_column_across_lines() {
+    let mut v = view("<textarea id=t style='width:200px'>abcdefghij\nabc\nabcdefghij</textarea>");
+    let t = node(&mut v, "t");
+    click(&mut v, bx(8.0), 4.0 + 12.0);
+    key(&mut v, Key::ArrowDown);
+    key(&mut v, Key::ArrowDown);
+    type_text(&mut v, "X");
+    assert_eq!(
+        v.form_value(t).unwrap(),
+        "abcdefghij\nabc\nabcdefghXij",
+        "the column is kept after a shorter line clamps it"
+    );
+
+    let mut v = view("<textarea id=t style='width:200px'>abcdefghij\nabc\nabcdefghij</textarea>");
+    let t = node(&mut v, "t");
+    click(&mut v, bx(8.0), 4.0 + 12.0);
+    key(&mut v, Key::ArrowDown);
+    key(&mut v, Key::ArrowDown);
+    key(&mut v, Key::ArrowUp);
+    key(&mut v, Key::ArrowUp);
+    type_text(&mut v, "X");
+    assert_eq!(
+        v.form_value(t).unwrap(),
+        "abcdefghXij\nabc\nabcdefghij",
+        "Up restores the preferred column after a shorter line"
+    );
+}
+
+#[test]
+fn textarea_arrows_cross_soft_wraps_and_preserved_newlines() {
+    // The first logical line (18 chars) wraps after 15; the newline then starts "xy".
+    let mut v = view("<textarea id=t style='width:200px'>abcdefghijklmnopqr\nxy</textarea>");
+    let t = node(&mut v, "t");
+    click(&mut v, bx(10.0), 4.0 + 12.0);
+    key(&mut v, Key::ArrowDown);
+    key(&mut v, Key::ArrowDown);
+    key(&mut v, Key::ArrowUp);
+    key(&mut v, Key::ArrowUp);
+    type_text(&mut v, "X");
+    assert_eq!(v.form_value(t).unwrap(), "abcdefghijXklmnopqr\nxy");
+}
+
+#[test]
+fn shift_arrows_select_across_soft_wrapped_lines() {
+    let value = "abcdefghijklmnopqrstuvwxyz";
+    let mut v = view(&format!(
+        "<textarea id=t style='width:200px'>{value}</textarea>"
+    ));
+    click(&mut v, bx(4.0), 4.0 + 12.0);
+    shift(&mut v, Key::ArrowDown);
+    assert_eq!(v.selected_text(), "efghijklmnopqrst");
+    assert!(v.has_selection());
+    shift(&mut v, Key::ArrowDown);
+    assert_eq!(v.selected_text(), "efghijklmnopqrstuvwxyz");
+    // Shrinking back to the start of the visual selection leaves nothing selected.
+    let mut v = view(&format!(
+        "<textarea id=t style='width:200px'>{value}</textarea>"
+    ));
+    let t = node(&mut v, "t");
+    click(&mut v, bx(4.0), 4.0 + 12.0);
+    shift(&mut v, Key::ArrowDown);
+    assert_eq!(v.selected_text(), "efghijklmnopqrst");
+    shift(&mut v, Key::ArrowUp);
+    assert!(!v.has_selection());
+    shift(&mut v, Key::ArrowDown);
+    type_text(&mut v, "Z");
+    assert_eq!(v.form_value(t).unwrap(), "abcdZuvwxyz");
+    assert!(!v.has_selection());
+}
+
+#[test]
+fn textarea_visual_arrows_keep_clusters_and_cross_empty_lines() {
+    // A combining mark is one cluster: moving up lands after it, never inside it.
+    let mut v = view("<textarea id=t style='width:200px'>e\u{301}\nab</textarea>");
+    let t = node(&mut v, "t");
+    click(&mut v, bx(1.0), 4.0 + 24.0 + 12.0);
+    key(&mut v, Key::ArrowUp);
+    type_text(&mut v, "X");
+    assert_eq!(v.form_value(t).unwrap(), "e\u{301}X\nab");
+
+    // Empty lines are visual lines of their own and typing lays out before the next arrow.
+    let mut v = view("<textarea id=t style='width:200px'>ab\n\ncd</textarea>");
+    let t = node(&mut v, "t");
+    click(&mut v, bx(0.0), 4.0 + 24.0 + 12.0);
+    type_text(&mut v, "X");
+    assert_eq!(v.form_value(t).unwrap(), "ab\nX\ncd");
+    key(&mut v, Key::ArrowUp);
+    type_text(&mut v, "Y");
+    assert_eq!(v.form_value(t).unwrap(), "aYb\nX\ncd");
+}

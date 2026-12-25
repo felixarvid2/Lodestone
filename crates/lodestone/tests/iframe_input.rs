@@ -952,3 +952,89 @@ fn a_frame_field_undoes_and_redoes_its_edits() {
         );
     });
 }
+
+fn shift_key(v: &mut View, k: Key) {
+    let modifiers = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    for pressed in [true, false] {
+        v.send_input(InputEvent::Key {
+            key: k,
+            modifiers,
+            pressed,
+        });
+    }
+}
+
+const FRAME_TEXTAREA_STYLE: &str = "<style>textarea{font:20px monospace;line-height:24px;\
+    margin:0;display:block;width:200px;height:100px}</style>";
+const FRAME_TEXTAREA_SCRIPT: &str = "<script>const t=document.getElementById('t');\
+    document.addEventListener('input',()=>console.log('value '+t.value));\
+    t.addEventListener('selectionchange',()=>console.log('sel '+t.selectionStart+','+t.selectionEnd));\
+    </script>";
+
+fn frame_value_lines(v: &mut View) -> Vec<String> {
+    lines(v)
+        .into_iter()
+        .filter(|l| l.starts_with("value "))
+        .collect()
+}
+
+#[test]
+fn frame_textarea_arrows_follow_visual_lines() {
+    big_stack(|| {
+        let doc = format!(
+            "{FRAME_STYLE}{FRAME_TEXTAREA_STYLE}\
+             <textarea id=t>abcdefghijklmnopqrstuvwxyz</textarea>{FRAME_TEXTAREA_SCRIPT}"
+        );
+        let mut v = load(&page_html(&format!("srcdoc=\"{}\"", srcdoc(&doc)), ""));
+        // Focus on the first visual line after `abcd`.
+        click(&mut v, INSET + 4.0 + 12.04 * 4.0, INSET + 16.0);
+        key(&mut v, Key::ArrowDown);
+        v.send_input(InputEvent::Text { text: "X".into() });
+        assert_eq!(
+            frame_value_lines(&mut v),
+            ["value abcdefghijklmnopqrstXuvwxyz"]
+        );
+
+        // Typing and then ArrowUp uses the layout of the new value, not a stale one.
+        let doc = format!(
+            "{FRAME_STYLE}{FRAME_TEXTAREA_STYLE}\
+             <textarea id=t></textarea>{FRAME_TEXTAREA_SCRIPT}"
+        );
+        let mut v = load(&page_html(&format!("srcdoc=\"{}\"", srcdoc(&doc)), ""));
+        click(&mut v, INSET + 10.0, INSET + 16.0);
+        v.send_input(InputEvent::Text {
+            text: "abcdefghijklmnopqrstuvwxyz".into(),
+        });
+        key(&mut v, Key::ArrowUp);
+        v.send_input(InputEvent::Text { text: "X".into() });
+        assert_eq!(
+            frame_value_lines(&mut v),
+            [
+                "value abcdefghijklmnopqrstuvwxyz",
+                "value abcdefghijXklmnopqrstuvwxyz",
+            ]
+        );
+    });
+}
+
+#[test]
+fn frame_textarea_shift_arrows_select_across_wrapped_lines() {
+    big_stack(|| {
+        let doc = format!(
+            "{FRAME_STYLE}{FRAME_TEXTAREA_STYLE}\
+             <textarea id=t>abcdefghijklmnopqrstuvwxyz</textarea>{FRAME_TEXTAREA_SCRIPT}"
+        );
+        let mut v = load(&page_html(&format!("srcdoc=\"{}\"", srcdoc(&doc)), ""));
+        click(&mut v, INSET + 4.0 + 12.04 * 4.0, INSET + 16.0);
+        shift_key(&mut v, Key::ArrowDown);
+        assert!(
+            lines(&mut v).iter().any(|l| l == "sel 4,20"),
+            "the visual selection spans the wrap"
+        );
+        v.send_input(InputEvent::Text { text: "Z".into() });
+        assert_eq!(frame_value_lines(&mut v), ["value abcdZuvwxyz"]);
+    });
+}

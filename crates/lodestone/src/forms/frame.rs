@@ -7,6 +7,39 @@ impl View {
         Some(self.page.as_ref()?.subframes.frame_at(path)?.document())
     }
 
+    fn set_frame_vertical_goal(&mut self, path: &[NodeId], goal: Option<VerticalGoal>) {
+        if let Some(page) = self.page.as_mut() {
+            page.subframes.set_vertical_goal(path, goal);
+        }
+    }
+
+    /// The caret target of ArrowUp / ArrowDown in a frame textarea, from the frame's layout
+    /// after flushing the rendering so the layout matches the value. `None` for another edit,
+    /// a one-line field or a frame control without a box.
+    fn frame_vertical_move(
+        &mut self,
+        path: &[NodeId],
+        node: NodeId,
+        edit: &Edit,
+    ) -> Option<(usize, Option<f32>)> {
+        if !matches!(edit, Edit::Up | Edit::Down) {
+            return None;
+        }
+        self.flush_rendering(false);
+        let page = self.page.as_ref()?;
+        let frame = page.subframes.frame_at(path)?;
+        let doc = frame.document();
+        if f::text_control(doc, node) != Some(true) {
+            return None;
+        }
+        let caret = doc.control_caret(node);
+        let goal = frame
+            .vertical_goal()
+            .filter(|g| g.node == node && g.caret == caret)
+            .map(|g| g.x);
+        visual_target(doc, frame.form_layout(), node, *edit == Edit::Up, goal)
+    }
+
     pub(crate) fn update_frame_control(
         &mut self,
         path: &[NodeId],
@@ -133,6 +166,7 @@ impl View {
             )
         };
         self.clear_selection();
+        self.set_frame_vertical_goal(path, None);
         self.update_frame_control(path, |d| {
             d.set_control_anchor(node, Some(anchor));
             d.set_control_caret(node, caret);
@@ -188,6 +222,7 @@ impl View {
                 return true;
             }
             if matches!(control, Control::Text { .. }) && matches!(key, Key::Char('a' | 'A')) {
+                self.set_frame_vertical_goal(path, None);
                 if self.update_frame_control(path, |d| {
                     let len = f::current_text(d, node).chars().count();
                     if len == 0 || d.control_selection(node) == Some((0, len)) {
@@ -329,6 +364,7 @@ impl View {
             changed
         });
         if changed {
+            self.set_frame_vertical_goal(path, None);
             self.frame_dispatch(path, HostTarget::Node(node), &text_event(kind, None, false));
             self.frame_control_event(path, node, "selectionchange");
         }
@@ -337,6 +373,10 @@ impl View {
     fn frame_edit(&mut self, path: &[NodeId], node: NodeId, edit: &Edit, shift: bool, kind: &str) {
         let input = edit_input(edit, kind);
         let extend = shift && input.is_none();
+        let vertical = matches!(edit, Edit::Up | Edit::Down);
+        if !vertical {
+            self.set_frame_vertical_goal(path, None);
+        }
         let Some(doc) = self.frame_control_doc(path) else {
             return;
         };
@@ -351,6 +391,12 @@ impl View {
         {
             return;
         }
+        let visual = if vertical {
+            self.frame_vertical_move(path, node, edit)
+        } else {
+            None
+        };
+        let target = visual.as_ref().map(|(caret, _)| *caret);
         // beforeinput may move focus, remove the field, change its type or
         // make it read-only. Re-read selection, value and limits as well.
         let mut result = Edited::Unchanged;
@@ -362,9 +408,26 @@ impl View {
             {
                 return false;
             }
-            result = edit_field(d, node, edit, extend);
+            result = edit_field(d, node, edit, extend, target);
             result != Edited::Unchanged
         });
+        if vertical {
+            let goal = match visual {
+                Some((_, Some(x))) => self
+                    .page
+                    .as_ref()
+                    .and_then(|p| p.subframes.frame_at(path))
+                    .and_then(|f| {
+                        (f.document().focus() == Some(node)).then(|| VerticalGoal {
+                            node,
+                            caret: f.document().control_caret(node),
+                            x,
+                        })
+                    }),
+                _ => None,
+            };
+            self.set_frame_vertical_goal(path, goal);
+        }
         if result == Edited::Unchanged {
             return;
         }

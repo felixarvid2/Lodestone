@@ -3181,8 +3181,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the previous / next enabled option. The edit keys do not scroll. A 1 px caret in the text
   colour is appended to the display list. API: `View::form_value`, `set_form_value`,
   `is_checked`, `set_checked`, `ViewEvent::FormControlChanged`. Not done: IME, spellcheck, `input` /
-  `change` events, visual-line caret movement in a wrapped
-  textarea, caret blink, a pop-up for select, multiple selection (caret placement, selection and
+  `change` events, caret blink, a pop-up for select, multiple selection (caret placement, selection and
   scrolling of fields: part 4, below).
 - Form controls, phase C part 4 (caret from the pointer, selection in fields and field scrolling,
   `crates/lodestone/src/forms.rs`, `FormState` anchor in `lode_dom::forms`): **Done** (partial). A primary
@@ -3204,8 +3203,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   and frame documents; each edit is one step (no grouping of typed runs), at most
   `MAX_UNDO_STEPS` (64) steps are kept for each of at most `MAX_UNDO_CONTROLS` (32) controls per
   document (a new control drops the others) within `MAX_UNDO_BYTES` (16 MiB), a new edit clears the redo steps, and a script or
-  embedder value write or a form reset clears the history. Not done: IME, spellcheck, drag and drop of text, bidi-aware caret movement and selection
-  in fields (logical order), wrapped-line caret movement, auto-scroll while dragging outside
+  embedder value write or a form reset clears the history. ArrowUp / ArrowDown in a textarea
+  move along its laid-out visual lines (soft wraps, empty lines and preserved newlines), keeping
+  the preferred column across consecutive moves (and with Shift), in page and frame documents;
+  the layout is brought current first, so a move after an edit or from a script sees the new
+  lines. Not done: IME, spellcheck, drag and drop of text, bidi-aware caret movement and selection
+  in fields (logical order), auto-scroll while dragging outside
   the box (each pointer move reveals the caret instead), caret blink.
 - Form controls, phase C part 3 (submission, reset and `<label>`, `crates/lodestone/src/submit.rs`,
   `lode_dom::forms::entry_list`, `lode_net::form`): **Done** (partial). A submit button (click, Enter
