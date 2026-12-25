@@ -72,6 +72,17 @@ pub fn copy_boxes(from: &LayoutTree, to: &mut LayoutTree, paths: &[BoxPath]) {
             if copy.replaced.is_some() {
                 copy.replaced.clone_from(&b.replaced);
             }
+            let looks = |b: &LayoutBox| -> Vec<usize> {
+                b.lines.iter().map(|l| l.inline_boxes.len()).collect()
+            };
+            if b.lines.iter().any(|l| !l.inline_boxes.is_empty()) && looks(copy) == looks(b) {
+                for (l, from) in copy.lines.iter_mut().zip(b.lines.iter()) {
+                    for (ib, from) in l.inline_boxes.iter_mut().zip(&from.inline_boxes) {
+                        ib.background_color = from.background_color;
+                        ib.border_color = from.border_color;
+                    }
+                }
+            }
         }
     }
 }

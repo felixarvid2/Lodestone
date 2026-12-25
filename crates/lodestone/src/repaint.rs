@@ -5,9 +5,10 @@
 //! [`Page::refresh_paint`] paints the stacking contexts around those boxes again and leaves the
 //! rest of the list as it is ([`lode_paint::repaint_boxes`]).
 //!
-//! What is to be painted is noted in one of two places: [`Page::repainted`] has the boxes, and
-//! `Page::paint_stale` says that it can be anything. The latter wins, so all that does not know
-//! which boxes it changes only has to set that.
+//! What is to be painted is noted in one of three places: `Page::repainted` has the boxes,
+//! `Page::frames_changed` says that the documents of the frames may look different, and
+//! `Page::paint_stale` that it can be anything. The last wins, so all that does not know what it
+//! changes only has to set that.
 
 use std::sync::Arc;
 
@@ -31,7 +32,7 @@ pub(crate) struct Painted {
 impl Page {
     /// Whether the display list or the hit map is not that of the styles and the layout.
     pub(crate) fn needs_paint(&self) -> bool {
-        self.paint_stale || self.repainted.is_some()
+        self.paint_stale || self.repainted.is_some() || self.frames_changed
     }
 
     /// Brings the display list, its index and the hit map up to date for the viewport scrolled to
@@ -51,6 +52,7 @@ impl Page {
         caret: bool,
     ) {
         self.repainted = None;
+        self.frames_changed = false;
         // These are placed or painted by what the styles are.
         let marks = self.selection_marked || self.find_marked || self.custom_marked;
         let plain = !caret && !marks && !self.document.design_mode();
@@ -66,11 +68,18 @@ impl Page {
     /// Paints the boxes in `repainted` again. Returns whether that was possible: the whole list
     /// must be made otherwise.
     fn repaint(&mut self, scroll_y: f32) -> bool {
-        let (Some(mut boxes), Some(mut painted)) = (self.repainted.take(), self.painted.take())
-        else {
+        let mut boxes = self.repainted.take().unwrap_or_default();
+        let Some(mut painted) = self.painted.take() else {
             return false;
         };
         if painted.scroll.0 != self.scroll_x || (painted.scroll.1 != scroll_y && !painted.anywhere)
+        {
+            return false;
+        }
+        if self.frames_changed
+            && self
+                .refresh_frames(&mut painted.frames, &mut boxes)
+                .is_none()
         {
             return false;
         }
@@ -131,6 +140,37 @@ impl Page {
         painted.parts += 1;
         self.painted = Some(painted);
         true
+    }
+
+    /// Brings the documents of the frames up to date, `painted` with them, and adds the boxes of
+    /// those that look different to `boxes`. `None` when more than these has to be painted.
+    fn refresh_frames(
+        &mut self,
+        painted: &mut lode_paint::FrameMap,
+        boxes: &mut Vec<BoxPath>,
+    ) -> Option<()> {
+        // A search goes through the frames again after a layout of theirs.
+        if self.find.is_some() || self.frames_lent {
+            return None;
+        }
+        let layers = |page: &Page| -> lode_dom::NodeMap<_> {
+            let frames = page.subframes.nodes();
+            frames
+                .map(|n| (n, page.subframes.scroll_layer(n)))
+                .collect()
+        };
+        let before = layers(self);
+        self.sync_frames();
+        self.frames_changed = false;
+        let changed = self.subframes.repaint_map(painted)?;
+        if layers(self) != before {
+            return None;
+        }
+        let of_frame = |b: &lode_layout::LayoutBox| b.node.is_some_and(|n| changed.contains(&n));
+        if !changed.is_empty() {
+            boxes.extend(lode_layout::box_paths(&self.layout, of_frame));
+        }
+        Some(())
     }
 
     /// Notes that the boxes at `boxes` in the layout look different now, and perhaps the drawings

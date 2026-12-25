@@ -29,6 +29,17 @@ struct Change<'a> {
     transform: bool,
     /// The element has a box in the tree.
     seen: bool,
+    /// Where the element is an inline one, all that differs is a colour that its fragments of
+    /// lines have a copy of.
+    inline: bool,
+}
+
+/// What to write of a change to a box.
+enum Edit {
+    /// The style of the box.
+    Style(BoxOf),
+    /// The colours of the inline boxes in its lines, and whether that shows.
+    Inline { shown: bool },
 }
 
 /// Replaces the surface ([`lode_css::copy_surface`]), `opacity` and `transform` of the boxes of the elements in
@@ -36,15 +47,16 @@ struct Change<'a> {
 /// in `styles`, so that the tree equals a fresh [`crate::layout`] of the restyled document,
 /// without laying out.
 ///
-/// Returns where the boxes that changed are, or `None`, leaving the tree unchanged, when that
+/// Returns where the boxes that look different are, or `None`, leaving the tree unchanged, when that
 /// cannot be guaranteed:
 ///
 /// - anything else differs between an element's two styles;
 /// - an element is transformed in only one of them;
 /// - an image of the surface is another one, or the borders of a table or a part of one
 ///   get another colour;
-/// - an element that displays has no box (an inline element, whose background and opacity live in
-///   line fragments) or, for more than a background, several (or a generated box is one);
+/// - an element that displays has no box (an inline element, whose looks live in line fragments,
+///   unless only the colour of its background or its borders changed) or, for more than a
+///   background, several (or a generated box is one);
 /// - its box has other values than the element (the layout adjusted them, or, for a background,
 ///   anything else in the style);
 /// - the background lists written by the `background` shorthand change whether lines or child
@@ -97,6 +109,7 @@ pub fn repaint_styles(
             transform: old.transform != new.transform
                 || old.individual_transforms != new.individual_transforms,
             seen: false,
+            inline: which.is_none() && is_inline_color((n, old, new), doc, styles),
         };
         if !change.is_svg_content(doc) && (!change.is_all() || !change.applies(doc, styles)) {
             return None;
@@ -105,7 +118,8 @@ pub fn repaint_styles(
     }
     // First check everything, and change nothing.
     let mut pictures: Vec<NodeId> = Vec::new();
-    let mut edits: Edits<BoxOf> = Edits::new();
+    let inline = wanted.values().any(|c| c.inline);
+    let mut edits: Edits<Edit> = Edits::new();
     let mut stack: Vec<(&LayoutBox, u32)> = Vec::new();
     if let Some(root) = &tree.root {
         stack.push((root, edits.enter(0, Slot::Root)));
@@ -120,23 +134,62 @@ pub fn repaint_styles(
                 return None;
             }
             change.seen = true;
-            edits.to(at, of);
+            edits.to(at, Edit::Style(of));
+        }
+        if inline {
+            let (mut found, mut shown) = (false, false);
+            for ib in b.lines.iter().flat_map(|l| &l.inline_boxes) {
+                if let Some(change) = wanted.get(&BoxOf::Element(ib.node))
+                    && change.inline
+                {
+                    if !change.fits_inline(ib) {
+                        return None;
+                    }
+                    found = true;
+                    shown |= !change.is_unseen();
+                }
+            }
+            if found {
+                edits.to(at, Edit::Inline { shown });
+            }
         }
         for (slot, c) in inside(b) {
             stack.push((c, edits.enter(at, slot)));
         }
     }
-    if (wanted.values()).any(|c| !c.seen && !(c.in_picture(doc, &pictures))) {
+    if (wanted.values()).any(|c| !c.seen && !c.inline && !c.in_picture(doc, &pictures)) {
         return None;
     }
-    let mut paths = edits.paths();
-    for (path, of) in paths.iter_mut().zip(edits.edits()) {
-        path.own = wanted.get(of).is_some_and(Change::is_own);
+    let mut paths = Vec::new();
+    for (mut path, edit) in edits.paths().into_iter().zip(edits.edits()) {
+        path.own = match edit {
+            Edit::Style(of) => {
+                let change = wanted.get(of);
+                if change.is_some_and(Change::is_unseen) {
+                    continue;
+                }
+                change.is_some_and(Change::is_own)
+            }
+            Edit::Inline { shown: false } => continue,
+            Edit::Inline { shown: true } => false,
+        };
+        paths.push(path);
     }
     if let Some(root) = &mut tree.root {
-        edits.apply(root, |b, of| {
-            if let Some(change) = wanted.get(&of) {
-                change.apply(b);
+        edits.apply(root, |b, edit| match edit {
+            Edit::Style(of) => {
+                if let Some(change) = wanted.get(&of) {
+                    change.apply(b);
+                }
+            }
+            Edit::Inline { .. } => {
+                for ib in b.lines.iter_mut().flat_map(|l| &mut l.inline_boxes) {
+                    if let Some(change) = wanted.get(&BoxOf::Element(ib.node))
+                        && change.inline
+                    {
+                        change.apply_inline(ib);
+                    }
+                }
             }
         });
     }
@@ -325,7 +378,21 @@ impl Change<'_> {
         t == **self.new
     }
 
-    /// Whether the new opacity and transform belong to the box as they are.
+    /// Whether all that differs is the colour of borders that have no width, as after a change of
+    /// `color`.
+    fn is_unseen(&self) -> bool {
+        let w = &self.new.border_width;
+        if [w.top, w.right, w.bottom, w.left].iter().any(|w| *w != 0.0)
+            || self.old.border_color == self.new.border_color
+        {
+            return false;
+        }
+        let mut t = (**self.old).clone();
+        t.border_color = self.new.border_color;
+        t.transition.clone_from(&self.new.transition);
+        t == **self.new
+    }
+
     /// See [`BoxPath::own`].
     fn is_own(&self) -> bool {
         if self.opacity || self.transform {
@@ -344,6 +411,7 @@ impl Change<'_> {
         t == **self.new
     }
 
+    /// Whether the new opacity and transform belong to the box as they are.
     fn applies(&self, doc: &Document, styles: &lode_css::StyledDocument) -> bool {
         if self.transform && (!self.old.has_transform() || !self.new.has_transform()) {
             return false;
@@ -389,7 +457,7 @@ impl Change<'_> {
         if (self.opacity || self.transform)
             && (self.seen
                 // The other boxes of a split inline element are fragments of lines.
-                || (self.new.display == Display::Inline && b.replaced.is_none())
+                || (b.style.display == Display::Inline && b.replaced.is_none())
                 || b.style.opacity.to_bits() != self.old.opacity.to_bits()
                 || b.style.transform != self.old.transform
                 || b.style.individual_transforms != self.old.individual_transforms)
@@ -417,6 +485,19 @@ impl Change<'_> {
         true
     }
 
+    /// Whether the fragment `ib` has the colours of the element, and no more than these to take
+    /// from it.
+    fn fits_inline(&self, ib: &crate::InlineBoxFragment) -> bool {
+        ib.look.is_none()
+            && ib.background_color == self.old.background_color
+            && ib.border_color == self.old.border_color
+    }
+
+    fn apply_inline(&self, ib: &mut crate::InlineBoxFragment) {
+        ib.background_color = self.new.background_color;
+        ib.border_color = self.new.border_color;
+    }
+
     fn write(&self, to: &mut ComputedStyle) {
         if self.surface {
             lode_css::copy_surface(to, self.new);
@@ -439,6 +520,31 @@ impl Change<'_> {
             self.write(&mut b.style);
         }
     }
+}
+
+/// See [`Change::inline`].
+fn is_inline_color(
+    (node, old, new): (NodeId, &ComputedStyle, &ComputedStyle),
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+) -> bool {
+    // Whether it has a background decides whether there is a fragment.
+    if new.display != Display::Inline
+        || old.background_color.is_transparent() != new.background_color.is_transparent()
+    {
+        return false;
+    }
+    let mut t = old.clone();
+    t.background_color = new.background_color;
+    t.border_color = new.border_color;
+    t.transition.clone_from(&new.transition);
+    // The fragments of what it generates have its node, too, and those of a first line another
+    // style.
+    let generates = |n: NodeId, which| styles.pseudo_shared(n, which).is_some();
+    t == *new
+        && !generates(node, PseudoElement::Before)
+        && !generates(node, PseudoElement::After)
+        && !(doc.flat_ancestors(node)).any(|a| generates(a, PseudoElement::FirstLine))
 }
 
 fn is_svg(doc: &Document, node: NodeId) -> bool {

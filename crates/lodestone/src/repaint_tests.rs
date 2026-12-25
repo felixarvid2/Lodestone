@@ -25,6 +25,16 @@ fn parts(v: &View) -> u32 {
     page.painted.as_ref().map_or(0, |p| p.parts)
 }
 
+/// Whether the layout is that of the styles.
+fn layout_holds(v: &View) -> bool {
+    let page = v.page.as_ref().unwrap();
+    let doc = (&page.document, &page.styles, &*page.fonts.ctx);
+    let images = &page.images.by_node;
+    let size = v.viewport.css_size();
+    let made = lode_layout::layout_with_images(doc.0, doc.1, doc.2, size, None, images);
+    made.0 == page.layout
+}
+
 /// Sets the attribute `name` of the element with the id `id` and paints.
 fn set(v: &mut View, id: &str, name: &str, value: &str) {
     v.mutate(|d| {
@@ -72,6 +82,38 @@ fn the_background_of_a_box_in_no_context_is_painted_alone() {
 }
 
 #[test]
+fn inline_boxes_and_flex_items_are_painted_without_a_layout() {
+    let mut v = loaded(
+        "<p>a <b id=b style='border:1px solid red'>b</b></p>\
+         <p>c <i id=i style='border-color:red'>d</i></p>\
+         <div style='display:flex'><span id=s style='scale:1.1'>e</span></div>",
+    );
+    let laid_out = v.debug_counters().relayouts;
+    let mut last = v.render().rgba;
+    for (id, style, seen) in [
+        ("b", "border:1px solid blue", true),
+        ("i", "border-color:blue", false),
+        ("s", "scale:1.5", true),
+    ] {
+        set(&mut v, id, "style", style);
+        assert!(layout_holds(&v), "{id}");
+        assert_eq!(v.debug_counters().relayouts, laid_out, "{id}");
+        let now = v.render().rgba;
+        assert_eq!(now != last, seen, "{id}");
+        last = now;
+    }
+    // Nothing shows a border that is not there.
+    let painted = v.page.as_ref().unwrap().painted.as_ref().unwrap().parts;
+    set(&mut v, "i", "style", "border-color:green");
+    assert!(layout_holds(&v));
+    assert_eq!((parts(&v), v.render().rgba), (painted + 1, last));
+    // With a background it gets a box.
+    set(&mut v, "i", "style", "background-color:blue");
+    assert_eq!(v.debug_counters().relayouts, laid_out + 1);
+    assert!(layout_holds(&v));
+}
+
+#[test]
 fn a_drawing_that_changes_is_painted_alone() {
     let mut v = loaded(
         "<p>before</p><div style='position:relative;z-index:0'><svg width=40 height=40>\
@@ -81,6 +123,26 @@ fn a_drawing_that_changes_is_painted_alone() {
     set(&mut v, "r", "width", "30");
     assert_eq!(parts(&v), 1);
     assert_ne!(v.render().rgba, before.rgba);
+}
+
+#[test]
+fn a_frame_with_an_animation_is_painted_alone() {
+    let mut v = loaded(
+        "<p>before</p><iframe id=f width=200 height=100 srcdoc=\"<style>\
+         @keyframes k { from { opacity:0; width:10px } to { opacity:1; width:90px } }\
+         div { animation:k 10s linear infinite; background:green; height:20px }</style>\
+         <div></div>\"></iframe><iframe srcdoc='<p>still'></iframe>",
+    );
+    let start = Instant::now();
+    let mut last = None;
+    for i in 0..4 {
+        v.pump(start + std::time::Duration::from_millis(400 + 200 * i));
+        let shown = v.render().rgba;
+        assert_ne!(Some(&shown), last.as_ref());
+        last = Some(shown);
+    }
+    // The first time tells that the frame is to have an eye on.
+    assert!(parts(&v) >= 2, "{} parts", parts(&v));
 }
 
 #[test]
@@ -126,6 +188,10 @@ const KINDS: &[&str] = &[
     "position:sticky;top:0",
     "float:left",
     "display:flex",
+    "display:inline",
+    "display:inline",
+    "display:inline;border:1px solid red;padding:2px",
+    "display:inline;border:1px solid;position:relative",
     "display:inline-block;z-index:3",
     "overflow:hidden;height:20px",
     "overflow:auto;height:20px;position:relative",
@@ -166,6 +232,12 @@ const LOOKS: &[&[&str]] = &[
         "background-color:blue",
         "background-color:transparent",
     ],
+    &["border-color:red", "border-color:blue"],
+    &[
+        "background-color:red;border-color:red",
+        "background-color:blue;border-color:blue",
+    ],
+    &["scale:1.2", "scale:1.4", "scale:.5"],
     &[
         "background:linear-gradient(red,blue)",
         "background:linear-gradient(blue,red)",
@@ -215,6 +287,7 @@ fn random_pages_are_painted_in_parts() {
             let style = format!("{kind};{}", dice.pick(looks));
             set(&mut v, &format!("e{i}"), "style", &style);
             painted += usize::from(parts(&v) > 0);
+            assert!(layout_holds(&v), "seed {seed}, step {step}: another layout");
             if step % 8 == 7 {
                 v.scroll_page_to(v.scroll_y() + 30.0);
             }

@@ -265,7 +265,7 @@ impl View {
                 &mut reported,
                 &env,
             ) {
-                page.paint_stale = true;
+                page.frames_changed = true;
             }
             self.frame_events(reported);
             for (window, target, event) in std::mem::take(&mut budget.later) {

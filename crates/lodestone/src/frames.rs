@@ -608,7 +608,60 @@ struct Slot {
     arrived: Option<(u64, Outcome)>,
 }
 
+/// What an iframe shows (see [`lode_paint::FrameContent`]).
+struct Shown<'a> {
+    items: &'a [lode_paint::DisplayItem],
+    background: lode_css::Color,
+    scroll: (f32, f32),
+    overlay: usize,
+}
+
+impl Shown<'_> {
+    fn content(&self) -> lode_paint::FrameContent {
+        lode_paint::FrameContent {
+            items: self.items.to_vec(),
+            background: self.background,
+            scroll_x: self.scroll.0,
+            scroll_y: self.scroll.1,
+            overlay: self.overlay,
+        }
+    }
+
+    /// Whether it is `content`.
+    fn is(&self, content: &lode_paint::FrameContent) -> bool {
+        self.items == content.items
+            && self.background == content.background
+            && self.scroll == (content.scroll_x, content.scroll_y)
+            && self.overlay == content.overlay
+    }
+}
+
 impl Slot {
+    /// What it shows, `None` without a box or a document.
+    fn shown(&self) -> Option<Shown<'_>> {
+        if !self.rendered {
+            return None;
+        }
+        if let Some(proxy) = &self.remote {
+            return Some(Shown {
+                items: &[],
+                background: match proxy.black {
+                    true => lode_css::Color::BLACK,
+                    false => lode_css::Color::WHITE,
+                },
+                scroll: (0., 0.),
+                overlay: 0,
+            });
+        }
+        let d = self.doc.as_ref()?;
+        Some(Shown {
+            items: &d.list.items,
+            background: d.canvas(self.dark),
+            scroll: (d.scroll_x, d.scroll_y),
+            overlay: d.overlay,
+        })
+    }
+
     /// Before sync, the owner may have detached this slot or pointed it elsewhere.
     fn current(&self, owner: &Document, node: NodeId) -> bool {
         owner
@@ -2640,39 +2693,29 @@ impl FrameSet {
 
     /// The nested documents to paint, by iframe element.
     pub(crate) fn paint_map(&self) -> lode_paint::FrameMap {
-        self.slots
-            .iter()
-            .filter(|(_, slot)| slot.rendered)
-            .filter_map(|(node, slot)| {
-                if let Some(proxy) = &slot.remote {
-                    return Some((
-                        *node,
-                        lode_paint::FrameContent {
-                            items: Vec::new(),
-                            background: if proxy.black {
-                                lode_css::Color::BLACK
-                            } else {
-                                lode_css::Color::WHITE
-                            },
-                            scroll_x: 0.,
-                            scroll_y: 0.,
-                            overlay: 0,
-                        },
-                    ));
-                }
-                let d = slot.doc.as_ref()?;
-                Some((
-                    *node,
-                    lode_paint::FrameContent {
-                        items: d.list.items.clone(),
-                        background: d.canvas(slot.dark),
-                        scroll_x: d.scroll_x,
-                        scroll_y: d.scroll_y,
-                        overlay: d.overlay,
-                    },
-                ))
-            })
+        let slots = self.slots.iter();
+        slots
+            .filter_map(|(n, s)| Some((*n, s.shown()?.content())))
             .collect()
+    }
+
+    /// Brings `painted`, an earlier [`FrameSet::paint_map`], up to date. Returns the iframes whose
+    /// documents differ, `None` when others are painted than then.
+    pub(crate) fn repaint_map(&self, painted: &mut lode_paint::FrameMap) -> Option<NodeSet> {
+        let mut changed = NodeSet::default();
+        let mut count = 0;
+        for (node, slot) in &self.slots {
+            let Some(shown) = slot.shown() else {
+                continue;
+            };
+            count += 1;
+            let old = painted.get_mut(node)?;
+            if !shown.is(old) {
+                *old = shown.content();
+                changed.insert(*node);
+            }
+        }
+        (count == painted.len()).then_some(changed)
     }
 
     /// The element of the innermost frame under `local`, a point relative to the border box of

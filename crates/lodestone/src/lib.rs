@@ -1215,6 +1215,8 @@ struct Page {
     /// `<svg>` elements are all that changed, and what is kept of that paint (see the [`repaint`]
     /// module).
     repainted: Option<Vec<lode_layout::BoxPath>>,
+    /// The documents of the frames may look different: [`Page::refresh_paint`] sees which.
+    frames_changed: bool,
     painted: Option<repaint::Painted>,
     /// Frames are lent to a script (see `frames::shared`): they are not synchronised, which
     /// `frames_missed` notes, for the paint after the run.
@@ -5608,6 +5610,7 @@ impl View {
             target_rules,
             paint_stale: false,
             repainted: None,
+            frames_changed: false,
             painted: None,
             frames_lent: false,
             frames_missed: false,
